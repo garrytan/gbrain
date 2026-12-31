@@ -9,7 +9,7 @@
  * 4. No production seam: the commands run as their own processes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exactNumbers } from '../../src/core/brain-copy/exact-numbers.ts';
@@ -94,11 +94,11 @@ function rust(home: string) {
   };
   const read = (slug: string, source_id = 'default') => on('get_page', { slug, source_id, include_content: true });
   const put = (slug: string, content: string, source_id = 'default') => on('put_page', { slug, source_id, content });
-  const edit = async (slug: string, change: (text: string) => string, source_id = 'default') => {
+  const edit = async (slug: string, change: (text: string) => string, source_id = 'default', more: Row = {}) => {
     const page = await read(slug, source_id);
     const text = change(page.content);
     if (text === page.content) throw new Error(`nothing changed in ${slug}`);
-    return on('put_page', { slug, source_id, expected_revision: page.revision, content: text });
+    return on('put_page', { slug, source_id, expected_revision: page.revision, content: text, ...more });
   };
   const remove = async (slug: string, more: Row = {}, source_id = 'default') => on('delete_page', { slug, source_id, expected_revision: (await read(slug, source_id)).revision, ...more });
   return { on, read, put, edit, remove };
@@ -434,6 +434,27 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     }
     expect((await gbrain(home, ['put', 'notes/b'], '# B\n\nSaved.\n')).code).toBe(0);
     expect((await everything(home)).facts).toEqual(before.facts);
+
+    // One that stopped at its last step, and was undone without what the copy has, can still be run again.
+    const file = join(home, '.gbrain', 'config.json'), dots = join(home, 'dots'), again = () => gbrain(home, ['engine', 'move', '--to', join(home, 'r2')]);
+    mkdirSync(dots);
+    renameSync(file, join(dots, 'config.json'));
+    symlinkSync(join(dots, 'config.json'), file);
+    chmodSync(dots, 0o555);
+    const stopped = await again();
+    chmodSync(dots, 0o755);
+    expect([stopped.code, configOf(home).engine, stopped.err]).toEqual([1, url ? 'postgres' : 'pglite', expect.stringContaining('EACCES')]);
+    expect((await back(home, ['--discard'])).code).toBe(0);
+    expect((await gbrain(home, ['put', 'notes/between'], '# Between\n\nSaved.\n')).code).toBe(0);
+    const over = await again();
+    expect([over.code, configOf(home).engine], over.err).toEqual([0, 'rust-next']);
+    expect((await gbrain(home, ['get', 'notes/between'])).out).toContain('Saved.');
+    expect((await gbrain(home, ['put', 'notes/c'], '# C\n\nSaved.\n')).code).toBe(0);
+    Bun.spawnSync([PROGRAM, 'stop', join(home, 'r2')]);
+    // A folder that can't be closed is named, and nothing is promised.
+    mkdirSync(join(home, 'r2', 'given-up.json'));
+    const open = await back(home, ['--discard', '--json']);
+    expect([open.code, JSON.parse(open.out)], open.err).toEqual([0, expect.objectContaining({ ok: true, still_open: expect.stringContaining('EISDIR') })]);
   }, 300_000);
 
   test('the old brain comes back after gbrain was upgraded, and without the other one only when somebody says so', async () => {
@@ -461,7 +482,18 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     const other = await brain();
     expect((await move(other)).code).toBe(0);
     await rust(other).put('notes/new', '# New\n\nOnly there.\n');
-    expect((await back(other, ['--discard'])).code).toBe(0);
+    mkdirSync(join(other, 'agent', '.gbrain'), { recursive: true });
+    cpSync(join(other, '.gbrain', 'config.json'), join(other, 'agent', '.gbrain', 'config.json'));
+    const byAgent = () => gbrain(join(other, 'agent'), ['put', 'notes/late'], '# Late\n\nNobody looks there.\n');
+    expect((await byAgent()).code).toBe(0);
+    // The engine that it started still runs, and is stopped also when the program is gone.
+    const name = (bin: string) => writeFileSync(join(other, '.gbrain', 'config.json'), JSON.stringify({ ...configOf(other), rust_next_bin: bin }));
+    name(join(other, 'gone'));
+    expect((await back(other, ['--discard'])).out).toContain('Until then they save nothing');
+    name(PROGRAM);
+    // An agent that wasn't restarted still means that brain.
+    const late = await byAgent();
+    expect([late.code === 0, late.err]).toEqual([false, expect.stringContaining('nothing is read or saved in it')]);
     expect(existsSync(folder(other))).toBe(true);
     expect(await sql(other, "SELECT slug FROM pages WHERE slug = 'notes/new'")).toEqual([]);
     expect((await gbrain(other, ['put', 'notes/after'], '# After\n\nIt takes saves again.\n')).code).toBe(0);
@@ -575,7 +607,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     await goTo(home, 'notes/swap', 'bench', 'default');
     await goTo(home, 'notes/onto', 'default', 'desk');
     await goTo(home, 'notes/plan', 'hers', 'default');
-    await edit('notes/emptied', t => t.replace('All of this goes.', ''));
+    await edit('notes/emptied', t => t.replace('All of this goes.', ''), 'default', { allow_empty: true });
     await edit('notes/depot', t => t.replace('17 trucks', '19 trucks'));
     await edit('notes/club', t => t.replace(/\| \d+ \| Meets in Austin .*\n/, '').replace('Meets on Monday', 'Meets on Tuesday'));
     await edit('memory/unattributed', t => t.replace('people/dana-example', 'people/erin-example'));
