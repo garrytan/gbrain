@@ -616,6 +616,9 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
     // unbounded lock wait when a concurrent write XID makes the readiness cache non-quiescent.
     await ctrl.setConfig('embedding.enabled', 'false');
     try {
+      // Readiness is remembered for 15 s: read it afresh, so it can't run out between the two calls under the lock.
+      invalidateChunkFtsReadiness(db);
+      await dispatchToolCall(db, 'search', { query: 'readiness', match: 'keyword', limit: 1, source_id: sourceIds[0] }, { config: { engine: 'postgres' }, remote: true, sourceId: sourceIds[0] });
       await withTableLock(directDbUrl, 'LOCK TABLE chunk_fts IN ACCESS EXCLUSIVE MODE', () =>
         withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
           withSearchOutcomeObserver(rec => observed.push(rec), async () => {
