@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { isLostAnswer, throughConnectionLoss } from '../settled-transaction.ts';
+import { rowIdOfText } from '../engine-sql/text-row-id.ts';
 
 export type PaidCallPhase = 'chronicle';
 export interface PaidCallKey {
@@ -143,12 +144,13 @@ export async function forgetUnansweredCalls(engine: BrainEngine, phase: PaidCall
 
 /**
  * After 7 days a timeline answer nothing used loses its text but stays known as asked, so it is not bought again. Answers
- * the removed `enrich` command left go too, and so do records of pages that no longer exist.
+ * the removed `enrich` command left go too, and so do records of pages that no longer exist (read as a value: PostgreSQL
+ * may answer an EXISTS in this condition by reading all pages first).
  */
 export async function sweepPaidCalls(engine: BrainEngine): Promise<void> {
   await engine.executeRaw(
     `UPDATE model_batch_items SET state='asked', result_body=NULL WHERE phase='chronicle' AND state='succeeded' AND updated_at < now() - interval '7 days'`);
   await engine.executeRaw(
     `DELETE FROM model_batch_items i WHERE i.phase IN ('chronicle','enrich') AND ((i.state<>'asked' AND NOT (i.phase='chronicle' AND i.state='succeeded') AND i.updated_at < now() - interval '7 days')
-       OR NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=i.source_id AND p.id::text=i.origin_key))`);
+       OR (SELECT p.source_id FROM pages p WHERE p.id=${rowIdOfText('i.origin_key')}) IS DISTINCT FROM i.source_id)`);
 }

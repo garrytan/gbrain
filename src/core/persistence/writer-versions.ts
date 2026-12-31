@@ -49,22 +49,65 @@ export interface ObservedWriterVersion {
 const labelled = <R extends { version: string | null }>(row: R) => ({ ...row, version_label: writerVersionLabel(row.version) });
 const iso = (value: unknown) => value === null || value === undefined ? null : new Date(value as string).toISOString();
 
-/** Latest admitter and consumer version per host and principal across all retained requests, newest first. */
+type WriterVersionRow = Pick<ObservedWriterVersion, 'role' | 'host_id' | 'principal' | 'version'> & { last_seen: string };
+/** The answer the consumer's upkeep saved: the newest row of every group, complete for requests admitted or published before `through`. */
+interface SavedWriterVersions { through: string; rows: WriterVersionRow[] }
+const WRITER_VERSIONS_OP = 'writer-versions', WRITER_VERSIONS_KEY = 'all', SAVE_EVERY_MS = 60 * 60_000, SAVE_FROM_REQUESTS = 5_000;
+const savedAt = new WeakMap<object, number>();
+
+/**
+ * Latest admitter and consumer version per host and principal across all retained requests, newest first. Requests are
+ * kept for good, so this reads the answer `saveWriterVersions` keeps and adds only what was admitted or published since.
+ * Without a saved answer (no consumer has run its upkeep yet) it reads every request. It never writes.
+ */
 export async function listWriterVersions(engine: SqlEngine, limit = 50): Promise<ObservedWriterVersion[]> {
   requireLegacyPart5Sql(engine, 'listWriterVersions');
-  const rows = await engine.executeRaw<{ role: 'admitter' | 'consumer'; host_id: string | null; principal: string; version: string | null; last_seen: unknown }>(
-    `SELECT * FROM (
+  return (await newestWriterVersions(engine, await savedWriterVersions(engine))).slice(0, limit).map(row => ({ role: row.role, host_id: row.host_id, principal: row.principal, version: row.version,
+    version_label: writerVersionLabel(row.version), last_seen: iso(row.last_seen) }));
+}
+
+async function savedWriterVersions(engine: SqlEngine): Promise<SavedWriterVersions | null> {
+  const [saved] = await engine.executeRaw<{ value: SavedWriterVersions | string | null }>('SELECT completed_keys->0 AS value FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [WRITER_VERSIONS_OP, WRITER_VERSIONS_KEY]);
+  return typeof saved?.value === 'string' ? JSON.parse(saved.value) as SavedWriterVersions : saved?.value ?? null;
+}
+
+async function newestWriterVersions(engine: SqlEngine, before: SavedWriterVersions | null): Promise<WriterVersionRow[]> {
+  const since = (column: string) => before ? ` AND ${column}>=$1::text::timestamptz` : '';
+  const read = await engine.executeRaw<WriterVersionRow>(
+    `SELECT role,host_id,principal,version,to_char(last_seen AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS last_seen FROM (SELECT * FROM (
       SELECT DISTINCT ON (admitter_host_id,principal_kind,principal_id) 'admitter' AS role,admitter_host_id::text AS host_id,
         principal_kind||':'||principal_id AS principal,admitter_version AS version,created_at AS last_seen
-      FROM persistence_requests ORDER BY admitter_host_id,principal_kind,principal_id,created_at DESC) a
+      FROM persistence_requests WHERE true${since('created_at')} ORDER BY admitter_host_id,principal_kind,principal_id,created_at DESC) a
     UNION ALL SELECT * FROM (
       SELECT DISTINCT ON (consumer_host_id,principal_kind,principal_id) 'consumer' AS role,consumer_host_id::text AS host_id,
         principal_kind||':'||principal_id AS principal,consumer_version AS version,COALESCE(published_at,completed_at) AS last_seen
-      FROM persistence_requests WHERE state='committed'
-      ORDER BY consumer_host_id,principal_kind,principal_id,COALESCE(published_at,completed_at) DESC) c
-    ORDER BY last_seen DESC LIMIT $1`, [limit]);
-  return rows.map(row => ({ role: row.role, host_id: row.host_id, principal: row.principal, version: row.version,
-    version_label: writerVersionLabel(row.version), last_seen: iso(row.last_seen) }));
+      FROM persistence_requests WHERE state='committed' AND COALESCE(published_at,completed_at) IS NOT NULL${since('COALESCE(published_at,completed_at)')}
+      ORDER BY consumer_host_id,principal_kind,principal_id,COALESCE(published_at,completed_at) DESC) c) v`, before ? [before.through] : []);
+  const newest = new Map<string, WriterVersionRow>();
+  for (const row of [...read, ...before?.rows ?? []]) {
+    const key = JSON.stringify([row.role, row.host_id, row.principal]), held = newest.get(key);
+    if (!held || row.last_seen > held.last_seen) newest.set(key, row);
+  }
+  return [...newest.values()].sort((a, b) => a.last_seen < b.last_seen ? 1 : a.last_seen > b.last_seen ? -1 : 0);
+}
+
+/**
+ * The consumer's upkeep, tried at most once an hour per process: saves the answer (op_checkpoints) that the next reads
+ * start from, unless any process did within the hour or the brain keeps so few requests that reading them all is quick.
+ * `through` stays an hour behind, past any transaction still open. Losing the row costs one full read.
+ */
+export async function saveWriterVersions(engine: SqlEngine, now = Date.now()): Promise<void> {
+  if (now - (savedAt.get(engine) ?? -Infinity) < SAVE_EVERY_MS) return;
+  savedAt.set(engine, now);
+  const [kept] = await engine.executeRaw<{ requests: number }>('SELECT COALESCE(max(sequence)-min(sequence),0)::float8 AS requests FROM persistence_requests');
+  if (Number(kept?.requests ?? 0) < SAVE_FROM_REQUESTS) return;
+  const saved = await savedWriterVersions(engine);
+  if (saved && now - Date.parse(saved.through) < 2 * SAVE_EVERY_MS) return;
+  const rows = await newestWriterVersions(engine, saved);
+  await engine.executeRaw(`INSERT INTO op_checkpoints (op,fingerprint,completed_keys,updated_at)
+      SELECT $1,$2,jsonb_build_array(jsonb_build_object('through',to_char((now()-interval '1 hour') AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),'rows',$3::text::jsonb)),now()
+      ON CONFLICT (op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
+  [WRITER_VERSIONS_OP, WRITER_VERSIONS_KEY, JSON.stringify(rows)]);
 }
 
 export interface RecentWriterVersion extends ObservedWriterVersion { requests: number; }
