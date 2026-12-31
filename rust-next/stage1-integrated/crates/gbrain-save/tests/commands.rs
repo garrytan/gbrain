@@ -1407,6 +1407,63 @@ fn a_forgotten_fact_stays_away_and_is_not_saved_again() {
     );
 }
 
+/// `gbrain.yml` keeps `raw/` and `deals/` out of Git.
+#[test]
+fn a_forgotten_fact_is_forgotten_in_git_too_if_one_page_with_it_stays_here() {
+    let mut b = Test::new("withdrawn-beside");
+    let bob = member("bob", "team");
+    std::fs::write(b.repo("team").join("gbrain.yml"), "storage:\n  db_only:\n    - raw/\n    - deals/\n").unwrap();
+    b.write("team", "people/dora", "text\n");
+    b.ok(&bob, "put_page", new_page("raw/call", "text\n", "r0"));
+    let say = |b: &Test, fact: &str, on: Value| {
+        let about = json!({ "fact": fact, "provenance": "chat", "share": true, "request_id": format!("{fact} {on}") });
+        b.ok(&bob, "remember", with(&about, on))["id"].clone()
+    };
+    let (dora, raw) = (json!({ "entity": "people/dora" }), json!({ "entity": "raw/call" }));
+    // On Git's pages and on the one here, forgotten as a fact about nobody. The other is only here.
+    let everywhere = say(&b, "Likes tea", json!({}));
+    let also = [say(&b, "Likes tea", dora.clone()), say(&b, "Likes tea", raw.clone())];
+    let here = say(&b, "Hidden words", raw.clone());
+    // Git has these words about that name, and not that there is such a page.
+    say(&b, "Offered much", json!({ "entity": "acme-example" }));
+    say(&b, "Paid much", json!({ "entity": "acme-example" }));
+    b.ok(&bob, "put_page", new_page("deals/acme-example", "text\n", "r1"));
+    let deal = say(&b, "Offered much", json!({ "entity": "deals/acme-example" }));
+    say(&b, "Paid much", json!({ "entity": "deals/acme-example" }));
+    b.commit("team");
+    for (r, id) in [("f1", &everywhere), ("f2", &here), ("f3", &deal)] {
+        b.ok(&bob, "forget", json!({ "fact_id": id, "request_id": r }));
+    }
+    for made_again in [false, true] {
+        if made_again {
+            b.rebuilt();
+        }
+        b.commit("team");
+        let there = b.git("team", &["ls-tree", "-r", "--name-only", "main"]);
+        assert_eq!((there.matches(".gbrain/withdrawals/").count(), there.contains("raw/")), (1, false), "{there}");
+        assert!(b.in_git("team", "people/dora").unwrap().contains("~~Likes tea~~"));
+        let all = b.git("team", &["log", "-p", "--all"]);
+        assert!(!all.contains("Hidden words") && !all.contains("raw/call") && !all.contains("deals/acme-example"), "{all}");
+        assert!(all.contains("~~Offered much~~"), "{all}");
+        assert!(b.text("team", "raw/call").unwrap().contains("~~Likes tea~~"));
+        for id in also.iter().chain([&here]) {
+            assert_eq!(b.code(&bob, "forget", json!({ "fact_id": id, "request_id": format!("again {id} {made_again}") })), "not_found");
+        }
+        for (fact, on) in [("Likes tea", &dora), ("Likes tea", &raw), ("Hidden words", &raw)] {
+            let again = with(&json!({ "fact": fact, "provenance": "chat", "share": true, "request_id": format!("{fact} {on} {made_again}") }), on.clone());
+            assert!(b.ask(&bob, "remember", again).unwrap_err().message.starts_with("fact_withdrawn"));
+        }
+    }
+    // What was kept out stays out when its folder isn't named any more.
+    std::fs::write(b.repo("team").join("gbrain.yml"), "storage:\n  db_only: []\n").unwrap();
+    let again = json!({ "fact": "Paid much", "entity": "deals/acme-example", "provenance": "chat", "share": true, "request_id": "r2" });
+    let later = b.ok(&bob, "remember", again)["id"].clone();
+    b.ok(&bob, "forget", json!({ "fact_id": later, "request_id": "f4" }));
+    b.commit("team");
+    let all = b.git("team", &["log", "-p", "--all"]);
+    assert!(all.contains("~~Paid much~~") && !all.contains("deals/acme-example"), "{all}");
+}
+
 #[test]
 fn a_source_that_is_private_as_a_whole_is_in_git_and_for_one_person() {
     let mut b = Test::new("whole");

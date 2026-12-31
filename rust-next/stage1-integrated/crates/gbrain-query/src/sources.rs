@@ -101,7 +101,8 @@ impl Brain {
     }
 
     /// The pages of a source that a service fills: those that name something elsewhere in one of the fields `of`, also the deleted ones, each with these
-    /// fields and those of `with`. In a brain that was copied, `was` is what the old one knew of the source or the page. With `slug` it's only the pages of
+    /// fields and those of `with`. In a brain that was copied, `was` is what the old one knew of the source or the page, and `was_service` whether a service
+    /// has ever written the page there. With `slug` it's only the pages of
     /// that name, with whether each is still as it was copied, and the text that a service wrote there last, if somebody has changed it there since. A page
     /// that was deleted before the copy was made has no file, so it comes with its text.
     pub fn filled(&self, source: &str, of: &[String], with: &[String], slug: Option<&str>) -> Result<Value> {
@@ -121,6 +122,8 @@ impl Brain {
                 "slug": p.slug, "type": p.kind, "title": p.title, "deleted": p.deleted_at.is_some(), "fields": fields,
                 "was": was(&p.kept, Some(&["write_origin", "content_author", "content_author_hash", "content_hash", "deleted_at", "version_history_gap_at"])),
             });
+            let of_service = |v: &gbrain_records::rows::Version| was(&v.kept, None).is_some_and(|w| by_service(&w));
+            said["was_service"] = (by_service(&said["was"]) || now.versions(number)?.iter().any(of_service)).into();
             if slug.is_some() {
                 let versions = now.versions(number)?;
                 let as_copied = p.updated_lsn <= COPIED_AT;
@@ -130,7 +133,7 @@ impl Brain {
                     said["text"] = json!({ "frontmatter": p.frontmatter, "compiled_truth": body.truth, "timeline": body.timeline, "tags": p.kept["rows"]["tags"] });
                 }
                 said["versions"] = versions.len().into();
-                said["last"] = json!(versions.iter().rev().find(|v| was(&v.kept, None).is_some_and(|w| by_service(&w))).map(|v| json!({ "title": v.title, "frontmatter": v.frontmatter, "compiled_truth": v.truth })));
+                said["last"] = json!(versions.iter().rev().find(|v| of_service(v)).map(|v| json!({ "title": v.title, "frontmatter": v.frontmatter, "compiled_truth": v.truth })));
             }
             all.push(said);
             Ok(())

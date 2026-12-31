@@ -694,9 +694,10 @@ export function resolveCandidateSources(
 }
 
 /**
- * (slug, source_id) refs for EXACTLY the given slugs, chunked IN-list —
+ * (slug, source_id) refs for EXACTLY the given slugs, in chunks —
  * the bounded replacement for listAllPageRefs in the sweep's pass 2. Same
- * visibility as listAllPageRefs (deleted_at IS NULL).
+ * visibility as listAllPageRefs (deleted_at IS NULL). A slug is unique only within its source and its index starts with
+ * the source, so the statement names every source; by slug alone it read all pages.
  */
 export async function lookupRefsForSlugs(
   engine: BrainEngine,
@@ -709,11 +710,10 @@ export async function lookupRefsForSlugs(
   const CHUNK = 200;
   for (let i = 0; i < slugs.length; i += CHUNK) {
     const chunk = slugs.slice(i, i + CHUNK);
-    const placeholders = chunk.map((_, j) => `$${j + 1}`).join(', ');
     const rows = await engine.executeRaw<{ slug: string; source_id: string; type: string; knowledge_revision: string }>(
       `SELECT slug, source_id, type, knowledge_revision FROM pages
-        WHERE deleted_at IS NULL AND slug IN (${placeholders})`,
-      chunk,
+        WHERE deleted_at IS NULL AND source_id = ANY(ARRAY(SELECT id FROM sources)) AND slug = ANY($1::text[])`,
+      [chunk],
     );
     metadata.push(...rows);
     for (const ref of rows) {
