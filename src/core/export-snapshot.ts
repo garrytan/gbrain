@@ -8,7 +8,7 @@ import { TIMELINE_SEPARATOR } from './page-window/document.ts';
 import { ledgerApplies } from './page-body/segment-ledger.ts';
 import { EMPTY_TIMELINE_SENTINEL, StreamedTruthSentinelTracker } from './streamed-timeline-sentinel.ts';
 import type { Page } from './types.ts';
-import { serializeMarkdown, slugStampedFrontmatter } from './markdown.ts';
+import { comparableFrontmatter, serializeMarkdown, slugStampedFrontmatter } from './markdown.ts';
 
 const EXPORT_COLLECT_BYTES = 1024 * 1024;
 
@@ -64,7 +64,14 @@ export async function readExportPages(tx: BrainEngine, keys: ReadonlyArray<{ id:
  */
 function exportHeader(snapshot: ExportSnapshot, escaped: boolean) {
   const { page } = snapshot;
-  const frontmatter = escaped ? { ...(page.frontmatter ?? {}), slug: page.slug } : slugStampedFrontmatter(page.slug, page.frontmatter ?? {});
+  // #6454: the type, title and tags columns are authoritative; a stale reserved key kept in the stored
+  // frontmatter (older imports kept them) must not reach the exported file, where it would overwrite the column
+  // value on re-import. Strip them with comparableFrontmatter, as serializePageToMarkdown does, keeping the #5966
+  // slug stamp: a non-escaped file lets the stored slug reach the stamp rule, an escaped file always carries its own.
+  const stored = page.frontmatter ?? {};
+  const frontmatter = escaped
+    ? { ...comparableFrontmatter(stored), slug: page.slug }
+    : slugStampedFrontmatter(page.slug, { ...comparableFrontmatter(stored), ...(stored.slug !== undefined ? { slug: stored.slug } : {}) });
   return { frontmatter, meta: { type: page.type, title: page.title, tags: snapshot.tags } };
 }
 

@@ -40,6 +40,37 @@ for (const backend of testBackends()) describe(`coherent export: ${backend}`, ()
     await engine.initSchema();
   }, 60000);
   afterAll(async () => { await engine.disconnect(); });
+  test('#6454: export strips stale reserved frontmatter keys so a round-trip keeps the column type, title and tags', async () => {
+    await engine.executeRaw('DELETE FROM pages');
+    await engine.executeRaw("DELETE FROM fact_withdrawals WHERE source_id='default'");
+    // Older imports kept type/title/tags in the stored frontmatter; the columns are authoritative, so a stale
+    // reserved key must not reach the exported file and overwrite the column value when the file is re-imported.
+    const stale = { type: 'guide', title: 'Stale Title', tags: ['stale-tag'], custom: 'keepme' };
+    await engine.executeRaw(
+      "INSERT INTO pages(source_id,slug,type,title,compiled_truth,timeline,frontmatter) VALUES ('default','notes/legacy-page','note','Real Title',$1,'',$2::text::jsonb)",
+      ['# Real Title\n\nThe real body.', JSON.stringify(stale)]);
+    const [key] = await engine.executeRaw<{ id: string; source_id: string; slug: string }>(
+      "SELECT id::text,source_id,slug FROM pages WHERE source_id='default' AND slug='notes/legacy-page'");
+    const exported = await engine.transaction(async tx => {
+      const withdrawals = await readExportWithdrawals(tx, 'default');
+      return inlineExportMarkdown(await readExportPage(tx, key, withdrawals));
+    });
+    // The exported file carries the column values, not the stale frontmatter; the non-reserved key survives.
+    expect(exported).toMatch(/^type: note$/m);
+    expect(exported).not.toContain('type: guide');
+    expect(exported).toMatch(/^title: Real Title$/m);
+    expect(exported).not.toContain('Stale Title');
+    expect(exported).not.toContain('stale-tag');
+    expect(exported).toContain('custom: keepme');
+    // A round-trip into a fresh page keeps the authoritative type and title.
+    await engine.executeRaw("DELETE FROM pages WHERE source_id='default' AND slug='notes/legacy-page'");
+    const imported = await importFromContent(engine, 'notes/legacy-page', exported, { sourceId: 'default', noEmbed: true });
+    expect(imported.error).toBeUndefined();
+    const current = await engine.readPageSnapshot('notes/legacy-page', { sourceId: 'default' });
+    expect(current!.page.type).toBe('note');
+    expect(current!.page.title).toBe('Real Title');
+    expect(await engine.getTags('notes/legacy-page', { sourceId: 'default' })).toEqual([]);
+  }, 60000);
   test('batch-local withdrawal ledgers stay source-isolated and are not read per page', async () => {
     await engine.executeRaw('DELETE FROM pages');
     await engine.executeRaw("INSERT INTO sources(id,name) VALUES ('ledger-other','Ledger synthetic') ON CONFLICT (id) DO UPDATE SET archived=false");
