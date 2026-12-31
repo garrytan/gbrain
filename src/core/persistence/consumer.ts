@@ -27,6 +27,7 @@ import { laneClaim, laneOf, laneRoots, laneTask } from './sync-lanes.ts';
 import { runPersistenceEffects } from './effects.ts';
 import { settleNoopEmbeddingEffects, type NoopSettleCursor } from './embedding-noop-settle.ts';
 import { runCompactionPass } from './compaction-pass.ts';
+import { saveWriterVersions } from './writer-versions.ts';
 import { catchUpEnabledWorktrees } from './git-durability-policy.ts';
 import { runMemoryProposalUpkeep } from './memory-proposals.ts';
 import { claimHousekeepingTurn, completeHousekeepingTurn, housekeepingIntervalMs } from './housekeeping-turn.ts';
@@ -733,6 +734,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
           // F4b: idle maintenance also refreshes stale PGLite planner statistics (a no-op on Postgres).
           if (!this.stopping && !this.effectsPaused) this.maintenanceWorker = this.catchUpGit().then(() => runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice })).then(yieldToEventLoop).then(() => maybeRefreshPlannerStats(this.engine, 'idle'))
             .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
+            .then(yieldToEventLoop).then(() => saveWriterVersions(this.engine).catch(error => this.report(error)))
             .then(yieldToEventLoop).then(() => this.queueLostRebuilds())
             .catch(error => this.report(error)).finally(() => { this.maintenanceWorker = undefined; });
         }
@@ -773,6 +775,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       this.maintenanceWorker = this.catchUpGit().then(() => runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice }))
         .then(yieldToEventLoop).then(() => sweepSegmentStorage(this.engine).catch(error => this.report(error)))
         .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
+        .then(yieldToEventLoop).then(() => saveWriterVersions(this.engine).catch(error => this.report(error)))
         .then(yieldToEventLoop).then(() => this.queueLostRebuilds())
         .then(yieldToEventLoop).then(() => vacuumPersistenceQueues(this.engine))
         .then(rows => { this.maintenanceVolume = 50 + Math.ceil(rows * 0.2); }).catch(error => this.report(error))

@@ -37,7 +37,7 @@ export async function queueFamilyStats(engine: BrainEngine, since: Date): Promis
        count(*) FILTER (WHERE created_at >= $1 AND status = 'completed')::text AS completed,
        count(*) FILTER (WHERE created_at >= $1 AND status = 'failed')::text AS failed,
        count(*) FILTER (WHERE created_at >= $1 AND status = 'dead')::text AS dead
-     FROM minion_jobs WHERE created_at >= $1 OR status IN ('waiting', 'active')
+     FROM minion_jobs WHERE (created_at >= $1 AND updated_at >= $1) OR status IN ('waiting', 'active')
      GROUP BY 1 ORDER BY 1`,
     [since.toISOString()],
   );

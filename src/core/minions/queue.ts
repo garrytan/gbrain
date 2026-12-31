@@ -1018,7 +1018,8 @@ export class MinionQueue {
     const by_status: Record<string, number> = {};
     for (const r of statusRows) by_status[r.status] = parseInt(r.count, 10);
 
-    // Type breakdown (within time window)
+    // Type breakdown (within time window). A job is never older by `updated_at` than by its other clocks, so the extra
+    // bound changes no count; it lets Postgres find the window in idx_minion_jobs_queue_status_updated.
     const typeRows = await this.engine.executeRaw<Record<string, unknown>>(
       `SELECT name,
         count(*)::text as total,
@@ -1026,7 +1027,7 @@ export class MinionQueue {
         count(*) FILTER (WHERE status = 'failed')::text as failed,
         count(*) FILTER (WHERE status = 'dead')::text as dead,
         avg(EXTRACT(EPOCH FROM (finished_at - started_at)) * 1000) FILTER (WHERE finished_at IS NOT NULL AND started_at IS NOT NULL) as avg_duration_ms
-       FROM minion_jobs WHERE created_at >= $1
+       FROM minion_jobs WHERE created_at >= $1 AND updated_at >= $1
        GROUP BY name ORDER BY total DESC`,
       [since.toISOString()]
     );
@@ -1041,7 +1042,7 @@ export class MinionQueue {
         count(*) FILTER (WHERE status = 'dead')::text AS d_dead,
         count(*) FILTER (WHERE status = 'cancelled')::text AS d_cancelled
        FROM minion_jobs
-       WHERE finished_at IS NOT NULL AND finished_at >= $1
+       WHERE finished_at IS NOT NULL AND finished_at >= $1 AND updated_at >= $1
          AND status IN ('completed','failed','dead','cancelled')
        GROUP BY name`,
       [since.toISOString()]
@@ -1101,11 +1102,9 @@ export class MinionQueue {
       last_completed: string | null;
     }>(
       `SELECT
-         count(*) FILTER (WHERE status = 'active' AND lock_until > now())::text AS active_healthy,
-         count(*) FILTER (WHERE status = 'waiting')::text AS waiting,
-         max(updated_at) FILTER (WHERE status = 'completed')::text AS last_completed
-       FROM minion_jobs
-       WHERE queue = $1`,
+         (SELECT count(*) FROM minion_jobs WHERE queue = $1 AND status = 'active' AND lock_until > now())::text AS active_healthy,
+         (SELECT count(*) FROM minion_jobs WHERE queue = $1 AND status = 'waiting')::text AS waiting,
+         (SELECT max(updated_at) FROM minion_jobs WHERE queue = $1 AND status = 'completed')::text AS last_completed`,
       [wedgeQueue],
     );
     const wr = wedgeRows[0] ?? { active_healthy: '0', waiting: '0', last_completed: null };
