@@ -7,7 +7,7 @@
  * rather than opening a second (impossible) connection. Engine-uniform
  * since #4245: Postgres brains listen too (the hook lane is engine-free by
  * design, so IPC through a serve is its only DB path there) — socket +
- * secret key off hash12(database_url) under ~/.gbrain/run via
+ * secret are named after the database under ~/.gbrain/run via
  * resolveSocketPathForConfig.
  *
  * Pre-#4474 this block lived inline in the STDIO path (src/mcp/server.ts)
@@ -37,6 +37,8 @@ import {
   resolveSocketPathForConfig,
   startResolveIpcServer,
   ensureIpcSecretForConfig,
+  IPC_NAMINGS,
+  type IpcNaming,
   type IpcHandlers,
   type IpcServerOpts,
   type TurnContextRequest,
@@ -374,8 +376,7 @@ export async function bindResolveIpcForServe(
     // never hold either delegation-capable socket ahead of a read-write serve.
     const readSocket = opts.lean ? resolveSocketPathForConfig(socketCfg, 'read', defaultSource) : null;
     const resolveSocket = readSocket ?? resolveSocketPathForConfig(socketCfg, 'resolve', defaultSource);
-    const legacySocket = readSocket ?? resolveSocketPathForConfig(socketCfg);
-    if (!resolveSocket || !legacySocket) return NULL_BINDING;
+    if (!resolveSocket) return NULL_BINDING;
 
     // #6573: a socket path the OS cannot bind (even after the per-user
     // run-dir fallback) is reported once, typed, and never retried.
@@ -397,11 +398,12 @@ export async function bindResolveIpcForServe(
     // [S3#6] turn_context requires the shared secret from the config-keyed
     // path (created 0600 here if absent). If the secret can't be
     // provisioned, turn_context stays fail-closed ('unauthorized') while
-    // the secret-free resolve kind keeps working.
-    let ipcSecret: string | undefined;
-    try {
-      ipcSecret = ensureIpcSecretForConfig(socketCfg) ?? undefined;
-    } catch { /* turn_context disabled; resolve unaffected */ }
+    // the secret-free resolve kind keeps working. Each naming has its own
+    // secret, and a socket accepts only the one kept under its own name.
+    const secretFor = (naming: IpcNaming): string | undefined => {
+      try { return ensureIpcSecretForConfig(socketCfg, naming) ?? undefined; }
+      catch { return undefined; /* turn_context disabled; resolve unaffected */ }
+    };
 
     // Serve-delegated sync kinds — built in their OWN try/catch so a
     // runner import/registration failure can never take resolve /
@@ -522,7 +524,7 @@ export async function bindResolveIpcForServe(
       ...(opts.lean ? {} : { policy_hook: async (req: Parameters<NonNullable<IpcHandlers['policy_hook']>>[0]) => (await import('../core/policy/hook-serve.ts')).policyHookOnServe(engine, cfg, req, new Date(), defaultSource) }),
     };
     const publisher = opts.lean ? null : (await import('../core/policy/served.ts')).startServedPublisher(engine, { config: cfg });
-    const serverOpts: IpcServerOpts = {
+    const serverOpts: Omit<IpcServerOpts, 'secret'> = {
       // The IPC resolve path IS the ambient reflex channel. Logging happens
       // at DELIVERY (post-write), not inside the resolver — a block the
       // client's 250ms budget abandoned was never injected, and counting it
@@ -575,7 +577,6 @@ export async function bindResolveIpcForServe(
         }
       },
       boundSourceId: defaultSource,
-      secret: ipcSecret,
       turnContextBudgetMs,
       contextPackBudgetMs,
     };
@@ -586,16 +587,25 @@ export async function bindResolveIpcForServe(
     // dead. Bind attempts and close() run one at a time per serve; a bind
     // that completes after close() is closed at once. Persistence is never
     // re-set-up here.
-    const slots = [resolveSocket, ...(legacySocket === resolveSocket ? [] : [legacySocket])]
-      .filter(path => !tooLong(path))
-      .map(path => ({ path, server: null as Server | null, timer: undefined as ReturnType<typeof setTimeout> | undefined }));
+    // The sockets under the names earlier releases use (`url-text`) come last, for a hook or plugin not upgraded yet.
+    const kinds: Array<(naming: IpcNaming) => string | null> = readSocket
+      ? [naming => resolveSocketPathForConfig(socketCfg, 'read', defaultSource, naming)]
+      : [naming => resolveSocketPathForConfig(socketCfg, 'resolve', defaultSource, naming), naming => resolveSocketPathForConfig(socketCfg, 'resolve', undefined, naming)];
+    const namingOf = new Map<string, IpcNaming>();
+    for (const naming of IPC_NAMINGS) for (const kind of kinds) {
+      const path = kind(naming);
+      if (path && !namingOf.has(path)) namingOf.set(path, naming);
+    }
+    const slots = [...namingOf]
+      .filter(([path]) => !tooLong(path))
+      .map(([path, naming]) => ({ path, secret: secretFor(naming), server: null as Server | null, timer: undefined as ReturnType<typeof setTimeout> | undefined }));
     const rebindDelayMs = opts.rebindDelayMs ?? defaultRebindDelayMs;
     let closed = false;
     let lifecycle: Promise<void> = Promise.resolve();
     const serialized = (step: () => Promise<void>): Promise<void> => (lifecycle = lifecycle.then(step, step));
     const bind = async (slot: (typeof slots)[number], retry: boolean): Promise<void> => {
       if (closed || slot.server) return;
-      const server = await startResolveIpcServer(slot.path, handlers, serverOpts).catch(() => null);
+      const server = await startResolveIpcServer(slot.path, handlers, { ...serverOpts, secret: slot.secret }).catch(() => null);
       if (closed) { try { server?.close(); } catch { /* noop */ } return; }
       if (!server) { schedule(slot); return; }
       slot.server = server;

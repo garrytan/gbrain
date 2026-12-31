@@ -52,8 +52,8 @@ import { ensureGbrainHome, resolveGbrainHome } from '../core/gbrain-home.ts'; im
 import { loadConfig, type GBrainConfig } from '../core/config.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
 import {
-  IPC_UNAVAILABLE, hookBudgetsForConfig, readIpcSecretForConfig,
-  requestTurnContext, requestContextPack, hookResolveSocketForConfig,
+  IPC_UNAVAILABLE, hookBudgetsForConfig, hookIpcForConfig,
+  requestTurnContext, requestContextPack,
   type TurnContextResponse, type ContextPackResponse,
 } from '../core/context/resolve-ipc.ts';
 import { PACK_UNANSWERED_LINE, SEEN_REVISIONS } from '../core/context/pack-headings.ts';
@@ -1327,15 +1327,15 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
 
     const cfg = promptCfg();
     // Engine-uniform (#4245): PGLite keys the socket off the data dir,
-    // Postgres off hash12(database_url) under ~/.gbrain/run. Null = no
+    // Postgres off the database it names under ~/.gbrain/run. Null = no
     // keying material at all (no config, thin-client remote) — ENGINE-FREE
     // means no direct-engine fallback here; pull-mode covers it.
     const sourceId = await contextSource(io, cfg, sessionId, ws);
-    const socketPath = await hookResolveSocketForConfig(cfg, sourceId);
-    if (!socketPath) {
+    const ipc = await hookIpcForConfig(cfg, sourceId);
+    if (!ipc) {
       return { outcome: 'degraded', reason: 'no_pglite_path' };
     }
-    const secret = readIpcSecretForConfig(cfg);
+    const { socket: socketPath, secret } = ipc;
     if (!secret) return { outcome: 'degraded', reason: 'no_serve' };
 
     const res = await requestTurnContext(socketPath, {
@@ -1516,11 +1516,11 @@ async function hookCompact(io: HookIo): Promise<number> {
     // Same engine-uniform resolution as the session-start pack arm (v0.45.7
     // symmetry, engine-uniform since #4245): a Postgres config carrying a
     // leftover database_path must not probe the PGLite socket (the resolver
-    // checks engine first); a Postgres brain probes its hash12(database_url)
+    // checks engine first); a Postgres brain probes its database's
     // run-dir socket instead. Null = no keying material → degrade.
-    const compactSocket = await hookResolveSocketForConfig(cfg, source);
-    if (!compactSocket) { outcome = 'degraded'; reason = 'no_pglite_path'; return; }
-    const secret = readIpcSecretForConfig(cfg);
+    const ipc = await hookIpcForConfig(cfg, source);
+    if (!ipc) { outcome = 'degraded'; reason = 'no_pglite_path'; return; }
+    const { socket: compactSocket, secret } = ipc;
     if (!secret) { outcome = 'degraded'; reason = 'no_serve'; return; }
     if (remaining() < COMPACT_IPC_MIN_BUDGET_MS) { outcome = 'degraded'; reason = 'deadline'; return; }
 
@@ -1658,9 +1658,9 @@ async function hookStop(io: HookIo): Promise<number> {
       // exactly like the compact call (OV2-9/OV-A6); every failure below is
       // degraded-not-blocking: the banked file is the durable artifact and
       // the sweep extracts it when serve is away.
-      const socket = await hookResolveSocketForConfig(cfg, source);
-      if (!socket) return 'no_pglite_path';
-      const secret = readIpcSecretForConfig(cfg);
+      const ipc = await hookIpcForConfig(cfg, source);
+      if (!ipc) return 'no_pglite_path';
+      const { socket, secret } = ipc;
       if (!secret) return 'no_serve';
       const res = await requestContextPack(socket, {
         secret,
