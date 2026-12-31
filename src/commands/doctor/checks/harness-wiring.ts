@@ -617,9 +617,11 @@ export function withStartHook(check: Check, regs: HarnessRegistration[], hook: T
   if (!hook) return check;
   const cfg = tryLoadConfig();
   if (!cfg || cfg.remote_mcp) return check;
+  // silent-read-ok: an unreadable receipt only means the plain setup command is named
   const receipt = localSetupRecords().filter((r) => r.harness === 'claude-code' && r.status === 'installed').map((r) => { try { return readSetupReceipt(r.path).setup; } catch { return null; } }).find((r) => r);
   if (receipt?.consent.wiring_scope.value.hooks === 'none') return check;
   const reg = regs.find((r) => r.harness === 'claude-code');
+  // silent-read-ok: an address that does not parse is not this machine
   const host = reg?.url ? (() => { try { return new URL(reg.url).hostname; } catch { return ''; } })() : null;
   const here = host === null || LOCAL_HOSTS.test(host);
   const details = { ...(check.details ?? {}), start_hook: { state: 'missing', prompt_hook: hook.source } };

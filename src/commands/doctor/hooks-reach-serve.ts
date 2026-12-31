@@ -53,7 +53,7 @@ export async function hooksReachServeFinding(log: HookHeartbeatEntry[]): Promise
     return warn(`${what}, although one is listening: the hooks may start another gbrain than the serve, or it answers too slowly.`,
       'Restart gbrain serve and the agent app, so that both run the installed gbrain; then start a new session.', { ...details, code: 'hooks_reach_no_serve' });
   }
-  if (cfg?.engine === 'postgres' && await otherServeListens()) {
+  if (cfg?.database_url && await otherServeListens()) {
     return warn(`${what}, so sessions run without GBrain's help. A gbrain serve is running here, but for another database address than database_url in config.json, which the hooks read.`,
       'Make database_url in config.json name the same host, port, user and database as the address gbrain serve is started with (GBRAIN_DATABASE_URL), then restart gbrain serve.', { ...details, code: 'hooks_read_another_database' });
   }
@@ -68,7 +68,7 @@ function warn(message: string, wayOut: string, details: Record<string, unknown>)
 
 async function otherServeListens(): Promise<boolean> {
   let names: string[] = [];
-  try { names = readdirSync(ipcRunDir()).filter((n) => /^(resolve|read)-.*\.sock$/.test(n)); } catch { return false; }
+  try { names = readdirSync(ipcRunDir()).filter((n) => /^(resolve|read)-.*\.sock$/.test(n)); } catch { return false; } // silent-read-ok: without a run folder no serve listens
   for (const name of names) if (await socketHasLiveListener(join(ipcRunDir(), name))) return true;
   return false;
 }
