@@ -32,7 +32,7 @@
  * other brain writes the database directly. Nothing refuses for lack of a repository.
  *
  * Embedding: pages are written keyword-only. Backfilled pages are held in page_embedding_budget (reason
- * archive_backfill) until the owner approves the previewed cost with gbrain embed --held. The open day is held
+ * archive_backfill) until an ordinary stale run opens it (embedding-release.ts) or the owner approves the previewed cost with gbrain embed --held. The open day is held
  * (archive_open_day) until it closes or has been quiet for transcripts.archive.quiet_minutes. No fact extraction.
  */
 

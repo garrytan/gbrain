@@ -337,6 +337,9 @@ It covers `gbrain sync`, `gbrain embed --stale` and `features --auto-fix`. A run
 `off`. After you change the embedding model, the estimate includes everything that has to be embedded again. If a run finds
 more text than it first counted, it checks the amount again before it sends anything.
 
+Pages that an earlier GBrain or the conversation archive held for approval open by themselves when all of them together
+cost no more than $5, or than this setting if you set it ([which holds open](../guides/memory-boundaries.md#holds-that-open)).
+
 These always ask: `embed --all`, `embed --held`, embedding that goes to a queue (`jobs submit embed`, `embed --background`),
 `doctor --remediate`, `onboard --auto`, and anything that deletes or rewrites data.
 

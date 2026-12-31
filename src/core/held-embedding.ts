@@ -39,7 +39,7 @@ import { readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX, type Ov
 import { resolveMaxChunkTokens } from './embedding-input-limit.ts';
 import { effectiveEmbeddingRatePerMTok } from './budget/reservation-cost.ts';
 import { loadPricingOverrides } from './budget/budget-tracker.ts';
-import { estimatePageEmbedUsd, listBudgetLimitedPages } from './page-embedding-budget.ts';
+import { listBudgetLimitedPages } from './page-embedding-budget.ts';
 import {
   approvalAmount, approvalBasis, budgetLimitedPhrase, heldApproveAction, heldPreviewCommand, renderedCommand,
   type ApprovalBasis, type BudgetLimitedCounts,
@@ -143,14 +143,14 @@ export async function budgetLimitedField(engine: BrainEngine, sourceId: string, 
 export async function budgetLimitedFinding(engine: BrainEngine, signature: string | null): Promise<{ message: string; fix: Action; details: Record<string, unknown> } | null> {
   const found = await budgetLimitedReport(engine, { signature });
   if (!found) return null;
-  // #7174: a hold nobody decided on stays put by design, so its age is what tells the operator it is waiting on them.
+  // #7174: a hold that costs too much to open unasked (embedding-release.ts) stays put, so its age is what tells the operator it is waiting on them.
   const [age] = await engine.executeRaw<{ stale: number; oldest: Date | string | null }>(
     `SELECT count(*) FILTER (WHERE b.updated_at < now() - interval '1 day')::int AS stale, min(b.updated_at) AS oldest
        FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id
       WHERE ${budgetRowAppliesFilter('b', 'p')} AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')`);
   const stale = Number(age?.stale ?? 0);
   const oldest = age?.oldest ? new Date(age.oldest).toISOString() : null;
-  const waited = stale ? ` ${stale} of them have waited more than a day (oldest unchanged since ${oldest}); nothing embeds them until the user approves or declines.` : '';
+  const waited = stale ? ` ${stale} of them have waited more than a day (oldest unchanged since ${oldest}); holds from the upgrade and the conversation archive open by themselves in an ordinary embed run when they cost little; the rest needs the user's yes.` : '';
   return { message: `${found.line}${waited}`, fix: found.fix, details: { ...found.report, waiting_over_day: stale, oldest_updated_at: oldest } };
 }
 
@@ -203,8 +203,9 @@ export async function heldEmbedArgv(engine: BrainEngine, args: readonly string[]
     say('[embed] No large pages are held or capped by embed.max_usd_per_page.');
     return withFacts(emptyListing(dryRun));
   }
+  const basis = await approvalBasis();
   const pages = limited.map(row => ({ slug: row.slug, source_id: row.source_id, state: row.state, reason: row.reason, pending_chunks: row.pending_chunks,
-    spent_usd: row.spent_usd, est_usd: estimatePageEmbedUsd(row.pending_chars, signature) }));
+    spent_usd: row.spent_usd, est_usd: approvalAmount(row.pending_chars, basis).est_usd }));
   for (const row of pages) {
     say(`[embed] ${row.slug} (${row.source_id}): ${row.state}${row.reason ? ` (${row.reason})` : ''}, ${row.pending_chunks} chunk(s) without a vector, `
       + `spent $${row.spent_usd.toFixed(2)}, about $${row.est_usd.toFixed(2)} to finish`);
@@ -226,7 +227,7 @@ export async function heldEmbedArgv(engine: BrainEngine, args: readonly string[]
   let rest = args.filter((a, i) => a !== '--held' && a !== '--source' && args[i - 1] !== '--source');
   const { maxUsd, unreadableCap } = parseConsentFlags(args);
   if (approvedUsd !== undefined && maxUsd === null && !unreadableCap) {
-    const approval = approvalAmount(limited.reduce((sum, row) => sum + row.pending_chars, 0), await approvalBasis());
+    const approval = approvalAmount(limited.reduce((sum, row) => sum + row.pending_chars, 0), basis);
     const usd = approvedUsd === 'auto' ? approval.max_usd : approvedUsd;
     say(`[embed] Approved without an amount: releasing ${limited.length} page(s) for about $${approval.est_usd.toFixed(2)}. Each page keeps a limit of its own.`);
     rest = [...withoutCaps(rest), '--max-usd', String(usd)];

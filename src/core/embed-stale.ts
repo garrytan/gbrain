@@ -28,6 +28,7 @@ import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
 import { wrapChunkTextsForStoredMode } from './embedding-context.ts';
 import { healOversizedPageChunks, healedChunksToStaleRows } from './embed-oversize-heal.ts';
 import { healAndReportOverLength } from './embed-overlength-heal.ts';
+import { releaseForStaleRun } from './embedding-release.ts';
 import { hasSignatureDrift, invalidateStaleSignatureEmbeddingsGuarded, splitEmbeddingSignature, currentSpaceChunkPredicate } from './embedding-invalidation.ts';
 import {
   resolveActiveEmbeddingColumnFromEngine,
@@ -95,6 +96,8 @@ export interface EmbedStaleOpts {
   signal?: AbortSignal;
   deadline?: number;
   assertOwned?: (tx?: BrainEngine) => Promise<void>;
+  /** An unattended run: once its queue is empty it opens and embeds what waited for an outdated reason (embedding-release.ts). */
+  releaseWaiting?: boolean;
   /**
    * Fired once per batch with the cursor after that batch finishes. Caller
    * uses this for crash-resumable progress (Minion `job.updateProgress`).
@@ -584,6 +587,15 @@ export async function embedStaleForSource(
   if (sweep.state === 'failed') process.stderr.write(`\n  [embed-stale] ${contentDriftSweepLine(sweep, true)}\n`);
   if (stopped()) return { ...result, aborted: true };
 
+  /** Once the queue is drained: opens the next portion of what waits (embedding-release.ts), and rescans unless something failed. */
+  const releasedMore = async (): Promise<boolean> => {
+    if (!opts.releaseWaiting || stopped()) return false;
+    const release = await releaseForStaleRun(engine, { sourceId, assertOwned: opts.assertOwned });
+    if (!release.pages || result.failures || stopped()) return false;
+    afterPageId = 0; afterChunkIndex = -1;
+    return true;
+  };
+
   for (;;) {
     if (stopped()) {
       result.aborted = true;
@@ -599,6 +611,7 @@ export async function embedStaleForSource(
       }),
     );
     if (batch.length === 0) {
+      if (await releasedMore()) continue;
       const remaining = await tallyRemainingStaleWork(engine, result, { sourceId, signature, projectionBlocked });
       if (remaining || result.chunksProcessed || result.blocked) {
         result.remaining = remaining;
@@ -744,6 +757,7 @@ export async function embedStaleForSource(
 
     // Short batch = end of stale set; advance and exit.
     if (batch.length < batchSize) {
+      if (await releasedMore()) continue;
       result.remaining = await tallyRemainingStaleWork(engine, result, { sourceId, signature, projectionBlocked });
       result.complete = result.remaining === 0 && !result.blocked;
       result.done = true;

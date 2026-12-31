@@ -1,0 +1,352 @@
+/**
+ * Every saved passage gets its vector through ordinary stale runs, without a command (src/core/embedding-release.ts).
+ *
+ * Protects: a page an older gbrain marked `embed_skip: oversized` that fits today's limit, and a page held for approval
+ * by the oversized-page upgrade or the conversation archive, are embedded by `runEmbedCore({ stale: true })` and by the
+ * embed-backfill job. What the owner set stays: his own mark, his limits, his amount before a question, a spend cap.
+ * Fails when: such a page keeps NULL vectors after a stale run while nothing says so (before this change it did, for
+ * months), when a hold opens past the amount, or when a priced or dry run changes more than it said.
+ *
+ * Serial: installs the process-global embedding transport seam.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { holdPageEmbedding } from '../src/core/page-embedding-budget.ts';
+import { PAGE_INLINE_MAX_BYTES } from '../src/core/page-size-policy.ts';
+import { embedStaleForSource } from '../src/core/embed-stale.ts';
+import { runEmbedCore } from '../src/commands/embed.ts';
+import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { RELEASED_USD_KEY, RELEASE_ASK_KEY, RELEASE_PORTION_CHUNKS, releaseWaitingEmbeddings, takeReleaseAskNotice } from '../src/core/embedding-release.ts';
+import { readContentChunksEmbeddingDim } from '../src/core/embedding-dim-check.ts';
+import { setOwner } from '../src/core/access/owner.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { conversationPage } from './helpers/conversation-page.ts';
+import { managedBrain } from './helpers/managed-brain.ts';
+import { installFixtureChunks } from './helpers/page-projection.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const MODEL = 'openai:text-embedding-3-large';
+const MARK = { embed_skip: { reason: 'oversized', bytes: 1_500_000 }, content_flag: { reason: 'oversized' } };
+const home = mkdtempSync(join(tmpdir(), 'embedding-release-'));
+const env = { GBRAIN_HOME: home, HOME: home, GBRAIN_AUDIT_DIR: home };
+const engines: Array<{ name: string; engine: BrainEngine; reset(): Promise<void> }> = [];
+let closePostgres: (() => Promise<void>) | undefined;
+let sent: string[] = [];
+
+async function configure(engine: BrainEngine): Promise<void> {
+  const dims = (await readContentChunksEmbeddingDim(engine)).dims!;
+  configureGateway({ embedding_model: MODEL, embedding_dimensions: dims, env: { ...process.env, OPENAI_API_KEY: 'sk-test-fake' } });
+  __setEmbedTransportForTests((async (input: { values: string[] }) => {
+    sent.push(...input.values);
+    return { embeddings: input.values.map(() => new Array(dims).fill(0.001)), usage: { tokens: input.values.length * 4 } };
+  }) as never);
+}
+
+beforeAll(async () => {
+  const lite = new PGLiteEngine();
+  await lite.connect({});
+  await lite.initSchema();
+  engines.push({ name: 'pglite', engine: lite, reset: () => resetPgliteState(lite) });
+  if (process.env.DATABASE_URL) {
+    const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL);
+    closePostgres = pg.close;
+    engines.push({ name: 'postgres', engine: pg.engine, reset: async () => {
+      await pg.engine.executeRaw('DELETE FROM pages');
+      await pg.engine.executeRaw("DELETE FROM sources WHERE id <> 'default'");
+      for (const key of ['spend.posture', 'sync.cost_gate_min_usd', 'pricing.overrides', 'content_sanity.bytes_block', 'pages.segmented_storage', RELEASED_USD_KEY, RELEASE_ASK_KEY]) await pg.engine.unsetConfig(key);
+    } });
+  }
+}, 180_000);
+
+afterAll(async () => {
+  __setEmbedTransportForTests(null);
+  resetGateway();
+  for (const { engine } of engines) await engine.disconnect().catch(() => {});
+  await closePostgres?.();
+  rmSync(home, { recursive: true, force: true });
+});
+
+beforeEach(() => { sent = []; });
+
+/** One case on each engine, from an empty brain. */
+function onEach(title: string, run: (engine: BrainEngine) => Promise<void>, timeout = 180_000): void {
+  test(title, () => withEnv(env, async () => {
+    for (const { engine, reset } of engines) {
+      await reset();
+      await configure(engine);
+      sent = [];
+      await run(engine);
+    }
+  }), timeout);
+}
+
+/** A page with `chunks` passages and no vector, as sync leaves it. */
+async function seed(engine: BrainEngine, slug: string, chunks: number, opts: { large?: boolean; frontmatter?: Record<string, unknown>; hold?: string; sourceId?: string } = {}): Promise<number> {
+  const sourceId = opts.sourceId ?? 'default';
+  await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [sourceId]);
+  await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: opts.large ? 'alice-example met acme-example. '.repeat(Math.ceil((PAGE_INLINE_MAX_BYTES + 4096) / 32)) : `Notes of ${slug}.`,
+    ...(opts.frontmatter && { frontmatter: opts.frontmatter }) }, { sourceId });
+  await installFixtureChunks(engine, slug, Array.from({ length: chunks }, (_, i) => ({ chunk_index: i, chunk_text: `${slug} passage ${i}`, chunk_source: 'compiled_truth' as const, token_count: 4 })), { sourceId });
+  const id = await pageId(engine, slug);
+  if (opts.hold) await holdPageEmbedding(engine, id, opts.hold);
+  return id;
+}
+
+async function pageId(engine: BrainEngine, slug: string): Promise<number> {
+  return Number((await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [slug]))[0]!.id);
+}
+
+/** Pages that still have a passage without a vector. */
+async function waiting(engine: BrainEngine): Promise<string[]> {
+  return (await engine.executeRaw<{ slug: string }>(`SELECT p.slug FROM pages p WHERE EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id AND cc.embedding IS NULL)
+    OR NOT EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id) ORDER BY p.slug`)).map(row => row.slug);
+}
+
+const stale = (engine: BrainEngine, opts: Record<string, unknown> = {}) => runEmbedCore(engine, { stale: true, quiet: true, ...opts });
+
+/** Makes one passage of these fixtures cost cents, so a few pages pass the amount GBrain spends without asking. */
+const costly = (engine: BrainEngine) => engine.setConfig('pricing.overrides', JSON.stringify({ [MODEL]: 100_000 }));
+
+describe('an ordinary stale run embeds what an older gbrain left waiting', () => {
+  onEach('old size marks and approval holds go, for an inline, a segmented and a chunkless page', async engine => {
+    await seed(engine, 'notes/plain', 2);
+    await seed(engine, 'chats/marked', 3, { large: true, frontmatter: MARK });
+    await seed(engine, 'chats/marked-and-held', 3, { large: true, frontmatter: MARK, hold: 'upgrade_backfill' });
+    await seed(engine, 'chats/held', 3, { large: true, hold: 'upgrade_backfill' });
+    await seed(engine, 'conversations/old', 2, { hold: 'archive_backfill', frontmatter: { transcript_archive: { embedding_hold: 'archive_backfill' } } });
+    const chunkless = await seed(engine, 'chats/chunkless', 1, { frontmatter: MARK });
+    await engine.executeRaw('DELETE FROM content_chunks WHERE page_id = $1', [chunkless]);
+    await engine.setConfig('pages.segmented_storage', 'on');
+    await engine.setConfig('content_sanity.bytes_block', '500000');
+    expect((await importFromContent(engine, 'chats/segmented', conversationPage(1_200_000, { seed: 7, needles: [] }), { noEmbed: true })).status).toBe('imported');
+    await engine.unsetConfig('content_sanity.bytes_block');
+    const before = await engine.executeRaw('SELECT slug, content_hash, updated_at, body_storage FROM pages ORDER BY slug');
+
+    expect((await stale(engine)).failures).toBe(0);
+    expect((await stale(engine)).failures).toBe(0);
+
+    expect(await waiting(engine)).toEqual([]);
+    expect(await engine.executeRaw('SELECT slug, content_hash, updated_at, body_storage FROM pages ORDER BY slug')).toEqual(before);
+    expect(await engine.executeRaw("SELECT slug FROM pages WHERE frontmatter ? 'embed_skip' OR frontmatter ? 'content_flag'")).toEqual([]);
+    expect(await engine.executeRaw("SELECT page_id FROM page_embedding_budget WHERE state <> 'open'")).toEqual([]);
+    const calls = sent.length;
+    await stale(engine);
+    expect(sent.length).toBe(calls);
+  });
+
+  onEach('the embed-backfill job does the same for its source, and only for it', async engine => {
+    await seed(engine, 'chats/here', 2, { hold: 'archive_backfill' });
+    await seed(engine, 'chats/there', 2, { hold: 'archive_backfill', sourceId: 'other' });
+    const result = await embedStaleForSource(engine, 'default', { releaseWaiting: true });
+    expect(result).toMatchObject({ embedded: 2, done: true });
+    expect(await waiting(engine)).toEqual(['chats/there']);
+  });
+
+  onEach('a day of a conversation opens two days after it was last written, whatever the amount', async engine => {
+    await engine.setConfig('sync.cost_gate_min_usd', '0');
+    const quiet = await seed(engine, 'conversations/quiet', 1, { hold: 'archive_open_day' });
+    await seed(engine, 'conversations/today', 1, { hold: 'archive_open_day' });
+    await engine.executeRaw("UPDATE page_embedding_budget SET updated_at = now() - interval '3 days' WHERE page_id = $1", [quiet]);
+    await stale(engine);
+    expect(await waiting(engine)).toEqual(['conversations/quiet', 'conversations/today']);
+    await engine.executeRaw("UPDATE pages SET updated_at = now() - interval '3 days' WHERE id = $1", [quiet]);
+    await stale(engine);
+    expect(await waiting(engine)).toEqual(['conversations/today']);
+  });
+
+  onEach('portions: the shortest pages first, and no second portion while the first still waits', async engine => {
+    await seed(engine, 'chats/a-long', RELEASE_PORTION_CHUNKS + 1, { hold: 'archive_backfill' });
+    await seed(engine, 'chats/b-short', 2, { hold: 'archive_backfill' });
+    await seed(engine, 'chats/c-short', 1, { hold: 'archive_backfill' });
+    const open = async () => (await engine.executeRaw<{ slug: string }>("SELECT p.slug FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id WHERE b.state = 'open' ORDER BY 1")).map(row => row.slug);
+    expect(await releaseWaitingEmbeddings(engine)).toMatchObject({ pages: 2, passages: 3 });
+    expect(await open()).toEqual(['chats/b-short', 'chats/c-short']);
+    expect(await releaseWaitingEmbeddings(engine)).toMatchObject({ pages: 0 });
+    await engine.executeRaw("UPDATE content_chunks SET embedding = (SELECT array_fill(0.1::real, ARRAY[vector_dims(d.v)])::vector FROM (SELECT array_fill(0.1::real, ARRAY[$1::int])::vector AS v) d) WHERE page_id IN (SELECT page_id FROM page_embedding_budget WHERE state = 'open')", [(await readContentChunksEmbeddingDim(engine)).dims]);
+    expect(await releaseWaitingEmbeddings(engine)).toMatchObject({ pages: 1, passages: RELEASE_PORTION_CHUNKS + 1 });
+  });
+
+  onEach('a page nobody could embed for a day no longer blocks the next portion', async engine => {
+    await seed(engine, 'chats/refused', RELEASE_PORTION_CHUNKS, { hold: 'archive_backfill' });
+    expect(await releaseWaitingEmbeddings(engine)).toMatchObject({ pages: 1 });
+    await seed(engine, 'chats/next', 1, { hold: 'archive_backfill' });
+    expect(await releaseWaitingEmbeddings(engine)).toMatchObject({ pages: 0 });
+    await engine.executeRaw("UPDATE page_embedding_budget SET updated_at = now() - interval '25 hours' WHERE state = 'open'");
+    expect(await releaseWaitingEmbeddings(engine)).toMatchObject({ pages: 1, passages: 1 });
+  });
+
+  onEach('a marked page opens also behind thousands of pages that wait for a yes', async engine => {
+    await costly(engine);
+    await engine.executeRaw("INSERT INTO pages (source_id, slug, type, title, compiled_truth) SELECT 'default', 'days/' || n, 'note', 'Day', 'A day.' FROM generate_series(1, 2001) n");
+    await engine.executeRaw("INSERT INTO page_embedding_budget (page_id, state, reason) SELECT id, 'held', 'archive_backfill' FROM pages");
+    await seed(engine, 'notes/marked', 3, { frontmatter: MARK });
+    expect(await releaseWaitingEmbeddings(engine)).toMatchObject({ pages: 1, passages: 3, marks: 1, ask: { pages: 2001 } });
+  });
+});
+
+describe('what the owner set stays', () => {
+  onEach('his own mark, a page over his limit, other holds and a page at its spend cap', async engine => {
+    await seed(engine, 'notes/owner-mark', 1, { frontmatter: { embed_skip: { reason: 'owner' } } });
+    await seed(engine, 'notes/owner-true', 1, { frontmatter: { embed_skip: true } });
+    await seed(engine, 'notes/owner-mark-held', 1, { frontmatter: { embed_skip: { reason: 'owner' } }, hold: 'archive_backfill' });
+    await seed(engine, 'notes/import', 1, { hold: 'call_import' });
+    await seed(engine, 'notes/paid-off', 1, { hold: 'paid_calls_off' });
+    await seed(engine, 'notes/junk', 1, { large: true, hold: 'sampled_markup_heavy' });
+    const capped = await seed(engine, 'notes/capped', 1, { large: true, frontmatter: MARK });
+    await engine.executeRaw("INSERT INTO page_embedding_budget (page_id, state, reason, spent_usd) VALUES ($1, 'capped', 'cap_reached', 2)", [capped]);
+    await seed(engine, 'notes/over-limit', 1, { large: true, frontmatter: MARK });
+    await engine.setConfig('content_sanity.bytes_block', '500000');
+    const all = await waiting(engine);
+    await stale(engine);
+    expect(await waiting(engine)).toEqual(all);
+    expect(sent).toEqual([]);
+
+    await engine.unsetConfig('content_sanity.bytes_block');
+    await stale(engine);
+    await stale(engine);
+    expect(await waiting(engine)).toEqual(all.filter(slug => slug !== 'notes/over-limit'));
+    expect(await engine.executeRaw("SELECT state, reason FROM page_embedding_budget WHERE page_id = $1", [capped])).toEqual([{ state: 'capped', reason: 'cap_reached' }]);
+  });
+
+  onEach('over MCP the question reaches an agent that writes for the owner, once, and nobody else', async engine => {
+    await engine.setConfig(RELEASE_ASK_KEY, JSON.stringify({ pages: 4, passages: 40, est_usd: 9, told: [] }));
+    const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+    await engine.executeRaw("INSERT INTO access_members (id) VALUES ('owner-example'), ('bob-example') ON CONFLICT DO NOTHING");
+    const agent = async (name: string, scopes: string[], member: string | null) => {
+      const minted = await mintLegacyToken(engine, { name, scopes, takesHolders: ['world'], sourceGrant: ['default'] });
+      if (member) await engine.executeRaw('UPDATE access_tokens SET member_id = $2 WHERE id = $1::uuid', [minted.id, member]);
+      return async () => {
+        const auth = await provider.verifyAccessToken(minted.token);
+        return JSON.stringify(await dispatchToolCall(engine, 'get_stats', {}, { remote: true, transport: 'http', sourceId: 'default', auth } as never)).includes('embedding_waits_for_approval');
+      };
+    };
+    const reader = await agent('reader-example', ['read'], null), writer = await agent('writer-example', ['read', 'write'], null);
+    const bob = await agent('bob-agent', ['read', 'write'], 'bob-example'), owner = await agent('owner-agent', ['read', 'write'], 'owner-example');
+    const told = async () => JSON.parse((await engine.getConfig(RELEASE_ASK_KEY))!).told.length;
+    try {
+      await setOwner(engine, 'owner-example');
+      expect([await reader(), await writer(), await bob()]).toEqual([false, false, false]);
+      expect(await told()).toBe(0);
+      expect([await owner(), await owner()]).toEqual([true, false]);
+      expect(await told()).toBe(1);
+      await engine.unsetConfig('access.owner_member');
+      await engine.executeRaw('DELETE FROM access_tokens');
+      await engine.executeRaw('DELETE FROM access_members');
+      const stranger = await agent('stranger-example', ['read'], null);
+      const other = await agent('other-example', ['read', 'write'], null);
+      expect([await stranger(), await other(), await other()]).toEqual([false, true, false]);
+      expect(await told()).toBe(2);
+    } finally {
+      await engine.unsetConfig('access.owner_member');
+      await engine.executeRaw('DELETE FROM access_tokens');
+      await engine.executeRaw('DELETE FROM access_members');
+    }
+  });
+
+  onEach('over the amount nothing opens, the agent is asked once, and tokenmax opens it', async engine => {
+    await costly(engine);
+    for (let i = 0; i < 4; i++) await seed(engine, `chats/held-${i}`, 10, { hold: 'archive_backfill' });
+    await stale(engine);
+    expect((await waiting(engine)).length).toBe(4);
+    expect(sent).toEqual([]);
+
+    const hour = 3_600_000, notice = await takeReleaseAskNotice(engine, 'agent-a', Date.now() + hour);
+    expect(notice).toMatchObject({ code: 'embedding_waits_for_approval', kind: 'ask', fix: { argv: ['gbrain', 'embed', '--held', '--dry-run'], ask_user: true } });
+    expect(notice!.why).toContain('4 saved page(s) with 40 passages');
+    await stale(engine);
+    expect(await takeReleaseAskNotice(engine, 'agent-a', Date.now() + 2 * hour)).toBeNull();
+    expect(await takeReleaseAskNotice(engine, 'agent-b', Date.now() + 3 * hour)).not.toBeNull();
+
+    await engine.setConfig('spend.posture', 'tokenmax');
+    await stale(engine);
+    expect(await waiting(engine)).toEqual([]);
+    expect(await engine.getConfig(RELEASE_ASK_KEY)).toBeNull();
+    expect(await takeReleaseAskNotice(engine, 'agent-c', Date.now() + 4 * hour)).toBeNull();
+  });
+
+  onEach('small amounts one after another stop at the same total, and an amount the owner set replaces it', async engine => {
+    await costly(engine);
+    let embedded = 0;
+    for (let i = 0; i < 8; i++) {
+      await seed(engine, `chats/slice-${i}`, 3, { hold: 'archive_backfill' });
+      await stale(engine);
+      embedded = i + 1 - (await waiting(engine)).length;
+    }
+    expect(embedded).toBeGreaterThan(0);
+    expect(embedded).toBeLessThan(8);
+    const spent = Number(await engine.getConfig(RELEASED_USD_KEY));
+    expect(spent).toBeGreaterThan(0);
+    expect(spent).toBeLessThanOrEqual(5);
+
+    await engine.setConfig('sync.cost_gate_min_usd', 'off');
+    await stale(engine);
+    expect(await waiting(engine)).toEqual([]);
+    await engine.setConfig('sync.cost_gate_min_usd', '0');
+    await engine.unsetConfig('pricing.overrides');
+    await seed(engine, 'chats/always-ask', 1, { hold: 'archive_backfill' });
+    await stale(engine);
+    expect(await waiting(engine)).toEqual(['chats/always-ask']);
+  });
+
+  onEach('a dry run changes nothing, and a run with an agreed price opens for the next run', async engine => {
+    await seed(engine, 'chats/held', 2, { hold: 'archive_backfill' });
+    await seed(engine, 'chats/marked', 2, { frontmatter: MARK });
+    const state = () => engine.executeRaw('SELECT p.slug, p.frontmatter, b.state FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id ORDER BY 1');
+    const before = await state();
+    await stale(engine, { dryRun: true });
+    expect(await state()).toEqual(before);
+    await stale(engine, { waiting: 'next_run' });
+    expect(sent).toEqual([]);
+    expect((await waiting(engine)).length).toBe(2);
+    await stale(engine);
+    expect(await waiting(engine)).toEqual([]);
+  });
+});
+
+describe('a brain that writes files', () => {
+  const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const arms = process.env.DATABASE_URL ? [undefined, process.env.DATABASE_URL] : [undefined];
+  for (const databaseUrl of arms) {
+    test(`the mark goes without touching a file or Git, also beside an edit nobody imported yet (${databaseUrl ? 'postgres' : 'pglite'})`, () => managedBrain(async ({ engine, root }) => {
+      await configure(engine);
+      const sync = () => performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true } as never);
+      await sync();
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || $1::text::jsonb`, [JSON.stringify(MARK)]);
+      await engine.executeRaw('UPDATE pages SET text_projection_revision = knowledge_revision');
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      appendFileSync(join(root, 'chats', 'edited.md'), '\nA local edit.\n');
+      const files = () => ['edited', 'marked-in-file', 'quiet'].map(name => readFileSync(join(root, 'chats', `${name}.md`), 'utf8'));
+      const before = { files: files(), head: git(root, 'rev-parse', 'HEAD'), status: git(root, 'status', '--porcelain') };
+
+      await stale(engine);
+      expect(await waiting(engine)).toEqual([]);
+      expect({ files: files(), head: git(root, 'rev-parse', 'HEAD'), status: git(root, 'status', '--porcelain') }).toEqual(before);
+
+      await sync();
+      expect(await engine.executeRaw("SELECT slug FROM pages WHERE frontmatter ? 'embed_skip'")).toEqual([]);
+      expect(await engine.executeRaw("SELECT page_id FROM page_embedding_budget WHERE state <> 'open'")).toEqual([]);
+      expect(files()).toEqual(before.files);
+      await stale(engine);
+      expect(await waiting(engine)).toEqual([]);
+    }, { ...(databaseUrl && { databaseUrl }), setup: ({ root }) => {
+      git(root, 'init', '-q');
+      mkdirSync(join(root, 'chats'));
+      for (const name of ['edited', 'marked-in-file', 'quiet']) writeFileSync(join(root, 'chats', `${name}.md`), `---\ntype: note\ntitle: Long chat\n${name === 'marked-in-file' ? 'embed_skip:\n  reason: oversized\n  bytes: 1500000\n' : ''}---\n\nalice-example met acme-example about ${name}.\n`);
+      git(root, 'add', '-A');
+      git(root, '-c', 'user.name=E', '-c', 'user.email=e@e.invalid', 'commit', '-qm', 'seed');
+    } }), 240_000);
+  }
+});

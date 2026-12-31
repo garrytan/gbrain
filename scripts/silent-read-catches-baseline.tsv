@@ -93,7 +93,7 @@ src/commands/doctor/checks/chat-fallback.ts#userCapKeys	catch_empty	1
 src/commands/doctor/checks/connectors.ts#connectorsHealthCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/connectors.ts#connectorsHealthCheck	catch_empty	1
 src/commands/doctor/checks/consolidation-cycle.ts#checkSyncConsolidation	capability_refusal_swallowed	1
-src/commands/doctor/checks/content-quality.ts#runContentSanity	capability_refusal_swallowed	4
+src/commands/doctor/checks/content-quality.ts#runContentSanity	capability_refusal_swallowed	3
 src/commands/doctor/checks/content-quality.ts#runFrontmatter>dbPageCountForSource	capability_refusal_swallowed	1
 src/commands/doctor/checks/content-quality.ts#runFrontmatter>dbPageCountForSource	catch_empty	1
 src/commands/doctor/checks/content-quality.ts#runQuarantine	capability_refusal_swallowed	2

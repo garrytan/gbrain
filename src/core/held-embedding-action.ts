@@ -75,7 +75,7 @@ const previewArgv = (sourceId: string) => ['gbrain', 'embed', '--held', '--dry-r
  * The approve Action for one source (or one page of it, `slug`): run
  * `gbrain embed --held --source S --max-usd N`, preview and verify with the
  * same source-scoped dry run (held 0 for that source once it ran). Always
- * `ask_user`: the hold is the user's consent gate (no automatic release).
+ * `ask_user`: this command spends more than ordinary runs do unasked (embedding-release.ts opens the small amounts).
  */
 export function heldApproveAction(target: HeldTarget, free: boolean): Action {
   const n = target.max_usd.toFixed(2);

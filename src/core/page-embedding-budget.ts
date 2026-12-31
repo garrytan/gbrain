@@ -21,8 +21,9 @@
  *
  * States: `open`; `capped` once the cap stopped a run with stale chunks left
  * (the page stays keyword-searchable and partially embedded); `held` while a
- * page waits for the user's approval (the oversized-page upgrade backfill, or
- * a sampled junk hit). Held and capped pages leave the stale-chunk queue
+ * page waits for the user's approval (a sampled junk hit, an imported call, the
+ * conversation archive, an older gbrain's oversized-page upgrade; the last two
+ * open by themselves where embedding-release.ts allows it). Held and capped pages leave the stale-chunk queue
  * (engine-sql/chunks.ts staleChunkWhere) so the sweep never retries them; an explicit
  * approval (`gbrain embed --held --source S --max-usd N`, or `--slugs <slug>
  * --source S --max-usd N`) passes `approvedCapUsd`, lifts the hold and raises the
