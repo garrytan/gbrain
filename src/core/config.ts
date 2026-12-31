@@ -1450,6 +1450,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.vector_legacy_guard',
   'search.hnsw_iterative_scan',
   'search.vector_halfvec_index',
+  'search.vector_bits_index', // the small sign-bit index of a large Postgres brain (search/vector-bits-index.ts)
   'search.cjk_keyword_deadline_ms',
   'search.keyword_statement_timeout_ms',
   'search.keyword_timeout_negative_cache_seconds', // #6495: the longest skip in seconds, default 600, 0 = off; #7082: a serve's background re-run ends it sooner (postgres-engine/keyword-timeout-cache.ts)
