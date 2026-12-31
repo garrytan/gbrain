@@ -31,7 +31,7 @@ import { parseGoogleSourceConfig } from '../core/google/source-config.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
 import { sha256 } from '../core/persistence/digest.ts';
 import { spawn, spawnSync } from '../core/spawn.ts';
-import { broughtByGoogle, linkedGoogle } from '../core/rust-next/google-settings.ts';
+import { broughtByGoogle, configThere, lacksHere, linkedGoogle, refusedHere } from '../core/rust-next/google-settings.ts';
 import { isRustNext } from '../core/rust-next/kind.ts';
 import { givenSettings, readSetting, SEARCH_SETTINGS, withSettings } from '../core/rust-next/search-settings.ts';
 import { BringOver } from './engine-bring-over.ts';
@@ -123,8 +123,8 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
 
   const engine = await (deps.open ?? openBrain)(config);
   try {
-    const google = (await engine.executeRaw<{ id: string }>("SELECT id FROM sources WHERE config->>'kind' = 'google' AND archived IS NOT TRUE ORDER BY id")).map(r => r.id);
-    if (google.length) next.moved_from!.google = google;
+    const google = (await engine.executeRaw<{ id: string; config: unknown }>("SELECT id, config FROM sources WHERE config->>'kind' = 'google' AND archived IS NOT TRUE ORDER BY id"));
+    if (google.length) next.moved_from!.google = google.map(g => g.id);
     let closed = await readClosed(engine);
     if (closed && closed.to !== dir) throw opError('config_error', `A move of this brain to ${closed.to} was begun before.`, `Go on with gbrain engine move --to ${closed.to}, or open the brain again with gbrain engine back.`);
     if (closed?.state === 'returning') throw opError('config_error', 'This brain is on its way back from the Rust engine.', 'Run gbrain engine back again first.');
@@ -137,7 +137,7 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
       // One that was closed when the command was stopped has another copy to wait for.
       if (closed) await openAgain(engine);
       const rounds = new BringOver(engine, bin, dir, leaveOut, different, say, limitedAsPrivate);
-      const about = { moved_to: dir, ...(limited ? { limited } : {}), ...(google.length ? { google_sources: google } : {}) };
+      const about = { moved_to: dir, ...(limited ? { limited } : {}), ...(google.length ? { google_sources: google.map(g => g.id) } : {}) };
       say(`Copying the brain.${config.engine === 'postgres' ? ' Everybody can go on saving.' : ''}`);
       const other = await rounds.open();
       if (other) {
@@ -167,7 +167,10 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
     if (json) return 0;
     out(ABOUT);
     out('Restart every gbrain serve and every agent that has this brain open. Until then they read the old one, and it tells them why it saves nothing.');
-    for (const id of google) out(`${id} gets no new mail, contacts or events until you run gbrain sources add ${id} --kind google. It goes on where the old brain stopped.`);
+    for (const { id, config: there } of google) {
+      const lacks = lacksHere(parseGoogleSourceConfig(configThere(there), ''));
+      out(lacks ? `${id}: ${refusedHere(id, lacks)}.` : `${id} gets no new mail, contacts or events until you run gbrain sources add ${id} --kind google. It goes on where the old brain stopped.`);
+    }
     out('New chats are saved once you run gbrain transcripts archive on.');
     return 0;
   } finally {
