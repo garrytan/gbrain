@@ -4,6 +4,7 @@
  */
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
+import { runCommandWithTimeout, startedHere } from './openclaw-command-runner.mjs';
 
 let input = '';
 for await (const chunk of process.stdin) input += chunk;
@@ -24,7 +25,7 @@ plugin.register({
   config,
   pluginConfig,
   logger: { info: log('info'), warn: log('warn'), error: log('error') },
-  runtime: { agent: { session: { getSessionEntryAsync: ({ sessionKey }) => new Promise((resolve) => realSetTimeout(() => resolve(sessions[sessionKey]), sessionDelay)) } } },
+  runtime: { system: { runCommandWithTimeout }, agent: { session: { getSessionEntryAsync: ({ sessionKey }) => new Promise((resolve) => realSetTimeout(() => resolve(sessions[sessionKey]), sessionDelay)) } } },
   registerTool: (tool, options) => tools.set(options.name, { tool, options }),
   registerService: (value) => { service = value; },
 });
@@ -50,6 +51,6 @@ const results = [];
 for (const value of steps) results.push(await step(value) ?? null);
 await service?.stop();
 process.stdout.write(JSON.stringify({
-  results, logs, failures, service: service !== undefined, tools: [...tools.keys()],
+  results, logs, failures, startedHere, service: service !== undefined, tools: [...tools.keys()],
   guidance: [...tools.values()].map((t) => t.options.promptGuidance).filter(Boolean),
 }));
