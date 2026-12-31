@@ -116,12 +116,15 @@ for (const backend of testBackends()) describe(`link and company sweeps (${backe
     const slugs = [...Array.from({ length: 250 }, (_, i) => `co/${i * 7}`), 'nope', 'co/7'];
     const sent: Statement[] = [];
     const watched = new Proxy(engine, { get: (target, key) => key === 'executeRaw' ? (sql: string, params: unknown[]) => { sent.push([sql, params]); return target.executeRaw(sql, params); } : Reflect.get(target, key, target) });
-    const found = await lookupRefsForSlugs(engine, slugs);
+    const found = await lookupRefsForSlugs(watched, slugs);
     const before = await engine.executeRaw<{ slug: string; source_id: string }>('SELECT slug,source_id FROM pages WHERE deleted_at IS NULL AND slug=ANY($1::text[]) ORDER BY 1,2', [slugs]);
     expect([...found.slugToSources].flatMap(([slug, sources]) => [...new Set(sources)].map(source_id => ({ slug, source_id }))).sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : a.source_id < b.source_id ? -1 : 1)).toEqual(before);
     expect(found.allSlugs).toEqual(new Set(before.map(row => row.slug)));
-    // A short list: on a brain this small PostgreSQL 16 rightly reads the whole table for 200 slugs.
-    await lookupRefsForSlugs(watched, slugs.slice(0, 40));
-    expect(await rowsRead(sent)).toBeLessThan(PAGES / 4);
+    // PostgreSQL 16 rightly reads this small table whole for 200 slugs, so the test asks for the index and how it is used.
+    const plan = await engine.transaction(async tx => {
+      for (const way of ['seqscan', 'bitmapscan']) await tx.executeRaw(`SET LOCAL enable_${way}=off`);
+      return JSON.stringify(await tx.executeRaw(`EXPLAIN (FORMAT JSON) ${sent[0]![0]}`, sent[0]![1]));
+    });
+    expect(plan).toMatch(/Index Cond[^}]*source_id = ANY[^}]*slug = ANY/);
   });
 });
