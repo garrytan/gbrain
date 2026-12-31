@@ -19,7 +19,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
-interface State { lastFullCycleAt: number; freshnessHeads: Map<string, string>; healthRead?: TickHealthRead }
+interface State { lastFullCycleAt: number; freshnessHeads: Map<string, string>; healthRead?: TickHealthRead; healthReadLeft?: boolean }
 const newState = (lastFullCycleAt = Date.now()): State => ({ lastFullCycleAt, freshnessHeads: new Map() });
 
 for (const kind of testBackends()) {
@@ -103,6 +103,16 @@ for (const kind of testBackends()) {
       const second = await tick(state, start + 300_000);
       expect(reads).toBe(1);
       expect(second.jobs).toContain('extract');
+    }, 120_000);
+
+    test('at an interval of an hour the full cycle is due on every tick, and every second one still reads', async () => {
+      const state = newState(0);
+      const start = Date.now();
+      for (let round = 0; round < 4; round++) {
+        state.lastFullCycleAt = 0;
+        await tick(state, start + round * 3_600_000);
+        expect(reads).toBe(Math.floor((round + 1) / 2));
+      }
     }, 120_000);
   });
 }

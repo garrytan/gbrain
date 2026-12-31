@@ -894,7 +894,8 @@ export async function submitAutoDrains(
  * The remediation plan autopilot routes on (brain score + doctor/onboard recommendations); score null when health is
  * degraded or not read yet. Between two health reads (autopilot-health.ts) the tick routes on the last read's score and
  * plan size, with no steps: that read's tick submitted them. A tick whose full cycle is due runs it whatever the score,
- * so it leaves the read, and the steps it would find, to the next one.
+ * so it leaves the read, and the steps it would find, to the next one; never twice in a row, because at a long interval
+ * the full cycle is due on every tick.
  */
 async function computeAutopilotPlan(engine: BrainEngine, state: AutopilotDaemonState, { repoPath, jsonMode, fullCycleDue, now }: {
   repoPath: string; jsonMode: boolean; fullCycleDue: boolean; now?: () => number;
@@ -902,7 +903,8 @@ async function computeAutopilotPlan(engine: BrainEngine, state: AutopilotDaemonS
   const last = (read?: TickHealthRead) => ({
     health: read?.health ?? null, score: read?.health?.brain_score ?? null, plan: [], planLength: read?.planLength ?? 0, estTotal: read?.estTotal ?? 0,
   });
-  if (fullCycleDue) return last(state.healthRead);
+  if (fullCycleDue && !state.healthReadLeft) { state.healthReadLeft = true; return last(state.healthRead); }
+  state.healthReadLeft = false;
   const { read, fresh } = await pacedTickHealth(engine, state, jsonMode, now);
   const { health } = read;
   if (!health || !fresh) return last(read);
