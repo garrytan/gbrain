@@ -47,7 +47,7 @@ import { checkError, doctorVerify, infoCheck } from '../check-fix.ts';
 import { entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { VERSION } from '../../../version.ts';
 import { shellQuote } from '../../../core/shell-quote.ts';
-import { TURN_HOOK_NATIVE_INSPECT, hookLauncherProblem, inspectTurnHook, turnHookFix, type HookLauncherProblem, type TurnHookState } from '../../../core/setup/turn-hook-check.ts';
+import { TURN_HOOK_NATIVE_INSPECT, hookLauncherProblem, inspectTurnHook, promptHookWithoutStart, turnHookFix, type HookLauncherProblem, type TurnHookState } from '../../../core/setup/turn-hook-check.ts';
 import { localSetupRecords } from '../../../core/setup/local-receipts.ts';
 import { launcherLaneFindings, setupRerunArgv } from '../../../core/setup/launcher-lanes.ts';
 import { readSetupReceipt } from '../../../core/setup/claude-code.ts';
@@ -605,6 +605,37 @@ export function withTurnHooks(check: Check, views: InstructionBlockView[], hooks
   return { name: NAME, status: 'warn', message, details: { ...details, code: 'turn_hook_not_loaded', turn_hook_reason: bad.state }, fix };
 }
 
+const LOCAL_HOSTS = /^(localhost|127(?:\.\d+){3}|\[::1\])$/;
+
+/**
+ * Claude Code has gbrain's prompt hook but no start hook, on a machine that holds the brain itself: a warn (code
+ * start_hook_missing) naming the command that wires it. That is what `--instructions-only` leaves, which setup itself
+ * offers beside an MCP entry it did not write. A connection to another host only gets a note, because this machine's
+ * hooks read this machine's brain; an install set up with --no-hooks gets nothing.
+ */
+export function withStartHook(check: Check, regs: HarnessRegistration[], hook: TurnHookState | null): Check {
+  if (!hook) return check;
+  const cfg = tryLoadConfig();
+  if (!cfg || cfg.remote_mcp) return check;
+  // silent-read-ok: an unreadable receipt only means the plain setup command is named
+  const receipt = localSetupRecords().filter((r) => r.harness === 'claude-code' && r.status === 'installed').map((r) => { try { return readSetupReceipt(r.path).setup; } catch { return null; } }).find((r) => r);
+  if (receipt?.consent.wiring_scope.value.hooks === 'none') return check;
+  const reg = regs.find((r) => r.harness === 'claude-code');
+  // silent-read-ok: an address that does not parse is not this machine
+  const host = reg?.url ? (() => { try { return new URL(reg.url).hostname; } catch { return ''; } })() : null;
+  const here = host === null || LOCAL_HOSTS.test(host);
+  const details = { ...(check.details ?? {}), start_hook: { state: 'missing', prompt_hook: hook.source ?? hook.detail } };
+  const found = `Start hook: Claude Code has gbrain's prompt hook (${hook.source ?? hook.detail}) but no SessionStart hook, so sessions start without GBrain's first help`;
+  if (!here) return { ...check, message: `${check.message} ${found}; its gbrain server is on ${host}, and hooks read only the brain of this machine.`, details };
+  const argv = reg?.kind === 'http' ? ['gbrain', 'bootstrap', 'harness', '--harness', 'claude-code', '--no-capture', ...(new URL(reg.url!).port ? ['--port', new URL(reg.url!).port] : [])] : receipt ? setupRerunArgv('claude-code', receipt) : ['gbrain', 'setup', 'claude-code'];
+  // Setup takes over a plain hand-written entry; one it cannot take over it refuses, and then it offers only the prompt rule again.
+  const refused = reg?.kind === 'stdio' && !receipt ? " If setup refuses because it did not write the 'gbrain' entry, remove that entry first: claude mcp remove gbrain." : '';
+  const message = `${check.message} ${found}. To add it, run ${argv.join(' ')}.${refused}`;
+  if (check.status !== 'ok') return { ...check, message, details };
+  return { name: NAME, status: 'warn', message, details: { ...details, code: 'start_hook_missing' },
+    fix: { argv, consent: ['persistent_install'], actor: 'agent', requires_exclusive: false, verify: doctorVerify(NAME), why: `Wires gbrain's SessionStart and prompt hooks in Claude Code; the prompt rule alone never reads the brain.${refused}` } };
+}
+
 /**
  * The first setup or turn-rule hook that would let a session directory's
  * bunfig.toml or .env load (#8424): Claude Code user scope, every project a
@@ -723,7 +754,8 @@ export async function harnessWiringCheck(opts: { smoke: boolean; skillResolver?:
   const regs = readHarnessRegistrations();
   const { skillsIndexViews } = await import('../../../core/setup/skills-block.ts');
   const views = instructionBlockViews(regs);
-  const check = withVoiceHintBlocks(withSkillsIndex(withHookLaunchers(withSurfaceNote(withTurnHooks(withInstructionBlocks(await registrationCheck(opts, regs), views), views, turnHookViews(views)), regs), hookLauncherProblems(views)), skillsIndexViews()), voiceHintViews());
+  const wired = withHookLaunchers(withSurfaceNote(withTurnHooks(withInstructionBlocks(await registrationCheck(opts, regs), views), views, turnHookViews(views)), regs), hookLauncherProblems(views));
+  const check = withVoiceHintBlocks(withSkillsIndex(withStartHook(wired, regs, promptHookWithoutStart(bootstrapReceipt()?.workspace_dir)), skillsIndexViews()), voiceHintViews());
   if (!opts.skillResolver) return check;
   const { describeSkillResolver } = await import('./skill-resolver.ts');
   return { ...check, message: `${check.message} ${describeSkillResolver(opts.skillResolver)}`, details: { ...(check.details ?? {}), skill_resolver: opts.skillResolver } };

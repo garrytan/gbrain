@@ -566,12 +566,14 @@ export async function bootstrapDoctorChecks(engine: BrainEngine | null, entryDea
   }
 
   // 1. Hook heartbeat failure rate [B3 read side]. Hard errors only —
-  // degraded entries are DESIGNED fallbacks (pull-mode, no serve).
+  // a degraded entry is a DESIGNED fallback, but hook after hook that finds
+  // no serve is a wiring fault (hooks-reach-serve.ts).
   let hooksSeen = false;
   try {
-    const { readHeartbeatTail, HEARTBEAT_FAILURE_WINDOW, HEARTBEAT_FAILURE_RATE_THRESHOLD } =
+    const { readHeartbeatTail, HEARTBEAT_MAX_LINES, HEARTBEAT_FAILURE_WINDOW, HEARTBEAT_FAILURE_RATE_THRESHOLD } =
       await import('../hook.ts');
-    const tail = await readHeartbeatTail(HEARTBEAT_FAILURE_WINDOW);
+    const log = await readHeartbeatTail(HEARTBEAT_MAX_LINES);
+    const tail = log.slice(-HEARTBEAT_FAILURE_WINDOW);
     if (tail.length > 0) {
       hooksSeen = true;
       const failures = tail.filter((e) => e.outcome === 'error').length;
@@ -600,10 +602,13 @@ export async function bootstrapDoctorChecks(engine: BrainEngine | null, entryDea
           const [topReason, topN] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]!;
           topClause = `; ${degradedReasons.length}/${tail.length} degraded (top: ${topReason} x${topN})`;
         }
+        const { hooksReachServeFinding } = await import('./hooks-reach-serve.ts');
         checks.push({
           name: 'bootstrap_hooks_heartbeat',
-          status: 'ok',
-          message: `hook heartbeat healthy (${failures}/${tail.length} hard failures in the trailing window${topClause})`,
+          ...(await hooksReachServeFinding(log) ?? {
+            status: 'ok' as const,
+            message: `hook heartbeat healthy (${failures}/${tail.length} hard failures in the trailing window${topClause})`,
+          }),
         });
       }
     }

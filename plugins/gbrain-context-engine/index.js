@@ -29027,6 +29027,7 @@ async function writeHeartbeat2(entry, opts) {
       ...entry.shed_items !== undefined ? { shed_items: entry.shed_items } : {},
       ...entry.brief_shed !== undefined ? { brief_shed: entry.brief_shed } : {},
       ...entry.core_omitted !== undefined ? { core_omitted: entry.core_omitted } : {},
+      ...entry.no_serve !== undefined ? { no_serve: entry.no_serve } : {},
       ...(entry.hint ?? seatReasonHint(entry.reason)) !== undefined ? { hint: entry.hint ?? seatReasonHint(entry.reason) } : {}
     });
     appendFileSync3(p, line + `
