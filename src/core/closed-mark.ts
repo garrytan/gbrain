@@ -60,7 +60,8 @@ export interface StoredReference {
 function unreadClosedSql(r: StoredReference, privateSources: readonly string[]): string {
   const beside = besideSql(r.context);
   const tells = (row: string) => `(${r.named} OR ${overlapsSql(rowTextSql(row), beside)})`;
-  return `(EXISTS (SELECT 1 FROM pages cp WHERE cp.id = ${r.page} AND ${r.unread('cp')}
+  // On a brain that began with marks no page is looked up.
+  return `(${r.before ? '' : `${MARKED_SINCE_SQL} IS NOT NULL AND `}EXISTS (SELECT 1 FROM pages cp WHERE cp.id = ${r.page} AND ${r.unread('cp')}
     AND (EXISTS (SELECT 1 FROM facts cf WHERE cf.source_id = cp.source_id AND cf.source_markdown_slug = cp.slug AND ${closedFactSql(privateSources)} AND ${tells('cf.fact')})
       OR EXISTS (SELECT 1 FROM takes ct WHERE ct.page_id = cp.id AND ${CLOSED_TAKE_SQL} AND ${tells('ct.claim')})))${r.before ? ` OR ${r.before(privateSources)}` : ''})`;
 }
