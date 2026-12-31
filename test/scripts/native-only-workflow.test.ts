@@ -44,7 +44,7 @@ describe('native-only CI remains separate from full validation', () => {
     expect(workflow.on.workflow_dispatch.inputs.native_only).toMatchObject({ type: 'boolean', default: false });
     expect(workflow.jobs['native-locks'].uses).toBe('./.github/workflows/native-locks.yml');
     expect(workflow.jobs.changes.if).toBeUndefined();
-    expect(workflow.jobs['native-locks'].needs).toEqual(['changes', 'dynamic-ci', 'macos-scope']);
+    expect(workflow.jobs['native-locks'].needs).toEqual(['changes', 'dynamic-ci', 'macos-scope', 'fast-pass-gate']);
     // macos-scope decides the darwin cells of every dispatch that runs native-locks, native_only included.
     for (const flag of [undefined, false, true]) expect(Boolean(evaluate(workflow.jobs['macos-scope'].if!, 'workflow_dispatch', flag)), `macos-scope/${flag}`).toBe(true);
     for (const event of ['push', 'pull_request']) expect(Boolean(evaluate(workflow.jobs['macos-scope'].if!, event)), `macos-scope/${event}`).toBe(false);
