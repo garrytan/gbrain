@@ -2,7 +2,7 @@
 
 ### Changed
 - While `gbrain serve` answers a request, a sync running in it works in short stretches with rests in between. With 350,000 files, a search beside a sync took about 10% longer on average than one alone. Before, it took 43% to 119% longer, and single searches waited up to two seconds. The sync itself takes longer while searches run, and works at full speed again as soon as none do.
-- Reading the links of changed and older pages after a sync gives way to searches too. It no longer loads the text of every page a link points to, only its title and properties. The links it finds are the same.
+- Reading the links of changed and older pages after a sync gives way to searches too. It no longer loads the text of every page a link points to, only its title and properties. The links it finds are the same. During a small sync and the link reading after it, the slowest search took under half a second instead of 1.5 to 1.8 seconds.
 
 ### Fixed
 - A sync remembers which files it has already compared with Git. It kept at most 100,000 of them, so in a larger source it read and hashed the rest again in every round. It now keeps up to 600,000. With 150,000 such files and a cold disk, the first read took 11 seconds instead of 62.
