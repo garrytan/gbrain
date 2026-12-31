@@ -343,6 +343,15 @@ export async function readExtractionStates(query: ReadQuery, ids: number[], scop
   return new Map(rows.map(row => [Number(row.id), { unverified: row.unverified === true, status: row.status }]));
 }
 
+/**
+ * The pages at the refs in $1 (slugs) and $2 (source ids), each looked up once by its unique key. OFFSET 0 keeps the
+ * read filter out of the lookup: a long `source_id = ANY(...)` beside `slug = u.slug` made Postgres take the trigram
+ * index on slug instead, about 17 ms a page (#15024).
+ */
+const PAGES_AT_REFS_SQL = `unnest($1::text[], $2::text[]) AS u(slug, source_id)
+    CROSS JOIN LATERAL (SELECT id FROM pages WHERE source_id = u.source_id AND slug = u.slug OFFSET 0) k
+    JOIN pages p ON p.id = k.id`;
+
 export async function readEffectiveDates(query: ReadQuery, refs: PageRef[], scope?: PageReadScope & { afterDate?: string; afterDateInclusive?: boolean }): Promise<Map<string, Date>> {
   if (!refs.length) return new Map();
   const params: unknown[] = [refs.map(r => r.slug), refs.map(r => r.source_id)];
@@ -353,8 +362,7 @@ export async function readEffectiveDates(query: ReadQuery, refs: PageRef[], scop
   }
   const rows = await query<{ slug: string; source_id: string; ts: string | Date }>(`
     SELECT p.slug, p.source_id, COALESCE(p.effective_date, p.updated_at, p.created_at) AS ts
-    FROM pages p JOIN unnest($1::text[], $2::text[]) AS u(slug, source_id)
-      ON p.slug = u.slug AND p.source_id = u.source_id WHERE ${filter}`, params);
+    FROM ${PAGES_AT_REFS_SQL} WHERE ${filter}`, params);
   return new Map(rows.map(row => [`${row.source_id}::${row.slug}`, row.ts instanceof Date ? row.ts : new Date(row.ts)]));
 }
 
@@ -380,11 +388,9 @@ export async function readSalienceScores(query: ReadQuery, refs: PageRef[], scop
   }
   const rows = await query<{ slug: string; source_id: string; score: number }>(`
     SELECT p.slug, p.source_id,
-      (${omitEmotionalWeight ? '0' : `CASE WHEN ${pageHasMarkedTakeSql('p')} THEN 0 ELSE COALESCE(p.emotional_weight, 0) * 5 END`} + ln(1 + COUNT(DISTINCT t.id))) AS score
-    FROM pages p JOIN unnest($1::text[], $2::text[]) AS u(slug, source_id)
-      ON p.slug = u.slug AND p.source_id = u.source_id
-    LEFT JOIN takes t ON t.page_id = p.id AND ${takeActive} AND ${rederiveHiddenSql('takes', 't')} ${holder} ${takeCutoff}
-    WHERE ${filter} GROUP BY p.id`, params);
+      (${omitEmotionalWeight ? '0' : `CASE WHEN ${pageHasMarkedTakeSql('p')} THEN 0 ELSE COALESCE(p.emotional_weight, 0) * 5 END`}
+        + ln(1 + (SELECT COUNT(*) FROM takes t WHERE t.page_id = p.id AND ${takeActive} AND ${rederiveHiddenSql('takes', 't')} ${holder} ${takeCutoff}))) AS score
+    FROM ${PAGES_AT_REFS_SQL} WHERE ${filter}`, params);
   return new Map(rows.map(row => [`${row.source_id}::${row.slug}`, Number(row.score)]));
 }
 
