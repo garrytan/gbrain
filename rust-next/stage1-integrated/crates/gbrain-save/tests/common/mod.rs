@@ -106,6 +106,12 @@ impl Test {
             .unwrap(),
         );
     }
+    /// The brain starts again with one checkout gone.
+    pub fn without(&mut self, source: &str) {
+        self.brain = None;
+        std::fs::rename(self.repo(source), self.dir.0.join("aside")).unwrap();
+        self.open();
+    }
     /// The store is lost, and made again from the repositories and the file beside it.
     pub fn rebuilt(&mut self) {
         self.brain = None;
