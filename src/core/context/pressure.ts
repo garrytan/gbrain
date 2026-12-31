@@ -22,8 +22,9 @@ export const PRESSURE_CONFIG_KEYS = {
 export const PRESSURE_DEFAULT_WARN_RATIO = 0.8;
 export const PRESSURE_DEFAULT_WINDOW = 200_000;
 export const PRESSURE_LARGE_WINDOW = 1_000_000;
-/** Tail read budget for the transcript scan (the newest assistant usage is near the end). */
-const TRANSCRIPT_TAIL_BYTES = 256 * 1024;
+/** The transcript is read backwards in pieces: the first is this big, each next one twice the last, up to the maximum. */
+const TRANSCRIPT_PIECE_BYTES = 256 * 1024;
+const TRANSCRIPT_PIECE_MAX_BYTES = 16 * 1024 * 1024;
 
 /** Serve-sourced gate carried on the turn_context / context_pack response. */
 export interface PressureGate {
@@ -79,23 +80,26 @@ export interface TranscriptPressure {
   usedTokens: number;
   /** Model id of that turn, when recorded. */
   model: string | null;
-  /** uuid of the newest compact boundary inside the scanned tail, if any. */
+  /** uuid of the newest compact boundary, or null when the session was never compacted. */
   boundary: string | null;
 }
 
 /** Parses the newest usage and compact boundary from Claude Code JSONL text (oldest → newest lines). */
 export function scanTranscriptPressure(text: string): TranscriptPressure | null {
-  const lines = text.split('\n');
+  return measureNewestFirst(text.split('\n').reverse());
+}
+
+/** Stops at the newest compact boundary. Only a line that can hold a usage or a boundary is parsed. */
+function measureNewestFirst(lines: Iterable<string | Buffer>): TranscriptPressure | null {
   let usage: { used: number; model: string | null } | null = null;
-  let boundary: string | null = null;
-  for (let i = lines.length - 1; i >= 0 && (!usage || !boundary); i--) {
-    const line = lines[i]!.trim();
-    if (!line.startsWith('{')) continue;
-    let row: Record<string, unknown>;
-    try { row = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
-    if (!boundary && row.type === 'system' && row.subtype === 'compact_boundary' && typeof row.uuid === 'string') {
-      boundary = row.uuid;
-      if (!usage) return null; // nothing measured since the compaction: fill is unknown, so no warning
+  for (const line of lines) {
+    if (!line.includes('"compact_boundary"') && (usage || !line.includes('"usage"'))) continue;
+    let row: Record<string, unknown> | null;
+    try { row = JSON.parse(line.toString()) as Record<string, unknown> | null; } catch { continue; }
+    if (!row) continue;
+    if (row.type === 'system' && row.subtype === 'compact_boundary' && typeof row.uuid === 'string') {
+      // Nothing measured since the compaction: fill is unknown, so no warning.
+      return usage && { usedTokens: usage.used, model: usage.model, boundary: row.uuid };
     }
     const msg = row.message as { usage?: Record<string, unknown>; model?: unknown; role?: unknown } | undefined;
     if (!usage && row.type === 'assistant' && msg?.usage && typeof msg.usage === 'object') {
@@ -104,21 +108,36 @@ export function scanTranscriptPressure(text: string): TranscriptPressure | null 
       if (used > 0) usage = { used, model: typeof msg.model === 'string' ? msg.model : null };
     }
   }
-  return usage ? { usedTokens: usage.used, model: usage.model, boundary } : null;
+  return usage && { usedTokens: usage.used, model: usage.model, boundary: null };
 }
 
-/** Reads the transcript tail and scans it; null when unreadable or unmeasured. */
+function* linesNewestFirst(fd: number): Generator<Buffer> {
+  let rest: Buffer = Buffer.alloc(0);
+  let end = fstatSync(fd).size;
+  for (let piece = TRANSCRIPT_PIECE_BYTES; end > 0; piece = Math.min(piece * 2, TRANSCRIPT_PIECE_MAX_BYTES)) {
+    const start = Math.max(0, end - piece);
+    const head = Buffer.alloc(end - start);
+    readSync(fd, head, 0, head.length, start);
+    rest = Buffer.concat([head, rest]);
+    end = start;
+    for (let nl = rest.lastIndexOf(10); nl >= 0; nl = rest.lastIndexOf(10)) {
+      yield rest.subarray(nl + 1);
+      rest = rest.subarray(0, nl);
+    }
+  }
+  yield rest;
+}
+
+/**
+ * Reads the transcript back to its newest compact boundary; null when
+ * unreadable or unmeasured. Megabytes can lie between a compaction and the
+ * next prompt (tool output, screenshots), so no fixed tail holds the boundary.
+ */
 export function readTranscriptPressure(path: string): TranscriptPressure | null {
   let fd: number | null = null;
   try {
     fd = openSync(path, 'r');
-    const size = fstatSync(fd).size;
-    const len = Math.min(size, TRANSCRIPT_TAIL_BYTES);
-    const buf = Buffer.alloc(len);
-    readSync(fd, buf, 0, len, size - len);
-    const text = buf.toString('utf8');
-    // Drop the partial first line of a mid-file window.
-    return scanTranscriptPressure(size > len ? text.slice(text.indexOf('\n') + 1) : text);
+    return measureNewestFirst(linesNewestFirst(fd));
   } catch {
     return null;
   } finally {
@@ -205,7 +224,7 @@ export interface PressureDecision { notice: string | null; percent: number; wind
 
 /**
  * Decides whether this turn carries the notice. `segmentHint` is the newest
- * compact boundary seen (null = none in view: the stored segment continues).
+ * compact boundary seen (null = none: the stored segment continues).
  * Records state only when it changes. Pure apart from the state file.
  */
 export function decidePressure(input: {

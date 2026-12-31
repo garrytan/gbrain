@@ -129,8 +129,11 @@ Two pieces cover that:
 - When a session's context is about 80% full, or sooner when it is growing
   fast (two more turns the size of the last one would reach the automatic
   compaction point), the next prompt carries one notice telling the agent to
-  save what matters now with `remember` and `items`. It fires once per compaction segment, only when `remember` is
+  save what matters now with `remember` and `items`. It fires once per compaction segment, however
+  much a segment writes and also after a resume, only when `remember` is
   callable, and follows the capture policy (TTL, visibility, exclusions).
+  The notice rides on a prompt: a context that fills up and is compacted while
+  the agent works on without one gets none for that segment.
   Turn it off with `gbrain config set memory.pressure.enabled false`.
 
 ## Configuration
