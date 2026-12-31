@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { atomicStagingPath } from '../src/core/atomic-write.ts';
@@ -13,6 +13,7 @@ import { __setPlainRenamesForTest } from '../src/core/custody/libc.ts';
 import { __setNetworkDiskForTest } from '../src/core/custody/owner-only.ts';
 import { pullRepo } from '../src/core/git-remote.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
+import { closeElsewhere, openElsewhere } from './helpers/open-elsewhere.ts';
 import { withEnv } from './helpers/with-env.ts';
 import type { Notice } from '../src/core/agent-output.ts';
 import { emitKeptFilesNotice, keptFilesNotice } from '../src/core/kept-files.ts';
@@ -54,16 +55,16 @@ inHome('a save with nobody writing leaves nothing behind', () => {
 });
 
 inHome('text a script appends through a file it opened before the save follows in the page', async () => {
-  const fd = openSync(page, 'a');
+  const fd = openElsewhere(page, 'a');
   save();
   writeSync(fd, 'a late line\n');
-  closeSync(fd);
+  closeElsewhere(fd);
   await sweepReplacedFiles();
   expect([read(), heldNames()]).toEqual([`${NEW}a late line\n`, []]);
 });
 
 inHome('text appended in several pieces, with the file kept open, follows piece by piece and once', async () => {
-  const fd = openSync(page, 'a');
+  const fd = openElsewhere(page, 'a');
   save();
   writeSync(fd, 'one\n');
   await sweepReplacedFiles();
@@ -72,30 +73,30 @@ inHome('text appended in several pieces, with the file kept open, follows piece 
   await sweepReplacedFiles(); await sweepReplacedFiles();
   expect(read()).toBe(`${NEW}one\n`);
   writeSync(fd, 'two\n');
-  closeSync(fd);
+  closeElsewhere(fd);
   await sweepReplacedFiles(); await sweepReplacedFiles();
   expect([read(), heldNames()]).toEqual([`${NEW}one\ntwo\n`, []]);
 });
 
 inHome('an editor that writes in place through its open file wins over the save, as it would have a moment later', async () => {
-  const fd = openSync(page, 'r+');
+  const fd = openElsewhere(page, 'r+');
   save();
   ftruncateSync(fd, 0);
   writeSync(fd, '# Plan\n\nMy own words.\n', 0);
-  closeSync(fd);
+  closeElsewhere(fd);
   await sweepReplacedFiles(); await sweepReplacedFiles();
   expect([read(), heldNames()]).toEqual(['# Plan\n\nMy own words.\n', []]);
 });
 
 inHome('an editor between emptying the file and writing it is waited for', async () => {
-  const fd = openSync(page, 'r+');
+  const fd = openElsewhere(page, 'r+');
   save();
   ftruncateSync(fd, 0);
   quiet(fd);
   await sweepReplacedFiles();
   expect([read(), heldNames().length]).toEqual([NEW, 2]);
   writeSync(fd, 'done\n', 0);
-  closeSync(fd);
+  closeElsewhere(fd);
   await sweepReplacedFiles(); await sweepReplacedFiles();
   expect([read(), heldNames()]).toEqual(['done\n', []]);
 });
@@ -124,11 +125,11 @@ inHome('a file somebody creates while gbrain creates it is kept as theirs', asyn
 });
 
 inHome('a page deleted while somebody writes into it comes back with the text; one nobody touched stays deleted', async () => {
-  const fd = openSync(page, 'a');
+  const fd = openElsewhere(page, 'a');
   replaceFile(page, null, sha256(OLD));
   expect(existsSync(page)).toBe(false);
   writeSync(fd, 'still here\n');
-  closeSync(fd);
+  closeElsewhere(fd);
   await sweepReplacedFiles();
   expect([read(), heldNames()]).toEqual([`${OLD}still here\n`, []]);
   replaceFile(page, null, sha256(`${OLD}still here\n`));
@@ -137,9 +138,9 @@ inHome('a page deleted while somebody writes into it comes back with the text; o
 });
 
 inHome('text that can not go back by itself is kept, told, and gone from the list once the person deletes it', async () => {
-  const fd = openSync(page, 'r+');
+  const fd = openElsewhere(page, 'r+');
   save();
-  ftruncateSync(fd, 0); writeSync(fd, 'Rewritten in the editor.\n', 0); closeSync(fd);
+  ftruncateSync(fd, 0); writeSync(fd, 'Rewritten in the editor.\n', 0); closeElsewhere(fd);
   writePageFile(page, `${NEW}More from the agent.\n`, sha256(NEW));
   await sweepReplacedFiles(); await sweepReplacedFiles();
   expect(read()).toBe(`${NEW}More from the agent.\n`);
@@ -161,9 +162,9 @@ inHome('text that can not go back by itself is kept, told, and gone from the lis
 });
 
 inHome('kept text ends by itself once the page holds the same', async () => {
-  const fd = openSync(page, 'r+');
+  const fd = openElsewhere(page, 'r+');
   save();
-  ftruncateSync(fd, 0); writeSync(fd, 'Rewritten.\n', 0); closeSync(fd);
+  ftruncateSync(fd, 0); writeSync(fd, 'Rewritten.\n', 0); closeElsewhere(fd);
   writeFileSync(page, 'Somebody else.\n');
   await sweepReplacedFiles();
   expect(keptFiles().length).toBe(1);
@@ -172,25 +173,109 @@ inHome('kept text ends by itself once the page holds the same', async () => {
   expect(heldNames()).toEqual([]);
 });
 
-inHome('added text follows into a page that was saved again meanwhile, and not a second time when the page already has it', async () => {
-  const first = openSync(page, 'a');
+inHome('added text follows into a page that was saved again meanwhile, also when the new page happens to hold the same words', async () => {
+  const first = openElsewhere(page, 'a');
   save();
-  writeSync(first, 'late\n'); closeSync(first);
-  writePageFile(page, `${NEW}Second save.\n`, sha256(NEW));
+  writeSync(first, 'ok\n'); closeElsewhere(first);
+  writePageFile(page, `${NEW}status: ok\nSecond save.\n`, sha256(NEW));
   await sweepReplacedFiles();
-  expect(read()).toBe(`${NEW}Second save.\nlate\n`);
-  const second = openSync(page, 'a'), was = read();
-  writePageFile(page, `${was}Third save.\n`, sha256(was));
-  writeSync(second, 'again\n'); closeSync(second);
-  appendFileSync(page, 'again\n');
-  await sweepReplacedFiles();
-  expect([read(), heldNames()]).toEqual([`${was}Third save.\nagain\n`, []]);
+  expect([read(), heldNames()]).toEqual([`${NEW}status: ok\nSecond save.\nok\n`, []]);
 });
 
+inHome('an editor whose next save already has the late text does not get it twice', async () => {
+  const fd = openElsewhere(page, 'r+');
+  save();
+  ftruncateSync(fd, 0); writeSync(fd, `${OLD}typed\n`, 0); closeElsewhere(fd);
+  writeFileSync(page, `${OLD}typed\nand more\n`);
+  await sweepReplacedFiles();
+  expect([read(), heldNames()]).toEqual([`${OLD}typed\nand more\n`, []]);
+});
+
+inHome('added text of a try that was cut short follows once, or is told when the page was changed since', async () => {
+  const cutShort = async (held: string, was: string, now: string, then: string) => {
+    writeFileSync(page, held);
+    const fd = openElsewhere(page, 'a');
+    save(was, sha256(held));
+    writeSync(fd, 'ok\n'); closeElsewhere(fd);
+    const id = heldNames().find(name => name.endsWith('.json'))!, note = join(notes(), id);
+    writeFileSync(note, JSON.stringify({ ...JSON.parse(readFileSync(note, 'utf8')), adding: { before: sha256(was), after: sha256(`${was}ok\n`) } }));
+    writeFileSync(page, now);
+    await sweepReplacedFiles();
+    expect(read()).toBe(then);
+  };
+  await cutShort(OLD, 'status: ok\n', 'status: ok\n', 'status: ok\nok\n');
+  await cutShort('ok\n', NEW, `${NEW}ok\n`, `${NEW}ok\n`);
+  expect(keptFiles()).toEqual([]);
+  await cutShort(OLD, NEW, 'Somebody else.\n', 'Somebody else.\n');
+  expect(keptFiles().map(kept => readFileSync(kept.file, 'utf8'))).toEqual([`${OLD}ok\n`]);
+});
+
+inHome('what a program writes later never takes the place of what a person wrote into the page since', async () => {
+  const program = openElsewhere(page, 'r+');
+  save();
+  writeSync(program, `${OLD}line 1\n`, 0); quiet(program);
+  writeFileSync(page, 'A person wrote this.\n');
+  await sweepReplacedFiles();
+  expect(read()).toBe('A person wrote this.\nline 1\n');
+  ftruncateSync(program, 0); writeSync(program, 'Rewritten.\n', 0); closeElsewhere(program);
+  await sweepReplacedFiles(); await sweepReplacedFiles();
+  expect([read(), ...keptFiles().map(kept => readFileSync(kept.file, 'utf8'))]).toEqual(['A person wrote this.\nline 1\n', 'Rewritten.\n']);
+});
+
+inHome('a second program does not replace what the first one brought back', async () => {
+  const first = openElsewhere(page, 'r+');
+  save();
+  const second = openElsewhere(page, 'r+');
+  ftruncateSync(first, 0); writeSync(first, 'The first.\n', 0); closeElsewhere(first);
+  await sweepReplacedFiles();
+  expect(read()).toBe('The first.\n');
+  ftruncateSync(second, 0); writeSync(second, 'The second.\n', 0); closeElsewhere(second);
+  await sweepReplacedFiles(); await sweepReplacedFiles();
+  expect([read(), ...keptFiles().map(kept => readFileSync(kept.file, 'utf8'))]).toEqual(['The first.\n', 'The second.\n']);
+});
+
+inHome('a save somebody undid stays undone', async () => {
+  const fd = openElsewhere(page, 'r+');
+  save();
+  ftruncateSync(fd, 0); writeSync(fd, 'Rewritten.\n', 0); closeElsewhere(fd);
+  writeFileSync(page, OLD);
+  await sweepReplacedFiles(); await sweepReplacedFiles();
+  expect([read(), ...keptFiles().map(kept => readFileSync(kept.file, 'utf8'))]).toEqual([OLD, 'Rewritten.\n']);
+});
+
+test.skipIf(process.platform !== 'linux')('a program that writes at any moment while its late text is brought back leaves nothing torn', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+  const script = `
+    const fs = require('node:fs'), n = Number(process.argv[1]); let calls = -1e9, fd;
+    for (const name of ['readSync','fstatSync','lstatSync','openSync','writeFileSync','renameSync']) { const real = fs[name];
+      fs[name] = (...args) => { if (++calls === n) { fs.ftruncateSync(fd, 0); fs.writeSync(fd, 'Written once more by the program, all of it.\\n', 0); fs.closeSync(fd); } return real(...args); }; }
+    require('node:module').syncBuiltinESMExports?.();
+    const { writePageFile, sweepReplacedFiles } = await import(process.argv[2]);
+    const page = process.argv[3], old = fs.readFileSync(page, 'utf8');
+    fd = fs.openSync(page, 'r+');
+    writePageFile(page, process.argv[4], require('node:crypto').createHash('sha256').update(old).digest('hex'));
+    fs.writeSync(fd, 'late\\n', old.length); fs.futimesSync(fd, 1, 1);
+    calls = 0;
+    await sweepReplacedFiles();
+    if (calls < n) { calls = -1e9; process.stdout.write('end'); fs.closeSync(fd); }
+    await sweepReplacedFiles(); await sweepReplacedFiles();`;
+  let ended = false, n = 1;
+  for (; !ended && n < 80; n++) {
+    rmSync(notes(), { recursive: true, force: true });
+    writeFileSync(page, OLD);
+    const run = spawnSync(process.execPath, ['-e', script, String(n), join(import.meta.dir, '../src/core/replace-file.ts'), page, NEW], { env: { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home }, encoding: 'utf8', timeout: 10_000 });
+    ended = run.stdout === 'end';
+    expect([n, run.status, run.stderr]).toEqual([n, 0, '']);
+    const all = [read(), ...keptFiles().map(kept => readFileSync(kept.file, 'utf8'))], written = 'Written once more by the program, all of it.\n';
+    for (const text of all) expect([n, text]).toEqual([n, [NEW, `${NEW}late\n`, written].find(known => known === text) ?? 'torn']);
+    expect([n, ended || all.includes(written)]).toEqual([n, true]);
+  }
+  expect([ended, n > 10]).toEqual([true, true]);
+}), 120_000);
+
 inHome('a line does not run into the last one when the save ended without a line break', async () => {
-  const fd = openSync(page, 'a');
+  const fd = openElsewhere(page, 'a');
   save('# Plan\n\nNo break');
-  writeSync(fd, 'late\n'); closeSync(fd);
+  writeSync(fd, 'late\n'); closeElsewhere(fd);
   await sweepReplacedFiles();
   expect(read()).toBe('# Plan\n\nNo break\nlate\n');
 });
@@ -201,16 +286,16 @@ for (const [name, set] of [
   ['on the network', () => __setNetworkDiskForTest(() => true)],
 ] as [string, () => void][]) inHome(`on a disk ${name}, late text follows or is told`, async () => {
   set();
-  const fd = openSync(page, 'a');
+  const fd = openElsewhere(page, 'a');
   save();
   expect(read()).toBe(NEW);
-  writeSync(fd, 'late\n'); quiet(fd); closeSync(fd);
+  writeSync(fd, 'late\n'); quiet(fd); closeElsewhere(fd);
   await sweepReplacedFiles();
   expect(read()).toBe(`${NEW}late\n`);
-  const rewrite = openSync(page, 'r+');
+  const rewrite = openElsewhere(page, 'r+');
   save('Next.\n', sha256(`${NEW}late\n`));
   ftruncateSync(rewrite, 0); writeSync(rewrite, 'Rewritten.\n', 0);
-  closeSync(rewrite);
+  closeElsewhere(rewrite);
   await Bun.sleep(2_100);
   await sweepReplacedFiles();
   expect([read(), ...keptFiles().map(kept => readFileSync(kept.file, 'utf8'))]).toEqual(name === 'without exchange' ? ['Next.\n', 'Rewritten.\n'] : ['Rewritten.\n']);
@@ -261,11 +346,11 @@ inHome('text written into a page while a pull replaces or removes it is not lost
   execFileSync('git', ['clone', '-q', origin, copy]);
   writeFileSync(join(origin, 'a.md'), NEW); writeFileSync(join(origin, 'c.md'), NEW); writeFileSync(join(origin, 'd.md'), NEW); unlinkSync(join(origin, 'b.md'));
   git(origin, 'add', '-A'); git(origin, 'commit', '-qm', 'two');
-  const append = ['a.md', 'b.md'].map(name => openSync(join(copy, name), 'a')), rewrite = openSync(join(copy, 'c.md'), 'r+');
+  const append = ['a.md', 'b.md'].map(name => openElsewhere(join(copy, name), 'a')), rewrite = openElsewhere(join(copy, 'c.md'), 'r+');
   await withEnv({ GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' }, () => pullRepo(copy));
   expect([readFileSync(join(copy, 'a.md'), 'utf8'), existsSync(join(copy, 'b.md'))]).toEqual([NEW, false]);
-  for (const fd of append) { writeSync(fd, 'late\n'); closeSync(fd); }
-  ftruncateSync(rewrite, 0); writeSync(rewrite, 'Rewritten.\n', 0); closeSync(rewrite);
+  for (const fd of append) { writeSync(fd, 'late\n'); closeElsewhere(fd); }
+  ftruncateSync(rewrite, 0); writeSync(rewrite, 'Rewritten.\n', 0); closeElsewhere(rewrite);
   await sweepReplacedFiles(); await sweepReplacedFiles();
   expect(['a.md', 'b.md', 'c.md', 'd.md'].map(name => readFileSync(join(copy, name), 'utf8'))).toEqual([`${NEW}late\n`, `${OLD}late\n`, 'Rewritten.\n', NEW]);
   expect([heldNames(), statSync(join(copy, 'd.md')).nlink]).toEqual([[], 1]);
@@ -274,11 +359,11 @@ inHome('text written into a page while a pull replaces or removes it is not lost
 inHome('text written during a move of a process that died is brought back or told by the next one', async () => {
   const gone = join(dirname(page), 'gone.md'), same = join(dirname(page), 'same.md');
   writeFileSync(gone, OLD); writeFileSync(same, OLD);
-  const append = openSync(page, 'a'), rewrite = openSync(gone, 'r+');
+  const append = openElsewhere(page, 'a'), rewrite = openElsewhere(gone, 'r+');
   atOnce(holdFiles([page, gone, same]));
   unlinkSync(page); writeFileSync(page, NEW); unlinkSync(gone);
-  writeSync(append, 'late\n'); closeSync(append);
-  ftruncateSync(rewrite, 0); writeSync(rewrite, 'Rewritten.\n', 0); closeSync(rewrite);
+  writeSync(append, 'late\n'); closeElsewhere(append);
+  ftruncateSync(rewrite, 0); writeSync(rewrite, 'Rewritten.\n', 0); closeElsewhere(rewrite);
   await sweepReplacedFiles();
   expect(read()).toBe(NEW);
   const long = new Date(Date.now() - 3_600_000);

@@ -4,20 +4,26 @@
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { existsSync, ftruncateSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SyncOpts } from '../src/commands/sync.ts';
 import { performSync } from '../src/commands/sync.ts';
+import { lateTextEntry } from '../src/commands/doctor/checks/late-text.ts';
+import type { Check } from '../src/commands/doctor.ts';
+import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
+import { sha256 } from '../src/core/persistence/digest.ts';
+import { writePageFile } from '../src/core/replace-file.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { markGitDurable } from './helpers/git-fixture.ts';
 import { REPAIRED_BY_IMPORT } from './helpers/repaired-note.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { closeElsewhere, openElsewhere } from './helpers/open-elsewhere.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -46,8 +52,8 @@ async function classic(url: string | undefined, run: (brain: Brain) => Promise<v
 }
 
 const WAYS = {
-  'a script appends a line': { flag: 'a', write: (fd: number) => { writeSync(fd, 'Typed by a person.\n'); } },
-  'an editor writes its text in place': { flag: 'r+', write: (fd: number) => { ftruncateSync(fd, 0); writeSync(fd, note('First.\n\nTyped by a person.'), 0); } },
+  'a script appends a line': { flag: 'a' as const, write: (fd: number) => { writeSync(fd, 'Typed by a person.\n'); } },
+  'an editor writes its text in place': { flag: 'r+' as const, write: (fd: number) => { ftruncateSync(fd, 0); writeSync(fd, note('First.\n\nTyped by a person.'), 0); } },
 };
 const before = process.env.DATABASE_URL;
 afterAll(() => { expect(process.env.DATABASE_URL).toBe(before!); });
@@ -60,10 +66,10 @@ for (const [kind, brain, url] of CASES) {
       test(`${way} into the file that a save by ${remote ? 'an agent elsewhere' : 'the local agent'} replaced`, () => brain(url, async ({ engine, ctx, root, sync, settle }) => {
         const path = join(root, 'notes/plan.md'), saved = async () => (await engine.getPage('notes/plan', { sourceId: 'default' }))!.compiled_truth;
         await sync(false);
-        const fd = openSync(path, flag);
+        const fd = openElsewhere(path, flag);
         await op('put_page').handler({ ...ctx, remote }, { slug: 'notes/plan', content: note('First.\n\nThe agent added this.'), expected_revision: (await engine.readPageSnapshot('notes/plan', { sourceId: 'default' }))!.revision });
         expect(readFileSync(path, 'utf8')).toContain('The agent added this.');
-        write(fd); closeSync(fd);
+        write(fd); closeElsewhere(fd);
         await settle();
         await sync(true);
         await sync(true);
@@ -81,11 +87,11 @@ for (const [kind, brain, url] of CASES) {
       await sync(false);
       writeFileSync(path, REPAIRED_BY_IMPORT);
       if (!workingTree) commit(root);
-      const fd = openSync(path, 'a');
+      const fd = openElsewhere(path, 'a');
       await sync(workingTree);
       const corrected = readFileSync(path, 'utf8');
       expect(corrected).not.toBe(REPAIRED_BY_IMPORT);
-      writeSync(fd, 'Typed by a person.\n'); closeSync(fd);
+      writeSync(fd, 'Typed by a person.\n'); closeElsewhere(fd);
       await settle();
       await sync(true);
       expect(readFileSync(path, 'utf8')).toBe(`${corrected}Typed by a person.\n`);
@@ -94,10 +100,10 @@ for (const [kind, brain, url] of CASES) {
     test('a page deleted while a script writes into its file comes back with the text', () => brain(url, async ({ engine, ctx, root, sync, settle }) => {
       const path = join(root, 'notes/plan.md');
       await sync(false);
-      const fd = openSync(path, 'a');
+      const fd = openElsewhere(path, 'a');
       await op('delete_page').handler(ctx, { slug: 'notes/plan', expected_revision: (await engine.readPageSnapshot('notes/plan', { sourceId: 'default' }))!.revision });
       expect(existsSync(path)).toBe(false);
-      writeSync(fd, 'Typed by a person.\n'); closeSync(fd);
+      writeSync(fd, 'Typed by a person.\n'); closeElsewhere(fd);
       await settle();
       const synced = await sync(true);
       expect(readFileSync(path, 'utf8')).toBe(`${note('First.')}Typed by a person.\n`);
@@ -106,3 +112,24 @@ for (const [kind, brain, url] of CASES) {
     }), 120_000);
   });
 }
+
+test('a sync by an agent elsewhere hears of kept text in its own source only, without the place; the owner here hears the place', () => classic(undefined, async ({ engine, root }) => {
+  const other = join(process.env.GBRAIN_HOME!, 'other'), notes: unknown[] = [];
+  mkdirSync(other);
+  for (const [folder, remote] of [[other, true], [root, true], [other, undefined]] as const) {
+    const path = join(folder, `private-${notes.length}.md`);
+    writeFileSync(path, note('First.'));
+    const fd = openElsewhere(path, 'r+');
+    writePageFile(path, note('Second.'), sha256(note('First.')));
+    ftruncateSync(fd, 0); writeSync(fd, note('Typed by a person.'), 0); closeElsewhere(fd);
+    writeFileSync(path, note('Changed since.'));
+    const { reason_notices } = await performSync(engine, { ...OPTS, repoPath: root, remote } as SyncOpts);
+    const said = JSON.stringify((reason_notices ?? []).filter(notice => notice.code === 'late_text_kept'));
+    notes.push([said.includes('late_text_kept'), said.includes('private-')]);
+  }
+  expect(notes).toEqual([[false, false], [true, false], [true, true]]);
+  const doctor = async (remote: boolean) => await lateTextEntry.run({ remote } as DoctorContext) as Check[];
+  expect((await doctor(false)).map(check => check.name)).toEqual(['late_text_kept']);
+  expect(await doctor(true)).toEqual([]);
+  await withEnv({ GBRAIN_ENFORCED_MEMBER: 'alice-example' }, async () => expect(await doctor(false)).toEqual([]));
+}), 120_000);

@@ -36,12 +36,12 @@ interface Note {
   /** What the replaced file held when gbrain looked last (null: gbrain saw no file), and how long it was. Anything else in it came later. */
   before: string | null;
   size: number;
-  /** What gbrain put in its place; null for a delete, missing while Git replaces the file. */
+  /** What gbrain put in its place; null for a delete, missing while Git replaces the file and once a person's text is there. */
   wrote?: string | null;
   /** The replacement is over. Without it a young note may belong to one that is still going on. */
   placed?: true;
-  /** Set right before added text goes to the page's file, so a kill in between never adds it twice. */
-  adding?: true;
+  /** The page's file before and after added text goes to it, noted first: so a kill in between neither loses the text nor adds it twice. */
+  adding?: { before: string; after: string };
   kept?: KeptWhy;
   keptAt?: number;
 }
@@ -54,7 +54,8 @@ const GOING_ON_MS = 60_000;
 const PAUSE_MS = 2_000;
 const MAX_ADDED_BYTES = 64 * 1024 * 1024;
 const LAST_PART_BYTES = 64 * 1024;
-const NOTHING = createHash('sha256').digest('hex');
+const sha256 = (...parts: Buffer[]): string => { const hash = createHash('sha256'); for (const part of parts) hash.update(part); return hash.digest('hex'); };
+const NOTHING = sha256();
 const LIST = '.list';
 const BESIDE = '.gbrain-replaced';
 const notesDirectory = () => gbrainPath('replaced');
@@ -104,7 +105,7 @@ function finish(id: string, note: Note): void {
   remove(note.file);
   remove(noteFile(id));
   const folder = dirname(note.file);
-  if (basename(folder) === BESIDE && readdirSync(folder).every(name => name === '.gitignore')) { remove(join(folder, '.gitignore')); try { rmdirSync(folder); } catch { /* silent-read-ok: another file was just put there */ } }
+  if (basename(folder) === BESIDE && readdirSync(folder).every(name => name === '.gitignore')) { remove(join(folder, '.gitignore')); try { rmdirSync(folder); } catch { writeFileSync(join(folder, '.gitignore'), '*\n'); } }
 }
 
 /**
@@ -233,26 +234,25 @@ function lengthBefore(fd: number, bytes: number, note: Note): number | null {
   for (let at = 0; at < last.length; at++) { if (isBefore(hash)) return from + at; hash.update(last.subarray(at, at + 1)); }
   return null;
 }
-function countOf(text: Buffer, part: Buffer): number {
-  let count = 0;
-  for (let at = text.indexOf(part); at >= 0; at = text.indexOf(part, at + part.length)) count++;
-  return count;
-}
 
-/** Adds late text to the end of the page's file, as the program that wrote it would have a moment later. False when the file was replaced meanwhile: it is tried again. */
-function addText(id: string, note: Note, old: Buffer, added: Buffer): boolean {
+/**
+ * Adds late text to the end of the page's file, as the program that wrote it would have a moment later. The hash of the
+ * page's file before and after; `unsure` when a killed try may have added it and the file was changed since; `again` when it was replaced meanwhile.
+ */
+function addText(id: string, note: Note, old: Buffer, added: Buffer): { was: string; page: string } | 'unsure' | 'again' {
   const fd = openSync(note.path, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const { size, ino } = fstatSync(fd), page = readRange(fd, 0, size);
-    const isThere = (note.adding || hashDescriptor(fd).hash !== note.wrote) && countOf(page, added) > countOf(old, added);
-    if (!isThere) {
-      saveNote(id, { ...note, adding: true });
-      const bytes = old.at(-1) === 10 && size > 0 && page.at(-1) !== 10 ? Buffer.concat([Buffer.from('\n'), added]) : added;
-      const wrote = writeSync(fd, bytes);
-      if (wrote < bytes.length) { if (fstatSync(fd).size === size + wrote) ftruncateSync(fd, size); throw new Error('The disk took only a part of the text.'); }
-      fsyncSync(fd);
-    }
-    return lstatSync(note.path, { throwIfNoEntry: false })?.ino === ino;
+    const { size, ino } = fstatSync(fd), page = readRange(fd, 0, size), before = sha256(page);
+    if (note.adding?.after === before) return { was: note.adding.before, page: before };
+    if (page.includes(Buffer.concat([old, added]))) return { was: before, page: before };
+    if (note.adding && note.adding.before !== before) return 'unsure';
+    const bytes = old.at(-1) === 10 && size > 0 && page.at(-1) !== 10 ? Buffer.concat([Buffer.from('\n'), added]) : added;
+    const after = sha256(page, bytes);
+    saveNote(id, { ...note, adding: { before, after } });
+    const wrote = writeSync(fd, bytes);
+    if (wrote < bytes.length) { if (fstatSync(fd).size === size + wrote) ftruncateSync(fd, size); throw new Error('The disk took only a part of the text.'); }
+    fsyncSync(fd);
+    return lstatSync(note.path, { throwIfNoEntry: false })?.ino === ino ? { was: before, page: after } : 'again';
   } finally { closeSync(fd); }
 }
 
@@ -278,13 +278,18 @@ function settle(id: string): void {
     if (page === null) return keep('page_changed');
     const length = lengthBefore(fd, bytes, note);
     if (length !== null) {
-      if (!addText(id, note, readRange(fd, 0, length), readRange(fd, length, bytes))) return;
-      return written ? saveNote(id, { ...note, adding: undefined, before: hash, size: bytes, wrote: hashFile(note.path) }) : finish(id, note);
+      const old = readRange(fd, 0, length), added = readRange(fd, length, bytes);
+      if (sha256(old, added) !== hash) return;
+      const now = addText(id, note, old, added);
+      if (now === 'again') return;
+      if (now === 'unsure') return keep('page_changed');
+      // Only a page's file that holds nothing but gbrain's text and this program's may change places with what it writes next.
+      return written ? saveNote(id, { ...note, adding: undefined, before: hash, size: bytes, wrote: now.was === note.wrote ? now.page : note.wrote }) : finish(id, note);
     }
-    if (page !== note.wrote && page !== note.before) return keep('page_changed');
+    if (page !== note.wrote) return keep('page_changed');
     if (!exchange(note.file, note.path)) return keep('disk_refused');
     if (hashFile(note.file) !== page) return exchange(note.file, note.path) ? undefined : keep('disk_refused');
-    saveNote(id, { ...note, at: Date.now(), placed: true, adding: undefined, before: page, size: lstatSync(note.file).size, wrote: hash });
+    saveNote(id, { ...note, at: Date.now(), placed: true, adding: undefined, before: page, size: lstatSync(note.file).size, wrote: undefined });
   } finally { closeSync(fd); }
 }
 

@@ -30,16 +30,21 @@ export function keptFilesNotice(kept: KeptFile[], named = true): Notice | null {
       user_message: `${what}. The page file is ${first.path}, the kept text is ${first.file}. Should what is missing go into the page? Copy it there, or not, and then delete the kept file; that ends this notice.` } };
 }
 
-/** On a save: says it once. A caller on another machine hears it only about the source it writes to. */
+/**
+ * The notice for one caller. The owner on this machine hears about every kept file and where it is; a caller on another
+ * machine or a restricted member only that there is one in the source it works in.
+ */
+export async function keptFilesNoticeFor(engine: BrainEngine, sourceId: string, remote: boolean, since = 0): Promise<Notice | null> {
+  let kept: KeptFile[];
+  try { kept = keptFiles(since); } catch { return null; } // silent-read-ok: the save or sync is done; gbrain doctor says that the folder can't be read
+  if (!kept.length || isOwnerHere(remote)) return keptFilesNotice(kept);
+  const root = await engine.readSourceLocalPath(sourceId);
+  return keptFilesNotice(root ? kept.filter(file => isInside(root, file.path)) : [], false);
+}
+export const isOwnerHere = (remote: boolean): boolean => !remote && process.env.GBRAIN_ENFORCED_MEMBER === undefined;
+/** On a save: says it once. */
 export async function emitKeptFilesNotice(ctx: { engine: BrainEngine; remote?: boolean; emitNotice?: (notice: Notice) => void }, sourceId: string): Promise<void> {
-  if (!ctx.emitNotice) return;
-  let kept = keptFiles();
-  if (!kept.length) return;
-  if (ctx.remote !== false) {
-    const root = await ctx.engine.readSourceLocalPath(sourceId);
-    kept = root ? kept.filter(file => isInside(root, file.path)) : [];
-  }
-  const notice = keptFilesNotice(kept, ctx.remote === false);
-  if (notice) ctx.emitNotice(notice);
+  const notice = ctx.emitNotice && await keptFilesNoticeFor(ctx.engine, sourceId, ctx.remote !== false);
+  if (notice) ctx.emitNotice!(notice);
 }
 const isInside = (root: string, path: string): boolean => { const from = relative(root, dirname(path)); return from !== '..' && !from.startsWith(`..${sep}`) && !from.startsWith(sep); };
