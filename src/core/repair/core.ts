@@ -30,7 +30,7 @@
  * thrown with its own code (a refused choice, a conflict, a crash).
  */
 import { withAdmissionOrigin } from '../persistence/admission-origin.ts';
-import { withRepairRefreshWait } from '../persistence/admission-retry.ts';
+import { asLongRun, withRepairRefreshWait } from '../persistence/admission-retry.ts';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
@@ -572,7 +572,7 @@ async function runRepairScoped(ctx: OperationContext, handler: RepairHandler, sc
     }
   };
   // GBRA-443: a preview-bound apply waits out a refresh fence as long as managed sync's drain does; every other write keeps its own wait.
-  const step = <T>(fn: () => Promise<T>): Promise<T> => opts.expect ? withRepairRefreshWait(fn) : fn();
+  const step = <T>(fn: () => Promise<T>): Promise<T> => asLongRun(() => opts.expect ? withRepairRefreshWait(fn) : fn(), { signal: opts.stop, deadlineAtMs: opts.deadline });
   const pendingStop = (why: string) => {
     absorbBatched();
     result.pending = unresolved.map(({ item, request_id }) => ({ item: `${item.source_id}:${item.slug}`, request_id }));
@@ -602,7 +602,7 @@ async function runRepairScoped(ctx: OperationContext, handler: RepairHandler, sc
         return finish();
       }
       if (opts.stop?.aborted) {
-        return stopAfterSettle({ reason: 'interrupted', message: `Stopped before ${item.source_id}:${item.slug}: this process received ${String(opts.stop.reason ?? 'a termination signal')} `
+        return stopAfterSettle({ reason: 'interrupted', message: `Stopped before ${item.source_id}:${item.slug}: ${typeof opts.stop.reason === 'string' ? `this process received ${opts.stop.reason}` : 'this run was cancelled'} `
           + `(${remaining} item(s) still pending; the items before it stay applied). Rerun \`${result.apply_command}\` to resume.` });
       }
       if (opts.deadline !== undefined && now() >= opts.deadline) {

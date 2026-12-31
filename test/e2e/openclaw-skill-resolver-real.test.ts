@@ -27,6 +27,8 @@
  *    carries it once, neither a later turn nor a gateway restart repeats it,
  *    and a new session on the same key (the `sessions.reset` that /new runs) gets its own;
  *  - a skills_read of a suggested skill logs a read marked suggested;
+ *  - a tool call the agent policy denies is blocked, and gbrain is started by
+ *    OpenClaw's helper process, not by the gateway (which would stop meanwhile);
  *  - fail-open: a corrupted library or a stuck worker never fails or stalls a
  *    turn, injects nothing and logs the miss;
  *  - a shared main session (dmScope main, --owner-sender): another person's
@@ -47,9 +49,11 @@
  * (CI) a missing CLI fails instead.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { buildServedSnapshot, writeServedSnapshot } from '../../src/core/policy/served.ts';
 import { RealOpenclaw, blockIds, openclawBin, promptText, systemText, type ModelRequest, type TelegramMessage, type TelegramUser } from '../helpers/openclaw-real-gateway.ts';
 
 const BIN = openclawBin();
@@ -161,6 +165,31 @@ describe.skipIf(!BIN)('gbrain-skill-resolver in a real OpenClaw gateway', () => 
     const deadline = Date.now() + 10_000;
     while (!oc.logLines().some((l) => l.outcome === 'read') && Date.now() < deadline) await Bun.sleep(100);
     expect(oc.logLines().filter((l) => l.outcome === 'read').at(-1)).toMatchObject({ agent: 'main', skill: 'invoice-example', suggested: true, pinned: false, arm: 'live' });
+  }, 180_000);
+
+  test('a tool call the agent policy denies is blocked, and gbrain is not started from the gateway process', async () => {
+    const wrapper = readFileSync(oc.gbrainBin, 'utf8');
+    const starts = join(oc.dir, 'hook-starts.log');
+    const engine = new PGLiteEngine();
+    await engine.connect({});
+    try {
+      await engine.initSchema();
+      const snapshot = await buildServedSnapshot(engine);
+      writeServedSnapshot({ ...snapshot, enforcement: { mode: 'enforced', unverified: false },
+        scopes: snapshot.scopes.map((s) => s.scope === 'owner' ? { ...s, authoritative: true, rules: [{ id: 'no-deletes', verb: 'delete', decision: 'deny' }] } : s) }, oc.gbrainHome);
+      writeFileSync(oc.gbrainBin, wrapper.replace('\n', '\n[ "$1" = hook ] && printf \'%s %s\\n\' "$PPID" "$2" >> ' + JSON.stringify(starts) + '\n'));
+      oc.replies.push({ tool: 'exec', args: { command: 'gbrain delete example --purge' } }, { text: 'done' });
+      const t = await oc.turn('policy-1', 'What is two plus two');
+      expect(t.ran.code).toBe(0);
+      expect(JSON.stringify(t.requests.at(-1)!.body.messages.at(-1))).toContain('policy_denied');
+      const parents = readFileSync(starts, 'utf8').trim().split('\n').filter((l) => l.endsWith(' pre-tool')).map((l) => Number(l.split(' ')[0]));
+      expect(parents).toHaveLength(1);
+      expect(parents).not.toContain(oc.gatewayPid);
+    } finally {
+      writeFileSync(oc.gbrainBin, wrapper);
+      rmSync(join(oc.gbrainHome, 'policy'), { recursive: true, force: true });
+      await engine.disconnect();
+    }
   }, 180_000);
 
   test('shadow, then --live-fraction 0, then live: each takes effect on the next turn with no command for the resolver plugin and no gateway restart', async () => {

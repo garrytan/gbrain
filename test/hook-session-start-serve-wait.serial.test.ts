@@ -248,6 +248,20 @@ describe('SessionStart names a pack the serve did not deliver in time', () => {
     expect(hb?.reason).toBe('ipc_unavailable');
   }, 20_000);
 
+  test('a folder that uses another source than the running serve: the start text says so, not that the serve did not answer', async () => {
+    const cfg = pgliteConfig();
+    writeConfig(cfg);
+    writeSetupReceipt();
+    writeFileSync(join(ws, '.gbrain-source'), 'work\n');
+    startServeLater(cfg, 0);
+    const { out } = await sessionStart('startup');
+    expect(out).not.toContain(FACT);
+    expect(out).toContain('This session uses the GBrain source "work", and the running gbrain serves another one.');
+    expect(out).toContain('GBRAIN_SOURCE=work');
+    expect(out).not.toContain('did not answer');
+    expect((await lastSessionStartHeartbeat())?.reason).toBe('source_mismatch');
+  }, 20_000);
+
   test('no serve was ever started (no secret): the heartbeat stays ok', async () => {
     const cfg = pgliteConfig();
     writeConfig(cfg);

@@ -8,9 +8,9 @@
  * 600k-path tree costs its map and one chunk.
  */
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, type BigIntStats } from 'node:fs';
+import { createReadStream, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { configDir } from '../config.ts';
 import { HISTORY_LOG_OPTIONS, hardenedGitStream, hardenedStreamComplete, NulRecordSplitter, type HardenedGitStreamResult } from '../hardened-git.ts';
 import { gitBlobOid, sha256 } from './digest.ts';
@@ -454,7 +454,7 @@ export async function probeDirtiness(root: string, gitRoot: string, paths: strin
   try { realRoot = realpathSync.native(root); realGitRoot = realpathSync.native(gitRoot); } catch {}
   const step = opts.step ?? loopYield();
   const cleanKey = !opts.working && realRoot !== null && realGitRoot !== null ? `${realRoot}\0${realGitRoot}` : null;
-  const vouched = cleanKey === null ? null : new Map(cleanProbes.get(cleanKey) ?? (opts.persist ? loadCleanProbes(cleanKey) : undefined));
+  const vouched = cleanKey === null ? null : new Map(cleanProbes.get(cleanKey) ?? (opts.persist ? await loadCleanProbes(cleanKey, step) : undefined));
   const checked = new Map<string, DirtinessProbe>();
   let touched = false;
   const racyFrom = vouched ? racyFloor(realGitRoot!) : 0n;
@@ -553,6 +553,8 @@ const CLEAN_PROBE_SAVE_EVERY_MS = 60_000;
  */
 const CLEAN_PROBES_MAX_ENTRIES = 600_000;
 const CLEAN_PROBE_SLICE = 1 << 18;
+/** A save writes every few milliseconds, so a file untouched this long has no writer. */
+const CLEAN_PROBE_UNFINISHED_MS = 60 * 60_000;
 const CLEAN_PROBE = /^\d+:\d+:\d+:\d+:\d+:\d+:\d+\|[0-9a-f]{40}(?:[0-9a-f]{24})?\|\d{6}\|[0-9a-f]{64}$/;
 
 /** Where `persist` keeps the vouched probes of one root and Git root (`key`): this machine's gbrain home, never the brain. */
@@ -560,35 +562,82 @@ export function cleanProbeFile(key: string): string {
   return join(configDir(), 'persistence', 'clean-probes', `${sha256(key).slice(0, 32)}.json`);
 }
 
-function loadCleanProbes(key: string): Map<string, string> | undefined {
-  try {
-    const doc = JSON.parse(readFileSync(cleanProbeFile(key), 'utf8')) as { v?: unknown; key?: unknown; entries?: unknown };
-    if (doc.v !== 1 || doc.key !== key || !doc.entries || typeof doc.entries !== 'object' || Array.isArray(doc.entries)) return undefined;
-    const list = Object.entries(doc.entries as Record<string, unknown>);
-    if (list.length > CLEAN_PROBES_MAX_ENTRIES || !list.every(([, entry]) => typeof entry === 'string' && CLEAN_PROBE.test(entry))) return undefined;
-    return new Map(list as Array<[string, string]>);
-  } catch { return undefined; }
+/** Adds the entries of one JSON object to `probes`; false when one is malformed or there are too many. */
+function addCleanProbes(probes: Map<string, string>, entries: unknown): boolean {
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return false;
+  for (const [path, entry] of Object.entries(entries)) {
+    if (typeof entry !== 'string' || !CLEAN_PROBE.test(entry) || probes.size >= CLEAN_PROBES_MAX_ENTRIES) return false;
+    probes.set(path, entry);
+  }
+  return true;
 }
 
-/** One JSON document, written in slices: a large source's is tens of megabytes, too much for one stretch. */
+/** Reads what `saveCleanProbes` wrote, a slice of whole lines at a time, or nothing when any of it is not as written. */
+async function loadCleanProbes(key: string, step: LoopYield): Promise<Map<string, string> | undefined> {
+  const probes = new Map<string, string>(), file = cleanProbeFile(key), head = cleanProbeHead(key);
+  let rest = '', started = false, first = true;
+  const { pause, passOnStop } = stopThrough(step);
+  try {
+    for await (const chunk of createReadStream(file, { encoding: 'utf8', highWaterMark: CLEAN_PROBE_SLICE })) {
+      if (step.over()) await pause();
+      rest += chunk as string;
+      if (!started) {
+        const end = rest.indexOf('\n');
+        if (end < 0) continue;
+        if (rest.slice(0, end) !== head) return undefined;
+        rest = rest.slice(end + 1);
+        started = true;
+      }
+      const end = rest.lastIndexOf('\n,');
+      if (end < 0) continue;
+      if (!addCleanProbes(probes, JSON.parse(`{${rest.slice(first ? 0 : 1, end)}}`))) return undefined;
+      rest = rest.slice(end + 1);
+      first = false;
+    }
+    if (started) return rest.endsWith('\n}}') && addCleanProbes(probes, JSON.parse(`{${rest.slice(first ? 0 : 1, -3)}}`)) ? probes : undefined;
+    // Up to 0.60.897.0 the document was one line of at most 100,000 entries.
+    const doc = JSON.parse(rest) as { v?: unknown; key?: unknown; entries?: unknown };
+    return doc.v === 1 && doc.key === key && addCleanProbes(probes, doc.entries) ? probes : undefined;
+  } catch { passOnStop(); return undefined; }
+}
+
+/** `step`'s pause for code that shrugs off a file it cannot read or write: `passOnStop` in its catch throws the error a pause ended with (the pass has to stop). */
+function stopThrough(step: LoopYield): { pause(): Promise<void>; passOnStop(): void } {
+  let stop: { error: unknown } | undefined;
+  return {
+    pause: async () => { try { await step.pause(); } catch (error) { stop = { error }; throw error; } },
+    passOnStop: () => { if (stop) throw stop.error; },
+  };
+}
+
+const cleanProbeHead = (key: string): string => `{"v":1,"key":${JSON.stringify(key)},"entries":{`;
+
+/**
+ * One JSON document with a line per entry, so it is written and read in slices: a large source's is tens of megabytes, too
+ * much for one stretch. A process that ends halfway leaves its unfinished file behind; a later save removes it.
+ */
 async function saveCleanProbes(key: string, probes: ReadonlyMap<string, string>, step: LoopYield): Promise<void> {
-  const file = cleanProbeFile(key), staged = `${file}.${randomUUID()}.tmp`;
+  const file = cleanProbeFile(key), dir = dirname(file), staged = `${file}.${randomUUID()}.tmp`;
+  const { pause, passOnStop } = stopThrough(step);
   cleanProbesSavedAt.set(key, Date.now());
   try {
-    mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    for (const name of readdirSync(dir)) {
+      if (name.endsWith('.tmp') && Date.now() - (statSync(join(dir, name), { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > CLEAN_PROBE_UNFINISHED_MS) rmSync(join(dir, name), { force: true });
+    }
     const out = await open(staged, 'wx', 0o600);
     try {
-      let slice = `{"v":1,"key":${JSON.stringify(key)},"entries":{`, first = true;
+      let slice = `${cleanProbeHead(key)}\n`, first = true;
       for (const [path, entry] of probes) {
-        slice += `${first ? '' : ','}${JSON.stringify(path)}:${JSON.stringify(entry)}`;
+        slice += `${first ? '' : ','}${JSON.stringify(path)}:${JSON.stringify(entry)}\n`;
         first = false;
         if (slice.length >= CLEAN_PROBE_SLICE) { await out.write(slice); slice = ''; }
-        if (step.due()) await step.pause();
+        if (step.due()) await pause();
       }
       await out.write(`${slice}}}`);
     } finally { await out.close(); }
     renameSync(staged, file);
-  } catch { rmSync(staged, { force: true }); }
+  } catch { rmSync(staged, { force: true }); passOnStop(); }
 }
 
 /** Tests: forget this process's vouched probes and save times, as a new process starts. */

@@ -22,7 +22,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { admitWrite, getWriteRequest } from '../src/core/persistence/journal.ts';
-import { CONNECTION_LOSS_RETRY_MS, retryWriteAdmission, writeOutcomeUnknown } from '../src/core/persistence/admission-retry.ts';
+import { asLongRun, CONNECTION_LOSS_RETRY_MS, retryWriteAdmission, writeOutcomeUnknown } from '../src/core/persistence/admission-retry.ts';
 import { isConnectionLoss } from '../src/core/retry-matcher.ts';
 import { CODES } from '../src/core/error-registry.ts';
 import { admission, fixtures, initializeFixtures, selectFixtureHost, type HarnessConfig } from '../scripts/persistence/harness.ts';
@@ -90,6 +90,41 @@ test('retryWriteAdmission re-runs the attempt after a connection loss, ends writ
   calls = 0;
   expect(await retryWriteAdmission(id, async () => { calls++; if (calls === 1) throw Object.assign(new Error('deadlock'), { code: '40P01' }); return row; })).toBe(row);
   expect(calls).toBe(2);
+});
+
+// Run 53021719425 (seed 5105, pooler_disconnect): a `remember` lost its session after its admission committed, then met only
+// lock timeouts until its budget ended, and answered "not admitted" for a write that was published.
+test('contention after a dropped session ends write_outcome_unknown, never as not admitted; without a drop it stays a refusal', async () => {
+  const id = randomUUID(), locked = () => Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+  let calls = 0;
+  const after = await retryWriteAdmission(id, async () => { throw calls++ === 0 ? dropped() : locked(); }, 400).catch(error => error as OperationError);
+  expect(calls).toBeGreaterThan(1);
+  expect(after).toMatchObject({ code: 'write_outcome_unknown', reason: 'connection_lost' });
+  expect(after.detail).toContain('CONNECTION_CLOSED');
+  expect(await retryWriteAdmission(id, async () => { throw locked(); }, 60).catch(error => error)).toMatchObject({ code: 'storage_error', detail: 'database_contention' });
+});
+
+test('a save of a long run waits out contention past its own budget; its stop signal ends the wait', async () => {
+  const id = randomUUID(), locked = () => Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+  const until = performance.now() + 400, budgets: number[] = [];
+  const attempt = async (remaining: number) => { budgets.push(remaining); if (performance.now() < until) throw locked(); return 'saved'; };
+  await expect(retryWriteAdmission(id, attempt, 100)).rejects.toMatchObject({ detail: 'database_contention' });
+  expect(await asLongRun(() => retryWriteAdmission(id, attempt, 100))).toBe('saved');
+  expect(Math.max(...budgets)).toBeLessThanOrEqual(100);
+  const stop = new AbortController(), started = performance.now();
+  setTimeout(() => stop.abort(), 300);
+  await expect(asLongRun(() => retryWriteAdmission(id, async () => { throw locked(); }, 100), { signal: stop.signal })).rejects.toMatchObject({ detail: 'database_contention' });
+  expect(performance.now() - started).toBeLessThan(1_500);
+});
+
+// Reported on #15104: a facts run stopped while it saved lost the pages it had paid for, although the database was busy for less than one save's own budget.
+test('a stop never shortens the budget a save has by itself', async () => {
+  const stopped = new AbortController();
+  stopped.abort();
+  let calls = 0;
+  const attempt = async () => { if (++calls < 5) throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' }); return 'saved'; };
+  expect(await asLongRun(() => retryWriteAdmission(randomUUID(), attempt), { signal: stopped.signal })).toBe('saved');
+  expect(calls).toBe(5);
 });
 
 test('forced probe: admitWrite whose COMMIT acknowledgment is lost returns the admitted row instead of the raw socket error, and exactly one request exists', async () => withEnv(env, async () => {
