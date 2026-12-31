@@ -626,15 +626,19 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
       ),`;
   };
 
+  // Postgres computes the distance of every row the scan returns, to a vector stored outside the row. Tested inside the
+  // scan, the pages the filter drops never get that far; `walk_hits` applies every filter again, with the visibility rules.
+  const annFilters = filteredWalk ? [...chunkFilters, `AND (SELECT true FROM pages p WHERE p.id = cc.page_id
+            ${pageFilters.join('\n            ')})`] : chunkFilters;
   const walkPageColumns = INDEX_WALK_PAGE_COLUMNS.map(c => `pg.${c}`).join(', ');
   const indexWalkCandidates = hv && hvDistance
-    ? buildHalfvecIndexWalkCandidates({ col, hvDistance, modalityFilter, chunkFilters, relaxedGeneration, innerLimitParam, overfetch, pageFilters, hardExcludeClause, walkVisibilityClause, candidateColumns, hashCurrent, walkPageColumns })
+    ? buildHalfvecIndexWalkCandidates({ col, hvDistance, modalityFilter, chunkFilters: annFilters, relaxedGeneration, innerLimitParam, overfetch, pageFilters, hardExcludeClause, walkVisibilityClause, candidateColumns, hashCurrent, walkPageColumns })
     : `
       WITH ann AS NOT MATERIALIZED (
         SELECT cc.id, cc.page_id, cc.body_generation, cc.${col} <=> ${castSql} AS distance
         FROM content_chunks cc
         WHERE cc.${col} IS NOT NULL ${modalityFilter}
-          ${chunkFilters.join('\n          ')}
+          ${annFilters.join('\n          ')}
           ${relaxedGeneration}
         ORDER BY cc.${col} <=> ${castSql}
         LIMIT ${innerLimitParam}::int * ${overfetch}
