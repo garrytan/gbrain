@@ -17,10 +17,13 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
-import { holdPageEmbedding } from '../src/core/page-embedding-budget.ts';
+import { makeEmbedHandler } from '../src/core/minions/handlers/embed.ts';
+import { makeEmbedCatchUpHandler } from '../src/core/minions/handlers/embed-catch-up.ts';
+import { holdPageEmbedding, holdPaidCallsOffPage } from '../src/core/page-embedding-budget.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 import { embedStaleForSource } from '../src/core/embed-stale.ts';
 import { runEmbedCore } from '../src/commands/embed.ts';
+import { SYNC_IMPORT_PROVENANCE_OP } from '../src/core/persistence/sync-holds.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { RELEASED_USD_KEY, RELEASE_ASK_KEY, RELEASE_PORTION_CHUNKS, releaseWaitingEmbeddings, takeReleaseAskNotice } from '../src/core/embedding-release.ts';
 import { readContentChunksEmbeddingDim } from '../src/core/embedding-dim-check.ts';
@@ -149,7 +152,7 @@ describe('an ordinary stale run embeds what an older gbrain left waiting', () =>
   onEach('the embed-backfill job does the same for its source, and only for it', async engine => {
     await seed(engine, 'chats/here', 2, { hold: 'archive_backfill' });
     await seed(engine, 'chats/there', 2, { hold: 'archive_backfill', sourceId: 'other' });
-    const result = await embedStaleForSource(engine, 'default', { releaseWaiting: true });
+    const result = await embedStaleForSource(engine, 'default', { releaseWaiting: 'now' });
     expect(result).toMatchObject({ embedded: 2, done: true });
     expect(await waiting(engine)).toEqual(['chats/there']);
   });
@@ -227,9 +230,11 @@ describe('what the owner set stays', () => {
     const agent = async (name: string, scopes: string[], member: string | null) => {
       const minted = await mintLegacyToken(engine, { name, scopes, takesHolders: ['world'], sourceGrant: ['default'] });
       if (member) await engine.executeRaw('UPDATE access_tokens SET member_id = $2 WHERE id = $1::uuid', [minted.id, member]);
-      return async () => {
+      return async (onBehalfOf?: string) => {
         const auth = await provider.verifyAccessToken(minted.token);
-        return JSON.stringify(await dispatchToolCall(engine, 'get_stats', {}, { remote: true, transport: 'http', sourceId: 'default', auth } as never)).includes('embedding_waits_for_approval');
+        const out = await dispatchToolCall(engine, 'get_stats', {}, { remote: true, transport: 'http', sourceId: 'default', auth, ...(onBehalfOf && { onBehalfOf: { requestMeta: { on_behalf_of: [onBehalfOf] } } }) } as never);
+        if (onBehalfOf && out.isError) throw new Error(out.content[0]!.text);
+        return JSON.stringify(out).includes('embedding_waits_for_approval');
       };
     };
     const reader = await agent('reader-example', ['read'], null), writer = await agent('writer-example', ['read', 'write'], null);
@@ -246,7 +251,13 @@ describe('what the owner set stays', () => {
       await engine.executeRaw('DELETE FROM access_members');
       const stranger = await agent('stranger-example', ['read'], null);
       const other = await agent('other-example', ['read', 'write'], null);
-      expect([await stranger(), await other(), await other()]).toEqual([false, true, false]);
+      expect(await stranger()).toBe(false);
+      await engine.executeRaw("INSERT INTO access_members (id) VALUES ('carol-example')");
+      await engine.executeRaw("UPDATE access_tokens SET may_act_for = ARRAY['*'] WHERE name = 'other-example'");
+      expect(await other('carol-example')).toBe(false);
+      expect(await told()).toBe(1);
+      await engine.executeRaw('DELETE FROM access_members');
+      expect([await other(), await other()]).toEqual([true, false]);
       expect(await told()).toBe(2);
     } finally {
       await engine.unsetConfig('access.owner_member');
@@ -313,6 +324,41 @@ describe('what the owner set stays', () => {
     await stale(engine);
     expect(await waiting(engine)).toEqual([]);
   });
+
+  onEach('a queued job opens what waited for the next run and embeds none of it itself', async engine => {
+    const job = { id: 1, name: 'embed', data: { stale: true, all: true }, signal: new AbortController().signal, updateProgress: async () => {}, updateTokens: async () => {} } as never;
+    const runs = [() => makeEmbedHandler(engine)(job), () => makeEmbedCatchUpHandler(engine)(job), () => embedStaleForSource(engine, 'default', { releaseWaiting: 'next_run' })];
+    for (const [i, run] of runs.entries()) {
+      await seed(engine, `chats/held-${i}`, 2, { hold: 'archive_backfill' });
+      await run();
+      expect(sent).toEqual([]);
+      expect(await waiting(engine)).toEqual([`chats/held-${i}`]);
+      await stale(engine);
+      expect(await waiting(engine)).toEqual([]);
+      sent = [];
+    }
+  });
+
+  onEach('a save of a client whose paid calls are off keeps the page unpaid, whatever opened it before', async engine => {
+    for (const hold of ['archive_backfill', 'archive_open_day', 'upgrade_backfill']) await holdPaidCallsOffPage(engine, [await seed(engine, `chats/${hold}`, 1, { hold })]);
+    await holdPaidCallsOffPage(engine, [await seed(engine, 'chats/long', 1, { large: true, hold: 'archive_backfill' })]);
+    await engine.executeRaw("UPDATE page_embedding_budget SET updated_at = now() - interval '3 days'");
+    await engine.executeRaw("UPDATE pages SET updated_at = now() - interval '3 days'");
+    await stale(engine);
+    expect(sent).toEqual([]);
+    expect(await engine.executeRaw('SELECT DISTINCT state, reason FROM page_embedding_budget')).toEqual([{ state: 'held', reason: 'paid_calls_off' }]);
+  });
+
+  onEach('a hold placed while the portion is being opened stays', async engine => {
+    const id = await seed(engine, 'chats/held', 2, { hold: 'archive_backfill' });
+    let calls = 0;
+    const release = await releaseWaitingEmbeddings(engine, { assertOwned: async tx => {
+      if (calls++ === 0) await tx!.executeRaw("UPDATE page_embedding_budget SET reason = 'call_import' WHERE page_id = $1", [id]);
+    } });
+    expect(release).toMatchObject({ pages: 0, passages: 0, est_usd: 0 });
+    expect(await engine.executeRaw('SELECT state, reason FROM page_embedding_budget')).toEqual([{ state: 'held', reason: 'call_import' }]);
+    expect(await engine.getConfig(RELEASED_USD_KEY)).toBeNull();
+  });
 });
 
 describe('a brain that writes files', () => {
@@ -326,6 +372,9 @@ describe('a brain that writes files', () => {
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
       await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || $1::text::jsonb`, [JSON.stringify(MARK)]);
       await engine.executeRaw('UPDATE pages SET text_projection_revision = knowledge_revision');
+      // As the import that set the mark left it: the page is its file's last import.
+      await engine.executeRaw(`UPDATE op_checkpoints o SET completed_keys = jsonb_set(o.completed_keys, '{0,revision}', to_jsonb(p.knowledge_revision::text))
+        FROM pages p WHERE o.op = $1 AND o.fingerprint LIKE '%:' || p.id`, [SYNC_IMPORT_PROVENANCE_OP]);
       await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
       appendFileSync(join(root, 'chats', 'edited.md'), '\nA local edit.\n');
       const files = () => ['edited', 'marked-in-file', 'quiet'].map(name => readFileSync(join(root, 'chats', `${name}.md`), 'utf8'));
@@ -341,9 +390,21 @@ describe('a brain that writes files', () => {
       expect(files()).toEqual(before.files);
       await stale(engine);
       expect(await waiting(engine)).toEqual([]);
+
+      for (const path of ['chats/quiet.md', 'kept/quiet.md']) appendFileSync(join(root, path), '\nA later edit.\n');
+      git(root, '-c', 'user.name=E', '-c', 'user.email=e@e.invalid', 'commit', '-qam', 'edit');
+      await sync();
+      // Under storage.keep_db a page that looks changed in the database wins over its file, so the edit would be written over.
+      for (const slug of ['chats/quiet', 'kept/quiet']) {
+        expect((await engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM pages WHERE slug = $1', [slug]))[0]!.body).toContain('A later edit.');
+        expect(readFileSync(join(root, `${slug}.md`), 'utf8')).toContain('A later edit.');
+      }
     }, { ...(databaseUrl && { databaseUrl }), setup: ({ root }) => {
       git(root, 'init', '-q');
       mkdirSync(join(root, 'chats'));
+      mkdirSync(join(root, 'kept'));
+      writeFileSync(join(root, 'gbrain.yml'), 'storage:\n  keep_db:\n    - kept/\n');
+      writeFileSync(join(root, 'kept', 'quiet.md'), '---\ntype: note\ntitle: Kept chat\n---\n\nalice-example met acme-example.\n');
       for (const name of ['edited', 'marked-in-file', 'quiet']) writeFileSync(join(root, 'chats', `${name}.md`), `---\ntype: note\ntitle: Long chat\n${name === 'marked-in-file' ? 'embed_skip:\n  reason: oversized\n  bytes: 1500000\n' : ''}---\n\nalice-example met acme-example about ${name}.\n`);
       git(root, 'add', '-A');
       git(root, '-c', 'user.name=E', '-c', 'user.email=e@e.invalid', 'commit', '-qm', 'seed');

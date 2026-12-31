@@ -11,6 +11,7 @@ import type { BrainEngine } from './engine.ts';
 import { EMBED_SKIP_KEY } from './embed-skip.ts';
 import { outdatedSizeMarkSql, readReleaseAsk } from './embedding-release.ts';
 import { effectiveBytesBlock } from './import-screen.ts';
+import { RELEASABLE_HOLD_REASONS } from './page-embedding-budget.ts';
 import { budgetRowAppliesFilter } from './page-size-policy.ts';
 import { embeddingWriteTarget } from './page-state/projections.ts';
 import { QUARANTINE_FILTER_FRAGMENT } from './quarantine.ts';
@@ -33,7 +34,7 @@ const WHY: Record<string, string> = {
   rebuild_pending: 'the page changed and its passages are not rebuilt yet',
   not_reached: 'no embed run has reached them, or the provider refused them',
 };
-const RELEASABLE = ['held:upgrade_backfill', 'held:archive_backfill', 'held:archive_open_day'];
+const RELEASABLE = RELEASABLE_HOLD_REASONS.map(reason => `held:${reason}`);
 const NEEDS_REPAIR = ['outdated_size_mark', 'rebuild_pending'];
 
 /** Null when nothing waits that long. */

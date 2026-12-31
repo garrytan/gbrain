@@ -96,8 +96,8 @@ export interface EmbedStaleOpts {
   signal?: AbortSignal;
   deadline?: number;
   assertOwned?: (tx?: BrainEngine) => Promise<void>;
-  /** An unattended run: once its queue is empty it opens and embeds what waited for an outdated reason (embedding-release.ts). */
-  releaseWaiting?: boolean;
+  /** Once the queue is empty, open what waited for an outdated reason (embedding-release.ts) and embed it in this run, or leave it to the next one when the user agreed to a price for this queue. */
+  releaseWaiting?: 'now' | 'next_run';
   /**
    * Fired once per batch with the cursor after that batch finishes. Caller
    * uses this for crash-resumable progress (Minion `job.updateProgress`).
@@ -591,7 +591,7 @@ export async function embedStaleForSource(
   const releasedMore = async (): Promise<boolean> => {
     if (!opts.releaseWaiting || stopped()) return false;
     const release = await releaseForStaleRun(engine, { sourceId, assertOwned: opts.assertOwned });
-    if (!release.pages || result.failures || stopped()) return false;
+    if (opts.releaseWaiting === 'next_run' || !release.pages || result.failures || stopped()) return false;
     afterPageId = 0; afterChunkIndex = -1;
     return true;
   };

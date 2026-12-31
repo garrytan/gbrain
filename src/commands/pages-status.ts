@@ -19,7 +19,7 @@ import { resolveSourceId } from '../core/source-resolver.ts';
 import { embeddingsDisabled } from '../core/embedding-disabled.ts';
 import { DELETED_PAGE_PURGE_WINDOW_HOURS, embeddingStateFix, type EmbeddingState, type EmbeddingStateRow } from '../core/embedding-state.ts';
 import { approvalAmount, approvalBasis, heldApproveAction } from '../core/held-embedding-action.ts';
-import { AMOUNT_HOLD_REASONS } from '../core/embedding-release.ts';
+import { AMOUNT_HOLD_REASONS } from '../core/page-embedding-budget.ts';
 import { budgetRowAppliesFilter } from '../core/page-size-policy.ts';
 import { chunkGenerationFilter } from '../core/search/safe-chunks.ts';
 import { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine } from '../core/search/embedding-column.ts';

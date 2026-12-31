@@ -325,7 +325,7 @@ export function makeEmbedBackfillHandler(
               batchSize,
               signal: drainAbort.signal,
               deadline: job.deadlineAtMs ?? undefined,
-              releaseWaiting: true,
+              releaseWaiting: job.data?.waiting === 'next_run' ? 'next_run' : 'now',
               assertOwned: async tx => {
                 const owned = tx
                   ? (await tx.executeRaw(`SELECT id FROM gbrain_cycle_locks

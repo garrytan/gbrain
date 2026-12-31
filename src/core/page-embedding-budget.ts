@@ -131,6 +131,11 @@ async function segmentedSampleWindows(engine: BrainEngine, pageId: number): Prom
  * written by a client whose paid model calls are off (paid_calls_off) waits for the owner, or for a later write by someone
  * who may use them (`liftPaidCallsOff`).
  */
+export const OPEN_DAY_HOLD_REASON = 'archive_open_day';
+/** Holds an ordinary run opens while everything held this way costs little (embedding-release.ts). */
+export const AMOUNT_HOLD_REASONS: readonly string[] = ['upgrade_backfill', 'archive_backfill'];
+/** Every hold a run may open without the owner; no other hold ever opens unasked. */
+export const RELEASABLE_HOLD_REASONS: readonly string[] = [...AMOUNT_HOLD_REASONS, OPEN_DAY_HOLD_REASON];
 export const ANY_SIZE_HOLD_REASONS: readonly string[] = ['archive_backfill', 'archive_open_day', 'call_import', PAID_CALLS_OFF_HOLD];
 
 /**
@@ -152,12 +157,12 @@ export async function holdPageEmbedding(engine: Pick<BrainEngine, 'executeRaw'>,
     ON CONFLICT (page_id) DO UPDATE SET state = 'held', reason = EXCLUDED.reason, updated_at = now()`, [pageId, reason]);
 }
 
-/** Hold a page a client with paid model calls off just wrote. A hold that already waits for the owner whatever the page's new size keeps its reason. */
+/** Hold a page a client with paid model calls off just wrote. A hold that already waits for the owner whatever the page's new size keeps its reason; one an ordinary run may open does not. */
 export async function holdPaidCallsOffPage(engine: Pick<BrainEngine, 'executeRaw'>, pageIds: readonly number[]): Promise<void> {
   for (const id of pageIds) await engine.executeRaw(`INSERT INTO page_embedding_budget (page_id, state, reason) VALUES ($1, 'held', $2)
     ON CONFLICT (page_id) DO UPDATE SET state = 'held', reason = EXCLUDED.reason, updated_at = now()
-    WHERE NOT (page_embedding_budget.state = 'held' AND (page_embedding_budget.reason IN ('archive_backfill', 'call_import')
-      OR EXISTS (SELECT 1 FROM pages p WHERE p.id = page_embedding_budget.page_id AND ${largePageBodyFilter('p')})))`, [id, PAID_CALLS_OFF_HOLD]);
+    WHERE NOT (page_embedding_budget.state = 'held' AND (page_embedding_budget.reason = 'call_import'
+      OR (COALESCE(page_embedding_budget.reason, '') <> ALL($3::text[]) AND EXISTS (SELECT 1 FROM pages p WHERE p.id = page_embedding_budget.page_id AND ${largePageBodyFilter('p')}))))`, [id, PAID_CALLS_OFF_HOLD, RELEASABLE_HOLD_REASONS]);
 }
 
 /** Whether `page` waits for the owner's approval or used up its own cap, so nothing of it is sent. A hold for a page of any size counts before its row exists. */

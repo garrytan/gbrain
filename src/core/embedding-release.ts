@@ -20,8 +20,9 @@
  *   source's, the day's and the page's spending limits meter what is opened like every other page.
  *
  * It opens in portions (RELEASE_PORTION_CHUNKS), the shortest page first, and nothing while an earlier portion still
- * waits (for a day at most), so ordinary new work and short pages never queue behind one very long page. An opened page keeps a budget row
- * (`open`, reason `released`): the archive's frontmatter marker holds a page only while it has no row.
+ * waits (for a day at most), so ordinary new work and short pages never queue behind one very long page. A run with an
+ * agreed price and a queued embed job leave what they open to the next run. An opened page keeps a budget row (`open`,
+ * reason `released`): the archive's frontmatter marker holds a page only while it has no row.
  *
  * Where it must ask, RELEASE_ASK_KEY keeps the amount, and the user's agent is told once (`takeReleaseAskNotice`).
  */
@@ -35,11 +36,13 @@ import { embeddingsDisabled } from './embedding-disabled.ts';
 import { EMBED_SKIP_KEY } from './embed-skip.ts';
 import { HELD_DOCS, approvalAmount, approvalBasis } from './held-embedding-action.ts';
 import { effectiveBytesBlock } from './import-screen.ts';
+import { AMOUNT_HOLD_REASONS, OPEN_DAY_HOLD_REASON, RELEASABLE_HOLD_REASONS } from './page-embedding-budget.ts';
 import { pageBodyBytesSql } from './page-size-policy.ts';
 import { embeddingWriteTarget } from './page-state/projections.ts';
 import { maintenanceAttribution } from './persistence/attribution.ts';
 import { withCoordinatedWrite, withTrustKeep, withWriteAttribution } from './persistence/context.ts';
 import { readManagedMode } from './persistence/managed-mode.ts';
+import { SYNC_IMPORT_PROVENANCE_OP } from './persistence/sync-holds.ts';
 import { CONTENT_FLAG_KEY } from './quarantine.ts';
 import { quoteIdentifier } from './search/embedding-column.ts';
 import { chunkGenerationFilter } from './search/safe-chunks.ts';
@@ -55,8 +58,6 @@ export const RELEASED_USD_KEY = 'embedding.released_unasked_usd';
 /** Bookkeeping: what still needs the user's yes, and who was told. */
 export const RELEASE_ASK_KEY = 'embedding.release_ask';
 /** Holds that open under the amount; `archive_open_day` opens by age. */
-export const AMOUNT_HOLD_REASONS: readonly string[] = ['upgrade_backfill', 'archive_backfill'];
-const OPEN_DAY_HOLD_REASON = 'archive_open_day';
 /** A page with no chunk rows yet is counted by its size. */
 const CHARS_PER_CHUNK = 2_000;
 const PAGES_PER_CALL = 2_000;
@@ -99,7 +100,7 @@ async function readWaiting(tx: BrainEngine, block: number, column: string): Prom
         FROM content_chunks cc WHERE cc.page_id = p.id AND ${chunkGenerationFilter('p', 'cc')}) w
     WHERE p.deleted_at IS NULL AND NOT s.archived
       AND (NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? '${EMBED_SKIP_KEY}') OR ${outdatedSizeMarkSql('p', '$1')})
-    ORDER BY 8, 1`, [block, [...AMOUNT_HOLD_REASONS, OPEN_DAY_HOLD_REASON]]);
+    ORDER BY 8, 1`, [block, RELEASABLE_HOLD_REASONS]);
   return rows.map(row => ({ ...row, chunks: Number(row.chunks), chars: Number(row.chars) }));
 }
 
@@ -128,7 +129,7 @@ export async function clearOutdatedSizeMarks(tx: BrainEngine, pages: ReadonlyArr
       SELECT p.id::int AS id, p.knowledge_revision::text AS revision,
         ((p.text_projection_revision = p.knowledge_revision) IS TRUE AND EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id)) AS sealed
       FROM pages p WHERE p.id = ANY($1::int[]) AND p.deleted_at IS NULL AND ${outdatedSizeMarkSql('p', '$2')}`, [ids, block]);
-    const found = before.map(row => row.id);
+    const found = before.map(row => row.id), changed = JSON.stringify(before.map(({ id, revision }) => ({ id, revision })));
     if (!found.length) return found;
     await tx.executeRaw(`UPDATE pages p SET frontmatter = CASE WHEN p.frontmatter->'${CONTENT_FLAG_KEY}'->>'reason' = 'oversized'
         THEN p.frontmatter - '${EMBED_SKIP_KEY}' - '${CONTENT_FLAG_KEY}' ELSE p.frontmatter - '${EMBED_SKIP_KEY}' END,
@@ -137,7 +138,11 @@ export async function clearOutdatedSizeMarks(tx: BrainEngine, pages: ReadonlyArr
     if (sealed.length) await tx.executeRaw('UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = ANY($1::int[])', [sealed]);
     await tx.executeRaw(`UPDATE write_gate_receipts r SET acknowledged_revision = p.knowledge_revision::text
       FROM jsonb_to_recordset($1::text::jsonb) AS c(id int, revision text) JOIN pages p ON p.id = c.id
-      WHERE r.target_table = 'pages' AND r.target_id = c.id::text AND r.acknowledged_revision = c.revision`, [JSON.stringify(before.map(({ id, revision }) => ({ id, revision })))]);
+      WHERE r.target_table = 'pages' AND r.target_id = c.id::text AND r.acknowledged_revision = c.revision`, [changed]);
+    // The page still holds its last import, so sync goes on seeing it that way: without this a later edit of the file reads as an edit on both sides.
+    await tx.executeRaw(`UPDATE op_checkpoints o SET completed_keys = jsonb_set(o.completed_keys, '{0,revision}', to_jsonb(p.knowledge_revision::text))
+      FROM jsonb_to_recordset($1::text::jsonb) AS c(id int, revision text) JOIN pages p ON p.id = c.id JOIN sources s ON s.id = p.source_id
+      WHERE o.op = $2 AND o.fingerprint = p.source_id || ':' || s.incarnation::text || ':' || p.id::text AND o.completed_keys->0->>'revision' = c.revision`, [changed, SYNC_IMPORT_PROVENANCE_OP]);
     return found;
   });
   const sources = [...new Set(pages.map(page => page.source_id))].sort();
@@ -193,9 +198,12 @@ export async function releaseWaitingEmbeddings(engine: BrainEngine, opts: { sour
     const marked = [...portion.filter(page => page.marked), ...inScope.filter(page => page.marked && !opens(page)).slice(0, PAGES_PER_CALL)];
     await opts.assertOwned?.(tx);
     const cleared = new Set(await clearOutdatedSizeMarks(tx, marked, block));
-    const opened = portion.filter(page => !page.marked || cleared.has(page.id));
-    if (opened.length) await tx.executeRaw(`INSERT INTO page_embedding_budget (page_id, state, reason) SELECT unnest($1::int[]), 'open', '${RELEASED_REASON}'
-      ON CONFLICT (page_id) DO UPDATE SET state = 'open', reason = '${RELEASED_REASON}', updated_at = now()`, [opened.map(page => page.id)]);
+    const openable = portion.filter(page => !page.marked || cleared.has(page.id));
+    const rows = openable.length ? await tx.executeRaw<{ page_id: number }>(`INSERT INTO page_embedding_budget (page_id, state, reason) SELECT unnest($1::int[]), 'open', '${RELEASED_REASON}'
+      ON CONFLICT (page_id) DO UPDATE SET state = 'open', reason = '${RELEASED_REASON}', updated_at = now()
+      WHERE page_embedding_budget.state = 'open' OR (page_embedding_budget.state = 'held' AND page_embedding_budget.reason = ANY($2::text[]))
+      RETURNING page_id::int AS page_id`, [openable.map(page => page.id), RELEASABLE_HOLD_REASONS]) : [];
+    const now = new Set(rows.map(row => Number(row.page_id))), opened = openable.filter(page => now.has(page.id));
     const booked = price(opened.filter(opensByAmount).reduce((sum, page) => sum + page.chars, 0)) ?? 0;
     if (booked > 0 && limit !== Infinity) await tx.setConfig(RELEASED_USD_KEY, String(spent + booked));
 

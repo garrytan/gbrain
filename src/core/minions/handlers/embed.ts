@@ -61,7 +61,7 @@ export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
             paceFromBackground: true,
           }
         : {}),
-      ...(job.spend?.record.kind === 'authorized' && job.spend.record.via !== 'tokenmax' ? { waiting: 'next_run' as const } : {}),
+      waiting: 'next_run',
       signal: job.signal,
       onProgress: (done, total, embedded) => {
         // Fire-and-forget: progress updates are best-effort and must not
