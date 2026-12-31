@@ -8,7 +8,7 @@ import { advanceBitsIndexBuild } from '../../src/core/postgres-engine/vector-bit
 import { searchFilteredWalk } from '../../src/core/search/filtered-walk.ts';
 import { searchConfigValueRefusal } from '../../src/core/search/config-values.ts';
 import { invalidateBitsPlan, resolveBitsDims } from '../../src/core/search/vector-bits-index.ts';
-import type { VectorPoolAttempt } from '../../src/core/search/vector-pool.ts';
+import { createVectorCascadeState, INDEX_WALK_ATTEMPT_BUDGET_MS, searchIndexWalk, VECTOR_TOTAL_DEADLINE_MS, VectorFallbackAdmission, type VectorPoolAttempt } from '../../src/core/search/vector-pool.ts';
 import { BITS_WALK_OVERFETCH, buildVectorSearchStatement, type VectorSearchStatementInput } from '../../src/core/search/vector-statement.ts';
 import { bitsChunkIndexSql, halfvecChunkIndexSql, parseBitsChunkIndexDims } from '../../src/core/vector-index.ts';
 
@@ -84,6 +84,30 @@ describe('the statement', () => {
     };
     expect(await windows(true)).toEqual([20, 500]);
     expect((await windows(false)).length).toBeGreaterThan(2);
+  });
+
+  test('a plain walk over the bits has the whole deadline, and the walk cooldown neither stops it nor starts from it', async () => {
+    const timeout = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    const walk = async (stmt: ReturnType<typeof build>, admission: VectorFallbackAdmission, answer: 'rows' | 'timeout') => {
+      const budgets: number[] = [];
+      const cascade = createVectorCascadeState({}, { admission });
+      const rows = await searchIndexWalk(stmt, 1, async attempt => {
+        budgets.push(attempt.remainingMs);
+        if (answer === 'timeout') throw timeout;
+        return { rows: [{}], candidatePool: attempt.innerLimit };
+      }, cascade);
+      return { budgets, rows, timedOut: cascade.walkTimedOut };
+    };
+    const admission = new VectorFallbackAdmission(), plain = build({}, { bitsDims: undefined });
+    for (let i = 0; i < 5; i++) expect(await walk(build(), admission, 'timeout')).toMatchObject({ rows: null, timedOut: true });
+    expect(admission.isWalkBypassActive()).toBe(false);
+    for (let i = 0; i < 5; i++) await walk(plain, admission, 'timeout');
+    expect(admission.isWalkBypassActive()).toBe(true);
+    expect((await walk(plain, admission, 'rows')).budgets).toEqual([]);
+    const bits = await walk(build(), admission, 'rows');
+    expect(bits.rows).toHaveLength(1);
+    expect(bits.budgets[0]).toBeGreaterThan(INDEX_WALK_ATTEMPT_BUDGET_MS);
+    expect(bits.budgets[0]).toBeLessThanOrEqual(VECTOR_TOTAL_DEADLINE_MS);
   });
 });
 
