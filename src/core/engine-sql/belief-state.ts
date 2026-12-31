@@ -6,6 +6,7 @@
  * projects (`source_markdown_slug`), the database-only facts about it (`entity_slug` with no `source_markdown_slug`),
  * its takes, and the links and link transitions whose origin (else from) page it is.
  */
+import { recordedMarkSql } from '../closed-mark.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../page-size-policy.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
@@ -116,7 +117,7 @@ SELECT p.id, p.slug, p.deleted_at IS NOT NULL AS deleted, p.knowledge_revision::
         EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'takes' AND nr.derived_id = k.id::text) AS needs_rederive
       FROM takes k CROSS JOIN LATERAL (SELECT ${trustedSql(TAKE_TEXT_HASH)} AS th) h WHERE k.page_id = ANY(${pageIds})`)} AS takes,
     ${part(2, sqlFragment`SELECT l.id, l.from_page_id AS f, l.to_page_id AS t, l.origin_page_id AS o,
-        l.link_type, l.link_source, l.context, l.origin_field, l.link_kind, l.resolution_type, l.assertion_tense
+        l.link_type, l.link_source, l.context, l.origin_field, l.link_kind, l.resolution_type, l.assertion_tense, ${trustedSql(recordedMarkSql('l'))} AS mark
       FROM (${OWNED_ROWS('links', pageIds)}) l`)} AS links,
     ${part(3, sqlFragment`SELECT x.id, x.from_page_id AS f, x.to_page_id AS t, x.origin_page_id AS o,
         x.link_type, x.kind, x.occurred_on::text AS occurred_on, x.date_precision, x.producer, x.line_hash

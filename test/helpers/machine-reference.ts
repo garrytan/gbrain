@@ -132,3 +132,28 @@ export async function measureMachineReference(): Promise<MachineReference> {
     rounds: rounds.map(({ cpuMs, wallMs }) => ({ cpuMs, wallMs })),
   };
 }
+
+const PLANNING_CLAUSES = 60;
+
+/**
+ * A fixed query whose time is nearly all Postgres planning, run on the database under test. The fixed work above stays
+ * the same in a process where planning a large statement runs slower, so a gate on a path that spends its time
+ * planning (delta's generated visibility SQL) pairs each call with this. No GBrain code. `exec` sends a simple query,
+ * which is planned on every call.
+ */
+export async function planningReference(db: { exec(sql: string): Promise<unknown> }): Promise<() => Promise<unknown>> {
+  await db.exec(
+    `CREATE TABLE ref_plan (id int primary key, grp int, source_id text, slug text, meta jsonb, deleted_at timestamptz);
+     CREATE UNIQUE INDEX ref_plan_slug ON ref_plan (source_id, slug);
+     CREATE TABLE ref_plan_edge (a int, b int, kind text, primary key (a, b, kind));
+     INSERT INTO ref_plan SELECT g, g % 7, 'default', 'row/' || g, '{}', NULL FROM generate_series(1, 500) g;
+     INSERT INTO ref_plan_edge SELECT g, (g % 500) + 1, 'kind-0' FROM generate_series(1, 500) g;
+     ANALYZE ref_plan, ref_plan_edge;`,
+  );
+  const clauses = Array.from({ length: PLANNING_CLAUSES }, (_, i) =>
+    `NOT EXISTS (SELECT 1 FROM ref_plan q JOIN ref_plan_edge e ON e.b = q.id WHERE e.a = p.id AND e.kind = 'kind-${i + 1}'
+       AND (COALESCE(q.meta->>'visibility', CASE WHEN q.grp IN (1, 2) THEN 'private' ELSE 'world' END) = 'private'
+         OR EXISTS (SELECT 1 FROM ref_plan o WHERE o.source_id = q.source_id AND o.slug = q.meta->>'origin' AND o.deleted_at IS NULL)))`);
+  const sql = `SELECT p.id FROM ref_plan p WHERE p.id = 1 AND p.deleted_at IS NULL AND ${clauses.join(' AND ')}`;
+  return () => db.exec(sql);
+}

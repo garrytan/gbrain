@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { persistenceConfigForBrain, readPersistenceCliRegistration, maybeDelegateLocalOperation, residentPersistenceConfig } from '../src/core/persistence/local-client.ts';
+import { atCallerDeadline, persistenceConfigForBrain, readPersistenceCliRegistration, maybeDelegateLocalOperation, residentPersistenceConfig } from '../src/core/persistence/local-client.ts';
 import { acquireLock, releaseLock } from '../src/core/pglite-lock.ts';
-import { PersistenceIpcTransportError, persistenceSocketPathForConfig, startPersistenceIpcServer } from '../src/core/persistence/ipc.ts';
+import { PersistenceIpcTransportError, persistenceSocketPathForConfig, requestPersistenceCapabilities, requestPersistenceOperation, startPersistenceIpcServer } from '../src/core/persistence/ipc.ts';
 import { resolveSourceId } from '../src/core/source-resolver.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -106,6 +107,20 @@ describe('engine-free local persistence routing', () => {
         expect(await maybeDelegateLocalOperation('get_stats', {}, config, { brain: 'host', cwd: dir, startupWaitMs: 0 })).toEqual({ handled: false });
       });
     } finally { await releaseLock(lock); }
+  });
+
+  test('a read whose deadline passes before its connection opens has timed out; it did not find the owner gone', async () => {
+    const path = join(temp(), 'owner.sock');
+    // A connection that never opens: what a loaded machine shows a read with a very short --timeout.
+    const connect = spyOn(net, 'createConnection').mockImplementation((() => new net.Socket()) as typeof net.createConnection);
+    try {
+      const read = { version: 1 as const, kind: 'operation' as const, brain_id: BRAIN, operation: 'search' as const, params: { query: 'alpha' },
+        registration: { id: '30000000-0000-4000-8000-000000000001', credential: 'a'.repeat(64), lane: 'cli' as const }, routing: { source: null, cwd: tmpdir() } };
+      for (const ask of [() => requestPersistenceCapabilities(path, 1), () => requestPersistenceOperation(path, read, 1)]) {
+        const error = atCallerDeadline(await ask().catch((failed: unknown) => failed), 'search', 1);
+        expect(error).toMatchObject({ sent: false, readDeadlineMs: 1 });
+      }
+    } finally { connect.mockRestore(); }
   });
 
   test('a serve that holds the datastore but has not bound its socket yet is an owner starting: the call waits for the socket instead of failing owner_unavailable (#6531)', async () => {

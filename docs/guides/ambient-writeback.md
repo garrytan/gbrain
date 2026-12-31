@@ -541,11 +541,22 @@ facts (with admitted quoted, unconfirmed, or untrusted current-session facts
 competing with 90-day history in the ranked tail), unless
 `context.hot_memory.session_only` is enabled. This Step 1 default recovers
 quiet-weekend notes the 24-hour window dropped (5 of 10 primary notes in the
-counted `sb2-03` benchmark), and does not yet recover every older note until
-persistent cross-day reinforcement tracking ships in Step 2.
+counted `sb2-03` benchmark). An older preference comes back when the user says
+it again (below); one said only once still ages off the list.
 
 With default `recency_head` on `turn_context` and `context_pack`:
 
+- <a id="said-again"></a>**Said again:** a saved fact the user repeats ranks as
+  if it had been saved on that day, however old it is. The list shows both
+  dates: `created_at` stays the original one, `last_confirmed_at` is the last
+  repeat. Only the user's own words count: `remember` with `content_origin:
+  "user_said"`, and facts that automatic capture or `extract_facts` attribute
+  to the user. An agent that saves again what it read, a page, and text from
+  outside change nothing. A forgotten, expired or replaced fact stays gone, and
+  recall keeps its order. The date is kept in the database
+  (`facts.last_confirmed_at`), not in the page's `## Facts` table, where every
+  repeat would make a Git commit: a brain rebuilt from its files alone ranks
+  the fact by its original date until the user says it again.
 - **Session-first backfill:** Head-eligible (trusted, confirmed, non-quoted)
   current-session facts take priority in the protected recency head and
   session slots; remaining open slots backfill from the last 90 days of ranked

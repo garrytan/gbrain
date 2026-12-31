@@ -4,12 +4,14 @@
  * correlate guard notes and replacements inside one transaction, never in a key.
  */
 import { factKey, linkKey, ontologyKey, takeKey, takeClaimHash, transitionKey, valueHash, lifetimeRef, slugRef, type SubjectRef } from './keys.ts';
-import type { RawEndpoint, RawFact, RawPage, RawState, RawTake } from './state.ts';
+import type { RawEndpoint, RawFact, RawLink, RawPage, RawState, RawTake, RawTransition } from './state.ts';
+import { keepMostOpen, UNREAD_MARK } from '../closed-mark.ts';
 
 export type SubjectKind = 'fact' | 'take' | 'link' | 'link_transition';
 export interface Subject {
   kind: SubjectKind; key: string; stream: string; value: Record<string, unknown>; vhash: string; tier: string; visibility: string;
   rowIds: number[]; rowNum: number | null; dbOnly: boolean; claimFp: string | null; validFrom: string | null; validUntil: string | null;
+  /** What names the subject, beside its key. A link and its dates carry the link's `mark` here (closed-mark.ts): null when open text states it, none when that isn't known yet. */
   label: Record<string, unknown>; needsRederive?: boolean;
 }
 
@@ -101,6 +103,7 @@ export function keyedSubjects(ctx: KeyContext, state: RawState, pageVisibility: 
         validFrom: null, validUntil: null, label: { slug: page.slug }, needsRederive: t.needs_rederive === true });
     });
   }
+  const marked = (mark: string | null) => mark === UNREAD_MARK ? {} : { mark };
   for (const l of state.links) {
     const streamPage = l.origin ?? l.from;
     const key = linkKey(endpointRef(ctx, l.from)!, endpointRef(ctx, l.to)!, l.link_type, l.link_source, endpointRef(ctx, l.origin));
@@ -110,15 +113,18 @@ export function keyedSubjects(ctx: KeyContext, state: RawState, pageVisibility: 
     const value = { ...identity, context: l.context };
     out.push({ kind: 'link', key, stream: streamPage.slug, value, vhash: valueHash(identity), tier: '', visibility: pageVisibility(streamPage.id), rowIds: [l.id],
       rowNum: null, dbOnly: false, claimFp: null, validFrom: null, validUntil: null,
-      label: { from: [l.from.source_id, l.from.slug], to: [l.to.source_id, l.to.slug], ...(l.origin ? { origin: [l.origin.source_id, l.origin.slug] } : {}) } });
+      label: { from: [l.from.source_id, l.from.slug], to: [l.to.source_id, l.to.slug], ...(l.origin ? { origin: [l.origin.source_id, l.origin.slug] } : {}), ...marked(l.mark) } });
   }
+  // Dates are read only from dated lines, which are open text: one without a link row is open.
+  const dated = (r: RawLink | RawTransition) => JSON.stringify([r.from.id, r.to.id, r.link_type, (r.origin ?? r.from).id]);
+  const marks = new Map(keepMostOpen(state.links, dated, l => l.mark).map(l => [dated(l), l.mark]));
   for (const x of state.transitions) {
     const streamPage = x.origin ?? x.from;
     const link = linkKey(endpointRef(ctx, x.from)!, endpointRef(ctx, x.to)!, x.link_type, null, endpointRef(ctx, x.origin));
     const value = { date_precision: x.date_precision, line_hash: x.line_hash };
     out.push({ kind: 'link_transition', key: transitionKey(link, x.kind, x.occurred_on, x.producer), stream: streamPage.slug, value, vhash: valueHash(value),
       tier: '', visibility: pageVisibility(streamPage.id), rowIds: [x.id], rowNum: null, dbOnly: false, claimFp: null, validFrom: null, validUntil: null,
-      label: { from: [x.from.source_id, x.from.slug], to: [x.to.source_id, x.to.slug] } });
+      label: { from: [x.from.source_id, x.from.slug], to: [x.to.source_id, x.to.slug], ...marked(marks.get(dated(x)) ?? null) } });
   }
   return dedupeLinks(out);
 }

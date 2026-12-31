@@ -452,6 +452,8 @@ export async function startPersistenceIpcServer(
 export class PersistenceIpcTransportError extends Error {
   /** Set on a read that reached its own deadline (`--timeout`, else the read default): it timed out, whatever the owner was doing. */
   readDeadlineMs?: number;
+  /** This side's own timer ended the exchange, whether or not the connection had opened by then. */
+  deadlinePassed = false;
   /** `timedOut`: the owner still held the connection when this side stopped waiting, so it is busy rather than gone. */
   constructor(public sent: boolean, public requestId?: string, public timedOut = false) {
     super(sent && requestId
@@ -552,7 +554,7 @@ async function exchange(socketPath: string, request: unknown, timeoutMs: number,
       if (error) reject(error); else resolve(result);
     };
     const lost = () => settle(new PersistenceIpcTransportError(sent, requestId));
-    const timer = setTimeout(() => settle(new PersistenceIpcTransportError(sent, requestId, sent)), timeoutMs);
+    const timer = setTimeout(() => settle(Object.assign(new PersistenceIpcTransportError(sent, requestId, sent), { deadlinePassed: true })), timeoutMs);
     socket.once('error', lost);
     socket.once('close', () => { if (!done) lost(); });
     socket.once('connect', () => {
@@ -619,7 +621,7 @@ async function exchangeWhenAdmitted(socketPath: string, request: object, timeout
 /** Asks what the owner can do. It carries no work, so a failure here never leaves a command's outcome open: `sent` is false. */
 export async function requestPersistenceCapabilities(socketPath: string, timeoutMs = 2_000): Promise<PersistenceIpcCapabilities> {
   const value = await exchangeWhenAdmitted(socketPath, { version: 1, kind: 'capabilities' } as object, timeoutMs).catch((error: unknown) => {
-    throw error instanceof PersistenceIpcTransportError ? new PersistenceIpcTransportError(false, undefined, error.timedOut) : error;
+    throw error instanceof PersistenceIpcTransportError ? Object.assign(new PersistenceIpcTransportError(false, undefined, error.timedOut), { deadlinePassed: error.deadlinePassed }) : error;
   });
   if (!record(value) || value.version !== 1 || !isWriteRequestId(value.brain_id)
     || !Array.isArray(value.operations) || !value.operations.every(isPersistenceIpcOperation)

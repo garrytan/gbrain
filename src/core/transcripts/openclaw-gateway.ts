@@ -12,7 +12,7 @@
  *   - chat.history {sessionKey, limit, maxBytes, offset}: messages {role, content (string or [{type: text, text}]),
  *     timestamp (epoch ms), __openclaw {id, seq}}; pages walk backward from the newest (hasMore / nextOffset), each
  *     page oldest first. It still reads an archived session by key. A reset in place keeps the sessionId and drops
- *     the earlier messages from this read. A page holds at most limit messages (up to 1000) within maxBytes (default
+ *     the earlier messages from this read (openclaw-before-reset.ts gets them). A page holds at most limit messages (up to 1000) within maxBytes (default
  *     512 KiB; since 2026.11 up to a 6 MiB ceiling, before that never above 512 KiB); a Gateway from before 2026.10
  *     refuses maxBytes as an unexpected property. Every text is cut at 8,000 characters unless the call names maxChars
  *     (500,000 at most), and a message over 128 KiB is only named; both carry __openclaw.truncated (#13413).
@@ -46,6 +46,7 @@ import type { ArchiveChannel } from './archive-day.ts';
 import { extractOpenClawCronJobRaw } from './agent-noise-scrubber.ts';
 import { conversationHash8 } from './archive-day.ts';
 import { LibraryMarkTracker } from '../libraries/session-mark.ts';
+import { isResetRow, readBeforeReset } from './openclaw-before-reset.ts';
 
 export type GatewayErrorKind = 'unreachable' | 'auth' | 'failed' | 'audit_unavailable' | 'oversized' | 'invalid_response';
 
@@ -304,11 +305,11 @@ const asRecord = (v: unknown): Record<string, unknown> => (v && typeof v === 'ob
 /** What this Gateway takes: one from before 2026.10 refuses maxBytes as an unexpected property. */
 interface HistoryBudget { maxBytes?: number; maxChars?: number }
 
-async function historyPage(transport: GatewayTransport, budget: HistoryBudget, sessionKey: string, offset: number): Promise<Record<string, unknown>> {
+async function historyPage(transport: GatewayTransport, budget: HistoryBudget, sessionKey: string, from: { offset?: number; messageId?: string }): Promise<Record<string, unknown>> {
   for (;;) {
     const asked = { ...budget };
     try {
-      return asRecord(await transport.call('chat.history', { sessionKey, limit: HISTORY_PAGE, ...(offset ? { offset } : {}), ...asked }));
+      return asRecord(await transport.call('chat.history', { sessionKey, limit: HISTORY_PAGE, ...from, ...asked }));
     } catch (err) {
       const e = err as { code?: string; message?: string };
       const properties = [...String(e.message).matchAll(/unexpected property '?(\w+)/g)].map(m => m[1]);
@@ -349,11 +350,11 @@ function cutTexts(content: unknown, omitted: boolean): string[] {
   return [...(shown === whole ? [] : [shown]), ...(omitted ? [OMITTED] : [])];
 }
 
-async function readHistory(transport: GatewayTransport, budget: HistoryBudget, sessionKey: string): Promise<{ sessionId?: string; messages: TranscriptMessage[]; cut: TranscriptMessage[]; left: boolean }> {
+async function readHistory(transport: GatewayTransport, budget: HistoryBudget, sessionKey: string, sinceMs?: number): Promise<{ sessionId?: string; messages: TranscriptMessage[]; cut: TranscriptMessage[]; left: boolean }> {
   const pages: Array<Record<string, unknown>> = [];
   let offset = 0;
   for (let i = 0; i < MAX_PAGES; i++) {
-    const page = await historyPage(transport, budget, sessionKey, offset);
+    const page = await historyPage(transport, budget, sessionKey, offset ? { offset } : {});
     pages.push(page);
     if (page.hasMore !== true || typeof page.nextOffset !== 'number' || page.nextOffset <= offset) break;
     offset = page.nextOffset;
@@ -361,11 +362,17 @@ async function readHistory(transport: GatewayTransport, budget: HistoryBudget, s
   const seen = new Map<string, number>();
   const messages: TranscriptMessage[] = [];
   const cut: TranscriptMessage[] = [];
-  let someLeft = false;
-  const library = new LibraryMarkTracker();
-  for (const page of pages.reverse()) {
-    for (const raw of Array.isArray(page.messages) ? page.messages : []) {
-      const row = asRecord(raw);
+  const rowsOf = (page: Record<string, unknown>) => (Array.isArray(page.messages) ? page.messages.map(asRecord) : []);
+  const view = pages.reverse().map(rowsOf);
+  const earlier = await readBeforeReset({
+    call: (method, params) => transport.call(method, params), sessionKey, view: view.flat(), sinceMs,
+    around: async messageId => rowsOf(await historyPage(transport, budget, sessionKey, { messageId })),
+  });
+  let someLeft = earlier.unread;
+  let library = new LibraryMarkTracker();
+  for (const rows of [earlier.rows, ...view]) {
+    for (const row of rows) {
+      if (isResetRow(row)) library = new LibraryMarkTracker();
       const { m, left } = row.role === 'user' || row.role === 'assistant' ? await wholeRow(transport, sessionKey, row) : { m: row };
       library.observe(m);
       const id = asRecord(m.__openclaw).id;
@@ -435,7 +442,7 @@ export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {
         while (!failure && next < wanted.length) {
           const i = next++;
           try {
-            histories[i] = await readHistory(transport, budget, String(wanted[i]!.key));
+            histories[i] = await readHistory(transport, budget, String(wanted[i]!.key), listOpts.sinceMs);
           } catch (error) {
             failure ??= { error };
           }

@@ -363,10 +363,12 @@ Three OpenClaw limits to know:
   found through its file on disk.
 - On 2026.10.9 a session created by an operator has no `chatType`, so the archive treats it as unverified and
   keeps it to the owner.
-- `sessions.reset` keeps the same session id and the Gateway then returns only the messages after the reset. The
-  archive merges the `.jsonl.reset.<stamp>` file of the same session with the Gateway's history, each message once,
-  so the earlier messages stay. When neither holds a message the day page already has, the
-  [rule below](#when-a-tool-shortens-its-chat-file) applies.
+- `/new` and `/reset` keep the same session id, and `chat.history` then starts at the reset. For a reset of the last
+  days (in a backfill, for every session with one) gbrain asks the Gateway for the messages before it too, among the
+  newest 1,000 messages of the session, and saves them in front of the later ones, each message once. A conversation
+  whose first message the Gateway doesn't return is left out, and the run and doctor count its session as read only in
+  part. The `.jsonl.reset.<stamp>` file of the same session is merged in as well. When none of them holds a message the
+  day page already has, the [rule below](#when-a-tool-shortens-its-chat-file) applies.
 
 ## When you delete a day
 

@@ -60,7 +60,8 @@ export interface StoredReference {
 function unreadClosedSql(r: StoredReference, privateSources: readonly string[]): string {
   const beside = besideSql(r.context);
   const tells = (row: string) => `(${r.named} OR ${overlapsSql(rowTextSql(row), beside)})`;
-  return `(EXISTS (SELECT 1 FROM pages cp WHERE cp.id = ${r.page} AND ${r.unread('cp')}
+  // On a brain that began with marks no page is looked up.
+  return `(${r.before ? '' : `${MARKED_SINCE_SQL} IS NOT NULL AND `}EXISTS (SELECT 1 FROM pages cp WHERE cp.id = ${r.page} AND ${r.unread('cp')}
     AND (EXISTS (SELECT 1 FROM facts cf WHERE cf.source_id = cp.source_id AND cf.source_markdown_slug = cp.slug AND ${closedFactSql(privateSources)} AND ${tells('cf.fact')})
       OR EXISTS (SELECT 1 FROM takes ct WHERE ct.page_id = cp.id AND ${CLOSED_TAKE_SQL} AND ${tells('ct.claim')})))${r.before ? ` OR ${r.before(privateSources)}` : ''})`;
 }
@@ -125,12 +126,22 @@ export const storedLink = (l: string): StoredReference => ({
 export const storedWanted = (w: string): StoredReference => ({
   mark: wantedMarkSql(w), context: `${w}.context`, page: `${w}.origin_page_id`, unread: page => `(${w}.producer = 'body' AND ${bodyUnread(page)})`, named: 'false',
 });
-/** A link of the belief ledger: a link event or dated transition `e`. What was recorded without marks is closed when the page of its stream holds or held a closed row, or has another name now. */
+/** What recordedMarkSql says of a link from before the marks whose page hasn't been read since. */
+export const UNREAD_MARK = 'unread';
+/** The mark the ledger records with a link and its dates (belief/subjects.ts): null for an open link, UNREAD_MARK when none is known yet. */
+export function recordedMarkSql(l: string): string {
+  const r = storedLink(l);
+  return `CASE WHEN NOT ${markOpenSql(r)} THEN ${r.mark} WHEN ${l}.created_at < ${MARKED_SINCE_SQL} AND EXISTS (SELECT 1 FROM pages kp WHERE kp.id = ${r.page} AND ${r.unread('kp')}) THEN '${UNREAD_MARK}' END`;
+}
+/**
+ * A link of the belief ledger: an event `e` of a link or of its dates, each recorded with its link's mark (null when open).
+ * One without a mark, from an earlier version or before its page was read again, is closed when the page of its stream holds or held a closed row, or has another name now.
+ */
 export const recordedLink = (e: string): StoredReference => {
   const page = `(SELECT ep.id FROM pages ep WHERE ep.source_id = ${e}.source_id AND ep.slug = ${e}.slug AND ep.deleted_at IS NULL)`;
-  const unmarked = `((${e}.subject_kind = 'link_transition' OR COALESCE(${e}.subject_key::jsonb->>4, 'markdown') IN ('markdown', 'wikilink-resolved', 'mentions', 'mcp-remote-mention')) AND COALESCE(${e}.recorded_at < ${MARKED_SINCE_SQL}, false))`;
+  const unmarked = `((${e}.subject_kind = 'link_transition' OR COALESCE(${e}.subject_key::jsonb->>4, 'markdown') IN ('markdown', 'wikilink-resolved', 'mentions', 'mcp-remote-mention')) AND (${e}.cause->'label' ? 'mark') IS NOT TRUE)`;
   return {
-    mark: `(${e}.value->>'origin_field')`, context: `COALESCE(${e}.value->>'context', '')`, page, unread: () => unmarked, named: 'true',
+    mark: `COALESCE(${e}.cause->'label'->>'mark', ${e}.value->>'origin_field')`, context: `COALESCE(${e}.value->>'context', '')`, page, unread: () => unmarked, named: 'true',
     before: privateSources => `(${unmarked} AND (${page} IS NULL OR EXISTS (SELECT 1 FROM belief_events was WHERE was.source_id = ${e}.source_id AND was.slug = ${e}.slug AND (was.subject_kind = 'take' AND was.value->>'holder' <> 'world'
         OR was.subject_kind = 'fact' AND (was.event_type = 'fact.withdrawn' OR was.visibility <> 'world'${privateSources.length ? ` AND was.source_id NOT IN (${privateSources.map(id => `'${id}'`).join(', ')})` : ''})))))`,
   };

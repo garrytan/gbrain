@@ -303,6 +303,7 @@ scenario(['a', 'b', 'c'], 'managed sync converges after a seeded kill loop of cl
   const syncErrs: Record<string, string> = {};
   const ownerKillStalls: Record<string, number> = {};
   const afterClientKill: string[] = [];
+  const killedWithoutCatchUp: string[] = [];
   beforeAll(async () => {
     await b.setup(brain => brain.commit('fixture', [
       ...Array.from({ length: NOTES }, (_, i) => ({ slug: noteSlug(i), content: noteText(i, 'Initial'), marker: noteMarker(i, 'Initial') })),
@@ -342,9 +343,16 @@ scenario(['a', 'b', 'c'], 'managed sync converges after a seeded kill loop of cl
         syncErrs[tag] = r.err; b.keepLog(`${tag}-client.log`, `${r.out}\n${r.err}`);
         line = `client exit ${r.code} in ${(r.ms / 1000).toFixed(1)}s`;
       } else {
-        const serve = new StdioServe(b, fault);
+        // The kill is held until the serve runs this client's catch-up: the serve also drains what a killed client left,
+        // which can reach the fault point while this client is still starting and has no live serve to find.
+        const release = join(b.home, `release-${tag}`);
+        const serve = new StdioServe(b, { ...fault, release, ms: 120_000 });
         await serve.start();
         const client = b.sync(['--no-pull', '--json', ...single]);
+        const catchUp = () => serve.stderr.includes('[serve-sync] start job=');
+        await until(() => catchUp() || !serve.alive || client.proc.exitCode !== null || client.proc.signalCode !== null,
+          `${tag}: the serve to start the client's catch-up`, SYNC_TIMEOUT_MS, 20);
+        writeFileSync(release, '');
         await Promise.race([serve.exited, client.result]);
         if (p.kind === 'serve+client' && !serve.alive) { client.proc.kill('SIGKILL'); b.killedPids.add(client.proc.pid); }
         const r = await client.result;
@@ -352,6 +360,10 @@ scenario(['a', 'b', 'c'], 'managed sync converges after a seeded kill loop of cl
         b.keepLog(`${tag}-client.log`, `${r.out}\n${r.err}`); b.keepLog(`${tag}-serve.log`, serve.stderr);
         line = `serve ${serve.alive ? 'survived' : 'killed'}; client exit ${r.code}${client.proc.signalCode ? ` (${client.proc.signalCode})` : ''} in ${(r.ms / 1000).toFixed(1)}s, worst stall ${worstStall(r.err)}s`;
         if (plan[p.round - 2]?.kind === 'client') afterClientKill.push(tag);
+        if (existsSync(fault.marker)) {
+          await serve.exited;
+          if (!catchUp()) killedWithoutCatchUp.push(`${tag} (${p.kind}): the serve was killed without the client's catch-up`);
+        }
         await serve.stop();
       }
       // A prime that never fired (the round's sync never froze the entry) left nothing to commit: that is a fault that did
@@ -377,6 +389,7 @@ scenario(['a', 'b', 'c'], 'managed sync converges after a seeded kill loop of cl
   afterAll(() => b.teardown(), 120_000);
 
   oracleTests(b, () => ({}));
+  test('every serve kill hit a serve running its client\'s catch-up', () => b.verdict(killedWithoutCatchUp));
   test(as('wedge', "a killed client's stale heartbeat never keeps ownership from a live serve"), () => {
     const deadOwners = Object.entries(syncErrs).flatMap(([run, err]) => [...err.matchAll(/the live write owner on this host is a (\w+) process \(PID (\d+)\)/g)]
       .filter(m => b.killedPids.has(Number(m[2]))).map(m => `${run}: ${m[0]}`));
