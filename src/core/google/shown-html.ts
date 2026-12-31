@@ -16,9 +16,9 @@ interface Declaration { prop: string; value: string; important: boolean }
 interface Rule { tag: string; id: string; classes: string[]; sure: boolean; weight: number; order: number; declarations: Declaration[] }
 interface Applied extends Declaration { sure: boolean; inline: boolean; weight: number; order: number }
 /** What an element sets itself. `endsBlend`: its text may differ from, or stand on something else than, the background around it. */
-interface Own { hides: boolean; font: string; blends: boolean; endsBlend: boolean }
-/** `blended`: in the color of its own background. */
-interface Look { hides: boolean; zeroFont: boolean; blended: boolean }
+interface Own { hides: boolean; cutsOff: boolean; moved: boolean; font: string; blends: boolean; endsBlend: boolean }
+/** `cutOff`: in a box of height 0, which what is moved can leave. `blended`: in the color of its own background. */
+interface Look { hides: boolean; cutOff: boolean; zeroFont: boolean; blended: boolean }
 /** A table and each of its cells keep the end tags inside them from closing what is outside. */
 interface Scope { opener?: Open; open: Map<string, number[]>; reopened: Set<string> }
 interface Open { name: string; look: Look; outer: Look; scope: Scope }
@@ -41,7 +41,7 @@ const keysOf = (name: string): readonly string[] => (holdsItem(name) ? HOLDS_BOT
 const BOX = words('address article aside blockquote center dd div dl dt figure footer form h1 h2 h3 h4 h5 h6 header li main nav ol p pre section ul');
 const CELL = ['td', 'th'];
 const CLOSED_BY: Readonly<Record<string, readonly string[]>> = {
-  a: ['a'], li: ['li'], dd: ['dd', 'dt'], dt: ['dd', 'dt'], td: CELL, th: CELL, tr: [...CELL, 'tr'],
+  a: ['a'], li: ['li'], dd: ['dd', 'dt'], dt: ['dd', 'dt'], td: CELL, th: CELL, tr: [...CELL, 'tr'], option: ['option'], optgroup: ['option', 'optgroup'],
   ...Object.fromEntries(['tbody', 'thead', 'tfoot'].map((tag) => [tag, [...CELL, 'tr', 'tbody', 'thead', 'tfoot']])),
 };
 const TABLE_PARTS = words('table tbody thead tfoot tr td th');
@@ -259,14 +259,16 @@ function ownOf(tag: string, list: Applied[]): Own {
   const isSet = (prop: string): boolean => (value(prop) ?? 'none') !== 'none';
   const display = value('display');
   const isBox = display === undefined ? BOX.has(tag) : !CELL.includes(tag) && /^(?:(?:inline-)?(?:block|flex|grid)|flow-root|list-item)$/.test(display);
-  const flat = value('height') === 'zero' || value('max-height') === 'zero';
-  const cutOff = isBox && flat && /^(?:hidden|clip)$/.test(value('overflow') ?? '') && value('room') === undefined;
   const animated = isSet('animated');
+  const flat = value('height') === 'zero' || value('max-height') === 'zero';
+  const cutsOff = !animated && isBox && flat && /^(?:hidden|clip)$/.test(value('overflow') ?? '') && value('room') === undefined;
   const font = value('font') ?? INHERIT;
   const text = value('color');
   const overlaid = isSet('image') || isSet('outline') || flat || animated;
   return {
-    hides: display === 'none' || (!animated && (value('opacity') === 'zero' || cutOff)),
+    hides: display === 'none' || (!animated && value('opacity') === 'zero'),
+    cutsOff,
+    moved: isSet('moved'),
     font: animated && font === 'zero' ? UNSURE : font,
     blends: text !== undefined && text.startsWith('#') && text === value('background') && !overlaid,
     endsBlend: text !== undefined || isSet('background') || isSet('moved') || overlaid || OWN_COLOR.has(tag),
@@ -276,6 +278,7 @@ function ownOf(tag: string, list: Applied[]): Own {
 /** Without a rule and without one of these no text is hidden, as in most mails people write. */
 const HIDING = /display|opacity|font|height|background|bgcolor/i;
 const showsText = (look: Look): boolean => !look.zeroFont && !look.blended;
+const isGone = (look: Look): boolean => look.hides || look.cutOff;
 
 /** `html` without the text its reader never sees. Everything else comes back as it was. */
 export function shownHtml(html: string, rules: Rule[] | null): string {
@@ -289,7 +292,7 @@ export function shownHtml(html: string, rules: Rule[] | null): string {
   }
   const seen = new Map<string, Own>();
   const room = { left: MAX_APPLIED };
-  const plain: Look = { hides: false, zeroFont: false, blended: false };
+  const plain: Look = { hides: false, cutOff: false, zeroFont: false, blended: false };
   const stack: Open[] = [];
   const scopes: Scope[] = [{ open: new Map(), reopened: new Set() }];
 
@@ -340,7 +343,7 @@ export function shownHtml(html: string, rules: Rule[] | null): string {
   let from = 0;
   const emitText = (to: number | undefined): void => {
     const look = around();
-    if (!look.hides) out += showsText(look) ? html.slice(from, to) : html.slice(from, to).replace(/\S+/g, '');
+    if (!isGone(look)) out += showsText(look) ? html.slice(from, to) : html.slice(from, to).replace(/\S+/g, '');
   };
   const start = /<(\/?)([a-z][^\s/>]*)/gi;
   // A ">" in a quoted value ends no tag.
@@ -358,7 +361,7 @@ export function shownHtml(html: string, rules: Rule[] | null): string {
     // Any heading's end tag closes any heading.
     const name = /^h[1-6]$/.test(tag) ? 'heading' : tag;
     if (m[1]) {
-      if (!(close(name)?.look ?? around()).hides) out += whole;
+      if (!isGone(close(name)?.look ?? around())) out += whole;
       continue;
     }
     if (BLOCK.has(tag)) close('p');
@@ -367,7 +370,7 @@ export function shownHtml(html: string, rules: Rule[] | null): string {
     if (tag === 'table' && inTableOnly(stack.at(-1))) close(tag);
     const isPart = tag !== 'table' && TABLE_PARTS.has(tag);
     if (VOID.has(tag) || (isPart && scopes.length === 1)) {
-      if (!around().hides) out += whole;
+      if (!isGone(around())) out += whole;
       continue;
     }
     if (isPart) while (!TABLE_PARTS.has(stack.at(-1)!.name)) pop();
@@ -383,11 +386,14 @@ export function shownHtml(html: string, rules: Rule[] | null): string {
       }
       look = {
         hides: own.hides,
+        cutOff: own.cutsOff || (outer.cutOff && !own.moved),
         zeroFont: own.font === INHERIT ? outer.zeroFont && !OWN_SIZE.has(tag) : own.font === 'zero',
         blended: own.blends || (outer.blended && !own.endsBlend),
       };
-      if (!look.hides) out += whole;
+      if (!isGone(look)) out += whole;
     }
+    // In XHTML, as in a feed, "<span/>" is empty. A browser reads it as an open tag, and in doubt text stays.
+    if (/\/\s*$/.test(attrs) && (isGone(look) || !showsText(look))) continue;
     const scope = scopes.at(-1)!;
     const el: Open = { name, look, outer, scope };
     note(scope, name);
