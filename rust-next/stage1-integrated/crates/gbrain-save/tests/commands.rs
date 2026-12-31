@@ -1944,6 +1944,9 @@ fn a_long_page_is_not_replaced_by_a_part_of_it() {
         assert_eq!(code("", json!({ "expected_revision": read }), 2), "page_shrink_refused");
         assert_eq!(code(&part, json!({ "force": true }), 3), "revision_required");
         assert_eq!(code(&long, json!({ "force": true }), 4), "revision_required");
+        // An old revision doesn't get past it with force either.
+        assert_eq!(code(&half, json!({ "force": true, "expected_revision": "0".repeat(64) }), 5), "invalid_params");
+        assert_eq!(code(&half, json!({ "expected_revision": "0".repeat(64) }), 6), "revision_conflict");
     }
     assert_eq!(b.revision("team", "long"), read);
     // What is most of it is a change, and so is less if he says so.

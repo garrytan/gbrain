@@ -1412,7 +1412,7 @@ behind them, have today's names and answers. They take fewer options, and refuse
   stops before it answers, `gbrain` asks again by itself and otherwise names the id to ask with.
 - **Your own edits.** What you have changed in a file and not committed is never overwritten: a save to that page waits until you commit. If you save the file while GBrain replaces it, your edit goes back into its place. If you or an agent have saved it once more by then, the newer text stays and your edit is in `.git/gbrain/kept` in that repository.
 - **Nothing else changes.** An edit leaves every other byte of the file as it is, and `gbrain get` prints the file itself. A page that is there already is only replaced with its
-  `expected_revision`, or with `force`.
+  `expected_revision`, or with `force`. Both together are refused.
 - **A long page, or an empty text.** Of a long page an agent may have got only a part, and by sending that back as the page he would delete the rest. So `put_page` and `capture` replace a page of more than 256 KB only with its `expected_revision`, also with `force`,
   and a text of less than half its size is refused with `page_shrink_refused` unless `put_page` has `allow_shrink: true`. The sizes are of what that agent may read, and `edit_page` changes a part of any page. The command line reads pages whole, so this isn't asked of it.
   An empty text in place of one that says something needs `allow_empty: true`, on the command line `--allow-empty`. These are the rules of the other engines, but there `mcp.inline_body_bytes` can lower the 256 KB.

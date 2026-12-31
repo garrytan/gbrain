@@ -1225,6 +1225,11 @@ pub(crate) fn normal(given: &str) -> Result<String> {
 /// The version he read has to be the newest one, so that nothing somebody else wrote is lost.
 pub(crate) fn expect(p: &Params, now: Option<&str>) -> Result<()> {
     match (&p.expected_revision, now) {
+        (Some(_), _) if p.force => refuse(
+            "invalid_params",
+            "expected_revision and force contradict each other. Nothing was saved.",
+            "Pass expected_revision alone to change what you read, or force alone to write over whatever is there.",
+        ),
         _ if p.force => Ok(()),
         (None, None) => Ok(()),
         (Some(e), Some(file)) if *e == revision(file) => Ok(()),
