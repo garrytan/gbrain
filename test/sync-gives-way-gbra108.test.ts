@@ -15,17 +15,24 @@ import { readShadowLevel, type ShadowLevel } from '../src/core/persistence/sync-
 import { resolveManagedSyncContext } from '../src/core/persistence/sync-discovery.ts';
 import { loopYield } from '../src/core/persistence/sync-yield.ts';
 import { trackStdioToolCall } from '../src/mcp/server.ts';
-import { spinCpuMs, watchLoopLag } from './helpers/cpu-time.ts';
+import { spinCpuMs, threadCpuNow } from './helpers/cpu-time.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 afterEach(() => _resetForegroundActivityForTests());
 
-/** A loop of 100 entries of 4 ms each (thread CPU clocks tick in about 4 ms steps), as a sync's loops ask. */
-async function loop(): Promise<{ wall: number; longest: number }> {
-  const step = loopYield(), started = performance.now(), lag = watchLoopLag();
-  for (let i = 0; i < 100; i++) { if (step.over()) await step.pause(); spinCpuMs(4); }
-  return { wall: performance.now() - started, longest: lag.stop().maxLag };
+/**
+ * A loop of 100 entries of 4 ms each (thread CPU clocks tick in about 4 ms steps), as a sync's loops ask: how long it took, and
+ * the CPU time of its middle stretch between two pauses. One stretch a garbage collection fell into says nothing about the pace.
+ */
+async function loop(): Promise<{ wall: number; stretch: number }> {
+  const step = loopYield(), started = performance.now(), stretches: number[] = [];
+  let since = threadCpuNow();
+  for (let i = 0; i < 100; i++) {
+    if (step.over()) { stretches.push(threadCpuNow() - since); await step.pause(); since = threadCpuNow(); }
+    spinCpuMs(4);
+  }
+  return { wall: performance.now() - started, stretch: stretches.sort((x, y) => x - y)[Math.floor(stretches.length / 2)]! };
 }
 
 describe('the pace of a sync', () => {
@@ -39,11 +46,11 @@ describe('the pace of a sync', () => {
   test('beside a request a loop works in short stretches and leaves most of the thread free', async () => {
     const done = beginForegroundRequest();
     const beside = await loop();
-    expect(beside.longest).toBeLessThan(25);
+    expect(beside.stretch).toBeLessThan(15);
     expect(beside.wall).toBeGreaterThan(1_200);
     done();
     const alone = await loop();
-    expect(alone.longest).toBeGreaterThan(25);
+    expect(alone.stretch).toBeGreaterThan(20);
     expect(alone.wall).toBeLessThan(beside.wall / 2);
   }, 60_000);
 

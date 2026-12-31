@@ -252,6 +252,7 @@ import { clearCompletedRetry, conversationFallbackModel, isRetry, notePaused, no
 import { conversationSkip } from '../core/facts/conversation-skip.ts';
 import { runLlmFallback } from '../core/conversation-parser/llm-fallback.ts';
 import { FAILED_EXIT_CODE } from '../core/exit-codes.ts';
+import { asLongRun } from '../core/persistence/admission-retry.ts';
 import { UnsavedPages } from '../core/facts/conversation-unsaved-pages.ts';
 import { usageError } from '../cli/cli-error.ts';
 import { intFlagValue } from '../cli/flag-values.ts';
@@ -1180,7 +1181,7 @@ export async function runExtractConversationFactsCore(
   // Run body. Either inside the externally-provided tracker scope (no
   // wrap; opts.budgetTracker is in scope upstream OR caller passes it
   // explicitly via withBudgetTracker), or inside a fresh local wrap.
-  const body = async () => {
+  const read = async () => {
     const cpKey = checkpointKey(sourceId);
     const initialEntries = await loadOpCheckpoint(engine, cpKey);
     // v0.41.15.0 (codex #5/#6): hold checkpoint state as a Map so
@@ -1308,6 +1309,7 @@ export async function runExtractConversationFactsCore(
     }
   };
 
+  const body = () => asLongRun(read, { signal });
   let ownedTracker: BudgetTracker | null = null;
   const externalStartSpent = opts.budgetTracker ? opts.budgetTracker.totalSpent : 0;
   try {

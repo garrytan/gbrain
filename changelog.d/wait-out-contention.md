@@ -1,0 +1,3 @@
+### Fixed
+- A long run of saves no longer stops, or skips pages it has already paid a model for, because the database was busy for five seconds ("Write admission is temporarily blocked by database contention"). Reading facts from conversations (`gbrain extract-conversation-facts`) and `gbrain repair <kind> --apply` now wait up to ten minutes for each save and then go on by themselves. Ctrl-C ends the wait.
+- When the database connection dropped during a save and the database was then busy, GBrain could answer that nothing was saved although the save went through. It now says the outcome is unknown and how to look it up.
