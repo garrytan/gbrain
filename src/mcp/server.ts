@@ -1,4 +1,5 @@
 import { noteForwardProgress } from '../core/forward-progress.ts';
+import { beginForegroundRequest } from '../core/foreground-activity.ts';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { BrainEngine } from '../core/engine.ts';
@@ -294,6 +295,15 @@ export async function trackStdioRpc<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * A stdio tool call is a request being answered, as an HTTP one is, so a sync running in this serve gives way to it.
+ * `sync_brain` is the exception: the sync would give way to the call that asked for it. @internal
+ */
+export async function trackStdioToolCall<T>(tool: unknown, work: () => Promise<T>): Promise<T> {
+  const answered = tool === 'sync_brain' ? undefined : beginForegroundRequest();
+  try { return await trackStdioRpc(work); } finally { answered?.(); }
+}
+
+/**
  * The stdio session surface: one mutable allow-set per process that
  * tools/list, dispatch, the capabilities resource, whoami and gbrain_status
  * read. `request_tools {surface}` widens it for this session only (never past
@@ -551,7 +561,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   // The MCP SDK's response type widened in 1.29 to allow a managed-task wrapper;
   // gbrain ops are synchronous, so we return the legacy `{ content, isError? }`
   // shape and cast through `any` (the SDK accepts it via the ServerResult union).
-  server.setRequestHandler(CallToolRequestSchema, async (request: any): Promise<any> => trackStdioRpc(() => withRequestConfigSnapshot(engine, async () => {
+  server.setRequestHandler(CallToolRequestSchema, async (request: any): Promise<any> => trackStdioToolCall(request.params?.name, () => withRequestConfigSnapshot(engine, async () => {
     const { name, arguments: params } = request.params;
     const [{ dispatchToolCall, errorResult, dispatchRenderContext, requestMetaSessionId, hotMemoryOffIn, hotMemoryOnIn, includeMetaIn }, { getBrainHotMemoryMeta }] = await gate.awaitCall();
     // F4: status-only mode answers gbrain_status and refuses the rest until

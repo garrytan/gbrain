@@ -18,6 +18,7 @@ import { temporalBodyOf, type TemporalBody } from '../link-temporal-apply.ts';
 import { linksFenceProjectionRows, projectLinksFence } from '../links-fence-projection.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { TextScanLimitError } from '../text-scan.ts';
+import { yieldToEventLoop } from './journal.ts';
 
 /** A body that moved under an incremental read: null, so the caller takes the full pass. */
 const raced = (error: unknown): null => {
@@ -33,6 +34,8 @@ export async function liveSlugAliases(engine: BrainEngine, sourceId: string, tar
 
 interface SourceSlugIndex { count: number; hash: bigint; maxId: number; index: Map<string, string[]> }
 const sourceSlugIndexes = new WeakMap<object, Map<string, Promise<SourceSlugIndex | null>>>();
+/** Slugs indexed in one turn of the event loop (a few ms). */
+const INDEX_SLICE = 8_192;
 const SLUG_FINGERPRINT = 'count(*)::int AS n, coalesce(sum(hashtextextended(slug, 0)), 0)::text AS h, coalesce(max(id), 0)::int AS m';
 
 async function refreshSourceSlugIndex(engine: BrainEngine, sourceId: string, state: SourceSlugIndex | null): Promise<SourceSlugIndex> {
@@ -48,7 +51,12 @@ async function refreshSourceSlugIndex(engine: BrainEngine, sourceId: string, sta
   }
   const [all] = await engine.executeRaw<{ n: number; h: string; m: number; slugs: string[] }>(
     `SELECT ${SLUG_FINGERPRINT}, coalesce(array_agg(slug), '{}') AS slugs FROM pages WHERE source_id=$1`, [sourceId]);
-  return { count: all!.n, hash: BigInt(all!.h), maxId: all!.m, index: buildBasenameIndex(all!.slugs) };
+  const index = new Map<string, string[]>();
+  for (let i = 0; i < all!.slugs.length; i += INDEX_SLICE) {
+    if (i) await yieldToEventLoop();
+    buildBasenameIndex(all!.slugs.slice(i, i + INDEX_SLICE), index);
+  }
+  return { count: all!.n, hash: BigInt(all!.h), maxId: all!.m, index };
 }
 
 /**
@@ -91,7 +99,7 @@ export const LINK_ENDPOINTS_SQL = `WITH own AS (
  * during the read falls back to the full pass. Its temporal inputs are collected here; publication never reads a segmented body.
  */
 async function prepareFinishedLinks(engine: BrainEngine, slug: string,
-  page: Pick<ParsedPage, 'type' | 'compiled_truth' | 'timeline' | 'frontmatter'> & { id?: number; source_kind?: string | null }, sourceId: string, primeSemantics = false) {
+  page: Pick<ParsedPage, 'type' | 'compiled_truth' | 'timeline' | 'frontmatter'> & { id?: number; source_kind?: string | null }, sourceId: string, primeSemantics = false, pace?: ExtractPageLinksOptions['pace']) {
   if (primeSemantics) await primeRelationSemantics(engine);
   const readAt = await wantedReadAt(engine);
   const resolver = makeResolver(engine, { mode: 'live', sourceId, basenameIndex: () => sourceBasenameIndex(engine, sourceId) });
@@ -99,7 +107,7 @@ async function prepareFinishedLinks(engine: BrainEngine, slug: string,
   // setting leaves the page's links unpublished (stale) rather than extracted under defaults.
   const settings: LineGrammarSettings | null = await readLineGrammarSettings(engine).catch(() => null);
   const policy = await loadLinkSourcePolicy(engine, sourceId);
-  const opts = { globalBasename: await isGlobalBasenameEnabled(engine),
+  const opts = { ...(pace ? { pace } : {}), globalBasename: await isGlobalBasenameEnabled(engine),
     ...(policy.skipBodyLinks ? { skipBodyLinks: true } : {}),
     lineGrammar: { enabled: settings?.enabled ?? false, allowUndeclaredTypes: settings?.allowUndeclaredTypes ?? false },
     pack: (await loadActivePackForLocalEngine(engine, { sourceId }))?.manifest ?? null };
