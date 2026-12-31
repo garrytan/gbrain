@@ -254,13 +254,15 @@ describe('beside an existing setup', () => {
   });
 
   test('a brain another program holds is asked through it in the owner\'s own chat', async () => {
-    const { results } = await host(machine({ files: { held: 'lock_held' } }), {
+    const { results, startedHere } = await host(machine({ files: { held: 'lock_held' } }), {
       sessions: SESSIONS,
       steps: [search(OWNER), search({ memoryAudience: { kind: 'owner-private', agentId: 'main' } })],
     });
     for (const result of results) {
       expect(result.ok.details).toEqual({ result: { through: 'holder', tool: 'search', args: { query: 'zebra' } }, notices: ['[gbrain notice from call]'] });
     }
+    // Everything but the one long-lived child goes through OpenClaw's runner, which does not stop the gateway.
+    expect(startedHere.map((line: string) => line.split('/').at(-1))).toEqual(['gbrain serve --surface core']);
   });
 
   test('every other conversation gets a clear message and never that route', async () => {

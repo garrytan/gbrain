@@ -47,6 +47,9 @@ export const PACK_GAPS_PREFIX = '## Not loaded: ';
 /** The same line when no pack arrived at all: the serve was found but gave no usable answer in time. */
 export const PACK_UNANSWERED_LINE = `${PACK_GAPS_PREFIX}saved facts (call \`recall\`); entity cards (call \`entity\` with a name). GBrain did not answer and may still hold them.`;
 
+/** The same line when the running serve refused, because it serves another source than `source`, which this session's folder or GBRAIN_SOURCE names. */
+export const packOtherSourceLine = (source: string) => `${PACK_GAPS_PREFIX}saved facts and entity cards. This session uses the GBrain source "${source}", and the running gbrain serves another one. To use "${source}" here, the user sets GBRAIN_SOURCE=${source} where this app starts and restarts it.`;
+
 const GAP_PART = '(?:saved facts [(]call `recall`[)]|(?:cards for [0-9]+ of [0-9]+ names|cards of the people and companies in this session|newer mentions) [(]call `entity` with a name[)])';
 /** Exactly the lines `packGapLine` writes: page text that only starts like one must not rank above core memory. */
 export const PACK_GAPS_LINE_RE = new RegExp(`^${PACK_GAPS_PREFIX}${GAP_PART}(?:; ${GAP_PART})*[.] GBrain may still hold them[.]$`);

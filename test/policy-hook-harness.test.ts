@@ -8,6 +8,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { inspectPolicyHook, POLICY_HOOK_MARKER, prefilterScript, removePolicyHook, syncPolicyHook, type PolicyHookPaths } from '../src/core/setup/policy-hook.ts';
 import { readCodexTomlTable, removeCodexTomlTable } from '../src/core/bootstrap/codex-toml.ts';
 import { codexHookTrustHash } from '../src/core/bootstrap/codex-hooks.ts';
@@ -157,39 +158,80 @@ const NODE = Bun.which('node');
 
 describe.skipIf(!NODE)('OpenClaw before_tool_call', () => {
   /** Load the generated plugin under Node with gbrain replaced by a script that logs its argv and stdin and prints answer. */
-  function drive(r: string, answer: string | null, calls: Array<[string, unknown]>): { out: unknown[]; log: string[] } {
+  type Runner = 'none' | 'openclaw' | 'broken';
+  function drive(r: string, answer: string | null, calls: Array<[string, unknown]>, runner: Runner = 'none', env: Record<string, string> = {}): { out: unknown[]; log: string[]; here: string[]; env: string } {
     const home = join(r, 'gbrain');
     const plugin = join(r, 'plugin');
     mkdirSync(plugin, { recursive: true });
     mkdirSync(join(home, 'logs'), { recursive: true });
     const bin = join(r, 'fake-gbrain');
     const log = join(r, 'calls.log');
-    writeFileSync(bin, '#!/bin/sh\necho "$1 $2 $3 $4 $(cat)" >> ' + log + '\n' + (answer === null ? 'exit 1\n' : "printf '%s\\n' '" + answer + "'\n"));
+    writeFileSync(bin, '#!/bin/sh\necho "$1 $2 $3 $4 $(cat)" >> ' + log + '\nenv > ' + join(r, 'env.txt') + '\n' + (answer === null ? 'exit 1\n' : answer === 'slow' ? 'exec sleep 20\n' : "printf '%s\\n' '" + answer + "'\n"));
     chmodSync(bin, 0o755);
     writeFileSync(join(plugin, 'index.mjs'), openclawSkillLoaderJs({ home, libDir: join(home, 'lib'), statePath: join(home, 'state.json'), logDir: join(home, 'logs'), gbrainBin: bin, gbrainHomeEnv: null }));
     const script = join(r, 'drive.mjs');
     writeFileSync(script, [
       "import { pathToFileURL } from 'node:url';",
-      'const [entry, callsJson] = process.argv.slice(2);',
+      "import { writeFileSync } from 'node:fs';",
+      'const [entry, callsJson, runnerUrl, runner] = process.argv.slice(2);',
+      'const { runCommandWithTimeout, startedHere } = await import(runnerUrl);',
       'const m = (await import(pathToFileURL(entry).href)).default;',
       'const h = {};',
-      'm.register({ on: (e, f) => { h[e] = f; } });',
+      "const run = runner === 'openclaw' ? runCommandWithTimeout : async () => { throw new Error('the helper process is gone'); };",
+      "m.register({ on: (e, f) => { h[e] = f; }, ...(runner === 'none' ? {} : { runtime: { system: { runCommandWithTimeout: run } } }) });",
       'const out = [];',
       'for (const [kind, event] of JSON.parse(callsJson)) {',
+      "  if (kind === 'write') { writeFileSync(event.path, event.text); continue; }",
       "  if (kind === 'before') out.push((await h.before_tool_call(event, { sessionId: 's1', agentId: 'main' })) ?? null);",
       "  else { h.after_tool_call(event, { sessionId: 's1', agentId: 'main' }); await new Promise((r) => setTimeout(r, 400)); out.push('after'); }",
       '}',
-      'console.log(JSON.stringify(out));',
+      'console.log(JSON.stringify({ out, here: startedHere }));',
       'process.exit(0);',
     ].join('\n'));
-    const res = Bun.spawnSync([NODE!, script, join(plugin, 'index.mjs'), JSON.stringify(calls)], { env: { PATH: process.env.PATH ?? '', HOME: r }, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 });
+    const res = Bun.spawnSync([NODE!, script, join(plugin, 'index.mjs'), JSON.stringify(calls), pathToFileURL(join(import.meta.dir, 'helpers', 'openclaw-command-runner.mjs')).href, runner], { env: { PATH: process.env.PATH ?? '', HOME: r, ...env }, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 });
     const text = res.stdout.toString().trim().split('\n').at(-1) ?? '';
-    let out: unknown[];
-    try { out = JSON.parse(text); } catch { throw new Error('drive failed: ' + res.stderr.toString() + text); }
-    return { out, log: existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [] };
+    let got: { out: unknown[]; here: string[] };
+    try { got = JSON.parse(text); } catch { throw new Error('drive failed: ' + res.stderr.toString() + text); }
+    return { ...got, log: existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [], env: existsSync(join(r, 'env.txt')) ? readFileSync(join(r, 'env.txt'), 'utf8') : '' };
   }
   const exec = (command: string, id = 'call-1') => ({ toolName: 'exec', params: { command }, toolCallId: id });
   const publish = (r: string, map: string) => { mkdirSync(join(r, 'gbrain', 'policy'), { recursive: true }); writeFileSync(join(r, 'gbrain', 'policy', 'served.json'), '{}'); writeFileSync(join(r, 'gbrain', 'policy', 'prefilter.tsv'), map); };
+
+  test.each(['none', 'openclaw', 'broken'] as const)('decides the same through OpenClaw\'s runner, without one and when it fails (%s)', (runner) => {
+    const purge = exec('gbrain delete x --purge');
+    const answers: Array<[string | null, unknown]> = [
+      ['{"gbrain_policy":1,"decision":"deny","reason":"policy_denied: no purges"}', { block: true, blockReason: 'policy_denied: no purges' }],
+      ['{"gbrain_policy":1,"decision":"ask","reason":"policy_ask: ask first"}', { requireApproval: { title: 'GBrain agent policy', description: 'policy_ask: ask first', severity: 'warning' } }],
+      ['{"gbrain_policy":1,"decision":"none"}', null],
+      [null, { block: true, blockReason: expect.stringMatching(/^policy_hook_timeout:/) }],
+    ];
+    for (const [answer, want] of answers) {
+      const r = root();
+      publish(r, 'exec\tgbrain\n');
+      const got = drive(r, answer, [['before', purge], ['after', purge]], runner, { GBRAIN_DATABASE_URL: 'postgresql://example.invalid/x' });
+      expect(got.out).toEqual([want, 'after']);
+      expect(got.log.map((line) => line.split(' ').slice(0, 2).join(' '))).toEqual(['hook pre-tool', 'hook post-tool']);
+      expect(JSON.parse(got.log[0]!.slice('hook pre-tool --harness openclaw '.length))).toMatchObject({ tool_name: 'exec', tool_input: purge.params });
+      expect(got.env).toContain('GBRAIN_DATABASE_URL=postgresql://example.invalid/x');
+      expect(got.env).toContain('HOME=' + r);
+      expect(got.here).toHaveLength(runner === 'openclaw' ? 0 : 2);
+    }
+  });
+
+  test('a gbrain that is too slow blocks the call through the runner too', () => {
+    const r = root();
+    publish(r, 'exec\tgbrain\n');
+    expect(drive(r, 'slow', [['before', exec('gbrain delete x --purge')]], 'openclaw').out).toEqual([{ block: true, blockReason: expect.stringMatching(/^policy_hook_timeout:/) }]);
+  }, 30_000);
+
+  test('a map gbrain rewrites counts from the next tool call', () => {
+    const r = root();
+    publish(r, '');
+    const path = join(r, 'gbrain', 'policy', 'prefilter.tsv');
+    const call = ['before', exec('gbrain delete x --purge')] as [string, unknown];
+    const got = drive(r, '{"gbrain_policy":1,"decision":"deny","reason":"no"}', [call, ['write', { path, text: 'exec\tgbrain\n' }], call, call, ['write', { path, text: '' }], call]);
+    expect(got.out).toEqual([null, { block: true, blockReason: 'no' }, { block: true, blockReason: 'no' }, null]);
+  });
 
   test('nothing published: no tool call starts gbrain', () => {
     const r = root();

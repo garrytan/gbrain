@@ -85,16 +85,19 @@ that is not on the list says so once per tool (notice
 tool, or `starter`, `core` or `verbs` for that surface; the launcher then drops
 `--advertise`.
 
-**Per-turn hook.** Every gbrain plugin declares the `UserPromptSubmit` hook
-`gbrain setup claude-code` writes (`gbrain hook user-prompt`, 3 s), run through
-the launcher with `GBRAIN_HOOK_LANE=plugin`. While a brain-first block is
-installed it puts the brain-first rule beside each turn (`gbrain setup
+**Start hook and per-turn hook.** Every gbrain plugin declares the two hooks
+`gbrain setup claude-code` writes, run through the launcher with
+`GBRAIN_HOOK_LANE=plugin`. The start hook (`gbrain hook session-start`, 10 s)
+gives a new session GBrain's first help: the standing rules, what you worked on
+last and what needs attention. It waits up to 4 s for the serve the plugin starts
+beside it. The per-turn hook (`gbrain hook user-prompt`, 3 s): while a
+brain-first block is installed it puts the brain-first rule beside each turn (`gbrain setup
 claude-code --instructions-only` writes the block; doctor `harness_wiring` and
 `gbrain post-upgrade` name that command when it's missing), and it adds the
 setup hook's read-context block when a serve is running. When setup,
 `gbrain bootstrap` or a workspace install already wires the event in your
-user settings or the project's `.claude` settings, the plugin's hook exits
-without output, so each turn gets it once. `GBRAIN_HOOKS=0`, or a recorded `gbrain setup claude-code --no-hooks`, turns it off.
+user settings, the project's `.claude` settings or Claude Code's managed settings,
+the plugin's hook exits without output, so each session start and each turn gets it once. `GBRAIN_HOOKS=0`, or a recorded `gbrain setup claude-code --no-hooks`, turns both off.
 
 ## Option 1: Local (recommended, zero server needed)
 

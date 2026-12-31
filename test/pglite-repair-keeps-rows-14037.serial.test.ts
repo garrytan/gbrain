@@ -240,7 +240,11 @@ describe('a repaired brain keeps its rows (#14037)', () => {
     await engine.db.exec(LEDGER);
     await engine.disconnect();
     tearLog(dir);
-    const changed = (brain: string, name: string) => () => !existsSync(join(brain, name)) || !readFileSync(join(brain, name)).equals(readFileSync(join(dir, name)));
+    // The repair can remove the file at any moment, so one read decides: a file that is gone has changed.
+    const changed = (brain: string, name: string) => () => {
+      try { return !readFileSync(join(brain, name)).equals(readFileSync(join(dir, name))); }
+      catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return true; throw err; }
+    };
     const segment = join('pg_wal', readdirSync(join(dir, 'pg_wal')).filter(name => /^[0-9A-F]{24}$/.test(name)).sort()[0]!);
     const moments: Array<(brain: string) => () => boolean> = [
       brain => () => existsSync(`${brain}.wal-repair-copying`),
