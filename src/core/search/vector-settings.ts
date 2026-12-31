@@ -1,7 +1,7 @@
 import { hnswEfSearchFor, HNSW_EF_SEARCH_DEFAULT } from '../vector-index.ts';
 import { remainingVectorBudget, type VectorPoolAttempt } from './vector-pool.ts';
 import { HNSW_ITERATIVE_SCAN_DEFAULT, type HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
-import { HNSW_ORDERED_POOL_SETTINGS, INDEX_WALK_SETTINGS, JOINED_STATEMENT_SETTINGS, type VectorSearchStatement } from './vector-statement.ts';
+import { DATED_SCAN_SETTINGS, HNSW_ORDERED_POOL_SETTINGS, INDEX_WALK_SETTINGS, JOINED_STATEMENT_SETTINGS, type VectorSearchStatement } from './vector-statement.ts';
 
 /**
  * `walkOverfetch` (the statement's `indexWalkOverfetch`, set only for the
@@ -10,7 +10,8 @@ import { HNSW_ORDERED_POOL_SETTINGS, INDEX_WALK_SETTINGS, JOINED_STATEMENT_SETTI
  * an iterative one past it orders less exactly (recall@50 0.96 against 0.995).
  * `joined` (an attempt that runs the joined statement, `sql`, of a statement
  * with an index walk) adds JOINED_STATEMENT_SETTINGS. `hnswOrdered` (Postgres,
- * on the same attempts) adds HNSW_ORDERED_POOL_SETTINGS.
+ * on the same attempts) adds HNSW_ORDERED_POOL_SETTINGS. `datedScan` (an attempt
+ * that scores every chunk inside the dates) adds DATED_SCAN_SETTINGS.
  */
 
 /**
@@ -42,9 +43,10 @@ export function vectorScanSettings(
   walkOverfetch?: number,
   joined = false,
   hnswOrdered = false,
+  datedScan = false,
 ): Record<string, string> {
   const window = walkOverfetch ? candidateLimit * walkOverfetch : candidateLimit;
-  const settings: Record<string, string> = { 'hnsw.ef_search': String(hnswEfSearchFor(window)), ...(walkOverfetch ? INDEX_WALK_SETTINGS : {}), ...(joined ? JOINED_STATEMENT_SETTINGS : {}), ...(hnswOrdered ? HNSW_ORDERED_POOL_SETTINGS : {}) };
+  const settings: Record<string, string> = { 'hnsw.ef_search': String(hnswEfSearchFor(window)), ...(walkOverfetch ? INDEX_WALK_SETTINGS : {}), ...(joined ? JOINED_STATEMENT_SETTINGS : {}), ...(hnswOrdered ? HNSW_ORDERED_POOL_SETTINGS : {}), ...(datedScan ? DATED_SCAN_SETTINGS : {}) };
   if (iterative) {
     settings['hnsw.iterative_scan'] = iterativeMode;
     settings['hnsw.max_scan_tuples'] = String(maxScanTuples);
