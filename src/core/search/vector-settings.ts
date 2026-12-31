@@ -1,7 +1,7 @@
 import { hnswEfSearchFor, HNSW_EF_SEARCH_DEFAULT } from '../vector-index.ts';
 import { remainingVectorBudget, type VectorPoolAttempt } from './vector-pool.ts';
 import { HNSW_ITERATIVE_SCAN_DEFAULT, type HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
-import { DATED_SCAN_SETTINGS, HNSW_ORDERED_POOL_SETTINGS, INDEX_WALK_SETTINGS, JOINED_STATEMENT_SETTINGS, type VectorSearchStatement } from './vector-statement.ts';
+import { BITS_WALK_SETTINGS, DATED_SCAN_SETTINGS, HNSW_ORDERED_POOL_SETTINGS, INDEX_WALK_SETTINGS, JOINED_STATEMENT_SETTINGS, type VectorSearchStatement } from './vector-statement.ts';
 
 /**
  * `walkOverfetch` (the statement's `indexWalkOverfetch`, set only for the
@@ -11,7 +11,8 @@ import { DATED_SCAN_SETTINGS, HNSW_ORDERED_POOL_SETTINGS, INDEX_WALK_SETTINGS, J
  * `joined` (an attempt that runs the joined statement, `sql`, of a statement
  * with an index walk) adds JOINED_STATEMENT_SETTINGS. `hnswOrdered` (Postgres,
  * on the same attempts) adds HNSW_ORDERED_POOL_SETTINGS. `datedScan` (an attempt
- * that scores every chunk inside the dates) adds DATED_SCAN_SETTINGS.
+ * that scores every chunk inside the dates) adds DATED_SCAN_SETTINGS. `bitsWalk`
+ * (a walk over the sign-bit index) adds BITS_WALK_SETTINGS.
  */
 
 /**
@@ -44,6 +45,7 @@ export function vectorScanSettings(
   joined = false,
   hnswOrdered = false,
   datedScan = false,
+  bitsWalk = false,
 ): Record<string, string> {
   const window = walkOverfetch ? candidateLimit * walkOverfetch : candidateLimit;
   const settings: Record<string, string> = { 'hnsw.ef_search': String(hnswEfSearchFor(window)), ...(walkOverfetch ? INDEX_WALK_SETTINGS : {}), ...(joined ? JOINED_STATEMENT_SETTINGS : {}), ...(hnswOrdered ? HNSW_ORDERED_POOL_SETTINGS : {}), ...(datedScan ? DATED_SCAN_SETTINGS : {}) };
@@ -51,6 +53,7 @@ export function vectorScanSettings(
     settings['hnsw.iterative_scan'] = iterativeMode;
     settings['hnsw.max_scan_tuples'] = String(maxScanTuples);
   }
+  if (bitsWalk) Object.assign(settings, BITS_WALK_SETTINGS);
   if (deadline !== undefined) settings.statement_timeout = String(remainingVectorBudget(deadline));
   return settings;
 }

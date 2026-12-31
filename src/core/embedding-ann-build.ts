@@ -25,6 +25,7 @@ import {
   halfvecChunkIndexSql,
   hnswIndexExpected,
   isPostgresEngineKind,
+  parseBitsChunkIndexDims,
   parseHalfvecChunkIndexDef,
   supportsHalfvec,
   withHnswBuildMemory,
@@ -155,6 +156,7 @@ export function partitionDependentChunkAnnIndexes(
         }
         continue;
       }
+      if (parseBitsChunkIndexDims(idx.def) !== null) continue; // the background build makes it again at the new width
       hasFp32Dependent = true;
       if (hnswIndexExpected('vector', targetDim)) extraColumnAnn.push(...parseDeferredAnnIndexes([idx], allowedTables));
       continue;

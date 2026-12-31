@@ -85,6 +85,8 @@ export interface VectorPoolAttempt {
  */
 export const INDEX_WALK_ESCALATIONS = 2;
 export const INDEX_WALK_ATTEMPT_BUDGET_MS = 2_000;
+/** For a walk over the sign-bit index: after a restart it also loads that index, which the next ones then find in memory. */
+export const BITS_WALK_ATTEMPT_BUDGET_MS = 4_000;
 export const INDEX_WALK_WIDEN_FACTOR = 4;
 
 /**
@@ -118,19 +120,24 @@ export function recordPartialWalkRows(
  * attempt's 2 s budget (bounded by `cascade.deadline` when supplied), or during
  * an active walk I/O-pressure cooldown, this returns null and the caller runs
  * the pool.
+ *
+ * A walk over the sign-bit index (`stmt.bitsWalk`) has twice that budget
+ * (BITS_WALK_ATTEMPT_BUDGET_MS) and neither starts nor obeys the cooldown: the
+ * pool's statement would read more blocks, from the larger index.
  */
 export async function searchIndexWalk(
-  stmt: Pick<VectorSearchStatement, 'indexWalkSql' | 'scopeScanSql' | 'innerLimit' | 'indexWalkOverfetch'>,
+  stmt: Pick<VectorSearchStatement, 'indexWalkSql' | 'scopeScanSql' | 'innerLimit' | 'indexWalkOverfetch' | 'bitsWalk'>,
   limit: number,
   run: (attempt: VectorPoolAttempt) => Promise<VectorPoolBatch>,
   cascade?: VectorCascadeState,
 ): Promise<Record<string, unknown>[] | null> {
-  const attemptBudget = () => {
-    if (!cascade) return INDEX_WALK_ATTEMPT_BUDGET_MS;
-    return Math.min(INDEX_WALK_ATTEMPT_BUDGET_MS, Math.max(0, Math.floor(cascade.deadline - performance.now())));
+  const attemptBudget = (bits: boolean) => {
+    const most = bits ? BITS_WALK_ATTEMPT_BUDGET_MS : INDEX_WALK_ATTEMPT_BUDGET_MS;
+    return cascade ? Math.min(most, Math.max(0, Math.floor(cascade.deadline - performance.now()))) : most;
   };
   const attempt = async (kind: { indexWalk: true } | { scopeScan: true }, innerLimit = stmt.innerLimit) => {
-    const remainingMs = attemptBudget();
+    const isWalk = 'indexWalk' in kind;
+    const remainingMs = attemptBudget(isWalk && !!stmt.bitsWalk);
     if (remainingMs <= 0) {
       if (cascade) {
         cascade.walkTimedOut = true;
@@ -138,7 +145,6 @@ export async function searchIndexWalk(
       }
       return null;
     }
-    const isWalk = 'indexWalk' in kind;
     recordSearchArmAttempt(isWalk ? 'vector_index_walk' : 'vector_scope_scan');
     emitVectorCascadeEvent(cascade, isWalk ? { kind: 'walk_start', innerLimit, remainingMs } : { kind: 'scope_start', innerLimit, remainingMs });
     const startedAt = performance.now();
@@ -162,7 +168,7 @@ export async function searchIndexWalk(
         if (cascade) {
           if (isWalk) {
             cascade.walkTimedOut = true;
-            const recorded = cascade.admission.recordWalkTimeout(elapsedMs, remainingMs);
+            const recorded = stmt.bitsWalk ? { overran: false, bypassArmed: false } : cascade.admission.recordWalkTimeout(elapsedMs, remainingMs);
             if (recorded.overran) cascade.walkOverran = true;
             emitVectorCascadeEvent(cascade, { kind: 'walk_timeout', innerLimit, remainingMs, elapsedMs, bypassArmed: recorded.bypassArmed });
           } else {
@@ -175,7 +181,7 @@ export async function searchIndexWalk(
     }
   };
   if (stmt.indexWalkSql) {
-    const gate = cascade?.admission.beginIndexWalkAttempt();
+    const gate = stmt.bitsWalk ? undefined : cascade?.admission.beginIndexWalkAttempt();
     if (gate?.bypass) {
       cascade!.walkBypassed = true;
       emitVectorCascadeEvent(cascade, { kind: 'walk_bypassed_pressure', innerLimit: stmt.innerLimit });
