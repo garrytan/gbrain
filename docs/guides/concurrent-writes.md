@@ -442,7 +442,8 @@ serializes startup and remains held until the listener has actually closed.
 
 Admission retries confirmed database lock/serialization aborts for up to five
 seconds using the same UUID. Standalone journal admission limits each database
-lock wait to 100ms and backs off after rollback releases the connection. This
+lock wait to 100ms (1s on Postgres when the write itself is over 128KB, which is
+stored before it waits) and backs off after rollback releases the connection. This
 allows admission to retain its place behind short counter transactions rather
 than repeatedly abandoning the lock queue. Confirmed
 lock-contention aborts use 5–25ms retry jitter; other retryable aborts retain
@@ -452,6 +453,11 @@ Persistent contention returns a storage error with that UUID and no fabricated
 queued receipt. Keep the ID for the next attempt. Admission inside a caller-owned
 transaction retains that transaction's lock policy; its caller is responsible for
 retrying the whole transaction after a confirmed abort.
+
+Every write in a brain changes one counter row. A publication locks it last, after
+the page, its facts and its file are written, so storing or opening the facts of a
+large page doesn't make other writes wait. Cancelling a write whose publication is
+running waits up to 30 seconds for the outcome, then returns the write as it stands.
 
 ## Frozen memory verbs
 

@@ -746,17 +746,22 @@ export function isPrivatePageForCaller(page: { type?: string | null; frontmatter
  * the same source is private too, whatever its own field says. Summaries,
  * digests and reports written from finance-only or other private material
  * therefore stay behind the same boundary as their inputs. Only an explicitly
- * private input propagates; a missing input does not hide the page.
+ * private input propagates; a missing input does not hide the page. Renamed inputs
+ * are found as for atoms and events. The named slugs are one array and each arm an
+ * index lookup, which keeps the planner's cost under jit_above_cost.
  */
 function declaredLineagePrivateSql(p: string): string {
+  const privatePage = (slug: string) => `pages declared_origin WHERE declared_origin.source_id = ${p}.source_id
+        AND declared_origin.slug = ${slug} AND declared_origin.frontmatter->>'visibility' = 'private'`;
   return `(CASE WHEN jsonb_typeof(${p}.frontmatter->'derived_from') IN ('array', 'string') THEN EXISTS (
-    SELECT 1 FROM pages declared_origin
-    WHERE declared_origin.source_id = ${p}.source_id
-      AND declared_origin.frontmatter->>'visibility' = 'private'
-      AND declared_origin.slug = ANY(ARRAY(
-        SELECT regexp_replace(declared.slug, '\\.md$', '') FROM jsonb_array_elements_text(
+    SELECT 1 FROM (SELECT ARRAY(SELECT regexp_replace(declared.slug, '\\.md$', '') FROM jsonb_array_elements_text(
           CASE WHEN jsonb_typeof(${p}.frontmatter->'derived_from') = 'array' THEN ${p}.frontmatter->'derived_from'
-            ELSE jsonb_build_array(${p}.frontmatter->'derived_from') END) AS declared(slug)))) ELSE false END)`;
+            ELSE jsonb_build_array(${p}.frontmatter->'derived_from') END) AS declared(slug)) AS slugs LIMIT 1) named
+    CROSS JOIN LATERAL (SELECT 1 FROM ${privatePage('ANY(named.slugs)')}
+      UNION ALL SELECT 1 FROM slug_aliases renamed CROSS JOIN LATERAL (SELECT 1 FROM ${privatePage('renamed.canonical_slug')} LIMIT 1) renamed_to
+        WHERE renamed.source_id = ${p}.source_id AND renamed.alias_slug = ANY(named.slugs) AND renamed.notes = 'rename'
+      UNION ALL SELECT 1 FROM slug_rename_history moved CROSS JOIN LATERAL (SELECT 1 FROM ${privatePage('moved.new_slug')} LIMIT 1) moved_to
+        WHERE moved.source_id = ${p}.source_id AND moved.old_slug = ANY(named.slugs)) private_origin) ELSE false END)`;
 }
 
 /**

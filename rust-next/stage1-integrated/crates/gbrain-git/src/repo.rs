@@ -39,7 +39,11 @@ pub struct Repo {
     left: Arc<BTreeMap<String, String>>,
     /// Commits that another program knows its remote to have had.
     also: Arc<Vec<String>>,
+    /// What saves of the brain's owner say who they are by.
+    owner: Arc<Mutex<Option<String>>>,
 }
+/// Whom the repository's settings name, as author and as committer.
+pub(crate) type Named = (String, String);
 
 /// What is to become one commit.
 #[derive(Default)]
@@ -74,14 +78,19 @@ impl Commit<'_> {
         }
         m
     }
-    /// Whoever made all of it, or GBrain if that's more than one.
-    fn author(&self) -> String {
-        let who = &self.saves[0].who;
-        if self.saves.iter().all(|s| s.who == *who) {
-            person(who)
-        } else {
-            OURS.into()
+    /// Whether the brain's owner made any of it, or GBrain itself, which works for him.
+    fn is_owners(&self, owner: Option<&str>) -> bool {
+        let mut all = self.saves.iter().map(|s| &s.who);
+        all.any(|w| owner == Some(&*w.name) || person(w) == OURS)
+    }
+    /// The author and the committer: whom Git names here if any of it is the owner's. Otherwise whoever made all of it, or GBrain if that's more than one.
+    fn by(&self, owner: Option<&str>, named: Option<&Named>) -> Named {
+        if let Some(named) = named.filter(|_| self.is_owners(owner)) {
+            return named.clone();
         }
+        let who = &self.saves[0].who;
+        let is_one = self.saves.iter().all(|s| s.who == *who);
+        (if is_one { person(who) } else { OURS.into() }, OURS.into())
     }
 }
 /// Without what would end the message for Git. It wouldn't find the names of the saves then.
@@ -304,6 +313,7 @@ impl Repo {
             on_disk: Arc::default(),
             left: Arc::default(),
             also: Arc::default(),
+            owner: Arc::default(),
         };
         drop(repo.alone()?);
         Ok(repo)
@@ -323,7 +333,30 @@ impl Repo {
             on_disk: self.on_disk.clone(),
             left: self.left.clone(),
             also: self.also.clone(),
+            owner: self.owner.clone(),
         }
+    }
+    /// Saves by somebody of this name are committed with the name and address that Git has in its settings here, as if he had run `git commit`.
+    pub fn owned_by(&self, name: &str) {
+        *self.owner.lock().unwrap() = Some(name.into());
+    }
+    /// Asked for each commit, since it can be changed at any time. `None` if nobody is set: Git would make up a name of what the machine is called.
+    fn whom(&self) -> Result<Option<Named>> {
+        let ask = |what: &str| -> Result<Option<String>> {
+            let mut c = self.git();
+            let (ok, out, _) = run(c.args(["-c", "user.useConfigOnly=true", "var", what]), b"")?;
+            // The time is behind the address.
+            let said = text(&out);
+            Ok(said
+                .rfind('>')
+                .filter(|_| ok)
+                .map(|end| said[..=end].to_string()))
+        };
+        Ok(ask("GIT_AUTHOR_IDENT")?.zip(ask("GIT_COMMITTER_IDENT")?))
+    }
+    /// The checkout, and the folder in it that this one is about: empty, or with a slash at its end.
+    pub fn folder(&self) -> (&Path, &str) {
+        (&self.files.top, &self.files.prefix)
     }
     /// Commits that its remote is known to have had, from before this crate kept that.
     pub fn with_had(mut self, also: Vec<String>) -> Self {
@@ -387,10 +420,29 @@ impl Repo {
         objects.file(commit, &format!("{}{path}", self.files.prefix))
     }
 
+    /// Whether its branches are in a reftable. Then HEAD's file names a branch that no repository can have. Asked now, since `git refs migrate` changes it.
+    fn has_reftable(&self) -> Result<bool> {
+        Ok(text(&fs::read(self.own.join("HEAD"))?).trim() == "ref: refs/heads/.invalid")
+    }
+    /// The folders that say where this checkout's branches and those of all checkouts are.
+    fn reftables(&self) -> BTreeSet<PathBuf> {
+        [&self.own, &self.shared].map(|d| d.join("reftable")).into()
+    }
+
     /// Why saves have to wait for now, if so.
     pub(crate) fn in_the_middle(&self) -> Result<Option<&'static str>> {
         let at = |f: &str| self.own.join(f);
-        if text(&fs::read(at("HEAD"))?).trim() != format!("ref: {}", self.branch) {
+        let on = if self.has_reftable()? {
+            text(&run(self.git().args(["symbolic-ref", "-q", "HEAD"]), b"")?.1)
+                .trim()
+                .to_string()
+        } else {
+            text(&fs::read(at("HEAD"))?)
+                .trim()
+                .trim_start_matches("ref: ")
+                .to_string()
+        };
+        if on != self.branch {
             return Ok(Some("the checkout is on another branch"));
         }
         let all = [
@@ -422,6 +474,9 @@ impl Repo {
         let message = self.own.join("COMMIT_EDITMSG");
         let begun = at(&message).filter(|m| moved.is_none_or(|moved| *m > moved))?;
         let since = begun.elapsed().ok().filter(|t| *t < MESSAGE)?;
+        if self.has_reftable().ok()? && !self.is_begun_in_reftable(begun) {
+            return None;
+        }
         // Git explains itself to an editor, in lines that all begin with the same sign.
         let text = fs::read(&message).ok()?;
         let signs: Vec<u8> = (text.split(|b| *b == b'\n'))
@@ -430,6 +485,43 @@ impl Repo {
         let explained = |s: &[u8]| b"#;@!$%^&|:".contains(&s[0]) && s.iter().all(|b| *b == s[0]);
         let is_open = signs.windows(3).any(explained);
         (is_open || since < MOMENT).then_some(is_open)
+    }
+
+    /// The same where branches are in a reftable. Its files are changed for every other name too, so only one that is older than the message says that no
+    /// commit followed. Otherwise HEAD's log does, which knows the second.
+    fn is_begun_in_reftable(&self, message: SystemTime) -> bool {
+        let changed = |d: &PathBuf| {
+            fs::metadata(d.join("tables.list"))
+                .and_then(|m| m.modified())
+                .ok()
+        };
+        if self
+            .reftables()
+            .iter()
+            .filter_map(changed)
+            .all(|t| t < message)
+        {
+            return true;
+        }
+        let mut c = self.git();
+        c.args([
+            "log",
+            "-g",
+            "-1",
+            "--format=%gd",
+            "--date=unix",
+            "HEAD",
+            "--",
+        ]);
+        let last = run(&mut c, b"").map(|r| text(&r.1)).unwrap_or_default();
+        let last = last
+            .split(['{', '}'])
+            .nth(1)
+            .and_then(|t| t.parse::<u64>().ok());
+        let second = message
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        last.is_some_and(|last| last < second)
     }
 
     /// Both changes in one text, or `None` if they touch the same lines.
@@ -561,7 +653,10 @@ impl Repo {
             };
             if !in_index {
                 busy.push(path.clone());
-            } else if !staged.contains_key(full) && !known.contains(&file) && is_left() {
+            } else if !known.contains(&file)
+                && is_left()
+                && (!staged.contains_key(full) || self.is_new(objects, full, file.as_deref())?)
+            {
                 known.push(file);
             } else if !known.contains(&file) {
                 if self.is_same(objects, full, file.as_deref(), known)? {
@@ -572,6 +667,15 @@ impl Repo {
             }
         }
         Ok(busy)
+    }
+    /// Whether Git never had this text of the file. One that it had was committed since it was left, and whoever put it back meant that.
+    fn is_new(&self, objects: &mut Objects, full: &str, file: Option<&[u8]>) -> Result<bool> {
+        let Some(file) = file else { return Ok(false) };
+        let id = output(
+            self.git().args(["hash-object", "--stdin", "--path", full]),
+            file,
+        )?;
+        Ok(objects.get(text(&id).trim())?.is_none())
     }
     /// A checkout may hold a file in another form than Git, with other line ends for example.
     fn is_same(
@@ -591,6 +695,13 @@ impl Repo {
     /// Makes the commits, on no branch yet. Gives the last one and what the index needs to know of each file.
     pub(crate) fn make(&self, on: Option<&str>, all: &[Commit]) -> Result<(String, Vec<u8>)> {
         let (mut to, mut n) = (Vec::from(&b"feature done\n"[..]), 0);
+        let owner = self.owner.lock().unwrap().clone();
+        let owner = owner.as_deref();
+        let named = if all.iter().any(|c| c.is_owners(owner)) {
+            self.whom()?
+        } else {
+            None
+        };
         let paths = all.iter().flat_map(|c| c.files.keys());
         let paths = paths.map(|p| format!("{}{p}", self.files.prefix));
         let runs = on
@@ -618,8 +729,9 @@ impl Repo {
             let (message, at) = (c.message(), c.saves.iter().map(|s| s.at).max());
             let at = at.unwrap_or_default();
             let mut head = format!("commit {NEXT}\nmark :{}\n", 1_000_000_000);
-            let _ = writeln!(head, "author {} {at} +0000", c.author());
-            let _ = writeln!(head, "committer {OURS} {at} +0000");
+            let (author, committer) = c.by(owner, named.as_ref());
+            let _ = writeln!(head, "author {author} {at} +0000");
+            let _ = writeln!(head, "committer {committer} {at} +0000");
             let _ = writeln!(head, "data {}\n{message}", message.len());
             to.extend(head.bytes());
             if std::ptr::eq(c, &raw const all[0]) {
@@ -742,6 +854,20 @@ impl Repo {
         new: String,
         ours: Option<&BTreeMap<String, Option<Vec<u8>>>>,
     ) -> Result<String> {
+        let done = self.swap_it(entries, from, new, ours);
+        if self.has_reftable()? {
+            // Our Git has let go of its lock by now. Whoever has it from here on isn't us.
+            let _ = fs::remove_file(self.files.own.join("going"));
+        }
+        done
+    }
+    fn swap_it(
+        &self,
+        entries: &[u8],
+        from: Option<&str>,
+        new: String,
+        ours: Option<&BTreeMap<String, Option<Vec<u8>>>>,
+    ) -> Result<String> {
         const TRIES: usize = 100;
         // Whoever commits all the time is quicker again and again. Then he has to wait once.
         const POLITE: usize = 5;
@@ -813,8 +939,12 @@ impl Repo {
             self.step("the index is free");
             drop(old);
             sync_dir(&self.own)?;
-            let at = self.shared.join(&self.branch);
-            sync_dir(at.parent().unwrap_or(&self.shared))?;
+            if self.has_reftable()? {
+                self.reftables().iter().try_for_each(|d| sync_dir(d))?;
+            } else {
+                let at = self.shared.join(&self.branch);
+                sync_dir(at.parent().unwrap_or(&self.shared))?;
+            }
             on_disk.0 = Some(new.clone());
             return Ok(new);
         }
@@ -900,7 +1030,7 @@ impl Repo {
         );
         match ready {
             Ok(()) => Ok(Some(git)),
-            Err(why) if why.contains(".lock") || why.contains("but expected") => Ok(None),
+            Err(why) if crate::run::is_locked(&why) || why.contains("but expected") => Ok(None),
             Err(_) if self.head()?.as_deref().unwrap_or(&none) != from => Ok(None),
             Err(why) => Err(Error::Git(why)),
         }
@@ -949,6 +1079,40 @@ impl Repo {
         for lock in [head, branch] {
             if is_ours || is_old(&lock) {
                 let _ = fs::remove_file(lock);
+            }
+        }
+        if self.has_reftable()? {
+            self.left_in_reftable(&text(&going))
+        } else {
+            Ok(())
+        }
+    }
+    /// A reftable has one lock for all branches, and it's empty whoever took it. Ours is one from the moment in which a pass that didn't end wrote down where the
+    /// branch is `going`, if the branch never got there and nobody lets go of the lock. Others go when they're old.
+    fn left_in_reftable(&self, going: &str) -> Result<()> {
+        let at = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        let when = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+        let began = when(&self.files.own.join("going"));
+        for folder in self.reftables() {
+            let lock = folder.join("tables.list.lock");
+            let there = at(&lock);
+            let after = (began.zip(when(&lock))).and_then(|(b, l)| l.duration_since(b).ok());
+            if after.is_some_and(|t| t < MOMENT)
+                && !going.is_empty()
+                && !self
+                    .head()?
+                    .is_some_and(|h| h == going || self.is_part_of(going, &h))
+            {
+                std::thread::sleep(Duration::from_millis(500));
+                if at(&lock) == there {
+                    let _ = fs::remove_file(&lock);
+                }
+            }
+            for one in fs::read_dir(&folder)? {
+                let path = one?.path();
+                if path.extension().is_some_and(|e| e == "lock") && is_old(&path) {
+                    let _ = fs::remove_file(path);
+                }
             }
         }
         Ok(())
@@ -1187,7 +1351,11 @@ impl Repo {
         // Asked now: another repository can have been put here since this one was opened.
         let log = format!("logs/{}", self.branch);
         let log = line(self.git().args(["rev-parse", "--path-format=absolute", "--git-path", &log]))?;
-        let log = fs::read(log).unwrap_or_default();
+        let log = match fs::read(log) {
+            Ok(log) => log,
+            // Where refs aren't files.
+            Err(_) => run(self.git().args(["log", "-g", "--format=%H", &self.branch, "--"]), b"")?.1,
+        };
         Ok(log.windows(commit.len()).any(|w| w == commit.as_bytes()))
     }
     /// Whether this commit is there and whole.
@@ -1771,6 +1939,30 @@ impl Repo {
         Ok(all)
     }
 
+    /// The source's files that a save took away after `since`, also one of another brain that came with a merge. If more than one commit took a file
+    /// away, the newest counts.
+    pub fn taken_by_saves(&self, since: &str, to: &str) -> Result<BTreeSet<String>> {
+        // No path starts with a slash.
+        let format = format!("--format=/%(trailers:key={SAVE},valueonly,unfold)");
+        let mut c = self.git();
+        c.args(["-c", "log.follow=false", "log", "--no-show-signature", "--no-diff-merges", "--topo-order", "-z", "--name-only", "--no-renames", "--diff-filter=D", &format, &format!("{since}..{to}"), "--", self.here()]);
+        let (mut seen, mut taken, mut is_save) = (BTreeSet::new(), BTreeSet::new(), false);
+        let mut is_first = false;
+        for part in text(&output(&mut c, b"")?).split('\0') {
+            if let Some(saves) = part.strip_prefix('/') {
+                (is_save, is_first) = (!saves.trim().is_empty(), true);
+                continue;
+            }
+            // An empty line comes before the first one.
+            let part = if std::mem::take(&mut is_first) { part.strip_prefix('\n').unwrap_or(part) } else { part };
+            let path = part.strip_prefix(&self.files.prefix).filter(|p| !p.is_empty());
+            if path.is_some_and(|p| seen.insert(p.to_string()) && is_save) {
+                taken.extend(path.map(String::from));
+            }
+        }
+        Ok(taken)
+    }
+
     /// Merges a commit into the branch and the checkout.
     fn take_in(&self, head: &str, there: &str, name: &str) -> Result<Option<Pushed>> {
         let _one = self.alone()?;
@@ -1803,10 +1995,12 @@ impl Repo {
             if !ok {
                 return Ok(Some(Pushed::Conflict(parts.collect())));
             }
+            let named = self.whom()?.unwrap_or((OURS.into(), OURS.into()));
             let mut c = self.git();
-            for who in ["AUTHOR", "COMMITTER"] {
-                c.env(format!("GIT_{who}_NAME"), "gbrain")
-                    .env(format!("GIT_{who}_EMAIL"), "gbrain@localhost");
+            for (what, who) in [("AUTHOR", &named.0), ("COMMITTER", &named.1)] {
+                let (name, email) = who.split_once(" <").unwrap_or_default();
+                c.env(format!("GIT_{what}_NAME"), name)
+                    .env(format!("GIT_{what}_EMAIL"), email.trim_end_matches('>'));
             }
             c.args([
                 "commit-tree",

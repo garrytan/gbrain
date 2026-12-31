@@ -21,10 +21,14 @@ function context(event: string, flag?: boolean, diagnostic: Diagnostic = {}, cha
   return { format: (f: string, ...a: unknown[]) => f.replace(/\{(\d+)\}/g, (_, i) => String(a[Number(i)])), startsWith: (s: string | undefined, prefix: string) => (s ?? '').startsWith(prefix), github: { workflow: 'Test', event_name: event, ref: 'refs/heads/example', run_id: '77', run_attempt: '1', event: { pull_request: event === 'pull_request' ? { number: 123 } : {}, head_commit: {} } },
     inputs, always: () => true, cancelled: () => false,
     needs: { changes: { result: 'success', outputs: { 'native-scope': 'full', convergence: 'run', ...changes } }, 'dynamic-ci': { outputs: {} },
-      'macos-scope': { result: event === 'workflow_dispatch' ? 'success' : 'skipped', outputs: { macos: event === 'workflow_dispatch' ? 'run' : '' } } } };
+      'macos-scope': { result: event === 'workflow_dispatch' ? 'success' : 'skipped', outputs: { macos: event === 'workflow_dispatch' ? 'run' : '' } },
+      // The fast pass and its gate run only on a full-profile dispatch (docs/ci-event-parity.md#fast-pass-first).
+      'fast-pass': { result: event === 'workflow_dispatch' && !flag ? 'success' : 'skipped' },
+      'fast-pass-gate': { result: event === 'workflow_dispatch' && !flag ? 'success' : 'skipped' } } };
 }
 function evaluate(expression: string, event: string, flag?: boolean, diagnostic?: Diagnostic, changes?: Changes): unknown {
   const js = expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace(/needs\.dynamic-ci\./g, "needs['dynamic-ci'].").replace(/needs\.macos-scope\./g, "needs['macos-scope'].")
+    .replace(/needs\.fast-pass-gate\./g, "needs['fast-pass-gate'].").replace(/needs\.fast-pass\./g, "needs['fast-pass'].")
     .replace(/outputs\.(\w+(?:-\w+)+)/g, (_, key) => `outputs['${key}']`);
   return runInNewContext(js, context(event, flag, diagnostic, changes), { timeout: 100 });
 }
@@ -44,7 +48,9 @@ describe('native-only CI remains separate from full validation', () => {
     // macos-scope decides the darwin cells of every dispatch that runs native-locks, native_only included.
     for (const flag of [undefined, false, true]) expect(Boolean(evaluate(workflow.jobs['macos-scope'].if!, 'workflow_dispatch', flag)), `macos-scope/${flag}`).toBe(true);
     for (const event of ['push', 'pull_request']) expect(Boolean(evaluate(workflow.jobs['macos-scope'].if!, event)), `macos-scope/${event}`).toBe(false);
-    const ownModes = new Set(['native-locks', 'changes', 'macos-scope', 'stress-changed-tests', 'race-hunt', 'save-shard-weights']);
+    const ownModes = new Set(['native-locks', 'changes', 'macos-scope', 'stress-changed-tests', 'race-hunt', 'save-shard-weights',
+      // The fast pass gates the expensive lanes on a full-profile dispatch only, so its own conditions are not the full-profile set.
+      'fast-pass', 'fast-pass-gate']);
     for (const [name, job] of Object.entries(workflow.jobs)) {
       if (ownModes.has(name)) continue;
       expect(job.if).toBeDefined();

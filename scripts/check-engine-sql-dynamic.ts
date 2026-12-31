@@ -83,6 +83,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   privatePagesFilterFragment: 'src/core/search/private-visibility.ts: constant visibility predicate over a caller alias',
   privatePagesFilterForCaller: 'src/core/search/private-visibility.ts: privatePagesFilterFragment ORed with the private-readable source ids, each checked by isValidSourceId (alphabet [a-z0-9-], no quote) before it is quoted in',
   privateLinkOriginFilterForCaller: 'src/core/search/private-visibility.ts: constant link-origin predicate ORed with isValidSourceId-checked private-readable source ids',
+  recordedMarkSql: 'src/core/closed-mark.ts: constant CASE over a code-provided links alias: the mark the ledger records with a link; no values',
   closedLinkFilterForCaller: 'src/core/search/private-visibility.ts: constant link-visibility predicate over a caller alias (closed-mark.ts) with isValidSourceId-checked private-readable source ids; no values',
   closedWantedFilterForCaller: 'src/core/search/private-visibility.ts: closedLinkFilterForCaller for a wanted_links alias',
   everyLinkFilterForCaller: 'src/core/search/private-visibility.ts: closedLinkFilterForCaller over the rows of everyLinkSourceForCaller; no values',

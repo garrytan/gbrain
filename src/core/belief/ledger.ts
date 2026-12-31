@@ -17,7 +17,7 @@ import type { BrainEngine } from '../engine.ts';
 import { assertHeldPageKeys } from '../page-state/guards.ts';
 import { managedModeFromRows } from '../persistence/managed-mode.ts';
 import type { LedgerSource } from '../engine-sql/belief.ts';
-import { heldKey, lifetimeRef, pageKey, sha256Hex, canonicalJson, factKeySubject, slugRef } from './keys.ts';
+import { heldKey, lifetimeRef, linkOf, pageKey, sha256Hex, canonicalJson, factKeySubject, slugRef } from './keys.ts';
 import { readBeliefState, readFactsById, type RawPage, type RawState } from './state.ts';
 import { keyedSubjects, keyFact, pageNeeds, type KeyContext, type Subject } from './subjects.ts';
 import { endLifetime, mintLifetime, readOpenLifetimes, renameLifetime, resolveLifetimes } from './lifetimes.ts';
@@ -198,7 +198,7 @@ function stateHashOf(page: RawPage | null, lifetime: string | null, subjects: Su
 }
 
 function changeType(kind: Subject['kind'], before: Subject, after: Subject): string | null {
-  if (before.vhash === after.vhash) return null;
+  if (before.vhash === after.vhash && (before.label.mark ?? null) === (after.label.mark ?? null)) return null;
   if (kind === 'take') {
     const resolution = ['resolved_at', 'resolved_outcome', 'resolved_value', 'resolved_unit', 'resolved_source', 'resolved_by', 'resolved_quality']
       .some(f => canonicalJson(before.value[f]) !== canonicalJson(after.value[f]));
@@ -208,6 +208,14 @@ function changeType(kind: Subject['kind'], before: Subject, after: Subject): str
   }
   if (kind === 'link_transition') return 'link.transition_revised';
   return `${kind}.revised`;
+}
+/** A date that is taken away goes by its link's mark after the write: the write can have closed the link too. */
+function withLinkMark(date: Subject, after: readonly Subject[]): Subject {
+  const links = after.filter(s => s.kind === 'link' && linkOf(s.key) === linkOf(date.key));
+  const now = links.find(s => s.label.mark === null) ?? links[0];
+  if (!now) return date;
+  const { mark: _mark, ...label } = date.label;
+  return { ...date, label: { ...label, ...('mark' in now.label ? { mark: now.label.mark } : {}) } };
 }
 const assertType = (kind: Subject['kind']) => kind === 'link_transition' ? 'link.transition_added' : `${kind}.asserted`;
 const retractType = (kind: Subject['kind']) => kind === 'link_transition' ? 'link.transition_removed' : `${kind}.retracted`;
@@ -312,7 +320,7 @@ function subjectDrafts(d: DiffContext, slug: string, before: Subject[], after: S
     const type = purgeInfo ? `${r.kind}.purged` : r.kind === 'fact' && r.rowIds.some(id => withdrawn.has(id)) ? 'fact.withdrawn'
       : supersededBy !== undefined ? 'fact.superseded' : retractType(r.kind);
     const successorKey = supersededBy != null ? d.postSubjects.find(s => s.kind === 'fact' && s.rowIds.includes(supersededBy))?.key : replacedBy.get(r)?.key;
-    draft(r, type, null, r, { ...(successorKey ? { replaced_by: successorKey } : {}), ...(purgeInfo ? { purge_request: purgeInfo.request } : {}) }, purgeInfo?.markPurged === true);
+    draft(r.kind === 'link_transition' ? withLinkMark(r, after) : r, type, null, r, { ...(successorKey ? { replaced_by: successorKey } : {}), ...(purgeInfo ? { purge_request: purgeInfo.request } : {}) }, purgeInfo?.markPurged === true);
   }
   for (const s of fresh) {
     if (transferred.has(s)) continue;

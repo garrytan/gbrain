@@ -321,7 +321,7 @@ export async function reconcileSlug(engine: BrainEngine, sourceId: string, slug:
     const subjects = keyedSubjects({ incarnation: source.incarnation, lifetimes, pagesBySlug: new Map(page ? [[slug, page]] : []) }, state,
       id => state.pages.find(p => p.id === id)?.visible === false ? 'private' : 'world').filter(s => s.stream === slug && (page && !page.deleted || s.dbOnly));
     const recorded = await tx.executeRaw<{ id: number; subject_kind: string; subject_key: string; event_type: string; value: unknown; value_hash: string | null; trust_tier: string;
-      visibility: string; claim_fp: string | null }>(`SELECT DISTINCT ON (subject_kind, subject_key) id, subject_kind, subject_key, event_type, value, value_hash, trust_tier, visibility, claim_fp
+      visibility: string; claim_fp: string | null; label: unknown }>(`SELECT DISTINCT ON (subject_kind, subject_key) id, subject_kind, subject_key, event_type, value, value_hash, trust_tier, visibility, claim_fp, cause->'label' AS label
       FROM belief_events WHERE source_id = $1 AND source_incarnation = $2::uuid AND slug = $3 AND subject_kind NOT IN ('page','coverage') AND origin <> 'backfill'
         AND id > COALESCE((SELECT max(id) FROM belief_events s WHERE s.source_id = $1 AND s.source_incarnation = $2::uuid AND s.slug = $3 AND s.subject_kind = 'page' AND s.origin <> 'backfill'
           AND (s.event_type IN ('baseline','reconcile') OR (s.event_type = 'page.published' AND s.value->>'revision_before' IS NULL))), 0)
@@ -338,7 +338,8 @@ export async function reconcileSlug(engine: BrainEngine, sourceId: string, slug:
     for (const r of recorded) {
       if (present.has(`${r.subject_kind}\u0000${r.subject_key}`) || !PROVEN_KINDS.test(r.event_type) || !r.value_hash) continue;
       drafts.push({ ...base, lifetime, subjectKind: r.subject_kind as BeliefEventDraft['subjectKind'], subjectKey: r.subject_key, trustTier: r.trust_tier,
-        tierBasis: link(r.subject_kind) ? 'unknown' : 'row', visibility: r.visibility, value: null, claimFp: r.claim_fp, cause: { ...cause, absent: true } });
+        tierBasis: link(r.subject_kind) ? 'unknown' : 'row', visibility: r.visibility, value: null, claimFp: r.claim_fp,
+        cause: { ...cause, absent: true, ...(link(r.subject_kind) && r.label ? { label: typeof r.label === 'string' ? JSON.parse(r.label) : r.label } : {}) } });
     }
     if (page) {
       const bound = subjects.filter(s => !s.dbOnly);

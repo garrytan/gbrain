@@ -27,7 +27,7 @@ gbrain doctor                          # says "Engine: rust-next"
 `move` copies the brain into the new folder, compares both row by row, and switches only if nothing is missing. It names what it can't take before it changes
 anything, and `--leave-out` moves the rest. Your old brain stays where it is.
 Then restart every `gbrain serve` and every agent that uses the brain. If the brain reads Gmail, contacts or calendar, run `gbrain sources add <name> --kind google` once for each of those sources: nothing new
-arrives before that, and a few can't go on yet. New chats are saved once you run `gbrain transcripts archive on`. [All of it, step by step](move-to-rust-engine.md).
+arrives before that, and a few can't go on yet. Chats go on being saved if you had turned that on yourself and nobody else reads the brain, and stay off if you had turned it off. Otherwise they are saved once you run `gbrain transcripts archive on`. [All of it, step by step](move-to-rust-engine.md).
 
 A new brain takes the same way: `gbrain init`, then the command above. To try the engine without switching, [make a copy](copy-to-rust-engine.md).
 

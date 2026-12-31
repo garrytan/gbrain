@@ -163,7 +163,7 @@ async function residentOwnerCapabilities(socketPath: string, reinspect: () => Lo
 
 /** Marks a read whose own deadline passed unanswered. A write keeps "outcome unknown": it may still commit. */
 function atReadDeadline(error: unknown, operation: string, timeoutMs = PERSISTENCE_IPC_TIMEOUT_MS): unknown {
-  if (error instanceof PersistenceIpcTransportError && error.timedOut && !isPersistenceIpcMutation(operation)) error.readDeadlineMs = timeoutMs;
+  if (error instanceof PersistenceIpcTransportError && (error.timedOut || error.deadlinePassed) && !isPersistenceIpcMutation(operation)) error.readDeadlineMs = timeoutMs;
   return error;
 }
 

@@ -107,6 +107,9 @@ async function commitWhatIsOwed(engine: BrainEngine, config: GBrainConfig): Prom
   }
 }
 
+/** Finishes what a way back that was killed had still to save, so that this one sees what is there. What can't be finished is named when a save meets it. */
+export const finishSaves = (engine: BrainEngine, config: GBrainConfig) => drainForGraduation(engine, { timeoutMs: WAIT_FOR_SAVES_MS, hostId: hostIdFor(engine), config });
+
 /** Takes no new saves, finishes those that were accepted, then closes every table the move brings over. If that fails, the brain is open again. */
 export async function closeForMove(engine: BrainEngine, to: string, config: GBrainConfig, waitMs = WAIT_FOR_JOBS_MS): Promise<Closed> {
   const deadline = Date.now() + waitMs;
@@ -123,7 +126,7 @@ export async function closeForMove(engine: BrainEngine, to: string, config: GBra
     await tx.executeRaw(`CREATE OR REPLACE TRIGGER gbrain_closed BEFORE INSERT ON ${schema}.persistence_requests FOR EACH STATEMENT EXECUTE FUNCTION ${schema}.gbrain_closed()`);
   });
   try {
-    const { blockers } = await drainForGraduation(engine, { timeoutMs: WAIT_FOR_SAVES_MS, hostId: hostIdFor(engine), config });
+    const { blockers } = await finishSaves(engine, config);
     if (blockers.length) {
       throw opError('config_error', `Saves that this brain accepted aren't finished, so it can't be closed:\n${blockers.map(b => `  - ${b.detail}`).join('\n')}`, `${blockers.flatMap(b => (b.argv ? [b.argv.join(' ')] : [])).slice(0, 3).join('; ') || 'Wait a minute'}. Then run the command again. The brain is open as before.`);
     }

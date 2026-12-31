@@ -180,6 +180,7 @@ sync --dim
 relay --expired
 identity --apply
 recall --as-context
+engine --cached
 @think --source
 upgrade --slugs-file
 bootstrap --minimal
@@ -1354,6 +1355,7 @@ frontmatter --name-only
 doctor --explain
 auth --disable
 relay --require-route
+files --keep-storage
 @compile-context --source
 doctor --strategy
 doctor --approval-out
@@ -2986,6 +2988,7 @@ loops --as-of
 init --lanes
 status --diff-filter
 projections --now
+engine --max-bytes
 lint --no-accept-pending
 git --no-recurse-submodules
 repair --dry-run
@@ -8390,6 +8393,7 @@ orphans --help
 doctor --confirm-quiesced
 identity --may-act-for
 decide --recommended
+engine --include-guardian
 wakeshift --max-cost
 maintain --replaces
 maintain --path
@@ -8853,7 +8857,6 @@ creds --content-root
 facts --dry-run
 embeddings --shm-mb
 book-mirror --patch
-engine --absolute-git-dir
 works --follow
 edge-proposals --json
 extract --timings

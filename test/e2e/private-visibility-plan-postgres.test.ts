@@ -1,7 +1,7 @@
 /**
  * The private-page rule (privatePagesFilterFragment) as Postgres plans it.
  *
- * Declared lineage matches `derived_from` slugs with `= ANY(ARRAY(...))`
+ * Declared lineage matches `derived_from` slugs with one array (`= ANY(...)`)
  * instead of `IN (SELECT ... jsonb_array_elements_text(...))`. The two forms
  * select the same pages, but the planner priced the IN form as a 100-row
  * semi-join per page, so every read carrying the rule (list_pages, backlink
@@ -33,9 +33,15 @@ const FIXTURE_HISTORY = `new_slug LIKE 'archive/notes/n-%'`;
 
 /** The pre-change declared-lineage spelling, rebuilt from the emitted fragment. */
 function inSubqueryForm(fragment: string): string {
-  const out = fragment.replaceAll('.slug = ANY(ARRAY(\n        SELECT', '.slug IN (\n        SELECT')
-    .replaceAll('AS declared(slug)))) ELSE false END', 'AS declared(slug))) ELSE false END');
-  if (out === fragment || out.includes('ANY(ARRAY(')) throw new Error('declared-lineage spelling changed; update inSubqueryForm');
+  const out = fragment.replace(/EXISTS \(\n\s+SELECT 1 FROM \(SELECT ARRAY\([\s\S]*?WHERE moved\.source_id = (\w+)\.source_id AND moved\.old_slug = ANY\(named\.slugs\)\) private_origin\) ELSE false END/g, (_, alias) => `EXISTS (
+    SELECT 1 FROM pages declared_origin
+    WHERE declared_origin.source_id = ${alias}.source_id
+      AND declared_origin.frontmatter->>'visibility' = 'private'
+      AND declared_origin.slug IN (
+        SELECT regexp_replace(declared.slug, '\\.md$', '') FROM jsonb_array_elements_text(
+          CASE WHEN jsonb_typeof(${alias}.frontmatter->'derived_from') = 'array' THEN ${alias}.frontmatter->'derived_from'
+            ELSE jsonb_build_array(${alias}.frontmatter->'derived_from') END) AS declared(slug))) ELSE false END`);
+  if (out === fragment || out.includes('named.slugs')) throw new Error('declared-lineage spelling changed; update inSubqueryForm');
   return out;
 }
 

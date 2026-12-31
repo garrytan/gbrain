@@ -5,7 +5,7 @@ use crate::copy::{Free, has_room};
 use gbrain_git::{Base, Bytes, File, FilesOf, New, Save, hash, is_plain};
 use gbrain_records::beside::AllWaiting;
 use gbrain_records::files::{Pages, Text};
-use gbrain_records::load::{COPIED_AT, copied_save, write_beside};
+use gbrain_records::load::{COPIED_AT, copied_deletion, copied_save, write_beside};
 use gbrain_records::reload::{Was, waiting_without};
 use gbrain_records::rows::{Body, Page, Saving};
 use gbrain_records::store::{Error, Result, Store};
@@ -27,6 +27,7 @@ const WAITING: &str = "copying";
 const CHANGING: &str = "changing.json";
 const BRANCH: &str = "main";
 const WHY: &str = "Copy the pages from another brain";
+const WHY_GONE: &str = "Delete the files of pages that were deleted in another brain";
 const PAGES_AT_ONCE: usize = 1000;
 
 pub(crate) fn git(e: gbrain_git::Error) -> Error {
@@ -130,6 +131,9 @@ pub struct Checkout {
     pub left: BTreeMap<String, String>,
     #[serde(default)]
     pub remote_had: Vec<String>,
+    /// Files that Git has and the other brain deleted, with their pages, without a commit. That's still to be done.
+    #[serde(default)]
+    pub gone: Vec<String>,
 }
 /// What a page and its file are to each other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,6 +279,26 @@ fn waiting(one: Staged, at: u64, commit: Option<&String>) -> Saving {
     it
 }
 
+/// The save that takes a file out of Git which the other brain deleted. Somebody who changed it there since keeps it.
+fn deleted(c: &Checkout, n: usize, at: u64) -> Saving {
+    let save = Save {
+        id: copied_deletion(&c.source, n),
+        files: vec![File {
+            path: c.gone[n].clone(),
+            bytes: None,
+            base: Base::Commit(c.commit.clone()),
+            from: None,
+        }],
+        who: itself(),
+        with: String::new(),
+        why: WHY_GONE.into(),
+        at,
+        settles: Vec::new(),
+        asked: String::new(),
+    };
+    Saving::new(&c.source, save)
+}
+
 fn now() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     now.map_or(0, |d| d.as_secs())
@@ -350,7 +374,9 @@ pub(crate) fn finish(
     let (mut waiting_already, mut after) = (AllWaiting::new(), COPIED_AT);
     let mut changes = BTreeSet::new();
     if let Some(gone) = again {
-        waiting_already = waiting_without(dir, gone)?;
+        let deletions;
+        (waiting_already, deletions) = waiting_without(dir, gone)?;
+        store.write(Durability::None, |w| w.forget_saves(&deletions))?;
         after = store.snapshot()?.applied;
         changes = changing(dir)?;
         for source in staged_sources(dir)? {
@@ -475,6 +501,9 @@ pub(crate) fn finish(
             remote_had: c.remote_had.clone(),
         });
         commits.push((c.source.clone(), c.commit.clone()));
+    }
+    for c in checkouts {
+        kept_out.extend((0..c.gone.len()).map(|n| deleted(c, n, at)));
     }
     gbrain_git::to_disk();
     store.write(Durability::Immediate, |w| {
@@ -605,7 +634,8 @@ impl<'a> There<'a> {
         let mut beside = BTreeMap::new();
         brain.engine().look(|all| {
             for (n, w) in all.iter() {
-                for f in &w.saving.save.files {
+                // One that takes a file out of Git is of no page.
+                for f in w.saving.save.files.iter().filter(|f| f.bytes.is_some()) {
                     beside.insert((w.saving.source.clone(), f.path.clone()), *n);
                 }
             }

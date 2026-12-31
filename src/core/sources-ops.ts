@@ -1075,7 +1075,7 @@ export async function removeSource(
   if(await managedPersistenceEnabled(engine)){
     const {runManagedSourceLifecycle}=await import('./persistence/source-lifecycle.ts');
     const result=await runManagedSourceLifecycle(engine,{operation:'remove',sourceId:opts.id,confirmDestructive:opts.confirmDestructive||opts.yes,
-      dryRun:opts.dryRun,requestId:opts.requestId,expectedIncarnation:opts.expectedIncarnation});
+      dryRun:opts.dryRun,requestId:opts.requestId,expectedIncarnation:opts.expectedIncarnation,...(opts.keepStorage?{keepStorage:true}:{})});
     if(!opts.dryRun)(await import('./persistence/managed-sources.ts')).assertTopologyCommitted(result);
     return {id:opts.id,pages_deleted:Number(result.pages_deleted??0),clone_removed:false,
       clone_path:typeof result.local_path==='string'?result.local_path:typeof result.path==='string'?result.path:null,dryRun:opts.dryRun===true};
@@ -1157,7 +1157,7 @@ export async function removeSource(
     engine,
     { sourceId: opts.id, operation: 'remove', holder: 'unmanaged:sources-ops' },
     (claim) => import('./owned-folder/remove.ts').then(({ removeOwnedFolderThen }) =>
-      removeOwnedFolderThen(engine, opts.id, { keep: opts.keepStorage, existingClaim: claim }, (activeClaim) => deleteSourceRow(engine, opts.id, { claim: activeClaim }))),
+      removeOwnedFolderThen(engine, opts.id, { keep: opts.keepStorage, existingClaim: claim }, (activeClaim) => deleteSourceRow(engine, opts.id, { claim: activeClaim, keepStorage: opts.keepStorage }))),
   );
 
   let backup: RemoveResult['backup_still_on'];

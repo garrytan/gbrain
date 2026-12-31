@@ -190,6 +190,18 @@ describe('a save on a managed source', () => {
     expect(git(f.remote, 'ls-tree', '-r', '--name-only', 'main')).toContain('purged');
   }), 240_000);
 
+  test('the branch is gone: the answer to a save says that the named command brings back what was taken out', managed(async f => {
+    git(f.remote, 'update-ref', '-d', 'refs/heads/main');
+    await f.save('first-note');
+    const notices: Notice[] = [];
+    await submitPageMutation({ ...f.ctx(f.alpha), emitNotice: notice => { notices.push(notice); } }, { operation: 'put_page', params: { slug: 'told', content: page('Told', 'Told once.'), request_id: crypto.randomUUID() } });
+    const { why, fix } = notices.find(notice => notice.code === 'git_history_replaced')!;
+    expect(fix!.argv!.slice(0, 5)).toEqual(['git', '-C', f.root, 'push', 'origin']);
+    expect(why).toContain('What the command does: Creates the branch again with this checkout\'s history, and with what somebody took out');
+    await f.idle();
+    expect(() => f.tip()).toThrow();
+  }), 240_000);
+
   /** A commit made by hand is pushed, the remote set back, and Git's own records of the remote are gone. What is left of them is up to the test. */
   const takenOut = (f: RefreshFixture & { tip(): string }, name: string) => {
     const kept = f.tip(), old = commitFile(f.root, `alpha/${name}.md`, page('By hand', 'Taken out of the remote later.'));

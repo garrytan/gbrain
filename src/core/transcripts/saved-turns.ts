@@ -58,6 +58,9 @@ export function joinParts(pages: ReadonlyArray<readonly SavedTurn[]>): SavedTurn
 
 export const parseSavedTurns = (pages: ReadonlyArray<readonly string[]>): SavedTurn[] => joinParts(pages.map(lines => pageTurns(lines).turns));
 
+/** A message as a page has it. */
+export const turnOf = (m: TranscriptMessage, text: string): SavedTurn => ({ label: speakerLabel(m), timestamp: m.timestamp ? `${new Date(m.timestamp).toISOString().slice(0, 16)}:00.000Z` : '', text: pageText(text) });
+
 /**
  * The saved turns of the session or day whose part pages are `baseSlug`, `baseSlug-p2`, ... and carry the ids
  * `${idPrefix}1`, ..., without what someone added under them; null when none is live. `now`: the messages the file has,
@@ -72,7 +75,6 @@ export async function readSavedTurns(engine: BrainEngine, sourceId: string, base
   const parts = await readSavedParts(engine, sourceId, baseSlug, idPrefix);
   const [first] = parts;
   if (!first) return null;
-  const turnOf = (m: TranscriptMessage, text: string): SavedTurn => ({ label: speakerLabel(m), timestamp: m.timestamp ? `${new Date(m.timestamp).toISOString().slice(0, 16)}:00.000Z` : '', text: pageText(text) });
   const leftOut = raw.flatMap(m => leftOutWords(m).map(text => turnOf(m, text)));
   const own = await readOwnText(engine, sourceId, baseSlug);
   // A left-out reply that the page shows redacted, in the page's words.
@@ -165,6 +167,8 @@ const MARK_RE = /<REDACTED:([A-Za-z0-9_.-]+)>/g;
 export const holdsContextMarks = (messages: readonly TranscriptMessage[]) => messages.some(m => [...m.text.matchAll(MARK_RE)].some(mark => namedByContext(mark[1]!)));
 /** Equal text this long, in one turn or in several in a row, is the same also where no time proves it. */
 const TELLING_CHARS = 20;
+/** Whether the start of a message tells which one it is. A login's mark says nothing of its words. */
+const tells = (shown: string) => shown.replaceAll(USER_MARK, '').length >= TELLING_CHARS;
 /** Above this many comparisons a stretch is lined up by its next equal turn only. */
 const MAX_CELLS = 4_000_000;
 /** A message shorter than this was never cut into continuation blocks. */
@@ -665,7 +669,8 @@ export function shownUntil(turns: readonly SavedTurn[], at: number, text: string
  */
 export type Unread = 'place' | 'all';
 
-const openMarks = (saved: readonly SavedTurn[], explains: Explains) => {
+/** The turns with a login's mark that no record knows, if there are any. */
+export const openMarks = (saved: readonly SavedTurn[], explains: Explains) => {
   const open = unexplainedTurns(saved, (label, text) => explains(label, text, true));
   return [...open].some(i => saved[i]!.text.includes(USER_MARK)) ? open : undefined;
 };
@@ -684,7 +689,7 @@ export function goneFrom(saved: readonly SavedTurn[], messages: readonly Transcr
     let shown = '';
     for (let from = i; from >= 0 && saved[from]!.label === turn.label && saved[from]!.timestamp === turn.timestamp && (from === i || message.long); from--) {
       shown = keys[from]! + shown;
-      if (shown === message.key || (last && shown.length >= TELLING_CHARS && message.key.startsWith(shown)) || (shown.replaceAll(USER_MARK, '').includes('<REDACTED:') && (message.long ? fills(fillWhole(shown, message.key), message.key) : fills(fillWords(shownBefore(turn.text), message.text), message.text)))) return from;
+      if (shown === message.key || (last && tells(shown) && message.key.startsWith(shown)) || (shown.replaceAll(USER_MARK, '').includes('<REDACTED:') && (message.long ? fills(fillWhole(shown, message.key), message.key) : fills(fillWords(shownBefore(turn.text), message.text), message.text)))) return from;
       if (shown.length > message.key.length && !shown.replaceAll(USER_MARK, '').includes('<REDACTED:')) break;
     }
     return -1;
@@ -737,7 +742,7 @@ export function asBefore(redacted: RedactedSession, saved: readonly SavedTurn[],
     const whole = keys.join('');
     // The page's last message can have grown since: it was saved with its text so far.
     const last = saved.at(-1);
-    const start = last?.text.includes(USER_MARK) && keys.at(-1)!.length >= TELLING_CHARS ? `${place.dated ? minuteOf(last.timestamp) : ''} ${keys.at(-1)}` : undefined;
+    const start = last?.text.includes(USER_MARK) && tells(keys.at(-1)!) ? `${place.dated ? minuteOf(last.timestamp) : ''} ${keys.at(-1)}` : undefined;
     const again = (m: TranscriptMessage) => {
       const text = masked(m.text);
       if (text === m.text) return m;

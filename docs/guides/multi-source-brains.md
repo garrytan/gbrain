@@ -96,6 +96,14 @@ first):
 5. The brain-level default set via `gbrain sources default <id>`.
 6. The seeded `default` source.
 
+If the source that step 3, 4 or 5 names was archived or removed, commands
+and the stdio MCP server refuse with `unknown_source` and don't move on to the
+next step. The error says which setting names the source. Bring the source back
+with `gbrain sources restore <id>`, or change that setting: for the brain-level
+default, `gbrain sources default <id>` or `gbrain config unset sources.default`.
+An agent can still call `whoami` and `sources_list`, and tools that name a
+source in the call work.
+
 So inside `~/.gstack/plans/` on a brain that pinned `gstack` to
 `~/.gstack` via `.gbrain-source`, `gbrain put` implicitly writes to
 the `gstack` source. Otherwise, a put uses the source selected by routing.
@@ -621,15 +629,17 @@ gbrain sources archive <id> [--dry-run|--preview] [--json]
                                (API tokens included); its data stays stored until
                                you purge it. Prefer this over `remove`.
 gbrain sources restore <id>    Un-archive, at any time. `gbrain sources archived` lists them;
-                               `gbrain sources purge [<id>] [--dry-run|--preview] [--confirm-destructive] [--json]`
+                               `gbrain sources purge [<id>] [--dry-run|--preview] [--confirm-destructive] [--keep-storage] [--json]`
                                permanently deletes a specific archived source or all expired archives
                                (and tears down local durability hooks/cron) —
                                except sources still referenced by a registered OAuth client
                                (reported as `Blocked:`, sweep continues); revoke or rescope
                                the client (`gbrain auth revoke-client <id>`) and re-run.
-gbrain sources remove <id> [--confirm-destructive] [--dry-run|--preview]
+gbrain sources remove <id> [--confirm-destructive] [--dry-run|--preview] [--keep-storage]
                                Permanently cascade-delete a source (pages, chunks,
-                               timeline). Shows an impact preview first.
+                               timeline, attached files in the file storage). Shows
+                               an impact preview first. --keep-storage leaves the
+                               stored files and a clone gbrain made.
 gbrain sources rename <id> <new-name>
                                Change display name only; id is immutable.
 gbrain sources default <id>    Set the brain-level default.

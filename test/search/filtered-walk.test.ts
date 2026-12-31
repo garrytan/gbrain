@@ -31,6 +31,24 @@ describe('#14551 which filtered searches walk', () => {
     expect(build({ types: ['note'], where: { status: ['open'] } }, 0.1).filteredWalkSql).toBeUndefined();
   });
 
+  test('dates that keep a small part of the chunks have those scored first, all of them', () => {
+    const dated = (opts: SearchOpts, share?: number, brainChunks?: number, dialect: 'postgres' | 'pglite' = 'postgres') => {
+      const stmt = buildVectorSearchStatement({ dialect, embedding: new Float32Array([1, 0, 0]), limit: 50, offset: 0, opts: { embeddingColumn: column, ...opts }, filterShare: share, brainChunks });
+      return [stmt.datedScan === true, stmt.sql.includes('scope_scan'), filteredWalkRunsFirst(stmt)];
+    };
+    const since: SearchOpts = { afterDate: '2026-01-01' }, SCAN = [true, true, false], JOINED = [false, false, false], WALK = [false, false, true];
+    for (const opts of [since, { beforeDate: '2020-01-01' }, { ...since, types: ['note'] }, { ...since, sourceIds: ['default'], excludePrivate: true }] as SearchOpts[]) {
+      expect(dated(opts, 0.02, 1_000_000)).toEqual(SCAN);
+    }
+    expect(dated(since, 0.029, 1_000_000)).toEqual(SCAN);
+    expect(dated(since, 0.02)).toEqual(SCAN);
+    expect(dated(since, 0.03, 1_000_000)).toEqual(WALK);
+    expect(dated(since, 0.02, 10_000_000)).toEqual(JOINED);
+    expect(dated(since, undefined, 1_000_000)).toEqual(JOINED);
+    expect(dated({ types: ['note'] }, 0.02, 1_000_000)).toEqual(JOINED);
+    expect(dated(since, 0.02, 1_000_000, 'pglite')).toEqual(JOINED);
+  });
+
   const page = (type: string, day: string | null, source_id = 'default'): FilterSampleRow => ({ type, source_id, effective_date: day, updated_at: '2026-06-01T00:00:00Z', created_at: '2026-06-01T00:00:00Z' });
   const sample = [page('note', '2026-01-10T00:00:00Z'), page('note', '2025-01-10T00:00:00Z'), page('person', null), page('person', '2026-01-10T00:00:00Z', 'side')];
 

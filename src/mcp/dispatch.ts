@@ -58,6 +58,7 @@ import { takeChatFallbackHopNotices } from '../core/ai/fallback-hop-queue.ts';
 import { mcpOnboardingNotices } from '../core/onboard/mcp-onboarding.ts';
 import { takeFactsDrainNotice } from '../core/facts/drain.ts';
 import { sourceGuardBlocksWrite } from '../core/source-resolver.ts';
+import { needsBoundSource } from './source-preflight.ts';
 import { suggestNearest } from '../core/levenshtein.ts';
 import {
   normalizeOptionalParams,
@@ -88,6 +89,7 @@ import { readHomeSource } from '../core/source-id.ts';
 import { budgetMcpRecallResult } from './recall-inline-budget.ts';
 import { fitRows, FITTED_TOOLS, moreMatchesLine, NEXT_LINE_BYTES, nextRowsCall, partOfPageLine, RECALL_BLOCKS_BYTES, RECALL_ENOUGH, recallLine, takeRowsCursor, type RowsCursor } from './answer-fit.ts';
 import { answerBytes, namesSize } from '../core/search/answer-size.ts';
+import { forPart } from '../core/search/rerank-parts.ts';
 import { targetInPart, type ExplainTargetDiagnosis } from '../core/search/explain-target.ts';
 import { currentScopedGrant, dispatchScopedToolCall, scopeRefusalForEngine, type ScopedGrantContext } from './scope-middleware.ts';
 import { EPISODE_QUERY_OP_NAME, EPISODES_PUBLISH_GATE_KEY, episodesCallerEligible } from './publish-gates.ts';
@@ -292,6 +294,8 @@ export interface DispatchOpts {
    * existing serves are untouched). Reads always pass.
    */
   sourceGuardTier?: import('../core/source-resolver.ts').SourceTier;
+  /** #13509: the source a setting names is gone. A call that names no source is refused with this (source-preflight.ts). */
+  sourceRefusal?: import('../core/source-resolver.ts').SourceTargetError;
   /**
    * CX2-11: opaque session identity resolved by the transport (e.g. from the
    * MCP request-level `_meta.session_id`). Clamped to 256 chars before it
@@ -1322,6 +1326,8 @@ async function dispatchResolvedCall(
   // F5: an owner-only op is never listed on MCP; a call gets the exact CLI command.
   if (op.cliOnly && opts.remote !== false) return errorResult(cliOnlyRefusal(op), opts, { op: name });
 
+  if (opts.sourceRefusal && await needsBoundSource(engine, name, params)) { logVerb(false); return errorResult(opts.sourceRefusal, opts, { op: name }); }
+
   // --source-guard (plugin lanes): fail-closed write routing. A user-global
   // plugin serve has no per-workspace source binding, so an ambient-tier
   // resolution must not be allowed to WRITE into whatever source it happened
@@ -1469,6 +1475,7 @@ async function dispatchResolvedCall(
     const earlyMeta = metaHook && op.mutating === false && !isEngineDegraded(engine) ? runMetaHook(metaHook, name, ctx) : undefined;
     const sharedStdio = ctx.transport === 'stdio' && !ctx.auth &&
       (op.requiredScopes?.length || ['list_skills', 'get_skill', 'get_skill_asset', 'list_brain_skillpack'].includes(name));
+    const handle = async () => FITTED_TOOLS.has(name) ? forPart({ caller: paidCallerId(opts.auth), isNext: rowsAt !== null }, async () => op.handler(ctx, safeParams)) : op.handler(ctx, safeParams);
     let registration: Awaited<ReturnType<typeof readLocalWriter>> | undefined;
     if (sharedStdio) {
       try { registration = await readLocalWriter(engine, 'stdio'); }
@@ -1482,9 +1489,9 @@ async function dispatchResolvedCall(
           `${name} on this stdio connection needs the agent-facing stdio writer registration, which only the user can create in a terminal on the brain host.`,
           { fix: hostFix(ctx, ['gbrain', 'auth', 'local-writer', 'register', 'stdio', '--dry-run', '--json'],
             'Previews the agent-facing stdio registration; the user reruns it without --dry-run (with --replace and the complete grant when a registration exists).') });
-        return op.handler(ctx, safeParams);
+        return handle();
       })
-      : await op.handler(ctx, safeParams))), { sidecar: advisorySidecar, auth: opts.auth, transport: opts.transport, sessionId: ctx.sessionId, sourceId: ctx.sourceId, applyRemoteReadPolicy: ctx.applyRemoteReadPolicy, render: dispatchRenderContext(opts) }, safeParams);
+      : await handle())), { sidecar: advisorySidecar, auth: opts.auth, transport: opts.transport, sessionId: ctx.sessionId, sourceId: ctx.sourceId, applyRemoteReadPolicy: ctx.applyRemoteReadPolicy, render: dispatchRenderContext(opts) }, safeParams);
     if (result && typeof result === 'object' && (result as { bounded_memory?: { outcome?: string } }).bounded_memory?.outcome === 'opaque_unknown') { earlyMeta?.catch(() => undefined); return assembleToolResult({ name, result, batchError: false, evidence: () => [], tail: undefined, opts, params: safeParams }, result, [], [], {}, undefined); } // silent-read-ok: discard earlyMeta on opaque_unknown
     notices.push(...paidOffNotices());
     const closed = await closedSourceNotices(engine, ctx); notices.push(...closed); if (!closed.length && emptyRead(name, result)) await assertUnscopedReadReachesPages(name, safeParams, ctx);

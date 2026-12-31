@@ -8,6 +8,7 @@ import type { StaleTakeRow } from './takes-row-types.ts';
 // truth for the hash-ephemeral frontmatter keys shared with the importer.
 import { QUARANTINE_KEY, CONTENT_FLAG_KEY } from './quarantine.ts';
 import { EMBED_SKIP_KEY } from './embed-skip.ts';
+import { withoutIndentation } from './trim-body.ts';
 import { guardSegmentedBody } from './page-body/page-shape.ts';
 import type { BodyStorage } from './page-body/types.ts';
 
@@ -141,6 +142,10 @@ export const HASH_EPHEMERAL_FRONTMATTER_KEYS: readonly string[] = [
  * and the `tags` key, and tags* is `page.tags ?? frontmatter.tags` sorted
  * (importer parity: parseMarkdown hoists tags out of frontmatter; putPage
  * callers usually leave them inside — both now hash identically).
+ *
+ * The indentation of a region's first line isn't in the hash (#11933): gbrain once stored pages without it, and the hash of
+ * such a page, a purged one's included, has to stay the hash of its file. Where that indentation matters, compare it
+ * too (trim-body.ts `sameStart`).
  */
 export function contentHash(page: PageInput): string {
   const { frontmatter, tags } = contentHashFrontmatterAndTags(page);
@@ -148,8 +153,8 @@ export function contentHash(page: PageInput): string {
     .update(JSON.stringify({
       title: page.title,
       type: page.type,
-      compiled_truth: page.compiled_truth,
-      timeline: page.timeline || '',
+      compiled_truth: page.compiled_truth && withoutIndentation(page.compiled_truth),
+      timeline: withoutIndentation(page.timeline || ''),
       frontmatter,
       tags,
     }))

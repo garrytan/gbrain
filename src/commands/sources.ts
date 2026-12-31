@@ -107,6 +107,7 @@ interface SourceRow {
   last_sync_at: Date | null;
   config: Record<string, unknown> | string;
   created_at: Date;
+  archived?: boolean;
 }
 
 interface SourceListEntry {
@@ -131,7 +132,7 @@ const isFederated = isSourceFederated;
 
 async function fetchSource(engine: BrainEngine, id: string): Promise<SourceRow | null> {
   const rows = await engine.executeRaw<SourceRow>(
-    `SELECT id, name, local_path, last_commit, last_sync_at, config, created_at
+    `SELECT id, name, local_path, last_commit, last_sync_at, config, created_at, archived
        FROM sources WHERE id = $1`,
     [id],
   );
@@ -849,7 +850,7 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
         const rows = await tx.executeRaw<{ n: string }>(`SELECT COUNT(*)::text AS n FROM oauth_clients WHERE source_id = $1`, [id]);
         if (Number(rows[0]?.n ?? 0) > 0) throw new SourceReferencedError();
       }
-      deleted = await deleteSourceRow(tx, id);
+      deleted = await deleteSourceRow(tx, id, { keepStorage });
     }));
   } catch (e) {
     const epMsg = await (await import('../core/episodes/removal-guard.ts')).episodeRemovalFailureMessageForCli(engine, id, e);
@@ -1044,6 +1045,7 @@ async function runPurge(engine: BrainEngine, args: string[]): Promise<void> {
   const dryRun = hasExplicitDryRunOrPreviewFlag(args);
   const json = args.includes('--json');
   const confirmDestructive = args.includes('--confirm-destructive');
+  const keepStorage = args.includes('--keep-storage');
 
   if (id) {
     if (id === 'default') { console.error('Error: cannot purge the "default" source.'); process.exit(USAGE_EXIT_CODE); }
@@ -1074,7 +1076,7 @@ async function runPurge(engine: BrainEngine, args: string[]): Promise<void> {
     if (epBlock) { console.error(epBlock); process.exit(5); }
     let deleted = false;
     try {
-      deleted = await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, { cleanupOperation: 'purge', cleanupHolder: 'unmanaged:cli-purge' }, (claim) => deleteSourceRow(engine, id, { claim }));
+      deleted = await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, { keep: keepStorage, cleanupOperation: 'purge', cleanupHolder: 'unmanaged:cli-purge' }, (claim) => deleteSourceRow(engine, id, { claim, keepStorage }));
     } catch (e) {
       const epMsg = await (await import('../core/episodes/removal-guard.ts')).episodeRemovalFailureMessageForCli(engine, id, e);
       if (epMsg) { console.error(epMsg); process.exit(5); }
@@ -1090,7 +1092,7 @@ async function runPurge(engine: BrainEngine, args: string[]): Promise<void> {
   }
 
   // No id: purge all expired archives
-  const res = await purgeExpiredSources(engine, { dryRun });
+  const res = await purgeExpiredSources(engine, { dryRun, keepStorage });
   if (dryRun) {
     previewPurgeExpiredSources(res, json);
     return;
@@ -1161,6 +1163,10 @@ async function runDefault(engine: BrainEngine, args: string[]): Promise<void> {
   const src = await fetchSource(engine, id);
   if (!src) {
     console.error(`Source "${id}" not found.`);
+    process.exit(4);
+  }
+  if (src.archived) {
+    console.error(`Source "${id}" is archived, so it can't be the default. Restore it first: gbrain sources restore ${id}`);
     process.exit(4);
   }
   // Stored in the config table (not sources.config, because it's a brain-
@@ -2040,7 +2046,7 @@ Subcommands:
                                     10 items (--holds: every item; --limit <n>
                                     [--cursor <c>]: one page, by path).
   archived [--json]                 List soft-deleted sources and their expiry.
-  purge [<id>] [--confirm-destructive]
+  purge [<id>] [--confirm-destructive] [--keep-storage]
                                     Permanently delete archived sources.
                                     Without <id>: purge all expired archives.
                                     With <id>: force-purge (requires --confirm-destructive).

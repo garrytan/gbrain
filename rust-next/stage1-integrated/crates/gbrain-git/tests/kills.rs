@@ -384,27 +384,36 @@ fn killed_at_every_step() {
         return child(&what);
     }
     let (tmp, twice) = (Dir::new("kills"), std::env::var("TWICE").is_ok());
-    let first = tmp.0.join("first");
-    std::fs::create_dir_all(first.join("repo")).unwrap();
-    start(&first.join("repo"));
-    let next = AtomicUsize::new(0);
-    let (kills, cases) = (AtomicUsize::new(0), cases());
+    let (next, kills, cases) = (AtomicUsize::new(0), AtomicUsize::new(0), cases());
+    // How its branches are kept is all the same for what a person does, which are the later ones.
+    let kinds = [("files", cases.len()), ("reftable", 4)];
+    let kinds = &kinds[..1 + usize::from(has_reftable())];
+    let all: Vec<_> = kinds
+        .iter()
+        .flat_map(|(refs, n)| (0..*n).map(move |c| (*refs, c)))
+        .collect();
+    for (refs, _) in kinds {
+        let first = tmp.0.join(refs);
+        std::fs::create_dir_all(first.join("repo")).unwrap();
+        start_as(&first.join("repo"), refs);
+    }
     std::thread::scope(|s| {
         for t in 0..std::thread::available_parallelism().unwrap().get() {
-            let (next, kills, cases, first, dir) =
-                (&next, &kills, &cases, &first, tmp.0.join(format!("t{t}")));
+            let (next, kills, cases, all) = (&next, &kills, &cases, &all);
+            let (tmp, dir) = (&tmp.0, tmp.0.join(format!("t{t}")));
             s.spawn(move || {
                 loop {
-                    let case = next.fetch_add(1, SeqCst);
-                    let Some((name, ops, held)) = cases.get(case) else {
+                    let Some((refs, case)) = all.get(next.fetch_add(1, SeqCst)).copied() else {
                         return;
                     };
+                    let (name, ops, held) = &cases[case];
+                    let first = tmp.join(refs);
                     let fresh = || {
                         let _ = std::fs::remove_dir_all(&dir);
                         assert!(
                             Command::new("cp")
                                 .arg("-r")
-                                .arg(first)
+                                .arg(&first)
                                 .arg(&dir)
                                 .status()
                                 .unwrap()
@@ -440,7 +449,10 @@ fn killed_at_every_step() {
                             let all = (0..before).all(|i| done.contains(&i));
                             check(&dir, ops, &|_| true, all.then_some(held));
                         });
-                        assert!(result.is_ok(), "{name}: killed at {stop}, {again} ({at})");
+                        assert!(
+                            result.is_ok(),
+                            "{name}, {refs}: killed at {stop}, {again} ({at})"
+                        );
                         true
                     };
                     for stop in (1..).take_while(|stop| one(*stop, 0)) {

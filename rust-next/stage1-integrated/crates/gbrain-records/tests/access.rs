@@ -686,6 +686,38 @@ fn an_answer_does_not_name_a_private_page_it_was_made_from() {
     assert_eq!(named(&Caller::local()), ["people/carol", "hidden", "open"]);
 }
 
+/// The entry of an event is left out for whoever may not read the page of that event.
+#[test]
+fn an_entry_is_read_by_who_may_read_the_page_of_its_event() {
+    let b = Brain::with_people("events");
+    let event = b.put("event", json!({}));
+    let mut c = put("list", json!({}));
+    if let Change::PutPage { entries, .. } = &mut c {
+        for (summary, event) in [("plain", ""), ("of the event", "event")] {
+            entries.push(TimelineEntry {
+                summary: summary.into(),
+                event: event.into(),
+                ..TimelineEntry::default()
+            });
+        }
+    }
+    let list = b.go(c);
+    let see = |c: &Caller| {
+        let all = b.now().read_entries(c, list).unwrap();
+        all.into_iter().map(|e| e.summary).collect::<Vec<_>>()
+    };
+    let (bob, owner) = (Caller::member("bob"), Caller::member("owner"));
+    let both = ["plain", "of the event"];
+    assert_eq!(see(&bob), both);
+    b.go(set("event", "visibility", "private".into()));
+    assert_eq!(see(&bob), ["plain"]);
+    for c in [&owner, &Caller::local()] {
+        assert_eq!(see(c), both);
+    }
+    b.save(&lift(event));
+    assert_eq!(see(&bob), both);
+}
+
 /// A text from when the page was private stays its owner's after the page is opened, unless it was open before.
 #[test]
 fn an_older_version_keeps_the_mark_it_had() {

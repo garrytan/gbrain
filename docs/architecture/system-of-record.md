@@ -179,6 +179,7 @@ The stamps live in the database only (Markdown never carries them):
 | `pages` | `revision_write_request_id`, `revision_principal_kind`, `revision_principal_id` | Who wrote the live revision. |
 | `page_versions` | `write_*` and `archived_*` | Who wrote the snapshotted revision, and whose write archived it. |
 | `facts`, `takes`, `timeline_entries` | `write_*` and `last_write_*`, `last_written_at` | Who created the row, and who last changed its content. |
+| `facts` | `last_confirmed_at` | When the user last repeated a saved fact. It ranks the session-start list only; a sync keeps it, a rebuild from Markdown starts without it. |
 
 Only the request id (`persistence_requests.id`) and the principal (kind, id)
 are stored. Names, operations and times are joined at read time by

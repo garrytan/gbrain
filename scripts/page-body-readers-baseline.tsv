@@ -31,6 +31,8 @@ src/core/brain-copy/read-postgres.ts	pages	field	STREAM	a segmented page's or ve
 src/core/brain-copy/read-postgres.ts	pages	sql	STREAM	the whole-brain copy; a segmented row's empty body columns are filled from its segments before anything is sent
 src/core/brain-copy/read-postgres.ts	pieces	field	STREAM	the segment reader of the copy: joins a body's segments and checks their length against body_bytes
 src/core/brain-copy/read-postgres.ts	withoutForgotten	field	STREAM	gets the row after pages has filled it from its segments
+src/core/brain-copy/waiting.ts	textBefore	call:serializeMarkdown	INLINE	an earlier version in pieces is only named, and its text is read in the old brain
+src/core/brain-copy/waiting.ts	textBefore	field	INLINE	an earlier version in pieces is only named, and its text is read in the old brain
 src/core/brain-copy/read-postgres.ts	versionsOf	sql	STREAM	a hash of each version's inline text; one in segments matches none, so its text is kept once more and stays the owner's
 src/core/engine-sql/belief-purge-ledger.ts	listPageVersionFenceBodies	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body and the caller keeps scanning events
 src/core/engine-sql/belief-purge-ledger.ts	listPurgeCarrierVersions	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body to the carrier scan
@@ -60,6 +62,7 @@ src/core/google/own-text.ts	ownTextOf	field	SEGW	the stored page a render replac
 src/core/google/own-text.ts	renderWithOwnText	call:serializePageToMarkdown	INLINE	the body of the parsed render with its notes, never the stored body; ownTextOf reads a stored segmented page with materializeSegmentedBody
 src/core/google/own-text.ts	renderWithOwnText	field	INLINE	the body of the parsed render with its notes, never the stored body; ownTextOf reads a stored segmented page with materializeSegmentedBody
 src/core/links-fence-projection.ts	lastReadableLinksFence	field	SEGW	saved versions with a links fence; stops at a segmented version before reading its body
+src/core/page-body/ingest.ts	storedStart	sql	LEAD	the first bytes of each region, from truth_lead and timeline_lead for a segmented page; only their indentation is compared
 src/core/persistence/kept-frontmatter.ts	keepFrontmatter	call:serializePageToMarkdown	INLINE	#13043: prints only the head, with an empty body, of the page parsed from the file text it was given, to see whether gbrain printed that head; no stored page is read
 src/core/persistence/kept-frontmatter.ts	keepFrontmatter	field	INLINE	inline page only: parses the file text and the rendering it was handed; a segmented page is published as a stream and never reaches it
 src/core/persistence/kept-pages.ts	putKeptPageBack	call:contentHash	META	rehashes an inline page put back from a copy; rehashSegments hashes a segmented page again, sixteen segments at a time
@@ -71,6 +74,7 @@ src/cli/main.ts	formatResult	field	STREAM	renders a get_page result body; segmen
 src/cli/page-render.ts	asOfExitCode	field	NONE	not the page body: tests whether a get_page as_of reply carries compiled_truth (a wire result, not a Page); a segmented edition replies with window, tested first
 src/cli/page-render.ts	formatGetPage	call:serializeMarkdown	SEGW	
 src/cli/page-render.ts	formatGetPage	field	STREAM	
+src/cli/rust-next/archive.ts	chatDays	field	NONE	the body and timeline that parseMarkdown gives back for a page from the Rust engine's answer, always whole; no row of pages is read
 src/cli/rust-next/google.ts	pagesOf	call:serializeMarkdown	INLINE	the new render with the notes of the page it replaces; the Rust engine has no segmented pages
 src/cli/rust-next/google.ts	pagesOf	field	INLINE	the body of the new render, for the page it is saved to; the Rust engine has no segmented pages
 src/commands/brainstorm.ts	runBrainstormCli	call:serializeMarkdown	SEGW	
@@ -908,6 +912,7 @@ src/core/timeline-write-through.ts	writeTimelineEntryThrough	sql	SEGW	assertInli
 src/core/transcripts/recover.ts	userlessCodexSessions	sql	STREAM	
 src/core/transcripts/secret-audit.ts	auditTranscriptSecrets	field	STREAM	
 src/core/transcripts/secret-audit.ts	auditTranscriptSecrets	sql	STREAM	
+src/core/trim-body.ts	sameStart	field	LEAD	the indentation of each region's first line; a segmented page comes in as the leads storedStart reads
 src/core/trust/held-removals.ts	acceptHeldRemoval	field	SEGW	materializeSegmentedBody within the single-string ceiling; over it assertInlineBody refuses (no fences there) and the proposal stays pending
 src/core/trust/held-removals.ts	heldRow	sql	SEGW	inline body only; acceptHeldRemoval reads a segmented page within the single-string ceiling with materializeSegmentedBody
 src/core/trust/hidden-inputs.ts	quotesHiddenRows	field	INLINE	reads the inline text of the few pages one prompt quoted, only when it names a fence; a segmented page (compiled_truth NULL) is never read and counts as hidden when all of it or a fence marker was in the prompt

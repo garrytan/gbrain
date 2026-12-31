@@ -60,8 +60,10 @@ test/agent-policy.test.ts
 test/alias-source-cascade-5094.test.ts
 test/atom-rescan-keeps-fields.test.ts
 test/atom-retirement-keeps-trust-9456.test.ts
+test/attachments-follow-their-page-13109.test.ts
 test/attribution-backfill-history.test.ts
 test/auth-create-member-scopes.test.ts
+test/background-names-its-target-15023.test.ts
 test/background-rerun-after-completion-12403.test.ts
 test/backlinks-type-exists-gbra449.test.ts
 test/backstop-same-page-shadow-managed-6333.test.ts
@@ -561,6 +563,7 @@ test/fact-fence-adoption-exits.test.ts
 test/fact-page-inputs.test.ts
 test/fact-purge-lookup-timeout-6511.test.ts
 test/fact-reads-page-access.test.ts
+test/fact-repeat-confirmed.test.ts
 test/fact-words-indic-scripts-13236.test.ts
 test/facts-absorb-defer-contention-6991.test.ts
 test/facts-absorb-destination-doctor-6991.test.ts
@@ -613,6 +616,7 @@ test/file-upload-rename-protection-12988.test.ts
 test/files-mirror-redirect-restore-12499.test.ts
 test/files-redirect-keeps-mdx-notes.test.ts
 test/find-orphans-private-rule-13166.test.ts
+test/first-line-indentation-11933.test.ts
 test/first-session-suggestion.test.ts
 test/folder-holding-coverage-gst2497.test.ts
 test/folder-holding-page-gst2492.test.ts
@@ -1246,6 +1250,7 @@ test/purge-fact-unseen-and-restored.test.ts
 test/purge-fact.test.ts
 test/purge-follows-retention-setting-14116.test.ts
 test/purge-global-marker.test.ts
+test/purge-indented-page-11933.test.ts
 test/purge-keeps-only-copies-13447.test.ts
 test/purge-keeps-own-lines-13031.test.ts
 test/purge-keeps-restored-file.test.ts
@@ -1407,6 +1412,7 @@ test/save-names-purged-rows.test.ts
 test/saved-is-not-called-unsaved.test.ts
 test/saved-key-goes-first.test.ts
 test/saved-rule-shared-check.test.ts
+test/saves-never-wait-for-facts-11880.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts
 test/schema-use-keeps-file-config.test.ts
@@ -1489,6 +1495,7 @@ test/stats-archived-sources-14127.test.ts
 test/stats-health-source-scope.test.ts
 test/status-snapshot-source-scope.test.ts
 test/stdio-member-status.test.ts
+test/stdio-refuses-an-archived-default-source-13509.test.ts
 test/stored-page-rewrites-keep-newer-save.test.ts
 test/stored-secrets-kept-on-save-13053.test.ts
 test/strict-background-writers-gst2492.test.ts
@@ -1507,6 +1514,7 @@ test/sync-classic-drift-7199.test.ts
 test/sync-concurrent-write-deleted-hold-8751.test.ts
 test/sync-db-only-folder-spellings.test.ts
 test/sync-disabled-cycle-window.test.ts
+test/sync-discarded-uncommitted-text-12483.test.ts
 test/sync-discovery-legacy-origin-7130.test.ts
 test/sync-drain-claims.test.ts
 test/sync-drain-effect-recovery-blocked.test.ts
@@ -1638,6 +1646,7 @@ test/transcripts-export-tool-results.test.ts
 test/transcripts-gemini-compression-13408.test.ts
 test/transcripts-gemini-legacy-resume-12640.test.ts
 test/transcripts-keep-emails-and-names.test.ts
+test/transcripts-openclaw-before-reset.test.ts
 test/transcripts-openclaw-long-messages-13413.test.ts
 test/transcripts-other-agents-words-12768-12725.test.ts
 test/transcripts-purged-session-managed-12768.test.ts

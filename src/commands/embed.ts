@@ -927,7 +927,19 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
   if (args.includes('--images')) return (await import('../core/embed-stale-images.ts')).runEmbedStaleImagesCli(engine, args, costCap, consent?.plan?.imagePlan); // lazy: keeps import-file out of embed's graph
   // v0.36+ T7: --background submits via Minion queue, returns job_id to
   // stdout, exits. Same semantics in TTY and cron (D9).
+  const { embedSlugTarget } = await import('./embed-slug-args.ts');
+  // The page of a single-page run; undefined when a flag names the pages. A run with neither is refused before it is queued.
+  const pageTarget = (): string | undefined => {
+    if (args.includes('--slugs') || flags.includes('--all') || args.includes('--stale')) return undefined;
+    const slug = embedSlugTarget(args);
+    if (!slug) {
+      serr('Usage: gbrain embed [<slug>|--all [--start-over]|--stale|--slugs s1 s2 ...|--held] [--dry-run] [--batch-size N] [--priority recent] [--catch-up] [--include-null-signature] [--yes | --max-usd N] | --stale --images (gbrain embed --help: paid runs need the user\'s approval)');
+      process.exit(1);
+    }
+    return slug;
+  };
   if (args.includes('--background')) {
+    const slug = pageTarget();
     const { maybeBackground } = await import('../core/cli-options.ts');
     const { jobSpendAuthorization } = await import('../core/minions/spend-authorization.ts');
     const backgrounded = await maybeBackground({
@@ -948,6 +960,7 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
           noImages: cleanArgs.includes('--no-images'),
           dryRun: cleanArgs.includes('--dry-run'),
           slugs: slugsI >= 0 ? slugsAfter(cleanArgs, slugsI) : undefined,
+          ...(slug !== undefined && { slug }),
           sourceId: srcI >= 0 ? cleanArgs[srcI + 1] : undefined,
           // Background parity (D7): these four used to be silently DROPPED,
           // degrading the documented recovery command to a plain stale run.
@@ -1000,12 +1013,7 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
     // E-2: CLI-only single-flight for stale runs (the minion path locks itself).
     opts = { all, stale, dryRun, sourceId, batchSize, priority, catchUp, ...(pace && { pace }), ...(stale && { singleFlight: true }), ...(all && { allAsk: { askedAt: consent?.plan?.asked_at, startOver, continueRun, onRun: startedAt => { allRun = startedAt; } } }), ...(includeNullSignature && { includeNullSignature: true }), startOnlyIf: consent?.startOnlyIf };
   } else {
-    const slug = (await import('./embed-slug-args.ts')).embedSlugTarget(args);
-    if (!slug) {
-      serr('Usage: gbrain embed [<slug>|--all [--start-over]|--stale|--slugs s1 s2 ...|--held] [--dry-run] [--batch-size N] [--priority recent] [--catch-up] [--include-null-signature] [--yes | --max-usd N] | --stale --images (gbrain embed --help: paid runs need the user\'s approval)');
-      process.exit(1);
-    }
-    opts = { slug, dryRun, sourceId, batchSize, priority, catchUp };
+    opts = { slug: pageTarget(), dryRun, sourceId, batchSize, priority, catchUp };
   }
 
   // CLI path: wire a reporter so --progress-json / --quiet / TTY rendering

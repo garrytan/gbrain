@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseGoogleSourceConfig } from '../google/source-config.ts';
-import type { GoogleService, GoogleSourceState } from '../google/types.ts';
+import type { GoogleService, GoogleSourceConfig, GoogleSourceState } from '../google/types.ts';
 import { opError } from '../ops/contract.ts';
 
 /** `t:` a thread, `c:` a contact, `e:` an event, each with Google's own id. */
@@ -63,6 +63,15 @@ export function googleSettings(dir: string, source: string): GoogleSettings | nu
   if (!existsSync(file)) return null;
   try { return JSON.parse(readFileSync(file, 'utf8')) as GoogleSettings; } catch { throw opError('config_error', `${file} can't be read, so nothing was taken from Google for ${source}.`, 'Correct it. To read everything again, keep only its config.'); }
 }
+
+/** What a source with these settings needs and this engine doesn't have yet. Without it mail would be saved that the owner wants kept out or private. */
+export const lacksHere = (cfg: Pick<GoogleSourceConfig, 'access' | 'ingestTiers' | 'privateSendersFile'>): string =>
+  [...(cfg.access === 'gbrainio' ? ['access through gbrain.io'] : []), ...(cfg.ingestTiers ? ['ingest tiers'] : []), ...(cfg.privateSendersFile ? ['a list of private senders'] : [])].join(' and ');
+/** The settings of a source in the brain that was moved, as its row has them. */
+export const configThere = (config: unknown) => (typeof config === 'string' ? JSON.parse(config) : config ?? {}) as Record<string, unknown>;
+/** What to do about a moved source that `gbrain sources add` refuses. */
+export const refusedHere = (id: string, lacks: string) =>
+  `it gets no new mail, contacts or events here, because the rust-next engine doesn't have ${lacks} yet. Its pages stay. gbrain engine back takes you back to the old brain, which reads it again. gbrain sources archive ${id} ends this reminder and hides its pages from search`;
 
 /** Google sources that came with a moved brain (`moved_from.google` in config.json) and that nobody has added yet, each with what to do. */
 export const notAddedYet = (config: object, dir: string, sources: Array<{ id: string; archived: boolean }>): Array<{ id: string; says: string }> =>

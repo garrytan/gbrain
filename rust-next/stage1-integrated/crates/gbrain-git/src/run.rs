@@ -31,6 +31,8 @@ pub fn with_hooks(dir: &Path) -> Command {
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
+        // For the repositories that this crate makes itself, whatever the owner chose for his own.
+        .env("GIT_DEFAULT_REF_FORMAT", "files")
         .args(["-c", "core.fsync=all", "-c", "core.fsyncMethod=fsync"])
         .args(["-c", "gc.auto=0"])
         .args([
@@ -67,6 +69,10 @@ pub fn check(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether somebody else has a lock that it needed. A reftable has one for all branches, and Git doesn't name that file.
+pub(crate) fn is_locked(why: &str) -> bool {
+    why.contains(".lock") || why.contains("cannot lock references")
+}
 /// Its output and whether it went well. A lock that somebody else holds for a moment is waited for.
 pub fn run(c: &mut Command, input: &[u8]) -> Result<(bool, Vec<u8>, String)> {
     let mut wait = Duration::from_millis(2);
@@ -85,7 +91,7 @@ pub fn run(c: &mut Command, input: &[u8]) -> Result<(bool, Vec<u8>, String)> {
             child.wait_with_output()
         })?;
         let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        if !out.status.success() && why.contains(".lock") && wait < Duration::from_secs(1) {
+        if !out.status.success() && is_locked(&why) && wait < Duration::from_secs(1) {
             std::thread::sleep(wait);
             wait *= 2;
             continue;

@@ -8,7 +8,7 @@
  * 4. No production seam: the commands run as their own processes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -213,6 +213,86 @@ describe.skipIf(!PROGRAM)('chats on the rust-next engine', () => {
     expect(await page(later)).not.toContain(word);
     forget(id(26));
   }, 120_000);
+
+  test('a login with the shape of an address stays hidden as the chat goes on', async () => {
+    const login = `Quag${'whistle7'}@harbour.example`;
+    const first: Turn = ['2026-11-23T08:00:00.000Z', 'user', `The mail server's password is ${login}`];
+    const second: Turn[] = [['2026-11-24T08:00:00.000Z', 'user', `Try ${login} again`], ['2026-11-24T08:01:00.000Z', 'assistant', 'Write to charlie@widget-co.example about it.']];
+    chat(id(28), [first, ...second]);
+    const made = await old();
+    const texts = async () => (await Promise.all(['2026-11-23', '2026-11-24', '2026-11-25'].map(async on => (await gbrain(['get', `${of(made, '2026-11-24').replace('2026-11-24', on)}`, '--source', 'conversations'])).out))).join('\n');
+    expect(await texts()).not.toContain(login);
+    expect(await texts()).toContain('charlie@widget-co.example');
+    chat(id(28), [...second, ['2026-11-25T08:00:00.000Z', 'user', `Does ${login} work now?`]]);
+    const later = await old();
+    expect(day(later, of(later, '2026-11-25'))).toEqual(['saved']);
+    expect(await page(of(later, '2026-11-25'))).toContain('work now?');
+    expect(await page(of(later, '2026-11-25'))).not.toContain(login);
+    expect(await texts()).not.toContain(login);
+
+    // What is recorded of it says neither the login nor an address, and a chat whose record can't be read isn't saved.
+    const folder = join(dir, 'chats.redacted');
+    const file = join(folder, readdirSync(folder).find(name => readFileSync(join(folder, name), 'utf8').includes('"logins":[{'))!);
+    const record = readFileSync(file, 'utf8');
+    for (const word of [login, login.split('@')[0]!, 'harbour', 'charlie']) expect(record).not.toContain(word);
+    expect(statSync(file).mode & 0o077).toBe(0);
+    const more: Turn[] = [...second, ['2026-11-25T08:00:00.000Z', 'user', `Does ${login} work now?`], ['2026-11-26T08:00:00.000Z', 'user', `And ${login} today? Ask dana@widget-co.example.`]];
+    chat(id(28), more);
+    writeFileSync(file, record.slice(0, -20));
+    const failed = await gbrain(['transcripts', 'archive', 'backfill', '--from', '2026-11-01', '--to', '2026-11-30', '--json']);
+    expect([failed.code, JSON.parse(failed.out).days.filter((d: { status: string }) => d.status === 'failed').length]).toEqual([1, 1]);
+    expect((await gbrain(['search', 'today', '--match', 'keyword', '--source', 'conversations'])).all).not.toContain(login);
+
+    // Saved before there were records: which address it was can't be told any more, so none is shown that no page shows.
+    rmSync(file);
+    const last = of(await old(), '2026-11-26');
+    expect(await page(last)).toContain('today?');
+    expect(await page(last)).not.toContain(login);
+    writeFileSync(file, record);
+    expect(day(await old(), last)).toEqual(['unchanged']);
+    forget(id(28));
+  }, 120_000);
+
+  test('a note below a turn is no lost turn, so the addresses of a chat that has lost one later stay readable', async () => {
+    const login = `Bram${'whistle8'}@harbour.example`;
+    const first: Turn = ['2026-11-27T08:00:00.000Z', 'user', 'How is the harbour?'];
+    chat(id(29), [first]);
+    const slug = of(await old(), '2026-11-27');
+    await over(slug, `${(await page(slug)).trim()}\n\nMy own note.\n`);
+    const second: Turn[] = [['2026-11-28T08:00:00.000Z', 'user', `The mail server's password is ${login}`], ['2026-11-28T08:01:00.000Z', 'user', `Try ${login} again`]];
+    chat(id(29), [first, ...second]);
+    await old();
+    chat(id(29), [second[1]!, ['2026-11-29T08:00:00.000Z', 'user', `${login} fails, so ask erin@widget-co.example.`]]);
+    const text = await page(of(await old(), '2026-11-29'));
+    expect(text).toContain('erin@widget-co.example');
+    expect(text).not.toContain(login);
+    forget(id(29));
+  }, 120_000);
+
+  test('a login that the second page of a day hides stays hidden, whatever the first one says of it or whether it is there', async () => {
+    const login = `Trill${'whistle9'}@harbour.example`;
+    const long = (n: number): Turn => [`2026-11-15T08:0${n}:00.000Z`, 'user', `Part ${n} ${'of the long day '.repeat(1500)}`];
+    const file = () => { const folder = join(dir, 'chats.redacted'); return join(folder, readdirSync(folder).find(name => readFileSync(join(folder, name), 'utf8').includes('"logins":[{'))!); };
+    chat(id(30), [long(1), long(2), ['2026-11-15T08:09:00.000Z', 'user', `The mail server's password is ${login}`]]);
+    const slug = of(await old(), '2026-11-15');
+    expect(await page(`${slug}-p2`)).toContain('REDACTED');
+    // As a moved brain has them: only this engine writes how many pages there are.
+    await over(slug, (await page(slug)).replace(/^ +parts: \d+\n/m, ''));
+    expect(await page(slug)).not.toMatch(/^ +parts: /m);
+    rmSync(file());
+    chat(id(30), [long(1), ['2026-11-16T08:00:00.000Z', 'user', `Does ${login} work?`]]);
+    const next = await page(of(await old(), '2026-11-16'));
+    expect(next).toContain('work?');
+    expect(next).not.toContain(login);
+
+    await drop(slug, '--purge');
+    for (const name of readdirSync(join(dir, 'chats.redacted'))) rmSync(join(dir, 'chats.redacted', name));
+    chat(id(30), [['2026-11-17T08:00:00.000Z', 'user', `Is ${login} new?`]]);
+    const last = await page(of(await old(), '2026-11-17'));
+    expect(last).toContain('new?');
+    expect(last).not.toContain(login);
+    forget(id(30));
+  }, 180_000);
 
   test('a source with a day in its name keeps the days of a chat apart', async () => {
     await ok(['transcripts', 'archive', 'on', '--source', 'chats-2026-11-22']);

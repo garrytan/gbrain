@@ -47,6 +47,9 @@ impl Test {
         for source in SOURCES {
             std::fs::create_dir_all(b.repo(source)).unwrap();
             b.git(source, &["init", "-q", "-b", "main", "."]);
+            // Her own Git, whoever's machine this is.
+            b.git(source, &["config", "user.name", "olga"]);
+            b.git(source, &["config", "user.email", "olga@example.com"]);
         }
         b.open();
         b.lets_them_in();

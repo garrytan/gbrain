@@ -3,6 +3,9 @@
 Give this page to your agent before it searches for bugs or writes a fix.
 
 **Before you file**
+
+First check your open PRs against the newest `master`, and tell us which are already fixed.
+
 1. Say who gets hurt and how you know: seen on a real brain, reproduced in a test setup, or only read in the code.
 2. Search open and closed issues and pull requests for the same cause, and test on the newest `master`; name the commit. File one report per cause and add new cases to it.
 3. Send at most ten a week, worst first. Lost data and security problems don't count toward the ten. Report security problems privately, as [SECURITY.md](../../SECURITY.md) says.

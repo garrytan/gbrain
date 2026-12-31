@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { FILTER_SAMPLE_SQL, sampledFilterShare, type FilterSampleRow } from '../../src/core/search/filtered-walk.ts';
 import type { VectorPoolAttempt } from '../../src/core/search/vector-pool.ts';
-import { buildVectorSearchStatement, DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS } from '../../src/core/search/vector-statement.ts';
+import { buildVectorSearchStatement, DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS, INDEX_WALK_SETTINGS } from '../../src/core/search/vector-statement.ts';
 import type { SearchOpts, VectorPoolMeta } from '../../src/core/types.ts';
 import { column, seedVectorWalkFixture, vec } from '../helpers/vector-index-walk-fixture.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
@@ -66,11 +66,31 @@ import { hasDatabase } from './helpers.ts';
     }
   }, 60_000);
 
+  test('the index scan drops the chunks of pages outside the filter, so no distance is computed and no vector read for them', async () => {
+    type Node = { 'Index Name'?: string; 'Actual Rows'?: number; 'Rows Removed by Filter'?: number; Plans?: Node[] };
+    const nodes = (node: Node): Node[] => [node, ...(node.Plans ?? []).flatMap(nodes)];
+    for (const filter of filters) {
+      const stmt = buildVectorSearchStatement({ dialect: 'postgres', embedding: vec(11), limit: 2000, offset: 0, opts: { limit: 2000, embeddingColumn: column, excludePrivate: true, ...filter }, scope: { share: 1 }, filterShare: SHARE });
+      const plan = await engine.transaction(async tx => {
+        for (const [key, value] of Object.entries({ ...INDEX_WALK_SETTINGS, 'hnsw.ef_search': '1000', 'hnsw.iterative_scan': 'strict_order' })) await tx.executeRaw('SELECT set_config($1, $2, true)', [key, value]);
+        const [row] = await tx.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Node }> }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.filteredWalkSql!}`, [...stmt.params]);
+        return nodes(row!['QUERY PLAN'][0]!.Plan);
+      });
+      const scan = plan.find(node => node['Index Name'] === 'idx_chunks_embedding')!;
+      const [inside] = await engine.executeRaw<{ chunks: number }>(`SELECT count(*)::int AS chunks FROM content_chunks c JOIN pages p ON p.id = c.page_id
+        WHERE ($1::text IS NULL OR p.type = $1) AND ($2::timestamptz IS NULL OR p.effective_date >= $2) AND ($3::timestamptz IS NULL OR p.effective_date < $3)`,
+        [filter.type ?? filter.types?.[0] ?? null, filter.afterDate ?? null, filter.beforeDate ?? null]);
+      expect(scan['Rows Removed by Filter']).toBeGreaterThan(0);
+      expect(scan['Actual Rows']!).toBeLessThanOrEqual(inside!.chunks);
+    }
+  }, 60_000);
+
   test('no page outside the caller\'s sight or filter appears, from a full walk or one cut short', async () => {
     const pages = new Map((await engine.executeRaw<{ slug: string; type: string; source_id: string; year: number; hidden: boolean }>(`
       SELECT slug, type, source_id, extract(year FROM effective_date)::int AS year,
         deleted_at IS NOT NULL OR source_id = 'gone' OR frontmatter ? 'quarantine' OR COALESCE(frontmatter->>'visibility' = 'private', false) AS hidden FROM pages`)).map(page => [page.slug, page]));
-    for (const cancel of [() => false, (attempt: VectorPoolAttempt) => !attempt.filteredWalk || attempt.innerLimit >= 100]) {
+    try { for (const kept of [SHARE, 0.02]) for (const cancel of [() => false, (attempt: VectorPoolAttempt) => !attempt.filteredWalk || attempt.innerLimit >= 100]) {
+      share = kept;
       for (const limit of [5, 15]) for (const filter of filters) {
         const { rows } = await search({ ...filter, limit, excludePrivate: true }, cancel);
         expect(rows.length).toBeGreaterThan(0);
@@ -83,7 +103,7 @@ import { hasDatabase } from './helpers.ts';
           if (filter.sourceId) expect(page.source_id).toBe('default');
         }
       }
-    }
+    } } finally { share = SHARE; }
   }, 60_000);
 
   test('a walk out of time answers with the nearest pages and says the answer is incomplete', async () => {
@@ -107,6 +127,24 @@ import { hasDatabase } from './helpers.ts';
       expect(late.meta).toMatchObject({ incomplete: true, reason: 'deadline' });
     } finally { share = SHARE; }
   });
+
+  test('narrow dates score every chunk inside them, with the exact scan\'s pages, and a walk follows only when that ran out of time', async () => {
+    share = 0.02;
+    try {
+      for (const filter of filters.filter(opts => opts.afterDate)) for (const excludePrivate of [true, false]) {
+        const opts = { ...filter, excludePrivate };
+        const { rows, kinds, meta } = await search(opts);
+        expect(kinds).toEqual(['pool 100']);
+        expect(meta?.incomplete).toBeFalsy();
+        expect(rows.length).toBeGreaterThan(0);
+        expect(rows.map(row => row.slug)).toEqual(await exact(opts));
+      }
+      const late = await search({ ...filters[2]!, excludePrivate: true }, attempt => !attempt.filteredWalk);
+      expect(late.kinds.slice(0, 2)).toEqual(['pool 100', 'walk 10']);
+      expect(late.rows.length).toBeGreaterThan(0);
+      expect(late.meta).toMatchObject({ incomplete: true, reason: 'deadline' });
+    } finally { share = SHARE; }
+  }, 60_000);
 
   test('a walk that does not fill its window is not trusted: the joined statement answers', async () => {
     const opts: SearchOpts = { types: ['atom'], excludePrivate: false };

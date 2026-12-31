@@ -13,7 +13,7 @@ import { join } from 'path';
 import { loadPreferences } from '../core/preferences.ts';
 import { registerCleanup } from '../core/process-cleanup.ts';
 import { dispatchAutopilotTick, sleepWatchingHeads } from './autopilot-dispatch.ts';
-import { readTickHealth } from './autopilot-health.ts';
+import { pacedTickHealth, readTickHealth, type TickHealthRead } from './autopilot-health.ts';
 import type { BrainHealth } from '../core/types.ts';
 import { databaseUrlFingerprint, writeAutopilotHeartbeat, type AutopilotHeartbeatEngine } from '../core/autopilot-heartbeat.ts';
 import { canonicalFilesystemPath } from '../core/persistence/root-registry.ts';
@@ -75,6 +75,10 @@ export interface AutopilotDaemonState {
   pausedAnnounced: boolean;
   /** GBRA-133 2a.4: per source, the checkout HEAD this daemon last dispatched (or decided) a freshness sync for. */
   freshnessHeads: Map<string, string>;
+  /** The last brain-health read, reused until its `nextAt` (autopilot-health.ts). */
+  healthRead?: TickHealthRead;
+  /** The last tick's full cycle was due, so it left the health read to the next tick, which must not leave it again. */
+  healthReadLeft?: boolean;
 }
 
 async function resolveHeartbeatTarget(
@@ -389,12 +393,15 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
       if (configurationBlocked()) continue;
     }
 
-    const tick = useMinionsDispatch
+    const tick: { cycleOk: boolean; health?: BrainHealth | null } = useMinionsDispatch
       ? await dispatchAutopilotTick(engine, state, { repoPath, baseInterval, jsonMode })
       : { cycleOk: await runInlineCycle(engine, state, repoPath, shutdownAbort, jsonMode, watch) };
 
     if (configurationBlocked()) continue;
-    // 4. Adaptive interval; a dispatch tick hands over the health it routed on (#7236), the inline path reads it now.
+    if (!useMinionsDispatch) {
+      try { tick.health = (await pacedTickHealth(engine, state, jsonMode)).read.health; } catch (e) { logError('health', e); tick.health = null; }
+    }
+    // 4. Adaptive interval; it routes on the health this tick already has (#7236).
     const interval = await adaptiveInterval(engine, baseInterval, cycleStart, jsonMode, tick.health);
 
     if (configurationBlocked()) continue;

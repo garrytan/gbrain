@@ -5,6 +5,7 @@ import { join, relative, extname, basename, dirname, resolve, sep } from 'path';
 import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import { hashStorageFile, hashStoredObject, isStorageAlreadyExistsError, storedObjectMatchesHash, uploadUnchangedFile, type StorageBackend, type StorageConfig } from '../core/storage.ts';
+import { localStorageFolder } from '../core/storage/default-folder.ts';
 import { executeRawJsonb, FILES_METADATA_MERGE_SQL, sqlQueryForEngine } from '../core/sql-query.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -21,7 +22,7 @@ import {
   storagePathExistsError,
 } from '../core/engine-sql/file-upload-guard.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
-import { attachedMark, claimForFolder, removeCommand } from '../core/persistence/stored-files.ts';
+import { attachedMark, claimForFolder, recordUpload, removeCommand, takeBackUpload } from '../core/persistence/stored-files.ts';
 import { humanSize } from '../core/file-resolver.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
@@ -236,20 +237,15 @@ async function uploadAndRecordGuarded(
   }
   let written: boolean;
   try {
-    written = await upsertGuardedFileRow(engine, {
+    written = await recordUpload(engine, storage, { path: p.storagePath, hash: p.hash, replaces: !p.exclusive }, tx => upsertGuardedFileRow(tx, {
       pageSlug: p.pageSlug, filename: p.filename, storagePath: p.storagePath, mimeType: p.mimeType,
       sizeBytes: p.sizeBytes, contentHash: p.contentHash, sourceId: p.sourceId, targetPageId: p.targetPageId,
       metadata: { ...p.metadata, ...(p.attach ? attachedMark(p.attach.over, p.hash, uploadedNewObject) : {}) },
-    });
+    }));
   } catch (dbErr) {
     await releaseUnboundOwnerClaim(engine, p.claimRollback);
     rethrowCapabilityRefusal(dbErr);
-    if (uploadedNewObject && !p.keepObjectOnDbError && await isStoragePathUnrecorded(engine, p.storagePath)) {
-      try {
-        await storage.delete(p.storagePath);
-      } catch { // silent-read-ok: best-effort cleanup of a newly uploaded object after DB error
-      }
-    }
+    if (uploadedNewObject && !p.keepObjectOnDbError) await takeBackUpload(engine, storage, p.storagePath, p.hash);
     throw dbErr;
   }
   if (!written) {
@@ -663,7 +659,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
     process.exit(1);
   }
 
-  const files = collectFiles(dir);
+  const files = collectFiles(dir).filter(f => !isRedirectBreadcrumb(f));
   if (dryRun) {
     for (const f of files) { console.log(`  Would sync: ${relative(dir, f)}`); }
     console.log(`Dry run: ${files.length} file(s) would be synced from ${dir}. (no side effects)`);
@@ -1410,7 +1406,7 @@ async function cleanFiles(args: string[]) {
   let unchecked = 0;
   if (pointers.length > 0) {
     const config = (await import('../core/config.ts')).loadConfig()?.storage as StorageConfig | undefined;
-    const canOpen = config && (config.backend !== 'local' || existsSync(config.localPath || '/tmp/gbrain-storage'));
+    const canOpen = config && (config.backend !== 'local' || existsSync(localStorageFolder(config)));
     const whyStays = pointerCheck(canOpen ? await requireStorageBackend('clean', { readOnly: true }) : null);
     for (const { filePath, content, fields } of pointers) {
       const reason = await whyStays(filePath, fields)

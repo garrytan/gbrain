@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 365;
+export const PGLITE_FRESH_SCHEMA_VERSION = 366;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -1660,11 +1660,11 @@ BEGIN
   ELSIF TG_TABLE_NAME IN ('facts','takes') AND TG_OP='UPDATE' THEN
     row_data := row_data - ARRAY['embedding_model','embedded_text_hash','write_origin'] - ARRAY['write_request_id','write_principal_kind','write_principal_id','last_write_request_id','last_write_principal_kind','last_write_principal_id','last_written_at'];
     old_data := old_data - ARRAY['embedding_model','embedded_text_hash','write_origin'] - ARRAY['write_request_id','write_principal_kind','write_principal_id','last_write_request_id','last_write_principal_kind','last_write_principal_id','last_written_at'];
-    -- Embedding completion, retrieval telemetry, write attribution
+    -- Embedding completion, retrieval telemetry, when the user repeated a fact, write attribution
     -- (attribution-schema.ts; a journal backfill fills it) and the write origin
     -- record are physical projections. The trust tier is not: it stays guarded.
-    IF (row_data - ARRAY['embedding','embedded_at','last_retrieved_at','retrieval_count','updated_at'])
-      = (old_data - ARRAY['embedding','embedded_at','last_retrieved_at','retrieval_count','updated_at']) THEN RETURN NEW; END IF;
+    IF (row_data - ARRAY['embedding','embedded_at','last_retrieved_at','retrieval_count','last_confirmed_at','updated_at'])
+      = (old_data - ARRAY['embedding','embedded_at','last_retrieved_at','retrieval_count','last_confirmed_at','updated_at']) THEN RETURN NEW; END IF;
   END IF;
   IF TG_TABLE_NAME NOT IN ('tags','timeline_entries','takes') THEN
     target_source := row_data->>'source_id'; old_source := old_data->>'source_id';
@@ -3263,7 +3263,8 @@ CREATE TABLE public."facts" (
   attributed_to text,
   trust_tier text DEFAULT 'unknown'::text NOT NULL,
   write_origin jsonb,
-  source_window jsonb
+  source_window jsonb,
+  last_confirmed_at timestamp with time zone
 );
 
 CREATE TABLE public."files" (
@@ -5660,7 +5661,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '365');
+INSERT INTO public.config (key, value) VALUES ('version', '366');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 

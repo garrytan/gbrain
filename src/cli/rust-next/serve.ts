@@ -18,6 +18,7 @@ import { httpTokens } from './auth.ts';
 import { hold, rustNextConfig, START_MS, stillStarting, type RustNextConfig } from './client.ts';
 import { aboutBackups } from '../../core/rust-next/backup-settings.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
+import { forPart } from '../../core/search/rerank-parts.ts';
 import { keepEmbedded, lacksEmbeddings } from './embed.ts';
 import { commandTools, isCommand, isRead, runRustNextCommand, type Key } from './save.ts';
 import { fitCommand, fitRecall, fitSearch, takePlace } from './fit.ts';
@@ -37,7 +38,7 @@ const FOUND = {
   cursor,
   offset: { type: 'integer', description: 'Results to skip.' },
   types: { type: 'array', items: { type: 'string' }, description: 'Only pages of these types.' },
-  since: { type: 'string', description: 'Only pages about this day or later: YYYY-MM-DD or 7d/2w/1y. Turn "last year" into since and until.' },
+  since: { type: 'string', description: 'Only pages about this day or later: YYYY-MM-DD or 7d/2w/1y. A page without a date counts by the day it was made. Turn "last year" into since and until.' },
   until: { type: 'string', description: 'Only pages about this day or earlier.' },
   fields: { type: 'string', enum: ['lean', 'full'], description: 'lean (default) or full.' },
   explain: { type: 'boolean', description: 'Show which search found each result, and at which rank.' },
@@ -173,6 +174,7 @@ function current(config: GBrainConfig): GBrainConfig {
 
 function server(started: GBrainConfig, caller: Caller, key: Key, { transport, header, pinned, keyed }: { transport: Transport; header?: string; pinned?: string; keyed?: string }): Server {
   const mcp = new Server({ name: 'gbrain', version: VERSION }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
+  const who = JSON.stringify([caller, key]);
   mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...TOOLS, ...commandTools(key)] }));
   mcp.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     running++;
@@ -195,7 +197,7 @@ function server(started: GBrainConfig, caller: Caller, key: Key, { transport, he
       }
       if (params.name === 'recall') {
         const { params: asked, at } = takePlace('recall', params.arguments ?? {});
-        const recalled = await runRustNextRecall(config, caller, asked, pinned);
+        const recalled = await forPart({ caller: who, isNext: at !== null }, () => runRustNextRecall(config, caller, asked, pinned));
         if (recalled.meta && lacksEmbeddings(recalled.meta)) unembedded();
         return { ...fitRecall(recalled, asked, at) };
       }
@@ -208,7 +210,7 @@ function server(started: GBrainConfig, caller: Caller, key: Key, { transport, he
         return { ...result, _meta: { ...result._meta, ...meta } };
       }
       const { params: asked, at } = takePlace(params.name, params.arguments ?? {});
-      const answer = await (params.name === 'search' ? runRustNextSearch : runRustNextQuery)(config, caller, asked, pinned);
+      const answer = await forPart({ caller: who, isNext: at !== null }, () => (params.name === 'search' ? runRustNextSearch : runRustNextQuery)(config, caller, asked, pinned));
       if (lacksEmbeddings(answer.meta)) unembedded();
       return { ...fitSearch(params.name, answer, asked, at) };
     } catch (e) {
