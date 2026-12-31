@@ -6,3 +6,5 @@
 - `gbrain connectors sync <provider> --background` dropped `--embed` and `--window-days`, and a second sync within the same clock hour was handed the first one's job, even a finished one. The job now keeps every option, and only a sync that asks for the same thing while one is still waiting or running joins it.
 - An `embed` job for named pages finished as completed when nothing was embedded. It fails now, with the first error in it. It isn't retried by itself, so nothing is paid twice.
 - `gbrain embeddings prewarm` loaded the small sign-bit index into memory while `search.vector_bits_index` was off and no search used it. It leaves that index alone now.
+
+<!-- behavior-change: background_jobs_do_what_was_asked_gbra2456 -->
