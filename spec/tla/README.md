@@ -235,11 +235,11 @@ every config killing the refresh at least once, and the workflow's path filter c
 | `publication-skips-reauth` | guard | `NoApplyAfterRevoke` (Env) | `authorizeStoredRequest` in publishMutation and publishGroup; a token revoked after the claim |
 | `preparation-ignores-drift` | guard | `ImportedRevisionNeverHidden` | `compareFileTarget`; the #7436 pending-import test |
 | `drain-ignores-running` | guard | `FenceNeverMidPrepare` | `drainCounts`; test 13e in persistence-worktree-refresh.test.ts |
-| `recovery-beside-claim` | guard | `FenceNeverMidPrepare` | the claimed-work count in `markRecoveryRequired`; a refresh whose checkout was reset during its import, with a save claimed |
+| `recovery-beside-claim` | guard | `FenceNeverMidPrepare` | the drain count in `markRecoveryRequired`; a refresh whose checkout was reset during its import, with a save claimed |
 | `trigger-allows-unreleased` | survivor | — | the model's only consumer claims through the predicate; the trigger stops an older binary's claim, and the code test still pins it |
 | `fence-skips-recount` | survivor | — | every admission after the refresh row exists is deferred, so nothing queues between the drain poll and the fence |
-| `claim-ignores-fence` | guard | `FenceNeverMidPrepare` | `refreshFenceClear` in `claimableWriteSql`; a save queued beside the import when its refresh goes `recovery_required` |
-| `claim-skips-protocol` | guard | `FenceNeverMidPrepare` | `claimNextWrite`'s protocol declaration; a Postgres claim racing the step to `recovery_required` |
+| `claim-ignores-fence` | survivor | — | under the fence nothing is claimable at these bounds |
+| `claim-skips-protocol` | survivor | — | the drain count and the request-row lock already order a claim against the fence |
 | `replay-skips-reauth` | survivor | — | publication re-authorizes every write |
 | `hold-beside-held-off` | guard | `CommitsInAdmissionOrder` (Import) | compareFileTarget's held-first read; the later write that must not pass a held one (import-write-barrier.test.ts) |
 | `import-expiry-locks-source-first` | guard | `NoDeadlock` (Import) | the import expiry's lock order; a Postgres expiry overlapping a fence (import-write-barrier.test.ts) |

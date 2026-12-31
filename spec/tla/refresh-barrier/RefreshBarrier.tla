@@ -173,8 +173,6 @@ Released(w) == /\ st[w] = "deferred"
                /\ (dref[w] # None \/ dimp[w] # None)
                /\ IF dref[w] = None THEN TRUE ELSE rel[dref[w]]
                /\ IF dimp[w] = None THEN TRUE ELSE lastCommit # dimp[w]
-\* markRecoveryRequired leaves syncing only while no write is claimed.
-RecoveryQuiet == \A w \in Writes : st[w] # "running"
 \* refreshFenceClear: nothing on a worktree is claimed while its refresh holds the fence or awaits recovery.
 FenceClear == ~RefIs({"fenced", "merged", "recovery"})
 \* claimableWriteSql: queued, or deferred with every hold released.
@@ -238,6 +236,8 @@ Claimable(w) == /\ ClaimState(w)
 \* runs beside a later running foreground write).
 SyncBehind == (\E w \in Writes : seq[w] # 0 /\ seq[w] < sseq /\ Blocks(w)) \/ cw # 0
 DrainZero == /\ \A w \in Writes : ~DrainCounts(w) /\ ~Released(w)
+\* markRecoveryRequired leaves syncing only while the worktree is quiet, as at the fence.
+RecoveryQuiet == DrainZero
              /\ pc[SYN] = "idle"   \* a sync pass in flight is queued work too
 
 TypeOK ==
@@ -644,7 +644,7 @@ Crash ==
   /\ UNCHANGED <<reqv, refv, gitv, restored, revoked, preRestore, ghostv, cw, cprep, cfin, ew, aref, aread, passHead, sseq>>
 
 \* recoverOne (the owner's topology scan, or the next refresh's --resume path): read HEAD, then one transition. Leaving
-\* syncing for recovery_required takes the brain row, so no claim starts, and waits (retries) while a write is claimed.
+\* syncing for recovery_required takes the brain row, so no claim starts, and waits (retries) while a write is queued or claimed.
 RecoverBegin ==
   /\ pc[RFR] = "r_crashed"
   /\ Need(RFR, <<L(BRAIN, "U"), L(REF(nref), "NKU")>>) /\ Go(RFR, "r_resume")
@@ -666,7 +666,7 @@ RecoverCommit ==
                /\ UNCHANGED <<rstate, rel, rwhy, cur>> /\ Go(RFR, "r_recovery") /\ Need(RFR, <<>>)
           [] s = "syncing" /\ HoldsTarget(nref) ->   \* the target or a descendant: the member syncs finish it
                /\ UNCHANGED <<rstate, rel, rwhy, cur>> /\ Go(RFR, "r_syncing") /\ Need(RFR, <<>>)
-          [] s = "syncing" /\ ~RecoveryQuiet ->   \* ClaimedWork: roll back and try again
+          [] s = "syncing" /\ ~RecoveryQuiet ->   \* WorkInFlight: roll back and try again
                /\ UNCHANGED <<rstate, rel, rwhy, cur>> /\ Go(RFR, "r_crashed") /\ Need(RFR, <<>>)
           [] OTHER ->   \* markRecoveryRequired
                /\ rstate' = [rstate EXCEPT ![nref] = "recovery"] /\ rel' = [rel EXCEPT ![nref] = ReleaseOn("recovery")]
@@ -686,7 +686,7 @@ ExpRefBegin(w) ==
 \* completeWrite: a terminal row stays as it is; a row someone claimed (a live execution token) is write_claim_lost.
 ExpRefCommit ==
   /\ Ready(EXP, "e_ref")
-  /\ LET fire == ExpiryRecheck(dref[ew]) /\ st[ew] = "deferred"
+  /\ LET fire == ExpiryRecheck(dref[ew]) /\ st[ew] \notin Terminal /\ st[ew] # "running"
      IN /\ st' = [st EXCEPT ![ew] = IF fire THEN "failed" ELSE @]
         /\ code' = [code EXCEPT ![ew] = IF fire THEN "refresh_barrier_expired" ELSE @]
         /\ badExpiry' = (badExpiry \/ (fire /\ ~(st[ew] = "deferred" /\ ~rel[dref[ew]])))

@@ -66,8 +66,9 @@ When the flag is on and an admission sees an active refresh that holds writes (`
    row reaches `syncing`, `completed` or `aborted` (`released_at` is set in the same statement), so a
    write waits for the drain and the merge, never for the import. A row that goes `recovery_required`
    loses its `released_at` and holds writes again. A `syncing` refresh whose checkout someone reset goes
-   there only while nothing on the worktree is claimed, checked with the brain row locked as the fence
-   does, so no save or Git effect lands on the unverified HEAD; `--resume` waits for that up to 30 s.
+   there only once the worktree is quiet, checked with the brain row locked as the fence does: no write
+   queued or claimed, no Git effect running, no recovery record. So nothing admitted earlier lands on the
+   unverified HEAD; `--resume` waits for that up to 30 s, then refuses `refresh_in_progress`.
 4. After release, the new claim moves deferred rows **straight from `deferred` to `running`** in
    sequence order (they never pass through `queued`), and each one gets the refresh-change check
    (below) before it publishes. A row whose file the refresh changed ends `revision_conflict` then,

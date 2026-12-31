@@ -97,7 +97,7 @@ export const holderOf = (row: Pick<WorktreeRefreshRow, 'outcome'>): RefreshHolde
 export const describeHolder = (holder: RefreshHolder | null) => holder ? `pid ${holder.pid} on ${holder.hostname} (host ${holder.host_id ?? 'unknown'}), started ${holder.started_at}` : 'a process that recorded no holder';
 
 const DRAIN_POLL_MS = 250;
-const CLAIMED_WORK_WAIT_MS = 30_000;
+const IN_FLIGHT_WAIT_MS = 30_000;
 const SYNC_BUDGET_MS = 300_000;
 const MAX_MEMBER_SYNC_PASSES = 20;
 const INDEX_LOCKED = /index\.lock': File exists|Unable to create '.*index\.lock'/;
@@ -469,13 +469,11 @@ async function abort(engine: BrainEngine, row: WorktreeRefreshRow, from: Worktre
   error.detail = `refresh_id=${row.id}`;
   throw error;
 }
-/** A `syncing` row keeps its state while claimed work may still reach the checkout; resumeHeld waits for it. */
-class ClaimedWork extends Error {}
-const workClaimed = async (tx: BrainEngine, worktreeId: string) => (await tx.executeRaw(`SELECT 1 FROM persistence_requests WHERE worktree_id=$1::uuid AND state='running'
-  UNION ALL SELECT 1 FROM persistence_effects WHERE worktree_id=$1::uuid AND kind IN ${CHECKOUT_EFFECT_KINDS_SQL} AND state='running' LIMIT 1`, [worktreeId])).length > 0;
+/** A `syncing` row keeps its state while admitted work may still reach the checkout; resumeHeld waits for it. */
+class WorkInFlight extends Error {}
 /**
- * Moves the row to `recovery_required`, which holds writes again. Saves run beside a `syncing` refresh, so there, as at the
- * fence, nothing on the worktree may be claimed: the brain row FOR UPDATE keeps new claims out while the claimed are counted.
+ * Moves the row to `recovery_required`, which holds writes again. Saves run beside a `syncing` refresh, so from there the
+ * worktree must be quiet as at the fence, with the brain row FOR UPDATE keeping new claims out while the work is counted.
  */
 async function markRecoveryRequired(engine: BrainEngine, row: WorktreeRefreshRow, head: string | null, root: string): Promise<OperationError> {
   const source = row.source_ids[0];
@@ -488,7 +486,7 @@ async function markRecoveryRequired(engine: BrainEngine, row: WorktreeRefreshRow
   await engine.transaction(async tx => {
     if (row.state === 'syncing') {
       await tx.executeRaw('SELECT singleton FROM persistence_brain WHERE singleton=1 FOR UPDATE');
-      if (await workClaimed(tx, row.worktree_id)) throw new ClaimedWork();
+      if (workInFlight(await drainCounts(tx, row.worktree_id))) throw new WorkInFlight();
     }
     await transition(tx, row, ['draining', 'fenced', 'merged', 'syncing', 'recovery_required'], 'recovery_required', { ...refusalOutcome(error), observed_head: head });
   });
@@ -717,14 +715,18 @@ async function assertNoUnfinishedSync(engine: BrainEngine, members: string[]): P
     `${resume}, then retry the refresh.`);
 }
 
-async function drainCounts(engine: BrainEngine, worktreeId: string): Promise<{ requests: number; effects: number; recovery: number }> {
-  const [row] = await engine.executeRaw<{ requests: number; effects: number; recovery: number }>(`SELECT
+interface DrainCounts { requests: number; effects: number; running_effects: number; recovery: number }
+async function drainCounts(engine: BrainEngine, worktreeId: string): Promise<DrainCounts> {
+  const [row] = await engine.executeRaw<DrainCounts>(`SELECT
     (SELECT count(*) FROM persistence_requests r WHERE r.worktree_id=$1::uuid AND (r.state IN ('queued','running','recovering') OR ${RELEASED_DEFERRED('r')}))::int AS requests,
     (SELECT count(*) FROM persistence_effects WHERE worktree_id=$1::uuid AND kind IN ${CHECKOUT_EFFECT_KINDS_SQL} AND state IN ('queued','running'))::int AS effects,
+    (SELECT count(*) FROM persistence_effects WHERE worktree_id=$1::uuid AND kind IN ${CHECKOUT_EFFECT_KINDS_SQL} AND state='running')::int AS running_effects,
     ((SELECT count(*) FROM persistence_requests WHERE worktree_id=$1::uuid AND recovery IS NOT NULL)
       +(SELECT count(*) FROM persistence_effects WHERE worktree_id=$1::uuid AND recovery IS NOT NULL))::int AS recovery`, [worktreeId]);
-  return { requests: Number(row.requests), effects: Number(row.effects), recovery: Number(row.recovery) };
+  return { requests: Number(row.requests), effects: Number(row.effects), running_effects: Number(row.running_effects), recovery: Number(row.recovery) };
 }
+/** The drain without queued Git work: from a checkout that left the merge its push can keep failing, and the fence keeps it unclaimed. */
+const workInFlight = (counts: DrainCounts) => counts.requests + counts.running_effects + counts.recovery > 0;
 
 async function headOf(git: Git, root: string): Promise<string | null> { return revParse(git, root, 'HEAD'); }
 
@@ -1441,19 +1443,19 @@ async function resumeHeld(engine: BrainEngine, git: Git, sourceId: string, refre
   await engine.executeRaw(`UPDATE persistence_worktree_refreshes SET outcome=outcome||jsonb_build_object('holder',$2::text::jsonb,'previous_holder',COALESCE(outcome->'previous_holder',outcome->'holder'))
     WHERE id=$1::uuid AND state IN ${ACTIVE_REFRESH_STATES_SQL}`, [refreshId, JSON.stringify(refreshHolder(engine))]);
   const recover = () => withTopologyLocks(engine, sourceId, async () => recoverOne(engine, git, await readRefresh(engine, refreshId), root, unattended), undefined, 30_000);
-  const deadline = performance.now() + CLAIMED_WORK_WAIT_MS;
+  const deadline = performance.now() + IN_FLIGHT_WAIT_MS;
   let stepped: WorktreeRefreshRow | null = null;
   while (!stepped) {
     try { stepped = await recover(); }
     catch (error) {
-      if (!(error instanceof ClaimedWork)) throw error;
+      if (!(error instanceof WorkInFlight)) throw error;
       startPersistenceConsumer(engine, consumerConfig(engine));
       const { worktree_id } = await readRefresh(engine, refreshId);
-      // Waited for without the worktree lock, which the claimed work needs to finish.
+      // Waited for without the worktree lock, which that work needs to finish.
       do {
-        if (performance.now() >= deadline) throw inProgress(`The checkout HEAD left the commit refresh ${refreshId} merged, and saves or Git work on the checkout did not pause within ${CLAIMED_WORK_WAIT_MS / 1000} s, so nothing was changed. Retry gbrain sources refresh ${sourceId} --resume.`, sourceId, refreshId);
+        if (performance.now() >= deadline) throw inProgress(`The checkout HEAD left the commit refresh ${refreshId} merged, and saves or Git work on the checkout did not pause within ${IN_FLIGHT_WAIT_MS / 1000} s, so nothing was changed. Retry gbrain sources refresh ${sourceId} --resume.`, sourceId, refreshId);
         await new Promise(resolve => setTimeout(resolve, DRAIN_POLL_MS));
-      } while (await workClaimed(engine, worktree_id));
+      } while (workInFlight(await drainCounts(engine, worktree_id)));
     }
   }
   let row = stepped;

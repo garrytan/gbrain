@@ -152,9 +152,7 @@ export async function expireDeferredWrites(engine: BrainEngine, hostId: string, 
     const done = await engine.transaction(async tx => {
       await declarePersistenceProtocol(tx);
       const [held] = await tx.executeRaw('SELECT 1 FROM persistence_worktree_refreshes WHERE id=$1::uuid AND released_at IS NULL FOR NO KEY UPDATE', [row.deferred_refresh_id]);
-      // Released and then claimed since the scan, it no longer waits, even if its refresh went on to need recovery.
-      const [waiting] = await tx.executeRaw("SELECT 1 FROM persistence_requests WHERE id=$1::uuid AND state='deferred'", [row.id]);
-      if (!held || !waiting) return null;
+      if (!held) return null;
       return completeWrite(tx, row, 'failed', {}, { code: 'refresh_barrier_expired',
         message: `Request ${row.request_id} waited behind refresh ${row.deferred_refresh_id} for more than ${Math.round(maxWaitMs / 1000)} s, and the refresh has not finished, so nothing was applied. Check the refresh with gbrain sources writer status --source ${row.source_id} --json, then submit the write again with a new request_id.` });
     });

@@ -255,18 +255,18 @@
     {
       "id": "recovery-beside-claim",
       "kind": "guard",
-      "title": "an importing refresh whose checkout was reset goes recovery_required while a write is claimed, so that write publishes onto the unverified HEAD",
+      "title": "an importing refresh whose checkout was reset goes recovery_required while a write is queued or claimed, so that write publishes onto the unverified HEAD",
       "expect": "FenceNeverMidPrepare",
       "spec": {
         "file": "RefreshBarrier.tla",
-        "before": "RecoveryQuiet == \\A w \\in Writes : st[w] # \"running\"",
+        "before": "RecoveryQuiet == DrainZero",
         "after": "RecoveryQuiet == TRUE"
       },
       "code": {
         "edits": [
           {
             "file": "src/core/persistence/worktree-refresh.ts",
-            "before": "      if (await workClaimed(tx, row.worktree_id)) throw new ClaimedWork();\n",
+            "before": "      if (workInFlight(await drainCounts(tx, row.worktree_id))) throw new WorkInFlight();\n",
             "after": ""
           }
         ],
@@ -324,55 +324,26 @@
     },
     {
       "id": "claim-ignores-fence",
-      "kind": "guard",
-      "title": "a claim ignores the refresh fence, so a save queued during the import is claimed once its refresh needs recovery",
-      "expect": "FenceNeverMidPrepare",
+      "kind": "survivor",
+      "title": "a claim ignores the refresh fence",
+      "expect": "survives",
+      "reason": "defense in depth at these bounds: under the fence every queued row has drained and every new admission is deferred to the unreleased refresh, so nothing is claimable",
       "spec": {
         "file": "RefreshBarrier.tla",
         "before": "FenceClear == ~RefIs({\"fenced\", \"merged\", \"recovery\"})",
         "after": "FenceClear == TRUE"
-      },
-      "code": {
-        "edits": [
-          {
-            "file": "src/core/persistence/journal.ts",
-            "before": "      AND (r.worktree_id IS NULL OR ${refreshFenceClear('r')})\n",
-            "after": ""
-          }
-        ],
-        "tests": [
-          {
-            "test": "test/refresh-write-barrier.test.ts",
-            "filter": "still queued when its refresh needs recovery"
-          }
-        ]
       }
     },
     {
       "id": "claim-skips-protocol",
-      "kind": "guard",
+      "kind": "survivor",
       "title": "a claim does not declare the protocol (brain row FOR SHARE)",
-      "expect": "FenceNeverMidPrepare",
+      "expect": "survives",
+      "reason": "defense in depth at these bounds: the fence's drain count and the claim's own request-row lock already order a claim against the fence",
       "spec": {
         "file": "RefreshBarrier.tla",
         "before": "ClaimLocks == <<L(BRAIN, \"S\")>>",
         "after": "ClaimLocks == <<>>"
-      },
-      "code": {
-        "edits": [
-          {
-            "file": "src/core/persistence/journal.ts",
-            "before": "    const [, [row]] = await pipelined(tx, [\n      () => declarePersistenceProtocol(tx),\n",
-            "after": "    const [, [row]] = await pipelined(tx, [\n      () => Promise.resolve(),\n"
-          }
-        ],
-        "tests": [
-          {
-            "test": "test/refresh-write-barrier.test.ts",
-            "filter": "a claim racing the step to recovery_required",
-            "postgres": true
-          }
-        ]
       }
     },
     {
