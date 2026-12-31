@@ -306,6 +306,15 @@ fn a_reftable_left_locked_is_free_again_and_a_persons_lock_is_respected() {
     assert_eq!(q.pass(), []);
     assert!(!lock.exists());
     clean(&repo);
+    // Killed with its Git while it put the checkout back as it was: the branch was to stay where it is.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let going = repo.join(".git/gbrain/going");
+    fs::write(&going, git(&repo, &["rev-parse", "main"]).trim()).unwrap();
+    fs::write(&lock, "").unwrap();
+    let mut q = Queue::open(&d.0, no_step());
+    assert_eq!(q.pass(), []);
+    assert!(!lock.exists());
+    fs::remove_file(&going).unwrap();
     // The branch is where the last pass took it, so this lock is somebody else's, until it's old.
     fs::write(&lock, "").unwrap();
     let mut q = Queue::open(&d.0, no_step());
@@ -333,7 +342,12 @@ fn a_reftable_left_locked_is_free_again_and_a_persons_lock_is_respected() {
         f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs))
             .unwrap();
     };
-    let going = repo.join(".git/gbrain/going");
+    // Or if the pass was killed after it had moved the branch.
+    fs::write(&going, git(&repo, &["rev-parse", "main"]).trim()).unwrap();
+    aged(&going, 1);
+    aged(&repo.join(".git/reftable/tables.list"), 0);
+    aged(&lock, 0);
+    assert!(is_refused(&q, head.clone()));
     fs::write(&going, "1".repeat(40)).unwrap();
     aged(&going, 5);
     // Those five seconds are between the two, however long the steps before took.
@@ -982,6 +996,174 @@ fn a_replaced_file_is_kept_from_when_it_was_replaced() {
     assert_eq!(text(&repo.join(ALICE)), format!("{A}by hand\n"));
 }
 
+/// As long as the engine keeps a replaced file for whoever has it open.
+const OPEN: Duration = Duration::from_secs(600);
+/// Everything that anybody can still find: the file, Git, and what was kept beside them.
+fn anywhere(repo: &Path, r: &Repo, path: &str) -> String {
+    let kept = r.kept().unwrap();
+    let kept: String = kept.iter().map(|f| text(f)).collect();
+    git(repo, &["log", "-p", "--format="]) + &text(&repo.join(path)) + &kept
+}
+
+/// An editor writes into the file itself, and two passes replace it before he's done.
+#[test]
+fn an_edit_that_is_written_while_two_passes_replace_the_file_is_there() {
+    use std::io::Write;
+    let (d, repo) = brain("twice-replaced");
+    let mut q = Queue::open(&d.0, no_step());
+    let mut open = fs::File::options()
+        .write(true)
+        .open(repo.join(ALICE))
+        .unwrap();
+    q.save(&change("s1", ALICE, A, "one\n"));
+    assert_eq!(q.pass_keeping(OPEN), []);
+    q.save(&change("s2", ALICE, "one\n", "two\n"));
+    assert_eq!(q.pass_keeping(OPEN), []);
+    open.write_all(b"first half\n").unwrap();
+    q.pass_keeping(OPEN);
+    open.write_all(b"second half\n").unwrap();
+    q.pass_keeping(OPEN);
+    let all = anywhere(&repo, &q.repo, ALICE);
+    assert!(all.contains("first half\nsecond half\n"), "{all}");
+}
+
+/// The same, and it's saved again before the first edit is back in its place.
+#[test]
+fn an_edit_that_is_written_while_the_file_is_saved_again_is_there() {
+    use std::io::Write;
+    let (d, repo) = brain("saved-again");
+    let mut open = fs::File::options()
+        .write(true)
+        .open(repo.join(ALICE))
+        .unwrap();
+    let (at, mut half) = (repo.join(ALICE), Some(open.try_clone().unwrap()));
+    let half = std::sync::Mutex::new(half.take());
+    let step = std::sync::Arc::new(move |step: &'static str| {
+        if step == "a file swapped"
+            && let Some(mut open) = half.lock().unwrap().take()
+        {
+            open.write_all(b"first half\n").unwrap();
+            put(&at, "saved again\n");
+        }
+    });
+    let mut q = Queue::open(&d.0, step);
+    q.save(&change("s1", ALICE, A, "one\n"));
+    q.pass_keeping(OPEN);
+    open.write_all(b"second half\n").unwrap();
+    q.pass_keeping(OPEN);
+    let all = anywhere(&repo, &q.repo, ALICE);
+    assert!(all.contains("first half\nsecond half\n"), "{all}");
+    assert_eq!(text(&repo.join(ALICE)), "saved again\n");
+}
+
+/// What he puts back is a version Git has. It's his edit all the same: he took an agent's save out again.
+#[test]
+fn an_undone_save_stays_undone_when_the_next_one_replaces_the_file() {
+    use std::io::Write;
+    for through_the_open_file in [false, true] {
+        let (d, repo) = brain(&format!("undone-{through_the_open_file}"));
+        let at = repo.join(ALICE);
+        let mut q = Queue::open(&d.0, no_step());
+        q.save(&change("s1", ALICE, A, "one\n"));
+        assert_eq!(q.pass_keeping(OPEN), []);
+        let mut open = fs::File::options().write(true).open(&at).unwrap();
+        let (place, undone) = (at.clone(), std::sync::atomic::AtomicBool::new(false));
+        let step = std::sync::Arc::new(move |step: &'static str| {
+            if step == "new files beside the old"
+                && !through_the_open_file
+                && !undone.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                put(&place, A);
+            }
+        });
+        let mut q = Queue::open(&d.0, step);
+        q.save(&change("s2", ALICE, "one\n", "two\n"));
+        let held = q.pass_keeping(OPEN);
+        if through_the_open_file {
+            assert_eq!(held, []);
+            open.set_len(0).unwrap();
+            open.write_all(A.as_bytes()).unwrap();
+            q.pass_keeping(OPEN);
+        } else {
+            assert_eq!(held.len(), 1);
+        }
+        assert_eq!(text(&at), A);
+        assert_eq!(q.pass_keeping(OPEN).len(), held.len());
+        assert_eq!(text(&at), A);
+    }
+}
+
+/// It goes back into its place, and just then he saves once more.
+#[test]
+fn an_edit_that_goes_back_does_not_replace_a_newer_one() {
+    let (_d, repo) = brain("newer");
+    let at = repo.join(ALICE);
+    let step = std::sync::Arc::new(move |step: &'static str| match step {
+        "new files beside the old" => put(&at, "by hand\n"),
+        "a person's edit about to go back" => put(&at, "once more\n"),
+        _ => {}
+    });
+    let r = Repo::open(&repo, "main", step).unwrap();
+    let head = r.head().unwrap();
+    let all = [change("s1", ALICE, A, "one\n")];
+    // Its file is known to be Git's when the pass looks, and his edit comes while it's being swapped.
+    let _ = r.pass(&all, head.as_deref(), |_| false, |_, _| true, KEEP);
+    assert_eq!(text(&repo.join(ALICE)), "once more\n");
+    let all = anywhere(&repo, &r, ALICE);
+    assert!(all.contains("by hand\n"), "{all}");
+}
+
+const DIES: &str = "GBRAIN_GIT_DIES_IN_A_REFTABLE";
+/// A reftable has one lock for all branches. A pass takes it only to move the branch, and says so before (`left_in_reftable`). A Git that took it for
+/// anything else is killed here with the pass, as in a crash.
+#[test]
+fn a_pass_that_dies_locks_nobody_out_of_a_reftable() {
+    let me = "a_pass_that_dies_locks_nobody_out_of_a_reftable";
+    if let Ok(dir) = std::env::var(DIES) {
+        let mut q = Queue::open(Path::new(&dir), no_step());
+        q.save(&new("s1", "x.md", "x\n"));
+        q.pass();
+        return;
+    }
+    if !has_reftable() {
+        return;
+    }
+    let d = Dir::new("reftable-dies");
+    let repo = d.0.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    start_as(&repo, "reftable");
+    let bin = d.0.join("bin");
+    let script = r#"#!/bin/sh
+PATH=${PATH#*:}
+at=$GBRAIN_GIT_DIES_IN_A_REFTABLE/repo/.git/reftable/tables.list
+was=$(cat "$at")
+git "$@"
+code=$?
+case " $* " in
+*" --stdin "*) ;;
+*) if [ "$was" != "$(cat "$at")" ]; then cp "$at" "$at.lock" && kill -9 $PPID; fi ;;
+esac
+exit $code
+"#;
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("git"), script).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(bin.join("git"), mode).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let pass = Command::new(std::env::current_exe().unwrap())
+        .args([me, "--exact"])
+        .env(DIES, &d.0)
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .output()
+        .unwrap();
+    let mut q = Queue::open(&d.0, no_step());
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "by hand"]);
+    assert_eq!(q.pass(), []);
+    assert!(pass.status.success(), "{pass:?}");
+    assert_eq!(q.in_git().len(), 1);
+    clean(&repo);
+}
+
 /// A person stages a file and changes it again in the same second, to a text as long as the one before. Git has to see that after a save, too.
 #[test]
 fn an_edit_right_after_it_was_staged_is_seen() {
@@ -1199,7 +1381,12 @@ fn a_file_is_as_old_as_its_first_commit_and_as_new_as_its_last() {
         c.current_dir(&repo)
             .env("GIT_COMMITTER_DATE", format!("{at} -0500"))
             .env("GIT_CONFIG_GLOBAL", "/dev/null");
-        c.args(["-c", "user.name=person", "-c", "user.email=person@example.com"]);
+        c.args([
+            "-c",
+            "user.name=person",
+            "-c",
+            "user.email=person@example.com",
+        ]);
         assert!(c.args(what).status().unwrap().success());
     };
     let now = ["commit", "-qm", "x"];

@@ -13,6 +13,7 @@ Brings confirmed saves into a source's Git repository, and says what Git has tha
 
 **What a person notices:**
 - What he has staged or edited is never committed for him and never overwritten. Saves to such a file wait.
+- If he saves a file while a pass replaces it, his edit goes back into its place, also if his editor writes into the file itself and isn't done yet. If the file has been saved again by then, by him or by the next pass, the newer text stays in it and his edit is in `.git/gbrain/kept`.
 - `git add` and `git commit` work while a pass runs. Git's index is locked only for the swap, and a lock of his own is waited for.
 - While he writes a commit's message, saves wait. Git would refuse his commit if the branch had moved meanwhile. If he gives up, nobody can tell, so they wait for up to ten minutes. They are confirmed and readable all that time.
 - New files that the repository ignores wait until he commits them, and so do files with a filter in `.gitattributes`.

@@ -173,7 +173,10 @@ fn a_person_and_saves_at_the_same_files() {
         let mut q = Queue::open(&d.0, no_step());
         q.pass();
         git(&repo, &["add", "-A"]);
-        let _ = try_git(&repo, &["commit", "-q", "-m", "the rest"]);
+        // Whoever was killed, a person can commit.
+        if !git(&repo, &["status", "--porcelain"]).is_empty() {
+            git(&repo, &["commit", "-q", "-m", "the rest"]);
+        }
         q.pass();
         let in_git = q.in_git();
         let all = git(&repo, &["log", "-p", "-m", "--full-history", "--format="]);
