@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { readAutopilotHeartbeat } from '../../src/core/autopilot-heartbeat.ts';
 import { runCli } from '../helpers/cli-spawn.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
+import { keylessBrainEnv } from '../helpers/provider-env.ts';
 import { pathologicalArms } from './harness.ts';
 
 const CLI = join(import.meta.dir, '..', '..', 'src', 'cli.ts');
@@ -51,8 +52,8 @@ for (const { backend, databaseUrl, managed, step } of pathologicalArms().flatMap
     afterAll(async () => { await db?.close(); rmSync(home, { recursive: true, force: true }); });
 
     test(`a first import of ${FILES} files is reported in the log, count and all`, async () => {
-      const env: Record<string, string | undefined> = { ...process.env, HOME: home, GBRAIN_HOME: home, GBRAIN_SKIP_STARTUP_HOOKS: '1', GBRAIN_NO_BANNER: '1', GBRAIN_TEST_AUTOPILOT_REPORT_MS: '100' };
-      for (const key of ['DATABASE_URL', 'GBRAIN_DATABASE_URL']) delete env[key];
+      // Keyless: the e2e lanes keep real provider keys, and with them this cycle runs paid model phases over every file.
+      const env = keylessBrainEnv(process.env, home, { DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_SKIP_STARTUP_HOOKS: '1', GBRAIN_NO_BANNER: '1', GBRAIN_TEST_AUTOPILOT_REPORT_MS: '100' });
       const daemon = Bun.spawn({ cmd: [process.execPath, '--no-env-file', CLI, 'autopilot', '--inline', '--repo', notes], env, stdin: 'ignore', stdout: Bun.file(join(home, 'autopilot.log')), stderr: Bun.file(join(home, 'autopilot.err')) });
       const read = (name: string) => readFileSync(join(home, name), 'utf8');
       try {

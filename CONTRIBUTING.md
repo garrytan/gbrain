@@ -874,6 +874,8 @@ promotion to `stable`).
   through our full test, evaluation, and security checks with full credit. We do
   not execute or directly merge outside branches, and we do not promise a fixed
   external-PR merge SLA.
+- **No rebasing needed:** there is no need to keep an open pull request rebased.
+  Push only when we ask or when the fix itself changes.
 - **Honest release status:** when a verified fix lands on `master`, we report it
   as merged on `master` (separate from prerelease cuts, verified release
   attestation, and promotion to `stable`).
