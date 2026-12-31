@@ -154,6 +154,20 @@ describe('a prompt hook without a start hook', () => {
     });
   });
 
+  it('is a warn for the plugin too, whose manifest has only the prompt hook, until setup adds the start hook', async () => {
+    expect(Object.keys(JSON.parse(readFileSync(join(import.meta.dir, '..', '.claude-plugin', 'plugin.json'), 'utf8')).hooks)).toEqual(['UserPromptSubmit']);
+    await inHome(postgres, () => {
+      settings({});
+      const file = join(tmp, '.claude', 'settings.json');
+      writeFileSync(file, JSON.stringify({ enabledPlugins: { 'gbrain@gbrain': true } }));
+      const c = wiring([]);
+      expect(c).toMatchObject({ status: 'warn', details: { code: 'start_hook_missing' }, fix: { argv: ['gbrain', 'setup', 'claude-code'] } });
+      expect(c.message).toContain("the 'gbrain@gbrain' plugin declares");
+      writeFileSync(file, JSON.stringify({ enabledPlugins: { 'gbrain@gbrain': true }, hooks: { SessionStart: hook('session-start') } }));
+      expect(wiring([])).toEqual(ok);
+    });
+  });
+
   it('is nothing to report with a start hook, without gbrain hooks, or on a thin client', async () => {
     await inHome(postgres, () => {
       settings({ UserPromptSubmit: hook('user-prompt'), SessionStart: hook('session-start') });

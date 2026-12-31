@@ -71,12 +71,12 @@ const isGbrainPromptEntry = (e: Record<string, unknown>) =>
 
 /**
  * Claude Code's gbrain prompt hook when no gbrain start hook stands beside it, else null: its sessions get the rule or the
- * context of each prompt, but never the help GBrain gives at the start. A plugin declares both events. `projectDir`: a
- * directory whose own settings also count.
+ * context of each prompt, but never the help GBrain gives at the start. A plugin counts: its manifest declares only the
+ * prompt hook. `projectDir`: a directory whose own settings also count.
  */
 export function promptHookWithoutStart(projectDir?: string): TurnHookState | null {
   const hook = inspectTurnHook('claude-code', projectDir ? { projectDir } : {});
-  if (hook.state !== 'wired' || hook.via === 'plugin') return null;
+  if (hook.state !== 'wired') return null;
   const files = [claudeUserSettingsPath(), ...(projectDir ? [join(projectDir, '.claude', 'settings.local.json'), join(projectDir, '.claude', 'settings.json')] : []), ...claudeManagedSettingsPaths()];
   return files.some((path) => claudeEntries(path, 'SessionStart').some((e) => typeof e.command === 'string' && /\shook session-start(?:\s|$)/.test(e.command))) ? null : hook;
 }

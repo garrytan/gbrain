@@ -624,8 +624,8 @@ export function withStartHook(check: Check, regs: HarnessRegistration[], hook: T
   // silent-read-ok: an address that does not parse is not this machine
   const host = reg?.url ? (() => { try { return new URL(reg.url).hostname; } catch { return ''; } })() : null;
   const here = host === null || LOCAL_HOSTS.test(host);
-  const details = { ...(check.details ?? {}), start_hook: { state: 'missing', prompt_hook: hook.source } };
-  const found = `Start hook: Claude Code has gbrain's prompt hook (${hook.source}) but no SessionStart hook, so sessions start without GBrain's first help`;
+  const details = { ...(check.details ?? {}), start_hook: { state: 'missing', prompt_hook: hook.source ?? hook.detail } };
+  const found = `Start hook: Claude Code has gbrain's prompt hook (${hook.source ?? hook.detail}) but no SessionStart hook, so sessions start without GBrain's first help`;
   if (!here) return { ...check, message: `${check.message} ${found}; its gbrain server is on ${host}, and hooks read only the brain of this machine.`, details };
   const argv = reg?.kind === 'http' ? ['gbrain', 'bootstrap', 'harness', '--harness', 'claude-code', '--no-capture', ...(new URL(reg.url!).port ? ['--port', new URL(reg.url!).port] : [])] : receipt ? setupRerunArgv('claude-code', receipt) : ['gbrain', 'setup', 'claude-code'];
   // Setup takes over a plain hand-written entry; one it cannot take over it refuses, and then it offers only the prompt rule again.
@@ -754,8 +754,8 @@ export async function harnessWiringCheck(opts: { smoke: boolean; skillResolver?:
   const regs = readHarnessRegistrations();
   const { skillsIndexViews } = await import('../../../core/setup/skills-block.ts');
   const views = instructionBlockViews(regs);
-  const wired = withStartHook(withTurnHooks(withInstructionBlocks(await registrationCheck(opts, regs), views), views, turnHookViews(views)), regs, promptHookWithoutStart(bootstrapReceipt()?.workspace_dir));
-  const check = withVoiceHintBlocks(withSkillsIndex(withHookLaunchers(withSurfaceNote(wired, regs), hookLauncherProblems(views)), skillsIndexViews()), voiceHintViews());
+  const wired = withHookLaunchers(withSurfaceNote(withTurnHooks(withInstructionBlocks(await registrationCheck(opts, regs), views), views, turnHookViews(views)), regs), hookLauncherProblems(views));
+  const check = withVoiceHintBlocks(withSkillsIndex(withStartHook(wired, regs, promptHookWithoutStart(bootstrapReceipt()?.workspace_dir)), skillsIndexViews()), voiceHintViews());
   if (!opts.skillResolver) return check;
   const { describeSkillResolver } = await import('./skill-resolver.ts');
   return { ...check, message: `${check.message} ${describeSkillResolver(opts.skillResolver)}`, details: { ...(check.details ?? {}), skill_resolver: opts.skillResolver } };
