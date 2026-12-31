@@ -325,6 +325,10 @@ impl Repo {
             also: self.also.clone(),
         }
     }
+    /// The checkout, and the folder in it that this one is about: empty, or with a slash at its end.
+    pub fn folder(&self) -> (&Path, &str) {
+        (&self.files.top, &self.files.prefix)
+    }
     /// Commits that its remote is known to have had, from before this crate kept that.
     pub fn with_had(mut self, also: Vec<String>) -> Self {
         self.also = Arc::new(also);
@@ -1769,6 +1773,30 @@ impl Repo {
             }
         }
         Ok(all)
+    }
+
+    /// The source's files that a save took away after `since`, also one of another brain that came with a merge. If more than one commit took a file
+    /// away, the newest counts.
+    pub fn taken_by_saves(&self, since: &str, to: &str) -> Result<BTreeSet<String>> {
+        // No path starts with a slash.
+        let format = format!("--format=/%(trailers:key={SAVE},valueonly,unfold)");
+        let mut c = self.git();
+        c.args(["-c", "log.follow=false", "log", "--no-show-signature", "--no-diff-merges", "--topo-order", "-z", "--name-only", "--no-renames", "--diff-filter=D", &format, &format!("{since}..{to}"), "--", self.here()]);
+        let (mut seen, mut taken, mut is_save) = (BTreeSet::new(), BTreeSet::new(), false);
+        let mut is_first = false;
+        for part in text(&output(&mut c, b"")?).split('\0') {
+            if let Some(saves) = part.strip_prefix('/') {
+                (is_save, is_first) = (!saves.trim().is_empty(), true);
+                continue;
+            }
+            // An empty line comes before the first one.
+            let part = if std::mem::take(&mut is_first) { part.strip_prefix('\n').unwrap_or(part) } else { part };
+            let path = part.strip_prefix(&self.files.prefix).filter(|p| !p.is_empty());
+            if path.is_some_and(|p| seen.insert(p.to_string()) && is_save) {
+                taken.extend(path.map(String::from));
+            }
+        }
+        Ok(taken)
     }
 
     /// Merges a commit into the branch and the checkout.

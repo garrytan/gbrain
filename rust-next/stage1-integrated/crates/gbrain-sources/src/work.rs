@@ -4,6 +4,7 @@ use crate::{Inner, Push, Source, gone, itself, made_from, names};
 use gbrain_git::{Base, By, Bytes, Changed, File, InGit, Pushed, Remote, Save, Times, hash};
 use gbrain_records::beside::{self, AllWaiting, Held};
 use gbrain_records::date_and_time;
+use gbrain_records::load::COPIED;
 use gbrain_records::files::{Head, OnDisk, Pages, Text, Went};
 use gbrain_records::rebuild::Rebuild;
 use gbrain_records::rows::{Change, Saving};
@@ -14,7 +15,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
-fn seconds() -> u64 {
+pub(crate) fn seconds() -> u64 {
     let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     since.map_or(0, |d| d.as_secs())
 }
@@ -52,7 +53,7 @@ struct Moved {
     facts: Vec<Went>,
 }
 /// Of its own for each move of the branch and each `whose`: two sources can be folders of one repository.
-fn moved_id(what: &str, at: &str, to: &str, whose: &[&str]) -> String {
+pub(crate) fn moved_id(what: &str, at: &str, to: &str, whose: &[&str]) -> String {
     let short = |c: &str| c[..16.min(c.len())].to_string();
     let whose = short(&hash(whose.join("\0").as_bytes()));
     format!("{what}-{}-{}-{whose}", short(to), short(at))
@@ -262,6 +263,7 @@ impl Inner {
         if let Some(head) = head.as_ref().filter(|h| at.as_ref() != Some(h)) {
             if let Some(at) = &at {
                 s.knows(at)?;
+                self.settle(s, Some(at), &s.kept_out())?;
             }
             self.follow(s, at.as_deref(), head)?;
         }
@@ -274,7 +276,9 @@ impl Inner {
             let at = self.catch_up(s)?;
             self.read_unread(s, at.as_deref())?;
             self.free(s)?;
-            if let Err(Error::Refused(why)) = self.has_its_own(s) {
+            let folders = s.kept_out();
+            let can_go = folders.why_not().map_or_else(|| self.has_its_own(s), |why| Err(Error::Refused(why.into())));
+            if let Err(Error::Refused(why)) = can_go {
                 let all = self.engine.waiting(&s.place.source).into_values();
                 let all = all.filter(|w| w.held.is_none());
                 s.now.lock().unwrap().waits = all
@@ -285,7 +289,12 @@ impl Inner {
             for id in self.stays_after_all(s) {
                 self.hold(s, &id, at.as_deref())?;
             }
+            self.settle(s, at.as_deref(), &folders)?;
             let ready = self.ready(s, at.as_deref());
+            // Somebody saved it in between.
+            if ready.iter().flat_map(|save| &save.files).any(|f| folders.keeps(f)) {
+                continue;
+            }
             let fits = |path: &str, text: &[u8]| {
                 self.pages.slug(path).is_none()
                     || self
@@ -313,6 +322,25 @@ impl Inner {
             s.now.lock().unwrap().waits = waits;
             return Ok(!pass.done.is_empty());
         }
+    }
+
+    /// Before 0.60.897.0, a save that came with a copied brain still waited after Git had it. Committed once more, it would undo what was saved since. So it
+    /// ends here, and its pages are as Git has them. And what goes to no folder of Git by now stays here.
+    fn settle(&self, s: &Source, at: Option<&str>, folders: &crate::folders::Folders) -> Result<()> {
+        let source = &s.place.source;
+        if let Some(at) = at {
+            let copied = self.engine.look(|all| {
+                let all = all.values().filter(|w| w.held.is_none() && w.saving.source == *source);
+                let all = all.map(|w| &w.saving.save).filter(|save| save.id.starts_with(COPIED));
+                all.map(|save| (save.id.clone(), save.files.iter().flat_map(|f| std::iter::once(&f.path).chain(&f.from)).cloned().collect())).collect::<Vec<(String, Vec<String>)>>()
+            });
+            for (id, paths) in copied {
+                if self.engine.store.snapshot()?.unchecked().has_commit(&id)? {
+                    self.engine.has_landed(&self.as_in_git(s, at, &paths)?, &id)?;
+                }
+            }
+        }
+        self.keep_out(source, folders)
     }
 
     /// Saves that stay out of Git, and it has one of their pages with a text that they weren't made from. Nobody reads that one here, so somebody has to
@@ -408,6 +436,9 @@ impl Inner {
         let Some(at) = at.filter(|_| !paths.is_empty()) else {
             return Ok(());
         };
+        self.engine.read_files(&self.as_in_git(s, at, paths)?)
+    }
+    fn as_in_git(&self, s: &Source, at: &str, paths: &[String]) -> Result<Head> {
         let paths: BTreeSet<&String> = paths.iter().collect();
         let paths: Vec<String> = paths.into_iter().cloned().collect();
         let mut h = s.head(None, at, Vec::new());
@@ -417,7 +448,7 @@ impl Inner {
                 ..gone(path)
             });
         }
-        self.engine.read_files(&h)
+        Ok(h)
     }
 
     /// Git has another page by now where a private save took one away. That one counts from now on, also if somebody changes it here. If the private one said
@@ -488,14 +519,10 @@ impl Inner {
     fn ready(&self, s: &Source, at: Option<&str>) -> Vec<Save> {
         let go = self.for_private();
         self.engine.look(|all| {
-            let private = if go.contains(&s.place.source) {
-                Arc::default()
-            } else {
-                beside::private(all, &s.place.source)
-            };
+            let out = beside::kept_out(all, &s.place.source, &go);
             let ours = all.iter().filter(|(n, w)| {
                 let goes = w.saving.source == s.place.source && w.held.is_none();
-                goes && !private.contains(n) && !beside::goes_later(all, &w.saving, &go)
+                goes && !out.contains(n) && !beside::goes_later(all, &w.saving, &go)
             });
             ours.map(|(_, w)| {
                 let mut save = w.saving.save.clone();
@@ -592,7 +619,7 @@ impl Inner {
 
     /// Under the first number that is free, because the branch can go the same way twice. A copy that waits already and says the same is enough, for
     /// example from before a crash.
-    fn keep(&self, mut it: Saving) -> Result<()> {
+    pub(crate) fn keep(&self, mut it: Saving) -> Result<()> {
         let first = it.save.id.clone();
         for n in 2.. {
             // It answers to what was asked also without the files that a purge or a later save took out of it.
@@ -687,7 +714,25 @@ impl Inner {
             .look(|all| h.saves.retain(|i| beside::can_land(all, &h.source, i)));
         h.odd = std::mem::take(&mut changed.odd);
         let source = &s.place.source;
+        let folders = s.kept_out();
+        // A page that somebody took out of Git there stays, and so does one with a newer text here. So it has to be clear which folders they are.
+        let is_clear = |mut gone: Box<dyn Iterator<Item = &String> + '_>| {
+            let Some(why) = folders.why_not() else { return Ok(()) };
+            let newer: BTreeSet<String> = self.engine.look(|all| {
+                let all = all.values().filter(|w| w.held.is_none() && w.saving.source == *source && h.saves.iter().all(|i| i.id != w.saving.save.id));
+                all.flat_map(|w| w.saving.save.files.iter().map(|f| f.path.clone())).collect()
+            });
+            let stays = |path: &String| self.pages.slug(path).is_some() && (by != By::Gbrain || newer.contains(path));
+            if gone.any(stays) { Err(Error::Refused(why.into())) } else { Ok(()) }
+        };
         if changed.anew {
+            if let Some(at) = at {
+                let went: BTreeSet<&String> = changed.moved.iter().map(|m| &m.0).collect();
+                let gone = s.repo.names_between(Some(at), to)?.into_iter();
+                let gone: Vec<String> = gone.filter(|(_, was, is)| *was && !is).map(|n| n.0).collect();
+                is_clear(Box::new(gone.iter()))?;
+                self.keep_untracked(s, &folders, at, to, gone.into_iter().filter(|path| !went.contains(path)))?;
+            }
             let slugs = |(from, to): &(String, String)| {
                 Some((self.pages.slug(from)?, self.pages.slug(to)?)).filter(|(a, b)| a != b)
             };
@@ -704,6 +749,7 @@ impl Inner {
             h.files.clear();
             return self.engine.follow_head(&h).map(|_| ());
         }
+        is_clear(Box::new(changed.files.iter().filter(|f| f.1.is_none()).map(|f| &f.0)))?;
         let saved = self.engine.look(|all| files_in(all, &h.saves));
         let opened = self.engine.look(|all| {
             let mut left = all.clone();
@@ -714,6 +760,9 @@ impl Inner {
         if !facts.is_empty() {
             self.engine.text_went(source, &facts)?;
         }
+        self.keep_out(source, &folders)?;
+        let apart = self.stay_where_saved(s, &changed.moved);
+        let went: BTreeSet<String> = changed.moved.iter().map(|m| m.0.clone()).collect();
         let from: BTreeMap<String, String> = changed
             .moved
             .into_iter()
@@ -726,6 +775,7 @@ impl Inner {
                 from: from.get(&path).cloned(),
                 was: changed.was.remove(&path),
                 was_private: private.contains(&path),
+                is_apart: apart.contains(&path),
                 path,
                 bytes,
             });
@@ -733,6 +783,10 @@ impl Inner {
         // First, so that it's there whenever the store is at this commit.
         if let Some(at) = since.filter(|_| by == By::Others) {
             self.keep_undone(s, at, to, &h.files)?;
+        }
+        if let Some(at) = since.filter(|_| by != By::Gbrain) {
+            let gone = h.files.iter().filter(|f| f.bytes.is_none() && !went.contains(&f.path));
+            self.keep_untracked(s, &folders, at, to, gone.map(|f| f.path.clone()))?;
         }
         let mut more: BTreeSet<String> = saved.into_keys().collect();
         // Another file can have the name of one that is gone.

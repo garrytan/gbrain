@@ -72,6 +72,7 @@ pub struct AllWaiting {
 #[derive(Clone, Debug, Default)]
 struct Known {
     private: Option<Arc<BTreeSet<u64>>>,
+    beside: Option<Arc<BTreeSet<u64>>>,
     gone: Option<Arc<Vec<Gone>>>,
 }
 impl AllWaiting {
@@ -127,17 +128,29 @@ pub fn private(all: &AllWaiting, source: &str) -> Arc<BTreeSet<u64>> {
     if let Some(known) = all.known(source).private {
         return known;
     }
-    let out = Arc::new(work_out_private(all, source));
+    let out = Arc::new(work_out(all, source, true));
     all.knows(source, |k| k.private = Some(out.clone()));
     out
 }
-fn work_out_private(all: &AllWaiting, source: &str) -> BTreeSet<u64> {
+/// Those of this source that Git doesn't get. `go`: the sources whose private pages go there too, but not what their folders keep out of it.
+pub fn kept_out(all: &AllWaiting, source: &str, go: &BTreeSet<String>) -> Arc<BTreeSet<u64>> {
+    if !go.contains(source) {
+        return private(all, source);
+    }
+    if let Some(known) = all.known(source).beside {
+        return known;
+    }
+    let out = Arc::new(work_out(all, source, false));
+    all.knows(source, |k| k.beside = Some(out.clone()));
+    out
+}
+fn work_out(all: &AllWaiting, source: &str, also_private: bool) -> BTreeSet<u64> {
     let ours = || {
         let all = all.iter().filter(|(_, w)| w.held.is_none());
         all.filter(|(_, w)| w.saving.source == source)
     };
     let mut files: BTreeSet<&String> = ours()
-        .flat_map(|(_, w)| w.saving.private.iter().chain(&w.saving.beside))
+        .flat_map(|(_, w)| w.saving.private.iter().filter(|_| also_private).chain(&w.saving.beside))
         .collect();
     let mut out = BTreeSet::new();
     loop {
@@ -268,10 +281,7 @@ pub fn can_land(all: &AllWaiting, source: &str, i: &InGit) -> bool {
 /// out because it's private, nothing has to be waited for.
 pub fn goes_later(all: &AllWaiting, s: &Saving, go: &BTreeSet<String>) -> bool {
     let first = all.iter().find(|(_, w)| w.saving.save.id == s.after);
-    first.is_some_and(|(n, w)| {
-        let there = &w.saving.source;
-        go.contains(there) || !private(all, there).contains(n)
-    })
+    first.is_some_and(|(n, w)| !kept_out(all, &w.saving.source, go).contains(n))
 }
 /// Whether Git has this file only because the save that takes it away still waits.
 pub(crate) fn has_left(all: &AllWaiting, h: &Head, f: &OnDisk) -> bool {

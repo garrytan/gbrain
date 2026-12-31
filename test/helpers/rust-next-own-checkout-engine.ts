@@ -392,6 +392,55 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     expect((await pagesOf(home)).filter(p => kept.includes(p.slug))).toHaveLength(kept.length);
   }, 300_000);
 
+  test('keeps a db_only folder out of Git that gbrain.yml names only after the move, also the pages Git has, and nothing of it is lost on the way back', async () => {
+    const home = await brain();
+    write(home, 'raw/old.md', '# Old\n\nEverybody reads this.\n');
+    write(home, 'raw/goes.md', '# Goes\n\nEverybody reads this too.\n');
+    commit(home, 'raw');
+    git(home, 'push', '-q');
+    await sync(home);
+    await moves(home);
+    await put(home, 'raw/before', '# Before\n\nSaved before the folder was named.\n');
+    await soon(home, () => git(home, 'ls-files').includes('raw/before.md'));
+    // The engine runs, and isn't told.
+    write(home, 'gbrain.yml', 'storage:\n  db_only:\n    - raw/\n');
+    await put(home, 'raw/new', '# New\n\nOnly in the brain.\n');
+    await put(home, 'raw/old', '# Old\n\nEverybody reads this. Only in the brain.\n');
+    await put(home, 'raw/gone', '# Gone\n\nOnly in the brain.\n');
+    await done(home, ['delete', 'raw/gone', '--force', '--source', 'vault']);
+    const last = async (slug: string) => {
+      await put(home, slug, '# Last\n');
+      await soon(home, () => git(home, 'ls-files').includes(`${slug}.md`));
+    };
+    await last('notes/last');
+    Bun.spawnSync([PROGRAM, 'stop', join(home, 'rust')]);
+    await put(home, 'raw/new', '# New\n\nOnly in the brain, and changed.\n');
+    await last('notes/very-last');
+    expect(git(home, 'log', '-p', '--all')).not.toContain('Only in the brain');
+    expect((await gbrain(home, ['get', 'raw/gone', '--source', 'vault'])).out).not.toContain('Only in the brain');
+    // Nobody can tell which folders these are, so everything waits.
+    write(home, 'gbrain.yml', 'storage:\n  db_only: [raw/,\n    media/]\n');
+    await put(home, 'media/new', '# New\n\nOnly in the brain.\n');
+    await put(home, 'notes/waits', '# Waits\n');
+    await Bun.sleep(3000);
+    expect(git(home, 'ls-files')).not.toContain('notes/waits.md');
+    expect((await gbrain(home, ['doctor', '--json'])).out).toContain('db_only_unclear');
+    expect((await gbrain(home, ['sources', 'status', 'vault'])).out).toContain('db_only_unclear');
+    write(home, 'gbrain.yml', 'storage:\n  db_only:\n    - raw/\n    - media/\n');
+    await last('notes/at-last');
+    expect(git(home, 'ls-files')).toContain('notes/waits.md');
+    // Taken out of Git as gbrain says it: the pages stay.
+    git(home, 'rm', '-q', '--cached', 'raw/goes.md');
+    git(home, 'commit', '-qm', 'Out of Git');
+    await last('notes/the-end');
+    const kept = { 'raw/new': 'and changed', 'raw/old': 'Only in the brain', 'media/new': 'Only in the brain', 'raw/goes': 'Everybody reads this too', 'raw/before': 'Saved before' };
+    for (const [slug, text] of Object.entries(kept)) expect(await get(home, slug), slug).toContain(text);
+    await returns(home);
+    await sync(home);
+    for (const [slug, text] of Object.entries(kept)) expect((await pagesOf(home)).find(p => p.slug === slug)?.text, slug).toContain(text);
+    expect(git(home, 'log', '-p', '--all')).not.toContain('Only in the brain');
+  }, 300_000);
+
   test('commits a page that counts once, and what is taken out of it afterwards stays out when the engine starts again', async () => {
     const home = await brain(), line = 'Only the page says this.';
     await put(home, 'notes/plain', `${await get(home, 'notes/plain')}\n${line}\n`);

@@ -34,6 +34,7 @@ import { bodyUnread, fenceBody, withoutBody } from '../page-body/page-shape.ts';
 import { hasManagedFenceMarker, preserveDbOnlyBodyFences } from '../page-state/db-only-fences.ts';
 import { pipelined, transactionMemo } from '../page-state/transactions.ts';
 import { prepareCanonicalProjections } from './canonical-projections.ts';
+import { keepStoredFlushStart } from '../trim-body.ts';
 import { sliceMemo } from './slice-memo.ts';
 import { foreignCheckout } from './git-durability-policy.ts';
 import { sealAfterTagsLost, tagsFileLost, takeLostTags } from './removed-tags.ts';
@@ -350,7 +351,7 @@ export function screenSyncImport(input: SyncImportScreenInput): { screen: Import
   // carries them is imported as a no-op by a later run. This is checked before any content
   // refusal, so a file already repaired and published is never refused for its pinned bytes.
   // The checkpoint may advance past the pinned commit's bytes because the working tree wins, as for any local edit.
-  const newerWorkingTree = !input.companyApproval && !!base && !input.lineEndingOnly && input.rawHash !== sha256(content) && ((base.page.deleted_at != null && input.rawHash !== null) || !sameCanonicalImport(base, parsedInput));
+  const newerWorkingTree = !input.companyApproval && !!base && !input.lineEndingOnly && input.rawHash !== sha256(content) && ((base.page.deleted_at != null && input.rawHash !== null) || !sameCanonicalImport(base, keepStoredFlushStart({ ...parsedInput }, base.page)));
   const gateSource = input.writeGateSource;
   const gateTrust = gateSource ? ownerPageTrust({ frontmatter: parsedInput.frontmatter, sourceConfig: gateSource.config, channel: 'managed_sync_import', sourceUri: sourcePath }) : null;
   const screen = screenImportContent({ content, path: `${slug}.md`, activePack, expectedSlug: resolveSlugForPath(sourcePath), createsPage: !snapshot, fences: 'coordinated', holdNoncanonicalPrivate: true,
@@ -364,7 +365,7 @@ export function screenSyncImport(input: SyncImportScreenInput): { screen: Import
         && !!matchTrustAllowRule(gateSource.allowRules, { sourceId: gateSource.sourceId, sourceUri: gateTrust!.origin?.source_uri ?? null, families: gate.families as never }) } : {}),
     ...(newerWorkingTree && base.page.deleted_at == null ? { published: () => {
       const working = input.renamed ? null : readSyncFile(input.root, input.path);
-      return !!working && sha256(working) === input.rawHash && sameCanonicalImport(base!, parseMarkdown(working.toString('utf8'), `${slug}.md`, { activePack }));
+      return !!working && sha256(working) === input.rawHash && sameCanonicalImport(base!, keepStoredFlushStart(parseMarkdown(working.toString('utf8'), `${slug}.md`, { activePack }), base!.page));
     } } : {}) });
   return { screen, parsedInput, newerWorkingTree };
 }
