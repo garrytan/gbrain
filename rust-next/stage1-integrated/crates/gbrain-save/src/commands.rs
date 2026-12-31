@@ -1046,11 +1046,11 @@ impl Ask<'_> {
             _ => "committed",
         }
         .into();
-        // The page that the answer names can have stayed here while Git gets the others.
+        // The page that the answer names can have stayed here while Git gets the others. Without its checkout nobody knows, and it's never said to be in Git.
         let stays = |page| {
             let path = self.host.path(&known.source, page);
             path.and_then(|p| self.host.stays_here(&known.source, &p))
-                .unwrap_or(false)
+                .unwrap_or(true)
         };
         let here = match (&known.state, out["page"].as_str()) {
             (State::Waiting(_) | State::InGit { .. } | State::Over, Some(page)) if stays(page) => {

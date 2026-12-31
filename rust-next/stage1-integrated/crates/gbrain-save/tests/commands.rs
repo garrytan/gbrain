@@ -1509,6 +1509,14 @@ fn git_hears_that_a_fact_was_replaced_by_one_that_stays_here() {
         assert!(b.text("team", "raw/call").unwrap().contains("superseded by a fact on raw/note"));
         assert!(b.text("team", "raw/note").unwrap().contains("| Opens in the last month |"));
     }
+    // Nor when the checkout is gone later.
+    let cake = say(&b, "Sells cake", json!({}));
+    let hidden = json!({ "entity": "raw/call", "replaces": cake });
+    say(&b, "Sells pie", hidden.clone());
+    b.commit("team");
+    b.without("team");
+    let said = b.ok(&bob, "get_write_request", json!({ "request_id": format!("Sells pie {hidden}") }));
+    assert_eq!(said["persistence"]["git_state"], "private", "{said}");
 }
 
 #[test]
