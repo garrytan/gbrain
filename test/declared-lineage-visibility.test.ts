@@ -9,6 +9,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
+import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -87,6 +88,40 @@ describe('derived_from carries private visibility to derived pages', () => {
       const slugs = rows.map(r => r.slug);
       for (const slug of hidden) expect(slugs).not.toContain(slug);
       expect(slugs).toContain('digests/from-world');
+    }
+  });
+
+  test('a derived page and an event read the same through every rename of their origin', async () => {
+    const pairs = [['one', 'archive/one', false], ['two', 'archive/two', true]] as const;
+    for (const engine of engines) {
+      for (const [name, moved, reused] of pairs) {
+        const origin = `renamed/${name}`, digest = `digests/renamed-${name}`, event = `events/renamed-${name}`, open = `digests/open-${name}`;
+        const put = async (slug: string, type: string, frontmatter: Record<string, unknown>, body: string) => expect((await importFromContent(engine, slug,
+          serializeMarkdown(frontmatter, body, '', { type, title: slug, tags: [] }), { noEmbed: true, forceRechunk: true })).status).toBe('imported');
+        await put(origin, 'note', { visibility: 'private' }, `narwhal${name} private memo`);
+        await put(digest, 'note', { derived_from: ['notes/world-note', `${origin}.md`] }, `narwhal${name} digest of the memo`);
+        await put(event, 'event', { visibility: 'world', captured_via: 'life-chronicle:test', event: { depth: digest } }, `narwhal${name} event from the digest`);
+        await put(open, 'note', { derived_from: ['notes/world-note'] }, `narwhal${name} digest of open material`);
+        const rename = async (from: string, to: string) => expect(await renamePageOntoSlug(engine, { sourceId: 'default', oldSlug: from, newSlug: to, to: `${to}.md` })).toBe('renamed');
+        const seen = async () => {
+          __resetPrivateVisibilityCacheForTests();
+          const get = async (slug: string) => operationsByName.get_page.handler(ctx(engine, true), { slug }).then(() => true, () => false);
+          const listed = ((await operationsByName.list_pages.handler(ctx(engine, true), { limit: 100 })) as Array<{ slug: string }>).map(r => r.slug);
+          const found = (await engine.searchKeyword(`narwhal${name}`, { limit: 50, excludePrivate: true })).map(r => r.slug);
+          return Object.fromEntries(await Promise.all([digest, event, open].map(async slug => [slug, [await get(slug), listed.includes(slug), found.includes(slug)]])));
+        };
+        const expected = { [digest]: [false, false, false], [event]: [false, false, false], [open]: [true, true, true] };
+        expect(await seen()).toEqual(expected);
+        await rename(origin, moved);
+        expect(await seen()).toEqual(expected);
+        if (reused) {
+          await put('notes/takes-the-name', 'note', {}, 'an ordinary page that gets this name');
+          await rename('notes/takes-the-name', origin);
+          expect(await seen()).toEqual(expected);
+        }
+        await rename(moved, `${moved}-again`);
+        expect(await seen()).toEqual(expected);
+      }
     }
   });
 });

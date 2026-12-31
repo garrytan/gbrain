@@ -36,6 +36,7 @@ import { bindCredential } from '../src/core/access/members.ts';
 import { consentedPurgeDeletedPages, purgeDeletedPagesCoordinated, selectPurgeCandidates } from '../src/core/persistence/purge-deleted.ts';
 import { checkDerivedOriginParked } from '../src/commands/doctor/checks/purge-parks.ts';
 import { runPages } from '../src/commands/pages.ts';
+import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { readDerivedOriginParks } from '../src/core/persistence/derived-origin-hold.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
@@ -246,6 +247,31 @@ for (const kind of testBackends()) {
       await nothingKept(origin);
       await expectCarried(k, base.before, base.state, base.proposals);
     }, 240_000);
+
+    test.each([['purge', false], ['purge', true], ['expiry', false], ['expiry', true]] as const)(
+      'an origin under its second name is carried the same way (%s, first name in use: %p)', async (how, reused) => {
+        const k = `moved${how}${reused ? 'reused' : ''}`;
+        await seed(k);
+        const base = await baseline(k);
+        const origin = slugOf(k, 'origin'), moved = `${k}/moved`;
+        const rename = async (from: string, to: string) => expect(await renamePageOntoSlug(engine, { sourceId: SRC, oldSlug: from, newSlug: to, to: `${to}.md` })).toBe('renamed');
+        await rename(origin, moved);
+        if (reused) {
+          expect((await importFromContent(engine, `${k}/open`, ['---', 'type: note', 'title: open', '---', '# open', '', 'An ordinary page.'].join('\n'), { sourceId: SRC, noEmbed: true })).status).toBe('imported');
+          await rename(`${k}/open`, origin);
+        }
+        if (how === 'purge') {
+          const out = await localCall('delete_page', { slug: moved, purge: true, request_id: randomUUID(), expected_revision: await revision(moved) });
+          expect(out.isError ? out.text : JSON.parse(out.text).status).toBe('purged');
+        } else {
+          await softDelete(moved);
+          await backdate(moved);
+          expect((await purgeDeletedPagesCoordinated(engine, 72, { automatic: true })).slugs).toContain(moved);
+        }
+        await nothingKept(moved);
+        await expectCarried(k, base.before, base.state, base.proposals);
+        if (reused) expect((await row(origin))?.deleted_at).toBeNull();
+      }, 240_000);
 
     test('an expiring private page whose slug reads as a number too large to hold does not park the other origins in the purge', async () => {
       const k = 'bignum';

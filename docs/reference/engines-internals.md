@@ -1370,6 +1370,7 @@ What it does differently from the PostgreSQL engine today:
 | A correction that is sent again without its `request_id` is refused, because the old fact is gone | It gets the same answer |
 | `search` takes `mode`, `salience`, `recency`, `where` and others | It refuses them by name, and takes only the `cursor` of its own "Next part" line |
 | `find_conflicts` lists what notes and facts say differently about somebody or something | There is no such tool: it rests on values that GBrain works out of the text. `recall` with an `entity` gives the saved facts to compare |
+| A page that is made private takes along what was made from it: atoms, events, pages with `derived_from`, facts | What was private at the move stays so, whatever its origin is called later. A page that is made private on the engine takes along its own text, facts, links and the timeline entry of its event. A page that was made from it is marked by itself |
 
 ### Saving on the rust-next engine
 
