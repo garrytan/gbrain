@@ -272,7 +272,7 @@
         ],
         "tests": [
           {
-            "test": "test/saves-beside-refresh-import.test.ts",
+            "test": "test/refresh-write-barrier.test.ts",
             "filter": "needs recovery waits for"
           }
         ]
@@ -324,26 +324,55 @@
     },
     {
       "id": "claim-ignores-fence",
-      "kind": "survivor",
-      "title": "a claim ignores the refresh fence",
-      "expect": "survives",
-      "reason": "defense in depth at these bounds: under the fence every queued row has drained and every new admission is deferred to the unreleased refresh, so nothing is claimable",
+      "kind": "guard",
+      "title": "a claim ignores the refresh fence, so a save queued during the import is claimed once its refresh needs recovery",
+      "expect": "FenceNeverMidPrepare",
       "spec": {
         "file": "RefreshBarrier.tla",
         "before": "FenceClear == ~RefIs({\"fenced\", \"merged\", \"recovery\"})",
         "after": "FenceClear == TRUE"
+      },
+      "code": {
+        "edits": [
+          {
+            "file": "src/core/persistence/journal.ts",
+            "before": "      AND (r.worktree_id IS NULL OR ${refreshFenceClear('r')})\n",
+            "after": ""
+          }
+        ],
+        "tests": [
+          {
+            "test": "test/refresh-write-barrier.test.ts",
+            "filter": "still queued when its refresh needs recovery"
+          }
+        ]
       }
     },
     {
       "id": "claim-skips-protocol",
-      "kind": "survivor",
+      "kind": "guard",
       "title": "a claim does not declare the protocol (brain row FOR SHARE)",
-      "expect": "survives",
-      "reason": "defense in depth at these bounds: the fence's drain count and the claim's own request-row lock already order a claim against the fence",
+      "expect": "FenceNeverMidPrepare",
       "spec": {
         "file": "RefreshBarrier.tla",
         "before": "ClaimLocks == <<L(BRAIN, \"S\")>>",
         "after": "ClaimLocks == <<>>"
+      },
+      "code": {
+        "edits": [
+          {
+            "file": "src/core/persistence/journal.ts",
+            "before": "    const [, [row]] = await pipelined(tx, [\n      () => declarePersistenceProtocol(tx),\n",
+            "after": "    const [, [row]] = await pipelined(tx, [\n      () => Promise.resolve(),\n"
+          }
+        ],
+        "tests": [
+          {
+            "test": "test/refresh-write-barrier.test.ts",
+            "filter": "a claim racing the step to recovery_required",
+            "postgres": true
+          }
+        ]
       }
     },
     {

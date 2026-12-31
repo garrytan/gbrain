@@ -27,9 +27,9 @@ import { settleTopologyRequests, topologyPrincipal } from '../src/core/persisten
 import { pendingReceiptOf, writeErrorExitCode } from '../src/core/persistence/write-wait.ts';
 import { PENDING_WRITE_EXIT_CODE } from '../src/core/exit-codes.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
-import { refreshWorktree, resumeWorktreeRefreshes } from '../src/core/persistence/worktree-refresh.ts';
+import { activeWorktreeRefreshes, refreshWorktree, resumeWorktreeRefreshes } from '../src/core/persistence/worktree-refresh.ts';
 import { ledgerFiles, ledgerLocation, recordCommit } from '../src/core/git/commit-ledger.ts';
-import { getWriteRequestById } from '../src/core/persistence/journal.ts';
+import { claimNextWrite, getWriteRequestById } from '../src/core/persistence/journal.ts';
 import { readWriteWatermark } from '../src/core/persistence/applied-watermark.ts';
 import { resetWriteSwitches } from '../src/core/persistence/switches.ts';
 import { _setRefreshFenceWaitForTests } from '../src/core/persistence/admission-retry.ts';
@@ -111,18 +111,19 @@ async function settle(f: RefreshFixture, row: WriteRequest): Promise<WriteReques
 }
 
 /**
- * Postgres only: on a separate connection, moves refresh `refreshId` to aborted and keeps that transaction open while `start`
+ * Postgres only: on a separate connection, moves refresh `refreshId` to aborted (or runs `steps`) and keeps that transaction open while `start`
  * runs, until `start` waits on that connection's lock (or settles), then commits and returns what `start` returns and
  * whether it waited on that lock (a race test that never waited proves nothing).
  */
-async function endRefreshDuring<T>(f: RefreshFixture, refreshId: string, start: () => Promise<T>): Promise<{ value: T; blocked: boolean }> {
+async function endRefreshDuring<T>(f: RefreshFixture, refreshId: string, start: () => Promise<T>,
+  steps = ["UPDATE persistence_worktree_refreshes SET state='aborted',completed_at=now(),updated_at=now() WHERE id='REFRESH'::uuid"]): Promise<{ value: T; blocked: boolean }> {
   const sql = postgres(postgresUrl!, { max: 1, prepare: false });
   try {
     const conn = await sql.reserve();
     try {
       await conn.unsafe('BEGIN');
       const [{ pid }] = await conn.unsafe<Array<{ pid: number }>>('SELECT pg_backend_pid() AS pid');
-      await conn.unsafe("UPDATE persistence_worktree_refreshes SET state='aborted',completed_at=now(),updated_at=now() WHERE id=$1::uuid", [refreshId]);
+      for (const step of steps) await conn.unsafe(step.replace('REFRESH', refreshId));
       let settled = false; let blocked = false;
       const running = start().finally(() => { settled = true; });
       running.catch(() => undefined);
@@ -807,3 +808,80 @@ test('GST-1623: a write deferred behind a refresh never takes the capacity its r
   }
 }), 180_000);
 
+/** Leaves a refresh at `syncing`: the merge is recorded, its import has not run. Returns the commit the checkout was at before. */
+async function interruptBeforeImport(f: RefreshFixture): Promise<string> {
+  const old = f.head();
+  f.push('alpha/two.md', page('Upstream', 'Interrupted before its import.'));
+  await expect(refreshWorktree(f.engine, f.alpha, { hooks: { boundary: point => { if (point === 'syncing') throw new Error('interrupted'); } } })).rejects.toThrow('interrupted');
+  return old;
+}
+const leaveTheMerge = (f: RefreshFixture, old: string) => { git(f.root, 'reset', '-q', '--hard', old); git(f.root, 'commit', '-q', '--allow-empty', '-m', 'unrelated'); };
+const refreshState = async (f: RefreshFixture) => (await activeWorktreeRefreshes(f.engine, f.alpha)).map(row => [row.state, row.holds_writes]);
+
+test('a refresh that needs recovery waits for the save and the Git work already running, then holds saves', () => each(async f => {
+  const old = await interruptBeforeImport(f);
+  const state = () => refreshState(f);
+  const requestId = randomUUID();
+  let resumed: Promise<unknown> | undefined, beside: unknown;
+  installFaultHook(async (point, detail) => {
+    if (point !== 'consumer:preparing' || detail.requestId !== requestId || resumed) return;
+    leaveTheMerge(f, old);
+    resumed = refreshWorktree(f.engine, f.alpha, { resume: true }).then(() => null, error => (error as { code?: string }).code);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    beside = await state();
+  });
+  try { expect(await call(f, 'put_page', { slug: 'notes/claimed', content: page('Claimed', 'Claimed before the reset.'), request_id: requestId })).toMatchObject({ isError: false }); }
+  finally { installFaultHook(undefined); }
+  expect(beside).toEqual([['syncing', false]]);
+  expect((await requestRow(f, requestId)).state).toBe('committed');
+  expect(await resumed).toBe('refresh_recovery_required');
+  expect(await state()).toEqual([['recovery_required', true]]);
+
+  // Git work that is running holds the step back the same way.
+  await disposePersistenceConsumer(f.engine);
+  const [row] = await f.engine.executeRaw<{ worktree_id: string }>("UPDATE persistence_worktree_refreshes SET state='syncing',released_at=now() WHERE state='recovery_required' RETURNING worktree_id::text AS worktree_id");
+  const [effect] = await f.engine.executeRaw<{ id: string }>(`UPDATE persistence_effects SET state='running',execution_token=gen_random_uuid(),claim_expires_at=now()+interval '1 hour'
+    WHERE id=(SELECT max(id) FROM persistence_effects WHERE worktree_id=$1::uuid AND kind='git') RETURNING id::text AS id`, [row!.worktree_id]);
+  expect(effect).toBeDefined();
+  const waiting = refreshWorktree(f.engine, f.alpha, { resume: true }).then(() => null, error => (error as { code?: string }).code);
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  expect(await state()).toEqual([['syncing', false]]);
+  await f.engine.executeRaw("UPDATE persistence_effects SET state='committed',execution_token=NULL,claim_expires_at=NULL WHERE id=$1::bigint", [effect!.id]);
+  expect(await waiting).toBe('refresh_recovery_required');
+  git(f.root, 'reset', '-q', '--hard', old);
+}), 180_000);
+
+test('a save still queued when its refresh needs recovery is not claimed until a person has resolved it', () => each(async f => {
+  const old = await interruptBeforeImport(f);
+  const resumeClaims = holdClaims();
+  let queued!: WriteRequest;
+  try {
+    const out = await call(f, 'put_page', { slug: 'notes/queued', content: page('Queued', 'Admitted beside the import.'), wait_ms: 1 });
+    queued = await requestRow(f, out.body.request_id ?? out.body.write_request.request_id);
+    expect(queued.state).toBe('queued');
+    leaveTheMerge(f, old);
+    expect(await refreshWorktree(f.engine, f.alpha, { resume: true }).then(() => null, error => (error as { code?: string }).code)).toBe('refresh_recovery_required');
+  } finally { resumeClaims(); }
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  expect((await getWriteRequestById(f.engine, queued.id))!.state).toBe('queued');
+  git(f.root, 'reset', '-q', '--hard', old);
+  await refreshWorktree(f.engine, f.alpha, { abandon: true });
+  expect((await settle(f, queued)).state).toBe('committed');
+}), 180_000);
+
+test('a claim racing the step to recovery_required waits for it and takes nothing (Postgres)', () => each(async f => {
+  if (f.engine.kind !== 'postgres') return;
+  const old = await interruptBeforeImport(f);
+  const resumeClaims = holdClaims();
+  try {
+    const out = await call(f, 'put_page', { slug: 'notes/claim-race', content: page('Claim race', 'Admitted beside the import.'), wait_ms: 1 });
+    const queued = await requestRow(f, out.body.request_id ?? out.body.write_request.request_id);
+    const [{ owner }] = await f.engine.executeRaw<{ owner: string }>('SELECT owner_host_id::text AS owner FROM persistence_worktrees WHERE id=$1::uuid', [f.worktreeId]);
+    const [active] = await activeWorktreeRefreshes(f.engine, f.alpha);
+    const { value, blocked } = await endRefreshDuring(f, String(active!.refresh_id), () => claimNextWrite(f.engine, owner).then(row => row?.request_id ?? null, error => String(error)),
+      ['SELECT singleton FROM persistence_brain WHERE singleton=1 FOR UPDATE', "UPDATE persistence_worktree_refreshes SET state='recovery_required',released_at=NULL WHERE id='REFRESH'::uuid"]);
+    expect({ value, blocked }).toEqual({ value: null, blocked: true });
+    expect((await getWriteRequestById(f.engine, queued.id))!.state).toBe('queued');
+  } finally { resumeClaims(); }
+  git(f.root, 'reset', '-q', '--hard', old);
+}), 180_000);

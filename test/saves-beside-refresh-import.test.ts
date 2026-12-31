@@ -5,12 +5,10 @@
  * be verified holds saves again. On PGLite and Postgres, from a remote caller.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
-import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { _setRefreshFenceWaitForTests } from '../src/core/persistence/admission-retry.ts';
-import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { getWriteRequestById } from '../src/core/persistence/journal.ts';
 import type { WriteRequest } from '../src/core/persistence/model.ts';
 import { _resetRefreshBarrierCacheForTests } from '../src/core/persistence/refresh-barrier.ts';
@@ -162,40 +160,4 @@ test('an interrupted refresh lets saves through and finishes; one whose checkout
   git(f.root, 'reset', '-q', '--hard', old);
   expect((await refreshWorktree(f.engine, f.alpha, { abandon: true })).status).toBe('abandoned');
   expect((await settle(f, await requestRow(f, held.body.request_id))).state).toBe('committed');
-}), 180_000);
-
-test('a refresh that needs recovery waits for the save and the Git work already running, then holds saves', () => each('1', async f => {
-  const old = f.head();
-  f.push('alpha/two.md', page('Upstream', 'Interrupted before its import.'));
-  await expect(refreshWorktree(f.engine, f.alpha, { hooks: { boundary: point => { if (point === 'syncing') throw new Error('interrupted'); } } })).rejects.toThrow('interrupted');
-  const state = async () => (await activeWorktreeRefreshes(f.engine, f.alpha)).map(row => [row.state, row.holds_writes]);
-  const requestId = randomUUID();
-  let resumed: Promise<unknown> | undefined, beside: unknown;
-  installFaultHook(async (point, detail) => {
-    if (point !== 'consumer:preparing' || detail.requestId !== requestId || resumed) return;
-    git(f.root, 'reset', '-q', '--hard', old);
-    git(f.root, 'commit', '-q', '--allow-empty', '-m', 'unrelated');
-    resumed = refreshWorktree(f.engine, f.alpha, { resume: true }).then(() => null, error => (error as { code?: string }).code);
-    await new Promise(resolve => setTimeout(resolve, 1500));
-    beside = await state();
-  });
-  try { expect(await save(f, { slug: 'notes/claimed', content: page('Claimed', 'Claimed before the reset.'), request_id: requestId })).toMatchObject({ isError: false }); }
-  finally { installFaultHook(undefined); }
-  expect(beside).toEqual([['syncing', false]]);
-  expect((await requestRow(f, requestId)).state).toBe('committed');
-  expect(await resumed).toBe('refresh_recovery_required');
-  expect(await state()).toEqual([['recovery_required', true]]);
-
-  // Git work that is running holds the step back the same way.
-  await disposePersistenceConsumer(f.engine);
-  const [row] = await f.engine.executeRaw<{ worktree_id: string }>("UPDATE persistence_worktree_refreshes SET state='syncing',released_at=now() WHERE state='recovery_required' RETURNING worktree_id::text AS worktree_id");
-  const [effect] = await f.engine.executeRaw<{ id: string }>(`UPDATE persistence_effects SET state='running',execution_token=gen_random_uuid(),claim_expires_at=now()+interval '1 hour'
-    WHERE id=(SELECT max(id) FROM persistence_effects WHERE worktree_id=$1::uuid AND kind='git') RETURNING id::text AS id`, [row!.worktree_id]);
-  expect(effect).toBeDefined();
-  const waiting = refreshWorktree(f.engine, f.alpha, { resume: true }).then(() => null, error => (error as { code?: string }).code);
-  await new Promise(resolve => setTimeout(resolve, 1500));
-  expect(await state()).toEqual([['syncing', false]]);
-  await f.engine.executeRaw("UPDATE persistence_effects SET state='committed',execution_token=NULL,claim_expires_at=NULL WHERE id=$1::bigint", [effect!.id]);
-  expect(await waiting).toBe('refresh_recovery_required');
-  git(f.root, 'reset', '-q', '--hard', old);
 }), 180_000);

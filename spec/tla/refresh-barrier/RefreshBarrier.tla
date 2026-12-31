@@ -686,7 +686,7 @@ ExpRefBegin(w) ==
 \* completeWrite: a terminal row stays as it is; a row someone claimed (a live execution token) is write_claim_lost.
 ExpRefCommit ==
   /\ Ready(EXP, "e_ref")
-  /\ LET fire == ExpiryRecheck(dref[ew]) /\ st[ew] \notin Terminal /\ st[ew] # "running"
+  /\ LET fire == ExpiryRecheck(dref[ew]) /\ st[ew] = "deferred"
      IN /\ st' = [st EXCEPT ![ew] = IF fire THEN "failed" ELSE @]
         /\ code' = [code EXCEPT ![ew] = IF fire THEN "refresh_barrier_expired" ELSE @]
         /\ badExpiry' = (badExpiry \/ (fire /\ ~(st[ew] = "deferred" /\ ~rel[dref[ew]])))
