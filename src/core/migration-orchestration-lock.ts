@@ -180,6 +180,16 @@ async function acquirePostgres(config: GBrainConfig): Promise<MigrationOrchestra
 
 /** #6904: orchestration locks this process holds right now; only acquire/release change it. */
 let heldHere = 0;
+/** The lease tokens of those on Postgres. */
+const tokensHeldHere = new Set<string>();
+
+/**
+ * Whether this lock row is the lease of the `apply-migrations` running in this process. A migration that waits for every
+ * other writer to be gone must not wait for the run it is part of. The lease of another process never counts as this one.
+ */
+export function isOwnMigrationLease(row: { id: string; acquisition_token: string | null }): boolean {
+  return row.id === MIGRATION_ORCHESTRATION_LOCK_ID && row.acquisition_token !== null && tokensHeldHere.has(row.acquisition_token);
+}
 
 /**
  * #6904: whether this process holds the orchestration lock. Write admission refuses while the schema is behind this build,
@@ -201,8 +211,12 @@ export async function acquireMigrationOrchestrationLock(config: GBrainConfig): P
     : await acquirePostgres(config);
   if (!lock) return null;
   heldHere++;
+  if (lock.leaseToken) tokensHeldHere.add(lock.leaseToken);
   let released = false;
-  return { ...lock, release: async () => { if (!released) { released = true; heldHere--; } await lock.release(); } };
+  return { ...lock, release: async () => {
+    if (!released) { released = true; heldHere--; if (lock.leaseToken) tokensHeldHere.delete(lock.leaseToken); }
+    await lock.release();
+  } };
 }
 
 /** Best-effort holder lookup for callers that only saw the runner's exit status. */

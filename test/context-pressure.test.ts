@@ -36,6 +36,18 @@ describe('transcript scan', () => {
     writeFileSync(path, `${'x'.repeat(600 * 1024)}\n${assistant(120_000)}\n`);
     expect(readTranscriptPressure(path)?.usedTokens).toBe(120_000);
   });
+  test('finds the newest boundary and usage however much was written after them (#15068)', () => {
+    const path = join(tmp(), 't.jsonl');
+    const output = (kb: number) => JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'é'.repeat(kb * 512) }] } });
+    for (const kb of [100, 300, 3 * 1024]) {
+      writeFileSync(path, [assistant(190_000), boundary('b-1'), assistant(20_000), boundary('b-2'), output(kb), output(1), assistant(30_000), output(kb)].join('\n') + '\n');
+      expect(readTranscriptPressure(path)).toEqual({ usedTokens: 30_000, model: 'claude-sonnet-5-5', boundary: 'b-2' });
+    }
+  });
+  test('a boundary that is only quoted in a message starts no segment', () => {
+    const quoted = JSON.stringify({ type: 'user', message: { role: 'user', content: boundary('b-9') }, toolUseResult: { type: 'system', subtype: 'compact_boundary', uuid: 'b-9' } });
+    expect(scanTranscriptPressure([boundary('b-1'), quoted, assistant(30_000), quoted].join('\n'))?.boundary).toBe('b-1');
+  });
 });
 
 describe('window and decision', () => {

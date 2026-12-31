@@ -304,6 +304,7 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
       || d.outcome === 'halfvec_deferred_dsm'
       || d.outcome === 'halfvec_retry_exhausted'
       || d.outcome === 'halfvec_fallback'
+      || d.outcome === 'bits_not_built'
       ? 1 : 0
     ),
     impact: 'Vector search on the active embedding column does not use its HNSW index, so vector candidates can time out and hybrid search falls back to keyword hits',

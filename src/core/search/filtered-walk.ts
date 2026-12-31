@@ -87,7 +87,8 @@ export function filteredWalkRunsFirst(stmt: Pick<VectorSearchStatement, 'filtere
 
 /**
  * Runs the filtered walk. Quick walks over the nearest rows come first, each twice as far as the last over blocks that
- * one loaded, and their pages are kept in case nothing else finishes in time. Then the walk goes on until the search's
+ * one loaded, and their pages are kept in case nothing else finishes in time. Over the sign-bit index, which stays in
+ * memory, one quick walk is enough. Then the walk goes on until the search's
  * whole window is full, and once more over a wider one when the window held too few pages (long pages crowd it). A full
  * window that fills the limit is `complete`. Otherwise `rows` holds the most pages a walk found, for the caller to
  * improve on or to return as incomplete.
@@ -97,7 +98,7 @@ export function filteredWalkRunsFirst(stmt: Pick<VectorSearchStatement, 'filtere
  * the unfiltered walk, and these timeouts say nothing about that one.
  */
 export async function searchFilteredWalk(
-  stmt: Pick<VectorSearchStatement, 'filterShare' | 'innerLimit'>,
+  stmt: Pick<VectorSearchStatement, 'filterShare' | 'innerLimit' | 'bitsWalk'>,
   limit: number,
   run: (attempt: VectorPoolAttempt) => Promise<VectorPoolBatch>,
   cascade?: VectorCascadeState,
@@ -105,7 +106,10 @@ export async function searchFilteredWalk(
 ): Promise<{ rows: Record<string, unknown>[]; complete: boolean }> {
   const deadline = cascade?.deadline ?? performance.now() + budgetMs;
   const windows: number[] = [];
-  for (let window = Math.ceil(FILTERED_WALK_NEAR_ROWS * (stmt.filterShare ?? 1)); window * 2 <= stmt.innerLimit; window *= 2) windows.push(window);
+  for (let window = Math.ceil(FILTERED_WALK_NEAR_ROWS * (stmt.filterShare ?? 1)); window * 2 <= stmt.innerLimit; window *= 2) {
+    windows.push(window);
+    if (stmt.bitsWalk) break;
+  }
   windows.push(stmt.innerLimit, stmt.innerLimit * INDEX_WALK_WIDEN_FACTOR);
   let rows: Record<string, unknown>[] = [];
   for (const innerLimit of windows) {

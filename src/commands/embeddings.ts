@@ -33,6 +33,7 @@ import { recordAgentContractEvent } from '../core/agent-contract-log.ts';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { runVectorPrewarm, vectorPrewarmUnsupported } from '../core/vector-prewarm.ts';
 import { isPostgresEngineKind } from '../core/vector-index.ts';
+import { advanceBitsIndexBuild, bitsStatusLine, dropBitsIndex, readBitsIndexStatus } from '../core/postgres-engine/vector-bits-build.ts';
 import { FILE_CONFIG_BY_ENGINE } from '../core/published-config.ts';
 import {
   buildHalfvecChunkIndex,
@@ -43,6 +44,7 @@ import {
 
 const USAGE = `Usage: gbrain embeddings enable --embedding-model <provider:model> [--embedding-dimensions <N>] [--brain <id>] [--json]
        gbrain embeddings prewarm [--dry-run] [--brain <id>] [--json]
+       gbrain embeddings bits status|build|drop [--dry-run] [--brain <id>] [--json]
        gbrain embeddings halfvec status [--brain <id>] [--json]
        gbrain embeddings halfvec build [--dry-run] [--drop-fp32-index] [--available-disk-mb <N>] [--disk-limit-mb <N>] [--shm-mb <N>] [--brain <id>] [--json]
        gbrain embeddings halfvec drop [--dry-run] [--restore-fp32-index] [--brain <id>] [--json]
@@ -59,10 +61,21 @@ key (paid). Needs the brain's single-writer lock (stop a running gbrain serve).
 
 prewarm (Postgres): load the brain's HNSW vector indexes into shared_buffers
 with pg_prewarm, so the first searches after a restart skip their cold index
-reads. Refuses before reading anything when the indexes exceed half of
-shared_buffers (effective_cache_size is reported, never used: it is a planner
-hint) or the pg_prewarm extension is missing. --dry-run prints the fit only.
+reads. When they exceed half of shared_buffers it loads only the small index
+(see bits). Refuses before reading anything when nothing fits
+(effective_cache_size is reported, never used: it is a planner hint) or the
+pg_prewarm extension is missing. --dry-run prints the fit only.
 \`gbrain config set serve.vector_prewarm true\` runs it once at each serve start.
+
+bits (Postgres, pgvector >= 0.8, up to 2,000 dimensions): the small index
+\`idx_chunks_embedding_bits\`, one bit per number of each vector. A brain with
+at least 375,000 passages and a full vector index larger than half of
+shared_buffers builds it by itself in the background. Searches limited by date, type or a source with less than half
+of the brain then get faster; scores stay the canonical ones.
+\`status\` says whether it is ready, how far a build is and how many index
+walks used it. \`build\` makes it now and waits (\`--dry-run\`: size and time only).
+\`drop\` turns it off and removes it. To only stop using and building it:
+\`gbrain config set search.vector_bits_index false\`.
 
 halfvec (Postgres, resource-gated default on for pgvector >= 0.7.0): inspect,
 build, or drop the expression HNSW index \`idx_chunks_embedding_halfvec\` over
@@ -207,6 +220,38 @@ async function writePrewarm(args: string[], json: boolean): Promise<void> {
   }
 }
 
+async function writeBits(args: string[], json: boolean): Promise<void> {
+  const [action, ...flags] = args;
+  if (action !== 'status' && action !== 'build' && action !== 'drop') throw opError('invalid_params', 'embeddings bits requires an action: status, build, or drop.', 'Run `gbrain embeddings bits status` to see where the index stands.');
+  const unknown = flags.find(a => a !== '--json' && !(a === '--dry-run' && action === 'build'));
+  if (unknown) throw opError('invalid_params', `Unknown option '${unknown}' for gbrain embeddings bits ${action}.`, 'Run `gbrain embeddings --help` for the accepted options.');
+  const host = loadConfig();
+  if (!host) throw opError('config_error', 'No gbrain config found.', 'Run `gbrain init` or set `GBRAIN_DATABASE_URL` first.');
+  if (isThinClient(host)) throw opError('config_error', 'This is a thin-client install; the index is managed on the brain host.', 'Run this command on the brain host.');
+  const brainId = resolveBrainId(getCliOptions().brain), target = targetConfig(host, brainId);
+  if (!isPostgresEngineKind(target.engine)) throw opError('invalid_params', 'This index is only for Postgres brains; nothing was changed.', 'Nothing to do: a PGLite brain keeps its vector index in memory.');
+  const engine = await createEngine(toEngineConfig(target));
+  await engine.connect(toEngineConfig(target));
+  try {
+    await assertNotForeignDatabase(engine, { source: brainId === 'host' ? getDbUrlSource() : 'config-file' });
+    const mb = (bytes: number) => `${Math.ceil(bytes / 1048576)} MB`, say = (line: string) => process.stderr.write(`${line}\n`);
+    if (action === 'status') {
+      const s = await readBitsIndexStatus(engine);
+      await writeStdoutFinal(json ? `${JSON.stringify(s, null, 2)}\n` : `${bitsStatusLine(s)}\n`);
+    } else if (action === 'build') {
+      const r = await advanceBitsIndexBuild(engine, { manual: true, dryRun: flags.includes('--dry-run'), onStart: ({ bytes, minutes }) => say(`Building the index: about ${mb(bytes)}, about ${minutes} min. Searches and saves go on. Closing this window doesn't stop it.`) });
+      if (r.status === 'skipped') throw opError('invalid_params', `The index was not built: ${r.reason}.`, r.reason === 'transaction_pooler_unsupported' ? 'Set GBRAIN_DIRECT_DATABASE_URL to a direct Postgres connection and run it again.' : 'See `gbrain embeddings bits status`, then run it again.');
+      await writeStdoutFinal(json ? `${JSON.stringify(r, null, 2)}\n` : r.status === 'would_build' ? `Would build the index: about ${mb(r.estimated_bytes!)}, about ${r.estimated_minutes} min. Nothing changed.\n`
+        : `${r.built ? `Built in ${Math.round((r.elapsed_ms ?? 0) / 1000)} s` : 'Already built'}. Searches use it within a minute.\n`);
+    } else {
+      const r = await dropBitsIndex(engine, { log: say });
+      await writeStdoutFinal(json ? `${JSON.stringify(r, null, 2)}\n` : `${r.dropped ? 'Dropped' : 'There was no index'}, and search.vector_bits_index is false: it isn't built again. Back on: gbrain config set search.vector_bits_index true\n`);
+    }
+  } finally {
+    await engine.disconnect().catch(() => {});
+  }
+}
+
 async function writeHalfvec(args: string[], json: boolean): Promise<void> {
   const [action, ...flags] = args;
   if (!action || (action !== 'status' && action !== 'build' && action !== 'drop')) {
@@ -304,8 +349,9 @@ export async function runEmbeddings(args: string[]): Promise<void> {
   const json = args.includes('--json');
   try {
     if (sub === 'prewarm') return await writePrewarm(rest, json);
+    if (sub === 'bits') return await writeBits(rest, json);
     if (sub === 'halfvec') return await writeHalfvec(rest, json);
-    if (sub !== 'enable') throw opError('invalid_params', `Unknown embeddings subcommand '${sub}'.`, 'The subcommands are enable (`gbrain embeddings enable --embedding-model <provider:model>`), prewarm, and halfvec.');
+    if (sub !== 'enable') throw opError('invalid_params', `Unknown embeddings subcommand '${sub}'.`, 'The subcommands are enable (`gbrain embeddings enable --embedding-model <provider:model>`), prewarm, bits, and halfvec.');
     const result = await enable(parseEnableArgs(rest));
     const next = (result.next_command as string[]).join(' ');
     await writeStdoutFinal(json ? `${JSON.stringify(result, null, 2)}\n`
