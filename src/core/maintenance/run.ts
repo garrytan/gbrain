@@ -498,6 +498,22 @@ async function chunkFtsStep(engine: BrainEngine, remainingMs: number, signal: Ab
 }
 
 /**
+ * The small sign-bit index a large Postgres brain searches first. A run with little time, or one that belongs to a job,
+ * starts the build and leaves it to Postgres; `applies` says that it takes the half-precision index's place.
+ */
+export async function bitsIndexStep(engine: BrainEngine, detach: boolean): Promise<{ applies: boolean; step?: UpkeepStep }> {
+  const base = { name: 'vector_bits', scope: 'global' };
+  try {
+    const { advanceBitsIndexBuild, startBitsIndexBuild, BITS_QUIET_REASONS } = await import('../postgres-engine/vector-bits-build.ts');
+    const result = detach ? await startBitsIndexBuild(engine) : await advanceBitsIndexBuild(engine);
+    const quiet = result.built === false || BITS_QUIET_REASONS.has(result.reason ?? '');
+    return { applies: result.applies, ...(quiet ? {} : { step: { ...base, status: result.status === 'ready' ? 'ok' : result.reason === 'retry_exhausted' ? 'warn' : 'skipped', ...(result.reason ? { reason: result.reason } : {}) } }) };
+  } catch (error) {
+    return { applies: true, step: { ...base, status: 'warn', code: (error as { code?: string } | null)?.code ?? 'vector_bits_build_failed' } };
+  }
+}
+
+/**
  * The search upkeep a brain-wide autopilot pass owes the brain. Free upkeep stands aside while autopilot owns the
  * brain, and no cycle phase embeds saved facts or fills the keyword projection, so autopilot's pass runs both here.
  * `maintenance.auto false` keeps the paid half off: the keyword projection is free and still finishes. A brain too
@@ -724,9 +740,11 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
     const { isPostgresEngineKind } = await import('../vector-index.ts');
     if (finished && isPostgresEngineKind(engine.kind) && !opts.signal?.aborted) {
       try {
+        const bits = await bitsIndexStep(engine, Number.isFinite(deadline));
+        if (bits.step) steps.push(bits.step);
         const { VECTOR_HALFVEC_STATE_KEY } = await import('../search/vector-halfvec-index.ts');
         const hvState = await engine.getConfig(VECTOR_HALFVEC_STATE_KEY);
-        if (hvState !== 'ready' && hvState !== 'opted_out' && hvState !== 'failed_exhausted') {
+        if (!bits.applies && hvState !== 'ready' && hvState !== 'opted_out' && hvState !== 'failed_exhausted') {
           // Never launch a non-incremental CREATE INDEX CONCURRENTLY inside short-budgeted
           // serve idle ticks (e.g. IDLE_UPKEEP_BUDGET_MS = 3s); run in unbudgeted maintenance instead.
           if (Number.isFinite(deadline)) {

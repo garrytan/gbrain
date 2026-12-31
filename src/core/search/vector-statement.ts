@@ -97,6 +97,8 @@ export interface VectorSearchStatementInput {
   filterShare?: number;
   /** Postgres halfvec Stage-1 candidate plan (HALFVEC-289839 / AUTOPLAN-290144). Default undefined (canonical fp32). */
   halfvecStage1?: HalfvecStage1Plan;
+  /** The dimensions of the brain's complete sign-bit index (vector-bits-index.ts); the index walks then order it. */
+  bitsDims?: number;
 }
 
 export interface VectorSearchStatement {
@@ -126,6 +128,8 @@ export interface VectorSearchStatement {
   dateFilterMaterialOff: boolean;
   /** `sql` finds the pages inside the dates first, then scores their chunks, with DATED_SCAN_SETTINGS. */
   datedScan?: boolean;
+  /** The index walks order the sign-bit index and score its nearest rows with the whole vectors. */
+  bitsWalk?: boolean;
   /** True when ANN search walks the Postgres halfvec expression HNSW index directly (Stage-1 halfvec cosine scores ~1e-3). */
   halfvecActive?: boolean;
 }
@@ -280,6 +284,19 @@ export const FILTERED_WALK_MAX_ROWS = 20_000;
 export function hasFilteredWalkShape(opts?: SearchOpts): opts is SearchOpts {
   return !!(opts?.type || opts?.types?.length || opts?.afterDate || opts?.beforeDate) && !opts.where && !opts.language && !opts.symbolKind;
 }
+
+/**
+ * Rows of the sign-bit index the walk takes per window slot, scored with their whole vectors. With a million real
+ * 1,024-dimension embeddings the window then holds as many of the true nearest chunks as a walk of the full index.
+ */
+export const BITS_WALK_OVERFETCH = 8;
+
+/**
+ * How far that walk may read past its window for a filter that drops most rows. pgvector stops at either number, and
+ * its default memory (one `work_mem`) ends a scan before 20,000 rows. For a filter that keeps 4 %, this far finds
+ * 98.7 % of the 20 nearest chunks; the full index, at the limits it can afford, finds 96.8 %.
+ */
+export const BITS_WALK_SETTINGS: Readonly<Record<string, string>> = { 'hnsw.max_scan_tuples': '40000', 'hnsw.scan_mem_multiplier': '8' };
 
 /** Planner statistics for `pages.source_id`; PGLite analyzes `pages` itself (planner-stats.ts), Postgres through autovacuum. */
 export const PAGE_SOURCE_STATS_SQL = `SELECT most_common_vals::text::text[] AS sources, most_common_freqs AS freqs, n_distinct, null_frac,
@@ -567,7 +584,9 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
   // Joined, every chunk inside the dates carried its text and page through the sort, in one process.
   const datedScan = filteredWalk && !!(opts?.afterDate || opts?.beforeDate) && input.filterShare! < FILTERED_WALK_MIN_SHARE
     && input.filterShare! * (input.brainChunks ?? 0) <= SCOPE_SCAN_MAX_CHUNKS;
-  const overfetch = filteredWalk ? Math.ceil(FILTERED_WALK_MAX_ROWS / innerLimit) : indexWalkOverfetch(share);
+  const bitsDims = relaxed && dialect === 'postgres' && resolvedCol.name === 'embedding' && resolvedCol.type === 'vector'
+    && opts?.hnswIterativeScan !== 'off' && input.bitsDims === input.embedding.length ? input.bitsDims : undefined;
+  const overfetch = bitsDims ? BITS_WALK_OVERFETCH : filteredWalk ? Math.ceil(FILTERED_WALK_MAX_ROWS / innerLimit) : indexWalkOverfetch(share);
   const preMigration = modelParam ? `(${modelParam}::text IS NULL AND NOT EXISTS(SELECT 1 FROM config WHERE key='embedding_migration.state'))` : '';
   const hashCurrent = `(cc.embedded_text_hash=md5(cc.chunk_text) OR cc.embedded_text_hash IS NULL)`;
   const guardedGeneration = modelParam ? `AND ((cc.model=${modelParam} AND ${hashCurrent})
@@ -628,10 +647,15 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
 
   // Postgres computes the distance of every row the scan returns, to a vector stored outside the row. Tested inside the
   // scan, the pages the filter drops never get that far; `walk_hits` applies every filter again, with the visibility rules.
-  const annFilters = filteredWalk ? [...chunkFilters, `AND (SELECT true FROM pages p WHERE p.id = cc.page_id
+  // The sign-bit walk tests the visibility rules there too, so each row it scores is one the caller may see.
+  const annFilters = bitsDims ? [...chunkFilters, `AND (SELECT true FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.id = cc.page_id
+            ${pageFilters.join('\n            ')}
+            ${hardExcludeClause}
+            ${visibilityClause})`] : filteredWalk ? [...chunkFilters, `AND (SELECT true FROM pages p WHERE p.id = cc.page_id
             ${pageFilters.join('\n            ')})`] : chunkFilters;
   const walkPageColumns = INDEX_WALK_PAGE_COLUMNS.map(c => `pg.${c}`).join(', ');
-  const indexWalkCandidates = hv && hvDistance
+  const walkOrder = bitsDims ? `(binary_quantize(cc.${col})::bit(${bitsDims})) <~> binary_quantize(${castSql})::bit(${bitsDims})` : `cc.${col} <=> ${castSql}`;
+  const indexWalkCandidates = hv && hvDistance && !bitsDims
     ? buildHalfvecIndexWalkCandidates({ col, hvDistance, modalityFilter, chunkFilters: annFilters, relaxedGeneration, innerLimitParam, overfetch, pageFilters, hardExcludeClause, walkVisibilityClause, candidateColumns, hashCurrent, walkPageColumns })
     : `
       WITH ann AS NOT MATERIALIZED (
@@ -640,7 +664,7 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
         WHERE cc.${col} IS NOT NULL ${modalityFilter}
           ${annFilters.join('\n          ')}
           ${relaxedGeneration}
-        ORDER BY cc.${col} <=> ${castSql}
+        ORDER BY ${walkOrder}
         LIMIT ${innerLimitParam}::int * ${overfetch}
       ),
       walk_hits AS NOT MATERIALIZED (
@@ -750,6 +774,7 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
     dateFilterMaterialOff: dateFilterMaterialOff && !datedScan,
     ...(datedScan ? { datedScan } : {}),
     ...(hv ? { halfvecActive: true } : {}),
+    ...(bitsDims && (walk || filteredWalk) ? { bitsWalk: true } : {}),
     ...(walk ? { indexWalkSql: statement(indexWalkCandidates, true) } : {}),
     ...(filteredWalk ? { filteredWalkSql: statement(indexWalkCandidates, true), filterShare: input.filterShare } : {}),
     ...(scopeScan ? { scopeScanSql: statement(scopeScanCandidates, true) } : {}),

@@ -15,7 +15,7 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import type { PostgresEngine } from '../../../core/postgres-engine.ts';
 import type { ResolvedColumn } from '../../../core/types.ts';
 import type { Check } from '../../doctor.ts';
-import { HALFVEC_CHUNK_INDEX_NAME, hnswIndexExpected, parseHalfvecChunkIndexDef, supportsHalfvec } from '../../../core/vector-index.ts';
+import { BITS_CHUNK_INDEX_NAME, HALFVEC_CHUNK_INDEX_NAME, hnswIndexExpected, parseHalfvecChunkIndexDef, supportsHalfvec } from '../../../core/vector-index.ts';
 import { readPgvectorExtensionVersion } from '../../../core/postgres-engine/session-ddl-connection.ts';
 import { readContentChunksColumnDim } from '../../../core/embedding-dim-check.ts';
 import { loadConfigWithEngine, type GBrainConfig } from '../../../core/config.ts';
@@ -117,10 +117,12 @@ export async function vectorPlanCheck(engine: BrainEngine, opts: VectorPlanOpts 
     const usesColumnHnsw = columnIndexes.some(index => scans.some(scan => scan.endsWith(` using ${index.name}`)));
     const usesHalfvecHnsw = halfvecIndexes.some(index => scans.some(scan => scan.endsWith(` using ${index.name}`)));
     const usesHnsw = usesColumnHnsw || usesHalfvecHnsw;
+    const bits = column.name === 'embedding' ? await bitsIndex(engine, guard.enabled) : null;
     const stale = column.name === 'embedding' ? await staleFraction(engine, embedded) : null;
     const staleNote = stale && stale.fraction > STALE_WARN
       ? ` About ${(stale.fraction * 100).toFixed(1)}% of sampled embedded chunks have stale text; run \`gbrain embed --stale\` to re-embed them.` : '';
     const details = { ...base, embedded_chunks_estimate: embedded, plan_scans: scans, hnsw_indexes: indexes, legacy_guard: guard,
+      ...(bits ? { bits_index: bits.details } : {}),
       ...(halfvec.enabled ? { halfvec_index: halfvec, halfvec_indexes: halfvecIndexes } : {}),
       stale_fraction: stale?.fraction ?? null, stale_sampled_chunks: stale?.sampled ?? null };
 
@@ -130,6 +132,13 @@ export async function vectorPlanCheck(engine: BrainEngine, opts: VectorPlanOpts 
         message: `Vector legacy guard configured via ${via}; active after restarting the owning service (serve, autopilot, workers). `
           + `It restores the pre-#5824 statement, which large brains plan as ${scans.join(', ') || 'a sequential scan'}. `
           + `Legacy guard active; remove after upgrade unless it rolled back a regression, then restart the service. See ${DOCS}.${staleNote}` };
+    }
+    if (bits && scans.some(scan => scan.endsWith(` using ${BITS_CHUNK_INDEX_NAME}`))) {
+      return { name: NAME, status: 'ok', details: { ...details, outcome: 'ok' }, message: `Vector search uses its small sign-bit index (${scans.join(', ')}). ${bits.line}${staleNote}` };
+    }
+    if (bits?.note && usesHnsw) {
+      return { name: NAME, status: bits.warn ? 'warn' : 'ok', details: { ...details, outcome: bits.warn ? 'bits_not_built' : 'ok' },
+        message: `Vector search uses its HNSW index (${scans.join(', ')}) on ${column.name}. ${bits.line}${staleNote}` };
     }
     let halfvecState: string | null = null;
     if (halfvec.enabled && column.name === 'embedding') {
@@ -188,6 +197,18 @@ export async function vectorPlanCheck(engine: BrainEngine, opts: VectorPlanOpts 
     return { name: NAME, status: 'warn', message: `Vector plan could not be inspected: ${error instanceof Error ? error.message : String(error)}. Health is unknown.`,
       details: { health: 'unknown', docs: DOCS } };
   }
+}
+
+/** What doctor says about the sign-bit index: nothing on a brain that has none and needs none. */
+async function bitsIndex(engine: BrainEngine, legacyGuard: boolean): Promise<{ line: string; note: boolean; warn: boolean; details: Record<string, unknown> } | null> {
+  const { advanceBitsIndexBuild, bitsStatusLine, readBitsIndexStatus } = await import('../../../core/postgres-engine/vector-bits-build.ts');
+  const status = await readBitsIndexStatus(engine);
+  if (status.index === 'absent' && !status.enabled) return null;
+  if (status.index === 'ready' || status.index === 'building') return { line: bitsStatusLine(status), note: true, warn: status.index === 'ready' && status.enabled && !legacyGuard, details: { ...status } };
+  const next = await advanceBitsIndexBuild(engine, { dryRun: true });
+  if (next.status === 'would_build') return { line: `${bitsStatusLine(status)} GBrain builds it in the background; to build it now: gbrain embeddings bits build.`, note: true, warn: false, details: { ...status } };
+  if (!next.applies || next.reason === 'below_size_threshold' || next.reason === 'cache_capacity_unknown') return null;
+  return { line: `${bitsStatusLine(status)} It isn't being built (${next.reason}).`, note: true, warn: ['retry_exhausted', 'insufficient_disk', 'disk_unknown'].includes(next.reason ?? ''), details: { ...status, blocked: next.reason } };
 }
 
 /** Embedded rows from planner statistics; a never-analyzed table falls back to a count bounded at the threshold. */

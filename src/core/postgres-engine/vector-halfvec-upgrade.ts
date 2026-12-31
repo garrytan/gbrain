@@ -160,7 +160,7 @@ export async function checkIncompatibleHalfvecMigrationInFlight(
   return null;
 }
 
-async function readHalfvecSettingForEngine(
+export async function readHalfvecSettingForEngine(
   engine: Pick<BrainEngine, 'getConfig'>,
   env?: NodeJS.ProcessEnv,
   publishedEngineKey?: object,
