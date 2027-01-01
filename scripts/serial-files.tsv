@@ -5,6 +5,7 @@ path	class	reason
 test/cloud-session-push.serial.test.ts	R1	R1: mutates HOME, GBRAIN_HOME, PATH and the cloud sandbox signals for the real hooks, bootstrap attach and the CLI push child
 test/fts-language-stamp.serial.test.ts	global-state	global-state: the search language is process-wide state (resetFtsLanguageCache); a real gbrain CLI child opens one on-disk PGLite brain in a temp GBRAIN_HOME
 test/git-gap-path-history-8693.serial.test.ts	global-state	global-state: spyOn hardenedGitStream export to count the bytes a real Git history walk streams; restored in finally
+test/post-upgrade-stored-files-13751.serial.test.ts	R2	R2: mock.module(dynamic specifier) replaces modules for every file in the process
 test/query-expansion-deadline.serial.test.ts	global-state	global-state: configureGateway/resetGateway and the generateObject/generateText transport overrides are process-wide
 test/unmanaged-push-every-site-gst2456.serial.test.ts	R1	R1: mutates HOME, GBRAIN_HOME, PATH and GBRAIN_GIT_ALLOW_FILE_TRANSPORT for real commit-push, hook, helper and sources pushes to local bare remotes
 test/unmanaged-push-history-scan-8902.serial.test.ts	R1	R1: mutates HOME, GBRAIN_HOME and GBRAIN_GIT_ALLOW_FILE_TRANSPORT for real policy, scaffolding, sources push and bootstrap pushes to local bare remotes
