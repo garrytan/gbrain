@@ -1,6 +1,6 @@
 /**
  * #13521: commands that rewrite a note in place emptied the file first, so a full disk left it cut short. Each of them now
- * writes the whole new text beside the note and swaps it in. Seams: none; the real CLI under a real limit on the size of a
+ * writes the whole new text beside the note first. Seams: none; the real CLI under a real limit on the size of a
  * file it can write, which fails a write as a full disk does.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
@@ -35,7 +35,9 @@ describe('a command that rewrites a note', () => {
     expect(`${full.stdout}${full.stderr}`).toContain('EFBIG');
     expect(readFileSync(file, 'utf8') === note).toBe(true);
     expect(readdirSync(join(dir, 'notes'))).toEqual(['ann.md']);
+    const was = statSync(file);
     run('');
+    if (name === 'lint --fix') expect([statSync(file).ino, statSync(file).birthtimeMs]).toEqual([was.ino, was.birthtimeMs]); // an undated note is dated by its file
     expect(readFileSync(file, 'utf8') === note).toBe(false);
     expect(readFileSync(file, 'utf8').endsWith(note.slice(-1_000))).toBe(true);
   }, 120_000);
@@ -58,7 +60,7 @@ describe('rewriteFileSync', () => {
     writeFileSync(file, 'Old.\n'); linkSync(file, other);
     rewriteFileSync(file, 'New.\n');
     expect(readFileSync(other, 'utf8')).toBe('New.\n');
-    rmSync(other); chmodSync(dir, 0o555); // as root the folder takes a new file, and the note is swapped as usual
+    rmSync(other); chmodSync(dir, 0o555);
     rewriteFileSync(file, 'Newer.\n');
     chmodSync(dir, 0o755);
     expect(readFileSync(file, 'utf8')).toBe('Newer.\n');
@@ -74,13 +76,14 @@ test('a decision that cannot write its second note takes the first one back', as
   if (process.getuid?.() === 0) return;
   const dir = mkdtempSync(join(root, 'decision-')), git = (...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args]);
   git('init', '-q', '-b', 'main');
-  writeFileSync(join(dir, 'ann.md'), 'Ann.\n'); writeFileSync(join(dir, 'ben.md'), 'Ben.\n');
+  writeFileSync(join(dir, 'ann.md'), 'Ann.\n'); mkdirSync(join(dir, 'locked')); writeFileSync(join(dir, 'locked', 'ben.md'), 'Ben.\n');
   git('add', '.'); git('commit', '-qm', 'notes');
-  chmodSync(join(dir, 'ben.md'), 0o444);
-  await expect(commitBrainFiles(dir, [{ path: 'new.md', text: 'New.\n', create: true }, { path: 'ann.md', text: 'Changed.\n' }, { path: 'ben.md', text: 'Changed.\n' }], 'merge')).rejects.toThrow('EACCES');
-  expect(readdirSync(dir).filter(name => name !== '.git').sort()).toEqual(['ann.md', 'ben.md']);
-  expect([readFileSync(join(dir, 'ann.md'), 'utf8'), readFileSync(join(dir, 'ben.md'), 'utf8')]).toEqual(['Ann.\n', 'Ben.\n']);
-  await expect(commitBrainFiles(dir, [{ path: 'new.md', text: 'New.\n', create: true }, { path: 'ann.md', text: null }, { path: 'ben.md', text: 'Changed.\n' }], 'undo')).rejects.toThrow('EACCES');
-  expect(readdirSync(dir).filter(name => name !== '.git').sort()).toEqual(['ann.md', 'ben.md']);
+  chmodSync(join(dir, 'locked'), 0o555);
+  await expect(commitBrainFiles(dir, [{ path: 'new.md', text: 'New.\n', create: true }, { path: 'ann.md', text: 'Changed.\n' }, { path: 'locked/ben.md', text: 'Changed.\n' }], 'merge')).rejects.toThrow('EACCES');
+  expect(readdirSync(dir).filter(name => name !== '.git').sort()).toEqual(['ann.md', 'locked']);
+  expect([readFileSync(join(dir, 'ann.md'), 'utf8'), readFileSync(join(dir, 'locked', 'ben.md'), 'utf8')]).toEqual(['Ann.\n', 'Ben.\n']);
+  await expect(commitBrainFiles(dir, [{ path: 'new.md', text: 'New.\n', create: true }, { path: 'ann.md', text: null }, { path: 'locked/ben.md', text: 'Changed.\n' }], 'undo')).rejects.toThrow('EACCES');
+  expect(readdirSync(dir).filter(name => name !== '.git').sort()).toEqual(['ann.md', 'locked']);
   expect(readFileSync(join(dir, 'ann.md'), 'utf8')).toBe('Ann.\n');
+  chmodSync(join(dir, 'locked'), 0o755);
 });

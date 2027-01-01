@@ -20,13 +20,14 @@
  */
 
 import {
+  chmodSync,
   closeSync,
   constants,
   existsSync,
   fchmodSync,
-  fchownSync,
-  fsyncSync,
   fstatSync,
+  fsyncSync,
+  ftruncateSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -35,6 +36,7 @@ import {
   readSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -69,6 +71,8 @@ export interface AtomicWriteOpts {
    * else 0644 & ~umask.
    */
   mode?: number;
+  /** Puts the finished staging file at the target instead of a plain rename (replace-file.ts keeps what stood there). */
+  publish?: (stagingPath: string, filePath: string) => void;
 }
 
 function createPrivateDir(dir: string): void {
@@ -132,10 +136,6 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
   assertManagedFilesystemWrite(filePath);
   assertNotLossyRewrite(filePath, content);
   if (opts?.stagingPath) validateAtomicStagingPath(filePath, opts.stagingPath);
-  replaceFile(filePath, content, opts);
-}
-
-function replaceFile(filePath: string, content: string | Uint8Array, opts?: AtomicWriteOpts & { owner?: { uid: number; gid: number } }): void {
   const tmpPath = opts?.stagingPath ?? atomicStagingPath(filePath);
   const buf = typeof content === 'string' ? Buffer.from(content, 'utf-8') : Buffer.from(content);
   let created: ReturnType<typeof fstatSync> | undefined;
@@ -147,16 +147,16 @@ function replaceFile(filePath: string, content: string | Uint8Array, opts?: Atom
   let mode: number | null = null;
   try {
     if (existsSync(filePath)) mode = statSync(filePath).mode & 0o7777;
-  } catch { // silent-read-ok: stat raced a delete — fall through with default mode
+  } catch {
+    /* stat raced a delete — fall through with default mode */
   }
 
   const finalMode = opts?.mode ?? mode;
   try {
     const fd = openSync(tmpPath, 'wx', finalMode ?? 0o644);
     try {
-      created = fstatSync(fd);
-      if (opts?.owner && (created.uid !== opts.owner.uid || created.gid !== opts.owner.gid)) fchownSync(fd, opts.owner.uid, opts.owner.gid);
       if (finalMode !== null) fchmodSync(fd, finalMode);
+      created = fstatSync(fd);
       // Loop until every byte lands: writeSync may legally return a short
       // count under disk pressure/quotas, and a silent short write that
       // truncates AFTER valid frontmatter would pass a frontmatter-only
@@ -175,7 +175,7 @@ function replaceFile(filePath: string, content: string | Uint8Array, opts?: Atom
     if (opts?.verify) {
       opts.verify(readFileSync(tmpPath, 'utf-8'));
     }
-    renameSync(tmpPath, filePath);
+    (opts?.publish ?? renameSync)(tmpPath, filePath);
     // Durability of the RENAME itself: fsync the parent directory so a power
     // loss can't silently drop the new directory entry (the target is never
     // corrupt either way — this closes the write-vanished window). Journaled
@@ -191,30 +191,42 @@ function replaceFile(filePath: string, content: string | Uint8Array, opts?: Atom
         const attempted = readFileSync(tmpPath);
         if (attempted.equals(buf.subarray(0, attempted.length))) unlinkSync(tmpPath);
       }
-    } catch { // silent-read-ok: best-effort cleanup; the write's own error is rethrown below
+    } catch {
+      /* best-effort cleanup */
     }
     throw err;
   }
 }
 
 /**
- * Replace the text of a file that exists, all of it or nothing: a full disk or a kill leaves the old text (#13521). For the
- * caller it is a write in place: a symlink stays and the file it names changes, the owner and mode stay, and a file this
- * process may not write is refused. Where a new file can't take its place (another hard link, a folder this process may not
- * write in, an owner or mode it may not set), it is written in place. A file that isn't there is created.
+ * Replace the text of a file in place, without leaving it cut short (#13521). A whole copy of the new text is on the disk
+ * beside it first, so a full disk shows there and the old text stays; when the file itself can't take the text after all,
+ * the copy becomes the file. In place, because the file's age dates a page without a date of its own, and a new file would
+ * also lose its tags, its owner and its other names. Where the folder takes no copy, it is written without one.
  */
 export function rewriteFileSync(path: string, content: string | Uint8Array): void {
   if (!existsSync(path)) return writeFileSync(path, content);
-  const file = realpathSync(path);
-  closeSync(openSync(file, constants.O_WRONLY));
-  assertNotLossyRewrite(file, content);
-  const was = statSync(file);
-  if (was.nlink <= 1) {
-    try { return replaceFile(file, content, { owner: was }); } catch (err) {
-      if (!['EACCES', 'EROFS', 'EINVAL'].includes((err as NodeJS.ErrnoException).code ?? '') && !isHardlinkUnsupportedCode((err as NodeJS.ErrnoException).code)) throw err;
+  const file = realpathSync(path), bytes = typeof content === 'string' ? Buffer.from(content) : Buffer.from(content), fd = openSync(file, constants.O_WRONLY);
+  try {
+    assertNotLossyRewrite(file, content);
+    const copy = atomicStagingPath(file);
+    let copied = true;
+    try { writeFileSync(copy, bytes, { flag: 'wx', mode: 0o600, flush: true }); } catch (error) {
+      if (!['EACCES', 'EPERM', 'EROFS'].includes((error as NodeJS.ErrnoException).code ?? '')) { rmSync(copy, { force: true }); throw error; }
+      copied = false;
     }
-  }
-  writeFileSync(file, content);
+    try {
+      // The new text goes over the old one, which is cut to the new length last; a kill in between leaves the copy.
+      for (let at = 0; at < bytes.length;) at += writeSync(fd, bytes, at, bytes.length - at, at);
+      ftruncateSync(fd, bytes.length);
+      fsyncSync(fd);
+    } catch (error) {
+      if (!copied) throw error;
+      chmodSync(copy, fstatSync(fd).mode & 0o7777);
+      return renameSync(copy, file);
+    }
+    if (copied) rmSync(copy, { force: true });
+  } finally { closeSync(fd); }
 }
 
 export function isHardlinkUnsupportedCode(code: string | undefined): boolean {

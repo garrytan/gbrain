@@ -6,7 +6,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -238,13 +238,8 @@ describe('an update that stopped part-way', () => {
   }, 60_000);
 });
 
-/** What an older gbrain or a plain `git pull` left: incoming files written under the old HEAD, and no note about it. */
-function leaveHalfDone(): void {
-  git(reader, 'fetch', '-q', 'origin');
-  put(reader, 'a.md', incoming['a.md']); put(reader, 'gone.md', null);
-  put(reader, 'long.md', incoming['long.md'].slice(0, 5_000));
-  put(reader, 'new/today.md', incoming['new/today.md'].slice(0, 5_000));
-}
+/** gbrain's note of a move that was killed, with none of the incoming files the person's own. */
+const noteOfKilled = (root = reader, to = tip) => writeFileSync(join(root, '.git', 'gbrain-unfinished-move.json'), JSON.stringify({ from: git(root, 'rev-parse', 'HEAD'), to, own: [] }));
 
 describe('incoming files that are staged already', () => {
   const ways = { sync: () => sync(), shared: () => allowed(() => pullShared(reader)).then(pulled => pulled.status as string) };
@@ -272,6 +267,52 @@ describe('incoming files that are staged already', () => {
     }, 60_000);
   }
 
+  for (const how of ['sync', 'shared'] as const) {
+    test(`a staged note stays while Git cannot say what changed, ${how}`, async () => {
+      git(reader, 'fetch', '-q'); git(reader, 'checkout', 'origin/main', '--', 'new/today.md');
+      store('cat'); git(reader, 'config', 'filter.store.clean', 'false');
+      utimesSync(at('z.bin'), 1, 1);
+      noteOfKilled();
+      expect(pullInChild(how).stderr).toContain("can't say");
+      expect(read('new/today.md')).toBe(incoming['new/today.md']);
+      store('cat'); git(reader, 'status');
+      expect(pullInChild(how).status).toBe(0);
+      expectWhole();
+    });
+
+    test(`a new note named with git add -N stays, ${how}`, async () => {
+      put(reader, 'new/today.md', incoming['new/today.md']); git(reader, 'add', '-N', 'new/today.md');
+      git(reader, 'fetch', '-q'); noteOfKilled();
+      pullInChild(how);
+      expect(read('new/today.md')).toBe(incoming['new/today.md']);
+    });
+
+    test(`a missing file that the next update does not write is not forgotten, ${how}`, async () => {
+      store('false');
+      expect(pullInChild(how).status).not.toBe(0);
+      expect(read('z.bin')).toBe(null);
+      put(writer, 'z.bin', files['z.bin']); git(writer, 'commit', '-qam', 'z.bin as before'); git(writer, 'push', '-q', 'origin', 'main');
+      const next = pullInChild(how);
+      expect([next.status === 0, next.stderr.includes('z.bin')]).toEqual([false, true]);
+      store('cat');
+      expect(pullInChild(how).status).toBe(0);
+      expect([head(), contents({ ...incoming, 'z.bin': null }), status()]).toEqual([git(writer, 'rev-parse', 'HEAD'), { ...incoming, 'z.bin': files['z.bin'] }, '']);
+    });
+  }
+
+  test('while Git cannot say what a killed update left, a commit is refused, and later nothing was forgotten', async () => {
+    git(reader, 'fetch', '-q');
+    noteOfKilled();
+    writeFileSync(at('long.md'), incoming['long.md'].slice(0, 5_000));
+    store('cat'); git(reader, 'config', 'filter.store.clean', 'false'); utimesSync(at('z.bin'), 1, 1);
+    writeFileSync(at('a.md'), 'Edited.\n');
+    expect(commitInChild('long.md')).toContain("can't say");
+    expect(git(reader, 'log', '--format=%s', '-1')).toBe('one');
+    store('cat');
+    expect(commitInChild('a.md')).toContain('put it back');
+    expect([read('long.md'), read('a.md')]).toEqual([files['long.md'], 'Edited.\n']);
+  });
+
   test('the scheduled pull that waits for a staged note takes nothing away', async () => {
     git(reader, 'fetch', '-q'); git(reader, 'checkout', '-q', 'origin/main', '--', 'new/today.md');
     await allowed(() => pullShared(reader, { requireClean: true }));
@@ -279,43 +320,30 @@ describe('incoming files that are staged already', () => {
   }, 60_000);
 });
 
-describe('a checkout an older version left half-updated', () => {
-  test('gbrain sync gets past it', async () => {
-    leaveHalfDone();
-    expect(await sync()).toBe('pulled');
+describe("the person's own copies of incoming files", () => {
+  const own = { 'a.md': incoming['a.md'], 'new/today.md': incoming['new/today.md'], 'long.md': incoming['long.md'].slice(0, 5_000), 'gone.md': null };
+  const mine = () => { for (const [path, text] of Object.entries(own)) put(reader, path, text); };
+
+  for (const how of ['sync', 'shared'] as const) test(`stay when the download fails, ${how}`, async () => {
+    store('false'); mine();
+    expect(pullInChild(how).status).not.toBe(0);
+    expect(contents(own)).toEqual(own);
+  }, 60_000);
+
+  for (const how of ['sync', 'shared'] as const) test(`a new note that is the incoming one stays when the download fails, and the next pull completes, ${how}`, async () => {
+    store('false'); put(reader, 'new/today.md', own['new/today.md']);
+    pullInChild(how);
+    expect(read('new/today.md')).toBe(own['new/today.md']);
+    store('cat');
+    expect(pullInChild(how).status).toBe(0);
     expectWhole();
   }, 60_000);
 
-  test('the scheduled pull does not take it for an edit in progress', async () => {
-    leaveHalfDone();
-    expect((await allowed(() => pullShared(reader, { requireClean: true }))).status).toBe('advanced');
-    expectWhole();
-  }, 60_000);
-
-  test('with an edit in progress the scheduled pull still waits and touches nothing', async () => {
-    leaveHalfDone();
-    put(reader, 'other.md', 'In progress.\n');
-    const before = contents(incoming);
+  test('stay when the scheduled pull finds no network', async () => {
+    git(reader, 'fetch', '-q'); mine();
+    git(reader, 'remote', 'set-url', 'origin', join(dir, 'away.git'));
     expect((await allowed(() => pullShared(reader, { requireClean: true }))).status).toBe('skipped_dirty');
-    expect(contents(incoming)).toEqual(before);
-  }, 60_000);
-
-  test('an incoming note the person edited stops the pull, and no file is touched', async () => {
-    leaveHalfDone();
-    put(reader, 'long.md', `${LONG}My own line.\n`);
-    const before = contents(incoming);
-    expect(await sync()).not.toBe('pulled');
-    expect(contents(incoming)).toEqual(before);
-  }, 60_000);
-
-  test('a note the person shortened is theirs', async () => {
-    git(writer, 'rm', '-q', '--cached', 'long.md');
-    put(writer, 'long.md', `${LONG}One more line.\n`);
-    git(writer, 'add', 'long.md'); git(writer, 'commit', '-qm', 'three'); git(writer, 'push', '-q', 'origin', 'main');
-    const shorter = LONG.slice(0, 5_000);
-    put(reader, 'long.md', shorter);
-    expect(await sync()).not.toBe('pulled');
-    expect(read('long.md')).toBe(shorter);
+    expect(contents(own)).toEqual(own);
   }, 60_000);
 });
 
@@ -430,6 +458,7 @@ for (const [name, open] of engines) describe(`a managed checkout on ${name}`, ()
   test('sources refresh gets past the files of a refresh that was killed', () => withRefreshFixture(engine, async f => {
     f.push('alpha/one.md', page('Alpha one', 'The upstream side.'));
     const target = f.push('alpha/two.md', page('Alpha two', 'A new note.'));
+    git(f.root, 'fetch', '-q'); noteOfKilled(f.root, target);
     writeFileSync(join(f.root, 'alpha/one.md'), page('Alpha one', 'The upstream side.'));
     writeFileSync(join(f.root, 'alpha/two.md'), page('Alpha two', 'A new note.').slice(0, 30));
     expect((await refreshWorktree(f.engine, f.alpha)).status).toBe('completed');
@@ -439,10 +468,11 @@ for (const [name, open] of engines) describe(`a managed checkout on ${name}`, ()
 
   test('sources refresh still refuses a page edited here', () => withRefreshFixture(engine, async f => {
     f.push('alpha/one.md', page('Alpha one', 'The upstream side.'));
-    const mine = page('Alpha one', 'My own wording.');
-    writeFileSync(join(f.root, 'alpha/one.md'), mine);
-    const refused = await refreshWorktree(f.engine, f.alpha).catch(error => error);
-    expect(refused.code).toBe('refresh_dirty');
-    expect(readFileSync(join(f.root, 'alpha/one.md'), 'utf8')).toBe(mine);
+    for (const mine of [page('Alpha one', 'My own wording.'), page('Alpha one', 'The upstream side.')]) {
+      writeFileSync(join(f.root, 'alpha/one.md'), mine);
+      const refused = await refreshWorktree(f.engine, f.alpha).catch(error => error);
+      expect(refused.code).toBe('refresh_dirty');
+      expect(readFileSync(join(f.root, 'alpha/one.md'), 'utf8')).toBe(mine);
+    }
   }), 120_000);
 });

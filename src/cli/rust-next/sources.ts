@@ -7,6 +7,7 @@ import { getCliOptions } from '../../core/cli-options.ts';
 import type { GBrainConfig } from '../../core/config.ts';
 import { gitChildEnv } from '../../core/git-env.ts';
 import { cloneRepo, parseRemoteUrl } from '../../core/git-remote.ts';
+import { keptFilesNotice, keptOrNone, sweepKeptFilesOfRustNext } from '../../core/kept-files.ts';
 import { opError } from '../../core/ops/contract.ts';
 import { parseGoogleSourceConfig } from '../../core/google/source-config.ts';
 import { configThere, googleSettings, lacksHere, notAddedYet, refusedHere } from '../../core/rust-next/google-settings.ts';
@@ -290,6 +291,7 @@ export async function runRustNextSync(gbrain: GBrainConfig, args: string[]): Pro
   const places = (await all(config)).filter(s => !source || s.id === source);
   const google = new Map<string, Awaited<ReturnType<typeof syncGoogle>>>();
   for (const s of googleSources(config.dir, places)) google.set(s.id, await syncGoogle(gbrain, config, s.id, s.path, flags.has('--full')));
+  await sweepKeptFilesOfRustNext((await all(config)).map(s => s.path));
   const synced = (await ask(config, { op: 'sync', ...(source ? { source } : {}), pull: !flags.has('--no-pull') })).synced as Synced[];
   if (!flags.has('--no-embed') && !flags.has('--no-auto-embed')) embedLater(gbrain);
   const paths = new Map((await all(config)).map(s => [s.id, s.path]));
@@ -317,6 +319,8 @@ export async function runRustNextSync(gbrain: GBrainConfig, args: string[]): Pro
     if (s.uncommitted_pages) note(`  not committed, so not read: ${plural(s.uncommitted_pages, 'page')}`);
   }
   for (const { id, says } of await notAddedHere(gbrain, config, places)) note(`${id}: ${says}`);
+  const late = keptFilesNotice(keptOrNone(), false);
+  if (late) note(`${late.why} gbrain doctor names the place and what to do.`);
   if (out.length === 0) note('No source to take in. Add one: gbrain sources add <id> --path <folder>.');
   // A remote that can't be read counts too, as on the other engines: what is new there isn't here.
   if (wrong.length > 0) setCliExitVerdict(1);

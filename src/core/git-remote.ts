@@ -23,8 +23,9 @@ import { execFileBounded } from './bounded-child-exec.ts';
 import { gitChildEnv } from './git-env.ts';
 import { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, GIT_ENV, GIT_ENV_AUTH, durableSsrfFlags } from './git-transport.ts';
 export { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, buildGitEnv, GIT_ENV, GIT_ENV_AUTH, durableSsrfFlags } from './git-transport.ts';
+import { inTurns } from './replace-file.ts';
 import { pullShared, acquireCommitLockAsync } from './git/commit-push.ts';
-import { adoptSameContent, blockedFiles, blockedNextStep, blockedReason, FAST_FORWARD, sparseRefusal, type BlockedFiles } from './git/fast-forward.ts';
+import { adoptSameContent, blockedFiles, blockedNextStep, blockedReason, FAST_FORWARD, holdMovedPages, sparseRefusal, type BlockedFiles } from './git/fast-forward.ts';
 import { clearUnfinished, hasUnfinishedMove, startMove, type Unfinished } from './git/unfinished-move.ts';
 
 export type RemoteUrlErrorCode =
@@ -238,6 +239,7 @@ export async function pullRepo(repoPath: string, opts: { timeoutMs?: number; sig
     const settle = kept ? null : startMove(repoPath, '@{upstream}');
     let merge = { error: new Error('git pull refused') as Error | null, stdout: '', stderr: kept ?? '' };
     let unfinished: Unfinished | null = null;
+    const done = kept ? null : await inTurns(holdMovedPages(repoPath, '@{upstream}'));
     if (!kept) try {
       merge = await move();
       const undo = merge.error && !opts.signal?.aborted ? adoptSameContent(repoPath, merge.stderr, '@{upstream}') : null;
@@ -245,7 +247,7 @@ export async function pullRepo(repoPath: string, opts: { timeoutMs?: number; sig
         merge = await move();
         if (merge.error) undo();
       }
-    } finally { unfinished = settle?.() ?? null; }
+    } finally { try { unfinished = settle?.() ?? null; } finally { if (done) await inTurns(done()); } }
     if (merge.error) {
       const blocked = blockedFiles(repoPath, merge.stderr, '@{upstream}');
       if (!blocked) fail([merge.stderr.trim() || merge.error.message, unfinished?.message].filter(Boolean).join('. '), merge.error);
@@ -260,7 +262,7 @@ export async function pullRepo(repoPath: string, opts: { timeoutMs?: number; sig
 export async function putBackUnfinished(root: string, reads: (path: string) => boolean, signal?: AbortSignal): Promise<void> {
   if (!hasUnfinishedMove(root)) return;
   const lock = await acquireCommitLockAsync(root, undefined, signal);
-  try { clearUnfinished(root, undefined, reads); } finally { await lock.release(); }
+  try { clearUnfinished(root, reads); } finally { await lock.release(); }
 }
 
 /**

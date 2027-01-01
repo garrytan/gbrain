@@ -5,6 +5,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import type { OperationContext } from '../core/ops/contract.ts';
 import type { ProfileBlock, ProfileFact } from '../core/profile/read.ts';
+import { otherPagesText } from '../core/profile/read.ts';
 
 interface Flags { json: boolean; budget?: number }
 
@@ -55,6 +56,7 @@ export function renderProfile(block: ProfileBlock): string {
   if (out.length === 1) out.push('', 'No profile facts yet. Save one with: gbrain remember "<fact>" --facet diet --provenance "<where, with the date>"');
   if (block.withheld) out.push('', `${block.withheld} more left out by --budget-tokens, or private and not readable by this credential.`);
   if (block.partial) out.push('', 'This profile may be incomplete: some of it could not be read (too many facts on your page, or a failed read).');
+  if (block.other_pages) out.push('', otherPagesText(block.other_pages));
   return out.join('\n');
 }
 

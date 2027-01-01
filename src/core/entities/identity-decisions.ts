@@ -28,9 +28,10 @@ import { DEFAULT_SOURCE_ID } from '../sync-failure-ledger.ts';
 import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { sha256 } from '../persistence/digest.ts';
+import { replaceFile, writePageFileDirect } from '../replace-file.ts';
 import { dump, JSON_SCHEMA } from 'js-yaml';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
-import { rewriteFileSync } from '../atomic-write.ts';
 import type { BrainEngine } from '../engine.ts';
 import { decisionOrder } from '../engine-sql/identity-decisions.ts';
 import type { ApplyIdentityDecisionsResult, IdentityDecision, IdentityDecisionsRead, IdentityMemberRef, IdentityRename, IdentityVerdict, PendingIdentityMember } from '../engine-sql/identity-decisions.ts';
@@ -262,7 +263,8 @@ export async function applyIdentityProjection(engine: BrainEngine, plan: Identit
 
 export interface DecisionCommitReceipt { outcome: string; commit: string | null; paths: string[]; note?: string }
 
-export interface BrainFile { path: string; text: string | null; create?: true }
+/** `read`: what the caller read in the file and made `text` from. */
+export interface BrainFile { path: string; text: string | null; create?: true; read?: string }
 
 /**
  * Writes files (text) and removes others (null) under the checkout's commit lock and commits them through the door; a
@@ -297,10 +299,11 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
         for (const f of files) {
           const abs = join(root, f.path);
           before.set(abs, existsSync(abs) ? readFileSync(abs) : null);
-          if (f.text === null) { rmSync(abs, { force: true }); continue; }
-          if (before.get(abs) !== null && !f.create) { rewriteFileSync(abs, f.text); continue; }
-          try { writeFileSync(abs, f.text, { flag: 'wx' }); } catch (e) {
-            if ((e as NodeJS.ErrnoException).code === 'EEXIST') before.delete(abs); // another program's file, not ours to take back
+          const read = f.read ?? before.get(abs)!, seen = read === null ? null : sha256(read);
+          if (!f.create) { if (f.text === null) replaceFile(abs, null, seen); else writePageFileDirect(abs, f.text, seen); continue; }
+          try { writeFileSync(abs, f.text!, { flag: 'wx' }); } catch (e) {
+            before.delete(abs); // nothing to take back: another program's file, or the cut-off start of this one
+            if ((e as NodeJS.ErrnoException).code !== 'EEXIST') rmSync(abs, { force: true });
             throw e;
           }
         }
@@ -314,8 +317,11 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
           || e.code === 'publish_secret_found' || e.code === 'publish_scan_unreadable' || e.code === 'git_hook_refused' || e.code === 'upstream_rewritten')) {
           return { outcome: 'committed_not_pushed', commit: null, paths: files.map(f => f.path), note: `Committed locally; nothing was pushed. ${e.code}: ${e.message}` };
         }
-        if (!landed) for (const [abs, was] of before) {
-          try { if (was === null) rmSync(abs, { force: true }); else rewriteFileSync(abs, was); } catch { /* silent-read-ok: the others are still taken back, and the first failure is the one to report */ }
+        if (!landed) for (const { path, text: wrote } of files) {
+          const abs = join(root, path), seen = wrote === null ? null : sha256(wrote);
+          if (!before.has(abs)) continue;
+          const text = before.get(abs)!;
+          try { if (text === null) replaceFile(abs, null, seen); else writePageFileDirect(abs, text, seen); } catch { /* silent-read-ok: the others are still taken back, and the first failure is the one to report */ }
         }
         throw e;
       }

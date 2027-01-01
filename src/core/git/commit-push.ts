@@ -1650,7 +1650,7 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
   // Files that an update which stopped part-way left behind are no edits in progress.
   const edits = () => {
     if (!git(root, ['status', '--porcelain']).stdout.trim()) return false;
-    const left = new Set(undoUnfinishedMove(root, ctx.trackingRef, { alone: true }).map(path => ` D ${path}`));
+    const left = new Set(undoUnfinishedMove(root).map(path => ` D ${path}`));
     return git(root, ['status', '--porcelain', '-z', '--no-renames']).stdout.split('\0').some(entry => entry && !left.has(entry));
   };
   if (opts.requireClean && git(root, ['status', '--porcelain']).stdout.trim()) {

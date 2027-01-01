@@ -4,8 +4,10 @@
  * refuse instead, as it does for any other local file. A git that does not know the option refuses too.
  */
 import { lstatSync, readlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
+import { sha256 } from '../persistence/digest.ts';
+import { atOnce, holdFiles } from '../replace-file.ts';
 import { git, type GitRun } from './git-run.ts';
 import { withIndexRetry } from './index-restore.ts';
 import { startMove, type Unfinished } from './unfinished-move.ts';
@@ -110,25 +112,40 @@ export function sparseRefusal(root: string, target: string): string | null {
   return local.length ? `These local files would be overwritten:\n${local.map(p => `\t${p}\n`).join('')}` : null;
 }
 
+/** Before a move to `target`: keeps the pages it replaces or removes until nobody writes into them any more (replace-file.ts). Run the result after the move. */
+export function* holdMovedPages(root: string, target: string): Generator<void, () => Generator<void, void>> {
+  const changed = git(root, ['diff', '--name-only', '--diff-filter=MDT', '-z', '--no-renames', 'HEAD', target]).stdout.split('\0').filter(path => /\.mdx?$/i.test(path));
+  if (!changed.length) return function* () {};
+  const top = topOf(root), commit = git(root, ['rev-parse', `${target}^{commit}`]).stdout.trim();
+  const done = yield* holdFiles(changed.map(path => join(top, path)));
+  return () => done(path => {
+    const written = git(top, ['cat-file', '--filters', `${commit}:${relative(top, path).split(sep).join('/')}`]);
+    return written.code === 0 ? sha256(written.stdout) : null;
+  });
+}
+
 /**
  * Run a move to `target`; when only files with the incoming content block it, run it once more over them. A move that
- * stops part-way leaves the checkout as it was, and `unfinished` says so.
+ * stops part-way leaves the checkout as it was, and `unfinished` says so. `holdsPages` false: a checkout of gbrain itself,
+ * not of a brain.
  */
-export function moveKeepingLocalFiles(root: string, target: string, move: () => GitRun): GitRun & { unfinished?: Unfinished } {
+export function moveKeepingLocalFiles(root: string, target: string, move: () => GitRun, holdsPages = true): GitRun & { unfinished?: Unfinished } {
   const kept = sparseRefusal(root, target);
   if (kept) return { code: 1, stdout: '', stderr: kept };
   const settle = startMove(root, target);
+  const done = holdsPages ? atOnce(holdMovedPages(root, target)) : null;
   let moved: GitRun | undefined;
   let unfinished: Unfinished | null = null;
-  try {
-    moved = move();
-    const undo = moved.code === 0 ? null : adoptSameContent(root, moved.stderr, target);
-    if (undo) {
-      moved = move();
-      if (moved.code !== 0) undo();
-    }
-  } finally { unfinished = settle(); }
+  try { moved = moveOver(root, target, move); } finally { try { unfinished = settle(); } finally { if (done) atOnce(done()); } }
   return unfinished ? { ...moved, unfinished } : moved;
+}
+function moveOver(root: string, target: string, move: () => GitRun): GitRun {
+  const first = move();
+  const undo = first.code === 0 ? null : adoptSameContent(root, first.stderr, target);
+  if (!undo) return first;
+  const second = move();
+  if (second.code !== 0) undo();
+  return second;
 }
 
 /** What stands on this machine where `path` would be written: the path itself, or a file or link in place of one of its folders. */

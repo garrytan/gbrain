@@ -4,6 +4,7 @@
  */
 import type { OperationContext, OperationError } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
+import type { OwnerIdentity } from '../identity/owner.ts';
 import { unquoteFactText } from '../search/transcript-quote.ts';
 import { sqlEngineKind } from '../sql-engine-kind.ts';
 import { canonicalFacet, facetKind, isProfileMetricLabel, PRIVATE_BY_DEFAULT_FACETS, PROFILE_FACETS, PROFILE_METRIC_PREFIX } from './facets.ts';
@@ -55,6 +56,51 @@ export interface ProfileSelf {
    * the owner identity changed (an owner named, a person page matched) stays in the profile.
    */
   homes?: string[];
+  /**
+   * The owner's other person pages with the owner's email, each in its own source (#14110): a second one can move the owner page
+   * elsewhere, and what was saved on the first stays in the profile. Such a page can be in a folder that others write to, so
+   * only facts with a facet count there that `remember` or the owner saved (`own_facet`): remember files a facet on the
+   * caller's own profile alone. Pages in a guest source and other members' own pages are left out.
+   */
+  pages?: Array<{ slug: string; source_id: string }>;
+  /** Pages with the owner's email that names tell apart from the owner: a child's, or the owner's own under another name. A read names those that hold profile facts. */
+  otherPages?: Array<{ slug: string; source_id: string }>;
+}
+
+/**
+ * Of the pages with the owner's email, those of the owner. A family address is on a child's page too, and the child's allergy
+ * is not the owner's. So a page counts only when its title or an alias is also the name of the owner page, the owner's member
+ * id or display name, or a name of another page that counts; `alice`, `Alice Example` and `Example, Dr. Alice` are one name,
+ * `Tommy Example` is another. With none of these to go by, the pages count when all of them share one name.
+ */
+async function pagesNamedAsOwner(engine: OperationContext['engine'], id: OwnerIdentity): Promise<OwnerIdentity['pages']> {
+  if (!id.pages.length) return [];
+  const [{ normalizeAlias, normalizeAliasList }, { titleName }, { getMember }] = await Promise.all([
+    import('../search/alias-normalize.ts'), import('../mentions/aliases.ts'), import('../access/members.ts')]);
+  const words = (name: string | null | undefined) => normalizeAlias(name ?? '').split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+  // One word is a first name; more words are the same name in any order. Some scripts write one name with and without a space.
+  const sameName = (a: string[], b: string[]): boolean => a.length > b.length ? sameName(b, a) : a.length === 1 && b.length > 1 ? a[0] === b[0] || a[0] === b.join('') : a.every(w => b.includes(w));
+  const rows = await engine.executeRaw<{ slug: string; source_id: string; title: string | null; aliases: unknown }>(
+    `SELECT slug, source_id, title, frontmatter->'aliases' AS aliases FROM pages
+      WHERE deleted_at IS NULL AND (source_id, slug) IN (SELECT * FROM unnest($1::text[], $2::text[])) ORDER BY id`, [id.pages.map(p => p.source_id), id.pages.map(p => p.slug)]);
+  const pages = rows.map(r => ({ slug: r.slug, source_id: r.source_id, names: [titleName(r.title ?? ''), ...normalizeAliasList(r.aliases)].map(words).filter(n => n.length) }));
+  const connected = (names: string[][]) => {
+    const found = new Set<(typeof pages)[number]>();
+    for (let known = names; known.length;) {
+      const next = pages.filter(p => !found.has(p) && p.names.some(n => known.some(k => sameName(k, n))));
+      for (const p of next) found.add(p);
+      known = next.flatMap(p => p.names);
+    }
+    return [...found];
+  };
+  const ownerPage = pages.find(p => p.slug === id.entity.slug && p.source_id === id.entity.source_id);
+  const member = id.member ? await getMember(engine, id.member) : null;
+  let own = connected([...(ownerPage?.names ?? []), words(id.member), words(member?.display_name)].filter(n => n.length));
+  if (!own.length && pages.length) {
+    own = connected(pages[0]!.names);
+    if (own.length < pages.length) own = [];
+  }
+  return own.map(({ slug, source_id }) => ({ slug, source_id }));
 }
 
 /**
@@ -65,12 +111,18 @@ export interface ProfileSelf {
  */
 export async function profileSelf(ctx: OperationContext, asOwner = false): Promise<ProfileSelf | null> {
   sqlEngineKind(ctx.engine.kind, 'profile');
-  const [{ callerMember, memberPageSlug, ownerSpeaksForItself }, { appliesRemoteReadPolicy, currentCallerAccess }, { ownerIdentity, RESERVED_OWNER_SLUG }] = await Promise.all([
+  const [{ callerMember, MEMBER_PAGE_PREFIX, memberPageSlug, ownerSpeaksForItself }, { appliesRemoteReadPolicy, currentCallerAccess }, { ownerIdentity, RESERVED_OWNER_SLUG }] = await Promise.all([
     import('../access/member-facts.ts'), import('../search/private-visibility.ts'), import('../identity/owner.ts')]);
   const owner = async (): Promise<ProfileSelf> => {
     const id = await ownerIdentity(ctx.engine);
     const homes = [RESERVED_OWNER_SLUG, ...(id.member ? [memberPageSlug(id.member)] : [])].filter(s => s !== id.entity.slug);
-    return { slug: id.entity.slug, basis: id.entity.basis, kind: 'owner', source_id: id.entity.source_id, homes };
+    const key = (p: { slug: string; source_id: string }) => JSON.stringify([p.source_id, p.slug]);
+    const named = new Set((await pagesNamedAsOwner(ctx.engine, id)).map(key));
+    const others = id.pages.filter(p => key(p) !== key(id.entity as { slug: string; source_id: string }) && !p.slug.startsWith(MEMBER_PAGE_PREFIX));
+    const { isGuestSource } = await import('../guests/note.ts');
+    const guest = await Promise.all(others.map(p => isGuestSource(ctx.engine, p.source_id)));
+    const open = others.filter((_, i) => !guest[i]);
+    return { slug: id.entity.slug, basis: id.entity.basis, kind: 'owner', source_id: id.entity.source_id, homes, pages: open.filter(p => named.has(key(p))), otherPages: open.filter(p => !named.has(key(p))) };
   };
   if (asOwner || !appliesRemoteReadPolicy(ctx.remote)) return owner();
   if (ownerSpeaksForItself(ctx)) return owner();

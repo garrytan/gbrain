@@ -51,8 +51,9 @@ import { classifyPgAccessError } from '../pg-access-classify.ts';
 import { classifyOriginUniqueViolation } from './origin-guard.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
 import { ledgerLocation, readLedger } from '../git/commit-ledger.ts';
-import { adoptSameContent, blockedFiles, FAST_FORWARD, localOnlyAt } from '../git/fast-forward.ts';
-import { clearUnfinished, startMove, type Unfinished } from '../git/unfinished-move.ts';
+import { adoptSameContent, blockedFiles, FAST_FORWARD, holdMovedPages, localOnlyAt } from '../git/fast-forward.ts';
+import { clearUnfinished, hasUnfinishedMove, startMove, type Unfinished } from '../git/unfinished-move.ts';
+import { inTurns } from '../replace-file.ts';
 import { upstreamBeforeFetch, upstreamRewrite } from '../git/upstream-history.ts';
 import { upstreamInDatabase } from '../sync-upstream-rewrite.ts';
 import { gitDurabilityPolicy, isOwnGitCheckoutRoot } from './git-durability-policy.ts';
@@ -656,9 +657,9 @@ async function precheck(engine: BrainEngine, git: Git, sourceId: string, fetchTi
     return { ...plan, published: { ...published, sha: pushed.sha ?? plan.targetHead } };
   }
   let dirt = await dirtyOverlap(git, root, oldHead, targetHead);
-  if (dirt.overlap.length) {
+  if (dirt.overlap.length && hasUnfinishedMove(root)) {
     const lock = await (await import('../git/commit-push.ts')).acquireCommitLockAsync(root);
-    try { clearUnfinished(root, targetHead); } finally { await lock.release(); }
+    try { clearUnfinished(root); } finally { await lock.release(); }
     dirt = await dirtyOverlap(git, root, oldHead, targetHead);
   }
   if (dirt.overlap.length) throw dirtyRefusal(sourceId, dirt.overlap);
@@ -1239,6 +1240,7 @@ async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, pl
         if (!marked.length) settle();
         if (!marked.length) throw refusal('refresh_source_changed', 'The refresh record was moved by recovery before the merge; nothing was merged.', `gbrain sources refresh ${sourceId} --resume`, row.id);
         const move = () => git(['-C', plan.root, ...FAST_FORWARD, '--no-edit', '--quiet', row.target_head], 120_000);
+        const done = await inTurns(holdMovedPages(plan.root, row.target_head));
         let merge: Awaited<ReturnType<typeof move>>, after: string | null, unfinished: Unfinished | null = null;
         try {
           merge = await move();
@@ -1254,7 +1256,7 @@ async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, pl
             after = await headOf(git, plan.root);
             if (merge.code !== 0 && after === row.old_head) undo();
           }
-        } finally { unfinished = settle(); }
+        } finally { try { unfinished = settle(); } finally { await inTurns(done()); } }
         if (merge.code !== 0 || after !== row.target_head) {
           const refused = merge.stderr.trim().split('\n')[0] || `exit ${merge.code}`;
           if (after === row.old_head && INDEX_LOCKED.test(merge.stderr)) await abort(engine, current, ['fenced'], opError('git_index_locked',
