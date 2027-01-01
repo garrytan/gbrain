@@ -2,7 +2,7 @@
 
 use crate::commands::{Ask, Plan, Shown, expect, hash, name_taken, normal, notice, tags_of_row};
 use crate::facts::{as_shown, as_the_store, saved_by_others, timeline};
-use crate::kept::with_tables_of;
+use crate::kept::{with_tables_of, with_timeline_of};
 use crate::page::{
     Mark, body, edited, is_open, mark, names_its_readers, revision, with_mark, with_section,
     with_trust_of,
@@ -486,15 +486,33 @@ impl Ask<'_> {
         self.save(|| {
             let source = self.target()?;
             let old = self.to_change(&source, &slug)?;
+            let mut with_days = None;
             if let Some(old) = &old {
                 self.is_whole(&old.seen, new)?;
+                if !self.p.allow_empty || !text_below(new).trim().is_empty() {
+                    with_days = with_timeline_of(&old.seen, new)?;
+                }
+                // As for a table that was left out.
+                if with_days.is_some() && old.is_private() && mark(new) == Mark::World && !self.is_whole_private(&source) {
+                    return refuse(
+                        "visibility_not_applied",
+                        "The page is private, and it has dated entries in its timeline that the new text leaves out. Everybody could read them, and they would be in Git. Nothing was saved.",
+                        "Send the timeline with the entries that everybody may read, or only its heading \"## Timeline\". get_page gives them with include_content: true.",
+                    );
+                }
             }
             let before = if old.is_none() { self.page_called(&source, &slug)? } else { None };
-            let mut plan = self.changed(source, &slug, old.as_ref(), new, false)?;
+            let mut plan = self.changed(source, &slug, old.as_ref(), with_days.as_ref().unwrap_or(new), false)?;
+            let mut more = Vec::new();
+            if with_days.is_some() {
+                more.push(notice("timeline_kept", "The new text has no timeline, so the page keeps the dated entries it had. To take them away, save the page with a heading \"## Timeline\" and only the entries that should stay."));
+            }
             if let Some(p) = before {
-                let said = format!("This is a new page. {} was called {slug} before, and is only found by its own name from now on.", p.page.slug);
+                more.push(notice("name_used_before", &format!("This is a new page. {} was called {slug} before, and is only found by its own name from now on.", p.page.slug)));
+            }
+            if !more.is_empty() {
                 let mut all = plan.answer["notices"].as_array().cloned().unwrap_or_default();
-                all.push(notice("name_used_before", &said));
+                all.extend(more);
                 plan.answer["notices"] = all.into();
             }
             Ok(plan)

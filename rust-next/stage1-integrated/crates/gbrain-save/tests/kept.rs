@@ -44,6 +44,9 @@ fn known(b: &Test, source: &str) -> (Vec<String>, usize) {
         .unwrap();
     (facts, read.content.takes.map_or(0, |t| t.len()))
 }
+fn marked(text: &str, who: &str) -> String {
+    text.replacen("---\n", &format!("---\nvisibility: {who}\n"), 1)
+}
 fn codes(answer: &Value) -> Vec<&str> {
     let all = answer["notices"].as_array().into_iter().flatten();
     all.map(|n| n["code"].as_str().unwrap()).collect()
@@ -118,9 +121,6 @@ fn a_page_keeps_its_facts_and_takes_whoever_saves_it_without_them() {
 fn a_private_page_never_opens_with_rows_that_the_new_text_leaves_out() {
     let b = Test::new("kept-opened");
     let olga = member("olga", "team");
-    let marked = |text: &str, who: &str| {
-        text.replacen("---\n", &format!("---\nvisibility: {who}\n"), 1)
-    };
     let first = marked(&format!("{HARBOR}\n{TAKES}"), "private");
     b.write("team", "people/alice", &first);
     remember(&b, &olga, "team", "owes 40,000", json!({}));
@@ -261,5 +261,39 @@ fn nobody_learns_of_a_hidden_row_from_what_is_kept() {
             name == "some"
         );
         assert_eq!(seen["revision"], answer["revision"]);
+    }
+}
+
+#[test]
+fn a_page_keeps_its_dated_entries_whoever_saves_it_without_them() {
+    let days = "<!-- timeline -->\n\n## Timeline\n\n- **2026-02-01** | desk — Owes 40,000\n- **2026-01-01** | desk — Met\n";
+    for (name, who, mark) in [
+        ("line", local(), "world"),
+        ("line-private", local(), "private"),
+        ("owner-private", member("olga", "team"), "private"),
+        ("member", member("bob", "team"), "world"),
+    ] {
+        let b = Test::new(&format!("days-{name}"));
+        b.write("team", "people/alice", &marked(&format!("{HARBOR}\n{days}"), mark));
+        let told = b.ok(&who, "put_page", save("team", SHED, "r1"));
+        assert!(codes(&told).contains(&"timeline_kept"), "{told}");
+        let text = b.text("team", "people/alice").unwrap();
+        assert!(text.contains("the shed") && text.ends_with(days), "{text}");
+        // The same again changes nothing.
+        let again = b.ok(&who, "put_page", save("team", SHED, "r2"));
+        assert_eq!((&again["noop"], b.text("team", "people/alice").unwrap()), (&json!(true), text.clone()));
+        if mark == "private" {
+            let open = marked(SHED, "world");
+            assert_eq!(b.code(&who, "put_page", save("team", &open, "r3")), "visibility_not_applied");
+            assert_eq!(b.text("team", "people/alice").unwrap(), text);
+        }
+        // Without the last one, and then without any.
+        let one = format!("{SHED}\n## Timeline\n\n- **2026-01-01** | desk — Met\n");
+        for (r, new) in [("r4", one), ("r5", format!("{SHED}\n## Timeline\n"))] {
+            let told = b.ok(&who, "put_page", save("team", &new, r));
+            let text = b.text("team", "people/alice").unwrap();
+            assert!(!codes(&told).contains(&"timeline_kept") && !text.contains("40,000"), "{text}");
+            assert_eq!(text.contains("Met"), r == "r4");
+        }
     }
 }

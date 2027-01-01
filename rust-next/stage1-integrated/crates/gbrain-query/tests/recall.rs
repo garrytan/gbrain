@@ -349,3 +349,121 @@ fn what_was_forgotten_before_the_question_is_in_no_answer() {
         done.store(true, SeqCst);
     });
 }
+
+#[test]
+fn a_fact_with_a_time_limit_is_told_until_then() {
+    let t = Test::new("limits");
+    let more = json!({ "source_id": "team", "entity": "people/alice-example", "provenance": "a talk" });
+    let say = |fact: &str, how: Value| {
+        let mut p = more.clone();
+        p["fact"] = fact.into();
+        p.as_object_mut().unwrap().extend(how.as_object().unwrap().clone());
+        t.ok("olga", "remember", &p)
+    };
+    for limit in ["5m", "1h", "30d"] {
+        let said = say(&format!("On call for {limit}."), json!({ "ttl": limit }));
+        let found = t.recall("bob", &about("alice-example"));
+        let found = found.facts.iter().find(|f| f.fact.contains(limit));
+        assert_eq!(found.unwrap_or_else(|| panic!("{limit}")).valid_until.as_deref(), said["valid_until"].as_str());
+        assert_eq!(say(&format!("On call for {limit}."), json!({ "ttl": limit, "provenance": "an email" }))["status"], "duplicate");
+    }
+    // It was over, and is true again: told alone, and as what corrects another.
+    for (fact, again) in [("Works at night.", json!({})), ("Works on Sunday.", json!({ "replaces": "" }))] {
+        say(fact, json!({ "valid_from": "2026-01-10", "ttl": "2026-03-01" }));
+        let mut again = again;
+        if again["replaces"].is_string() {
+            again["replaces"] = say("Works on Monday.", json!({}))["id"].clone();
+        }
+        again["valid_from"] = "2026-04-01".into();
+        let said = say(fact, again);
+        assert_ne!(said["status"], "duplicate");
+        let now = t.recall("bob", &about("alice-example"));
+        let now: Vec<_> = now.facts.iter().filter(|f| f.fact == fact).collect();
+        assert_eq!((now.len(), now[0].valid_from.as_deref(), Some(&*now[0].fact_id)), (1, Some("2026-04-01"), said["id"].as_str()), "{fact}");
+    }
+    assert!(!t.texts("bob", &about("alice-example")).contains(&"Works on Monday.".to_string()));
+}
+
+#[test]
+fn a_guess_does_not_end_what_the_user_said() {
+    let t = Test::new("guess");
+    t.write("team", "people/alice-example", "# Alice Example\n");
+    t.write("team", "companies/widget-co", "# Widget-Co\n");
+    let say = |fact: &str, entity: &str, origin: &str, replaces: Option<&Value>| {
+        let mut p = json!({ "source_id": "team", "entity": entity, "provenance": "a talk", "fact": fact });
+        if !origin.is_empty() {
+            p["content_origin"] = origin.into();
+        }
+        if let Some(id) = replaces {
+            p["replaces"] = id.clone();
+        }
+        t.ok("olga", "remember", &p)
+    };
+    let alice = "people/alice-example";
+    for (n, (old, new, both)) in [
+        ("user_said", "inferred", true),
+        ("user_said", "tool_output", true),
+        ("inferred", "tool_output", true),
+        ("user_said", "user_said", false),
+        ("user_said", "", false),
+        ("inferred", "inferred", false),
+        ("tool_output", "inferred", false),
+        ("tool_output", "tool_output", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (was, is) = (format!("Lives in {n} A."), format!("Lives in {n} B."));
+        let id = say(&was, alice, old, None)["id"].clone();
+        let said = say(&is, alice, new, Some(&id));
+        let now = t.texts("bob", &about("alice-example"));
+        assert_eq!((now.contains(&was), now.contains(&is)), (both, true), "{old} {new}");
+        assert_eq!(said["status"], if both { "inserted" } else { "superseded" });
+        assert_eq!(said["notices"][0]["code"] == "replaced_fact_stays", both, "{said}");
+    }
+    // The id of a fact about somebody else.
+    let id = say("Ships on Fridays.", "companies/widget-co", "", None)["id"].clone();
+    let said = say("Leaves on Fridays.", alice, "", Some(&id));
+    let told = &said["notices"][0];
+    assert_eq!(told["code"], "replaced_fact_of_another", "{said}");
+    assert!(told["why"].as_str().is_some_and(|m| m.contains("companies/widget-co")), "{told}");
+    assert_eq!(say("Ships on Fridays.", "companies/widget-co", "user_said", None)["status"], "inserted");
+    assert_eq!(t.texts("bob", &about("widget-co")), ["Ships on Fridays."]);
+}
+
+#[test]
+fn two_rows_with_the_same_number_are_two_facts() {
+    let t = Test::new("merged");
+    let row = |n: u32, claim: &str, context: &str| format!("| {n} | {claim} | fact | 1.0 | world | medium |  |  | a talk | {context} |\n");
+    let page = |rows: &[String]| {
+        format!(
+            "# Alice Example\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n{}<!--- gbrain:facts:end -->\n",
+            rows.concat()
+        )
+    };
+    let alice = "people/alice-example";
+    t.write("team", alice, &page(&[row(1, "Likes tea.", ""), row(2, "Sings in a choir.", ""), row(2, "Plays chess.", "")]));
+    let told = |who: &str| t.texts(who, &about(alice)).into_iter().collect::<BTreeSet<_>>();
+    let set = |all: &[&str]| all.iter().map(|f| (*f).to_string()).collect::<BTreeSet<_>>();
+    assert_eq!(told("bob"), set(&["Likes tea.", "Sings in a choir.", "Plays chess."]));
+    let id_of = |fact: &str| t.recall("bob", &about(alice)).facts.into_iter().find(|f| f.fact == fact).unwrap().fact_id;
+    let chess = id_of("Plays chess.");
+    t.remember("olga", "Lives in Lisbon.", json!({ "source_id": "team", "entity": alice }));
+    assert_eq!(told("bob"), set(&["Likes tea.", "Sings in a choir.", "Plays chess.", "Lives in Lisbon."]));
+    assert_eq!(id_of("Plays chess."), chess);
+    let file = t.run("olga", "get_page", &json!({ "source_id": "team", "slug": alice })).to_string();
+    for row in ["| 2 | Sings", "| 3 | Plays", "| 4 | Lives"] {
+        assert!(file.contains(row), "{row}: {file}");
+    }
+    t.ok("olga", "forget", &json!({ "id": chess }));
+    assert_eq!(told("bob"), set(&["Likes tea.", "Sings in a choir.", "Lives in Lisbon."]));
+
+    // Forgotten before anything else was saved there.
+    t.write("team", alice, &page(&[row(1, "Sings in a choir.", ""), row(1, "Plays chess again.", "")]));
+    t.ok("olga", "forget", &json!({ "id": id_of("Plays chess again.") }));
+    assert_eq!(told("bob"), set(&["Sings in a choir."]));
+
+    // Nobody knows which of the two took its place.
+    t.write("team", alice, &page(&[row(1, "~~Likes tea.~~", "superseded by #2"), row(2, "Likes coffee.", ""), row(2, "Plays go.", "")]));
+    assert_eq!(told("bob"), set(&["Likes coffee."]));
+}
