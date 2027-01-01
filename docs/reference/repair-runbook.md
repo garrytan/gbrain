@@ -2483,11 +2483,13 @@ whose claim is on the page again, a withdrawn, purged, superseded or removed
 one, and a row reworded in place. Reworded rows are counted (`reworded`).
 
 By default only facts that ended because the page's own table stood in a code
-block come back, also when the page has changed since: nobody removed those.
-The preview lists every other lost row as `ambiguous`, with the day it ended and
-the row that has the same words struck out: a row that a save left out of a
-table it kept, or a table that may have been a quoted example. GBrain can't tell
-whether somebody meant that. Show the names to the user;
+block come back, and only while that block still has them as they were: nobody
+removed or changed those. Other edits of the page don't matter. The preview
+lists every other lost row as `ambiguous`, with the day it ended and the row
+that has the same words struck out: a fact the page has since corrected, struck
+out, ended or left out, a row that a save left out of a table it kept, or a
+table that may have been a quoted example. GBrain can't tell whether somebody
+meant that. Show the names to the user;
 `--include-ambiguous --since 30d --key page:<slug>` brings back the lost rows of
 one page. A restored row gets no more trust than it had; a take, whose earlier
 trust is in no record, comes back at the lowest tier.
