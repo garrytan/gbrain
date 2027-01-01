@@ -310,6 +310,38 @@ fn a_page_keeps_its_links_and_its_timeline_when_a_new_text_says_nothing_about_th
     }
 }
 
+/// Every reader takes all below the mark for the timeline, whatever headings are in it.
+#[test]
+fn all_below_the_mark_stays_and_dates_of_a_page_s_own_history_are_no_timeline() {
+    let second = "## Timeline\n\n- **2026-02-02** | desk — Signed\n\n## Before the launch\n\n- **2026-01-01** | desk — First meeting\n";
+    let history = "\n## History\n\n- **2020-05-05** | desk — Founded\n";
+    for (name, was, sent, left) in [
+        ("second", format!("{HARBOR}\n<!-- timeline -->\n\n{second}"), SHED.to_string(), vec!["2026-02-02", "2026-01-01"]),
+        ("year", format!("{HARBOR}\n<!-- timeline -->\n\n## 2026\n\n{DAYS}"), SHED.to_string(), vec!["2026-02-02", "2026-01-01"]),
+        ("own", format!("{HARBOR}{history}\n<!-- timeline -->\n\n{DAYS}"), format!("{SHED}{history}"), vec!["2020-05-05", "2026-02-02", "2026-01-01"]),
+    ] {
+        let b = Test::new(&format!("kept-below-{name}"));
+        b.write("team", "people/alice", &was);
+        let told = b.ok(&local(), "put_page", save("team", &sent, "again"));
+        let text = b.text("team", "people/alice").unwrap();
+        let has = ["Signed", "First meeting", "Founded", "## Before the launch", "## 2026"].map(|t| (t, was.contains(t), text.contains(t)));
+        assert_eq!(codes(&told), ["timeline_kept"], "{name}: {text}");
+        assert!(text.contains("the shed") && has.iter().all(|(_, was, is)| was == is), "{name}: {text}");
+        let mut all = days(&b, "team");
+        all.sort();
+        let mut left = left;
+        left.sort();
+        assert!(left.iter().all(|d| text.contains(d)) && all.iter().all(|d| left.contains(&d.as_str())), "{name}: {all:?}");
+    }
+    // What a heading without the mark doesn't bring along is named.
+    let b = Test::new("kept-below-none");
+    b.write("team", "people/alice", &format!("{HARBOR}\n{second}"));
+    let told = b.ok(&local(), "put_page", save("team", SHED, "again"));
+    let text = b.text("team", "people/alice").unwrap();
+    assert!(text.contains("Signed") && !text.contains("First meeting"), "{text}");
+    assert_eq!(codes(&told), ["timeline_rows_removed"]);
+}
+
 #[test]
 fn a_timeline_never_ends_up_among_the_fields_nor_open_to_everybody() {
     let b = Test::new("kept-days-hard");
@@ -329,7 +361,7 @@ fn a_timeline_never_ends_up_among_the_fields_nor_open_to_everybody() {
     let told = b.ok(&olga, "put_page", save("team", &format!("{SHED}\n## History\n\nFounded long ago.\n"), "history"));
     assert_eq!(codes(&told), ["timeline_kept", "visibility_kept"]);
     let text = b.text("team", "people/alice").unwrap();
-    assert!(days(&b, "team").len() == 2 && text.contains("Founded") && !text.contains("Not a day"), "{text}");
+    assert!(days(&b, "team").len() == 2 && text.contains("Founded") && text.contains("Not a day"), "{text}");
     // Whoever opens it and says that nothing of it stays is taken at his word.
     let told = b.ok(&olga, "put_page", save("team", &format!("{open}\n## Timeline\n"), "bare"));
     assert_eq!((codes(&told), &told["visibility"]), (vec!["timeline_rows_removed"], &json!("world")));

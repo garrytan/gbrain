@@ -288,7 +288,16 @@ async function talk(bin: string, dir: string): Promise<Talk> {
   }
 }
 
-async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: EngineMoveDeps, say: (line: string) => void, out: (line: string) => void): Promise<number> {
+async function back(file: Moved, asked: Options, deps: EngineMoveDeps, say: (line: string) => void, out: (line: string) => void): Promise<number> {
+  for (let left = 2; ; left--) {
+    const code = await tryBack(file, asked, deps, say, out, left === 0);
+    if (code !== null) return code;
+    say('Somebody committed meanwhile where a save on the Rust engine waited for that, so this reads the commit and brings back once more.');
+  }
+}
+
+/** `null` if it has to be done again, which only the `last` time it hasn't. */
+async function tryBack(file: Moved, { json, onlyIfSame, discard }: Options, deps: EngineMoveDeps, say: (line: string) => void, out: (line: string) => void, last: boolean): Promise<number | null> {
   const { moved_from: before, ...rest } = file;
   const { settings, google: _google, ...from } = before ?? {} as Partial<MovedFrom>;
   if (isRustNext(file) && !before) throw opError('config_error', 'config.json doesn\'t say which brain this one was moved from.', 'Only a brain that gbrain engine move moved can go back.');
@@ -342,7 +351,8 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       const undone = await bring(engine, old, closed, session, onlyIfSame, json, say, out);
       if (typeof undone === 'number') return undone;
       counts = undone;
-      const { waiting } = await session.ask({ done: {} }) as { waiting?: Record<string, string[]> };
+      const { waiting, again } = await session.ask({ done: { last } }) as { waiting?: Record<string, string[]>; again?: boolean };
+      if (again) return null;
       for (const [source, files] of Object.entries(waiting ?? {})) say(`Git was busy in the repository of ${source}, so what was saved on the Rust engine isn't committed there for these files, though the pages in this brain have it: ${files.join(', ')}. Compare them with gbrain sources git-gap ${source}, and commit what belongs there.`);
     }
     await returnChatRecords(engine, dir);

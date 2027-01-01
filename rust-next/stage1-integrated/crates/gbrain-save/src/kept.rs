@@ -33,20 +33,25 @@ pub fn with_tables_of(old: &str, new: &str, owns: bool) -> Result<(String, Vec<V
     Ok((new, said))
 }
 
-/// The timeline with its mark and heading, up to the next heading or table, if it has an entry.
+/// The timeline with its mark and heading, if it has an entry: below the mark all up to a table, and below a heading up to the next one.
 pub(crate) fn dated(file: &str) -> Option<Range<usize>> {
     let (from, marked) = (body(file), timeline(file));
     let seen = without_code(&file[from..], true);
     let all: Vec<(usize, &str)> = lines(&seen).map(|(at, line)| (from + at, line)).collect();
-    let is_over = |l: &str| l.starts_with("# ") || l.starts_with("## ") && timeline_heading(l).is_none() || l.starts_with("<!--- gbrain:");
     let part = |start: usize| {
-        let below = all.iter().filter(|l| l.0 > start).find(|l| is_over(l.1));
-        let end = below.map_or(file.len(), |l| l.0);
+        let below: Vec<&(usize, &str)> = all.iter().filter(|l| l.0 > start && !trim(l.1).is_empty()).collect();
+        let is_table = |i: usize| below.get(i).is_some_and(|l| l.1.starts_with("<!--- gbrain:"));
+        let is_over = |i: usize| {
+            let l = below[i].1;
+            let heads = l.starts_with("# ") || l.starts_with("## ");
+            is_table(i) || heads && (is_table(i + 1) || start != marked && timeline_heading(l).is_none())
+        };
+        let end = (0..below.len()).find(|i| is_over(*i)).map_or(file.len(), |i| below[i].0);
         (!entries(&seen[start - from..end - from]).is_empty()).then_some(start..end)
     };
     let named = all.iter().filter(|l| timeline_heading(l.1).is_some_and(|rest| trim(rest).is_empty()));
-    let marked = Some(marked).filter(|at| *at < file.len());
-    marked.into_iter().chain(named.map(|l| l.0)).find_map(part)
+    let mark = Some(marked).filter(|at| *at < file.len());
+    mark.into_iter().chain(named.map(|l| l.0)).find_map(part)
 }
 
 /// The entries of the old text that the new one doesn't have.
@@ -58,7 +63,7 @@ fn left_out(old: &str, new: &str) -> Vec<TimelineEntry> {
 }
 
 /// A whole new text without a timeline gets the old one, and whoever leaves entries out is told. The mark or `## Timeline` says itself what stays, and so
-/// does `## History` with entries: without them it can be about anything.
+/// does `## History` with entries that the page didn't have elsewhere: otherwise it can be about anything.
 pub fn with_timeline_of(old: &str, new: &str) -> Result<(String, Option<Value>)> {
     let (old, sent) = (as_the_store(old), as_the_store(new));
     let gone = left_out(&old, &sent);
@@ -67,8 +72,11 @@ pub fn with_timeline_of(old: &str, new: &str) -> Result<(String, Option<Value>)>
     }
     let seen = without_code(&sent[body(&sent)..], true);
     let is_named = lines(&seen).any(|l| l.1.to_lowercase().split_whitespace().eq(["##", "timeline"]));
-    let had = dated(&old).filter(|_| timeline(&sent) == sent.len() && !is_named && dated(&sent).is_none());
-    if let Some(had) = had {
+    let says_itself = |had: &Range<usize>| {
+        let others = format!("{}{}", &old[..had.start], &old[had.end..]);
+        timeline(&sent) < sent.len() || is_named || dated(&sent).is_some() && !left_out(&sent, &others).is_empty()
+    };
+    if let Some(had) = dated(&old).filter(|had| !says_itself(had)) {
         let (nl, was) = (end_of_line(new), old[had].trim_end());
         let file = format!("{}{nl}{nl}{was}{nl}", new.trim_end());
         // Fields that somebody left open would take it in.
@@ -79,13 +87,20 @@ pub fn with_timeline_of(old: &str, new: &str) -> Result<(String, Option<Value>)>
                 "Send the page with its timeline, as get_page gave it. To take entries away, send the heading ## Timeline with those that stay.",
             );
         }
+        let lost = left_out(&old, &as_the_store(&file));
+        if !lost.is_empty() {
+            return Ok((file, Some(removed(&lost))));
+        }
         let said = "The new text has no timeline, so the page keeps the one it had. To take entries away, save the page with the heading ## Timeline and those that stay.";
         return Ok((file, Some(notice("timeline_kept", said))));
     }
+    Ok((new.into(), Some(removed(&gone))))
+}
+fn removed(gone: &[TimelineEntry]) -> Value {
     let days: Vec<&str> = gone.iter().take(5).map(|e| &*e.date).collect();
     let more = if gone.len() > days.len() { ", …" } else { "" };
     let said = format!("The new text leaves out {} dated entries that the page had ({}{more}), so they are gone from it. If they should stay, save it with them.", gone.len(), days.join(", "));
-    Ok((new.into(), Some(notice("timeline_rows_removed", &said))))
+    notice("timeline_rows_removed", &said)
 }
 
 /// The tables of one kind, with their places in the text below the fields.

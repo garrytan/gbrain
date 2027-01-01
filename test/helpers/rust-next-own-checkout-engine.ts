@@ -8,8 +8,8 @@
  * 3. Needs the built program: GBRAIN_TEST_RUST_NEXT_BIN is its absolute path. The brain is PGLite, or the empty database GBRAIN_TEST_COPY_DATABASE_URL names.
  * 4. No production seam: the commands run as their own processes.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { readdirSync, afterAll, describe, expect, test } from 'bun:test';
+import { readdirSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { BringOver } from '../../src/commands/engine-bring-over.ts';
@@ -331,6 +331,35 @@ done | '${PROGRAM}' "$@"
     await sync(home);
     expect([await get(home, 'notes/late'), await get(home, 'notes/there')]).toEqual([expect.stringContaining('Committed meanwhile.'), expect.stringContaining('Saved on the Rust engine.')]);
   }, 200_000);
+
+  test('brings back once more when its owner commits meanwhile what a save waited for, so both changes arrive or the save is named', async () => {
+    for (const same of [false, true]) {
+      const home = await brain(), plain = join(notes(home), 'notes/plain.md');
+      await put(home, 'notes/plain', '# Plain\n\nFirst line.\n\nBetween them.\n\nLast line.\n');
+      commit(home, 'notes/plain.md');
+      await sync(home);
+      await moves(home);
+      const before = readFileSync(plain, 'utf8');
+      writeFileSync(plain, before.replace('First line.', 'First line, by hand.'));
+      await put(home, 'notes/plain', before.replace(same ? 'First line.' : 'Last line.', 'By the agent.'));
+      const slow = join(home, 'slow');
+      writeFileSync(slow, `#!/bin/bash
+[ "$1" = back ] || exec '${PROGRAM}' "$@"
+while IFS= read -r line; do
+  [[ "$line" == '{"changed"'* ]] && git -C '${notes(home)}' commit -qm 'By hand' -- notes/plain.md >/dev/null
+  printf '%s\\n' "$line"
+done | '${PROGRAM}' "$@"
+`, { mode: 0o755 });
+      const { code, err } = await gbrain(home, ['engine', 'back'], '', undefined, slow);
+      expect([code, err]).toEqual([0, expect.stringContaining('brings back once more')]);
+      await sync(home);
+      const page = await get(home, 'notes/plain');
+      expect([page.includes('First line, by hand.'), page.includes('By the agent.')]).toEqual([true, !same]);
+      const aside = join(home, '.gbrain/moved-back');
+      if (same) expect([err, readdirSync(aside, { recursive: true }).filter(f => String(f).endsWith('.md')).map(f => readFileSync(join(aside, String(f)), 'utf8')).join()]).toEqual([expect.stringContaining('notes/plain'), expect.stringContaining('By the agent.')]);
+      expect(git(home, 'show', 'HEAD:notes/plain.md')).toContain('First line, by hand.');
+    }
+  }, 300_000);
 
   test('commits on the way back what had to wait because Git was busy, and names what it couldn\'t', async () => {
     for (const stays of [false, true]) {

@@ -267,8 +267,12 @@ enum Wish {
         source: String,
         hashes: Vec<String>,
     },
-    /// The other brain has it all now, so nobody may save here any more.
-    Done {},
+    /// The other brain has it all now, so nobody may save here any more. Unless a save waits where somebody committed meanwhile: what becomes of it is open until that is
+    /// read, and the other brain has to ask for all of it again. The `last` time it stays as it is.
+    Done {
+        #[serde(default)]
+        last: bool,
+    },
 }
 
 /// Answers the other side line by line, and holds the brain meanwhile: nobody else reads it or saves in it. The first answer says which brain it is a
@@ -308,17 +312,23 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             Wish::AreForgotten { claims } => tell(out, &are_forgotten(&brain, &claims)?)?,
             Wish::Purged { source, hashes } => tell(out, &json!({ "purged": brain.were_purged(&source, &hashes)? }))?,
             Wish::Held {} => tell(out, &held(&brain))?,
-            Wish::Done {} => {
-                // Git can have been busy at the start, and nobody commits for this brain later.
+            Wish::Done { last } => {
                 let mut left = BTreeMap::new();
                 if let Records::Followed(files) = &brain.records {
-                    for source in files.sources() {
-                        while files.round(&source).is_ok_and(|went| went) {}
+                    left = waiting(files, false);
+                    left.retain(|_, files| !files.is_empty());
+                    let behind = |source: &str| files.is_behind(source).unwrap_or(true);
+                    if !last && left.keys().any(|source| behind(source)) {
+                        return tell(out, &json!({ "again": true }));
+                    }
+                    // Git can have been busy at the start, and nobody commits for this brain later.
+                    for source in left.keys().filter(|source| !behind(source)) {
+                        while files.round(source).is_ok_and(|went| went) {}
                     }
                     left = waiting(files, false);
+                    left.retain(|_, files| !files.is_empty());
                 }
                 keep(dir, MOVED_BACK, b"{}")?;
-                left.retain(|_, files| !files.is_empty());
                 return tell(out, &if left.is_empty() { json!({ "moved_back": true }) } else { json!({ "moved_back": true, "waiting": left }) });
             }
         }

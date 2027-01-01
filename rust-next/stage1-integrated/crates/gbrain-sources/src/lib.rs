@@ -579,6 +579,10 @@ impl Inner {
     pub fn followed(&self, source: &str) -> Result<Option<String>> {
         self.engine.store.snapshot()?.unchecked().followed(source)
     }
+    /// Whether somebody committed there what wasn't read yet.
+    pub fn is_behind(&self, source: &str) -> Result<bool> {
+        Ok(self.followed(source)? != self.source(source)?.repo.head()?)
+    }
 
     /// The file of the page with this name, or of the last one that was deleted, or where a new one goes. A store that was made again knows the deleted ones
     /// no more.
