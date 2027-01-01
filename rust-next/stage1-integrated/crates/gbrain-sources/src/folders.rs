@@ -2,12 +2,13 @@
 //! counts at once, wherever it comes from.
 
 use crate::work::{moved_id, seconds};
-use crate::{Inner, Source, itself, newest_save};
-use gbrain_git::{Base, Bytes, File, Save};
+use crate::{Inner, Source, files_of, itself, newest_save};
+use gbrain_git::{Base, Bytes, File, InGit, Save};
 use gbrain_pages::storage::{DbOnly, NAME};
 use gbrain_records::beside;
 use gbrain_records::rows::Saving;
 use gbrain_records::store::Result;
+use gbrain_records::withdrawals::FOLDER;
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -69,17 +70,58 @@ impl Source {
     }
 }
 impl Inner {
-    /// Saves that would go to Git although their folder is kept out of it by now stay here.
-    pub(crate) fn keep_out(&self, source: &str, folders: &Folders) -> Result<()> {
+    /// Saves that would go to Git although their folder is kept out of it by now stay here. `landed` are those that Git has already.
+    pub(crate) fn keep_out(&self, s: &Source, folders: &Folders, landed: &[InGit]) -> Result<()> {
+        let source = &s.place.source;
         let stay: Vec<(String, Vec<String>)> = self.engine.look(|all| {
-            let all = all.values().filter(|w| w.held.is_none() && w.saving.source == source);
+            let all = all.values().filter(|w| w.held.is_none() && w.saving.source == *source);
             let stay = all.map(|w| {
                 let files = w.saving.save.files.iter().filter(|f| folders.keeps(f) && !w.saving.beside.contains(&f.path));
                 (w.saving.save.id.clone(), files.map(|f| f.path.clone()).collect())
             });
             stay.filter(|(_, paths): &(_, Vec<_>)| !paths.is_empty()).collect()
         });
-        stay.iter().try_for_each(|(id, paths)| self.engine.keep_out(id, paths))
+        for (id, paths) in &stay {
+            if landed.iter().any(|i| i.id == *id) || !self.keep_apart(s, folders, id)? {
+                self.engine.keep_out(id, paths)?;
+            }
+        }
+        Ok(())
+    }
+    /// A forget can have changed pages that go to Git and some in a folder that was named since. As if it had been named before: those get a save of their own, and Git
+    /// hears of the rest. Whether that's so.
+    fn keep_apart(&self, s: &Source, folders: &Folders, id: &str) -> Result<bool> {
+        let source = &s.place.source;
+        let find = || self.engine.look(|all| all.values().find(|w| w.saving.save.id == id).filter(|w| w.held.is_none()).map(|w| w.saving.clone()));
+        let Some(it) = find() else { return Ok(true) };
+        let _locks = self.lock(files_of(source, &it.save));
+        let Some(it) = find() else { return Ok(true) };
+        let is_plain = [&it.private, &it.beside, &it.opens, &it.purges].iter().all(|l| l.is_empty()) && it.after.is_empty() && it.moved_from.is_none() && it.loose.is_none();
+        let (kept, rest): (Vec<&File>, Vec<&File>) = it.save.files.iter().partition(|f| folders.keeps(f));
+        let goes = rest.iter().any(|f| !f.path.starts_with(FOLDER));
+        if !is_plain || !goes || kept.iter().any(|f| f.from.is_some()) || self.for_private().contains(source) {
+            return Ok(false);
+        }
+        let beside: Vec<String> = kept.iter().map(|f| f.path.clone()).collect();
+        let (at, mut private) = (self.followed(source)?, Vec::new());
+        for f in rest.iter().filter(|f| f.path.starts_with(FOLDER)) {
+            let w = f.bytes.as_ref().and_then(|b| self.pages.withdrawal(source, &f.path, &b.0)?.ok());
+            if w.map_or(Ok(false), |w| self.is_secret(s, &it, at.as_deref(), &w, &beside))? {
+                private.push(f.path.clone());
+            }
+        }
+        let stays_here = |f: &&File| beside.contains(&f.path) || private.contains(&f.path);
+        // A later save can have a newer text of it, and stays here by itself.
+        let is_newest = |f: &&File| self.engine.look(|all| newest_save(all, source, &f.path).is_none_or(|n| n.1.saving.save.id == id));
+        let save = Save {
+            id: format!("{id}:private"),
+            files: it.save.files.iter().filter(stays_here).filter(is_newest).cloned().collect(),
+            settles: Vec::new(),
+            ..it.save.clone()
+        };
+        let frees = beside.iter().chain(&private).map(|p| (p.clone(), id.to_string())).collect();
+        self.keep(Saving { private, beside, frees, ..Saving::new(source, save) })?;
+        Ok(true)
     }
     /// Files are gone from Git, and their folder is kept out of it. That takes no page away: each says from now on what it said there. In a few big
     /// saves, because there can be tens of thousands.

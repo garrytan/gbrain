@@ -28,6 +28,7 @@ pub mod rebuild;
 pub mod reload;
 pub mod rows;
 mod saved;
+pub mod slug;
 pub mod store;
 pub mod trust;
 pub mod withdrawals;

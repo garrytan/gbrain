@@ -61,6 +61,7 @@ import { requestPrincipalForContext } from '../persistence/page-mutations.ts';
 import { digest } from '../persistence/digest.ts';
 import { modeRequiresSynopsis } from '../embedding-context.ts';
 import { chunkGenerationFilter } from '../search/safe-chunks.ts';
+import { declaredSlugsSql, namesLinkSql } from '../search/declared-origins.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { PRIVACY_ALIASES, privacyAliasSql, privacyPartSql, privateSnapshotFilterFragment, readHonorAliases } from '../search/private-visibility.ts';
@@ -236,9 +237,11 @@ export async function planRestore(engine: BrainEngine, scope: RepairScope, selec
  * the index's whole pending list, so a scan per slug and shape cost more than the full read it replaced on a brain with
  * recent writes). A slug that reads as a JSON number or boolean is also matched as that scalar, since `->>` and
  * jsonb_array_elements_text read one as its text; a number with an exponent over three digits is matched as text only,
- * since the jsonpath cast of one (`1e999999`) overflows numeric and would fail the whole lookup.
+ * since the jsonpath cast of one (`1e999999`) overflows numeric and would fail the whole lookup. A `derived_from` link can
+ * write a slug in many ways, so every page of the source with one is a candidate, found through the same index; `recent`
+ * takes those written in the last day.
  */
-function namingSql(from: string, depthOnly = false): string {
+function namingSql(from: string, depthOnly = false, recent = false): string {
   const test = depthOnly ? `'@.event.depth == ' || f.v`
     : `'@.source_slug == ' || f.v || ' || @.event.depth == ' || f.v || ' || @.derived_from == ' || f.v || ' || @.derived_from == ' || to_jsonb(n.slug || '.md')::text`;
   return `SELECT p.id, p.source_id, p.slug, p.frontmatter ? 'derived_from' AS declares FROM (
@@ -246,7 +249,8 @@ function namingSql(from: string, depthOnly = false): string {
         FROM (SELECT DISTINCT source_id, slug, (dense_rank() OVER (PARTITION BY source_id ORDER BY slug) - 1) / 100 AS part FROM ${from} r) n
         CROSS JOIN LATERAL (SELECT to_jsonb(n.slug)::text AS v UNION ALL SELECT n.slug WHERE n.slug ~ '^(-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]{1,3})?|true|false)$') f
         GROUP BY n.source_id, n.part) q
-      JOIN LATERAL (SELECT p.id, p.source_id, p.slug, p.frontmatter FROM pages p WHERE p.frontmatter @? q.path AND p.source_id = q.source_id OFFSET 0) p ON true`;
+      JOIN LATERAL (SELECT p.id, p.source_id, p.slug, p.frontmatter FROM pages p WHERE p.frontmatter @? q.path AND p.source_id = q.source_id OFFSET 0) p ON true${depthOnly ? '' : `
+    UNION SELECT p.id, p.source_id, p.slug, true FROM pages p WHERE p.frontmatter ? 'derived_from' AND ${namesLinkSql('p')} AND p.source_id IN (SELECT source_id FROM ${from})${recent ? ` AND p.updated_at > now() - interval '1 day'` : ''}`}`;
 }
 
 /**
@@ -266,17 +270,18 @@ function namingSql(from: string, depthOnly = false): string {
  * A page that names readers is judged by the same privacy rules, since readable_by never relaxes them: it is returned
  * when the removal would open it to its listed readers. A soft-deleted page is a candidate too, since a restore brings it
  * back with the origin row gone, and so is a removed page tied to another removed page (judged on its own row, against
- * the postimage), since another hold may keep it from the purge.
+ * the postimage), since another hold may keep it from the purge. `recheck` is `remove` inside the purge's own
+ * transaction, right after `remove` labelled what it found: of the pages with a `derived_from` link it reads only recent ones.
  */
-export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
-  const remove = mode === 'remove';
+export function dependentsSql(mode: 'clear' | 'remove' | 'recheck' = 'clear'): string {
+  const remove = mode !== 'clear';
   const live = (sql: string) => remove ? '' : sql;
   return `WITH cleared AS MATERIALIZED (
       SELECT * FROM unnest($1::integer[], $2::text[], $3::text[], $4::text[]) AS c(id, source_id, slug, keys)),${remove ? `
     named AS MATERIALIZED (SELECT c.source_id, c.slug FROM cleared c
       UNION SELECT a.source_id, a.alias_slug FROM cleared c JOIN slug_aliases a ON a.source_id = c.source_id AND a.canonical_slug = c.slug AND a.notes = 'rename'
       UNION SELECT m.source_id, m.old_slug FROM cleared c JOIN slug_rename_history m ON m.source_id = c.source_id AND m.new_slug = c.slug),
-    naming AS MATERIALIZED (${namingSql('named')}),
+    naming AS MATERIALIZED (${namingSql('named', false, mode === 'recheck')}),
     depth_targets AS MATERIALIZED (SELECT DISTINCT source_id, slug FROM naming WHERE declares),
     depth_named AS MATERIALIZED (SELECT t.source_id, t.slug FROM depth_targets t
       UNION SELECT a.source_id, a.alias_slug FROM depth_targets t JOIN slug_aliases a ON a.source_id = t.source_id AND a.canonical_slug = t.slug AND a.notes = 'rename'
@@ -290,9 +295,7 @@ export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
           AND renamed.alias_slug = p.frontmatter->'event'->>'depth' AND renamed.notes = 'rename'
         UNION ALL SELECT 'depth', moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = p.source_id
           AND moved.old_slug = p.frontmatter->'event'->>'depth'
-        UNION ALL SELECT 'declared', named_as.slug FROM (SELECT regexp_replace(entry.slug, '\\.md$', '') AS slug FROM jsonb_array_elements_text(
-          CASE jsonb_typeof(p.frontmatter->'derived_from') WHEN 'array' THEN p.frontmatter->'derived_from'
-            WHEN 'string' THEN jsonb_build_array(p.frontmatter->'derived_from') ELSE '[]'::jsonb END) AS entry(slug)) declared
+        UNION ALL SELECT 'declared', named_as.slug FROM unnest(${declaredSlugsSql('p')}) AS declared(slug)
           CROSS JOIN LATERAL (SELECT declared.slug
             UNION ALL SELECT renamed.canonical_slug FROM slug_aliases renamed WHERE renamed.source_id = p.source_id
               AND renamed.alias_slug = declared.slug AND renamed.notes = 'rename'

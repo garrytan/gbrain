@@ -343,7 +343,7 @@ impl Inner {
                 }
             }
         }
-        self.keep_out(source, folders)
+        self.keep_out(s, folders, &[])
     }
 
     /// Saves that stay out of Git, and it has one of their pages with a text that they weren't made from. Nobody reads that one here, so somebody has to
@@ -763,7 +763,7 @@ impl Inner {
         if !facts.is_empty() {
             self.engine.text_went(source, &facts)?;
         }
-        self.keep_out(source, &folders)?;
+        self.keep_out(s, &folders, &h.saves)?;
         let apart = self.stay_where_saved(s, &changed.moved);
         let went: BTreeSet<String> = changed.moved.iter().map(|m| m.0.clone()).collect();
         let from: BTreeMap<String, String> = changed

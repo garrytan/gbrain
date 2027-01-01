@@ -9,9 +9,10 @@
  * source_slug, an atom whose source_slug a rename (slug_aliases, slug_rename_history) moved to the origin, a concept
  * through its provenance atom, a life-chronicle event's own derived_from and an event whose event.depth page derives
  * from the origin (including a slug that reads as a number, and a dated slug such as `2026-11`, which is never cast
- * as one), and never an event that fails closed on a removed event.depth page or a page already private.
+ * as one; a wikilink or Markdown link in derived_from), and never an event that fails closed on a removed event.depth page or a page already private.
  * Regression it catches: a dependents statement that lists the references of every page of the source, so the purge's
- * transaction grows with the brain. No wall-clock thresholds.
+ * transaction grows with the brain. The filler pages are a month old: links in derived_from are looked for among the pages of the
+ * last day here, since the carry before the transaction read all of them. No wall-clock thresholds.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -39,7 +40,7 @@ function pagesVisited(node: PlanNode): number {
 }
 
 /** Every page a removal of `o/origin` (and `o/second`, removed with it) opens, then the pages it must never return. */
-const OPENED = ['o/digest-md', 'o/digest-array', 'o/digest-array-md', 'o/atom', 'o/atom-aliased', 'o/atom-moved', 'o/concept', 'o/event', 'o/depth', 'o/event-via-depth', 'o/twelve', 'o/dated'];
+const OPENED = ['o/digest-md', 'o/digest-array', 'o/digest-array-md', 'o/atom', 'o/atom-aliased', 'o/atom-moved', 'o/concept', 'o/event', 'o/depth', 'o/event-via-depth', 'o/twelve', 'o/dated', 'o/digest-link', 'o/digest-md-link'];
 const KEPT = ['o/own', 'o/closed', 'o/plain'];
 const PAGES: Record<string, string[]> = {
   'o/origin': ['type: note', 'visibility: private'],
@@ -57,6 +58,8 @@ const PAGES: Record<string, string[]> = {
   'o/event-via-depth': ['type: event', 'captured_via: life-chronicle:auto', 'visibility: world', 'event:', '  depth: o/depth'],
   'o/twelve': ['type: note', 'derived_from: [12]'],
   'o/dated': ['type: note', "derived_from: ['2026-11']"],
+  'o/digest-link': ['type: note', 'derived_from: [[o/origin|The origin]]'],
+  'o/digest-md-link': ['type: note', 'derived_from: "[The origin](../o/origin.md)"'],
   'o/own': ['type: note', 'visibility: private', 'derived_from: [o/origin]'],
   'o/closed': ['type: event', 'captured_via: life-chronicle:auto', 'visibility: world', 'event:', '  depth: o/origin'],
   'o/plain': ['type: note'],
@@ -71,8 +74,8 @@ for (const kind of testBackends()) {
       if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
       else { const lite = new PGLiteEngine(); await lite.connect({}); await lite.initSchema(); engine = lite; close = () => lite.disconnect(); }
       await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [SRC]);
-      await engine.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, frontmatter)
-        SELECT $1, 'filler/p-' || g, 'note', 'Filler ' || g, 'filler body',
+      await engine.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, updated_at, frontmatter)
+        SELECT $1, 'filler/p-' || g, 'note', 'Filler ' || g, 'filler body', now() - interval '30 days',
           CASE g % 4 WHEN 0 THEN jsonb_build_object('derived_from', jsonb_build_array('filler/p-' || (g + 1)))
             WHEN 1 THEN jsonb_build_object('source_slug', 'filler/p-' || (g + 1)) ELSE '{}'::jsonb END
         FROM generate_series(1, $2::int) g`, [SRC, FILLER]);

@@ -6207,10 +6207,10 @@ function chronicleOriginNotVisibleSql(p, snapshotFilterSql, declaredLineageSql) 
   return `(NOT EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = ${p}.source_id
       AND chronicle_origin.slug = ANY(${chronicleOriginSlugsSql(p)}))
     OR EXISTS (SELECT 1 FROM (
-      SELECT co.source_id, co.type, co.frontmatter FROM pages co
+      SELECT co.source_id, co.slug, co.type, co.frontmatter FROM pages co
       WHERE co.source_id = ${p}.source_id AND co.slug = ANY(${chronicleOriginSlugsSql(p)})
       UNION ALL
-      SELECT mo.source_id, mo.type, mo.frontmatter FROM slug_rename_history moved
+      SELECT mo.source_id, mo.slug, mo.type, mo.frontmatter FROM slug_rename_history moved
       JOIN pages mo ON mo.source_id = moved.source_id AND mo.slug = moved.new_slug
       WHERE moved.source_id = ${p}.source_id AND moved.old_slug = ${depth}
     ) chronicle_origin
@@ -6357,6 +6357,36 @@ var init_owner_only = __esm(() => {
     AND held.objsubid = 0 AND held.description = '${OWNER_ONLY_HELD}'))`;
 });
 
+// src/core/search/declared-origins.ts
+function slugOfPathSql(path) {
+  const bare = `lower(normalize(regexp_replace(normalize(${path}, NFD), '${MARKS}', '', 'g'), NFC))`;
+  const words = `regexp_replace(regexp_replace(${bare}, '\\s+', '-', 'g'), '${SIGNS}', '', 'g')`;
+  return `btrim(regexp_replace(regexp_replace(${words}, '-+', '-', 'g'), '-?/+-?', '/', 'g'), '-/')`;
+}
+function declaredSlugsSql(p) {
+  const entries = (name) => `jsonb_array_elements_text(CASE jsonb_typeof(${declared(p)}) WHEN 'array' THEN ${declared(p)}
+          WHEN 'string' THEN jsonb_build_array(${declared(p)}) ELSE '[]'::jsonb END) AS ${name}`;
+  return `ARRAY(SELECT regexp_replace(declared.slug, '\\.md$', '') FROM ${entries("declared(slug)")})
+      || CASE WHEN ${namesLinkSql(p)} THEN ARRAY(SELECT unnest(ARRAY[lower(named.path), ${slugOfPathSql("named.path")}]) FROM (
+        SELECT CASE WHEN up IS NULL THEN rest ELSE ltrim(array_to_string((string_to_array(${p}.slug, '/'))[1:cardinality(string_to_array(${p}.slug, '/')) - 1 - up], '/') || '/' || rest, '/') END AS path FROM (
+        SELECT regexp_replace(file, '^(\\.{0,2}/)+', '') AS rest, CASE WHEN file ~ '^\\.\\.?/' THEN (length(file) - length(regexp_replace(file, '\\.\\./', '', 'g'))) / 3
+          WHEN md AND strpos(file, '/') = 0 THEN 0 END AS up FROM (
+        SELECT md, regexp_replace(regexp_replace(btrim(target), '^' || ${p}.source_id || ':', ''), '\\.mdx?$', '', 'i') AS file FROM (
+        SELECT said ~ '\\)$' AS md, CASE WHEN said ~ '^\\[.*\\]\\(.+\\)$' AND said !~ '\\]\\(.*\\]\\('
+            THEN replace(regexp_replace(regexp_replace(said, '^.*\\]\\(\\s*(?:<([^>]*)>.*|([^\\s<]\\S*?)(?:\\s.*)?)\\)$', '\\1\\2'), '[#?].*$', ''), '%20', ' ')
+          WHEN said ~ '^\\[\\[[^][]+\\]\\]$|^\\[+".+"\\]+$' THEN regexp_replace(regexp_replace(said, '^[\\["]+|["\\]]+$|"(?=, )|(?<=, )"', '', 'g'), '\\\\*[|#].*$', '') END AS target
+        FROM (SELECT btrim(entry.said, E' \\t\\r\\n') AS said FROM ${entries("entry(said)")} OFFSET 0) e OFFSET 0) t OFFSET 0) f OFFSET 0) r
+        WHERE rest <> '' AND strpos(rest, ':') = 0 OFFSET 0) named) ELSE ARRAY[]::text[] END`;
+}
+function slugLineageSql(p) {
+  return `(CASE WHEN ${namesLinkSql(p)} THEN jsonb_set(${p}.frontmatter, '{derived_from}', to_jsonb(${declaredSlugsSql(p)})) ELSE ${p}.frontmatter END)`;
+}
+var SIGNS, MARKS, declared = (p) => `${p}.frontmatter->'derived_from'`, namesLinkSql = (p) => `(${p}.frontmatter->>'derived_from' ~ '\\[\\[|\\]\\(|, \\["')`;
+var init_declared_origins = __esm(() => {
+  SIGNS = String.raw`[!-,:-@\[-\^\x60{-~\u00a1-\u00a9\u00ab-\u00b1\u00b4\u00b6-\u00b8\u00bb\u00bf\u00d7\u00f7\u2010-\u2027\u2030-\u205e\u20a0-\u20cf\u2190-\u245f\u2500-\u2775\u2794-\u2bff\u3001-\u3004\u3008-\u3020\u3030\uff01-\uff0f\uff1a-\uff20\U0001f000-\U0001faff]`;
+  MARKS = String.raw`[\u0300-\u036f\u0591-\u05c7\u200b-\u200f\u2060\ufe00-\ufe0f]`;
+});
+
 // src/core/search/meeting-timeline-access.ts
 var init_meeting_timeline_access = () => {};
 
@@ -6457,7 +6487,7 @@ function namesReadersSql(alias) {
 }
 function originAllowedSql(p) {
   return `((${p}.type NOT IN ('atom', 'question', 'concept', 'event') AND NOT (${p}.frontmatter ? 'derived_from'))
-    OR NOT gbrain_access_origin_restricted(${p}.id, ${p}.source_id, ${p}.type, ${p}.frontmatter))`;
+    OR NOT gbrain_access_origin_restricted(${p}.id, ${p}.source_id, ${p}.type, ${slugLineageSql(p)}))`;
 }
 function lineageReadPage(access) {
   if (!access.lineage)
@@ -6478,7 +6508,7 @@ function lineageOriginAllowedSql(p, access, ownPage) {
   const identity = validIdentity(access.identity) ? access.identity : [];
   const satisfied = access.satisfiedRuleIds.every(validQualifiedRuleId) ? access.satisfiedRuleIds : [];
   return `((${p}.type NOT IN ('atom', 'question', 'concept', 'event') AND NOT (${p}.frontmatter ? 'derived_from'))
-    OR NOT gbrain_access_origin_hidden_for(${p}.id, ${p}.source_id, ${p}.type, ${p}.frontmatter, ${textArraySql(identity)}, ${textArraySql(satisfied)}, ${access.ownerReadsRestricted}, '${ownPage}', ${textArraySql(audiencePages(access))}))`;
+    OR NOT gbrain_access_origin_hidden_for(${p}.id, ${p}.source_id, ${p}.type, ${slugLineageSql(p)}, ${textArraySql(identity)}, ${textArraySql(satisfied)}, ${access.ownerReadsRestricted}, '${ownPage}', ${textArraySql(audiencePages(access))}))`;
 }
 function lineageAccessSql(pageAlias, access, ownPage, derived = false) {
   const audience = audiencePages(access);
@@ -6552,9 +6582,7 @@ function declaredLineagePrivateSql(p) {
   const privatePage = (slug) => `pages declared_origin WHERE declared_origin.source_id = ${p}.source_id
         AND declared_origin.slug = ${slug} AND declared_origin.frontmatter->>'visibility' = 'private'`;
   return `(CASE WHEN jsonb_typeof(${p}.frontmatter->'derived_from') IN ('array', 'string') THEN EXISTS (
-    SELECT 1 FROM (SELECT ARRAY(SELECT regexp_replace(declared.slug, '\\.md$', '') FROM jsonb_array_elements_text(
-          CASE WHEN jsonb_typeof(${p}.frontmatter->'derived_from') = 'array' THEN ${p}.frontmatter->'derived_from'
-            ELSE jsonb_build_array(${p}.frontmatter->'derived_from') END) AS declared(slug)) AS slugs LIMIT 1) named
+    SELECT 1 FROM (SELECT ${declaredSlugsSql(p)} AS slugs LIMIT 1) named
     CROSS JOIN LATERAL (SELECT 1 FROM ${privatePage("ANY(named.slugs)")}
       UNION ALL SELECT 1 FROM slug_aliases renamed CROSS JOIN LATERAL (SELECT 1 FROM ${privatePage("renamed.canonical_slug")} LIMIT 1) renamed_to
         WHERE renamed.source_id = ${p}.source_id AND renamed.alias_slug = ANY(named.slugs) AND renamed.notes = 'rename'
@@ -6742,6 +6770,7 @@ var init_private_visibility = __esm(() => {
   init_owner_only();
   init_provenance_slug_sql();
   init_config_values();
+  init_declared_origins();
   init_meeting_timeline_access();
   init_closed_mark();
   callerAccessStore = new AsyncLocalStorage5;
