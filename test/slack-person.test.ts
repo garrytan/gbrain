@@ -248,6 +248,15 @@ describe('where it starts and where it goes on', () => {
     return fake;
   };
 
+  test('everything Slack still has is read in every timezone', async () => {
+    for (const timezone of ['America/Los_Angeles', 'Europe/London', 'Asia/Tokyo']) {
+      const fake = long(30, 1);
+      const s = shelf();
+      const result = await run(fake, s, { settings: { timezone } });
+      expect(result).toMatchObject({ saved: 60, problems: [], moreHistory: false });
+    }
+  });
+
   test('a long history goes on where each run stopped, in whole days, until all of it is there', async () => {
     const fake = long(100);
     const s = shelf();
@@ -544,6 +553,24 @@ describe('when a page cannot be saved', () => {
     await run(fake, s, { now: NOW + 92 * DAY });
     expect(s.pages.get(page('DALICE0001', 0))).toBe(before);
     expect(s.pages.get(page('DALICE0001', -1))).toContain('The day after.');
+  });
+
+  test('a day finished only months after its first part keeps all of it when Slack soon shows less', async () => {
+    const fake = workspace();
+    fake.channels = [fake.channels[0]!];
+    fake.channels[0]!.messages = [say(at(0, 9), 'Morning.')];
+    const s = shelf();
+    await run(fake, s, { now: at(0, 10) });
+    fake.channels[0]!.messages.push(say(at(0, 11), 'Before noon.', { replies: [say(at(0, 11, 5), 'Yes.')] }));
+    expect((await run(fake, s, { client: { maxRequests: 3 } })).stopped?.reason).toBe('run_limit');
+    await run(fake, s, { now: NOW + 89 * DAY });
+    const whole = s.pages.get(page('DALICE0001', 0))!;
+    expect(whole).toContain('Morning.');
+    expect(whole).toContain('Before noon.');
+    fake.hiddenBefore = at(0, 10) / 1000;
+    await run(fake, s, { now: NOW + 90 * DAY });
+    await run(fake, s, { now: NOW + 91 * DAY });
+    expect(s.pages.get(page('DALICE0001', 0))).toBe(whole);
   });
 
   test('sixty days after a day of twenty-five hours, its page is still kept when Slack shows only part of it', async () => {

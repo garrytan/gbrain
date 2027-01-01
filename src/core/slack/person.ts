@@ -87,7 +87,7 @@ export interface SlackChatPosition {
   older: SlackSpan[];
   /** The number of its last step for `recent`. The lowest is next. */
   turn: number;
-  /** The days of the last `THREAD_DAYS` that have a page: the fingerprint of the messages it was made from, and the first one's time. */
+  /** The days with a page that may be read again, which `begin` sorts out: the fingerprint of the messages it was made from, and the first one's time. */
   days: Record<string, { print: string; first: number }>;
   /** Days set aside because their page could not be made or saved, or the run ended in them, with when to try them again. */
   again?: Record<string, number>;
@@ -245,7 +245,8 @@ class PersonRun {
     const isFirst = at.read_to === null;
     const withThreads = !isFirst && now - at.threads_at >= DAY;
     const from = this.dayStart(now - (withThreads ? THREAD_DAYS : LOOKBACK_DAYS) * DAY);
-    const last = this.dayStart(at.read_to ?? this.settings.start ?? 0);
+    // Midnight before 1970 began is below 0, which is no time for Slack.
+    const last = Math.max(0, this.dayStart(at.read_to ?? this.settings.start ?? 0));
     if (last < from) {
       if (isFirst) at.older = [{ from: last, to: from }];
       // After a long time without a run, what lies between is read as older history.
@@ -255,9 +256,11 @@ class PersonRun {
     at.recent = { from: Math.max(from, at.older[0]?.to ?? from), to: now, threads: withThreads };
     if (isFirst || withThreads) at.threads_at = now;
     at.read_to = now;
+    // Two days more than are read again, because a day can have 25 hours.
+    const kept = now - (THREAD_DAYS + 2) * DAY;
     for (const day of Object.keys(at.days)) {
       const start = this.startOf(day);
-      if (!this.isKept(day) && at.again?.[day] === undefined && !at.older.some(span => start >= span.from && start < span.to)) delete at.days[day];
+      if (start < kept && at.again?.[day] === undefined && !at.older.some(span => start >= span.from && start < span.to)) delete at.days[day];
     }
   }
 
@@ -329,9 +332,6 @@ class PersonRun {
   private dayStart(at: number): number { return slackAlignToDay(at, this.settings.timezone); }
 
   private startOf(day: string): number { return slackDayStartMs(day, this.settings.timezone); }
-
-  /** Whether a day may be read again in a later round. Two days more, because a day can have 25 hours. */
-  private isKept(day: string): boolean { return this.startOf(day) >= this.runStart - (THREAD_DAYS + 2) * DAY; }
 
   /** Whether a day's first message, which its page has, is gone. Messages age out from the oldest on, so the page may hold more than Slack still shows. */
   private isCut(at: SlackChatPosition, day: string, messages: readonly SlackMessage[]): boolean {
@@ -462,8 +462,7 @@ class PersonRun {
     }, day);
     if (!isSaved) { (at.again ??= {})[day] = this.runStart + AGAIN_EVERY_MS; return; }
     this.settled(at, day);
-    if (this.isKept(day)) at.days[day] = { print: this.print(info, messages), first: ms(messages[0]!.ts) };
-    else delete at.days[day];
+    at.days[day] = { print: this.print(info, messages), first: ms(messages[0]!.ts) };
   }
 
   private print(info: SlackChannelInfo, messages: readonly SlackMessage[]): string { return slackDayFingerprint({ channel: info, messages: [...messages], privateOnly: true }); }

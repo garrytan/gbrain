@@ -82,6 +82,7 @@ export function slackFetch(fake: FakeSlack) {
     if (channel.member === false) return json({ ok: false, error: 'not_in_channel' });
     if (method === 'conversations.members') return json({ ok: true, members: channel.members ?? [], response_metadata: { next_cursor: '' } });
     if (method === 'conversations.history') {
+      if (Number(p.get('oldest')) < 0) return json({ ok: false, error: 'invalid_ts_oldest' });
       const oldest = Math.max(Number(p.get('oldest')), fake.hiddenBefore ?? 0); const latest = Number(p.get('latest'));
       const hits = channel.messages.filter(m => Number(m.ts) >= oldest && Number(m.ts) <= latest).sort((a, b) => Number(b.ts) - Number(a.ts));
       const size = fake.pageSize ?? 200;
