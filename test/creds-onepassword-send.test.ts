@@ -300,6 +300,16 @@ test('a key removed here while two items have its tag stays out when one tag goe
   expect([await key(), item.fields[0]!.value]).toEqual([null, K1]);
 });
 
+test('a key removed here while two items have its tag: neither is archived, until one tag goes', async () => {
+  const item = await sent(), other = fake.add('Second', 'gbrain/openai', K3);
+  await vault.delete(ID); passes(HOUR);
+  for (const options of [{}, { keep: { id: ID, from: 'gbrain' as const } }]) expect(of(await sync(options))).toEqual([['conflict', 'two_items'], ['conflict', 'two_items']]);
+  expect([await key(), there().length, writes()]).toEqual([null, 2, []]);
+  fake.drop(other); passes(HOUR);
+  expect(of(await sync())).toEqual([['archived', null]]);
+  expect([await key(), fake.archived]).toEqual([null, [item]]);
+});
+
 describe('a change', () => {
   test('here: it goes into the same item and leaves the rest of it alone', async () => {
     const item = await sent();
@@ -533,6 +543,23 @@ describe('when something is in the way', () => {
       expect(of(await sync({ keep: { id: ID, from: '1password' } }))).toEqual([['new', null]]);
       expect([await key(), there().length]).toEqual([K1, 1]);
     });
+    test.each(['in the middle of the next sync', 'before it, and 1Password doesn\'t hand the item over once'])('a new key that is removed here %s stays away', async when => {
+      await set(K1); await pick(ID); await lost(sync);
+      if (when.startsWith('in')) {
+        const change = vault.changeEntries.bind(vault); let meanwhile = true;
+        vault.changeEntries = (async (run: never) => { if (meanwhile) { meanwhile = false; await vault.delete(ID); } return change(run); }) as typeof vault.changeEntries;
+        await sync(); vault.changeEntries = change;
+      } else { await vault.delete(ID); fake.withheld.add(there()[0]!.id); expect(of(await sync())).toEqual([['waiting', 'not_given']]); fake.withheld.clear(); }
+      passes(HOUR); expect(of(await sync())).toEqual([['archived', null]]);
+      expect([await key(), there().length]).toEqual([null, 0]);
+    });
+    test('the owner puts the same key there again after GBrain saw its own: that one is his, and comes in', async () => {
+      await set(K1); await pick(ID); await lost(sync); await vault.delete(ID);
+      fake.writeFails = new Error('rate limit exceeded'); expect(of(await sync())).toEqual([['waiting', 'not_sent']]); fake.writeFails = null;
+      passes(HOUR); fake.edit(there()[0]!, { value: K1 }); passes(HOUR);
+      expect(of(await sync())).toEqual([['new', null]]);
+      expect([await key(), there().length]).toEqual([K1, 1]);
+    });
     test('no key is in what is written down about it', async () => {
       await set(K1); await pick(ID); await lost(sync);
       const { meta } = (await vault.get(op.CONNECTION_ID))!;
@@ -541,6 +568,15 @@ describe('when something is in the way', () => {
       await sync();
       expect((await vault.get(op.CONNECTION_ID))!.meta.onepassword_vault!.sends![ID]!.sending).toBeUndefined();
     });
+  });
+  test('a key that never got there, and that the owner puts there himself later, is his and comes in', async () => {
+    const item = await sent(), connect = fake.connect; await set(K2);
+    deps.connect = async token => { const client = await connect(token); return { ...client, change: async (...to) => { fake.edit(item, { value: K3 }); return client.change(...to); } }; };
+    passes(1000); expect(of(await sync())).toEqual([['waiting', 'not_sent']]);
+    deps.connect = connect; passes(HOUR); expect(of(await sync())).toEqual([['conflict', 'differ']]);
+    fake.edit(item, { value: K2 }); await vault.delete(ID); passes(HOUR);
+    expect(of(await sync())).toEqual([['new', null]]);
+    expect([await key(), there().length]).toEqual([K2, 1]);
   });
   test('a slow sync writes nothing late, when another one may have begun', async () => {
     await set(K1); await pick(ID);
