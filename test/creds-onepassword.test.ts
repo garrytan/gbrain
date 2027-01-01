@@ -313,6 +313,28 @@ describe('a key its owner withdraws', () => {
     fake.add('New GitHub key', 'gbrain/github', K1); await sync();
     expect((await vault.get('github:default'))!.meta).not.toHaveProperty('github_sources');
   });
+  test('tagged again after another item was used in between: it still has what the owner set about it', async () => {
+    const item = fake.add('GitHub key', 'gbrain/github', K1);
+    await connected(); await sync(); passes(HOUR);
+    const source = { source_id: 'repo-src', allowed_at: '2027-01-01T00:00:00.000Z' };
+    await vault.changeMeta('github:default', meta => ({ ...meta, title: 'Team account', github_sources: [source] }) as never);
+    fake.edit(item, { tags: [] }); const other = fake.add('New GitHub key', 'gbrain/github', K2); await sync(); passes(HOUR);
+    expect((await vault.get('github:default'))!.meta).not.toHaveProperty('github_sources');
+    fake.edit(other, { tags: [] }); fake.edit(item, { tags: ['gbrain/github'] }); await sync();
+    expect(await vault.get('github:default')).toMatchObject({ secret: { token: K1 }, meta: { title: 'Team account', github_sources: [source], onepassword: { item_id: item.id } } });
+  });
+  test('tagged again after another item was used in between: on or off is what the owner said last', async () => {
+    const item = fake.add('OpenAI key', 'gbrain/openai', K1);
+    await connected(); await sync(); passes(HOUR);
+    await vault.changeMeta('openai:default', ({ use_allowed_at: _on, ...meta }) => ({ ...meta, use_declined_at: '2027-01-02T10:30:00.000Z' }));
+    fake.edit(item, { tags: [] }); const other = fake.add('New OpenAI key', 'gbrain/openai', K2); await sync(); passes(HOUR);
+    await vault.changeMeta('openai:default', ({ use_declined_at: _off, ...meta }) => ({ ...meta, use_allowed_at: '2027-01-02T11:30:00.000Z' }));
+    fake.edit(other, { tags: [] }); fake.edit(item, { tags: ['gbrain/openai'] }); await sync();
+    const back = (await vault.get('openai:default'))!;
+    expect(back.secret.token).toBe(K1);
+    expect(back.meta.use_allowed_at).toBeTruthy();
+    expect(back.meta.use_declined_at).toBeUndefined();
+  });
   test('tagged again: it comes back as a synced key, with the owner\'s "don\'t use it"', async () => {
     const item = fake.add('OpenAI key', 'gbrain/openai', K1); fake.add('Other', 'gbrain/weather', K3);
     await connected(); await sync();

@@ -350,9 +350,10 @@ function applyPlan(entries: Readonly<Record<string, CredentialEntry>>, connected
     const previous = mine ? undefined : [...Object.values(entries), ...set.values()].filter(e => e.meta.onepassword_removed?.id === id)
       .sort((a, b) => b.meta.onepassword_removed!.removed_at.localeCompare(a.meta.onepassword_removed!.removed_at))[0];
     const stopped = !!previous?.meta.use_declined_at;
-    // The same item again, such as after its tag was taken off and put back: everything the owner set about the key goes on.
-    const back = previous?.meta.onepassword?.item_id === item.id ? previous.meta : null;
-    const { use_first_at, last_verified_at: _verified, onepassword_removed: _gone, ...before } = mine?.meta ?? back ?? { connected_at: at } as CredentialEntry['meta'];
+    // The same item again, such as after its tag was taken off and put back, also with another item in between: everything the owner set about the key goes on.
+    const own = mine ? undefined : Object.values(entries).find(e => e.meta.onepassword_removed?.id === id && e.meta.onepassword?.item_id === item.id)?.meta;
+    const { use_declined_at: _older, ...back } = own ?? { connected_at: at } as CredentialEntry['meta'];
+    const { use_first_at, last_verified_at: _verified, onepassword_removed: _gone, ...before } = mine?.meta ?? back as CredentialEntry['meta'];
     const { provider, account } = splitCredentialId(id!);
     set.set(id!, {
       id: id!, provider, kind: read.kind, client_ref: 'byo', secret: { token: read.value },
