@@ -388,7 +388,7 @@ describe('what is not a sign-in or belongs to somebody else', () => {
     expect(readFileSync(plain(m, 'slack'), 'utf8')).toBe(before);
   });
 
-  test('creds remove also takes the readable copy of a key of the owner that holds the same secret, and no other file', async () => {
+  test('creds remove on a key of the owner leaves the readable sign-in beside it and says where it is', async () => {
     for (const same of [true, false]) {
       const m = machine();
       await confirmed(m);
@@ -397,11 +397,12 @@ describe('what is not a sign-in or belongs to somebody else', () => {
       await inEnv(m, async () => {
         await store.takeOverSignIn('slack');
         expect(store.readableSignIns().map(left => left.why)).toEqual([same ? 'waiting' : 'other_key']);
-        const said = spyOn(process.stdout, 'write').mockImplementation(() => true);
+        let text = '';
+        const said = spyOn(process.stdout, 'write').mockImplementation(((chunk: string) => { text += chunk; return true; }) as never);
         try { await runCreds(['remove', 'slack:default']); } finally { said.mockRestore(); }
-        expect(store.resolveApiToken('slack')?.token).toBe(same ? undefined : SLACK.accessToken);
+        expect(text).toContain(`GBrain can still use the sign-in in ${plain(m, 'slack')}`);
+        expect(store.resolveApiToken('slack')?.token).toBe(SLACK.accessToken);
       });
-      expect(existsSync(plain(m, 'slack'))).toBe(!same);
     }
   });
 
