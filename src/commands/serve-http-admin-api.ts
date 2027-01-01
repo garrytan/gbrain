@@ -13,6 +13,7 @@ import { rescopeClientGrant } from '../core/grants/service.ts';
 import { resolveOwnerHolders } from '../core/owner-holder.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
 import { lifetimeUsage, readMcpLogRetentionDays } from '../core/mcp-request-log-retention.ts';
+import { readRequestAddresses, readRequestLogPage } from '../core/engine-sql/request-log.ts';
 import { readMcpUsageCoverage } from '../core/mcp-usage.ts';
 import { VERSION } from '../version.ts';
 import { mountAdminApiKeys } from './serve-http-api-keys.ts';
@@ -582,49 +583,24 @@ function mountAdminKeyApi(app: Express, ctx: ServeHttpContext): void {
       const page = parseInt(req.query.page as string) || 1;
       const limit = 50;
       const offset = (page - 1) * limit;
-      const agent = req.query.agent as string;
-      const operation = req.query.operation as string;
-      const status = req.query.status as string;
-
-      // Dynamic filtering: SqlQuery is deliberately scalar-only and does not
-      // support fragment composition (the prior `sql\`AND ... = ${v}\`` shape).
-      // Build the WHERE clause with positional placeholders + a params array.
-      // `WHERE 1=1` lets us always have a WHERE clause and conditionally
-      // append `AND col = $N` fragments — still parameterized, still escaped
-      // by the driver, no sql.unsafe.
-      const filters: string[] = [];
-      const params: (string | number)[] = [];
-      if (agent && agent !== 'all') {
-        filters.push(`AND token_name = $${params.length + 1}`);
-        params.push(agent);
-      }
-      if (operation && operation !== 'all') {
-        filters.push(`AND operation = $${params.length + 1}`);
-        params.push(operation);
-      }
-      if (status && status !== 'all') {
-        filters.push(`AND status = $${params.length + 1}`);
-        params.push(status);
-      }
-      const filterSql = filters.join(' ');
-      const limitParam = `$${params.length + 1}`;
-      const offsetParam = `$${params.length + 2}`;
-
-      const rows = await engine.executeRaw(
-        `SELECT id, token_name, COALESCE(agent_name, token_name) as agent_name,
-                operation, latency_ms, status, params, error_message, created_at
-         FROM mcp_request_log
-         WHERE 1=1 ${filterSql}
-         ORDER BY created_at DESC, id DESC LIMIT ${limitParam} OFFSET ${offsetParam}`,
-        [...params, limit, offset],
-      );
-      const [countResult] = await engine.executeRaw<{ total: number }>(
-        `SELECT count(*)::int as total FROM mcp_request_log
-         WHERE 1=1 ${filterSql}`,
-        params,
-      );
+      const filter = (name: string): string | undefined => { const value = req.query[name]; return typeof value === 'string' && value && value !== 'all' ? value : undefined; };
+      const address = filter('address');
+      const { rows, total } = await readRequestLogPage(engine, {
+        agent: filter('agent'), operation: filter('operation'), status: filter('status'), address: address === 'not_recorded' ? null : address,
+      }, limit, offset);
       const [retention_days, pruned_before] = await Promise.all([readMcpLogRetentionDays(engine), readMcpUsageCoverage(engine, 1).then(c => c.pruned_before)]);
-      res.json({ rows, total: countResult.total, page, pages: Math.ceil(countResult.total / limit), retention_days, pruned_before });
+      res.json({ rows, total, page, pages: Math.ceil(total / limit), retention_days, pruned_before });
+    } catch {
+      res.status(503).json({ error: 'service_unavailable' });
+    }
+  });
+
+  app.get('/admin/api/requests/addresses', requireAdmin, async (req: Request, res: Response) => {
+    const agent = req.query.agent;
+    if (typeof agent !== 'string' || !agent) { res.status(400).json({ error: 'agent required' }); return; }
+    try {
+      const [{ addresses, total }, retention_days, { pruned_before }] = await Promise.all([readRequestAddresses(engine, agent), readMcpLogRetentionDays(engine), readMcpUsageCoverage(engine, 1)]);
+      res.json({ agent, retention_days, pruned_before, addresses, total_addresses: total });
     } catch {
       res.status(503).json({ error: 'service_unavailable' });
     }
