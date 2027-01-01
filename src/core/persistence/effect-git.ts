@@ -172,14 +172,17 @@ function heldLockError(session: GitSession, lock: string, locks: { index: string
     { detail: lock, fix: staleLockFix(session.root, lock, kind, why) });
 }
 
-/** #14114: clears abandoned branch locks and says whether there were any, or throws for one that stays. `git merge --ff-only` writes the files before it meets them, so a refresh asks first. */
-export async function clearBranchLocks(root: string, writerLock: NativeLockHandle): Promise<boolean> {
+/**
+ * #14114: clears abandoned {@link checkoutLocks} and says whether there were any, or throws for one that stays. `git merge
+ * --ff-only` writes the files before it meets a branch lock, so a refresh asks first; a young index lock is left to the merge, which waits for it.
+ */
+export async function clearCheckoutLocks(root: string, writerLock: NativeLockHandle): Promise<boolean> {
   let cleared = false;
   await withSession(root, undefined, { writerLock, onReclaim: () => { cleared = true; } }, false, async session => {
     const locks = await checkoutLocks(session);
-    for (const lock of locks?.branch ?? []) {
+    for (const lock of locks ? [locks.index, ...locks.branch] : []) {
       const held = heldLockError(session, lock, locks!, true, true);
-      if (held instanceof OperationError) throw held;
+      if (held instanceof OperationError && !(lock === locks!.index && held.code === 'git_index_locked')) throw held;
     }
   });
   return cleared;

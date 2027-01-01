@@ -35,7 +35,7 @@ import { readFix } from '../ops/op-fix.ts';
 import { recordUpstreamObservation } from '../sync-upstream.ts';
 import { checkpointRetryCommand } from './checkpoint-validation.ts';
 import { persistenceHome, hostIdFor, existingHostIdFor } from './identity.ts';
-import { clearBranchLocks } from './effect-git.ts';
+import { clearCheckoutLocks } from './effect-git.ts';
 import { retryIndexLockParks } from './effect-retry.ts';
 import { acquireNativeLock, tryAcquireNativeLock, type NativeLockHandle } from './native-lock.ts';
 import { getWorktreeBinding, managedPersistenceEnabled, WORKTREE_BINDING_SQL, type WorktreeBinding } from './ownership.ts';
@@ -1141,7 +1141,7 @@ async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, pl
         const dirt = await dirtyOverlap(git, plan.root, row.old_head, row.target_head);
         if (dirt.overlap.length) await abort(engine, current, ['fenced'], dirtyRefusal(sourceId, dirt.overlap));
         // #14114: the merge writes the files first and moves the branch last, so a branch lock is met before it.
-        if (await clearBranchLocks(plan.root, writerLocks.get(row.worktree_id)!).catch(error => {
+        if (await clearCheckoutLocks(plan.root, writerLocks.get(row.worktree_id)!).catch(error => {
           if (!(error instanceof OperationError)) throw error;
           return abort(engine, current, ['fenced'], opError(error.code === 'git_index_locked' ? 'git_index_locked' : 'git_index_stale', `${error.message} Nothing moved.`, error.detail ? `If no git command is running in that checkout, remove ${error.detail}, then retry gbrain sources refresh ${sourceId}.`
             : `Retry gbrain sources refresh ${sourceId} once the other git exits.`, { detail: error.detail, fix: error.fix, retryable: error.code === 'git_index_locked' }));

@@ -129,6 +129,14 @@ for (const backend of testBackends()) {
       expect([f.head(), git(f.root, 'status', '--porcelain'), existsSync(lock)]).toEqual([target, '', false]);
     }), 120_000);
 
+    test.skipIf(!provable)('refresh after a killed `git commit -am` clears its index lock with the other two', () => fixture.withBrain(backend, async b => {
+      const f = await setupRefreshFixture(b.engine, b.home);
+      const target = f.push('alpha/two.md', page('Alpha two', 'The second alpha observation.'));
+      const locks = ['index.lock', ...BRANCH_LOCKS].map(name => leave(f.root, name));
+      await refreshWorktree(b.engine, f.alpha);
+      expect([f.head(), git(f.root, 'status', '--porcelain'), locks.filter(lock => existsSync(lock))]).toEqual([target, '', []]);
+    }), 120_000);
+
     test.skipIf(!provable)('refresh that clears the lock also wakes a page that was parked on it', () => fixture.withBrain(backend, async b => {
       const f = await setupRefreshFixture(b.engine, b.home);
       await effectSql(b.engine, "UPDATE persistence_host_bindings SET git_durability='enabled'");
