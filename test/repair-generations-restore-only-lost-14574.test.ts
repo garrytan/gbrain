@@ -187,7 +187,7 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
 
   const ENGINEERS = 'Has 12 engineers', YARD = 'Runs the yard';
   const below = (...rows: string[]) => (text: string) => `${text}\n${page(...rows).slice(page(...rows).indexOf('## Facts'))}`;
-  const answers: Array<[string, (text: string) => string, string[]]> = [
+  const answers: Array<[string, ((text: string) => string) | Array<(text: string) => string>, string[]]> = [
     ['corrected, out of the code block', () => page(row(1, 'Has 14 engineers', ''), row(2, YARD, '')), ['Has 14 engineers', YARD]],
     ['left out, out of the code block', () => page(row(2, YARD, '')), [YARD]],
     ['corrected in the code block', text => text.replace(ENGINEERS, 'Has 14 engineers'), [YARD]],
@@ -197,10 +197,11 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
     ['made private in the code block', text => text.replace(row(1, ENGINEERS, ''), row(1, ENGINEERS, '').replace('world', 'private')), [YARD]],
     ['corrected in a new table below the code block', below(row(1, 'Has 14 engineers', ''), row(2, YARD, '')), ['Has 14 engineers', YARD]],
     ['left out of a new table below the code block', below(row(2, YARD, '')), [YARD]],
+    ['corrected in a new table that was edited again', [below(row(1, 'Has 14 engineers', ''), row(2, YARD, '')), text => { const at = text.lastIndexOf(YARD); return `${text.slice(0, at)}Runs the yard and the dock${text.slice(at + YARD.length)}`; }], ['Has 14 engineers', 'Runs the yard and the dock']],
   ];
   for (const [name, change, after] of answers) brain(`a lost fact that its owner has since ${name} is listed as unsure and doesn't come back by default`, async b => {
     for (const slug of [ALICE, BOB]) { await call(b, 'put_page', { slug, content: page(row(1, ENGINEERS, ''), row(2, YARD, '')) }); await lostToCodeBlock(b, slug); }
-    await edit(b, ALICE, change);
+    for (const step of [change].flat()) await edit(b, ALICE, step);
     const preview = await repair(b, { since: SINCE }, undefined, false);
     expect(preview.listing!.filter(line => line.class === 'ambiguous')).toEqual([{ item: `default:page:${ALICE}`, class: 'ambiguous', detail: expect.stringMatching(/^"Has 12 engineers": ended .* the page has changed since/) }]);
     expect(preview.residuals).toMatchObject({ ambiguous: 1 });

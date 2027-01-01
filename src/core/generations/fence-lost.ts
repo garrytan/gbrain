@@ -39,7 +39,8 @@ import { FACT_FENCE_KIND, factRowIdentity, fenceRowKey, fenceSlugOf, takeRowIden
 
 type Preimage = Record<string, unknown>;
 interface GenerationRow { id: number; source_id: string; owner_key: string; generation: number; prev_id: number | null; prev_generation: number | null; created_at: string; fence?: FenceBlocks | null }
-interface RetiredRow { generation_id: number; item_key: string; lost: boolean; withdrawn: boolean; struck?: number | null; preimage: Preimage; fact: (FenceRowInput & { entity_slug: string | null; trust_tier: string | null }) | null }
+/** `again`: the page had the same words in a row of its own once more since. */
+interface RetiredRow { generation_id: number; item_key: string; lost: boolean; again?: boolean; withdrawn: boolean; struck?: number | null; preimage: Preimage; fact: (FenceRowInput & { entity_slug: string | null; trust_tier: string | null }) | null }
 
 /** A page whose fence generation lost rows, with the cells that bring them back. `struck`: the row of the page that has the same words struck out. */
 export interface LostFenceGeneration extends GenerationRow { slug: string; rows: Array<LostRow & { key: string; why: LostWhy; struck?: number }>; reworded: number }
@@ -59,6 +60,7 @@ async function retiredRows(db: BrainEngine, kind: FenceGenerationKind, ids: read
              AND (o.created_at >= g.created_at OR o.row_num=(i.preimage->>'row_num')::int OR (o.expired_at IS NULL OR o.expired_at > g.created_at) AND o.valid_from IS NOT DISTINCT FROM f.valid_from
                OR o.row_num IS NOT NULL AND o.expired_at IS NOT NULL AND LEAST(o.valid_until, o.expired_at) >= COALESCE(f.valid_from, f.created_at) + interval '1 day'
                  AND NOT EXISTS (SELECT 1 FROM facts n WHERE n.id=o.superseded_by AND n.source_id=o.source_id AND n.fact=o.fact))) AS lost,
+         EXISTS (SELECT 1 FROM facts o WHERE ${sameWords} AND o.created_at >= g.created_at) AS again,
          (SELECT min(o.row_num) FROM facts o WHERE ${sameWords} AND o.expired_at IS NOT NULL AND o.superseded_by IS NULL) AS struck,
          EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=g.source_id AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)))
            OR EXISTS (SELECT 1 FROM fact_purges w WHERE w.source_id=g.source_id AND w.fact_hash=gbrain_fact_fingerprint(f.fact)) AS withdrawn,
@@ -111,9 +113,9 @@ async function whyInCode(db: BrainEngine, sourceId: string, slug: string, rows: 
   // Every table counts here, in code or not. A page that can't be read whole takes no restore (`plannedLostRows`).
   const now = page && new Set([page.compiled_truth, page.timeline ?? ''].flatMap(text => text.split(FACTS_FENCE_BEGIN).slice(1))
     .flatMap(part => part.includes(FACTS_FENCE_END) ? parseFactsFenceFor(`${FACTS_FENCE_BEGIN}${part.slice(0, part.indexOf(FACTS_FENCE_END))}${FACTS_FENCE_END}`, { slug }).facts : []).map(cellsOf));
-  // A table that reads again and has one of the lost facts was written since, so the copy left in the code block no longer speaks for the others. `remember` also starts a table, with its own fact alone.
+  // A table that reads again and has, or had until a later edit, one of the lost facts was written since, so the copy left in the code block no longer speaks for the others. `remember` also starts a table, with its own fact alone.
   const live = page ? scanCanonicalFences({ compiled_truth: page.compiled_truth, timeline: page.timeline ?? '', slug }).facts : [];
-  const rewritten = live.some(fact => retired.some(row => claimOf(row) === fact.claim));
+  const rewritten = retired.some(row => row.again) || live.some(fact => retired.some(row => claimOf(row) === fact.claim));
   return keys.map(key => !before.has(key) ? 'unproven' : !now || !rewritten && now.has(before.get(key)!) ? 'in_code' : 'changed');
 }
 
