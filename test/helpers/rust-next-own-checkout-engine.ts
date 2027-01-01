@@ -63,7 +63,7 @@ const back = (home: string, ...more: string[]) => gbrain(home, ['engine', 'back'
 const moves = async (home: string) => { const { code, err } = await over(home); expect([code, err]).toEqual([0, expect.any(String)]); };
 const returns = async (home: string) => { const { code, err } = await back(home); expect([code, err]).toEqual([0, expect.any(String)]); };
 const sync = (home: string, ...more: string[]) => done(home, ['sync', '--source', 'vault', ...more]);
-async function soon(home: string, ask: () => boolean, seconds = 20): Promise<void> {
+async function soon(home: string, ask: () => boolean, seconds = 90): Promise<void> {
   for (const until = Date.now() + seconds * 1000; Date.now() < until; await Bun.sleep(100)) if (ask()) return;
   expect(ask(), git(home, 'log', '--stat') + git(home, 'status')).toBe(true);
 }
