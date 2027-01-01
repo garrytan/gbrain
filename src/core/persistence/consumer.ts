@@ -4,7 +4,7 @@ import { withoutPaidCallsOff } from '../paid-calls-off.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import type { GBrainConfig } from '../config.ts';
 import { claimableWriteSql, foregroundPrioritySql, claimGroupFollowers, claimNextLaneHead, claimNextWrite, publicationGroupKey, syncGroup, floorPreparationAttempts, hasClaimableWrite, getWriteRequestById, releaseUnpublishedClaim, renewWriteClaim, vacuumPersistenceQueues, independentGroup, sweepSegmentStorage, yieldToEventLoop } from './journal.ts';
-import { lateTextWaitsFor, sweepKeptFiles } from '../kept-files.ts';
+import { lateTextWaitsFor, lateTextWaitsNoMore, sweepKeptFiles } from '../kept-files.ts';
 import { expireDeferredWrites, overdueDeferredWorkSql } from './refresh-barrier.ts';
 import { connectionCapFailure, finishPreparationStalled, finishUnpublishedFailure, preparationAbortReason, recoverPublication, transientDatabaseFailure, type PreparedMutation } from './coordinator.ts';
 import { inStoredSlugScope } from './legacy-slug-put.ts';
@@ -1503,6 +1503,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     await this.topologyWorker;
     await this.maintenanceWorker;
     await this.turnDone;
+    lateTextWaitsNoMore(this.engine);
     this.unobserveCheckout?.();
     this.unobserveCheckout = undefined;
     try { this.loopDelay?.disable(); } catch { /* fail-open */ }

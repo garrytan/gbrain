@@ -2,7 +2,7 @@
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { Notice } from './agent-output.ts';
 import type { BrainEngine } from './engine.ts';
-import { askUnfinished, keptFiles, placeOf, sweepReplacedFiles, type KeptFile, type Unfinished } from './replace-file.ts';
+import { askUnfinished, keptFiles, placeOf, sweepReplacedFiles, type KeptFile, type Leave } from './replace-file.ts';
 
 const DOCS = 'docs/guides/repair.md#text-kept-while-a-file-was-replaced';
 const WHY: Record<KeptFile['why'], string> = {
@@ -31,16 +31,25 @@ export function keptFilesNotice(kept: KeptFile[], named = true): Notice | null {
       user_message: `${what}. The page file is ${first.path}, the kept text is ${first.file}. Should what is missing go into the page? Copy it there, or not, and then delete the kept file; that ends this notice.` } };
 }
 
-const unfinishedIn = (engine: BrainEngine): Unfinished => async () => new Set((await engine.executeRaw<{ path: string }>(`WITH unfinished AS (
+const ANOTHER_BRAINS_MS = 24 * 3_600_000;
+const unfinishedIn = async (engine: BrainEngine): Promise<ReadonlySet<string>> => new Set((await engine.executeRaw<{ path: string }>(`WITH unfinished AS (
     SELECT recovery FROM persistence_requests WHERE recovery IS NOT NULL AND state IN ('queued','deferred','running','recovering')
     UNION ALL SELECT recovery FROM persistence_effects WHERE recovery IS NOT NULL)
   SELECT recovery->>'path' AS path FROM unfinished WHERE recovery->>'path' IS NOT NULL
   UNION SELECT file->>'path' FROM unfinished, jsonb_array_elements(CASE WHEN jsonb_typeof(recovery->'files')='array' THEN recovery->'files' ELSE '[]'::jsonb END) file
     WHERE file->>'path' IS NOT NULL`)).map(row => placeOf(row.path)));
 /** For a process that saves pages: late text waits while recovery may still have to finish a save of the same page file. */
-export const lateTextWaitsFor = (engine: BrainEngine): void => askUnfinished(unfinishedIn(engine));
-/** `sweepReplacedFiles` with the same rule. */
-export const sweepKeptFiles = (engine: BrainEngine): Promise<void> => sweepReplacedFiles(unfinishedIn(engine));
+export const lateTextWaitsFor = (engine: BrainEngine): void => askUnfinished(engine, async () => { const names = await unfinishedIn(engine); return path => names.has(path); });
+export const lateTextWaitsNoMore = (engine: BrainEngine): void => askUnfinished(engine, null);
+/**
+ * `sweepReplacedFiles` with the same rule. All brains of this home hold their files in one folder, and only a page's own brain knows
+ * whether a save of it is unfinished. So a file outside this brain's sources is left to the others for a day.
+ */
+export const sweepKeptFiles = (engine: BrainEngine, repoPath?: string): Promise<void> => sweepReplacedFiles(async (): Promise<Leave> => {
+  const names = await unfinishedIn(engine), roots = [...await engine.listSourceLocalPaths(), await engine.getConfig('sync.repo_path'), repoPath];
+  const pages = roots.filter((root): root is string => !!root && isAbsolute(root)).map(root => placeOf(join(root, 'page')));
+  return (path, at) => names.has(path) || Date.now() - at < ANOTHER_BRAINS_MS && !pages.some(page => isInside(page, path));
+});
 
 /** What a sync or a caller on another machine hears: only about the source it works in, and never where a file is. */
 export async function keptFilesNoticeIn(engine: BrainEngine, sourceId: string): Promise<Notice | null> {

@@ -28,6 +28,7 @@ import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { sweepKeptFiles } from '../src/core/kept-files.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
@@ -171,16 +172,22 @@ for (const backend of testBackends()) describe(`[${backend}] a stuck head of a s
     expect(readFileSync(join(repo, 'notes/killed-after-file.md'), 'utf8')).toContain('Body of notes/killed-after-file.');
   }, 120_000);
 
-  test('killed after writing a file a person has open: what they type then waits for the recovery, blocks no save and comes into the page', () => withEnv(env, async () => {
-    const slug = 'notes/open-in-an-editor', path = join(repo, `${slug}.md`), stuck = randomUUID();
+  for (const other of [false, true]) test(`killed after writing a file a person has open${other ? ', and another brain of this home syncs first' : ''}: what they type then waits for the recovery, blocks no save and comes into the page`, () => withEnv(env, async () => {
+    const slug = `notes/open-in-an-editor${other ? '-too' : ''}`, path = join(repo, `${slug}.md`), stuck = randomUUID();
     expect(await worker({ slug, sourceId: 'repo-source' })).toMatchObject({ event: 'done', state: 'committed' });
     execFileSync('git', ['-C', repo, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'start']);
     const fd = openSync(path, 'a'), { revision } = (await engine.readPageSnapshot(slug, { sourceId: 'repo-source' }))!;
     await killAt('publication:after_publication', { slug, content: page('The agent changed this'), revision, requestId: stuck, sourceId: 'repo-source' });
     writeSync(fd, 'Typed by a person.\n'); closeSync(fd);
+    if (other) {
+      const second = new PGLiteEngine();
+      await second.connect({ engine: 'pglite' });
+      try { await second.initSchema(); await sweepKeptFiles(second); } finally { await second.disconnect(); }
+      expect(readFileSync(path, 'utf8')).toEndWith('Body of The agent changed this.\n');
+    }
     const sync = () => worker({ slug: 'unused', sourceId: 'repo-source', sync: true });
     expect(await sync()).toMatchObject({ event: 'done', state: 'synced' });
-    expect(await worker({ slug: 'notes/another-page', sourceId: 'repo-source' })).toMatchObject({ event: 'done', state: 'committed' });
+    expect(await worker({ slug: `notes/another-page${other ? '-too' : ''}`, sourceId: 'repo-source' })).toMatchObject({ event: 'done', state: 'committed' });
     expect(await head(stuck)).toMatchObject({ state: 'committed', recovery: false });
     expect(await sync()).toMatchObject({ event: 'done', state: 'synced' });
     expect(readFileSync(path, 'utf8')).toEndWith('Body of The agent changed this.\nTyped by a person.\n');

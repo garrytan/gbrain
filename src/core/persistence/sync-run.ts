@@ -1279,7 +1279,7 @@ export interface RetryWait { request_id: string; kind: string | null; slug: stri
  */
 export async function performManagedSync(engine: BrainEngine, opts: SyncOpts, slice?: { maxPages: number; maxMs: number }): Promise<SyncResult> {
   if (opts.dryRun) return performManagedPass(engine, opts, slice);
-  await sweepKeptFiles(engine);
+  await sweepKeptFiles(engine, opts.repoPath);
   // GBRA-218: every managed pass (sync, drain, sources refresh, git conversion, owner slice) applies the committed folder rules.
   return (await import('../access/policy-git.ts')).withCommittedPolicy(engine, opts.sourceId ?? 'default', opts.repoPath, () => performLeasedPass(engine, opts, slice));
 }

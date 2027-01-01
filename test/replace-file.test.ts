@@ -365,7 +365,9 @@ for (const [name, set] of [
 
 inHome('a process that goes on brings late text back by itself, but not while recovery may still need the page as it is', async () => {
   let asked = 0, leave = [page];
-  askUnfinished(async () => { asked++; return new Set(leave); });
+  const brain = {}, another = {};
+  askUnfinished(brain, async () => { asked++; return path => leave.includes(path); });
+  askUnfinished(another, async () => () => false);
   const until = async (done: () => boolean) => { while (!done()) await Bun.sleep(50); };
   try {
     const fd = openSync(page, 'a');
@@ -377,7 +379,7 @@ inHome('a process that goes on brings late text back by itself, but not while re
     leave = [];
     await until(() => read() !== NEW);
     expect(read()).toBe(`${NEW}late\n`);
-  } finally { askUnfinished(async () => new Set()); }
+  } finally { askUnfinished(brain, null); askUnfinished(another, null); }
 }, 120_000);
 
 inHome('a kill at any moment loses nothing, adds nothing twice and is finished by the next process', async () => {

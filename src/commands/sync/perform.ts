@@ -53,7 +53,7 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
   const inheritedSignal = currentSourceFilesystemSignal();
   const baseSignal = opts.signal && inheritedSignal ? AbortSignal.any([opts.signal, inheritedSignal]) : opts.signal ?? inheritedSignal;
   const deadlineExceeded = () => opts.deadlineAtMs !== undefined && Date.now() >= opts.deadlineAtMs;
-  if (!opts.dryRun) await sweepKeptFiles(engine);
+  if (!opts.dryRun) await sweepKeptFiles(engine, opts.repoPath);
   const since = opts.dryRun ? null : await syncStartedAt(engine, baseSignal);
   const trackF6 = !fromLockRecursion && !opts.dryRun && isF6IncrementalEnabled();
   let result: SyncResult;
@@ -436,7 +436,8 @@ export async function performOwnerSlice(engine: BrainEngine, opts: SyncOpts, sli
   const result = await performManagedBranch(engine, { ...opts, deadlineAtMs }, slice);
   if (opts.dryRun || opts.signal?.aborted || result.status === 'partial' || Date.now() >= deadlineAtMs || await classifyOnly(engine)) return result;
   await withReadDeadline(deadlineAtMs, async () => syncIdentityDecisions(engine, sourceId, serr, slice.syncedAt ? await updatedSince(engine, sourceId, slice.syncedAt, []) : 'all'), opts.signal);
-  return result;
+  const kept = await keptFilesNoticeIn(engine, sourceId);
+  return kept ? { ...result, reason_notices: [...(result.reason_notices ?? []), kept] } : result;
 }
 
 /** #6712 PR 1: the one-line notice of a kept opt-out, naming the command that settles what it skipped. */

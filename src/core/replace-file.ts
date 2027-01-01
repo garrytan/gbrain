@@ -330,31 +330,38 @@ const namesOf = (ending: string): string[] => {
 };
 const held = () => namesOf('.json');
 const tell = (error: unknown) => console.error(`[gbrain] replaced files in ${notesDirectory()} are still held: ${(error as Error).message}`);
-export type Unfinished = () => Promise<ReadonlySet<string>>;
-let unfinishedHere: Unfinished = async () => new Set();
-/** What the timer of this process asks before it brings text back. Without an answer it waits. */
-export function askUnfinished(ask: Unfinished): void { unfinishedHere = ask; }
+/** Says which page files are left alone for now, by path and since when the replaced file is held. */
+export type Leave = (path: string, at: number) => boolean;
+const brainsHere = new Map<object, () => Promise<Leave>>();
+/**
+ * What the timer of this process asks before it brings text back: every brain that saves pages here. Without an answer it waits.
+ * Once a brain is closed (null) nobody can say any more which files were whose, so the timer leaves them to the next sync or server.
+ */
+export function askUnfinished(brain: object, ask: (() => Promise<Leave>) | null): void {
+  if (ask) brainsHere.set(brain, ask);
+  else if (brainsHere.delete(brain)) mine.clear();
+}
 let sweeping: Promise<void> | null = null;
 /**
  * Brings late text back and deletes replaced files nobody can write into any more. Cheap when nothing is held; one file's
- * trouble never stops the caller. `unfinished` names the page files of saves that are not through yet: recovery knows those only
+ * trouble never stops the caller. `leave` names the page files of saves that are not through yet: recovery knows those only
  * as they were before or after the save, so late text waits (`sweepKeptFiles` in kept-files.ts asks the brain).
  */
-export function sweepReplacedFiles(unfinished: Unfinished = async () => new Set()): Promise<void> {
+export function sweepReplacedFiles(leave: () => Promise<Leave> = async () => () => false): Promise<void> {
   return sweeping ??= (async () => {
     try {
       for (const id of namesOf(LIST)) try { alone(() => takeOver(join(notesDirectory(), id + LIST))); } catch (error) { tell(error); }
       const ids = held();
-      if (ids.length) await settleAll(ids, await unfinished());
+      if (ids.length) await settleAll(ids, [await leave()]);
     } catch (error) { tell(error); }
   })().finally(() => { sweeping = null; });
 }
-async function settleAll(ids: Iterable<string>, leave: ReadonlySet<string>): Promise<void> {
+async function settleAll(ids: Iterable<string>, leave: Leave[]): Promise<void> {
   if (process.platform === 'darwin') await new Promise(done => setTimeout(done, 2));
   const writers = { at: Date.now(), files: filesOpenToWrite() };
   for (const id of ids) {
     if (!lstatSync(noteFile(id), { throwIfNoEntry: false })) continue;
-    try { const path = readNote(id)?.path; if (!path || !leave.has(path)) await withFilesystemPublication(path ? [dirname(path)] : [], async () => alone(() => settle(id, writers))); } catch (error) { tell(error); }
+    try { const note = readNote(id), path = note?.path; if (!note || !leave.some(leaves => leaves(note.path, note.at))) await withFilesystemPublication(path ? [dirname(path)] : [], async () => alone(() => settle(id, writers))); } catch (error) { tell(error); }
     await new Promise(done => setImmediate(done));
   }
 }
@@ -366,7 +373,7 @@ function sweepSoon(id?: string, wait = PAUSE_MS): void {
   if (soon) return;
   soon = setTimeout(() => {
     const ids = [...mine];
-    void unfinishedHere().then(leave => settleAll(ids, leave), () => { /* silent-read-ok: a brain that is closed or away can't answer; asked again */ }).then(() => {
+    void Promise.all([...brainsHere.values()].map(ask => ask())).then(leave => settleAll(ids, leave), () => { /* silent-read-ok: a brain that is closed or away can't answer; asked again */ }).then(() => {
       soon = null;
       for (const one of mine) if (readNote(one)?.kept !== undefined || !lstatSync(noteFile(one), { throwIfNoEntry: false })) mine.delete(one);
       if (mine.size) sweepSoon(undefined, Math.min(wait * 2, 60_000));
