@@ -123,8 +123,7 @@ export interface SlackApi {
   history(channel: string, oldest: number, latest: number, signal?: AbortSignal): Promise<SlackMessage[]>;
   /** The replies in a thread, oldest first, without the parent. */
   replies(channel: string, threadTs: string, signal?: AbortSignal): Promise<SlackMessage[]>;
-  /** With `maxPages`, only the first so many pages of 200 people. */
-  usersList(signal?: AbortSignal, maxPages?: number): Promise<Map<string, SlackUser>>;
+  usersList(signal?: AbortSignal): Promise<Map<string, SlackUser>>;
   /** Every conversation the token's person is in: direct and group messages, private and public channels. */
   conversations(signal?: AbortSignal): Promise<SlackChat[]>;
   /** The user ids in a conversation. */
@@ -157,7 +156,7 @@ export function slackApi(opts: SlackClientOpts): SlackApi {
   const get = <T>(method: string, params: Record<string, string>, signal?: AbortSignal) =>
     client.fetchJSON<T & { response_metadata?: { next_cursor?: string } }>(`/api/${method}?${new URLSearchParams(params).toString()}`, { signal });
   const wait = opts.sleep ?? ((ms: number, signal?: AbortSignal) => sleepFor(ms, undefined, { signal }));
-  async function paged<T>(method: string, params: Record<string, string>, field: string, signal?: AbortSignal, more: { limit?: number; delayMs?: number; maxPages?: number } = {}): Promise<T[]> {
+  async function paged<T>(method: string, params: Record<string, string>, field: string, signal?: AbortSignal, more: { limit?: number; delayMs?: number } = {}): Promise<T[]> {
     const out: T[] = [];
     let cursor = '';
     for (let page = 0; page < MAX_PAGES; page++) {
@@ -167,7 +166,7 @@ export function slackApi(opts: SlackClientOpts): SlackApi {
       if (!Array.isArray(items)) throw new SlackShapeDriftError(`${method}.${field}`);
       out.push(...items as T[]);
       cursor = body.response_metadata?.next_cursor ?? '';
-      if (!cursor || page + 1 === more.maxPages) return out;
+      if (!cursor) return out;
     }
     throw new SlackApiError(method, `more than ${MAX_PAGES} pages`);
   }
@@ -202,8 +201,8 @@ export function slackApi(opts: SlackClientOpts): SlackApi {
     async usersProbe(signal) {
       await get('users.list', { limit: '1' }, signal);
     },
-    async usersList(signal, maxPages) {
-      const members = await paged<Record<string, unknown>>('users.list', {}, 'members', signal, { delayMs: opts.minDelayMs === 0 ? 0 : USERS_LIST_DELAY_MS, maxPages });
+    async usersList(signal) {
+      const members = await paged<Record<string, unknown>>('users.list', {}, 'members', signal, { delayMs: opts.minDelayMs === 0 ? 0 : USERS_LIST_DELAY_MS });
       const users = new Map<string, SlackUser>();
       for (const m of members) {
         const id = str(m?.id);

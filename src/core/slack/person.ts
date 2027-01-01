@@ -53,10 +53,6 @@ const HISTORY_MS = 10 * 60_000;
 /** After so many failures in a row it isn't one conversation's or one day's trouble. */
 const FAILURES_IN_A_ROW = 5;
 const PEOPLE_MAX_AGE_MS = 7 * DAY;
-/** More unknown people than this are looked up with the workspace's list instead of one by one. */
-const PEOPLE_ONE_BY_ONE = 30;
-/** So much of that list is read at most (5,000 people). In a larger workspace the others are looked up one by one, so a run always gets further. */
-const PEOPLE_LIST_PAGES = 25;
 const SAVE_POSITION_EVERY_MS = 30_000;
 
 export interface SlackPersonSettings {
@@ -101,8 +97,8 @@ export interface SlackPersonPosition {
   version: 1;
   account: { team: string; user: string } | null;
   chats: Record<string, SlackChatPosition>;
-  people: Record<string, SlackUser>;
-  people_at: number | null;
+  /** Everyone the pages name, and when they were looked up. */
+  people: Record<string, SlackUser & { at: number }>;
   /** How many steps for `recent` there were. */
   turns: number;
   /** The last run ended before it was through with the older history's part. */
@@ -163,7 +159,7 @@ function joined(spans: readonly SlackSpan[]): SlackSpan[] {
   const out: SlackSpan[] = [];
   for (const span of [...spans].sort((a, b) => b.to - a.to)) {
     const last = out.at(-1);
-    if (last && span.to >= last.from) last.from = Math.min(last.from, span.from); else out.push({ ...span });
+    if (last && span.to >= last.from) Object.assign(last, { from: Math.min(last.from, span.from), threads: last.threads || span.threads }); else out.push({ ...span });
   }
   return out;
 }
@@ -183,7 +179,7 @@ export async function readSlackAsPerson(api: SlackApi, shelf: SlackShelf, settin
     throw error;
   }
   if (account.botId || !account.botUserId) throw new SlackPersonMismatchError('connector_bot_token', 'slack: this is an app\'s own token, which reads only the channels the app was added to; the User OAuth Token (xoxp-…) is needed');
-  const position = await shelf.position() ?? { version: 1, account: null, chats: {}, people: {}, people_at: null, turns: 0 };
+  const position = await shelf.position() ?? { version: 1, account: null, chats: {}, people: {}, turns: 0 };
   const who = { team: account.teamId, user: account.botUserId };
   if (position.account && (position.account.team !== who.team || position.account.user !== who.user)) {
     throw new SlackPersonMismatchError('connector_account_changed', position.account.team !== who.team
@@ -202,7 +198,6 @@ class PersonRun {
   private readonly now: () => number;
   private readonly runStart: number;
   private readonly signal?: AbortSignal;
-  private listing: Map<string, SlackUser> | null = null;
   private failures = 0;
   private positionSavedAt: number;
 
@@ -261,14 +256,14 @@ class PersonRun {
       // Midnight before 1970 began is below 0, which is no time for Slack.
       const last = Math.max(0, this.dayStart(isFirst ? this.settings.start ?? 0 : at.threads_at - THREAD_DAYS * DAY));
       // After a longer time without a run, the days further back are read as older history.
-      if (last < from) at.older = joined([{ from: last, to: from }, ...at.older]);
+      if (last < from) at.older = joined([{ from: last, to: from, threads: withThreads }, ...at.older]);
       at.threads_at = now;
     }
     const next = at.older[0];
     // Days the older history hasn't come to yet are left to it.
     at.recent = { from: next && next.from <= from ? Math.max(from, next.to) : from, to: now, threads: withThreads };
     at.read_to = now;
-    const kept = this.dayStart(at.threads_at - THREAD_DAYS * DAY);
+    const kept = Math.min(at.recent.from, this.dayStart(at.threads_at - THREAD_DAYS * DAY));
     for (const day of Object.keys(at.days)) {
       const start = this.startOf(day);
       if (start < kept && at.again?.[day] === undefined && !at.older.some(span => start >= span.from && start < span.to)) delete at.days[day];
@@ -500,20 +495,15 @@ class PersonRun {
     return { id: chat.id, kind: chat.kind, name, isPrivate: chat.kind !== 'channel', isArchived: chat.isArchived };
   }
 
-  /** Looks up the names that are missing, and all of them again once a week. */
+  /**
+   * Looks up the names that are missing or a week old, one by one: a run that ends here keeps each, however large the
+   * workspace is. `users.list` would have to be read to its end.
+   */
   private async knowPeople(ids: readonly string[]): Promise<void> {
     const { people } = this.position;
-    const isOld = this.position.people_at === null || this.runStart - this.position.people_at >= PEOPLE_MAX_AGE_MS;
-    const unknown = () => [...new Set(ids)].filter(id => /^[UW][A-Z0-9]+$/.test(id) && !people[id]);
-    if (unknown().length === 0 && !isOld) return;
-    if (!this.listing && (isOld || unknown().length > PEOPLE_ONE_BY_ONE)) {
-      this.listing = await this.api.usersList(this.signal, PEOPLE_LIST_PAGES);
-      this.position.people_at = this.runStart;
-      for (const id of Object.keys(people)) {
-        const now = this.listing.get(id);
-        if (now) people[id] = now; else if (people[id]!.name === id) delete people[id];
-      }
+    for (const id of new Set(ids)) {
+      if (!/^[UW][A-Z0-9]+$/.test(id) || (people[id] && this.runStart - people[id].at < PEOPLE_MAX_AGE_MS)) continue;
+      people[id] = { ...await this.api.userInfo(id, this.signal) ?? { name: id, deleted: false, bot: false }, at: this.runStart };
     }
-    for (const id of unknown()) people[id] = this.listing?.get(id) ?? await this.api.userInfo(id, this.signal) ?? { name: id, deleted: false, bot: false };
   }
 }

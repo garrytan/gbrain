@@ -123,13 +123,19 @@ describe('every conversation the person is in', () => {
     expect(s.pages.get(page('CGENERAL01', 1))).toContain('**UHIDDEN001**');
   });
 
-  test('in a very large workspace the list of people is read only so far, and the others are asked for one by one', async () => {
-    const fake = workspace({ peoplePerPage: 1 });
-    fake.users = { ...Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`UOTHER${i}`, { name: `Other ${i}` }])), ...fake.users };
+  test('in a workspace of five thousand, short runs get names and pages, and a new name arrives within a week', async () => {
+    const fake = workspace();
+    fake.users = { ...Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`UOTHER${i}`, { name: `Other ${i}` }])), ...fake.users };
+    fake.channels.push({ id: 'CBUSY00001', name: 'busy', messages: Array.from({ length: 30 }, (_, i) => say(at(1, 9, i), `Hello ${i}.`, { user: `UOTHER${i}` })) });
     const s = shelf();
-    await run(fake, s);
-    expect(asked(fake, 'users.list')).toHaveLength(25);
-    expect(s.pages.get(page('DALICE0001', 1))).toContain('**Alice Example**');
+    for (let i = 0; i < 10; i++) await run(fake, s, { now: NOW + i * 4 * HOUR, client: { maxRequests: 10 } });
+    expect(s.pages.size).toBe(5);
+    expect(s.pages.get(page('CBUSY00001', 1))).toContain('**Other 29**');
+    expect(asked(fake, 'users.list')).toEqual([]);
+    fake.users.UALICE0001 = { name: 'Alice Renamed' };
+    fake.channels[0]!.messages.push(say(NOW + 7 * DAY, 'New name.'));
+    await run(fake, s, { now: NOW + 8 * DAY });
+    expect(s.pages.get(page('DALICE0001', -7))).toContain('**Alice Renamed**');
   });
 
   test('a listing and a history over several pages are read to the end', async () => {
@@ -238,6 +244,17 @@ describe('edits, deletions and late replies', () => {
       for (const days of [off, off + 1]) await run(fake, s, { now: NOW + days * DAY });
       expect([age, off, s.pages.get(page('CGENERAL01', age))?.includes('The first one.')]).toEqual([age, off, true]);
     }
+  });
+
+  test('a reply edited while the computer was off for some days arrives in an old thread', async () => {
+    const fake = workspace();
+    const reply = say(NOW - HOUR, 'Supplier A.', { user: 'UBOB000001' });
+    fake.channels = [{ id: 'CGENERAL01', name: 'general', messages: [say(at(58, 9), 'Which supplier?', { replies: [reply] })] }];
+    const s = shelf();
+    await run(fake, s);
+    reply.text = 'Supplier B.';
+    await run(fake, s, { now: NOW + 5 * DAY });
+    expect(s.pages.get(page('CGENERAL01', 58))).toContain('Supplier B.');
   });
 
   test('on a free workspace too, a day whose only message was deleted goes while Slack still shows an older one', async () => {
@@ -579,6 +596,23 @@ describe('when a page cannot be saved', () => {
     await run(fake, s, { now: NOW + 92 * DAY });
     expect(s.pages.get(page('DALICE0001', 0))).toBe(before);
     expect(s.pages.get(page('DALICE0001', -1))).toContain('The day after.');
+  });
+
+  test('a workspace that deletes messages by age never shortens a saved page, whatever the age and the hour', async () => {
+    for (const age of [30, 60, 61, 62, 90]) {
+      const fake = workspace();
+      const dm = fake.channels[0]!;
+      fake.channels = [dm];
+      dm.messages = [4, 3, 2, 1].flatMap(d => [0, 5, 9, 14, 20, 23].map(hour => say(at(d, hour), `At ${hour}.`)));
+      for (let d = 0; d < 100; d += 3) dm.messages.push(say(NOW + d * DAY - HOUR, `Day ${d}.`));
+      const all = dm.messages;
+      const s = shelf();
+      for (let now = NOW; now < NOW + (age + 3) * DAY; now += 11 * HOUR) {
+        dm.messages = all.filter(m => Number(m.ts) * 1000 < now && Number(m.ts) * 1000 >= now - age * DAY);
+        await run(fake, s, { now });
+      }
+      expect([age, ...[4, 3, 2, 1].map(d => parseMarkdown(s.pages.get(page('DALICE0001', d))!).frontmatter.messages)]).toEqual([age, 6, 6, 6, 6]);
+    }
   });
 
   test('a day finished only months after its first part keeps all of it when Slack soon shows less', async () => {

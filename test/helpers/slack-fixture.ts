@@ -20,8 +20,6 @@ export interface FakeSlack {
   rateLimited?: boolean;
   /** Messages per history page, to exercise the cursor. */
   pageSize?: number;
-  /** People per users.list page. */
-  peoplePerPage?: number;
   /** Web API methods that refuse with missing_scope (a token without that method's scope). */
   missingScope?: string[];
   /** The person whose token it is. Without it, the token is a bot's. */
@@ -69,7 +67,7 @@ export function slackFetch(fake: FakeSlack) {
     }
     if (method === 'users.list') {
       const start = Number(p.get('cursor') || 0);
-      const size = fake.peoplePerPage ?? 200;
+      const size = 200;
       const all = Object.entries(fake.users);
       return json({ ok: true, members: all.slice(start, start + size).map(([id, u]) => ({ id, name: u.name.toLowerCase(), deleted: !!u.deleted, is_bot: !!u.bot,
         profile: { display_name: u.name, real_name: u.name } })), response_metadata: { next_cursor: start + size < all.length ? String(start + size) : '' } });
