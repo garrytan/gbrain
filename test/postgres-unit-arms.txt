@@ -58,6 +58,7 @@ test/adopt-local-edit.test.ts
 test/agent-noise-scrubber-extraction.test.ts
 test/agent-policy.test.ts
 test/alias-source-cascade-5094.test.ts
+test/any-word-search-reads-few.test.ts
 test/atom-rescan-keeps-fields.test.ts
 test/atom-retirement-keeps-trust-9456.test.ts
 test/attachments-follow-their-page-13109.test.ts
