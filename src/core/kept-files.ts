@@ -32,7 +32,7 @@ export function keptFilesNotice(kept: KeptFile[], named = true): Notice | null {
 }
 
 const unfinishedIn = (engine: BrainEngine): Unfinished => async () => new Set((await engine.executeRaw<{ path: string }>(`WITH unfinished AS (
-    SELECT recovery FROM persistence_requests WHERE recovery IS NOT NULL AND state IN ('queued','running','recovering')
+    SELECT recovery FROM persistence_requests WHERE recovery IS NOT NULL AND state IN ('queued','deferred','running','recovering')
     UNION ALL SELECT recovery FROM persistence_effects WHERE recovery IS NOT NULL)
   SELECT recovery->>'path' AS path FROM unfinished WHERE recovery->>'path' IS NOT NULL
   UNION SELECT file->>'path' FROM unfinished, jsonb_array_elements(CASE WHEN jsonb_typeof(recovery->'files')='array' THEN recovery->'files' ELSE '[]'::jsonb END) file
