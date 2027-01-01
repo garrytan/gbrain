@@ -204,6 +204,75 @@ describe('what goes', () => {
   });
 });
 
+describe('the side the owner names', () => {
+  const keeps = (from: 'gbrain' | '1password') => sync({ keep: { id: ID, from } });
+  test('counts when only GBrain\'s key changed', async () => {
+    const item = await sent(); await set(K2);
+    expect(of(await keeps('1password'))).toEqual([['changed', null]]);
+    expect([await key(), item.fields[0]!.value, writes()]).toEqual([K1, K1, []]);
+    expect(Object.values(await vault.all()).find(entry => entry.meta.onepassword_removed)).toMatchObject({ secret: { token: K2 } });
+  });
+  test('counts when only 1Password\'s key changed', async () => {
+    const item = await sent(); fake.edit(item, { value: K3 });
+    expect(of(await keeps('gbrain'))).toEqual([['sent', null]]);
+    expect([await key(), item.fields[0]!.value]).toEqual([K1, K1]);
+    passes(HOUR); expect(of(await sync())).toEqual([['unchanged', null]]);
+  });
+  test('counts when the key was removed in GBrain, also when its item changed meanwhile', async () => {
+    await sent(); await vault.delete(ID);
+    expect(of(await keeps('1password'))).toEqual([['new', null]]);
+    expect([await key(), there().length, writes(), (await status()).send.keys]).toEqual([K1, 1, [], [ID]]);
+    passes(HOUR); await vault.delete(ID); fake.edit(there()[0]!, { value: K3 }); passes(HOUR);
+    expect(of(await keeps('gbrain'))).toEqual([['archived', null]]);
+    expect([await key(), there().length, fake.archived.length]).toEqual([null, 0, 1]);
+  });
+  test('a removal that doesn\'t get through is tried again by itself, unless the item changed meanwhile', async () => {
+    await sent(); await vault.delete(ID); fake.writeFails = new Error('rate limit exceeded');
+    expect(of(await keeps('gbrain'))).toEqual([['waiting', 'not_sent']]);
+    fake.writeFails = null; passes(HOUR);
+    expect(of(await sync())).toEqual([['archived', null]]);
+  });
+  test('a choice that doesn\'t get through isn\'t promised for later, and nothing is overwritten', async () => {
+    const item = await sent(); await set(K2); passes(1000); fake.edit(item, { value: K3 }); passes(HOUR);
+    fake.writeFails = new Error('rate limit exceeded');
+    expect(of(await keeps('gbrain'))).toEqual([['conflict', 'keep_again']]);
+    fake.writeFails = null; passes(HOUR);
+    expect(of(await sync())).toEqual([['conflict', 'differ']]);
+    answers[K3] = 'unreachable';
+    expect(of(await keeps('1password'))).toEqual([['conflict', 'keep_again']]);
+    expect([await key(), item.fields[0]!.value]).toEqual([K2, K3]);
+    expect(of(await keeps('gbrain'))).toEqual([['sent', null]]);
+  });
+  test('can be named after the vault was emptied, and the hourly sync goes on; an empty list nobody confirmed is still refused', async () => {
+    const item = await sent(); await set(K2); fake.items.splice(0);
+    expect(await failure(() => sync())).toBe('onepassword_vault_empty');
+    expect(of(await sync({ vaultIsEmpty: true }))).toEqual([['conflict', 'gone_there']]);
+    passes(HOUR); expect(of(await sync())).toEqual([['conflict', 'gone_there']]);
+    expect(of(await keeps('gbrain'))).toEqual([['sent', null]]);
+    expect([there()[0]!.fields[0]!.value, there()[0]!.id === item.id]).toEqual([K2, false]);
+    passes(HOUR); await sync(); passes(HOUR); fake.items.splice(0);
+    expect(await failure(() => sync())).toBe('onepassword_vault_empty');
+    expect(await key()).toBe(K2);
+  });
+});
+
+test('a restored key is the owner\'s own: it isn\'t written over the one that counted', async () => {
+  const item = await sent(); await set(K2);
+  await sync({ keep: { id: ID, from: '1password' } });
+  await vault.delete(ID); await op.restore(deps, ID);
+  passes(HOUR); fake.calls = [];
+  expect(of(await sync())).toEqual([['conflict', 'set_by_hand']]);
+  expect([await key(), item.fields[0]!.value, writes(), (await status()).send.keys]).toEqual([K2, K1, [], []]);
+});
+
+test('a key removed here while two items have its tag stays out when one tag goes', async () => {
+  const item = await sent(), other = fake.add('Second', 'gbrain/openai', K3);
+  await op.pick(deps, [ID], false); await vault.delete(ID); passes(HOUR); await sync();
+  fake.drop(other); passes(HOUR);
+  expect(of(await sync())).toEqual([['conflict', 'removed_here']]);
+  expect([await key(), item.fields[0]!.value]).toEqual([null, K1]);
+});
+
 describe('a change', () => {
   test('here: it goes into the same item and leaves the rest of it alone', async () => {
     const item = await sent();

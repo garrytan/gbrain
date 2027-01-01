@@ -214,6 +214,15 @@ describe('a file that is missing or wrong', () => {
     expect(await keys()).toEqual(kept);
   });
 
+  test.each([['revoked', () => `ops_${'revokedToken'.repeat(4)}`, 'onepassword_token_invalid'], ['for another vault', () => ELSEWHERE, 'onepassword_vault_missing']] as const)('a token %s in the file: the right one counts within the hour', async (_what, token, code) => {
+    fake.vaults.push({ id: 'vault-2', name: 'Other', items: [] }); fake.tokens[TOKEN] = ['vault-1'];
+    await synced(); await move();
+    put(token());
+    for (let i = 0; i < 5; i++) { fake.now += HOUR; expect((await run(['sync', '--scheduled', '--json'])).json.code).toBe(code); }
+    put(TOKEN); fake.now += HOUR;
+    expect((await run(['sync', '--scheduled', '--json'])).json.status).toBe('synced');
+  });
+
   test('a token that 1Password refuses, or a list that can\'t be read, moves nothing', async () => {
     await synced();
     const before = saved();

@@ -57,7 +57,7 @@ To check it: `gbrain creds 1password status` names the file, and `gbrain creds 1
 
 GBrain reads the file each time. To change the token, change the file. If the file is missing or wrong after a new deploy, `status` and `gbrain doctor` say so, every key stays in use as it was, and the sync goes on within an hour of the file being back. GBrain doesn't go back to an older token.
 
-Copies and backups of `credentials.json` from before the move still have the old token, and a disk can keep what was deleted. If that matters, make a new service account for the same vault, put its token in the file, and delete the old account in 1Password. A GBrain older than 0.60.899.0 doesn't know about the file and says that 1Password isn't connected; the keys stay.
+Copies and backups of `credentials.json` from before the move still have the old token, and a disk can keep what was deleted. If that matters, make a new service account for the same vault, put its token in the file, and delete the old account in 1Password. Before you go back to a GBrain older than 0.60.899.0, save the token in GBrain again (below). An older one doesn't know about the file and says that 1Password isn't connected; the keys stay.
 
 To save the token in GBrain again: `gbrain creds 1password connect --stdin`.
 
@@ -125,7 +125,8 @@ The service account needs "Read & write" access to the vault. With a token that 
 | **You change it in GBrain** | The key in its item changes. Everything else in the item stays. 1Password keeps the version before it in the item's history |
 | **You change it in 1Password** | It comes in, as always |
 | **You change it on both sides** | Nothing, on either side. The status says so, and you choose: `gbrain creds 1password keep openai:default --from gbrain`, or `--from 1password`. A GBrain key that loses is kept for 30 days |
-| **You remove it in GBrain** | Its item goes to 1Password's archive, where you can restore it. The pick ends |
+| **You say which side counts** | That one does, also when only the other one changed. If it doesn't get through, both stay and the status asks you again. GBrain doesn't repeat your choice later, when one of them may be newer |
+| **You remove it in GBrain** | Its item goes to 1Password's archive, where you can restore it. The pick ends. To leave the item where it is, run `send --stop` for the key first, or before the next sync |
 | **You delete or archive its item, or take the tag off** | GBrain stops using the key and keeps it for 30 days. The pick ends |
 | **You change it in GBrain and delete its item** | Nothing. You choose with `keep`, as above |
 
@@ -149,7 +150,7 @@ GBrain keeps a deleted key for 30 days:
 gbrain creds 1password restore openai:default
 ```
 
-It is your own key after that, and the sync leaves it alone. Or undo the deletion in 1Password (**Recently Deleted**, or add the tag again); then it goes on being synced.
+It is your own key after that, and the sync leaves it alone. If you had picked it to go to 1Password too, that ends, so that it isn't written over the key there. Or undo the deletion in 1Password (**Recently Deleted**, or add the tag again); then it goes on being synced.
 
 ## Stop it
 

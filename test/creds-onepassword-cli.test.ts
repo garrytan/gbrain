@@ -96,13 +96,34 @@ describe('gbrain creds 1password', () => {
     expect((await run(['send', '--stop', 'openai:default', '--json'])).json).toMatchObject({ status: 'stopped', stopped: ['openai:default'], send: { keys: [] } });
   });
 
-  test('a key from an exported bundle has no mark of an item: it can be older than the one in 1Password', async () => {
-    fake.add('OpenAI key', 'gbrain/openai', K1); await connect(); await run(['sync']);
-    const bundle = join(home, 'bundle.json');
-    const creds = (...args: string[]) => withEnv({ GBRAIN_HOME: home, HOME: home, CREDS_PASS: 'a long made-up passphrase' }, () => executeCreds(args, { vault, env: {}, stdinIsTTY: true, now: () => new Date(fake.now), logDir: join(home, 'logs'), stdout: part => { said += part; }, stderr: part => { said += part; } }));
-    expect(await creds('export', '--out', bundle, '--passphrase-env', 'CREDS_PASS')).toBe(0);
-    expect(await creds('import', bundle, '--passphrase-env', 'CREDS_PASS')).toBe(0);
-    expect((await vault.get('openai:default'))!.meta.onepassword).toBeUndefined();
+  test('an exported bundle, here and on another computer: a key from 1Password goes on following its item, also when the bundle is older, and the owner\'s own one follows none', async () => {
+    await vault.put({ id: 'exa:default', provider: 'exa', kind: 'api_key', client_ref: 'byo', secret: { token: K1 }, meta: { account: 'default', connected_at: '2027-01-01T00:00:00.000Z' } });
+    const item = fake.add('OpenAI key', 'gbrain/openai', K1); await connect(); await run(['sync']); await run(['send', 'exa:default']);
+    const bundle = join(home, 'bundle.json'), elsewhere = join(home, 'elsewhere'), other = new FileVaultBackend(join(elsewhere, '.gbrain', 'credentials.json'));
+    const creds = (at: string, into: FileVaultBackend, ...args: string[]) => withEnv({ GBRAIN_HOME: at, HOME: at, CREDS_PASS: 'a long made-up passphrase' }, () => executeCreds(args, { vault: into, env: {}, stdinIsTTY: true, now: () => new Date(fake.now), logDir: join(at, 'logs'), stdout: part => { said += part; }, stderr: part => { said += part; } }));
+    expect(await creds(home, vault, 'export', '--out', bundle, '--passphrase-env', 'CREDS_PASS')).toBe(0);
+    fake.now += 3_600_000; fake.edit(item, { value: K2 }); await run(['sync']); fake.now += 3_600_000; await run(['sync']);
+    expect(await creds(home, vault, 'import', bundle, '--passphrase-env', 'CREDS_PASS')).toBe(0);
+    expect((await vault.get('openai:default'))!.secret.token).toBe(K1);
+    fake.now += 3_600_000; await run(['sync']);
+    expect((await vault.get('openai:default'))!.secret.token).toBe(K2);
+
+    expect(await creds(elsewhere, other, 'import', bundle, '--passphrase-env', 'CREDS_PASS')).toBe(0);
+    expect([(await other.get('openai:default'))!.meta.onepassword !== undefined, (await other.get('exa:default'))!.meta.onepassword]).toEqual([true, undefined]);
+    for (const args of [['connect', '--stdin'], ['sync']]) expect((await run(args, TOKEN, { vault: other })).code).toBe(0);
+    expect([(await other.get('openai:default'))!.secret.token, (await other.get('exa:default'))!.secret.token]).toEqual([K2, K1]);
+  });
+
+  test('removing a key says what happens to its item in 1Password', async () => {
+    fake.add('OpenAI key', 'gbrain/openai', K1); fake.add('Exa key', 'gbrain/exa', K2); await connect(); await run(['sync']); await run(['send', 'openai:default']);
+    const remove = (id: string) => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+      const ran = Bun.spawn(['bun', '--no-env-file', 'run', join(import.meta.dir, '..', 'src', 'cli.ts'), 'creds', 'remove', id], { env: { PATH: process.env.PATH!, HOME: home, GBRAIN_HOME: home }, stdout: 'pipe', stderr: 'pipe' });
+      return await new Response(ran.stdout).text();
+    });
+    expect(await remove('openai:default')).toContain('the next sync moves its item there to the archive. To leave the item where it is: gbrain creds 1password send --stop openai:default');
+    expect(await remove('exa:default')).toContain('It came from 1Password and stays there.');
+    fake.now += 3_600_000; await run(['sync']);
+    expect(fake.archived.map(item => item.title)).toEqual(['OpenAI key']);
   });
 
   test('an older bundle over a key that also goes to 1Password: the owner is asked, and the newer one there stays', async () => {
