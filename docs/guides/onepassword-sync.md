@@ -57,7 +57,7 @@ To check it: `gbrain creds 1password status` names the file, and `gbrain creds 1
 
 GBrain reads the file each time. To change the token, change the file. If the file is missing or wrong after a new deploy, `status` and `gbrain doctor` say so, every key stays in use as it was, and the sync goes on within an hour of the file being back. GBrain doesn't go back to an older token.
 
-Copies and backups of `credentials.json` from before the move still have the old token, and a disk can keep what was deleted. If that matters, make a new service account for the same vault, put its token in the file, and delete the old account in 1Password. Before you go back to a GBrain older than 0.60.899.0, save the token in GBrain again (below). An older one doesn't know about the file and says that 1Password isn't connected; the keys stay.
+Copies and backups of `credentials.json` from before the move still have the old token, and a disk can keep what was deleted. If that matters, make a new service account for the same vault, put its token in the file, and delete the old account in 1Password. If you go back to a GBrain older than 0.60.899.0, leave the token in the file. That one says 1Password isn't connected and syncs nothing; every key stays, and the sync goes on once you update again.
 
 To save the token in GBrain again: `gbrain creds 1password connect --stdin`.
 
@@ -84,7 +84,7 @@ The tag is your permission: GBrain calls that service with the key from then on,
 
 A key in the environment (such as `OPENAI_API_KEY`) or in `config.json` still goes first.
 
-**What never comes in,** whatever its tag: cards, logins, notes, 1Password's own service account tokens, and the [recovery key](credential-custody.md) of GBrain's encrypted credentials or a backup of them. An item without a GBrain tag is never opened. GBrain sees only what 1Password's list shows, such as its name.
+**What never comes in,** whatever its tag: cards, logins, notes, 1Password's own service account tokens, and the [recovery key](credential-custody.md) of GBrain's encrypted credentials or a backup of them. A sync doesn't open an item without a GBrain tag. GBrain sees only what 1Password's list shows, such as its name.
 
 ## What GBrain does with a change
 
@@ -132,7 +132,9 @@ The service account needs "Read & write" access to the vault. With a token that 
 
 These never go to 1Password: website logins, sign-ins such as Google's, keys that run out by themselves, the payment browser's key, 1Password's own tokens, and the recovery key or a backup of GBrain's encrypted credentials.
 
-To stop it: `gbrain creds 1password send --stop openai:default`. The key stays on both sides. If you had set it in GBrain, it is your own again: whatever happens to its item, GBrain keeps the key. The status then says that it leaves the item alone, until you take the tag off. A key that came from 1Password goes on following its item. Disconnecting does the same for every picked key.
+To stop it: `gbrain creds 1password send --stop openai:default`. The key stays on both sides. If the key that is there now was set in GBrain, it is your own again: whatever happens to its item, GBrain keeps the key. The status then says that it leaves the item alone, until you take the tag off. One that came from 1Password goes on following its item. Disconnecting does the same for every picked key.
+
+A GBrain older than 0.60.899.0 that syncs with a token saved in it forgets what you picked. After you update again, run `gbrain creds 1password send` and pick the keys once more.
 
 ## See how it stands
 

@@ -204,6 +204,37 @@ describe('what goes', () => {
   });
 });
 
+describe('whose key it is when its sending is stopped goes by the key that is here now', () => {
+  const stopped = async () => { await op.pick(deps, [ID], false); passes(HOUR); };
+  test('it came from 1Password, was picked, and was then set here: the owner\'s own, whatever happens to its item', async () => {
+    const item = fake.add('OpenAI', 'gbrain/openai', K1); await sync(); passes(HOUR); await pick(ID);
+    await set(K2); expect(of(await sync())).toEqual([['sent', null]]);
+    await stopped(); fake.drop(item); await sync(); passes(HOUR); await sync();
+    expect(await key()).toBe(K2);
+  });
+  test.each(['there only', 'on both sides, and 1Password was named'])('it was set here, sent, and then changed %s: it follows its item', async where => {
+    const item = await sent(); fake.edit(item, { value: K3 });
+    if (where === 'there only') await sync(); else { await set(K2); await sync(); await sync({ keep: { id: ID, from: '1password' } }); }
+    expect(await key()).toBe(K3);
+    await stopped(); fake.edit(item, { value: K1 }); passes(HOUR);
+    expect(of(await sync())).toEqual([['changed', null]]);
+    expect(await key()).toBe(K1);
+  });
+});
+
+test.each(['rate limit exceeded', 'no answer in 30 seconds'])('%s when the picked keys are to be compared: what came in counts and is shown, and the picked one waits', async problem => {
+  await set(K1, 'exa:default'); await pick('exa:default'); fake.add('OpenAI', 'gbrain/openai', K1); await sync(); passes(HOUR);
+  await set(K2, 'exa:default'); fake.edit(there('exa:default')[0]!, { value: K3 }); await sync(); passes(HOUR);
+  fake.drop(there()[0]!); fake.add('Gemini', 'gbrain/gemini', K2);
+  const connect = fake.connect; let asked = 0;
+  deps.connect = async token => { const client = await connect(token); return { ...client, fields: async (...of) => { if (++asked === 2) throw new Error(problem); return client.fields(...of); } }; };
+  const rows = await sync();
+  expect([of(rows), of(rows, 'gemini:default'), of(rows, 'exa:default')]).toEqual([[['removed', 'item_gone']], [['new', null]], [['waiting', 'not_given']]]);
+  expect((await status()).last_error ?? null).toBeNull();
+  expect(writes().slice(1)).toEqual([]);
+  deps.connect = connect; passes(HOUR); expect(of(await sync(), 'exa:default')).toEqual([['conflict', 'differ']]);
+});
+
 describe('the side the owner names', () => {
   const keeps = (from: 'gbrain' | '1password') => sync({ keep: { id: ID, from } });
   test('counts when only GBrain\'s key changed', async () => {
