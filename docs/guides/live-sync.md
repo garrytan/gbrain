@@ -520,6 +520,8 @@ file since then goes into the page's history. It is refused once the page has
 changed again; `gbrain doctor` then prints it with the new revision. In a
 read-only mirror it brings back the page only, and the notice says so: GBrain
 never writes those files, so restore the file in the repository it comes from.
+A page over 1 MiB can't be reverted by command yet; there the notice says to put
+the file from before back, from the repository's history or a backup, and sync.
 
 A `gbrain put` that takes entries off a page answers with the same command, under
 `timeline_rows_removed.bring_back`.

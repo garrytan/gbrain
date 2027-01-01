@@ -123,6 +123,34 @@ for (const backend of testBackends()) {
       expect(await rows(engine)).toBe(60);
     }), 180_000);
 
+    test('deleted and then back without most of it: the command brings the page back and does not delete it again', () => brain(40, true, async (engine, root, change) => {
+      rmSync(file(root)); commit(root, 'deleted'); await sync(engine, root);
+      expect((await engine.executeRaw<Row>('SELECT deleted_at IS NOT NULL AS gone FROM pages WHERE slug = $1', [SLUG]))[0]!.gone).toBe(true);
+      const [notice] = told(await change(page(6), 'back, cut short'));
+      expect(notice!.why).toContain(`${SLUG} (34 of 40 entries gone)`);
+      await runRevert(engine, notice!.fix!.argv!);
+      expect((await engine.executeRaw<Row>('SELECT deleted_at IS NOT NULL AS gone FROM pages WHERE slug = $1', [SLUG]))[0]!.gone).toBe(false);
+      expect(await rows(engine)).toBe(40);
+      await settleManagedGitEffects(engine);
+      expect(readFileSync(file(root), 'utf8')).toContain('Meeting 39 with the team.');
+    }), 180_000);
+
+    test('a page too large for revert: the notice says to put the file back, and names no command that is refused', () => brain(40, true, async (engine, _root, change) => {
+      const big = Array.from({ length: 30_000 }, (_, n) => `Line ${n}: Acme makes bolts of size ${n} for the widget line.`).join('\n\n');
+      await change(page(40, 2024, big), 'grown');
+      const [notice] = told(await change(page(6, 2024, big), 'a cut file'));
+      const found = await doctor(engine);
+      for (const text of [notice!.why, found.message]) {
+        expect(text).toContain(`${SLUG} (34 of 40 entries gone)`);
+        expect(text).not.toContain('gbrain revert');
+        expect(text).toContain('put the file from before back');
+      }
+      expect([notice!.fix!.argv!.slice(0, 2), (found.fix as { argv: string[] }).argv.slice(0, 2)]).toEqual([['gbrain', 'history'], ['gbrain', 'history']]);
+      await change(page(40, 2024, big), 'the file from before');
+      expect(await rows(engine)).toBe(40);
+      expect((await doctor(engine)).status).toBe('ok');
+    }), 180_000);
+
     test('the cleanup of old checkpoints keeps it for 30 days', () => brain(40, true, async (engine, _root, change) => {
       await change(page(6), 'a cut file');
       const age = (days: number) => engine.executeRaw(`UPDATE op_checkpoints SET updated_at = now() - interval '${days} days' WHERE op = 'timeline-cut'`);
@@ -134,13 +162,19 @@ for (const backend of testBackends()) {
       expect(await engine.executeRaw("SELECT 1 FROM op_checkpoints WHERE op = 'timeline-cut'")).toEqual([]);
     }), 180_000);
 
-    test('a local put_page that drops entries answers with the command that brings them back', () => brain(1, true, async (engine, _root, _change, ctx) => {
+    test('a local put_page that drops entries answers with the command that brings them back, also over a deleted page', () => brain(1, true, async (engine, _root, _change, ctx) => {
       const put = (content: string, expected_revision?: string) => operationsByName.put_page!.handler(ctx, { slug: 'companies/fund-a', content, ...(expected_revision ? { expected_revision } : {}) }) as Promise<Row>;
       const saved = await put(page(6), (await put(page(40))).revision);
       expect(saved.timeline_rows_removed.count).toBe(34);
       const { command, mcp } = saved.timeline_rows_removed.bring_back;
       expect([mcp.tool, mcp.arguments.expected_revision]).toEqual(['revert_version', saved.revision]);
       await runRevert(engine, command.split(' '));
+      expect(await rows(engine, 'companies/fund-a')).toBe(40);
+      const [{ revision }] = await engine.executeRaw<{ revision: string }>("SELECT knowledge_revision::text AS revision FROM pages WHERE slug = 'companies/fund-a'") as [{ revision: string }];
+      const gone = await call(engine, 'delete_page', { slug: 'companies/fund-a', expected_revision: revision });
+      const anew = await put(page(6), gone.revision);
+      await runRevert(engine, anew.timeline_rows_removed.bring_back.command.split(' '));
+      expect(await engine.executeRaw("SELECT deleted_at FROM pages WHERE slug = 'companies/fund-a'")).toEqual([{ deleted_at: null }]);
       expect(await rows(engine, 'companies/fund-a')).toBe(40);
     }), 180_000);
   });

@@ -16,15 +16,15 @@ async function runTimelineCut(ctx: DoctorContext): Promise<Check[]> {
   try {
     const cuts = await listTimelineCuts(connectedEngine(ctx), ctx.sourceIds ?? null);
     const details = { count: cuts.length, pages: cuts.slice(0, SAMPLE).map(cut => ({ source_id: cut.source_id, slug: cut.slug, entries_before: cut.before, entries_now: cut.now, version_id: cut.version_id })), docs: DOCS };
-    const first = cuts[0];
+    const first = cuts.find(cut => !cut.large) ?? cuts[0];
     if (!first) {
       checks.push({ name: 'timeline_cut_by_file', status: 'ok', details, message: 'No file that came in over the last 30 days took most of the Timeline off its page.' });
       return checks;
     }
-    const { argv, why, consent } = timelineCutFix(first);
+    const { argv, why, consent } = timelineCutFix(cuts);
     checks.push({ name: 'timeline_cut_by_file', status: 'warn', details, message: timelineCutText(cuts),
       fix: agentFix(argv!, why, 'timeline_cut_by_file', { ask_user: true, consent, docs: DOCS,
-        user_message: `The file of ${first.slug} came in with ${first.now} of the page's ${first.before} Timeline entries. Was that on purpose, or should I bring back the whole page as it was before?` }) });
+        user_message: `The file of ${first.slug} came in with ${first.now} of the page's ${first.before} Timeline entries. Was that on purpose, or should ${first.large ? 'the file from before be put back' : 'I bring back the whole page as it was before'}?` }) });
   } catch (error) {
     checks.push(checkError('timeline_cut_by_file', 'look for files that came in without most of their Timeline', error, { details: { count: 'unknown', docs: DOCS } }));
   }
