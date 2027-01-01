@@ -87,9 +87,14 @@ pub fn row_num(kept: &Value) -> Option<u64> {
     let row: Value = serde_json::from_str(kept.get("postgres")?.as_str()?).ok()?;
     row["row_num"].as_u64()
 }
-/// What a file says of a fact, but for where that is and how far the whole file is trusted.
+/// What a file says of a fact, but for where that is and how far the whole file is trusted. Of a time only the day counts: brains that were copied
+/// before the time was read have such prints.
 pub(crate) fn print_of(fact: &Fact) -> Result<Value> {
+    let day = |time: &str| time.get(..10).unwrap_or(time).to_owned();
     print(&Fact {
+        valid_from: day(&fact.valid_from),
+        valid_until: day(&fact.valid_until),
+        expired_at: day(&fact.expired_at),
         source: String::new(),
         page: 0,
         on: String::new(),
@@ -705,5 +710,22 @@ impl Snapshot<'_> {
     /// The highest number a page or fact has. Pages come before facts, and both in the order of their numbers, so a load goes on after it.
     pub fn numbered_to(&self) -> Result<u64> {
         self.counter("number")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Brains that were copied by an older version have prints with days only.
+    #[test]
+    fn a_print_has_the_day_of_a_time() {
+        let said = |from: &str, until: &str| {
+            let (valid_from, valid_until) = (from.to_owned(), until.to_owned());
+            print_of(&Fact { valid_from, valid_until, text: "On call".into(), ..Fact::default() }).unwrap()
+        };
+        let day = said("2026-03-01", "2026-03-02");
+        assert_eq!(said("2026-03-01T10:30:00Z", "2026-03-02T19:17:12.423Z"), day);
+        assert_ne!(said("2026-03-01", "2026-03-03"), day);
     }
 }

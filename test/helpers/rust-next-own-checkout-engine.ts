@@ -70,6 +70,11 @@ async function soon(home: string, ask: () => boolean, seconds = 90): Promise<voi
   for (const until = Date.now() + seconds * 1000; Date.now() < until; await Bun.sleep(100)) if (ask()) return;
   expect(ask(), git(home, 'log', '--stat') + git(home, 'status')).toBe(true);
 }
+/** The old brain commits for ten seconds before a command ends, and what is left then waits for the next command. */
+async function oldCommits(home: string, ask: () => boolean): Promise<void> {
+  for (const until = Date.now() + 90_000; !ask() && Date.now() < until;) await done(home, ['sources', 'writer', 'status', 'vault', '--json']);
+  expect(ask(), git(home, 'log', '--stat') + git(home, 'status')).toBe(true);
+}
 const SECRET = '---\nvisibility: private\n---\n# Secret\n\nNobody else reads this.\n';
 
 async function brain(): Promise<string> {
@@ -258,7 +263,7 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     const { admin_state: state } = JSON.parse(await done(home, ['sources', 'writer', 'status', 'vault', '--json'])) as { admin_state: string };
     await done(home, ['sources', 'writer', 'git-durability', 'vault', '--enable', '--admin-intent', 'writer_git_durability', '--expected-state', state]);
     await put(home, 'notes/early', '# Early\n\nIt is committed.\n');
-    await soon(home, () => ['notes/early.md', 'notes/secret.md'].every(path => git(home, 'ls-files').includes(path)));
+    await oldCommits(home, () => ['notes/early.md', 'notes/secret.md'].every(path => git(home, 'ls-files').includes(path)));
     // The next saves wait for their commit, as they do in a brain with much to do. One has let other saves go first.
     await inOld(home, async e => {
       await e.executeRaw("CREATE FUNCTION later() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.kind = 'git' THEN NEW.next_attempt_at = now() + interval '25 seconds'; IF NEW.data->>'slug' = 'notes/late' THEN NEW.error_code = 'publication_pending'; END IF; END IF; RETURN NEW; END $$");
@@ -287,14 +292,17 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     const home = await brain();
     const { admin_state: state } = JSON.parse(await done(home, ['sources', 'writer', 'status', 'vault', '--json'])) as { admin_state: string };
     await done(home, ['sources', 'writer', 'git-durability', 'vault', '--enable', '--admin-intent', 'writer_git_durability', '--expected-state', state]);
+    // No sync makes a page of this, so none has to read it first.
+    write(home, 'AGENTS.md', '# For agents\n');
+    commit(home, 'AGENTS.md');
     await put(home, 'notes/pushed', '# Pushed\n\nThe old brain pushes.\n');
     const pushed = () => git(home, 'ls-remote', 'origin', 'main').split('\t')[0] === git(home, 'rev-parse', 'HEAD').trim();
     // The ones from before are committed in their own time.
-    await soon(home, () => ['notes/pushed.md', 'notes/secret.md'].every(path => git(home, 'ls-files').includes(path)) && pushed());
+    await oldCommits(home, () => ['notes/pushed.md', 'notes/secret.md'].every(path => git(home, 'ls-files').includes(path)) && pushed());
     // The old brain commits a file for a forgotten fact, which is no page and which no sync has to read first.
     const said = JSON.parse(await done(home, ['remember', 'Alice sails on Sundays', '--entity', 'people/alice-example', '--provenance', 'chat', '--source-id', 'vault', '--json']));
     await done(home, ['forget', String(said.id), '--source', 'vault', '--json']);
-    await soon(home, () => git(home, 'ls-files').includes('.gbrain/withdrawals/'));
+    await oldCommits(home, () => git(home, 'ls-files').includes('.gbrain/withdrawals/'));
     const before = repository(home), there = await over(home);
     expect([there.code, there.out, there.err]).toEqual([0, expect.stringContaining('committed there and pushed, as before'), expect.any(String)]);
     expect(repository(home)).toEqual(before);
@@ -306,7 +314,7 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     const now = git(home, 'rev-parse', 'HEAD').trim();
     await returns(home);
     await put(home, 'notes/last', '# Last\n\nThe old brain pushes again.\n');
-    await soon(home, () => git(home, 'ls-files').includes('notes/last.md') && git(home, 'show', 'HEAD:notes/secret.md').includes('Still nobody') && pushed());
+    await oldCommits(home, () => git(home, 'ls-files').includes('notes/last.md') && git(home, 'show', 'HEAD:notes/secret.md').includes('Still nobody') && pushed());
     git(home, 'merge-base', '--is-ancestor', now, 'HEAD');
   }, 300_000);
 
@@ -487,7 +495,7 @@ done | '${PROGRAM}' "$@"
         // As if it had happened on another machine.
         git(home, 'update-ref', 'refs/remotes/origin/main', old);
       };
-      if (when === 'before') { await put(home, 'notes/gone', '# Gone\n\nTaken out.\n'); await soon(home, () => git(home, 'ls-files').includes('notes/gone.md') && pushed()); takeOut(); }
+      if (when === 'before') { await put(home, 'notes/gone', '# Gone\n\nTaken out.\n'); await oldCommits(home, () => git(home, 'ls-files').includes('notes/gone.md') && pushed()); takeOut(); }
       if (when === 'unknown' || when === 'elsewhere') {
         write(home, 'notes/gone.md', '# Gone\n\nTaken out.\n');
         commit(home, 'notes/gone.md');
