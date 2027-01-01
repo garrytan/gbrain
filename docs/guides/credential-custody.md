@@ -124,7 +124,9 @@ gbrain custody backup --out ~/gbrain-credentials.age
 
 **Save the SHA-256 that it prints next to your recovery key, away from this machine.** It is the only proof that a backup is
 yours if someone took this machine's key and files, because they can make one that passes every other check. A SHA-256
-worked out later from the backup file itself proves nothing. gbrain can't see where you put the file, so it never counts it as protection.
+worked out later from the backup file itself proves nothing. gbrain can't see where you put the file,
+so `gbrain custody status` goes on saying "backup not confirmed". Your credentials are encrypted all the same. To check the file
+yourself, run `gbrain custody restore <file> --recovery-key-stdin`: without `--apply` it only shows what is in it.
 gbrain refuses to write a backup into its own folders, because it has to outlive them.
 
 **To storage that gbrain is set up to use:** when `storage` is configured in `~/.gbrain/config.json`, every change

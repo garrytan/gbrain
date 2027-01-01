@@ -68,6 +68,7 @@ creds --prefer-postgres
 config --issuer-url
 doctor --index-audit
 maintain --privacy-url
+custody --import
 onboard --dated-since
 engine --older-than
 init --no-git
@@ -354,6 +355,7 @@ doctor --accept-pending
 doctor --no-federate
 doctor --retire
 capture --session
+custody --from-env
 trust --expand-transcripts
 takes --kind
 doctor --save
@@ -811,6 +813,7 @@ recall --url
 hook --no-verify
 code-def --probe
 core --source
+custody --private-senders-file
 sync --sources
 profile --preview
 doctor --repair-unknown-markers
@@ -1073,6 +1076,7 @@ relay --taint
 household --harness
 connect --help
 import --embedding-dimensions
+custody --cached
 retrieval-upgrade --stale
 sources --heads
 book-mirror --asof
@@ -1605,6 +1609,7 @@ serve --oauth-request
 ledger --verb
 bootstrap --source
 reinit-pglite --no-sync
+custody --port
 profile --date
 git --full-history
 sync --full
@@ -2635,6 +2640,7 @@ diag --recurs
 edge-proposals --include
 capture --path
 maintain --stat
+custody --via
 capture --terms-url
 doctor --max-rss
 connect --db-url
@@ -3764,6 +3770,7 @@ doctor --select
 reindex-search-vector --help
 maintain --json
 access --owner
+custody --account
 edge-proposals --model
 extract-conversation-facts --apply
 book-mirror --about
@@ -5023,6 +5030,7 @@ edge-proposals --fuzzy
 repos --reset-default
 bootstrap --install
 relay --require-enforced-approvals
+custody --vault
 repair --allow-without-owner
 household --owner
 autopilot --once
@@ -5685,6 +5693,7 @@ edge-proposals --recent
 recall --subject
 doctor --min-n
 init --holds
+custody --client-json
 library --credential-ref
 library --max-requests
 waiting --status
@@ -5872,6 +5881,7 @@ sync --since
 eval --modes
 access --refresh-operations
 maintain --get
+custody --token-command
 profile --mcp-only
 policy --source
 compile-context --include-rules
@@ -6565,6 +6575,7 @@ episodes --policy
 maintain --pull
 jobs --no-embed
 correct --reject
+custody --access
 bench --baseline
 doctor --no-autopilot-install
 skillopt --all
@@ -7552,6 +7563,7 @@ policy --id
 google --http
 pages --keep
 relay --target-id
+custody --paste
 eval --from-db
 sources --token-env
 book-mirror --subject
@@ -7740,6 +7752,7 @@ household --title
 doctor --src-subpath
 eval --threshold
 skillopt --target-models
+custody --scopes
 reinit-pglite --oauth-client-secret
 jobs --version
 repos --allowed-operations
@@ -7897,6 +7910,7 @@ retrieval-upgrade --all
 sweep --source
 protocol --from-index
 sync --project
+custody --vault-is-empty
 upgrade --expand
 config --recommended
 doctor --content-root
@@ -7954,6 +7968,7 @@ engine --install
 eval --include-holdout
 repos --delegated-slug-prefixes
 autopilot --migrate-only
+custody --kind
 post-upgrade --check
 book-mirror --no-confirm
 sources --expect
@@ -8378,6 +8393,7 @@ book-mirror --scopes
 facts --since
 @waiting --source
 doctor --url
+custody --reauth
 ledger --counterparty
 setup --owner-card
 config --background
@@ -9006,6 +9022,7 @@ migrate --oversized
 jobs --expect-upstream
 migrate --pace
 eval --slot-b-model
+custody --gbrainio-command
 secrets --restore
 jobs --staged
 skillpack --refresh
@@ -9063,6 +9080,7 @@ pglite-repair --help
 mcp --install
 doctor --member
 creds --source
+custody --personal
 schema --schema-pack
 skillpack --note
 auth --operation
