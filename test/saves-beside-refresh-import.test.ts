@@ -21,10 +21,11 @@ import { recordCommit } from '../src/core/git/commit-ledger.ts';
 import { redactUnpushed, spoolSealer } from '../src/core/git/redact-unpushed.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
-import { resumeCorrect, runCorrect } from '../src/core/rules/correct.ts';
+import { approveRule, resumeCorrect, runCorrect } from '../src/core/rules/correct.ts';
 import { readRule } from '../src/core/rules/record.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { memoryWriteRequestId } from '../src/core/ops/qm-memory.ts';
 import { activeWorktreeRefreshes, resumeWorktreeRefreshes, refreshWorktree, type RefreshBoundary } from '../src/core/persistence/worktree-refresh.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
@@ -411,11 +412,13 @@ test('memory_write refused during the import saves its facts once when the same 
   const client = await provider.registerClientManual(`qm-${randomUUID().slice(0, 8)}`, ['client_credentials'], 'read write', [], f.alpha);
   await bindCredential(f.engine, { kind: 'client', id: client.clientId }, { attestActor: 'qm' });
   const token = (await provider.exchangeClientCredentials(client.clientId, client.clientSecret ?? '')).access_token;
-  const write = async (key: string, ...facts: string[]) => {
-    const out = await dispatchToolCall(f.engine, 'memory_write', { facts: facts.map(fact => ({ fact, provenance: 'test' })), idempotency_key: key },
+  const call = async (tool: string, params: Record<string, unknown>) => {
+    const out = await dispatchToolCall(f.engine, tool, params,
       { remote: true, transport: 'http', auth: await provider.verifyAccessToken(token) as unknown as AuthInfo, sourceId: f.alpha, takesHoldersAllowList: ['world'], actor: { header: actor }, writeWaitMs: 30_000 });
     return { isError: out.isError === true, text: out.content.map(part => part.text).join('\n'), result: out.structuredContent as Record<string, any> };
   };
+  const write = (key: string, ...facts: string[]) => call('memory_write', { facts: facts.map(fact => ({ fact, provenance: 'test' })), idempotency_key: key });
+  const receipt = async (key: string) => JSON.parse((await call('get_write_request', { request_id: await memoryWriteRequestId(member, key, 0) })).text) as Record<string, any>;
   const times = async (fact: string) => [(await f.engine.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND fact=$2 AND expired_at IS NULL', [f.alpha, fact])).length, text(f, own).split(fact).length - 1];
   expect(await write('first', 'Alice starts at nine')).toMatchObject({ isError: false });
   git(f.root, 'add', '-A'); git(f.root, 'commit', '-qm', 'saved'); git(f.root, 'push', '-q', 'origin', 'HEAD:main');
@@ -431,6 +434,11 @@ test('memory_write refused during the import saves its facts once when the same 
     expect(refused.text).not.toContain('new request_id');
   }
   for (const fact of facts) expect(await times(fact)).toEqual([0, 0]);
+  const unsaved = await receipt('k1');
+  expect(unsaved).toMatchObject({ state: 'conflict', write_error_reason: 'pending_import' });
+  expect(unsaved.saved_by).toBeUndefined();
+  expect(unsaved.suggestion).toContain('repeat the memory_write call with the same facts and the same idempotency_key');
+  expect(JSON.stringify(unsaved).toLowerCase()).not.toContain('do not save it again');
   const other = await write('k1', 'Alice cannot eat walnuts');
   expect(other.isError).toBe(true);
   expect(other.text).toContain('idempotency_conflict');
@@ -439,6 +447,10 @@ test('memory_write refused during the import saves its facts once when the same 
   expect(saved.result.fact_ids).toHaveLength(2);
   expect((await write('k1', ...facts)).result).toEqual(saved.result);
   for (const fact of facts) expect(await times(fact)).toEqual([1, 1]);
+  const now = await receipt('k1');
+  expect(now.saved_by).toEqual({ request_id: saved.result.request_id, slug: `memory/members/${member}` });
+  expect(now.suggestion).toContain('Do not save it again');
+  expect(now.diagnosis).toBeUndefined();
   expect(text(f, own)).toContain('Added on another computer.');
   // A request of an earlier source under this id can't be compared, so its key takes no other facts.
   await f.engine.executeRaw('UPDATE persistence_requests SET source_incarnation=gen_random_uuid() WHERE source_id=$1 AND state=$2', [f.alpha, 'conflict']);
@@ -446,7 +458,7 @@ test('memory_write refused during the import saves its facts once when the same 
   expect(await times('Alice dances')).toEqual([0, 0]);
 }), 180_000);
 
-test('a correction made during the import puts its rule in force once the import has saved its fact', () => each('0', async f => {
+for (const finish of ['resumed after it', 'resumed during it and after it', 'approved after it'] as const) test(`a correction made during the import, ${finish}, puts its rule in force once the import has saved its fact`, () => each('0', async f => {
   const person = (line: string) => `---\ntitle: Dora Example\ntype: person\n---\nDora is a person.${line}\n`, entity = 'people/dora-example';
   f.push(`alpha/${entity}.md`, person(''));
   await refreshing(f, {});
@@ -458,12 +470,16 @@ test('a correction made during the import puts its rule in force once the import
   let receipt!: Record<string, any>;
   await refreshing(f, { syncing: async () => {
     receipt = await runCorrect(f.ctx(f.alpha), { rule: 'Never send visitors to room 12.', fact_id: String(wrong.body.id), corrected_fact: 'Dora sits in room 40', entity });
+    if (finish === 'resumed during it and after it') for (let i = 0; i < 2; i++) expect(await resumeCorrect(f.ctx(f.alpha), String(receipt.receipt_id))).toMatchObject({ state: 'partial' });
   } });
   expect(receipt.state).toBe('partial');
-  const done = await resumeCorrect(f.ctx(f.alpha), String(receipt.receipt_id)) as Record<string, any>;
-  expect(done.state).toBe('committed');
   const rules = await f.engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND slug LIKE 'rules/%'", [f.alpha]);
   expect(rules).toHaveLength(1);
+  if (finish === 'approved after it') {
+    const at = (await f.engine.readPageSnapshot(rules[0]!.slug, { sourceId: f.alpha }))!.revision;
+    expect(await approveRule(f.engine, `${rules[0]!.slug.replace('rules/', '')}@${at}`, { sourceId: f.alpha,
+      proof: digest => ({ method: 'terminal', digest, at: new Date().toISOString(), by: 'owner' }) as never })).toMatchObject({ approved: true });
+  } else expect(await resumeCorrect(f.ctx(f.alpha), String(receipt.receipt_id))).toMatchObject({ state: 'committed' });
   expect(readRule({ ...(await f.engine.getPage(rules[0]!.slug, { sourceId: f.alpha }))!, source_id: f.alpha })?.status).toBe('active');
   const live = await f.engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL', [f.alpha]);
   expect(live.map(row => row.fact)).toEqual(['Dora sits in room 40']);

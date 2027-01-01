@@ -40,7 +40,7 @@ import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import { withRegisteredLocalWriter } from '../persistence/identity.ts';
 import { withRemoteCaller } from '../remote-caller.ts';
 
-import type { Principal } from '../persistence/model.ts';
+import type { Principal, WriteRequest } from '../persistence/model.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { validateSlug } from '../utils.ts';
@@ -392,6 +392,17 @@ function writesFact(own: { operation: string; source_id: string; intent: Record<
     : own.operation === 'forget' && String(intent.id) === fact.id;
 }
 
+/** The request an import saved this correction's refused fact under, whichever of the step's attempts it was; a resume during the import adds one. */
+async function factSavedByImport(engine: BrainEngine, receiptId: string, s: StepRecord, by: Principal): Promise<WriteRequest | null> {
+  const { savedByReplay } = await import('../repair/failed-writes.ts');
+  for (let attempt = s.attempt ?? 1; attempt > 0; attempt--) {
+    const row = await getWriteRequest(engine as never, by, parseWriteRequestId(attempt === 1 ? `${receiptId}.fact` : `${receiptId}.fact.${attempt}`)!);
+    const saved = row && await savedByReplay(engine, row);
+    if (saved) return saved;
+  }
+  return null;
+}
+
 /** How the fact a correction saved stopped being current since (another fact replaced it, or it was withdrawn or purged); null while it is live. */
 async function replacementEnded(engine: BrainEngine, id: string, sourceId: string): Promise<string | null> {
   const saved = await readForgetTarget(engine, Number(id), sourceId, false, false);
@@ -455,7 +466,7 @@ async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean,
         const entity = r.fact.action === 'replace' ? r.fact.entity : null;
         let own = tried ? await getWriteRequest(engine as never, submittedBy, parseWriteRequestId(requestId)!) : null;
         // GBRA-2454: a fact refused while its page awaited import is saved by the run that imports it, under a request of its own.
-        if (own && ENDED_UNCOMMITTED.has(own.state)) own = await (await import('../repair/failed-writes.ts')).savedByReplay(engine, own) ?? own;
+        if (own && ENDED_UNCOMMITTED.has(own.state)) own = await factSavedByImport(engine, r.receipt_id, r.steps.fact!, submittedBy) ?? own;
         if (own?.state === 'committed' && !writesFact(own, r.fact, r.source_id, entity)) {
           throw new OperationError('rule_transition', 'Another write already used this correction\'s fact request, so the fact was left as it is.', `Run gbrain rules show ${ruleIdOf(r.rule.slug)}.`);
         }
@@ -969,7 +980,8 @@ async function ownReplacement(engine: BrainEngine, r: CorrectReceipt): Promise<s
   if (!s?.principal) return null;
   const reqId = parseWriteRequestId(s.request_id || `${r.receipt_id}.fact`);
   if (!reqId) return null;
-  const own = await getWriteRequest(engine as never, s.principal, reqId);
+  let own = await getWriteRequest(engine as never, s.principal, reqId);
+  if (own && ENDED_UNCOMMITTED.has(own.state)) own = await factSavedByImport(engine, r.receipt_id, s, s.principal);
   if (own?.state !== 'committed' || !writesFact(own, r.fact, r.source_id, r.fact.entity)) return null;
   const id = writeResponse(own).id;
   return id === undefined || id === null ? null : String(id);

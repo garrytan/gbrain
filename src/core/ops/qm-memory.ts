@@ -21,7 +21,8 @@ import type { Operation, OperationContext, ParamDef } from './contract.ts';
 import { opError, OperationError } from './contract.ts';
 import { federatedSearchScope, parseSourceIdParam } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
-import type { FactRow } from '../engine.ts';
+import type { BrainEngine, FactRow } from '../engine.ts';
+import type { Principal, WriteRequest } from '../persistence/model.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
 import { boundLibraryEvidenceBundle as boundLibraryEvidenceBundleInline } from '../libraries/render.ts';
 import { appliesRemoteReadPolicy, worldOnlyFacts } from '../search/private-visibility.ts';
@@ -214,6 +215,25 @@ export async function memoryWriteRequestId(member: string, idempotencyKey: strin
   return childRequestId(root, index);
 }
 
+const AFTER_IMPORT = 'after-import';
+/** GBRA-2454: whether a fact was refused while its page awaited import and no sync saves it later, so its caller has to send it again. */
+async function refusedForImport(row: WriteRequest | null): Promise<boolean> {
+  const { PENDING_IMPORT } = await import('../persistence/pending-import.ts');
+  return row?.error_code === 'source_changed' && (row.error_detail as { origin?: unknown } | null | undefined)?.origin === PENDING_IMPORT
+    && !(await import('../persistence/terminal-classify.ts')).rememberReplayable(row.intent);
+}
+/** What a receipt says about a memory_write fact refused that way: the request that saved it when the call was repeated, or that it isn't saved. Null for any other request. */
+export async function repeatedMemoryWrite(engine: BrainEngine, row: WriteRequest): Promise<{ saved_by?: { request_id: string; slug: string }; suggestion: string } | null> {
+  if (row.authority?.attestedOp !== 'memory_write') return null;
+  const { getWriteRequest } = await import('../persistence/journal.ts');
+  let at: WriteRequest | null = row;
+  while (at && await refusedForImport(at)) at = await getWriteRequest(engine, { kind: row.principal_kind, id: row.principal_id } as Principal, uuidV5(at.request_id, AFTER_IMPORT));
+  if (at === row) return null;
+  return at?.state === 'committed'
+    ? { saved_by: { request_id: at.request_id, slug: at.slug }, suggestion: `The same memory_write call, repeated after the import, saved this fact on ${at.slug} as request ${at.request_id}. Do not save it again.` }
+    : { suggestion: 'This fact is not saved, and no sync saves it. Once the page\'s file is imported, repeat the memory_write call with the same facts and the same idempotency_key; that saves it once.' };
+}
+
 function parseFacts(raw: unknown, actorId: string): Array<Record<string, unknown>> {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > MEMORY_WRITE_MAX_FACTS) {
     throw invalid(`facts must be an array of 1 to ${MEMORY_WRITE_MAX_FACTS} facts.`, `Pass facts: [{ "fact": "...", "provenance": "..." }, ...], at most ${MEMORY_WRITE_MAX_FACTS} per call.`);
@@ -302,7 +322,6 @@ const memory_write: Operation = {
     const { requestPrincipalForContext } = await import('../persistence/page-mutations.ts');
     const { getWriteRequest } = await import('../persistence/journal.ts');
     const { PENDING_IMPORT } = await import('../persistence/pending-import.ts');
-    const { rememberReplayable } = await import('../persistence/terminal-classify.ts');
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
     const principal = await requestPrincipalForContext(ctx);
     const saveFact = async (item: typeof items[number]) => {
@@ -323,10 +342,9 @@ const memory_write: Operation = {
     // Replaying the first refusal checks that the key still brings the same facts.
     for (const item of items) {
       for (let first = true; ; first = false) {
-        const prior = await getWriteRequest(ctx.engine, principal, item.request_id);
-        if (prior?.error_code !== 'source_changed' || (prior.error_detail as { origin?: unknown } | null)?.origin !== PENDING_IMPORT || rememberReplayable(prior.intent)) break;
+        if (!await refusedForImport(await getWriteRequest(ctx.engine, principal, item.request_id))) break;
         if (first) await saveFact(item).catch(e => { if (!(e instanceof OperationError) || e.detail !== PENDING_IMPORT) throw e; });
-        item.request_id = uuidV5(item.request_id, 'after-import');
+        item.request_id = uuidV5(item.request_id, AFTER_IMPORT);
       }
     }
     for (const [index, item] of parsed.entries()) {
