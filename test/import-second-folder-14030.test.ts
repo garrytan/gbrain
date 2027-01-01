@@ -86,13 +86,13 @@ for (const backend of testBackends()) for (const managed of [true, false]) descr
       expect((await f.run('beta/shot.png')).refused[0]).toContain(f.at('alpha/shot.png'));
     });
     const code = async (folder: string, text: string) => {
-      f.put(`${folder}/src/tool.ts`, text);
+      f.put(`${folder}/lib/tool.ts`, text);
       const { imported, failures } = await runImport(b.engine, [f.at(folder), '--no-embed', '--allow-noncanonical-root'], { sourceId: 'default', strategy: 'code' });
       return { imported, refused: failures.map(failure => failure.error) };
     };
     expect(await code('alpha', 'export const name = "alpha";\n')).toEqual({ imported: 1, refused: [] });
-    expect((await code('beta', 'export const name = "beta";\n')).refused[0]).toContain(f.at('alpha/src/tool.ts'));
-    expect(await f.text('src-tool-ts')).toContain('alpha');
+    expect((await code('beta', 'export const name = "beta";\n')).refused[0]).toContain(f.at('alpha/lib/tool.ts'));
+    expect(await f.text('lib-tool-ts')).toContain('alpha');
   });
 
   brain('a document of an import that was stopped is kept too', async b => {
@@ -130,8 +130,8 @@ for (const backend of testBackends()) for (const managed of [true, false]) descr
   if (managed) brain('an image and a code file of the source itself are not overwritten by another folder', async b => {
     const f = folders(b), other = Buffer.concat([PNG, Buffer.from('x')]);
     const ts = { source: 'export const name = "brain";\n', beta: 'export const name = "beta";\n' };
-    f.put('content/shot.png', PNG); f.put('content/src/tool.ts', ts.source);
-    f.put('beta/shot.png', other); f.put('beta/src/tool.ts', ts.beta);
+    f.put('content/shot.png', PNG); f.put('content/lib/tool.ts', ts.source);
+    f.put('beta/shot.png', other); f.put('beta/lib/tool.ts', ts.beta);
     const run = async (folder: string, strategy?: 'code') => {
       const { failures } = await runImport(b.engine, [f.at(folder), '--no-embed', '--allow-noncanonical-root'], { sourceId: 'default', ...(strategy ? { strategy } : {}) });
       return failures.map(failure => failure.error).join();
@@ -140,9 +140,9 @@ for (const backend of testBackends()) for (const managed of [true, false]) descr
       for (const synced of [false, true]) {
         if (synced) { expect(await run('content')).toBe(''); expect(await run('content', 'code')).toBe(''); }
         expect(await run('beta')).toContain(join(b.root, 'shot.png'));
-        expect(await run('beta', 'code')).toContain(join(b.root, 'src/tool.ts'));
+        expect(await run('beta', 'code')).toContain(join(b.root, 'lib/tool.ts'));
         expect(readFileSync(join(b.root, 'shot.png')).equals(PNG)).toBe(true);
-        expect(readFileSync(join(b.root, 'src/tool.ts'), 'utf8')).toBe(ts.source);
+        expect(readFileSync(join(b.root, 'lib/tool.ts'), 'utf8')).toBe(ts.source);
       }
     });
   });
