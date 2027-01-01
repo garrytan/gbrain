@@ -19,8 +19,8 @@
  *   `gbrain embed --stale` drains it. On a brain keyless by choice keyword
  *   search is the configured retrieval and reads these chunks, so they are
  *   not counted as unsearchable there.
- * - `keyword_only`: a chunk with no vector on a live `embed_skip` page. By design (#4306: never purged; its
- *   text feeds keyword search). The import gate sets the marker for a body
+ * - `keyword_only`: a chunk with no vector on a live page that is marked `embed_skip`, held for approval or at its
+ *   spend cap (page-embedding-budget.ts); #4306: never purged, its text feeds keyword search. The import gate sets the marker for a body
  *   over the effective `content_sanity.bytes_block`, so removing the marker
  *   alone is undone on the next import; the exits are splitting the page or
  *   an operator-approved threshold override followed by a re-import.
@@ -216,7 +216,7 @@ export function embeddingStateFix(state: EmbeddingState, ctx: { sourceId?: strin
       if (ctx.markerBytes && ctx.blockBytes && ctx.markerBytes <= ctx.blockBytes) {
         const reindex = ['gbrain', 'reindex', '--oversized', ...source];
         return { ...base, argv: reindex, preview_argv: [...reindex, '--dry-run'], consent: [], actor: 'agent',
-          why: `This page was marked embed_skip under an older, lower size limit; at ${ctx.markerBytes} bytes it is under the current content_sanity.bytes_block (${ctx.blockBytes}). The backfill removes the stale marker and re-chunks it on the CPU at no cost; a page over 1 MiB then waits for the user's approval before paid embedding.` };
+          why: `This page was marked embed_skip under an older, lower size limit; at ${ctx.markerBytes} bytes it is under the current content_sanity.bytes_block (${ctx.blockBytes}). The backfill removes the stale marker and re-chunks it on the CPU at no cost; the next gbrain embed --stale embeds it.` };
       }
       const threshold = ctx.markerBytes && ctx.markerBytes > 0 ? String(ctx.markerBytes + 1) : null;
       const why = 'The import gate marked this page embed_skip because its body exceeds content_sanity.bytes_block; keyword search still reads its chunks. Removing the marker alone is undone on the next import. Two exits: split the page into smaller pages, or raise the threshold (a brain-wide setting the operator approves) and re-import, which embeds it.';

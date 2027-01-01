@@ -1200,10 +1200,10 @@
                   "states": {
                     "database_ahead": 4,
                     "declared_database_only": 0,
-                    "equal": 11,
+                    "equal": 15,
                     "git_ahead": 0,
                     "undeclared_database_only": 0,
-                    "unparseable": 4,
+                    "unparseable": 0,
                     "unsafe_path": 0,
                     "worktree_only": 0
                   },
@@ -1220,7 +1220,7 @@
               "timeout_ms": "<volatile>"
             },
             "elapsed_ms": "<volatile>",
-            "message": "Informational, nothing to do: the database compared with the commit at HEAD, per source with a Git checkout. notes: 19 live page(s), 11 equal, 4 database_ahead, 4 unparseable. Page detail: gbrain sources git-gap <source-id>.",
+            "message": "Informational, nothing to do: the database compared with the commit at HEAD, per source with a Git checkout. notes: 19 live page(s), 15 equal, 4 database_ahead. Page detail: gbrain sources git-gap <source-id>.",
             "name": "db_ahead_of_git",
             "priority": "p0",
             "status": "ok"
@@ -1601,7 +1601,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1620 column(s) verified against live schema",
+            "message": "1621 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"
@@ -4608,6 +4608,19 @@
           {
             "category": "brain",
             "details": {
+              "count": 0,
+              "docs": "docs/guides/live-sync.md#a-file-that-lost-most-of-its-timeline",
+              "pages": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No file that came in over the last 30 days took most of the Timeline off its page.",
+            "name": "timeline_cut_by_file",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
               "by_source": [],
               "count": 0,
               "docs": "docs/guides/repair.md#slug-spelling",
@@ -7255,10 +7268,10 @@
                   "states": {
                     "database_ahead": 4,
                     "declared_database_only": 0,
-                    "equal": 11,
+                    "equal": 15,
                     "git_ahead": 0,
                     "undeclared_database_only": 0,
-                    "unparseable": 4,
+                    "unparseable": 0,
                     "unsafe_path": 0,
                     "worktree_only": 0
                   },
@@ -7275,7 +7288,7 @@
               "timeout_ms": "<volatile>"
             },
             "elapsed_ms": "<volatile>",
-            "message": "Informational, nothing to do: the database compared with the commit at HEAD, per source with a Git checkout. notes: 19 live page(s), 11 equal, 4 database_ahead, 4 unparseable. Page detail: gbrain sources git-gap <source-id>.",
+            "message": "Informational, nothing to do: the database compared with the commit at HEAD, per source with a Git checkout. notes: 19 live page(s), 15 equal, 4 database_ahead. Page detail: gbrain sources git-gap <source-id>.",
             "name": "db_ahead_of_git",
             "priority": "p0",
             "status": "ok"
@@ -7656,7 +7669,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1620 column(s) verified against live schema",
+            "message": "1621 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"
@@ -10669,6 +10682,19 @@
             "elapsed_ms": "<volatile>",
             "message": "No rename that lost its page identity is waiting for a disposition.",
             "name": "rename_identity_downgrades",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "count": 0,
+              "docs": "docs/guides/live-sync.md#a-file-that-lost-most-of-its-timeline",
+              "pages": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No file that came in over the last 30 days took most of the Timeline off its page.",
+            "name": "timeline_cut_by_file",
             "priority": "hygiene",
             "status": "ok"
           },

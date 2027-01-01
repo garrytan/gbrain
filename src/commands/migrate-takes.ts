@@ -2,6 +2,7 @@ import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { OWNER_ONLY_LINEAGE_SINCE, READ_SOURCE_OWNER_ONLY_SQL } from '../core/access/owner-only.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
+import { RESTATING_PAGES, RESTATING_WINDOWS } from '../core/engine-sql/restating-tables.ts';
 import { classifyItemFailure } from '../core/item-failure.ts';
 import type { ProgressReporter } from '../core/progress.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
@@ -525,13 +526,16 @@ async function copyOwnerOnlyMarks(stx: BrainEngine, tx: BrainEngine, hasTakes: b
  * What each page, fact, take and timeline row was derived from. A later purge or trust change walks these edges across
  * all four, so copying only the ones that touch a take would end the walk before it reaches the take. An input page is
  * recorded by id or as `source:slug`; one that isn't on the target keeps its name, because its id could come to mean
- * another page there.
+ * another page there. A page that states a fact beside the one it was read from (#13291) goes by the same name: `restating_windows`
+ * puts the page's id before the window, and one whose page isn't on the target is left out.
  */
 async function copyLineage(stx: BrainEngine, tx: BrainEngine): Promise<void> {
   const from = (side: 'derived' | 'input') => `CASE d.${side}_table WHEN 'pages' THEN (SELECT jsonb_build_array(p.source_id, p.slug) FROM pages p WHERE p.id = ${NUMERIC_ID(`d.${side}_id`)})
+      WHEN '${RESTATING_PAGES}' THEN (SELECT jsonb_build_array(p.source_id, p.slug) FROM pages p WHERE p.id = ${NUMERIC_ID(`d.${side}_id`)})
+      WHEN '${RESTATING_WINDOWS}' THEN (SELECT jsonb_build_array(p.source_id, p.slug, substr(d.${side}_id, strpos(d.${side}_id, ':'))) FROM pages p WHERE p.id = ${NUMERIC_ID(`split_part(d.${side}_id, ':', 1)`)})
       WHEN 'timeline_entries' THEN (SELECT jsonb_build_array(p.source_id, p.slug, te.date::text, te.summary, te.source) FROM timeline_entries te JOIN pages p ON p.id = te.page_id
         WHERE te.id = ${NUMERIC_ID(`d.${side}_id`)}) END`;
-  const to = (side: 'derived' | 'input') => `SELECT p.id::text AS id FROM pages p WHERE e.${side}_table = 'pages' AND p.source_id = e.${side}->>0 AND p.slug = e.${side}->>1
+  const to = (side: 'derived' | 'input') => `SELECT p.id::text || CASE WHEN e.${side}_table = '${RESTATING_WINDOWS}' THEN e.${side}->>2 ELSE '' END AS id FROM pages p WHERE e.${side}_table IN ('pages', '${RESTATING_PAGES}', '${RESTATING_WINDOWS}') AND p.source_id = e.${side}->>0 AND p.slug = e.${side}->>1
       UNION ALL (SELECT te.id::text FROM timeline_entries te JOIN pages p ON p.id = te.page_id WHERE e.${side}_table = 'timeline_entries' AND p.source_id = e.${side}->>0 AND p.slug = e.${side}->>1
         AND te.date = (e.${side}->>2)::date AND md5(te.summary) = md5(e.${side}->>3) AND te.source = e.${side}->>4 LIMIT 1)
       UNION ALL SELECT f.id::text FROM facts f WHERE e.${side}_table = 'facts' AND f.id = ${NUMERIC_ID(`e.${side}_id`)}

@@ -17,6 +17,7 @@
  */
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test';
+import { closeForMove, openAgain, readClosed } from '../src/core/brain-copy/closed.ts';
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'fs';
 import { execSync } from 'child_process';
 import { tmpdir } from 'os';
@@ -106,6 +107,15 @@ describe('serve-sync-runner delegated jobs', () => {
       expect(await engine.executeRaw('SELECT id FROM pages')).toHaveLength(0);
       expect(await engine.executeRaw('SELECT id FROM persistence_requests')).toHaveLength(0);
     } finally { await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1'); }
+  });
+
+  test('a sync into a brain that is being moved says so by its code', async () => {
+    await closeForMove(engine, '/tmp/rust', { engine: 'pglite' });
+    try {
+      const started = startDelegatedSync(engine, { sourceId: 'default', noPull: true, timeoutSeconds: 30 }, 'token-moving');
+      const terminal = await waitForTerminal(started.jobId!);
+      expect(terminal).toMatchObject({ state: 'error', jobErrorEnvelope: { error: 'brain_moved', message: expect.stringContaining('This was not saved.'), suggestion: expect.stringContaining('wait until it is done') } });
+    } finally { await openAgain(engine, await readClosed(engine)); }
   });
 
   test('activation after the legacy preflight still cannot grant CLI authority', async () => {

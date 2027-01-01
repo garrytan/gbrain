@@ -69,6 +69,7 @@ written without a country code are read as `identity.phone_country_code` (defaul
 - A changed contact rewrites its page; an unchanged one writes nothing.
 - Text you or an agent wrote on a contact's page stays: the sync moves it to "Notes added to this page" at the end. When the contact
   gets another name, that text goes along, with your facts, tags and timeline entries.
+- A page you wrote yourself about a contact stays as it is, even if it has the contact's `apple_contact_id`. The contact has its own page beside yours.
 - A contact deleted in Contacts soft-deletes its page, which `gbrain restore <slug> --source-id <id>` can bring back during the purge
   window. Its identity link is removed and its rows on the person page are retired (struck in the Facts section; a
   retirement is not a `forget`, so the rows come back when the contact does). A lost match or a group left retires

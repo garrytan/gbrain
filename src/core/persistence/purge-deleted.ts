@@ -72,6 +72,9 @@ import { maintenanceTransaction } from './attribution.ts';
 import { maintenancePublishWaitMs } from './maintenance-wait.ts';
 import { DreamWriteDeferralPass, pendingRequestId, writeStatusCommand, DREAM_WRITE_DEFERRED_CODE } from '../cycle/dream-write-deferral.ts';
 
+/** `of_these_pages`: see purgeDeletedPagesCoordinated. */
+type ByOrder = boolean | 'of_these_pages';
+
 /** A tombstone that moved under a concurrent writer; the next run retries it. */
 const DEFERRAL_CODES = new Set(['revision_conflict', 'page_not_found', 'page_identity_changed']);
 
@@ -321,7 +324,7 @@ const keptFactIds = (ids: readonly number[]) => ids.length ? { kept_fact_ids: [.
  * delete (`exclude`). A content failure counts toward the shared purge park (purge-parks.ts), so after
  * PURGE_PARK_LIMIT failures it is parked and skipped, like the managed purge's; a transient one is retried next run.
  */
-async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: number, retryParked: boolean, held: ReadonlySet<number>, only?: PurgeFilter, breakerAllowed?: ReadonlySet<string>, automatic = false, byOrder = false): Promise<RecordedExpiry> {
+async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: number, retryParked: boolean, held: ReadonlySet<number>, only?: PurgeFilter, breakerAllowed?: ReadonlySet<string>, automatic = false, byOrder: ByOrder = false): Promise<RecordedExpiry> {
   assertPurgeAge(olderThanHours);
   const hours = String(Math.floor(olderThanHours));
   const { parkUncarriedInPurge } = await import('../repair/origin-carry.ts');
@@ -429,7 +432,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
             await discardAnswersOfPages(tx, row.source_id, [row.id]);
             await redactExpiredPageJournal(tx, row.source_id, [row.slug]);
             const files = await dropPageFiles(tx, fileIds);
-            if (byOrder) files.push(...(await dropKeptPages(tx, row.source_id, { slugs: [row.slug], pageIds: [row.id] })).files.map(file => ({ ...file, source_id: row.source_id })));
+            if (byOrder) files.push(...(await dropKeptPages(tx, row.source_id, { slugs: byOrder === true ? [row.slug] : [], pageIds: [row.id] })).files.map(file => ({ ...file, source_id: row.source_id })));
             await recordDroppedFiles(tx, row.source_id, await onlyTheirs(tx, files));
             return true;
           });
@@ -707,9 +710,10 @@ async function repointLegacyPhantomTombstones(engine: BrainEngine, olderThanHour
 
 /**
  * `byOrder`: a person asked for this purge, so no copy of the pages stays and older copies of them go too. Without it (the
- * nightly cleanup) each page is copied for the owner before it is erased (kept-pages.ts).
+ * nightly cleanup) each page is copied for the owner before it is erased (kept-pages.ts). `of_these_pages`: GBrain itself lets go of pages it
+ * has just made, so copies of older pages with their names stay.
  */
-export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderThanHours: number, opts: { retryParked?: boolean; automatic?: boolean; only?: PurgeFilter; release?: readonly number[]; allowBulkPurge?: boolean; byOrder?: boolean } = {}): Promise<DeletedPagePurge> {
+export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderThanHours: number, opts: { retryParked?: boolean; automatic?: boolean; only?: PurgeFilter; release?: readonly number[]; allowBulkPurge?: boolean; byOrder?: ByOrder } = {}): Promise<DeletedPagePurge> {
   // Refuse an age that is not a finite number of hours, 0 or more, before the carry, the recorded-tombstone expiry or
   // any other step runs: a negative or NaN age used to clamp to 0 there and hard-delete every recorded tombstone even
   // though the engine purge itself refuses it (engine-errors.ts PurgeAgeError).
@@ -841,7 +845,7 @@ async function runCoordinatedPurgeWaves(
   selection: PurgeSelection,
   deferral: Awaited<ReturnType<typeof DreamWriteDeferralPass.start>>,
   reconciledFailures: ReadonlySet<string>,
-  opts: { automatic?: boolean; olderThanHours: number; deleteOnly?: PurgeFilter; owed?: ReadonlySet<number>; byOrder?: boolean },
+  opts: { automatic?: boolean; olderThanHours: number; deleteOnly?: PurgeFilter; owed?: ReadonlySet<number>; byOrder?: ByOrder },
   acc: { slugs: string[]; keptFacts: number[]; blocked: DeletedPagePurge['blocked']; reparked: DerivedOriginPark[]; deferred: number; failed: number; capacityDeferred: number; phantomResidueHeld: number },
 ): Promise<void> {
   const share = resolveAdmissionOrigin() === 'background' ? await readBackgroundPauseShare(engine) : 1;
@@ -940,7 +944,7 @@ async function runCoordinatedPurgeWaves(
           waitMs: maintenancePublishWaitMs(),
           params: {
             slug: row.slug, source_id: row.source_id, purge: true,
-            ...(opts.owed?.has(Number(snapshot.page.id)) ? {} : { retention: true, ...(opts.automatic ? { automatic_retention: true } : {}), ...(opts.byOrder ? { by_order: true } : {}) }),
+            ...(opts.owed?.has(Number(snapshot.page.id)) ? {} : { retention: true, ...(opts.automatic ? { automatic_retention: true } : {}), ...(opts.byOrder ? { by_order: opts.byOrder } : {}) }),
             expected_revision: snapshot.revision, request_id: randomUUID(),
           },
         };
@@ -1042,7 +1046,7 @@ async function runCoordinatedPurgeWaves(
   }
 }
 
-async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: { retryParked?: boolean; automatic?: boolean; only?: PurgeFilter; breakerAllowed?: ReadonlySet<string>; owed?: ReadonlySet<number>; byOrder?: boolean }): Promise<DeletedPagePurge> {
+async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: { retryParked?: boolean; automatic?: boolean; only?: PurgeFilter; breakerAllowed?: ReadonlySet<string>; owed?: ReadonlySet<number>; byOrder?: ByOrder }): Promise<DeletedPagePurge> {
   const { parkUncarriedInPurge } = await import('../repair/origin-carry.ts');
   const config = loadConfig() ?? { engine: engine.kind };
   const deleteOnly: PurgeFilter | undefined = opts.breakerAllowed
@@ -1270,7 +1274,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
       const files = await dropPageFiles(tx, fileIds);
       for (const [sourceId, slugs] of bySource) {
         await redactExpiredPageJournal(tx, sourceId, slugs);
-        const copied = opts.byOrder ? (await dropKeptPages(tx, sourceId, { slugs, pageIds: eligibleIds })).files : [];
+        const copied = opts.byOrder ? (await dropKeptPages(tx, sourceId, { slugs: opts.byOrder === true ? slugs : [], pageIds: eligibleIds })).files : [];
         await recordDroppedFiles(tx, sourceId, await onlyTheirs(tx, [...files.filter(file => file.source_id === sourceId), ...copied]));
       }
       return purged;

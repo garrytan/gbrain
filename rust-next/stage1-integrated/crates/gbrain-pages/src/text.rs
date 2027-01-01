@@ -118,7 +118,7 @@ pub fn timeline_heading(line: &str) -> Option<&str> {
     (word.len() < line.len() && ends).then_some(rest)
 }
 /// `- 2024-05-01: …`, or only a year.
-fn is_dated(line: &str) -> bool {
+pub fn is_dated(line: &str) -> bool {
     let line = line.trim_start_matches(space);
     let Some(rest) = line
         .strip_prefix(['-', '*', '+'])

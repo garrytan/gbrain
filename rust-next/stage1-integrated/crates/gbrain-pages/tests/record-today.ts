@@ -39,6 +39,16 @@ async function links(slug: string, page: ReturnType<typeof parseMarkdown>, all: 
   return [...unique].sort().map(l => JSON.parse(l));
 }
 
+/** Before an import reads the facts it gives a later row whose number is there already the next free one (`renumber` in src/core/fence-repair). */
+const numbered = (text: string) => text.replace(/<!--- gbrain:facts:begin -->[^]*?<!--- gbrain:facts:end -->/g, table => {
+  const taken = new Set<number>(), row = /^\| *(\d+) *(?=\|)/gm;
+  let last = Math.max(0, ...[...table.matchAll(row)].map(m => Number(m[1])));
+  return table.replace(row, (cell, n) => {
+    if (!taken.has(Number(n))) { taken.add(Number(n)); return cell; }
+    return `| ${++last} `;
+  });
+});
+
 export async function record(pages: Recorded[]): Promise<Recorded[]> {
   const is = (p: Recorded) => isNestedSkipMetafile(p.path) ? metafileIsPage(p.path, p.text, 'typed') : isSyncable(p.path);
   const all = new Set(pages.filter(is).map(p => slugifyPath(p.path)));
@@ -48,7 +58,7 @@ export async function record(pages: Recorded[]): Promise<Recorded[]> {
     const page = parseMarkdown(text, path, { validate: true });
     if (page.errors?.some(e => e.code === 'YAML_PARSE') && !page.warnings?.length) { out.push({ path, text, today: 'held' }); continue; }
     const slug = slugifyPath(path);
-    const { facts: read } = parseAllFactsFencesFor(text, { slug });
+    const { facts: read } = parseAllFactsFencesFor(numbered(text), { slug });
     const twice = duplicateActiveFenceRows(read);
     const facts = extractFactsFromFenceText(read.filter(f => !twice.has(f.rowNum)), slug, 's', { pageEffectiveDate: pageFactDate({ slug, frontmatter: page.frontmatter }) });
     const today = {

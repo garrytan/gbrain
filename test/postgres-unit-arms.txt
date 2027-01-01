@@ -130,6 +130,7 @@ test/concurrency-and-timezone-integrity.test.ts
 test/concurrent-facts-consistency.test.ts
 test/connected-agent-own-line-14179.test.ts
 test/connector-files-keep-notes.test.ts
+test/connector-leaves-somebodys-pages.test.ts
 test/connector-pages-keep-own-text.test.ts
 test/connector-pages-keep-timeline.test.ts
 test/connector-replacement-retire.test.ts
@@ -199,6 +200,7 @@ test/doctor-attest-read-shared-scope.test.ts
 test/doctor-content-sanity-audit-settled.test.ts
 test/doctor-database-encoding.test.ts
 test/doctor-duplicate-page-advice.test.ts
+test/doctor-embedding-waiting.test.ts
 test/doctor-facts-absorb-single-pass-12131.test.ts
 test/doctor-facts-no-worker-6991.test.ts
 test/doctor-frontmatter-holds.test.ts
@@ -242,6 +244,7 @@ test/embedding-bare-model-label-8533.test.ts
 test/embedding-completion-atomic.serial.test.ts
 test/embedding-disabled-no-provider-9715.test.ts
 test/embedding-disabled-rechecks-9715.test.ts
+test/embedding-release.serial.test.ts
 test/embeddings-paid-once-12110.serial.test.ts
 test/ended-fact-below-timeline-13338.test.ts
 test/enforced-member-commit-push.serial.test.ts
@@ -567,6 +570,7 @@ test/fact-page-inputs.test.ts
 test/fact-purge-lookup-timeout-6511.test.ts
 test/fact-reads-page-access.test.ts
 test/fact-repeat-confirmed.test.ts
+test/fact-stays-while-a-note-states-it.test.ts
 test/fact-words-indic-scripts-13236.test.ts
 test/facts-absorb-defer-contention-6991.test.ts
 test/facts-absorb-destination-doctor-6991.test.ts
@@ -609,9 +613,11 @@ test/fence-lossy-rewrite-refusal.test.ts
 test/fence-overlay-private-rows-14549.test.ts
 test/fence-repair-receipts.test.ts
 test/fenced-embed-reuse-6961.test.ts
+test/figure-back-at-an-earlier-value.test.ts
 test/file-bytes-stay-11623.test.ts
 test/file-drift-ghost-retire-and-delete-holds-11057.test.ts
 test/file-drift-normalisation-gst2568.test.ts
+test/file-drift-segmented-preview.test.ts
 test/file-drift-soft-delete-hold-release-gbra133.test.ts
 test/file-upload-follows-rename.test.ts
 test/file-upload-guard-gaps-13149.test.ts
@@ -649,6 +655,7 @@ test/get-versions-alias-10586.test.ts
 test/ghost-pages-git-canonical-7967.test.ts
 test/ghost-pages-move-evidence.test.ts
 test/ghost-pages-only-copy-gst3637.test.ts
+test/git-branch-lock-left-behind-14114.test.ts
 test/git-canonical-conversion-evidence-d4.test.ts
 test/git-canonical-conversion-g8a.test.ts
 test/git-canonical-conversion-live-writer.test.ts
@@ -669,6 +676,7 @@ test/git-door-remote-g7b.test.ts
 test/git-door-strict-gbra133.test.ts
 test/git-door-write-cost.test.ts
 test/git-durability-catch-up-worktree.test.ts
+test/git-effect-detached-head-13743.test.ts
 test/git-effect-turned-off-13794.test.ts
 test/git-gap-census.test.ts
 test/git-gap-direction-evidence-d4.test.ts
@@ -973,6 +981,7 @@ test/mentions-managed.test.ts
 test/migrate-after-backup-restore.serial.test.ts
 test/migration-0-53-host-move-7900.test.ts
 test/migration-0-53-own-lease.test.ts
+test/migration-column-short-waits.test.ts
 test/migration-linked-origin-index.test.ts
 test/migration-managed-read-indexes.test.ts
 test/migration-persistence-foreground-committed-index.test.ts
@@ -1337,6 +1346,7 @@ test/refresh-own-commits-replan-8828.test.ts
 test/refresh-retry-hint-gst1582.test.ts
 test/refresh-write-barrier.test.ts
 test/refuse-lowering-10859.test.ts
+test/refused-calls-are-no-use.test.ts
 test/reindex-multimodal-id-order.test.ts
 test/relationship-closure-readers.test.ts
 test/relink-late-miss-keeps-link-14961.test.ts
@@ -1650,6 +1660,7 @@ test/think-remote-model.test.ts
 test/think-save-managed.test.ts
 test/think-take-private-input.test.ts
 test/timeline-chunk-reuse.test.ts
+test/timeline-cut-by-file.test.ts
 test/timeline-date-parity.test.ts
 test/timeline-long-text-before-dash-13877.test.ts
 test/timeline-omission-other-headings.test.ts

@@ -361,7 +361,7 @@ async function runFullSync(
     try {
       const { runEmbedCore } = await import('../embed.ts');
       // This source only: what other sources still wait for was put off on purpose, and no estimate counted it.
-      await runEmbedCore(engine, { stale: true, sourceId: fullSourceId });
+      await runEmbedCore(engine, { stale: true, sourceId: fullSourceId, waiting: 'next_run' });
       embedded = result.imported;
     } catch (e: unknown) {
       const { EmbeddingDimMismatchError } = await import('../embed.ts');

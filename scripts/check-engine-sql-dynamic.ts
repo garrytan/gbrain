@@ -41,6 +41,7 @@ const EXEMPT_FILES: Record<string, string> = {
   'fragment.ts': 'the renderer itself: it writes the $n placeholders and splices trustedSql text by design',
   'retention-purge.ts': 'static statement table intentionally preserves the positional SQL sent by purge callers; no dynamic request text is spliced',
   'page-move.ts': 'one statement table (table names, columns, keys and predicates, all constants of that file) run by a few generic positional statements; every id, slug and row value is bound, no request text is spliced',
+  'restated-facts.ts': 'three fixed statements built from constants of that file and shared predicates (trust ranks, page privacy, rename records); every id, slug and window is bound, no request text is spliced (#13291)',
   'stale-origin-release.ts': 'static statement intentionally preserves the positional SQL sent by the origin-park caller; no dynamic request text is spliced',
 };
 

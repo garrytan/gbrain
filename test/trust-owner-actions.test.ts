@@ -33,6 +33,7 @@ import { registerLocalWriter, readLocalWriter } from '../src/core/persistence/id
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import type { Principal } from '../src/core/persistence/model.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { clearOutdatedSizeMarks } from '../src/core/embedding-release.ts';
 import { renderAction } from '../src/core/agent-output.ts';
 import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -262,6 +263,27 @@ describe('trust proposals through the owner (ENG-4, CEO-12)', () => {
       nonTty();
       expect(await ownerDo(b, { action: 'drop', ref: third.trust_lowered.proposal_ref })).toMatchObject({ status: 'rejected' });
       expect((await pageRow(b, dismissed)).trust_tier).toBe('agent_written');
+    }
+  }), 180_000);
+
+  test('the owner still decides about a page whose old size mark went in the meantime', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    for (const engine of engines) {
+      const b = await brain(engine), refs: Record<string, string> = {};
+      const owners = `Original owner text. ${'alice-example met acme-example. '.repeat(40)}`, agents = `Agent text. ${'alice-example met acme-example. '.repeat(40)}`;
+      for (const slug of ['notes/reverted-mark', 'notes/confirmed-mark']) await ownerPage(b, slug, owners);
+      await engine.setConfig('content_sanity.bytes_block', '500');
+      try {
+        for (const slug of ['notes/reverted-mark', 'notes/confirmed-mark']) refs[slug] = (await run(b.agent, 'put_page', { slug, content: page('Owner', agents), force: true })).trust_lowered.proposal_ref;
+      } finally { await engine.unsetConfig('content_sanity.bytes_block'); }
+      const pages = await engine.executeRaw<{ id: number; source_id: string; slug: string }>("SELECT id::int AS id, source_id, slug FROM pages WHERE source_id = $1 AND frontmatter->'embed_skip'->>'reason' = 'oversized'", [b.sourceId]);
+      expect(pages).toHaveLength(2);
+      expect(await engine.transaction(tx => clearOutdatedSizeMarks(tx, pages, 25_165_824))).toHaveLength(2);
+      typesToken();
+      expect(await ownerDo(b, { action: 'revert', ref: refs['notes/reverted-mark']! })).toMatchObject({ status: 'rejected' });
+      expect((await pageRow(b, 'notes/reverted-mark')).compiled_truth).toContain('Original owner text.');
+      typesToken();
+      expect(await ownerDo(b, { action: 'confirm', ref: refs['notes/confirmed-mark']! })).toMatchObject({ status: 'accepted' });
+      expect(await pageRow(b, 'notes/confirmed-mark')).toMatchObject({ trust_tier: 'user_confirmed' });
     }
   }), 180_000);
 

@@ -13,6 +13,9 @@
 import type { BrainEngine } from '../engine.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { RETENTION_CASCADE_PAGE_SQL } from '../engine-sql/derived-purge-filter.ts';
+import { handOverRestatedFacts } from '../engine-sql/restated-facts.ts';
+import { RESTATING_PAGES, RESTATING_WINDOWS } from '../engine-sql/restating-tables.ts';
+import { claimMarks } from '../facts-fence.ts';
 import { extractedFromPageSql } from './gone-page-facts.ts';
 
 /** A row reference: `table` is the owning table name, `id` its primary key (stringified). */
@@ -42,6 +45,47 @@ export async function recordDerivationInputs(tx: BrainEngine, row: DerivationRef
   await tx.executeRaw(`INSERT INTO derivation_inputs(derived_table,derived_id,input_table,input_id,source_id)
     SELECT $1,$2,e.input_table,e.input_id,$3 FROM jsonb_to_recordset($4::text::jsonb) AS e(input_table text,input_id text)
     ON CONFLICT DO NOTHING`, [derived.table, derived.id, row.sourceId ?? null, JSON.stringify(edges.map(e => ({ input_table: e.table, input_id: e.id })))]);
+}
+
+/**
+ * #13291: what was read from one of `inputs`' pages is a fact gbrain already has, so nothing new is stored. The page is recorded
+ * as one that states the fact too, which keeps the fact when the note it was read from goes. At once, if that has gone already.
+ * Only a fact of the same words and label as what was `said`: a note doesn't state the details another note adds, and keeps
+ * nothing that more people read than what was read from it. `window`: where in the conversation `pageId` it was read.
+ */
+export async function recordRestatement(tx: BrainEngine, factId: number, inputs: readonly DerivationRef[], sourceId: string,
+  said: { fact: string; visibility?: string | null }, window?: { pageId: number; key: string } | null): Promise<void> {
+  if (!inputs.some(i => i.table === 'pages')) return;
+  const [known] = await tx.executeRaw<{ fact: string }>('SELECT f.fact FROM facts f WHERE f.id=$1 AND f.visibility=$2 AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint($3)', [factId, said.visibility ?? 'private', said.fact]);
+  if (known && claimMarks(known.fact) === claimMarks(said.fact)) await addRestatingPages(tx, factId, inputs.flatMap(i => i.table === 'pages' ? [String(i.id)] : []), sourceId, window ? [`${window.pageId}:${window.key}`] : []);
+}
+
+async function addRestatingPages(tx: BrainEngine, factId: number, inputs: readonly string[], sourceId: string, windows: readonly string[]): Promise<void> {
+  const pages = inputs.filter(id => /^\d{1,18}$/.test(id));
+  if (!pages.length) return;
+  const added = await tx.executeRaw(`INSERT INTO derivation_inputs(derived_table,derived_id,input_table,input_id,source_id)
+    SELECT 'facts',$1::text,'${RESTATING_PAGES}',p.id,$3 FROM unnest($2::text[]) AS p(id)
+     WHERE EXISTS (SELECT 1 FROM derivation_inputs o WHERE o.derived_table='facts' AND o.derived_id=$1::text AND o.input_table='pages')
+       AND NOT EXISTS (SELECT 1 FROM derivation_inputs o WHERE o.derived_table='facts' AND o.derived_id=$1::text AND o.input_table='pages' AND o.input_id=p.id)
+    ON CONFLICT DO NOTHING RETURNING input_id`, [String(factId), pages, sourceId]);
+  if (windows.length) await tx.executeRaw(`INSERT INTO derivation_inputs(derived_table,derived_id,input_table,input_id,source_id)
+    SELECT 'facts',$1::text,'${RESTATING_WINDOWS}',w.id,$3 FROM unnest($2::text[]) AS w(id) JOIN derivation_inputs o ON o.derived_table='facts' AND o.derived_id=$1::text
+      AND o.input_table='${RESTATING_PAGES}' AND o.input_id=split_part(w.id,':',1) ON CONFLICT DO NOTHING`, [String(factId), [...windows], sourceId]);
+  if (added.length) await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId, facts: [factId] });
+}
+
+/** #13291: each `from` ends as a copy of the fact `to`, so the notes that stated it keep `to` from now on. Equal visibility only: a note must not keep a wider fact than it stated. */
+export async function carryRestatements(tx: BrainEngine, sourceId: string, copies: ReadonlyArray<{ from: number; to: number }>): Promise<void> {
+  if (!copies.length) return;
+  const rows = await tx.executeRaw<{ to: number; kind: string; input: string; held: string | null }>(`SELECT DISTINCT k.id AS to, d.input_table AS kind, d.input_id AS input,
+      CASE WHEN d.input_table='pages' THEN d.input_id || ':' || (o.source_window->>'occurrence_id') || ':' || (o.source_window->>'window_ordinal') || ':' || (o.source_window->>'window_text_sha') END AS held
+    FROM jsonb_to_recordset($1::text::jsonb) AS c("from" bigint, "to" bigint)
+    JOIN facts o ON o.id=c."from" AND o.source_id=$2 JOIN facts k ON k.id=c."to" AND k.source_id=$2 AND k.visibility=o.visibility
+    JOIN derivation_inputs d ON d.derived_table='facts' AND d.derived_id=o.id::text AND d.input_table IN ('pages','${RESTATING_PAGES}','${RESTATING_WINDOWS}')`, [JSON.stringify(copies), sourceId]);
+  for (const to of new Set(rows.map(row => Number(row.to)))) {
+    const own = rows.filter(row => Number(row.to) === to);
+    await addRestatingPages(tx, to, own.flatMap(row => row.kind === RESTATING_WINDOWS ? [] : [row.input]), sourceId, own.flatMap(row => row.kind === RESTATING_WINDOWS ? [row.input] : row.held ? [row.held] : []));
+  }
 }
 
 export interface DerivedRow { table: string; id: string; depth: number }

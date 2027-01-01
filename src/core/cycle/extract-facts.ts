@@ -102,7 +102,9 @@ import { writeReceipt } from '../extract/receipt-writer.ts';
 import { fenceUnfencedFacts, isFenceHold, planUnfencedFacts } from '../facts/unfenced-facts.ts';
 import { heldMoveIncomplete, moveHeldFacts } from '../facts/held-fact-move.ts';
 import { pendingLegacyRows } from '../facts/pending-legacy-rows.ts';
+import { carryRestatements } from '../facts/derivation-inputs.ts';
 import { waitingFactPages } from '../trust/deleted-lines.ts';
+import { placeReturnedReadings } from '../facts/figure-series.ts';
 import { listReusedSlugPages } from '../engine-sql/old-slug-facts.ts';
 import { classifyRunStop, upsertExtractRollup } from '../extract/rollup-writer.ts';
 import { factsFenceView } from '../facts-fence.ts';
@@ -112,7 +114,7 @@ import type { BodyStorage } from '../page-body/types.ts';
 import { factFenceItems, factPreimages, factRetireItem } from '../generations/adapters/fact-rows.ts';
 import { incrementalFactsFence, segmentedBodyMatchesFile, segmentedFactsFence } from '../page-body/segment-facts.ts';
 import {
-  duplicateActiveFenceRows,
+  repeatedFenceRows,
   extractFactsFromFenceText,
   FACT_DATE_SOURCES,
   type FenceExtractedFact,
@@ -262,6 +264,7 @@ async function insertReconciledFacts<F extends ReconcileRow>(
   const inserted = allowed.length === 0 ? { inserted: 0, ids: [] as number[] }
     : await tx.insertFacts(allowed.map(f => ({ ...f, superseded_by_row: undefined })), { source_id: sourceId }); // gbrain-allow-direct-insert: extract_facts cycle phase reconciles fence → DB
   await stampClaimOrigins(tx, inserted.ids, allowed, () => derivation.trust);
+  await placeReturnedReadings(tx, sourceId, slug, inserted.ids);
   for (const [i, id] of inserted.ids.entries()) {
     await recordTaintEdges(tx, { table: 'facts', id, sourceId }, derivation.inputs);
     if (inserted.ids.length === allowed.length && await recordFlaggedRow(tx, flags[i], { table: 'facts', id, sourceId }) !== null) tally.flagged++;
@@ -480,6 +483,8 @@ interface FenceReconcilePlan {
   /** #8819: stored rows with a row number no fence of the page ever held: never retired, moved when a new fence row claims their number. */
   kept: number[];
   chain: SupersessionChain;
+  /** Stored rows that end as a copy of another row of the fence, by fact id, with the number of that row. */
+  copies: Array<{ id: number; of: number }>;
   /** Nothing to write: every row matches and every supersession pointer is in place. */
   inSync: boolean;
 }
@@ -540,7 +545,7 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   // page states; a creation or fallback date is when the page was made or imported.
   const pageEffectiveDate = page.effective_date && FACT_DATE_SOURCES.has(page.effective_date_source ?? '') ? new Date(page.effective_date) : null;
   // #1781: duplicate ACTIVE rows (same claim and source) index once.
-  const duplicates = duplicateActiveFenceRows(parsed.facts);
+  const duplicates = repeatedFenceRows(parsed.facts);
   const extracted = await filterPurgedExtractedFacts(
     db,
     sourceId,
@@ -602,7 +607,8 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
     inSync = extracted.every(f => resolveSupersession(f, byRow, links, slug, storedOf(f.row_num)).superseded_by === storedOf(f.row_num));
   }
   const read: FenceRead = segmented ? fenceReadOf(segmented.blocks) : readFenceBlocks(page, 'facts');
-  return { fenceRows: parsed.facts.length, read, extracted, matched, stale: retired, updates, toInsert, kept, chain, inSync };
+  const copies = retired.flatMap(f => f.row_num == null || !duplicates.has(Number(f.row_num)) ? [] : [{ id: Number(f.id), of: duplicates.get(Number(f.row_num))! }]);
+  return { fenceRows: parsed.facts.length, copies, read, extracted, matched, stale: retired, updates, toInsert, kept, chain, inSync };
 }
 
 /**
@@ -629,6 +635,16 @@ function reconcileWrites(plan: FenceReconcilePlan, embeddingDeferred = false) {
  */
 async function answerFenceHold(db: BrainEngine, sourceId: string, slug: string, plan: FenceReconcilePlan): Promise<void> {
   if (plan.read.state === 'parsed') await clearFenceHold(db, { kind: FACT_FENCE_KIND, sourceId, ownerKey: fenceOwnerKey(slug) });
+}
+
+/** #13291: two notes that state one fact can each have put a row in the fence. One row is indexed, and it stays while either note does. */
+async function carryFenceCopies(tx: BrainEngine, sourceId: string, slug: string, copies: FenceReconcilePlan['copies'], detached: readonly ExistingPageFact[]): Promise<void> {
+  const ended = new Set(detached.map(f => Number(f.id)));
+  const going = copies.filter(copy => ended.has(copy.id));
+  if (!going.length) return;
+  const rows = await tx.executeRaw<{ id: number | string; row_num: number | string }>('SELECT id, row_num FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num=ANY($3::int[])', [sourceId, slug, going.map(copy => copy.of)]);
+  const byRow = new Map(rows.map(row => [Number(row.row_num), Number(row.id)]));
+  await carryRestatements(tx, sourceId, going.flatMap(copy => byRow.has(copy.of) ? [{ from: copy.id, to: byRow.get(copy.of)! }] : []));
 }
 
 /** One page's reconcile writes, inside a transaction that holds the page key. */
@@ -715,6 +731,7 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
   await moveKeptRows(tx, sourceId, slug, plan.kept, safeInserts.map(f => f.row_num));
   const { inserted, allowed } = await insertReconciledFacts(tx, sourceId, slug, safeInserts, derivation, tally);
   const insertedRows = new Set(allowed.map(f => f.row_num));
+  await carryFenceCopies(tx, sourceId, slug, plan.copies, writes.detach);
   const linked = await syncSupersession(tx, sourceId, slug, plan.extracted, plan.chain, insertedRows);
   signal?.throwIfAborted();
   const updated = new Set([...appliedUpdates.map(f => f.row_num), ...linked.changed.filter(row => !insertedRows.has(row))]);

@@ -108,7 +108,8 @@ from the old version are retired (struck where they are fenced, and expired
 in the database). When a meeting inside the lookback window is deleted
 upstream, its page is deleted and its facts are retired the same way. What you
 added to that page is hidden with it and stays in a copy only you can read
-([`gbrain pages kept`](memory-boundaries.md)).
+([`gbrain pages kept`](memory-boundaries.md)). A page you wrote yourself stays
+as it is, even if it has the meeting's `meeting_id`.
 Notes you added to the page's timeline stay, and other text you or an agent wrote
 on the page is moved to "Notes added to this page" at the end.
 
@@ -212,7 +213,7 @@ their parent, marked `↳`, even when they were posted on a later day; a reply
 also sent to the channel is marked as such. A forwarded message follows the
 message that forwarded it, under its original author's name, marked
 `↪ (forwarded by <name>, written <date and time>)`; link previews and app cards are not read. Mentions, channel links and links
-become plain text; edited messages are marked `(edited)`, deactivated users
+become plain text; a file is named, with its link on Slack, and never downloaded; edited messages are marked `(edited)`, deactivated users
 `(deactivated)`, bots `(bot)`, and a deleted message that still has replies
 shows as `(message deleted)`. Message text is made inert like meeting
 summaries, so it cannot plant facts tables, citations, timeline rows or speaker

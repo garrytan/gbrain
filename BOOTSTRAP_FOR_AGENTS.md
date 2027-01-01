@@ -1,4 +1,4 @@
-<!-- gbrain-runbook-stamp: 0.60.897.0 -->
+<!-- gbrain-runbook-stamp: 0.60.898.0 -->
 <!-- This stamp must equal the VERSION file at every release; CI enforces it
      (scripts/check-bootstrap-tag.sh). `gbrain bootstrap status` compares it to
      the installed binary and warns on skew. -->
@@ -262,7 +262,9 @@ placeholder). Trust the CLI's detection over your own guesses.
    environment config (npm-based; bun's fetching is proxy-incompatible there).
 3. Inside the session: `gbrain bootstrap attach`, then
    `gbrain bootstrap hooks --harness claude-code` (writes the committed
-   carrier), commit + push, and tell the human the hooks go live next session.
+   carrier), commit + push. The push goes to the session's own branch: ask the
+   human to merge it into the default branch. The hooks go live in the next
+   session that starts with that file; without it nothing is pushed by itself.
 4. In every later cloud session, run `gbrain bootstrap attach` before the work. Its
    record is gone with the previous machine, and nothing is pushed without it.
 

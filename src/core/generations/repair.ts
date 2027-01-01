@@ -331,7 +331,7 @@ function describeLost(lost: LostFenceGeneration, rows: LostFenceGeneration['rows
   const at = lost.created_at.slice(0, 16), groups = [...Map.groupBy(rows, row => row.why)];
   return groups.map(([why, some]) => (groups.length > 1 ? `${quoted(some.map(row => row.claim))}: ` : '') + {
     in_code: `ended ${at}, when the facts table stood in a code block`,
-    changed: `ended ${at} in a code block, and the page has changed since: it has the fact no more, struck out, or in other words or cells`,
+    changed: `ended ${at} in a code block, and the page has changed since: it has the fact no more, struck out, in other words or cells, or only in the old copy above or below a newer facts table`,
     unproven: `ended ${at} in a code block, but none of the page's last 50 versions since it was last deleted shows it outside one: it may be a quoted example`,
     edited: `left out ${at} by a save that kept the table${some.filter(row => row.struck).map(row => `; the same words are struck in row ${row.struck}: ${quoted([row.claim])}`).join('')}`,
   }[why]).join('; ');

@@ -342,7 +342,7 @@ short is discarded and written again.
 <a id="segmented-doctor-skips"></a>
 **What doctor does not read on a segmented page.** Some doctor checks read a
 page's whole body as one string, and a page stored in segments has none.
-Those checks say how many such pages they passed by: `oversized_pages`,
+Those checks say how many such pages they passed by:
 `scraper_junk_pages`, `markdown_body_completeness`,
 `link_resolution_opportunity`, `fence_integrity`, `core_memory` and
 `extract_health` (its facts-backlog overlay) carry `skipped_segmented: N` in
@@ -419,22 +419,46 @@ for up to two minutes, on the CPU, on keyless brains too, and prints a receipt;
 resumes where it stopped. It removes only gate-written markers whose reason is
 `oversized`, and the matching `content_flag: oversized`; a page above the
 operator's effective `bytes_block` keeps both and is re-chunked for keyword
-search with no vectors. The backfill never embeds. A page whose rewrite is
-refused (an invalid fence the canonical owner will not write, for example)
-keeps its marker and is listed under `failed`; the hold placed for it is put
-back, so it is not left waiting for an approval that cannot embed it. Until
-its content is repaired, the chunk safety net (`gbrain embed --stale`, the
-cycle's embed phase) gives it chunks for keyword search with no vectors, and
-doctor `oversized_pages` counts the marked pages with and without chunks.
-Backfilled pages over 1 MiB are held for consent; the post-upgrade notice,
-`gbrain embed --stale` (its `budget_limited` line) and doctor's
-`partial_embedding` check show how many are held and what embedding them
-would cost; doctor also says how many holds have waited more than a day
-without a decision, and since when. Pages between 500 KB and 1 MiB cost a cent or two each and embed
-through the normal sweep under the existing caps.
+search with no vectors. The backfill never embeds: the
+next stale run (`gbrain embed --stale`, the cycle's embed phase, the
+embed-backfill job) gives the pages their vectors under the spending caps every
+page has. A stale run also takes such a marker off by itself, without writing a
+file, so a page whose rewrite is refused (an invalid fence, for example, listed
+under `failed`) gets its chunks and vectors too. Doctor `oversized_pages` counts
+the pages that still carry the marker, with and without chunks.
 
-Nothing releases a hold automatically. `gbrain embed --held --dry-run` lists
-every source, writes nothing and prints one approve command per source; an
+<a id="holds-that-open"></a>
+**Holds that open by themselves.** Earlier releases held those pages for your
+approval (`upgrade_backfill`), and the conversation archive holds what it
+catches up on (`archive_backfill`). Once its own queue is empty, a stale run
+opens these holds when `spend.posture` is `tokenmax`, when the provider bills
+nothing, or when all of them together cost no more than $5, counting what it
+opened that way before. If you set `sync.cost_gate_min_usd`, that amount
+applies instead of the $5, and also to pages whose old marker was taken off
+(`old_size_mark`). If you haven't set it, those pages start without a
+question whatever they cost, within the caps below, and don't count toward the
+$5: they waited only for the old marker. A scheduled `gbrain embed --stale` doesn't ask again about a
+page it opened, so new notes never wait behind one. A conversation day held only until it closes
+(`archive_open_day`) opens once it hasn't changed for two days. It opens about
+5,000 passages at a time, short pages first, and the caps of the run, the day,
+the source and the page stay in force. A run you approved for a price leaves
+what it opens to the next run, and a job you queued yourself opens nothing.
+
+If they cost more, or the model has no price, they keep waiting. Your agent is
+told once, with the amount and the number of pages
+(`embedding_waits_for_approval`). From then on they wait for your answer: when
+you approve one source, the others stay held even if they are cheap by
+themselves, until you approve them or raise the amount. Pages held after that
+question are judged by themselves: they open within the amount, and once they
+alone cost more, your agent asks again about everything that waits. These never open by themselves: a page you
+marked `embed_skip`, a page at its cap, an imported call (`call_import`), a page
+from a client in `mcp.paid_calls_off`, and a junk hold.
+
+Doctor's `embeddings` check says how many passages have waited more than two
+days for their vector, on how many pages and why; `partial_embedding` lists the
+holds and caps with what they would cost.
+
+`gbrain embed --held --dry-run` lists every source, writes nothing and prints one approve command per source; an
 approval covers one source, so `--held --max-usd` needs `--source` when held
 pages span several sources. `--max-usd N` is two things at once: the run's
 hard cap and the extra allowance saved on each page it approves, so the
@@ -592,17 +616,22 @@ that file lacks. Move the file out of the folder and run the restore again. Afte
 page, and keeps a copy first:
 
 - `gbrain pages kept` lists the copies, and `gbrain pages kept show <id>` prints one.
-- `gbrain pages kept restore <id>` brings the page back with its text, labels, tags,
-  takes, timeline, raw data and attachments. If the name is in use again, nothing is
-  overwritten: add `--to <new slug>`.
+- `gbrain pages kept restore <id>` brings the page back with its text, older versions,
+  labels, tags, takes, timeline, raw data and attachments. If the name is in use again, nothing is
+  overwritten: add `--to <new slug>`. The same goes for the page of a contact, event or mail thread
+  that has another page by now. Under its new name the page is yours, and no sync changes it.
 - `gbrain pages kept erase <id>` deletes a copy for good.
 
 A folder you import again leaves the page deleted, also after the cleanup: an unchanged file
 is skipped, and a changed one is refused by name. Bring the copy back first, or save the
 file as the page with `gbrain put <slug> < <file>`; the next import follows it again.
 
+A fact that another note or conversation states too stays when you delete or purge a page: it now
+counts as read from that one, with the same readers. To remove a fact wherever it is stated, use
+`gbrain forget <id> --purge`.
+
 The facts and links written in its text come back with it. **Links from other pages, facts
-that aren't in its text and older versions don't come back by themselves yet,** and neither do
+that aren't in its text and the older versions of a page over 1 MiB don't come back by themselves yet,** and neither do
 takes and timeline entries that others couldn't see. The command counts what stayed behind;
 it is in the copy: `gbrain pages kept show <id> --json`. Originals of secrets that gbrain sealed
 aren't copied.

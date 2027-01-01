@@ -17,6 +17,7 @@ import { serializePageToMarkdown } from '../markdown.ts';
 import { wholeBodySnapshot } from './segmented-apply.ts';
 import { assertFactNotWithdrawn, decideSingleFact, extractedDecision, factWithdrawnRefusal, type FactCandidate, type SingleFactIntent } from '../facts/single-prepare.ts';
 import { supersededValidUntil } from '../facts/supersede-interval.ts';
+import { recordRestatement } from '../facts/derivation-inputs.ts';
 import { assertFactNotPurged, isFactWithdrawn } from '../facts/withdrawal.ts';
 import { isReplacedClaim, originPageKeys } from '../facts/settled-claims.ts';
 import { samePageRewording, warnSamePageShadow } from '../facts/same-page-shadow.ts';
@@ -48,6 +49,7 @@ import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally 
 import { decideFactWrite, recordFlaggedRow, type GatedRowDecision } from '../write-gate-store.ts';
 import { refuseRuleFactTarget } from '../rules/admission.ts';
 import { isConnectorPage } from '../facts/connector-pages.ts';
+import { readingFrom } from '../facts/capture-dedup.ts';
 import { isDerivationPrivate, withFolderRestricted } from '../search/private-visibility.ts';
 import { privacyClass, takenFromPrivatePage } from './git-declared.ts';
 
@@ -332,7 +334,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       && (!entries[i].originalDuplicate || entries[i].originalSubject === originalSubject));
     if (earlier !== undefined) { entries.push({ fact, originalSubject, duplicateId: null, duplicateOf: earlier }); continue; }
     seen.set(key, [...(seen.get(key) ?? []), entries.length]);
-    const decision = await decideSingleFact(engine, row.source_id, fact, dedupEmbedding(fact), fact.embedding_model, fact.source, { dropOnly, dedupVetoMode, ...own, onVeto: () => { dedupVetoed++; } });
+    const decision = await decideSingleFact(engine, row.source_id, { ...fact, reading: readingFrom(fact.source, fact) }, dedupEmbedding(fact), fact.embedding_model, fact.source, { dropOnly, dedupVetoMode, ...own, onVeto: () => { dedupVetoed++; } });
     const originalDuplicateId = decision.candidate ? null
       : await checkManagedOriginalDuplicate(engine, row, fact, originalSubject, { canReadPrivate: canReadPrivatePrepare, dedupVetoMode, onVeto: () => { dedupVetoed++; }, restrictedCache, lockKeys });
     const shadow = decision.candidate || originalDuplicateId !== null ? null : await samePageRewording(engine, row.source_id, fact, dedupEmbedding(fact), { vetoMode: dedupVetoMode });
@@ -419,7 +421,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
           throw refusal;
         }
         if (entry.duplicateOf !== undefined) continue;
-        const current = await decideSingleFact(tx, row.source_id, entry.fact, dedupEmbedding(entry.fact), entry.fact.embedding_model, entry.fact.source, { dropOnly, dedupVetoMode: validateVetoMode, ...own });
+        const current = await decideSingleFact(tx, row.source_id, { ...entry.fact, reading: readingFrom(entry.fact.source, entry.fact) }, dedupEmbedding(entry.fact), entry.fact.embedding_model, entry.fact.source, { dropOnly, dedupVetoMode: validateVetoMode, ...own });
         const currentMatchId = current.candidate?.id
           ?? await checkManagedOriginalDuplicate(tx, row, entry.fact, entry.originalSubject, { canReadPrivate: canReadPrivateValidate, dedupVetoMode: validateVetoMode });
         if (currentMatchId !== (entry.duplicateId ?? entry.supersedes?.id ?? entry.kept?.id ?? null)) throw factsRefusal('revision_conflict', FACTS_DEDUP_CHANGED_MESSAGE, row,
@@ -436,7 +438,11 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       let superseded = 0;
       for (const entry of entries) {
         if (entry.duplicateOf !== undefined) { ids.push(ids[entry.duplicateOf]); continue; }
-        if (entry.duplicateId !== null) { ids.push(entry.duplicateId); continue; }
+        if (entry.duplicateId !== null) {
+          ids.push(entry.duplicateId);
+          if (taint && !entry.originalDuplicate) await recordRestatement(tx, entry.duplicateId, taint.inputs, row.source_id, entry.fact);
+          continue;
+        }
         if (entry.rowNum !== undefined) {
           const result = await tx.insertFacts([{ ...entry.fact, row_num: entry.rowNum, source_markdown_slug: row.slug }], { source_id: row.source_id });
           if (result.ids.length !== 1) throw factsRefusal('storage_error', 'The canonical extracted fact was not indexed.', row,

@@ -67,7 +67,7 @@ async function brain(): Promise<string> {
   writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ ...(url ? { engine: 'postgres', database_url: url } : { engine: 'pglite', database_path: join(home, 'old') }), rust_next_bin: PROGRAM, search: { mode: 'balanced' } }));
   return home;
 }
-const move = (home: string, killAfter?: number) => gbrain(home, ['engine', 'move', '--to', folder(home)], '', killAfter);
+const move = (home: string, killAfter?: number) => gbrain(home, ['engine', 'move', '--to', folder(home), '--leave-out', 'source-limits'], '', killAfter);
 const back = (home: string, args: string[] = [], killAfter?: number) => gbrain(home, ['engine', 'back', ...args], '', killAfter);
 const stop = (home: string) => Bun.spawnSync([PROGRAM, 'stop', folder(home)]);
 
@@ -270,6 +270,8 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     const refused = await gbrain(old, ['put', 'notes/lost'], '# Lost\n\nNobody would find this.\n');
     expect(refused.code).not.toBe(0);
     expect(`${refused.out}${refused.err}`).toContain('This was not saved.');
+    expect(`${refused.out}${refused.err}`).toContain('brain_moved');
+    expect(`${refused.out}${refused.err}`).not.toContain('may have partly run');
     expect((await gbrain(old, ['get', 'people/alice-example'])).out).toContain('Alice works at Acme.');
     expect(await everything(home)).toEqual(before);
 
@@ -287,7 +289,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect(Bun.spawnSync([PROGRAM, 'back', folder(home)]).stdout.toString()).toContain('"moved_back":true');
 
     // It can go over again, into another folder.
-    expect((await gbrain(home, ['engine', 'move', '--to', join(home, 'r2')])).code).toBe(0);
+    expect((await gbrain(home, ['engine', 'move', '--to', join(home, 'r2'), '--leave-out', 'source-limits'])).code).toBe(0);
     Bun.spawnSync([PROGRAM, 'stop', join(home, 'r2')]);
     expect((await back(home)).code).toBe(0);
     await expectTheWork(home);
@@ -429,12 +431,12 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     if (configOf(home).engine !== 'rust-next') {
       const undone = await back(home);
       expect([undone.code, undone.out], undone.err).toEqual([0, expect.stringContaining('takes saves again')]);
-    }
+    } else expect((await back(home)).code).toBe(0); // It was done before the kill.
     expect((await gbrain(home, ['put', 'notes/b'], '# B\n\nSaved.\n')).code).toBe(0);
     expect((await everything(home)).facts).toEqual(before.facts);
 
     // One that stopped at its last step, and was undone without what the copy has, can still be run again.
-    const file = join(home, '.gbrain', 'config.json'), dots = join(home, 'dots'), again = () => gbrain(home, ['engine', 'move', '--to', join(home, 'r2')]);
+    const file = join(home, '.gbrain', 'config.json'), dots = join(home, 'dots'), again = () => gbrain(home, ['engine', 'move', '--to', join(home, 'r2'), '--leave-out', 'source-limits']);
     mkdirSync(dots);
     renameSync(file, join(dots, 'config.json'));
     symlinkSync(join(dots, 'config.json'), file);
@@ -454,6 +456,27 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     const open = await back(home, ['--discard', '--json']);
     chmodSync(join(home, 'r2'), 0o755);
     expect([open.code, JSON.parse(open.out)], open.err).toEqual([0, expect.objectContaining({ ok: true, still_open: expect.stringContaining('EACCES') })]);
+  }, 300_000);
+
+  // A PGLite brain is open to one process anyway, and a skipped test counts as one that didn't pass.
+  if (url) test('only one command at a time moves a brain or brings it back, and another computer can\'t bring it back from a folder that it doesn\'t have', async () => {
+    const home = await brain();
+    const two = await Promise.all([move(home), gbrain(home, ['engine', 'move', '--to', join(home, 'second')]), back(home)]);
+    expect(two.map(r => r.code).sort(), JSON.stringify(two.map(r => r.err))).toEqual([0, 1, 1]);
+    for (const { code, err } of two) if (code) expect(err).toMatch(/is running here|was begun before|wasn't moved, and it takes saves/);
+    const dir = configOf(home).database_path as string;
+    expect([existsSync(folder(home)), existsSync(join(home, 'second'))].filter(Boolean)).toHaveLength(1);
+    const elsewhere = join(home, 'elsewhere');
+    mkdirSync(join(elsewhere, '.gbrain'), { recursive: true });
+    writeFileSync(join(elsewhere, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: url, rust_next_bin: PROGRAM }));
+    renameSync(dir, `${dir}-away`);
+    const there = await back(elsewhere);
+    expect([there.code, there.err]).toEqual([1, expect.stringContaining('that folder isn\'t on this computer')]);
+    renameSync(`${dir}-away`, dir);
+    const again = await Promise.all([back(home), back(home)]);
+    expect(again.map(r => r.code).sort(), JSON.stringify(again.map(r => r.err))).toEqual([0, 1]);
+    expect(configOf(home).engine).toBe('postgres');
+    Bun.spawnSync([PROGRAM, 'stop', dir]);
   }, 300_000);
 
   test('the old brain comes back after gbrain was upgraded, and without the other one only when somebody says so', async () => {
@@ -498,7 +521,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect((await gbrain(other, ['put', 'notes/after'], '# After\n\nIt takes saves again.\n')).code).toBe(0);
 
     // A way back that had begun has changed the old brain. It's left halfway only when the other one is lost.
-    expect((await gbrain(other, ['engine', 'move', '--to', join(other, 'r2')])).code).toBe(0);
+    expect((await gbrain(other, ['engine', 'move', '--to', join(other, 'r2'), '--leave-out', 'source-limits'])).code).toBe(0);
     const { put } = rust(other);
     await put('notes/nul', '# Nul\n\nThis can\'t go back.\n');
     await put('notes/new', '# New\n\nThis can.\n');
@@ -705,6 +728,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
         await agent.call('remember', { fact: 'Alice sails', entity: 'people/alice-example', provenance: 'chat', request_id: 'lost-2' }),
       ]);
       expect(refused.match(/This was not saved\./g)?.length ?? 0, refused).toBeGreaterThanOrEqual(2);
+      expect(refused).not.toContain('may have partly run');
       expect(refused).not.toContain(home);
       expect(JSON.stringify(await agent.call('get_page', { slug: 'people/alice-example' }))).toContain('Alice works at Acme.');
       expect(JSON.stringify(await agent.call('search', { query: 'lighthouse Acme' }))).not.toContain('brain_moved');

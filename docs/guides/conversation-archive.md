@@ -36,13 +36,18 @@ brain sees a one-time upgrade notice saying it is on and how to turn it off. Nei
 
 - On a keyless brain, nothing: pages are written to the local brain and searched by keyword.
 - With an embedding key, the archived text of new days is sent to that provider to be embedded, like any new page: unattended upkeep caps that at
-  `maintenance.embed_daily_usd`; autopilot and a managed brain's write coordinator embed new pages as they arrive. Older history written by backfill is keyword-only, and its embedding waits
-  until you see the price and approve it:
+  `maintenance.embed_daily_usd`; autopilot and a managed brain's write coordinator embed new pages as they arrive. Older history written by backfill is searchable by keyword at
+  once. The next embed runs send it to the provider too when all of it together costs no more than $5, or your own
+  `sync.cost_gate_min_usd`; under `spend.posture tokenmax`, and with a provider that bills nothing, always
+  ([holds that open by themselves](memory-boundaries.md#holds-that-open)). If it costs more, it waits until you see the
+  price and approve it, and your agent asks once:
 
   ```bash
   gbrain embed --held --dry-run     # what it would cost
   gbrain embed --held               # after you agree
   ```
+
+  To be asked for every amount, set `gbrain config set sync.cost_gate_min_usd 0`.
 
 - A session run in the folder of a source that is out of default search (`--no-federated`, `gbrain sources unfederate`,
   or an archived source) is left out while the archive is in default search. Claude Code deletes its own copy after 30
@@ -64,7 +69,7 @@ and the next pass picks up the rest.
 When passes are further apart than the run window (a laptop closed from Friday evening to Monday), the next pass runs
 the same capped backfill from the last day complete passes reached (`through` in `transcripts.archive.backfill_state`),
 so the rest of Friday and any day no pass ran on are archived too. Like other backfilled days, they are searchable by
-keyword at once and their embedding waits for your approval. A brain archived by an earlier release catches up once,
+keyword at once, and their embedding follows in later runs or [waits for your approval](memory-boundaries.md#holds-that-open). A brain archived by an earlier release catches up once,
 from the day its first backfill finished.
 
 `gbrain transcripts archive run` archives now, on demand, whatever the pass is doing; it works with automatic
@@ -182,8 +187,10 @@ Three safety guards apply whenever the cap is raised:
 `transcripts.archive.backfill_days_per_run` days, newest first; `status` and the run output say how many wait for
 the next run, and the next run skips the days already finished. A run reads each session file once to learn its
 days, then reads again only the conversations on the days it writes, and writes them in batches, so a folder of
-thousands of sessions stays bounded in memory. Backfilled pages are searchable by keyword at once, and their
-embedding is held until you approve its cost (`gbrain embed --held --dry-run` shows it, `gbrain embed --held` runs it).
+thousands of sessions stays bounded in memory. Backfilled pages are searchable by keyword at once. Later
+embed runs embed them when that costs little; otherwise they are held until you approve the cost
+([which holds open by themselves](memory-boundaries.md#holds-that-open); `gbrain embed --held --dry-run` shows the
+cost, `gbrain embed --held` runs it).
 
 ## Setup history import
 

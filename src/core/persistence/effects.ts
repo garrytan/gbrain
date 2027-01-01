@@ -47,7 +47,7 @@ import { atomicStagingPath } from '../atomic-write.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { advanceEffectCursor, claimCoalescedGitEffects, claimPersistenceEffect, completeEffect, effectClaimStamp, effectClaimKeeper, failEffect, hasRearmableTargets, mirrorGates, parkEffect, rearmWithheldTargets, renewPersistenceEffectClaim, requeueEffect, retryBusyEffect, retryEffect, singleFileGitEffect, type MirrorGate } from './effect-journal.ts';
 import { guardEffectSource, recoverEffectPublication, reserveEffectRecovery } from './effect-recovery.ts';
-import { commitGitTargets, DURABILITY_NOT_ENABLED, gitHeadFileHash, gitRootAhead, publishGitEffect, pushGitRoot, type GitEffectOwner } from './effect-git.ts';
+import { commitGitTargets, detachedAt, detachedHead, DURABILITY_NOT_ENABLED, gitHeadFileHash, gitRootAhead, publishGitEffect, pushGitRoot, putBackFile, type GitEffectOwner } from './effect-git.ts';
 import { retryIndexLockParks } from './effect-retry.ts';
 import { assertSegmentedMirrorGate, resumeGatedMirrors } from './segmented-mirror-gate.ts';
 import { gitDurabilityPolicy } from './git-durability-policy.ts';
@@ -330,12 +330,42 @@ async function mirrorPage(engine: BrainEngine, effect: PersistenceEffect, bindin
 }
 
 /**
+ * #13743: a Git effect that committed while no branch was checked out waits here until one is. What the way back dropped
+ * is then put back into the checkout, each file as the last write of it left it, and committed like any page write.
+ */
+async function backOnBranch(engine: BrainEngine, effect: PersistenceEffect, binding: WorktreeBinding, root: string, signal?: AbortSignal): Promise<void> {
+  if (!effect.data.waited) return;
+  if (await detachedAt(root, signal)) throw detachedHead(root);
+  for (const path of Object.keys(effect.data.waited)) {
+    // The last write of the file decides. Once its backup is done, nothing comes back: not what it deleted or undid, and not what somebody changed since.
+    const slug = effect.data.relative_path === path && effect.data.slug || relative(binding.relative_path, path).split(sep).join('/').replace(/\.md$/i, '').toLowerCase();
+    const [last] = await engine.executeRaw<{ commit: string | null }>(`SELECT CASE WHEN state <> 'committed' THEN data->'waited'->>$2 END AS commit FROM persistence_effects
+      WHERE id >= $3 AND worktree_id=$1::uuid AND kind='git' AND (data->'waited'->>$2 IS NOT NULL OR data->>'relative_path'=$2 OR data->'deleted_target'->>'relative_path'=$2
+        OR data->'bundle_files' @> jsonb_build_array(jsonb_build_object('relative_path',$2::text)) OR source_id=$5 AND data->'targets' @> jsonb_build_array(jsonb_build_object('slug',$4::text)))
+      ORDER BY id DESC LIMIT 1`, [effect.worktree_id, path, effect.id, slug, effect.source_id]);
+    if (last?.commit) await putBackFile(root, path, last.commit, signal);
+    // Once only: a push that fails from here on is tried again with what the branch has then, which may be somebody's undo.
+    await engine.executeRaw(`UPDATE persistence_effects SET data=data #- ARRAY['waited',$2::text] WHERE worktree_id=$1::uuid AND kind='git' AND state<>'committed' AND data->'waited'->>$2 IS NOT NULL AND ${PERSISTENCE_PROTOCOL_PREDICATE}`, [effect.worktree_id, path]);
+    delete effect.data.waited[path];
+  }
+  delete effect.data.waited;
+}
+
+/** Keeps where a page walk committed while no branch was checked out; the walk runs again once one is. */
+async function notePassing(engine: BrainEngine, effect: PersistenceEffect, path: string, outcome: Record<string, unknown>): Promise<void> {
+  if (typeof outcome.detached !== 'string') return;
+  effect.data.passing = { ...effect.data.passing, [path]: outcome.detached };
+  await engine.executeRaw(`UPDATE persistence_effects SET data=jsonb_set(data,'{passing}',$3::text::jsonb) WHERE id=$1 AND execution_token=$2::uuid AND ${PERSISTENCE_PROTOCOL_PREDICATE}`,
+    [effect.id, effect.execution_token, JSON.stringify(effect.data.passing)]);
+}
+
+/**
  * Validate a single-file Git effect's recorded target. Returns the target's
  * path relative to the worktree root, or null after completing an effect
  * that has nothing to commit (superseded bytes or db_only content).
  */
 async function singleFileGitTarget(engine: BrainEngine, effect: PersistenceEffect, binding: WorktreeBinding & { local_path: string },
-  attempt: EffectAttempt): Promise<string | null> {
+  attempt: EffectAttempt, signal?: AbortSignal): Promise<string | null> {
   if (!effect.data.relative_path) throw opError('storage_error', 'The Git effect lost its target.',
     `The Git effect queued by request ${effect.request_id} in source ${effect.source_id} has no recorded file path, so nothing was committed to Git; the page write itself is committed. Inspect the owner's effects before resubmitting anything.`,
     { fix: effectStatusFix(effect) });
@@ -346,6 +376,7 @@ async function singleFileGitTarget(engine: BrainEngine, effect: PersistenceEffec
   let path = join(binding.local_path, effect.data.relative_path);
   if (!isWriteTargetContained(path, sourceRoot)) throw gitTargetEscaped(effect);
   path = nativeFileTarget(binding.local_path, path, 'git_target_unsafe');
+  await backOnBranch(engine, effect, binding, binding.local_path, signal);
   if (persistenceFileHash(path) !== effect.data.expected_hash) { await completeEffect(engine, effect, { git: 'superseded' }); return null; }
   // The file holds exactly the bytes this request published; behind its mirror they also need the mirror's record of rewriting the page.
   if (verdict === 'evidence' && !attempt.gate!.published.has(attempt.target)) {
@@ -442,6 +473,7 @@ async function publishSkillBundleGitEffect(
       { fix: effectStatusFix(effect) });
   }
   attempt.target = effect.data.slug ?? entries[0]!.relative_path;
+  await backOnBranch(engine, effect, binding, root, opts.signal);
   const matchingPaths: string[] = [];
   const mismatchedPaths: string[] = [];
   const expected = new Map<string, string | null>();
@@ -511,12 +543,15 @@ async function publishSkillBundleGitEffect(
   const outcomes = await commitGitTargets(root, matchingPaths, opts.signal, notes, owner, expected, commits, headPins.size ? headPins : undefined, true);
   let committed = false;
   let commitSha: string | undefined;
+  const waited: Record<string, string> = {};
   for (const p of matchingPaths) {
     const outcome = outcomes.get(p);
     if (outcome instanceof OperationError) throw outcome;
+    if (outcome?.detached) waited[p] = outcome.detached;
     if (outcome?.git === 'committed') committed = true;
     if (!commitSha && commits.has(p)) commitSha = commits.get(p);
   }
+  if (Object.keys(waited).length) { effect.data.waited = waited; throw detachedHead(root); }
   const ahead = !committed && await gitRootAhead(root, opts.signal);
   const pushed = (committed || ahead) ? await pushFor(engine, effect.source_id, opts)(root, opts.signal) : undefined;
   await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
@@ -536,15 +571,17 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     return;
   }
   if (!targetedWithdrawalEffect(effect) && !effect.data.source_scan) {
-    const target = await singleFileGitTarget(engine, effect, { ...binding, local_path: root }, attempt);
+    const target = await singleFileGitTarget(engine, effect, { ...binding, local_path: root }, attempt, opts.signal);
     if (target === null) return;
     const commits = new Map<string, string>();
     const headPin = isGitHeadPin(effect.data.head_pin) ? effect.data.head_pin : undefined;
     const outcome = await publishGitEffect(root, target, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, effect.data.expected_hash, commits, headPin, pushFor(engine, effect.source_id, opts));
+    if (typeof outcome.detached === 'string') { effect.data.waited = { [target]: outcome.detached }; throw detachedHead(root); }
     await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, outcome);
     await completeEffect(engine, effect, commits.has(target) ? { ...outcome, commit: commits.get(target) } : outcome);
     return;
   }
+  await backOnBranch(engine, effect, binding, root, opts.signal);
   // #12022: a page purge that both removed page A's file and rewrote derived target pages B commits page A's removal first,
   // and re-runs it when an operator explicitly retries a parked deleted_target via retry_slugs.
   const dtKey = effect.data.deleted_target ? (effect.data.deleted_target.slug ?? effect.data.deleted_target.relative_path) : undefined;
@@ -564,7 +601,8 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
       if (!dtDbOnly && persistenceFileHash(dtPath) === dtExpected) {
         const dtTarget = relative(root, dtPath).split(sep).join('/');
         const headPin = isGitHeadPin(dt.head_pin) ? dt.head_pin : undefined;
-        await publishGitEffect(root, dtTarget, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, dtExpected, undefined, headPin, pushFor(engine, effect.source_id, opts));
+        const removal = await publishGitEffect(root, dtTarget, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, dtExpected, undefined, headPin, pushFor(engine, effect.source_id, opts));
+        await notePassing(engine, effect, dtTarget, removal);
       }
     }
     const remainingRetry = dtRetrying ? (effect.data.retry_slugs ?? []).filter(s => s !== dtKey) : undefined;
@@ -593,6 +631,11 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
   }
   // Only a page walk reads snapshots; a single-file effect completes by its recorded hash.
   const snapshot = await selectedEffectPage(engine, effect);
+  if (!snapshot && effect.data.passing) {
+    const { passing, after_slug: _walked, deleted_target_done: done, ...data } = effect.data;
+    await requeueEffect(engine, effect, { ...data, waited: passing, ...(done && !passing[effect.data.deleted_target?.relative_path ?? ''] ? { deleted_target_done: true } : {}) }, 'git_detached_head', 30_000);
+    return;
+  }
   if (!snapshot) {
     // #7089: a page an earlier attempt committed but failed to push may since have been skipped (its file removed or
     // edited), so a walk that ends while the root is ahead of its upstream pushes before it completes.
@@ -659,6 +702,7 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
   }
   const v2Pin = effect.data.head_pins && isGitHeadPin(effect.data.head_pins[relTarget]) ? effect.data.head_pins[relTarget] : undefined;
   const result = await publishGitEffect(root, relTarget, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, expected, undefined, v2Pin, pushFor(engine, effect.source_id, opts));
+  await notePassing(engine, effect, relTarget, result);
   if (result.reason === 'durability_not_enabled') await completeEffect(engine, effect, result);
   else await finishPage(engine, effect, snapshot, result);
 }
@@ -1041,12 +1085,12 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
     if (code === 'embedding_configuration') {
       await failEffect(engine, effect, 'embedding_configuration'); return;
     }
-    // #12167: the attempts bound provider calls. A database that went away before one was made spends none: the base moves with the claim. A statement
+    // #12167: the attempts bound provider calls. A database that went away, or this process stopping, before one was made spends none: the base moves with the claim. A statement
     // timeout (57014) is charged, since a page whose own read always times out must still end; so is a drop that follows a request or leaves a hold behind.
     const source = databaseFailure(error);
-    if (attemptUnpaid(tried) && !signal?.aborted && source !== undefined && (source as { code?: unknown }).code !== '57014') {
+    if (attemptUnpaid(tried) && (signal?.aborted || (source !== undefined && (source as { code?: unknown }).code !== '57014'))) {
       const base = effect.data.embedding_retry_base === undefined ? 'embedding_attempt_base' : 'embedding_retry_base';
-      await whenDatabaseAnswers(() => requeueEffect(engine, effect, { ...effect.data, [base]: (effect.data[base] ?? 0) + 1 }, code, UNPAID_RETRY_MS), signal);
+      await whenDatabaseAnswers(() => requeueEffect(engine, effect, { ...effect.data, [base]: (effect.data[base] ?? 0) + 1 }, signal?.aborted ? 'embedding_aborted' : code, UNPAID_RETRY_MS), signal);
       return;
     }
     // #7772: the guard marks whatever the invocation preflight throws as a refusal, the stop signal's abort included; a stopped consumer retries below,
@@ -1073,6 +1117,7 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
       : transientBackoffMs(attempt - 1);
     await retryEffect(engine, effect, reason, delay); return;
   }
+  if (code === 'git_detached_head') { await requeueEffect(engine, effect, effect.data, code, 30_000); return; }
   if (code === 'writer_busy') { await retryBusyEffect(engine, effect); return; }
   if (CONTENTION_CODES.includes(code)) { await retryEffect(engine, effect, code, 250); return; }
   // A lost connection, a failed transaction or an abort is never the effect's own failure (GBRA-130); for links and
@@ -1138,7 +1183,7 @@ async function settleDerivedFailures(engine: BrainEngine, derived: DerivedFailur
 }
 
 /** Waits that say nothing about the target never count toward parking. */
-export const CONTENTION_CODES = ['projection_pending', 'revision_conflict', 'writer_busy', 'writer_pool_capacity', 'git_index_locked'];
+export const CONTENTION_CODES = ['projection_pending', 'revision_conflict', 'writer_busy', 'writer_pool_capacity', 'git_index_locked', 'publication_pending'];
 // #6305: writer_lock_unavailable is this process failing to open the lock file, not the effect failing; it never parks the effect.
 const DEPENDENCY_CODES = ['publish_secret_rebuild_unbounded', 'recovery_required', 'owner_marker_missing', 'owner_unavailable', 'write_claim_lost', 'queue_capacity', 'write_quota_exhausted', 'write_capacity_backpressure', 'writer_lock_unavailable'];
 
@@ -1430,7 +1475,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
           const off = turnedOff.get(effect.source_id);
           if (off) { await completeEffect(engine, effect, off); continue; }
           if (effect.data.push_only === true) { committedAtPublication.push(effect); continue; }
-          const path = await singleFileGitTarget(engine, effect, { ...own, local_path: own.local_path }, attempt);
+          const path = await singleFileGitTarget(engine, effect, { ...own, local_path: own.local_path }, attempt, opts.signal);
           if (path !== null) targets.push({ effect, path, attempt });
         } catch (error) { await recordFailure(engine, effect, error, opts.signal, attempt.target); }
       }
@@ -1450,6 +1495,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
       for (const { effect, path, attempt } of targets) {
         const outcome = outcomes.get(path)!;
         if (outcome instanceof OperationError) await recordFailure(engine, effect, outcome, opts.signal, attempt.target);
+        else if (outcome.detached) { effect.data.waited = { [path]: outcome.detached }; await recordFailure(engine, effect, detachedHead(binding.local_path), opts.signal, attempt.target); }
         else if (outcome.reason === 'target_absent' && !ahead) await completeEffect(engine, effect, outcome);
         else pending.items.push({ effect, outcome: commits.has(path) ? { ...outcome, commit: commits.get(path) } : outcome, target: attempt.target });
       }

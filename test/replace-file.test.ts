@@ -230,6 +230,36 @@ for (const inGit of [true, false]) inHome(`late text follows when gbrain's folde
   expect([run.stdout, run.stderr]).toEqual(['[true,true,"plan.md"]', '']);
 });
 
+for (const inGit of [true, false]) inHome(`a drive that goes away after Git replaced a page${inGit ? '' : ', without a Git folder,'} does not end what was typed there`, () => {
+  if (inGit) mkdirSync(join(home, 'brain', '.git'));
+  const script = `
+    const fs = require('node:fs'), { dirname, join } = require('node:path'), brain = join(process.env.HOME, 'brain'), page = process.argv[2], gone = join(dirname(page), 'gone.md');
+    const isIn = path => String(path).startsWith(brain + '/');
+    for (const name of ['renameSync', 'linkSync']) { const real = fs[name]; fs[name] = (from, to) => { if (isIn(from) !== isIn(to)) throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' }); return real(from, to); }; }
+    require('node:module').syncBuiltinESMExports?.();
+    const { atOnce, holdFiles, keptFiles, sweepReplacedFiles } = await import(process.argv[1]), now = Date.now, notes = join(process.env.GBRAIN_HOME, '.gbrain', 'replaced'), left = () => fs.readdirSync(notes).filter(name => name !== 'lock').length;
+    const pull = (away, typed) => {
+      fs.writeFileSync(page, 'old'); fs.writeFileSync(gone, 'old');
+      const fd = fs.openSync(page, 'a'), done = atOnce(holdFiles([page, gone]));
+      fs.unlinkSync(page); fs.writeFileSync(page, 'new'); fs.unlinkSync(gone);
+      fs.writeSync(fd, typed); fs.closeSync(fd);
+      if (away) fs.renameSync(brain, brain + '-away');
+      atOnce(done(() => null));
+      if (away) fs.renameSync(brain + '-away', brain);
+    };
+    pull(false, '');
+    Date.now = () => now() + 3_600_000;
+    await sweepReplacedFiles();
+    const untouched = left();
+    Date.now = now;
+    pull(true, ' typed by a person');
+    Date.now = () => now() + 3_600_000;
+    await sweepReplacedFiles();
+    process.stdout.write(JSON.stringify([untouched, fs.readFileSync(page, 'utf8'), keptFiles().map(kept => fs.readFileSync(kept.file, 'utf8')), left()]));`;
+  const run = spawnSync(process.execPath, ['-e', script, join(import.meta.dir, '../src/core/replace-file.ts'), page], { env: { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home }, encoding: 'utf8' });
+  expect([run.stdout, run.stderr]).toEqual([JSON.stringify([0, 'new', ['old typed by a person'], 1]), '']);
+});
+
 inHome('processes that replace notes in one folder do not take the private folder there from each other', async () => {
   const script = `
     const fs = require('node:fs'), brain = process.env.HOME + '/brain/', isIn = path => String(path).startsWith(brain);
@@ -261,6 +291,26 @@ inHome('a save that is still going on is left alone by a sweep of another proces
     await sweepReplacedFiles();
     expect(readFileSync(held, 'utf8')).toBe(NEW);
   }
+});
+
+for (const [what, ending, record] of [
+  ['kept text', '.json', (note: object) => ({ ...note, wrote: sha256(NEW), placed: true, kept: 'page_changed' })],
+  ['the list of a pull that was killed', '.json.list', (note: object) => [['late', note]]],
+] as Array<[string, string, (note: object) => unknown]>) inHome(`a drive that is away during a sweep does not end ${what}; a file deleted on it does`, async () => {
+  const brain = join(home, 'brain'), held = join(dirname(page), '.gbrain-replaced', 'late'), at = new Date(Date.now() - 3_600_000);
+  await sweepReplacedFiles();
+  mkdirSync(notes(), { recursive: true }); mkdirSync(dirname(held));
+  writeFileSync(page, NEW); writeFileSync(held, 'Typed by a person.\n'); utimesSync(held, at, at);
+  const file = join(notes(), `late${ending}`);
+  writeFileSync(file, JSON.stringify(record({ path: page, file: held, at: at.getTime(), before: sha256(OLD), size: OLD.length }))); utimesSync(file, at, at);
+  renameSync(brain, `${brain}-away`);
+  await sweepReplacedFiles();
+  renameSync(`${brain}-away`, brain);
+  await sweepReplacedFiles();
+  expect([read(), ...keptFiles().map(kept => [kept.why, readFileSync(kept.file, 'utf8')])]).toEqual([NEW, ['page_changed', 'Typed by a person.\n']]);
+  unlinkSync(held);
+  await sweepReplacedFiles();
+  expect(heldNames()).toEqual([]);
 });
 
 inHome('a pull that Git refuses leaves no second name of an edited page', async () => {

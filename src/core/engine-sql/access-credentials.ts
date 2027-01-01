@@ -22,6 +22,7 @@ export const CREDENTIAL_SQL = {
     `,
   token_private_pages: 'SELECT private_pages FROM access_tokens WHERE id = $1::uuid AND revoked_at IS NULL',
   token_permissions: 'SELECT permissions FROM access_tokens WHERE id = $1::uuid AND revoked_at IS NULL',
+  token_revoked: 'SELECT id::text AS id, name FROM access_tokens WHERE token_hash = $1 AND revoked_at IS NOT NULL',
   token_live: 'SELECT 1 FROM access_tokens WHERE id::text = $1 AND revoked_at IS NULL',
   client_live: 'SELECT 1 FROM oauth_clients WHERE client_id = $1 AND deleted_at IS NULL',
   client_columns_preflight: `
@@ -110,6 +111,11 @@ export function normalizeAccessTokenListRow(r: Record<string, unknown>): AccessT
 export async function listAccessTokens(tx: Raw): Promise<AccessTokenListRow[]> {
   const rows = await tx.executeRaw<Record<string, unknown>>(CREDENTIAL_SQL.token_list);
   return rows.map(normalizeAccessTokenListRow);
+}
+
+/** The key with this hash, if somebody took it away. */
+export async function findRevokedToken(tx: Raw, tokenHash: string): Promise<{ id: string; name: string } | null> {
+  return (await tx.executeRaw<{ id: string; name: string }>(CREDENTIAL_SQL.token_revoked, [tokenHash]))[0] ?? null;
 }
 
 /** How `readScopeSourceConfigs` locks the rows it reads: FOR SHARE, FOR UPDATE, or no lock. */
