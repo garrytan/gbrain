@@ -137,7 +137,7 @@ The new folder belongs to a brain that went back, so nothing opens it any more. 
 
 ## If it stops
 
-Run the same command again: both go on where they were, and doing one twice changes nothing. To undo a move that stopped halfway, run `gbrain engine back`. It opens the old brain, which has everything.
+Run the same command again: both go on where they were, and doing one twice changes nothing. Only one of them runs at a time: while it does, another one stops and says so. To undo a move that stopped halfway, run `gbrain engine back`. It opens the old brain, which has everything.
 
 Exit code 0 means done. 1 means not done, and the brain you had is the one in use. `--json` answers in JSON.
 

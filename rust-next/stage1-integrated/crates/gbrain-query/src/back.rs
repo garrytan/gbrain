@@ -167,7 +167,9 @@ fn waiting(files: &gbrain_sources::Brain, held: bool) -> BTreeMap<String, BTreeS
     let mut waiting: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     files.engine().look(|all| {
         for w in all.values().filter(|w| held || w.held.is_none()) {
-            let open = (w.saving.save.files.iter()).filter(|f| !w.saving.private.contains(&f.path));
+            // What a folder keeps out of Git doesn't wait for it.
+            let stays = |path: &String| w.saving.private.contains(path) || !held && w.saving.beside.contains(path);
+            let open = (w.saving.save.files.iter()).filter(|f| !stays(&f.path));
             let its = waiting.entry(w.saving.source.clone()).or_default();
             its.extend(open.map(|f| f.path.clone()));
         }

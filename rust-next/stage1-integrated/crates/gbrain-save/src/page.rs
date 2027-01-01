@@ -1,5 +1,6 @@
 //! A page's file as text. Every change here leaves the bytes it isn't about as they are.
 
+use crate::kept::dated;
 use crate::{Result, refuse};
 use gbrain_pages::text::{lines, without_code};
 use gbrain_records::files::Pages;
@@ -407,7 +408,10 @@ pub fn with_section(file: &str, asked: &Section) -> Result<String> {
     let below = all[at + 1..]
         .iter()
         .find(|h| asked.mode != Mode::Replace || h.level <= all[at].level);
-    let range = all[at].body..below.map_or(file.len(), |h| h.start);
+    // The timeline is no part of the section above it.
+    let dated = dated(file).map(|d| d.start).filter(|d| *d >= all[at].body);
+    let end = below.map_or(file.len(), |h| h.start);
+    let range = all[at].body..dated.map_or(end, |d| d.min(end));
     if asked.mode == Mode::Replace
         && guarded(file)
             .iter()
@@ -441,7 +445,9 @@ pub fn with_section(file: &str, asked: &Section) -> Result<String> {
     }
     let text_end = was.trim_end().len();
     if asked.mode == Mode::Prepend {
-        let text_start = was.len() - was.trim_start().len();
+        let text = was.len() - was.trim_start().len();
+        // The first line keeps the spaces before it.
+        let text_start = was[..text].rfind('\n').map_or(0, |n| n + 1);
         let gap = if text_end == 0 { "" } else { nl };
         let lead = if text_end == 0 {
             nl
@@ -487,6 +493,13 @@ mod tests {
     }
     fn code<T>(r: Result<T>) -> String {
         r.err().map_or("saved".into(), |e| e.code.into())
+    }
+
+    #[test]
+    fn what_is_put_at_the_start_of_a_section_takes_no_spaces_from_its_first_line() {
+        let page = "## Steps\n\n    make\n    test\n";
+        let new = with_section(page, &section("Steps", Mode::Prepend, "First:")).unwrap();
+        assert_eq!(new, "## Steps\n\nFirst:\n\n    make\n    test\n");
     }
 
     #[test]

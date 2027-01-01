@@ -1,4 +1,4 @@
-//! A page that is saved again without its facts or takes table keeps them, whoever saves it (issue 14668).
+//! A page that is saved again without its facts, takes or links table or without its timeline keeps them, whoever saves it (issue 14668).
 
 mod common;
 
@@ -261,5 +261,94 @@ fn nobody_learns_of_a_hidden_row_from_what_is_kept() {
             name == "some"
         );
         assert_eq!(seen["revision"], answer["revision"]);
+    }
+}
+
+const LINKS: &str = "## Links\n\n<!--- gbrain:links:begin -->\n| to | type | source | valid_from | valid_until | context |\n|---|---|---|---|---|---|\n| companies/acme-example | works_at | manual |  |  |  |\n<!--- gbrain:links:end -->\n";
+const DAYS: &str = "- **2026-02-02** | desk — Signed\n- **2026-01-01** | desk — First meeting\n  At noon.\n";
+
+/// The dates in the page's timeline, as the store reads it.
+fn days(b: &Test, source: &str) -> Vec<String> {
+    let text = b.text(source, "people/alice").unwrap();
+    let read = gbrain_pages::Files.read("", "page.md", text.as_bytes());
+    let all = read.unwrap().unwrap().content.entries;
+    all.into_iter().map(|e| e.date).collect()
+}
+
+#[test]
+fn a_page_keeps_its_links_and_its_timeline_when_a_new_text_says_nothing_about_them() {
+    let both = ["2026-02-02", "2026-01-01"];
+    for (name, source, who, top) in [
+        ("marked", "team", member("olga", "team"), "<!-- timeline -->\n\n## Timeline\n\n"),
+        ("bare", "team", member("bob", "team"), "<!-- timeline -->\n\n"),
+        ("headed", "team", local(), "## Timeline\n\n"),
+        ("history", "bob", member("bob", "bob"), "---\n\n## History\n\n"),
+    ] {
+        for end in ["\n", "\r\n"] {
+            let b = Test::new(&format!("kept-days-{name}-{}", end.len()));
+            b.write(source, "people/alice", &format!("{HARBOR}\n{LINKS}\n{top}{DAYS}").replace('\n', end));
+            let told = b.ok(&who, "put_page", save(source, SHED, "again"));
+            assert_eq!(codes(&told), ["links_kept", "timeline_kept"], "{name}");
+            let text = b.text(source, "people/alice").unwrap();
+            assert!(text.contains("the shed") && text.contains("At noon.") && !text.contains("the harbor."), "{text}");
+            assert_eq!(text.matches("| companies/acme-example | works_at |").count(), 1, "{text}");
+            assert_eq!(days(&b, source), both, "{text}");
+            assert_eq!(b.ok(&who, "put_page", save(source, SHED, "third"))["noop"], true, "{text}");
+
+            // What the new text says about them counts.
+            let one = format!("{SHED}\n## Timeline\n\n- **2026-02-02** | desk — Signed\n");
+            let told = b.ok(&who, "put_page", save(source, &one, "one"));
+            assert_eq!(codes(&told), ["links_kept", "timeline_rows_removed"], "{name}");
+            assert_eq!(days(&b, source), ["2026-02-02"], "{name}");
+            let none = format!("{SHED}\n<!--- gbrain:links:begin -->\n<!--- gbrain:links:end -->\n\n## Timeline\n");
+            let told = b.ok(&who, "put_page", save(source, &none, "none"));
+            assert_eq!(codes(&told), ["timeline_rows_removed"], "{name}");
+            let text = b.text(source, "people/alice").unwrap();
+            assert!(days(&b, source).is_empty() && !text.contains("acme"), "{text}");
+            assert_eq!(codes(&b.ok(&who, "put_page", save(source, HARBOR, "last"))), [""; 0], "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_timeline_never_ends_up_among_the_fields_nor_open_to_everybody() {
+    let b = Test::new("kept-days-hard");
+    let olga = member("olga", "team");
+    let timeline = format!("\n---\n\n## Timeline\n\n{DAYS}");
+    b.write("team", "people/alice", &format!("{HARBOR}{timeline}\n## Later\n\nNot a day.\n").replacen("---\n", "---\nvisibility: private\n", 1));
+    let was = b.text("team", "people/alice");
+    let open = SHED.replacen("---\n", "---\nvisibility: world\n", 1);
+    for (n, text, code) in [
+        ("fields", "---\ntitle: Alice\n\nAlice runs the shed.\n".into(), "timeline_rows_would_be_removed"),
+        ("open", open.clone(), "visibility_not_applied"),
+    ] {
+        assert_eq!(b.code(&olga, "put_page", save("team", &text, n)), code, "{n}");
+        assert_eq!(b.text("team", "people/alice"), was, "{n}");
+    }
+    // `## History` without an entry is about something else.
+    let told = b.ok(&olga, "put_page", save("team", &format!("{SHED}\n## History\n\nFounded long ago.\n"), "history"));
+    assert_eq!(codes(&told), ["timeline_kept", "visibility_kept"]);
+    let text = b.text("team", "people/alice").unwrap();
+    assert!(days(&b, "team").len() == 2 && text.contains("Founded") && !text.contains("Not a day"), "{text}");
+    // Whoever opens it and says that nothing of it stays is taken at his word.
+    let told = b.ok(&olga, "put_page", save("team", &format!("{open}\n## Timeline\n"), "bare"));
+    assert_eq!((codes(&told), &told["visibility"]), (vec!["timeline_rows_removed"], &json!("world")));
+}
+
+#[test]
+fn the_last_section_ends_where_the_timeline_begins() {
+    for (name, top) in [("mark", "<!-- timeline -->\n\n"), ("both", "<!-- timeline -->\n\n## Timeline\n\n"), ("heading", "## Timeline\n\n")] {
+        let b = Test::new(&format!("kept-section-{name}"));
+        b.write("team", "people/alice", &format!("{HARBOR}\n# Contract\n\nEnds in May.\n\n{top}{DAYS}"));
+        for (mode, content, text) in [
+            ("replace", "Ends in June.", "Ends in June.\n\n"),
+            ("append", "Or in July.", "Ends in June.\n\nOr in July.\n\n"),
+        ] {
+            let edit = json!({ "slug": "people/alice", "source_id": "team", "request_id": mode, "expected_revision": b.revision("team", "people/alice"),
+                "section": { "heading": "Contract", "mode": mode, "content": content } });
+            b.ok(&local(), "edit_page", edit);
+            let now = b.text("team", "people/alice").unwrap();
+            assert!(now.ends_with(&format!("# Contract\n\n{text}{top}{DAYS}")), "{now}");
+        }
     }
 }

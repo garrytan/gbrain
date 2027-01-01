@@ -1,12 +1,14 @@
-//! A page that is saved again without its facts or takes table keeps the table: the file is the record here, so without it the rows would be gone.
-//! Today's GBrain keeps them too. Only a table without rows takes them all away, and one without a row takes that one.
+//! A page that is saved again without its facts, takes or links table, or without its timeline, keeps it: the file is the record here, so without it the
+//! rows would be gone. Today's GBrain keeps them too. Only a table or a timeline without rows takes them all away, and one without a row takes that one.
 
 use crate::commands::notice;
 use crate::facts::{as_the_store, end_of_line, timeline};
 use crate::page::{body, mark};
 use crate::{Result, refuse};
-use gbrain_pages::tables::{self, FACTS, Kind, TAKES, Table};
-use gbrain_pages::text::{lines, trim, without_code};
+use gbrain_pages::entries;
+use gbrain_pages::tables::{self, FACTS, Kind, LINKS, TAKES, Table};
+use gbrain_pages::text::{lines, timeline_heading, trim, without_code};
+use gbrain_records::rows::TimelineEntry;
 use serde_json::Value;
 use std::ops::Range;
 
@@ -17,7 +19,7 @@ pub fn with_tables_of(old: &str, new: &str, owns: bool) -> Result<(String, Vec<V
     let by_text = "save the page with the table and without their rows";
     let forget = format!("use forget, or {by_text}");
     let how = if owns { &*forget } else { "use forget" };
-    for (kind, name, how) in [(&FACTS, "facts", how), (&TAKES, "takes", by_text)] {
+    for (kind, name, how) in [(&FACTS, "facts", how), (&TAKES, "takes", by_text), (&LINKS, "links", by_text)] {
         if let Some(kept) = with_table(&old, &new, kind, name)? {
             new = kept;
             said.push(notice(
@@ -29,6 +31,61 @@ pub fn with_tables_of(old: &str, new: &str, owns: bool) -> Result<(String, Vec<V
         }
     }
     Ok((new, said))
+}
+
+/// The timeline with its mark and heading, up to the next heading or table, if it has an entry.
+pub(crate) fn dated(file: &str) -> Option<Range<usize>> {
+    let (from, marked) = (body(file), timeline(file));
+    let seen = without_code(&file[from..], true);
+    let all: Vec<(usize, &str)> = lines(&seen).map(|(at, line)| (from + at, line)).collect();
+    let is_over = |l: &str| l.starts_with("# ") || l.starts_with("## ") && timeline_heading(l).is_none() || l.starts_with("<!--- gbrain:");
+    let part = |start: usize| {
+        let below = all.iter().filter(|l| l.0 > start).find(|l| is_over(l.1));
+        let end = below.map_or(file.len(), |l| l.0);
+        (!entries(&seen[start - from..end - from]).is_empty()).then_some(start..end)
+    };
+    let named = all.iter().filter(|l| timeline_heading(l.1).is_some_and(|rest| trim(rest).is_empty()));
+    let marked = Some(marked).filter(|at| *at < file.len());
+    marked.into_iter().chain(named.map(|l| l.0)).find_map(part)
+}
+
+/// The entries of the old text that the new one doesn't have.
+fn left_out(old: &str, new: &str) -> Vec<TimelineEntry> {
+    let read = |file: &str| entries(&without_code(&file[body(file)..], true));
+    let now = read(new);
+    let is_same = |a: &TimelineEntry, b: &TimelineEntry| (&a.date, &a.source, &a.summary) == (&b.date, &b.source, &b.summary);
+    read(old).into_iter().filter(|e| !now.iter().any(|o| is_same(e, o))).collect()
+}
+
+/// A whole new text without a timeline gets the old one, and whoever leaves entries out is told. The mark or `## Timeline` says itself what stays, and so
+/// does `## History` with entries: without them it can be about anything.
+pub fn with_timeline_of(old: &str, new: &str) -> Result<(String, Option<Value>)> {
+    let (old, sent) = (as_the_store(old), as_the_store(new));
+    let gone = left_out(&old, &sent);
+    if gone.is_empty() {
+        return Ok((new.into(), None));
+    }
+    let seen = without_code(&sent[body(&sent)..], true);
+    let is_named = lines(&seen).any(|l| l.1.to_lowercase().split_whitespace().eq(["##", "timeline"]));
+    let had = dated(&old).filter(|_| timeline(&sent) == sent.len() && !is_named && dated(&sent).is_none());
+    if let Some(had) = had {
+        let (nl, was) = (end_of_line(new), old[had].trim_end());
+        let file = format!("{}{nl}{nl}{was}{nl}", new.trim_end());
+        // Fields that somebody left open would take it in.
+        if body(&file) != body(new) || mark(&file) != mark(new) || !left_out(&format!("\n{was}"), &file).is_empty() {
+            return refuse(
+                "timeline_rows_would_be_removed",
+                "The new text leaves out the page's timeline, and there is no place in it to keep it. Nothing was saved.",
+                "Send the page with its timeline, as get_page gave it. To take entries away, send the heading ## Timeline with those that stay.",
+            );
+        }
+        let said = "The new text has no timeline, so the page keeps the one it had. To take entries away, save the page with the heading ## Timeline and those that stay.";
+        return Ok((file, Some(notice("timeline_kept", said))));
+    }
+    let days: Vec<&str> = gone.iter().take(5).map(|e| &*e.date).collect();
+    let more = if gone.len() > days.len() { ", …" } else { "" };
+    let said = format!("The new text leaves out {} dated entries that the page had ({}{more}), so they are gone from it. If they should stay, save it with them.", gone.len(), days.join(", "));
+    Ok((new.into(), Some(notice("timeline_rows_removed", &said))))
 }
 
 /// The tables of one kind, with their places in the text below the fields.
@@ -170,7 +227,7 @@ fn placed(had: &str, all: &[Table], new: &str, kind: &Kind, name: &str) -> Optio
         let all = read(text, kind).ok()?;
         Some(said(text, &all).0.into_iter().map(str::to_owned).collect())
     };
-    let others = [&FACTS, &TAKES, &tables::LINKS].map(|k| (k, k.begin() == kind.begin()));
+    let others = [&FACTS, &TAKES, &LINKS].map(|k| (k, k.begin() == kind.begin()));
     places
         .into_iter()
         .filter_map(|(at, text)| Some((at?, text)))

@@ -2,7 +2,7 @@
 
 use crate::commands::{Ask, Plan, Shown, expect, hash, name_taken, normal, notice, tags_of_row};
 use crate::facts::{as_shown, as_the_store, saved_by_others, timeline};
-use crate::kept::with_tables_of;
+use crate::kept::{with_tables_of, with_timeline_of};
 use crate::page::{
     Mark, body, edited, is_open, mark, names_its_readers, revision, with_mark, with_section,
     with_trust_of,
@@ -328,21 +328,27 @@ impl Ask<'_> {
             }
         }
         let was_private = old.is_some_and(Shown::is_private);
-        let (new, mut notices) = old.map_or_else(
-            || Ok((new.into(), Vec::new())),
-            |o| with_tables_of(&o.seen, new, self.owns(&self.access(), &source)),
-        )?;
+        // An edit names what it takes away. A whole page can lack its timeline without anybody noticing.
+        let (new, dated) = match old.filter(|_| self.p.content.is_some()) {
+            Some(o) => with_timeline_of(&o.seen, new)?,
+            None => (new.into(), None),
+        };
+        let (new, mut notices) = match old {
+            Some(o) => with_tables_of(&o.seen, &new, self.owns(&self.access(), &source))?,
+            None => (new, Vec::new()),
+        };
+        notices.extend(dated);
         let new = &*new;
         // Whoever left a table out may not know that its rows would be open too, and nobody takes a commit back.
         if was_private
-            && !notices.is_empty()
+            && notices.iter().any(|n| n["code"] != "timeline_rows_removed")
             && mark(new) == Mark::World
             && !self.is_whole_private(&source)
         {
             return refuse(
                 "visibility_not_applied",
-                "The page is private, and it has a facts or takes table that the new text leaves out. Everybody could read those rows, and they would be in Git. Nothing was saved.",
-                "Send each table with the rows that everybody may read, or without rows. get_page gives them with include_content: true.",
+                "The page is private, and it has a facts, takes or links table or a timeline that the new text leaves out. Everybody could read those rows, and they would be in Git. Nothing was saved.",
+                "Send each table and the timeline with the rows that everybody may read, or without rows. get_page gives them with include_content: true.",
             );
         }
         let kept = with_mark(was_private || all_private || is_closed, new)?;

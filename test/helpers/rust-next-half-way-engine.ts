@@ -432,13 +432,15 @@ describe.skipIf(!PROGRAM)('a move of an ordinary brain gets to its end', () => {
     expect(await isOn()).toBe(true);
     expect(await inOld(home, e => e.getConfig('transcripts.archive.source'))).toBe('talks');
 
-    // Turned on in the old brain it goes on over there, and a day that he deleted for good isn't saved again.
+    // Turned on in the old brain it goes on over there from the day it got to, and a day that he deleted for good isn't saved again.
     await inOld(home, async e => {
+      await e.setConfig('transcripts.archive.backfill_state', JSON.stringify({ done: true, at: '2026-02-01T00:00:00.000Z', through: '2026-02-03' }));
       await e.setConfig('transcripts.archive.pinned_timezone.talks', 'Asia/Tokyo');
       await writeArchiveLedger(e, { source_id: 'talks', harness: 'codex', conversation_key_hash: 'a'.repeat(16), day: '2026-01-02', slug: 'conversations/codex/2026-01-02/chat-aaaaaaaa', deleted: 'purged' });
     });
     await to('r3');
     expect(JSON.parse(await done(home, ['transcripts', 'archive', 'status', '--json']))).toMatchObject({ enabled: true, source_id: 'talks', timezone: 'Asia/Tokyo' });
+    expect(JSON.parse(readFileSync(join(home, 'r3', 'chats.json'), 'utf8')).reached).toBe('2026-02-03');
     expect(readFileSync(join(home, 'r3', 'chats.names'), 'utf8')).toBe('talks conversations/codex/2026-01-02/chat-aaaaaaaa\n');
     await turn('off');
     await done(home, ['sources', 'add', 'mail', '--kind', 'google', '--services', 'contacts']);

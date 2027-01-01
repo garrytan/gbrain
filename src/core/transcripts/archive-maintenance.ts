@@ -35,7 +35,7 @@ import { persistenceConsumerConfig } from '../persistence/service.ts';
 import { resolveCliWriteWaitMs } from '../persistence/write-wait.ts';
 import { insideCoordinatedWrite } from '../persistence/context.ts';
 import { resolveArchiveEnabled } from './archive-default.ts';
-import { addDays } from './archive-day.ts';
+import { addDays, localDay } from './archive-day.ts';
 import { isReadInPieces } from './byte-cap.ts';
 import type { ArchiveReader, ArchiveRunResult, runTranscriptArchive } from './archive.ts';
 
@@ -78,6 +78,12 @@ function backfillFrom(state: ArchiveBackfillState | null, today: string, now: st
   if (state.through && state.through <= today) return state.through;
   const finished = state.at.slice(0, 10);
   return validDay(finished) && state.at <= now ? addDays(finished, -1) : ARCHIVE_BACKFILL_EARLIEST;
+}
+
+/** The day from which another engine goes on with this brain's chats, or undefined while the first backfill isn't done. */
+export async function savedUpTo(engine: Pick<BrainEngine, 'getConfig'>, timeZone: string): Promise<string | undefined> {
+  const state = parseBackfillState(await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY)), now = new Date().toISOString();
+  return state ? backfillFrom(state, localDay(now, timeZone), now) : undefined;
 }
 
 /** A deleted day the user takes back: the next pass's catch-up starts there, since the days after it may have passed while it was left out. */

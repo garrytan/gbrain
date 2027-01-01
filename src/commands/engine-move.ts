@@ -16,13 +16,14 @@ import { columnOf } from '../cli/rust-next/query.ts';
 import { bringBack, type Difference, type There } from '../core/brain-copy/bring-back.ts';
 import { bringAccess } from '../core/brain-copy/bring-access.ts';
 import { writeRows } from '../core/brain-copy/bring-close.ts';
-import { closeForMove, finishSaves, letThrough, markClosed, openAgain, readClosed, type Closed } from '../core/brain-copy/closed.ts';
+import { alone, closeForMove, finishSaves, letThrough, markClosed, openAgain, readClosed, type Closed } from '../core/brain-copy/closed.ts';
 import { Committed, keepRemoteHad, ownFolders, type ReadTo, type Rule } from '../core/brain-copy/own-checkouts.ts';
 import { atOneMoment, numbersOf, readAccess, searchSettingsOf, survey, type Access } from '../core/brain-copy/read-postgres.ts';
 import { aboutLimited, limitedIn } from '../core/brain-copy/limited.ts';
 import { LEFT_OUT, LEFT_OUT_COLUMNS } from '../core/brain-copy/tables.ts';
 import { writeWaiting } from '../core/brain-copy/waiting.ts';
 import { configDir, effectiveEnvDatabaseUrl, loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
+import { resolvePoolSize } from '../core/db.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { readSourceConfig } from '../core/sync-upstream-rewrite.ts';
 import { constructEngine } from '../core/engine-construct.ts';
@@ -76,8 +77,11 @@ type Moved = GBrainConfig & { rust_next_bin?: string; moved_from?: MovedFrom };
 interface Options { to?: string; limitedAsPrivate: boolean; different?: Rule; leaveOut: string[]; json: boolean; onlyIfSame: boolean; discard: boolean }
 
 async function openBrain(config: GBrainConfig): Promise<BrainEngine> {
-  const engine = await constructEngine(toEngineConfig(config));
-  await engine.connect(toEngineConfig(config));
+  const asked = toEngineConfig(config);
+  // One connection is held until the command ends.
+  const of = { ...asked, pool_max: Math.max(2, resolvePoolSize(asked.pool_max)) };
+  const engine = await constructEngine(of);
+  await engine.connect(of);
   return engine;
 }
 const isUs = (config: GBrainConfig, dir: string) => isRustNext(config) && config.database_path === dir;
@@ -130,7 +134,9 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
   const bin = await engineProgram(file);
 
   const engine = await (deps.open ?? openBrain)(config);
+  let others: (() => Promise<void>) | undefined;
   try {
+    others = await alone(engine);
     const google = (await engine.executeRaw<{ id: string; config: unknown }>("SELECT id, config FROM sources WHERE config->>'kind' = 'google' AND archived IS NOT TRUE ORDER BY id"));
     if (google.length) next.moved_from!.google = google.map(g => g.id);
     let closed = await readClosed(engine), waiting: Awaited<ReturnType<typeof writeWaiting>> = null, chats: string;
@@ -192,6 +198,7 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
     out(chats);
     return 0;
   } finally {
+    await others?.();
     await engine.disconnect().catch(() => undefined);
   }
 }
@@ -287,7 +294,7 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
   if (isRustNext(file) && !before) throw opError('config_error', 'config.json doesn\'t say which brain this one was moved from.', 'Only a brain that gbrain engine move moved can go back.');
   const old: Moved = before ? { ...withSettings(rest, settings ?? {}), database_url: undefined, database_path: undefined, ...from } : file;
   const engine = await (deps.open ?? openBrain)(old);
-  let session: Talk | undefined;
+  let session: Talk | undefined, others: (() => Promise<void>) | undefined;
   let counts: Record<string, unknown> = {};
   const RESTART = 'Restart every gbrain serve and every agent that has the Rust engine\'s brain open. Until then they save nothing, and say so.';
   const done = (what: Record<string, unknown>, lines: string[]) => {
@@ -296,6 +303,7 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
     return 0;
   };
   try {
+    others = await alone(engine);
     const closed = await readClosed(engine);
     if (!closed && !isRustNext(file)) throw opError('config_error', 'This brain wasn\'t moved, and it takes saves.', 'There is nothing to bring back.');
     if (closed?.state === 'closing') {
@@ -303,6 +311,9 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       return done({ opened: true }, ['The move had only begun. This brain takes saves again, as before.']);
     }
     const dir = closed?.to ?? file.database_path!;
+    if (!discard && !isRustNext(file) && !existsSync(dir)) {
+      throw opError('config_error', `This brain was moved to ${dir}, and that folder isn't on this computer.`, 'If it was moved on another computer, run gbrain engine back there: that one goes on with the new brain. Only if that folder is lost, gbrain engine back --discard returns to this brain without what was saved there.');
+    }
     if (discard) {
       const isMixed = closed?.state === 'returning';
       if (isMixed && existsSync(dir)) throw opError('config_error', 'gbrain engine back had begun before, so the old brain has part of what was saved on the Rust engine, and pages that were purged there are gone from it.', `Run gbrain engine back again to finish it: ${dir} has everything. If that folder can't be read any more, give it another name first.`);
@@ -343,6 +354,7 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
     return done({ brought_back: counts }, [Array.isArray(counts.held) ? `What was saved on the Rust engine is in this brain, except for the ${counts.held.length} things named above, and it is in use again.` : 'Everything that was saved on the Rust engine is in this brain, and it is in use again.', RESTART, 'gbrain embed --stale makes the changed pages findable by meaning.']);
   } finally {
     await session?.end();
+    await others?.();
     await engine.disconnect().catch(() => undefined);
   }
 }

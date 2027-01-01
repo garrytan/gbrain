@@ -457,6 +457,26 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect([open.code, JSON.parse(open.out)], open.err).toEqual([0, expect.objectContaining({ ok: true, still_open: expect.stringContaining('EISDIR') })]);
   }, 300_000);
 
+  test.skipIf(!url)('only one command at a time moves a brain or brings it back, and another computer can\'t bring it back from a folder that it doesn\'t have', async () => {
+    const home = await brain();
+    const two = await Promise.all([move(home), gbrain(home, ['engine', 'move', '--to', join(home, 'second')]), back(home)]);
+    expect(two.map(r => r.code).sort(), JSON.stringify(two.map(r => r.err))).toEqual([0, 1, 1]);
+    for (const { code, err } of two) if (code) expect(err).toMatch(/is running for this brain already|was begun before|wasn't moved, and it takes saves/);
+    const dir = configOf(home).database_path as string;
+    expect([existsSync(folder(home)), existsSync(join(home, 'second'))].filter(Boolean)).toHaveLength(1);
+    const elsewhere = join(home, 'elsewhere');
+    mkdirSync(join(elsewhere, '.gbrain'), { recursive: true });
+    writeFileSync(join(elsewhere, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: url, rust_next_bin: PROGRAM }));
+    renameSync(dir, `${dir}-away`);
+    const there = await back(elsewhere);
+    expect([there.code, there.err]).toEqual([1, expect.stringContaining('that folder isn\'t on this computer')]);
+    renameSync(`${dir}-away`, dir);
+    const again = await Promise.all([back(home), back(home)]);
+    expect(again.map(r => r.code).sort(), JSON.stringify(again.map(r => r.err))).toEqual([0, 1]);
+    expect(configOf(home).engine).toBe('postgres');
+    Bun.spawnSync([PROGRAM, 'stop', dir]);
+  }, 300_000);
+
   test('the old brain comes back after gbrain was upgraded, and without the other one only when somebody says so', async () => {
     const home = await brain();
     expect((await move(home)).code).toBe(0);

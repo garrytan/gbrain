@@ -24,7 +24,7 @@ import { gitDurabilityPolicy } from '../persistence/git-durability-policy.ts';
 import { compareInlineExportFile, readBlobs, readHeadTree, type TreeBlob } from '../persistence/git-gap.ts';
 import { sourceMirrorReadOnly } from '../persistence/mirror-read-only.ts';
 import { getWorktreeBinding } from '../persistence/ownership.ts';
-import { recordSyncImportProvenances } from '../persistence/sync-holds.ts';
+import { readGitHoldListing, recordSyncImportProvenances } from '../persistence/sync-holds.ts';
 import { foldersOnDisk, loadStorageConfig, slugFolder } from '../storage-config.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { syncContentDirectory } from '../sync-applicability.ts';
@@ -334,6 +334,10 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
     if (uncommitted.length) problems.push({ what: `${source}: files in ${root} that aren't committed as they are:`, names: uncommitted, todo: `Commit each of them by its name, or undo the change, and run gbrain sync --source ${source}: ${at} add -- <file>. Not all files at once: this brain writes private pages there too, and those belong in no commit. Facts that are marked private are in the file of their page.` });
     if (deleted.length) problems.push({ what: `${source}: files that are deleted in ${root}, and their deletion isn't committed:`, names: deleted, todo: `Commit the deletion, or bring them back with ${at} restore -- <file>, and run gbrain sync --source ${source}.` });
     if (unread.length) problems.push({ what: `${source}: pages whose file can't be read or has no safe name:`, names: unread, todo: 'Correct the file or the name, commit it, and sync the source.' });
+    // The page never got what such a file says, so its text isn't the newer one.
+    const held = rule === 'file' || !unsettled.length ? new Set<string>() : new Set((await readGitHoldListing(engine, [source], 100_000)).flatMap(s => s.holds.map(h => h.path)));
+    const older = unsettled.filter(p => p.path !== null && held.has(p.path) && found.pages.get(Number(p.id))?.how === 'page').map(p => p.path!);
+    if (older.length) problems.push({ what: `${source}: files that gbrain sync couldn't take in, so their pages are older than they are:`, names: older, todo: `gbrain sources status ${source} says what is wrong with each. Correct them, commit that, and run gbrain sync --source ${source}. With --where-different file they count as they are.` });
     if (unnamed.length) problems.push({ what: `${source}: pages that aren't called what their file is called, which the Rust engine can't do:`, names: unnamed, todo: 'Give the file the name of the page, commit that, and sync the source.' });
     if (beside.length) problems.push({ what: `${source} is for one person alone, and its repository doesn't have these pages, though the Rust engine would commit them:`, names: beside, todo: 'Commit them yourself if they may be there, or move them to another source.' });
   }

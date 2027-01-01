@@ -569,7 +569,8 @@ done | '${PROGRAM}' "$@"
     await last('notes/the-end');
     const kept = { 'raw/new': 'and changed', 'raw/old': 'Only in the brain', 'media/new': 'Only in the brain', 'raw/goes': 'Everybody reads this too', 'raw/before': 'Saved before' };
     for (const [slug, text] of Object.entries(kept)) expect(await get(home, slug), slug).toContain(text);
-    await returns(home);
+    const returned = await back(home);
+    expect([returned.code, returned.err]).toEqual([0, expect.not.stringContaining('Git was busy')]);
     await sync(home);
     for (const [slug, text] of Object.entries(kept)) expect((await pagesOf(home)).find(p => p.slug === slug)?.text, slug).toContain(text);
     expect(git(home, 'log', '-p', '--all')).not.toContain('Only in the brain');
@@ -643,6 +644,17 @@ done | '${PROGRAM}' "$@"
     const pages = await pagesOf(home);
     expect(pages.find(p => p.slug === 'notes/quux-note')).toMatchObject({ path: 'notes/Quux Note.md', text: expect.stringContaining('A new note of the owner.') });
     expect(pages.find(p => p.slug === 'notes/zed-note')).toMatchObject({ path: 'notes/Zed Note.md', text: expect.stringContaining('The page is made of this file.') });
+  }, 300_000);
+
+  test('doesn\'t let an older page count over a file that sync couldn\'t take in', async () => {
+    const home = await brain();
+    write(home, 'notes/plain.md', '# Plain\n\nThe owner knows more now.\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source |\n|---|---|---|---|---|---|---|---|---|\n| 1 | too short |\n<!--- gbrain:facts:end -->\n');
+    commit(home, 'notes/plain.md');
+    await gbrain(home, ['sync', '--source', 'vault']);
+    expect((await pagesOf(home)).find(p => p.slug === 'notes/plain')!.text).toContain('No fields here.');
+    const before = repository(home), page = await over(home, '--where-different', 'page');
+    expect([page.code, page.err]).toEqual([1, expect.stringMatching(/couldn't take in, so their pages are older than they are:\n {2}notes\/plain\.md\n {2}gbrain sources status vault/)]);
+    expect([repository(home), existsSync(join(home, 'rust'))]).toEqual([before, false]);
   }, 300_000);
 
   test('leaves the owner\'s file and page as they are when a private fact beside them was replaced, and says so', async () => {

@@ -93,6 +93,27 @@ export async function openAgain(engine: BrainEngine): Promise<void> {
   await withLocks(engine, tx => tx.executeRaw(`DROP FUNCTION IF EXISTS ${schema}.gbrain_closed() CASCADE`));
 }
 
+/** Only one command at a time moves this brain or brings it back: an agent that waited too long may have started it again. The transaction is open until the
+ * function that this gives is called, and ends with the process. Only one process at a time has a PGLite brain open anyway. */
+export async function alone(engine: BrainEngine): Promise<() => Promise<void>> {
+  if (engine.kind !== 'postgres') return async () => undefined;
+  let end!: () => void;
+  const ended = new Promise<void>(r => { end = r; });
+  let holding!: Promise<void>;
+  const has = await new Promise<boolean>((tell, fail) => {
+    holding = engine.transaction(async tx => {
+      await tx.executeRaw('SET LOCAL idle_in_transaction_session_timeout = 0');
+      // A computer that is gone without a word holds it for a minute, not for hours.
+      for (const [name, value] of [['idle', 30], ['interval', 10], ['count', 3]]) await tx.executeRaw(`SET LOCAL tcp_keepalives_${name} = ${value}`);
+      const [row] = await tx.executeRaw<{ has: boolean }>("SELECT pg_try_advisory_xact_lock(hashtext('gbrain:engine-move')) AS has");
+      tell(row!.has);
+      if (row!.has) await ended;
+    }).catch(fail);
+  });
+  if (!has) throw opError('config_error', 'gbrain engine move or gbrain engine back is running for this brain already.', 'Wait until it ends. Then config.json names the brain that is in use, and if it was stopped, the same command goes on where it was.');
+  return async () => { end(); await holding; };
+}
+
 const activeJobs = (engine: BrainEngine) => engine.executeRaw<{ id: number; name: string }>("SELECT id, name FROM minion_jobs WHERE status = 'active' AND lock_until > now() ORDER BY id LIMIT 20");
 
 /** Where this brain commits what it saves, it does so a little later, and the other brain needs the files committed. It pushes them itself, once it knows that
