@@ -76,7 +76,8 @@ export const privateNotes = (config: GBrainConfig): boolean => checked(PRIVATE_N
 /** The settings in effect, with what the search mode says about the rest. `search_rerank` stands above them, for one command. */
 export function searchSettings(config: GBrainConfig, only?: { reranker: string }): { knobs: ResolvedSearchKnobs; overrides: SearchKeyOverrides } {
   const settings: Record<string, string> = {};
-  for (const [key, given] of Object.entries(givenSettings(config))) settings[key] = String(checked(key, given));
+  // How long the request log is kept changes no answer, so a wrong value there stops none. The log then deletes nothing.
+  for (const [key, given] of Object.entries(givenSettings(config))) if (key !== REQUEST_LOG_DAYS) settings[key] = String(checked(key, given));
   const overrides = { ...loadOverridesFromConfig(settings), ...(only ? { reranker_enabled: true, reranker_model: only.reranker } : {}) };
   return { knobs: resolveSearchMode({ mode: settings['search.mode'], overrides }), overrides };
 }

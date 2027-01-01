@@ -1,7 +1,8 @@
-import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, renameSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { atomicStagingPath, validateAtomicStagingPath } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
+import { replaceFile } from '../replace-file.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { sha256 } from './digest.ts';
@@ -141,15 +142,15 @@ export function cleanupRecoveryStaging(record: StagedRecovery, opts: { keepBefor
  * Recovery's restoration of a file record whose prior is staged (`staging.before`, a prior over the single-string
  * ceiling): the verified copy of the prior file is renamed over the canonical
  * path with its recorded mode. A missing copy refuses (`unexpected_staging_bytes`): the bytes cannot be guessed.
- * `beforeRename` runs once the copy is verified, right before the rename, and stops it by throwing.
+ * `beforeRename` runs once the copy is verified, right before the rename, and stops it by throwing. `expected`: see replace-file.ts.
  */
-export function restoreBeforeStage(record: StagedRecovery & { mode: number | null }, boundary?: (phase: 'file_replaced' | 'directory_flushed') => void, beforeRename?: () => void): void {
+export function restoreBeforeStage(record: StagedRecovery & { mode: number | null }, expected: string | null, boundary?: (phase: 'file_replaced' | 'directory_flushed') => void, beforeRename?: () => void): void {
   const stage = record.staging?.before;
   if (!stage || !stages(record).includes(stage)) throw blocked();
   const restored = withVerifiedStage(stage, fd => {
     if (record.mode !== null) fchmodSync(fd, record.mode);
     beforeRename?.();
-    renameSync(stage.path, record.path);
+    replaceFile(record.path, stage.path, expected, stage.hash);
   });
   if (!restored) throw blocked();
   boundary?.('file_replaced');
@@ -171,10 +172,10 @@ export function discardStreamingStage(record: StagedRecovery): void {
  * the page's segments, is renamed over the canonical path. A missing stage refuses (`unexpected_staging_bytes`).
  * `beforeRename` runs once the stage is verified, right before the rename, and stops it by throwing.
  */
-export function publishStreamedStage(record: StagedRecovery, beforeRename?: () => void): void {
+export function publishStreamedStage(record: StagedRecovery, expected: string | null, beforeRename?: () => void): void {
   const stage = record.staging?.publication;
   if (!stage || !stages(record).includes(stage)) throw blocked();
-  if (!withVerifiedStage(stage, () => { beforeRename?.(); renameSync(stage.path, record.path); })) throw blocked();
+  if (!withVerifiedStage(stage, () => { beforeRename?.(); replaceFile(record.path, stage.path, expected, stage.hash); })) throw blocked();
   flushDirectory(dirname(record.path));
 }
 

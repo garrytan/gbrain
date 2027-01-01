@@ -26,7 +26,7 @@ import { loadImportRedactionPatterns, PART_TARGET_BYTES, redactSession, renderPa
 import { shownBefore, textsOf, withoutAddedText, type SavedTurn } from '../../core/transcripts/saved-page.ts';
 import { asBefore, goneFrom, joinParts, openMarks, turnOf } from '../../core/transcripts/saved-turns.ts';
 import { fileHasTimes, transcriptFullId, type ParsedSession, type TranscriptMessage } from '../../core/transcripts/types.ts';
-import { ask, rustNextConfig } from './client.ts';
+import { ask, refuseIfLeft, rustNextConfig } from './client.ts';
 import { embedLater } from './embed.ts';
 import { runRustNextCommand } from './save.ts';
 import { newSource, onlyTheHost, read, usage, validId } from './sources.ts';
@@ -373,6 +373,7 @@ export async function runRustNextTranscripts(config: GBrainConfig, args: string[
     const { flags, json } = read(`gbrain transcripts archive ${sub}`, rest, sub === 'on' ? ['--source'] : [], ['--json'], 0);
     const source = flags.get('--source');
     if (source) validId(source);
+    refuseIfLeft(dir);
     keepArchiveState(dir, { off: sub === 'off', ...(source ? { source } : {}) });
     if (json) await writeJsonDocument(JSON.stringify(status(dir)));
     else say(sub === 'on' ? `Chats are saved in ${status(dir).source_id}. \`gbrain transcripts archive run\` saves those of the last days now, and \`backfill --from <day>\` older ones.` : 'No more chats are saved. The pages that are there stay.');

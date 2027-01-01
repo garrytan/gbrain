@@ -80,6 +80,7 @@ import { faultPoint } from './fault-points.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { previewChangedError, previewHash } from './preview-approval.ts';
 import { sha256, stableJson } from './digest.ts';
+import { replaceFile, writePageFileDirect } from '../replace-file.ts';
 
 export const CONVERSION_GROUP_MAX = 200;
 /** Adoption candidates whose export view the plan reads per read-only transaction (the census's batch size). */
@@ -1058,21 +1059,21 @@ async function adoptGroups(engine: BrainEngine, plan: GitConversionPlan, preview
     if (!lock) throw opError('writer_busy', `The writer lock of source ${context.sourceId}'s checkout stayed busy for ${LOCK_WAIT_MS / 1000}s, so group ${start / CONVERSION_GROUP_MAX + 1} was not committed.`,
       `Run ${previewCommand} again; the groups already committed read equal, so the new plan holds only what is left.`, { retryable: true, fix: conversionIncompleteFix(context.sourceId) });
     try {
-      const files: Array<{ path: string; bytes: Buffer; unmoved: () => void }> = [];
+      const files: Array<{ path: string; bytes: Buffer; disk: string | null; unmoved: () => void }> = [];
       for (const item of group) {
         const [live] = await engine.executeRaw<{ revision: string | null }>('SELECT knowledge_revision::text AS revision FROM pages WHERE id=$1::bigint AND deleted_at IS NULL', [item.id]);
         const target = join(root, item.path);
         const unmoved = () => { const disk = diskBytes(target); if ((disk ? sha256(disk) : null) !== item.disk) throw changed(); };
         if (!live || live.revision !== item.revision) throw changed();
         unmoved();
-        files.push({ path: target, bytes: Buffer.from(inlineExportMarkdown(await readExportPage(engine, item, withdrawals))), unmoved });
+        files.push({ path: target, bytes: Buffer.from(inlineExportMarkdown(await readExportPage(engine, item, withdrawals))), disk: item.disk, unmoved });
       }
       await faultPoint('conversion:adopt_group', { sourceId: context.sourceId, round: start / CONVERSION_GROUP_MAX + 1 });
       await engine.transaction(async tx => {
         await holdPrivateSource(tx, plan, changed);
         if (plan.privateTo !== null) await clearPrivateStamps(tx, context.sourceId, group);
         for (const file of files) file.unmoved();
-        for (const file of files) writeAtomically(root, file.path, file.bytes, file.unmoved);
+        for (const file of files) writeConfined(root, file);
         const commit = await commitThroughDoor(root, files.map(file => ({ path: file.path, planned: sha256(file.bytes) })), lock);
         if (commit) { commits.push(commit); made.push(commit); }
       });
@@ -1151,7 +1152,7 @@ async function withholdGroups(engine: BrainEngine, plan: GitConversionPlan, prev
         const target = join(root, item.path);
         const disk = diskBytes(target);
         if (disk && sha256(disk) !== item.disk) throw previewChangedError(plan.preview.preview_hash, previewCommand);
-        removeConfined(root, target);
+        if (disk) removeConfined(root, target, item.disk);
       }
       const commit = await commitThroughDoor(root, group.map(item => ({ path: join(root, item.path), planned: null })), lock);
       if (commit) { commits.push(commit); made.push(commit); }
@@ -1172,17 +1173,15 @@ function assertConfined(root: string, target: string, verb: 'removed' | 'written
   if (relative(realpathSync(root), realpathSync(dirname(target))).split(sep)[0] === '..') throw opError('git_target_unsafe', `${target} resolves outside the checkout, so it was not ${verb}.`, 'Reconcile the path first.');
 }
 
-function removeConfined(root: string, target: string): void {
-  if (!diskBytes(target)) return;
+function removeConfined(root: string, target: string, expected: string | null): void {
   assertConfined(root, target, 'removed');
-  rmSync(target);
+  replaceFile(target, null, expected);
 }
 
-function writeAtomically(root: string, target: string, bytes: Buffer, unmoved: () => void): void {
-  mkdirSync(dirname(target), { recursive: true });
-  assertConfined(root, target, 'written');
-  const temp = join(dirname(target), `.gbrain-convert-${process.pid}-${Date.now()}.tmp`);
-  try { writeFileSync(temp, bytes); unmoved(); renameSync(temp, target); } finally { rmSync(temp, { force: true }); }
+function writeConfined(root: string, file: { path: string; bytes: Buffer; disk: string | null; unmoved: () => void }): void {
+  mkdirSync(dirname(file.path), { recursive: true });
+  assertConfined(root, file.path, 'written');
+  writePageFileDirect(file.path, file.bytes, file.disk, { afterStagingFlush: file.unmoved });
 }
 
 /** Retries each parked effect once (retry-effects' authorization) and stamps the pages of ignored targets git_ignored. */

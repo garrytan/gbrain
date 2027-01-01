@@ -245,12 +245,13 @@ async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
       // For whoever watches the server. It says nothing about the brain.
       if (req.url === '/health' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ status: 'ok', version: VERSION, engine: 'rust-next' })); return; }
       // Read for every request: a token that was taken out of config.json opens nothing from then on.
-      const known = tokens(loadConfigFileOnly());
+      const file = loadConfigFileOnly(), known = tokens(file);
       const bearer = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
       const hash = bearer ? sha256(bearer) : null;
       const token = hash ? known.find(t => timingSafeEqual(t.hash, hash)) : undefined;
       const from = requestCaller(req.ip, req.headers['user-agent']);
-      if (!token && hash) log.addRefused(tokenId(hash.toString('hex')), from);
+      // While config.json can't be read nobody gets in, and no key was taken away.
+      if (!token && hash && file) log.addRefused(tokenId(hash.toString('hex')), from);
       if (!token) { res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' }).end('{"error":"invalid_token"}'); return; }
       if (req.url?.split('?')[0] !== '/mcp') { res.writeHead(404).end(); return; }
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }

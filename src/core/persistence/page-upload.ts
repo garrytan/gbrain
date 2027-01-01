@@ -368,7 +368,8 @@ export async function prepareStagedUpload<T extends Publishable>(engine: BrainEn
       await (await import('./read-quote-guard.ts')).assertToolCallsKept(engine, row, snapshot?.page, 'commit_page_upload', async function* () { yield content.slice(frontmatterBodyOffset(content)); });
     }
     const { body_ref: _ref, ...rest } = row.intent as Record<string, unknown>;
-    return prepare({ ...row, intent: { ...rest, content,
-      ...(rest.kind === undefined && rest.timeline_section === undefined ? { timeline_section: timelineSectionOf(content, row.slug) } : {}) } });
+    const section = rest.kind === undefined && rest.timeline_section === undefined
+      ? { timeline_section: timelineSectionOf(content, row.slug, await engine.readPageSnapshot(row.slug, { sourceId: row.source_id })) } : {};
+    return prepare({ ...row, intent: { ...rest, content, ...section } });
   });
 }

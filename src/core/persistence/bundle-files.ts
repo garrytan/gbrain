@@ -1,10 +1,11 @@
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { flushDirectory, sameFileMode } from '../fs-durable.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { sha256 } from './digest.ts';
+import { replaceFile } from '../replace-file.ts';
 import type { BundleRecoveryRecord, FileRecoveryRecord, WriteRequest } from './model.ts';
 import type { WorktreeBinding } from './ownership.ts';
 import { recoveryStagingFile } from './staging.ts';
@@ -198,7 +199,7 @@ export function publishStagedBundleFile(record: FileRecoveryRecord, boundary?: (
     { fix: ownersFix() });
   if (record.afterHash === null) {
     if (record.beforeHash === null) return;
-    unlinkSync(record.path);
+    replaceFile(record.path, null, record.beforeHash);
   } else {
     const stage = record.staging?.publication;
     if (!stage) throw unsafe();
@@ -206,7 +207,7 @@ export function publishStagedBundleFile(record: FileRecoveryRecord, boundary?: (
     const mode = record.afterMode ?? record.mode;
     if (!staged || staged.bytes.byteLength !== stage.bytes || sha256(staged.bytes) !== stage.hash
       || stage.hash !== record.afterHash || mode === null || !sameFileMode(staged.mode, mode)) throw unsafe();
-    renameSync(stage.path, record.path);
+    replaceFile(record.path, stage.path, record.beforeHash, stage.hash);
   }
   boundary?.('file_replaced');
   flushDirectory(dirname(record.path));
