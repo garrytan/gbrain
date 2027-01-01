@@ -43,7 +43,7 @@ export interface SourceReconcile {
   error?: { code: string; message: string; suggestion?: string; fix?: unknown };
 }
 
-export interface ReconcileOptions { sourceIds?: string[]; dryRun?: boolean; waitMs?: number; sleep?: (ms: number) => Promise<void>; childTimeoutMs?: number;
+export interface ReconcileOptions { sourceIds?: string[]; dryRun?: boolean; waitMs?: number; sleep?: (ms: number) => Promise<void>; childTimeoutMs?: number; fetchTimeoutMs?: number;
   /** Autopilot's runs: commits the user's own Git hook refused wait for the user. */
   unattended?: boolean }
 
@@ -66,7 +66,7 @@ function groupRefusal(error: unknown, failure: ClassifiedItemFailure): Pick<Sour
 }
 
 async function reconcileManaged(engine: BrainEngine, sourceId: string, root: string, publish: boolean, opts: ReconcileOptions, unpublishedReason: string): Promise<Omit<SourceReconcile, 'sources' | 'root' | 'managed'>> {
-  const level = await fetchLevel(root, gitReader(root));
+  const level = await fetchLevel(root, gitReader(root), opts.fetchTimeoutMs);
   if (!level) return { status: 'no_upstream', ahead: 0, behind: 0 };
   if (!level.ahead && !level.behind) return { status: 'in_sync', ahead: 0, behind: 0, sha: level.target };
   if (level.ahead && !publish) return { status: 'unpublished', ahead: level.ahead, behind: level.behind, sha: level.target, reason: unpublishedReason };
@@ -130,7 +130,7 @@ export async function reconcileSources(engine: BrainEngine, opts: ReconcileOptio
       const result = group.managed
         ? await withReconcileLock(group.root, opts.waitMs ?? 300_000, () => reconcileManaged(engine, group.sources[0], group.root, publish, opts,
           optedOut.length ? offReason : `automatic publishing is off (${REFRESH_PUBLISH_DIVERGED_KEY} false)`))
-        : await reconcileCheckout(group.root, { dryRun: opts.dryRun, publish, ...(opts.unattended ? { unattended: true } : {}), ...(opts.waitMs !== undefined ? { waitMs: opts.waitMs } : {}), ...(opts.childTimeoutMs ? { childTimeoutMs: opts.childTimeoutMs } : {}),
+        : await reconcileCheckout(group.root, { dryRun: opts.dryRun, publish, ...(opts.unattended ? { unattended: true } : {}), ...(opts.waitMs !== undefined ? { waitMs: opts.waitMs } : {}), ...(opts.childTimeoutMs ? { childTimeoutMs: opts.childTimeoutMs } : {}), ...(opts.fetchTimeoutMs ? { fetchTimeoutMs: opts.fetchTimeoutMs } : {}),
           ...(optedOut.length ? { unpublishedReason: offReason } : publishSetting === null && !cloned ? { unpublishedReason: `gbrain sources add --url did not clone this checkout for the source, or the source folder is not the repository root; publish it with gbrain git commit-push --push-only --scan-secrets --path ${group.root}, or set ${REFRESH_PUBLISH_DIVERGED_KEY} true to publish such checkouts automatically` } : {}) });
       out.push({ ...entry, ...result, ...off });
     } catch (error) {
@@ -160,7 +160,7 @@ export function parseReconcileArgs(args: string[]): { json: boolean; options: Re
   return { json: args.includes('--json'), options: { sourceIds, dryRun: args.includes('--dry-run'), ...(waitMs !== undefined ? { waitMs } : {}) } };
 }
 
-function line(r: SourceReconcile): string {
+export function reconcileLine(r: SourceReconcile): string {
   const who = r.sources.length ? `${r.sources.join(', ')} (${r.root})` : 'this brain';
   const counts = r.ahead || r.behind ? ` [${r.ahead} ahead, ${r.behind} behind]` : '';
   switch (r.status) {
@@ -181,6 +181,6 @@ export async function runSourcesReconcile(engine: BrainEngine, args: string[]): 
   const results = await reconcileSources(engine, options);
   const exit = results.some(r => r.status === 'needs_user' || r.blocked_files?.local_only.length) ? 1 : results.some(r => r.status === 'failed') ? 4 : 0;
   if (json) console.log(JSON.stringify({ results, exit }, null, 2));
-  else for (const r of results) console.log(`${line(r)}${r.publish_off && r.status !== 'unpublished' ? ` (automatic publishing is off for ${r.publish_off.join(', ')})` : ''}`);
+  else for (const r of results) console.log(`${reconcileLine(r)}${r.publish_off && r.status !== 'unpublished' ? ` (automatic publishing is off for ${r.publish_off.join(', ')})` : ''}`);
   if (exit) setCliExitVerdict(exit);
 }
