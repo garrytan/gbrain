@@ -105,7 +105,7 @@ export interface McpRequestLogRow {
   created_at?: Date | string | null;
 }
 
-const LOG_COLUMNS = 'token_name, agent_name, operation, latency_ms, status, error_message, created_at';
+const LOG_COLUMNS = 'token_name, operation, latency_ms, status, agent_name, error_message, created_at';
 const LOG_MCP_REQUEST_SQL = `INSERT INTO mcp_request_log (${LOG_COLUMNS}, params)
        VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, now()), $8::jsonb)`;
 const LOG_HTTP_REQUEST_SQL = `INSERT INTO mcp_request_log (${LOG_COLUMNS}, client_address, client_address_kind, client_app, params)
@@ -113,7 +113,7 @@ const LOG_HTTP_REQUEST_SQL = `INSERT INTO mcp_request_log (${LOG_COLUMNS}, clien
 
 /** The one writer of `mcp_request_log`. A row written while an HTTP request is handled says where it came from; a database without those columns (before v369) gets the row without them. */
 export async function logMcpRequest(exec: Pick<SqlExecutor, 'executeRaw'>, row: McpRequestLogRow): Promise<void> {
-  const scalars = [row.token_name, row.agent_name, row.operation, row.latency_ms, row.status, row.error_message ?? null, row.created_at ?? null];
+  const scalars = [row.token_name, row.operation, row.latency_ms, row.status, row.agent_name, row.error_message ?? null, row.created_at ?? null];
   const params = [row.params ?? null];
   const caller = currentCaller();
   if (caller) {

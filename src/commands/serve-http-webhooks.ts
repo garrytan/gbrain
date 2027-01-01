@@ -3,6 +3,7 @@
  * POST /ingest webhook source (v0.38) and the HMAC-verified
  * POST /webhooks/github push / item-event sync trigger (v0.40, v0.46).
  */
+import { logMcpRequest } from '../core/engine-sql/telemetry.ts';
 import express, { type Express, type Request, type Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import { createHash, createHmac, randomBytes } from 'crypto';
@@ -659,7 +660,7 @@ async function handleIngest(
 
     const latency = Date.now() - startTime;
     try {
-      await engine.logMcpRequest({
+      await logMcpRequest(engine, {
         token_name: authInfo.clientId, agent_name: agentName, operation: 'webhook_ingest', latency_ms: latency, status: 'success',
         // write_source_id is the security-relevant part of this request:
         // which partition the capture was routed to. Without it the audit

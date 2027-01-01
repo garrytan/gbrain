@@ -21,6 +21,7 @@
  * semantics should await + inspect the returned boolean.
  */
 
+import { logMcpRequest } from './engine-sql/telemetry.ts';
 import type { BrainEngine } from './engine.ts';
 
 export interface SurfaceChangeAudit {
@@ -41,7 +42,7 @@ export async function writeSurfaceChangeAudit(
   audit: SurfaceChangeAudit,
 ): Promise<boolean> {
   try {
-    await engine.logMcpRequest({
+    await logMcpRequest(engine, {
       token_name: audit.actor, agent_name: audit.actor, operation: 'surface_change', latency_ms: 0, status: 'success',
       params: { actor: audit.actor, client_id: audit.client_id, old: audit.old, new: audit.new, via: audit.via },
     });
