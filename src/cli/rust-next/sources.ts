@@ -7,6 +7,7 @@ import { getCliOptions } from '../../core/cli-options.ts';
 import type { GBrainConfig } from '../../core/config.ts';
 import { gitChildEnv } from '../../core/git-env.ts';
 import { cloneRepo, parseRemoteUrl } from '../../core/git-remote.ts';
+import { cliRenderContext, renderNotice } from '../../core/agent-output.ts';
 import { keptFilesNotice, keptOrNone, sweepKeptFilesOfRustNext } from '../../core/kept-files.ts';
 import { opError } from '../../core/ops/contract.ts';
 import { parseGoogleSourceConfig } from '../../core/google/source-config.ts';
@@ -303,7 +304,8 @@ export async function runRustNextSync(gbrain: GBrainConfig, args: string[]): Pro
       ...(s.error ? {} : { sync_status: s.before === s.commit ? 'up_to_date' : s.before ? 'synced' : 'first_sync', modified: changed, uncommitted_pages: path ? uncommitted(path) : 0 }), ...s, ...(google.has(id) ? { google: google.get(id)! } : {}),
     };
   });
-  if (json) await writeJsonDocument(JSON.stringify({ schema_version: 1, sources: out, ok_count: out.length - failed, error_count: failed, skipped_count: 0 }));
+  const late = keptFilesNotice(keptOrNone(), false);
+  if (json) await writeJsonDocument(JSON.stringify({ schema_version: 1, sources: out, ok_count: out.length - failed, error_count: failed, skipped_count: 0, ...(late ? { notices: [renderNotice(late, cliRenderContext())] } : {}) }));
   // First, and each with its source: the timer keeps how it begins, and `gbrain doctor` shows that.
   const wrong = out.flatMap(s => [
     ...(s.error ? [`failed: ${s.error}`] : []), ...(s.not_pulled_because ? [`nothing taken in from its remote: ${s.not_pulled_because}`] : []),
@@ -319,7 +321,6 @@ export async function runRustNextSync(gbrain: GBrainConfig, args: string[]): Pro
     if (s.uncommitted_pages) note(`  not committed, so not read: ${plural(s.uncommitted_pages, 'page')}`);
   }
   for (const { id, says } of await notAddedHere(gbrain, config, places)) note(`${id}: ${says}`);
-  const late = keptFilesNotice(keptOrNone(), false);
   if (late) note(`${late.why} gbrain doctor names the place and what to do.`);
   if (out.length === 0) note('No source to take in. Add one: gbrain sources add <id> --path <folder>.');
   // A remote that can't be read counts too, as on the other engines: what is new there isn't here.
