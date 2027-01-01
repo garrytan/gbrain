@@ -1031,7 +1031,8 @@ async function deleteStalePages(
 ): Promise<void> {
   const { planReconcileDeletes } = await import('../commands/sync.ts');
   const allRows = await deps.engine.executeRaw<{ slug: string; source_path: string | null }>(
-    `SELECT slug, source_path FROM pages WHERE source_id = $1 AND deleted_at IS NULL`,
+    // Every page this source ever wrote says its kind and repository. A note somebody named 2026.md doesn't.
+    `SELECT slug, source_path FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND frontmatter->'repo' IS NOT NULL AND frontmatter->'kind' IS NOT NULL`,
     [deps.sourceId],
   );
   // Data-loss guard: a repo that errored mid-sweep contributes no keepPaths,

@@ -81,6 +81,26 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(JSON.stringify(await at.call('get_versions', { slug: PAGE }))).toContain('for me alone');
   });
 
+  it('a page saved a thousand times comes back with its older versions about as fast as it was copied', async at => {
+    const { engine } = at, older = 1000;
+    await at.put(PAGE, note('The plan.'));
+    // Saving it that often takes minutes, so the older texts go in at once. They grow line by line to about 90 KB.
+    await at.raw(async () => engine.executeRaw(`INSERT INTO page_versions (page_id, compiled_truth, frontmatter, knowledge_revision, timeline, title, type)
+      SELECT p.id, (SELECT string_agg('- Entry ' || line || ' ' || md5(line::text) || md5('b' || line), chr(10) ORDER BY line) FROM generate_series(1, n) line), p.frontmatter, gen_random_uuid(), p.timeline, p.title, p.type
+      FROM pages p, generate_series(1, $2::int) n WHERE p.id = $1 ORDER BY n`, [await at.id(PAGE), older]));
+    await at.remove(PAGE);
+    const nightly = Date.now();
+    await at.night();
+    const copying = Date.now() - nightly;
+    const [copy] = await at.copies(PAGE);
+    const began = Date.now();
+    await at.cli('kept', 'restore', String(copy!.id));
+    // About as long as the copy took. Comparing each version with every other one takes fifteen times that.
+    expect(Date.now() - began).toBeLessThan(6 * copying);
+    const back = await engine.executeRaw<{ last: string }>(`SELECT substring(compiled_truth FROM 'Entry (\\d+) [0-9a-f]+$') AS last FROM page_versions WHERE page_id = $1 ORDER BY id LIMIT $2`, [await at.id(PAGE), older]);
+    expect(back.map(row => Number(row.last))).toEqual(Array.from({ length: older }, (_, n) => n + 1));
+  });
+
   it('only the owner on the brain host hears about the copies', async at => {
     await fill(at);
     await at.remove(PAGE);

@@ -559,19 +559,19 @@ describe('github-source materialize', () => {
     }
   });
 
-  test("full reconcile leaves a page somebody put into a repository's folder", async () => {
+  for (const name of ['my-notes', '2026']) test(`full reconcile leaves a page somebody put into a repository's folder, ${name}.md`, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ghsrc-mine-'));
     const fx = makeFixture();
     try {
       await insertSource(engine, dir);
       await withEnv({ GH_TOKEN: 'test-token' }, async () => {
         await runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', full: true }, buildFetch(fx));
-        const mine = join(dir, 'gh', REPO, 'my-notes.md');
+        const mine = join(dir, 'gh', REPO, `${name}.md`);
         writeFileSync(mine, '---\ntitle: My notes\ntype: note\n---\n\nMy own words.\n');
-        expect((await importFile(engine, mine, `gh/${REPO}/my-notes.md`, { noEmbed: true, sourceId: 'ghsrc' })).status).toBe('imported');
+        expect((await importFile(engine, mine, `gh/${REPO}/${name}.md`, { noEmbed: true, sourceId: 'ghsrc' })).status).toBe('imported');
         fx.items.delete(3);
         expect((await runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', full: true }, buildFetch(fx))).deleted).toBe(1);
-        expect(await pageSlugs(engine)).toContain('gh/acme/app/my-notes');
+        expect(await pageSlugs(engine)).toContain(`gh/acme/app/${name}`);
         expect(readFileSync(mine, 'utf8')).toContain('My own words.');
       });
     } finally {

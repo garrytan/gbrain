@@ -358,8 +358,8 @@ async function putPageVersions(tx: Sql, keptId: number, pageId: number, labels: 
   await putRows(tx, keptId, 'page_versions', { page_id: pageId }, { omit: ['id'], order: `(k.data->>'id')::bigint`,
     where: `k.data->>'body_storage' IS DISTINCT FROM 'segmented'`,
     data: `k.data || $2::text::jsonb || jsonb_build_object('frontmatter', ${frontmatter} || '${JSON.stringify(labels)}'::jsonb,
-      'trust_tier', COALESCE(k.data->>'trust_tier', 'unknown'), 'successor_pruned', (k.data->>'successor_pruned')::boolean IS TRUE OR COALESCE((SELECT n.data->>'body_storage' = 'segmented' FROM kept_page_rows n
-        WHERE n.kept_id = k.kept_id AND n.tbl = 'page_versions' AND (n.data->>'id')::bigint > (k.data->>'id')::bigint ORDER BY (n.data->>'id')::bigint LIMIT 1), false))` });
+      'trust_tier', COALESCE(k.data->>'trust_tier', 'unknown'), 'successor_pruned', (k.data->>'successor_pruned')::boolean IS TRUE OR (k.data->>'id')::bigint = ANY(ARRAY(SELECT v.id FROM (SELECT (n.data->>'id')::bigint AS id,
+        lead(n.data->>'body_storage') OVER (ORDER BY (n.data->>'id')::bigint) AS next FROM kept_page_rows n WHERE n.kept_id = $1 AND n.tbl = 'page_versions') v WHERE v.next = 'segmented')))` });
   await tx.executeRaw(`UPDATE pages SET version_history_gap_at = now() WHERE id = $2 AND EXISTS (SELECT 1 FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'page_versions' AND data->>'body_storage' = 'segmented')`, [keptId, pageId]);
 }
 
