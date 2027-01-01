@@ -284,7 +284,7 @@ async function runIncrementalF6ForSlugs(
     if (cap === 0) return { ran: false, skipped: 'budget_zero' };
 
     const disableSidecarRead = opts.disableSidecarRead === true || opts.writerAuthority?.remote === true;
-    const types = await configuredConversationTypes(await engine.getConfig(CONVERSATION_FACTS_TYPES_KEY));
+    const types = configuredConversationTypes(await engine.getConfig(CONVERSATION_FACTS_TYPES_KEY));
     const concreteTypes = pageTypesForAllowed(types);
     const strict = await requireParseableConversationFlag(engine);
     const filtered = await filterEligibleSlugs(engine, sourceId, slugs, deadlineAtMs, {

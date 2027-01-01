@@ -190,6 +190,25 @@ export function parseFeedXml(
   throw worksFeedNotXml(safeHost, contentType);
 }
 
+/**
+ * #13604: a page is keyed by its item's link, and some feeds give many items one link: the show's home page in every
+ * episode, or one page with an anchor per entry (the anchor is no part of the key). Every item was then written over the
+ * one before it. Each item with a link also gets a key by its own id (the one an item without a link has), and
+ * `shares_link` when that link is not its alone; sync.ts `underItsOwnKey` picks between the two.
+ */
+function withOwnKeys(parsed: ReadonlyArray<{ item: NormalizedWorkItem; guid: string | null }>, feed: FeedConfig, rawHome: string | null): NormalizedWorkItem[] {
+  let home: string | null = null;
+  try { home = rawHome ? normalizePublicDisplayUrl(rawHome) : null; } catch { home = null; }
+  const keysByLink = new Map<string, Set<string>>();
+  const keyed = parsed.map(({ item, guid }) => {
+    if (!item.has_explicit_url || item.work_key.startsWith('yt:')) return item;
+    const own_key = computeWorkKey({ feedId: feed.feed_id, guid: guid ?? `${item.title}\n${item.published_at ?? ''}` });
+    keysByLink.set(item.work_key, (keysByLink.get(item.work_key) ?? new Set<string>()).add(own_key));
+    return { ...item, own_key };
+  });
+  return keyed.map(item => (item.own_key && (item.display_url === home || keysByLink.get(item.work_key)!.size > 1) ? { ...item, shares_link: true } : item));
+}
+
 function parseAtomFeed(atom: Record<string, unknown>, feed: FeedConfig): ParsedFeedResult {
   const feedTitle = sanitizeInlineTitle(textOf(atom.title)) || null;
   const feedAuthorNode = atom.author as Record<string, unknown> | string | undefined;
@@ -197,7 +216,7 @@ function parseAtomFeed(atom: Record<string, unknown>, feed: FeedConfig): ParsedF
     textOf(typeof feedAuthorNode === 'string' ? feedAuthorNode : feedAuthorNode?.name ?? feedAuthorNode),
   ) || null;
   const entries = asArray(atom.entry);
-  const items: NormalizedWorkItem[] = [];
+  const parsed: Array<{ item: NormalizedWorkItem; guid: string | null }> = [];
   const rejectedItems: RejectedFeedItem[] = [];
   for (const raw of entries) {
     if (!raw || typeof raw !== 'object') continue;
@@ -234,7 +253,7 @@ function parseAtomFeed(atom: Record<string, unknown>, feed: FeedConfig): ParsedF
     const tags = asArray(entry.category)
       .map((c) => sanitizeInlineTitle(typeof c === 'string' ? textOf(c) : typeof (c as Record<string, unknown>)['@_term'] === 'string' ? decodeSafeXmlEntities((c as Record<string, string>)['@_term']!) : textOf(c)))
       .filter(Boolean);
-    items.push({
+    parsed.push({ guid, item: {
       work_key: workKey,
       display_url: displayUrl || feed.display_url,
       has_explicit_url: Boolean(displayUrl),
@@ -250,9 +269,9 @@ function parseAtomFeed(atom: Record<string, unknown>, feed: FeedConfig): ParsedF
       youtube_video_id: ytId,
       public_verified: true,
       feed_id: feed.feed_id,
-    });
+    } });
   }
-  return { feedTitle, feedAuthor, items, ...(rejectedItems.length ? { rejectedItems } : {}) };
+  return { feedTitle, feedAuthor, items: withOwnKeys(parsed, feed, extractAtomLink(atom.link)), ...(rejectedItems.length ? { rejectedItems } : {}) };
 }
 
 function parseRssChannel(channel: Record<string, unknown>, rdfItems: unknown, feed: FeedConfig): ParsedFeedResult {
@@ -261,7 +280,7 @@ function parseRssChannel(channel: Record<string, unknown>, rdfItems: unknown, fe
     textOf(channel['itunes:author']) || textOf(channel['dc:creator']) || textOf(channel.author) || textOf(channel.managingEditor),
   ) || null;
   const rawItems = asArray(channel.item ?? rdfItems);
-  const items: NormalizedWorkItem[] = [];
+  const parsed: Array<{ item: NormalizedWorkItem; guid: string | null }> = [];
   const rejectedItems: RejectedFeedItem[] = [];
   for (const raw of rawItems) {
     if (!raw || typeof raw !== 'object') continue;
@@ -298,7 +317,7 @@ function parseRssChannel(channel: Record<string, unknown>, rdfItems: unknown, fe
     const { transcript_url: rawTxUrl, transcript_fallback_url: rawFallbackUrl } = podcastTranscripts(item);
     const transcriptUrl = rawTxUrl ? decodeSafeXmlEntities(rawTxUrl).trim() : null;
     const tags = asArray(item.category).map((c) => sanitizeInlineTitle(textOf(c))).filter(Boolean);
-    items.push({
+    parsed.push({ guid, item: {
       work_key: workKey,
       display_url: displayUrl || feed.display_url,
       has_explicit_url: Boolean(displayUrl),
@@ -318,9 +337,9 @@ function parseRssChannel(channel: Record<string, unknown>, rdfItems: unknown, fe
       tags,
       public_verified: true,
       feed_id: feed.feed_id,
-    });
+    } });
   }
-  return { feedTitle, feedAuthor, items, ...(rejectedItems.length ? { rejectedItems } : {}) };
+  return { feedTitle, feedAuthor, items: withOwnKeys(parsed, feed, decodeSafeXmlEntities(rawTextOf(asArray(channel.link)[0])).trim() || null), ...(rejectedItems.length ? { rejectedItems } : {}) };
 }
 
 /**
