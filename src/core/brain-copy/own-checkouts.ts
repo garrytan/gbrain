@@ -283,13 +283,13 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
       if (p.state !== 'equal') unsettled.push(p);
       return { path: p.path!, how: p.state === 'equal' ? 'in_git' : rule ?? 'page', blob };
     };
-    const census = await censusGitGap(engine, source, { sample: 0, isEqual: (id, blob) => equal.get(Number(id)) === blob, collect: p => {
+    await censusGitGap(engine, source, { sample: 0, head: tree, isEqual: (id, blob) => equal.get(Number(id)) === blob, collect: p => {
       if (p.state === 'equal') equal.set(Number(p.id), p.headBlob!);
       if (p.path !== null) taken.set(p.path, p);
       const own = place(p) ?? (since === 'again' ? forNow(found, source, p.slug, p.path) : undefined);
       if (own) found.pages.set(Number(p.id), own);
     } });
-    if (census.head !== commit || since === 'closed' && git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) !== commit) throw opError('source_changed', `Somebody committed to ${root} meanwhile.`, 'Run the command again. Nothing was changed.');
+    if (since === 'closed' && git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) !== commit) throw opError('source_changed', `Somebody committed to ${root} meanwhile.`, 'Run the command again. Nothing was changed.');
     if (since === 'again') continue;
     const gone: string[] = [], settled = new Set<string>();
     for (const path of tree.blobs.keys()) {

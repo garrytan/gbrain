@@ -431,7 +431,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     if (configOf(home).engine !== 'rust-next') {
       const undone = await back(home);
       expect([undone.code, undone.out], undone.err).toEqual([0, expect.stringContaining('takes saves again')]);
-    }
+    } else expect((await back(home)).code).toBe(0); // It was done before the kill.
     expect((await gbrain(home, ['put', 'notes/b'], '# B\n\nSaved.\n')).code).toBe(0);
     expect((await everything(home)).facts).toEqual(before.facts);
 

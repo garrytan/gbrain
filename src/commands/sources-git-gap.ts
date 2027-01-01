@@ -198,9 +198,10 @@ const refuse = (message: string, suggestion: string) => new OperationError('stor
  * `collect` receives each classified page, with the export snapshot the census compared for a database_ahead or git_ahead
  * page (a page read with `evidence` comes without it, after the scan). `evidence` (d4) reads which side moved for the
  * pages that differ with no import record, in one history walk after the scan; a scan the deadline stopped reads none.
- * `isEqual` knows that a page was held against this committed file before, and that nothing of the page changed since.
+ * `isEqual` knows that a page was held against this committed file before, and that nothing of the page changed since. `head` is the commit to compare with,
+ * for a repository in which somebody commits every few seconds.
  */
-export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: { sample: number; deadlineAt?: number; collect?: GitGapCollect; evidence?: boolean; newest?: number; isEqual?: (id: string, blob: string) => boolean }): Promise<GitGapCensus> {
+export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: { sample: number; deadlineAt?: number; collect?: GitGapCollect; evidence?: boolean; newest?: number; isEqual?: (id: string, blob: string) => boolean; head?: HeadTree }): Promise<GitGapCensus> {
   await resolveSourceId(engine, sourceId, undefined, { skipLocalSignals: true });
   const [source] = await engine.executeRaw<{ local_path: string | null; incarnation: string }>('SELECT local_path, incarnation::text AS incarnation FROM sources WHERE id=$1', [sourceId]);
   const root = source?.local_path && existsSync(source.local_path) ? source.local_path : null;
@@ -209,7 +210,7 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
   await readHonorAliases(engine);
   let checkout: Checkout | null = null;
   if (root) {
-    const head = await readHeadTree(root);
+    const head = opts.head ?? await readHeadTree(root);
     if (!head) throw refuse(`Git could not list HEAD of the checkout at ${root}, so nothing can be compared.`,
       `Nothing changed. Check that ${root} is a Git checkout (git -C ${root} rev-parse HEAD), then rerun gbrain sources git-gap ${sourceId}.`);
     const scope = relative(head.gitRoot, realpathSync(root)).split(sep).join('/');
