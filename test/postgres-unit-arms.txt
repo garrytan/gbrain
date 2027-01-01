@@ -1563,7 +1563,6 @@ test/sync-holds-wave-gbra133.test.ts
 test/sync-import-provenance-disk.test.ts
 test/sync-inexact-rename-6729.test.ts
 test/sync-keeps-moved-pages-14041.test.ts
-test/sync-keeps-page-of-bracket-name-14213.test.ts
 test/sync-landing-gaps.test.ts
 test/sync-legacy-edit-import-7338.test.ts
 test/sync-legacy-holds.test.ts
@@ -1613,6 +1612,7 @@ test/sync-strategy-override-10649.test.ts
 test/sync-strict-skip-gst2520.test.ts
 test/sync-strict-unmanaged-gst2492.test.ts
 test/sync-tail-reads.test.ts
+test/sync-takes-bracket-names-14213.test.ts
 test/sync-tree-reuse-gbra133.test.ts
 test/sync-two-hosts-rewritten-history-13599.test.ts
 test/sync-unblock-repair-error-gbra130.test.ts

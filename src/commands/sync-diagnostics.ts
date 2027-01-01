@@ -1,12 +1,10 @@
 import type { SyncResult } from './sync.ts';
 import type { GitHoldItem } from '../core/persistence/sync-holds.ts';
 import { fenceWhere } from '../core/fence-repair/refusal.ts';
-import { sanitizePathForDisplay } from '../core/sync.ts';
 import { sizeStateLines } from '../core/page-embedding-budget.ts';
 import { DEFAULT_SYNC_MAX_DELETES, DEFAULT_SYNC_MAX_DELETE_RATIO, syncDeleteTripText } from '../core/sync-reconcile.ts';
 
 const HOLD_LINES = 20;
-const NAMES_SHOWN = 10;
 const MOVED_LINE_PAGES = 5;
 
 export function holdLine(item: GitHoldItem, verb: string): string {
@@ -96,9 +94,6 @@ export function printManagedSyncNotes(result: SyncResult, write: (line: string) 
   for (const refusal of result.fileRefusals ?? []) {
     write(`  Refused ${refusal.code}: ${refusal.message} ${refusal.suggestion} (${refusal.docs})`);
   }
-  const named = (items: string[]) => items.slice(0, NAMES_SHOWN).map(sanitizePathForDisplay).join(', ') + (items.length > NAMES_SHOWN ? ` and ${items.length - NAMES_SHOWN} more` : '');
-  if (result.malformedFiles?.length) write(`  ${result.malformedFiles.length} file(s) skipped: malformed filename (brackets/control chars; rename to import): ${named(result.malformedFiles)}`);
-  if (result.malformedKept?.length) write(`  ${result.malformedKept.length} page(s) kept as last synced, because their file now has such a name: ${named(result.malformedKept)}. Rename the file, without square brackets, and sync again; delete the file to remove the page.`);
   if (result.storage_invalid_kept) write(`  ${result.storage_invalid_kept} page(s) whose file is gone were kept, not deleted: gbrain.yml's storage section is invalid or ambiguous about db_only (it does not load, declares db_only in a form that resolved no directory, or lists a deprecated supabase_only next to canonical keys), so sync cannot tell which are database-only. Run \`gbrain storage status\`, fix gbrain.yml, then sync again.`);
   if (result.working_tree_kept) write(`  ${result.working_tree_kept} page(s) whose file is in the working tree but not in Git were kept. Pages under a storage.db_only folder that gbrain.yml declares are database-only by declaration and need nothing; for any other (imported from the working tree, or import provenance unknown), delete the file, or commit it, to change that.`);
   const skips = result.legacySkips;

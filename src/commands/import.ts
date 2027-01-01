@@ -1356,7 +1356,7 @@ function isCollectibleForWalker(
   // `isPathPruned`'s doc comment for that scope note.)
   if (isPathPruned(relPath, includeHidden)) return false;
 
-  // Malformed filenames (brackets / control chars — markdown-link syntax as a
+  // Malformed filenames (`](` or control chars — markdown-link syntax as a
   // literal filename) are rejected on BOTH collection routes, same as
   // incremental sync's classifySync. Full and incremental must agree.
   if (hasMalformedPathSegment(path)) return false;

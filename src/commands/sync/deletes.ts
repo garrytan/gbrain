@@ -14,7 +14,7 @@ import { resumeFilter } from '../../core/op-checkpoint.ts';
 import {
   refusedRemovedPathMessage,
 } from '../../core/sync-git.ts';
-import { unsyncableReason, isPoisonedPath, DEFAULT_SOURCE_ID } from '../../core/sync.ts';
+import { unsyncableReason, DEFAULT_SOURCE_ID } from '../../core/sync.ts';
 import type { SyncResult } from '../sync.ts';
 import { partial, markCompleted, maybeYield } from './sync-run.ts';
 import type { SyncPlan, SyncRun, SyncProgress } from './sync-run.ts';
@@ -65,10 +65,6 @@ export async function sweepUnsyncableModified(
     // pages every time their materialized file landed in a commit.
     const reason = unsyncableReason(path, syncOpts);
     if (reason === 'metafile' || reason === 'pruned-dir') continue;
-    // Bare-bracket markdown (pre-gate imports like `notes [draft].md`) keeps
-    // its row — only the poison signature (`](`/control chars) is sweepable.
-    // Deleting a legit page's row while its file sits on disk is data loss.
-    if (reason === 'malformed-path' && !isPoisonedPath(path)) continue;
     // #3942: guarded resolver — never delete a page whose recorded origin is
     // a DIFFERENT file just because this path re-slugifies onto its slug.
     // #4342: resolve in the mode's namespace (source-relative under

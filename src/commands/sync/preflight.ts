@@ -48,7 +48,6 @@ import {
   excludeGlobs,
   matchesAnyGlob,
   unsyncableReason,
-  isPoisonedPath,
   sanitizePathForDisplay,
   isNestedSkipMetafile,
   readMetafilePagesMode,
@@ -1253,14 +1252,7 @@ async function computeFilteredDelta(
   const kept = (p: string) => opts.persistedStrategy !== undefined && isSelectedForRun(p, { ...syncOpts, strategy: opts.persistedStrategy });
   const renamedToUnsyncable = manifest.renamed
     .filter(r => inScope(r.from) && isSelectedForRun(r.from, syncOpts) &&
-      !(inScope(r.to) && isSelectedForRun(r.to, syncOpts)) &&
-      // A rename onto a NON-poison malformed destination (`foo.md` →
-      // `notes [draft].md`) keeps the old row: the content still exists on
-      // disk under the new name, it just can't re-import until renamed —
-      // deleting the row here would be the rename-lane variant of the
-      // reconcile data-loss class (codex re-review P1). Poisoned
-      // destinations (`](`/control chars) still sweep.
-      !(unsyncableReason(r.to, syncOpts) === 'malformed-path' && !isPoisonedPath(r.to)))
+      !(inScope(r.to) && isSelectedForRun(r.to, syncOpts)))
     .map(r => r.from);
   const sourceRootMode = scoped && slugRootMode === 'source-root';
   // #12406: a rename whose from-path lies outside the source's folder carries no page of this source, so its destination is
@@ -1413,7 +1405,7 @@ function dryRunResult(input: {
   if (filtered.deleted.length) slog(`  Deleted: ${filtered.deleted.join(', ')}`);
   if (filtered.renamed.length) slog(`  Renamed: ${filtered.renamed.map(r => `${r.from} -> ${r.to}`).join(', ')}`);
   if (malformedSkipped.length) {
-    slog(`  Skipped (malformed filename — brackets/control chars; rename to import): ${malformedSkipped.map(sanitizePathForDisplay).join(', ')}`);
+    slog(`  Skipped (malformed filename — "](" or control characters; rename to import): ${malformedSkipped.map(sanitizePathForDisplay).join(', ')}`);
   }
   if (totalChanges === 0) slog(`  No syncable changes.`);
   return {
