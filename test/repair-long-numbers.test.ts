@@ -74,13 +74,13 @@ for (const backend of testBackends()) {
     const page = (fields: string, text = 'A post.') => `---\ntitle: A post\ntype: note\n${fields}\nlikes: 42\n---\n\n${text}\n`;
     const sync = (more: Record<string, unknown> = {}) => inHome(() => performSync(engine, { repoPath: checkout, sourceId: source, noPull: true, noEmbed: true, noExtract: true, concurrency: 1, ...more } as never));
     /** A folder with these files, read as an earlier gbrain did: every long number in the rows is rounded, with the content hash that fits. */
-    const brain = async (files: Record<string, string>, opts: { config?: string; before?: Record<string, string>; own?: boolean } = {}) => {
+    const brain = async (files: Record<string, string>, opts: { config?: string; before?: Record<string, string> | Array<Record<string, string>>; own?: boolean } = {}) => {
       await managed(false);
       mkdirSync(checkout);
       git(checkout, 'init', '-q');
       git(checkout, 'config', 'user.name', 'Example');
       git(checkout, 'config', 'user.email', 'example@example.invalid');
-      if (opts.before) write(opts.before, 'before');
+      for (const before of [opts.before ?? []].flat()) write(before, 'before');
       write(files, 'files');
       await engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)', [source, checkout]);
       await sync();
@@ -197,6 +197,30 @@ for (const backend of testBackends()) {
       const preview = await repair();
       expect(Object.fromEntries(list(preview).map(line => [`${line[1]} ${line[2]}`, line[5]]))).toMatchObject({ 'posts/pair post.id': 'nothing_found', 'posts/list ids.0': 'nothing_found',
         'posts/sibling post_id': 'nothing_found', 'posts/counter post_id': 'too_short', 'posts/shifted ids.0': 'nothing_found', 'posts/same ids.1': 'put_back' });
+    });
+
+    test('two numbers of a list that round alike stay when nothing says which is which', async () => {
+      const near = '1234567890123456788', at = (yaml: string, text?: string) => page(`post_id: 1\n${yaml}`, text), two = `ids: [${rounded(ID)}, ${rounded(near)}]`;
+      await brain({
+        'posts/went.md': at(`ids: [${rounded(near)}]`),
+        'posts/text.md': at(two, `See ${ID}.`),
+        'posts/beside.md': at(`ids: ["${ID}", ${rounded(near)}]`, `See ${ID}.`),
+        'posts/posts.md': at(`posts: [{id: ${rounded(ID)}, n: 1}, {id: ${rounded(near)}, n: 2}]\nurl: https://example.com/status/${ID}`),
+        'posts/same.md': at(two, `See ${ID}.`),
+        'posts/thread.md': at(`root: ${rounded(ID)}\nids: [${rounded(ID)}, 5]`, `See ${ID}.`),
+      }, { before: [{ 'posts/went.md': at(`ids: [${ID}]`) }, { 'posts/went.md': at(`ids: [${ID}, ${near}]`), 'posts/same.md': at(`ids: [${ID}, ${near}]`, `See ${ID}.`) }] });
+      await managed(false);
+      await engine.executeRaw(`UPDATE pages SET frontmatter = jsonb_set(frontmatter, '{ids,0}', to_jsonb($2::text)) WHERE source_id = $1 AND slug = 'posts/beside'`, [source, ID]);
+      await managed(true);
+      const preview = await repair();
+      expect(Object.fromEntries(list(preview).map(line => [`${line[1]} ${line[2]}`, `${line[5]} ${line[4]}`.trim()]))).toEqual({
+        'posts/went ids.0': `places_disagree ${ID} or ${near}`, 'posts/text ids.0': `several_fit ${ID}`, 'posts/text ids.1': `several_fit ${ID}`, 'posts/beside ids.1': `several_fit ${ID}`,
+        'posts/posts posts.0.id': `several_fit ${ID}`, 'posts/posts posts.1.id': `several_fit ${ID}`, 'posts/same ids.0': `put_back ${ID}`, 'posts/same ids.1': `put_back ${near}`,
+        'posts/thread root': `put_back ${ID}`, 'posts/thread ids.0': `put_back ${ID}`,
+      });
+      await repair({ apply: true, expect: preview.preview_hash });
+      const ids = async (slug: string) => (await engine.executeRaw<{ ids: string }>(`SELECT (frontmatter->'ids')::text AS ids FROM pages WHERE source_id = $1 AND slug = $2`, [source, slug]))[0]!.ids.replace(/["\s]/g, '');
+      expect([await ids('posts/went'), await ids('posts/text'), await ids('posts/same')]).toEqual([`[${rounded(near)}]`, `[${rounded(ID)},${rounded(near)}]`, `[${ID},${near}]`]);
     });
 
     test('taking back leaves a file that was right, and covers every run of a page', async () => {

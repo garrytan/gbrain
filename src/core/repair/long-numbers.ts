@@ -54,7 +54,8 @@ export interface LongNumbersFiles {
 interface BatchItem extends RepairItem { pages: NumbersPage[]; mode: LongNumbersLine['mode']; hash: string; brain_id: string; ledger: LongNumbersFiles['ledger'] }
 
 type Place = 'file' | 'version' | 'commit' | 'name' | 'field' | 'text' | 'other-page';
-interface Found { path: string[]; stored: string | number; places: Map<Place, Set<string>>; named: boolean; written: boolean }
+/** `repeated`: its list has the same number at the same place of another item; then `unclear` holds what the page says somewhere, which may mean either. `others`: what an older list with other items held. */
+interface Found { path: string[]; stored: string | number; places: Map<Place, Set<string>>; others: Set<string>; unclear: Set<string>; repeated: boolean; named: boolean; written: boolean }
 interface ScannedPage { id: number; slug: string; title: string | null; source_path: string | null; frontmatter: Json; revision: string; segmented: boolean; numbers: Found[];
   file: { state: 'none' | 'unreadable' | 'edited' } | { state: 'read'; bytes: Buffer; data: Json } }
 interface Verdict { page: ScannedPage; found: Found; to?: string; outcome: string }
@@ -72,22 +73,29 @@ function* leaves(value: unknown, path: string[] = []): Generator<{ path: string[
 }
 const isId = (value: string | number) => /^-?\d{16,25}$/.test(String(value));
 const note = (found: Found, place: Place, digits: Iterable<string>) => {
-  for (const one of digits) if (roundsTo(one, found.stored)) found.places.set(place, (found.places.get(place) ?? new Set()).add(one));
+  // What the page says somewhere doesn't tell which of two alike numbers of a list it means.
+  const unclear = found.repeated && !['file', 'version', 'commit'].includes(place);
+  for (const one of digits) if (roundsTo(one, found.stored)) { if (unclear) found.unclear.add(one); else found.places.set(place, (found.places.get(place) ?? new Set()).add(one)); }
 };
 const rounded = (value: unknown) => JSON.stringify([...leaves(value)].map(leaf => [leaf.path, isId(leaf.value) ? String(Number(leaf.value)) : leaf.value]));
 /** What an older or other copy of the frontmatter has at the same place. A place in a list counts only where the lists are the same but for rounding. */
 function noteSameField(page: ScannedPage, place: Place, data: unknown): void {
   for (const found of page.numbers) {
     const said = valueAt(data, found.path), lists = found.path.map((_, n) => found.path.slice(0, n)).filter(path => Array.isArray(valueAt(page.frontmatter, path)));
-    if ((typeof said === 'string' || typeof said === 'number') && isId(said) && lists.every(path => rounded(valueAt(data, path)) === rounded(valueAt(page.frontmatter, path)))) note(found, place, [bare(said)]);
+    if (!lists.every(path => rounded(valueAt(data, path)) === rounded(valueAt(page.frontmatter, path)))) {
+      for (const { value } of leaves(valueAt(data, lists[0]!))) if (isId(value) && roundsTo(bare(value), found.stored)) found.others.add(bare(value));
+    } else if ((typeof said === 'string' || typeof said === 'number') && isId(said)) note(found, place, [bare(said)]);
   }
 }
 
 function scanned(row: Omit<ScannedPage, 'numbers' | 'file'>): ScannedPage | null {
   const numbers: Found[] = [];
   const all = [...leaves(row.frontmatter)];
-  for (const { path, value } of all) if (path[0] !== 'tags' && looksRounded(value)) numbers.push({ path, stored: value, places: new Map(), named: false, written: false });
+  for (const { path, value } of all) if (path[0] !== 'tags' && looksRounded(value)) numbers.push({ path, stored: value, places: new Map(), others: new Set(), unclear: new Set(), repeated: false, named: false, written: false });
   if (!numbers.length) return null;
+  const spot = (path: string[], value: string | number) => JSON.stringify([path.map((key, n) => Array.isArray(valueAt(row.frontmatter, path.slice(0, n))) ? null : key), Math.abs(Number(value))]);
+  const spots = Map.groupBy(all.filter(leaf => isId(leaf.value)), leaf => spot(leaf.path, leaf.value));
+  for (const found of numbers) found.repeated = (spots.get(spot(found.path, found.stored))?.length ?? 0) > 1;
   const name: string[] = [row.slug, row.title, row.source_path].join('\n').match(LONG) ?? [];
   for (const found of numbers) {
     found.named = name.includes(bare(found.stored));
@@ -127,9 +135,12 @@ function judge(page: ScannedPage, found: Found, files: SourceFiles): Verdict {
   if (found.named) return left('right_as_its_name');
   if (all.size > 1 || all.size && !same.length && found.written) return left('places_disagree');
   if (all.size && !found.places.has('file') && Math.abs(Number(found.stored)) < SHORT) return left('too_short');
+  if (!all.size && found.unclear.size) return left('several_fit');
   const other = found.places.get('other-page');
   if (!all.size && !(other?.size === 1 && !found.written && Math.abs(Number(found.stored)) >= SHORT)) return left('nothing_found');
   const to = `${String(found.stored).startsWith('-') ? '-' : ''}${[...all.size ? all : other!][0]}`;
+  // An older list with other items held a number that fits as well, and the file doesn't say which one stayed.
+  if (!found.places.has('file') && [...found.others].some(digits => digits !== bare(to))) return left('places_disagree');
   const outcome = all.size ? 'put_back' : 'other_page';
   if (files.closed === 'files_elsewhere') return left('files_elsewhere');
   if (page.file.state === 'none') return { page, found, to, outcome };
@@ -205,7 +216,7 @@ async function examineFiles(files: SourceFiles, pages: ScannedPage[], warnings: 
 /** Numbers that no place of their own page names, looked for in the names and fields of the source's other open pages, in one pass. */
 async function examineOtherPages(engine: BrainEngine, sourceId: string, pages: ScannedPage[]): Promise<void> {
   const wanted = new Map<number, Found[]>();
-  for (const page of pages) for (const found of page.numbers) if (!found.places.size && !found.named) { const key = Math.abs(Number(found.stored)); wanted.set(key, [...wanted.get(key) ?? [], found]); }
+  for (const page of pages) for (const found of page.numbers) if (!found.places.size && !found.named && !found.repeated) { const key = Math.abs(Number(found.stored)); wanted.set(key, [...wanted.get(key) ?? [], found]); }
   for (let after = 0; wanted.size;) {
     const rows = await engine.executeRaw<{ id: number; said: string[] | null }>(`SELECT p.id::int AS id, ARRAY(SELECT DISTINCT m[1] FROM regexp_matches(p.slug || ' ' || p.frontmatter::text, '([0-9]{16,})', 'g') m) AS said
       FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.id > $2 AND (p.slug ~ '[0-9]{16}' OR p.frontmatter::text ~ '[0-9]{16}') AND ${privacyPartSql('p')} ORDER BY p.id LIMIT ${READ * 5}`, [sourceId, after]);
@@ -394,7 +405,7 @@ export const longNumbersRepair: RepairHandler = {
       for (const { page, found, to, outcome } of verdicts) {
         const places = [...found.places.keys()].join('+');
         tally(source, field(found.path), outcome);
-        rows.push([source, page.slug, field(found.path), String(found.stored), to ?? [...new Set([...found.places.values()].flatMap(all => [...all]))].join(' or '), outcome, places]);
+        rows.push([source, page.slug, field(found.path), String(found.stored), to ?? [...new Set([...found.places.values(), found.others, found.unclear].flatMap(all => [...all]))].join(' or '), outcome, places]);
         if (to === undefined || (outcome === 'other_page') !== (choice === 'other-page')) continue;
         count(from, places);
         const planned = changed.get(page.id) ?? { id: page.id, source_id: source, slug: page.slug, revision: page.revision, changes: [] };

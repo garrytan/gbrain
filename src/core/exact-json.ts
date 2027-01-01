@@ -29,25 +29,47 @@ export function valueOf(number: string): string {
   return end === 0 ? '0' : `${minus}${digits.slice(0, end)}e${Number(power) - part.length + digits.length - end}`;
 }
 
-/** `value` with the digits that `file`, the same fields as the page's file has them, still holds where `value` has them rounded; the same object when there are none. */
-export function withDigitsOf<T>(file: unknown, value: T): T {
+/**
+ * `value` with the digits that `file`, the same fields as the page's file has them, still holds where `value` has them rounded; the same object when
+ * there are none. Two IDs can round to the same number, and a save can change the list they are in, so a number keeps its place only among items that
+ * are alike and as many as the file has. Anywhere else it gets digits only when one number of the file fits: a wrong ID looks right, a rounded one doesn't.
+ */
+export const withDigitsOf = <T>(file: unknown, value: T): T => digitsFrom([file], value) as T;
+
+/** `value` with the digits that all of `places`, where the file may have it, agree on. */
+function digitsFrom(places: readonly unknown[], value: unknown): unknown {
+  if (!holdsLong(value)) return value;
   if (Array.isArray(value)) {
-    const own = Array.isArray(file) ? file : [];
-    const next = value.map((item, i) => {
-      if (isRounded(item, own[i])) return own[i];
-      const all = new Set(own.filter(other => isRounded(item, other)));
-      return all.size === 1 ? [...all][0] : withDigitsOf(own[i], item);
-    });
-    return next.some((item, i) => item !== value[i]) ? next as T : value;
+    const lists = places.filter(Array.isArray), own = lists.flat(), alike = Map.groupBy(own, item => textOf(item, true)), next = [...value];
+    for (const [text, at] of Map.groupBy(value.keys(), i => textOf(value[i], true))) {
+      const same = alike.get(text) ?? [], kept = lists.length === 1 && same.length === at.length ? same.map((item, n) => digitsFrom([item], value[at[n]!])) : [];
+      const inOrder = kept.length > 0 && kept.every((item, n) => textOf(item) === textOf(same[n]));
+      at.forEach((i, n) => { next[i] = inOrder ? kept[n] : digitsFrom(same.length ? same : own, value[i]); });
+    }
+    return next.some((item, i) => item !== value[i]) ? next : value;
   }
-  if (value !== null && typeof value === 'object' && !(value instanceof Date)) {
-    const own = file !== null && typeof file === 'object' ? file as Record<string, unknown> : {};
-    const next = Object.entries(value).map(([key, item]) => [key, withDigitsOf(Object.hasOwn(own, key) ? own[key] : undefined, item)] as const);
-    return next.some(([key, item]) => item !== (value as Record<string, unknown>)[key]) ? Object.fromEntries(next) as T : value;
+  if (isFields(value)) {
+    const own = places.filter(isFields), next = Object.entries(value).map(([key, item]) => [key, holdsLong(item) ? digitsFrom(own.flatMap(fields => Object.hasOwn(fields, key) ? [fields[key]] : []), item) : item] as const);
+    return next.some(([key, item]) => item !== value[key]) ? Object.fromEntries(next) : value;
   }
-  return isRounded(value, file) ? file as T : value;
+  const fit = new Set(places.filter(own => isRounded(value, own) || String(own) === String(value)).map(String));
+  const [digits] = fit;
+  return fit.size === 1 && isRounded(value, digits) ? digits : value;
 }
 
+const isFields = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);
+
+/** Whether a number of at least 16 digits is anywhere in `value`. */
+const holdsLong = (value: unknown): boolean => typeof value === 'number' ? Math.abs(value) >= 1e15 : typeof value === 'string' ? LONG.test(value)
+  : Array.isArray(value) ? value.some(holdsLong) : isFields(value) && Object.values(value).some(holdsLong);
+
+/** `value` as text, in one order of its fields and with every long number as its digits, or `rounded`. */
+const textOf = (value: unknown, rounded = false): string => JSON.stringify(value, (_key, item: unknown) => typeof item === 'number' ? String(item)
+  : typeof item === 'string' && LONG.test(item) ? rounded ? String(Number(item)) : item
+  : isFields(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : 1)) : item) ?? '';
+
+const LONG = /^-?\d{16,}$/;
+
 /** Whether `value` is what JavaScript makes of the long number `exact`, or that number itself read from an older row. */
-const isRounded = (value: unknown, exact: unknown): boolean => typeof exact === 'string' && /^-?\d{16,}$/.test(exact)
+const isRounded = (value: unknown, exact: unknown): boolean => typeof exact === 'string' && LONG.test(exact)
   && (typeof value === 'number' ? value === Number(exact) : value !== exact && value === String(Number(exact)));

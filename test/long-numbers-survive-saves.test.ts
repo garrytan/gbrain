@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { performSync } from '../src/commands/sync.ts';
 import { parseDataFrontmatter } from '../src/core/data-frontmatter.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { readJson } from '../src/core/exact-json.ts';
+import { readJson, withDigitsOf } from '../src/core/exact-json.ts';
 import { operations } from '../src/core/operations.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -49,6 +49,27 @@ test("a file's right digits replace rounded ones, and nothing else", () => {
   expect(written(file(`threads:\n  - ${POST}\n  - ${near}`), `threads:\n  - 1\n  - 2\n  - ${rounded}`)).toBe(file(`threads:\n  - 1\n  - 2\n  - ${rounded}`));
   // Another number, a removed one, and right digits over a rounded file are what the write says.
   for (const [own, page] of [[POST, `post_id: '${near}'`], [POST, 'post_id: 5'], [POST, 'title: A'], [rounded, `post_id: '${POST}'`], ['5', `post_id: ${rounded}`]] as const) expect(written(file(`post_id: ${own}`), page)).toBe(file(page));
+});
+
+test('when two numbers of the file fit, a changed list keeps the rounded one', () => {
+  const A = POST, B = '1234567890123456788', R = Number(POST), C = '2234567890123456789';
+  const both = { posts: [{ id: A, text: 'a', likes: 1 }, { id: B, text: 'b', likes: 2 }] };
+  const post = (id: unknown, text: string, likes: number) => ({ likes, text, id });
+  for (const [name, file, page, saved] of [
+    ['one of two removed', { ids: [A, B] }, { ids: [R] }, { ids: [R] }],
+    ['one of three removed', { ids: [A, B, C] }, { ids: [R, Number(C)] }, { ids: [R, C] }],
+    ['one added in front of two', { ids: [A, B] }, { ids: [42, R, R] }, { ids: [42, A, B] }],
+    ['one added behind two', { ids: [A, B] }, { ids: [R, R, 42] }, { ids: [A, B, 42] }],
+    ['the whole second number moved in front', { ids: [A, B] }, { ids: [B, R] }, { ids: [B, R] }],
+    ['a number of the file that ends in zeros is one that fits', { ids: [String(R), A] }, { ids: [R] }, { ids: [R] }],
+    ['the same number twice in the file', { ids: [A, A] }, { ids: [R] }, { ids: [A] }],
+    ['two posts in another order with new likes', both, { posts: [post(R, 'b', 9), post(R, 'a', 8)] }, { posts: [post(R, 'b', 9), post(R, 'a', 8)] }],
+    ['two posts in another order', both, { posts: [post(R, 'b', 2), post(R, 'a', 1)] }, { posts: [post(B, 'b', 2), post(A, 'a', 1)] }],
+    ['one of two posts removed', both, { posts: [post(R, 'b', 2)] }, { posts: [post(B, 'b', 2)] }],
+    ['a changed post whose number nobody shares', { posts: [{ id: A, likes: 1 }, { id: C, likes: 2 }] }, { posts: [{ id: 7 }, { id: R, likes: 5 }, { id: Number(C), likes: 6 }] }, { posts: [{ id: 7 }, { id: A, likes: 5 }, { id: C, likes: 6 }] }],
+    ['lists in two changed posts', { posts: [{ n: 1, replies: [A] }, { n: 2, replies: [B] }] }, { posts: [{ n: 3, replies: [R] }] }, { posts: [{ n: 3, replies: [R] }] }],
+    ['another number in the same field', { post_id: A }, { post_id: 5 }, { post_id: 5 }],
+  ] as const) expect(withDigitsOf(file, page) as unknown, name).toEqual(saved);
 });
 
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args], { encoding: 'utf8' }).trim();
@@ -134,6 +155,19 @@ for (const backend of testBackends()) {
       await sync({ full: true });
       for (const name of ['one', 'two', 'three']) expect(inFile(name)).toMatchObject({ post_id: POST, threads: [THREAD], likes: 42 });
       expect(readFileSync(join(checkout, 'posts/two.md'), 'utf8')).toContain('One more line.\n\nOne more line.');
+    });
+
+    test('a save that takes one of two alike numbers out of a list never writes the number that went', async () => {
+      const near = '1234567890123456788', path = join(checkout, 'posts/two.md');
+      const { content } = await call('get_page', { slug: 'posts/two', include_content: true });
+      await call('put_page', { slug: 'posts/two', content: content.replace(/threads:\n(?:\s+- .*\n)+/, `threads:\n  - '${POST}'\n  - '${near}'\n`), force: true });
+      expect(inFile('two').threads).toEqual([POST, near]);
+      await store(`{"threads": [${Number(POST)}, ${Number(near)}]}`, 'posts/two');
+      const page = await call('get_page', { slug: 'posts/two', include_content: true });
+      const list = /threads:\n((?:\s+- .*\n)+)/.exec(page.content)![1]!;
+      await call('put_page', { slug: 'posts/two', content: page.content.replace(list, list.split(/(?<=\n)/).slice(1).join('')), expected_revision: page.revision });
+      expect((inFile('two').threads as unknown[]).map(String)).toEqual([String(Number(POST))]);
+      expect(readFileSync(path, 'utf8')).toContain(`post_id: ${POST}`);
     });
 
     test('a changed file and an earlier version keep every digit', async () => {
