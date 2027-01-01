@@ -803,7 +803,9 @@ CREATE TABLE IF NOT EXISTS mcp_request_log (
   -- v369: where an HTTP call came from and what the client calls itself. Personal data: only the owner's admin reads it.
   client_address      TEXT,
   client_address_kind TEXT,
-  client_app          TEXT
+  client_app          TEXT,
+  -- v370: access_tokens.id of the key, since two keys can have one name. NULL for a registered client.
+  token_id            TEXT
 );
 
 -- ============================================================

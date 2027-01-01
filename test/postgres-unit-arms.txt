@@ -973,6 +973,7 @@ test/mentions-managed.test.ts
 test/migrate-after-backup-restore.serial.test.ts
 test/migration-0-53-host-move-7900.test.ts
 test/migration-0-53-own-lease.test.ts
+test/migration-column-short-waits.test.ts
 test/migration-linked-origin-index.test.ts
 test/migration-managed-read-indexes.test.ts
 test/migration-persistence-foreground-committed-index.test.ts
@@ -1336,6 +1337,7 @@ test/refresh-own-commits-replan-8828.test.ts
 test/refresh-retry-hint-gst1582.test.ts
 test/refresh-write-barrier.test.ts
 test/refuse-lowering-10859.test.ts
+test/refused-calls-are-no-use.test.ts
 test/reindex-multimodal-id-order.test.ts
 test/relationship-closure-readers.test.ts
 test/relink-late-miss-keeps-link-14961.test.ts

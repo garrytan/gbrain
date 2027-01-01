@@ -45,7 +45,7 @@ import { spawn, spawnSync } from '../core/spawn.ts';
 import { broughtByGoogle, configThere, googleSettings, lacksHere, linkedGoogle, refusedHere } from '../core/rust-next/google-settings.ts';
 import { returnChatRecords, takeChatRecords } from '../core/rust-next/chat-records.ts';
 import { isRustNext } from '../core/rust-next/kind.ts';
-import { givenSettings, readSetting, SEARCH_SETTINGS, withSettings } from '../core/rust-next/search-settings.ts';
+import { givenSettings, readSetting, REQUEST_LOG_DAYS, SEARCH_SETTINGS, withSettings } from '../core/rust-next/search-settings.ts';
 import { BringOver } from './engine-bring-over.ts';
 import { isSame, linesOf, reason, report } from './engine-copy.ts';
 import { reconcileLine, reconcileSources } from './sources-git-reconcile.ts';
@@ -235,11 +235,14 @@ async function settingsIn(engine: BrainEngine): Promise<Record<string, string>> 
   for (const key of SEARCH_SETTINGS) said.set(key, await engine.getConfig(key));
   return searchSettingsOf(key => said.get(key));
 }
-/** Those that were changed on the Rust engine: what each was before, and is now. */
+/**
+ * Those that were changed on the Rust engine: what each was before, and is now. How long the request log is kept never counts as taken out there: an earlier
+ * move didn't bring it along, and without it the old brain deletes calls that its owner wanted to keep.
+ */
 async function changedSettings(engine: BrainEngine, file: Moved): Promise<Array<{ key: string; was?: string; now?: string }>> {
   const given = givenSettings(file), before: Record<string, unknown> = { ...file.moved_from?.settings, ...await settingsIn(engine) };
   const text = (value: unknown) => value === undefined ? undefined : String(value);
-  return SEARCH_SETTINGS.map(key => ({ key, was: text(before[key]), now: text(given[key]) })).filter(({ key, was, now }) => now !== was && (now !== undefined || !('problem' in readSetting(key, was!))));
+  return SEARCH_SETTINGS.map(key => ({ key, was: text(before[key]), now: text(given[key]) })).filter(({ key, was, now }) => now !== was && (now !== undefined || (key !== REQUEST_LOG_DAYS && !('problem' in readSetting(key, was!)))));
 }
 /** They go into the old brain's table, and config.json says again what it said before. */
 async function returnSettings(engine: BrainEngine, file: Moved): Promise<void> {
