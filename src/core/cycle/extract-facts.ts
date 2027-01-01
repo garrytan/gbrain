@@ -104,6 +104,7 @@ import { heldMoveIncomplete, moveHeldFacts } from '../facts/held-fact-move.ts';
 import { pendingLegacyRows } from '../facts/pending-legacy-rows.ts';
 import { carryRestatements } from '../facts/derivation-inputs.ts';
 import { waitingFactPages } from '../trust/deleted-lines.ts';
+import { placeReturnedReadings } from '../facts/figure-series.ts';
 import { listReusedSlugPages } from '../engine-sql/old-slug-facts.ts';
 import { classifyRunStop, upsertExtractRollup } from '../extract/rollup-writer.ts';
 import { factsFenceView } from '../facts-fence.ts';
@@ -263,6 +264,7 @@ async function insertReconciledFacts<F extends ReconcileRow>(
   const inserted = allowed.length === 0 ? { inserted: 0, ids: [] as number[] }
     : await tx.insertFacts(allowed.map(f => ({ ...f, superseded_by_row: undefined })), { source_id: sourceId }); // gbrain-allow-direct-insert: extract_facts cycle phase reconciles fence → DB
   await stampClaimOrigins(tx, inserted.ids, allowed, () => derivation.trust);
+  await placeReturnedReadings(tx, sourceId, slug, inserted.ids);
   for (const [i, id] of inserted.ids.entries()) {
     await recordTaintEdges(tx, { table: 'facts', id, sourceId }, derivation.inputs);
     if (inserted.ids.length === allowed.length && await recordFlaggedRow(tx, flags[i], { table: 'facts', id, sourceId }) !== null) tally.flagged++;

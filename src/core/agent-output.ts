@@ -635,6 +635,13 @@ function trustRaiseRefusalMessage(error: unknown): string | null {
   return `The trust-tier guard refused a write${table ? ` on ${table}` : ''}: raising a tier needs the owner's confirmation. Nothing was committed.`;
 }
 
+/** What the triggers of a closed brain say (brain-copy/closed.ts), which take no save at all. */
+export function brainMovedMessage(error: unknown): string | null {
+  if (error instanceof OperationError || !error || typeof error !== 'object') return null;
+  const { code, message } = error as { code?: unknown; message?: unknown };
+  return code === 'P0001' && typeof message === 'string' && message.startsWith('brain_moved: ') ? message.slice('brain_moved: '.length) : null;
+}
+
 const ROWS: Row[] = [
   {
     match: e => e instanceof OperationError,
@@ -670,6 +677,10 @@ const ROWS: Row[] = [
     match: isReadOnlyTransactionError,
     map: (e: Error) => ({ error: 'connection_inherited_read_only', code: 'connection_inherited_read_only', message: e.message,
       fix: registryTemplateFix('connection_inherited_read_only', {}) }),
+  },
+  {
+    match: e => brainMovedMessage(e) !== null,
+    map: (e: unknown) => ({ error: 'brain_moved', code: 'brain_moved', message: brainMovedMessage(e)!, suggestion: codeEntry('brain_moved')?.suggestion, not_admitted: true }),
   },
   {
     match: e => trustRaiseRefusalMessage(e) !== null,

@@ -1,4 +1,4 @@
-//! A page that is saved again without its facts or takes table keeps the table: the file is the record here, so without it the rows would be gone.
+//! A page that is saved again without its facts, takes or links table keeps the table: the file is the record here, so without it the rows would be gone.
 //! Today's GBrain keeps them too. Only a table without rows takes them all away, and one without a row takes that one. The same goes for the dated
 //! entries of its timeline.
 
@@ -6,7 +6,7 @@ use crate::commands::notice;
 use crate::facts::{as_the_store, end_of_line, timeline};
 use crate::page::{body, mark};
 use crate::{Result, refuse};
-use gbrain_pages::tables::{self, FACTS, Kind, TAKES, Table};
+use gbrain_pages::tables::{self, FACTS, Kind, LINKS, TAKES, Table};
 use gbrain_pages::entries;
 use gbrain_pages::text::{halves, is_dated, lines, timeline_heading, trim, without_code};
 use serde_json::Value;
@@ -19,7 +19,7 @@ pub fn with_tables_of(old: &str, new: &str, owns: bool) -> Result<(String, Vec<V
     let by_text = "save the page with the table and without their rows";
     let forget = format!("use forget, or {by_text}");
     let how = if owns { &*forget } else { "use forget" };
-    for (kind, name, how) in [(&FACTS, "facts", how), (&TAKES, "takes", by_text)] {
+    for (kind, name, how) in [(&FACTS, "facts", how), (&TAKES, "takes", by_text), (&LINKS, "links", by_text)] {
         if let Some(kept) = with_table(&old, &new, kind, name)? {
             new = kept;
             said.push(notice(
@@ -195,10 +195,7 @@ pub fn with_timeline_of(old: &str, new: &str) -> Result<Option<String>> {
         "Send the page with its timeline as get_page gave it. A heading \"## Timeline\" with nothing below it takes the entries away.",
     );
     // A table among the entries is kept by itself. One that can't be read would spoil the new one.
-    for (kind, name) in [(&FACTS, "facts"), (&TAKES, "takes"), (&tables::LINKS, "links")] {
-        if name == "links" && !new.contains(&kind.begin()) {
-            continue;
-        }
+    for (kind, name) in [(&FACTS, "facts"), (&TAKES, "takes"), (&LINKS, "links")] {
         let Ok(tables) = read(&kept, kind) else {
             if new.contains(&kind.begin()) {
                 return no_place();
@@ -273,7 +270,8 @@ fn placed(had: &str, all: &[Table], new: &str, kind: &Kind, name: &str) -> Optio
         .filter(|e| !e.is_empty())
         .and_then(|e| now.trim_end().strip_suffix(e))
         .filter(|a| a.is_empty() || a.ends_with('\n'))
-        .map(str::len);
+        // Above the timeline if it was.
+        .map(|a| if first.start < timeline(had) { a.len().min(timeline(new) - from) } else { a.len() });
     let places = [
         (below(above).filter(|_| !above.trim().is_empty()), &bare),
         (under, &bare),
@@ -287,7 +285,7 @@ fn placed(had: &str, all: &[Table], new: &str, kind: &Kind, name: &str) -> Optio
         let all = read(text, kind).ok()?;
         Some(said(text, &all).0.into_iter().map(str::to_owned).collect())
     };
-    let others = [&FACTS, &TAKES, &tables::LINKS].map(|k| (k, k.begin() == kind.begin()));
+    let others = [&FACTS, &TAKES, &LINKS].map(|k| (k, k.begin() == kind.begin()));
     places
         .into_iter()
         .filter_map(|(at, text)| Some((at?, text)))

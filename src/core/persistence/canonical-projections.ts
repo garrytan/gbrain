@@ -38,8 +38,9 @@ import { projectFactFenceGeneration, type FactPreimage } from '../generations/ad
 import { goneAutomaticFacts } from '../facts/filed-facts.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST } from '../facts/gone-page-facts.ts';
 import { currentWriteTrust, openedFactRowSql } from './context.ts';
+import { placeReturnedReadings } from '../facts/figure-series.ts';
 import { movePromotedTakes, unlistedPromotedTakes, type PromotedTake } from '../engine-sql/promoted-takes.ts';
-import { factsFenceHeld, fenceRowKeys, moveKeptRows, pageFenceRowKeys } from '../generations/fence-evidence.ts';
+import { factsFenceHeld, fenceRefKey, fenceRowKeys, moveKeptRows, pageFenceRowKeys } from '../generations/fence-evidence.ts';
 import { projectTakeFenceGeneration } from '../generations/adapters/take-rows.ts';
 import { lastReadableLinksFence, linksFenceProjectionRows, projectLinksFence } from '../links-fence-projection.ts';
 import { readPageLinksFence } from '../links-fence.ts';
@@ -981,6 +982,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       if (guard.rows.length) await step('facts', async () => {
         const { ids } = await tx.insertFacts(guard.rows, { source_id: sourceId }); // gbrain-allow-direct-insert: canonical fence projection shares the journal publication transaction
         await stampClaimOrigins(tx, ids, guard.rows, async () => await currentWriteTrust(tx) ?? { tier: 'unknown', origin: null });
+        if (priorFenceKeys?.size) await placeReturnedReadings(tx, sourceId, slug, ids, { rows: guard.rows.filter(row => priorFenceKeys.has(fenceRefKey(row))).map(row => row.row_num), at: new Date(prior!.page.updated_at) });
       });
       const contested = await step('fact_trust', () => guard.finish(tx));
       // W1 #6783 §12 (b): a fence row's field rewrite can lower a more trusted fact (the tier trigger); what was derived from it follows.

@@ -65,9 +65,8 @@ export class BringOver {
   private have: Hashes | null = null;
   /** The owner was told what this copy leaves out. What comes in of such kinds from then on is no reason to stop. */
   private isTold = false;
-  private began?: string;
 
-  constructor(private engine: BrainEngine, private bin: string, private dir: string, private leaveOut: readonly string[], private different: Rule | undefined, private say: (line: string) => void, private limitedAsPrivate = false) {
+  constructor(private engine: BrainEngine, private bin: string, private dir: string, private leaveOut: readonly string[], private different: Rule | undefined, private say: (line: string) => void, private limitedAsPrivate = false, private began?: string) {
     const before = readKept(dir);
     if (before) ({ kept: this.kept, have: this.have } = before);
   }

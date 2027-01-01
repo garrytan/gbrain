@@ -373,7 +373,7 @@ impl Ask<'_> {
         if !notices.is_empty() && old.map_or(Ok(false), |o| self.opens(&source, o, new))? {
             return refuse(
                 "visibility_not_applied",
-                "The page is private, and it has a facts or takes table that the new text leaves out. Everybody could read those rows, and they would be in Git. Nothing was saved.",
+                "The page is private, and it has a facts, takes or links table that the new text leaves out. Everybody could read those rows, and they would be in Git. Nothing was saved.",
                 "Send each table with the rows that everybody may read, or without rows. get_page gives them with include_content: true.",
             );
         }

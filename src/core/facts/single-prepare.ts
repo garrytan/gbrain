@@ -188,6 +188,7 @@ export function factDedupProvenanceSql(alias: string, pageSlug: string | undefin
   return ` AND ${remoteProvenanceFloorSql(alias)} AND ${callerAccessRecord() !== null ? privateEntityFilterForCaller(alias, true) : remoteEntityFloorSql(alias, true)}`;
 }
 
+/** Copies read of a text that states no figure. Of one that does, all are read: which one is repeated depends on when each was told. */
 const EXACT_MATCH_LIMIT = 50;
 
 const FILLER = new Set(['a', 'an', 'the', 'of', 'for', 'to']);
@@ -248,7 +249,7 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       AND ${input.page_slug ? 'source_markdown_slug=$6' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
   )
   SELECT * FROM cand facts WHERE ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate === true)}
-  ORDER BY fact=$4 DESC, id${input.stated ? '' : ` LIMIT ${EXACT_MATCH_LIMIT}`}`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null])))
+  ORDER BY fact=$4 DESC, id${input.stated || input.reading?.claim_value != null ? '' : ` LIMIT ${EXACT_MATCH_LIMIT}`}`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null])))
     .map(row => ({ ...row, id: Number(row.id) }));
   // The fingerprint ignores case and punctuation, so "is -5" matches "is 5" and only the marks tell them apart. A save
   // nobody asked for drops identical text only (#13216).
