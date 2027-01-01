@@ -42,7 +42,7 @@ import { contentDriftSweepLine, runContentDriftSweep, type ContentDriftSweepStat
 import { meterPageBatch, spendGrantKeepingPaid } from './page-embedding-budget.ts';
 import { stopAtWrongWidth, WRONG_WIDTH_STOP } from './ai/embedding-answer-faults.ts';
 import { BudgetExhausted } from './budget/budget-tracker.ts';
-import { isCostCapAbort } from './embed-cost-cap.ts';
+import { stoppedByOwnLimit } from './embed-cost-cap.ts';
 import { acquirePageEmbeddingLease, stillPendingChunks } from './page-embedding-lease.ts';
 import { chunkGenerationFilter, chunkVisibleFilter, currentTextProjectionFilter } from './search/safe-chunks.ts';
 import { embedSegmentedPage, embedSegmentedRows, readSegmentedEmbedPage, type SegmentedEmbedOpts } from './page-body/segmented-embedding.ts';
@@ -491,7 +491,7 @@ export async function embedStaleForSource(
     budgetRefusal = err;
     process.stderr.write(`\n  [embed-stale] error on ${keySourceId}/${slug}: ${err.message}\n`);
   };
-  const deadlinePassed = () => Date.now() >= (opts.deadline ?? Infinity), callerCancelled = () => (Boolean(signal?.aborted) && !isCostCapAbort(signal)) || deadlinePassed();
+  const deadlinePassed = () => Date.now() >= (opts.deadline ?? Infinity), callerCancelled = () => (Boolean(signal?.aborted) && !stoppedByOwnLimit(signal)) || deadlinePassed();
   const cancelled = () => !!signal?.aborted || deadlinePassed(), stopped = () => refused !== undefined || budgetRefusal !== undefined || cancelled();
   if (stopped()) return { ...result, aborted: true };
   await opts.assertOwned?.();

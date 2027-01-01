@@ -267,8 +267,8 @@ describe('a page longer than one run', () => {
     expect(answered).toBe(passages + 1);
   });
 
-  onEach('keeps them too in the upkeep of a quiet server, in autopilot and in a catch-up job, whose time ends inside the page', async engine => {
-    await seed(engine, 'chats/long', 1_600, { frontmatter: MARK });
+  onEach('keeps them too in the upkeep of a quiet server, in autopilot and in every embed job, whose time ends inside the page', async engine => {
+    await seed(engine, 'chats/long', 2_400, { frontmatter: MARK });
     await releaseWaitingEmbeddings(engine);
     await engine.setConfig('version', String(LATEST_VERSION));
     const dims = (await readContentChunksEmbeddingDim(engine)).dims!;
@@ -307,8 +307,16 @@ describe('a page longer than one run', () => {
         await kept(() => makeAutopilotGlobalMaintenanceHandler(engine)(night.context));
         night.done();
         const catchUp = job('embed-catch-up', {}, 6_000);
-        await kept(() => expect(makeEmbedCatchUpHandler(engine)(catchUp.context)).rejects.toThrow(/time limit: [1-9]\d* passage\(s\) were embedded and saved/));
+        const outOfTime = (run: Promise<unknown>) => run.then(() => 'completed', (error: Error) => error.message);
+        const TIME_LIMIT = /time limit: [1-9]\d* passage\(s\) were embedded and saved/;
+        await kept(async () => expect(await outOfTime(makeEmbedCatchUpHandler(engine)(catchUp.context))).toMatch(TIME_LIMIT));
         catchUp.done();
+        const background = job('embed', { stale: true, catchUp: true }, 6_000);
+        await kept(async () => expect(await outOfTime(makeEmbedHandler(engine)(background.context))).toMatch(TIME_LIMIT));
+        background.done();
+        const backfill = job('embed-backfill', { sourceId: 'default', batchSize: 5_000 }, 15_000);
+        await kept(async () => expect(await outOfTime(makeEmbedBackfillHandler(engine)(backfill.context))).toMatch(TIME_LIMIT));
+        backfill.done();
       });
     } finally {
       for (const key of [MAINTENANCE_LAST_RUN_KEY, 'maintenance.embed_spend', 'autopilot.last_global_at', GLOBAL_MAINTENANCE_PROGRESS_KEY]) await engine.unsetConfig(key);

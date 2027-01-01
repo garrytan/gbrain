@@ -46,6 +46,10 @@ export const embedJobTimeLimit = (deadlineAtMs: number | null | undefined, signa
   return embedRunTimeLimit(left - Math.min(60_000, left / 10), signal);
 };
 
+/** Such a job isn't done: it fails, so nothing counts it as finished, and the next run goes on. */
+export const embedJobTimeLimitError = (job: string, embedded: number): Error =>
+  new Error(`${job} stopped at its time limit: ${embedded} passage(s) were embedded and saved, and the next embed run goes on with the rest.`);
+
 export interface EmbedCostCap {
   readonly signal: AbortSignal;
   /** The cap's refusal once the run reached it; null while under it. */
