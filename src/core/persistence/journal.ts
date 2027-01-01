@@ -743,7 +743,9 @@ async function assertWorktreeNotRefreshing(tx: BrainEngine, input: WriteAdmissio
   if (barrier && input.worktreeId && await deferralRoom(tx, input.worktreeId)) return refresh.id;
   // GST-1582: the retry hint comes from the refresh's own state (its phase, how long it has run, how long this worktree's
   // refreshes typically take), never a fixed second that sends the caller back into the same refresh.
-  const hint = await refreshRetryHint(tx, refresh);
+  // GBRA-2454: saves are held until the merge is recorded; only an older gbrain's refresh still holds them while `syncing`.
+  const toTheEnd = refresh.state === 'syncing';
+  const hint = await refreshRetryHint(tx, refresh, toTheEnd ? 'completed' : 'released');
   // GST-2353: the retry names the id this write was refused under (minted when the caller sent none), so it can be reused.
   const retryWith = input.requestId ? `Retry with request_id ${input.requestId}` : 'Retry the same call';
   const error = catalogueError('worktree_refreshing',
@@ -754,7 +756,7 @@ async function assertWorktreeNotRefreshing(tx: BrainEngine, input: WriteAdmissio
   if (input.requestId) error.requestId = input.requestId;
   // GST-1387: nothing was recorded, so the same call is retried after the delay (actor provider renders next: wait).
   error.fix = { argv: ['gbrain', 'sources', 'writer', 'status', '--source', input.sourceId, '--json'], consent: [], actor: 'provider', requires_exclusive: false,
-    why: `A refresh of source ${input.sourceId}'s checkout holds its writes until it finishes syncing; this write was not recorded. Repeat the same call${input.requestId ? ` with request_id ${input.requestId}` : ''} after about ${seconds(hint.retryAfterMs)} s (retry_after_ms=${hint.retryAfterMs}); this read-only command shows the refresh's progress.` };
+    why: `A refresh of source ${input.sourceId}'s checkout holds its writes until ${toTheEnd ? 'it finishes syncing' : 'its merge is recorded'}; this write was not recorded. Repeat the same call${input.requestId ? ` with request_id ${input.requestId}` : ''} after about ${seconds(hint.retryAfterMs)} s (retry_after_ms=${hint.retryAfterMs}); this read-only command shows the refresh's progress.` };
   if (input.worktreeId) attachRefreshRefusalContext(error, { worktreeId: input.worktreeId, sourceId: input.sourceId, refreshId: refresh.id, state: refresh.state, outcome: refresh.outcome ?? {}, ownerHostId, requestId: input.requestId, retryAfterMs: hint.retryAfterMs, progress: refreshProgress(hint) });
   throw markNotAdmitted(error);
 }
