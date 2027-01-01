@@ -28,6 +28,7 @@ import {
   type ConnectorCredential,
   type CredentialProviderName,
 } from '../core/connectors/types.ts';
+import { ONEPASSWORD_PROVIDER } from '../core/creds/onepassword.ts';
 import {
   ConnectionProblemError,
   buildProblemDetails,
@@ -322,6 +323,7 @@ export class ConnectionsService {
     if (!filter?.store || filter.store === 'vault') {
       const metas = await this.vault.list(filter?.provider ? { provider: filter.provider } : undefined);
       for (const meta of metas) {
+        if (meta.provider === ONEPASSWORD_PROVIDER) continue; // it has routes of its own (serve-http-onepassword.ts)
         const entry = await this.vault.get(meta.id);
         if (!entry) continue;
         const shadow = detectEnvShadow(entry.provider, this.env);

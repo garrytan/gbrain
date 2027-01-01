@@ -10,6 +10,8 @@ export interface ActiveWorktreeRefresh extends Record<string, unknown> {
   refresh_id: string;
   worktree_id: string;
   state: WorktreeRefreshState;
+  /** Whether saves to its sources wait or are refused; false once only the import is left. */
+  holds_writes: boolean;
   source_ids: string[];
   old_head: string;
   target_head: string;

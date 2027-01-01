@@ -10,6 +10,14 @@
     },
     {
       "handlers": [
+        "<inline>"
+      ],
+      "method": "use",
+      "path": null,
+      "when": []
+    },
+    {
+      "handlers": [
         "cookieParser()",
         "adminSessions.readOwnCookie"
       ],
@@ -328,6 +336,15 @@
       ],
       "method": "get",
       "path": "/admin/api/requests",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/api/requests/addresses",
       "when": []
     },
     {
@@ -773,6 +790,82 @@
       ],
       "method": "post",
       "path": "/admin/api/v1/key-files/:id/remove",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "answer(<inline>, true)"
+      ],
+      "method": "get",
+      "path": "/admin/api/v1/onepassword",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/onepassword/connect",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/onepassword/test",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/onepassword/preview",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/onepassword/sync",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/onepassword/restore",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/onepassword/disconnect",
       "when": []
     },
     {

@@ -533,8 +533,9 @@ commits come in. Four rules keep that checkout able to move:
    `put_page`, `edit_page`, `remember` or `capture`. CLI calls go through
    the [one wrapper](cron-schedule.md#calling-gbrain-unattended).
 2. **Refresh on a schedule.** `gbrain sources refresh <id>` drains queued
-   writes, refuses new ones until it finishes, fast-forwards with
-   `git merge --ff-only` and re-syncs every source on the checkout; run it
+   writes, refuses new ones until it has fast-forwarded with
+   `git merge --ff-only`, then re-syncs every source on the checkout while
+   writes go through; run it
    from cron on the owner host
    ([cron line](../../skills/cron-scheduler/SKILL.md#managed-brain)).
    `refresh_diverged` means something committed outside gbrain:

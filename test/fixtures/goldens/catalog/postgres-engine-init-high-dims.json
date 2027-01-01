@@ -3602,7 +3602,10 @@
           "6 status text/text NOT NULL DEFAULT 'success'::text",
           "7 params jsonb/jsonb NULL",
           "8 error_message text/text NULL",
-          "9 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+          "9 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "10 client_address text/text NULL",
+          "11 client_address_kind text/text NULL",
+          "12 client_app text/text NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },

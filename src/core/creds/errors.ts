@@ -65,6 +65,17 @@ export type CredentialErrorCode =
   | 'vault_tracked_by_git'
   | 'vault_key_unavailable'
   | 'vault_recovery_unconfirmed'
+  // 1Password sync (creds/onepassword.ts)
+  | 'onepassword_not_connected'
+  | 'onepassword_token_invalid'
+  | 'onepassword_rate_limited'
+  | 'onepassword_unreachable'
+  | 'onepassword_vault_choice'
+  | 'onepassword_vault_other'
+  | 'onepassword_vault_missing'
+  | 'onepassword_vault_empty'
+  | 'onepassword_busy'
+  | 'onepassword_cannot_restore'
   // API usage
   | 'api_not_enabled'
   | 'rate_limited'
@@ -80,6 +91,8 @@ export type CredentialErrorCode =
 
 const DOC_BASE = 'https://github.com/garrytan/gbrain/blob/master/docs/guides/google-connect.md';
 const CREDS_DOC_BASE = 'https://github.com/garrytan/gbrain/blob/master/docs/guides/credential-vault.md';
+
+const ONEPASSWORD_DOC_BASE = 'https://github.com/garrytan/gbrain/blob/master/docs/guides/onepassword-sync.md';
 
 function credsCli(...args: string[]): string {
   return ['gbrain', 'creds', ...args].join(' ');
@@ -375,6 +388,66 @@ const CATALOG: Record<CredentialErrorCode, CatalogEntry> = {
     cause: 'Without a saved recovery key, a lost machine key would make every saved key unreadable for good.',
     fix: 'Run `gbrain custody init --recovery-out <file>`, save that key in two places away from this computer, then run `gbrain custody recovery confirm`. That encrypts the saved keys too.',
     doc_url: `${CREDS_DOC_BASE}#vault_recovery_unconfirmed`,
+  },
+  onepassword_not_connected: {
+    problem: '1Password isn\'t connected%s.',
+    cause: 'GBrain has no 1Password service account token saved.',
+    fix: `Make a service account in 1Password that may read one vault, then give its token to ${credsCli('1password', 'connect', '--stdin')}.`,
+    doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_not_connected`,
+  },
+  onepassword_token_invalid: {
+    problem: '1Password doesn\'t accept the service account token%s. No key was changed or removed.',
+    cause: 'The token is incomplete, was replaced, or its service account was deleted in 1Password.',
+    fix: 'Copy the whole token, or make a new service account for the same vault, and connect again with it. Everything that is synced stays as it is.',
+    doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_token_invalid`,
+  },
+  onepassword_rate_limited: {
+    problem: '1Password says that there were too many requests%s. No key was changed or removed.',
+    cause: '1Password limits what a service account may read in an hour and an account in a day. Other programs with the same account count too.',
+    fix: 'Nothing to do: GBrain tries again by itself, later each time. Try "sync" again in an hour if you don\'t want to wait.',
+    doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_rate_limited`,
+  },
+  onepassword_unreachable: {
+    problem: '1Password can\'t be reached right now%s. No key was changed or removed.',
+    cause: 'The network or 1Password didn\'t answer, or answered with something GBrain doesn\'t know.',
+    fix: 'Nothing to do: GBrain tries again by itself. If it stays like this, check this computer\'s internet connection and https://status.1password.com.',
+    doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_unreachable`,
+  },
+  onepassword_vault_choice: {
+    problem: 'Choose the one vault GBrain reads%s. Nothing was saved.',
+    cause: 'The service account opens several vaults, or none with that name.',
+    fix: 'Connect again and name the vault: --vault <name or ID>.',
+    doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_vault_choice`,
+  },
+  onepassword_vault_other: {
+    problem: 'GBrain is connected to another 1Password vault%s. Nothing was changed.',
+    cause: 'Keys come from one vault. Changing it silently would mix up which vault a key comes from.',
+    fix: 'To change the vault, disconnect first, which keeps every key, then connect again. To only replace the token, use one that opens the connected vault.',
+    doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_vault_other`,
+  },
+  onepassword_vault_missing: {
+    problem: 'The service account can\'t open the 1Password vault%s. No key was changed or removed.',
+    cause: 'The vault was deleted, or the service account lost its access. Neither counts as "the keys are gone".',
+    fix: 'Make a new service account that opens that vault, and connect again with its token. Its access can\'t be changed later, and 1Password\'s built-in vaults (Personal, Private, Employee, the default Shared one) are closed to all of them.',
+    doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_vault_missing`,
+  },
+  onepassword_vault_empty: {
+    problem: 'The 1Password vault came back empty, although keys were synced from it%s. No key was changed or removed.',
+    cause: 'An empty answer can also mean that the service account lost its access, so GBrain doesn\'t take it as "everything was deleted".',
+    fix: `If you did empty the vault, say so: ${credsCli('1password', 'sync', '--vault-is-empty')}. GBrain then stops using those keys and keeps them for 30 days.`,
+    doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_vault_empty`,
+  },
+  onepassword_busy: {
+    problem: 'Another sync with 1Password is running%s. This one did nothing.',
+    cause: 'Two at once could undo each other, and the running one didn\'t finish within half a minute.',
+    fix: `Try again in a minute, or look at ${credsCli('1password', 'status')}.`,
+    doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_busy`,
+  },
+  onepassword_cannot_restore: {
+    problem: 'That key can\'t be brought back%s. Nothing was changed.',
+    cause: 'GBrain keeps a copy for 30 days after its item was deleted or lost its tag, and never puts it over a key that is in use.',
+    fix: `${credsCli('1password', 'status')} lists what can be brought back. If another key has the name now, remove that one first.`,
+    doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_cannot_restore`,
   },
   creds_internal: {
     problem: 'Unexpected credential vault error%s.',
