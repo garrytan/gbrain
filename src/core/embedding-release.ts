@@ -49,10 +49,9 @@ import { PAGE_HOLD_MARKER_SQL } from './engine-sql/page-embedding-budget.ts';
 import { AMOUNT_HOLD_REASONS, OLD_SIZE_MARK_HOLD, OPEN_DAY_HOLD_REASON, RELEASABLE_HOLD_REASONS, RELEASED_REASON } from './page-embedding-budget.ts';
 import { pageBodyBytesSql } from './page-size-policy.ts';
 import { embeddingWriteTarget } from './page-state/projections.ts';
-import { maintenanceAttribution, type WriteAttribution } from './persistence/attribution.ts';
-import { setMemberAttribution, withCoordinatedWrite, withTrustKeep, withWriteAttribution } from './persistence/context.ts';
+import { maintenanceAttribution } from './persistence/attribution.ts';
+import { withCoordinatedWrite, withStoredAttribution, withTrustKeep, withWriteAttribution } from './persistence/context.ts';
 import { readManagedMode } from './persistence/managed-mode.ts';
-import { SYNC_IMPORT_PROVENANCE_OP } from './persistence/sync-holds.ts';
 import { CONTENT_FLAG_KEY } from './quarantine.ts';
 import { quoteIdentifier } from './search/embedding-column.ts';
 import { readServesPolicy } from './search/private-visibility.ts';
@@ -135,92 +134,36 @@ async function readOpened(tx: BrainEngine, column: string): Promise<number> {
 }
 
 /**
- * Takes the outdated size mark off these pages and keeps them searchable: a sealed page with chunks is sealed again,
- * because its text is the same. One with no chunks stays unsealed, so the chunkless-page safety net chunks it. Returns
- * the ids it changed; a page that changed since it was listed keeps its mark.
- *
- * What proves that the page and its file agree moves to the new revision: sync's record of the import, or, while sync has
- * none (a saved file Git doesn't hold yet), the request that wrote the page and its Git effect. Without it a later edit of
- * the file reads as an edit on both sides. The page's fact extraction and mention links, queued or already done, move along
- * too, because a job for the old revision ends as superseded. A page whose file is still being published, whose facts or
- * links are being queued right now, whose facts a model is reading, or for which an accepted write waits, keeps its mark
- * until the next run: that work names the old revision and would be refused.
+ * Takes the outdated size mark off these pages and keeps them searchable. The page says what it said before, so its
+ * revision, that revision's writer and its seal stay: whatever names the revision (sync's proof that page and file agree, a
+ * proposal or an accepted write that waits, queued or running fact work, an acknowledged warning) still holds. A page with
+ * no chunks stays unsealed, so the chunkless-page safety net chunks it. Returns the ids it changed; a page that changed
+ * since it was listed keeps its mark.
  */
 export async function clearOutdatedSizeMarks(tx: BrainEngine, pages: ReadonlyArray<{ id: number; source_id: string; slug: string }>, block: number): Promise<number[]> {
   if (!pages.length) return [];
   const managed = await readManagedMode(tx, { refusal: { subject: 'embedding release' } });
   const attribution = await maintenanceAttribution(tx);
-  const { readRevisionAttestations } = await import('./persistence/sync-pass.ts');
-  const write = () => withTrustKeep(tx, ['pages'], async () => {
+  const write = () => withTrustKeep(tx, ['pages'], () => withStoredAttribution(tx, async () => {
     await tx.lockPageKeys(pages.map(page => ({ sourceId: page.source_id, slug: page.slug })));
-    const ids = pages.map(page => page.id);
-    const own = `e.request_id = p.revision_write_request_id AND e.revision = p.knowledge_revision AND e.kind IN ('facts-backstop', 'links') AND e.state <> 'committed'`;
-    // Page keys first, then the effect rows, as the effect worker locks them. A row it is claiming right now is skipped, and its page is busy.
-    const locked = await tx.executeRaw<{ id: string }>(`SELECT e.id::text AS id FROM persistence_effects e JOIN pages p ON ${own} WHERE p.id = ANY($1::int[]) ORDER BY e.id FOR UPDATE OF e SKIP LOCKED`, [ids]);
-    const listed = await tx.executeRaw<{ id: number; revision: string; sealed: boolean; source_id: string; incarnation: string; request: string | null; source_path: string | null; recorded: boolean; writer_kind: string | null; writer_id: string | null; publishing: boolean; busy: boolean; body_generation: number | null }>(`-- chunk-visibility-ok: asks only whether the page has any chunk, never reads one
-      SELECT p.id::int AS id, p.knowledge_revision::text AS revision, p.source_id, s.incarnation::text AS incarnation, p.revision_write_request_id::text AS request, p.source_path,
-        p.revision_principal_kind AS writer_kind, p.revision_principal_id AS writer_id,
-        EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id = p.revision_write_request_id AND e.kind = 'git' AND e.state IN ('queued', 'running')) AS publishing,
-        EXISTS (SELECT 1 FROM persistence_effects e WHERE ${own} AND (e.state = 'running' OR e.id::text <> ALL($4::text[])))
-          OR EXISTS (SELECT 1 FROM persistence_requests r WHERE r.source_id = p.source_id AND r.slug = p.slug AND (r.state IN ('queued', 'deferred', 'running', 'recovering') OR r.recovery IS NOT NULL))
-          OR EXISTS (SELECT 1 FROM page_extraction_state x WHERE x.page_id = p.id AND x.in_flight_attempt_id IS NOT NULL AND x.in_flight_lease_expires_at > now()) AS busy, p.body_generation,
-        EXISTS (SELECT 1 FROM op_checkpoints o WHERE o.op = $3 AND o.fingerprint = p.source_id || ':' || s.incarnation::text || ':' || p.id::text AND o.completed_keys->0->>'revision' = p.knowledge_revision::text) AS recorded,
+    const before = await tx.executeRaw<{ id: number }>(`-- chunk-visibility-ok: asks only whether the page has any chunk, never reads one
+      SELECT p.id::int AS id, p.knowledge_revision::text AS revision, p.revision_write_request_id::text AS request, p.revision_principal_kind AS kind, p.revision_principal_id AS principal,
         ((p.text_projection_revision = p.knowledge_revision) IS TRUE AND EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id)) AS sealed
-      FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.id = ANY($1::int[]) AND p.deleted_at IS NULL AND ${outdatedSizeMarkSql('p', '$2')}`, [ids, block, SYNC_IMPORT_PROVENANCE_OP, locked.map(row => row.id)]);
-    const idle = listed.filter(row => !row.busy);
-    const attested = new Set<number>();
-    for (const { source_id, incarnation } of new Map(idle.map(row => [row.source_id, row])).values()) {
-      const rows = idle.filter(row => row.source_id === source_id && row.request && !row.recorded && !row.publishing).map(row => ({ pageId: row.id, requestId: row.request, revision: row.revision, sourcePath: row.source_path }));
-      if (rows.length) for (const page of await readRevisionAttestations(tx, source_id, incarnation, rows)) if (page.arm1 || page.attested_hash) attested.add(Number(page.page_id));
-    }
-    const before = idle.filter(row => row.recorded || !row.publishing);
-    const found = before.map(row => row.id), changed = JSON.stringify(before.map(({ id, revision, request }) => ({ id, revision, request })));
-    if (!found.length) return found;
-    const takeOff = (ids: number[]) => tx.executeRaw(`UPDATE pages p SET frontmatter = CASE WHEN p.frontmatter->'${CONTENT_FLAG_KEY}'->>'reason' = 'oversized'
+      FROM pages p WHERE p.id = ANY($1::int[]) AND p.deleted_at IS NULL AND ${outdatedSizeMarkSql('p', '$2')}`, [pages.map(page => page.id), block]);
+    if (!before.length) return [];
+    const ids = before.map(row => row.id), old = JSON.stringify(before);
+    await tx.executeRaw(`UPDATE pages p SET frontmatter = CASE WHEN p.frontmatter->'${CONTENT_FLAG_KEY}'->>'reason' = 'oversized'
         THEN p.frontmatter - '${EMBED_SKIP_KEY}' - '${CONTENT_FLAG_KEY}' ELSE p.frontmatter - '${EMBED_SKIP_KEY}' END,
       content_author = p.content_author, content_author_hash = p.content_author_hash WHERE p.id = ANY($1::int[])`, [ids]);
-    for (const row of before.filter(row => attested.has(row.id))) {
-      await setMemberAttribution(tx, { requestId: row.request, principal: { kind: row.writer_kind ?? '', id: row.writer_id ?? '' } } as WriteAttribution);
-      await takeOff([row.id]);
-      await tx.executeRaw(`UPDATE persistence_effects e SET revision = p.knowledge_revision FROM pages p
-        WHERE p.id = $1 AND e.request_id = $2::uuid AND e.kind = 'git' AND e.revision = $3::uuid AND set_config('gbrain.persistence_protocol','2',true)='2'`, [row.id, row.request, row.revision]);
-    }
-    if (attested.size) await setMemberAttribution(tx, attribution);
-    const rest = found.filter(id => !attested.has(id));
-    if (rest.length) await takeOff(rest);
-    const sealed = before.filter(row => row.sealed).map(row => row.id);
-    if (sealed.length) await tx.executeRaw('UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = ANY($1::int[])', [sealed]);
-    await tx.executeRaw(`UPDATE write_gate_receipts r SET acknowledged_revision = p.knowledge_revision::text
-      FROM jsonb_to_recordset($1::text::jsonb) AS c(id int, revision text) JOIN pages p ON p.id = c.id
-      WHERE r.target_table = 'pages' AND r.target_id = c.id::text AND r.acknowledged_revision = c.revision`, [changed]);
-    await tx.executeRaw(`UPDATE op_checkpoints o SET completed_keys = jsonb_set(o.completed_keys, '{0,revision}', to_jsonb(p.knowledge_revision::text))
-      FROM jsonb_to_recordset($1::text::jsonb) AS c(id int, revision text) JOIN pages p ON p.id = c.id JOIN sources s ON s.id = p.source_id
-      WHERE o.op = $2 AND o.fingerprint = p.source_id || ':' || s.incarnation::text || ':' || p.id::text AND o.completed_keys->0->>'revision' = c.revision`, [changed, SYNC_IMPORT_PROVENANCE_OP]);
-    await carryDerivedWork(tx, before, changed);
-    return found;
-  });
+    // Any change of the frontmatter gives the page a new revision; it gets its own back first, then that revision's writer and seal, which the triggers clear when a revision changes.
+    await tx.executeRaw(`UPDATE pages p SET knowledge_revision = o.revision FROM jsonb_to_recordset($1::text::jsonb) AS o(id int, revision uuid) WHERE p.id = o.id`, [old]);
+    await tx.executeRaw(`UPDATE pages p SET revision_write_request_id = o.request, revision_principal_kind = o.kind, revision_principal_id = o.principal,
+        text_projection_revision = CASE WHEN o.sealed THEN p.knowledge_revision END
+      FROM jsonb_to_recordset($1::text::jsonb) AS o(id int, request uuid, kind text, principal text, sealed boolean) WHERE p.id = o.id`, [old]);
+    return ids;
+  }));
   const sources = [...new Set(pages.map(page => page.source_id))].sort();
   return managed ? withCoordinatedWrite(tx, sources, write, attribution) : withWriteAttribution(tx, attribution, write);
-}
-
-/** What was queued or recorded for the page's old revision holds for the new one: the text is the same. A job a race still misses is queued again from the facts coverage row. */
-async function carryDerivedWork(tx: BrainEngine, before: ReadonlyArray<{ id: number; revision: string; body_generation: number | null }>, changed: string): Promise<void> {
-  await tx.executeRaw(`UPDATE persistence_effects e SET revision = p.knowledge_revision
-    FROM jsonb_to_recordset($1::text::jsonb) AS c(id int, revision uuid, request uuid) JOIN pages p ON p.id = c.id
-    WHERE e.request_id = c.request AND e.revision = c.revision AND e.kind IN ('facts-backstop', 'links') AND e.state <> 'committed' AND set_config('gbrain.persistence_protocol','2',true)='2'`, [changed]);
-  await tx.executeRaw(`UPDATE minion_jobs j SET data = jsonb_set(j.data, '{revision}', to_jsonb(p.knowledge_revision::text))
-    FROM jsonb_to_recordset($1::text::jsonb) AS c(id int, revision text) JOIN pages p ON p.id = c.id
-    WHERE j.name = 'facts-absorb' AND j.status IN ('waiting', 'delayed', 'paused', 'waiting-children', 'active') AND j.data->>'page_id' = c.id::text AND j.data->>'revision' = c.revision`, [changed]);
-  const { advanceCoverageOnFactsFenceRewriteSql } = await import('./engine-sql/derived-coverage.ts');
-  const { isMissingDerivedCoverageSchemaError } = await import('./facts/durable-coverage.ts');
-  const covered = await tx.executeRaw<{ id: number; revision: string }>(`SELECT p.id::int AS id, p.knowledge_revision::text AS revision FROM pages p
-    WHERE p.id = ANY($1::int[]) AND EXISTS (SELECT 1 FROM page_extraction_state s WHERE s.page_id = p.id AND s.pipeline = 'facts_backstop')`, [before.map(row => row.id)]);
-  const prior = new Map(before.map(row => [row.id, row]));
-  for (const { id, revision } of covered) {
-    const { revision: previousRevision, body_generation } = prior.get(id)!, generation = body_generation === null ? null : Number(body_generation);
-    await advanceCoverageOnFactsFenceRewriteSql(tx, { pageId: id, readRevision: revision, bodyGeneration: generation, previousRevision, previousBodyGeneration: generation,
-      inTransaction: true, lockedPage: { id, knowledgeRevision: revision, deletedAt: null } }).catch(error => { if (!isMissingDerivedCoverageSchemaError(error)) throw error; });
-  }
 }
 
 /** The amount the owner set to be asked above; null when he set none, or never wants to be asked. */

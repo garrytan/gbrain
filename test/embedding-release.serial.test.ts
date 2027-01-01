@@ -39,6 +39,7 @@ import { planEmbedBackfill } from '../src/core/embed-consent.ts';
 import { RUN_TIME_ABORT_REASON } from '../src/core/embed-cost-cap.ts';
 import { currentEmbeddingSignature } from '../src/core/embedding.ts';
 import { heldEmbedArgv } from '../src/core/held-embedding.ts';
+import { withWriteAttribution } from '../src/core/persistence/context.ts';
 import { acquireWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { SYNC_IMPORT_PROVENANCE_OP } from '../src/core/persistence/sync-holds.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
@@ -65,6 +66,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { waitFor } from './helpers/wait-for.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
 const MODEL = 'openai:text-embedding-3-large';
 const MARK = { embed_skip: { reason: 'oversized', bytes: 1_500_000 }, content_flag: { reason: 'oversized' } };
@@ -205,6 +207,19 @@ describe('an ordinary stale run embeds what an older gbrain left waiting', () =>
     expect(await releaseWaitingEmbeddings(engine)).toMatchObject({ pages: 0 });
     await engine.executeRaw("UPDATE content_chunks SET embedding = (SELECT array_fill(0.1::real, ARRAY[vector_dims(d.v)])::vector FROM (SELECT array_fill(0.1::real, ARRAY[$1::int])::vector AS v) d) WHERE page_id IN (SELECT page_id FROM page_embedding_budget WHERE state = 'open')", [(await readContentChunksEmbeddingDim(engine)).dims]);
     expect(await releaseWaitingEmbeddings(engine)).toMatchObject({ pages: 1, passages: RELEASE_PORTION_CHUNKS + 1 });
+  });
+
+  onEach('a page that loses its mark keeps its revision, that revision\'s writer and everything else about it', async engine => {
+    for (const slug of ['notes/sealed', 'notes/unattributed', 'notes/chunkless']) await seed(engine, slug, slug === 'notes/chunkless' ? 0 : 2, { frontmatter: MARK });
+    await engine.executeRaw("UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug <> 'notes/chunkless'");
+    await engine.transaction(tx => withWriteAttribution(tx, TEST_WRITE_ATTRIBUTION, () => tx.executeRaw("UPDATE pages SET title = 'Written by someone' WHERE slug = 'notes/sealed'")));
+    await engine.executeRaw("UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = 'notes/sealed'");
+    const rows = async () => (await engine.executeRaw<{ row: Record<string, unknown> }>("SELECT to_jsonb(p) - 'search_vector' AS row FROM pages p ORDER BY slug")).map(({ row: { frontmatter, generation, ...rest } }) => ({ ...rest, marked: 'embed_skip' in (frontmatter as object) }));
+    const before = await rows();
+    expect(before.find(row => (row as Record<string, unknown>).slug === 'notes/sealed')).toMatchObject({ revision_principal_id: TEST_WRITE_ATTRIBUTION.principal.id, marked: true });
+    expect(await releaseWaitingEmbeddings(engine)).toMatchObject({ marks: 3 });
+    // A page without passages is unsealed, so the next run cuts it into passages.
+    expect(await rows()).toEqual(before.map(row => ({ ...row, marked: false, ...((row as Record<string, unknown>).slug === 'notes/chunkless' && { text_projection_revision: null }) })));
   });
 
   onEach('a page nobody could embed for a day no longer blocks the next portion', async engine => {
@@ -805,16 +820,16 @@ describe('a brain that writes files', () => {
             SELECT request_id, 'links', data, source_id, source_incarnation, worktree_id, revision, now() + interval '1 hour' FROM persistence_effects WHERE kind = 'facts-backstop' AND data->>'slug' = 'notes/queued'`);
         });
 
-        // The effect worker is claiming the mention links right now: the page waits for the next run.
+        // The effect worker is claiming the mention links right now: the mark goes without waiting for it.
         if (databaseUrl) await engine.transaction(async tx => {
           await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol', '2', true)");
           await tx.executeRaw("UPDATE persistence_effects SET attempts = attempts WHERE kind = 'links'");
           await stale(engine);
-          expect(await engine.executeRaw("SELECT slug FROM pages WHERE frontmatter ? 'embed_skip'")).toEqual([{ slug: 'notes/queued' }]);
+          expect(await engine.executeRaw("SELECT slug FROM pages WHERE frontmatter ? 'embed_skip'")).toEqual([]);
         });
         await stale(engine);
         expect(await engine.executeRaw("SELECT slug FROM pages WHERE frontmatter ? 'embed_skip'")).toEqual([]);
-        expect(await engine.executeRaw("SELECT e.revision = p.knowledge_revision AS moved FROM persistence_effects e JOIN pages p ON p.slug = e.data->>'slug' WHERE e.kind = 'links'")).toEqual([{ moved: true }]);
+        expect(await engine.executeRaw("SELECT e.revision = p.knowledge_revision AS current FROM persistence_effects e JOIN pages p ON p.slug = e.data->>'slug' WHERE e.kind = 'links'")).toEqual([{ current: true }]);
         await dispatch();
         expect((await reconcileDueFactsPages(engine, { limit: 20 })).enqueued).toBe(1);
         const queued = await jobs();
@@ -844,7 +859,8 @@ describe('a brain that writes files', () => {
       }, { timeoutMs: 20_000, label: 'the effects of both saves' });
       await engine.unsetConfig('content_sanity.bytes_block');
 
-      let during: string[] = [], edit: unknown, refused: unknown = null;
+      let edit: unknown, refused: unknown = null;
+      const during: string[][] = [];
       // A model is reading one page, and an edit of the other is accepted while the folder is busy. The run comes now.
       __setChatTransportForTests((async () => {
         const lock = (await acquireWorktree((await getWorktreeBinding(engine, 'default'))!))!;
@@ -859,8 +875,7 @@ describe('a brain that writes files', () => {
               await tx.executeRaw("UPDATE persistence_requests SET state = 'deferred', deferred_import_from = 'an-earlier-commit', execution_token = NULL, claim_expires_at = NULL WHERE slug = 'notes/edited' AND state = 'running'");
             });
             if (how === 'the stale run') await stale(engine); else await runOversizedBackfill(engine);
-            during = await marked();
-            if (during.length < 2) break;
+            during.push(await marked());
           }
         } finally { await lock.release(); }
         return { text: JSON.stringify({ facts: [{ fact: 'Alice Example leads platform reliability.', kind: 'fact', entity: null, confidence: 0.9, notability: 'high' }] }), blocks: [], stopReason: 'end',
@@ -875,7 +890,7 @@ describe('a brain that writes files', () => {
       await waitFor(async () => !(await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE state IN ('queued', 'deferred', 'running', 'recovering')")).length, { timeoutMs: 20_000, label: 'the accepted edit' });
       expect(edit).toMatchObject({ code: 'write_pending' });
       expect({ during, refused, saved: (await engine.readPageSnapshot('notes/edited', { sourceId: 'default' }))!.page.compiled_truth!.includes('A line the user added.') })
-        .toEqual({ during: ['notes/edited', 'notes/read'], refused: null, saved: true });
+        .toEqual({ during: [[], []], refused: null, saved: true });
       await settleManagedGitEffects(engine);
       await stale(engine);
       expect(await marked()).toEqual([]);
