@@ -39,13 +39,17 @@ async function storedKey(vaultPath: string): Promise<{ key: Buffer; seal: VaultS
   }
 }
 
-/** The key before the last renewal, when it is the one of this file: a renewal that was stopped left the file with it. */
+/** The key of this file from before a renewal. A renewal that was stopped left the file with it, and so has a copy that was put back. */
 async function renewedFrom(vaultPath: string, keyId: string): Promise<Buffer | null> {
-  const { custodyDirs, readCredential } = await custody();
+  const { custodyDirs, readCredential, readState } = await custody();
   try {
-    const { value, unverified } = await readCredential(custodyDirs(dirname(vaultPath)), SAVED_KEYS_ID, { version: null, previous: true }, null);
-    return !unverified && vaultKeyId(value) === keyId ? value : null;
-  } catch { return null; } // silent-read-ok: the caller refuses by name
+    const dirs = custodyDirs(dirname(vaultPath));
+    for (const { version_id: version } of readState(dirs).credentials.find(entry => entry.id === SAVED_KEYS_ID)?.previous ?? []) {
+      const value = await readCredential(dirs, SAVED_KEYS_ID, { version, previous: false }, null).then(read => read.value, () => null); // silent-read-ok: a damaged one is not the key
+      if (value && vaultKeyId(value) === keyId) return value;
+    }
+  } catch { /* silent-read-ok: the caller refuses by name */ }
+  return null;
 }
 
 /** Opens the encrypted file. `moved` says that the machine key changed, so the file should be written again. */
@@ -88,14 +92,14 @@ async function ensureStoredKey(vaultPath: string, key: Buffer, assertHeld: () =>
   return (await storedKey(vaultPath))?.seal ?? storeKey(vaultPath, key, false, assertHeld);
 }
 
-/** `replace` keeps the key before it as the older version. */
+/** `replace` keeps every key before it, because older copies of the file need them. */
 async function storeKey(vaultPath: string, key: Buffer, replace: boolean, assertHeld: () => void): Promise<VaultSeal> {
   const { custodyDirs, putCredential, isCustodyError } = await custody();
   assertHeld();
   atomicWriteFileSync(unbackedMark(vaultPath), '', { mode: 0o600 });
   try {
     await putCredential(custodyDirs(dirname(vaultPath)), {
-      id: SAVED_KEYS_ID, type: 'secret_file', bytes: key, filename: null, mode: null, remote: null, file: null, replace, acceptLoss: replace, storage: null, heldElsewhere: async () => null,
+      id: SAVED_KEYS_ID, type: 'secret_file', bytes: key, filename: null, mode: null, remote: null, file: null, replace, keepOlder: true, acceptLoss: false, storage: null, heldElsewhere: async () => null,
     });
   } catch (error) {
     if (isCustodyError(error)) throw unavailable(`the store of encrypted credentials says ${error.custodyCode}`);

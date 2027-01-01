@@ -542,6 +542,9 @@ describe('the keys that open it', () => {
     await expect(vault(m).put((before.entries[1])!)).rejects.toMatchObject({ code: 'vault_key_unavailable' });
     expect(raw(m)).toBe(locked);
 
+    const samePath = await m.run(['machine-key', 'new', '--machine-key', m.state().machine_key.path, '--recovery-key-stdin'], piped(key));
+    expect(samePath.json).toMatchObject({ code: 'custody_destination_unsafe', message: expect.stringContaining('its disk just isn\'t there') });
+    expect(raw(m)).toBe(locked);
     expect((await m.run(['machine-key', 'new', '--recovery-key-stdin'], piped(key))).exit).toBe(0);
     await inEnv(m, () => { expect(savedProviderKeys()).toEqual({ OPENAI_API_KEY: KEY }); });
     const next = join(m.root, 'recovery-2.key');
@@ -567,6 +570,7 @@ describe('the keys that open it', () => {
     const done = await m.run(['machine-key', 'new', '--machine-key', host.path], { person: false });
     expect(done.json).toMatchObject({ ok: true, machine_key: { path: host.path }, previous_id: host.old.id, damaged: [] });
     expect([m.state().machine_key.path, existsSync(host.old.path)]).toEqual([host.path, true]);
+    expect(done.json.notices).toContainEqual(expect.objectContaining({ code: 'custody_old_machine_key_file', detail: { path: host.old.path } }));
 
     expect(() => seals.openWithKey(parseSealedVault(raw(m))!, stolen)).toThrow();
     const host2 = readFileSync(host.path);
@@ -585,12 +589,21 @@ describe('the keys that open it', () => {
   test('without a working machine key or an existing file, a move still needs the recovery key and changes nothing', async () => {
     const m = withOldFile(); await confirmed(m);
     const host = await hostFile(m), sealed = raw(m), state = JSON.stringify(m.state());
-    expect((await m.run(['machine-key', 'new', '--machine-key', join(m.root, 'host', 'none.key')], { person: false })).exit).not.toBe(0);
+    const none = await m.run(['machine-key', 'new', '--machine-key', join(m.root, 'host', 'none.key')], { person: false });
+    expect([none.exit === 0, none.json.code]).toEqual([false, 'custody_recovery_key_required']);
+    expect(none.json.message).toContain('There is no file at');
     writeFileSync(join(m.root, 'host', 'text'), 'not a key\n', { mode: 0o600 });
     expect((await m.run(['machine-key', 'new', '--machine-key', join(m.root, 'host', 'text')], { person: false })).exit).not.toBe(0);
     rmSync(host.old.path);
     expect((await m.run(['machine-key', 'new', '--machine-key', host.path], { person: false })).exit).not.toBe(0);
     expect([raw(m), JSON.stringify(m.state())]).toEqual([sealed, state]);
+  });
+
+  test('a backup that gbrain cannot see is called an unconfirmed backup of something encrypted', async () => {
+    const m = withOldFile(); await confirmed(m);
+    expect((await m.run(['backup', '--out', join(m.root, 'moved-away.age')])).exit).toBe(0);
+    const status = (await m.run(['status'])).json;
+    expect([status.unprotected, status.invalid, status.backup_not_confirmed]).toEqual([1, 0, [{ id: 'saved-keys', reason: 'custody_backup_location_unknown', fix: expect.stringContaining('It is encrypted; only its backup is not confirmed.') }]]);
   });
 
   test('a file that is readable during the move does not get the old key when it is encrypted later', async () => {
@@ -625,6 +638,51 @@ describe('the keys that open it', () => {
     expect((await m.run(['machine-key', 'new', '--machine-key', host.path], { person: false })).exit).toBe(0);
     expect(await everything(m)).toEqual(before);
     expect(m.state().machine_key.path).toBe(host.path);
+  });
+
+  test('after several moves a copy of the file from before the first one still opens, also in a store restored from a backup', async () => {
+    const m = withOldFile(), key = await confirmed(m), before = await everything(m), first = raw(m);
+    for (let move = 1; move <= 3; move++) {
+      const old = m.state().machine_key.path, path = join(m.root, `host${move}.key`);
+      writeFileSync(path, `${await newIdentity()}\n`, { mode: 0o600 });
+      expect((await m.run(['machine-key', 'new', '--machine-key', path], { person: false })).exit).toBe(0);
+      rmSync(old);
+    }
+    const bundle = join(m.root, 'moved.age'), latest = raw(m);
+    const { bundle_sha256 } = (await m.run(['backup', '--out', bundle])).json;
+    writeFileSync(file(m), first);
+    expect((await creds(m, 'encrypt')).exit).toBe(0);
+    expect(await everything(m)).toEqual(before);
+    expect(parseSealedVault(raw(m))!.key_id).toBe(parseSealedVault(latest)!.key_id);
+
+    const b = machine(), restore = ['restore', bundle, '--recovery-key-stdin'];
+    const plan = (await b.run(restore, piped(key))).json;
+    expect((await b.run([...restore, '--apply', '--expect', plan.hash], piped(key))).exit).toBe(0);
+    for (const choice of [[], ...b.state().unverified.filter((record: { role: string }) => record.role === 'previous').map((record: { version_id: string }) => ['--version', record.version_id])]) {
+      const accept = ['accept', 'saved-keys', ...choice, '--bundle-sha256', bundle_sha256], preview = (await b.run(accept)).json;
+      expect((await b.run([...accept, '--apply', '--expect', preview.hash], owner)).exit).toBe(0);
+      if (choice.length > 0) continue;
+      const path = join(b.root, 'host.key'); // the older keys still wait for their owner
+      writeFileSync(path, `${await newIdentity()}\n`, { mode: 0o600 });
+      expect((await b.run(['machine-key', 'new', '--machine-key', path], { person: false })).exit).toBe(0);
+    }
+    writeFileSync(file(b), first, { mode: 0o600 });
+    expect((await creds(b, 'encrypt')).exit).toBe(0);
+    expect(await everything(b)).toEqual(before);
+  });
+
+  for (const [name, damage] of [
+    ['the stored key is missing', (m: Machine) => rmSync(join(m.gbrain, 'creds', 'saved-keys.yaml.age'))],
+    ['credentials.json has changed bytes', (m: Machine) => { const sealed = JSON.parse(raw(m)); const field = Object.keys(sealed).find(key => typeof sealed[key] === 'string' && sealed[key].length > 200)!; sealed[field] = `${sealed[field].slice(0, 60)}${sealed[field][60] === 'A' ? 'B' : 'A'}${sealed[field].slice(61)}`; writeFileSync(file(m), JSON.stringify(sealed)); }],
+  ] as const) test(`when ${name}, a move needs the recovery key and then goes through with a notice`, async () => {
+    const m = withOldFile(), key = await confirmed(m), host = await hostFile(m);
+    damage(m);
+    const sealed = raw(m), move = ['machine-key', 'new', '--machine-key', host.path];
+    expect((await m.run(move, { person: false })).exit).not.toBe(0);
+    expect([raw(m), m.state().machine_key.path]).toEqual([sealed, host.old.path]);
+    const done = await m.run([...move, '--recovery-key-stdin'], piped(key));
+    expect([done.exit, m.state().machine_key.path]).toEqual([0, host.path]);
+    expect(done.json.notices.map((notice: { code: string }) => notice.code)).toContain('custody_saved_keys_not_renewed');
   });
 
   test('a running process sees the key again as soon as the machine key is back', async () => {

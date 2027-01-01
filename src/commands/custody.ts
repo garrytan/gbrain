@@ -42,6 +42,7 @@ import { CREDENTIAL_TYPES, type CredentialType } from '../core/custody/types.ts'
 import { requireUnnamed } from '../core/custody/unnamed.ts';
 import { mayNeedStoredKey, savedKeysProblem } from '../core/creds/vault-custody.ts';
 import { SAVED_KEYS_ID } from '../core/creds/vault-seal.ts';
+import { CredentialError } from '../core/creds/errors.ts';
 import { credentialsPath, FileVaultBackend, withVaultLockAsync } from '../core/creds/vault.ts';
 import { ownerWriteAgentMarker, promptLineStderr, readHidden, readStdinBounded } from '../core/interaction.ts';
 
@@ -271,7 +272,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       result: { ok: true, ...scope, ...summary },
       text: [
         `Recovery key: ${summary.recovery_id}, ${summary.confirmed ? 'confirmed' : 'not confirmed'}${summary.recovery_key_on_machine ? ', and a copy is still on this machine' : ''}`, `Machine key: ${summary.machine_key?.id} (${summary.machine_key?.state}) at ${summary.machine_key?.path}`,
-        `Credentials: ${summary.credentials}, not protected: ${summary.unprotected}, damaged: ${summary.invalid}`, `Last backup: ${summary.last_backup?.at ?? 'none'}`,
+        `Encrypted credentials: ${summary.credentials}, damaged: ${summary.invalid}, backup not confirmed: ${summary.backup_not_confirmed.length}${summary.unprotected > summary.backup_not_confirmed.length ? `, not protected for another reason: ${summary.unprotected - summary.backup_not_confirmed.length}` : ''}`, ...summary.backup_not_confirmed.map(row => `  ${row.id}: ${row.fix}`), `Last backup: ${summary.last_backup?.at ?? 'none'}`,
         ...(summary.storage_configured ? [] : ['No storage is set up. Use gbrain custody backup --out <file>, then move that file off this machine.']), ...say(summary.notices), 'This covers credentials only. Memory was not checked.',
       ],
     };
@@ -333,13 +334,22 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
 
   async 'machine-key new'(run) {
     const dirs = custodyDirs(), machineKeyPath = run.parsed.value('machine-key'), old = readState(dirs).machine_key;
-    const moves = await movesMachineKey(dirs, machineKeyPath), given = moves ? await run.key() : await run.requireKey(), rules = await rulesFor(run);
+    const moves = await movesMachineKey(dirs, machineKeyPath), missing = machineKeyPath !== null && !existsSync(machineKeyPath), given = moves || missing ? await run.key() : await run.requireKey(), rules = await rulesFor(run);
+    if (missing && !given) throw custodyError('custody_recovery_key_required', `There is no file at ${shellPath(machineKeyPath)}. Nothing was changed.`, { next: 'If your host puts the key file there, wait until it is there and run this again: then it needs no recovery key while the machine key in use works. Only with the recovery key does gbrain make a key of its own at that path.', detail: { field: 'machine_key' } });
     // First, so that a copy made before the move never opens what is saved after it.
-    if (moves) { checkDestination(machineKeyPath!, 'machine_key', rules); if (given) requireRecoveryKey(readState(dirs), given.key); await new FileVaultBackend(credentialsPath()).encrypt('renew'); }
+    if (moves) { checkDestination(machineKeyPath!, 'machine_key', rules); if (given) requireRecoveryKey(readState(dirs), given.key); }
+    const kept: Notice[] = [];
+    if (moves) try { await new FileVaultBackend(credentialsPath()).encrypt('renew'); } catch (error) {
+      if (!given) throw error;
+      // The owner can need the move just because something here is damaged.
+      kept.push({ code: 'custody_saved_keys_not_renewed', message: `credentials.json did not get a new key of its own (${error instanceof CredentialError ? error.code : 'storage error'}), so a copy made before this move can open what is saved in it later. Run gbrain creds encrypt and repair what it names.` });
+    }
     const done = await replaceMachineKey(dirs, { given, machineKeyPath, rules });
     recordUse('machine_key_new', []);
-    const notices = await tendSavedKeys(run.target, 'repair');
-    return { result: { ok: true, ...done, notices }, text: [...say(notices), `${done.machine_key.id === done.previous_id ? 'Machine key' : 'New machine key'} ${done.machine_key.id} at ${done.machine_key.path}. ${done.resealed} stored versions are sealed to it.`, ...(moves && old.path !== done.machine_key.path ? [`The old key file is still at ${old.path}. Delete it when your saved sign-ins work and no backup that you need opens with it alone.`] : []), ...(done.damaged.length ? [`Damaged and left as they are: ${done.damaged.join(', ')}. Keep the old key file for them.`] : []), 'If the old machine key leaked, run gbrain custody recovery rotate too, and replace the secrets themselves. Old copies of the files still open with the old key.'] };
+    if (missing) kept.push({ code: 'custody_machine_key_made', message: `There was no file at ${shellPath(machineKeyPath)}, so gbrain made this key itself. If your host puts its own key file there later, the credentials do not open with that one.` });
+    if (moves && old.path !== done.machine_key.path) kept.push({ code: 'custody_old_machine_key_file', message: `The old key file is still at ${shellPath(old.path)}. ${done.damaged.length ? 'Keep it for the damaged versions.' : 'Delete it when your saved sign-ins work and no backup that you need opens with it alone.'}`, detail: { path: old.path } });
+    const notices = [...kept, ...await tendSavedKeys(run.target, 'repair')];
+    return { result: { ok: true, ...done, notices }, text: [...say(notices), `${done.machine_key.id === done.previous_id ? 'Machine key' : 'New machine key'} ${done.machine_key.id} at ${done.machine_key.path}. ${done.resealed} stored versions are sealed to it.`, ...(done.damaged.length ? [`Damaged and left as they are: ${done.damaged.join(', ')}. Keep the old key file for them.`] : []), 'If the old machine key leaked, run gbrain custody recovery rotate too, and replace the secrets themselves. Old copies of the files still open with the old key.'] };
   },
 
   /** Changes nothing in the store: the key is used once the host has put it into place and --machine-key names it there. */
@@ -591,7 +601,7 @@ function backupReply(done: BackupResult): Reply {
   return {
     result,
     text: [`Backed up ${done.entries} stored version${done.entries === 1 ? '' : 's'} as ${done.bundle_id} to ${done.object ?? done.destination.replace(/^file:/, '')}.`, `SHA-256: ${done.bundle_sha256}`, `Save that hash with the recovery key ${done.recovery_id}. It proves later that a restored copy is this one.`, ...rows('left out on purpose', done.excluded.map(item => `${item.id} (${item.reason})`)),
-      ...(done.all_protected ? ['Every credential is protected.'] : [`Not protected yet: ${done.not_protected.map(item => `${item.id} (${item.reason})`).join(', ')}`]), ...(done.note ? [`! ${done.note}`] : done.state === 'exported' ? ['Move this file off the machine. gbrain cannot see where it goes, so it never counts it as protection.'] : []), 'This worked as a backup of credentials. It does not mean that this machine can be destroyed.'],
+      ...(done.all_protected ? ['Every credential is protected.'] : [`Encrypted, but not confirmed as protected yet: ${done.not_protected.map(item => `${item.id} (${item.reason})`).join(', ')}`]), ...(done.note ? [`! ${done.note}`] : done.state === 'exported' ? ['Move this file off the machine. gbrain cannot see where it goes, so it never counts it as protection.'] : []), 'This worked as a backup of credentials. It does not mean that this machine can be destroyed.'],
   };
 }
 
