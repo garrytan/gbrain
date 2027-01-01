@@ -45,6 +45,9 @@ export function withDigitsOf<T>(file: unknown, value: T): T {
   /** The numbers in `held` that fit two in the file. */
   const unsure = (held: unknown): number[] => [...leaves(held)].map(Number).filter(number => (fits.get(number)?.length ?? 0) > 1).sort((a, b) => a - b);
 
+  /** A number that fits two in the file, unless it has all its digits and is none of them: that one is new. */
+  const mayBeAnOld = (number: unknown): boolean => unsure(number).length > 0 && (String(Number(number)) === String(number) || fits.get(Number(number))!.includes(String(number)));
+
   const follow = (old: unknown, item: unknown, moved: ReadonlySet<number>): unknown => {
     if (isFields(old) && isFields(item)) return mapped(item, (one, key) => !Object.hasOwn(old, key) ? only(one)
       : !isFields(old[key]) || !isFields(one) || sameButRounded(old[key], one) || stillThat(old[key], one) ? follow(old[key], one, moved) : only(one));
@@ -53,7 +56,7 @@ export function withDigitsOf<T>(file: unknown, value: T): T {
   };
 
   /** What changed in a list lies between the items that are the same at its start and at its end. Those keep their places, except for numbers that went, and for an item that came in alike. */
-  const inList = (old: unknown[], list: unknown[], outer: ReadonlySet<number>): unknown => {
+  const between = (old: unknown[], list: unknown[], outer: ReadonlySet<number>): unknown => {
     const short = Math.min(old.length, list.length), shift = old.length - list.length;
     let start = 0, end = 0;
     while (start < short && sameButRounded(old[start], list[start])) start++;
@@ -61,9 +64,17 @@ export function withDigitsOf<T>(file: unknown, value: T): T {
     const stays = (at: number) => at < start || at >= list.length - end;
     const was = old.slice(start, old.length - end), is = list.slice(start, list.length - end);
     const edited = was.length === 1 && is.length === 1 && stillThat(was[0], is[0], new Set(objects(old.filter((_, at) => at < start || at >= old.length - end))));
-    const came = new Set(edited ? [] : is.filter(item => unsure(item).length).map(looks));
+    const came = new Set(edited ? [] : is.filter(item => [...leaves(item)].some(mayBeAnOld)).map(looks));
     const moved = new Set([...outer, ...edited ? [] : unsure(was), ...came.size ? unsure(list.filter((item, at) => stays(at) && came.has(looks(item)))) : []]);
     return mapped(list, (item, key) => stays(+key) ? follow(old[+key < start ? +key : +key + shift], item, moved) : edited ? follow(was[0], item, outer) : only(item));
+  };
+
+  /** A change to another item says nothing about the items with alike numbers. When each of those looks different from the others, they are followed among themselves. */
+  const inList = (old: unknown[], list: unknown[], outer: ReadonlySet<number>): unknown => {
+    const whole = between(old, list, outer), [was, is] = [old, list].map(items => items.filter(item => unsure(item).length)) as [unknown[], unknown[]];
+    if (is.length === list.length && was.length === old.length || [was, is].some(items => new Set(items.map(looks)).size < items.length)) return whole;
+    const exact = new Map(is.map((item, at) => [item, (between(was, is, outer) as unknown[])[at]]));
+    return mapped(list, (item, key) => exact.has(item) ? exact.get(item) : (whole as unknown[])[+key]);
   };
 
   let holders: Array<{ object: Record<string, unknown>; held: Set<number> }> | undefined;
