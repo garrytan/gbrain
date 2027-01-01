@@ -38,6 +38,7 @@ import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { claimMarks } from '../facts-fence.ts';
 import { AUDIT_ROW_SOURCES, isExtractedSource } from '../facts/audit-sources.ts';
+import { carryRestatements } from '../facts/derivation-inputs.ts';
 import { saysAllOf, type SavedFact } from '../facts/restatement.ts';
 import { RELINK_OPERATION } from '../facts/relink-publish.ts';
 import { factsFenceView, hasRepeatedFactsFenceMarker, parseFactsFenceFor, strikeFactRowInPage } from '../facts-fence.ts';
@@ -254,6 +255,12 @@ async function unchanged(db: BrainEngine, group: DuplicateGroup, rows: Duplicate
 
 type RepairContext = Parameters<RepairHandler['apply']>[0];
 
+/** The kept fact stays as long as one of the notes does that its retired copies were read from (#13291). */
+async function keepNotesOf(tx: BrainEngine, group: DuplicateGroup, retired: number[]): Promise<number[]> {
+  await carryRestatements(tx, group.source_id, retired.map(from => ({ from, to: group.kept.id })));
+  return retired;
+}
+
 /** One database-only write of the group: a coordinated write holding `keys` on a managed brain, one transaction otherwise. */
 async function databaseWrite(ctx: RepairContext, group: DuplicateGroup, keys: string[], write: (tx: BrainEngine) => Promise<number[]>): Promise<number[]> {
   const managed = await coordinatedDatabaseWrite({ ...ctx, sourceId: group.source_id }, RELINK_OPERATION, keys[0]!, keys, tx => write(tx));
@@ -267,7 +274,7 @@ async function retireGroup(ctx: RepairContext, entry: RepairItem, group: Duplica
   const retired: number[] = [];
   const dbOnly = live.filter(r => r.fence_page === null);
   if (dbOnly.length) {
-    retired.push(...await databaseWrite(ctx, group, [...new Set([entry.slug, ...dbOnly.map(r => r.entity_slug ?? entry.slug)])], tx => tx.supersedeDuplicateFacts(group.source_id, dbOnly.map(r => r.id), group.kept.id, group.visibility, group.fingerprint)));
+    retired.push(...await databaseWrite(ctx, group, [...new Set([entry.slug, ...dbOnly.map(r => r.entity_slug ?? entry.slug)])], async tx => keepNotesOf(tx, group, await tx.supersedeDuplicateFacts(group.source_id, dbOnly.map(r => r.id), group.kept.id, group.visibility, group.fingerprint))));
   }
   const fenced = live.filter(r => r.fence_page !== null);
   if (!fenced.length) return { retired, segmented: [], repeatedFence: [], unreadableFence: [] };
@@ -303,5 +310,5 @@ async function strikeFencedCopies(ctx: RepairContext, entry: RepairItem, group: 
   await submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: group.source_id,
     content: serializePageToMarkdown(page, snapshot.tags), expected_revision: snapshot.revision,
     request_id: await repairRequestId(ctx, 'duplicate-facts', entry, snapshot.revision) } });
-  return databaseWrite(ctx, group, [slug], tx => tx.linkStruckDuplicateFacts(group.source_id, struck.map(r => r.id), group.kept.id));
+  return databaseWrite(ctx, group, [slug], async tx => keepNotesOf(tx, group, await tx.linkStruckDuplicateFacts(group.source_id, struck.map(r => r.id), group.kept.id)));
 }

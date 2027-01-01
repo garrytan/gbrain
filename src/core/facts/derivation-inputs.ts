@@ -13,6 +13,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { RETENTION_CASCADE_PAGE_SQL } from '../engine-sql/derived-purge-filter.ts';
+import { handOverRestatedFacts, RESTATING_PAGES } from '../engine-sql/restated-facts.ts';
 import { extractedFromPageSql } from './gone-page-facts.ts';
 
 /** A row reference: `table` is the owning table name, `id` its primary key (stringified). */
@@ -42,6 +43,32 @@ export async function recordDerivationInputs(tx: BrainEngine, row: DerivationRef
   await tx.executeRaw(`INSERT INTO derivation_inputs(derived_table,derived_id,input_table,input_id,source_id)
     SELECT $1,$2,e.input_table,e.input_id,$3 FROM jsonb_to_recordset($4::text::jsonb) AS e(input_table text,input_id text)
     ON CONFLICT DO NOTHING`, [derived.table, derived.id, row.sourceId ?? null, JSON.stringify(edges.map(e => ({ input_table: e.table, input_id: e.id })))]);
+}
+
+/**
+ * #13291: what was read from one of `inputs`' pages is a fact gbrain already has, so nothing new is stored. The page is recorded
+ * as one that states the fact too, which keeps the fact when the note it was read from goes. At once, if that has gone already.
+ * With `visibility`, only a fact of that label: a note keeps nothing that more people read than what was read from it.
+ */
+export async function recordRestatement(tx: BrainEngine, factId: number, inputs: readonly DerivationRef[], sourceId: string, visibility?: string): Promise<void> {
+  const pages = inputs.filter(i => i.table === 'pages' && /^\d{1,18}$/.test(String(i.id))).map(i => String(i.id));
+  if (!pages.length) return;
+  const added = await tx.executeRaw(`INSERT INTO derivation_inputs(derived_table,derived_id,input_table,input_id,source_id)
+    SELECT 'facts',$1::text,'${RESTATING_PAGES}',p.id,$3 FROM unnest($2::text[]) AS p(id)
+     WHERE EXISTS (SELECT 1 FROM derivation_inputs o WHERE o.derived_table='facts' AND o.derived_id=$1::text AND o.input_table='pages')
+       AND NOT EXISTS (SELECT 1 FROM derivation_inputs o WHERE o.derived_table='facts' AND o.derived_id=$1::text AND o.input_table='pages' AND o.input_id=p.id)
+       AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM facts f WHERE f.id::text=$1::text AND f.visibility=$4))
+    ON CONFLICT DO NOTHING RETURNING input_id`, [String(factId), pages, sourceId, visibility ?? null]);
+  if (added.length) await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId, facts: [factId] });
+}
+
+/** #13291: each `from` ends as a copy of the fact `to`, so the notes that stated it keep `to` from now on. Equal visibility only: a note must not keep a wider fact than it stated. */
+export async function carryRestatements(tx: BrainEngine, sourceId: string, copies: ReadonlyArray<{ from: number; to: number }>): Promise<void> {
+  if (!copies.length) return;
+  const pages = await tx.executeRaw<{ to: number; page: string }>(`SELECT DISTINCT k.id AS to, d.input_id AS page FROM jsonb_to_recordset($1::text::jsonb) AS c("from" bigint, "to" bigint)
+    JOIN facts o ON o.id=c."from" AND o.source_id=$2 JOIN facts k ON k.id=c."to" AND k.source_id=$2 AND k.visibility=o.visibility
+    JOIN derivation_inputs d ON d.derived_table='facts' AND d.derived_id=o.id::text AND d.input_table IN ('pages','${RESTATING_PAGES}')`, [JSON.stringify(copies), sourceId]);
+  for (const to of new Set(pages.map(row => Number(row.to)))) await recordRestatement(tx, to, pages.filter(row => Number(row.to) === to).map(row => ({ table: 'pages', id: row.page })), sourceId);
 }
 
 export interface DerivedRow { table: string; id: string; depth: number }

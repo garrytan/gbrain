@@ -1,6 +1,7 @@
 /** Exact pinned-master facts/conversation SQL leaves. Do not compose statements here: positional text and bind vectors are parity inputs. */
 import type { SqlExecutor } from './executor.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
+import { HANDED_OVER } from './restated-facts.ts';
 import type { ClearConversationWindows, ConversationFactLink, ConversationSourceWindow, EmbeddingBatchQuery, FactEmbeddingInstall, FenceFactCells, RelinkPlacement, RowTrustTable, UnfencedFactScanRow } from '../engine-members/part7-facts.ts';
 
 const TRUST_TABLE_SQL: Record<RowTrustTable, string> = { facts: 'facts', takes: 'takes', pages: 'pages' };
@@ -30,9 +31,9 @@ export async function narrowConversationExpiredCopies(exec: SqlExecutor, sourceI
 export async function clearConversationPageFacts(exec: SqlExecutor, sourceId: string, slug: string, windows?: ClearConversationWindows): Promise<number> {
   if (windows) {
     const params = [sourceId, slug, [...AUDIT_ROW_SOURCES], windows.unanchored, [...windows.keys], windows.keep];
-    await exec.executeRaw(`UPDATE facts f SET dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND (CASE WHEN f.source_window IS NULL THEN $4::boolean ELSE ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[])) <> $6::boolean END) AND f.expired_at IS NOT NULL AND f.dimension IS NOT NULL`, params);
+    await exec.executeRaw(`UPDATE facts f SET dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND (CASE WHEN f.source_window IS NULL THEN $4::boolean AND NOT COALESCE(f.write_origin, '{}'::jsonb) ? '${HANDED_OVER}' ELSE ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[])) <> $6::boolean END) AND f.expired_at IS NOT NULL AND f.dimension IS NOT NULL`, params);
     const [expired] = await exec.executeRaw<{ count: string }>(`WITH up AS (UPDATE facts f SET expired_at=now(), write_origin=COALESCE(f.write_origin, '{}'::jsonb) || jsonb_build_object('replaced', jsonb_strip_nulls(jsonb_build_object('at', now(), 'dimension', f.dimension, 'value', f.value, 'value_hash', f.value_hash, 'dim_status', f.dim_status))), dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
-      WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND (CASE WHEN f.source_window IS NULL THEN $4::boolean ELSE ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[])) <> $6::boolean END) AND f.expired_at IS NULL AND NOT COALESCE(f.trust_tier, '') = 'user_confirmed' RETURNING 1) SELECT COUNT(*)::text AS count FROM up`, params);
+      WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND (CASE WHEN f.source_window IS NULL THEN $4::boolean AND NOT COALESCE(f.write_origin, '{}'::jsonb) ? '${HANDED_OVER}' ELSE ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[])) <> $6::boolean END) AND f.expired_at IS NULL AND NOT COALESCE(f.trust_tier, '') = 'user_confirmed' RETURNING 1) SELECT COUNT(*)::text AS count FROM up`, params);
     return Number(expired?.count ?? 0);
   }
   const params = [sourceId, slug, [...AUDIT_ROW_SOURCES]];

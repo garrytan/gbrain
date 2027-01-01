@@ -17,6 +17,7 @@ import { serializePageToMarkdown } from '../markdown.ts';
 import { wholeBodySnapshot } from './segmented-apply.ts';
 import { assertFactNotWithdrawn, decideSingleFact, extractedDecision, factWithdrawnRefusal, type FactCandidate, type SingleFactIntent } from '../facts/single-prepare.ts';
 import { supersededValidUntil } from '../facts/supersede-interval.ts';
+import { recordRestatement } from '../facts/derivation-inputs.ts';
 import { assertFactNotPurged, isFactWithdrawn } from '../facts/withdrawal.ts';
 import { isReplacedClaim, originPageKeys } from '../facts/settled-claims.ts';
 import { samePageRewording, warnSamePageShadow } from '../facts/same-page-shadow.ts';
@@ -436,7 +437,11 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       let superseded = 0;
       for (const entry of entries) {
         if (entry.duplicateOf !== undefined) { ids.push(ids[entry.duplicateOf]); continue; }
-        if (entry.duplicateId !== null) { ids.push(entry.duplicateId); continue; }
+        if (entry.duplicateId !== null) {
+          ids.push(entry.duplicateId);
+          if (taint && !entry.originalDuplicate) await recordRestatement(tx, entry.duplicateId, taint.inputs, row.source_id);
+          continue;
+        }
         if (entry.rowNum !== undefined) {
           const result = await tx.insertFacts([{ ...entry.fact, row_num: entry.rowNum, source_markdown_slug: row.slug }], { source_id: row.source_id });
           if (result.ids.length !== 1) throw factsRefusal('storage_error', 'The canonical extracted fact was not indexed.', row,

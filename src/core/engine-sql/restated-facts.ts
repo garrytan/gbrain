@@ -1,0 +1,89 @@
+/**
+ * #13291: a fact that several notes state is stored once, for the note it was read from first. The other notes that state it are
+ * recorded as `derivation_inputs` rows of `RESTATING_PAGES`, an input table that no reader, purge or trust rule follows. When
+ * the first note leaves, the fact passes to a note that still states it, as if it had been read there.
+ */
+import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
+import { contextHeadSql, PAGE_EXTRACTION_SOURCE_LIST } from '../facts/gone-page-facts.ts';
+import { ownerHeldSql, trustRankSql } from '../trust/tier.ts';
+
+export const RESTATING_PAGES = 'restating_pages';
+
+type Raw = <R>(sql: string, params: unknown[]) => Promise<R[]>;
+
+/** In `write_origin`, when a conversation's fact passed to another conversation: no window of that one holds it. */
+export const HANDED_OVER = 'handed_over';
+
+/**
+ * `leaving`: these pages are about to go. `arrived`: this page just came back. `facts`: these may have lost their note already, or
+ * their note no longer states them (`droppedBy`).
+ */
+export type HandOver = { sourceId?: string } & ({ leaving: readonly string[]; purge?: boolean } | { arrived: string } | { facts: readonly number[]; droppedBy?: string });
+
+const pageId = (alias: string) => `(CASE WHEN ${alias}.input_id ~ '^[0-9]{1,18}$' THEN ${alias}.input_id::bigint END)`;
+const conversationRowSql = (alias: string) => `starts_with(COALESCE(${alias}.source, ''), '${CONVERSATION_FACTS_SOURCE_PREFIX}')`;
+
+const factsOf = (inputTable: string) => `SELECT d.derived_id::bigint FROM pages p JOIN derivation_inputs d ON d.input_table = '${inputTable}' AND d.input_id = p.id::text
+  AND d.derived_table = 'facts' AND d.derived_id ~ '^[0-9]{1,18}$' WHERE p.slug = ANY($1::text[]) AND ($2::text IS NULL OR p.source_id = $2)`;
+
+/**
+ * Passes each fact whose one note is gone to a live note of the source that states it too: first the page the fact is filed on,
+ * then the most trusted, then the newest. What the user confirmed stays by itself (#13276), and what is filed on or about the
+ * leaving page goes with that page. Returns the ids. Run it in the transaction that changes the pages.
+ */
+export async function handOverRestatedFacts(exec: Raw, which: HandOver): Promise<number[]> {
+  const droppedBy = 'facts' in which ? which.droppedBy : undefined;
+  const leaving = 'leaving' in which ? [...which.leaving] : droppedBy ? [droppedBy] : [], purge = 'leaving' in which && which.purge === true;
+  const params = 'facts' in which ? [which.facts.map(Number), which.sourceId ?? null] : ['arrived' in which ? [which.arrived] : leaving, which.sourceId ?? null];
+  const ids = 'facts' in which ? 'SELECT unnest($1::bigint[])' : factsOf('arrived' in which ? RESTATING_PAGES : 'pages');
+  const rows = await exec<{ id: number; old_id: string; old_slug: string | null; new_id: number; new_slug: string; tier: string; chat: boolean }>(
+    `SELECT f.id, o.input_id AS old_id, old.slug AS old_slug, n.id AS new_id, n.slug AS new_slug, n.trust_tier AS tier,
+      (${conversationRowSql('f')} AND f.source_markdown_slug = old.slug) IS TRUE AS chat
+      FROM facts f JOIN derivation_inputs o ON o.derived_table = 'facts' AND o.derived_id = f.id::text AND o.input_table = 'pages'
+      LEFT JOIN pages old ON old.id = ${pageId('o')}
+      CROSS JOIN LATERAL (SELECT p.id, p.slug, p.trust_tier FROM derivation_inputs r JOIN pages p ON p.id = ${pageId('r')}
+        WHERE r.derived_table = 'facts' AND r.derived_id = f.id::text AND r.input_table = '${RESTATING_PAGES}' AND p.source_id = f.source_id AND p.id IS DISTINCT FROM old.id
+          AND ${purge ? 'TRUE' : 'p.deleted_at IS NULL'} AND NOT p.slug = ANY($3::text[])
+        ORDER BY (p.deleted_at IS NULL) DESC, (p.slug = COALESCE(f.source_markdown_slug, '')) DESC, ${trustRankSql('p.trust_tier')} DESC, p.id DESC LIMIT 1) n
+      WHERE f.id IN (${ids}) AND ($2::text IS NULL OR f.source_id = $2) AND f.expired_at IS NULL AND NOT ${ownerHeldSql('f')}
+        AND (old.id IS NULL OR old.deleted_at IS NOT NULL OR old.slug = ANY($3::text[]))
+        AND f.entity_slug IS DISTINCT FROM old.slug AND (f.source_markdown_slug IS DISTINCT FROM old.slug OR ${conversationRowSql('f')})
+        AND (SELECT count(*) FROM derivation_inputs x WHERE x.derived_table = 'facts' AND x.derived_id = f.id::text AND x.input_table = 'pages') = 1
+      ORDER BY f.id FOR UPDATE OF f`, [...params, leaving]);
+  if (!rows.length) return [];
+  const moves = JSON.stringify(rows.map(r => ({ ...r, id: Number(r.id), new_id: String(r.new_id) })));
+  const given = "jsonb_to_recordset($1::text::jsonb) AS m(id bigint, old_id text, old_slug text, new_id text, new_slug text, tier text)";
+  await exec(`DELETE FROM derivation_inputs d USING ${given} WHERE d.derived_table = 'facts' AND d.derived_id = m.id::text
+    AND (d.input_table = 'pages' AND d.input_id = m.old_id OR d.input_table = '${RESTATING_PAGES}' AND d.input_id = m.new_id)`, [moves]);
+  await exec(`INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id)
+    SELECT 'facts', f.id::text, e.input_table, e.input_id, f.source_id FROM ${given} JOIN facts f ON f.id = m.id
+      CROSS JOIN LATERAL (VALUES ('pages', m.new_id)${purge || droppedBy ? '' : `, ('${RESTATING_PAGES}', m.old_id)`}) AS e(input_table, input_id) ON CONFLICT DO NOTHING`, [moves]);
+  await keepingTrust(exec, () => exec(`UPDATE facts f SET
+      source_session = CASE WHEN f.source_session = 'put_page:' || m.old_slug THEN 'put_page:' || m.new_slug WHEN f.source_session = 'sync:' || m.old_slug THEN 'sync:' || m.new_slug ELSE f.source_session END,
+      context = CASE WHEN f.source_markdown_slug IS NULL AND f.source IN (${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')}) AND ${contextHeadSql('f')} = m.old_slug
+        THEN m.new_slug || substr(f.context, length(m.old_slug) + 1) ELSE f.context END,
+      trust_tier = CASE WHEN ${trustRankSql('m.tier')} < ${trustRankSql('f.trust_tier')} THEN m.tier ELSE f.trust_tier END
+    FROM ${given} WHERE f.id = m.id`, [moves]));
+  for (const row of rows.filter(r => r.chat)) await keepingTrust(exec, () => fileOnConversation(exec, Number(row.id), row.new_slug));
+  return rows.map(r => Number(r.id));
+}
+
+/** A conversation's facts are filed on it: the fact takes the next row there, without its slot when that page fills the slot already. */
+const fileOnConversation = (exec: Raw, id: number, slug: string) => exec(`UPDATE facts f SET source_markdown_slug = $2, source_window = NULL,
+      row_num = (SELECT COALESCE(max(x.row_num) + 1, 0) FROM facts x WHERE x.source_id = f.source_id AND x.source_markdown_slug = $2),
+      write_origin = COALESCE(f.write_origin, '{}'::jsonb) || jsonb_build_object('${HANDED_OVER}', now()),
+      dimension = CASE WHEN s.free THEN f.dimension END, value = CASE WHEN s.free THEN f.value END, value_hash = CASE WHEN s.free THEN f.value_hash END, dim_status = CASE WHEN s.free THEN f.dim_status END
+    FROM (SELECT o.id, NOT EXISTS (SELECT 1 FROM facts x WHERE x.source_id = o.source_id AND x.source_markdown_slug = $2 AND x.entity_slug = o.entity_slug
+      AND x.dimension = o.dimension AND x.value_hash = o.value_hash AND x.valid_from = o.valid_from) AS free FROM facts o WHERE o.id = $1) s
+    WHERE f.id = $1 AND s.id = f.id`, [id, slug]);
+
+/** A change of `context` would otherwise give the fact the trust of whoever deletes the note. */
+async function keepingTrust<T>(exec: Raw, run: () => Promise<T>): Promise<T> {
+  const set = (value: string) => exec("SELECT set_config('gbrain.write_trust_keep', $1, true)", [value]);
+  const [row] = await exec<{ keep: string | null }>("SELECT current_setting('gbrain.write_trust_keep', true) AS keep", []);
+  const before = row?.keep ?? '';
+  await set([...new Set([...before.split(',').filter(Boolean), 'facts'])].join(','));
+  const result = await run();
+  await set(before);
+  return result;
+}

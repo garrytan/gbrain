@@ -260,6 +260,7 @@ import type { PageCountQuery, PageCounts, TypeGrouper } from './page-counts.ts';
 import * as healthImpl from './engine-sql/health.ts';
 import { resolveEntityTypes } from './schema-pack/entity-types.ts';
 import * as pagesImpl from './engine-sql/pages.ts';
+import { handOverRestatedFacts } from './engine-sql/restated-facts.ts';
 import * as entityKeysImpl from './engine-sql/entity-keys.ts';
 import type { EntityKeyRow, EntityKeyRowsOpts } from './engine-sql/entity-keys.ts';
 import * as identityDecisionsImpl from './engine-sql/identity-decisions.ts';
@@ -1442,7 +1443,10 @@ export class PGLiteEngine implements BrainEngine {
     return pagesImpl.resolveSlugsByPaths(unscopedExecutor(this.engineSql, 'pages: unscoped on master (EO4 inventory)'), paths, opts);
   }
   async softDeletePage(slug: string, opts?: { sourceId?: string }): Promise<{ slug: string } | null> {
-    return pagesImpl.softDeletePage(this.engineSql, slug, opts);
+    return this.transaction(async tx => {
+      await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts?.sourceId, leaving: [slug] });
+      return pagesImpl.softDeletePage((tx as PGLiteEngine).engineSql, slug, opts);
+    });
   }
   /**
    * #4587 — batch soft-delete primitive. See BrainEngine.softDeletePages
@@ -1454,10 +1458,18 @@ export class PGLiteEngine implements BrainEngine {
    * (deletePages already proves this).
    */
   async softDeletePages(slugs: string[], opts: { sourceId: string }): Promise<string[]> {
-    return pagesImpl.softDeletePages(this.engineSql, slugs, opts);
+    if (!slugs.length) return [];
+    return this.transaction(async tx => {
+      await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts.sourceId, leaving: slugs });
+      return pagesImpl.softDeletePages((tx as PGLiteEngine).engineSql, slugs, opts);
+    });
   }
   async restorePage(slug: string, opts?: { sourceId?: string }): Promise<boolean> {
-    return this.transaction(async tx => { await assertRevivalUnclaimed(tx, slug, opts?.sourceId); return pagesImpl.restorePage((tx as PGLiteEngine).engineSql, slug, opts); });
+    return this.transaction(async tx => { await assertRevivalUnclaimed(tx, slug, opts?.sourceId); 
+      const restored = await pagesImpl.restorePage((tx as PGLiteEngine).engineSql, slug, opts);
+      if (restored) await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts?.sourceId, arrived: slug });
+      return restored;
+    });
   }
   async purgeDeletedPages(
     olderThanHours: number,
