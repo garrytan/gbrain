@@ -238,10 +238,9 @@ export async function planRestore(engine: BrainEngine, scope: RepairScope, selec
  * recent writes). A slug that reads as a JSON number or boolean is also matched as that scalar, since `->>` and
  * jsonb_array_elements_text read one as its text; a number with an exponent over three digits is matched as text only,
  * since the jsonpath cast of one (`1e999999`) overflows numeric and would fail the whole lookup. A `derived_from` link can
- * write a slug in many ways, so every page of the source with one is a candidate, found through the same index; `recent`
- * takes those written in the last day.
+ * write a slug in many ways, so every page of the source with one is a candidate, found through idx_pages_linked_origin.
  */
-function namingSql(from: string, depthOnly = false, recent = false): string {
+function namingSql(from: string, depthOnly = false): string {
   const test = depthOnly ? `'@.event.depth == ' || f.v`
     : `'@.source_slug == ' || f.v || ' || @.event.depth == ' || f.v || ' || @.derived_from == ' || f.v || ' || @.derived_from == ' || to_jsonb(n.slug || '.md')::text`;
   return `SELECT p.id, p.source_id, p.slug, p.frontmatter ? 'derived_from' AS declares FROM (
@@ -250,7 +249,7 @@ function namingSql(from: string, depthOnly = false, recent = false): string {
         CROSS JOIN LATERAL (SELECT to_jsonb(n.slug)::text AS v UNION ALL SELECT n.slug WHERE n.slug ~ '^(-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]{1,3})?|true|false)$') f
         GROUP BY n.source_id, n.part) q
       JOIN LATERAL (SELECT p.id, p.source_id, p.slug, p.frontmatter FROM pages p WHERE p.frontmatter @? q.path AND p.source_id = q.source_id OFFSET 0) p ON true${depthOnly ? '' : `
-    UNION SELECT p.id, p.source_id, p.slug, true FROM pages p WHERE p.frontmatter ? 'derived_from' AND ${namesLinkSql('p')} AND p.source_id IN (SELECT source_id FROM ${from})${recent ? ` AND p.updated_at > now() - interval '1 day'` : ''}`}`;
+    UNION SELECT p.id, p.source_id, p.slug, true FROM pages p WHERE p.frontmatter ? 'derived_from' AND ${namesLinkSql('p')} AND p.source_id IN (SELECT source_id FROM ${from})`}`;
 }
 
 /**
@@ -270,18 +269,17 @@ function namingSql(from: string, depthOnly = false, recent = false): string {
  * A page that names readers is judged by the same privacy rules, since readable_by never relaxes them: it is returned
  * when the removal would open it to its listed readers. A soft-deleted page is a candidate too, since a restore brings it
  * back with the origin row gone, and so is a removed page tied to another removed page (judged on its own row, against
- * the postimage), since another hold may keep it from the purge. `recheck` is `remove` inside the purge's own
- * transaction, right after `remove` labelled what it found: of the pages with a `derived_from` link it reads only recent ones.
+ * the postimage), since another hold may keep it from the purge.
  */
-export function dependentsSql(mode: 'clear' | 'remove' | 'recheck' = 'clear'): string {
-  const remove = mode !== 'clear';
+export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
+  const remove = mode === 'remove';
   const live = (sql: string) => remove ? '' : sql;
   return `WITH cleared AS MATERIALIZED (
       SELECT * FROM unnest($1::integer[], $2::text[], $3::text[], $4::text[]) AS c(id, source_id, slug, keys)),${remove ? `
     named AS MATERIALIZED (SELECT c.source_id, c.slug FROM cleared c
       UNION SELECT a.source_id, a.alias_slug FROM cleared c JOIN slug_aliases a ON a.source_id = c.source_id AND a.canonical_slug = c.slug AND a.notes = 'rename'
       UNION SELECT m.source_id, m.old_slug FROM cleared c JOIN slug_rename_history m ON m.source_id = c.source_id AND m.new_slug = c.slug),
-    naming AS MATERIALIZED (${namingSql('named', false, mode === 'recheck')}),
+    naming AS MATERIALIZED (${namingSql('named')}),
     depth_targets AS MATERIALIZED (SELECT DISTINCT source_id, slug FROM naming WHERE declares),
     depth_named AS MATERIALIZED (SELECT t.source_id, t.slug FROM depth_targets t
       UNION SELECT a.source_id, a.alias_slug FROM depth_targets t JOIN slug_aliases a ON a.source_id = t.source_id AND a.canonical_slug = t.slug AND a.notes = 'rename'

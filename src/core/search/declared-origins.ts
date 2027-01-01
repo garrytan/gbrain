@@ -18,7 +18,11 @@ function slugOfPathSql(path: string): string {
 }
 
 const declared = (p: string) => `${p}.frontmatter->'derived_from'`;
-export const namesLinkSql = (p: string) => `(${p}.frontmatter->>'derived_from' ~ '\\[\\[|\\]\\(|, \\["')`;
+const LINKED = String.raw`frontmatter->>'derived_from' ~ '\[\[|\]\(|, \["'`;
+export const namesLinkSql = (p: string) => `(${p}.${LINKED})`;
+/** The pages that name a page with a link (migration v368). `namesLinkSql` is its condition, so the planner can use it. */
+export const LINKED_ORIGIN_INDEX = { name: 'idx_pages_linked_origin', table: 'pages',
+  sql: `CREATE INDEX IF NOT EXISTS idx_pages_linked_origin ON pages (source_id) WHERE ${LINKED}` } as const;
 
 /**
  * One text[] of slugs: every entry as it is, and for each link the page it names; empty for any other value. Each OFFSET 0

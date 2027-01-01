@@ -11,8 +11,7 @@
  * from the origin (including a slug that reads as a number, and a dated slug such as `2026-11`, which is never cast
  * as one; a wikilink or Markdown link in derived_from), and never an event that fails closed on a removed event.depth page or a page already private.
  * Regression it catches: a dependents statement that lists the references of every page of the source, so the purge's
- * transaction grows with the brain. The filler pages are a month old: links in derived_from are looked for among the pages of the
- * last day here, since the carry before the transaction read all of them. No wall-clock thresholds.
+ * transaction grows with the brain. No wall-clock thresholds.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -74,8 +73,8 @@ for (const kind of testBackends()) {
       if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
       else { const lite = new PGLiteEngine(); await lite.connect({}); await lite.initSchema(); engine = lite; close = () => lite.disconnect(); }
       await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [SRC]);
-      await engine.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, updated_at, frontmatter)
-        SELECT $1, 'filler/p-' || g, 'note', 'Filler ' || g, 'filler body', now() - interval '30 days',
+      await engine.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, frontmatter)
+        SELECT $1, 'filler/p-' || g, 'note', 'Filler ' || g, 'filler body',
           CASE g % 4 WHEN 0 THEN jsonb_build_object('derived_from', jsonb_build_array('filler/p-' || (g + 1)))
             WHEN 1 THEN jsonb_build_object('source_slug', 'filler/p-' || (g + 1)) ELSE '{}'::jsonb END
         FROM generate_series(1, $2::int) g`, [SRC, FILLER]);
