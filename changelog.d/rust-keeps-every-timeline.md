@@ -9,4 +9,7 @@ All of these are on the opt-in Rust engine.
 - `edit_page` with the title's section and `mode: replace` took away a timeline that had only a heading. Now it stays, and the answer says so.
 - A section below the timeline, such as an address, came back in its old words beside the new ones. Now the new text decides about it.
 
+### Changed
+- Two speed checks and one long test leave more room for a slow test machine. Code that is 40% slower still fails.
+
 Reported by @DaCal90.
