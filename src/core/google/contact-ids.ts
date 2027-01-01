@@ -25,11 +25,9 @@ export async function withFirstIds(contacts: readonly ContactData[], noted: Late
       continue;
     }
     if (earlier.length === 0 || await standing(id) > 0) continue;
-    let first = earlier.map(was => firsts.get(was) ?? (later[was] && was)).find(Boolean);
-    if (!first) {
-      const all = await Promise.all(earlier.map(standing));
-      first = earlier[all.indexOf(Math.max(...all) as Standing)]!;
-    }
+    // Several contacts can be one now.
+    const from = earlier.map(was => firsts.get(was) ?? was), all = await Promise.all(from.map(standing)), best = from.filter((_, i) => all[i] === Math.max(...all));
+    const first = best.find(was => later[was]) ?? best[0]!;
     later[first] = [...later[first] ?? [], id];
     firsts.set(id, first);
     isNew = true;

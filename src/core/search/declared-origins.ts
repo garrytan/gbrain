@@ -60,7 +60,7 @@ export function declaredSlugsSql(p: string): string {
         SELECT md, regexp_replace(regexp_replace(btrim(CASE WHEN md THEN ${decodedSql('target')} ELSE target END), '^' || ${p}.source_id || ':', ''), '\\.mdx?$', '', 'i') AS file FROM (
         SELECT said ~ '\\)$' AS md, CASE WHEN said ~ '^\\[.*\\]\\(.+\\)$'
             THEN regexp_replace(regexp_replace(said, '^.*\\]\\(\\s*(?:<([^>]*)>.*|([^\\s<]\\S*?)(?:\\s.*)?)\\)$', '\\1\\2'), '[#?].*$', '')
-          WHEN said ~ '^\\[\\[[^][]+\\]\\]$|^\\[+(".+"|[0-9.]+)(, (".+"|[0-9.]+))*\\]+$' THEN regexp_replace(regexp_replace(said, '^[\\["]+|["\\]]+$|"(?=, )|(?<=, )"|T00:00:00\\.000Z(?="?(, |\\]))', '', 'g'), '\\\\*[|#].*$', '') END AS target
+          WHEN said ~ '^\\[\\[[^][]+\\]\\]$|^\\[+(".+"|-?[0-9.]+)(, (".+"|-?[0-9.]+))*\\]+$' THEN regexp_replace(regexp_replace(said, '^[\\["]+|["\\]]+$|"(?=, )|(?<=, )"|T00:00:00\\.000Z(?="?(, |\\]))', '', 'g'), '\\\\*[|#].*$', '') END AS target
         FROM (SELECT btrim(link_entry.said, E' \\t\\r\\n') AS said FROM ${entries('link_entry(said)')} WHERE link_entry.said ~ '[])][[:space:]]*$' OFFSET 0) link_text OFFSET 0) link_target OFFSET 0) link_file OFFSET 0) link_path
         WHERE rest <> '' AND rest !~ ':' OFFSET 0) linked_page) ELSE ARRAY[]::text[] END`;
 }

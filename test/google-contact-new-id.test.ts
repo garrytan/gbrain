@@ -98,4 +98,9 @@ test('of several earlier IDs a private page counts first, then any page, and an 
   }
   const merged = [{ resourceName: 'people/e', previousResourceNames: ['people/a'], deleted: false }] as never;
   expect((await withFirstIds(merged, undefined, has)).contacts.map(c => c.resourceName)).toEqual(['people/e']);
+  // Two contacts are one now, and the one that had another ID before isn't the private one.
+  const both = [{ resourceName: 'people/f', previousResourceNames: ['people/a1', 'people/b'], deleted: false }, { resourceName: 'people/b', deleted: true }] as never;
+  expect(await withFirstIds(both, { 'people/a': ['people/a1'] }, has)).toMatchObject({ contacts: [{ resourceName: 'people/b', deleted: false }], later: { 'people/a': ['people/a1'], 'people/b': ['people/f'] } });
+  const same = [{ resourceName: 'people/f', previousResourceNames: ['people/g', 'people/a1'], deleted: false }] as never;
+  expect((await withFirstIds(same, { 'people/a': ['people/a1'] }, async id => id === 'people/a' || id === 'people/g' ? 2 : 0)).later).toEqual({ 'people/a': ['people/a1', 'people/f'] });
 });

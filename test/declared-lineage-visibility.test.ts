@@ -201,6 +201,7 @@ describe('derived_from carries private visibility to derived pages', () => {
     ['2028.md', 'digests', '[2028]'],
     ['Q3, 2029.md', 'digests', '[[Q3, 2029]]'],
     ['2030, 2031.md', 'digests', '[[2030, 2031]]'],
+    ['Temp, -5.md', 'digests', '[[Temp, -5]]'],
     ['2026-11-07, Notes.md', 'digests', '[[2026-11-07, Notes]]'],
     ['Notes, 2026-11-08.md', 'digests', '[[Notes, 2026-11-08]]'],
     ['meetings/Perché sì/Città.md', 'meetings', `["[x](Perch%C3%A9%20s%C3%AC/Citt%C3%A0.md)"]`],
