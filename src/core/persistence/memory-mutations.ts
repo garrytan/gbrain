@@ -1,5 +1,6 @@
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import { emitReplacedNotice } from './git-push-holds.ts';
+import { emitKeptFilesNotice } from '../kept-files.ts';
 import { screenWriteSecrets } from './write-secrets.ts';
 import { assertStorageSourceWriter } from '../storage-manifest/door.ts';
 import { forgetRequiresOwner, guardRemoteForget, remoteForgetRaced, supersessionGuarded } from '../trust/supersede-handlers.ts';
@@ -431,6 +432,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   const response = { ...throwIfHeld(withRememberTarget(row, () => writeResponse(written))), ...(screened.redacted ? { secrets_redacted: screened.redacted } : {}) };
   emitFenceNotice(ctx, response, row.slug);
   await emitReplacedNotice(ctx, row.source_id);
+  await emitKeptFilesNotice(ctx, row.source_id);
   if (keptElsewhere) ctx.emitNotice?.(keptElsewhere);
   return rememberLanded(ctx, written, response);
 }
@@ -709,6 +711,7 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
     worktreeId: binding?.worktree_id ?? null, topologyGeneration: binding?.topology_generation ?? null, deferrable: true }), waitLeft);
   const written = await waitForWrite(ctx.engine, row, ctx.config, waitLeft?.() ?? ctx.writeWaitMs);
   await emitReplacedNotice(ctx, sourceId);
+  await emitKeptFilesNotice(ctx, sourceId);
   const affectedSlugs = plan ? [...new Set([...plan.slugs, ...(heldOn ? [heldOn] : [])])] : (slug ? [slug] : []);
   return withStaleCompiledViews(ctx, written, await withSimilarActive(ctx, operation, sourceId, p, writeResponse(written)), affectedSlugs);
 }

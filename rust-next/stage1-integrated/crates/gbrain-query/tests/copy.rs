@@ -2175,6 +2175,45 @@ fn a_page_of_a_copy_moves_while_a_save_of_very_many_files_waits_there() {
     assert_eq!(is_done.recv_timeout(std::time::Duration::from_secs(60)), Ok(json!("moved")));
 }
 
+/// The fact is on a page that is kept out of Git, and that page is as it was before the save while the other half waits.
+#[test]
+fn both_halves_of_a_save_that_was_set_aside_go_back() {
+    let dir = folder("back-halves");
+    let (_, why, ok) = run("copy", &dir.0, &brain_with("s"));
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let Records::Followed(files) = &b.records else { panic!("no files") };
+    let repo = dir.0.join("files/t");
+    let by_hand = |path: &str, text: &str| {
+        std::fs::create_dir_all(repo.join(path).parent().unwrap()).unwrap();
+        std::fs::write(repo.join(path), text).unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "by hand"]);
+    };
+    by_hand("gbrain.yml", "storage:\n  db_only:\n    - raw/\n");
+    by_hand("people/erin-example.md", "# Erin\n");
+    files.round("t").unwrap();
+    let remember = |fact: &str, entity: &str, more: Value| {
+        let mut ask = json!({ "fact": fact, "entity": entity, "provenance": "chat", "share": true, "source_id": "t", "request_id": fact });
+        ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let said = b.command(Caller::local(), serde_json::from_value(json!({})).unwrap(), "remember", &ask).unwrap();
+        assert_eq!(said["refused"], Value::Null, "{said}");
+        said["answer"]["id"].clone()
+    };
+    b.command(Caller::local(), serde_json::from_value(json!({})).unwrap(), "put_page", &json!({ "slug": "raw/erin", "content": "# Call\n", "source_id": "t", "request_id": "call" })).unwrap();
+    let blue = remember("Her door is blue", "people/erin-example", json!({}));
+    files.round("t").unwrap();
+    remember("Her door is green", "raw/erin", json!({ "replaces": blue }));
+    let text = std::fs::read_to_string(repo.join("people/erin-example.md")).unwrap();
+    assert!(text.contains("door is blue"), "{text}");
+    by_hand("people/erin-example.md", &text.replace("| chat |", "| a letter |"));
+    drop(b);
+    let (said, why, ok) = run("back", &dir.0, &[json!({ "held": {} })]);
+    assert!(ok, "{why}");
+    let held: Vec<_> = said[1]["held"].as_array().unwrap().iter().map(|h| (h["path"].as_str().unwrap(), h["text"].to_string().contains("door is green"))).collect();
+    assert_eq!(held, [("people/erin-example.md", false), ("raw/erin.md", true)]);
+}
+
 /// A page that is marked private waits beside the other source's repository for as long as others read that one.
 #[test]
 fn a_page_of_a_copy_that_has_moved_is_not_back_where_it_was_much_later() {
