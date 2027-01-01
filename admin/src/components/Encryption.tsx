@@ -10,7 +10,7 @@ export interface EncryptionState {
 
 const message = (cause: unknown) => cause instanceof Error && cause.message ? cause.message : 'That did not work.';
 /** What the owner still has to do. That the keys are encrypted is said by the page itself. */
-export const stillToDo = (notices: Notice[]) => notices.filter(notice => notice.code !== 'custody_saved_keys_encrypted').map(notice => ` ${notice.message}`).join('');
+export const stillToDo = (notices: Notice[]) => notices.filter(notice => !['custody_saved_keys_encrypted', 'custody_sign_in_readable'].includes(notice.code)).map(notice => ` ${notice.message}`).join('');
 
 /** Says what is still kept as plain text, and leads the owner to encryption. */
 export function Encryption({ now, canShow, csrf, onDone }: { now: EncryptionState; canShow: boolean; csrf: string; onDone: (text: string) => void }) {
