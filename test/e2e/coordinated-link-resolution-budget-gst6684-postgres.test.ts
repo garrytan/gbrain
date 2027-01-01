@@ -35,7 +35,10 @@ import { LatencyProxy } from '../helpers/latency-proxy.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { waitFor } from '../helpers/wait-for.ts';
 import { withEnv } from '../helpers/with-env.ts';
+import { useRealDurability } from '../helpers/real-durability.ts';
 import { hasDatabase } from './helpers.ts';
+
+useRealDurability();
 
 function makeCtx(engine: BrainEngine): OperationContext {
   return {

@@ -21,8 +21,10 @@ import { tmpdir } from 'os';
 import { execSync } from 'child_process';
 import { hasDatabase, setupDB, teardownDB, getEngine, getConn } from './helpers.ts';
 import { waitFor } from '../helpers/wait-for.ts';
+import { useRealDurability } from '../helpers/real-durability.ts';
 
 const skip = !hasDatabase();
+useRealDurability();
 const describeE2E = skip ? describe.skip : describe;
 
 if (skip) {

@@ -272,6 +272,12 @@ JSONB, locking and pooler behavior are not established by a PGLite pass.
 | Live-provider and optional recipe/eval behavior | Their explicitly configured opt-in commands/jobs | A missing key, early return or skipped assertion is not live-provider evidence |
 | Line-coverage accounting | PR `prCorpus` and nightly `fullCorpus` reports | Subprocess coverage, all platforms or proof that every discovered case executed |
 
+The Postgres servers of `e2e.yml` live as long as their job, so each job turns
+their crash protection off (`scripts/ci-postgres-durability.ts`). A test file
+that measures write speed calls `useRealDurability()`
+(`test/helpers/real-durability.ts`) and runs with the real settings;
+`persistence-validation.yml` keeps them for every suite.
+
 Before removing repeated work, identify the surviving owner for the same
 contract **and every relevant boundary**, prove that owner actually executes,
 and retain its cadence, failure gate and coverage artifacts. A shared fixture

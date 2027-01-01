@@ -18,11 +18,13 @@ import { disposePersistenceConsumer } from '../../src/core/persistence/service.t
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
+import { useRealDurability } from '../helpers/real-durability.ts';
 
 const PAGES = SOURCE_RETIRE_BATCH_PAGES * 4 + 17;
 const BATCHES = [...Array(4).fill(SOURCE_RETIRE_BATCH_PAGES), 17];
 const STALL_AFTER = SOURCE_RETIRE_BATCH_PAGES * 2;
 const databaseUrl = requirePostgresTestDatabase();
+useRealDurability(databaseUrl);
 let template: Awaited<ReturnType<typeof persistencePostgresTemplate>>;
 beforeAll(async () => {
   template = await persistencePostgresTemplate(databaseUrl, 4, async engine => {

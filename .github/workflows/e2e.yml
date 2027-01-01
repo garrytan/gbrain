@@ -50,6 +50,10 @@ env:
   GIT_HTTP_LOW_SPEED_TIME: '40'
 
 jobs:
+  # Every job with a Postgres service turns crash protection off right after the install: the
+  # server lives as long as the job, and no test stops it or the machine. Test files that
+  # measure write speed turn it on for themselves (test/helpers/real-durability.ts).
+
   # Test results are never cached; selection and live-provider state vary by run.
   jsonb-parity:
     # Dedicated required guard for the JSONB double-encode bug-class (#2339).
@@ -110,6 +114,8 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Turn off crash protection on the throwaway database
+        run: bun scripts/ci-postgres-durability.ts
       # This job runs bare `bun test` (not run-e2e.sh), so the snapshot must
       # be activated here or the restored tar is never read (the engine gates
       # on the env var). Absolutized for varying-cwd CLI children.
@@ -344,6 +350,8 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Turn off crash protection on the throwaway database
+        run: bun scripts/ci-postgres-durability.ts
       # Like coverage-full-e2e: pin the shared database to the suite's 1536-d
       # schema before any file runs. A child process without the bunfig test
       # preload (e.g. the packed-distribution smoke fixture) otherwise creates
@@ -472,6 +480,8 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Turn off crash protection on the throwaway database
+        run: bun scripts/ci-postgres-durability.ts
       # Bare `bun test` job — activate the restored snapshot (see jsonb-parity).
       - name: Ensure PGLite snapshot (build-or-validate, non-fatal)
         run: |
@@ -639,6 +649,8 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Turn off crash protection on the throwaway database
+        run: bun scripts/ci-postgres-durability.ts
       - name: Download frozen shard weights
         uses: ./.github/actions/download-artifact
         with:
@@ -759,6 +771,8 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Turn off crash protection on the throwaway database
+        run: bun scripts/ci-postgres-durability.ts
       - name: Download frozen shard weights
         uses: ./.github/actions/download-artifact
         with:
@@ -862,6 +876,8 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Turn off crash protection on the throwaway database
+        run: bun scripts/ci-postgres-durability.ts
       - name: Require the Postgres version this leg names
         run: |
           version=$(psql "postgresql://postgres:postgres@localhost:5432/gbrain_test" -Atc "SELECT current_setting('server_version_num')::int / 10000")
@@ -961,6 +977,8 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Turn off crash protection on the throwaway database
+        run: bun scripts/ci-postgres-durability.ts
       # Bare `bun test` job — activate the restored snapshot (see jsonb-parity).
       - name: Ensure PGLite snapshot (build-or-validate, non-fatal)
         run: |
@@ -1217,6 +1235,8 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Turn off crash protection on the throwaway database
+        run: bun scripts/ci-postgres-durability.ts
       - name: Plan this shard's order
         shell: bash
         env:
@@ -1401,6 +1421,8 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Turn off crash protection on the throwaway database
+        run: bun scripts/ci-postgres-durability.ts
       - name: Bootstrap isolated E2E schema
         shell: bash
         run: |

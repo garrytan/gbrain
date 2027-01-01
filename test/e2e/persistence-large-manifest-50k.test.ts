@@ -21,6 +21,7 @@ import { requirePostgresTestDatabase } from '../helpers/test-backends.ts';
 import { reviewedWriterIntent } from '../helpers/writer-admin-intent.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { writeLargeWorktree } from '../helpers/large-worktree.ts';
+import { useRealDurability } from '../helpers/real-durability.ts';
 
 const FILES = 50_000;
 const STORED_MANIFEST_CEILING_BYTES = 4096;
@@ -29,6 +30,7 @@ const databaseUrl = requirePostgresTestDatabase();
 const directory = mkdtempSync(join(tmpdir(), 'gbrain-50k-manifest-'));
 const template = join(directory, 'template');
 let totalBytes = 0;
+useRealDurability(databaseUrl);
 beforeAll(() => { totalBytes = writeLargeWorktree(template, FILES); }, 300_000);
 afterAll(() => rmSync(directory, { recursive: true, force: true }), 300_000);
 
