@@ -5573,6 +5573,9 @@ gbrain repair long-numbers --class restore                         # preview
 gbrain repair long-numbers --class restore --apply --expect <hash>
 ```
 
+What a run wrote is also in the older versions of the page from then on. A later
+preview doesn't count it there as a place that holds the number.
+
 
 ### Explicit-only repair kinds
 

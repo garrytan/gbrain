@@ -99,6 +99,19 @@ function noteSameField(page: ScannedPage, place: Place, data: unknown): void {
   }
 }
 
+type Runs = Map<number, Array<{ from: number; changes: NumberChange[] }>>;
+/** What earlier runs of this repair wrote, by page. `from` is a minute early: the clocks of Git and the database may differ from this machine's. */
+function earlierRuns(ledger: LongNumbersFiles['ledger'], brainId: string): Runs {
+  const runs: Runs = new Map();
+  for (const line of ledger.lines as LongNumbersLine[]) if (line?.brain_id === brainId && line.mode === 'put-back') for (const page of line.pages ?? []) runs.set(page.id, [...runs.get(page.id) ?? [], { from: Date.parse(line.at) - 60_000, changes: page.changes }]);
+  return runs;
+}
+/** An older version without what an earlier run wrote in it: after `--class restore` that would prove the run right by itself. */
+function withoutRuns(runs: Runs, page: ScannedPage, data: Json, at: number): Json {
+  const ours = (runs.get(page.id) ?? []).filter(run => at >= run.from).flatMap(run => run.changes).filter(change => String(valueAt(data, change.path)) === String(change.to));
+  return ours.length ? withNumbers(data, ours.map(({ path, from, to }) => ({ path, from: to, to: from }))) : data;
+}
+
 function scanned(row: Omit<ScannedPage, 'numbers' | 'file'>): ScannedPage | null {
   const numbers: Found[] = [];
   const all = [...leaves(row.frontmatter)];
@@ -165,7 +178,7 @@ function judge(page: ScannedPage, found: Found, files: SourceFiles): Verdict {
 const needsFile = (page: ScannedPage, path: string[], to: string) => page.file.state === 'read' && String(valueAt(page.file.data, path)) !== to;
 
 /** Every number of the source that looks rounded, with what is to become of it. Reads only. */
-async function examine(engine: BrainEngine, sourceId: string, progress: (pages: number) => void): Promise<{ verdicts: Verdict[]; warnings: string[] }> {
+async function examine(engine: BrainEngine, sourceId: string, runs: Runs, progress: (pages: number) => void): Promise<{ verdicts: Verdict[]; warnings: string[] }> {
   const files = await sourceFiles(engine, sourceId), pages: ScannedPage[] = [], warnings: string[] = [];
   for (let after = 0; ;) {
     const rows = await engine.executeRaw<Omit<ScannedPage, 'numbers' | 'file'>>(`SELECT id::int AS id, slug, title, source_path, frontmatter, knowledge_revision::text AS revision, body_storage = 'segmented' AS segmented
@@ -178,18 +191,18 @@ async function examine(engine: BrainEngine, sourceId: string, progress: (pages: 
         FROM pages p WHERE p.id = ANY($1::int[])`, [[...byId.keys()]]);
       for (const row of said) noteText(byId.get(row.id)!, row.said.flatMap(digits => digits.match(LONG) ?? []));
       for (const page of hurt) if (page.segmented) noteText(page, await longNumbersOfBody(engine, page, sourceId));
-      const versions = await engine.executeRaw<{ page_id: number; frontmatter: Json }>('SELECT page_id::int AS page_id, frontmatter FROM page_versions WHERE page_id = ANY($1::int[])', [[...byId.keys()]]);
-      for (const version of versions) noteSameField(byId.get(version.page_id)!, 'version', version.frontmatter);
+      const versions = await engine.executeRaw<{ page_id: number; frontmatter: Json; at: number }>('SELECT page_id::int AS page_id, frontmatter, (extract(epoch FROM snapshot_at) * 1000)::float8 AS at FROM page_versions WHERE page_id = ANY($1::int[])', [[...byId.keys()]]);
+      for (const { page_id, frontmatter, at } of versions) { const page = byId.get(page_id)!; noteSameField(page, 'version', withoutRuns(runs, page, frontmatter, Number(at))); }
       pages.push(...hurt);
     }
     progress(pages.length);
   }
-  if (pages.length && files.root) await examineFiles(files, pages, warnings);
+  if (pages.length && files.root) await examineFiles(files, pages, runs, warnings);
   await examineOtherPages(engine, sourceId, pages);
   return { verdicts: pages.flatMap(page => page.numbers.map(found => judge(page, found, files))), warnings };
 }
 
-async function examineFiles(files: SourceFiles, pages: ScannedPage[], warnings: string[]): Promise<void> {
+async function examineFiles(files: SourceFiles, pages: ScannedPage[], runs: Runs, warnings: string[]): Promise<void> {
   const tree: HeadTree | null = files.gitRoot ? await readHeadTree(files.root!) : null;
   if (files.gitRoot && !tree) throw new OperationError('git_unavailable', `Git could not list the files of source ${files.source_id}.`, 'Run git status in its folder, then preview again.');
   const byPath = new Map<string, ScannedPage[]>();
@@ -208,18 +221,18 @@ async function examineFiles(files: SourceFiles, pages: ScannedPage[], warnings: 
   const scope = files.root === files.gitRoot ? '' : files.root!.slice(files.gitRoot!.length + 1);
   const history = await readPathHistory(files.root!, tree.commit, scope, new Set(byPath.keys()), Infinity, 3_600_000);
   if (!history) { warnings.push(`Git could not read the history of source ${files.source_id}, so older versions of its files were not asked.`); return; }
-  const older = [...history].flatMap(([path, entries]) => [...new Set(entries.map(entry => entry.oid))].filter(oid => oid !== tree.blobs.get(path)?.oid).map(oid => ({ path, oid })));
+  const older = [...history].flatMap(([path, entries]) => [...new Map(entries.map(entry => [entry.oid, entry.at]))].filter(([oid]) => oid !== tree.blobs.get(path)?.oid).map(([oid, at]) => ({ path, oid, at: at * 1000 })));
   for (let at = 0; at < older.length; at += READ) {
     const some = older.slice(at, at + READ), sizes = await readBlobSizes(files.root!, some.map(blob => blob.oid));
     const blobs = sizes && await readBlobs(files.root!, [...sizes].map(([oid, size]) => ({ oid, size, mode: '100644' })));
     if (!blobs) { warnings.push(`Git could not read some older files of source ${files.source_id}, so not all of them were asked.`); return; }
-    for (const { path, oid } of some) {
+    for (const { path, oid, at } of some) {
       const bytes = blobs.get(oid);
       if (!bytes) continue;
       let data: Json;
       // silent-read-ok: an old version that does not parse names no number
       try { data = parseDataFrontmatter(bytes.toString('utf8')).data; } catch { continue; }
-      for (const page of byPath.get(path)!) noteSameField(page, 'commit', data);
+      for (const page of byPath.get(path)!) noteSameField(page, 'commit', withoutRuns(runs, page, data, at));
     }
   }
 }
@@ -403,6 +416,7 @@ export const longNumbersRepair: RepairHandler = {
     }
     const pages: NumbersPage[] = [], rows: string[][] = [], warnings: string[] = [];
     const outcomes: Record<string, number> = {}, from: Record<string, number> = {}, fields: Record<string, Record<string, number>> = {};
+    const runs = earlierRuns(own.ledger, scope.brain_id);
     const tally = (source: string, path: string, outcome: string) => { count(outcomes, outcome); count(fields[`${source} ${path.replace(/\.\d+/g, '[]')}`] ??= {}, outcome); };
     if (mode === 'restore') {
       const plan = await planRestore(engine, own.ledger, scope.brain_id, scope.source_ids);
@@ -410,7 +424,7 @@ export const longNumbersRepair: RepairHandler = {
       for (const page of plan.pages) for (const change of page.changes) { tally(page.source_id, field(change.path), 'take_back'); rows.push([page.source_id, page.slug, field(change.path), String(change.from), String(change.to), 'take_back', 'ledger']); }
       for (const [source, , path, , , outcome] of plan.left) tally(source!, path!, outcome!);
     } else for (const source of scope.source_ids) {
-      const { verdicts, warnings: said } = await examine(engine, source, seen => opts?.progress?.heartbeat?.(`${source}: ${seen} pages with a number that looks rounded`));
+      const { verdicts, warnings: said } = await examine(engine, source, runs, seen => opts?.progress?.heartbeat?.(`${source}: ${seen} pages with a number that looks rounded`));
       warnings.push(...said);
       const changed = new Map<number, NumbersPage>();
       for (const { page, found, to, outcome } of verdicts) {

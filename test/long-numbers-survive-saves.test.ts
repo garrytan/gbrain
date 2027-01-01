@@ -84,6 +84,12 @@ test('when two numbers of the file fit, a changed list keeps the rounded one', (
     ['one edit deep in a list of lists', { days: [{ day: 1, posts: both.posts }, { day: 2, posts: [{ id: C, likes: 1 }] }] }, { days: [{ day: 1, posts: [post(R, 'a', 1), post(R, 'b', 3)] }, { day: 2, posts: [{ id: Number(C), likes: 1 }] }] }, { days: [{ day: 1, posts: [post(A, 'a', 1), post(B, 'b', 3)] }, { day: 2, posts: [{ id: C, likes: 1 }] }] }],
     ['a changed post whose number nobody shares', { posts: [{ id: A, likes: 1 }, { id: C, likes: 2 }] }, { posts: [{ id: 7 }, { id: R, likes: 5 }, { id: Number(C), likes: 6 }] }, { posts: [{ id: 7 }, { id: A, likes: 5 }, { id: C, likes: 6 }] }],
     ['lists in two changed posts', { posts: [{ n: 1, replies: [A] }, { n: 2, replies: [B] }] }, { posts: [{ n: 3, replies: [R] }] }, { posts: [{ n: 3, replies: [R] }] }],
+    ['a post that went to another list', { open: [post(A, 'a', 1)], done: [post(B, 'b', 2)] }, { open: [], done: [post(R, 'b', 2), post(R, 'a', 1)] }, { open: [], done: [post(B, 'b', 2), post(R, 'a', 1)] }],
+    ['another post in the same field', { pinned: { id: A, text: 'a' }, ...{ posts: [post(B, 'b', 2)] } }, { pinned: { id: R, text: 'b' }, posts: [post(R, 'b', 2)] }, { pinned: { id: R, text: 'b' }, posts: [post(B, 'b', 2)] }],
+    ['the number of a field put in a list', { featured: A, posts: [B] }, { featured: null, posts: [R, R] }, { featured: null, posts: [R, R] }],
+    ['a post copied from another day', { days: [{ day: 1, posts: [post(A, 'a', 1)] }, { day: 2, posts: [post(B, 'b', 2)] }] }, { days: [{ day: 1, posts: [post(R, 'b', 2)] }, { day: 2, posts: [post(R, 'b', 2)] }] }, { days: [{ day: 1, posts: [post(R, 'b', 2)] }, { day: 2, posts: [post(R, 'b', 2)] }] }],
+    ['a post in the place of another, with its whole number', { posts: [{ id: A, by: C, text: 'a' }, { id: B, by: near(C), text: 'b' }] }, { posts: [{ id: B, by: Number(C), text: 'b edited' }, { id: R, by: Number(C), text: 'b' }] }, { posts: [{ id: B, by: Number(C), text: 'b edited' }, { id: R, by: Number(C), text: 'b' }] }],
+    ['a field beside a changed list', { featured: A, ids: [B] }, { featured: R, ids: [R, 42] }, { featured: A, ids: [B, 42] }],
     ['another number in the same field', { post_id: A }, { post_id: 5 }, { post_id: 5 }],
   ] as const) expect(withDigitsOf(file, page) as unknown, name).toEqual(saved);
 });

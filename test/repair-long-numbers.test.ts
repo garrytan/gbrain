@@ -44,7 +44,7 @@ describe('the digits of a file', () => {
   });
 });
 
-const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args], { env: process.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 for (const backend of testBackends()) {
   describe(`gbrain repair long-numbers (${backend})`, () => {
@@ -238,6 +238,31 @@ for (const backend of testBackends()) {
       expect(file()).toBe(before);
       expect(await rows()).toMatchObject({ 'posts/mixed': rounded(ID) });
       expect(outcomes(await repair({ driftClass: 'restore' }))).toEqual({});
+    });
+
+    test('what an earlier run wrote proves nothing after it was taken back', async () => {
+      const near = '1234567890123456788', ids = (...list: string[]) => `ids: [${list.join(', ')}]`, two = [rounded(ID), rounded(near)];
+      await withEnv({ GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' }, () => brain({
+        'posts/guess.md': page(ids(...two), `See ${ID}.`), 'posts/kept.md': page(ids(...two), `See ${ID}.`), 'posts/proved.md': page(ids(...two)),
+      }, { config: '{"canonical": "git"}', before: { 'posts/proved.md': page(ids(ID, near)) } }));
+      // What gbrain 0.60.897.0 did with the first two: the text's number for both.
+      const ledger = await inHome(async () => longNumbersFiles((await resolveRepairScope(engine, source)).brain_id).ledger), run = { at: new Date().toISOString(), brain_id: (await resolveRepairScope(engine, source)).brain_id, run: 'earlier', mode: 'put-back' as const };
+      const found = await engine.executeRaw<{ id: number; slug: string; revision: string; frontmatter: { ids: Array<string | number> } }>('SELECT id::int AS id, slug, knowledge_revision::text AS revision, frontmatter FROM pages WHERE source_id = $1', [source]);
+      const wrote = (slug: string) => slug === 'posts/proved' ? [ID, near] : [ID, ID];
+      await inHome(async () => {
+        ledger.record({ ...run, pages: found.map(row => ({ id: row.id, source_id: source, slug: row.slug, revision: row.revision, changes: row.frontmatter.ids.map((from, n) => ({ path: ['ids', String(n)], from, to: wrote(row.slug)[n]!, file: true })) })) });
+        ledger.record({ ...run, done: found.map(row => row.id) });
+      });
+      write({ 'posts/guess.md': page(ids(ID, ID), `See ${ID}.`), 'posts/proved.md': page(ids(ID, near)) }, 'put back');
+      await managed(false);
+      for (const row of found) await engine.executeRaw("UPDATE pages SET frontmatter = jsonb_set(frontmatter, '{ids}', $2::text::jsonb) WHERE id = $1", [row.id, JSON.stringify(wrote(row.slug))]);
+      await engine.executeRaw("INSERT INTO page_versions (page_id, compiled_truth, frontmatter) SELECT id, 'x', frontmatter FROM pages WHERE source_id = $1 AND slug = 'posts/kept'", [source]);
+      await managed(true);
+      expect(await apply({ driftClass: 'restore' })).toMatchObject({ complete: true, repaired: 3, remaining: {} });
+      expect(Object.fromEntries(list(await repair()).map(line => [`${line[1]} ${line[2]}`, `${line[5]} ${line[4]}`]))).toEqual({
+        'posts/guess ids.0': `several_fit ${ID}`, 'posts/guess ids.1': `several_fit ${ID}`, 'posts/kept ids.0': `several_fit ${ID}`, 'posts/kept ids.1': `several_fit ${ID}`,
+        'posts/proved ids.0': `put_back ${ID}`, 'posts/proved ids.1': `put_back ${near}`,
+      });
     });
 
     test('taking back leaves a page that the run found right or did not touch', async () => {

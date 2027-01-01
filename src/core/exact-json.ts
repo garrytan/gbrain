@@ -31,50 +31,58 @@ export function valueOf(number: string): string {
 
 /**
  * `value` with the digits that `file`, the same fields as the page's file has them, still holds where `value` has them rounded; the same object when
- * there are none. Two IDs can round to the same number, and a wrong ID looks right while a rounded one doesn't. So in a list whose items went, came or
- * moved, a number gets digits only when one number of the file's list fits (`inList`).
+ * there are none. Two IDs can round to the same number, and a wrong ID looks right while a rounded one doesn't. So a number that fits two in the file
+ * gets its digits only where it is certain that nothing else took its place.
  */
-export const withDigitsOf = <T>(file: unknown, value: T): T => digitsFrom(file, value) as T;
-
-function digitsFrom(file: unknown, value: unknown): unknown {
-  if (isFields(file) && isFields(value)) return mapped(value, (item, key) => Object.hasOwn(file, key) ? digitsFrom(file[key], item) : item);
-  if (Array.isArray(file) && Array.isArray(value)) return inList(file, value);
-  return onlyFit(fitsIn(file))(value);
-}
-
-/**
- * What changed in a list lies between the items that are the same at its start and at its end. Those keep their places, except for numbers that what
- * changed has alike ones of: one of them may have gone, come or moved. A single item that changed but for its numbers is still that item, unless it was or is now like another.
- */
-function inList(file: unknown[], value: unknown[]): unknown[] {
-  const short = Math.min(file.length, value.length), gone = file.length - value.length;
-  let start = 0, end = 0;
-  while (start < short && sameButRounded(file[start], value[start])) start++;
-  while (end < short - start && sameButRounded(file.at(-1 - end), value.at(-1 - end))) end++;
-  const stays = (at: number) => at < start || at >= value.length - end;
-  const was = file.slice(start, file.length - end), is = value.slice(start, value.length - end);
-  const fits = fitsIn(file), only = onlyFit(fits);
-  const unsure = [was, is].map(items => [...leaves(items)].map(Number).filter(number => (fits.get(number)?.length ?? 0) > 1).sort((a, b) => a - b));
-  const edited = was.length === 1 && is.length === 1 && String(unsure[0]) === String(unsure[1]) && !value.some((item, at) => stays(at) && (sameButRounded(was[0], item) || sameButRounded(is[0], item)));
-  const moved = new Set(edited ? [] : unsure.flat());
-  const inPlace = (old: unknown, item: unknown): unknown => typeof item === 'object' && item !== null ? mapped(item, (one, key) => inPlace((old as Record<string, unknown>)[key], one))
-    : moved.has(Number(item)) ? only(item) : isRounded(item, old) ? old : item;
-  return mapped(value, (item, key) => {
-    const at = Number(key);
-    return stays(at) ? inPlace(file[at < start ? at : at + gone], item) : edited ? digitsFrom(was[0], item) : only(item);
-  }) as unknown[];
-}
-
-/** The long numbers of `file` by what JavaScript makes of them. */
-const fitsIn = (file: unknown): Map<number, string[]> => Map.groupBy(new Set(longNumbers(file)), Number);
-
-/** Gives a rounded number its digits when one of `fit` fits. */
-function onlyFit(fit: Map<number, string[]>): (item: unknown) => unknown {
-  return function only(item) {
+export function withDigitsOf<T>(file: unknown, value: T): T {
+  const fits = Map.groupBy(new Set(longNumbers(file)), Number);
+  const only = (item: unknown): unknown => {
     if (typeof item === 'object' && item !== null) return mapped(item, only);
-    const [digits, another] = fit.get(Number(item)) ?? [];
+    const [digits, another] = fits.get(Number(item)) ?? [];
     return another === undefined && isRounded(item, digits) ? digits : item;
   };
+  /** The numbers in `held` that fit two in the file. */
+  const unsure = (held: unknown): number[] => [...leaves(held)].map(Number).filter(number => (fits.get(number)?.length ?? 0) > 1).sort((a, b) => a - b);
+
+  const follow = (old: unknown, item: unknown, moved: ReadonlySet<number>): unknown => {
+    if (isFields(old) && isFields(item)) return mapped(item, (one, key) => !Object.hasOwn(old, key) ? only(one)
+      : !isFields(old[key]) || !isFields(one) || sameButRounded(old[key], one) || stillThat(old[key], one) ? follow(old[key], one, moved) : only(one));
+    if (Array.isArray(old) && Array.isArray(item)) return inList(old, item, moved);
+    return sameButRounded(old, item) && !moved.has(Number(item)) ? isRounded(item, old) ? old : item : only(item);
+  };
+
+  /** What changed in a list lies between the items that are the same at its start and at its end. Those keep their places, except for numbers that went, and for an item that came in alike. */
+  const inList = (old: unknown[], list: unknown[], outer: ReadonlySet<number>): unknown => {
+    const short = Math.min(old.length, list.length), shift = old.length - list.length;
+    let start = 0, end = 0;
+    while (start < short && sameButRounded(old[start], list[start])) start++;
+    while (end < short - start && sameButRounded(old.at(-1 - end), list.at(-1 - end))) end++;
+    const stays = (at: number) => at < start || at >= list.length - end;
+    const was = old.slice(start, old.length - end), is = list.slice(start, list.length - end);
+    const edited = was.length === 1 && is.length === 1 && stillThat(was[0], is[0]);
+    const came = new Set(edited ? [] : is.filter(item => unsure(item).length).map(looks));
+    const moved = new Set([...outer, ...edited ? [] : unsure(was), ...came.size ? unsure(list.filter((item, at) => stays(at) && came.has(looks(item)))) : []]);
+    return mapped(list, (item, key) => stays(+key) ? follow(old[+key < start ? +key : +key + shift], item, moved) : edited ? follow(was[0], item, outer) : only(item));
+  };
+
+  let holders: Array<{ object: Record<string, unknown>; held: Set<number> }> | undefined;
+  /** Whether `item` is `old` after an edit: its numbers are the same, and nothing else in the file with an alike number looks as much like it. */
+  const stillThat = (old: unknown, item: unknown): boolean => {
+    const numbers = unsure(old);
+    if (!numbers.length && !unsure(item).length) return true;
+    if (!isFields(old) || !isFields(item) || String(numbers) !== String(unsure(item))) return false;
+    const exact = new Set(longNumbers(old));
+    if ([...longNumbers(item)].some(digits => String(Number(digits)) !== digits && fits.has(Number(digits)) && !exact.has(digits))) return false;
+    holders ??= [...objects(file)].map(object => ({ object, held: new Set(unsure(object)) })).filter(one => one.held.size);
+    return !holders.some(({ object, held }) => {
+      if (!numbers.some(number => held.has(number))) return false;
+      if (object === old) return false;
+      const apart = [...new Set([...Object.keys(object), ...Object.keys(old)])].filter(key => looks(object[key]) !== looks(old[key]));
+      const like = (one: Record<string, unknown>) => apart.filter(key => Object.hasOwn(item, key) && Object.hasOwn(one, key) && looks(one[key]) === looks(item[key])).length;
+      return !apart.length || like(object) > 0 && like(object) >= like(old);
+    });
+  };
+  return follow(file, value, new Set()) as T;
 }
 
 const isFields = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);
@@ -91,10 +99,19 @@ function* leaves(value: unknown): Generator<unknown> {
   else yield value;
 }
 
+function* objects(value: unknown): Generator<Record<string, unknown>> {
+  if (isFields(value)) yield value;
+  if (typeof value === 'object' && value !== null) for (const item of Object.values(value)) yield* objects(item);
+}
+
 /** The whole numbers of at least 16 digits in `value`, as text. */
 export function* longNumbers(value: unknown): Generator<string> {
   for (const item of leaves(value)) if ((typeof item === 'number' || typeof item === 'string') && LONG.test(String(item))) yield String(item);
 }
+
+/** `value` as text that is the same for values that are the same but for rounding. */
+const looks = (value: unknown): string | undefined => JSON.stringify(value, (_key, item: unknown) => LONG.test(String(item)) ? String(Number(item))
+  : isFields(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : 1)) : item);
 
 /** Whether two values are the same but for long numbers that one of them has rounded, in any order of fields. */
 export function sameButRounded(a: unknown, b: unknown): boolean {
