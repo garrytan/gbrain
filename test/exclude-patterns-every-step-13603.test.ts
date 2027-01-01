@@ -15,7 +15,7 @@ import { __setChatTransportForTests, configureGateway, resetGateway, type ChatRe
 import { __drainCheckpointHarvestForTests, __resetCheckpointHarvestForTests, scheduleCheckpointHarvest } from '../src/core/context/checkpoint-harvest.ts';
 import { appendSegmentLedger, bankWritebackTurn, ensureCorpusSpoolDir, segmentFileName, writeSegment } from '../src/core/context/corpus-segments.ts';
 import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
-import { runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
+import { countExtractAtomsBacklog, runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
 import { runPhasePatterns } from '../src/core/cycle/patterns.ts';
 import { loadSynthConfig } from '../src/core/cycle/synthesize.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -170,9 +170,11 @@ for (const backend of testBackends()) {
       await engine.executeRaw(`UPDATE pages SET updated_at = now() - interval '1 day' WHERE slug IN ('notes/secret-0', 'notes/secret-1', 'notes/secret-2', 'notes/secret-3')`);
       await engine.setConfig('cycle.extract_atoms.page_discovery_budget', '3');
       await engine.setConfig(KEY, 'widget-co');
+      expect([await countExtractAtomsBacklog(engine, 'default'), await countExtractAtomsBacklog(engine)]).toEqual([1, 1]);
       const run = () => runPhaseExtractAtoms(engine, { sourceId: 'default', brainDir: corpus, _chat: async request => { sent.push(JSON.stringify(request)); return { ...answer(), text: '[]' }; } });
       const result = await run();
-      expect(result.details.transcripts_excluded).toBe(1);
+      expect(result.details).toMatchObject({ transcripts_excluded: 1, pages_excluded: 12 });
+      expect(result.summary).toContain('12 page(s) left out');
       expect([reached('widget-co'), reached('quarterly launch')]).toEqual([0, 1]);
       await engine.setConfig(KEY, BROKEN[0]!);
       sent.length = 0;

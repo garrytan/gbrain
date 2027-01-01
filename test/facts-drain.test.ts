@@ -155,6 +155,19 @@ describe('runFactsDrain', () => {
     expect(r.error?.fix?.argv).toEqual(['gbrain', 'config', 'set', 'facts.drain_daily_budget_usd', '10.00']);
   }));
 
+  test('an exclusion list that cannot be read: nothing is sent, and the drain and doctor say why', () => isolated(KEYS, async () => {
+    await seed(2);
+    await engine.setConfig('dream.synthesize.exclude_patterns', '[medical,therapy]');
+    let calls = 0;
+    __setChatTransportForTests(async () => { calls++; return factsReply('notes/any'); });
+    const result = await run([]);
+    expect([calls, result.outcome]).toEqual([0, 'exclude_patterns_unreadable']);
+    expect(result.error).toMatchObject({ code: 'facts_drain_deferred', reason: 'exclude_patterns_unreadable', fix: { argv: ['gbrain', 'config', 'get', 'dream.synthesize.exclude_patterns'] } });
+    const status = await readFactsDrainStatus(engine);
+    expect(status.health).toBe('deferred');
+    expect(status.message).toContain('dream.synthesize.exclude_patterns');
+  }));
+
   test('keyless: jobs wait, one notice per process, and they run once a key exists', () => isolated(NO_KEYS, async () => {
     configureGateway({ embedding_disabled: true, env: {} } as never);
     await seed(2);

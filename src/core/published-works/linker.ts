@@ -199,15 +199,25 @@ export async function loadLinkableEntities(
 /** A name as it is compared (#13604): its letters and digits in any script. By a-z and 0-9 alone a Cyrillic name was empty and matched nobody, itself included, and a mixed one was its Latin part, which other names share. */
 function normalizeMatchKey(text: string): string {
   // Before NFKC, which would write ™ as the letters tm. An emoji can end with a mark nobody sees.
-  const plain = text.replace(/[\p{Variation_Selector}\p{Me}]/gu, '').replace(/[\p{S}\p{No}]/gu, ' ');
+  const plain = text.replace(/[\p{Variation_Selector}\p{Me}]/gu, '').replace(/[\p{S}\p{No}\u02b0-\u02ff]/gu, ' ');
   return plain.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 }
 
+/** The names a title stands for: itself, and the Latin name when it has one in brackets, or before brackets, beside the same name in another script: `Анна Примерова (Anna Example)`. */
+function matchKeys(name: string): string[] {
+  const parts = /^([^()（）]+)[(（]([^()（）]+)[)）]\s*$/.exec(name)?.slice(1) ?? [];
+  const latin = parts.filter(part => /\p{Script=Latin}/u.test(part)), other = parts.filter(part => !/[\p{Script=Latin}\p{N}]/u.test(part) && /\p{L}/u.test(part));
+  return [...new Set([name, ...(latin.length === 1 && other.length === 1 ? latin : [])].map(normalizeMatchKey).filter(Boolean))];
+}
+
+/** Scripts that, like Chinese and Japanese, have no spaces between words: a name in another script ends at their letters. */
+const UNSPACED = /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 const KATAKANA = /[\u30a0-\u30ff]/;
 
 /** Whether a phrase may end between these two characters: at a space or a sign, and in Chinese, Japanese and Korean text, which has no spaces, anywhere but inside a katakana word. */
 function wordEnds(inside: string, outside: string): boolean {
   if (!/[\p{L}\p{M}\p{N}]/u.test(outside)) return true;
+  if (UNSPACED.test(inside) !== UNSPACED.test(outside)) return true;
   return (hasCJK(inside) || hasCJK(outside)) && !(KATAKANA.test(inside) && KATAKANA.test(outside));
 }
 
@@ -231,8 +241,10 @@ export function matchesOwnerName(candidateName: string | null | undefined, owner
   if (!candidateName) return false;
   const norm = normalizeMatchKey(candidateName);
   if (!norm) return false;
-  const ownerKeys = [owner.title, ...owner.aliases].map(normalizeMatchKey).filter(Boolean);
-  return ownerKeys.some((k) => k === norm || (k.length >= (hasCJK(k) ? 3 : 4) && containsWholePhrase(norm, k)));
+  const names = [owner.title, ...owner.aliases], ownerKeys = names.flatMap(matchKeys);
+  // `山田例子 Reiko Example` in a feed the person added as their own: a feed by exactly that Latin name is theirs.
+  const latin = names.map(name => normalizeMatchKey(name.replace(/[^\p{Script=Latin}\p{P}\s]/gu, ' ')));
+  return latin.some(name => name.includes(' ') && containsWholePhrase(norm, name)) || ownerKeys.some((k) => k === norm || (k.length >= (hasCJK(k) ? 3 : 4) && containsWholePhrase(norm, k)));
 }
 
 export interface EntityMatcherIndex {
@@ -244,11 +256,12 @@ export function buildEntityMatcherIndex(entities: readonly LinkableEntity[]): En
   const peopleByKey = new Map<string, LinkableEntity[]>();
   const topicsByKey = new Map<string, LinkableEntity[]>();
   const add = (map: Map<string, LinkableEntity[]>, rawName: string, entity: LinkableEntity) => {
-    const key = normalizeMatchKey(rawName);
-    if (key.length < (hasCJK(key) ? 3 : key.includes(' ') ? 4 : 5)) return;
-    const list = map.get(key) ?? [];
-    if (!list.some((e) => e.sourceId === entity.sourceId && e.slug === entity.slug)) list.push(entity);
-    map.set(key, list);
+    for (const key of matchKeys(rawName)) {
+      if (key.length < (hasCJK(key) ? 3 : key.includes(' ') ? 4 : 5)) continue;
+      const list = map.get(key) ?? [];
+      if (!list.some((e) => e.sourceId === entity.sourceId && e.slug === entity.slug)) list.push(entity);
+      map.set(key, list);
+    }
   };
   for (const entity of entities) {
     const targetMap = entity.type === 'person' ? peopleByKey : topicsByKey;

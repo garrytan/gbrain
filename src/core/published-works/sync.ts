@@ -732,7 +732,10 @@ async function syncSinglePublishedWorksFeed(args: SingleFeedSyncArgs): Promise<v
     feedItemQuota, stagedGit, uncommittedStagedKeys, checkpointSnapshot, assertLease, acc,
   } = args;
   const feedHoldKey = `feed:${feed.feed_id}`;
-  if (!holds.shouldAttempt(feedHoldKey)) return;
+  // #13604: a feed refused for its author's name is asked again once that name matches the owner page, however long it was held.
+  const last = state.feed_cursors[feed.feed_id];
+  const nowTheOwners = last?.last_error_code === 'feed_author_mismatch' && owner !== null && matchesOwnerName(last.feed_author, owner);
+  if (!nowTheOwners && !holds.shouldAttempt(feedHoldKey)) return;
 
   try {
     assertSafePublicUrl(feed.fetch_url, feed.feed_id);
@@ -900,7 +903,8 @@ async function syncSinglePublishedWorksFeed(args: SingleFeedSyncArgs): Promise<v
     }
     if (isFatalFeedError(feedErr)) throw feedErr;
     await holds.fail(feedHoldKey, feedErr, { meta: { title: feed.feed_id } });
-    state.feed_cursors[feed.feed_id] = {
+    // A feed let in for its name keeps that name, so one failed request does not shut it out again.
+    if (!nowTheOwners) state.feed_cursors[feed.feed_id] = {
       feed_id: feed.feed_id,
       last_synced_at: state.feed_cursors[feed.feed_id]?.last_synced_at ?? null,
       last_published_at: state.feed_cursors[feed.feed_id]?.last_published_at ?? null,
