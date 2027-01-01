@@ -90,8 +90,8 @@
       "expect": "ReleasedWhenEnded",
       "spec": {
         "file": "RefreshBarrier.tla",
-        "before": "ReleaseOn(s) == s \\in {\"completed\", \"aborted\"}",
-        "after": "ReleaseOn(s) == s = \"completed\""
+        "before": "ReleaseOn(s) == s \\in {\"syncing\", \"completed\", \"aborted\"}",
+        "after": "ReleaseOn(s) == s \\in {\"syncing\", \"completed\"}"
       },
       "code": {
         "edits": [
@@ -248,6 +248,32 @@
           {
             "test": "test/persistence-worktree-refresh.test.ts",
             "filter": "13e."
+          }
+        ]
+      }
+    },
+    {
+      "id": "recovery-beside-claim",
+      "kind": "guard",
+      "title": "an importing refresh whose checkout was reset goes recovery_required while a write is queued or claimed, so that write publishes onto the unverified HEAD",
+      "expect": "FenceNeverMidPrepare",
+      "spec": {
+        "file": "RefreshBarrier.tla",
+        "before": "RecoveryQuiet == DrainZero",
+        "after": "RecoveryQuiet == TRUE"
+      },
+      "code": {
+        "edits": [
+          {
+            "file": "src/core/persistence/worktree-refresh.ts",
+            "before": "      if (workInFlight(await drainCounts(tx, row.worktree_id))) throw new WorkInFlight();\n",
+            "after": ""
+          }
+        ],
+        "tests": [
+          {
+            "test": "test/refresh-write-barrier.test.ts",
+            "filter": "needs recovery waits for"
           }
         ]
       }

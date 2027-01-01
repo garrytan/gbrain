@@ -191,7 +191,7 @@ every config killing the refresh at least once, and the workflow's path filter c
 | `ImportedRevisionNeverHidden` | a write never replaces a committed version of F the page never had, so a blind put_page after an import never hides the imported revision from page history |
 | `FenceNeverMidPrepare` | the fence never comes up, and the checkout never moves, while a write is claimed |
 | `DeferredWaitsForRelease`, `RefreshChangeNeverOverwritten` | a deferred write commits only after its refresh is released, and never over a file that refresh changed |
-| `NoDeferToReleased`, `ReleasedWhenEnded` | admission never defers to a released refresh; a completed or aborted refresh is released |
+| `NoDeferToReleased`, `ReleasedWhenEnded` | admission never defers to a released refresh; a completed or aborted refresh is released (a refresh that recorded its merge is released from `syncing` on) |
 | `RecoveryOnlyByPolicy` | a refresh goes `recovery_required` (a person must act while every write deferred to it waits) only in the policy case recorded in `rwhy`: its merge ran and HEAD no longer holds the target (`merge_started_off_target`: a reset plus an unrelated commit); never for a merge that never started or that git refused, nor with HEAD at or past the target |
 | `ExpiryOnlyWhileWaiting` | an expiry ends only a write that still waits (its refresh unreleased, or its import not landed) |
 | `RestoreLeavesNoOpenWrite` | a restore leaves no write admitted before it open (finding C) |
@@ -204,14 +204,14 @@ every config killing the refresh at least once, and the workflow's path filter c
 
 | Action | Code |
 | --- | --- |
-| `AdmBegin`, `AdmRef`, `AdmRead`, `AdmCommit` | `admitWrite` (journal.ts): the protocol declaration, the worktree `FOR SHARE`, the active refresh row `FOR NO KEY UPDATE`, the source, `lockCounters`, the INSERT (queued, or deferred with `deferred_refresh_id`) |
+| `AdmBegin`, `AdmRef`, `AdmRead`, `AdmCommit` | `admitWrite` (journal.ts): the protocol declaration, the worktree `FOR SHARE`, the active refresh row that holds writes (`HOLDING_REFRESH_SQL`) `FOR NO KEY UPDATE`, the source, `lockCounters`, the INSERT (queued, or deferred with `deferred_refresh_id`) |
 | `ConsBegin`, `ConsSelect`, `ConsClaim` | `claimNextWrite`: `claimableWriteSql` (EARLIER_HEAD, EARLIER_DEFERRED, RELEASED_DEFERRED, `refreshFenceClear`) then the v292 guard trigger |
 | `ConsPrep` | preparation: `compareFileTarget` (page-prepare.ts) and `deferredReplayRefusal` (refresh-barrier.ts) |
 | `ConsPub` | `publishMutation` / `publishGroup`: `authorizeStoredRequest`, the request row, the revision and file rechecks |
 | `ConsHold` | #8705 `holdForImport` |
 | `ConsAdopt`, `ConsRelease` | #8708 `adoptLocalEdit`, then the claim's release |
 | `ConsDone` | `completeWrite` of a refusal |
-| `RefBegin` … `CompleteCommit` | worktree-refresh.ts: `fenceDraining`, the drain poll, `fenceAndMerge` (re-counts under `lockTopologyRows`), the ff-only merge under the commit lock, `bookkeeping`, `syncMembers`, `resumeOrAbandon`, and the v292 release trigger on completed or aborted |
+| `RefBegin` … `CompleteCommit` | worktree-refresh.ts: `fenceDraining`, the drain poll, `fenceAndMerge` (re-counts under `lockTopologyRows`), the ff-only merge under the commit lock, `bookkeeping`, `syncMembers`, `resumeOrAbandon`; `transition` releases on syncing and clears it on recovery_required, the v292 trigger releases on completed or aborted |
 | `Crash`, `RecoverBegin`, `RecoverCommit` | the refreshing process killed (its open transaction rolls back), then `recoverOne` from the owner's topology scan or `--resume`: draining aborts; fenced with HEAD at old_head aborts, and so does a fenced row whose merge never started (`outcome.merge_started` false: `rmstart`), whoever moved HEAD, and one whose merge started but never reached the target (`rmstart` with `rtgt` 0; the code reads the reflogs of HEAD and its branch since `outcome.merge_started_at`, and keeps `recovery_required` when it cannot); fenced with HEAD holding the target (the target or a strict descendant) runs `bookkeeping`; syncing with HEAD at or past the target stays syncing; a `recovery_required` row whose HEAD holds the target runs `bookkeeping`, and otherwise stays; anything else is `markRecoveryRequired` |
 | `ExpRefBegin`, `ExpRefCommit` | `expireDeferredWrites`: the protocol, the refresh row re-read `released_at IS NULL FOR NO KEY UPDATE`, `completeWrite` |
 | `ExpImpBegin`, `ExpImpRecheck`, `ExpImpCommit` | #8705's import expiry in `expireDeferredWrites` |
@@ -235,6 +235,7 @@ every config killing the refresh at least once, and the workflow's path filter c
 | `publication-skips-reauth` | guard | `NoApplyAfterRevoke` (Env) | `authorizeStoredRequest` in publishMutation and publishGroup; a token revoked after the claim |
 | `preparation-ignores-drift` | guard | `ImportedRevisionNeverHidden` | `compareFileTarget`; the #7436 pending-import test |
 | `drain-ignores-running` | guard | `FenceNeverMidPrepare` | `drainCounts`; test 13e in persistence-worktree-refresh.test.ts |
+| `recovery-beside-claim` | guard | `FenceNeverMidPrepare` | the drain count in `markRecoveryRequired`; a refresh whose checkout was reset during its import, with a save claimed |
 | `trigger-allows-unreleased` | survivor | — | the model's only consumer claims through the predicate; the trigger stops an older binary's claim, and the code test still pins it |
 | `fence-skips-recount` | survivor | — | every admission after the refresh row exists is deferred, so nothing queues between the drain poll and the fence |
 | `claim-ignores-fence` | survivor | — | under the fence nothing is claimable at these bounds |

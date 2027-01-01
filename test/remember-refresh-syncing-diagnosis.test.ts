@@ -3,6 +3,8 @@
  * doctor diagnosis, slow-vs-abandoned distinction, ON_MAIN_NOT_INDEXED catch-up,
  * and exactly one durable searchable fact across PGLite and PostgreSQL.
  *
+ * A refresh stops holding saves once it is syncing; these cases keep it holding (holdUntilCompleted), as an older process does.
+ *
  * Preserves all 3 distinct outcomes:
  *   1. Write refused: 0 durable facts, 0 journal requests; retry once refresh clears.
  *   2. Write committed/on-main but not indexed (ON_MAIN_NOT_INDEXED): indexing catches
@@ -36,7 +38,7 @@ import { refreshWorktree, resumeWorktreeRefreshes } from '../src/core/persistenc
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { page, setupRefreshFixture, type RefreshFixture } from './helpers/worktree-refresh-fixture.ts';
+import { holdUntilCompleted, page, setupRefreshFixture, type RefreshFixture } from './helpers/worktree-refresh-fixture.ts';
 
 const backends = testBackends();
 const dir = mkdtempSync(join(tmpdir(), 'gbrain-refresh-diag-'));
@@ -149,6 +151,7 @@ async function withKilledSyncingRefresh(
     const rows = (await f.refreshRows() as Row[]).filter(row => row.state === 'syncing');
     expect(rows).toHaveLength(1);
     const orphan = rows[0]!;
+    await holdUntilCompleted(item.engine);
     expect(orphan.outcome.holder).toMatchObject({ pid });
     expect(f.head()).toBe(target);
     expect(await f.lastCommit(f.alpha)).toBe(old);
@@ -174,7 +177,7 @@ test('slow active syncing refresh: remember refuses without journaling, doctor d
         const atSyncing = new Promise<void>(resolve => { reached = resolve; });
         const gate = new Promise<void>(resolve => { release = resolve; });
         const running = refreshWorktree(f.engine, f.alpha, {
-          hooks: { boundary: async (point, row) => { if (point === 'syncing') { refreshId = row.id; reached(); await gate; } } },
+          hooks: { boundary: async (point, row) => { if (point === 'syncing') { await holdUntilCompleted(f.engine); refreshId = row.id; reached(); await gate; } } },
         });
         await atSyncing;
         const token = `cobaltlive${randomUUID().replace(/-/g, '').slice(0, 8)}`;
@@ -501,6 +504,7 @@ test('CLI: gbrain remember refusal and gbrain doctor --json surface actionable d
         await engine.connect(cfg);
         const [row] = await engine.executeRaw<{ id: string }>('SELECT id FROM persistence_worktree_refreshes WHERE worktree_id=$1::uuid', [f.worktreeId]);
         orphanId = row!.id;
+        await holdUntilCompleted(engine);
       } finally { await disposePersistenceConsumer(engine); await engine.disconnect(); }
     });
 
