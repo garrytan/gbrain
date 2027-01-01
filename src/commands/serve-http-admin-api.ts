@@ -279,30 +279,56 @@ function mountAdminOverviewApi(app: Express, ctx: ServeHttpContext): void {
   app.get('/admin/api/agents', requireAdmin, async (_req: Request, res: Response) => {
     try {
       // Unified view: OAuth clients + legacy API keys
-      const oauthClients = await sql`
-        SELECT c.client_id as id, c.client_name as name, 'oauth' as auth_type,
-          c.grant_types, c.scope, c.source_id, c.federated_read,
-          c.created_at, c.token_ttl,
-          CASE WHEN c.deleted_at IS NOT NULL THEN 'revoked' ELSE 'active' END as status,
-          (SELECT count(*)::int FROM mcp_request_log WHERE token_name = c.client_id AND created_at > now() - interval '24 hours') as requests_today
-        FROM oauth_clients c ORDER BY c.created_at DESC
-      `;
-      const legacyKeys = await sql`
-        SELECT a.id, a.name, 'api_key' as auth_type,
-          '{"bearer"}' as grant_types,
-          a.scopes,
-          a.created_at, null as token_ttl,
-          CASE WHEN a.revoked_at IS NOT NULL THEN 'revoked' ELSE 'active' END as status,
-          a.last_used_at,
-          (SELECT count(*)::int FROM mcp_request_log WHERE token_name = a.name AND created_at > now() - interval '24 hours') as requests_today
-        FROM access_tokens a ORDER BY a.created_at DESC
-      `;
+      const [oauthClients, legacyKeys] = await Promise.all([
+        sql`
+          SELECT c.client_id as id, c.client_name as name, 'oauth' as auth_type,
+            c.grant_types, c.scope, c.source_id, c.federated_read,
+            c.created_at, c.token_ttl,
+            CASE WHEN c.deleted_at IS NOT NULL THEN 'revoked' ELSE 'active' END as status
+          FROM oauth_clients c ORDER BY c.created_at DESC
+        `,
+        sql`
+          SELECT a.id, a.name, 'api_key' as auth_type,
+            '{"bearer"}' as grant_types,
+            a.scopes,
+            a.created_at, null as token_ttl,
+            CASE WHEN a.revoked_at IS NOT NULL THEN 'revoked' ELSE 'active' END as status,
+            a.last_used_at
+          FROM access_tokens a ORDER BY a.created_at DESC
+        `,
+      ]);
+      const tokenNames = [...oauthClients.map(c => String(c.id)), ...legacyKeys.map(k => String(k.name))];
+      // One grouped count for both client kinds, against a single fixed
+      // database timestamp for the 24h window. Replaces per-client correlated
+      // subqueries that scanned mcp_request_log once per row and could drift
+      // across separate now() evaluations.
+      const recentPromise: Promise<Array<{ token_name: string; count: number }>> = tokenNames.length === 0
+        ? Promise.resolve([])
+        : engine.executeRaw<{ token_name: string; count: number }>(
+            `WITH window_cutoff AS (SELECT now() - interval '24 hours' AS since)
+             SELECT token_name, count(*)::int AS count
+               FROM mcp_request_log
+              WHERE token_name = ANY($1::text[])
+                AND created_at > (SELECT since FROM window_cutoff)
+              GROUP BY token_name`,
+            [tokenNames],
+          );
       // #6770: lifetime totals = rows still in the log + the pruned tally (mcp-request-log-retention.ts).
-      const lifetime = await lifetimeUsage(engine, [...oauthClients.map(c => String(c.id)), ...legacyKeys.map(k => String(k.name))]);
+      const [recentRows, lifetime] = await Promise.all([
+        recentPromise,
+        lifetimeUsage(engine, tokenNames),
+      ]);
+      const recentByToken = new Map(recentRows.map(r => [String(r.token_name), Number(r.count)]));
       res.json([
-        ...oauthClients.map(c => ({ ...c, last_used_at: lifetime.get(String(c.id))?.last_used_at ?? null, total_requests: lifetime.get(String(c.id))?.requests ?? 0 })),
+        ...oauthClients.map(c => ({
+          ...c,
+          requests_today: recentByToken.get(String(c.id)) ?? 0,
+          last_used_at: lifetime.get(String(c.id))?.last_used_at ?? null,
+          total_requests: lifetime.get(String(c.id))?.requests ?? 0,
+        })),
         ...legacyKeys.map(({ scopes, ...key }) => ({
           ...key,
+          requests_today: recentByToken.get(String(key.name)) ?? 0,
           total_requests: lifetime.get(String(key.name))?.requests ?? 0,
           // The SAME normalizer the verify path uses — the dashboard must
           // never display a grant the serve doesn't enforce (NULL =
