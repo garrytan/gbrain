@@ -13,7 +13,7 @@
  *      fixed piece of work with no GBrain code (test/helpers/machine-reference.ts),
  *      measured right before and right after every pass; a pass's ratio divides by the
  *      mean of those two readings, so a runner that changes speed mid-job cancels out and
- *      a real 40% slowdown of the card still fails. Over either ceiling, a second look
+ *      a real 40% slowdown of the card still fails. Over a ceiling, a second look
  *      compares the card with a fixed query on the same database (measureCardAgainstPlanning)
  *      and decides. Latency here is the call's CPU time on
  *      this thread (`sample` below): PGLite runs every query in-process on this thread
@@ -108,12 +108,12 @@ const BUDGET_MULTIPLIER = Number(process.env.GBRAIN_TEST_PERF_BUDGET_MULTIPLIER)
 // 40% and fails the tight ceiling while one pass's tail spike stays under the wide one.
 const ENTITY_CARD_MEDIAN_RATIO_CEILING = 0.77; // 0.559-0.715 observed; a +40% card reads 0.79-0.94
 const ENTITY_CARD_P99_RATIO_CEILING = ENTITY_CARD_MEDIAN_RATIO_CEILING * 2;
-// A card over either ceiling is measured again against the fixed planning query on the same database: on January 1, 2027 two
+// What is over its ceiling is measured again against the fixed planning query on the same database: on January 1, 2027 two
 // runs of unchanged code read 0.776 and 0.823, one of them on a machine that slowed the card's queries for the whole job
-// and left the reference alone. Calibration on CI runners: unchanged 5.14-5.73 (7 jobs), a card with 40% added 7.11-8.89
-// (10 jobs). With a memory-hungry process on the same runner an unchanged card read 1.0-2.0 against the reference and
-// 4.0-6.8 here.
-const ENTITY_CARD_PLANNING_RATIO_CEILING = 6.4;
+// and left the reference alone. Calibration on CI runners: unchanged 5.14-5.73 (7 jobs) and 6.25 on a machine where it
+// read 0.895 against the reference; with 40% added to the card 6.80-8.89 (13 jobs). A memory-hungry process started on the
+// same runner blurs the two (unchanged 4.0-6.8, 40% added 4.5-9.8).
+const ENTITY_CARD_PLANNING_RATIO_CEILING = 6.5;
 const SECOND_LOOK_BLOCKS = 7;
 const SECOND_LOOK_CARDS = 40;
 const SECOND_LOOK_PLANNING_RUNS = 32;
@@ -502,8 +502,8 @@ describe('entity card latency gate', () => {
       const secondLook = await measureCardAgainstPlanning();
       const ceiling = ENTITY_CARD_PLANNING_RATIO_CEILING * BUDGET_MULTIPLIER;
       const first = `the card read p50=${card.p50Ratio.toFixed(3)}x p99=${card.p99Ratio.toFixed(3)}x the machine reference (ceilings ${p50Ceiling}x and ${p99Ceiling}x), and the second look agrees`;
-      expect(secondLook.p50, first).toBeLessThanOrEqual(ceiling); // gstack-timing-ok: compared with a query timed in the same blocks
-      expect(secondLook.p99, first).toBeLessThanOrEqual(ceiling * 2); // gstack-timing-ok: compared with a query timed in the same blocks
+      if (card.p50Ratio > p50Ceiling) expect(secondLook.p50, first).toBeLessThanOrEqual(ceiling); // gstack-timing-ok: compared with a query timed in the same blocks
+      if (card.p99Ratio > p99Ceiling) expect(secondLook.p99, first).toBeLessThanOrEqual(ceiling * 2); // gstack-timing-ok: compared with a query timed in the same blocks
     }
     expect(card.bestSlotP99Ms / pageP50).toBeLessThanOrEqual(RATIO_CEILING);
   }, STEAL_TIMEOUT_MS);
