@@ -22,8 +22,8 @@ export type TextExclusion = (text: string) => boolean;
 
 export class ExcludePatternsUnreadableError extends Error {
   readonly code = EXCLUDE_PATTERNS_UNREADABLE;
-  constructor(problem: string) {
-    super(`${EXCLUDE_PATTERNS_KEY} ${problem}, so no conversation is read until it is set again. Write it as a list, for example: gbrain config set ${EXCLUDE_PATTERNS_KEY} '["acme-example"]'. To leave nothing out: gbrain config unset ${EXCLUDE_PATTERNS_KEY}`);
+  constructor(problem: string, cause?: unknown) {
+    super(cause ? `${EXCLUDE_PATTERNS_KEY} ${problem}, so no conversation is read until it can be: ${(cause as Error).message}` : `${EXCLUDE_PATTERNS_KEY} ${problem}, so no conversation is read until it is set again. Write it as a list, for example: gbrain config set ${EXCLUDE_PATTERNS_KEY} '["acme-example"]'. To leave nothing out: gbrain config unset ${EXCLUDE_PATTERNS_KEY}`);
     this.name = 'ExcludePatternsUnreadableError';
   }
 }
@@ -51,7 +51,9 @@ function validPattern(pattern: string): boolean {
 
 /** The configured patterns, `[]` when none are set; throws ExcludePatternsUnreadableError. */
 export async function loadExcludePatterns(engine: Pick<BrainEngine, 'getConfig'>): Promise<string[]> {
-  const parsed = parseExcludePatterns(await engine.getConfig(EXCLUDE_PATTERNS_KEY));
+  let raw: string | null;
+  try { raw = await engine.getConfig(EXCLUDE_PATTERNS_KEY); } catch (error) { throw new ExcludePatternsUnreadableError('could not be read', error); }
+  const parsed = parseExcludePatterns(raw);
   if ('problem' in parsed) throw new ExcludePatternsUnreadableError(parsed.problem);
   return parsed.patterns;
 }
