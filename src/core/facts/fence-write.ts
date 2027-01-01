@@ -34,6 +34,8 @@
  * sees the constraint.
  */
 
+import { replaceFile } from '../replace-file.ts';
+import { sha256 } from '../persistence/digest.ts';
 import { execFileSync } from '../spawn.ts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync, rmSync } from 'node:fs';
 import { dirname, relative } from 'node:path';
@@ -741,7 +743,7 @@ async function commitFenceWriteTransaction(
     if (clearHold && mirrored) await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId: target.sourceId, ownerKey: fenceOwnerKey(target.slug) });
     if (!unchanged()) throw new FenceFileChanged();
     assertSourceFilesystemActive();
-    renameSync(tmpPath, filePath);
+    replaceFile(filePath, tmpPath, fileBefore === null ? null : sha256(fileBefore));
     return inserted;
   }).catch(err => {
     if (err instanceof FenceFileChanged) return null;
