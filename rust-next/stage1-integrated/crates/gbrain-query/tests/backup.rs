@@ -998,22 +998,36 @@ fn a_backup_has_the_history_that_the_clone_has() {
     let url = format!("file://{}", d.join("origin").display());
     let clone = |more: &[&str]| drop(git_in(d, &[&["clone", "-q"], more, &[&url, "team"]].concat()));
     clone(&["--depth=1"]);
-    brain(d, &[("team", "team")]);
+    // Another one stays as it was cloned.
+    with_history(d, "far");
+    git_in(d, &["clone", "-q", "--depth=1", &format!("file://{}", d.join("far").display()), "other"]);
+    brain(d, &[("team", "team"), ("other", "other")]);
     let backup = || said(d, &["backup", "brain", "--to", "kept"])["backup"]["name"].as_str().unwrap().to_owned();
+    let restored = |to: &str, at: &str| {
+        let back = said(d, &["restore", to, "--from", "kept", "--at", at]);
+        let team = back["repositories"].as_array().unwrap().iter().find(|r| r["source"] == "team").unwrap_or_else(|| panic!("{back}"));
+        let count: usize = git_in(&d.join(to).join("files/team"), &["rev-list", "--count", "main"]).trim().parse().unwrap();
+        let how = (count, team["without_history"].is_string());
+        lose(d, &[to]);
+        (back, how)
+    };
     let first = backup();
     git_in(&d.join("team"), &["fetch", "-q", "--unshallow"]);
     let whole = backup();
-    damage(&d.join("kept/git"));
+    // A new clone without the history takes nothing from a backup that has it.
     lose(d, &["team"]);
+    clone(&["--depth=1"]);
+    backup();
+    lose(d, &["team"]);
+    let (_, how) = restored("again", &whole);
+    assert_eq!(how, (3, false));
+    damage(&d.join("kept/git"));
     clone(&["--depth=1"]);
     let last = backup();
     lose(d, &["brain", "team", "origin"]);
     for (at, commits) in [(first, None), (whole, Some(3)), (last, Some(1))] {
-        let back = said(d, &["restore", "brain", "--from", "kept", "--at", &at]);
-        let is_short = back["repositories"][0]["without_history"].is_string();
-        let count: usize = git_in(&d.join("brain/files/team"), &["rev-list", "--count", "main"]).trim().parse().unwrap();
+        let (back, (count, is_short)) = restored("brain", &at);
         assert!(commits.is_none_or(|n| count == n || is_short), "{at}: {count} {back}");
-        lose(d, &["brain"]);
     }
 }
 

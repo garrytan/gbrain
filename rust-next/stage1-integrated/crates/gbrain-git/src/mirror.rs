@@ -186,8 +186,10 @@ impl Mirror {
         // By its folder, so nothing goes over the network, and any commit can be asked for.
         c.args(["-c", "protocol.version=2", "-c", "protocol.file.allow=always"]);
         c.args(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-auto-gc", "--update-shallow"]);
-        // What an earlier clone left out is taken in once the repository has it.
-        c.args(to.join("shallow").exists().then_some("--depth=2147483647")).arg(&b.at).args(wanted);
+        // What an earlier clone left out is taken in once the repository has it. One that is shallow itself would take it from the others again.
+        let is_whole = || Ok::<_, Error>(output(git(&b.at).args(["rev-parse", "--is-shallow-repository"]), b"")?.trim_ascii() == b"false");
+        let all_of_it = to.join("shallow").exists() && is_whole()?;
+        c.args(all_of_it.then_some("--depth=2147483647")).arg(&b.at).args(wanted);
         output(&mut c, b"").map(drop)
     }
     /// Removes what only backups need that aren't among these, and what a fetch that was cut short has left. Nobody else may use the folder meanwhile.
