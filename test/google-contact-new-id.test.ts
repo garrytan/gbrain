@@ -45,17 +45,20 @@ test('a contact with a new ID keeps its page, its private mark, its purge and wh
     const put = (slug: string, id: string, visibility: string, more: string) => change('put_page', slug, text =>
       ({ content: `---\ntype: person\ntitle: ${slug}\ngoogle_contact_id: people/${id}\n${visibility}---\n\n${text}\n\n${more}\n` }));
 
-    const names = { c1: 'Bob Example', c2: 'Carol Example', c3: 'Dora Example', c4: 'Erin Example', c5: 'Erin Sample' };
+    const names = { c1: 'Bob Example', c2: 'Carol Example', c3: 'Dora Example', c4: 'Erin Example', c5: 'Erin Sample', c6: 'Fay Example', c7: 'Gus Example' };
     google.all = Object.entries(names).map(([id, name]) => at(id, name, 'Old Company'));
     await sync();
-    expect(Object.keys(await pages())).toEqual(['people/bob-example', 'people/carol-example', 'people/dora-example', 'people/erin-example', 'people/erin-sample']);
+    expect(Object.keys(await pages())).toEqual(['people/bob-example', 'people/carol-example', 'people/dora-example', 'people/erin-example', 'people/erin-sample', 'people/fay-example', 'people/gus-example']);
     await put('people/bob-example', 'c1', 'visibility: private\n', '');
     await change('delete_page', 'people/carol-example', () => ({ purge: true }));
     await put('people/dora-example', 'c3', '', 'Likes kettles.');
+    await change('delete_page', 'people/fay-example', () => ({ purge: true }));
 
     // Erin's second contact has a page of its own, so only the first one's goes.
     google.changed = [gone('c3'), at('n1', names.c1, 'New Company', ['people/c1']), at('n2', names.c2, 'New Company', ['people/c2']), at('n3', names.c3, 'New Company', ['people/c3']),
-      at('c5', names.c5, 'New Company', ['people/c4']), gone('c4')];
+      at('c5', names.c5, 'New Company', ['people/c4']), gone('c4'),
+      // Gus and Fay are one contact now, under the ID of the one whose page was purged.
+      at('c6', names.c6, 'New Company', ['people/c7']), gone('c7')];
     const after = async (company: string) => {
       const now = await pages();
       expect(Object.keys(now)).toEqual(['people/bob-example', 'people/dora-example', 'people/erin-sample']);
@@ -66,22 +69,26 @@ test('a contact with a new ID keeps its page, its private mark, its purge and wh
     await sync();
     await after('New Company');
     // A complete list says no earlier IDs.
-    google.all = [['n1', names.c1], ['n2', names.c2], ['n3', names.c3], ['c5', names.c5]].map(([id, name]) => at(id!, name!, 'Newer Company'));
+    google.all = [['n1', names.c1], ['n2', names.c2], ['n3', names.c3], ['c5', names.c5], ['c6', names.c6]].map(([id, name]) => at(id!, name!, 'Newer Company'));
     await sync(true);
     await after('Newer Company');
     // Another new ID, and then the contact's end.
     google.changed = [at('m1', names.c1, 'Newest Company', ['people/n1', 'people/c1']), gone('n1')];
     await sync();
     expect((await pages())['people/bob-example']).toMatchObject({ visibility: 'private', says: expect.stringContaining('Newest Company') });
+    // Google goes back to the first ID, and that one's end is the contact's.
+    google.changed = [at('c1', names.c1, 'Last Company', ['people/m1']), gone('m1')];
+    await sync();
+    expect((await pages())['people/bob-example']).toMatchObject({ visibility: 'private', says: expect.stringContaining('Last Company') });
     expect(Object.keys(await pages())).toHaveLength(3);
-    google.changed = [gone('m1'), gone('c1')];
+    google.changed = [gone('c1')];
     await sync();
     expect(Object.keys(await pages())).toEqual(['people/dora-example', 'people/erin-sample']);
   }
 }), 240_000);
 
-test('of several earlier IDs the one with a page counts, and an ID that Google says twice is noted once', async () => {
-  const has = async (id: string) => id === 'people/b';
+test('of several earlier IDs a private page counts first, then any page, and an ID that was here stays its own', async () => {
+  const has = async (id: string) => ({ 'people/a': 2, 'people/b': 3, 'people/c': 1, 'people/e': 1 } as const)[id] ?? 0;
   const list = [{ resourceName: 'people/d', previousResourceNames: ['people/a', 'people/b', 'people/c'], deleted: false }] as never;
   let later: LaterIds | undefined;
   for (const isNew of [true, false]) {
@@ -89,4 +96,6 @@ test('of several earlier IDs the one with a page counts, and an ID that Google s
     expect([now.contacts.map(c => c.resourceName), now.later, now.isNew]).toEqual([['people/b'], { 'people/b': ['people/d'] }, isNew]);
     later = now.later;
   }
+  const merged = [{ resourceName: 'people/e', previousResourceNames: ['people/a'], deleted: false }] as never;
+  expect((await withFirstIds(merged, undefined, has)).contacts.map(c => c.resourceName)).toEqual(['people/e']);
 });

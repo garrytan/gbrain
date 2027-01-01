@@ -23,14 +23,18 @@ function slugOfPathSql(path: string): string {
   return `btrim(regexp_replace(regexp_replace(${words}, '-+', '-', 'g'), '-?/+-?', '/', 'g'), '-/')`;
 }
 
-/** Percent codes that are good UTF-8, and no zero, which Postgres has no text for. */
-const CODED = '(?:%(?:0[1-9a-f]|[1-7][0-9a-f])|%(?:c[2-9a-f]|d[0-9a-f])T|%e0%[ab][0-9a-f]T|%(?:e[1-9a-cef])TT|%ed%[89][0-9a-f]T|%f0%[9ab][0-9a-f]TT|%f[1-3]TTT|%f4%8[0-9a-f]TT)+'.replaceAll('T', '%[89ab][0-9a-f]');
+/** The percent codes of one character that are good UTF-8, and no zero, which Postgres has no text for. */
+const CODED = '(?:%(?:0[1-9a-f]|[1-7][0-9a-f])|%(?:c[2-9a-f]|d[0-9a-f])T|%e0%[ab][0-9a-f]T|%(?:e[1-9a-cef])TT|%ed%[89][0-9a-f]T|%f0%[9ab][0-9a-f]TT|%f[1-3]TTT|%f4%8[0-9a-f]TT)'.replaceAll('T', '%[89ab][0-9a-f]');
+/** The character of the UTF-8 in `b`. Not `convert_from`, with which the planner no longer looks the pages up by the index on their slugs. */
+const charSql = (b: string) => {
+  const byte = (n: number, bits: number, by: number) => `(get_byte(${b}, ${n}) & ${bits}) * ${by}`;
+  return `chr(CASE length(${b}) WHEN 1 THEN get_byte(${b}, 0) WHEN 2 THEN ${byte(0, 31, 64)} + ${byte(1, 63, 1)} WHEN 3 THEN ${byte(0, 15, 4096)} + ${byte(1, 63, 64)} + ${byte(2, 63, 1)}
+          ELSE ${byte(0, 7, 262144)} + ${byte(1, 63, 4096)} + ${byte(2, 63, 64)} + ${byte(3, 63, 1)} END)`;
+};
 /** `path` with its percent codes read, as decodeURI does; one that is no good UTF-8 stays as it is. */
-const decodedSql = (path: string) => `CASE WHEN ${path} ~ '%' THEN (SELECT string_agg(coalesce(convert_from(decode(replace(piece.part[1], '%', ''), 'hex'), 'UTF8'), piece.part[2]), '' ORDER BY piece.n)
-          FROM regexp_matches(${path}, '(${CODED})|([^%]+|%)', 'gi') WITH ORDINALITY AS piece(part, n)) ELSE ${path} END`;
+const decodedSql = (path: string) => `CASE WHEN ${path} ~ '%' THEN (SELECT string_agg(coalesce(${charSql('link_code.b')}, piece.part[2]), '' ORDER BY piece.n)
+          FROM regexp_matches(${path}, '(${CODED})|([^%]+|%)', 'gi') WITH ORDINALITY AS piece(part, n) CROSS JOIN LATERAL (SELECT decode(replace(piece.part[1], '%', ''), 'hex') AS b OFFSET 0) link_code) ELSE ${path} END`;
 
-/** At the end of a date that YAML made of a name without quotes. */
-const MIDNIGHT = 'T00:00:00\\.000Z$';
 const declared = (p: string) => `${p}.frontmatter->'derived_from'`;
 const LINKED = String.raw`frontmatter->>'derived_from' ~ '\[\[|\]\(|, \["'`;
 export const namesLinkSql = (p: string) => `(${p}.${LINKED})`;
@@ -48,15 +52,15 @@ export function declaredSlugsSql(p: string): string {
           WHEN 'string' THEN jsonb_build_array(${declared(p)}) WHEN 'number' THEN jsonb_build_array(${declared(p)}) ELSE '[]'::jsonb END) AS ${name}`;
   /** `rest` in the folder of the page, or so many above it. */
   const below = (up: string) => `ltrim(array_to_string((string_to_array(${p}.slug, '/'))[1:cardinality(string_to_array(${p}.slug, '/')) - 1 - ${up}], '/') || '/' || rest, '/')`;
-  return `ARRAY(SELECT regexp_replace(declared_entry.slug, '\\.md$|${MIDNIGHT}', '') FROM ${entries('declared_entry(slug)')})
-      || CASE WHEN ${namesLinkSql(p)} THEN ARRAY(SELECT unnest(ARRAY[lower(linked_page.path), ${slugOfPathSql('linked_page.path')}, ${slugOfPathSql('linked_page.near')}]) FROM (
+  return `ARRAY(SELECT regexp_replace(declared_entry.slug, '\\.md$|T00:00:00\\.000Z$', '') FROM ${entries('declared_entry(slug)')})
+      || CASE WHEN ${namesLinkSql(p)} THEN ARRAY(SELECT unnest(ARRAY[lower(linked_page.path), ${slugOfPathSql('linked_page.path')}, lower(linked_page.near), ${slugOfPathSql('linked_page.near')}]) FROM (
         SELECT CASE WHEN up IS NULL THEN rest ELSE ${below('up')} END AS path, CASE WHEN up IS NULL AND is_near THEN ${below('0')} ELSE '' END AS near FROM (
         SELECT md AND file !~ '^/' AS is_near, regexp_replace(file, '^(\\.{0,2}/)+', '') AS rest, CASE WHEN file ~ '^\\.\\.?/' THEN (length(file) - length(regexp_replace(file, '\\.\\./', '', 'g'))) / 3
           WHEN md AND file !~ '/' THEN 0 END AS up FROM (
-        SELECT md, regexp_replace(regexp_replace(btrim(CASE WHEN md THEN ${decodedSql('target')} ELSE target END), '^' || ${p}.source_id || ':', ''), '\\.mdx?$|${MIDNIGHT}', '', 'i') AS file FROM (
+        SELECT md, regexp_replace(regexp_replace(btrim(CASE WHEN md THEN ${decodedSql('target')} ELSE target END), '^' || ${p}.source_id || ':', ''), '\\.mdx?$', '', 'i') AS file FROM (
         SELECT said ~ '\\)$' AS md, CASE WHEN said ~ '^\\[.*\\]\\(.+\\)$'
             THEN regexp_replace(regexp_replace(said, '^.*\\]\\(\\s*(?:<([^>]*)>.*|([^\\s<]\\S*?)(?:\\s.*)?)\\)$', '\\1\\2'), '[#?].*$', '')
-          WHEN said ~ '^\\[\\[[^][]+\\]\\]$|^\\[+(".+"|[0-9.]+)\\]+$' THEN regexp_replace(regexp_replace(said, '^[\\["]+|["\\]]+$|"(?=, )|(?<=, )"', '', 'g'), '\\\\*[|#].*$', '') END AS target
+          WHEN said ~ '^\\[\\[[^][]+\\]\\]$|^\\[+(".+"|[0-9.]+)(, (".+"|[0-9.]+))*\\]+$' THEN regexp_replace(regexp_replace(said, '^[\\["]+|["\\]]+$|"(?=, )|(?<=, )"|T00:00:00\\.000Z(?="?(, |\\]))', '', 'g'), '\\\\*[|#].*$', '') END AS target
         FROM (SELECT btrim(link_entry.said, E' \\t\\r\\n') AS said FROM ${entries('link_entry(said)')} WHERE link_entry.said ~ '[])][[:space:]]*$' OFFSET 0) link_text OFFSET 0) link_target OFFSET 0) link_file OFFSET 0) link_path
         WHERE rest <> '' AND rest !~ ':' OFFSET 0) linked_page) ELSE ARRAY[]::text[] END`;
 }

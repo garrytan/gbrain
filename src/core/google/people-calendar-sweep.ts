@@ -27,6 +27,7 @@ import { applyContactPage, hiddenPageKept, ownerOfLeftPage, recordContactMove } 
 import { slugifyPath } from '../sync.ts';
 
 import { CALENDAR_HORIZON_DAYS, CalendarSyncWindow, planCalendarPage, staleCalendarPages } from './calendar-window.ts';
+import { wasHere } from '../connectors/purged-item.ts';
 import { idAtGoogle, withFirstIds } from './contact-ids.ts';
 import { CalendarClient, calendarUnreadableStatus, CONTACT_PERSON_FIELDS, GoogleCursorExpiredError, GoogleSyncTokenRejectedError, PeopleClient } from './google-clients.ts';
 import { calendarRelPath, contactIdSlug, personSlugFromContact, renderCalendarEventPage, renderPersonPage } from './google-render.ts';
@@ -186,7 +187,11 @@ async function sweepContactList(
   let blocked = relist?.blocked === true;
   // One listed batch through the holds; false when the run was aborted part-way.
   const apply = async (listedNow: ContactData[], target: Set<string> = touched): Promise<boolean> => {
-    const { contacts, later, isNew } = await withFirstIds(listedNow, state.contact_ids, async id => (await itemPages(deps, 'google_contact_id', id)).length > 0);
+    const { contacts, later, isNew } = await withFirstIds(listedNow, state.contact_ids, async id => {
+      const pages = await itemPages(deps, 'google_contact_id', id);
+      if (pages.length) return pages.some(page => page.frontmatter.visibility === 'private') ? 3 : 2;
+      return await wasHere(deps.engine, deps.sourceId, { google_contact_id: id }) ? 1 : 0;
+    });
     if (isNew) {
       // Google may not say them again.
       state.contact_ids = later;
