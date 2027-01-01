@@ -2,7 +2,8 @@
  * `gbrain migrate`'s legacy copier: every reader gets the same rows after the
  * move as before it, and nothing stored is lost. The same on Postgres 16:
  * test/e2e/migrate-engine-copied-facts-postgres.test.ts. Changes made during the
- * move are in part 2; one file with both runs into the per-file time limit.
+ * move are in part 2, deleted pages and odd names in part 3; one file with all
+ * of them runs into the per-file time limit.
  */
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
