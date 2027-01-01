@@ -99,8 +99,7 @@ impl Inner {
         let is_plain = [&it.private, &it.beside, &it.opens, &it.purges].iter().all(|l| l.is_empty()) && it.after.is_empty() && it.moved_from.is_none() && it.loose.is_none();
         let (kept, rest): (Vec<&File>, Vec<&File>) = it.save.files.iter().partition(|f| folders.keeps(f));
         let is_moved = |f: &&File| f.from.as_ref().is_some_and(|from| *from != f.path);
-        let goes = rest.iter().any(|f| !f.path.starts_with(FOLDER));
-        if !is_plain || !goes || rest.iter().any(is_moved) || kept.iter().any(|f| f.from.is_some()) || self.for_private().contains(source) {
+        if !is_plain || rest.iter().any(is_moved) || kept.iter().any(|f| f.from.is_some()) || self.for_private().contains(source) {
             return Ok(false);
         }
         let beside: Vec<String> = kept.iter().map(|f| f.path.clone()).collect();
@@ -110,6 +109,9 @@ impl Inner {
             if w.map_or(Ok(false), |w| self.is_secret(s, &it, at.as_deref(), &w, &beside))? {
                 private.push(f.path.clone());
             }
+        }
+        if rest.iter().all(|f| private.contains(&f.path)) {
+            return Ok(false);
         }
         let stays_here = |f: &&File| beside.contains(&f.path) || private.contains(&f.path);
         // A later save can have a newer text of it, and stays here by itself.

@@ -1581,6 +1581,205 @@ fn git_hears_that_a_fact_was_replaced_by_one_that_stays_here() {
     assert_eq!(state(&b, "Sells tarts", &open), "committed");
 }
 
+/// Every fact that he can read and that counts now, and its id.
+fn facts_now(b: &Test, who: &Who) -> Vec<(String, String)> {
+    let store = &b.brain().engine().store;
+    let (now, all) = (store.snapshot().unwrap(), store.newest().readable(&who.caller));
+    let ids = all.iter().flat_map(|p| now.unchecked().facts_of(p.into()).unwrap());
+    let facts = ids.filter_map(|id| Some((id, now.read_fact(&who.caller, id).unwrap()?)));
+    let mut out: Vec<_> = facts.filter(|(_, f)| f.expired_at.is_empty() && f.superseded_by == 0).map(|(id, f)| (f.text.clone(), fact_id(store, id, &f))).collect();
+    out.sort();
+    out
+}
+
+/// Git has `raw/call` with a fact from before its folder was named in `gbrain.yml`, and another brain on this repository reads it there.
+#[test]
+fn another_brain_hears_that_a_fact_is_forgotten_that_git_has_from_before_its_folder_was_kept_out() {
+    for is_named_meanwhile in [false, true] {
+        let mut b = Test::new(&format!("older-in-git-forgotten-{is_named_meanwhile}"));
+        let bob = member("bob", "team");
+        let name = |b: &Test| std::fs::write(b.repo("team").join("gbrain.yml"), "storage:\n  db_only:\n    - raw/\n").unwrap();
+        b.ok(&bob, "put_page", new_page("raw/call", "text\n", "r0"));
+        let say = |b: &Test, fact: &str| {
+            let about = json!({ "fact": fact, "entity": "raw/call", "provenance": "chat", "share": true, "request_id": fact });
+            b.ok(&bob, "remember", about)["id"].clone()
+        };
+        let (tea, _) = (say(&b, "Likes tea"), say(&b, "Plays chess"));
+        b.commit("team");
+        let there = b.in_git("team", "raw/call").unwrap();
+        name(&b);
+        let hidden = say(&b, "Hidden words");
+        b.commit("team");
+        if is_named_meanwhile {
+            std::fs::write(b.repo("team").join("gbrain.yml"), "storage:\n  db_only: []\n").unwrap();
+        }
+        for (id, r) in [(&tea, "f1"), (&hidden, "f2")] {
+            b.ok(&bob, "forget", json!({ "fact_id": id, "request_id": r }));
+        }
+        name(&b);
+        for made_again in [false, true] {
+            if made_again {
+                b.rebuilt();
+            }
+            b.commit("team");
+            let files = b.git("team", &["ls-tree", "-r", "--name-only", "main"]);
+            assert_eq!(files.matches(".gbrain/withdrawals/").count(), 1, "{files}");
+            assert_eq!(b.in_git("team", "raw/call").unwrap(), there);
+            assert!(!b.git("team", &["log", "-p", "--all"]).contains("Hidden words"));
+            let text = b.text("team", "raw/call").unwrap();
+            assert!(text.contains("~~Likes tea~~") && text.contains("~~Hidden words~~"), "{text}");
+        }
+        b.lost();
+        b.commit("team");
+        assert_eq!(facts_now(&b, &bob).into_iter().map(|f| f.0).collect::<Vec<_>>(), ["Plays chess"]);
+    }
+}
+
+#[test]
+fn whoever_replaces_a_fact_hears_that_git_still_has_the_old_one_as_current() {
+    let mut b = Test::new("older-in-git-replaced");
+    let bob = member("bob", "team");
+    b.write("team", "people/dora", "text\n");
+    b.ok(&bob, "put_page", new_page("raw/call", "text\n", "r0"));
+    let say = |b: &Test, fact: &str, on: &str, old: &Value| {
+        let mut about = json!({ "fact": fact, "entity": on, "provenance": "chat", "share": true, "request_id": fact });
+        if old.is_string() {
+            about["replaces"] = old.clone();
+        }
+        let said = b.ok(&bob, "remember", about);
+        let warns = said["notices"].as_array().into_iter().flatten().any(|n| n["code"] == "still_current_in_git" && n["why"].to_string().contains("raw/call.md"));
+        (said["id"].clone(), warns)
+    };
+    let may = say(&b, "Opens in May", "raw/call", &Value::Null).0;
+    // Its folder goes to Git, so that hears of it.
+    assert!(!say(&b, "Opens in June", "people/dora", &say(&b, "Opens in April", "raw/call", &Value::Null).0).1);
+    b.commit("team");
+    std::fs::write(b.repo("team").join("gbrain.yml"), "storage:\n  db_only:\n    - raw/\n").unwrap();
+    assert!(say(&b, "Opens in July", "people/dora", &may).1);
+    let here = say(&b, "Opens at ten", "raw/call", &Value::Null).0;
+    // Git never had that one.
+    assert!(!say(&b, "Opens at nine", "people/dora", &here).1);
+    b.commit("team");
+    b.git("team", &["rm", "-q", "--cached", "--", "raw/call.md"]);
+    b.git("team", &["commit", "-q", "-m", "by hand"]);
+    b.commit("team");
+    let now = |b: &Test| facts_now(b, &bob).into_iter().map(|f| f.0).collect::<Vec<_>>();
+    let all = ["Opens at nine", "Opens in July", "Opens in June"];
+    assert_eq!(now(&b), all);
+    assert!(b.text("team", "raw/call").unwrap().contains("~~Opens in May~~"));
+    b.lost();
+    b.commit("team");
+    assert_eq!(now(&b), all);
+}
+
+/// One of the two pages is in a folder that stays here, and Git has other words where the save changed the one that goes there.
+#[test]
+fn a_held_save_that_replaces_a_fact_leaves_the_old_one_as_it_was_on_both_pages() {
+    let (dora, raw) = (json!({ "entity": "people/dora" }), json!({ "entity": "raw/call" }));
+    // The last one goes to a page that isn't there before.
+    for (name, old_on, new_on, has_later) in [("new-in-git", &raw, &dora, false), ("new-in-git-later", &raw, &dora, true), ("new-here", &dora, &raw, false), ("new-here-later", &dora, &raw, true), ("new-page-here", &dora, &json!({}), false)] {
+        let mut b = Test::new(&format!("held-halves-{name}"));
+        let bob = member("bob", "team");
+        std::fs::write(b.repo("team").join("gbrain.yml"), "storage:\n  db_only:\n    - raw/\n    - memory/\n").unwrap();
+        b.write("team", "people/dora", "text\n");
+        b.ok(&bob, "put_page", new_page("raw/call", "text\n", "r0"));
+        let say = |b: &Test, fact: &str, more: Value| {
+            let about = json!({ "fact": fact, "provenance": "chat", "share": true, "request_id": format!("{fact} {more}") });
+            b.ok(&bob, "remember", with(&about, more))["id"].clone()
+        };
+        let facts = |b: &Test| facts_now(b, &bob);
+        let current = |b: &Test| facts(b).into_iter().map(|f| f.0).collect::<Vec<_>>();
+        say(&b, "Plays chess", raw.clone());
+        let old = say(&b, "Opens in May", old_on.clone());
+        b.commit("team");
+        let before = b.text("team", "raw/call").unwrap();
+        let replaces = with(new_on, json!({ "replaces": old }));
+        say(&b, "Opens in June", replaces.clone());
+        let mut all = vec!["Opens in June", "Plays chess"];
+        if has_later {
+            say(&b, "Runs", raw.clone());
+            all.push("Runs");
+        }
+        assert_eq!(current(&b), all, "{name}");
+        // The row itself, or the line that the table of facts comes after.
+        let there = b.in_git("team", "people/dora").unwrap();
+        let other = if there.contains("Opens in May") { there.replace("| chat |", "| call |") } else { there.replace("text", "Git's text") };
+        assert_ne!(there, other);
+        b.by_hand("team", "people/dora", &other);
+        all[0] = "Opens in May";
+        all.sort_unstable();
+        let as_before = |b: &Test, when: &str| {
+            assert_eq!(current(b), all, "{name} {when}");
+            assert_eq!(b.in_git("team", "people/dora").unwrap(), other, "{name} {when}");
+            assert!(has_later || b.text("team", "raw/call").unwrap() == before, "{name} {when}");
+            assert_eq!(b.text("team", "memory/unattributed"), None, "{name} {when}");
+            let all = b.git("team", &["log", "-p", "--all"]);
+            assert!(!all.contains("raw/") && !all.contains("Opens in June") && !all.contains("unattributed"), "{all}");
+        };
+        let request = json!({ "request_id": format!("Opens in June {replaces}") });
+        for made_again in [false, true] {
+            if made_again {
+                b.rebuilt();
+            }
+            b.commit("team");
+            as_before(&b, "held");
+            let held = b.ok(&bob, "list_write_conflicts", json!({}));
+            assert_eq!(held["conflicts"].as_array().unwrap().len(), 1, "{held}");
+            // Both pages, and the new fact is on one of them.
+            let told = b.ok(&bob, "get_write_request", request.clone());
+            let pages = told["write_conflict"]["pages"].as_array().unwrap();
+            assert_eq!((&told["state"], pages.len()), (&json!("conflict"), 2), "{told}");
+            assert!(pages.iter().any(|p| p["held"].as_str().unwrap().contains("| Opens in June |")), "{told}");
+            assert!(pages.iter().all(|p| !p["now"].to_string().contains("Opens in June")), "{told}");
+        }
+        b.ok(&bob, "cancel_write_request", request.clone());
+        for made_again in [false, true] {
+            if made_again {
+                b.rebuilt();
+            }
+            b.commit("team");
+            as_before(&b, "given up");
+            assert_eq!(b.ok(&bob, "list_write_conflicts", json!({})), json!({ "conflicts": [] }));
+            // A brain that was made again knows nothing of it.
+            if !made_again {
+                let told = b.ok(&bob, "get_write_request", request.clone());
+                assert_eq!(told["persistence"]["git_state"], "superseded", "{told}");
+            }
+        }
+        // And it can be said again.
+        let old = facts(&b).into_iter().find(|f| f.0 == "Opens in May").unwrap().1;
+        say(&b, "Opens in June", with(new_on, json!({ "replaces": old })));
+        b.commit("team");
+        all.retain(|f| *f != "Opens in May");
+        all.push("Opens in June");
+        all.sort_unstable();
+        assert_eq!(current(&b), all, "{name}");
+        assert_eq!(b.ok(&bob, "list_write_conflicts", json!({})), json!({ "conflicts": [] }));
+    }
+}
+
+/// A forgotten fact isn't brought back.
+#[test]
+fn a_held_forget_stays_done_on_the_page_that_is_here() {
+    let b = Test::new("held-forget");
+    let bob = member("bob", "team");
+    std::fs::write(b.repo("team").join("gbrain.yml"), "storage:\n  db_only:\n    - raw/\n").unwrap();
+    b.write("team", "people/dora", "text\n");
+    b.ok(&bob, "put_page", new_page("raw/call", "text\n", "r0"));
+    let say = |on: &str| {
+        let about = json!({ "fact": "Likes tea", "provenance": "chat", "share": true, "request_id": on });
+        b.ok(&bob, "remember", with(&about, if on.is_empty() { json!({ "request_id": "x" }) } else { json!({ "entity": on }) }))["id"].clone()
+    };
+    let (everywhere, _, _) = (say(""), say("people/dora"), say("raw/call"));
+    b.commit("team");
+    b.ok(&bob, "forget", json!({ "fact_id": everywhere, "request_id": "f1" }));
+    let there = b.in_git("team", "people/dora").unwrap();
+    b.by_hand("team", "people/dora", &there.replace("| chat |", "| call |"));
+    b.commit("team");
+    assert_eq!(b.brain().held("team").len(), 1);
+    assert!(b.text("team", "raw/call").unwrap().contains("~~Likes tea~~"));
+}
+
 #[test]
 fn a_source_that_is_private_as_a_whole_is_in_git_and_for_one_person() {
     let mut b = Test::new("whole");

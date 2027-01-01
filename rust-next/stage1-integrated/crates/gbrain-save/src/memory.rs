@@ -354,7 +354,7 @@ impl Ask<'_> {
                 Some(f) => (old.clone(), f.row),
                 None => self.unsaid(&source, with_fact(&old, &new))?,
             };
-            let (mut files, mut loose) = (Vec::new(), None);
+            let (mut files, mut loose, mut older) = (Vec::new(), None, None);
             if let Some((id, (gone, was))) = gone {
                 if gone.source != source {
                     return refuse("invalid_params", format!("Fact {id} is in the source {}, and this one would go to {source}. Nothing was saved.", gone.source), format!("Pass source_id: {}.", gone.source));
@@ -365,6 +365,13 @@ impl Ask<'_> {
                     format!("Save it without replaces, then forget {id}."),
                 );
                 let is_loose = was.is_loose(&gone);
+                if let Some(page) = was.file.as_ref().filter(|_| !is_loose)
+                    && self.host.stays_here(&source, &page.path)?
+                    && let Some(there) = self.host.text_in_git(&source, &page.path)?
+                    && facts(&String::from_utf8_lossy(&there)).is_ok_and(|all| all.iter().any(|f| f.active && f.claim == trim(&gone.text)))
+                {
+                    older = Some(page.path.clone());
+                }
                 match was.file {
                     // Its page's file goes on as it is. A row there with the same words is a fact of its own.
                     _ if is_loose => {
@@ -397,6 +404,9 @@ impl Ask<'_> {
             answer["status_text"] = format!("remembered in the source {source}, on {on}").into();
             answer["fact"] = said;
             let mut notices = Vec::new();
+            if let Some(path) = older {
+                notices.push(notice("still_current_in_git", &format!("{path} isn't saved to Git any more, and the older text that Git has of it still says that the replaced fact is current. Another brain on this repository goes on giving it. To end it there too, take the file out of Git: `git rm --cached -- '{path}'` in the source's folder, and commit that. The page stays here.")));
+            }
             let given = self.p.entity.as_deref().map_or("", str::trim);
             if given.is_empty() {
                 answer["warnings"] = json!(["NO_ENTITY"]);
