@@ -24,10 +24,11 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { sweepKeptFiles } from '../src/core/kept-files.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
@@ -36,6 +37,7 @@ import { readLocalWriter } from '../src/core/persistence/identity.ts';
 import type { FaultPoint } from '../src/core/persistence/fault-points.ts';
 import type { StuckHeadWorkerConfig } from './fixtures/stuck-head-worker.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { writeSlugRootMode } from '../src/core/sync-anchor.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -51,7 +53,7 @@ for (const backend of testBackends()) describe(`[${backend}] a stuck head of a s
   let closePostgres: (() => Promise<void>) | undefined;
   const home = realpathSync(mkdtempSync(join(tmpdir(), `gbrain-stuck-head-${backend}-`)));
   const dataDir = join(home, 'data');
-  const repo = join(home, 'repo');
+  const repo = join(home, 'repo'), wiki = join(home, 'wiki-repo');
   const env = { GBRAIN_HOME: home };
   const postgres = backend === 'postgres';
 
@@ -64,11 +66,14 @@ for (const backend of testBackends()) describe(`[${backend}] a stuck head of a s
       const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
       engine = pg.engine; databaseUrl = pg.databaseUrl; closePostgres = pg.close;
     }
-    mkdirSync(repo);
-    execFileSync('git', ['-C', repo, 'init', '-q']);
+    mkdirSync(repo); mkdirSync(join(wiki, 'wiki'), { recursive: true });
+    for (const root of [repo, wiki]) execFileSync('git', ['-C', root, 'init', '-q']);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
     await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', ['repo-source', repo]);
     await claimWorktree(engine, 'repo-source', repo);
+    await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', ['wiki-source', join(wiki, 'wiki')]);
+    await writeSlugRootMode(engine, 'wiki-source', 'git-root');
+    await claimWorktree(engine, 'wiki-source', join(wiki, 'wiki'));
     await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
     await engine.executeRaw(`INSERT INTO oauth_clients(client_id,client_name,scope,source_id) VALUES('client-a','Example client','read write','default')`);
   }), 120_000);
@@ -170,6 +175,33 @@ for (const backend of testBackends()) describe(`[${backend}] a stuck head of a s
     expect(await head(stuck)).toMatchObject({ state: 'committed', recovery: false });
     expect(readFileSync(join(repo, 'notes/killed-after-file.md'), 'utf8')).toContain('Body of notes/killed-after-file.');
   }, 120_000);
+
+  for (const when of ['', ', and another brain of this home syncs first', ', in a subfolder whose page names start at the top of the repository']) test(`killed after writing a file a person has open${when}: what they type then waits for the recovery, blocks no save and comes into the page`, () => withEnv(env, async () => {
+    const other = when.includes('syncs first'), inWiki = when.includes('subfolder'), sourceId = inWiki ? 'wiki-source' : 'repo-source', notes = inWiki ? 'wiki/notes' : 'notes';
+    const slug = `${notes}/open-in-an-editor${other ? '-too' : ''}`, root = inWiki ? wiki : repo, path = join(root, `${slug}.md`), stuck = randomUUID();
+    const sync = () => worker({ slug: 'unused', sourceId, sync: true });
+    const commit = () => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'start']);
+    if (inWiki) {
+      mkdirSync(dirname(path)); writeFileSync(path, page(slug));
+      execFileSync('git', ['-C', root, 'add', '.']); commit();
+      expect(await sync()).toMatchObject({ event: 'done' });
+    } else { expect(await worker({ slug, sourceId })).toMatchObject({ event: 'done', state: 'committed' }); commit(); }
+    const fd = openSync(path, 'a'), { revision } = (await engine.readPageSnapshot(slug, { sourceId }))!;
+    await killAt('publication:after_publication', { slug, content: page('The agent changed this'), revision, requestId: stuck, sourceId });
+    writeSync(fd, 'Typed by a person.\n'); closeSync(fd);
+    if (other) {
+      const second = new PGLiteEngine();
+      await second.connect({ engine: 'pglite' });
+      try { await second.initSchema(); await sweepKeptFiles(second); } finally { await second.disconnect(); }
+      expect(readFileSync(path, 'utf8')).toEndWith('Body of The agent changed this.\n');
+    }
+    expect(await sync()).toMatchObject({ event: 'done', state: 'synced' });
+    expect(await worker({ slug: `${notes}/another-page${other ? '-too' : ''}`, sourceId })).toMatchObject({ event: 'done', state: 'committed' });
+    expect(await head(stuck)).toMatchObject({ state: 'committed', recovery: false });
+    expect(await sync()).toMatchObject({ event: 'done', state: 'synced' });
+    expect(readFileSync(path, 'utf8')).toEndWith('Body of The agent changed this.\nTyped by a person.\n');
+    expect((await engine.getPage(slug, { sourceId }))?.compiled_truth).toContain('Typed by a person.');
+  }), 120_000);
 
   test('a revoked OAuth client\'s stuck write: no other principal can cancel it; it ends failed permission_denied when next prepared', async () => {
     const stuck = randomUUID();

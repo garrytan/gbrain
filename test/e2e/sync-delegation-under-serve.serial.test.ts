@@ -1,12 +1,13 @@
 /** Real CLI → resident owner import, SIGKILL, and recovery by the next live pass (#6712 PR 4b). */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createEngine } from '../../src/core/engine-factory.ts';
 import { addSource } from '../../src/core/sources-ops.ts';
 import { inspectLockHolder } from '../../src/core/pglite-lock.ts';
+import { keptFiles, writePageFile } from '../../src/core/replace-file.ts';
 import { persistenceSocketPathForConfig, requestPersistenceCapabilities,
   requestPersistenceAdministration, requestPersistenceOperation,
   type PersistenceIpcCapabilities, type PersistenceIpcOperation } from '../../src/core/persistence/ipc.ts';
@@ -146,6 +147,25 @@ describe('serve-delegated sync (real serve + real sync subprocesses)', () => {
       .toMatchObject({ compiled_truth: expect.stringContaining('Body for note 1.') });
     expect(serveStderr).not.toContain('requires VOYAGE_API_KEY');
     expect(inspectLockHolder(dbDir).pid).toBe(serveProc!.pid);
+  }, 120_000);
+
+  test('a sync handed to the serve says that text was kept, in the terminal and with --json', async () => {
+    const draft = join(repo, 'draft.txt');
+    writeFileSync(draft, 'First.\n');
+    const fd = openSync(draft, 'r+');
+    writePageFile(draft, 'Second.\n', new Bun.CryptoHasher('sha256').update('First.\n').digest('hex'));
+    ftruncateSync(fd, 0); writeSync(fd, 'Typed by a person.\n', 0); closeSync(fd);
+    writeFileSync(draft, 'Changed since.\n');
+    try {
+      const said = await runSyncChild(['--no-pull', '--yes', '--no-hard-deadline']), json = await runSyncChild(resumeArgs);
+      assertSuccess(said); assertSuccess(json);
+      for (const { err } of [said, json]) expect(err).toContain('Delegating to the registered PGLite owner.');
+      expect(said.err).toContain('[gbrain notice late_text_kept] ');
+      expect(JSON.parse(json.out)).toMatchObject({ notices: [{ code: 'late_text_kept' }] });
+    } finally {
+      for (const kept of keptFiles()) rmSync(kept.file);
+      rmSync(draft);
+    }
   }, 120_000);
 
   test('Pin 2 — runtime authority flags refuse by name without falling through', async () => {

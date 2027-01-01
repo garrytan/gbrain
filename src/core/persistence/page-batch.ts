@@ -11,6 +11,7 @@
  * any content.
  */
 import { emitReplacedNotice } from './git-push-holds.ts';
+import { emitKeptFilesNotice } from '../kept-files.ts';
 import { normalizeSlug } from '../utils.ts';
 import { scanText } from '../secret-scan.ts';
 import { stripNul } from '../batch-rows.ts';
@@ -216,6 +217,7 @@ async function batchReceipt(ctx: OperationContext, batchId: string, sourceId: st
   if (hidden.length) ctx.emitNotice?.(pageQuarantinedNotice(hidden.length === 1 ? String(hidden[0]!.slug) : `${hidden.length} pages (${hidden.slice(0, 3).map(page => page.slug).join(', ')}${hidden.length > 3 ? ', ...' : ''})`,
     hidden[0]!.quarantined as { reason: string; detail: string }, 'write'));
   await emitReplacedNotice(ctx, sourceId);
+  await emitKeptFilesNotice(ctx, sourceId);
   return { batch_request_id: batchId, ...(clientRequestId ? { client_request_id: clientRequestId } : {}), source_id: sourceId, state, terminal: pending === 0, counts: { total: pages.length, committed, pending, failed },
     ...(retryAfterMs !== null ? { retry_after_ms: retryAfterMs } : {}), next, links, pages, ...(fences ? { fences_normalized: fences } : {}) };
 }

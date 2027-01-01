@@ -5,6 +5,8 @@
  */
 import { chmodSync, closeSync, existsSync, fchmodSync, lstatSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { sha256 } from '../persistence/digest.ts';
+import { replaceFile } from '../replace-file.ts';
 
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts } from '../../commands/sync.ts';
@@ -335,7 +337,7 @@ export async function importRendered(
     if (guard?.ok) {
       const current = existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
       if (current !== guard.expectedFileBytes) throw drift();
-      renameSync(tmpPath, filePath);
+      replaceFile(filePath, tmpPath, guard.expectedFileBytes === null ? null : sha256(guard.expectedFileBytes));
     }
     if (result.status === 'imported') {
       summary.pagesAffected.push(result.slug);

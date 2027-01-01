@@ -223,6 +223,7 @@ export interface GoogleSourceState {
    * cannot be read during a sweep. Never authoritative on its own.
    */
   contact_groups?: Record<string, string>;
+  contact_ids?: LaterIds;
   last_full_at: string | null;
   gmail_attachment_backfill?: {
     version: 1;
@@ -401,6 +402,8 @@ export interface CalendarEventData {
 
 export interface ContactData {
   resourceName: string;
+  /** The IDs it had before. Google says them only in a list of changes. */
+  previousResourceNames?: string[];
   /** The person's revision: a held contact whose etag changed upstream is re-attempted (GBRA-130 A-3). */
   etag?: string;
   displayName: string | null;
@@ -418,6 +421,9 @@ export interface ContactData {
   groups: Array<{ id: string; name: string | null }>;
   deleted: boolean;
 }
+
+/** The IDs that Google gave a contact later, the newest last, by the one it had here first (contact-ids.ts). */
+export type LaterIds = Record<string, string[]>;
 
 /**
  * GBRA-130 A-3: connector item-hold keys of the Contacts and Calendar sweeps.
