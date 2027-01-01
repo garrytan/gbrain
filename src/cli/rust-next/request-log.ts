@@ -95,19 +95,19 @@ export class RequestLog implements RequestLogReads {
   async addresses(agent: string, tokenId: string | null = null) {
     const rows = this.db.query<Omit<RequestAddress, 'client_apps'> & { total: number } & Record<`app${number}`, string | null>, [string, string | null, number]>(`
       WITH by_app AS (
-        SELECT client_address, client_app, max(client_address_kind) AS kind, min(created_at) AS first_seen, max(created_at) AS last_seen, count(*) AS calls, sum(status <> 'success') AS failed_calls,
-               row_number() OVER (PARTITION BY client_address ORDER BY client_app IS NULL, max(created_at) DESC, client_app) AS place
+        SELECT client_address, client_app, max(client_address_kind) AS kind, min(created_at) AS first_seen, max(created_at) AS last_seen, max(id) AS last_id, count(*) AS calls, sum(status <> 'success') AS failed_calls,
+               row_number() OVER (PARTITION BY client_address ORDER BY client_app IS NULL, max(created_at) DESC, max(id) DESC) AS place
           FROM calls WHERE token_name = ?1 AND (?2 IS NULL OR token_id = ?2) GROUP BY client_address, client_app
       )
       SELECT client_address, coalesce(max(kind), 'not_recorded') AS client_address_kind, min(first_seen) AS first_seen, max(last_seen) AS last_seen, sum(calls) AS calls, sum(failed_calls) AS failed_calls,
              count(*) OVER () AS total, ${APPS.map(n => `max(CASE WHEN place = ${n} THEN client_app END) AS app${n}`).join(', ')}
-        FROM by_app GROUP BY client_address ORDER BY max(last_seen) DESC, client_address LIMIT ?3`).all(agent, tokenId, MAX_REQUEST_ADDRESSES);
+        FROM by_app GROUP BY client_address ORDER BY max(last_seen) DESC, max(last_id) DESC LIMIT ?3`).all(agent, tokenId, MAX_REQUEST_ADDRESSES);
     return {
       addresses: rows.map(({ client_address, client_address_kind, first_seen, last_seen, calls, failed_calls, ...row }) => ({
         client_address, client_address_kind, first_seen, last_seen, calls, failed_calls, client_apps: APPS.map(n => row[`app${n}`]).filter((app): app is string => app != null),
       })),
       total: rows[0]?.total ?? 0,
-      token_ids: this.db.query<{ token_id: string }, [string, string | null, number]>('SELECT token_id FROM calls WHERE token_name = ?1 AND (?2 IS NULL OR token_id = ?2) GROUP BY token_id ORDER BY max(created_at) DESC, token_id LIMIT ?3')
+      token_ids: this.db.query<{ token_id: string }, [string, string | null, number]>('SELECT token_id FROM calls WHERE token_name = ?1 AND (?2 IS NULL OR token_id = ?2) GROUP BY token_id ORDER BY max(created_at) DESC, max(id) DESC LIMIT ?3')
         .all(agent, tokenId, MAX_KEYS_OF_A_NAME).map(key => key.token_id),
     };
   }

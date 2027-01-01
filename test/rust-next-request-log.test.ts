@@ -204,6 +204,14 @@ describe('which key it was', () => {
     } finally { writeFileSync(config, was); }
   }, 60_000);
 
+  test('calls in the same millisecond keep their order', async () => {
+    const log = new RequestLog(file), at = new Date();
+    for (const n of [1, 2, 3]) log.add({ key: 'again', token: `${n}`, operation: 'query', ms: 1 }, { address: `203.0.113.${n}`, kind: 'public', app: null }, at);
+    for (const n of [1, 2, 3]) log.add({ key: 'again', token: '3', operation: 'query', ms: 1 }, { address: '203.0.113.3', kind: 'public', app: `agent/${n}` }, at);
+    const { addresses, token_ids } = await log.addresses('again');
+    expect([addresses.map(a => a.client_address), addresses[0].client_apps, token_ids]).toEqual([['203.0.113.3', '203.0.113.2', '203.0.113.1'], ['agent/3', 'agent/2', 'agent/1'], ['3', '2', '1']]);
+  });
+
   test('the start of a session is a call too', async () => {
     const server = await serve({ GBRAIN_ADMIN_BOOTSTRAP_TOKEN: OWNER });
     const hello = await fetch(`${server.base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: 'Bearer token-alice', 'x-forwarded-for': ALICE },
