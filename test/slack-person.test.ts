@@ -739,6 +739,17 @@ describe('when a page cannot be saved', () => {
     expect([...s.pages.values()].join()).toContain('What is new.');
   });
 
+  test('a run that ends at the name of a conversation doesn\'t hold up the others', async () => {
+    const fake = workspace({ pageSize: 1 });
+    const [dm, , , general] = fake.channels;
+    fake.channels = [dm!, general!];
+    dm!.messages = [say(at(1, 9), 'Before.'), ...Array.from({ length: 4 }, (_, i) => say(at(0, 9, i), `Message ${i}.`))];
+    general!.messages = [say(at(0, 10), 'In the channel.')];
+    const s = shelf();
+    for (let i = 0; i < 4; i++) await run(fake, s, { now: NOW + i * HOUR, client: { maxRequests: 8 }, settings: { start: at(5, 0) } });
+    expect([...s.pages.keys()].some(path => path.includes('CGENERAL01'))).toBe(true);
+  });
+
   test('one large day doesn\'t hold up the other conversations when every run is cancelled', async () => {
     const fake = workspace();
     const [dm, , , general] = fake.channels;

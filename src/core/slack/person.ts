@@ -382,6 +382,8 @@ class PersonRun {
    * A request ends anywhere in a day, so that day waits for the next step. True when nothing of the span is left.
    */
   private async step(chat: SlackChat, at: SlackChatPosition, span: SlackSpan): Promise<boolean> {
+    // First, because these requests belong to no day that could be set aside. What they bring is kept.
+    const info = await this.named(chat, at);
     const messages: SlackMessage[] = [];
     let cursor: string | null = null;
     let earliest = '';
@@ -397,7 +399,6 @@ class PersonRun {
     } while (cursor && !messages.some(m => slackDayKey(ms(m.ts), this.settings.timezone) !== earliest));
     const newest = messages.reduce((max, m) => Math.max(max, ms(m.ts)), 0);
     if (newest > (at.newest ?? 0)) at.newest = newest;
-    const info = await this.named(chat, at);
     const end = cursor ? this.startOf(nextSlackDay(earliest)) : span.from;
     const days = this.byDay(messages);
     const saved = Object.keys(at.days).filter(day => this.startOf(day) >= end && this.startOf(day) < span.to);
