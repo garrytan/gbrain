@@ -236,7 +236,7 @@ export function noteOfAnotherFolder(page: Pick<Page, 'source_uri' | 'deleted_at'
 
 /** The refusal of `input`, whose page holds the note of `other`, a file with the same path in another folder. */
 export function anotherFolderRefusal(slug: string, sourceId: string, input: string, other: string) {
-  return opError('slug_conflict', `Import kept page ${slug}: it holds the note of ${other}, and ${input} is another file with the same path. Rename this file, import its folder into a source of its own (--source), or let it win with --fresh.`,
+  return opError('slug_conflict', `Import kept page ${slug}: it holds the note of ${other}, and ${input} is another file with the same path. Rename one of the two files (this one: the page belongs to the other), import this folder into a source of its own (--source), or let it win with --fresh.`,
     `Nothing was imported for this file; the other files of the folder were. Ask the user which it is. Two different notes: rename ${input} (not ${other}: the page would then count as free and be replaced), or give this folder its own source (gbrain sources add <id> --path <folder> --force, then gbrain import <folder> --source <id>). A newer copy of the same notes: import this folder again with --fresh, which replaces what page ${slug} in source ${sourceId} says, or move the old folder away. Do not copy the page's text into ${input}: it belongs to the other note.`,
     { reason: 'another_folder', why: 'Two folders have a file with this path, and one page can hold only one of them.' });
 }

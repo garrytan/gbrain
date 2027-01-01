@@ -46,7 +46,7 @@ for (const backend of testBackends()) for (const managed of [true, false]) descr
         const second = await f.run('beta');
         expect({ imported: second.imported, errors: second.errors }).toEqual({ imported, errors: 1 });
         for (const path of [`alpha/${file}`, `beta/${file}`]) expect(second.refused[0]).toContain(f.at(path));
-        expect(second.refused[0]).toContain('Rename this file');
+        expect(second.refused[0]).toContain('Rename one of the two files (this one: the page belongs to the other)');
       }
       expect(await f.text(slug)).toContain('Alpha');
       f.put(`alpha/${file}`, body('Alpha 2'));
