@@ -316,13 +316,16 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       if (typeof undone === 'number') return undone;
       counts = undone;
       await session.ask({ done: {} });
+    } else if (closed) await letThrough(engine, { ...closed, state: 'returning' });
+    // It opens last. So one that takes saves has all of this, and what was chosen there since stays as it is.
+    if (closed) {
+      await returnChatRecords(engine, dir);
+      await keepRemoteHad(engine);
+      await returnChats(engine, dir);
+      await returnGoogleChoices(engine, dir);
+      if (isRustNext(file)) await returnSettings(engine, file);
+      await openAgain(engine);
     }
-    await returnChatRecords(engine, dir);
-    await keepRemoteHad(engine);
-    await openAgain(engine);
-    await returnChats(engine, dir);
-    await returnGoogleChoices(engine, dir);
-    if (isRustNext(file)) await returnSettings(engine, file);
     return done({ brought_back: counts }, [Array.isArray(counts.held) ? `What was saved on the Rust engine is in this brain, except for the ${counts.held.length} things named above, and it is in use again.` : 'Everything that was saved on the Rust engine is in this brain, and it is in use again.', RESTART, 'gbrain embed --stale makes the changed pages findable by meaning.']);
   } finally {
     await session?.end();

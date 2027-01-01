@@ -673,6 +673,40 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     expect((await pagesOf(home)).map(p => p.slug)).toEqual([...pages.map(p => p.slug), 'notes/new'].sort());
   }, 300_000);
 
+  test('finishes the way back of a brain that pushes, when it was killed after everything was back', async () => {
+    const home = await brain(), other = join(home, 'other'), folder = join(home, 'rust');
+    const { admin_state: state } = JSON.parse(await done(home, ['sources', 'writer', 'status', 'vault', '--json'])) as { admin_state: string };
+    await done(home, ['sources', 'writer', 'git-durability', 'vault', '--enable', '--admin-intent', 'writer_git_durability', '--expected-state', state]);
+    const isPushed = (path: string) => git(home, 'ls-files').includes(path) && git(home, 'ls-remote', 'origin', 'main').split('\t')[0] === git(home, 'rev-parse', 'HEAD').trim();
+    await put(home, 'notes/before', '# Before\n\nThe old brain pushed this.\n');
+    await soon(home, () => isPushed('notes/before.md'));
+    await moves(home);
+    await put(home, 'notes/new', '# New\n\nA new one.\n');
+    await soon(home, () => isPushed('notes/new.md'), 90);
+    await done(home, ['transcripts', 'archive', 'off']);
+    // Somebody has the same config.json in a second place.
+    mkdirSync(join(other, '.gbrain'), { recursive: true });
+    cpSync(join(home, '.gbrain', 'config.json'), join(other, '.gbrain', 'config.json'));
+
+    const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_SOURCE: _c, ...rest } = process.env as Record<string, string>;
+    const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'engine', 'back'], { env: { ...rest, HOME: home, GBRAIN_HOME: home, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1', GBRAIN_RUST_NEXT_BIN: PROGRAM }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
+    while (p.exitCode === null && !existsSync(join(folder, 'moved-back.json'))) await Bun.sleep(1);
+    p.kill('SIGKILL');
+    await p.exited;
+    const closed = () => inOld(home, async e => (await e.executeRaw("SELECT 1 FROM pg_proc WHERE proname = 'gbrain_closed'")).length);
+    expect([configOf(home).engine, await closed()]).toEqual(['rust-next', 1]);
+    await returns(home);
+    expect([configOf(home).engine, await closed()]).toEqual([url ? 'postgres' : 'pglite', 0]);
+    expect(await get(home, 'notes/new')).toContain('A new one.');
+    const isOn = async () => JSON.parse(await done(home, ['transcripts', 'archive', 'status', '--json'])).enabled as boolean;
+    expect(await isOn()).toBe(false);
+    await put(home, 'notes/after', '# After\n\nIt takes saves again.\n');
+
+    await done(home, ['transcripts', 'archive', 'on']);
+    await returns(other);
+    expect([configOf(other).engine, await isOn()]).toEqual([configOf(home).engine, true]);
+  }, 300_000);
+
   test('takes along what is saved, committed, moved and left unfinished in the repository while it is copied', async () => {
     const home = await brain(), dir = join(home, 'rust');
     const round = (since: 'open' | 'again' | 'closed', during: (engine: BrainEngine) => Promise<void> = async () => undefined) => inOld(home, async engine => {
