@@ -353,6 +353,7 @@ async function settleAll(ids: Iterable<string>, leave: ReadonlySet<string>): Pro
   if (process.platform === 'darwin') await new Promise(done => setTimeout(done, 2));
   const writers = { at: Date.now(), files: filesOpenToWrite() };
   for (const id of ids) {
+    if (!lstatSync(noteFile(id), { throwIfNoEntry: false })) continue;
     try { const path = readNote(id)?.path; if (!path || !leave.has(path)) await withFilesystemPublication(path ? [dirname(path)] : [], async () => alone(() => settle(id, writers))); } catch (error) { tell(error); }
     await new Promise(done => setImmediate(done));
   }
