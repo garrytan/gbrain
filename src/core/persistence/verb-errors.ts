@@ -10,6 +10,7 @@ import { FACT_WITHDRAWN_SUGGESTION } from '../facts/withdrawal.ts';
 import { FORGET_TIME_LIMIT, WITHDRAWAL_TIME_LIMIT } from '../facts/withdrawal-discovery.ts';
 import { CHECKPOINT_MOVED_MESSAGE } from './sync-slug-mode.ts';
 import { PAGE_CHANGED_AFTER_READ_MESSAGE, PAGE_CHANGED_DURING_PREPARATION_MESSAGE } from '../page-state/types.ts';
+import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { readsPageInPieces } from '../page-body/page-shape.ts';
 import { FILE_NOT_UTF8_MESSAGE } from '../lossy-rewrite.ts';
@@ -405,9 +406,10 @@ export function frozenVerbWriteError(receipt: WriteReceipt, reason?: WriteErrorC
       + `adds its text twice, while a forget submitted again records its withdrawal without a second commit. ${failure.suggestion}` } : failure;
   // Loop 3 #9: a retained replayable remember (pinned entity_slug) refused pending_import must NOT append the contradictory "Submit with a new request_id" trailer;
   // an unpinned remember (entity_slug == null) is NOT eligible for automatic sync replay and MUST tell the caller to resubmit with a new request_id.
-  const rememberTarget = receipt.target;
-  const retainedReplayableRemember = !pending && rememberTarget !== undefined && diagnostic.reason === 'pending_import' && typeof rememberTarget.entity_slug === 'string';
-  const unpinnedPendingRemember = !pending && rememberTarget !== undefined && diagnostic.reason === 'pending_import' && typeof rememberTarget.entity_slug !== 'string';
+  // A fact on a member's own page is saved only by that member's own call (rememberReplayable).
+  const rememberTarget = receipt.target, ownPage = rememberTarget?.slug?.startsWith(MEMBER_PAGE_PREFIX) === true;
+  const retainedReplayableRemember = !pending && rememberTarget !== undefined && diagnostic.reason === 'pending_import' && typeof rememberTarget.entity_slug === 'string' && !ownPage;
+  const unpinnedPendingRemember = !pending && rememberTarget !== undefined && diagnostic.reason === 'pending_import' && (typeof rememberTarget.entity_slug !== 'string' || ownPage);
   const suggestion = pending
     ? pendingWriteHint(receipt)
     : receipt.state === 'cancelled'
@@ -415,7 +417,7 @@ export function frozenVerbWriteError(receipt: WriteReceipt, reason?: WriteErrorC
         : retainedReplayableRemember
             ? diagnostic.suggestion
             : unpinnedPendingRemember
-                ? `${PENDING_IMPORT_OWNER} This remember has no pinned entity page so it is not eligible for automatic sync replay; inspect gbrain repair failed-writes or resubmit with a new request_id after sync imports the file.`
+                ? `${PENDING_IMPORT_OWNER} This remember ${ownPage ? 'is kept on a member\'s own page' : 'has no pinned entity page'} so it is not eligible for automatic sync replay; inspect gbrain repair failed-writes or resubmit with a new request_id after sync imports the file.`
                 : `${diagnostic.suggestion} Submit any corrected write with a new request_id. Reusing this request_id returns the same ${receipt.state === 'conflict' ? 'conflict' : 'outcome'}.`;
   const error = verbError(code,
     pending ? 'The write is accepted and awaiting completion; it is not committed.' : diagnostic.message,
