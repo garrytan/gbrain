@@ -502,10 +502,10 @@ src/core/facts/conversation-page-progress.ts	execute_raw	1	gbrain#11579: how man
 src/core/facts/conversation-publication.ts	execute_raw	17	#10443: publication narrows the expired copies of a claim it narrows to private, so kept history never shows the claim wider than its replacement (one UPDATE); #11568: the per-page publication counter is read for the generation key and bumped inside each committed publication (one SELECT, one upsert; the conversation facts area converts as a whole)
 src/core/facts/conversation-relink-carry.ts	execute_raw	1
 src/core/facts/conversation-relink.ts	execute_raw	6	GBRA-574 F #9674 (opened before this ratchet): +1 the relink --unbacked read of name-tag rows
-src/core/facts/conversation-restatement.ts	execute_raw	2	#13291 the restating edges of conversation facts, written in the publication's transaction
+src/core/facts/conversation-restatement.ts	execute_raw	5	#13291 the restating edges of conversation facts, written in the publication's transaction
 src/core/facts/cross-entity-duplicate.ts	execute_raw	3	GST-6237 (#11411): non-blocking cross-entity duplicate lookup for remember (exact fingerprint, stored embedding read, cosine candidates); converts behind typed facts engine methods with single-prepare.ts
 src/core/facts/dead-absorb-retry.ts	execute_raw	2
-src/core/facts/derivation-inputs.ts	execute_raw	9	#13291 the edges of a second page that states a fact, written and carried with it
+src/core/facts/derivation-inputs.ts	execute_raw	11	#13291 the edges of a second page that states a fact, written and carried with it
 src/core/facts/derived-page-purge.ts	execute_raw	25	#12022: referenced derivation-input lookup, derived-fact target/claim lookup, multi-input and duplicate-claim collision checks, scoped fact_purges tombstones, derived fact detach, inline chunk clear, consumer capability guard, v2 purge effect queueing, pre-mirror head_pin stamping/refresh, and secondary-store scrub (write_gate_holds/take_proposals/open_loops/core_edit_notices) until purge moves behind typed engine methods
 src/core/facts/disagreeing.ts	execute_raw	1	the facts a pending supersede_fact proposal leaves beside another, read under the remember request's lock; converts behind typed facts engine methods with single-prepare.ts
 src/core/facts/drain.ts	execute_raw	2
