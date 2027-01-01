@@ -78,9 +78,9 @@ test('a decision that cannot write its second note takes the first one back', as
   git('add', '.'); git('commit', '-qm', 'notes');
   chmodSync(join(dir, 'ben.md'), 0o444);
   await expect(commitBrainFiles(dir, [{ path: 'new.md', text: 'New.\n', create: true }, { path: 'ann.md', text: 'Changed.\n' }, { path: 'ben.md', text: 'Changed.\n' }], 'merge')).rejects.toThrow('EACCES');
-  expect(readdirSync(dir).filter(name => name !== '.git')).toEqual(['ann.md', 'ben.md']);
+  expect(readdirSync(dir).filter(name => name !== '.git').sort()).toEqual(['ann.md', 'ben.md']);
   expect([readFileSync(join(dir, 'ann.md'), 'utf8'), readFileSync(join(dir, 'ben.md'), 'utf8')]).toEqual(['Ann.\n', 'Ben.\n']);
   await expect(commitBrainFiles(dir, [{ path: 'new.md', text: 'New.\n', create: true }, { path: 'ann.md', text: null }, { path: 'ben.md', text: 'Changed.\n' }], 'undo')).rejects.toThrow('EACCES');
-  expect(readdirSync(dir).filter(name => name !== '.git')).toEqual(['ann.md', 'ben.md']);
+  expect(readdirSync(dir).filter(name => name !== '.git').sort()).toEqual(['ann.md', 'ben.md']);
   expect(readFileSync(join(dir, 'ann.md'), 'utf8')).toBe('Ann.\n');
 });

@@ -83,6 +83,7 @@ beforeEach(() => {
   for (const [path, text] of Object.entries(files)) put(writer, path, text);
   git(writer, 'add', '-A'); git(writer, 'commit', '-qm', 'one'); git(writer, 'push', '-q', '-u', 'origin', 'main');
   execFileSync('git', ['clone', '-q', remote, reader], { stdio: 'ignore' });
+  git(reader, 'config', 'user.name', 'Example'); git(reader, 'config', 'user.email', 'example@example.invalid');
   for (const [path, text] of Object.entries(incoming)) put(writer, path, text);
   git(writer, 'add', '-A'); git(writer, 'commit', '-qm', 'two'); git(writer, 'push', '-q', 'origin', 'main');
   tip = git(writer, 'rev-parse', 'HEAD');
@@ -161,7 +162,6 @@ describe('an update that stopped part-way', () => {
     truncateSync(at('new/today.md'), 5_000);
     truncateSync(at('long.md'), 5_000);
     put(reader, 'mine.md', 'My own note.\n');
-    git(reader, 'config', 'user.name', 'Example'); git(reader, 'config', 'user.email', 'example@example.invalid');
     const commit = (...paths: string[]) => allowed(() => commitAndPush({ repo: reader, cwd: reader, paths, message: 'my note' }));
     await expect(commit('new/today.md')).rejects.toThrow();
     await commit('mine.md', 'long.md');
