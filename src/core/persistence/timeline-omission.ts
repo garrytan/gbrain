@@ -179,43 +179,45 @@ function outlineOf(lines: string[]): Outline {
 
 const isEmpty = (section: Section): boolean => !section.entries.length && !section.words.length && !section.code;
 
-const sameName = (sections: Section[], name: string, counts: (section: Section) => boolean): number => sections.filter(each => each.name === name && counts(each)).length;
-const hasWordsOnly = (section: Section): boolean => !section.entries.length && !isEmpty(section);
+const textOf = (section: Section): string[] => [...section.entries, ...section.words];
+const named = (sections: Section[], name: string): Section[] => sections.filter(each => each.name === name);
+const holdsOnlyWords = (section: Section): boolean => !section.entries.length && !isEmpty(section);
 
-/** The stored page's sections that hold entries, and all its Timeline and History sections. Entries under no heading count as a Timeline. */
+/** The stored page's Timeline and History sections, and those of them that hold entries. Entries under no heading count as a Timeline. */
 function sectionsBefore(prior: PageSnapshot | null | undefined, slug: string): { all: Section[]; withEntries: Section[] } {
   if (!prior || prior.page.deleted_at) return { all: [], withEntries: [] };
   const { compiled_truth, timeline } = fenceBody(prior.page);
-  const all: Section[] = [], withEntries: Section[] = [];
-  const add = (lines: string[], headless: boolean) => {
-    const { sections } = outlineOf(headless ? ['## Timeline', ...lines] : lines);
-    for (const section of headless && isEmpty(sections[0]!) ? sections.slice(1) : sections) {
-      all.push(section);
-      if (bodyHasTimelineEntries(parseMarkdown(`# Page\n\n${section.lines.join('\n')}`, slug), slug)) withEntries.push(section);
-    }
-  };
-  add(compiled_truth.split('\n'), false);
-  add(timeline.split('\n'), true);
-  return { all, withEntries };
+  const all = outlineOf(compiled_truth.split('\n')).sections, own = all.find(section => section.written);
+  const [headless, ...headed] = outlineOf(['## Timeline', ...timeline.split('\n')]).sections;
+  if (own && !isEmpty(headless!)) { own.entries.push(...headless!.entries); own.words.push(...headless!.words); own.lines.push(...headless!.lines); }
+  else if (!isEmpty(headless!)) all.push(headless!);
+  all.push(...headed);
+  return { all, withEntries: all.filter(section => bodyHasTimelineEntries(parseMarkdown(`# Page\n\n${section.lines.join('\n')}`, slug), slug)) };
 }
 
 /**
- * An entry may go only when the section it stood in comes back: under its heading, with entries or empty, and with as many
- * sections of that heading as the page had; or with all its lines somewhere else. Otherwise the Timeline was left out.
+ * Entries may go only when the section they stood in comes back: as many sections of its heading as the page had, or one
+ * with at least half of its lines (more than half beside lines of another section), or all its lines under other headings.
  */
 function cameBack(section: Section, all: Section[], sent: Section[]): boolean {
-  const { name } = section, lines = [...section.entries, ...section.words];
-  if (sent.some(each => lines.length > 0 && lines.every(line => each.entries.includes(line) || each.words.includes(line)))) return true;
-  return sameName(sent, name, () => true) >= sameName(all, name, () => true)
-    && sameName(sent, name, each => !hasWordsOnly(each)) >= sameName(all, name, each => !hasWordsOnly(each));
+  const { name } = section, lines = new Set(textOf(section)), same = named(sent, name), before = named(all, name);
+  if (same.length >= before.length && same.filter(each => !holdsOnlyWords(each)).length >= before.filter(each => !holdsOnlyWords(each)).length) return true;
+  const others = new Set(before.filter(each => each !== section).flatMap(textOf).filter(line => !lines.has(line)));
+  if (same.some(each => {
+    const kept = new Set(textOf(each).filter(line => lines.has(line))).size;
+    return 2 * kept > lines.size || kept > 0 && 2 * kept === lines.size && !textOf(each).some(line => others.has(line));
+  })) return true;
+  const elsewhere = new Set(sent.flatMap(each => each.name === name ? textOf(each) : textOf(each).filter(line => !named(all, each.name).some(old => textOf(old).includes(line)))));
+  return [...lines].every(line => elsewhere.has(line));
 }
 
 /** What the caller's raw content says about its Timeline section; `prior` is the page it replaces. */
 export function timelineSectionOf(content: string, slug: string, prior?: PageSnapshot | null): TimelineSection {
   const lines = content.slice(frontmatterBodyOffset(content)).split('\n'), sent = outlineOf(lines);
   const marked = sent.markers > 0 && findLineOutsideFencedCode(lines, i => timelineSentinelKind(lines[i]!.trim()) === 'marker') !== -1;
-  const before = sectionsBefore(prior, slug);
-  if (!marked && (!sent.sections.length && !before.withEntries.length || !before.withEntries.every(section => cameBack(section, before.all, sent.sections)))) return 'omitted';
+  const { all, withEntries } = sectionsBefore(prior, slug);
+  const emptied = sent.sections.filter(isEmpty).length > all.filter(isEmpty).length;
+  if (!marked && !emptied && (withEntries.length ? !withEntries.every(section => cameBack(section, all, sent.sections)) : !sent.sections.length)) return 'omitted';
   return bodyHasTimelineEntries(parseMarkdown(content, slug), slug) ? 'present' : 'emptied';
 }
 
