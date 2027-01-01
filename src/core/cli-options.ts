@@ -603,16 +603,12 @@ export async function maybeBackground(opts: MaybeBackgroundOpts): Promise<boolea
   // D9: content-hash idempotency key. No time-slot — same intent = same
   // key until that job completed. Failed-row replay is the doctor --remediate loop's job, not
   // the CLI --background path's job.
-  let idempotency_key = `${source}:${opts.jobName}:${sha8(canonicalJson(params))}`;
+  const request = `${source}:${opts.jobName}`;
 
   try {
     const { MinionQueue } = await import('./minions/queue.ts');
     const queue = new MinionQueue(opts.engine);
-    if (opts.afterCompleted !== false) {
-      const { completedJobWithKey } = await import('./engine-sql/jobs.ts');
-      const request = idempotency_key;
-      for (let last = await completedJobWithKey(opts.engine, request); last !== undefined; last = await completedJobWithKey(opts.engine, idempotency_key)) idempotency_key = `${request}:after-${last}`;
-    }
+    const idempotency_key = opts.afterCompleted === false ? contentKey(request, params) : await backgroundRequestKey(opts.engine, request, params);
     const job = await queue.add(opts.jobName, { ...params, ...opts.unkeyed }, {
       queue: 'default',
       idempotency_key,
@@ -639,6 +635,17 @@ export async function maybeBackground(opts: MaybeBackgroundOpts): Promise<boolea
     process.stderr.write(`[--background] submit failed: ${(e as Error).message}\n`);
     process.exit(1);
   }
+}
+
+const contentKey = (request: string, params: unknown): string => `${request}:${sha8(canonicalJson(params))}`;
+
+/** The idempotency key of one background request: the same request joins a job that still waits or runs, and starts anew once it completed. */
+export async function backgroundRequestKey(engine: BrainEngine, request: string, params: unknown): Promise<string> {
+  const { completedJobWithKey } = await import('./engine-sql/jobs.ts');
+  const first = contentKey(request, params);
+  let key = first;
+  for (let last = await completedJobWithKey(engine, first); last !== undefined; last = await completedJobWithKey(engine, key)) key = `${first}:after-${last}`;
+  return key;
 }
 
 function sha8(s: string): string {

@@ -42,6 +42,8 @@ import { __setMaintenanceWriteWaitForTests } from '../src/core/persistence/maint
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { exitCodeForCode } from '../src/core/error-catalogue.ts';
 import { conversationOutcomesStaleCheck } from '../src/commands/doctor/checks/conversation-outcomes.ts';
+import { makeExtractConversationFactsHandler } from '../src/core/minions/handlers/extract-conversation-facts.ts';
+import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { managedBrain, type ManagedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
@@ -538,6 +540,14 @@ for (const backend of testBackends()) {
       expect(error?.code).toBe('owner_unavailable');
       expect(calls.n).toBe(1);
       expect(await factsOf(engine, other)).toEqual([]);
+      // A job that names no source leaves that one out and goes on; a job that names it still fails.
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
+        await tx.executeRaw("INSERT INTO sources (id, name) VALUES ('second', 'second')");
+      });
+      const job = (data: Record<string, unknown>) => makeExtractConversationFactsHandler(engine)({ data: { overrideDisabled: true, workers: 1, ...data }, signal: new AbortController().signal } as unknown as MinionJobContext);
+      expect(await job({})).toMatchObject({ sources: [{ source_id: 'second' }], sources_skipped_not_owner: ['default'] });
+      expect(await job({ sourceId: 'default' }).then(() => null, (e: Error & { code?: string }) => e.code)).toBe('owner_unavailable');
     }, { databaseUrl });
   }, 120_000);
 
