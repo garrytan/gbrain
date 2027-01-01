@@ -517,7 +517,9 @@ sources, Git checkouts and plain folders; not files over 24 MiB.
 The command is an ordinary `gbrain revert`. It puts back the whole text from
 before the file came in, in the page's file too, so what was written into the
 file since then goes into the page's history. It is refused once the page has
-changed again; `gbrain doctor` then prints it with the new revision.
+changed again; `gbrain doctor` then prints it with the new revision. In a
+read-only mirror it brings back the page only, and the notice says so: GBrain
+never writes those files, so restore the file in the repository it comes from.
 
 A `gbrain put` that takes entries off a page answers with the same command, under
 `timeline_rows_removed.bring_back`.

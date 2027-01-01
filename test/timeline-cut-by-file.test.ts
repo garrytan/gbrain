@@ -91,6 +91,20 @@ for (const backend of testBackends()) {
       }), 180_000);
     }
 
+    test('a read-only mirror: the command brings the page back, and the notice says the file stays short', () => brain(40, true, async (engine, root, change) => {
+      await engine.executeRaw(`UPDATE sources SET config = config || '{"mirror_read_only": true}'::jsonb WHERE id = 'default'`);
+      const [notice] = told(await change(page(6), 'a cut file'));
+      const found = await doctor(engine);
+      for (const text of [notice!.why, found.message]) {
+        expect(text).not.toContain('in the file too');
+        expect(text).toContain('the file stays short: restore it in the repository it comes from');
+      }
+      await runRevert(engine, notice!.fix!.argv!);
+      await sync(engine, root);
+      expect(await rows(engine)).toBe(40);
+      expect(readFileSync(file(root), 'utf8')).not.toContain('Meeting 39 with the team.');
+    }), 180_000);
+
     test('ordinary edits say nothing: a third of the entries removed, nine of twelve removed, every date corrected', () => brain(30, true, async (engine, _root, change) => {
       expect(told(await change(page(20), 'ten of thirty removed'))).toEqual([]);
       expect(told(await change(page(12), 'eight more'))).toEqual([]);
