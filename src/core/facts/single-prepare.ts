@@ -25,6 +25,7 @@ import { storedContentOrigin } from '../trust/tier.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
 import { tryParseEmbedding } from '../utils.ts';
 import { withoutEarlierReadings, type Reading } from './figure-series.ts';
+import { isListFacetMetric } from '../profile/facets.ts';
 import { carriedDetails, matchCopies, sameWording, type StatedDetails } from './restatement.ts';
 
 export type FactCandidate = FactRow & { source_markdown_slug: string | null; row_num: number | null };
@@ -272,7 +273,9 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       if (own && threshold !== null && own.score >= threshold && keepsEveryWord(own.candidate.fact, input.fact)) return { status: 'superseded', candidate: own.candidate };
       // Preserve manual same-kind supersession on the highest-cosine candidate only (B1).
       if (opts.dropOnly !== true && top.candidate.kind === input.kind) {
-        if (cosineVerdict(lane, top.score, input.fact, top.candidate.fact, threshold) === 'duplicate') {
+        // A second allergy or hard limit sounds like the first and both hold (#14122), so only `replaces` ends one.
+        const list = isListFacetMetric(input.slot?.claim_metric) || isListFacetMetric(top.candidate.claim_metric);
+        if (!list && cosineVerdict(lane, top.score, input.fact, top.candidate.fact, threshold) === 'duplicate') {
           return { status: 'superseded', candidate: top.candidate, alike };
         }
       } else {

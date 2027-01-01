@@ -5,13 +5,14 @@
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { archivedPages, conversation, staticReader } from './helpers/transcript-archive.ts';
+import { TYPED_LATE, typedDuring } from './helpers/typed-late.ts';
 
 const dir = realpathSync(mkdtempSync(join(tmpdir(), 'transcripts-archive-repo-')));
 const identity = { GIT_AUTHOR_NAME: 'Example', GIT_AUTHOR_EMAIL: 'example@example.invalid', GIT_COMMITTER_NAME: 'Example', GIT_COMMITTER_EMAIL: 'example@example.invalid' };
@@ -121,4 +122,41 @@ test('a note and a dated entry that only the database has stay, next to those in
   await add(`My own note.\n\n${ROWS}`);
   await run(['user', '08:00', 'plan the garden'], ['assistant', '08:01', 'tomatoes first'], ['user', '09:00', 'and the peas?']);
   expect(await blocks()).toEqual(['A note from elsewhere.', 'My own note.', '**User**: plan the garden', '**Assistant**: tomatoes first', '**User**: and the peas?', '<!-- timeline -->', '- **2026-11-10** | Dug the beds\n- **2026-11-11** | Bought seeds']);
+}, 180_000);
+
+test('what someone types into a day file while the archive reads, writes and commits it stays', async () => {
+  const { run, file, blocks } = dayOf('2026-11-04');
+  await run(['user', '08:00', 'plan the garden'], ['assistant', '08:01', 'tomatoes first']);
+  const day = await file();
+  const text = await withEnv({ GBRAIN_HOME: join(dir, 'home') }, () => typedDuring(day, () => run(['user', '08:00', 'plan the garden'], ['assistant', '08:01', 'tomatoes first'], ['user', '09:00', 'and the beans?'])));
+  expect(text).toContain('and the beans?');
+  expect(text.endsWith(TYPED_LATE)).toBe(true);
+
+  // Between the archive's look at the file and its write the day is left alone, and the next run takes the edit over.
+  const { setConfig } = engine;
+  engine.setConfig = async function (this: typeof engine, key: string, value: string) { if (key.includes('~own.') && readFileSync(day, 'utf8') === text) appendFileSync(day, '\nTyped in between.\n'); return setConfig.call(engine, key, value); };
+  const said = ['user', '10:00', 'and the peas?'] as const;
+  try { await expect(run([...said])).rejects.toThrow('revision_conflict'); } finally { engine.setConfig = setConfig; }
+  expect(readFileSync(day, 'utf8')).toBe(`${text}\nTyped in between.\n`);
+  const index = () => readFileSync(join(root, 'conversations/days/2026-11-04.md'), 'utf8');
+  expect(index()).toContain('3 messages');
+  await run([...said]);
+  expect(index()).toContain('4 messages');
+  const after = (await blocks()).join('\n');
+  for (const part of ['Typed by a person.', 'Typed in between.', 'and the peas?']) expect(after.split(part)).toHaveLength(2);
+}, 180_000);
+
+test('a day file someone puts back while the archive writes the day stays', async () => {
+  const { run, file, blocks } = dayOf('2026-11-03');
+  await run(['user', '08:00', 'plan the garden'], ['assistant', '08:01', 'tomatoes first']);
+  const day = await file(), text = readFileSync(day, 'utf8');
+  rmSync(day);
+  const { setConfig } = engine;
+  engine.setConfig = async function (this: typeof engine, key: string, value: string) { if (key.includes('~own.') && !existsSync(day)) writeFileSync(day, `${text}\nTyped in between.\n`); return setConfig.call(engine, key, value); };
+  const said = ['user', '10:00', 'and the peas?'] as const;
+  try { await expect(run([...said])).rejects.toThrow('revision_conflict'); } finally { engine.setConfig = setConfig; }
+  expect(readFileSync(day, 'utf8')).toBe(`${text}\nTyped in between.\n`);
+  await run([...said]);
+  const after = (await blocks()).join('\n');
+  for (const part of ['Typed in between.', 'and the peas?']) expect(after.split(part)).toHaveLength(2);
 }, 180_000);
