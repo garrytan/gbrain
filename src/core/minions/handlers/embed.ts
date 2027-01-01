@@ -76,6 +76,10 @@ export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
     // good: whatever refused those pages would be paid again by every automatic retry. The next --all goes on with them.
     if (everyPage && embedResult.lock_skipped) throw new Error(embedResult.failure_samples[0]);
     if (embedResult.all_run?.pages_left) throw new UnrecoverableError(`${embedAllLeftMessage(embedResult.all_run)} First error: ${embedResult.failure_samples[0] ?? 'none'}`);
+    // A job for named pages that left text without an embedding fails for good, for the same reason.
+    if (!everyPage && embedResult.failures > 0 && (typeof job.data.slug === 'string' || Array.isArray(job.data.slugs))) {
+      throw new UnrecoverableError(`${embedResult.failures} chunk(s) or page(s) were not embedded. First error: ${embedResult.failure_samples[0]}. Fix the cause, then run gbrain embed for the page again.`);
+    }
     // Report what happened, not a constant. `embedded: true` claimed a dry run
     // had embedded, which is the same lie in miniature: `gbrain jobs get`
     // showed it. `embedded` stays the key it always was and stays truthy on a
