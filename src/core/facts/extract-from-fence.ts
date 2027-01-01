@@ -53,6 +53,7 @@ export { UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
 import { folderHoldingSlug, isHoldingSlug, UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
 import { facetOfMetric } from '../profile/facets.ts';
 import { normalizeMetricLabel } from './typed-claim.ts';
+import { movedBetween } from './figure-series.ts';
 import { saysAllOf } from './restatement.ts';
 import { isExtractedSource } from './audit-sources.ts';
 export { METRIC_NORMALIZATION_MAP, normalizeMetricLabel } from './typed-claim.ts';
@@ -107,27 +108,40 @@ export const FENCE_SOURCE_DEFAULT = 'fence:reconcile';
  * nor are memory/unattributed rows held for two different entities (GST-2492),
  * nor is a row that states a date or a typed claim the earlier one does not
  * (restatement.ts: `remember` saved each month's figure). Rows gbrain extracted
- * itself carry the date they were extracted for, so there the text decides.
+ * itself carry the date they were extracted for, so there the text decides,
+ * except for a figure that held another value in between (figure-series.ts).
+ * A row for everyone is no copy of a private one: they would read neither.
  * Returns the row numbers of the later copies, which extract_facts leaves
  * out of the index. A struck history row never collapses with an active row
  * that carries the same text, so a claim that reverts to an earlier value
  * stays active.
  */
 export function duplicateActiveFenceRows(facts: ParsedFact[]): Set<number> {
+  return new Set(repeatedFenceRows(facts).keys());
+}
+
+/** The same rows, each with the number of the row it repeats. */
+export function repeatedFenceRows(facts: ParsedFact[]): Map<number, number> {
   const seen = new Map<string, ParsedFact[]>();
-  const duplicates = new Set<number>();
+  const duplicates = new Map<number, number>();
   for (const f of facts) {
     if (!f.active) continue;
     const key = `${f.claim}\u0000${f.source ?? FENCE_SOURCE_DEFAULT}\u0000${f.entity ?? ''}`;
     const kept = seen.get(key) ?? [];
-    if (kept.some(k => attributionCompatible(k.attributedTo, f.attributedTo) && (isExtractedSource(f.source) || saysAllOf(cellDetails(k), cellDetails(f))))) duplicates.add(f.rowNum);
+    const repeats = kept.find(k => attributionCompatible(k.attributedTo, f.attributedTo) && (k.visibility === f.visibility || k.visibility === 'world')
+      && (isExtractedSource(f.source) || saysAllOf(cellDetails(k), cellDetails(f))) && !movedInTable(facts, k, f));
+    if (repeats) duplicates.set(f.rowNum, repeats.rowNum);
     else seen.set(key, [...kept, f]);
   }
   return duplicates;
 }
 
+/** Whether the table states another value of the figure between its rows `k` and `f`, whoever may read it. */
+export const movedInTable = (facts: readonly ParsedFact[], k: ParsedFact, f: ParsedFact): boolean =>
+  movedBetween(cellDetails(k), cellDetails(f), facts.filter(r => r.active && (r.entity ?? '') === (f.entity ?? '')).map(cellDetails));
+
 /** What a fence row says beside its text; an undated claim has no save time there, so two undated ones are as of the same day. */
-export const cellDetails = (f: ParsedFact) => ({ fact: f.claim, valid_from: parseValidDate(f.validFrom) ?? null, valid_until: parseValidUntil(f.validUntil) ?? null, created_at: new Date(0),
+export const cellDetails = (f: ParsedFact) => ({ fact: f.claim, valid_from: parseValidDate(f.validFrom) ?? null, valid_until: parseValidUntil(f.validUntil) ?? null, created_at: new Date(0), row_num: f.rowNum,
   claim_metric: f.claimMetric ?? null, claim_value: f.claimValue ?? null, claim_unit: f.claimUnit ?? null, claim_period: f.claimPeriod ?? null });
 
 /** The date a fence cell names, read like a page date; undefined when it names none (caller decides whether to default or skip). */

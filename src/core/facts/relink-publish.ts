@@ -35,6 +35,7 @@ import type { WriteRequest } from '../persistence/model.ts';
 import { readFacts, type FactSnapshot } from '../persistence/prepared-maintenance.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 import { decideSingleFact } from './single-prepare.ts';
+import { carryRestatements } from './derivation-inputs.ts';
 import { isExtractedSource } from './audit-sources.ts';
 import { figureDate, savedDetails, saysAllOf, type SavedFact } from './restatement.ts';
 import { isFactWithdrawn } from './withdrawal.ts';
@@ -284,6 +285,7 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
         const retired = await tx.placeRelinkedFact(row.source_id, { factId: c.id, action: 'retire', slug: row.slug,
           context: appendContextNote(current?.context ?? null, `${f.note} (duplicate of #${c.duplicateOf})`) });
         if (!retired) throw changed('A relinked fact was moved by another writer.');
+        if (c.duplicateOf != null) await carryRestatements(tx, row.source_id, [{ from: c.id, to: Number(c.duplicateOf) }]);
         outcome.deduped.push({ id: c.id, duplicate_of: c.duplicateOf });
       } else {
         outcome.skipped.push({ id: c.id, reason: c.reason });

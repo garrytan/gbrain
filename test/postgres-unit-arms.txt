@@ -569,6 +569,7 @@ test/fact-page-inputs.test.ts
 test/fact-purge-lookup-timeout-6511.test.ts
 test/fact-reads-page-access.test.ts
 test/fact-repeat-confirmed.test.ts
+test/fact-stays-while-a-note-states-it.test.ts
 test/fact-words-indic-scripts-13236.test.ts
 test/facts-absorb-defer-contention-6991.test.ts
 test/facts-absorb-destination-doctor-6991.test.ts
@@ -611,6 +612,7 @@ test/fence-lossy-rewrite-refusal.test.ts
 test/fence-overlay-private-rows-14549.test.ts
 test/fence-repair-receipts.test.ts
 test/fenced-embed-reuse-6961.test.ts
+test/figure-back-at-an-earlier-value.test.ts
 test/file-bytes-stay-11623.test.ts
 test/file-drift-ghost-retire-and-delete-holds-11057.test.ts
 test/file-drift-normalisation-gst2568.test.ts

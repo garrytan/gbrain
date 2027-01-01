@@ -48,6 +48,7 @@ const PLAIN: Record<string, string> = {
   'src/core/persistence/origin-twins.ts readOriginClaimants privatePagesFilterFragment': 'maintenance: classifies twin pages as private',
   'src/core/persistence/rows-behind.ts scanRowsBehind privatePagesFilterFragment': 'maintenance: lineage privacy of rows behind the projection',
   'src/core/persistence/page-move-rows.ts rehomeRows privatePagesFilterFragment': 'write-side: picks the hidden pages whose facts turn private before a move; it returns no rows to a caller',
+  'src/core/engine-sql/restated-facts.ts mayTakeOverSql privatePagesFilterFragment': 'write-side: picks the page a fact passes to when its note goes, so a fact for everyone never goes to a private page; it returns no rows to a caller',
   'src/core/published-works/linker.ts loadLinkableEntities privatePagesFilterFragment': 'write-side: filters candidate link targets for public catalog Markdown to world-visible pages only',
   'src/core/published-works/linker.ts validateOwnerSlug privatePagesFilterFragment': 'write-side: validates that the configured catalog owner entity is world-visible before writing catalog frontmatter',
   'src/core/persistence/context-facts.ts mayClose privatePagesFilterFragment': 'write-side: picks the private pages whose facts keep the owner-only setting; it returns no rows to a caller',

@@ -40,6 +40,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { cutoffTimestampMs } from '../search/date-bounds.ts';
 import { cosineSimilarity } from './classify.ts';
 import { isExtractedSource } from './audit-sources.ts';
+import { withoutEarlierReadings, type Reading } from './figure-series.ts';
 import { restatementOf, rollingEndMs, savedDetails, type SavedFact } from './restatement.ts';
 import { claimMarks, sameStatementText } from '../facts-fence.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
@@ -283,6 +284,8 @@ export interface CaptureCandidate {
   entityInferred?: unknown;
   /** Speaker of the candidate; a fact another known speaker asserted never matches. */
   attributedTo?: FactAttribution | null;
+  /** The figure it states, with its date (figure-series.ts). */
+  reading?: Reading;
 }
 export interface CaptureScope {
   engine: BrainEngine;
@@ -291,16 +294,24 @@ export interface CaptureScope {
   sessionId: string | null;
   /** The source turn's own time when the lane knows it, else check time; null drops the time bound (#7043). */
   anchor: Date | null;
+  /** The turn's own time, when the lane knows it. */
+  turnAt?: Date;
   /** Ignore this page's own conversation-extractor rows: a replacement is about to clear them (#7043), but not those a person confirmed (#13276). */
   replacingPage?: string;
 }
 export interface CaptureMatch { id: number; rule: 'same_entity' | 'named_entity'; }
 
+/**
+ * `fact` as a reading of a figure, unless its lane reads a whole chat again: the date is then that of the reading or of the
+ * chat file, so an old figure would look like the latest. `hook:writeback` hears each turn once, as it is said.
+ */
+export const readingFrom = <T extends Reading>(lane: string | null | undefined, fact: T): T | undefined => isCaptureLane(lane) && lane !== 'hook:writeback' ? undefined : fact;
+
 /** The exact-fingerprint drop rule (one bounded indexed read). */
 export async function findCaptureDuplicate(scope: CaptureScope, candidate: CaptureCandidate): Promise<CaptureMatch | null> {
   const visibilities = candidate.visibility === 'world' ? ['world'] : ['world', 'private'];
   const marks = claimMarks(candidate.fact);
-  const rows = (await scope.engine.executeRaw<{ id: number; fact: string; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string }>(
+  const rows = (await scope.engine.executeRaw<Reading & { id: number; fact: string; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string }>(
     `WITH cand AS MATERIALIZED (
       SELECT *
       FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
@@ -309,7 +320,7 @@ export async function findCaptureDuplicate(scope: CaptureScope, candidate: Captu
         AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%' OR ${ownerHeldSql('facts')})
         AND NOT ${onOwnedMemoryPageSql('facts')}
     )
-    SELECT id,fact,entity_slug,source,source_session,created_at FROM cand facts
+    SELECT id,fact,entity_slug,source,source_session,created_at,valid_from,claim_metric,claim_value,claim_unit,claim_period FROM cand facts
     WHERE ${projectionEligibleSql('facts', 'facts', undefined)}
     ORDER BY created_at DESC, id DESC LIMIT ${CAPTURE_DEDUP_SCAN_LIMIT}`,
     [scope.sourceId, visibilities, candidate.fact, candidate.attributedTo ?? null, scope.replacingPage ?? null]))
@@ -318,9 +329,10 @@ export async function findCaptureDuplicate(scope: CaptureScope, candidate: Captu
   const anchor = scope.anchor;
   const recent = anchor === null ? rows : rows.filter(row => Math.abs(new Date(row.created_at).getTime() - anchor.getTime()) <= CAPTURE_DEDUP_WINDOW_MS
     || conversation !== null && isCaptureLane(row.source) && canonicalConversationKey(row.source_session) === conversation);
-  const same = recent.find(row => (row.entity_slug ?? null) === candidate.entitySlug);
+  const [same] = await withoutEarlierReadings(scope.engine, { sourceId: scope.sourceId, entity: candidate.entitySlug, excludePrivate: candidate.visibility === 'world' }, candidate.reading,
+    recent.filter(row => (row.entity_slug ?? null) === candidate.entitySlug));
   if (same) return { id: Number(same.id), rule: 'same_entity' };
-  const others = recent.filter(row => row.entity_slug);
+  const others = recent.filter(row => row.entity_slug && row.entity_slug !== candidate.entitySlug);
   if (!others.length) return null;
   const names = await entityNames(scope.engine, scope.sourceId, others.map(row => row.entity_slug!));
   const named = others.find(row => claimNamesEntity(candidate.fact, names.get(row.entity_slug!) ?? []));
@@ -354,7 +366,7 @@ export interface CaptureDedupResult<T> { kept: T[]; duplicateIds: number[]; said
  * The shared pre-branch check. `resolve` maps an extracted entity reference
  * to the slug the writers will use (null when unresolved).
  */
-export async function applyCaptureDedup<T extends { fact: string; entity_slug?: string | null; embedding?: Float32Array | null; embedding_model?: string | null; entity_inferred?: unknown; attributed_to?: FactAttribution | null }>(
+export async function applyCaptureDedup<T extends { fact: string; entity_slug?: string | null; embedding?: Float32Array | null; embedding_model?: string | null; entity_inferred?: unknown; attributed_to?: FactAttribution | null } & Partial<Reading>>(
   scope: CaptureScope, facts: T[], visibility: 'private' | 'world', resolve: (entity: string | null | undefined) => Promise<string | null>,
 ): Promise<CaptureDedupResult<T>> {
   const started = Date.now();
@@ -363,7 +375,8 @@ export async function applyCaptureDedup<T extends { fact: string; entity_slug?: 
   let failed = false;
   for (const fact of facts) {
     const candidate: CaptureCandidate = { fact: fact.fact, entitySlug: await resolve(fact.entity_slug), visibility,
-      embedding: fact.embedding, embeddingModel: fact.embedding_model, entityInferred: fact.entity_inferred, attributedTo: fact.attributed_to ?? null };
+      embedding: fact.embedding, embeddingModel: fact.embedding_model, entityInferred: fact.entity_inferred, attributedTo: fact.attributed_to ?? null,
+      reading: readingFrom(scope.lane, { ...fact, valid_from: fact.valid_from ?? scope.turnAt }) };
     try {
       const match = await findCaptureDuplicate(scope, candidate);
       if (match) {
@@ -394,14 +407,14 @@ export async function applyCaptureDedup<T extends { fact: string; entity_slug?: 
  * The backstop's entry point: capture lanes only, slugs resolved the way both
  * writers resolve them, anchored on the turn time when the lane knows it.
  */
-export async function dedupCapturedFacts<T extends { fact: string; entity_slug?: string | null; embedding?: Float32Array | null; embedding_model?: string | null; entity_inferred?: unknown; attributed_to?: FactAttribution | null }>(
+export async function dedupCapturedFacts<T extends { fact: string; entity_slug?: string | null; embedding?: Float32Array | null; embedding_model?: string | null; entity_inferred?: unknown; attributed_to?: FactAttribution | null } & Partial<Reading>>(
   ctx: { engine: BrainEngine; sourceId: string; source: string; sessionId: string | null; turnAt?: Date },
   facts: T[], visibility: 'private' | 'world',
   resolveEntity: (engine: BrainEngine, sourceId: string, raw: string) => Promise<{ slug: string; source: string } | null>,
 ): Promise<{ facts: T[]; dropped: number[]; saidAgain: number[] }> {
   if (!isCaptureLane(ctx.source)) return { facts, dropped: [], saidAgain: [] };
   const result = await applyCaptureDedup({ engine: ctx.engine, sourceId: ctx.sourceId, lane: ctx.source, sessionId: ctx.sessionId,
-    anchor: ctx.turnAt ?? new Date() }, facts, visibility, async entity => {
+    anchor: ctx.turnAt ?? new Date(), turnAt: ctx.turnAt }, facts, visibility, async entity => {
     const resolved = entity ? await resolveEntity(ctx.engine, ctx.sourceId, entity) : null;
     return resolved && resolved.source !== 'fallback_slugify' ? resolved.slug : null;
   });

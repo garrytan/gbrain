@@ -259,6 +259,35 @@ for (const kind of testBackends()) describe(`facts a person owns (${kind})`, () 
       });
     }
 
+    for (const how of ['edited', 'deleted'] as const) for (const order of ['first', 'second'] as const) scenario(`${brain}: a fact that two days state outlives the ${order} day's ${how} message and ends when no day states it`, async () => {
+      const { id, channel, sync, copies } = await slackBrain(managed, { entityPage });
+      const days = [MORNING - DAY, MORNING], text = `${EARLY} ${note(0)}`;
+      for (const [i, at] of days.entries()) {
+        channel.messages.push({ ...say(i, text), ts: slackTs(at, i + 1) });
+        await sync();
+      }
+      const [fact, ...more] = await copies(EARLY);
+      expect(more).toEqual([]);
+      const readFrom = async () => (await engine.executeRaw<{ slug: string; kind: string }>(`SELECT p.slug, d.input_table AS kind FROM derivation_inputs d JOIN pages p ON p.id::text=d.input_id
+        WHERE d.derived_table='facts' AND d.derived_id=$1 AND d.input_table IN ('pages','restating_pages') ORDER BY d.input_table`, [String(fact!.id)]));
+      const [first, second] = await readFrom();
+      expect([first!.kind, second!.kind]).toEqual(['pages', 'restating_pages']);
+      const change = async (slug: string) => {
+        const at = channel.messages.findIndex(m => slug.includes(new Date(Number(m.ts) * 1000).toISOString().slice(0, 10)));
+        if (how === 'deleted') channel.messages.splice(at, 1);
+        else channel.messages[at] = { ...channel.messages[at]!, text: `Never mind. ${note(0)}`, edited: { ts: slackTs(NOW, 1) } } as never;
+        await sync();
+      };
+      const [gone, left] = order === 'first' ? [first!, second!] : [second!, first!];
+      await change(gone.slug);
+      expect((await copies(EARLY)).map(c => c.id)).toEqual([fact!.id]);
+      expect(await readFrom()).toEqual([{ slug: left.slug, kind: 'pages' }]);
+      await sync();
+      expect(await copies(EARLY)).toHaveLength(1);
+      await change(left.slug);
+      if (retires) expect(await copies(EARLY)).toEqual([]);
+    });
+
     scenario(`${brain}: a new gbrain extract-conversation-facts run keeps a confirmed fact, holds it once, and replaces the others`, async () => {
       const { id, channel, sync, copies, confirm, raw, daySlug, recall } = await slackBrain(managed, { entityPage });
       channel.messages.push(say(0, EARLY), say(1, LATE), ...talk(2, 5));
