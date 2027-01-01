@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { atomicWriteFileSync } from '../../core/atomic-write.ts';
 import { autopilotLockPath, autopilotPauseReason } from '../../core/autopilot-paths.ts';
 import { loadConfigFileOnly, type GBrainConfig } from '../../core/config.ts';
-import { onePasswordSyncDue, SYNC_ARGS } from '../../core/creds/onepassword-schedule.ts';
+import { onePasswordSyncDue, resumeOnePassword, SYNC_ARGS } from '../../core/creds/onepassword-schedule.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { registerSignalOwner } from '../../core/process-cleanup.ts';
 import { isDue } from '../../core/rust-next/backup-settings.ts';
@@ -96,6 +96,7 @@ export async function runRustNextAutopilot(config: GBrainConfig, args: string[])
     return { went, line: went.ok ? `${name}: done in ${went.seconds} s` : `${name}: failed (${code})${went.said === before?.said ? ', as before' : `\n${went.said}`}` };
   };
 
+  await resumeOnePassword();
   // Otherwise the engine would open the brain anew each round, and so would whoever asks between two.
   const kept = keeper(rustNextConfig(config));
   say(`starting, a round every ${every / 1000} s`);

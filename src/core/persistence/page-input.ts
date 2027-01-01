@@ -1,6 +1,6 @@
 import type { OperationContext } from '../ops/contract.ts';
 import { MAX_FILE_SIZE } from '../import-file.ts';
-import { parseMarkdown, serializeMarkdown } from '../markdown.ts';
+import { frontmatterBodyOffset, parseMarkdown, serializeMarkdown } from '../markdown.ts';
 import { loadActivePackForWriteVocabulary, undeclaredPageTypeMessage, undeclaredPageTypeSuggestion } from '../schema-pack/write-vocabulary.ts';
 import { classifyStoredType, safeCliToken, sanitizeTypeForDisplay } from '../schema-pack/type-usage.ts';
 import { stripNul } from '../batch-rows.ts';
@@ -59,8 +59,9 @@ export async function normalizeSubagentPageInput(ctx: OperationContext, intent: 
   if (parsed.typeExplicit !== true) return;
   const pack = await loadActivePackForWriteVocabulary(ctx);
   if (!pack || classifyStoredType(parsed.type, pack.manifest).kind !== 'undeclared') return;
-  intent.content = serializeMarkdown({ ...parsed.frontmatter, legacy_type: parsed.type },
-    parsed.compiled_truth, parsed.timeline, { type: 'note', title: parsed.title, tags: parsed.tags });
+  // The body stays as it was sent: which section of it is the Timeline is read from it again (timeline-omission.ts).
+  const frontmatter = serializeMarkdown({ ...parsed.frontmatter, legacy_type: parsed.type }, '', '', { type: 'note', title: parsed.title, tags: parsed.tags });
+  intent.content = `${frontmatter.trimEnd()}\n\n${intent.content.slice(frontmatterBodyOffset(intent.content)).trimStart()}`;
   ctx.logger.warn(`undeclared type '${sanitizeTypeForDisplay(parsed.type)}' normalized to 'note' `
     + `(legacy_type kept; pack ${pack.manifest.name})`);
 }
