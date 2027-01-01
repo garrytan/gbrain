@@ -115,7 +115,9 @@ only — never content.
 - `checkpoint-harvest` events (serve-side pump outcomes) carry
   `inserted`/`duplicate`/`links` counters and skip reasons: `keyless` /
   `extraction_disabled` / `already_ingested` / `claimed_elsewhere` /
-  `dream_output` (dream-cycle output is never re-harvested) / `aborted`
+  `dream_output` (dream-cycle output is never re-harvested) /
+  `excluded_by_pattern` (the session matches `dream.synthesize.exclude_patterns`) /
+  `exclude_patterns_unreadable` (that list can't be read, so nothing is) / `aborted`
   (retryable — nothing was written) / `manifest_failed` (receipt kept; the
   retry re-publishes without re-extracting). Hard failures carry the error
   name as the reason, plus its code when it has one

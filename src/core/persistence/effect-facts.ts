@@ -142,6 +142,8 @@ export async function prepareFactsBackstop(engine: BrainEngine, row: WriteReques
   if (!(await isFactsExtractionEnabled(engine))) return { skipped: 'extraction_disabled' };
   const eligible = isFactsBackstopEligible(row.slug, page);
   if (!eligible.ok) return { skipped: eligible.reason };
+  const excluded = await (await import('../cycle/exclude-patterns.ts')).textExclusionReason(engine, page.compiled_truth);
+  if (excluded !== null) return { skipped: excluded };
   if (await bodyAlreadyOffered(engine, row.slug, page, before)) return { skipped: 'body_unchanged' };
   await probeDerivedCoverageSchemaSql(engine).catch(() => false);
   return { queued: true };

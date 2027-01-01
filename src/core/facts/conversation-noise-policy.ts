@@ -14,6 +14,7 @@ import {
   detectOpenClawCronPage,
   type AgentNoiseScrubberMode,
 } from '../transcripts/agent-noise-scrubber.ts';
+import { EXCLUDE_PATTERNS_KEY, loadTextExclusion, pageExcluded, type TextExclusion } from '../cycle/exclude-patterns.ts';
 import type { ConversationSegment } from './conversation-types.ts';
 import { conversationOwner } from './conversation-owner-guard.ts';
 import { projectSegmentForExtraction } from './conversation-windows.ts';
@@ -29,11 +30,14 @@ export interface ConversationNoisePolicy {
   cronPolicy: ExtractCronJobsPolicy;
   /** True when the caller explicitly passed --include-cron on this invocation. */
   explicitIncludeCron?: boolean;
+  /** #13603: `dream.synthesize.exclude_patterns`; null when it is empty. */
+  excludes?: TextExclusion | null;
 }
 
 export interface NoisePolicyCounters {
   pages_skipped: number;
   pages_skipped_cron_policy?: number;
+  pages_skipped_excluded?: number;
   windows_noise_skipped?: number;
   windows_would_noise_skip?: number;
   shadow_stripped_bytes?: number;
@@ -64,7 +68,7 @@ export async function resolveConversationNoisePolicy(
     cronPolicy = parsed;
     explicitIncludeCron = true;
   }
-  return { scrubberMode: cfg.mode, cronPolicy, ...(explicitIncludeCron ? { explicitIncludeCron: true } : {}) };
+  return { scrubberMode: cfg.mode, cronPolicy, excludes: await loadTextExclusion(engine), ...(explicitIncludeCron ? { explicitIncludeCron: true } : {}) };
 }
 
 /**
@@ -154,13 +158,22 @@ export function skipCronPageByPolicy(
   return true;
 }
 
+/** #13603: a conversation the person's list leaves out is skipped as often as it is offered; nothing is recorded, so it is read once it no longer matches. */
+export async function leftOutByPattern(engine: BrainEngine, text: Page | string, policy: ConversationNoisePolicy, result: NoisePolicyCounters): Promise<boolean> {
+  if (!policy.excludes || !(typeof text === 'string' ? policy.excludes(text) : await pageExcluded(engine, text, policy.excludes))) return false;
+  result.pages_skipped++;
+  result.pages_skipped_excluded = (result.pages_skipped_excluded ?? 0) + 1;
+  return true;
+}
+
 export function mergeNoiseResultCounts(
   target: NoisePolicyCounters,
-  source: Pick<NoisePolicyCounters, 'pages_skipped_cron_policy' | 'windows_noise_skipped' | 'windows_would_noise_skip' | 'shadow_stripped_bytes'>,
+  source: Pick<NoisePolicyCounters, 'pages_skipped_cron_policy' | 'pages_skipped_excluded' | 'windows_noise_skipped' | 'windows_would_noise_skip' | 'shadow_stripped_bytes'>,
 ): void {
   if (source.pages_skipped_cron_policy) {
     target.pages_skipped_cron_policy = (target.pages_skipped_cron_policy ?? 0) + source.pages_skipped_cron_policy;
   }
+  if (source.pages_skipped_excluded) target.pages_skipped_excluded = (target.pages_skipped_excluded ?? 0) + source.pages_skipped_excluded;
   if (source.windows_noise_skipped) {
     target.windows_noise_skipped = (target.windows_noise_skipped ?? 0) + source.windows_noise_skipped;
   }
@@ -211,12 +224,15 @@ export async function countDryRunWholePageWindows(
 }
 
 export function printNoiseSummaryLines(
-  aggregate: Pick<NoisePolicyCounters, 'pages_skipped_cron_policy' | 'windows_noise_skipped' | 'windows_would_noise_skip' | 'shadow_stripped_bytes'>,
+  aggregate: Pick<NoisePolicyCounters, 'pages_skipped_cron_policy' | 'pages_skipped_excluded' | 'windows_noise_skipped' | 'windows_would_noise_skip' | 'shadow_stripped_bytes'>,
 ): void {
   if (aggregate.pages_skipped_cron_policy) {
     console.log(
       `  Skipped ${aggregate.pages_skipped_cron_policy} OpenClaw cron page(s) by default policy (opt in with 'gbrain config set facts.extract_cron_jobs <job,...|all>' or '--include-cron').`,
     );
+  }
+  if (aggregate.pages_skipped_excluded) {
+    console.log(`  Left out ${aggregate.pages_skipped_excluded} page(s) that match your list in ${EXCLUDE_PATTERNS_KEY} (0 model calls).`);
   }
   if (aggregate.windows_noise_skipped) {
     console.log(`  Skipped ${aggregate.windows_noise_skipped} all-noise window(s) before LLM extraction (0 model calls).`);

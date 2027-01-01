@@ -61,7 +61,7 @@ import {
 // The type allowlist comes straight from the canonical leaf module (same
 // binding extract-conversation-facts.ts re-exports) so this phase
 // extracts every allowed type.
-import { ALLOWED_TYPES, type AllowedType } from '../facts/conversation-types.ts';
+import { configuredConversationTypes, type AllowedType } from '../facts/conversation-types.ts';
 import type { RetryCounts } from '../facts/conversation-retry.ts';
 import { mergeBudgetCutResultCounts, type BudgetCutPage } from '../facts/conversation-page-progress.ts';
 import { conversationFactsCostCap } from '../facts/conversation-budget.ts';
@@ -144,23 +144,6 @@ export async function loadCfg(engine: BrainEngine): Promise<ResolvedConfig> {
     return Number.isFinite(n) && n >= 0 ? n : fallback;
   };
 
-  let types: AllowedType[] = [...ALLOWED_TYPES];
-  if (typesRaw) {
-    try {
-      const parsed = JSON.parse(typesRaw);
-      if (Array.isArray(parsed)) {
-        const filtered = parsed
-          .filter((t): t is string => typeof t === 'string')
-          .filter((t): t is AllowedType =>
-            (ALLOWED_TYPES as readonly string[]).includes(t),
-          );
-        if (filtered.length > 0) types = filtered;
-      }
-    } catch {
-      // fall through to default
-    }
-  }
-
   // v0.41.15.0 (D9): integer-positive parse for workers config key.
   const parsedWorkers = (() => {
     if (workersRaw == null) return 1;
@@ -177,7 +160,7 @@ export async function loadCfg(engine: BrainEngine): Promise<ResolvedConfig> {
     explicitCostCap: maxCost !== null || maxTotalCost !== null,
     maxWalltimeMin: parseFloatOrDefault(maxWall, 20),
     maxTotalWalltimeMin: parseFloatOrDefault(maxTotalWall, 30),
-    types,
+    types: configuredConversationTypes(typesRaw),
     workers: parsedWorkers,
   };
 }

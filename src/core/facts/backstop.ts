@@ -396,6 +396,13 @@ async function surfaceExtractionFailure(
   );
 }
 
+/** #13603: why a page write stays away from the facts model; a segmented page is read whole, not only its lead. */
+async function exclusionOfPageWrite(ctx: FactsBackstopCtx, parsedPage: ParsedPageInput): Promise<string | null> {
+  const { textExclusionReason, pageExclusionReason } = await import('../cycle/exclude-patterns.ts');
+  const stored = parsedPage.segmentedPageId === undefined ? null : await ctx.engine.getPage(parsedPage.slug, { sourceId: ctx.sourceId });
+  return stored ? pageExclusionReason(ctx.engine, stored) : textExclusionReason(ctx.engine, parsedPage.compiled_truth);
+}
+
 /**
  * Run the facts pipeline for one page write. See module docstring for
  * the full lifecycle and mode semantics.
@@ -422,6 +429,13 @@ export async function runFactsBackstop(
   const eligible = isFactsBackstopEligible(parsedPage.slug, parsedPage);
   if (!eligible.ok) {
     const skipped = `eligibility_failed:${eligible.reason}` as const;
+    return mode === 'queue'
+      ? { mode: 'queue', enqueued: false, queueDepth: 0, skipped }
+      : { mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped };
+  }
+  const excluded = await exclusionOfPageWrite(ctx, parsedPage);
+  if (excluded !== null) {
+    const skipped = `eligibility_failed:${excluded}` as const;
     return mode === 'queue'
       ? { mode: 'queue', enqueued: false, queueDepth: 0, skipped }
       : { mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped };
