@@ -28,7 +28,7 @@ describe('#11266: GIN candidate fence SQL shape in keyword-statement.ts', () => 
   test('unfiltered count fences both sample_chunks and full_matched with OFFSET 0', () => {
     const stmt = buildKeywordCountStatement('budget review', { excludePrivate: true })!;
     expect(stmt.chunkDriven).toBe(true);
-    const offsetCount = (stmt.sql.match(/OFFSET 0/g) ?? []).length;
+    const offsetCount = (stmt.sql.match(/OFFSET 0(?!\) link)/g) ?? []).length;
     expect(offsetCount).toBeGreaterThanOrEqual(2);
     expect(referencedBinds(stmt.sql)).toEqual(stmt.params.map((_, i) => i + 1));
   });
@@ -45,7 +45,7 @@ describe('#11266: GIN candidate fence SQL shape in keyword-statement.ts', () => 
       const stmt = buildKeywordCountStatement('budget review', opts)!;
       expect(stmt.chunkDriven, label).toBeUndefined();
       expect(stmt.sql, label).toContain('CASE WHEN');
-      expect(stmt.sql, label).toContain('OFFSET 0');
+      expect(stmt.sql, label).toMatch(/OFFSET 0(?!\) link)/);
       expect(referencedBinds(stmt.sql), label).toEqual(stmt.params.map((_, i) => i + 1));
     }
   });
@@ -67,18 +67,18 @@ describe('#11266: GIN candidate fence SQL shape in keyword-statement.ts', () => 
   test('handle UNION count fences the text arm with OFFSET 0', () => {
     const stmt = buildKeywordCountStatement('dan-example', { excludePrivate: true })!;
     expect(stmt.sql).toContain('UNION');
-    expect(stmt.sql).toContain('OFFSET 0');
+    expect(stmt.sql).toMatch(/OFFSET 0(?!\) link)/);
     expect(referencedBinds(stmt.sql)).toEqual(stmt.params.map((_, i) => i + 1));
   });
 
   test('keyword-mode pages statement fences allPositiveBoosts and guards broad source scopes with OFFSET 0', () => {
     const unscoped = buildKeywordPagesStatement('budget review', { excludePrivate: true }, { limit: 10 })!;
     expect(unscoped.chunkDriven).toBe(true);
-    expect((unscoped.sql.match(/OFFSET 0/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect((unscoped.sql.match(/OFFSET 0(?!\) link)/g) ?? []).length).toBeGreaterThanOrEqual(2);
 
     const scoped = buildKeywordPagesStatement('budget review', { sourceId: 'default', excludePrivate: true }, { limit: 10 })!;
     expect(scoped.chunkDriven).toBe(false);
-    expect(scoped.sql).toContain('OFFSET 0');
+    expect(scoped.sql).toMatch(/OFFSET 0(?!\) link)/);
     expect(referencedBinds(scoped.sql)).toEqual(scoped.params.map((_, i) => i + 1));
   });
 });
