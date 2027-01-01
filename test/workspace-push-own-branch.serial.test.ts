@@ -5,8 +5,8 @@
  * Real git, a local bare origin, the real hooks and the real CLI for the push. Serial: mutates HOME, GBRAIN_HOME and the hook settings.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runBootstrap } from '../src/commands/bootstrap.ts';
@@ -157,6 +157,50 @@ describe('a branch that origin does not have', () => {
     expect(JSON.stringify(await bootstrapDoctorChecks(null))).toContain(`gbrain sources push --path ${ws} --branch try-new-layout`);
   }, T);
 
+  for (const [name, follow, here] of [['in a clone', [], ''], ['in a folder that was made here', [], 'made'], ['in a folder that was made here, following origin/main', ['origin/main'], 'made']] as const) {
+    test(`somebody else's branch of the same name gets nothing ${name}`, () => {
+      if (here) {
+        const empty = join(root, 'empty.git');
+        git(root, 'init', '-q', '--bare', '-b', 'main', empty);
+        ws = join(root, here);
+        mkdirSync(ws);
+        git(ws, 'init', '-q', '-b', 'main');
+        git(ws, 'remote', 'add', 'origin', empty);
+        origin = empty;
+        work('First.');
+        expect(push().status).toBe(0);
+      }
+      const there = join(root, 'there');
+      git(root, 'clone', '-q', origin, there);
+      git(there, 'switch', '-q', '-c', 'try-new-layout');
+      git(there, 'commit', '-q', '--allow-empty', '-m', 'theirs');
+      git(there, 'push', '-q', 'origin', 'try-new-layout');
+      const theirs = git(origin, 'rev-parse', 'try-new-layout');
+      git(ws, 'fetch', '-q');
+      git(ws, 'switch', '-q', '-c', 'try-new-layout', '--no-track', 'main');
+      if (follow.length) git(ws, 'branch', '-q', '-u', ...follow);
+      work('Half a draft.');
+      const r = push();
+      expect(r.status, r.out).toBe(1);
+      expect(r.out).toContain('push_branch_unpublished');
+      expect(git(origin, 'rev-parse', 'try-new-layout')).toBe(theirs);
+      expect(git(ws, 'status', '--porcelain')).toBe('M MEMORY.md');
+      expect(push('--branch', 'try-new-layout').status).toBe(0);
+      work('More of it.');
+      expect(push().status).toBe(0);
+      expect(onOrigin('try-new-layout')).toContain('More of it.');
+    }, T);
+  }
+
+  test('two workspaces on a detached HEAD are named one prompt after the other, each with its command', async () => {
+    const all = [ws, join(root, 'second')];
+    git(root, 'clone', '-q', origin, all[1]!);
+    for (const dir of all) { ws = dir; git(ws, 'switch', '-q', '--detach'); work('Half a draft.'); expect(push().status).toBe(1); }
+    let said = '';
+    for (const _ of all) await runHook(['user-prompt'], { write: (text: string) => { said += text; }, spawnPush: () => {}, stdin: JSON.stringify({ session_id: 'example', cwd: ws, prompt: 'hello' }), cwd: ws });
+    for (const dir of all) expect(said).toContain(`git -C ${dir} switch <branch>`);
+  }, T);
+
   test('two workspaces that wait for an answer are named one prompt after the other, each with its command', async () => {
     const all = [ws, join(root, 'second')];
     git(root, 'clone', '-q', origin, all[1]!);
@@ -255,3 +299,180 @@ describe('as before', () => {
     expect(onOrigin('brain')).toContain('Second.');
   }, T);
 });
+
+const attach = async () => {
+  const log = console.log, error = console.error;
+  console.log = console.error = () => {};
+  try { expect(await runBootstrap(['attach', '--workspace', ws])).toBe(0); } finally { console.log = log; console.error = error; }
+};
+const hook = async (event: string) => {
+  let out = '';
+  await runHook([event], { write: (text: string) => { out += text; }, spawnPush: () => {}, stdin: JSON.stringify({ session_id: 'example', cwd: ws, prompt: 'hello' }), cwd: ws });
+  return out;
+};
+
+describe('a cloud session, whose folder is gone when it ends', () => {
+  test('work on a new branch reaches that branch and not main, and the session start says where it goes', async () => {
+    process.env.CLAUDE_CODE_REMOTE = 'true';
+    await attach();
+    git(ws, 'add', '-A');
+    git(ws, 'commit', '-q', '--allow-empty', '-m', 'attached');
+    git(ws, 'push', '-q', 'origin', 'main');
+    tip = git(origin, 'rev-parse', 'main');
+    git(ws, 'switch', '-q', '-c', 'claude/notes-7f3k2');
+    for (const text of ['First note.', 'Second note.']) {
+      work(text);
+      expect(cli(['hook', 'stop'], JSON.stringify({ session_id: 'example', cwd: ws })).status).toBe(0);
+      const until = Date.now() + 45_000;
+      while (!(branches().includes('claude/notes-7f3k2') && onOrigin('claude/notes-7f3k2').includes(text)) && Date.now() < until) await Bun.sleep(100);
+      expect(onOrigin('claude/notes-7f3k2')).toContain(text);
+    }
+    expect(git(origin, 'rev-parse', 'main')).toBe(tip);
+    expect(await hook('session-start')).toContain('pushed to the branch claude/notes-7f3k2, not to main');
+  }, T);
+
+  test("somebody else's branch of the same name still gets nothing", () => {
+    process.env.CLAUDE_CODE_REMOTE = 'true';
+    git(ws, 'push', '-q', 'origin', 'main:draft');
+    git(ws, 'switch', '-q', '-c', 'draft');
+    work('Half a draft.');
+    expect(push().out).toContain('push_branch_unpublished');
+    expect(git(origin, 'rev-parse', 'draft')).toBe(tip);
+  }, T);
+});
+
+for (const [name, from, committed] of [['main, and a draft is committed on a new one', 'main', true], ['a published branch, and a draft is written on a new one', 'notes', false]] as const) {
+  test(`another branch is checked out during a push of ${name}: the draft goes nowhere`, async () => {
+    if (from !== 'main') { git(ws, 'switch', '-q', '-c', from); git(ws, 'push', '-q', '-u', 'origin', from); }
+    const began = join(root, 'began'), slow = join(root, 'slow.sh');
+    writeFileSync(slow, `#!/bin/sh\ntouch '${began}'\nsleep 4\nexec git-upload-pack "$@"\n`);
+    chmodSync(slow, 0o755);
+    git(ws, 'config', 'remote.origin.uploadpack', slow);
+    work('Finished.');
+    const done = new Promise<number | null>(settle => spawn(process.execPath, [CLI, 'sources', 'push', '--path', ws], { cwd: ws, env: process.env, stdio: 'ignore' }).on('close', settle));
+    while (!existsSync(began)) await Bun.sleep(20);
+    git(ws, 'switch', '-q', '-c', 'try-new-layout');
+    work('Half a draft.');
+    if (committed) git(ws, 'commit', '-qam', 'draft');
+    await done;
+    for (const branch of branches()) expect(onOrigin(branch)).not.toContain('Half a draft.');
+    expect(branches()).not.toContain('try-new-layout');
+    expect(readFileSync(join(ws, 'MEMORY.md'), 'utf8')).toContain('Half a draft.');
+    if (!committed) expect(git(ws, 'log', '--format=%s', 'try-new-layout')).not.toContain('workspace push');
+  }, T);
+}
+
+test('the command for one draft does not publish another one that is checked out by then', () => {
+  git(ws, 'switch', '-q', '-c', 'draft-one');
+  work('First draft.');
+  git(ws, 'commit', '-qam', 'one');
+  git(ws, 'switch', '-q', '-c', 'draft-two', 'main');
+  work('Second draft.');
+  const r = push('--branch', 'draft-one');
+  expect(r.status, r.out).toBe(1);
+  expect(r.out).toContain('branch draft-two is checked out, not draft-one');
+  nothingHappened('Second draft.');
+  git(ws, 'commit', '-qam', 'two');
+  git(ws, 'switch', '-q', 'draft-one');
+  expect(push('--branch', 'draft-one').status).toBe(0);
+  expect(onOrigin('draft-one')).toContain('First draft.');
+}, T);
+
+test('a tag with the name of the branch stops nothing', () => {
+  for (const branch of ['main', 'spring']) {
+    if (branch !== 'main') git(ws, 'switch', '-q', '-c', branch);
+    git(ws, 'tag', branch);
+    work(`On ${branch}.`);
+    const r = push(...(branch === 'main' ? [] : ['--branch', branch]));
+    expect(r.status, r.out).toBe(0);
+    expect(git(origin, 'show', `refs/heads/${branch}:MEMORY.md`)).toContain(`On ${branch}.`);
+  }
+  expect(branches().map(name => name.replace(/^heads\//, '')).sort()).toEqual(['main', 'spring']);
+}, T);
+
+test('the command in the next prompt keeps the letters of the folder and the branch', async () => {
+  ws = join(root, 'Zoë', 'workspace');
+  mkdirSync(join(root, 'Zoë'));
+  git(root, 'clone', '-q', origin, ws);
+  git(ws, 'switch', '-q', '-c', 'città');
+  work('Half a draft.');
+  expect(push().status).toBe(1);
+  expect(await hook('user-prompt')).toContain(`gbrain sources push --path '${ws}' --branch 'città'`);
+}, T);
+
+describe('when origin cannot be reached', () => {
+  const away = () => git(ws, 'remote', 'set-url', 'origin', join(root, 'gone.git'));
+  const back = () => git(ws, 'remote', 'set-url', 'origin', origin);
+
+  test('a published branch of a shallow clone is not called unpublished', () => {
+    ws = join(root, 'shallow');
+    git(root, 'clone', '-q', '--depth', '1', `file://${origin}`, ws);
+    git(ws, 'switch', '-q', '-c', 'notes');
+    work('First.');
+    expect(push('--branch', 'notes').status).toBe(0);
+    work('Second.');
+    away();
+    const r = push();
+    expect(r.status).toBe(1);
+    expect(r.out).not.toContain('push_branch_unpublished');
+    back();
+    expect(push().status).toBe(0);
+    expect(onOrigin('notes')).toContain('Second.');
+  }, T);
+
+  test('a branch nobody published is not called so either, and nothing is committed', () => {
+    git(ws, 'switch', '-q', '-c', 'notes');
+    work('Half a draft.');
+    away();
+    const r = push();
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('origin did not answer, so it is not known whether it has branch notes');
+    nothingHappened('Half a draft.');
+  }, T);
+
+  test("somebody else's branch of the same name gets nothing once origin is back", () => {
+    git(ws, 'push', '-q', 'origin', 'main:refs/heads/notes');
+    git(ws, 'fetch', '-q');
+    git(ws, 'switch', '-q', '--no-track', '-c', 'notes');
+    work('Half a draft.');
+    away();
+    const gone = push();
+    expect([gone.status, gone.out]).toEqual([1, expect.stringContaining('origin did not answer')]);
+    back();
+    const r = push();
+    expect([r.status, r.out]).toEqual([1, expect.stringContaining('push_branch_unpublished')]);
+    expect([onOrigin('notes'), onOrigin('main')].join()).not.toContain('Half a draft.');
+    expect(git(ws, 'status', '--porcelain')).toBe('M MEMORY.md');
+  }, T);
+
+  test('a publish whose answer got lost counts: later pushes go there', () => {
+    git(ws, 'switch', '-q', '-c', 'notes', 'origin/main');
+    const hook = join(origin, 'hooks', 'reference-transaction');
+    mkdirSync(join(origin, 'hooks'), { recursive: true });
+    writeFileSync(hook, '#!/bin/sh\n[ "$1" = committed ] && kill -9 $PPID\nexit 0\n', { mode: 0o755 });
+    work('First.');
+    expect(push('--branch', 'notes').status).toBe(1);
+    rmSync(hook);
+    expect(onOrigin('notes')).toContain('First.');
+    work('Second.');
+    const r = push();
+    expect(r.status, r.out).toBe(0);
+    expect(onOrigin('notes')).toContain('Second.');
+  }, T);
+});
+
+test('no alarm without work: not for a new branch nothing was done on, and none that stays after the draft is gone', async () => {
+  await attach();
+  git(ws, 'add', '-A');
+  git(ws, 'commit', '-q', '--allow-empty', '-m', 'attached');
+  expect(push().status).toBe(0);
+  git(ws, 'switch', '-q', '-c', 'try-new-layout');
+  expect(push().status).toBe(1);
+  expect(await hook('user-prompt')).not.toContain('NOT on GitHub');
+  work('Half a draft.');
+  expect(push().status).toBe(1);
+  git(ws, 'restore', '.');
+  git(ws, 'switch', '-q', 'main');
+  git(ws, 'branch', '-q', '-D', 'try-new-layout');
+  expect(await hook('user-prompt')).not.toContain('NOT on GitHub');
+}, T);

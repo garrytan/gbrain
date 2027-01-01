@@ -456,9 +456,12 @@ territory — `sources push` pulls divergence-safely (commit first, rebase pull,
 loud on conflicts).
 
 The push goes to the branch that is checked out. On a branch that `origin` doesn't
-have, such as one you made to try something or one deleted there, nothing is committed or pushed,
+have, or that you never published, such as one you made to try something, nothing is committed or pushed,
 and the next prompt says so. Publish it once with `gbrain sources push --path
-<folder> --branch <branch>`, and later pushes go there by themselves.
+<folder> --branch <branch>`, and later pushes go there by themselves. A cloud
+session publishes such a branch under its own name, because the machine and
+everything on it go away; its next start says that the work is there and not on
+`main`.
 
 ## Moving or renaming the workspace folder
 

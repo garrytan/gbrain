@@ -31,9 +31,9 @@ export interface CloudPushProbes {
 }
 
 /**
- * #13412: in a cloud session, why this workspace's work is not being pushed and the command that changes it; null when it
- * is, or when this is no agent workspace. Unpushed work there is gone with the machine. Without a receipt for the
- * workspace this reads files only (#8427).
+ * #13412: in a cloud session, why this workspace's work is not being pushed, or that it goes to a branch of its own
+ * (#13529), and the command that changes it; null when it goes to origin's default branch, or when this is no agent
+ * workspace. Unpushed work there is gone with the machine. Without a receipt for the workspace this reads files only (#8427).
  */
 export async function cloudPushOffNote(ws: string, { exec, repoPhaseComplete }: CloudPushProbes, opts: { atStart?: boolean } = {}): Promise<string | null> {
   try {
@@ -64,6 +64,11 @@ export async function cloudPushOffNote(ws: string, { exec, repoPhaseComplete }: 
     }
     if (opts.atStart && process.env.GBRAIN_STOP_PUSH === '0') {
       return `Pushes after each turn are off (GBRAIN_STOP_PUSH=0), so work is lost if this cloud machine is removed mid-session. Run \`gbrain sources push --path ${dir}\` to push now, or remove the variable.`;
+    }
+    const ref = (await exec('git', ['-C', root, 'symbolic-ref', '--quiet', 'HEAD']))?.replace(/^refs\/heads\//, '');
+    const main = (await exec('git', ['-C', root, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']))?.replace(/^refs\/remotes\/origin\//, '');
+    if (ref && main && ref !== main) {
+      return `Your work in this cloud session is pushed to the branch ${ref}, not to ${main}, so a later session that starts from ${main} does not have it. Ask the user whether it belongs on ${main}: merge it there, or run \`gbrain sources push --path ${dir} --branch ${shellQuote(main)}\`.`;
     }
     return null;
   } catch { // silent-read-ok: a hook fails open; the push itself keeps its own checks

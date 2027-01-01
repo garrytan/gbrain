@@ -1,5 +1,5 @@
 import { assertManagedFilesystemWrite, isManagedFilesystemPath, managedFilesystemRootFor } from './persistence/filesystem-guard.ts';
-import { OWNERSHIP_MARKER_GLOBS } from './persistence/root-metadata.ts';
+import { OWNERSHIP_MARKER_GLOBS, withoutPhysicalRootMetadata } from './persistence/root-metadata.ts';
 import { OperationError } from './ops/contract.ts';
 /**
  * workspace-push.ts — the `gbrain sources push` core: scan-gated
@@ -58,7 +58,7 @@ import {
 import { dirname, isAbsolute, join, resolve } from 'path';
 import { createHash, randomBytes } from 'crypto';
 import { execFileSync, spawn } from './spawn.ts';
-import { GIT_ENV, GIT_ENV_AUTH, GIT_SSRF_SUBCOMMAND_FLAGS, detectDefaultBranch, divergenceSafePull, type PullStrategy } from './git-remote.ts';
+import { GIT_ENV, GIT_ENV_AUTH, GIT_SSRF_SUBCOMMAND_FLAGS, divergenceSafePull, type PullStrategy } from './git-remote.ts';
 import { loadConfigFileOnly } from './config.ts';
 import { OWNED_FOLDER_ROOT } from './owned-folder/root.ts';
 import { ensureGbrainHome, resolveGbrainHome } from './gbrain-home.ts';
@@ -81,6 +81,7 @@ import { scanTextStream } from './secret-scan-stream.ts';
 import { withoutRuleAllowed, type AllowlistProblem } from './secret-scan-allowlist.ts';
 import { shellQuote } from './mcp-registration.ts';
 import { gitChildEnv } from './git-env.ts';
+import { detectExecutionEnvironment } from './execution-env.ts';
 import { recordCommit, recordIntent } from './git/commit-ledger.ts';
 import { askSync, assertUpstreamKept, clearUpstreamReplaced, noteUpstream, pushesElsewhere, upstreamHeld } from './git/upstream-history.ts';
 import { git as runGit } from './git/git-run.ts';
@@ -601,7 +602,7 @@ export interface PushStatusEntry {
   repoRoot?: string;
   /** #6083: machine code of a refusal (`writer_coordinator_required` on a managed worktree). */
   code?: string;
-  /** What to do about a `push_branch_unpublished`, with its command. */
+  /** What to do about a push that waits for an answer of the user's, with its command. */
   suggestion?: string;
   /** Absolute path of the status file (per-root announce-state keying). */
   file: string;
@@ -1010,30 +1011,81 @@ async function unfinishedGitOperation(root: string): Promise<Required<Pick<Works
   }
 }
 
+/** `free`: origin answered and has no branch of that name. */
+type Unpublished = Required<Pick<WorkspacePushResult, 'reason' | 'suggestion'>> & Pick<WorkspacePushResult, 'code'> & { free?: boolean };
+/** A push that waits for an answer of the user's: its status keeps the command, and the same answer is not asked for again. */
+const WAITS_FOR_USER: readonly unknown[] = ['push_branch_unpublished', 'git_detached_head'];
+
 /**
- * The branch of origin that gets this checkout's work, and that `sources pull` reads, when nobody named one (#13529): the one that is checked out, never another, and only if origin
- * has it or is empty. A branch that follows one of another name (`git switch -c try origin/main`) was never published as its own; Git's `push.default` can say otherwise.
+ * The branch of origin that gets this checkout's work, and that `sources pull` reads, when nobody named one (#13529): the one that the checked-out branch follows, if it has the
+ * same name and origin still has it. Without an upstream only origin's default or only branch, or an empty origin, is safe: another branch of that name may be somebody else's.
  */
-export function publishedBranch(root: string): string | Required<Pick<WorkspacePushResult, 'code' | 'reason' | 'suggestion'>> {
-  const again = `gbrain sources push --path ${shellQuote(root)}`, main = detectDefaultBranch(root), branch = checkedOutBranch(root);
+export function publishedBranch(root: string): string | Unpublished {
+  const again = `gbrain sources push --path ${shellQuote(root)}`, branch = checkedOutBranch(root);
   if (!branch) return { code: 'git_detached_head', reason: 'the checkout is on a detached HEAD, not on a branch; nothing was committed or pushed',
     suggestion: `Check out the branch this work belongs to (git -C ${shellQuote(root)} switch <branch>), then run: ${again}` };
   const fetched = tryGit(root, ['for-each-ref', '--format=%(refname)', 'refs/remotes/origin/'])?.split('\n').filter(Boolean) ?? [];
-  const known = fetched.includes(`refs/remotes/origin/${branch}`);
+  const tracking = `refs/remotes/origin/${branch}`, known = fetched.includes(tracking);
+  let main = tryGit(root, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'])?.replace(/^refs\/remotes\/origin\//, '');
   if (branch === main && known) return branch;
-  const upstream = upstreamOnOrigin(root, branch), follows = branch !== main && upstream !== undefined && upstream !== branch;
-  const how = follows ? tryGit(root, ['config', '--get', 'push.default']) ?? '' : '';
-  if (follows && /^(upstream|tracking)$/.test(how)) return upstream;
-  if (!follows || how === 'current') {
-    const heads = (...only: string[]) => tryGit(root, [...pushSsrfFlags(), 'ls-remote', '--heads', 'origin', ...only], { timeoutMs: 120_000, auth: true });
-    const there = heads(`refs/heads/${branch}`);
-    if (there === null ? known || !fetched.length : there || heads() === '') return branch;
+  const upstream = upstreamOnOrigin(root, branch), follows = upstream !== undefined && upstream !== branch;
+  if (follows && /^(upstream|tracking)$/.test(tryGit(root, ['config', '--get', 'push.default']) ?? '')) return upstream;
+  const said = tryGit(root, [...pushSsrfFlags(), 'ls-remote', '--symref', 'origin', 'HEAD', 'refs/heads/*'], { timeoutMs: 120_000, auth: true });
+  const heads = said === null ? null : [...said.matchAll(/^[0-9a-f]+\trefs\/heads\/(.+)$/gm)].map(match => match[1]!);
+  if (!follows && !heads) {
+    // The push itself says what is wrong with origin.
+    if (upstream || !fetched.length) return branch;
+    return { reason: `origin did not answer, so it is not known whether it has branch ${branch}; nothing was committed or pushed`, suggestion: `Try again once origin can be reached: ${again}` };
   }
-  return { code: 'push_branch_unpublished', reason: `branch ${branch} ${follows ? `follows origin/${upstream} and was never published itself` : 'is not on origin'}, so nothing was committed or pushed`,
-    suggestion: `Ask the user where this work belongs. To publish the branch under its own name, run this once; later pushes then go there by themselves: ${again} --branch ${shellQuote(branch)}. To put the work on another branch of origin: ${again} --branch ${shellQuote(upstream && upstream !== branch ? upstream : main === branch ? '<branch>' : main)}` };
+  main = (said && /^ref: refs\/heads\/(.+)\tHEAD$/m.exec(said)?.[1]) || main;
+  const there = heads?.includes(branch);
+  if (!follows) {
+    if (!heads!.length || there && (upstream || main === branch || heads!.length === 1)) return branch;
+    if (there) return { code: 'push_branch_unpublished', reason: `branch ${branch} follows no branch, and origin has one of that name that may be somebody else's, so nothing was committed or pushed`,
+      suggestion: `Ask the user where this work belongs. To add it to origin's ${branch}, run this once; later pushes then go there by themselves: ${again} --branch ${shellQuote(branch)}. Otherwise give the branch a name of its own first: git -C ${shellQuote(root)} branch -m <name>` };
+  }
+  const other = follows ? upstream : main && main !== branch ? main : '<branch>';
+  return { code: 'push_branch_unpublished', free: there === false, reason: `branch ${branch} ${follows ? `follows origin/${upstream} and was never published itself` : 'is not on origin'}, so nothing was committed or pushed`,
+    suggestion: `Ask the user where this work belongs. To publish the branch under its own name, run this once; later pushes then go there by themselves: ${again} --branch ${shellQuote(branch)}. To put the work on another branch of origin: ${again} --branch ${other === '<branch>' ? other : shellQuote(other)}` };
 }
 
-const checkedOutBranch = (root: string): string | null => tryGit(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+/**
+ * Where a push goes while `here` is checked out. A cloud machine is removed with everything on it, so there a branch that
+ * origin lacks is published under its own name. A named branch that exists here but is neither checked out nor on origin
+ * is refused: the command may be an answer given for that branch, and the work in the folder belongs to another.
+ */
+function pushTarget(root: string, here: string | null, named?: string): string | Unpublished {
+  if (!named) {
+    const own = publishedBranch(root);
+    return typeof own !== 'string' && own.free && here && detectExecutionEnvironment() === 'cloud-sandbox' ? here : own;
+  }
+  if (here && named !== here && tryGit(root, ['show-ref', '--verify', '--quiet', `refs/heads/${named}`]) !== null
+    && tryGit(root, [...pushSsrfFlags(), 'ls-remote', 'origin', `refs/heads/${named}`], { timeoutMs: 120_000, auth: true }) === '') {
+    return { code: 'push_branch_unpublished', reason: `branch ${here} is checked out, not ${named}, and origin does not have ${named} yet, so nothing was committed or pushed`,
+      suggestion: `To publish ${named}, check it out first: git -C ${shellQuote(root)} switch ${shellQuote(named)}. To publish the work in the folder now: gbrain sources push --path ${shellQuote(root)} --branch ${shellQuote(here)}` };
+  }
+  return named;
+}
+
+/** Whether the checkout has neither a change nor a commit that no branch of origin has. */
+export function nothingToPush(root: string): boolean {
+  const status = tryGit(root, ['status', '--porcelain'], { timeoutMs: 2_000 });
+  return status !== null && withoutPhysicalRootMetadata(status) === '' && tryGit(root, ['rev-list', '--count', 'HEAD', '--not', '--glob', 'refs/remotes/origin'], { timeoutMs: 2_000 }) === '0';
+}
+
+/** Whether `entry` is a push that waited for an answer about work that is gone or on origin by now. */
+export const settledByItself = (entry: PushStatusEntry): boolean => !entry.ok && WAITS_FOR_USER.includes(entry.code) && !!entry.repoRoot && nothingToPush(entry.repoRoot);
+
+/** Records the upstream as `git push -u` does, so that the next push knows that this branch is published: where there is none, and where the user named the branch although it followed another. */
+function recordPublished(root: string, branch: string, named: boolean): void {
+  const remote = tryGit(root, ['config', '--get', `branch.${branch}.remote`]);
+  if (remote !== null && !(named && remote === 'origin' && upstreamOnOrigin(root, branch) !== branch)) return;
+  tryGit(root, ['config', `branch.${branch}.remote`, 'origin']);
+  tryGit(root, ['config', `branch.${branch}.merge`, `refs/heads/${branch}`]);
+}
+
+/** Not `--short`: that answers `heads/<branch>` when a tag has the same name. */
+const checkedOutBranch = (root: string): string | null => tryGit(root, ['symbolic-ref', '--quiet', 'HEAD'])?.replace(/^refs\/heads\//, '') || null;
 
 const upstreamOnOrigin = (root: string, branch: string): string | undefined =>
   tryGit(root, ['config', '--get', `branch.${branch}.remote`]) === 'origin' ? tryGit(root, ['config', '--get', `branch.${branch}.merge`])?.replace(/^refs\/heads\//, '') : undefined;
@@ -1079,8 +1131,6 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
   if (!root) {
     return { ok: false, status: 'error', reason: `not a git repository: ${opts.dir}` };
   }
-  const own = opts.branch || publishedBranch(root), branch = typeof own === 'string' ? own : undefined;
-
   // ONE lock spans scan → stage → commit → pull → push [G14/A5, CX2-6].
   const lock = acquirePushLock(root);
   if (!lock.acquired) {
@@ -1088,7 +1138,7 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
       ok: true,
       status: 'skipped_in_flight',
       repoRoot: root,
-      ...(branch ? { branch } : {}),
+      branch: opts.branch ?? checkedOutBranch(root) ?? undefined,
       lockHolderPid: lock.holderPid,
       reason: `push in flight (pid ${lock.holderPid ?? 'unknown'})`,
     };
@@ -1099,13 +1149,15 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
     // B4: written on success AND failure — only by the lock WINNER (a skip
     // must not clobber the in-flight run's eventual status). Keyed per root
     // [D13] so one workspace's success can never mask another's failure.
-    // A refusal already on record is not announced again.
-    if (!(r.code === 'git_hook_refused' || r.code === 'push_branch_unpublished') || previous?.code !== r.code || previous.reason !== r.reason) writePushStatus({
+    // A refusal already on record is not announced again, and one about no work at all is none.
+    if (WAITS_FOR_USER.includes(r.code) && nothingToPush(root)) {
+      if (previous && settledByItself(previous)) writePushStatus({ ts: new Date().toISOString(), ok: true, repoRoot: root });
+    } else if (!(r.code === 'git_hook_refused' || WAITS_FOR_USER.includes(r.code)) || previous?.code !== r.code || previous?.reason !== r.reason) writePushStatus({
       ts: new Date().toISOString(),
       ok: r.ok,
       ...(r.code !== undefined ? { code: r.code } : {}),
       ...(r.reason !== undefined ? { reason: r.reason } : {}),
-      ...(r.code === 'push_branch_unpublished' && r.suggestion ? { suggestion: r.suggestion } : {}),
+      ...(WAITS_FOR_USER.includes(r.code) && r.suggestion ? { suggestion: r.suggestion } : {}),
       ...(r.ahead !== undefined ? { ahead: r.ahead } : {}),
       repoRoot: root,
     });
@@ -1133,13 +1185,15 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
     const unfinished = await unfinishedGitOperation(root);
     if (unfinished) {
       log(`PUSH BLOCKED: ${unfinished.reason}`);
-      return finish({ ok: false, status: 'error', ...unfinished, repoRoot: root, branch });
+      return finish({ ok: false, status: 'error', ...unfinished, repoRoot: root, branch: opts.branch });
     }
-    if (typeof own !== 'string' || !branch) {
-      const refusal = own as Exclude<typeof own, string>;
-      log(`PUSH BLOCKED: ${refusal.code}: ${refusal.reason}`);
+    const here = checkedOutBranch(root), branch = pushTarget(root, here, opts.branch);
+    if (typeof branch !== 'string') {
+      const { free: _free, ...refusal } = branch;
+      log(`PUSH BLOCKED: ${refusal.code ? `${refusal.code}: ` : ''}${refusal.reason}`);
       return finish({ ok: false, status: 'error', ...refusal, repoRoot: root });
     }
+    const switched = () => checkedOutBranch(root) !== here;
 
     // 2. deny-glob inputs: tracked + untracked listings. `--others` deliberately WITHOUT
     // --exclude-standard: a gitignored deny match (brain.pglite behind a
@@ -1271,6 +1325,14 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
       });
     }
 
+    // Somebody may start other work on another branch while this runs: that is not committed here, and never pushed to this one's place.
+    if (switched()) {
+      tryGit(root, ['reset', '-q']);
+      const reason = `another branch was checked out while this push of ${here ?? 'a detached HEAD'} ran; nothing was committed or pushed`;
+      log(`PUSH STOPPED: ${reason}`);
+      return finish({ ok: false, status: 'error', repoRoot: root, branch, reason });
+    }
+
     // 5. commit (COMMIT FIRST, then pull — see step 6) [CX2-7].
     const commit = commitStaged(root, opts.commitMessage ?? 'gbrain: workspace push');
     if (commit.failed) return finish({ ok: false, status: 'error', repoRoot: root, branch, ...commit.failed });
@@ -1288,7 +1350,7 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
     // 6. pull AFTER commit [CX2-7] — a dirty tree is impossible here short of
     // a mid-run writer, and divergenceSafePull handles that as skipped_dirty.
     try {
-      const pull = divergenceSafePull(root, branch, { strategy: opts.pullStrategy });
+      const pull = switched() ? { status: 'skipped_dirty' as const, detail: '' } : divergenceSafePull(root, branch, { strategy: opts.pullStrategy });
       if (pull.status === 'conflict_aborted') {
         return finish({
           ok: false, status: 'pull_conflict', repoRoot: root, branch, committed,
@@ -1307,7 +1369,7 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
 
     // Imported chats stay out of a public repository. Asked after the pull, so the remote's own commits are known here, about
     // the one commit the push then names (another can land meanwhile) and the history it sends (`git replace` hides part of it from `git log`).
-    const target = tryGit(root, ['rev-parse', '--verify', 'HEAD^{commit}']);
+    const target = tryGit(root, ['rev-parse', '--verify', `${here ? `refs/heads/${here}` : 'HEAD'}^{commit}`]);
     if (!target) return finish({ ok: false, status: 'error', repoRoot: root, branch, committed, reason: 'HEAD names no commit; nothing to push' });
     const chats = tryGit(root, ['--no-replace-objects', 'rev-list', '--count', '--full-history', target, '--', OWNED_FOLDER_PATHSPEC]) !== '0';
     for (const url of chats ? urls : []) {
@@ -1328,12 +1390,13 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
     if (notice) log(`WARN: ${notice}`);
 
     // 7. push — even with no new commit (a prior failure may have left local ahead).
+    // The answer to a push can get lost, so a branch that is to be published is recorded before it, and a name origin turns out not to have is asked about again. Any other only after it.
+    const named = opts.branch !== undefined || detectExecutionEnvironment() === 'cloud-sandbox';
+    if (branch === here && named) recordPublished(root, branch, true);
     const failed = pushScannedCommit(root, target, branch, log, opts.scanTimeoutMs);
     if (failed) return finish({ ok: false, ...failed, repoRoot: root, branch, committed, ahead: aheadCount(root, branch), ...(notice ? { notice } : {}) });
-    if (opts.branch === checkedOutBranch(root) && ![undefined, opts.branch].includes(upstreamOnOrigin(root, opts.branch!))) {
-      tryGit(root, ['config', `branch.${opts.branch}.merge`, `refs/heads/${opts.branch}`]); // published now, as `git push -u` records it
-    }
 
+    if (branch === here && !named) recordPublished(root, branch, false);
     const ahead = aheadCount(root, branch) ?? 0;
     log(`pushed ${root} → origin/${branch}${committed ? ' (new commit)' : ''}`);
     return finish({

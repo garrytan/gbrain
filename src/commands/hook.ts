@@ -116,6 +116,7 @@ import {
   readPushStatuses,
   PUSH_UNSEEN_ENV,
   readPushStatusForRoot,
+  settledByItself,
   sanitizePushReason,
   summarizePushStatuses,
   workspaceRootHash,
@@ -1094,7 +1095,7 @@ function pendingPushFailureBanner(): { text: string; record: () => void } | null
       } catch {
         return true; // never announced (or unreadable state) → due
       }
-    });
+    }).filter((e) => !settledByItself(e));
     if (due.length === 0) return null;
     const first = due.find((e) => e.suggestion) ?? due[0]!;
     const which = first.repoRoot ?? 'the workspace';
@@ -1103,7 +1104,7 @@ function pendingPushFailureBanner(): { text: string; record: () => void } | null
       `NOTICE: the background workspace push for ${which} is FAILING ` +
       `(${sanitizePushReason(first.reason)})${more} — recent work is ` +
       'NOT on GitHub. Run gbrain doctor.'
-    ).slice(0, PUSH_BANNER_MAX_CHARS) + (first.suggestion ? ` ${first.suggestion.replace(/[^\x20-\x7E]/g, ' ')}` : '');
+    ).slice(0, PUSH_BANNER_MAX_CHARS) + (first.suggestion ? ` ${first.suggestion.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')}` : '');
     const record = () => {
       for (const e of first.suggestion ? [first] : due) {
         try {

@@ -986,6 +986,7 @@ setup --remove
 config --path
 diag --run
 setup --agent
+hook --symref
 household --proposed-verb
 eval --tool
 doctor --bound-slug-prefixes
@@ -1209,6 +1210,7 @@ jobs --assign-corpus
 trust --reason
 custody --only
 relay --bobochang-decision
+sources --symref
 questions --defer
 maintain --to
 sources --scopes
@@ -2476,6 +2478,7 @@ doctor --push-only
 sources --accept-suggested
 decide --claims
 projections --only
+sources --glob
 jobs --synopsis
 doctor --approved
 git --no-commit-id
@@ -3891,6 +3894,7 @@ features --max-cost
 autopilot --dimensions
 bootstrap --quiet
 friction --hint
+repos --glob
 doctor --scope
 embed --max-facts
 capture --subject
@@ -3948,6 +3952,7 @@ recall --row
 profile --cancel-by
 notability-eval --help
 doctor --no-suggestion
+bootstrap --glob
 creds --path
 engine --supabase
 usage --client
@@ -6478,6 +6483,7 @@ think --json
 status --redact-paths
 dream --drain
 advisor --apply
+repos --symref
 book-mirror --purge
 doctor --parallel
 skill-resolver --limit
@@ -6624,7 +6630,6 @@ library --home
 status --json
 bootstrap --project
 status --hard-deadline
-hook --short
 wakeshift --max-usd
 quarantine --legacy-lock
 init --phase
@@ -7061,6 +7066,7 @@ calibration --url
 connect --issuer-url
 storage --card
 doctor --refresh-operations
+doctor --symref
 @apple-contacts --brain
 bootstrap --advertise
 eval --accept-pending
@@ -8386,6 +8392,7 @@ edge-proposals --multimodal
 init --slugs-file
 hook --workspace
 integrations --auto
+bootstrap --symref
 sweep --follow
 dream --from
 doctor --columns
@@ -9031,6 +9038,7 @@ brainstorm --force
 book-mirror --dated-since
 skillopt --no-max-cost
 init --no-embedding
+bootstrap --not
 connect --status
 book-mirror --slugs
 skillpack-check --wait
