@@ -919,6 +919,75 @@
             "<anonymous>"
           ],
           "method": "get",
+          "path": "/admin/api/v1/onepassword"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/onepassword/connect"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/onepassword/test"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/onepassword/preview"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/onepassword/sync"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/onepassword/restore"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/onepassword/disconnect"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "<anonymous>"
+          ],
+          "method": "get",
           "path": "/admin/api/v1/payments"
         },
         {
@@ -2435,6 +2504,75 @@
           ],
           "method": "post",
           "path": "/admin/api/v1/key-files/:id/remove"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/api/v1/onepassword"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/onepassword/connect"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/onepassword/test"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/onepassword/preview"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/onepassword/sync"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/onepassword/restore"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/onepassword/disconnect"
         },
         {
           "handlers": [

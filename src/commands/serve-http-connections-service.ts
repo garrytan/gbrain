@@ -322,6 +322,7 @@ export class ConnectionsService {
     if (!filter?.store || filter.store === 'vault') {
       const metas = await this.vault.list(filter?.provider ? { provider: filter.provider } : undefined);
       for (const meta of metas) {
+        if (meta.provider === 'onepassword') continue; // it has routes of its own (serve-http-onepassword.ts)
         const entry = await this.vault.get(meta.id);
         if (!entry) continue;
         const shadow = detectEnvShadow(entry.provider, this.env);

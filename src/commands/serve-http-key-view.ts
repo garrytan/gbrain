@@ -17,7 +17,7 @@ import { executeRawJsonb } from '../core/sql-query.ts';
 import { CONNECTIONS_API_VERSION, hashSessionId, parseConnectionId } from './serve-http-connections-model.ts';
 
 export const SHOW_KEYS_PUBLICLY_ENV = 'GBRAIN_ADMIN_SHOW_KEYS_PUBLICLY';
-export type SavedKeyAction = 'show' | 'save' | 'replace' | 'edit' | 'switch_on' | 'switch_off' | 'remove' | 'set_up_encryption';
+export type SavedKeyAction = 'show' | 'save' | 'replace' | 'edit' | 'switch_on' | 'switch_off' | 'remove' | 'set_up_encryption' | 'connect_1password' | 'sync_1password' | 'disconnect_1password' | 'restore';
 
 /** A name or an IP address that only this computer, its local network or its tailnet can open. Anything unclear is not. */
 function isPrivateAddress(value: string): boolean {
@@ -76,7 +76,7 @@ export function mountShowSavedKey(app: Express, deps: {
       }
       const { credentialId, store } = parseConnectionId(String(req.params.id ?? ''), correlationId);
       const entry = store === 'vault' ? await deps.vault.get(credentialId) : null;
-      const key = entry && (entry.kind === 'api_key' || entry.kind === 'bearer') ? entry.secret.token : undefined;
+      const key = entry && entry.provider !== 'onepassword' && (entry.kind === 'api_key' || entry.kind === 'bearer') ? entry.secret.token : undefined;
       if (!entry || !key) return refuse('CONNECTION_NOT_FOUND', `There is no saved key named ${credentialId}. Google and chat sign-ins are not shown.`);
       try {
         if (!deps.engine) throw new Error('no database');
