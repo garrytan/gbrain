@@ -78,6 +78,9 @@ struct Without {
     last_in: Option<String>,
     /// As in `Taken`, if its repository was there: a restore uses it if it still is.
     at: Option<(usize, String)>,
+    /// It's archived and its folder is gone, so nobody waits for a backup that has them.
+    #[serde(default)]
+    is_over: bool,
 }
 
 fn refuse<T>(why: String) -> Result<T> {
@@ -159,7 +162,8 @@ impl Brain {
                     return Err(e);
                 }
                 // The rest is worth having all the same, and the pages are in the store.
-                about.without.push(Without { source: place.source, why: e.to_string(), last_in: None, at: None });
+                let is_over = !place.root.exists() && self.records.store().newest().access.is_archived(&place.source);
+                about.without.push(Without { source: place.source, why: e.to_string(), last_in: None, at: None, is_over });
             }
         }
         drop(moment);
@@ -246,7 +250,7 @@ fn commits(place: &Place, followed: Option<String>, folder: &Folder, mirror: &Mi
             let why = how_to_fill(&place.root).map_or_else(|| e.to_string(), |how| format!("{} was cloned with a filter and lacks older files. This gets them: {how}", top.display()));
             // Whoever shares the repository may have all that he needs of it.
             if is_new { r.also.pop(); }
-            about.without.push(Without { source, why, last_in: None, at: Some((repository, inside)) });
+            about.without.push(Without { source, why, last_in: None, at: Some((repository, inside)), is_over: false });
         }
         Ok(()) => about.sources.push(Taken { source, repository, inside }),
     }

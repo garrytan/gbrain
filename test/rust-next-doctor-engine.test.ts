@@ -247,6 +247,19 @@ describe.skipIf(!PROGRAM)('backups on the rust-next engine', () => {
     }
     await one.ok('engine', 'backup');
     expect((await one.says())[0]).toBe('ok');
+
+    // Nobody waits for the folder of a source that is archived. It's named, and that is all.
+    await one.ok('sources', 'archive', 'team');
+    renameSync(team, unplugged);
+    try {
+      const over = await one.gbrain('engine', 'backup');
+      expect([over.code, over.err]).toEqual([0, expect.stringContaining('The commits of team aren\'t in the backup')]);
+      expect((await one.says())[0]).toBe('ok');
+    } finally {
+      renameSync(unplugged, team);
+      await one.ok('sources', 'restore', 'team');
+    }
+    await one.ok('engine', 'backup');
   }, 90_000);
 
   test('one setting turns it off and one names another folder, which has to be there', async () => {
