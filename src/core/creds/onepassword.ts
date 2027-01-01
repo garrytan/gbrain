@@ -435,6 +435,7 @@ function applyPlan(entries: Readonly<Record<string, CredentialEntry>>, connected
     const read = reads.get(item.id) ?? { skip: 'not_given', again: true } as const;
     const mark = { changed: item.updated_at, read_at: at };
     if ('skip' in read) {
+      if (!held && read.skip !== 'not_given' && picks[id!]?.sending) picks[id!] = pickOf(picks[id!]!, picks[id!]!.item_id, picks[id!]!.gone); // it was read, and isn't what GBrain wrote
       seen[item.id] = { ...mark, skip: read.skip, ...(read.again ? { again: true } : {}), ...(mine ? { id: id! } : {}) }; // with the name of the key it gave before, so that one removed here stays out
       row(skippedOr(read.skip), read.skip, !!mine);
       continue;
@@ -552,7 +553,8 @@ async function sendPicked(deps: OnePasswordDeps, client: OnePasswordClient, { to
       else if (what === 'update') write = update;
       else if (what === 'archive') write = async () => { const done = await client.archive(vault_id, item!); if (done) { await save(id, null, () => ({})); row('archived'); } return done; };
       else if (what === 'gone') {
-        if (chosen === null) { if (connection.sends![id]!.sending) await sending(id, null); row('conflict', 'gone_there'); continue; }
+        if (chosen !== '1password' && connection.sends![id]!.sending) await sending(id, null);
+        if (chosen === null) { row('conflict', 'gone_there'); continue; }
         if (chosen === '1password') {
           await save(id, null, now => now ? { set: [keep({ ...now, meta: { ...now.meta, onepassword: { vault_id, item_id: connection.sends![id]!.item_id! } } }, 'item_gone', clock())], remove: [id] } : {});
           row('removed', 'item_gone');
@@ -562,10 +564,10 @@ async function sendPicked(deps: OnePasswordDeps, client: OnePasswordClient, { to
       } else {
         const answer = got.get(item!.id), read = answer && valueOf(item!, answer.fields, token);
         if (!read) { row('waiting', 'not_given'); continue; }
+        if (connection.sends![id]!.sending && ('skip' in read || !wroteIt(connection, id, read.value))) await sending(id, null); // the owner's, whatever he puts there later
         if ('skip' in read) { row('skipped', read.skip); continue; }
         secrets.push(read.value); // a title can have it in it
         if (read.value === key) { await linked(id, { id: item!.id, updated_at: answer!.updated_at }, key); row('unchanged'); continue; }
-        if (connection.sends![id]!.sending && !wroteIt(connection, id, read.value)) await sending(id, null); // the owner's, whatever he puts there later
         if (chosen === null) { row('conflict', 'differ'); continue; }
         if (chosen === '1password') {
           const tried = await check(splitCredentialId(id).provider, read.value);

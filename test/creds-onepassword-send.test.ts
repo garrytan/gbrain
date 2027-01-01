@@ -553,6 +553,14 @@ describe('when something is in the way', () => {
       passes(HOUR); expect(of(await sync())).toEqual([['archived', null]]);
       expect([await key(), there().length]).toEqual([null, 0]);
     });
+    test.each([true, false])('the item was emptied since, and the owner puts the same key there later (removed here first: %s): that one is his, and comes in', async removed => {
+      await sent(); await set(K2); await lost(sync); if (removed) await vault.delete(ID);
+      fake.edit(there()[0]!, { value: '' }); passes(HOUR); expect(of(await sync())).toEqual([['skipped', 'value_empty']]);
+      if (!removed) await vault.delete(ID);
+      fake.edit(there()[0]!, { value: K2 }); passes(HOUR);
+      expect(of(await sync())).toEqual([['new', null]]);
+      expect([await key(), there().length]).toEqual([K2, 1]);
+    });
     test('the owner puts the same key there again after GBrain saw its own: that one is his, and comes in', async () => {
       await set(K1); await pick(ID); await lost(sync); await vault.delete(ID);
       fake.writeFails = new Error('rate limit exceeded'); expect(of(await sync())).toEqual([['waiting', 'not_sent']]); fake.writeFails = null;
