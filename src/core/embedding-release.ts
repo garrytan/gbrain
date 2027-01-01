@@ -19,7 +19,8 @@
  *   conversation (`archive_open_day`, unchanged for two days) opens whatever the amount: it was only waiting for its
  *   day to end.
  * - Once the amount was too much and the question stands, its pages wait for the answer: approving one source never opens
- *   the rest because that is cheap by itself. The limit has to reach what was asked about.
+ *   the rest because that is cheap by itself. The limit has to reach what was asked about. Once none of those pages waits
+ *   any more, approved or deleted, the question is over: pages held since are judged by their own amount and asked about anew.
  * - `call_import`, `paid_calls_off`, a sampled junk hold and a page at its spend cap are never touched. The run's, the
  *   source's, the day's and the page's spending limits meter what is opened like every other page.
  *
@@ -28,7 +29,8 @@
  * agreed price leaves what it opens to the next run, and a job the user queued opens nothing. An opened page keeps a
  * budget row (`open`, reason `released`): the archive's frontmatter marker holds a page only while it has no row.
  *
- * Where it must ask, RELEASE_ASK_KEY keeps the amount and the most it ever came to (`asked_usd`), and the user's agent is told once (`takeReleaseAskNotice`).
+ * Where it must ask, RELEASE_ASK_KEY keeps the amount, the most it ever came to (`asked_usd`) and when it was last
+ * asked (`asked_at`), and the user's agent is told once (`takeReleaseAskNotice`).
  */
 import type { BrainEngine } from './engine.ts';
 import type { Notice } from './agent-output.ts';
@@ -86,11 +88,12 @@ export interface EmbeddingRelease {
 }
 export interface ReleaseAsk { pages: number; passages: number; est_usd: number | null }
 
-interface Waiting { id: number; source_id: string; slug: string; marked: boolean; hold: string | null; limited: boolean; aged: boolean; chunks: number; chars: number }
+interface Waiting { id: number; source_id: string; slug: string; marked: boolean; hold: string | null; limited: boolean; aged: boolean; chunks: number; chars: number; asked: boolean; read_at: string }
 
 const NOTHING: EmbeddingRelease = { pages: 0, passages: 0, est_usd: 0, marks: 0, ask: null };
 
-async function readWaiting(tx: BrainEngine, block: number, column: string): Promise<Waiting[]> {
+/** `asked`: the page already waited at `askedAt`. `read_at`: when this list was read, by the database's clock. */
+async function readWaiting(tx: BrainEngine, block: number, column: string, askedAt: string | null = null): Promise<Waiting[]> {
   const rows = await tx.executeRaw<Waiting>(`WITH waiting AS (
       SELECT p.id FROM pages p WHERE p.deleted_at IS NULL AND ${outdatedSizeMarkSql('p', '$1')}
       UNION SELECT b.page_id FROM page_embedding_budget b WHERE b.state = 'held' AND b.reason = ANY($2::text[]))
@@ -98,7 +101,8 @@ async function readWaiting(tx: BrainEngine, block: number, column: string): Prom
       CASE WHEN b.page_id IS NULL THEN ${PAGE_HOLD_MARKER_SQL} WHEN b.state = 'held' THEN b.reason END AS hold, COALESCE(b.state <> 'open', false) AS limited,
       COALESCE(GREATEST(b.updated_at, p.updated_at) < now() - interval '2 days', false) AS aged,
       CASE WHEN w.rows > 0 THEN w.chunks ELSE CEIL(COALESCE(${pageBodyBytesSql('p')}, 0)::numeric / ${CHARS_PER_CHUNK}) END::int AS chunks,
-      CASE WHEN w.rows > 0 THEN w.chars ELSE COALESCE(${pageBodyBytesSql('p')}, 0) END::float8 AS chars
+      CASE WHEN w.rows > 0 THEN w.chars ELSE COALESCE(${pageBodyBytesSql('p')}, 0) END::float8 AS chars,
+      COALESCE(COALESCE(b.updated_at, p.updated_at) <= $3::text::timestamptz, false) AS asked, statement_timestamp()::text AS read_at
     FROM waiting JOIN pages p ON p.id = waiting.id JOIN sources s ON s.id = p.source_id
       LEFT JOIN page_embedding_budget b ON b.page_id = p.id
       CROSS JOIN LATERAL (SELECT count(*) AS rows, count(*) FILTER (WHERE cc.${column} IS NULL) AS chunks,
@@ -106,7 +110,7 @@ async function readWaiting(tx: BrainEngine, block: number, column: string): Prom
         FROM content_chunks cc WHERE cc.page_id = p.id AND ${chunkGenerationFilter('p', 'cc')}) w
     WHERE p.deleted_at IS NULL AND NOT s.archived
       AND (NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? '${EMBED_SKIP_KEY}') OR ${outdatedSizeMarkSql('p', '$1')})
-    ORDER BY 8, 1`, [block, RELEASABLE_HOLD_REASONS]);
+    ORDER BY 8, 1`, [block, RELEASABLE_HOLD_REASONS, askedAt]);
   return rows.map(row => ({ ...row, chunks: Number(row.chunks), chars: Number(row.chars) }));
 }
 
@@ -259,8 +263,8 @@ export async function releaseWaitingEmbeddings(engine: BrainEngine, opts: { sour
     const [lock] = await tx.executeRaw<{ held: boolean }>("SELECT pg_try_advisory_xact_lock(hashtext('gbrain:embedding-release')) AS held");
     if (lock?.held !== true) return NOTHING;
     const column = quoteIdentifier((await embeddingWriteTarget(tx)).column.name);
-    const waiting = await readWaiting(tx, block, column);
-    const askedBefore = await tx.getConfig(RELEASE_ASK_KEY);
+    const askedBefore = await tx.getConfig(RELEASE_ASK_KEY), question = readAsk(askedBefore);
+    const waiting = await readWaiting(tx, block, column, question?.asked_at);
     if (!waiting.length) {
       if (askedBefore) await tx.unsetConfig(RELEASE_ASK_KEY);
       return NOTHING;
@@ -270,8 +274,9 @@ export async function releaseWaitingEmbeddings(engine: BrainEngine, opts: { sour
     const chars = amountHeld.reduce((sum, page) => sum + page.chars, 0);
     const spent = Number(await tx.getConfig(RELEASED_USD_KEY) ?? 0) || 0;
     const usd = price(chars);
-    // A standing question is answered by the user, not by what is left of it after he approved one source.
-    const asked = Math.max(chars > 0 ? readAsk(askedBefore)?.asked_usd ?? 0 : 0, usd === null ? 0 : spent + usd);
+    // A standing question is answered by the user, not by what is left of it after he approved one source. It stands while a page it was about waits.
+    const standing = amountHeld.some(page => page.asked && page.chunks > 0) ? question : null;
+    const asked = Math.max(standing?.asked_usd ?? 0, usd === null ? 0 : spent + usd);
     const unasked = limit === Infinity || (usd !== null && asked <= limit);
     const opens = (page: Waiting) => opensByAmount(page) ? unasked : page.hold === OPEN_DAY_HOLD_REASON ? page.aged : page.hold === null && !page.limited && !owned;
 
@@ -300,7 +305,7 @@ export async function releaseWaitingEmbeddings(engine: BrainEngine, opts: { sour
 
     const ask: ReleaseAsk | null = unasked || !amountHeld.length ? null
       : { pages: amountHeld.length, passages: amountHeld.reduce((sum, page) => sum + page.chunks, 0), est_usd: usd };
-    if (ask) await tx.setConfig(RELEASE_ASK_KEY, JSON.stringify({ ...ask, asked_usd: asked, told: readAsk(askedBefore)?.told ?? [] }));
+    if (ask) await tx.setConfig(RELEASE_ASK_KEY, JSON.stringify({ ...ask, asked_usd: asked, asked_at: standing?.asked_at ?? waiting[0]!.read_at, told: standing?.told ?? [] }));
     else if (askedBefore) await tx.unsetConfig(RELEASE_ASK_KEY);
     await opts.assertOwned?.(tx);
     return { pages: opened.length, passages: opened.reduce((sum, page) => sum + page.chunks, 0), est_usd: price(opened.reduce((sum, page) => sum + page.chars, 0)) ?? 0, marks: cleared.size, ask };
@@ -320,12 +325,12 @@ export async function releaseForStaleRun(engine: BrainEngine, opts: Parameters<t
   }
 }
 
-function readAsk(raw: string | null | undefined): (ReleaseAsk & { asked_usd: number; told: string[] }) | null {
+function readAsk(raw: string | null | undefined): (ReleaseAsk & { asked_usd: number; asked_at: string | null; told: string[] }) | null {
   if (!raw) return null;
   try {
-    const ask = JSON.parse(raw) as Partial<ReleaseAsk> & { asked_usd?: unknown; told?: unknown };
+    const ask = JSON.parse(raw) as Partial<ReleaseAsk> & { asked_usd?: unknown; asked_at?: unknown; told?: unknown };
     if (typeof ask.pages !== 'number' || typeof ask.passages !== 'number') return null;
-    return { pages: ask.pages, passages: ask.passages, est_usd: typeof ask.est_usd === 'number' ? ask.est_usd : null, asked_usd: typeof ask.asked_usd === 'number' ? ask.asked_usd : 0, told: Array.isArray(ask.told) ? ask.told.map(String) : [] };
+    return { pages: ask.pages, passages: ask.passages, est_usd: typeof ask.est_usd === 'number' ? ask.est_usd : null, asked_usd: typeof ask.asked_usd === 'number' ? ask.asked_usd : 0, asked_at: typeof ask.asked_at === 'string' ? ask.asked_at : null, told: Array.isArray(ask.told) ? ask.told.map(String) : [] };
   } catch { // silent-read-ok: a damaged bookkeeping row is written again by the next stale run
     return null;
   }
@@ -344,12 +349,12 @@ async function servesOnePerson(engine: BrainEngine): Promise<boolean> {
 }
 
 /** What still waits for a yes now: the owner may have approved some of it since the last stale run. Null when nothing does. */
-async function readAmountHeld(engine: BrainEngine): Promise<ReleaseAsk | null> {
+async function readAmountHeld(engine: BrainEngine): Promise<(ReleaseAsk & { asked_at: string }) | null> {
   const column = quoteIdentifier((await embeddingWriteTarget(engine)).column.name);
   const held = (await readWaiting(engine, await effectiveBytesBlock(engine), column)).filter(page => page.hold !== null && AMOUNT_HOLD_REASONS.includes(page.hold) && page.chunks > 0);
   if (!held.length) return null;
   const { price } = await unaskedLimit(engine);
-  return { pages: held.length, passages: held.reduce((sum, page) => sum + page.chunks, 0), est_usd: price(held.reduce((sum, page) => sum + page.chars, 0)) };
+  return { pages: held.length, passages: held.reduce((sum, page) => sum + page.chunks, 0), est_usd: price(held.reduce((sum, page) => sum + page.chars, 0)), asked_at: held[0]!.read_at };
 }
 
 /** The question in the ask row, once for each connected agent, with what waits at that moment; looks at most every ten minutes for each. With `noOwner`, only while the brain names no owner, serves one person and binds its local connection to nobody. */

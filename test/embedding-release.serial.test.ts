@@ -48,9 +48,11 @@ import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { runOversizedBackfill } from '../src/core/oversized-backfill.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { AIConfigError } from '../src/core/ai/errors.ts';
 import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { conversationPage } from './helpers/conversation-page.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { requestFixture } from './helpers/persistence-request-fixture.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -327,6 +329,64 @@ describe('what the owner set stays', () => {
     await stale(engine);
     expect(await waiting(engine)).toEqual([]);
     expect(await engine.getConfig(RELEASE_ASK_KEY)).toBeNull();
+  });
+
+  for (const end of ['approved', 'deleted'] as const) onEach(`a question is over once every page it was about is ${end}: a cheap day saved since starts by itself, a costly one is asked about anew`, async engine => {
+    await costly(engine);
+    for (let i = 0; i < 4; i++) await seed(engine, `chats/old-${i}`, 10, { hold: 'archive_backfill' });
+    await stale(engine);
+    const day = 86_400_000;
+    expect(await takeReleaseAskNotice(engine, `agent-${end}`, Date.now() + day)).not.toBeNull();
+    const live = async () => (await waiting(engine)).filter(slug => !/old|more/.test(slug));
+    const finish = (slugs: string) => engine.executeRaw(end === 'deleted' ? 'UPDATE pages SET deleted_at = now() WHERE slug LIKE $1'
+      : "UPDATE page_embedding_budget b SET state = 'open', reason = NULL FROM pages p WHERE p.id = b.page_id AND p.slug LIKE $1", [slugs]);
+    await finish('chats/old-%');
+    await seed(engine, 'chats/new-cheap', 1, { hold: 'archive_backfill' });
+    await stale(engine);
+    await stale(engine);
+    expect(await live()).toEqual([]);
+    expect(await engine.getConfig(RELEASE_ASK_KEY)).toBeNull();
+
+    for (let i = 0; i < 4; i++) await seed(engine, `chats/more-${i}`, 10, { hold: 'archive_backfill' });
+    await stale(engine);
+    expect(await takeReleaseAskNotice(engine, `agent-${end}`, Date.now() + 2 * day)).not.toBeNull();
+    await finish('chats/more-%');
+    for (let i = 0; i < 4; i++) await seed(engine, `chats/last-${i}`, 10, { hold: 'archive_backfill' });
+    await stale(engine);
+    expect((await live()).length).toBe(4);
+    expect((await takeReleaseAskNotice(engine, `agent-${end}`, Date.now() + 3 * day))!.why).toContain('4 saved page(s) with 40 passages');
+  });
+
+  onEach('a page held again for the same reason still belongs to the question about it', async engine => {
+    await costly(engine);
+    for (let i = 0; i < 4; i++) await seed(engine, `chats/work-${i}`, 10, { hold: 'archive_backfill', sourceId: 'work' });
+    const day = await seed(engine, 'chats/day', 1, { hold: 'archive_backfill', sourceId: 'home' });
+    await stale(engine);
+    await engine.executeRaw("UPDATE page_embedding_budget b SET state = 'open', reason = NULL FROM pages p WHERE p.id = b.page_id AND p.source_id = 'work'");
+    await holdPageEmbedding(engine, day, 'archive_backfill');
+    await stale(engine);
+    await stale(engine);
+    expect(await waiting(engine)).toEqual(['chats/day']);
+  });
+
+  onEach('a page whose own embedding job gave up for good is embedded by an ordinary run', async engine => {
+    const requests = await requestFixture(engine);
+    const failures = { embedding_attempts_exhausted: () => new Error('socket hang up'), embedding_configuration: () => new AIConfigError('no such model') };
+    for (const [code, failure] of Object.entries(failures)) {
+      const row = await requests.publish(await requests.admit(code));
+      await installFixtureChunks(engine, code, [{ chunk_index: 0, chunk_text: `${code} passage`, chunk_source: 'compiled_truth', token_count: 4 }], { sourceId: requests.sourceId });
+      await engine.executeRaw(`UPDATE persistence_effects e SET revision = p.knowledge_revision FROM pages p WHERE p.slug = $2 AND p.source_id = $3 AND e.request_id = $1::uuid AND e.kind = 'embedding'
+        AND set_config('gbrain.persistence_protocol', '2', true) = '2'`, [row.id, code, requests.sourceId]);
+      const effect = async () => (await engine.executeRaw<{ state: string; error_code: string | null }>("SELECT state, error_code FROM persistence_effects WHERE request_id = $1::uuid AND kind = 'embedding'", [row.id]))[0]!;
+      for (let i = 0; i < 8 && (await effect()).state === 'queued'; i++) {
+        await engine.executeRaw("UPDATE persistence_effects SET next_attempt_at = CASE WHEN kind = 'embedding' THEN now() ELSE now() + interval '1 hour' END WHERE request_id = $1::uuid", [row.id]);
+        await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: false }, { hostId: localHostId(), limit: 1,
+          embedding: { signature: currentEmbeddingSignature()!, model: MODEL, embed: async () => { throw failure(); } } });
+      }
+      expect(await effect()).toEqual({ state: 'failed', error_code: code });
+    }
+    await stale(engine);
+    expect(await waiting(engine)).toEqual([]);
   });
 
   onEach('his own mark, a page over his limit, other holds and a page at its spend cap', async engine => {

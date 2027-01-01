@@ -161,10 +161,11 @@ async function readHolds(engine: BrainEngine, pageId: number): Promise<{ marker:
   return row ?? { marker: null, state: null, reason: null };
 }
 
-/** Hold a large page's embedding until the user approves it (`reason` names why). Idempotent; never touches open spend. */
+/** Hold a large page's embedding until the user approves it (`reason` names why). Idempotent; never touches open spend, and a page held again for the same reason keeps the time it began to wait. */
 export async function holdPageEmbedding(engine: Pick<BrainEngine, 'executeRaw'>, pageId: number, reason: string): Promise<void> {
   await engine.executeRaw(`INSERT INTO page_embedding_budget (page_id, state, reason) VALUES ($1, 'held', $2)
-    ON CONFLICT (page_id) DO UPDATE SET state = 'held', reason = EXCLUDED.reason, updated_at = now()`, [pageId, reason]);
+    ON CONFLICT (page_id) DO UPDATE SET state = 'held', reason = EXCLUDED.reason,
+      updated_at = CASE WHEN page_embedding_budget.state = 'held' AND page_embedding_budget.reason = EXCLUDED.reason THEN page_embedding_budget.updated_at ELSE now() END`, [pageId, reason]);
 }
 
 /** Hold a page a client with paid model calls off just wrote. A hold that already waits for the owner whatever the page's new size keeps its reason; one an ordinary run may open does not. */
