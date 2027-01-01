@@ -117,5 +117,17 @@ for (const backend of testBackends()) {
       await refreshWorktree(b.engine, f.alpha);
       expect([f.head(), git(f.root, 'status', '--porcelain'), existsSync(lock)]).toEqual([target, '', false]);
     }), 120_000);
+
+    test.skipIf(!provable)('refresh that clears the lock also wakes a page that was parked on it', () => fixture.withBrain(backend, async b => {
+      const f = await setupRefreshFixture(b.engine, b.home);
+      await effectSql(b.engine, "UPDATE persistence_host_bindings SET git_durability='enabled'");
+      await pauseGitEffects(b.engine, () => f.put(f.alpha, 'alpha-saved', page('Alpha saved', 'Saved here.')));
+      await effectSql(b.engine, `UPDATE persistence_effects SET state='failed',error_code='targets_parked',data=data||jsonb_build_object('parked',jsonb_build_array(jsonb_build_object('target','alpha-saved','error_code','git_unavailable'))) WHERE kind='git'`);
+      const target = f.push('alpha/two.md', page('Alpha two', 'The second alpha observation.'));
+      const lock = leave(f.root, 'HEAD.lock');
+      await refreshWorktree(b.engine, f.alpha);
+      expect([git(f.root, 'merge-base', '--is-ancestor', target, 'HEAD'), existsSync(lock)]).toEqual(['', false]);
+      expect((await gitStates(b.engine)).failed ?? 0).toBe(0);
+    }), 120_000);
   });
 }

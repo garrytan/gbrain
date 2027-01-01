@@ -14,6 +14,7 @@
  *   converging stop `resumable` (`not_converged`).
  */
 import { readSwitch } from '../config-switches.ts';
+import { GIT_PUSH_CODES } from './git-push-holds.ts';
 import { randomUUID } from 'node:crypto';
 import { explicitIdVeto } from '../sync-rename-identity.ts';
 import type { DowngradedRename } from '../sync.ts';
@@ -739,12 +740,12 @@ async function writeLegacyMarkers(engine: BrainEngine, level: ShadowLevel): Prom
 }
 
 /**
- * #13743: page writes that wait for a branch (effect-git.ts `detachedHead`) would hold this pass until the user's rebase ends, or
+ * #13743: page writes whose Git backup waits for a branch (effect-git.ts `detachedHead`), or was not tried yet, would hold this pass until the user's rebase ends, or
  * it would record as synced an edit that `git rebase --abort` takes back out of the file, and the next one would import the old text.
  */
 async function refuseWaitingBackups(engine: BrainEngine, sourceId: string, worktreeId: string): Promise<void> {
   const [row] = await engine.executeRaw<{ waiting: number }>(`SELECT count(*)::int AS waiting FROM persistence_effects
-    WHERE worktree_id=$1::uuid AND source_id=$2 AND kind='git' AND state IN ('queued','running') AND error_code='git_detached_head'`, [worktreeId, sourceId]);
+    WHERE worktree_id=$1::uuid AND source_id=$2 AND kind='git' AND state IN ('queued','running') AND COALESCE(error_code,'') <> ALL($3::text[])`, [worktreeId, sourceId, [...GIT_PUSH_CODES]]);
   if (row?.waiting) throw opError('git_detached_head', `The checkout of source ${sourceId} is on a detached HEAD and ${row.waiting} saved page write(s) wait for a branch, so this sync stopped before it read a file.`,
     'The pages are saved. On the brain host, finish or abort the rebase or bisect in progress, or run git switch <branch>; the waiting writes are then committed by themselves and the sync can run.');
 }

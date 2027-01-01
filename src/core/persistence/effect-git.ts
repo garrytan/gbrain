@@ -45,9 +45,10 @@ const rootGone = (relativePath: string) => opError('git_target_unsafe', 'The can
 
 /**
  * #13743: a commit made while no branch is checked out (a rebase stopped on a conflict, a bisect, an old commit) is on no
- * branch: going back drops it and takes its file out of the checkout. The backup waits for a branch and never parks.
+ * branch. `git rebase --continue` and `--skip` carry it along, every other way back drops it and takes its text out of the
+ * checkout. So the backup is committed there and still waits, without parking, until a branch has it (`putBackFile`).
  */
-const detachedHead = (root: string) => opError('git_detached_head', `${root} is on a detached HEAD, so there is no branch to commit this page write to.`,
+export const detachedHead = (root: string) => opError('git_detached_head', `${root} is on a detached HEAD, so there is no branch to commit this page write to.`,
   'The page write itself is saved; its Git backup runs by itself once a branch is checked out. On the brain host, finish or abort the rebase or bisect in progress, or run git switch <branch>.', { fix: effectStatusFix });
 
 /** #6665: Git for Windows' cached directory listing can still show a delete-pending file; a removal is probed and committed without it. */
@@ -171,15 +172,17 @@ function heldLockError(session: GitSession, lock: string, locks: { index: string
     { detail: lock, fix: staleLockFix(session.root, lock, kind, why) });
 }
 
-/** #14114: clears abandoned branch locks, or throws for one that stays. `git merge --ff-only` writes the files before it meets them, so a refresh asks first. */
-export async function clearBranchLocks(root: string, writerLock: NativeLockHandle): Promise<void> {
-  await withSession(root, undefined, { writerLock }, false, async session => {
+/** #14114: clears abandoned branch locks and says whether there were any, or throws for one that stays. `git merge --ff-only` writes the files before it meets them, so a refresh asks first. */
+export async function clearBranchLocks(root: string, writerLock: NativeLockHandle): Promise<boolean> {
+  let cleared = false;
+  await withSession(root, undefined, { writerLock, onReclaim: () => { cleared = true; } }, false, async session => {
     const locks = await checkoutLocks(session);
     for (const lock of locks?.branch ?? []) {
       const held = heldLockError(session, lock, locks!, true, true);
       if (held instanceof OperationError) throw held;
     }
   });
+  return cleared;
 }
 
 /**
@@ -213,7 +216,8 @@ export async function git(session: GitSession, args: string[]): Promise<{ stdout
 
 export const INDEX_LOCK_GRACE_FOR_TESTS = INDEX_LOCK_GRACE_MS;
 
-type GitOutcome = { git: string; reason?: string; push?: string };
+/** `detached` is the commit that holds the target when no branch is checked out. */
+type GitOutcome = { git: string; reason?: string; push?: string; detached?: string };
 
 /** This checkout's index file, resolved through Git so a linked worktree's own is found. */
 async function indexPath(session: GitSession): Promise<string> {
@@ -511,8 +515,10 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
   notes?: ReadonlyMap<string, GitCommitNote>, owner?: GitEffectOwner, expected?: ReadonlyMap<string, string | null>,
   commits?: Map<string, string>, headPins?: ReadonlyMap<string, GitHeadPin | 'conflict'>, atomic = false): Promise<Map<string, GitOutcome | OperationError>> {
   const results = new Map<string, GitOutcome | OperationError>();
+  const landed = commits ?? new Map<string, string>();
+  let detached: string | null = null;
   await withSession(root, signal, owner, true, async session => {
-    if ((await git(session, ['symbolic-ref', '--quiet', 'HEAD'])).code === 1) throw detachedHead(root);
+    detached = await detachedCommit(session);
     // One ls-files, one status, one add and one diff for the group; targets
     // that are neither tracked nor present take the per-target path, which
     // owns the absent-target and native-spelling refusals.
@@ -743,10 +749,46 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
         ? gitPinMismatch(c.path, 'HEAD changed away from the prepared baseline during ref update.')
         : reset && superseded.includes(c.path) ? { git: 'superseded', reason: 'committed_by_another_writer' } : outcome;
       results.set(c.requested, result);
-      if (sha && result === outcome) commits?.set(c.requested, sha);
+      if (sha && result === outcome) landed.set(c.requested, sha);
     }
   });
+  if (detached) for (const [path, outcome] of results) if (!(outcome instanceof OperationError)) results.set(path, { ...outcome, detached: landed.get(path) ?? detached });
   return results;
+}
+
+const detachedCommit = async (session: GitSession): Promise<string | null> => {
+  if ((await git(session, ['symbolic-ref', '--quiet', 'HEAD'])).code !== 1) return null;
+  const head = await git(session, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  return head.code === 0 ? head.stdout.trim() : null;
+};
+
+/** #13743: the commit `root` is on while no branch is checked out, else null. */
+export async function detachedAt(root: string, signal?: AbortSignal): Promise<string | null> {
+  return withSession(root, signal, undefined, false, detachedCommit);
+}
+
+/**
+ * #13743: puts a file (or its removal) back as `commit` has it, a commit gbrain made while no branch was checked out and
+ * the way back to the branch dropped. Only when the branch has the file unchanged since the two parted and nobody touched
+ * it in the checkout: then the page write is the only change. Otherwise the file stays as it is.
+ */
+export async function putBackFile(root: string, path: string, commit: string, signal?: AbortSignal): Promise<void> {
+  await withSession(root, signal, undefined, false, async session => {
+    const prefix = (await git(session, ['rev-parse', '--show-prefix'])).stdout.replace(/\n$/, '');
+    const parted = await git(session, ['merge-base', commit, 'HEAD']);
+    if (parted.code !== 0) return;
+    const [before, branch, kept] = await Promise.all([parted.stdout.trim(), 'HEAD', commit].map(async at => {
+      const entries = await readExactTreeEntries(session, at, prefix, [path]);
+      if (!entries) return undefined;
+      const entry = entries.get(path);
+      return entry ? `${entry.mode} ${entry.oid}` : null;
+    }));
+    if (before === undefined || kept === undefined || before !== branch || kept === before || (branch === null && existsSync(join(root, path)))) return;
+    const status = await git(session, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', '--', ...literalPathspecs([path])]);
+    if (status.code !== 0 || status.stdout) return;
+    const restored = await git(session, ['restore', `--source=${commit}`, '--worktree', '--', ...literalPathspecs([path])]);
+    if (restored.code !== 0) throw gitFailure('Cannot put a page write back after a detached HEAD.', `git restore failed for ${path}; the page itself is saved.`);
+  });
 }
 
 interface IndexSnapshot { entries: Map<string, string>; flagged: Map<string, string> }
@@ -1010,7 +1052,6 @@ export async function pushGitRoot(root: string, signal?: AbortSignal, scanBudget
   let fromBackground: PushRedaction | undefined;
   const result = await withSession(root, signal, undefined, false, async session => {
     const branch = await git(session, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
-    if (branch.code === 1) throw detachedHead(root);
     if (branch.code !== 0) return { push: 'skipped', reason: 'no_tracking_remote' } as const;
     const remote = await git(session, ['config', '--get', `branch.${branch.stdout.trim()}.remote`]);
     const merge = await git(session, ['config', '--get', `branch.${branch.stdout.trim()}.merge`]);

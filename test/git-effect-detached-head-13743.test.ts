@@ -1,11 +1,12 @@
 /**
  * #13743: with Git backup on, a page saved while no branch is checked out was committed to no branch. Leaving that state
- * dropped the commit and took the file out of the checkout, and the save said `committed`.
+ * dropped the commit and took the text out of the checkout, and the save said `committed`.
  *
  * Protects, on PGLite and Postgres: during a rebase stopped on a conflict, or with an old commit checked out, a page write is
- * saved and its Git backup waits without ever parking; once a branch is back it is committed and pushed by itself; a new page,
- * an edit and a second save all survive `git rebase --abort`; and a sync that would record a waiting write as synced refuses
- * before it reads a file.
+ * saved and its Git backup waits without ever parking, whatever the way back to a branch (`git rebase --continue`, `--skip`,
+ * `--abort`, `git switch`); then the file holds the page again and is pushed by itself: a new page, an edit, a second save, a
+ * deletion and a forgotten fact. A file the branch or a person changed stays as it is, and a sync that would record a waiting
+ * write as synced refuses before it reads a file.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -14,8 +15,10 @@ import { join } from 'node:path';
 import { bindSource, createGitCoalescingFixture, effectSql, git, gitStates, harden, pageContent, pageSlug, pass, pauseGitEffects, release, type CoalescingBrain, type Repo } from './helpers/git-coalescing-fixture.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { checkParkedEffects } from '../src/commands/doctor/checks/parked-effects.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 
 const fixture = createGitCoalescingFixture('detached-head');
@@ -26,8 +29,9 @@ for (const backend of testBackends()) {
   describe(`Git backup without a branch (${backend})`, () => {
     const file = (repo: Repo, i: number) => join(repo.root, `${pageSlug(i)}.md`);
     const onRemote = (repo: Repo, i: number) => { try { return git(repo.remote, 'show', `main:${pageSlug(i)}.md`); } catch { return null; } };
+    const revision = async (b: CoalescingBrain, i: number) => (await b.engine.executeRaw<{ revision: string }>("SELECT knowledge_revision::text AS revision FROM pages WHERE source_id='default' AND slug=$1", [pageSlug(i)]))[0];
     const save = async (b: CoalescingBrain, i: number, note: string) => {
-      const [now] = await b.engine.executeRaw<{ revision: string }>("SELECT knowledge_revision::text AS revision FROM pages WHERE source_id='default' AND slug=$1", [pageSlug(i)]);
+      const now = await revision(b, i);
       await pauseGitEffects(b.engine, () => submitPageMutation(b.ctx('default'), { operation: 'put_page', params: { slug: pageSlug(i), request_id: randomUUID(),
         content: pageContent(i, note), ...(now ? { expected_revision: now.revision } : {}) } }));
     };
@@ -61,40 +65,120 @@ for (const backend of testBackends()) {
       expect(git(repo.root, 'rev-parse', '--abbrev-ref', 'HEAD').trim()).toBe('HEAD');
     };
 
-    test('a stopped rebase: a new page and a second save of it wait, and reach the remote once it is aborted', () => withPage(async (b, repo) => {
+    const waiting = async (b: CoalescingBrain, repo: Repo, times = 1) => {
+      for (let i = 0; i < times; i++) await attempt(b);
+      expect(await errors(b)).toEqual(['git_detached_head']);
+      expect(onRemote(repo, 2)).toBeNull();
+    };
+    const back: Record<string, (repo: Repo) => void> = {
+      '--abort': repo => git(repo.root, 'rebase', '--abort'),
+      '--skip': repo => git(repo.root, 'rebase', '--skip'),
+      '--continue': repo => { git(repo.root, 'add', 'README.md'); git(repo.root, '-c', 'core.editor=true', 'rebase', '--continue'); },
+    };
+
+    for (const [way, leave] of Object.entries(back)) test(`git rebase ${way}: an edit saved twice, a new page, a deletion and a later hand edit`, () => withPage(async (b, repo) => {
+      await save(b, 3, ' Third.');
+      await attempt(b);
+      await sync(b);
       stoppedRebase(repo);
-      const head = git(repo.root, 'rev-parse', 'HEAD');
+      await save(b, 1, ' Edited.');
+      await waiting(b, repo, 7);
+      await save(b, 1, ' Edited twice.');
       await save(b, 2, ' Second.');
-      for (let i = 0; i < 7; i++) await attempt(b);
-      await save(b, 2, ' Third.');
+      const removed = await revision(b, 3);
+      await pauseGitEffects(b.engine, () => submitPageMutation(b.ctx('default'), { operation: 'delete_page', params: { slug: pageSlug(3), request_id: randomUUID(), expected_revision: removed!.revision } }));
+      await waiting(b, repo);
+      await expect(sync(b)).rejects.toMatchObject({ code: 'git_detached_head' });
+      const saved = [1, 2].map(i => readFileSync(file(repo, i), 'utf8'));
+      leave(repo);
       await attempt(b);
-      expect([await errors(b), git(repo.root, 'rev-parse', 'HEAD')]).toEqual([['git_detached_head'], head]);
-      git(repo.root, 'rebase', '--abort');
-      expect(readFileSync(file(repo, 2), 'utf8')).toContain('Third.');
-      await attempt(b);
-      expect(await gitStates(b.engine)).toEqual({ committed: 3 });
-      expect(onRemote(repo, 2)).toContain('Third.');
+      expect(await gitStates(b.engine)).toEqual({ committed: 6 });
+      expect([readFileSync(file(repo, 1), 'utf8'), readFileSync(file(repo, 2), 'utf8'), existsSync(file(repo, 3))]).toEqual([...saved, false]);
+      expect([onRemote(repo, 1)?.includes('Edited twice.'), onRemote(repo, 2)?.includes('Second.'), onRemote(repo, 3)]).toEqual([true, true, null]);
+      expect(git(repo.root, 'status', '--porcelain')).toBe('');
+      writeFileSync(file(repo, 1), `${readFileSync(file(repo, 1), 'utf8')}\nCall Anna.\n`);
+      git(repo.root, 'commit', '-qam', 'by hand');
+      await sync(b);
+      expect(await inBrain(b, 1)).toMatch(/Edited twice\.[^]*Call Anna\./);
+      expect([(await inBrain(b, 2)).includes('Second.'), await inBrain(b, 3)]).toEqual([true, '']);
     }), 120_000);
 
     test('an old commit checked out: the page waits, and reaches the remote after the switch back', () => withPage(async (b, repo) => {
       git(repo.root, 'checkout', '-q', 'HEAD~1');
       await save(b, 2, ' Second.');
-      await attempt(b);
-      expect(await errors(b)).toEqual(['git_detached_head']);
+      await waiting(b, repo);
       git(repo.root, 'switch', '-q', 'main');
       await attempt(b);
       expect([existsSync(file(repo, 2)), onRemote(repo, 2)?.includes('Second.')]).toEqual([true, true]);
     }), 120_000);
 
-    test('an edit during a stopped rebase: the brain keeps it, also over an abort and a sync on either side', () => withPage(async (b, repo) => {
+    test('a fact forgotten during a stopped rebase stays out of the file and off the remote after an abort', () => withPage(async (b, repo) => {
+      const call = async (name: string, params: Record<string, unknown>) => JSON.parse((await dispatchToolCall(b.engine, name, params, b.ctx('default') as never)).content[0]!.text);
+      const fact = await pauseGitEffects(b.engine, () => call('remember', { fact: 'The gate code is 4711.', entity: pageSlug(1), provenance: 'fixture', visibility: 'world' }));
+      await attempt(b);
+      expect(onRemote(repo, 1)).toContain('4711');
+      await sync(b);
+      stoppedRebase(repo);
+      const live = onRemote(repo, 1)!;
+      await pauseGitEffects(b.engine, () => call('forget', { id: fact.fact_id ?? fact.id }));
+      for (let i = 0; i < 4; i++) await attempt(b);
+      expect(readFileSync(file(repo, 1), 'utf8')).not.toBe(live);
+      const struck = readFileSync(file(repo, 1), 'utf8');
+      expect(await errors(b)).toEqual(['git_detached_head']);
+      git(repo.root, 'rebase', '--abort');
+      expect(readFileSync(file(repo, 1), 'utf8')).toBe(live);
+      for (let i = 0; i < 4; i++) await attempt(b);
+      expect([readFileSync(file(repo, 1), 'utf8'), onRemote(repo, 1)]).toEqual([struck, struck]);
+      expect(await errors(b)).toEqual([]);
+    }), 120_000);
+
+    test('a sync right after an abort, before the backup ran, keeps the edit on both sides', () => withPage(async (b, repo) => {
       stoppedRebase(repo);
       await save(b, 1, ' Edited.');
+      await waiting(b, repo);
+      git(repo.root, 'rebase', '--abort');
+      await sync(b);
       await attempt(b);
+      await sync(b);
+      expect([(await inBrain(b, 1)).includes('Edited.'), readFileSync(file(repo, 1), 'utf8').includes('Edited.'), onRemote(repo, 1)?.includes('Edited.')]).toEqual([true, true, true]);
+    }), 120_000);
+
+    test('a sync during the rebase, before the backup was tried, stops too', () => withPage(async (b, repo) => {
+      stoppedRebase(repo);
+      await save(b, 1, ' Edited.');
       await expect(sync(b)).rejects.toMatchObject({ code: 'git_detached_head' });
+      await waiting(b, repo);
       git(repo.root, 'rebase', '--abort');
       await attempt(b);
-      await sync(b).catch(() => undefined);
-      expect(await inBrain(b, 1)).toContain('Edited.');
+      await sync(b);
+      expect([(await inBrain(b, 1)).includes('Edited.'), readFileSync(file(repo, 1), 'utf8').includes('Edited.'), onRemote(repo, 1)?.includes('Edited.')]).toEqual([true, true, true]);
+    }), 120_000);
+
+    test('doctor says that writes wait for a branch once they have waited for over 10 minutes', () => withPage(async (b, repo) => {
+      git(repo.root, 'checkout', '-q', '--detach');
+      await save(b, 2, ' Second.');
+      await waiting(b, repo);
+      expect((await checkParkedEffects(b.engine)).status).toBe('ok');
+      await effectSql(b.engine, "UPDATE persistence_requests SET created_at=created_at - interval '3 days'");
+      const said = await checkParkedEffects(b.engine, ['default']);
+      expect([said.status, said.message]).toEqual(['warn', expect.stringContaining(`1 saved page write(s) of default are not backed up to Git until somebody finishes or aborts the rebase or bisect in ${repo.root}, or runs git switch <branch> there`)]);
+      git(repo.root, 'switch', '-q', 'main');
+      await attempt(b);
+      expect((await checkParkedEffects(b.engine)).status).toBe('ok');
+    }), 120_000);
+
+    test('a file somebody changed by hand before the backup ran stays as it is', () => withPage(async (b, repo) => {
+      stoppedRebase(repo);
+      await save(b, 1, ' Edited.');
+      await waiting(b, repo);
+      git(repo.root, 'rebase', '--abort');
+      const mine = `${readFileSync(file(repo, 1), 'utf8')}\nMine.\n`;
+      writeFileSync(file(repo, 1), mine);
+      await attempt(b);
+      expect(readFileSync(file(repo, 1), 'utf8')).toBe(mine);
+      git(repo.root, 'commit', '-qam', 'by hand');
+      await attempt(b);
+      expect(readFileSync(file(repo, 1), 'utf8')).toBe(mine);
     }), 120_000);
 
     test('controls: without a waiting write a detached HEAD syncs; a branch without an upstream is committed and not pushed', () => withPage(async (b, repo) => {

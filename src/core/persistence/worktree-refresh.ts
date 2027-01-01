@@ -36,6 +36,7 @@ import { recordUpstreamObservation } from '../sync-upstream.ts';
 import { checkpointRetryCommand } from './checkpoint-validation.ts';
 import { persistenceHome, hostIdFor, existingHostIdFor } from './identity.ts';
 import { clearBranchLocks } from './effect-git.ts';
+import { retryIndexLockParks } from './effect-retry.ts';
 import { acquireNativeLock, tryAcquireNativeLock, type NativeLockHandle } from './native-lock.ts';
 import { getWorktreeBinding, managedPersistenceEnabled, WORKTREE_BINDING_SQL, type WorktreeBinding } from './ownership.ts';
 import { isPhysicalRootMetadata } from './physical-root-record.ts';
@@ -1041,10 +1042,13 @@ async function refreshOnce(engine: BrainEngine, sourceId: string, opts: RefreshO
       }
       notePhase(run, 'drain', performance.now() - deadline + waitDrainMs);
       await opts.hooks?.boundary?.('drained', row);
-      const merged = await timedPhase(run, 'merge', () => fenceAndMerge(engine, git, sourceId, plan, row, opts.hooks));
-      await opts.hooks?.boundary?.('syncing', merged);
-      const sync = await syncMembers(engine, git, merged, plan.root, syncBudgetMs, opts.hooks, run);
-      return { ...finished(await readRefresh(engine, row.id), sync, plan.preserved), ...(plan.published ? { published: plan.published } : {}) };
+      let unlocked = false;
+      try {
+        const merged = await timedPhase(run, 'merge', () => fenceAndMerge(engine, git, sourceId, plan, row, () => { unlocked = true; }, opts.hooks));
+        await opts.hooks?.boundary?.('syncing', merged);
+        const sync = await syncMembers(engine, git, merged, plan.root, syncBudgetMs, opts.hooks, run);
+        return { ...finished(await readRefresh(engine, row.id), sync, plan.preserved), ...(plan.published ? { published: plan.published } : {}) };
+      } finally { if (unlocked) await retryIndexLockParks(engine, row.worktree_id); }
     } finally { await refreshLock.release(); }
   }).catch(error => { throw notePublished(error, published); });
 }
@@ -1100,7 +1104,7 @@ async function lockTimeoutRefusal(engine: BrainEngine, sourceId: string, refresh
 class FenceLockTimeout extends Error {}
 
 /** Steps 3-5 under the worktree native lock: recheck drained, fence, verify HEAD, ff-only merge, bookkeeping. */
-async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, plan: Plan, row: WorktreeRefreshRow, hooks?: RefreshHooks): Promise<WorktreeRefreshRow> {
+async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, plan: Plan, row: WorktreeRefreshRow, unlocked: () => void, hooks?: RefreshHooks): Promise<WorktreeRefreshRow> {
   let fenced: WorktreeRefreshRow;
   try {
     fenced = await withTopologyLocks(engine, sourceId, async (bindings, writerLocks) => {
@@ -1137,11 +1141,11 @@ async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, pl
         const dirt = await dirtyOverlap(git, plan.root, row.old_head, row.target_head);
         if (dirt.overlap.length) await abort(engine, current, ['fenced'], dirtyRefusal(sourceId, dirt.overlap));
         // #14114: the merge writes the files first and moves the branch last, so a branch lock is met before it.
-        await clearBranchLocks(plan.root, writerLocks.get(row.worktree_id)!).catch(error => {
+        if (await clearBranchLocks(plan.root, writerLocks.get(row.worktree_id)!).catch(error => {
           if (!(error instanceof OperationError)) throw error;
           return abort(engine, current, ['fenced'], opError(error.code === 'git_index_locked' ? 'git_index_locked' : 'git_index_stale', `${error.message} Nothing moved.`, error.detail ? `If no git command is running in that checkout, remove ${error.detail}, then retry gbrain sources refresh ${sourceId}.`
             : `Retry gbrain sources refresh ${sourceId} once the other git exits.`, { detail: error.detail, fix: error.fix, retryable: error.code === 'git_index_locked' }));
-        });
+        })) unlocked();
         // GST-1623: the merge runs only when this marked the row; a row recovery moved off `fenced` meanwhile is not merged over.
         const marked = await engine.transaction(async tx => {
           await tx.executeRaw("SELECT set_config('synchronous_commit','on',true)");
