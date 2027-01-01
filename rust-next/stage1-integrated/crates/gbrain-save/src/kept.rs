@@ -4,11 +4,11 @@
 
 use crate::commands::notice;
 use crate::facts::{as_the_store, end_of_line, timeline};
+use crate::left_out::left_out;
 use crate::page::{body, mark};
 use crate::{Result, refuse};
 use gbrain_pages::tables::{self, FACTS, Kind, LINKS, TAKES, Table};
-use gbrain_pages::entries;
-use gbrain_pages::text::{halves, is_dated, lines, timeline_heading, trim, without_code};
+use gbrain_pages::text::{lines, trim, without_code};
 use serde_json::Value;
 use std::ops::Range;
 
@@ -114,116 +114,34 @@ fn with_table(old: &str, new: &str, kind: &Kind, name: &str) -> Result<Option<St
     }
 }
 
-/// The sections of a page's timeline: with a mark everything from there on, otherwise what its headings name.
-fn dated(file: &str, plain: &str) -> Vec<Range<usize>> {
-    let from = body(file);
-    let all: Vec<(usize, &str)> = lines(plain).map(|(at, line)| (from + at, trim(line))).filter(|l| !l.1.is_empty()).collect();
-    let marked = timeline(file);
-    let is_marked = marked < file.len();
-    let begin = if is_marked { marked } else { from };
-    let mut starts: Vec<(usize, &str)> = Vec::new();
-    for (n, (at, line)) in all.iter().enumerate().filter(|(_, l)| l.0 >= begin) {
-        // The heading right below the mark belongs to it.
-        let is_its = is_marked && n > 0 && all[n - 1].0 == marked && timeline_heading(line).is_some();
-        if *at == begin || is_heading(line) && !is_its {
-            starts.push((*at, line));
-        }
-    }
-    let ends = starts.iter().skip(1).map(|s| s.0).chain([file.len()]);
-    let mut parts: Vec<Range<usize>> = starts.iter().zip(ends).map(|(s, end)| s.0..end).collect();
-    let says = |at: &Range<usize>| file[at.clone()].lines().skip(1).any(|l| !trim(l).is_empty() && timeline_heading(l).is_none());
-    if is_marked {
-        let is_first_empty = !says(&parts[0]);
-        parts.drain(..usize::from(is_first_empty));
-        return parts;
-    }
-    parts.retain(|at| {
-        let text = &plain[at.start - from..at.end - from];
-        let line = trim(text.lines().next().unwrap_or_default());
-        // Somebody's history is one if GBrain reads entries in it, or if it's nothing but dated lines.
-        let has_days = || !entries(text).is_empty() || !halves(&format!("x\n\n{text}")).1.is_empty();
-        let is_called_so = || timeline_heading(line) == Some("") && line.to_lowercase().ends_with("timeline");
-        timeline_heading(line).is_some() && (is_called_so() && says(at) || has_days())
-    });
-    parts
-}
-fn is_heading(line: &str) -> bool {
-    line.starts_with("## ") || line.starts_with("# ")
-}
-/// What its dated lines say, one by one. `plain` is the same text without its code, where no line is an entry.
-fn days(text: &str, plain: &str) -> Vec<String> {
-    let one = |line: &str| {
-        let read = entries(line).pop().map(|e| format!("{} {} {}", e.date, e.source, e.summary));
-        read.or_else(|| is_dated(line).then(|| trim(line).to_owned()))
-    };
-    let all = text.lines().zip(plain.lines());
-    all.filter_map(|(line, plain)| one(plain).map(|day| one(line).unwrap_or(day))).collect()
-}
-
-/// The new text with the sections of the old one's timeline that it leaves out. With a timeline of its own, also an empty one, it counts as it is.
-/// Otherwise it has a section if it has its heading or one of its dated lines, as often as the old one.
-pub fn with_timeline_of(old: &str, new: &str) -> Result<Option<String>> {
-    let plain = |text: &str| without_code(&text[body(text)..], true).into_owned();
-    let (was, now) = (plain(old), plain(new));
-    let name = |line: &str| line.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join(" ");
-    let is_mark = |line: &str| matches!(&*name(line), "<!-- timeline -->" | "<!--timeline-->" | "--- timeline ---" | "## timeline");
-    if now.lines().any(is_mark) {
+/// The new text with the parts of the old one's timeline that it leaves out, see `left_out`. `named`: the heading of a section that he changes by name.
+pub fn with_timeline_of(old: &str, new: &str, named: Option<&str>) -> Result<Option<String>> {
+    let (parts, is_first) = left_out(&old[body(old)..], &new[body(new)..], named);
+    if parts.is_empty() {
         return Ok(None);
     }
-    let keys = |text: &str, plain: &str| -> Vec<String> {
-        let headings = plain.lines().map(trim).filter(|l| is_heading(l)).map(name);
-        headings.chain(days(text, plain)).collect()
-    };
-    let from = body(old);
-    let (had, has) = (keys(&old[from..], &was), keys(&new[body(new)..], &now));
-    let count = |all: &[String], key: &String| all.iter().filter(|k| *k == key).count();
-    let is_sent = |at: &Range<usize>| {
-        let part = keys(&old[at.clone()], &was[at.start - from..at.end - from]);
-        part.iter().any(|key| count(&has, key) >= count(&had, key))
-    };
-    let parts: Vec<Range<usize>> = dated(old, &was).into_iter().filter(|at| !is_sent(at)).collect();
-    let Some(first) = parts.first() else {
-        return Ok(None);
-    };
-    let kept: Vec<&str> = parts.iter().map(|at| old[at.clone()].trim_end()).collect();
-    let mut kept = kept.join("\n\n").replace("\r\n", "\n") + "\n";
     let no_place = || refuse(
         "timeline_rows_would_be_removed",
-        "The new text has no timeline, and there is no place below it for the dated entries that the page has. Nothing was saved, because the page would lose them.",
-        "Send the page with its timeline as get_page gave it. A heading \"## Timeline\" with nothing below it takes the entries away.",
+        "The new text leaves out parts of the page's timeline, and there is no place below it for them. Nothing was saved, because the page would lose them.",
+        "Send the page with its timeline as get_page gave it. A heading \"## Timeline\" with nothing below it takes all of it away.",
     );
-    // A table among the entries is kept by itself. One that can't be read would spoil the new one.
-    for (kind, name) in [(&FACTS, "facts"), (&TAKES, "takes"), (&LINKS, "links")] {
-        let Ok(tables) = read(&kept, kind) else {
-            if new.contains(&kind.begin()) {
-                return no_place();
-            }
-            continue;
-        };
-        for table in tables.iter().rev() {
-            let above = kept[..table.all.start].trim_end();
-            let line = above.rfind('\n').map_or(0, |at| at + 1);
-            let is_its = trim(&above[line..]).eq_ignore_ascii_case(&format!("## {name}"));
-            let start = if is_its { line } else { table.all.start };
-            kept.replace_range(start..table.all.end, "");
-        }
+    let kept = parts.join("\n\n").replace("\r\n", "\n");
+    // A table that can't be read would spoil the new one.
+    if [&FACTS, &TAKES, &LINKS].iter().any(|kind| read(&kept, kind).is_err() && new.contains(&kind.begin())) {
+        return no_place();
     }
-    if lines(&kept).all(|(_, l)| trim(l).is_empty() || timeline_heading(l).is_some() || is_mark(l)) {
-        return Ok(None);
-    }
-    let had = days(&kept, &without_code(&kept, true));
     let nl = end_of_line(new);
-    let marker = if first.start == timeline(old) { "" } else { "<!-- timeline -->\n\n" };
-    let kept = format!("{marker}{}\n", kept.trim_end()).replace('\n', nl);
-    let above = format!("{}{nl}{nl}", new.trim_end());
-    let file = format!("{above}{kept}");
-    let now = days(&file[body(&file)..], &plain(&file));
-    if timeline(&file) > above.len() || body(&file) != body(new) || mark(&file) != mark(new) || had.iter().any(|e| !now.contains(e)) {
+    let line = if is_first { trim(old[timeline(old)..].lines().next().unwrap_or_default()) } else { "" };
+    let line = if line.is_empty() { "<!-- timeline -->" } else { line };
+    let kept = kept.replace('\n', nl);
+    let file = format!("{}{nl}{nl}{line}{nl}{nl}{kept}{nl}", new.trim_end());
+    // Saved again without it, the page has to keep the same.
+    let again = left_out(&file[body(&file)..], &new[body(new)..], named).0;
+    if again.iter().map(|part| part.replace("\r\n", "\n")).ne(parts.iter().map(|part| part.replace("\r\n", "\n"))) || body(&file) != body(new) || mark(&file) != mark(new) {
         return no_place();
     }
     Ok(Some(file))
 }
-
 /// The place after the empty lines there.
 fn past_empty(text: &str, at: usize) -> usize {
     let empty = lines(&text[at..]).take_while(|l| trim(l.1).is_empty());
@@ -345,7 +263,7 @@ mod tests {
     #[test]
     fn a_timeline_that_was_left_out_stays() {
         let (f, t) = (facts(ROW), takes(TAKE));
-        let with = |old: &str, new: &str| with_timeline_of(old, new).unwrap().unwrap_or_default();
+        let with = |old: &str, new: &str| with_timeline_of(old, new, None).unwrap().unwrap_or_default();
         let marked = format!("<!-- timeline -->\n\n{DAYS}");
         let named = format!("<!-- timeline -->\n\n## Timeline\n\n{DAYS}");
         for (old, kept) in [
@@ -369,7 +287,7 @@ mod tests {
             ] {
                 let all = with(&old, new);
                 assert_eq!(all, format!("{}\n\n{kept}", new.trim_end()), "{old}\n---\n{new}");
-                assert_eq!(with_timeline_of(&old, &all).unwrap(), None);
+                assert_eq!(with_timeline_of(&old, &all, None).unwrap(), None);
             }
             let all = with(&old.replace('\n', "\r\n"), "y\r\n");
             assert_eq!(all, format!("y\n\n{kept}").replace('\n', "\r\n"));
@@ -402,9 +320,9 @@ mod tests {
                 (format!("x\n\n{named}"), &named),
                 (format!("x\n\n{bare}"), &bare),
             ] {
-                let all = with_timeline_of(&old, "y\n").unwrap();
+                let all = with_timeline_of(&old, "y\n", None).unwrap();
                 assert_eq!(all, Some(format!("y\n\n{kept}")), "{old}");
-                assert_eq!(with_timeline_of(&old, "y\n\n## Timeline\n").unwrap(), None);
+                assert_eq!(with_timeline_of(&old, "y\n\n## Timeline\n", None).unwrap(), None);
             }
         }
     }
@@ -413,10 +331,10 @@ mod tests {
     fn each_section_of_the_timeline_stays_unless_the_new_text_has_it() {
         let keeps = |old: &str, new: &str, kept: &str| {
             let after = (!kept.is_empty()).then(|| format!("{}\n\n{kept}", new.trim_end()));
-            assert_eq!(with_timeline_of(old, new).unwrap(), after, "{old}\n---\n{new}");
+            assert_eq!(with_timeline_of(old, new, None).unwrap(), after, "{old}\n---\n{new}");
             // And again with nothing of it.
             if let Some(after) = after {
-                assert_eq!(with_timeline_of(&after, new).unwrap(), Some(after));
+                assert_eq!(with_timeline_of(&after, new, None).unwrap(), Some(after));
             }
         };
         let named = format!("<!-- timeline -->\n\n## Timeline\n\n{DAYS}");
@@ -437,11 +355,13 @@ mod tests {
         let old = format!("x\n\n{moved}\n{named}\n{moved}");
         keeps(&old, &format!("y\n\n{address}"), &format!("{named}\n{moved}"));
         // With only headings.
-        for day in ["- 2019: Moved to Milan", "- **2019-05-01** | desk — Moved to Milan"] {
+        for (day, is_entry) in [("- 2019: Moved to Milan", false), ("- **2019-05-01** | desk — Moved to Milan", true)] {
             let history = format!("## History\n\nBorn in Genoa.\n\n{day}\n");
             let old = format!("x\n\n{history}\n## Timeline\n\n{DAYS}");
             keeps(&old, &format!("y\n\n{history}"), &named);
-            keeps(&old, "y\n\n## History\n\nBorn in Genoa.\n", &named);
+            // An entry that GBrain stores doesn't go with its heading still there.
+            let both = format!("<!-- timeline -->\n\n{history}\n## Timeline\n\n{DAYS}");
+            keeps(&old, "y\n\n## History\n\nBorn in Genoa.\n", if is_entry { &both } else { &named });
         }
         keeps(&format!("x\n\n## Timeline\n\n{DAYS}\n# Other\n\nz\n"), "y\n\n# Other\n\nz\n", &named);
         keeps("x\n\n## History\n\nBorn in Genoa.\n\n- 2019: Moved to Milan\n", "y\n", "");
@@ -458,14 +378,14 @@ mod tests {
         for days in ["- **2026-02-01** | desk — Ran `bun test` on the lease\n", "- **2026-02-01** | desk — Ran it\n\n```\n- 2026-01-01: in the log\n```\n", "```\n- 2026-01-01: in the log\n```\n"] {
             let named = format!("<!-- timeline -->\n\n## Timeline\n\n{days}");
             for old in [format!("x\n\n{named}"), format!("x\n\n## Timeline\n\n{days}")] {
-                assert_eq!(with_timeline_of(&old, "y\n").unwrap(), Some(format!("y\n\n{named}")));
+                assert_eq!(with_timeline_of(&old, "y\n", None).unwrap(), Some(format!("y\n\n{named}")));
             }
         }
         // Another one on the same day, and the same one.
         let old = "x\n\n<!-- timeline -->\n\n- **2026-02-01** | ci — `v1.0`\n- **2026-01-01** | desk — Signed\n";
         let latest = |v: &str| format!("y\n\n## Latest\n\n- **2026-02-01** | ci — `{v}`\n");
-        assert_eq!(with_timeline_of(old, &latest("v1.1")).unwrap(), Some(format!("{}\n{}", latest("v1.1"), &old[3..])));
-        assert_eq!(with_timeline_of(old, &latest("v1.0")).unwrap(), None);
+        assert_eq!(with_timeline_of(old, &latest("v1.1"), None).unwrap(), Some(format!("{}\n{}", latest("v1.1"), &old[3..])));
+        assert_eq!(with_timeline_of(old, &latest("v1.0"), None).unwrap(), Some(format!("{}\n{}", latest("v1.0"), &old[3..])));
     }
 
     #[test]
@@ -475,8 +395,8 @@ mod tests {
         assert_ne!(broken, f);
         let old = format!("x\n\n<!-- timeline -->\n\n{DAYS}\n{broken}\n");
         let new = format!("y\n\n## Facts\n\n{f}\n");
-        assert_eq!(with_timeline_of(&old, &new).unwrap_err().code, "timeline_rows_would_be_removed");
-        assert_eq!(with_timeline_of(&old, &format!("{new}\n## Timeline\n\n{DAYS}")).unwrap(), None);
+        assert_eq!(with_timeline_of(&old, &new, None).unwrap_err().code, "timeline_rows_would_be_removed");
+        assert_eq!(with_timeline_of(&old, &format!("{new}\n## Timeline\n\n{DAYS}"), None).unwrap(), None);
     }
 
     #[test]
@@ -485,15 +405,17 @@ mod tests {
             ("## Timeline", "y\n\n## Timeline\n"),
             ("## Timeline", "y\n\n<!-- timeline -->\n"),
             ("## Timeline", "y\n\n## Timeline\n\n- **2026-01-01** | desk — New\n"),
-            ("## Timeline", "y\n\n## Log\n\n- **2025-01-10** | desk — Met\n"),
             ("## History", "y\n\n## History\n"),
             ("## History", "y\n\n## Timeline\n"),
         ] {
             let old = format!("x\n\n<!-- timeline -->\n\n{heading}\n\n{DAYS}");
-            assert_eq!(with_timeline_of(&old, new).unwrap(), None, "{new}");
+            assert_eq!(with_timeline_of(&old, new, None).unwrap(), None, "{new}");
         }
+        // One of its entries in another section is a copy.
+        let (named, log) = (format!("<!-- timeline -->\n\n## Timeline\n\n{DAYS}"), "y\n\n## Log\n\n- **2025-01-10** | desk — Met\n");
+        assert_eq!(with_timeline_of(&format!("x\n\n{named}"), log, None).unwrap(), Some(format!("{log}\n{named}")));
         for old in ["x\n", "x\n\n<!-- timeline -->\n", "x\n\n## History\n\nFounded in 2001.\n"] {
-            assert_eq!(with_timeline_of(old, "y\n").unwrap(), None, "{old}");
+            assert_eq!(with_timeline_of(old, "y\n", None).unwrap(), None, "{old}");
         }
     }
 

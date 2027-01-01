@@ -256,6 +256,18 @@ describe('a webhook capture keeps a page\'s stored readers (GST-2112)', () => {
     expect((await stored(SHARED))?.compiled_truth).toContain('Updated by bob, readers kept.');
   });
 
+  test('a body without the page\'s Timeline keeps it, capture after capture; one with an empty Timeline takes it away', async () => {
+    const entry = '- **2026-08-01** | meeting — Signed the contract', slug = 'notes/with-timeline';
+    await importFromContent(engine, slug, page('With Timeline', '', `Original body.\n\n<!-- timeline -->\n\n## Timeline\n\nSo far.\n\n${entry}`), { sourceId: SRC, noEmbed: true } as never);
+    for (const text of ['Second body.', 'Third body.']) {
+      await makeIngestCaptureHandler(engine)(bobJob(slug, page('With Timeline', '', text)));
+      expect((await stored(slug))?.compiled_truth).toContain(text);
+      expect((await stored(slug))?.timeline.replace(/<!-- gbrain:materialized v1 [0-9a-f]{12} -->\n/, '')).toBe(`## Timeline\n\nSo far.\n\n${entry}`);
+    }
+    await makeIngestCaptureHandler(engine)(bobJob(slug, page('With Timeline', '', 'Last body.\n\n## Timeline')));
+    expect(JSON.stringify(await stored(slug))).not.toContain('Signed the contract');
+  });
+
   test('a page without readers still imports a body without readers', async () => {
     const res = await ingest(OPEN, page('Team open', '', 'Updated by bob.'));
     expect(res.status).toBe(202);
@@ -284,6 +296,18 @@ for (const backend of testBackends()) {
       await expect(makeIngestCaptureHandler(engine)(job(page('Shared plan', READERS, 'Managed update, readers kept.')))).rejects.toMatchObject({ code: 'permission_denied' });
       expect(await readers0()).toEqual(['alice-example', 'bob-example']);
       expect((await stored0())?.compiled_truth).toContain('Original body.');
+    }, { databaseUrl }), 120_000);
+
+    test('a body without the page\'s Timeline keeps it', () => managedBrain(async ({ engine, ctx }) => {
+      const entry = '- **2026-08-01** | meeting — Signed the contract', slug = 'notes/with-timeline';
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug, content: page('With Timeline', '', `Original body.\n\n<!-- timeline -->\n\n## Timeline\n\nSo far.\n\n${entry}`) } });
+      for (const text of ['Second body.', 'Third body.']) {
+        const event = { ...webhookEvent(page('With Timeline', '', text)), source_kind: 'file', untrusted_payload: false } as IngestionEvent;
+        await makeIngestCaptureHandler(engine)(jobCtx({ event, slug, sourceId: 'default' }));
+        const saved = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page;
+        expect(saved.compiled_truth).toContain(text);
+        expect(saved.timeline.replace(/<!-- gbrain:materialized v1 [0-9a-f]{12} -->\n/, '')).toBe(`## Timeline\n\nSo far.\n\n${entry}`);
+      }
     }, { databaseUrl }), 120_000);
 
     test('on a granted source the job refuses a body that drops readable_by, also when readers land before the write\'s snapshot; readers and text kept', () => managedBrain(async ({ engine, ctx }) => {

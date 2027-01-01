@@ -751,6 +751,10 @@ fn dated(line: &str) -> Option<(String, &str, bool)> {
     };
     (like_a_day(&day) && !trim(rest).is_empty()).then(|| (day, trim(rest), false))
 }
+/// A line that is an entry for sure: see `dated`.
+pub fn is_entry(line: &str) -> bool {
+    dated(line).is_some()
+}
 /// What GBrain wrote above an entry that it had only in its database.
 pub fn is_own_note(line: &str) -> bool {
     trim(line).starts_with("<!-- gbrain:materialized v1 ")
@@ -813,7 +817,7 @@ pub fn entries(text: &str) -> Vec<TimelineEntry> {
     out
 }
 /// The dash between who said it and what happened, and how long it is. One in a link is none.
-fn between(text: &str) -> Option<(usize, usize)> {
+pub fn between(text: &str) -> Option<(usize, usize)> {
     let (mut deep, mut before) = (0_usize, None);
     for (at, c) in text.char_indices() {
         let after = text[at + c.len_utf8()..].chars().next();

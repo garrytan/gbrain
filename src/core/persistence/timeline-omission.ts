@@ -90,7 +90,7 @@ function timelineOmissionRefusalCopy(
     suggestion: op === 'capture'
       ? 'Read the page with get_page include_content:true, keep its Timeline section in your content and resubmit with a new request_id. Only after explicit user confirmation to remove every dated entry, resubmit the same content via put_page with drop_timeline: true; to remove only some, send the section without those bullets.'
       : 'Read the page with get_page include_content:true, keep its Timeline section in your content and resubmit with a new request_id. Only after explicit user confirmation to remove every dated entry, resubmit the same content with drop_timeline: true; to remove only some, send the section without those bullets.',
-    why: `${op} content replaces the whole page, and a body without a Timeline section would delete dated entries other writers added (add_timeline_entry, imports); a remote write must say so explicitly. A section in ordinary words, a heading inside a code example, a section from the page's own text and a new History section beside the Timeline are not that Timeline section.`,
+    why: `${op} content replaces the whole page, and a body without a Timeline section would delete dated entries other writers added (add_timeline_entry, imports), or text that stands between them; a remote write must say so explicitly. A section in ordinary words, a heading inside a code example, a copy of one entry, a section from the page's own text and a new History section beside the Timeline are not that Timeline section.`,
     docs: DOCS,
     fix: {
       mcp: { tool: 'get_page', arguments: { slug, source_id: sourceId, include_content: true } },

@@ -27,6 +27,7 @@ import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import type { PageSnapshot } from '../src/core/page-state/types.ts';
+import examples from './fixtures/timeline-kept/examples.json';
 
 const backends = testBackends();
 const engines: BrainEngine[] = [];
@@ -417,6 +418,25 @@ describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
       });
     }, 60_000);
 
+  test('every example of what a save leaves out is refused for a remote caller and kept by a local one, save after save', () => onPage(`${head}Widgets.${TIMELINE}`, async page => {
+    const { engine, sourceId } = page.local as { engine: BrainEngine; sourceId: string };
+    const text = async () => { const { compiled_truth, timeline } = (await engine.readPageSnapshot(slug, { sourceId }))!.page; return `${compiled_truth}\n\n${timeline}`; };
+    const says = (part: string) => part.split('\n').filter(line => line.trim());
+    for (const example of examples.filter(each => each.left.length)) {
+      const revision = (await engine.readPageSnapshot(slug, { sourceId }))!.revision;
+      expect(await page.put(page.local, `${head}Empty.\n\n## Timeline\n\n## History\n`, { force: undefined, expected_revision: revision })).toBe('saved');
+      expect(await page.put(page.local, head + example.page)).toBe('saved');
+      const stored = await text();
+      expect([example.name, await page.put(page.remote, head + example.sent)]).toEqual([example.name, 'timeline_rows_would_be_removed']);
+      expect(await text()).toBe(stored);
+      for (let i = 0; i < 2; i++) {
+        expect([example.name, await page.put(page.local, head + example.sent)]).toEqual([example.name, 'saved']);
+        const saved = (await text()).split('\n');
+        for (const line of example.left.flatMap(says)) expect([example.name, line, saved.filter(each => each === line).length]).toEqual([example.name, line, `${example.sent}\n${example.left.join('\n')}`.split('\n').filter(each => each === line).length]);
+      }
+    }
+  }), 240_000);
+
   test('an example in a code block that was cut off is no Timeline', () => onPage(`${head}Widgets.${TIMELINE}`, async page => {
     expect(await page.put(page.remote, `${head}Better widgets.\n\n\`\`\`markdown\n---\n\n## Timeline\n\n- **2020-01-01** | example — An example\n`)).toBe('timeline_rows_would_be_removed');
     expect(await page.rows()).toEqual(ALL);
@@ -474,7 +494,9 @@ describe('which section of a rewrite is the Timeline', () => {
       stored('Text.\n\n## History of the company\n\nStarted small.', '## History\n\n- **2026-08-01** | notes — Launch review'), 'present'],
     ['an entry that also stood in the text', 'Text.\n\n## Timeline\n\n- **2026-08-01** | notes — Launch review', stored('Text.\n\n- **2026-08-01** | notes — Launch review'), 'present'],
     ['a new Timeline of plans', 'Text.\n\n## Timeline\n\nWe plan to launch next spring. [Source: notes, 2026-08-01]', stored('Text.'), 'omitted'],
-    ['entries under the heading that holds a bullet GBrain wrote', 'Text.\n\n## Timeline\n\n- **2026-07-09** | notes — Call held',
+    ['entries under the heading that holds a bullet GBrain wrote, and none of those below the mark', 'Text.\n\n## Timeline\n\n- **2026-07-09** | notes — Call held',
+      stored(`Text.\n\n## Timeline\n\n${renderMaterializedBullet({ date: '2026-07-01', source: 'notes', summary: 'Budget talk' }, slug)}\n- **2026-07-09** | notes — Call held`), 'omitted'],
+    ['those entries in one list with the ones below the mark, one left out', `Text.\n\n## Timeline\n\n- **2026-07-09** | notes — Call held\n${ENTRIES}`,
       stored(`Text.\n\n## Timeline\n\n${renderMaterializedBullet({ date: '2026-07-01', source: 'notes', summary: 'Budget talk' }, slug)}\n- **2026-07-09** | notes — Call held`), 'present'],
     ['a Timeline of plain dated bullets', 'Text.\n\n## Timeline\n\n- 2026-08-05: Call held\n', null, 'present'],
     ['plain dated bullets under a marker', 'Text.\n\n<!-- timeline -->\n\n- 2026-08-05: Call held\n', null, 'present'],

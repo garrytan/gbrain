@@ -233,7 +233,7 @@
   },
   {
     "name": "a table of GBrain below the mark stays out of it",
-    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n<!--- gbrain:takes:begin -->\n| # | claim |\n|---|---|\n| 1 | It rains |\n<!--- gbrain:takes:end -->\n",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since |\n|--|--|--|--|--|--|\n| 1 | It rains | take | world | 0.5 | 2026-01-01 |\n<!--- gbrain:takes:end -->\n",
     "sent": "# A\n\nNew text.\n",
     "left": [
       "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
@@ -264,5 +264,36 @@
     "page": "# A\n\n---\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n\n## Visits\n\nTwice, in spring.\n",
     "sent": "# A\n\n---\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n",
     "left": []
+  },
+  {
+    "name": "a second mark further down",
+    "page": "# A\n\n<!-- timeline -->\n\nNothing has a date yet.\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\nNew text.\n",
+    "left": [
+      "Nothing has a date yet.",
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "entries GBrain wrote into the text came back, the one below the mark not",
+    "page": "# A\n\n## Timeline\n\n<!-- gbrain:materialized v1 0123456789ab -->\n- **2026-08-01** | meeting — Signed the contract\n\n<!-- timeline -->\n\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n## Timeline\n\n<!-- gbrain:materialized v1 0123456789ab -->\n- **2026-08-01** | meeting — Signed the contract\n",
+    "left": [
+      "- **2026-08-05** | call — Chose a vendor"
+    ]
+  },
+  {
+    "name": "entries from the text and from below the mark came as one list, with one less",
+    "page": "# A\n\n## Timeline\n\n<!-- gbrain:materialized v1 0123456789ab -->\n- **2026-08-01** | meeting — Signed the contract\n\n<!-- timeline -->\n\n- **2026-08-05** | call — Chose a vendor\n- **2019-03-04** | archive — Opened the first office\n",
+    "sent": "# A\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "left": []
+  },
+  {
+    "name": "a rule above the Timeline of the text, and another one below the mark",
+    "page": "# A\n\n***\n\n## Timeline\n\nNothing has a date yet.\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n---\n\n## Timeline\n\nNothing has a date yet.\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
   }
 ]
