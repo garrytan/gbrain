@@ -205,10 +205,11 @@ for (const backend of testBackends()) {
     }
 
 
+    /** `importing`: `syncing` with its merge recorded, so saves go through while the import runs. */
     const refreshStarts = async (sourceId: string, state = 'syncing') => {
-      const [r] = await engine.executeRaw<{ id: string }>(`INSERT INTO persistence_worktree_refreshes (worktree_id,source_ids,principal_id,owner_epoch,topology_generation,state,old_head,target_head,upstream_ref)
-        SELECT b.worktree_id, ARRAY[$1::text], gen_random_uuid(), w.owner_epoch, b.topology_generation, $2, repeat('a',40), repeat('b',40), 'origin/main'
-          FROM persistence_source_bindings b JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE b.source_id=$1 RETURNING id::text`, [sourceId, state]);
+      const [r] = await engine.executeRaw<{ id: string }>(`INSERT INTO persistence_worktree_refreshes (worktree_id,source_ids,principal_id,owner_epoch,topology_generation,state,old_head,target_head,upstream_ref,released_at)
+        SELECT b.worktree_id, ARRAY[$1::text], gen_random_uuid(), w.owner_epoch, b.topology_generation, $2, repeat('a',40), repeat('b',40), 'origin/main', CASE WHEN $3::boolean THEN now() END
+          FROM persistence_source_bindings b JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE b.source_id=$1 RETURNING id::text`, [sourceId, state === 'importing' ? 'syncing' : state, state === 'importing']);
       return r!.id;
     };
     const refreshEnds = (id: string) => engine.executeRaw("UPDATE persistence_worktree_refreshes SET state='completed',completed_at=now() WHERE id=$1::uuid", [id]);
@@ -243,7 +244,7 @@ for (const backend of testBackends()) {
     }
     const heldFor = (tries: number) => (r: { status: string; attempts_started: number }) => ended(r) || (r.attempts_started >= tries && r.status === 'delayed');
 
-    for (const state of ['draining', 'fenced', 'merged', 'syncing', 'recovery_required']) {
+    for (const state of ['draining', 'fenced', 'merged', 'syncing', 'importing', 'recovery_required']) {
       test(`a refresh in ${state} defers more than five times with no attempt and no paid call, then one extraction lands`, async () => {
         await withManagedFactsJob(`hold-${state.replace('_', '-')}`, async ({ sourceId, job }) => {
           const refresh = await refreshStarts(sourceId, state);
@@ -257,6 +258,20 @@ for (const backend of testBackends()) {
         });
       }, 60_000);
     }
+
+    test('a job whose fact goes to a page the running import has not reached waits for it: one call, never dead', async () => {
+      await withManagedFactsJob('import-behind', async ({ root, sourceId, job }) => {
+        const file = join(root, 'people/alice-example.md'), imported = readFileSync(file, 'utf8');
+        writeFileSync(file, '# What the merge brought in\n');
+        const refresh = await refreshStarts(sourceId, 'importing');
+        const held = await drive(job.id, heldFor(7));
+        expect([held.status, held.attempts_made, chatCalls]).toEqual(['delayed', 0, 0]);
+        writeFileSync(file, imported);
+        await refreshEnds(refresh);
+        const done = await drive(job.id, ended);
+        expect([done.status, done.attempts_made, chatCalls, await factCount(sourceId)]).toEqual(['completed', 0, 1, 1]);
+      });
+    }, 60_000);
 
     test('the wait before the next look is bounded and never a hot loop', async () => {
       await withManagedFactsJob('delay', async ({ sourceId, job }) => {
