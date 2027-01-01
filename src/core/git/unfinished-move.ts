@@ -21,6 +21,7 @@ import { GIT_ENV } from '../git-transport.ts';
 import { noLazyFetchEnv } from '../hardened-git.ts';
 import { opError } from '../ops/contract.ts';
 import { sha256 } from '../persistence/digest.ts';
+import { hashFile } from '../persistence/large-file.ts';
 import { replaceFile } from '../replace-file.ts';
 import { execFileSync } from '../spawn.ts';
 import { git } from './git-run.ts';
@@ -30,14 +31,16 @@ const NOTE = 'gbrain-unfinished-move.json';
 
 /** A move from commit `from` to `to`; `own`: incoming files that already differed from `from` when it started. */
 interface Move { from: string; to: string; own: string[] }
-/** `staged`: the index does not hold what HEAD does. `arriving`: the file's name in the incoming commit, when the disk takes it for the same file (`notes.md`, `Notes.md`). */
-interface Changed { path: string; added: boolean; removed: boolean; staged: boolean; missing: boolean; arriving?: string }
+/** `staged`: the index does not hold what HEAD does. `arriving`: the file's name in the incoming commit, when the disk takes it for the same file (`notes.md`, `Notes.md`). `blob`: what that commit holds there. `unnamed`: the file is here, but its name is not UTF-8, so gbrain can't open it. */
+interface Changed { path: string; added: boolean; removed: boolean; staged: boolean; missing: boolean; blob: string; unnamed: boolean; arriving?: string }
 /** A file gbrain may put back, and the stat of the copy it read (null: there was none). */
 interface Leftover extends Changed { read: Stat | null; sha: string | null; /** The person may have shortened it, or deleted it. */ unsure: boolean }
 type Stat = NonNullable<ReturnType<typeof statHere>>;
 
 const lines = (out: string) => out.split('\0').filter(Boolean);
-const head = (top: string) => git(top, ['rev-parse', 'HEAD']).stdout.trim();
+/** The commit that is checked out. In a clone of an empty repository that is none yet, and Git's empty tree stands for it. */
+const head = (top: string) => git(top, ['rev-parse', '--verify', '--quiet', 'HEAD']).stdout.trim() || nothing(top);
+const nothing = (top: string) => git(top, ['hash-object', '-t', 'tree', '--stdin']).stdout.trim();
 const topOf = (root: string) => git(root, ['rev-parse', '--show-toplevel']).stdout.replace(/\r?\n$/, '') || root;
 const statAt = (top: string, path: string) => { try { return lstatSync(join(top, path), { throwIfNoEntry: false, bigint: true }) ?? null; } catch { return null; } }; // silent-read-ok: a file stands where a folder of the path would be
 /** Whether a file or a link stands where one of `path`'s folders would be. Git never looks behind a link. */
@@ -56,18 +59,24 @@ const free = (top: string, path: string) => !inTheWay(top, path) && statAt(top, 
 
 /** The files that differ between two commits and whose copy here is not the one `from` holds. Null when Git can't say. */
 function changedHere(top: string, from: string, to: string): Changed[] | null {
-  const moved = git(top, ['diff-tree', '-r', '-z', '--name-status', '--no-renames', from, to]), now = git(top, ['status', '--porcelain', '-z', '--no-renames', '-uno']);
+  const moved = git(top, ['diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', from, to]);
+  // As long as the move itself may take: after a folder was copied, Git reads every file in it again.
+  const now = git(top, ['status', '--porcelain', '-z', '--no-renames', '-uno'], { timeoutMs: 300_000 });
   if (moved.code !== 0 || now.code !== 0) return null;
-  const diff = lines(moved.stdout);
+  const diff = lines(moved.stdout), what = (i: number) => diff[i]!.split(' ') as [string, string, string, string, string];
+  let untracked: Set<string> | undefined;
+  const isUnnamed = (path: string) => path.includes('\uFFFD') && statAt(top, path) === null;
+  const hides = (path: string) => (untracked ??= new Set(lines(git(top, ['ls-files', '-z', '--others']).stdout))).has(path);
   const state = new Map(lines(now.stdout).map(entry => [entry.slice(3), entry.slice(0, 2)]));
   const gone = new Map<string, string>(), renamed = new Map<string, string>(), changed: Changed[] = [];
-  for (let i = 0; i + 1 < diff.length; i += 2) if (diff[i] === 'D') gone.set(diff[i + 1]!.toLowerCase(), diff[i + 1]!);
+  for (let i = 0; i + 1 < diff.length; i += 2) if (what(i)[4] === 'D') gone.set(diff[i + 1]!.toLowerCase(), diff[i + 1]!);
   for (let i = 0; i + 1 < diff.length; i += 2) {
-    const path = diff[i + 1]!, added = diff[i] === 'A', here = state.get(path);
+    const path = diff[i + 1]!, [, , , blob, kind] = what(i), added = kind === 'A', here = state.get(path);
     // On a disk that ignores case, `Notes.md` of a rename is the file `notes.md` that is here already.
     const old = added && here === undefined ? gone.get(path.toLowerCase()) : undefined;
     if (old !== undefined && sameCopy(statHere(top, old), statHere(top, path))) { renamed.set(old, path); continue; }
-    if (added ? here !== undefined || there(top, path) : here !== undefined) changed.push({ path, added, removed: diff[i] === 'D', staged: here !== undefined && (added || here[0] !== ' '), missing: here === ' D' });
+    const unnamed = isUnnamed(path) && (here === undefined ? added && hides(path) : here !== ' D');
+    if (added ? here !== undefined || unnamed || there(top, path) : here !== undefined) changed.push({ path, added, removed: kind === 'D', staged: here !== undefined && (added || here[0] !== ' '), missing: here === ' D', blob, unnamed });
   }
   return changed.map(file => renamed.has(file.path) ? { ...file, arriving: renamed.get(file.path)! } : file);
 }
@@ -88,6 +97,14 @@ function versionOf(file: Buffer, top: string, commit: string, path: string): Buf
   return null;
 }
 
+/** Those of `files` that hold all the incoming commit does. Git compares them in one go and reads a large attachment in pieces; what it can't compare is compared by its text. */
+function arrivedWhole(top: string, files: Changed[]): Set<string> {
+  const plain = files.filter(file => !file.removed && !/^"|[\r\n]/.test(file.path) && statHere(top, file.path)?.isFile());
+  const hashed = plain.length ? git(top, ['hash-object', '--stdin-paths'], { input: plain.map(file => `${file.arriving ?? file.path}\n`).join(''), timeoutMs: 300_000, returnStopped: true }) : null;
+  const blobs = hashed?.code === 0 ? hashed.stdout.split('\n') : [];
+  return new Set(plain.filter((file, i) => blobs[i] === file.blob).map(file => file.path));
+}
+
 function bytesHere(top: string, path: string, at: Stat): Buffer | null {
   try { return at.isSymbolicLink() ? Buffer.from(readlinkSync(join(top, path))) : at.isFile() ? readFileSync(join(top, path)) : null; } catch { return null; } // silent-read-ok: a file that cannot be read is left alone
 }
@@ -97,10 +114,13 @@ function bytesHere(top: string, path: string, at: Stat): Buffer | null {
  * is: Git writes the index after the last file, and a move keeps what is staged as it arrives without writing the file.
  */
 function leftovers(top: string, files: Changed[], inGit: (held: Buffer, file: Changed) => 'sure' | 'unsure' | false): Leftover[] {
+  const seen = new Map(files.map(file => [file.path, statHere(top, file.path)])), whole = arrivedWhole(top, files.filter(file => !file.staged && !file.missing));
   return files.flatMap((file): Leftover[] => {
     if (file.staged) return [];
     if (file.missing) return [{ ...file, read: null, sha: null, unsure: !file.removed }];
-    const read = statHere(top, file.path), held = read && bytesHere(top, file.path, read), says = held && inGit(held, file);
+    const read = seen.get(file.path)!;
+    if (read && whole.has(file.path)) return [{ ...file, read, sha: hashFile(join(top, file.path)), unsure: false }];
+    const held = read && bytesHere(top, file.path, read), says = held && inGit(held, file);
     return says ? [{ ...file, read, sha: sha256(held!), unsure: says === 'unsure' }] : [];
   });
 }
@@ -154,18 +174,20 @@ function undo(root: string, top: string, move: Move, mine: (path: string) => boo
   assertIndexFree(top, 'putting files back');
   const at = head(top), changed = changedHere(top, move.from, move.to);
   if (!changed) return null;
-  const since = at === move.from ? null : git(top, ['log', '-m', '-z', '--format=', '--name-only', '--no-renames', `${move.from}..${at}`]);
+  const since = at === move.from ? null : git(top, ['log', '-m', '-z', '--format=', '--name-only', '--no-renames', '--root', move.from === nothing(top) ? at : `${move.from}..${at}`]);
   if (since && since.code !== 0) return null;
   const own = new Set([...move.own, ...lines(since?.stdout ?? '')]);
-  const gits = leftovers(top, changed.filter(file => !own.has(file.path) && !mine(file.path)),
+  const open = changed.filter(file => !own.has(file.path) && !mine(file.path)), unnamed = open.filter(file => file.unnamed).map(file => file.path);
+  const gits = leftovers(top, open.filter(file => !file.unnamed),
     (held, file) => {
       const arriving = versionOf(held, top, move.to, file.arriving ?? file.path);
       return arriving?.length === held.length ? 'sure' : (arriving ?? versionOf(held, top, move.from, file.path)) !== null && 'unsure';
     });
-  if (gits.length && existsSync(absGitPath(top, 'index.lock'))) return undo(root, top, move, mine); // what was read may not hold any more
-  const left = gits.length ? putBack(top, gits) : [];
+  // A Git that started or ended meanwhile: what was read may not hold any more.
+  if (gits.length && (existsSync(absGitPath(top, 'index.lock')) || head(top) !== at)) return undo(root, top, move, mine);
+  const back = gits.length ? putBack(top, gits) : [], left = [...back, ...unnamed];
   if (!left.length) dropNote(root);
-  return { put: gits.length - left.length, left, unsure: unsureOf(gits, left) };
+  return { put: gits.length - back.length, left, unsure: unsureOf(gits, left) };
 }
 
 /**
@@ -180,7 +202,7 @@ export function undoUnfinishedMove(root: string, opts: { mine?: (path: string) =
   const top = topOf(root), at = head(top);
   // A commit made in between (of files the move did not touch) leaves the rest as unfinished as it was. One that has the
   // incoming commit in its history means that the move is over, and what stands here since then is the person's.
-  const within = (one: string, other: string) => git(top, ['merge-base', '--is-ancestor', one, other]).code === 0;
+  const within = (one: string, other: string) => one === other || one === nothing(top) || git(top, ['merge-base', '--is-ancestor', one, other]).code === 0;
   const open = git(top, ['cat-file', '-e', `${note.to}^{commit}`]).code === 0 && !within(note.to, at) && within(note.from, at);
   if (!open) { dropNote(root); return []; }
   const undone = undo(root, top, note, opts.mine);
@@ -195,9 +217,9 @@ const wasPutBack = (top: string, paths: string[]) => `An earlier update of ${top
 const ifYours = (paths: string[]) => `If you shortened or deleted ${paths.length === 1 ? 'it' : 'one of them'} yourself since then, do that again: now it is kept.`;
 
 const cutShort = (top: string, paths: string[]) => {
-  const one = paths.length === 1;
-  return opError('storage_error', `An earlier update of ${top} stopped while it wrote ${paths.slice(0, 20).join(', ')}, and Git still cannot write ${one ? 'it' : 'them'}. Nothing was changed.`,
-    `Make room on the disk (or fix what keeps Git from writing there), then run the same command again. Do not commit ${one ? 'this file: it is' : 'these files: they are'} incomplete here, and the whole text is in Git.`);
+  const one = paths.length === 1, unnamed = paths.some(path => path.includes('\uFFFD'));
+  return opError('storage_error', `An earlier update of ${top} stopped while it wrote ${named(paths)}, and ${unnamed ? 'gbrain' : 'Git still'} cannot write ${one ? 'it' : 'them'}. Nothing was changed.`,
+    `${unnamed ? `A name with \uFFFD is not UTF-8, so gbrain cannot put that file back. In ${top}, git checkout HEAD -- <file> does it for a file that HEAD has; delete one that is new here.` : 'Make room on the disk (or fix what keeps Git from writing there).'} Then run the same command again. Do not commit ${one ? 'this file: it is' : 'these files: they are'} incomplete here, and the whole text is in Git.`);
 };
 
 const cannotSay = (top: string) => opError('storage_error', `An earlier update of ${top} stopped part-way, and Git can't say which files it left incomplete: ${git(top, ['status', '--porcelain', '-uno']).stderr.trim().split('\n')[0]} Nothing was changed.`,
@@ -253,7 +275,7 @@ export function startMove(root: string, target: string): () => Unfinished | null
     const { put, left: still } = undone;
     if (!put && !still.length) return null;
     return { message: still.length
-      ? `Git stopped while it wrote the incoming files, and ${still.slice(0, 20).join(', ')} could not be put back yet; the next update does that. Do not commit ${still.length === 1 ? 'it' : 'them'}: the whole text is in Git.`
+      ? `Git stopped while it wrote the incoming files, and ${named(still)} could not be put back yet; the next update does that. Do not commit ${still.length === 1 ? 'it' : 'them'}: the whole text is in Git.`
       : 'Git stopped while it wrote the incoming files. Those already written were put back, so the checkout is as it was.' };
   };
 }

@@ -42,13 +42,13 @@ export async function unmanagedWhile<T>(engine: BrainEngine, on: boolean, fn: ()
   }
 }
 /** Moves a tombstone (and its rederive mark and the mark of a page that moved on, which time moves with it) `hours` into the past. */
-export async function age(engine: BrainEngine, slug: string, hours = 100): Promise<void> {
+export async function age(engine: BrainEngine, slug: string, hours = 100, sourceId = 'default'): Promise<void> {
   await unmanagedWhile(engine, true, async () => {
     await engine.executeRaw(`UPDATE needs_rederive n SET marked_at = n.marked_at - ($2 || ' hours')::interval FROM pages p
-      WHERE n.derived_table='pages' AND n.derived_id=p.id::text AND p.source_id='default' AND p.slug=$1`, [slug, String(hours)]);
+      WHERE n.derived_table='pages' AND n.derived_id=p.id::text AND p.source_id=$3 AND p.slug=$1`, [slug, String(hours), sourceId]);
     await engine.executeRaw(`UPDATE op_checkpoints o SET updated_at = o.updated_at - ($2 || ' hours')::interval, completed_keys = jsonb_set(o.completed_keys, '{0,deleted_at}', to_jsonb(p.deleted_at - ($2 || ' hours')::interval)) FROM pages p
-      WHERE o.op='page-moved-on' AND o.fingerprint=p.id::text AND (o.completed_keys->0->>'deleted_at')::timestamptz=p.deleted_at AND p.source_id='default' AND p.slug=$1`, [slug, String(hours)]);
-    await engine.executeRaw(`UPDATE pages SET deleted_at=deleted_at - ($2 || ' hours')::interval WHERE source_id='default' AND slug=$1`, [slug, String(hours)]);
+      WHERE o.op='page-moved-on' AND o.fingerprint=p.id::text AND (o.completed_keys->0->>'deleted_at')::timestamptz=p.deleted_at AND p.source_id=$3 AND p.slug=$1`, [slug, String(hours), sourceId]);
+    await engine.executeRaw(`UPDATE pages SET deleted_at=deleted_at - ($2 || ' hours')::interval WHERE source_id=$3 AND slug=$1`, [slug, String(hours), sourceId]);
   });
 }
 export async function raw(engine: BrainEngine, sql: string, params: unknown[] = []): Promise<void> {

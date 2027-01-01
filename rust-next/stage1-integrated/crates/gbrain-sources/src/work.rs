@@ -445,7 +445,13 @@ impl Inner {
         let gone = gone.iter().map(|g| g.path.clone()).collect();
         // Once for each commit, because each time starts a program.
         let now = (at.unwrap_or_default().to_string(), gone);
-        if *s.deleted.lock().unwrap() != now {
+        let was = s.deleted.lock().unwrap().clone();
+        if was.0.is_empty() {
+            // A newer program can read what the one before couldn't.
+            let all = r.unread(source)?.into_iter();
+            paths.extend(all.filter(|u| u.why.contains("its fields")).map(|u| u.path));
+        }
+        if was != now {
             for path in &now.1 {
                 if let Some(slug) = self.pages.slug(path)
                     && r.page_at(source, &slug)?.is_none()

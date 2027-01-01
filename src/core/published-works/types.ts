@@ -70,6 +70,10 @@ export interface FeedCursor {
 
 export interface WorkRecord {
   work_key: string;
+  /** #13604: the key by the feed item's own id, so that a work stored by its link is known again when other items have that link. */
+  own_key?: string;
+  /** Other items of its feed have this link too, or it is the show's home page: the page behind it is not this work. */
+  shares_link?: true;
   slug: string;
   rel_path: string;
   display_url: string;
@@ -170,6 +174,9 @@ export interface StructuredPerson {
 
 export interface NormalizedWorkItem {
   work_key: string;
+  /** #13604: the key by the item's own id, for a feed item that has a link; `shares_link` when other items have that link too. */
+  own_key?: string;
+  shares_link?: true;
   display_url: string;
   title: string;
   published_at: string | null;

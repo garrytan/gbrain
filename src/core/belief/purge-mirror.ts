@@ -36,6 +36,7 @@ import { CREATED_SQL, type CreatedTimes, declareWriteSource, deletePurgedMirrore
   refreshPurgedTimelinePageSearchVectors, type SameStatement, type SameTake } from '../engine-sql/facts-purge.ts';
 import { readConfigWithPrefix } from '../engine-sql/config.ts';
 import { listFactPages, listFactsWithoutPage, listPagesById, listPagesOfFacts } from '../engine-sql/closed-sources.ts';
+import { handOverRestatedFacts } from '../engine-sql/restated-facts.ts';
 import type { MarkedPurge } from './closed-sources.ts';
 import { sourcePageFolder } from '../page-folder.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
@@ -603,6 +604,7 @@ async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolea
     const restored = onPage.page;
     restoredPage = restored;
     if (restored) {
+      if (run.present.has('derivation_inputs')) await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: src, leaving: [restored.slug], purge: true });
       run.pageFiles.set(src, [...run.pageFiles.get(src) ?? [], restored.source_path ?? `${restored.slug}.md`]);
       if (ledger) lifetimes = [...new Set([...lifetimes, ...await pageLifetimesOf(tx, src, restored.slug, restored.id)])];
       const pageClaims = await pagePurgeClaims(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, lifetimes: ledger ? lifetimes : [] });

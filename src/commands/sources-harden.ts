@@ -17,6 +17,7 @@ import {
   hardenBrainRepo, unhardenBrainRepo, acceptPat,
   type DurabilityReport,
 } from '../core/brain-repo-durability.ts';
+import { checkedOutBranch, publishedBranch } from '../core/workspace-push.ts';
 import { divergenceSafePull, detectDefaultBranch, isInsideGitRepo, pullStrategyOf, type PullStrategy } from '../core/git-remote.ts';
 import { loadAllSources, parseSourceConfig } from '../core/sources-load.ts';
 import { formatBackup, type BackupStillOn } from '../core/backup-still-on.ts';
@@ -175,16 +176,16 @@ export async function runPull(engine: BrainEngine | null, args: string[]): Promi
     console.error(`[gbrain] not a git repo: ${repoPath}`);
     process.exit(1);
   }
-  const branch = branchFlag || detectDefaultBranch(repoPath);
+  const on = checkedOutBranch(repoPath) ?? undefined, own = branchFlag || publishedBranch(repoPath), branch = typeof own === 'string' ? own : detectDefaultBranch(repoPath);
   if (dryRun) {
     console.log(`Would pull ${repoPath} (${branch}, strategy ${pullStrategy}). (dry-run; no side effects)`);
     return;
   }
-  const outcome = divergenceSafePull(repoPath, branch, { strategy: pullStrategy });
+  const outcome = divergenceSafePull(repoPath, branch, { strategy: pullStrategy, on });
   switch (outcome.status) {
     case 'up_to_date': console.log(`up to date (${branch})`); break;
     case 'advanced': console.log(`advanced ${outcome.from.slice(0, 7)}→${outcome.to.slice(0, 7)} (${branch})`); break;
-    case 'skipped_dirty': console.log(`skipped — working tree dirty (${branch})`); break;
+    case 'skipped_dirty': console.log(`skipped — working tree dirty or another branch checked out (${branch})`); break;
     case 'skipped_busy': console.log(`skipped — another writer holds the commit lock (${branch})`); break;
     case 'blocked':
     case 'conflict_aborted':

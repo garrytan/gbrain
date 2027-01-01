@@ -4,6 +4,7 @@
 
 use crate::text::{lines, trim};
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 /// One kind of table.
@@ -359,4 +360,53 @@ pub fn is_day(text: &str) -> bool {
         _ => 0,
     };
     (1..=days).contains(&d)
+}
+/// The number of each row. After a merge in Git two can have the same: the later one gets the next number that is free. Not if a row says that it was
+/// replaced by that number, because nobody knows which of the two did.
+pub fn numbers(rows: &[Row]) -> Vec<Option<u64>> {
+    let mut last = rows.iter().filter_map(Row::number).max().unwrap_or(0);
+    let named = |n: u64| {
+        let by = format!("superseded by #{n}");
+        rows.iter().any(|r| {
+            let context = r.get("context").to_lowercase();
+            context.match_indices(&by).any(|(at, _)| {
+                let after = &context[at + by.len()..];
+                !after.starts_with(|c: char| c.is_ascii_digit())
+            })
+        })
+    };
+    let mut taken = BTreeSet::new();
+    let mut next = |n: u64| {
+        if taken.insert(n) {
+            return Some(n);
+        }
+        last = last.checked_add(1).filter(|_| !named(n))?;
+        taken.insert(last);
+        Some(last)
+    };
+    rows.iter().map(|r| next(r.number()?)).collect()
+}
+/// The time in what follows a day, as in `T10:30:00Z`: hours and minutes, and perhaps seconds, parts of one and a zone.
+pub fn time_of_day(rest: &str) -> Option<&str> {
+    let time = rest.strip_prefix(['T', 't', ' '])?;
+    let is_number = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let two = |t: &str, below: u32| {
+        t.len() == 2 && is_number(t) && t.parse::<u32>().is_ok_and(|n| n < below)
+    };
+    let (clock, zone) = time.split_at(time.find(['Z', 'z', '+', '-']).unwrap_or(time.len()));
+    let (clock, is_part) = match clock.split_once('.') {
+        Some((clock, part)) => (clock, is_number(part)),
+        None => (clock, true),
+    };
+    let is_clock = match clock.split(':').collect::<Vec<_>>()[..] {
+        [h, m] => two(h, 24) && two(m, 60),
+        [h, m, s] => two(h, 24) && two(m, 60) && two(s, 60),
+        _ => false,
+    };
+    let is_zone = matches!(zone, "" | "Z" | "z")
+        || match zone[1..].split_once(':').or_else(|| zone[1..].split_at_checked(2)) {
+            Some((h, m)) => two(h, 24) && two(m, 60),
+            None => false,
+        };
+    (is_clock && is_part && is_zone).then_some(time)
 }

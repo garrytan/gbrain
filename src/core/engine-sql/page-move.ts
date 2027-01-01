@@ -19,6 +19,7 @@ import type { RelationshipScope } from '../link-validity.ts';
 import { normalizeWeightForStorage, parseTakesFence, type ParsedTake } from '../takes-fence.ts';
 import { asOtherReader } from '../trust/hidden-inputs.ts';
 import { compareTrust, storedTrustTier, TRUST_TIERS } from '../trust/tier.ts';
+import { RESTATING_PAGES } from './restating-tables.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
@@ -153,7 +154,7 @@ const byName = (table: 'pages' | 'takes' | 'timeline_entries' | 'facts'): RowMov
   { table: 'trust_proposals', refs: ['target_id'], where: `r.target_table = '${table}'`, key: ['r.action', 'r.related_table', 'r.related_id', PENDING_KEY], byHand: 'true', otherwise: { set: "status = 'superseded'" }, ignore: [...WRITER, 'decided_at'] },
   { table: 'trust_proposals', refs: ['related_id'], where: `r.related_table = '${table}'`, key: ['r.action', 'r.target_table', 'r.target_id', PENDING_KEY], byHand: 'true', otherwise: { set: "status = 'superseded'" }, ignore: [...WRITER, 'decided_at'] },
   { table: 'derivation_inputs', refs: ['derived_id'], value: AS_TEXT, where: `r.derived_table = '${table}'`, key: ['r.input_table', 'r.input_id'], restated: 'true' },
-  { table: 'derivation_inputs', refs: ['input_id'], value: AS_TEXT, where: `r.input_table = '${table}'`, key: ['r.derived_table', 'r.derived_id'], byHand: 'true', restated: 'true' },
+  { table: 'derivation_inputs', refs: ['input_id'], value: AS_TEXT, where: `r.input_table = '${table}'${table === 'pages' ? ` OR r.input_table = '${RESTATING_PAGES}'` : ''}`, key: ['r.derived_table', 'r.derived_id', 'r.input_table'], byHand: 'true', restated: 'true' },
   { table: 'needs_rederive', refs: ['derived_id'], value: AS_TEXT, where: `r.derived_table = '${table}'`, key: [], first: 'r.marked_at', restated: 'true' },
   { table: 'write_gate_receipts', refs: ['target_id'], value: AS_TEXT, where: `r.target_table = '${table}'`, key: ['r.content_hash', 'r.detector_version'],
     first: '(r.acknowledged_at IS NULL)', byHand: 'r.acknowledged_at IS NOT NULL', restated: 'true' },

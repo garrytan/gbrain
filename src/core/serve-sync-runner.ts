@@ -61,8 +61,10 @@ import { withLegacySyncDelegation } from './persistence/sync-authority.ts';
 import { retiredWireNotice } from './wire-skew.ts';
 import { verifyLocalWriter, withVerifiedLocalRegistration } from './persistence/identity.ts';
 import { readManagedMode } from './persistence/managed-mode.ts';
-import { OperationError } from './ops/contract.ts';
+import { OperationError, opError } from './ops/contract.ts';
 import { trustedCliRequired } from './ops/op-fix.ts';
+import { brainMovedMessage } from './agent-output.ts';
+import { codeEntry } from './error-catalogue.ts';
 import { withHumanLineSink } from './console-prefix.ts';
 import type { BrainEngine } from './engine.ts';
 import { registerBackgroundWorkDrainer } from './background-work.ts';
@@ -300,7 +302,9 @@ function startDelegatedSyncScoped(
     if (job.yieldGraceTimer) clearTimeout(job.yieldGraceTimer);
     job.finishedAt = Date.now();
   };
-  const fail = (e: unknown): void => {
+  const fail = (thrown: unknown): void => {
+    const moved = brainMovedMessage(thrown);
+    const e = moved === null ? thrown : opError('brain_moved', moved, codeEntry('brain_moved')!.suggestion);
     job.jobError = e instanceof Error ? e.message : String(e);
     if (e instanceof OperationError) job.jobErrorEnvelope = e.toJSON();
     job.state = 'error';

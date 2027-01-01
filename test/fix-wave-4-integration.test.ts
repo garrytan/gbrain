@@ -26,7 +26,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { MinionQueue } from '../src/core/minions/queue.ts';
@@ -94,6 +94,8 @@ test('X1: an upgrade from v178 builds the request indexes; managed working-tree 
     });
     const opts = { sourceId: id, noPull: true, noEmbed: true, noExtract: true, workingTree: true };
     for (let run = 0; run < 3; run++) {
+      // A dirty file edited seconds ago gives a full answer; on a slow machine an older one reads `up_to_date`.
+      utimesSync(join(root, 'hand.md'), new Date(), new Date());
       const result = await performManagedSync(engine, opts);
       await disposePersistenceConsumer(engine);
       expect(['first_sync', 'synced']).toContain(result.status);

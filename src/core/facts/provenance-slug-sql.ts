@@ -62,6 +62,9 @@ export const FACT_REDERIVE_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(['nee
 /** Fail-closed RLS catalog guard covering access policy tables in one scan (rejects RESTRICTIVE policies). */
 export const ACCESS_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(['access_rules', 'access_pending_coverage', 'access_policy_state'], 'elig_ac');
 
+/** The `source` values whose facts name their page as the first word of `context`. */
+export const CONTEXT_PROVENANCE_SOURCES_SQL = "'mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts'";
+
 /**
  * The page slug a fact records as its extraction origin (distinct from the
  * page holding it): the page-write session (`put_page:<slug>`, `sync:<slug>`),
@@ -70,7 +73,7 @@ export const ACCESS_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(['access_rul
  * Uses pure prefix/suffix string operations so scans avoid per-row regex cost.
  */
 export function factProvenanceSlugSql(f: string): string {
-  const raw = `COALESCE(CASE WHEN starts_with(${f}.source_session, 'put_page:') THEN substr(${f}.source_session, 10) WHEN starts_with(${f}.source_session, 'sync:') THEN substr(${f}.source_session, 6) END, CASE WHEN ${f}.source IN ('mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts') THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END)`;
+  const raw = `COALESCE(CASE WHEN starts_with(${f}.source_session, 'put_page:') THEN substr(${f}.source_session, 10) WHEN starts_with(${f}.source_session, 'sync:') THEN substr(${f}.source_session, 6) END, CASE WHEN ${f}.source IN (${CONTEXT_PROVENANCE_SOURCES_SQL}) THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END)`;
   return `NULLIF(regexp_replace(${raw}, '\\.md$', ''), '')`;
 }
 

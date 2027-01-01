@@ -20,8 +20,9 @@ import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import type { SqlExecutor } from '../src/core/engine-sql/executor.ts';
 import { purgeDeletedPages } from '../src/core/engine-sql/pages.ts';
 import { sqlTopologyStore } from '../src/core/engine-sql/topology-store.ts';
-import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
+import { recordDerivationInputs, recordRestatement } from '../src/core/facts/derivation-inputs.ts';
 import { keepFactReadersWithoutPages } from '../src/core/facts/gone-page-readers.ts';
+import { addClosingMark, dropClosingMarks, readClosingMarks } from '../src/core/engine-sql/closed-sources.ts';
 import { madeFromClosedSourceSql } from '../src/core/access/closed-lineage.ts';
 import { factOriginAllowedInSourceSql, factReadsToReadersOfSql } from '../src/core/access/member-facts.ts';
 import { factPageReasons } from '../src/core/facts/private-fact-pages.ts';
@@ -65,11 +66,16 @@ beforeAll(async () => {
     await engine.setConfig('brain.audience', 'shared');
   }
 }, 240_000);
-/** A local call in one test starts a consumer under that test's home, which never takes the writes of a checkout another home claimed. */
+/**
+ * A local call in one test starts a consumer under that test's home, which never takes the writes of a checkout another home claimed.
+ * Every test adds facts to one brain, and PGLite has no autovacuum: without ANALYZE it keeps the query plans it made while the facts
+ * table was empty, and recall's contested lookup then compares each fact with each other one.
+ */
 beforeEach(async () => {
   for (const engine of engines) {
     await disposePersistenceConsumer(engine);
     await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+    await engine.executeRaw('ANALYZE facts');
   }
 });
 afterAll(async () => { resetGateway(); await teardown(); });
@@ -195,6 +201,41 @@ describe('facts and the pages they were derived from', () => {
       }
     }, 240_000);
   }
+
+  test('a closed source hides no fact that two notes of an open one state, and still hides what was made from it', async () => {
+    for (const engine of engines) {
+      const [open, closed] = [await newSource(engine), await newSource(engine)];
+      const [march, june] = [await putPage(engine, open, ORIGIN), await putPage(engine, open, 'notes/june')];
+      await putPage(engine, open, HOLDER);
+      const stated = async (input: number) => {
+        const fact = await factFrom(engine, open, input, 'world');
+        await maintenanceTransaction(engine, tx => recordRestatement(tx, fact.id, [{ table: 'pages', id: june }], open, { fact: fact.text, visibility: 'world' }, { pageId: june, key: '1:0:abc' }));
+        expect((await engine.executeRaw("SELECT 1 FROM derivation_inputs WHERE derived_id = $1 AND input_table IN ('restating_pages', 'restating_windows')", [String(fact.id)])).length).toBe(2);
+        return fact;
+      };
+      const twice = await stated(march);
+      const call = await tokenCaller(engine, [open]);
+      const reads = async (fact: { text: string }) => ({ kind: engine.kind, reads: (await call('recall', { entity: HOLDER, source_id: open })).includes(fact.text) });
+      await engine.transaction(tx => addClosingMark(tx.executeRaw.bind(tx), closed, 'run-1', '{"state":"partial"}'));
+      try {
+        expect(await reads(twice)).toEqual({ kind: engine.kind, reads: true });
+        for (const path of ['deletePage', 'purge'] as const) {
+          const origin = `notes/${path.toLowerCase()}`;
+          const left = await factFrom(engine, open, await putPage(engine, closed, origin), 'world');
+          if (path === 'purge') await engine.executeRaw('DELETE FROM pages WHERE source_id = $1 AND slug = $2', [closed, origin]);
+          else await engine.softDeletePage(origin, { sourceId: closed });
+          await maintenanceTransaction(engine, tx => recordRestatement(tx, left.id, [{ table: 'pages', id: june }], open, { fact: left.text, visibility: 'world' }));
+          expect({ path, ...await reads(left) }).toEqual({ path, kind: engine.kind, reads: false });
+          await maintenanceTransaction(engine, tx => tx.executeRaw('DELETE FROM facts WHERE id = $1', [left.id]));
+        }
+        const madeFromClosed = await stated(await putPage(engine, closed, ORIGIN));
+        expect(await reads(madeFromClosed)).toEqual({ kind: engine.kind, reads: false });
+      } finally {
+        const mark = (await readClosingMarks(engine.executeRaw.bind(engine))).find(m => m.source_id === closed)!.marks!;
+        await engine.transaction(tx => dropClosingMarks(tx.executeRaw.bind(tx), closed, mark));
+      }
+    }
+  }, 120_000);
 
   test('an open page leaves its facts as they were', async () => {
     for (const engine of engines) for (const path of ['purge', 'deletePages', 'deletePage']) {

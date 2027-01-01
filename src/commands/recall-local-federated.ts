@@ -64,6 +64,7 @@ export async function resolveRecallSourceScope(
   return { sourceId: resolved.source_id, sourceIds, pinned };
 }
 
+/** Rows of equal time go by when they were saved, and then stay in the order of their list: the query compares microseconds, which a Date has lost. */
 export function mergeNewestFacts(
   lists: FactRow[][],
   limit: number,
@@ -75,7 +76,7 @@ export function mergeNewestFacts(
     const v = keyOf(r);
     return (v instanceof Date ? v.getTime() : v ? Date.parse(String(v)) : 0) || 0;
   };
-  return lists.flat().sort((a, b) => (time(b) - time(a)) || (b.id - a.id)).slice(0, capped);
+  return lists.flat().sort((a, b) => time(b) - time(a) || b.created_at.getTime() - a.created_at.getTime()).slice(0, capped);
 }
 
 export interface RecallLocalHelpers {

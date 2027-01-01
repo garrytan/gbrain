@@ -10,7 +10,8 @@
  *
  * Row hygiene (amendments 23 + 30) — encoded HERE, nowhere else:
  *   - JSON-RPC method rows are NOT op calls: 'tools/list', 'initialize',
- *     'notifications/initialized', 'ping' are dropped.
+ *     'notifications/initialized', 'ping', 'resources/list', 'resources/read' are
+ *     dropped, and so is 'refused', a call that was turned away unread.
  *   - The legacy bearer transport (src/mcp/http-transport.ts) logs calls as
  *     'tools/call:<name>' — the prefix is stripped and the row counts as <name>.
  *   - 'surface_change' audit rows (ENG-8, src/core/surface-audit.ts) are
@@ -61,12 +62,18 @@ export const MCP_USAGE_DEFAULT_WINDOW_DAYS = 30;
 export const SAVED_KEY_LOG_OPERATION = 'saved_key';
 export const AUDIT_LOG_OPERATIONS: ReadonlySet<string> = new Set(['surface_change', 'memory_setting_change', 'access_admin', SAVED_KEY_LOG_OPERATION]);
 
+/** A call that was turned away before gbrain read what it asks for (src/mcp/request-log.ts). */
+export const REFUSED_CALL = 'refused';
+
 /** JSON-RPC method / server-plane rows that are not operation calls. */
 export const NON_OP_LOG_ROWS: ReadonlySet<string> = new Set([
   'tools/list',
   'initialize',
   'notifications/initialized',
   'ping',
+  'resources/list',
+  'resources/read',
+  REFUSED_CALL,
   ...AUDIT_LOG_OPERATIONS,
 ]);
 

@@ -78,7 +78,7 @@ struct Without {
     last_in: Option<String>,
     /// As in `Taken`, if its repository was there: a restore uses it if it still is.
     at: Option<(usize, String)>,
-    /// It's archived, its folder is gone and `last_in` has them, so nobody waits for a later one.
+    /// It's archived, its folder is gone and `last_in` has all that was ever read of it, so nobody waits for a later one.
     #[serde(default)]
     is_over: bool,
 }
@@ -162,15 +162,22 @@ impl Brain {
                     return Err(e);
                 }
                 // The rest is worth having all the same, and the pages are in the store.
-                let is_over = !place.root.exists() && self.records.store().newest().access.is_archived(&place.source);
+                // A folder that nobody may look into is there.
+                let is_over = place.root.try_exists().is_ok_and(|is| !is) && self.records.store().newest().access.is_archived(&place.source);
                 about.without.push(Without { source: place.source, why: e.to_string(), last_in: None, at: None, is_over });
             }
         }
-        drop(moment);
         for w in &mut about.without {
             w.last_in = last_in(folder, &w.source)?;
-            w.is_over &= w.last_in.is_some();
+            if w.is_over {
+                let last = moment.now().unchecked().followed(&w.source)?;
+                w.is_over = match (&w.last_in, last) {
+                    (Some(at), Some(commit)) => has_up_to(folder, at, &w.source, &commit)? && mirror.has_commit(&commit),
+                    _ => false,
+                };
+            }
         }
+        drop(moment);
         Ok((run.done(serde_json::to_value(&about)?)?, about.without))
     }
     /// All repositories that it follows, also those that aren't there.
@@ -269,6 +276,13 @@ fn last_in(folder: &Folder, source: &str) -> Result<Option<String>> {
         }
     }
     Ok(last)
+}
+/// Whether the backup of this name has the source as it was at this commit.
+fn has_up_to(folder: &Folder, backup: &str, source: &str, commit: &str) -> Result<bool> {
+    let Some(k) = folder.ours().find(|k| k.name == backup) else { return Ok(false) };
+    let about = about_of(k)?;
+    let of = about.sources.iter().find(|s| s.source == source).map(|s| &about.repositories[s.repository]);
+    Ok(of.is_some_and(|r| r.branch.commit.iter().chain(&r.also).any(|c| c == commit)))
 }
 /// For each of these sources the last backup that has its commits. One that is just being made may lack them.
 fn needed(folder: &Folder, sources: &[String]) -> Result<BTreeSet<String>> {

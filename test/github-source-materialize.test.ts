@@ -1,5 +1,5 @@
 import { describe, expect, test, beforeAll, afterAll, beforeEach, spyOn } from 'bun:test';
-import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -7,6 +7,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { runGitHubSync, type GitHubSourceConfig } from '../src/core/github-source.ts';
+import { importFile } from '../src/core/import-file.ts';
 import { PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { unpurgePage } from '../src/core/persistence/page-purge.ts';
@@ -552,6 +553,26 @@ describe('github-source materialize', () => {
         const slugs = await pageSlugs(engine);
         expect(slugs).not.toContain('gh/acme/app/3');
         expect(existsSync(join(dir, 'gh', REPO, '3.md'))).toBe(false);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  for (const name of ['my-notes', '2026']) test(`full reconcile leaves a page somebody put into a repository's folder, ${name}.md`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ghsrc-mine-'));
+    const fx = makeFixture();
+    try {
+      await insertSource(engine, dir);
+      await withEnv({ GH_TOKEN: 'test-token' }, async () => {
+        await runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', full: true }, buildFetch(fx));
+        const mine = join(dir, 'gh', REPO, `${name}.md`);
+        writeFileSync(mine, '---\ntitle: My notes\ntype: note\n---\n\nMy own words.\n');
+        expect((await importFile(engine, mine, `gh/${REPO}/${name}.md`, { noEmbed: true, sourceId: 'ghsrc' })).status).toBe('imported');
+        fx.items.delete(3);
+        expect((await runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', full: true }, buildFetch(fx))).deleted).toBe(1);
+        expect(await pageSlugs(engine)).toContain(`gh/acme/app/${name}`);
+        expect(readFileSync(mine, 'utf8')).toContain('My own words.');
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });

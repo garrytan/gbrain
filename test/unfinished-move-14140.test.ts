@@ -6,12 +6,12 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { commitAndPush, pullShared } from '../src/core/git/commit-push.ts';
-import { pullRepo } from '../src/core/git-remote.ts';
+import { acquireCommitLock, commitAndPush, pullShared } from '../src/core/git/commit-push.ts';
+import { pullRepo, putBackUnfinished } from '../src/core/git-remote.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { refreshWorktree } from '../src/core/persistence/worktree-refresh.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -62,6 +62,7 @@ function inChild(script: string) {
 for command in $(cat ${JSON.stringify(join(dir, 'full'))} 2>/dev/null); do
   case " $* " in *" $command "*) trap '' XFSZ; ulimit -f 100;; esac
 done
+[ -e ${JSON.stringify(join(dir, 'calls'))} ] && echo "$*" >> ${JSON.stringify(join(dir, 'calls'))}
 [ -e ${JSON.stringify(join(dir, 'unheard'))} ] && case " $* " in *" merge "*) exec >/dev/null 2>&1;; esac
 exec ${JSON.stringify(Bun.which('git')!)} "$@"
 `, { mode: 0o755 });
@@ -483,6 +484,115 @@ describe('files that Git does not have', () => {
     put(reader, 'a.md', incoming['a.md']);
     await sync();
     expect(read('a.md')).toBe(incoming['a.md']);
+  }, 60_000);
+});
+
+describe('what an update that stopped left in less usual folders', () => {
+  const publish = (message: string) => { git(writer, 'add', '-A'); git(writer, 'commit', '-qm', message); git(writer, 'push', '-q', 'origin', 'main'); };
+  const push = () => inChild(`const { workspacePush } = await import(${JSON.stringify(join(MODULES, 'workspace-push.ts'))});
+console.log(JSON.stringify(await workspacePush({ dir: ${JSON.stringify(reader)}, allowUnverifiedRemote: true })));`).stdout;
+  const remote = (path: string) => git(join(dir, 'remote.git'), 'show', `main:${path}`);
+
+  test('a folder that was moved and has a link under its old name: its notes come back', async () => {
+    for (const n of [1, 2, 3]) put(writer, `people/p${n}.md`, `Person ${n}.\n`);
+    publish('people');
+    expect(await sync()).toBe('pulled');
+    const people = Object.fromEntries([1, 2, 3].map(n => [`people/p${n}.md`, `Person ${n}.\n`]));
+    mkdirSync(join(writer, 'contacts')); renameSync(join(writer, 'people'), join(writer, 'contacts/people')); symlinkSync('contacts/people', join(writer, 'people'));
+    put(writer, 'z.bin', 'v3\n'); publish('moved');
+    store('grep -v v3');
+    expect(await sync()).not.toBe('pulled');
+    expect([contents(people), status()]).toEqual([people, '']);
+    store('cat');
+    expect(await sync()).toBe('pulled');
+    expect([contents(people), read('contacts/people/p1.md'), status()]).toEqual([people, 'Person 1.\n', '']);
+  }, 60_000);
+
+  test.skipIf(process.platform !== 'linux')('a name that is not UTF-8: gbrain does not say that the file is back, and no commit takes its cut-off text', async () => {
+    const latin = (root: string, name: string) => Buffer.concat([Buffer.from(`${root}/notes/`), Buffer.from(name, 'latin1')]);
+    put(writer, 'notes/plain.md', 'Plain.\n'); writeFileSync(latin(writer, 'caf\xe9.md'), LONG); publish('an old archive');
+    expect(await sync()).toBe('pulled');
+    writeFileSync(latin(writer, 'caf\xe9.md'), `Today.\n${LONG}`); writeFileSync(latin(writer, 'th\xe9.md'), `Tea.\n${LONG}`); publish('both');
+    fullDiskFor('merge');
+    const full = pullInChild('sync');
+    expect(`${full.stdout}${full.stderr}`).toContain('could not be put back yet');
+    fullDiskFor();
+    put(reader, 'notes/mine.md', 'My own note.\n');
+    const refused = commitInChild('notes');
+    expect(refused).toContain('not UTF-8');
+    expect(git(reader, 'log', '--format=%s', '-1')).toBe('an old archive');
+    execFileSync('bash', ['-c', `cd ${JSON.stringify(reader)} && git checkout -q HEAD -- notes/caf*.md && rm -f notes/th*.md`]);
+    expect(commitInChild('notes')).not.toContain('error');
+    expect(pullInChild('shared').status).toBe(0);
+    expect(readFileSync(latin(reader, 'caf\xe9.md'), 'utf8')).toBe(`Today.\n${LONG}`);
+    expect(readFileSync(latin(reader, 'th\xe9.md'), 'utf8')).toBe(`Tea.\n${LONG}`);
+  }, 60_000);
+
+  test('the first update of a clone that was empty', async () => {
+    const empty = join(dir, 'empty.git');
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', empty]);
+    rmSync(reader, { recursive: true }); execFileSync('git', ['clone', '-q', empty, reader], { stdio: 'ignore' });
+    git(writer, 'push', '-q', empty, 'main');
+    fullDiskFor('merge');
+    const full = pullInChild('sync');
+    expect(`${full.stdout}${full.stderr}`).toContain('put back');
+    expect(contents(incoming)).toEqual(Object.fromEntries(Object.keys(incoming).map(path => [path, null])));
+    fullDiskFor();
+    // Here `git merge` leaves the files to another Git.
+    store(`merge=$(ps -o ppid= -p $PPID); kill -9 $(ps -o ppid= -p $merge) $merge $PPID; cat`);
+    expect(pullInChild('sync').signal).toBe('SIGKILL');
+    rmSync(join(reader, '.git', 'index.lock'), { force: true });
+    store('cat');
+    expect(read('long.md')).toBe(incoming['long.md']);
+    truncateSync(at('long.md'), 5_000);
+    expect(pullInChild('sync').status).toBe(0);
+    expectWhole();
+  }, 60_000);
+
+  test('gbrain sources push publishes none of the cut-off text', async () => {
+    fullDiskFor('merge', 'checkout-index');
+    expect(pullInChild('shared').status).not.toBe(0);
+    put(reader, 'mine.md', 'My own note.\n');
+    expect(JSON.parse(push())).toMatchObject({ ok: false, code: 'storage_error' });
+    expect(git(reader, 'log', '--format=%s', '-1')).toBe('one');
+    fullDiskFor();
+    expect(JSON.parse(push()).reason).toContain('gbrain put it back');
+    expect(JSON.parse(push())).toMatchObject({ ok: true });
+    expect([remote('long.md'), remote('mine.md')]).toEqual([incoming['long.md'].trimEnd(), 'My own note.']);
+  }, 60_000);
+
+  test('a commit that reached the remote is not called failed when the files here still wait for room', async () => {
+    fullDiskFor('merge', 'checkout-index');
+    expect(pullInChild('shared').status).not.toBe(0);
+    put(writer, 'long.md', `${incoming['long.md']}More.\n`); publish('three');
+    put(reader, 'mine.md', 'My own note.\n'); git(reader, 'add', 'mine.md'); git(reader, 'commit', '-qm', 'my note');
+    const pushed = inChild(`const { commitAndPush } = await import(${JSON.stringify(join(MODULES, 'git/commit-push.ts'))});
+console.log(JSON.stringify(await commitAndPush({ repo: ${JSON.stringify(reader)}, cwd: ${JSON.stringify(reader)}, paths: [], pushOnly: true })));`);
+    expect(JSON.parse(pushed.stdout)).toMatchObject({ checkout: 'lagging' });
+    expect(remote('mine.md')).toBe('My own note.');
+  }, 60_000);
+
+  test('many notes are put back with few Git calls', async () => {
+    for (let n = 0; n < 60; n++) put(writer, `many/n${n}.md`, `Note ${n}.\n`);
+    put(writer, 'z.bin', 'v3\n'); publish('many');
+    store('grep -v v3');
+    writeFileSync(join(dir, 'calls'), '');
+    expect(pullInChild('shared').status).not.toBe(0);
+    expect([existsSync(at('many')), status()]).toEqual([false, '']);
+    expect(readFileSync(join(dir, 'calls'), 'utf8').split('\n').filter(call => call.includes('cat-file')).length).toBeLessThan(10);
+  }, 60_000);
+
+  test('while another gbrain is updating the folder, its files are not waited for', async () => {
+    git(reader, 'fetch', '-q'); noteOfKilled(); put(reader, 'a.md', incoming['a.md']);
+    const lock = acquireCommitLock(reader), started = Date.now();
+    try {
+      expect((await allowed(() => pullShared(reader, { requireClean: true }))).status).toBe('skipped_dirty');
+      await putBackUnfinished(reader, () => true);
+    } finally { lock.release(); }
+    expect(Date.now() - started).toBeLessThan(20_000);
+    expect(read('a.md')).toBe(incoming['a.md']);
+    await putBackUnfinished(reader, () => true);
+    expect(read('a.md')).toBe(files['a.md']);
   }, 60_000);
 });
 

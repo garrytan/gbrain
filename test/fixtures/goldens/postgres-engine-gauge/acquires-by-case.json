@@ -514,9 +514,15 @@
       "tx": 1
     },
     "setPageEmbeddingSignature#default": {},
-    "softDeletePage#default": {},
-    "softDeletePage#sourceId": {},
-    "softDeletePages#default": {},
+    "softDeletePage#default": {
+      "tx": 1
+    },
+    "softDeletePage#sourceId": {
+      "tx": 1
+    },
+    "softDeletePages#default": {
+      "tx": 1
+    },
     "stripStaleFrontmatterKeys#default": {},
     "sumStaleChunkChars#default": {
       "raw": 1

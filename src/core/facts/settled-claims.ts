@@ -4,6 +4,7 @@
  * by the correction, and reading its note again must not bring it back while the correction holds.
  */
 import type { BrainEngine } from '../engine.ts';
+import { RESTATING_PAGES } from '../engine-sql/restating-tables.ts';
 import { isBoundFactWithdrawn } from './withdrawal.ts';
 
 interface ExtractedClaim { fact: string; entity_slug: string | null; visibility?: string; attributed_to?: string | null; valid_from?: Date | null }
@@ -12,10 +13,10 @@ const claimSubjects = (entitySlug: string | null, originalSubject?: string | nul
   [...new Set([entitySlug, originalSubject].filter((slug): slug is string => !!slug))];
 
 /**
- * Whether the user replaced the fact this claim repeats: it was saved from the same page, and the end of its correction is
+ * Whether the user replaced the fact this claim repeats: the same page stated it then, and the end of its correction is
  * still an active fact.
  *
- * False, so the claim is handled as usual, when: another page states it (its saved fact came from elsewhere); this very
+ * False, so the claim is handled as usual, when: another page states it, which said nothing of it while the fact was active; this very
  * claim is an active fact already, which the duplicate check counts; the correction was forgotten, purged or ran out, or
  * led back to this claim; an extraction, not a person, replaced it; the page now dates the claim later than the
  * correction (a new event, not the old line read again); or its figures changed (the fingerprint folds the sign and
@@ -26,7 +27,7 @@ export async function isReplacedClaim(engine: BrainEngine, sourceId: string, cla
   originPages: readonly string[]): Promise<boolean> {
   if (!originPages.length) return false;
   const rows = await engine.executeRaw<{ fact: string; held: string; repeats: boolean }>(`WITH RECURSIVE origin AS MATERIALIZED (
-      SELECT CASE WHEN derived_id ~ '^[0-9]{1,18}$' THEN derived_id::bigint END AS id FROM derivation_inputs WHERE derived_table='facts' AND input_table='pages' AND input_id=ANY($5::text[])),
+      SELECT CASE WHEN derived_id ~ '^[0-9]{1,18}$' THEN derived_id::bigint END AS id FROM derivation_inputs WHERE derived_table='facts' AND input_table IN ('pages','${RESTATING_PAGES}') AND input_id=ANY($5::text[])),
     chain AS (
       SELECT old.id, old.fact, old.valid_from, old.superseded_by AS next_id, 1 AS depth
       FROM facts old JOIN facts correction ON correction.id=old.superseded_by AND correction.source_id=old.source_id

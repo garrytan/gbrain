@@ -1319,6 +1319,8 @@ export function createGBrainContextEngine(ctx: {
       if (deadlineHit()) return { status: 'banked', reason: 'deadline' };
       const scrubber = await (await import('./facts/noise-scrubber-config.ts')).resolveNoiseScrubberConfig(pg);
       if (scrubber.modeReadError) return { status: 'banked', reason: 'noise_config_read_error' };
+      const excluded = await (await import('./cycle/exclude-patterns.ts')).textExclusionReason(pg, readFileSync(fullPath, 'utf8'));
+      if (excluded !== null) return { status: 'banked', reason: excluded };
       const abort = new AbortController();
       // Inner backstop timer PLUS a poll of the outer compact() deadline —
       // the outer budget started before this rung, so when it wins the race

@@ -37,7 +37,7 @@ async function textBefore(engine: BrainEngine, row: Raw): Promise<string | null>
   const [page] = await engine.executeRaw<{ slug: string; source: string; type: string; title: string }>('SELECT slug, source_id AS source, type, title FROM pages WHERE id = $1', [row.target_id]);
   if (id == null || !page) return null;
   const was = (await engine.getVersions(page.slug, { sourceId: page.source })).find(v => Number(v.id) === Number(id));
-  return was?.compiled_truth == null || was.body_storage === 'segmented' ? null : serializeMarkdown(was.frontmatter ?? {}, was.compiled_truth, '', { type: page.type, title: page.title, tags: [] }).trimEnd();
+  return was?.compiled_truth == null || was.body_storage === 'segmented' ? null : serializeMarkdown(was.frontmatter ?? {}, was.compiled_truth, '', { type: page.type, title: page.title, tags: await engine.getTags(page.slug, { sourceId: page.source }) }).trimEnd();
 }
 
 /** Writes the list, and says how many it has and where it is. Without anything that waits there is none. */
@@ -54,7 +54,7 @@ export async function writeWaiting(engine: BrainEngine): Promise<{ count: number
       if (row.action !== 'lower_page') { parts.push(fenced(JSON.stringify(row, null, 2), 'json')); continue; }
       const before = await textBefore(engine, row), name = `${String(row.source_id)}/${String((row.before_state as Raw | null)?.slug)}`;
       parts.push(`### ${name}`, `The edit is saved, and the page on the Rust engine has it (tp${String(row.id)} in the old brain).`,
-        ...(before === null ? ['Its earlier text can be read in the old brain.'] : ['If you don\'t want the edit, save the earlier text again with `gbrain put`. This is what it said, without its timeline:', fenced(before, 'markdown')]));
+        ...(before === null ? ['Its earlier text can be read in the old brain.'] : ['If you don\'t want the edit, save the earlier text again with `gbrain put`. This is what it said, with the tags it has now. Its timeline stays as it is:', fenced(before, 'markdown')]));
     }
   }
   if (!count) { rmSync(list, { force: true }); return null; }

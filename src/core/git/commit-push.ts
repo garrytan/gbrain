@@ -31,7 +31,7 @@ import { loadWorkspaceAllowlist } from '../secret-scan-allowlist.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
-import { assertNoneCutShort, clearUnfinished, undoUnfinishedMove } from './unfinished-move.ts';
+import { assertNoneCutShort, clearUnfinished, hasUnfinishedMove, undoUnfinishedMove } from './unfinished-move.ts';
 import { blockedFiles, blockedReason, behindTarget, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
 import { absGitPath, indexEntries, restoreIndex, restoreRemoved, sleeper, withIndexRetry } from './index-restore.ts';
 export type { SkippedPath } from './skipped-paths.ts';
@@ -277,6 +277,11 @@ export function acquireCommitLock(root: string, waitMs = defaultLockWaitMs()): C
   const handle = acquireNativeLockSync(lockPath, { timeoutMs: waitMs });
   if (!handle) throw lockBusy(lockPath, waitMs);
   return withLegacy(root, handle, lockPath, legacyPath, waitMs);
+}
+
+/** The lock, or null while another writer holds it. */
+function lockUnlessBusy(root: string, waitMs?: number): CommitLock | null {
+  try { return acquireCommitLock(root, waitMs); } catch (e) { if ((e as { code?: string }).code !== 'commit_lock_busy') throw e; return null; }
 }
 
 function withLegacy(root: string, handle: NativeLockSyncHandle, lockPath: string, legacyPath: string, waitMs: number): CommitLock {
@@ -1364,16 +1369,17 @@ function advanceLocked(root: string, target: string, expectedHead: string): Move
 }
 
 function advanceWithLock(root: string, target: string, expectedHead: string, onlyWhenClean: boolean, lockWaitMs?: number): Moved {
-  let lock: CommitLock;
-  try { lock = acquireCommitLock(root, lockWaitMs); } catch (e) {
-    if ((e as { code?: string }).code !== 'commit_lock_busy') throw e;
-    return { checkout: 'lagging', reason: 'another writer held the commit lock; the next publish or --pull advances the checkout' };
-  }
+  const lock = lockUnlessBusy(root, lockWaitMs);
+  if (!lock) return { checkout: 'lagging', reason: 'another writer held the commit lock; the next publish or --pull advances the checkout' };
   try {
     if (onlyWhenClean && git(root, ['status', '--porcelain']).stdout.trim()) {
       return { checkout: 'lagging', reason: 'the checkout has local edits and this unattended run never moves files under them' };
     }
     return advanceLocked(root, target, expectedHead);
+  } catch (e) {
+    // The push has landed; only the files here wait for what an earlier update left.
+    if (!(e instanceof OperationError) || e.code !== 'storage_error') throw e;
+    return { checkout: 'lagging', reason: `${e.message.replace(/ Nothing was changed\.$/, '')} ${e.suggestion ?? ''}`.trim() };
   } finally {
     lock.release();
   }
@@ -1644,11 +1650,12 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
  * outside the lock, then (under the commit lock) fast-forward, or merge
  * diverged history in memory and fast-forward to the merge. Never pushes.
  * `requireClean` keeps the unattended cron's conservative "any local edit →
- * skip" rule.
+ * skip" rule. `on`: the local branch the commits are for; another one that is checked out by the time they are here stays as it is (#13529).
  */
-export function pullShared(repo: string, opts: { requireClean?: boolean; lockWaitMs?: number; fetchTimeoutMs?: number; remoteBranch?: string } = {}): PullResult {
+export function pullShared(repo: string, opts: { requireClean?: boolean; lockWaitMs?: number; fetchTimeoutMs?: number; remoteBranch?: string; on?: string } = {}): PullResult {
   const root = checkoutRoot(repo);
   assertManagedFilesystemWrite(root);
+  const out = () => git(root, ['symbolic-ref', '--quiet', 'HEAD']).stdout.trim(), on = opts.on ? `refs/heads/${opts.on}` : out();
   const ctx = withBranch(resolveCtx(root), opts.remoteBranch);
   // Files that an update which stopped part-way left behind are no edits in progress.
   const edits = () => {
@@ -1657,8 +1664,8 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
     return git(root, ['status', '--porcelain', '-z', '--no-renames']).stdout.split('\0').some(entry => entry && !left.has(entry));
   };
   if (opts.requireClean && git(root, ['status', '--porcelain']).stdout.trim()) {
-    const lock = acquireCommitLock(root, opts.lockWaitMs);
-    try { if (edits()) return { status: 'skipped_dirty' }; } finally { lock.release(); }
+    const lock = hasUnfinishedMove(root) ? lockUnlessBusy(root, 0) : null; // busy: an update is under way, and its files are no edits to wait for
+    try { if (!lock || edits()) return { status: 'skipped_dirty' }; } finally { lock?.release(); }
   }
   assertNoOperationInProgress(root);
   const held = heldBy(ctx);
@@ -1671,6 +1678,7 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
   try {
     assertNoOperationInProgress(root);
     if (opts.requireClean && edits()) return { status: 'skipped_dirty' };
+    if (out() !== on) return { status: 'lagging', reason: `another branch than ${on.replace(/^refs\/heads\//, '')} was checked out meanwhile` };
     const head = gitOk(root, ['rev-parse', 'HEAD'], 'rev-parse HEAD');
     if (head === remoteTip || isAncestor(root, remoteTip, head)) return { status: head === remoteTip ? 'up_to_date' : 'ahead' };
     let target = remoteTip;

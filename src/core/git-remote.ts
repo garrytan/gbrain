@@ -261,7 +261,9 @@ export async function pullRepo(repoPath: string, opts: { timeoutMs?: number; sig
 /** Before a sync reads the checkout: put back what an update that stopped left, or refuse when one of the files `reads` names can't be written yet. */
 export async function putBackUnfinished(root: string, reads: (path: string) => boolean, signal?: AbortSignal): Promise<void> {
   if (!hasUnfinishedMove(root)) return;
-  const lock = await acquireCommitLockAsync(root, undefined, signal);
+  let lock: { release(): Promise<void> };
+  // While the lock is taken, an update is under way rather than stopped, and its files aren't waited for.
+  try { lock = await acquireCommitLockAsync(root, 2_000, signal); } catch (e) { if ((e as { code?: string }).code !== 'commit_lock_busy') throw e; return; }
   try { clearUnfinished(root, reads); } finally { await lock.release(); }
 }
 
@@ -660,11 +662,11 @@ export function pullStrategyOf(config: Record<string, unknown> | null | undefine
 export function divergenceSafePull(
   repoPath: string,
   branch: string,
-  opts: { timeoutMs?: number; strategy?: PullStrategy } = {},
+  opts: { timeoutMs?: number; strategy?: PullStrategy; on?: string } = {},
 ): PullOutcome {
   assertManagedFilesystemWrite(repoPath);
   try {
-    const r = pullShared(repoPath, { requireClean: true, remoteBranch: branch, fetchTimeoutMs: opts.timeoutMs ?? 300_000 });
+    const r = pullShared(repoPath, { requireClean: true, remoteBranch: branch, on: opts.on, fetchTimeoutMs: opts.timeoutMs ?? 300_000 });
     if (r.status === 'advanced') return { status: 'advanced', from: r.from!, to: r.to! };
     if (r.status === 'lagging' && r.blocked_files?.local_only.length) {
       return { status: 'blocked', blocked: r.blocked_files, detail: `pull on ${branch} did not move ${repoPath}: ${r.reason}. ${blockedNextStep(r.blocked_files)}` };
