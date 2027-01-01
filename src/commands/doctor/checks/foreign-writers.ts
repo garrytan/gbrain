@@ -9,7 +9,7 @@
  *   pull --rebase picks, am) are looked up by their new sha. Other ref moves (update-ref after commit-tree) read the
  *   old..new range: a single-parent commit whose committer time is within 10 minutes of the entry is a candidate; a range
  *   that cannot be read is reported unknown. Merges, fast-forwards, pulls, resets, checkouts, branch moves and clones
- *   are excluded.
+ *   are excluded, and so are the Rust engine's saves (`gbrain: saves`).
  * - Reflog entries older than the ledger's start (or its oldest retained line after rotation) are uncovered, never
  *   foreign. A commit matching an open intent (parent = head_before, message digest, within 60 s) is unconfirmed: a
  *   warn, never written back.
@@ -76,6 +76,8 @@ const canonical = (path: string) => { try { return realpathSync(path); } catch {
 /** Porcelain creation kind of a reflog message; 'excluded' for moves that create nothing locally; 'other' for the rest. */
 export function classifyReflogMessage(message: string): ForeignKind | 'excluded' | 'other' {
   if (/^commit \(merge\)/.test(message)) return 'excluded';
+  // The Rust engine's own saves. It keeps no commit ledger.
+  if (message === 'gbrain: saves') return 'excluded';
   if (/^commit \(amend\):/.test(message)) return 'amend';
   if (/^commit( \(initial\))?:/.test(message)) return 'plain';
   if (/^commit \([^)]*\):/.test(message)) return 'rewrite';

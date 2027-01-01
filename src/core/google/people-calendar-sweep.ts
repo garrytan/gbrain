@@ -27,6 +27,8 @@ import { applyContactPage, hiddenPageKept, ownerOfLeftPage, recordContactMove } 
 import { slugifyPath } from '../sync.ts';
 
 import { CALENDAR_HORIZON_DAYS, CalendarSyncWindow, planCalendarPage, staleCalendarPages } from './calendar-window.ts';
+import { wasHere } from '../connectors/purged-item.ts';
+import { idAtGoogle, withFirstIds } from './contact-ids.ts';
 import { CalendarClient, calendarUnreadableStatus, CONTACT_PERSON_FIELDS, GoogleCursorExpiredError, GoogleSyncTokenRejectedError, PeopleClient } from './google-clients.ts';
 import { calendarRelPath, contactIdSlug, personSlugFromContact, renderCalendarEventPage, renderPersonPage } from './google-render.ts';
 import { contactHoldKey, DEFAULT_CALENDAR_ID, eventHoldKey, type CalendarEventData, type ContactData, type GoogleSourceState } from './types.ts';
@@ -184,7 +186,17 @@ async function sweepContactList(
   // A re-list that passed a failing contact not yet held stays blocked until it ends, so its sync token is never saved.
   let blocked = relist?.blocked === true;
   // One listed batch through the holds; false when the run was aborted part-way.
-  const apply = async (contacts: ContactData[], target: Set<string> = touched): Promise<boolean> => {
+  const apply = async (listedNow: ContactData[], target: Set<string> = touched): Promise<boolean> => {
+    const { contacts, later, isNew } = await withFirstIds(listedNow, state.contact_ids, async id => {
+      const pages = await itemPages(deps, 'google_contact_id', id);
+      if (pages.length) return pages.some(page => page.frontmatter.visibility === 'private') ? 3 : 2;
+      return await wasHere(deps.engine, deps.sourceId, { google_contact_id: id }) ? 1 : 0;
+    });
+    if (isNew) {
+      // Google may not say them again.
+      state.contact_ids = later;
+      await checkpoint();
+    }
     groupNames ??= contacts.some((c) => !c.deleted && c.groups.length > 0) ? await resolveContactGroups(deps, people, state) : null;
     const ctx = sweep(target);
     for (const c of contacts) {
@@ -253,8 +265,8 @@ async function sweepContactList(
     if (deps.opts.signal?.aborted) return null;
     await throughHolds(deps, summary, holds, { key, version: null, title: null }, async () => {
       const resourceName = key.slice(prefix.length);
-      const c = await people.getContact(resourceName, signal)
-        ?? { resourceName, displayName: null, emails: [], phones: [], organization: null, title: null, groups: [], deleted: true };
+      const now = await people.getContact(idAtGoogle(state.contact_ids, resourceName), signal);
+      const c = now ? { ...now, resourceName } : { resourceName, displayName: null, emails: [], phones: [], organization: null, title: null, groups: [], deleted: true };
       await applyContact(deps, c, sweep());
     });
   }

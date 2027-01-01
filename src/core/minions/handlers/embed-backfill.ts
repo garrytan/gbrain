@@ -46,6 +46,7 @@ import {
 import { pricingSetCommand } from '../../budget/no-pricing.ts';
 import { getEmbeddingModel, withBudgetTracker } from '../../ai/gateway.ts';
 import { embedStaleForSource } from '../../embed-stale.ts';
+import { embedJobTimeLimit, embedJobTimeLimitError } from '../../embed-cost-cap.ts';
 import { withEmbedRunBreaker } from '../../embed-run-breaker.ts';
 import type { ContentDriftSweepStatus } from '../../content-drift-sweep.ts';
 import { createEmbedStallWatchdog, resolveEmbedStallAbortSeconds } from '../../embed-stall.ts';
@@ -309,6 +310,7 @@ export function makeEmbedBackfillHandler(
         const onJobAbort = () => drainAbort.abort();
         if (job.signal?.aborted) drainAbort.abort();
         job.signal?.addEventListener('abort', onJobAbort, { once: true });
+        const limit = embedJobTimeLimit(job.deadlineAtMs, drainAbort.signal);
         let progressCounter = 0, projectionsRebuilt = 0;
         const watchdog = stallSeconds > 0
           ? createEmbedStallWatchdog({ thresholdSeconds: stallSeconds, readProgress: () => progressCounter + projectionsRebuilt })
@@ -323,8 +325,9 @@ export function makeEmbedBackfillHandler(
           const result = await withBudgetTracker(tracker, () => withEmbedRunBreaker(() =>
             runStale(engine, sourceId, {
               batchSize,
-              signal: drainAbort.signal,
+              signal: limit.signal,
               deadline: job.deadlineAtMs ?? undefined,
+              releaseWaiting: job.data?.waiting !== 'leave',
               assertOwned: async tx => {
                 const owned = tx
                   ? (await tx.executeRaw(`SELECT id FROM gbrain_cycle_locks
@@ -370,6 +373,7 @@ export function makeEmbedBackfillHandler(
                 `(embedded=${result.embedded}, chunksProcessed=${result.chunksProcessed}); aborted and resumable`,
             );
           }
+          if (result.aborted && limit.signal.aborted && !drainAbort.signal.aborted) throw embedJobTimeLimitError('embed-backfill', result.embedded);
           if (result.aborted) {
             return {
               status: 'aborted',
@@ -469,6 +473,7 @@ export function makeEmbedBackfillHandler(
         } finally {
           watchdog?.stop();
           job.signal?.removeEventListener('abort', onJobAbort);
+          limit.dispose();
           pacer.dispose();
           // Settle this run's LLM/embedding spend against the originating OAuth
           // client (job.data.client_id when run_onboard submitted the job; NULL

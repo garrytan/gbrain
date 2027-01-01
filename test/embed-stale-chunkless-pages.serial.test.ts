@@ -228,6 +228,7 @@ describe('embed --stale chunkless-page safety net (end-to-end)', () => {
       frontmatter: { [EMBED_SKIP_KEY]: buildEmbedSkipMarker(1000) },
     });
 
+    await engine.setConfig('content_sanity.bytes_block', '500');
     const result = await runEmbedCore(engine, { stale: true, quiet: true });
 
     expect(result.chunkless_pages_healed).toBe(1);

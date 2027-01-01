@@ -38,7 +38,7 @@ import { sealPageTextProjection } from '../page-state/text-seal.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { carryPrivate, markPagePrivate } from '../repair/origin-carry.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
-import { slugLineageSql } from '../search/declared-origins.ts';
+import { declaredSlugsSql, slugLineageSql } from '../search/declared-origins.ts';
 import { isNeverFiledDerivedPage } from '../storage-config.ts';
 import { pageOriginalsReadable } from '../secret-store/store.ts';
 import { resolveSlugForPath } from '../sync.ts';
@@ -138,8 +138,9 @@ async function namesOf(engine: BrainEngine, from: string, to: string, slugs: rea
   return engine.executeRaw<{ page: string; name: string }>(NAMES_SQL, [from, to, slugs]);
 }
 
-/** `p` declares no other origin than the names in $2. */
-const ONLY_FROM_SQL = `CASE jsonb_typeof(p.frontmatter->'derived_from') WHEN 'array' THEN p.frontmatter->'derived_from' ELSE jsonb_build_array(p.frontmatter->'derived_from') END <@ to_jsonb($2::text[])`;
+/** `p` declares no other origin than the names in $2: every entry, read by itself, is one of them, by slug or by link. */
+const ONLY_FROM_SQL = `NOT EXISTS (SELECT 1 FROM jsonb_array_elements(CASE jsonb_typeof(p.frontmatter->'derived_from') WHEN 'array' THEN p.frontmatter->'derived_from' ELSE jsonb_build_array(p.frontmatter->'derived_from') END) AS named(entry)
+  CROSS JOIN LATERAL (SELECT p.source_id, p.slug, jsonb_build_object('derived_from', jsonb_build_array(named.entry)) AS frontmatter OFFSET 0) alone WHERE NOT (${declaredSlugsSql('alone')} && $2::text[]))`;
 const DERIVED_SQL = `SELECT p.slug FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.slug<>ALL($2::text[]) AND (
   (p.type='atom' AND p.frontmatter->>'source_slug'=ANY($2::text[]) AND (p.frontmatter->'derived_from' IS NULL OR ${ONLY_FROM_SQL}))
   OR (p.type='event' AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%' AND (p.frontmatter->'event'->>'depth'=ANY($2::text[])
@@ -178,10 +179,10 @@ function targetPath(slug: string, old: OldFile | null): string {
 /** Is page `p` limited to some readers: by its own label, by the label of a page it was made from, or by a rule of its source, also one still being applied? */
 const RULED_SQL = `(p.frontmatter ? 'readable_by' OR gbrain_access_origin_restricted(p.id::int, p.source_id, p.type, ${slugLineageSql('p')}) OR p.folder_rule_ids IS NOT NULL OR gbrain_access_folder_rules(p.source_id, p.slug) IS NOT NULL OR gbrain_access_pending_covers(p.source_id, p.slug))`;
 
-/** The pages this one says it was made from. */
-function originsOf(frontmatter: Record<string, unknown> | null | undefined): string[] {
-  const { derived_from: from, source_slug: atom, event } = frontmatter ?? {};
-  return [...new Set([...(Array.isArray(from) ? from : [from]), atom, (event as { depth?: unknown } | null | undefined)?.depth])].filter((slug): slug is string => typeof slug === 'string');
+/** The pages this one says it was made from; `declared` are those of its `derived_from`. */
+function originsOf(frontmatter: Record<string, unknown> | null | undefined, declared: readonly string[]): string[] {
+  const { source_slug: atom, event } = frontmatter ?? {};
+  return [...new Set([...declared, atom, (event as { depth?: unknown } | null | undefined)?.depth])].filter((slug): slug is string => typeof slug === 'string');
 }
 
 /** `pages` with each life event before the pages it is made from, and everything else after them. */
@@ -215,7 +216,7 @@ async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, s
     there.page.deleted_at ? `Restore it (gbrain restore ${slug} --source ${to.id}) or wait until it is gone for good, 72 hours after it was deleted.` : 'Bring the two texts together in one page and delete the other, then try again.');
   const page = snapshot.page, pageId = Number(page.id);
   if (isSegmentedPage(page)) return block(slug, 'page_too_large', 'The page is stored in pieces because it is over 1 MiB; such a page can\'t move yet.', 'Leave it where it is, or split it.');
-  const [state] = await engine.executeRaw<{ rules: boolean; purged: boolean; git: boolean; content_hash: string | null }>(`SELECT ${RULED_SQL} AS rules,
+  const [state] = await engine.executeRaw<{ rules: boolean; declared: string[]; purged: boolean; git: boolean; content_hash: string | null }>(`SELECT ${RULED_SQL} AS rules, ${declaredSlugsSql('p')} AS declared,
     EXISTS (SELECT 1 FROM page_purges x WHERE x.source_id=$2 AND x.content_hash=p.content_hash) AS purged,
     EXISTS (SELECT 1 FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE r.source_id=p.source_id AND r.slug=p.slug AND e.kind='git' AND e.state IN ('queued','running')) AS git
     FROM pages p WHERE p.id=$1`, [pageId, to.id]);
@@ -245,7 +246,7 @@ async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, s
     if (existsSync(join(to.root!, newPath))) return block(slug, 'file_exists', `${to.id} already has a file ${newPath}.`, `Import it (gbrain sync --source ${to.id}) or remove it, then try again.`);
     if (await ignoredTarget(to.root!, join(to.root!, newPath))) return block(slug, 'git_ignored', `The .gitignore of ${to.id} leaves ${newPath} out, so it would never be committed.`, 'Change that .gitignore, then try again.');
   }
-  return { slug, page_id: pageId, revision: snapshot.revision, text: textOf(snapshot), old_file: old, new_path: newPath, made_from: madeFrom, origins: originsOf(page.frontmatter), private: willBePrivate,
+  return { slug, page_id: pageId, revision: snapshot.revision, text: textOf(snapshot), old_file: old, new_path: newPath, made_from: madeFrom, origins: originsOf(page.frontmatter, state!.declared), private: willBePrivate,
     life_event: page.type === 'event' && String(page.frontmatter?.captured_via ?? '').startsWith('life-chronicle:'),
     // Private only through the page it was made from, which the target doesn't have.
     marks_private: markedPrivate === 'lineage_private' ? 'origin_stays' : wider && !open && markedPrivate !== 'private' ? leaving ? 'leaves_private_source' : 'more_readers' : null, counts: await moveCounts(engine, keys) };

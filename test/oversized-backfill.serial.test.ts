@@ -22,7 +22,7 @@ import { withEnv } from './helpers/with-env.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { isEmbedSkipped } from '../src/core/embed-skip.ts';
 import { assessContentSanity } from '../src/core/content-sanity.ts';
-import { runOversizedBackfill, formatOversizedBackfillReceipt, BACKFILL_HOLD_REASON } from '../src/core/oversized-backfill.ts';
+import { runOversizedBackfill, formatOversizedBackfillReceipt } from '../src/core/oversized-backfill.ts';
 import { listBudgetLimitedPages, planPageEmbedding } from '../src/core/page-embedding-budget.ts';
 import { runEmbedCore } from '../src/commands/embed.ts';
 import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
@@ -125,25 +125,22 @@ describe('gbrain reindex --oversized (keyless upgrade path)', () => {
     });
   }, 120_000);
 
-  test('a page over 1 MiB is re-indexed and held for embedding approval: the stale sweep skips it until the user approves', async () => {
+  test('a page over 1 MiB is re-indexed without a new hold: the stale sweep embeds it like every other page', async () => {
     await withHome(null, async () => {
       await seedSizeSkipped('chats/big', 1_500_000);
       const receipt = await runOversizedBackfill(engine);
-      expect(receipt).toMatchObject({ reindexed: 1, held_for_approval: 1, embedding_enabled: true });
+      expect(receipt).toMatchObject({ reindexed: 1, held_for_approval: 0, embedding_enabled: true });
       expect(receipt.estimated_usd).toBeGreaterThan(0);
-      expect(receipt.commands.approve).toEqual(['gbrain', 'embed', '--held', '--source', 'default', '--max-usd', expect.stringMatching(/^\d+\.\d{2}$/)]);
-      expect(Number(receipt.commands.approve![6])).toBeGreaterThanOrEqual(receipt.estimated_usd!);
-      expect(formatOversizedBackfillReceipt(receipt).join('\n')).toContain(`approve one source at a time: ${receipt.commands.approve!.join(' ')}`);
+      expect(receipt.commands.approve).toBeNull();
       expect(formatOversizedBackfillReceipt(receipt).join('\n')).not.toContain('<N>');
       expect(await keywordHits()).toEqual(['chats/big']);
-      expect(await listBudgetLimitedPages(engine)).toEqual([expect.objectContaining({ slug: 'chats/big', state: 'held', reason: BACKFILL_HOLD_REASON })]);
+      expect(await listBudgetLimitedPages(engine)).toEqual([]);
+      expect(receipt.chunks_pending_embedding).toBeGreaterThan(100);
+      expect(await engine.countStaleChunks({ sourceId: 'default' })).toBe(receipt.chunks_pending_embedding);
+
+      const swept = await runEmbedCore(engine, { stale: true, quiet: true });
+      expect(swept.embedded).toBe(receipt.chunks_pending_embedding);
       expect(await engine.countStaleChunks({ sourceId: 'default' })).toBe(0);
-
-      await runEmbedCore(engine, { stale: true, quiet: true });
-      expect(providerCalls).toBe(0);
-
-      const approved = await runEmbedCore(engine, { slugs: ['chats/big'], quiet: true, approvedPageCapUsd: 5 });
-      expect(approved.embedded).toBe(receipt.chunks_pending_embedding);
       expect(providerCalls).toBeGreaterThan(0);
       expect(await listBudgetLimitedPages(engine)).toEqual([]);
     });

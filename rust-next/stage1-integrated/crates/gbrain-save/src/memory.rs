@@ -404,7 +404,7 @@ impl Ask<'_> {
             answer["fact"] = said;
             let mut notices = Vec::new();
             if let Some(path) = older {
-                notices.push(notice("still_current_in_git", &format!("{path} isn't saved to Git any more, and the older text that Git has of it still says that the replaced fact is current. Another brain on this repository goes on giving it. To end it there too, take the file out of Git: `git rm --cached -- '{path}'` in the source's folder, and commit that. The page stays here.")));
+                notices.push(notice("still_current_in_git", &format!("{path} isn't saved to Git any more, and the older text that Git has of it still says that the replaced fact is current. Another brain on this repository goes on giving it. To end it there too, take the file out of Git: `git rm --cached -- '{path}'` in the source's folder, and commit that. The page stays here. A brain that has the page already keeps it: use `forget` there.")));
             }
             let given = self.p.entity.as_deref().map_or("", str::trim);
             if given.is_empty() {
