@@ -7,6 +7,7 @@ use crate::follow::{Commit, File, Followed};
 use crate::log::{self, Log};
 use crate::rows::{Change, Saving};
 use crate::store::{Error, Reader, Result, Snapshot, Store, WriteTables, Writer, hex, json, refuse};
+use crate::withdrawals::FOLDER;
 use redb::Durability;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -543,7 +544,8 @@ impl Inner {
         all.write_new(to, &self.store.io)
     }
 
-    /// This save waits for Git, and these files of it are in folders that are kept out of it by now. So it stays here for good.
+    /// This save waits for Git, and these files of it are in folders that are kept out of it by now. So it stays here for good, and what it withdraws with it,
+    /// also if another save is about those files one day.
     pub fn keep_out(&self, id: &str, paths: &[String]) -> Result<()> {
         self.with_git(|s| {
             s.with_git(|w, _| {
@@ -551,7 +553,10 @@ impl Inner {
                 let Some((_, it)) = waiting.iter_mut().find(|w| w.1.saving.save.id == id) else {
                     return Ok(None);
                 };
-                Arc::make_mut(&mut it.saving).beside.extend_from_slice(paths);
+                let it = Arc::make_mut(&mut it.saving);
+                let withdrawn: Vec<String> = it.save.files.iter().map(|f| &f.path).filter(|p| p.starts_with(FOLDER)).cloned().collect();
+                it.beside.extend(withdrawn);
+                it.beside.extend_from_slice(paths);
                 w.only_here()?;
                 Ok(Some(Vec::new()))
             })

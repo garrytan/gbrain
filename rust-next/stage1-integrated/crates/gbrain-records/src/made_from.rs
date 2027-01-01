@@ -6,6 +6,7 @@
 use crate::change::{names_of, stay_private};
 use crate::rows::{Link, Loading, Page};
 use crate::saved::Saved;
+use crate::slug::{slug, space, without_ending};
 use crate::store::{Name, Names, NAMED_ORIGIN, Reader, Result, STORE, Tables, Writer, key};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,27 +26,71 @@ struct Was {
     concepts: BTreeSet<u64>,
 }
 
-struct Origins<'a> {
-    names: Vec<&'a str>,
+struct Origins {
+    names: Vec<String>,
     /// The last one is where an event of the chronicle was read. If that isn't there or is only closed, it closes the event too.
     is_event: bool,
     /// An event that doesn't say where it was read.
     is_lost: bool,
 }
-fn origins_of(page: &Page) -> Origins<'_> {
-    let f = &page.frontmatter;
-    let mut names: Vec<&str> = match &f["derived_from"] {
-        Value::Array(all) => all.iter().filter_map(Value::as_str).collect(),
-        one => one.as_str().into_iter().collect(),
+/// The path in a link that is all of `entry`, as Obsidian and Markdown editors write one: `[[page|Title]]`, which YAML reads as a list in a list if it has no quotes, or
+/// `[Title](../folder/page.md)`. Without what comes after the page. Shipped GBrain reads the same in `src/core/search/declared-origins.ts`.
+fn linked(page: &Page, entry: &Value) -> Option<String> {
+    let bare = |mut v: &Value| {
+        while let Some([one @ Value::Array(_)]) = v.as_array().map(|a| &a[..]) {
+            v = one;
+        }
+        Some(v.as_array()?.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?.join(", "))
     };
+    let text = entry.as_str().map(|s| s.trim_matches(space)).unwrap_or_default();
+    let quoted = text.strip_prefix("[[").and_then(|t| t.strip_suffix("]]")).filter(|t| !t.contains(['[', ']']));
+    let wiki = quoted.map(String::from).or_else(|| bare(entry));
+    let (target, is_near) = if let Some(inner) = wiki {
+        (inner.split(['|', '#']).next()?.trim_end_matches('\\').to_owned(), false)
+    } else {
+        let (title, to) = text.strip_prefix('[')?.strip_suffix(')')?.split_once("](")?;
+        let to = to.trim_start_matches(space);
+        let to = to.strip_prefix('<').map_or_else(|| to.split(space).next(), |t| t.split_once('>').map(|t| t.0))?;
+        if title.contains("](") || text.matches("](").count() > 1 {
+            return None;
+        }
+        (to.split(['#', '?']).next()?.replace("%20", " "), true)
+    };
+    let target = target.trim_matches(space);
+    let own = target.strip_prefix(&*page.source).and_then(|t| t.strip_prefix(':')).unwrap_or(target);
+    let file = without_ending(own).unwrap_or(own);
+    let (mut rest, mut up, mut is_here) = (file, 0, is_near && !file.contains('/'));
+    while let Some((n, more)) = ["../", "./", "/"].iter().enumerate().find_map(|(n, p)| Some((n, rest.strip_prefix(p)?))) {
+        is_here |= n < 2;
+        up += usize::from(n == 0);
+        rest = more;
+    }
+    if rest.is_empty() || rest.contains(':') {
+        return None;
+    }
+    let mut folders: Vec<&str> = if is_here { page.slug.split('/').collect() } else { Vec::new() };
+    folders.truncate(folders.len().saturating_sub(1 + up));
+    folders.push(rest);
+    Some(folders.join("/"))
+}
+fn origins_of(page: &Page) -> Origins {
+    let f = &page.frontmatter;
+    let declared = match &f["derived_from"] {
+        Value::Array(all) => &all[..],
+        one => std::slice::from_ref(one),
+    };
+    let mut names: Vec<&str> = declared.iter().filter_map(Value::as_str).collect();
     if page.kind == "atom" {
         names.extend(f["source_slug"].as_str());
     }
-    names = names.into_iter().map(|n| n.strip_suffix(".md").unwrap_or(n)).collect();
+    let mut names: Vec<String> = names.into_iter().map(|n| n.strip_suffix(".md").unwrap_or(n).into()).collect();
+    for path in declared.iter().filter_map(|e| linked(page, e)) {
+        names.extend([path.to_lowercase(), slug(&path)]);
+    }
     let depth = f["event"]["depth"].as_str();
     let by_chronicle = || f["captured_via"].as_str().is_some_and(|v| v.starts_with("life-chronicle:"));
     let is_chronicle = page.kind == "event" && by_chronicle();
-    names.extend(depth.filter(|_| is_chronicle));
+    names.extend(depth.filter(|_| is_chronicle).map(String::from));
     Origins { names, is_event: is_chronicle && depth.is_some(), is_lost: is_chronicle && depth.is_none() }
 }
 fn notes_of(names: &Names, page: &Page) -> BTreeSet<Name> {
@@ -116,7 +161,7 @@ impl<T: Tables> Reader<T> {
             let Some(page) = self.get::<Page>(at, 0)? else { continue };
             let mut found: Vec<u64> = (self.children::<Link>(at)?.iter()).filter(|(_, l)| is_input(l)).map(|(_, l)| l.to).collect();
             for slug in origins_of(&page).names {
-                found.extend(self.called(&page.source, slug)?.iter().map(|c| c.0));
+                found.extend(self.called(&page.source, &slug)?.iter().map(|c| c.0));
             }
             left.extend(found.into_iter().filter(|p| all.insert(*p)));
         }
