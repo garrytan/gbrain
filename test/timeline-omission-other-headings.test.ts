@@ -311,11 +311,20 @@ describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
       expect(await page.put(page.remote, `${head}Best widgets.${rest}\n`)).toBe('timeline_rows_would_be_removed');
     }), 60_000);
 
-  test('a date corrected in the text by a local save without a revision does not come back in the Timeline', () =>
+  test('dated entries below a code fence that never closes are left out like the Timeline', () =>
+    onPage(`${head}Widgets.\n\n## History\n\nExample:\n\n    \`\`\`\n\n## Timeline\n\nNewest first.\n\n${ENTRIES}\n\n<!-- timeline -->\n\n- 2019: Joined\n`, async page => {
+      const sent = `${head}\`\`\`tip\`\`\` about widgets.\n\n## History\n\nStarted small.\n`;
+      expect(await page.put(page.remote, sent)).toBe('timeline_rows_would_be_removed');
+      expect(await page.put(page.local, sent)).toBe('saved');
+      expect(await page.rows()).toEqual(ALL);
+    }), 60_000);
+
+  test('a date corrected in the text by a local save that leaves the Timeline out is saved, and the old line is kept in the Timeline', () =>
     onPage(`${head}Widgets.\n\n## History\n\n${founding}${TIMELINE}`, async page => {
       expect(await page.put(page.local, `${head}Widgets.\n\n## History\n\n${founding.replace('03-01', '04-01')}\n`, { expected_revision: undefined, force: true })).toBe('saved');
       const stored = (await page.local.engine.getPage(slug, { sourceId: page.local.sourceId }))!;
-      expect(`${stored.compiled_truth}\n${stored.timeline}`).not.toContain('2019-03-01');
+      expect(stored.compiled_truth).toBe(`Widgets.\n\n## History\n\n${founding.replace('03-01', '04-01')}`);
+      expect(stored.timeline).toContain('2019-03-01');
       expect(await page.rows()).toEqual(expect.arrayContaining(ALL));
     }), 60_000);
 

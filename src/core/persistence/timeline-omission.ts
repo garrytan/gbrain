@@ -31,7 +31,7 @@ import { fenceBody } from '../page-body/page-shape.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import type { Action } from '../agent-output.ts';
-import { bodyHasTimelineEntries, timelineKeysOnlyIn, timelineRowsToRemove, type ProjectionWriter, type TimelineRowsRemoved, type TimelineWritePolicy } from './canonical-projections.ts';
+import { bodyHasTimelineEntries, timelineRowsToRemove, type ProjectionWriter, type TimelineRowsRemoved, type TimelineWritePolicy } from './canonical-projections.ts';
 import { TIMELINE_OMISSION_REFUSAL_ORIGIN, readTimelineOmissionDetail, type TimelineOmissionRefusalDetail } from './publication-failure.ts';
 
 export const TIMELINE_SECTIONS = ['present', 'emptied', 'omitted'] as const;
@@ -204,17 +204,6 @@ function textBesideTimeline(prior: PageSnapshot | null | undefined): [text: stri
   return timeline.trim() ? [compiled_truth, timeline] : undefined;
 }
 
-/**
- * The entries the text has in a `## Timeline` or `## History` section that came again under its name: corrected or taken out
- * there, they are. An entry of a section that did not come, or from anywhere else in the text, was left out like the Timeline.
- */
-function keysOfSectionsSentAgain(content: string, text: string, timeline: string, slug: string): ReadonlySet<string> {
-  const names = new Set(outlineOf(content.slice(frontmatterBodyOffset(content)).split('\n')).sections.map(section => section.name));
-  const lines = text.split('\n'), again = outlineOf(lines).sections.filter(section => names.has(section.name));
-  const inside = (i: number) => again.some(section => i >= section.from && i < section.to);
-  return timelineKeysOnlyIn(lines.filter((_, i) => inside(i)).join('\n'), [...lines.filter((_, i) => !inside(i)), timeline].join('\n'), slug);
-}
-
 /** What the caller's raw content says about its Timeline section; `prior` is the page it replaces. */
 export function timelineSectionOf(content: string, slug: string, prior?: PageSnapshot | null): TimelineSection {
   const lines = content.slice(frontmatterBodyOffset(content)).split('\n'), sent = outlineOf(lines);
@@ -261,11 +250,9 @@ export function isTimelineSection(value: unknown): value is TimelineSection {
 }
 
 /** The policy an ordinary put_page intent carries; none for every other writer. */
-export function timelineWritePolicy(intent: Record<string, unknown>, remote: boolean, writer: ProjectionWriter, slug: string, prior: PageSnapshot | null): TimelineWritePolicy | undefined {
+export function timelineWritePolicy(intent: Record<string, unknown>, remote: boolean, writer: ProjectionWriter): TimelineWritePolicy | undefined {
   if (!isTimelineSection(intent.timeline_section)) return undefined;
-  const apart = intent.timeline_section === 'omitted' ? textBesideTimeline(prior) : undefined;
-  return { section: intent.timeline_section, drop: intent.drop_timeline === true, preserveOmitted: !remote && writer === 'preserving',
-    ...(apart && typeof intent.content === 'string' ? { textOnly: keysOfSectionsSentAgain(intent.content, ...apart, slug) } : {}) };
+  return { section: intent.timeline_section, drop: intent.drop_timeline === true, preserveOmitted: !remote && writer === 'preserving' };
 }
 
 export function timelineOmissionRefusal(
@@ -325,7 +312,7 @@ export function storedTimelineOmissionRefusal(
  */
 export async function assertTimelineNotOmitted(engine: BrainEngine, input: { intent: Record<string, unknown>; remote: boolean; writer: ProjectionWriter;
   slug: string; sourceId: string; content: string; prior: PageSnapshot | null; operation?: 'put_page' | 'capture' }): Promise<void> {
-  const policy = timelineWritePolicy(input.intent, input.remote, input.writer, input.slug, input.prior);
+  const policy = timelineWritePolicy(input.intent, input.remote, input.writer);
   if (!input.remote || policy?.section !== 'omitted' || policy.drop || !input.prior || input.prior.page.deleted_at) return;
   const parsed = parseMarkdown(input.content, input.slug);
   const removed = await timelineRowsToRemove(engine, parsed, input.prior, input.slug, input.writer, policy);

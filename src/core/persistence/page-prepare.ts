@@ -1355,7 +1355,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const writer = replacesTombstone || ((((row.operation === 'put_page' || row.operation === 'edit_page') && p.kind !== 'managed_maintenance_page') || row.operation === 'capture')
     && (preparedIntent !== undefined || typeof p.expected_revision === 'string')) ? 'editing' : 'preserving';
   // #5969 (D3): put_page and capture carry a timeline section; every other writer keeps the shared policy.
-  const timelinePolicy = timelineIntent ? timelineWritePolicy(timelineIntent, row.authority.remote, writer, row.slug, snapshot)
+  const timelinePolicy = timelineIntent ? timelineWritePolicy(timelineIntent, row.authority.remote, writer)
     : revertKept ? { section: 'omitted' as const, drop: false, preserveOmitted: true } : undefined;
   enterClaimStep(clock, 'timeline_policy', undefined, 'db');
   if (timelinePolicy && !revertKept && typeof content === 'string') await assertTimelineNotOmitted(engine, { intent: timelineIntent ?? p, remote: row.authority.remote, writer,
