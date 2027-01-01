@@ -294,6 +294,23 @@ describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
     }), 60_000);
   }
 
+  for (const [label, first, later] of [
+    ['beside entries added apart from it', `Widgets.\n\n## Timeline\n\nNewest first.\n\n${ENTRIES}\n`, '2026-08-09 Call held'],
+    ['beside a History the page takes for its Timeline', `Widgets.\n\n## Timeline\n\nNewest first.\n\n${ENTRIES}\n\n## History\n\n- 2019: Joined\n`, undefined],
+    ['in a section of another name', `Widgets.\n\n## Log\n\n${ENTRIES}\n\n<!-- timeline -->\n\n- 2019: Joined\n`, undefined],
+    ['under no heading', `Widgets.\n\n${ENTRIES}\n\n<!-- timeline -->\n\n- 2019: Joined\n`, undefined],
+  ] as const) for (const rest of ['', `\n\n${history}`])
+    test(`dated entries in the text, ${label}, are left out like the Timeline${rest && ', with a prose History that stays'}`, () => onPage(`${head}${first}`, async page => {
+      if (later) await submitPageMutation(page.local, { operation: 'put_page', params: { slug, content: `${head}${first}\n<!-- timeline -->\n\n- **2026-08-09** | notes — Call held\n`, force: true, request_id: randomUUID() } });
+      const all = [...ALL, ...(later ? [later] : [])];
+      expect(await page.rows()).toEqual(all);
+      expect(await page.put(page.remote, `${head}Better widgets.${rest}\n`)).toBe('timeline_rows_would_be_removed');
+      expect(await page.rows()).toEqual(all);
+      expect(await page.put(page.local, `${head}Better widgets.${rest}\n`)).toBe('saved');
+      expect(await page.rows()).toEqual(all);
+      expect(await page.put(page.remote, `${head}Best widgets.${rest}\n`)).toBe('timeline_rows_would_be_removed');
+    }), 60_000);
+
   test('a date corrected in the text by a local save without a revision does not come back in the Timeline', () =>
     onPage(`${head}Widgets.\n\n## History\n\n${founding}${TIMELINE}`, async page => {
       expect(await page.put(page.local, `${head}Widgets.\n\n## History\n\n${founding.replace('03-01', '04-01')}\n`, { expected_revision: undefined, force: true })).toBe('saved');

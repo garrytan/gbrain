@@ -31,7 +31,7 @@ import { fenceBody } from '../page-body/page-shape.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import type { Action } from '../agent-output.ts';
-import { bodyHasTimelineEntries, timelineKeysOnlyInText, timelineRowsToRemove, type ProjectionWriter, type TimelineRowsRemoved, type TimelineWritePolicy } from './canonical-projections.ts';
+import { bodyHasTimelineEntries, timelineKeysOnlyIn, timelineRowsToRemove, type ProjectionWriter, type TimelineRowsRemoved, type TimelineWritePolicy } from './canonical-projections.ts';
 import { TIMELINE_OMISSION_REFUSAL_ORIGIN, readTimelineOmissionDetail, type TimelineOmissionRefusalDetail } from './publication-failure.ts';
 
 export const TIMELINE_SECTIONS = ['present', 'emptied', 'omitted'] as const;
@@ -112,9 +112,9 @@ const SECTION_KINDS = ['timeline', 'history'] as const;
 /**
  * One `## Timeline` or `## History` section outside code. `name`: its heading. `entries`: its dated lines; `words`: its
  * other lines. `listed`: nothing but dated bullets in any form (`- 2024-05-01: …` too), what the parser takes for the
- * Timeline. `written`: GBrain's own mark for a stored entry stands in it.
+ * Timeline. `written`: GBrain's own mark for a stored entry stands in it. `from` to `to`: its lines.
  */
-interface Section { kind: SectionKind; name: string; entries: string[]; words: string[]; code: boolean; bullets: number; listed: boolean; written: boolean }
+interface Section { kind: SectionKind; name: string; entries: string[]; words: string[]; code: boolean; bullets: number; listed: boolean; written: boolean; from: number; to: number }
 interface Outline { markers: number; sections: Section[] }
 
 /**
@@ -161,8 +161,9 @@ function outlineOf(lines: string[]): Outline {
       continue;
     }
     if (/^ {0,3}#{1,2}\s/.test(line)) {
+      if (section) section.to = i;
       const kind = TIMELINE_HEADING.exec(trimmed)?.[1]?.toLowerCase() as SectionKind | undefined;
-      section = kind ? { kind, name: trimmed.replace(/^##\s+/, '').toLowerCase(), entries: [], words: [], code: false, bullets: 0, listed: true, written: false } : null;
+      section = kind ? { kind, name: trimmed.replace(/^##\s+/, '').toLowerCase(), entries: [], words: [], code: false, bullets: 0, listed: true, written: false, from: i, to: lines.length } : null;
       if (section) outline.sections.push(section);
       continue;
     }
@@ -201,6 +202,17 @@ function textBesideTimeline(prior: PageSnapshot | null | undefined): [text: stri
   if (!prior || prior.page.deleted_at) return undefined;
   const { compiled_truth, timeline } = fenceBody(prior.page);
   return timeline.trim() ? [compiled_truth, timeline] : undefined;
+}
+
+/**
+ * The entries the text has in a `## Timeline` or `## History` section that came again under its name: corrected or taken out
+ * there, they are. An entry of a section that did not come, or from anywhere else in the text, was left out like the Timeline.
+ */
+function keysOfSectionsSentAgain(content: string, text: string, timeline: string, slug: string): ReadonlySet<string> {
+  const names = new Set(outlineOf(content.slice(frontmatterBodyOffset(content)).split('\n')).sections.map(section => section.name));
+  const lines = text.split('\n'), again = outlineOf(lines).sections.filter(section => names.has(section.name));
+  const inside = (i: number) => again.some(section => i >= section.from && i < section.to);
+  return timelineKeysOnlyIn(lines.filter((_, i) => inside(i)).join('\n'), [...lines.filter((_, i) => !inside(i)), timeline].join('\n'), slug);
 }
 
 /** What the caller's raw content says about its Timeline section; `prior` is the page it replaces. */
@@ -251,9 +263,9 @@ export function isTimelineSection(value: unknown): value is TimelineSection {
 /** The policy an ordinary put_page intent carries; none for every other writer. */
 export function timelineWritePolicy(intent: Record<string, unknown>, remote: boolean, writer: ProjectionWriter, slug: string, prior: PageSnapshot | null): TimelineWritePolicy | undefined {
   if (!isTimelineSection(intent.timeline_section)) return undefined;
-  const apart = intent.timeline_section === 'omitted' && textBesideTimeline(prior) !== undefined;
+  const apart = intent.timeline_section === 'omitted' ? textBesideTimeline(prior) : undefined;
   return { section: intent.timeline_section, drop: intent.drop_timeline === true, preserveOmitted: !remote && writer === 'preserving',
-    ...(apart ? { textOnly: timelineKeysOnlyInText(fenceBody(prior!.page), slug) } : {}) };
+    ...(apart && typeof intent.content === 'string' ? { textOnly: keysOfSectionsSentAgain(intent.content, ...apart, slug) } : {}) };
 }
 
 export function timelineOmissionRefusal(

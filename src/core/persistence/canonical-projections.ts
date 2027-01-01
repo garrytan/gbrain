@@ -127,7 +127,7 @@ const TIMELINE_DECISIONS: Record<ProjectionWriter, Record<TimelineRowState, Time
  * (rendered back like a marked row) and, with `drop_timeline`, deletes them.
  */
 export interface TimelineWritePolicy { section: 'present' | 'emptied' | 'omitted'; drop: boolean; preserveOmitted: boolean;
-  /** Keys of entries the prior page has only in its text, beside its Timeline: they follow the text, not the policy. */
+  /** Keys of entries the prior page has only in a section of its text that came again: they follow that section, not the policy. */
   textOnly?: ReadonlySet<string> }
 
 export function timelineRowAction(writer: ProjectionWriter, state: TimelineRowState, policy?: TimelineWritePolicy): TimelineRowAction {
@@ -529,10 +529,10 @@ export function bodyHasTimelineEntries(body: CanonicalBody, slug: string): boole
   return canonicalTimeline(body, slug).size > 0 || body.timeline.split('\n').some(line => bareTimelineSectionLine(line, 0) === 'bullet');
 }
 
-/** The keys of the entries this body has only in its text. */
-export function timelineKeysOnlyInText(body: CanonicalBody, slug: string): ReadonlySet<string> {
-  const apart = canonicalTimeline({ compiled_truth: '', timeline: body.timeline }, slug);
-  return new Set([...canonicalTimeline({ compiled_truth: body.compiled_truth, timeline: '' }, slug).keys()].filter(key => !apart.has(key)));
+/** The keys of the entries that stand in `text` and not in `rest`. */
+export function timelineKeysOnlyIn(text: string, rest: string, slug: string): ReadonlySet<string> {
+  const [inText, inRest] = [text, rest].map(part => canonicalTimeline({ compiled_truth: part, timeline: '' }, slug));
+  return new Set([...inText!.keys()].filter(key => !inRest!.has(key)));
 }
 
 /** Dates of the timeline rows a write removed (or would remove): the rows it saw in the prior body and dropped. */
