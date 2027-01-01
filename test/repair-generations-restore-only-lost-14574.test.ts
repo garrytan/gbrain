@@ -231,6 +231,32 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
     expect([await facts(b, ALICE), await facts(b, BOB)]).toEqual([['Has 14 engineers', OFFICE], [ENGINEERS, YARD]]);
   });
 
+  for (const then of ['', ', then forgotten']) brain(`a lost fact that was remembered again${then} doesn't hold back the others`, async b => {
+    await call(b, 'put_page', { slug: ALICE, content: page(row(1, ENGINEERS, ''), row(2, YARD, ''), row(3, RENT, '2026-11-01')) });
+    await lostToCodeBlock(b, ALICE);
+    const { id } = await call(b, 'remember', { fact: ENGINEERS, entity: ALICE, provenance: 'chat' }) as { id: string };
+    if (then) await call(b, 'forget', { id });
+    const preview = await repair(b, { since: SINCE }, undefined, false);
+    await repair(b, { since: SINCE }, preview.preview_hash, false);
+    expect(await facts(b, ALICE)).toEqual([...(then ? [] : [ENGINEERS]), RENT, YARD].sort());
+  });
+
+  for (const first of ['older', 'newer']) brain(`facts that a page lost in two saves all come back by default, the ${first} ones first`, async b => {
+    const OFFICE = 'Moved to the north office';
+    await call(b, 'put_page', { slug: ALICE, content: page(row(1, ENGINEERS, ''), row(2, YARD, '')) });
+    await lostToCodeBlock(b, ALICE);
+    await remember(b, ALICE, OFFICE);
+    const between = new Date().toISOString();
+    await lostToCodeBlock(b, ALICE);
+    for (const since of [first === 'older' ? SINCE : between, SINCE]) {
+      const preview = await repair(b, { since }, undefined, false);
+      expect(new Set(preview.listing!.map(line => line.class))).toEqual(new Set(['restore']));
+      await repair(b, { since }, preview.preview_hash, false);
+      if (since === between) expect(await facts(b, ALICE)).toEqual([OFFICE]);
+    }
+    expect(await facts(b, ALICE)).toEqual([ENGINEERS, OFFICE, YARD]);
+  });
+
   brain('lost facts still come back by default when only facts remembered afterwards were edited', async b => {
     await call(b, 'put_page', { slug: ALICE, content: page(row(1, ENGINEERS, ''), row(2, YARD, '')) });
     await lostToCodeBlock(b, ALICE);
