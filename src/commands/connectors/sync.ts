@@ -15,7 +15,7 @@ import type { BrainEngine } from '../../core/engine.ts';
 import type { CliDispatchContext } from '../../cli/command-table.ts';
 import { setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import { createProgress } from '../../core/progress.ts';
-import { getCliOptions, cliOptsToProgressOptions } from '../../core/cli-options.ts';
+import { backgroundRequestKey, getCliOptions, cliOptsToProgressOptions } from '../../core/cli-options.ts';
 import { isFailedConnectorSync, runConnectorSync } from '../../core/connectors/sync.ts';
 import type { ConnectorSyncResult } from '../../core/connectors/sync.ts';
 import { connectorProviderNames, isConnectorProviderName } from '../../core/connectors/registry.ts';
@@ -177,15 +177,13 @@ async function submitBackground(
   }
   const { MinionQueue } = await import('../../core/minions/queue.ts');
   const queue = new MinionQueue(engine);
-  const slot = new Date().toISOString().slice(0, 13); // hour bucket
-  const job = await queue.add(
-    'connector-sync',
-    {
-      provider, sourceId, full: flags.full, limit: flags.limit, maxRequests: flags.maxRequests,
-      deadlineSec: flags.deadlineSec, explicit: !flags.all,
-    },
-    { idempotency_key: `connector-sync:${provider}:${slot}`, max_attempts: 2 },
-  );
+  const data = {
+    provider, sourceId, full: flags.full, limit: flags.limit, windowDays: flags.windowDays, embed: flags.embed,
+    maxRequests: flags.maxRequests, deadlineSec: flags.deadlineSec, explicit: !flags.all, requested: true,
+  };
+  const job = await queue.add('connector-sync', data, {
+    idempotency_key: await backgroundRequestKey(engine, `cli:connector-sync:${provider}`, data), max_attempts: 2,
+  });
   console.log(`Queued connector-sync for ${provider} (job ${job.id}). Track with \`gbrain jobs get ${job.id}\`.`);
   return true;
 }

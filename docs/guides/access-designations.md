@@ -129,7 +129,11 @@ These rules follow the origin, so nobody writes them by hand:
 - an atom whose origin page is private (also after a rename moved that page), a concept with a private input or an
   input atom whose origin is private, a chronicle event from a private meeting
   (also after a rename moved that page),
-  and any page whose `derived_from` names a private page are private whatever their own field says;
+  and any page whose `derived_from` names a private page are private whatever their own field says. An entry of
+  `derived_from` is a page's slug, or one link to it: `[[meetings/call]]`, `[[meetings/call|The call]]` or
+  `[The call](../meetings/call.md)`. A link counts as the path it says, so write the folder too: a file name alone
+  isn't looked for in other folders. GBrain reads one link per entry and no words around it. An
+  entry that starts with a bracket and ends with a Markdown link counts as that last link;
 - anything derived from a page that names `readable_by` or sits under a folder or page rule is hidden from every
   remote caller, except a credential bound to the owner: the owner reads a derived page or a fact when it reads every
   origin of it (a folder rule kept to the owner, or readers that list the owner). Three operator settings change this,

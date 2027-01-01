@@ -63,6 +63,7 @@ test/atom-retirement-keeps-trust-9456.test.ts
 test/attachments-follow-their-page-13109.test.ts
 test/attribution-backfill-history.test.ts
 test/auth-create-member-scopes.test.ts
+test/background-jobs-do-what-was-asked.test.ts
 test/background-names-its-target-15023.test.ts
 test/background-rerun-after-completion-12403.test.ts
 test/backlinks-type-exists-gbra449.test.ts
@@ -967,6 +968,7 @@ test/mentions-managed.test.ts
 test/migrate-after-backup-restore.serial.test.ts
 test/migration-0-53-host-move-7900.test.ts
 test/migration-0-53-own-lease.test.ts
+test/migration-linked-origin-index.test.ts
 test/migration-managed-read-indexes.test.ts
 test/migration-persistence-foreground-committed-index.test.ts
 test/migration-persistence-request-id-index.test.ts

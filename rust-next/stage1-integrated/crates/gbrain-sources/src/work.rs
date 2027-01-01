@@ -263,7 +263,7 @@ impl Inner {
         if let Some(head) = head.as_ref().filter(|h| at.as_ref() != Some(h)) {
             if let Some(at) = &at {
                 s.knows(at)?;
-                self.settle(s, Some(at), &s.kept_out())?;
+                self.settle(s, Some(at), &s.kept_out(), &s.repo.saves_since(at, head)?)?;
             }
             self.follow(s, at.as_deref(), head)?;
         }
@@ -289,7 +289,7 @@ impl Inner {
             for id in self.stays_after_all(s) {
                 self.hold(s, &id, at.as_deref())?;
             }
-            self.settle(s, at.as_deref(), &folders)?;
+            self.settle(s, at.as_deref(), &folders, &[])?;
             let ready = self.ready(s, at.as_deref());
             // Somebody saved it in between.
             if ready.iter().flat_map(|save| &save.files).any(|f| folders.keeps(f)) {
@@ -328,8 +328,9 @@ impl Inner {
     }
 
     /// Before 0.60.897.0, a save that came with a copied brain still waited after Git had it. Committed once more, it would undo what was saved since. So it
-    /// ends here, and its pages are as Git has them. And what goes to no folder of Git by now stays here.
-    fn settle(&self, s: &Source, at: Option<&str>, folders: &crate::folders::Folders) -> Result<()> {
+    /// ends here, and its pages are as Git has them. And what goes to no folder of Git by now stays here. `landed`: those that Git has, although the store
+    /// hasn't read that yet.
+    fn settle(&self, s: &Source, at: Option<&str>, folders: &crate::folders::Folders, landed: &[InGit]) -> Result<()> {
         let source = &s.place.source;
         if let Some(at) = at {
             let copied = self.engine.look(|all| {
@@ -343,7 +344,7 @@ impl Inner {
                 }
             }
         }
-        self.keep_out(source, folders)
+        self.keep_out(s, folders, landed)
     }
 
     /// Saves that stay out of Git, and it has one of their pages with a text that they weren't made from. Nobody reads that one here, so somebody has to
@@ -769,7 +770,7 @@ impl Inner {
         if !facts.is_empty() {
             self.engine.text_went(source, &facts)?;
         }
-        self.keep_out(source, &folders)?;
+        self.keep_out(s, &folders, &h.saves)?;
         let apart = self.stay_where_saved(s, &changed.moved);
         let went: BTreeSet<String> = changed.moved.iter().map(|m| m.0.clone()).collect();
         let from: BTreeMap<String, String> = changed
