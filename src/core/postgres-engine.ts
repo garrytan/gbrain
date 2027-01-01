@@ -1253,8 +1253,9 @@ export class PostgresEngine implements BrainEngine {
 
   async softDeletePage(slug: string, opts?: { sourceId?: string }): Promise<{ slug: string } | null> {
     return this.transaction(async tx => {
-      await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts?.sourceId, leaving: [slug] });
-      return pagesImpl.softDeletePage((tx as PostgresEngine).engineSql, slug, opts);
+      const deleted = await pagesImpl.softDeletePage((tx as PostgresEngine).engineSql, slug, opts);
+      if (deleted) await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts?.sourceId, leaving: [deleted.slug] });
+      return deleted;
     });
   }
 
@@ -1268,8 +1269,9 @@ export class PostgresEngine implements BrainEngine {
   async softDeletePages(slugs: string[], opts: { sourceId: string }): Promise<string[]> {
     if (!slugs.length) return [];
     return this.transaction(async tx => {
-      await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts.sourceId, leaving: slugs });
-      return pagesImpl.softDeletePages((tx as PostgresEngine).engineSql, slugs, opts);
+      const deleted = await pagesImpl.softDeletePages((tx as PostgresEngine).engineSql, slugs, opts);
+      if (deleted.length) await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts.sourceId, leaving: deleted });
+      return deleted;
     });
   }
 

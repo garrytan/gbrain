@@ -1444,8 +1444,9 @@ export class PGLiteEngine implements BrainEngine {
   }
   async softDeletePage(slug: string, opts?: { sourceId?: string }): Promise<{ slug: string } | null> {
     return this.transaction(async tx => {
-      await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts?.sourceId, leaving: [slug] });
-      return pagesImpl.softDeletePage((tx as PGLiteEngine).engineSql, slug, opts);
+      const deleted = await pagesImpl.softDeletePage((tx as PGLiteEngine).engineSql, slug, opts);
+      if (deleted) await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts?.sourceId, leaving: [deleted.slug] });
+      return deleted;
     });
   }
   /**
@@ -1460,8 +1461,9 @@ export class PGLiteEngine implements BrainEngine {
   async softDeletePages(slugs: string[], opts: { sourceId: string }): Promise<string[]> {
     if (!slugs.length) return [];
     return this.transaction(async tx => {
-      await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts.sourceId, leaving: slugs });
-      return pagesImpl.softDeletePages((tx as PGLiteEngine).engineSql, slugs, opts);
+      const deleted = await pagesImpl.softDeletePages((tx as PGLiteEngine).engineSql, slugs, opts);
+      if (deleted.length) await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts.sourceId, leaving: deleted });
+      return deleted;
     });
   }
   async restorePage(slug: string, opts?: { sourceId?: string }): Promise<boolean> {

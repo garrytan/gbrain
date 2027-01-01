@@ -9,6 +9,7 @@ import { runExtractConversationFactsCore } from '../src/commands/extract-convers
 import { __setChatTransportForTests, resetGateway } from '../src/core/ai/gateway.ts';
 import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
 import { readRestorePurgeReplay } from '../src/core/belief/purge-mirror.ts';
+import { importFromContent } from '../src/core/import-file.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runRepairCommand } from '../src/commands/repair.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -62,6 +63,15 @@ const readConversations = async (b: NotesBrain, person: string, slugs?: string[]
   const run = await runExtractConversationFactsCore(b.engine, { sourceId: 'default', ...(slugs ? { slugs } : { types: ['meeting'] }), sleepMs: 0, overrideDisabled: true,
     extractor: async (input: { turnText: string }) => [...input.turnText.matchAll(/CLAIM ([^.]+)\./g)].map(m => ({ fact: m[1]!, kind: 'fact', confidence: 0.9, entity_slug: person, source: 'test', notability: 'high' })) } as never);
   expect(run.pages_failed ?? 0).toBe(0);
+};
+/** Saves a chat over several days, so each day is read as a window of its own; a big one is stored in segments and read a window at a time. */
+const putChat = async (b: NotesBrain, slug: string, days: string[][], big: boolean) => {
+  await b.engine.setConfig('pages.segmented_storage', big ? 'on' : 'off');
+  const words = 'the offer and the delivery plan were on the table again '.repeat(40), turns = big ? 600 : 1;
+  const body = days.map((claims, day) => [`## 2026-03-${String(day + 2).padStart(2, '0')}`, '',
+    ...claims.map(claim => `**Alice Example** (9:00 AM): CLAIM ${claim}.`), '**Dana Example** (9:01 AM): Yes, that matches my notes.', '**Alice Example** (9:02 AM): Good.',
+    ...(day === 0 ? Array.from({ length: turns }, (_, i) => `**${i % 2 ? 'Alice' : 'Dana'} Example** (9:03 AM): ${big ? `${i} ${words}` : 'Until tomorrow.'}`) : [])].join('\n\n')).join('\n\n');
+  await importFromContent(b.engine, slug, `---\ntitle: ${slug}\ntype: meeting\ndate: 2026-03-02\n---\n\n${body}\n`, { noEmbed: true, sourceId: 'default' });
 };
 const milestones = (c: Case, from: number, to: number) => Array.from({ length: to - from }, (_, i) => `${c.name} finished milestone M${from + i}`);
 const recalled = async (c: Case, claims: string[]) => { const got: string[] = []; for (const claim of claims) if (await c.seen(claim) === 1) got.push(claim); return got; };
@@ -130,6 +140,20 @@ const SCENARIOS: Array<{ name: string; purges?: true; saves?: true; crowd?: true
       expect(await c.seen(claim)).toBe(1);
     }
   } },
+  { name: 'a fact saved from a turn that names its note passes on as one read from the note', purges: true, saves: true, run: async (c, b) => {
+    await b.write(c.a, []);
+    await b.op('extract_facts', { turn_text: `CLAIM ${c.claim}.`, source_slug: c.a, visibility: 'world' });
+    await b.write(c.b, [c.claim]);
+    expect(await c.live()).toHaveLength(1);
+    await b.del(c.a);
+    expect(await c.seen()).toBe(1);
+    await b.expire(c.a);
+    await b.dream(c.person);
+    expect(await c.seen()).toBe(1);
+    await b.op('extract_facts', { turn_text: `CLAIM ${c.claim} now.`, source_slug: c.b, visibility: 'world' });
+    await b.del(c.b);
+    expect([await c.seen(), await c.seen(`${c.claim} now`)]).toEqual([0, 0]);
+  } },
   { name: 'after repair duplicate-facts the kept row stays while either note does', saves: true, run: async (c, b) => {
     await b.write(c.a, [c.claim]);
     await b.del(c.a);
@@ -188,6 +212,24 @@ const SCENARIOS: Array<{ name: string; purges?: true; saves?: true; crowd?: true
     await b.del(c.a);
     expect(await recalled(c, [both, own])).toEqual([both]);
   } },
+  ...[false, true].map(big => ({ name: `what a ${big ? 'big ' : ''}chat of several days states follows its text, also after the fact came to it from another chat`, crowd: true as const, run: async (c: Case, b: NotesBrain) => {
+    await b.engine.setConfig('facts.default_visibility', 'world');
+    const [stays, goes, other, later] = milestones(c, big ? 10 : 0, big ? 14 : 4) as [string, string, string, string];
+    const a = `${c.a}-${big}`, chat = `${c.b}-${big}`;
+    await putChat(b, a, [['the harbor is closed'], [stays], [goes], [other]], false);
+    await readConversations(b, c.person, [a]);
+    const put = async (...days: string[][]) => { await putChat(b, chat, days, big); await readConversations(b, c.person, [chat]); };
+    const count = async (...claims: string[]) => { const n: number[] = []; for (const claim of claims) n.push((await c.live(claim)).length); return n; };
+    await put(['the lake froze'], [stays], [goes], [other]);
+    expect(await count(stays, goes, other)).toEqual([1, 1, 1]);
+    await put(['the lake froze'], [stays], [goes], ['nothing new']);
+    await b.del(a);
+    expect([await count(stays, goes), await recalled(c, [stays, goes, other])]).toEqual([[1, 1], [stays, goes]]);
+    await put(['the lake froze'], [`${c.name} called`], [stays, later], [goes], ['nothing new']);
+    expect(await count(stays, goes, later)).toEqual([1, 1, 1]);
+    await put(['the lake froze'], [`${c.name} called`], [stays, later], ['nothing at all'], ['nothing new']);
+    expect([await count(stays, goes, later), await recalled(c, [stays, goes, later])]).toEqual([[1, 0, 1], [stays, later]]);
+  } })),
 ];
 
 for (const backend of testBackends()) for (const world of NOTES_WORLDS) {

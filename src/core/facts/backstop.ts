@@ -922,7 +922,7 @@ async function derivedFactWriter(ctx: FactsBackstopCtx, input: PipelineInput, de
       if (result.status === 'inserted') counts.inserted += 1;
       else if ((result.status as FactInsertStatus) === 'duplicate') {
         counts.duplicate += 1;
-        await recordRestatement(tx, result.id, derivation.inputs, ctx.sourceId);
+        await recordRestatement(tx, result.id, derivation.inputs, ctx.sourceId, newFact);
         return null;
       }
       else counts.superseded += 1;
@@ -1308,7 +1308,7 @@ async function runPipelineBodyInner(
     if (matchedExistingId !== null) {
       counts.duplicate += 1;
       counts.fact_ids.push(matchedExistingId);
-      if (restated !== null && originPages.length) await maintenanceTransaction(ctx.engine, tx => recordRestatement(tx, restated, derivation.inputs, ctx.sourceId), derivation.trust);
+      if (restated !== null && originPages.length) await maintenanceTransaction(ctx.engine, tx => recordRestatement(tx, restated, derivation.inputs, ctx.sourceId, { fact: f.fact, visibility: factVisibility }), derivation.trust);
       if (f.attributed_to === 'user') await confirm([matchedExistingId]);
       continue;
     }

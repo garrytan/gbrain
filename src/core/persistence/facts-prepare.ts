@@ -439,7 +439,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
         if (entry.duplicateOf !== undefined) { ids.push(ids[entry.duplicateOf]); continue; }
         if (entry.duplicateId !== null) {
           ids.push(entry.duplicateId);
-          if (taint && !entry.originalDuplicate) await recordRestatement(tx, entry.duplicateId, taint.inputs, row.source_id);
+          if (taint && !entry.originalDuplicate) await recordRestatement(tx, entry.duplicateId, taint.inputs, row.source_id, entry.fact);
           continue;
         }
         if (entry.rowNum !== undefined) {

@@ -91,7 +91,6 @@ import { withWriteTrust } from '../persistence/context.ts';
 import { conversationDerivation } from '../persistence/derived-facts.ts';
 import { factsOthersState, forgetRestated, passOnDropped, saysThe } from './conversation-restatement.ts';
 import { carryRestatements, recordRestatement } from './derivation-inputs.ts';
-import { HANDED_OVER } from '../engine-sql/restated-facts.ts';
 import { inheritRelinkedEntities, type RelinkCarryActiveScope } from './conversation-relink-carry.ts';
 import { ownerOf, sourceIdentity } from './conversation-owner-guard.ts';
 import { recordOwnerEntityChoice } from '../identity/owner-entity-record.ts';
@@ -821,7 +820,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     // Only bypass same-page capture dedup when this publication is retiring prior rows of slug; gate-blocked and window-only batches deduplicate against retained rows.
     const scope = { engine: tx, sourceId, lane: CONVERSATION_FACTS_SOURCE_PREFIX, sessionId: null, anchor: null, ...(replacingPage ? { replacingPage: slug } : {}) };
     const published: typeof kept = [];
-    const restated: Array<{ id: number; visibility: string }> = [];
+    const restated: Array<{ id: number; row: UnnumberedFact; index: number }> = [];
     const candidates = priorBlockedFull
       ? (hasActive ? kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source)) : [])
       : (retire || opts.scope === 'window' || segments ? kept : kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source)));
@@ -835,7 +834,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
         : findCaptureDuplicate(scope, { fact: row.fact, entitySlug: row.entity_slug ?? null, visibility: row.visibility ?? 'private', attributedTo: row.attributed_to ?? null }))) as Array<CaptureMatch | null>;
     for (const [i, entry] of candidates.entries()) {
       const copy = copies[i];
-      if (copy) restated.push({ id: copy.id, visibility: entry.row.visibility ?? 'private' });
+      if (copy) restated.push({ id: copy.id, row: entry.row, index: entry.index });
       else published.push(entry);
     }
     return { published, restated };
@@ -852,8 +851,9 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     }
   }
   const shared = await factsOthersState(tx, sourceId, slug);
+  const leaving = retire ? 'all' : segments ? { moves: segments.moves, ...(blockSegmentRetire ? {} : { replace: segments.replace, live: segments.live }) } : 'none';
   const { deleted, ids, purged, unguarded, superseded } = await withWriteTrust(tx, trust, async () => {
-    await passOnDropped(tx, sourceId, slug, shared, published.map(({ row }) => row), retire ? 'all' : segments ? { moves: segments.moves, ...(blockSegmentRetire ? {} : { replace: segments.replace, live: segments.live }) } : 'none');
+    await passOnDropped(tx, sourceId, slug, shared, published.map(({ row }) => row), leaving);
     if (retire) return replaceConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true });
     let retiredWindows = 0;
     if (segments) {
@@ -877,9 +877,12 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     const decision = stored[i]?.decision;
     if (decision && ids.length === stored.length) await recordFlaggedRow(tx, decision, { table: 'facts', id, sourceId });
   }
-  if (retire && current) await forgetRestated(tx, current.id);
+  if (current) await forgetRestated(tx, sourceId, current.id, leaving);
   await carryRestatements(tx, sourceId, shared.flatMap(old => ids.filter((_, i) => stored[i] && saysThe(old, stored[i].row)).slice(0, 1).map(to => ({ from: old.id, to }))));
-  for (const fact of restated) await recordRestatement(tx, fact.id, derivation.inputs, sourceId, fact.visibility);
+  for (const { id, row, index } of restated) {
+    const window = segments?.windows[index];
+    await recordRestatement(tx, id, derivation.inputs, sourceId, row, current && window ? { pageId: current.id, key: sourceWindowKey(window) } : null);
+  }
   if (stored.some(({ row }) => row.source === TERMINAL_AUDIT_SOURCE)) await recordReextractMemo(tx, sourceId, slug); // #6764
   // Every committed publication starts the page's next generation, also one that changed no fact row.
   await bumpConversationPublicationSeq(tx, sourceId, slug);
@@ -1029,7 +1032,7 @@ export async function countWindowFacts(db: BrainEngine, sourceId: string, slug: 
 export async function countConversationFactsOutside(db: BrainEngine, sourceId: string, slug: string, keys: readonly string[]): Promise<number> {
   const [row] = await db.executeRaw<{ count: string }>(`SELECT count(*)::text AS count FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2
     AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND NOT (f.source = ANY($3::text[])) AND f.expired_at IS NULL
-    AND (f.source_window IS NULL AND NOT COALESCE(f.write_origin, '{}'::jsonb) ? '${HANDED_OVER}' OR NOT (${WINDOW_KEY_SQL} = ANY($4::text[])))`, [sourceId, slug, [...AUDIT_ROW_SOURCES], [...keys]]);
+    AND (f.source_window IS NULL OR NOT (${WINDOW_KEY_SQL} = ANY($4::text[])))`, [sourceId, slug, [...AUDIT_ROW_SOURCES], [...keys]]);
   return Number(row?.count ?? 0);
 }
 

@@ -5160,15 +5160,6 @@
       "softDeletePage": {
         "default": [
           {
-            "paramCount": 3,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          },
-          {
             "paramCount": 1,
             "unsafeOptions": {
               "cancelFence": false,
@@ -5179,15 +5170,6 @@
           }
         ],
         "sourceId": [
-          {
-            "paramCount": 3,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          },
           {
             "paramCount": 2,
             "unsafeOptions": {
@@ -5201,15 +5183,6 @@
       },
       "softDeletePages": {
         "default": [
-          {
-            "paramCount": 3,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          },
           {
             "paramCount": 2,
             "unsafeOptions": {
