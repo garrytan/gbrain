@@ -52,23 +52,28 @@ test("a file's right digits replace rounded ones, and nothing else", () => {
 });
 
 test('when two numbers of the file fit, a changed list keeps the rounded one', () => {
-  const A = POST, B = '1234567890123456788', R = Number(POST), C = '2234567890123456789';
+  const A = POST, B = '1234567890123456788', R = Number(POST), C = '2234567890123456789', near = (digits: string) => String(BigInt(digits) - 1n);
   const both = { posts: [{ id: A, text: 'a', likes: 1 }, { id: B, text: 'b', likes: 2 }] };
   const post = (id: unknown, text: string, likes: number) => ({ likes, text, id });
   for (const [name, file, page, saved] of [
     ['one of two removed', { ids: [A, B] }, { ids: [R] }, { ids: [R] }],
     ['one of three removed', { ids: [A, B, C] }, { ids: [R, Number(C)] }, { ids: [R, C] }],
-    ['one added in front of two', { ids: [A, B] }, { ids: [42, R, R] }, { ids: [42, A, B] }],
-    ['one added behind two', { ids: [A, B] }, { ids: [R, R, 42] }, { ids: [A, B, 42] }],
+    ['one added in front of two', { ids: [A, B] }, { ids: [42, R, R] }, { ids: [42, R, R] }],
+    ['one added behind two', { ids: [A, B] }, { ids: [R, R, 42] }, { ids: [R, R, 42] }],
     ['the whole second number moved in front', { ids: [A, B] }, { ids: [B, R] }, { ids: [B, R] }],
     ['a number of the file that ends in zeros is one that fits', { ids: [String(R), A] }, { ids: [R] }, { ids: [R] }],
     ['the same number twice in the file', { ids: [A, A] }, { ids: [R] }, { ids: [A] }],
     ['two posts in another order with new likes', both, { posts: [post(R, 'b', 9), post(R, 'a', 8)] }, { posts: [post(R, 'b', 9), post(R, 'a', 8)] }],
-    ['two posts in another order', both, { posts: [post(R, 'b', 2), post(R, 'a', 1)] }, { posts: [post(B, 'b', 2), post(A, 'a', 1)] }],
+    ['two posts in another order', both, { posts: [post(R, 'b', 2), post(R, 'a', 1)] }, { posts: [post(R, 'b', 2), post(R, 'a', 1)] }],
+    ['the same posts with their fields in another order', both, { posts: [post(R, 'a', 1), post(R, 'b', 2)] }, { posts: [post(A, 'a', 1), post(B, 'b', 2)] }],
+    ['two posts with whole numbers in another order', { posts: [{ id: A, by: C }, { id: B, by: near(C) }] }, { posts: [{ id: B, by: Number(C) }, { id: A, by: Number(C) }] }, { posts: [{ id: B, by: Number(C) }, { id: A, by: Number(C) }] }],
+    ['a number in the place of a text', { posts: [{ id: A, n: 1 }, { id: B, n: '1' }] }, { posts: [{ id: R, n: '1' }, { id: R, n: 1 }] }, { posts: [{ id: R, n: '1' }, { id: R, n: 1 }] }],
+    ['a mark that moved', { posts: [{ id: A, done: true }, { id: B, done: false }] }, { posts: [{ id: R, done: false }, { id: R, done: true }] }, { posts: [{ id: R, done: false }, { id: R, done: true }] }],
+    ['a number of 16 digits that JavaScript keeps', { at: 1700000000000000, all: [1700000000000000, 1] }, { at: 1700000000000000, all: [1700000000000000] }, { at: 1700000000000000, all: [1700000000000000] }],
     ['one of two posts removed, or the other one after an edit', both, { posts: [post(R, 'b', 2)] }, { posts: [post(R, 'b', 2)] }],
     ['a post edited into the words of the other', both, { posts: [post(R, 'a', 1), post(R, 'a', 1)] }, { posts: [post(R, 'a', 1), post(R, 'a', 1)] }],
     ['the same in a list in each', { posts: [{ n: 1, replies: [A] }, { n: 2, replies: [B] }] }, { posts: [{ n: 1, replies: [R] }, { n: 1, replies: [R] }] }, { posts: [{ n: 1, replies: [R] }, { n: 1, replies: [R] }] }],
-    ['two posts beside a third by the same author that changed', { posts: [{ id: A, by: C }, { id: B, by: C }, { id: '42', by: C, likes: 1 }] }, { posts: [{ id: R, by: Number(C) }, { id: R, by: Number(C) }, { id: '42', by: Number(C), likes: 2 }] }, { posts: [{ id: A, by: C }, { id: B, by: C }, { id: '42', by: C, likes: 2 }] }],
+    ['a third post that changed beside two', { posts: [{ id: A, by: C }, { id: B, by: C }, { id: '42', likes: 1 }] }, { posts: [{ id: R, by: Number(C) }, { id: R, by: Number(C) }, { id: '42', likes: 2 }] }, { posts: [{ id: R, by: C }, { id: R, by: C }, { id: '42', likes: 2 }] }],
     ['a changed post whose number nobody shares', { posts: [{ id: A, likes: 1 }, { id: C, likes: 2 }] }, { posts: [{ id: 7 }, { id: R, likes: 5 }, { id: Number(C), likes: 6 }] }, { posts: [{ id: 7 }, { id: A, likes: 5 }, { id: C, likes: 6 }] }],
     ['lists in two changed posts', { posts: [{ n: 1, replies: [A] }, { n: 2, replies: [B] }] }, { posts: [{ n: 3, replies: [R] }] }, { posts: [{ n: 3, replies: [R] }] }],
     ['another number in the same field', { post_id: A }, { post_id: 5 }, { post_id: 5 }],

@@ -31,73 +31,48 @@ export function valueOf(number: string): string {
 
 /**
  * `value` with the digits that `file`, the same fields as the page's file has them, still holds where `value` has them rounded; the same object when
- * there are none. Two IDs can round to the same number, and a save can change the list they are in. They keep their places only when every item of the
- * list that holds one of them is still there and none came in. Otherwise a number gets digits only when one number of the file fits: a wrong ID looks
- * right, a rounded one doesn't.
+ * there are none. Two IDs can round to the same number, and a wrong ID looks right while a rounded one doesn't. So in a list a number gets digits by its
+ * place only when nothing at all in the list changed; otherwise only when the file's list has one number that fits.
  */
-export const withDigitsOf = <T>(file: unknown, value: T): T => digitsFrom([file], value) as T;
+export const withDigitsOf = <T>(file: unknown, value: T): T => digitsFrom(file, value) as T;
 
-/** `value` with the digits that all of `places`, where the file may have it, agree on; `only` for the numbers that round to this one. */
-function digitsFrom(places: readonly unknown[], value: unknown, only?: string): unknown {
-  const wanted = roundedIn(value);
-  if (only === undefined ? !wanted.size : !wanted.has(only)) return value;
-  if (Array.isArray(value)) {
-    const lists = places.filter(Array.isArray), own = holders(lists.flat()), next = [...value];
-    for (const [number, at] of holders(value)) {
-      const from = only === undefined || only === number ? own.get(number) : undefined;
-      if (!from) continue;
-      const items = at.map(holder => next[holder.at]), kept = lists.length === 1 && unmoved(from.map(holder => holder.item), items, number);
-      at.forEach((holder, n) => { next[holder.at] = kept ? kept[n] : digitsFrom(from.map(({ item }) => item), items[n], number); });
-    }
-    return next.some((item, i) => item !== value[i]) ? next : value;
-  }
-  if (isFields(value)) {
-    const own = places.filter(isFields), next = Object.entries(value).map(([key, item]) => [key, digitsFrom(own.flatMap(fields => Object.hasOwn(fields, key) ? [fields[key]] : []), item, only)] as const);
-    return next.some(([key, item]) => item !== value[key]) ? Object.fromEntries(next) : value;
-  }
-  const fit = new Set(places.filter(own => isRounded(value, own) || String(own) === String(value)).map(String));
-  const [digits] = fit;
-  return fit.size === 1 && isRounded(value, digits) ? digits : value;
-}
-
-/** `items` with the digits of `from` for `number`, when they are the same items but for rounding, in any order; else null. Alike ones pair in order, and only if that gives the digits of `from`. */
-function unmoved(from: readonly unknown[], items: readonly unknown[], number: string): unknown[] | null {
-  if (from.length !== items.length) return null;
-  const left = Map.groupBy(from, item => alikeText(item)), out: unknown[] = [];
-  for (const item of items) {
-    const own = left.get(alikeText(item))?.shift();
-    if (own === undefined) return null;
-    const filled = digitsFrom([own], item, number);
-    if (alikeText(filled, number) !== alikeText(own, number)) return null;
-    out.push(filled);
-  }
-  return out;
+function digitsFrom(file: unknown, value: unknown): unknown {
+  if (isFields(file) && isFields(value)) return mapped(value, (item, key) => Object.hasOwn(file, key) ? digitsFrom(file[key], item) : item);
+  if (Array.isArray(file) && Array.isArray(value) && sameButRounded(file, value)) return mapped(value, (item, at) => digitsFrom(file[Number(at)], item));
+  const fit = Map.groupBy(new Set(longNumbers(file)), Number);
+  const only = (item: unknown): unknown => {
+    if (typeof item === 'object' && item !== null) return mapped(item, only);
+    const [digits, another] = fit.get(Number(item)) ?? [];
+    return another === undefined && isRounded(item, digits) ? digits : item;
+  };
+  return only(value);
 }
 
 const isFields = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);
 
-/** What the numbers of at least 16 digits anywhere in `value` round to. */
-function roundedIn(value: unknown, found = new Set<string>()): Set<string> {
-  if (typeof value === 'number' ? Math.abs(value) >= 1e15 : typeof value === 'string' && LONG.test(value)) found.add(String(Number(value)));
-  else if (Array.isArray(value) || isFields(value)) for (const item of Object.values(value)) roundedIn(item, found);
-  return found;
+/** A list or the fields of an object with `change` made to each; the same object when none changed. */
+function mapped(value: object, change: (item: unknown, key: string) => unknown): unknown {
+  const before = Object.entries(value), after = before.map(([key, item]) => [key, change(item, key)] as const);
+  if (after.every(([, item], i) => item === before[i]![1])) return value;
+  return Array.isArray(value) ? after.map(([, item]) => item) : Object.fromEntries(after);
 }
 
-/** The items of a list for each rounded number they hold. */
-function holders(list: readonly unknown[]): Map<string, Array<{ at: number; item: unknown }>> {
-  const all = new Map<string, Array<{ at: number; item: unknown }>>();
-  list.forEach((item, at) => { for (const number of roundedIn(item)) all.get(number)?.push({ at, item }) ?? all.set(number, [{ at, item }]); });
-  return all;
+/** The whole numbers of at least 16 digits in `value`, as text. */
+export function* longNumbers(value: unknown): Generator<string> {
+  if (typeof value === 'object' && value !== null) for (const item of Object.values(value)) yield* longNumbers(item);
+  else if ((typeof value === 'number' || typeof value === 'string') && LONG.test(String(value))) yield String(value);
 }
 
-/** `value` as text that two values share when they are the same but for rounding, whatever the order of their fields; the numbers that round to `exact` with every digit. */
-export const alikeText = (value: unknown, exact?: string): string => JSON.stringify(value, (_key, item: unknown) => {
-  if (typeof item === 'number' || typeof item === 'string' && LONG.test(item)) return String(Number(item)) === exact ? String(item) : String(Number(item));
-  return isFields(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : 1)) : item;
-}) ?? '';
+/** Whether two values are the same but for long numbers that one of them has rounded, in any order of fields. */
+export function sameButRounded(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((item, i) => sameButRounded(item, b[i]));
+  if (isFields(a)) return isFields(b) && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => Object.hasOwn(b, key) && sameButRounded(a[key], b[key]));
+  const [one, other] = [a, b].map(item => item instanceof Date ? item.toJSON() : item);
+  return one === other || LONG.test(String(one)) && String(one) === String(other) || isRounded(one, other) || isRounded(other, one);
+}
 
 const LONG = /^-?\d{16,}$/;
 
-/** Whether `value` is what JavaScript makes of the long number `exact`, or that number itself read from an older row. */
+/** Whether `value` is what JavaScript makes of the long number `exact` and lost some of its digits. */
 const isRounded = (value: unknown, exact: unknown): boolean => typeof exact === 'string' && LONG.test(exact)
-  && (typeof value === 'number' ? value === Number(exact) : value !== exact && value === String(Number(exact)));
+  && (typeof value === 'number' || typeof value === 'string') && String(value) !== exact && String(value) === String(Number(exact));

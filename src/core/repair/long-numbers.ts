@@ -24,7 +24,7 @@ import { segmentedContentHash } from '../persistence/page-prepare.ts';
 import { clearApprovedSet, loadApprovedSet, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { parseDataFrontmatter } from '../data-frontmatter.ts';
 import type { BrainEngine } from '../engine.ts';
-import { alikeText } from '../exact-json.ts';
+import { longNumbers, sameButRounded } from '../exact-json.ts';
 import { NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE } from '../facts/audit-sources.ts';
 import { regularPageVersionToken } from '../facts/conversation-window-extract.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -78,15 +78,24 @@ const note = (found: Found, place: Place, digits: Iterable<string>) => {
   const unclear = found.repeated && !['file', 'version', 'commit'].includes(place);
   for (const one of digits) if (roundsTo(one, found.stored)) { if (unclear) found.unclear.add(one); else found.places.set(place, (found.places.get(place) ?? new Set()).add(one)); }
 };
-/** What an older or other copy of the frontmatter has at the same place. A place in a list counts only where the lists are the same but for rounding. */
+/** What an older or other copy of the frontmatter has at the same place. A place in a list counts only where nothing else in the list changed. */
 function noteSameField(page: ScannedPage, place: Place, data: unknown): void {
+  const lists = new Map<string, { same: boolean; fit: Map<number, string[]> }>();
   for (const found of page.numbers) {
-    const said = valueAt(data, found.path), lists = found.path.map((_, n) => found.path.slice(0, n)).filter(path => Array.isArray(valueAt(page.frontmatter, path)));
-    if (!lists.every(path => alikeText(valueAt(data, path)) === alikeText(valueAt(page.frontmatter, path)))) {
-      const fit = [...leaves(valueAt(data, lists[0]!))].filter(({ value }) => isId(value) && Math.abs(Number(value)) === Math.abs(Number(found.stored))).map(({ value }) => bare(value));
-      // Beside a whole number, one that ends in zeros may be whole as well; alone it is the same damage.
-      if (fit.some(digits => roundsTo(digits, found.stored))) for (const digits of fit) found.others.add(digits);
-    } else if ((typeof said === 'string' || typeof said === 'number') && isId(said)) note(found, place, [bare(said)]);
+    const list = found.path.map((_, n) => found.path.slice(0, n)).find(path => Array.isArray(valueAt(page.frontmatter, path)));
+    if (list) {
+      const key = list.join('\0'), old = valueAt(data, list);
+      if (!lists.has(key)) lists.set(key, { same: sameButRounded(old, valueAt(page.frontmatter, list)), fit: Map.groupBy([...longNumbers(old)].map(bare), Number) });
+      const { same, fit } = lists.get(key)!;
+      if (!same) {
+        const digits = fit.get(Math.abs(Number(found.stored))) ?? [];
+        // Beside a whole number, one that ends in zeros may be whole as well; alone it is the same damage.
+        if (digits.some(one => roundsTo(one, found.stored))) for (const one of digits) found.others.add(one);
+        continue;
+      }
+    }
+    const said = valueAt(data, found.path);
+    if ((typeof said === 'string' || typeof said === 'number') && isId(said)) note(found, place, [bare(said)]);
   }
 }
 
