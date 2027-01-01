@@ -5,6 +5,8 @@
  */
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
 import { CONTEXT_PROVENANCE_SOURCES_SQL } from '../facts/provenance-slug-sql.ts';
+import { RENAMES } from '../facts/rename-records-sql.ts';
+import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { ownerHeldSql, trustRankSql } from '../trust/tier.ts';
 
 export const RESTATING_PAGES = 'restating_pages';
@@ -26,10 +28,17 @@ const factsOf = (inputTable: string, scoped: boolean) => `SELECT d.derived_id::b
   AND d.derived_table = 'facts' AND d.derived_id ~ '^[0-9]{1,18}$' WHERE p.slug = ANY($1::text[]) AND ${scoped ? 'p.source_id = $2' : '$2::text IS NULL'}`;
 
 /**
+ * Page `p` may take over fact `f`: a `world` fact goes to a page everyone may read, never to a private or limited one, and
+ * nothing that was derived from the fact is left with more trust than the page has.
+ */
+const mayTakeOverSql = () => `(f.visibility = 'private' OR ${privatePagesFilterFragment('p')})
+  AND (${trustRankSql('p.trust_tier')} >= ${trustRankSql('f.trust_tier')} OR NOT EXISTS (SELECT 1 FROM derivation_inputs y WHERE y.input_table = 'facts' AND y.input_id = f.id::text))`;
+
+/**
  * Passes each fact whose one note is gone to a live note of the source that states it too: first the page the fact is filed on,
  * then the most trusted, then the newest. What the user confirmed stays by itself (#13276), and what is filed on or about the
- * leaving page goes with that page. Returns the ids. Run it in the transaction that changes the pages, after the change: every
- * writer locks a page before its facts.
+ * leaving page goes with that page. When no note may take the fact (`mayTakeOverSql`), it goes with its note too. Returns the ids.
+ * Run it in the transaction that changes the pages, after the change: every writer locks a page before its facts.
  */
 export async function handOverRestatedFacts(exec: Raw, which: HandOver): Promise<number[]> {
   const droppedBy = 'facts' in which ? which.droppedBy : undefined;
@@ -44,10 +53,10 @@ export async function handOverRestatedFacts(exec: Raw, which: HandOver): Promise
       LEFT JOIN pages old ON old.id = ${pageId('o')}
       CROSS JOIN LATERAL (SELECT p.id, p.slug, p.trust_tier FROM derivation_inputs r JOIN pages p ON p.id = ${pageId('r')}
         WHERE r.derived_table = 'facts' AND r.derived_id = f.id::text AND r.input_table = '${RESTATING_PAGES}' AND p.source_id = f.source_id AND p.id IS DISTINCT FROM old.id
-          AND ${purge ? 'TRUE' : 'p.deleted_at IS NULL'} AND NOT p.slug = ANY($3::text[])
+          AND ${purge ? 'TRUE' : 'p.deleted_at IS NULL'} AND NOT p.slug = ANY($3::text[]) AND ${mayTakeOverSql()}
         ORDER BY (p.deleted_at IS NULL) DESC, (p.slug = COALESCE(f.source_markdown_slug, '')) DESC, ${trustRankSql('p.trust_tier')} DESC, p.id DESC LIMIT 1) n
       WHERE f.id IN (${ids}) AND ($2::text IS NULL OR f.source_id = $2) AND f.expired_at IS NULL AND NOT ${ownerHeldSql('f')}
-        AND (old.id IS NULL OR old.deleted_at IS NOT NULL OR old.slug = ANY($3::text[]))
+        AND o.input_id ~ '^[0-9]{1,18}$' AND (old.id IS NULL OR old.deleted_at IS NOT NULL OR old.slug = ANY($3::text[]))
         AND f.entity_slug IS DISTINCT FROM old.slug AND (f.source_markdown_slug IS DISTINCT FROM old.slug OR ${conversationRowSql('f')})
         AND (SELECT count(*) FROM derivation_inputs x WHERE x.derived_table = 'facts' AND x.derived_id = f.id::text AND x.input_table = 'pages') = 1
       ORDER BY f.id FOR UPDATE OF f`, [...params, leaving]);
@@ -61,9 +70,12 @@ export async function handOverRestatedFacts(exec: Raw, which: HandOver): Promise
     SELECT 'facts', f.id::text, e.input_table, e.input_id, f.source_id FROM ${given} JOIN facts f ON f.id = m.id
       CROSS JOIN LATERAL (VALUES ('pages', m.new_id)${purge || droppedBy ? '' : `, ('${RESTATING_PAGES}', m.old_id), ('${RESTATING_WINDOWS}', CASE WHEN m.chat THEN m.old_id || ':' || m.old_window END)`}) AS e(input_table, input_id)
       WHERE e.input_id IS NOT NULL ON CONFLICT DO NOTHING`, [moves]);
+  // The fact may still name the leaving page by a name from before a rename.
+  const named = (slug: string) => `(${slug} = m.old_slug OR EXISTS (SELECT 1 FROM ${RENAMES} e WHERE e.source_id = f.source_id AND e.old_slug = ${slug} AND e.new_slug = m.old_slug))`;
+  const session = "substr(f.source_session, strpos(f.source_session, ':') + 1)", head = "split_part(f.context, ' ', 1)";
   await keepingTrust(exec, () => exec(`UPDATE facts f SET
-      source_session = CASE WHEN f.source_session = 'put_page:' || m.old_slug THEN 'put_page:' || m.new_slug WHEN f.source_session = 'sync:' || m.old_slug THEN 'sync:' || m.new_slug ELSE f.source_session END,
-      context = CASE WHEN f.source IN (${CONTEXT_PROVENANCE_SOURCES_SQL}) AND split_part(f.context, ' ', 1) = m.old_slug THEN m.new_slug || substr(f.context, length(m.old_slug) + 1) ELSE f.context END,
+      source_session = CASE WHEN (starts_with(f.source_session, 'put_page:') OR starts_with(f.source_session, 'sync:')) AND ${named(session)} THEN split_part(f.source_session, ':', 1) || ':' || m.new_slug ELSE f.source_session END,
+      context = CASE WHEN f.source IN (${CONTEXT_PROVENANCE_SOURCES_SQL}) AND ${named(head)} THEN m.new_slug || substr(f.context, length(${head}) + 1) ELSE f.context END,
       trust_tier = CASE WHEN ${trustRankSql('m.tier')} < ${trustRankSql('f.trust_tier')} THEN m.tier ELSE f.trust_tier END
     FROM ${given} WHERE f.id = m.id`, [moves]));
   for (const row of rows.filter(r => r.chat)) await keepingTrust(exec, () => fileOnConversation(exec, Number(row.id), row.new_slug, row.new_window));

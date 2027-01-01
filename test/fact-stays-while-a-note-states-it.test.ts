@@ -10,6 +10,7 @@ import { __setChatTransportForTests, resetGateway } from '../src/core/ai/gateway
 import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
 import { readRestorePurgeReplay } from '../src/core/belief/purge-mirror.ts';
 import { importFromContent } from '../src/core/import-file.ts';
+import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runRepairCommand } from '../src/commands/repair.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -211,6 +212,50 @@ const SCENARIOS: Array<{ name: string; purges?: true; saves?: true; crowd?: true
     expect(await recalled(c, [both, own])).toEqual([both, own]);
     await b.del(c.a);
     expect(await recalled(c, [both, own])).toEqual([both]);
+  } },
+  { name: 'a shared fact never passes to a note that became private, and the owner has it again from that note', crowd: true, run: async (c, b) => {
+    for (const slug of [c.a, c.b]) await b.write(slug, [c.claim]);
+    await importFromContent(b.engine, c.b, `---\ntitle: june\ntype: meeting\ndate: 2026-03-02\nvisibility: private\n---\nCLAIM ${c.claim}. The rest of the hour went to the quarterly budget and the open invoices.\n`, { noEmbed: true, sourceId: 'default' });
+    const inputs = () => b.engine.executeRaw<{ slug: string }>(`SELECT p.slug FROM facts f JOIN derivation_inputs d ON d.derived_table='facts' AND d.derived_id=f.id::text AND d.input_table='pages'
+      JOIN pages p ON p.id::text=d.input_id WHERE f.fact=$1 AND f.visibility='world'`, [c.claim]);
+    await b.del(c.a);
+    expect((await inputs()).map(p => p.slug)).toEqual([c.a]);
+    for (const [tool, params] of [['recall', { entity: c.person }], ['get_page', { slug: c.person }]] as const) expect((await staff(b, tool, params)).text).not.toContain(c.claim);
+    await b.read(c.b, { visibility: 'private' });
+    expect([await c.seen(), (await staff(b, 'recall', { entity: c.person })).text.includes(c.claim)]).toEqual([1, false]);
+  } },
+  { name: 'what was saved in place of a private fact keeps its mark when an open note states it too', crowd: true, run: async (c, b) => {
+    await b.write(c.a, [c.claim]);
+    const [fact] = await c.live(), mark = `~private:${fact!.id}`;
+    await b.engine.executeRaw("UPDATE derivation_inputs SET input_id=$2 WHERE derived_table='facts' AND derived_id=$1 AND input_table='pages'", [String(fact!.id), mark]);
+    await b.engine.executeRaw('UPDATE facts SET source_markdown_slug=$2,row_num=900 WHERE id=$1', [fact!.id, c.person]);
+    await b.write(c.b, [c.claim]);
+    await b.del(c.a);
+    expect(await b.engine.executeRaw("SELECT input_id FROM derivation_inputs WHERE derived_table='facts' AND derived_id=$1 AND input_table='pages'", [String(fact!.id)])).toEqual([{ input_id: mark }]);
+  } },
+  { name: 'a fact passes on from a note that was renamed since, and stays after its purge', crowd: true, run: async (c, b) => {
+    for (const slug of [c.a, c.b]) await b.write(slug, [c.claim]);
+    await b.engine.executeRaw('UPDATE facts SET source_markdown_slug=NULL,row_num=NULL WHERE fact=$1', [c.claim]);
+    await b.engine.updateSlug(c.a, `${c.a}-notes`, { sourceId: 'default' });
+    await b.engine.updateSlug(`${c.a}-notes`, `${c.a}-minutes`, { sourceId: 'default' });
+    await b.purge(`${c.a}-minutes`);
+    expect(await b.seen(c.person, c.claim)).toEqual({ recall: 1, blocked: 0 });
+    expect((await b.engine.executeRaw<{ named: string }>('SELECT context || source_session AS named FROM facts WHERE fact=$1', [c.claim]))[0]!.named).not.toContain(c.a);
+    expect(await b.read(c.b)).toMatchObject({ inserted: 0, duplicate: 1 });
+  } },
+  { name: 'a less trusted note takes a fact over only while nothing was derived from it', crowd: true, run: async (c, b) => {
+    for (const derived of [false, true]) {
+      const claim = `${c.name} ${derived ? 'signs the contracts' : 'keeps the keys'}`, [a, other] = [`${c.a}-${derived}`, `${c.b}-${derived}`];
+      await b.write(a, [claim]);
+      await b.write(other, [claim]);
+      await b.engine.transaction(tx => withTrustPromotion(tx, 'operator_curated', () => tx.executeRaw("UPDATE facts SET trust_tier='operator_curated' WHERE fact=$1", [claim])));
+      await b.engine.executeRaw("UPDATE pages SET trust_tier='external_untrusted' WHERE slug=$1", [other]);
+      const [fact] = await c.live(claim);
+      if (derived) await b.engine.executeRaw("INSERT INTO derivation_inputs(derived_table,derived_id,input_table,input_id,source_id) SELECT 'pages',id::text,'facts',$1,'default' FROM pages WHERE slug=$2", [String(fact!.id), c.person]);
+      await b.del(a);
+      expect(await c.seen(claim)).toBe(derived ? 0 : 1);
+      expect(await b.engine.executeRaw('SELECT trust_tier FROM facts WHERE id=$1', [fact!.id])).toEqual([{ trust_tier: derived ? 'operator_curated' : 'external_untrusted' }]);
+    }
   } },
   ...[false, true].map(big => ({ name: `what a ${big ? 'big ' : ''}chat of several days states follows its text, also after the fact came to it from another chat`, crowd: true as const, run: async (c: Case, b: NotesBrain) => {
     await b.engine.setConfig('facts.default_visibility', 'world');
