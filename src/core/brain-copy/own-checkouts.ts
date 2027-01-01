@@ -245,9 +245,10 @@ async function areEqual<T extends { path: string; page: GitGapPage }>(engine: Br
  * `since` says who may save meanwhile. `closed`: nobody. `open`: everybody, so somebody may commit during it. `again`: the same, and what isn't settled right
  * now is no reason to refuse, since the brain is looked at once more when it's closed: such a page counts for the time being, or is beside Git. With `open`,
  * that goes for a page that this brain is about to commit, or that it saved since the move began (`begun`) where it commits nothing. When it's closed, the
- * Rust engine gets such files to commit, if each says exactly what its page does.
+ * Rust engine gets such files to commit, if each says exactly what its page does. `equal` has the pages that are known to say what their file says, each
+ * with its blob, and gets those that are found.
  */
-export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<string, string>, rule: Rule | undefined, say: (line: string) => void, since: 'closed' | 'open' | 'again' = 'closed', begun?: string): Promise<OwnCheckouts> {
+export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<string, string>, rule: Rule | undefined, say: (line: string) => void, since: 'closed' | 'open' | 'again' = 'closed', begun?: string, equal = new Map<number, string>()): Promise<OwnCheckouts> {
   const problems: Problem[] = [], trees = new Map<string, ReadonlyMap<string, TreeBlob>>();
   const found: OwnCheckouts = { checkouts: await repositories(engine, folders, problems), pages: new Map(), notPages: [], neverInGit: [], stillInGit: [], different: [], blobAt: (source, path) => trees.get(source)?.get(path) };
   const inTheWay = problems.length;
@@ -282,7 +283,8 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
       if (p.state !== 'equal') unsettled.push(p);
       return { path: p.path!, how: p.state === 'equal' ? 'in_git' : rule ?? 'page', blob };
     };
-    const census = await censusGitGap(engine, source, { sample: 0, collect: p => {
+    const census = await censusGitGap(engine, source, { sample: 0, isEqual: (id, blob) => equal.get(Number(id)) === blob, collect: p => {
+      if (p.state === 'equal') equal.set(Number(p.id), p.headBlob!);
       if (p.path !== null) taken.set(p.path, p);
       const own = place(p) ?? (since === 'again' ? forNow(found, source, p.slug, p.path) : undefined);
       if (own) found.pages.set(Number(p.id), own);

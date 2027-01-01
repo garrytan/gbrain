@@ -62,6 +62,8 @@ function readKept(dir: string): { kept: Kept; have: Hashes } | null {
 export class BringOver {
   private kept: Kept | null = null;
   private have: Hashes | null = null;
+  /** Pages that say what their file says, each with its blob, and the rows from before they were held against each other. That takes long, so only what changed since is read again. */
+  private looked: { rows: Hashes; equal: Map<number, string> } | null = null;
   /** The owner was told what this copy leaves out. What comes in of such kinds from then on is no reason to stop. */
   private isTold = false;
 
@@ -114,10 +116,12 @@ export class BringOver {
     }), { readOnly: true });
   }
 
-  private async files(since: 'closed' | 'open' | 'again'): Promise<OwnCheckouts | undefined> {
-    const folders = await ownFolders(this.engine);
-    for (let n = 1; folders.size; n++) {
-      try { return await lookAtCheckouts(this.engine, folders, this.different, this.say, since, this.kept ? this.kept.began : this.began); } catch (e) {
+  private async files(since: 'closed' | 'open' | 'again', folders: ReadonlyMap<string, string>, rows: Hashes): Promise<OwnCheckouts> {
+    const equal = this.looked?.equal ?? new Map<number, string>();
+    if (this.looked) for (const id of Object.values(differencesOf(this.looked.rows, rows)).flat()) equal.delete(id);
+    this.looked = { rows, equal };
+    for (let n = 1; ; n++) {
+      try { return await lookAtCheckouts(this.engine, folders, this.different, this.say, since, this.kept ? this.kept.began : this.began, equal); } catch (e) {
         if (since === 'closed' || n === TRIES || !(e instanceof OperationError) || e.code !== 'source_changed') throw e;
       }
     }
@@ -130,12 +134,12 @@ export class BringOver {
     }
     // Somebody may save while the files are looked at. The hashes from before that say whose place isn't sure.
     this.began ??= (await this.engine.executeRaw<{ now: string }>('SELECT now()::text AS now'))[0]!.now;
-    const before = since !== 'closed' && (await ownFolders(this.engine)).size ? await this.look(hashesOf) : undefined;
-    const own = await this.files(since);
+    const folders = await ownFolders(this.engine), before = folders.size ? await this.look(hashesOf) : undefined;
+    const own = before && await this.files(since, folders, before);
     return this.look(async (tx, seen, closed) => {
       seen.own = own;
-      const rows = await hashesOf(tx, seen, closed);
-      if (own && before) await placeForNow(tx, own, differencesOf(before, rows).changed.filter(id => id <= seen.factsAfter));
+      const rows = since === 'closed' && before ? before : await hashesOf(tx, seen, closed);
+      if (own && before && since !== 'closed') await placeForNow(tx, own, differencesOf(before, rows).changed.filter(id => id <= seen.factsAfter));
       const now = own ? withFiles(rows, own) : rows;
       const begin = { goes_on: true, from: seen.from, columns: seen.columns, ...(own?.checkouts.length ? { checkouts: own.checkouts } : {}) };
       const isNew = !this.kept;
