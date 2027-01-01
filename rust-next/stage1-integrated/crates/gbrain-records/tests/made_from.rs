@@ -160,6 +160,44 @@ fn a_link_is_the_page_it_names() {
     check(&b, false);
 }
 
+/// Shipped GBrain has the same list in `test/declared-lineage-visibility.test.ts`. A page's file, its name, the folder of the summary and the link.
+#[test]
+fn a_link_is_its_page_however_it_is_written() {
+    let b = brain("made-from-written-links");
+    let all = [
+        ("riunioni/perche-no", "digests", json!(["[x](../riunioni/Perch%C3%A9%20no.md)"])),
+        ("会議/計画案", "digests", json!(["[x](../%E4%BC%9A%E8%AD%B0/%E8%A8%88%e7%94%bb%E3%83%BB%E6%A1%88.md)"])),
+        ("memos/doras-plan", "digests", json!(["[x](<../memos/Dora%E2%80%99s plan.md>)"])),
+        ("memos/100-sure", "digests", json!(["[x](../memos/100%%20sure%20%F0%9F%9A%80.md)"])),
+        ("memos/cafe9-00-a2", "digests", json!(["[x](../memos/caf%E9%20%00%20a%2.md)"])),
+        ("memos/part-2", "digests", json!(["[x](../memos/Part%20%232.md#part)"])),
+        ("meetings/call", "digests", json!(["[Other](../notes/other.md) [The call](../meetings/call.md)"])),
+        ("meetings/call-2", "digests", json!("[[notes/other]] [Other](<../notes/other.md> \"o\") [The call](<../meetings/call-2.md> 'c')")),
+        ("2026-11-03", "digests", json!([["2026-11-03T00:00:00.000Z"]])),
+        ("2026-11-04", "digests", json!("2026-11-04T00:00:00.000Z")),
+        ("2026", "digests", json!([[2026]])),
+        ("2027", "digests", json!(2027)),
+        ("2028", "digests", json!([2028])),
+        ("meetings/calls/monday", "meetings", json!(["[Monday](calls/monday.md)"])),
+        ("meetings/calls/tuesday", "digests", json!(["[Tuesday](meetings/calls/tuesday.md)"])),
+        ("memos/q3-plan", "digests", json!(["[[Memos/Q3\u{a0}plan]]"])),
+        ("memos/store-at-21-a", "digests", json!(["[[memos/Store at 21 ℃ ～［a］]]"])),
+    ];
+    let made: Vec<(u64, u64)> = (all.iter().enumerate()).map(|(n, (slug, folder, v))| (b.put(slug, json!({})), b.put(&format!("{folder}/written-{n}"), from(v)))).collect();
+    let other = b.put("digests/other", from(&json!(["[x](/calls/monday.md)", "[x](calls/monday.md)", 2029, "20261103T00:00:00.000Z"])));
+    let open = |b: &Brain| -> Vec<&str> { all.iter().zip(&made).filter(|(_, m)| b.bob_reads(&[m.1]) == [true]).map(|(a, _)| a.0).collect() };
+    assert_eq!(open(&b).len(), all.len());
+    for (slug, ..) in &all {
+        b.mark(slug);
+    }
+    assert_eq!(open(&b), [""; 0]);
+    for (page, _) in &made {
+        b.save(&Change::PurgePage { page: *page });
+    }
+    assert_eq!(open(&b), [""; 0]);
+    assert_eq!(b.bob_reads(&[other]), [true]);
+}
+
 /// An earlier version kept no note of an origin that is written as a link. The first start with this one makes them.
 #[test]
 fn a_brain_from_an_earlier_version_knows_its_links_too() {

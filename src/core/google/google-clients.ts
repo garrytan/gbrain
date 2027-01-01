@@ -821,7 +821,7 @@ interface RawPerson {
   phoneNumbers?: Array<{ value?: string; canonicalForm?: string; metadata?: RawFieldMetadata }>;
   organizations?: Array<{ name?: string; title?: string; metadata?: { primary?: boolean } }>;
   memberships?: Array<{ contactGroupMembership?: { contactGroupResourceName?: string } }>;
-  metadata?: { deleted?: boolean };
+  metadata?: { deleted?: boolean; previousResourceNames?: string[] };
 }
 
 interface RawContactGroup {
@@ -879,6 +879,7 @@ function contactData(p: RawPerson): ContactData {
   const primaryOrg = p.organizations?.find((o) => o.metadata?.primary) ?? p.organizations?.[0];
   return {
     resourceName: p.resourceName,
+    ...(p.metadata?.previousResourceNames?.length ? { previousResourceNames: p.metadata.previousResourceNames } : {}),
     ...(p.etag ? { etag: p.etag } : {}),
     displayName: primaryName?.displayName ?? null,
     ...cardValues(p),

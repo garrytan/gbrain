@@ -12,6 +12,7 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
 import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import { slugifyPath } from '../src/core/sync.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -180,4 +181,50 @@ describe('derived_from carries private visibility to derived pages', () => {
       expect(await open(engine)).toEqual(names(others));
     }
   }, 120_000);
+
+  /** A page's file, the folder of the summary, and the link to that page as an editor or YAML leaves it. */
+  const written: Array<[string, string, string]> = [
+    ['riunioni/Perché no.md', 'digests', `["[x](../riunioni/Perch%C3%A9%20no.md)"]`],
+    ['会議/計画・案.md', 'digests', `["[x](../%E4%BC%9A%E8%AD%B0/%E8%A8%88%e7%94%bb%E3%83%BB%E6%A1%88.md)"]`],
+    ['memos/Dora’s plan.md', 'digests', `["[x](<../memos/Dora%E2%80%99s plan.md>)"]`],
+    ['memos/100% sure 🚀.md', 'digests', `["[x](../memos/100%%20sure%20%F0%9F%9A%80.md)"]`],
+    ['memos/caf%E9 %00 a%2.md', 'digests', `["[x](../memos/caf%E9%20%00%20a%2.md)"]`],
+    ['memos/Part #2.md', 'digests', `["[x](../memos/Part%20%232.md#part)"]`],
+    ['meetings/call.md', 'digests', `["[Other](../notes/other.md) [The call](../meetings/call.md)"]`],
+    ['meetings/call-2.md', 'digests', `"[[notes/other]] [Other](<../notes/other.md> \\"o\\") [The call](<../meetings/call-2.md> 'c')"`],
+    ['2026-11-03.md', 'digests', '[[2026-11-03]]'],
+    ['2026-11-04.md', 'digests', '2026-11-04'],
+    ['2026-11-05.md', 'digests', '\n  - notes/world-note\n  - 2026-11-05'],
+    ['2026-11-06.md', 'journal', '\n  - [[2026-11-06]]\n  - notes/world-note'],
+    ['2026.md', 'digests', '[[2026]]'],
+    ['2027.md', 'digests', '2027'],
+    ['2028.md', 'digests', '[2028]'],
+    ['meetings/calls/monday.md', 'meetings', `["[Monday](calls/monday.md)"]`],
+    ['meetings/calls/tuesday.md', 'digests', `["[Tuesday](meetings/calls/tuesday.md)"]`],
+    ['Memos/Q3\u00a0plan.md', 'digests', `["[[Memos/Q3\u00a0plan]]"]`],
+    ['Memos/Call 3.14\u202fPM.md', 'digests', `["[[Memos/Call 3.14\u202fPM]]"]`],
+    ['memos/Acme™ pricing.md', 'digests', `["[[memos/Acme™ pricing]]"]`],
+    ['memos/Plan № 5.md', 'digests', `["[[memos/Plan № 5]]"]`],
+    ['memos/Store at 21 ℃ ～［a］.md', 'digests', `["[[memos/Store at 21 ℃ ～［a］]]"]`],
+  ];
+  test('a link counts as its page with coded letters, as the last of two, as a date or number, into a subfolder and with signs', async () => {
+    for (const engine of engines) {
+      const made = written.map(([file, folder], i) => ({ page: slugifyPath(file), digest: `${folder}/written-${i}` }));
+      const seen = async () => {
+        __resetPrivateVisibilityCacheForTests();
+        const got = await Promise.all(made.map(({ digest }) => operationsByName.get_page.handler(ctx(engine, true), { slug: digest }).then(() => true, () => false)));
+        return written.filter((_, i) => got[i]).map(([file]) => file);
+      };
+      for (const [i, { page, digest }] of made.entries()) {
+        await save(engine, page, 'visibility: world', `page ${i}`);
+        await save(engine, digest, `derived_from: ${written[i]![2]}`, `digest ${i}`);
+      }
+      expect(await seen()).toEqual(written.map(([file]) => file));
+      for (const [i, { page }] of made.entries()) await save(engine, page, 'visibility: private', `page ${i}`);
+      expect(await seen()).toEqual([]);
+      for (const { page } of made) await operationsByName.delete_page.handler(ctx(engine, false), { slug: page, purge: true, request_id: randomUUID(),
+        expected_revision: (await engine.readPageSnapshot(page, { sourceId: 'default' }))!.revision });
+      expect(await seen()).toEqual([]);
+    }
+  }, 180_000);
 });
