@@ -295,7 +295,6 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
     return differ;
   };
   const done = (what: Record<string, unknown>, lines: string[]) => {
-    if (isRustNext(file)) saveConfig(old);
     if (json) out(JSON.stringify({ ok: true, ...what })); else lines.forEach(l => out(l));
     return 0;
   };
@@ -308,6 +307,7 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
     if (!closed && !isRustNext(file)) throw opError('config_error', 'This brain wasn\'t moved, and it takes saves.', 'There is nothing to bring back.');
     if (closed?.state === 'closing') {
       await openAgain(engine);
+      if (isRustNext(file)) saveConfig(old);
       return done({ opened: true }, ['The move had only begun. This brain takes saves again, as before.']);
     }
     const dir = closed?.to ?? file.database_path!;
@@ -369,7 +369,7 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       if (isRustNext(file)) await returnSettings(engine, file);
       await openAgain(engine);
     }
-    // A remote that doesn't answer keeps nobody from this brain.
+    // A remote that doesn't answer keeps nobody from this brain. From here on config.json is theirs: they may change it or move again while this waits.
     if (isRustNext(file)) saveConfig(old);
     // It pushes once a minute, and what it committed last is this brain's to push now. Not before its program is gone.
     await session.end();

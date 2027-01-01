@@ -706,8 +706,11 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     await soon(home, () => configOf(home).engine !== 'rust-next', 60);
     if (url) expect(await get(home, 'notes/new')).toContain('A new one.');
     expect(await Promise.race([running, Bun.sleep(500)])).toBeUndefined();
+    // What somebody writes to config.json meanwhile stays.
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ ...configOf(home), written_meanwhile: true }));
     writeFileSync(answers, '');
     const again = await running;
+    expect(configOf(home)).toMatchObject({ written_meanwhile: true });
     git(home, 'config', '--unset', 'remote.origin.uploadpack');
     expect([again.code, again.out + again.err]).toEqual([0, expect.stringContaining('notes/nul: ')]);
     expect(again.out).toContain('except for the 1 things named above');
