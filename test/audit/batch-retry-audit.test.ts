@@ -16,6 +16,7 @@ import {
   pruneOldBatchRetryAuditFiles,
   BATCH_RETRY_FEATURE_NAME,
 } from '../../src/core/audit/batch-retry-audit.ts';
+import { computeIsoWeekFilename } from '../../src/core/audit/audit-writer.ts';
 
 let tmpDir: string;
 
@@ -94,7 +95,7 @@ describe('readRecentBatchRetryEvents — windowing + corruption tolerance', () =
       logBatchRetry('addLinksBatch', 1, 1, 100, new Error('a'));
       logBatchRetry('addLinksBatch', 2, 1, 100, new Error('b'));
       // Manually inject an old event by appending to the same file.
-      const filename = `${BATCH_RETRY_FEATURE_NAME}-${new Date(now).getUTCFullYear()}-W${String(getIsoWeek(new Date(now))).padStart(2, '0')}.jsonl`;
+      const filename = computeIsoWeekFilename(BATCH_RETRY_FEATURE_NAME, new Date(now));
       const filePath = path.join(dir, filename);
       const oldEvent = {
         ts: new Date(now - 25 * 3600_000).toISOString(),
@@ -120,7 +121,7 @@ describe('readRecentBatchRetryEvents — windowing + corruption tolerance', () =
       // Write a valid event first to ensure the file exists.
       logBatchRetry('addLinksBatch', 1, 1, 100, new Error('valid'));
       const now = new Date();
-      const filename = `${BATCH_RETRY_FEATURE_NAME}-${now.getUTCFullYear()}-W${String(getIsoWeek(now)).padStart(2, '0')}.jsonl`;
+      const filename = computeIsoWeekFilename(BATCH_RETRY_FEATURE_NAME, now);
       const filePath = path.join(tmpDir, filename);
       // Append 3 corrupt lines.
       fs.appendFileSync(filePath, '{not json\n');
@@ -222,16 +223,3 @@ describe('privacy posture (codex review + CLAUDE.md privacy rule)', () => {
     });
   });
 });
-
-// Helper: ISO 8601 week number (matches the audit-writer.ts computation).
-function getIsoWeek(d: Date): number {
-  const target = new Date(d.valueOf());
-  const dayNumber = (d.getUTCDay() + 6) % 7;
-  target.setUTCDate(target.getUTCDate() - dayNumber + 3);
-  const firstThursday = target.valueOf();
-  target.setUTCMonth(0, 1);
-  if (target.getUTCDay() !== 4) {
-    target.setUTCMonth(0, 1 + ((4 - target.getUTCDay()) + 7) % 7);
-  }
-  return 1 + Math.ceil((firstThursday - target.valueOf()) / 604800000);
-}
