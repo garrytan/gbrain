@@ -16,8 +16,8 @@
  *     `--key page:<slug>` undoes a page's last change whole.
  *
  * Why each row ended (`why`) is on the ledger and the page. `in_code`: the save read no facts table, because the page's own table stood in a code
- * block, and the page still has the row as it was, in that block. `changed`: the same, but the page has the row no more, struck or with another cell:
- * its owner has answered since. `unproven`: no recent version shows the row outside code, so it may be a quoted example. `edited`: the save read the
+ * block, and the page still has the row as it was, in that block. `changed`: the same, but the page has the row no more, struck or with another cell,
+ * or a table outside the block has another of the lost facts again: its owner has answered since. `unproven`: no recent version shows the row outside code, so it may be a quoted example. `edited`: the save read the
  * table and the row was not in it; whether somebody meant that is in no record. Only `in_code` rows come back by default; the others are listed as
  * `ambiguous` and join with `--include-ambiguous`.
  */
@@ -96,7 +96,7 @@ function lostRowOf(kind: FenceGenerationKind, slug: string, retiredAt: string, r
 const cellsOf = (fact: ParsedFact): string => renderFactsTable([{ ...fact, rowNum: 0 }], { plainNumbers: true });
 
 /** Why each of `rows` ended that a save with the facts table in a code block retired: what the row said outside code, in the newest version since the page was last deleted that has it there, against the page now. */
-async function whyInCode(db: BrainEngine, sourceId: string, slug: string, rows: readonly LostRow[]): Promise<LostWhy[]> {
+async function whyInCode(db: BrainEngine, sourceId: string, slug: string, rows: readonly LostRow[], retired: readonly RetiredRow[]): Promise<LostWhy[]> {
   const keys = rows.map(row => fenceRefKey({ row_num: row.row_num, fact: row.claim, visibility: row.fact!.visibility }));
   const before = new Map<string, string>();
   for (const version of await db.getVersions(slug, { sourceId, limit: 50 })) {
@@ -111,7 +111,10 @@ async function whyInCode(db: BrainEngine, sourceId: string, slug: string, rows: 
   // Every table counts here, in code or not. A page that can't be read whole takes no restore (`plannedLostRows`).
   const now = page && new Set([page.compiled_truth, page.timeline ?? ''].flatMap(text => text.split(FACTS_FENCE_BEGIN).slice(1))
     .flatMap(part => part.includes(FACTS_FENCE_END) ? parseFactsFenceFor(`${FACTS_FENCE_BEGIN}${part.slice(0, part.indexOf(FACTS_FENCE_END))}${FACTS_FENCE_END}`, { slug }).facts : []).map(cellsOf));
-  return keys.map(key => !before.has(key) ? 'unproven' : !now || now.has(before.get(key)!) ? 'in_code' : 'changed');
+  // A table that reads again and has one of the lost facts was written since, so the copy left in the code block no longer speaks for the others. `remember` also starts a table, with its own fact alone.
+  const live = page ? scanCanonicalFences({ compiled_truth: page.compiled_truth, timeline: page.timeline ?? '', slug }).facts : [];
+  const rewritten = live.some(fact => retired.some(row => claimOf(row) === fact.claim));
+  return keys.map(key => !before.has(key) ? 'unproven' : !now || !rewritten && now.has(before.get(key)!) ? 'in_code' : 'changed');
 }
 
 /** The page as it is now; null when it is gone or too large to read whole. */
@@ -151,7 +154,7 @@ export async function scanLostFenceGenerations(db: BrainEngine, kind: FenceGener
       rows.push({ ...lostRowOf(kind, slug, generation.created_at, row), ...(row.struck ? { struck: Number(row.struck) } : {}) });
     }
     const unread = kind === FACT_FENCE_KIND && !!generation.fence && Object.values(generation.fence).every(block => block === null);
-    const whys = unread && rows.length ? await whyInCode(db, generation.source_id, slug, rows) : [];
+    const whys = unread && rows.length ? await whyInCode(db, generation.source_id, slug, rows, retired) : [];
     if (rows.length || reworded) out.push({ ...generation, id: Number(generation.id), generation: Number(generation.generation), prev_id: generation.prev_id === null ? null : Number(generation.prev_id),
       prev_generation: generation.prev_generation === null ? null : Number(generation.prev_generation), slug, rows: rows.map((row, i) => ({ ...row, why: whys[i] ?? 'edited' })), reworded });
   }

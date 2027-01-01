@@ -186,6 +186,7 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
   });
 
   const ENGINEERS = 'Has 12 engineers', YARD = 'Runs the yard';
+  const below = (...rows: string[]) => (text: string) => `${text}\n${page(...rows).slice(page(...rows).indexOf('## Facts'))}`;
   const answers: Array<[string, (text: string) => string, string[]]> = [
     ['corrected, out of the code block', () => page(row(1, 'Has 14 engineers', ''), row(2, YARD, '')), ['Has 14 engineers', YARD]],
     ['left out, out of the code block', () => page(row(2, YARD, '')), [YARD]],
@@ -194,6 +195,8 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
     ['struck out in the code block', text => text.replace(ENGINEERS, `~~${ENGINEERS}~~`), [YARD]],
     ['ended in the code block', text => text.replace(row(1, ENGINEERS, ''), row(1, ENGINEERS, '').replace('|  | chat', '| 2026-12-01 | chat')), [YARD]],
     ['made private in the code block', text => text.replace(row(1, ENGINEERS, ''), row(1, ENGINEERS, '').replace('world', 'private')), [YARD]],
+    ['corrected in a new table below the code block', below(row(1, 'Has 14 engineers', ''), row(2, YARD, '')), ['Has 14 engineers', YARD]],
+    ['left out of a new table below the code block', below(row(2, YARD, '')), [YARD]],
   ];
   for (const [name, change, after] of answers) brain(`a lost fact that its owner has since ${name} is listed as unsure and doesn't come back by default`, async b => {
     for (const slug of [ALICE, BOB]) { await call(b, 'put_page', { slug, content: page(row(1, ENGINEERS, ''), row(2, YARD, '')) }); await lostToCodeBlock(b, slug); }

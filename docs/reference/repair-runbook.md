@@ -2487,7 +2487,8 @@ block come back, and only while that block still has them as they were: nobody
 removed or changed those. Other edits of the page don't matter. The preview
 lists every other lost row as `ambiguous`, with the day it ended and the row
 that has the same words struck out: a fact the page has since corrected, struck
-out, ended or left out, a row that a save left out of a table it kept, or a
+out, ended or left out (also in a new table outside the block, when that one has
+another of the lost facts again), a row that a save left out of a table it kept, or a
 table that may have been a quoted example. GBrain can't tell whether somebody
 meant that. Show the names to the user;
 `--include-ambiguous --since 30d --key page:<slug>` brings back the lost rows of
