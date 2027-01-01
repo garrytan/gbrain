@@ -2006,36 +2006,102 @@
       "softDeletePage": {
         "default": [
           {
-            "lane": "pool",
+            "event": "begin",
+            "lane": "tx"
+          },
+          {
+            "lane": "tx",
+            "params": [
+              "array<string>",
+              "array<string>",
+              "null",
+              "null",
+              "null",
+              "null",
+              "array<string>"
+            ],
+            "sql": "SELECT f.id, o.input_id AS old_id, old.slug AS old_slug, n.id AS new_id, n.slug AS new_slug, n.trust_tier AS tier, (starts_with(COALESCE(f.source, ''), 'cli:extract-conversation-facts') AND f.source_markdown_slug = old.slug) IS TRUE AS chat FROM facts f JOIN derivation_inputs o ON o.derived_table = 'facts' AND o.derived_id = f.id::text AND o.input_table = 'pages' LEFT JOIN pages old ON old.id = (CASE WHEN o.input_id ~ '^[0-9]{1,18}$' THEN o.input_id::bigint END) CROSS JOIN LATERAL (SELECT p.id, p.slug, p.trust_tier FROM derivation_inputs r JOIN pages p ON p.id = (CASE WHEN r.input_id ~ '^[0-9]{1,18}$' THEN r.input_id::bigint END) WHERE r.derived_table = 'facts' AND r.derived_id = f.id::text AND r.input_table = 'restating_pages' AND p.source_id = f.source_id AND p.id IS DISTINCT FROM old.id AND p.deleted_at IS NULL AND NOT p.slug = ANY($1::text[]) ORDER BY (p.deleted_at IS NULL) DESC, (p.slug = COALESCE(f.source_markdown_slug, '')) DESC, (CASE p.trust_tier WHEN 'user_confirmed' THEN 6 WHEN 'operator_curated' THEN 5 WHEN 'tool_observed' THEN 4 WHEN 'agent_written' THEN 3 WHEN 'unknown' THEN 2 WHEN 'external_untrusted' THEN 1 ELSE 0 END) DESC, p.id DESC LIMIT 1) n WHERE f.id IN (SELECT d.derived_id::bigint FROM pages p JOIN derivation_inputs d ON d.input_table = 'pages' AND d.input_id = p.id::text AND d.derived_table = 'facts' AND d.derived_id ~ '^[0-9]{1,18}$' WHERE p.slug = ANY($2::text[]) AND ($3::text IS NULL OR p.source_id = $4)) AND ($5::text IS NULL OR f.source_id = $6) AND f.expired_at IS NULL AND NOT COALESCE(f.trust_tier, '') = 'user_confirmed' AND (old.id IS NULL OR old.deleted_at IS NOT NULL OR old.slug = ANY($7::text[])) AND f.entity_slug IS DISTINCT FROM old.slug AND (f.source_markdown_slug IS DISTINCT FROM old.slug OR starts_with(COALESCE(f.source, ''), 'cli:extract-conversation-facts')) AND (SELECT count(*) FROM derivation_inputs x WHERE x.derived_table = 'facts' AND x.derived_id = f.id::text AND x.input_table = 'pages') = 1 ORDER BY f.id FOR UPDATE OF f",
+            "textSha256": "8c3e8fbec24e5148b5c047844e7208718bced083933f2107684bc330a10a3eb8"
+          },
+          {
+            "lane": "tx",
             "params": [
               "string"
             ],
             "sql": "UPDATE pages SET deleted_at = now() WHERE slug = $1 AND deleted_at IS NULL RETURNING slug",
             "textSha256": "2c5debf213103df1470db868f9868817b274adb8e3d5a4ab7667d79d6e81a1b8"
+          },
+          {
+            "event": "commit",
+            "lane": "tx"
           }
         ],
         "sourceId": [
           {
-            "lane": "pool",
+            "event": "begin",
+            "lane": "tx"
+          },
+          {
+            "lane": "tx",
+            "params": [
+              "array<string>",
+              "array<string>",
+              "string",
+              "string",
+              "string",
+              "string",
+              "array<string>"
+            ],
+            "sql": "SELECT f.id, o.input_id AS old_id, old.slug AS old_slug, n.id AS new_id, n.slug AS new_slug, n.trust_tier AS tier, (starts_with(COALESCE(f.source, ''), 'cli:extract-conversation-facts') AND f.source_markdown_slug = old.slug) IS TRUE AS chat FROM facts f JOIN derivation_inputs o ON o.derived_table = 'facts' AND o.derived_id = f.id::text AND o.input_table = 'pages' LEFT JOIN pages old ON old.id = (CASE WHEN o.input_id ~ '^[0-9]{1,18}$' THEN o.input_id::bigint END) CROSS JOIN LATERAL (SELECT p.id, p.slug, p.trust_tier FROM derivation_inputs r JOIN pages p ON p.id = (CASE WHEN r.input_id ~ '^[0-9]{1,18}$' THEN r.input_id::bigint END) WHERE r.derived_table = 'facts' AND r.derived_id = f.id::text AND r.input_table = 'restating_pages' AND p.source_id = f.source_id AND p.id IS DISTINCT FROM old.id AND p.deleted_at IS NULL AND NOT p.slug = ANY($1::text[]) ORDER BY (p.deleted_at IS NULL) DESC, (p.slug = COALESCE(f.source_markdown_slug, '')) DESC, (CASE p.trust_tier WHEN 'user_confirmed' THEN 6 WHEN 'operator_curated' THEN 5 WHEN 'tool_observed' THEN 4 WHEN 'agent_written' THEN 3 WHEN 'unknown' THEN 2 WHEN 'external_untrusted' THEN 1 ELSE 0 END) DESC, p.id DESC LIMIT 1) n WHERE f.id IN (SELECT d.derived_id::bigint FROM pages p JOIN derivation_inputs d ON d.input_table = 'pages' AND d.input_id = p.id::text AND d.derived_table = 'facts' AND d.derived_id ~ '^[0-9]{1,18}$' WHERE p.slug = ANY($2::text[]) AND ($3::text IS NULL OR p.source_id = $4)) AND ($5::text IS NULL OR f.source_id = $6) AND f.expired_at IS NULL AND NOT COALESCE(f.trust_tier, '') = 'user_confirmed' AND (old.id IS NULL OR old.deleted_at IS NOT NULL OR old.slug = ANY($7::text[])) AND f.entity_slug IS DISTINCT FROM old.slug AND (f.source_markdown_slug IS DISTINCT FROM old.slug OR starts_with(COALESCE(f.source, ''), 'cli:extract-conversation-facts')) AND (SELECT count(*) FROM derivation_inputs x WHERE x.derived_table = 'facts' AND x.derived_id = f.id::text AND x.input_table = 'pages') = 1 ORDER BY f.id FOR UPDATE OF f",
+            "textSha256": "8c3e8fbec24e5148b5c047844e7208718bced083933f2107684bc330a10a3eb8"
+          },
+          {
+            "lane": "tx",
             "params": [
               "string",
               "string"
             ],
             "sql": "UPDATE pages SET deleted_at = now() WHERE slug = $1 AND deleted_at IS NULL AND source_id = $2 RETURNING slug",
             "textSha256": "d88e795fa8c34b03879a16356367fadb183ffb9889a5d22cb17008238963654f"
+          },
+          {
+            "event": "commit",
+            "lane": "tx"
           }
         ]
       },
       "softDeletePages": {
         "default": [
           {
-            "lane": "pool",
+            "event": "begin",
+            "lane": "tx"
+          },
+          {
+            "lane": "tx",
+            "params": [
+              "array<string>",
+              "array<string>",
+              "string",
+              "string",
+              "string",
+              "string",
+              "array<string>"
+            ],
+            "sql": "SELECT f.id, o.input_id AS old_id, old.slug AS old_slug, n.id AS new_id, n.slug AS new_slug, n.trust_tier AS tier, (starts_with(COALESCE(f.source, ''), 'cli:extract-conversation-facts') AND f.source_markdown_slug = old.slug) IS TRUE AS chat FROM facts f JOIN derivation_inputs o ON o.derived_table = 'facts' AND o.derived_id = f.id::text AND o.input_table = 'pages' LEFT JOIN pages old ON old.id = (CASE WHEN o.input_id ~ '^[0-9]{1,18}$' THEN o.input_id::bigint END) CROSS JOIN LATERAL (SELECT p.id, p.slug, p.trust_tier FROM derivation_inputs r JOIN pages p ON p.id = (CASE WHEN r.input_id ~ '^[0-9]{1,18}$' THEN r.input_id::bigint END) WHERE r.derived_table = 'facts' AND r.derived_id = f.id::text AND r.input_table = 'restating_pages' AND p.source_id = f.source_id AND p.id IS DISTINCT FROM old.id AND p.deleted_at IS NULL AND NOT p.slug = ANY($1::text[]) ORDER BY (p.deleted_at IS NULL) DESC, (p.slug = COALESCE(f.source_markdown_slug, '')) DESC, (CASE p.trust_tier WHEN 'user_confirmed' THEN 6 WHEN 'operator_curated' THEN 5 WHEN 'tool_observed' THEN 4 WHEN 'agent_written' THEN 3 WHEN 'unknown' THEN 2 WHEN 'external_untrusted' THEN 1 ELSE 0 END) DESC, p.id DESC LIMIT 1) n WHERE f.id IN (SELECT d.derived_id::bigint FROM pages p JOIN derivation_inputs d ON d.input_table = 'pages' AND d.input_id = p.id::text AND d.derived_table = 'facts' AND d.derived_id ~ '^[0-9]{1,18}$' WHERE p.slug = ANY($2::text[]) AND ($3::text IS NULL OR p.source_id = $4)) AND ($5::text IS NULL OR f.source_id = $6) AND f.expired_at IS NULL AND NOT COALESCE(f.trust_tier, '') = 'user_confirmed' AND (old.id IS NULL OR old.deleted_at IS NOT NULL OR old.slug = ANY($7::text[])) AND f.entity_slug IS DISTINCT FROM old.slug AND (f.source_markdown_slug IS DISTINCT FROM old.slug OR starts_with(COALESCE(f.source, ''), 'cli:extract-conversation-facts')) AND (SELECT count(*) FROM derivation_inputs x WHERE x.derived_table = 'facts' AND x.derived_id = f.id::text AND x.input_table = 'pages') = 1 ORDER BY f.id FOR UPDATE OF f",
+            "textSha256": "8c3e8fbec24e5148b5c047844e7208718bced083933f2107684bc330a10a3eb8"
+          },
+          {
+            "lane": "tx",
             "params": [
               "array<string>",
               "string"
             ],
             "sql": "UPDATE pages SET deleted_at = now() WHERE slug = ANY($1::text[]) AND source_id = $2 AND deleted_at IS NULL RETURNING slug",
             "textSha256": "1385713d412b69bf4e579d2e7a6ef5184bad6461c3bd61c7a20bbe2439be39d5"
+          },
+          {
+            "event": "commit",
+            "lane": "tx"
           }
         ]
       },

@@ -1465,7 +1465,8 @@ export class PGLiteEngine implements BrainEngine {
     });
   }
   async restorePage(slug: string, opts?: { sourceId?: string }): Promise<boolean> {
-    return this.transaction(async tx => { await assertRevivalUnclaimed(tx, slug, opts?.sourceId); 
+    return this.transaction(async tx => {
+      await assertRevivalUnclaimed(tx, slug, opts?.sourceId);
       const restored = await pagesImpl.restorePage((tx as PGLiteEngine).engineSql, slug, opts);
       if (restored) await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts?.sourceId, arrived: slug });
       return restored;
