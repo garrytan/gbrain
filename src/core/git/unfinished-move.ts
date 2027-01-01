@@ -14,7 +14,7 @@
  * all the same, because committing a cut-off file deletes text, but gbrain says so, and a commit that names it is refused
  * once instead of finding nothing to commit.
  */
-import { existsSync, lstatSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gitChildEnv } from '../git-env.ts';
 import { GIT_ENV } from '../git-transport.ts';
@@ -241,16 +241,21 @@ const cutShort = (top: string, paths: string[]) => {
 const cannotSay = (top: string) => opError('storage_error', `An earlier update of ${top} stopped part-way, and Git can't say which files it left incomplete: ${git(top, ['status', '--porcelain', '-uno']).stderr.trim().split('\n')[0]} Nothing was changed.`,
   `Run git status in ${top}, fix what it complains about, then run the same command again.`);
 
-/** Before a commit: put back what a stopped move left, so its cut-off files are never published as the person's edits. `written`: gbrain itself has just written or deleted `paths`, so they stay. */
-export function assertNoneCutShort(root: string, paths: string[], written = false): void {
-  const asked = (path: string) => paths.some(named => named === '' || named === '.' || path === named || path.startsWith(`${named}/`));
+/** Before a commit: put back what a stopped move left, so its cut-off files are never published as the person's edits. `written`: those gbrain itself has just written or deleted, so they stay. */
+export function assertNoneCutShort(root: string, paths: string[], written: readonly string[] = []): void {
+  const within = (names: readonly string[]) => (path: string) => names.some(named => named === '' || named === '.' || path === named || path.startsWith(`${named}/`)), asked = within(paths);
   let unsure: string[] = [];
-  const left = undoUnfinishedMove(root, { ...(written ? { mine: asked } : {}), unsure: put => { unsure = put; } }).filter(asked);
+  const left = undoUnfinishedMove(root, { mine: within(written), unsure: put => { unsure = put; } }).filter(asked);
   if (left.length) throw cutShort(topOf(root), left);
   if (!unsure.length) return;
   const top = topOf(root), mine = unsure.filter(asked);
   if (!mine.length) { process.stderr.write(`[gbrain] ${wasPutBack(top, unsure)} ${ifYours(unsure)}\n`); return; }
   throw opError('storage_error', `${wasPutBack(top, mine)} Nothing was committed.`, `${ifYours(mine)} Then run the same command again.`);
+}
+
+/** When the move that did not finish began, in milliseconds; null without one. */
+export function unfinishedSince(root: string): number | null {
+  return statSync(absGitPath(root, NOTE), { throwIfNoEntry: false })?.mtimeMs ?? null;
 }
 
 export const hasUnfinishedMove = (root: string) => existsSync(absGitPath(root, NOTE));
