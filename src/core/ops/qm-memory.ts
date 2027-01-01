@@ -22,6 +22,7 @@ import { opError, OperationError } from './contract.ts';
 import { federatedSearchScope, parseSourceIdParam } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import type { FactRow } from '../engine.ts';
+import type { WriteRequest } from '../persistence/model.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
 import { boundLibraryEvidenceBundle as boundLibraryEvidenceBundleInline } from '../libraries/render.ts';
 import { appliesRemoteReadPolicy, worldOnlyFacts } from '../search/private-visibility.ts';
@@ -214,6 +215,19 @@ export async function memoryWriteRequestId(member: string, idempotencyKey: strin
   return childRequestId(root, index);
 }
 
+const AFTER_IMPORT = 'after-import';
+/** GBRA-2454: whether a fact was refused while its page awaited import and no sync saves it later, so its caller has to send it again. */
+async function refusedForImport(row: WriteRequest | null): Promise<boolean> {
+  const { PENDING_IMPORT } = await import('../persistence/pending-import.ts');
+  return row?.error_code === 'source_changed' && (row.error_detail as { origin?: unknown } | null | undefined)?.origin === PENDING_IMPORT
+    && !(await import('../persistence/terminal-classify.ts')).rememberReplayable(row.intent);
+}
+/** What the receipt of a memory_write fact refused that way tells its caller; null for any other request. */
+export const repeatMemoryWrite = async (row: WriteRequest): Promise<{ suggestion: string } | null> =>
+  row.authority?.attestedOp === 'memory_write' && await refusedForImport(row)
+    ? { suggestion: 'This request saved nothing, and no sync saves it later. Once the page\'s file is imported, repeat the memory_write call with the same facts and the same idempotency_key: that saves them once, and if it was already repeated, it answers with the request that did.' }
+    : null;
+
 function parseFacts(raw: unknown, actorId: string): Array<Record<string, unknown>> {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > MEMORY_WRITE_MAX_FACTS) {
     throw invalid(`facts must be an array of 1 to ${MEMORY_WRITE_MAX_FACTS} facts.`, `Pass facts: [{ "fact": "...", "provenance": "..." }, ...], at most ${MEMORY_WRITE_MAX_FACTS} per call.`);
@@ -301,8 +315,32 @@ const memory_write: Operation = {
     const { assertFactNotWithdrawn } = await import('../facts/single-prepare.ts');
     const { requestPrincipalForContext } = await import('../persistence/page-mutations.ts');
     const { getWriteRequest } = await import('../persistence/journal.ts');
+    const { PENDING_IMPORT } = await import('../persistence/pending-import.ts');
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
     const principal = await requestPrincipalForContext(ctx);
+    const saveFact = async (item: typeof items[number]) => {
+      try { return await remember.handler({ ...writeCtx, attestedOp: 'memory_write' }, item) as { id?: string | number } | null; } catch (e) {
+        // memory_write takes no request_id: a refusal the same call can get past names the idempotency_key that repeats it.
+        if (e instanceof OperationError && (e.requestId === item.request_id || e.detail === PENDING_IMPORT)) {
+          const theirs = `request_id ${item.request_id}`, own = `idempotency_key ${key}`;
+          const named = (text: string) => text.replaceAll(theirs, () => own).replaceAll('resubmit with a new request_id', () => `repeat this call with the same ${own}`);
+          e.message = named(e.message);
+          e.suggestion = e.suggestion === undefined ? undefined : named(e.suggestion);
+          if (e.fix) e.fix = { ...e.fix, why: named(e.fix.why) };
+          e.requestId = undefined;
+        }
+        throw e;
+      }
+    };
+    // GBRA-2454: a fact refused while its page awaited import was never saved and no sync replays it, so the key moves on to its next request.
+    // Replaying the first refusal checks that the key still brings the same facts.
+    for (const item of items) {
+      for (let first = true; ; first = false) {
+        if (!await refusedForImport(await getWriteRequest(ctx.engine, principal, item.request_id))) break;
+        if (first) await saveFact(item).catch(e => { if (!(e instanceof OperationError) || e.detail !== PENDING_IMPORT) throw e; });
+        item.request_id = uuidV5(item.request_id, AFTER_IMPORT);
+      }
+    }
     for (const [index, item] of parsed.entries()) {
       if (await getWriteRequest(ctx.engine, principal, items[index]!.request_id)) continue;
       const intent = scopeSource === undefined
@@ -317,18 +355,10 @@ const memory_write: Operation = {
     const saved: Array<{ request_id: string; fact_id?: string; pending?: true }> = [];
     for (const [index, item] of items.entries()) {
       try {
-        const out = await remember.handler({ ...writeCtx, attestedOp: 'memory_write' }, item) as { id?: string | number } | null;
+        const out = await saveFact(item);
         saved.push({ request_id: item.request_id, ...(out?.id !== undefined ? { fact_id: String(out.id) } : {}) });
       } catch (e) {
         if (e instanceof OperationError && e.writeError === 'write_pending') { saved.push({ request_id: item.request_id, pending: true }); continue; }
-        // memory_write takes no request_id: a retryable refusal names the idempotency_key that replays this write.
-        if (e instanceof OperationError && e.requestId === item.request_id) {
-          const theirs = `request_id ${item.request_id}`, own = `idempotency_key ${key}`;
-          e.message = e.message.replaceAll(theirs, () => own);
-          e.suggestion = e.suggestion?.replaceAll(theirs, () => own);
-          if (e.fix) e.fix = { ...e.fix, why: e.fix.why.replaceAll(theirs, () => own) };
-          e.requestId = undefined;
-        }
         if (e instanceof OperationError && index > 0) e.message = `facts[${index}]: ${e.message} The ${index} fact(s) before it were saved; the same idempotency_key replays them.`;
         throw e;
       }
