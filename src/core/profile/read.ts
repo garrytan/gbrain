@@ -66,24 +66,20 @@ const order = (a: ProfileFact, b: ProfileFact): number =>
   (a.content_origin === 'user_said' ? 0 : 1) - (b.content_origin === 'user_said' ? 0 : 1) || b.valid_from.localeCompare(a.valid_from) || Number(b.fact_id) - Number(a.fact_id);
 
 /**
- * A save ends an older size on its own page alone, so a size on another of the person's pages gives way here to a newer one
- * of the same item, unit and period. A size without a date counts from when it was saved. Rows of one page stay as they are, and every other facet holds several statements.
+ * A save ends an older size on its own page alone, so a size gives way here to one of the same item, unit and period on
+ * another of the person's pages that was saved later. When both are dated and the later one is dated earlier, or only the
+ * later one is an agent's own conclusion, nobody can say which counts, and both stay. So do the rows of one page, and every other facet: it holds several statements.
  */
 function currentSizes(rows: FactRow[]): FactRow[] {
   const item = (r: FactRow) => {
     const facet = facetOfMetric(r.claim_metric);
     return facet && facetKind(facet) === 'size' ? JSON.stringify([facet, r.claim_unit ?? null, r.claim_period ?? null]) : null;
   };
-  const newest = new Map<string, FactRow>();
-  const age = (a: FactRow, b: FactRow) => iso(a.valid_from ?? a.created_at).localeCompare(iso(b.valid_from ?? b.created_at)) || Number(a.id) - Number(b.id);
-  for (const r of rows) {
-    const k = item(r), best = k ? newest.get(k) : undefined;
-    if (k && (!best || age(best, r) < 0)) newest.set(k, r);
-  }
-  return rows.filter(r => {
-    const top = newest.get(item(r) ?? '');
-    return !top || (top.source_id === r.source_id && top.entity_slug === r.entity_slug);
-  });
+  const sizes = rows.flatMap(row => { const key = item(row); return key ? [{ key, row }] : []; });
+  const savedLater = (a: FactRow, b: FactRow) => (iso(a.created_at).localeCompare(iso(b.created_at)) || Number(a.id) - Number(b.id)) > 0;
+  const replaces = (a: FactRow, b: FactRow) => (a.source_id !== b.source_id || a.entity_slug !== b.entity_slug) && savedLater(a, b)
+    && !(originOf(a) === 'inferred' && originOf(b) !== 'inferred') && (!a.valid_from || !b.valid_from || iso(a.valid_from) >= iso(b.valid_from));
+  return rows.filter(r => { const key = item(r); return !key || !sizes.some(s => s.key === key && replaces(s.row, r)); });
 }
 
 /** The caller's readable profile rows and relationships, before packing. `declined`: the owner asked for no private notes, so none are read or counted. `asOwner`: see profileSelf. */

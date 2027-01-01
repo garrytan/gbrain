@@ -255,14 +255,21 @@ for (const backend of testBackends()) describe(`what you told gbrain about yours
     expect(claims(profile)).toEqual(['Allergic to mustard', 'Allergic to sesame', 'Wears shirt size M', 'Wears shoe size 11', 'Wears shoe size 44']);
   }, 120_000);
 
-  test("a size without a date counts from when it was saved, next to one with a date on another of the owner's pages", async () => {
-    await tell(engine, 'Wears shoe size 10', { facet: 'size.shoe', valid_from: '2026-11-02' });
-    await person(engine, OWNER, 'Alice Example', { email: EMAIL });
+  for (const [name, first, later, page, shown, origin = 'user_said'] of [
+    ['only the older one has a date', '2026-11-02', undefined, undefined, [11]],
+    ['the page of the newer one has an old date', undefined, undefined, '2024-05-01', [11]],
+    ['the newer one is worn since long ago', undefined, '2020-01-01', undefined, [11]],
+    ['the one saved later is dated earlier, so both show', '2026-11-02', '2020-01-01', undefined, [10, 11]],
+    ['an agent worked out the later one, so both show', undefined, undefined, undefined, [10, 11], 'inferred'],
+  ] as const) test(`the size saved last counts, on whichever of the owner's pages: ${name}`, async () => {
+    await tell(engine, 'Wears shoe size 10', { facet: 'size.shoe', content_origin: 'user_said', ...(first ? { valid_from: first } : {}) });
+    await person(engine, OWNER, 'Alice Example', { email: EMAIL, ...(page ? { date: page } : {}) });
+    if (page) await engine.executeRaw("UPDATE pages SET effective_date = $2, effective_date_source = 'date' WHERE slug = $1", [OWNER, page]);
     await addMember(engine, 'alice', { email: EMAIL });
     await setOwner(engine, 'alice');
     __resetPrivateVisibilityCacheForTests();
-    await tell(engine, 'Wears shoe size 11', { facet: 'size.shoe' });
-    expect(claims(await block(engine))).toEqual(['Wears shoe size 11']);
+    await tell(engine, 'Wears shoe size 11', { facet: 'size.shoe', content_origin: origin, ...(later ? { valid_from: later } : {}) });
+    expect(claims(await block(engine))).toEqual(shown.map(n => `Wears shoe size ${n}`));
   }, 120_000);
 
   const FIRST = 'people/alice-example', SECOND = 'people/alice-e', CELLO = 'Alice plays the cello', WALNUTS = 'Alice is allergic to walnuts';
