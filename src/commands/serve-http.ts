@@ -859,6 +859,8 @@ ${bootstrapFromEnv
     : `║  Admin Token (paste into /admin login):              ║\n║  ${bootstrapToken.substring(0, 50)}  ║\n║  ${bootstrapToken.substring(50).padEnd(50)}  ║\n╚══════════════════════════════════════════════════════╝`}
 `);
 
+    void import('./serve-http-key-files.ts').then(({ sayWhenLocked }) => sayWhenLocked(line => console.error(line)));
+
     // #4474: bind the resolve-IPC unix socket under --http too. This is the
     // exact posture `gbrain bootstrap harness` targets — without the listener
     // every wired lifecycle hook (SessionStart / UserPromptSubmit / PreCompact)
