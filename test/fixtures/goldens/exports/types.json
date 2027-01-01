@@ -1729,6 +1729,13 @@
         ]
       },
       {
+        "kind": "variable",
+        "name": "FOLDER_OF_PAGE",
+        "signature": [
+          "\"folder_of_page\""
+        ]
+      },
+      {
         "kind": "class",
         "members": [
           "cause?: unknown",
@@ -14768,6 +14775,13 @@
         "name": "EvalCaptureFailureReason",
         "signature": [
           "\"other\" | \"db_down\" | \"rls_reject\" | \"check_violation\" | \"scrubber_exception\""
+        ]
+      },
+      {
+        "kind": "variable",
+        "name": "FOLDER_OF_PAGE",
+        "signature": [
+          "\"folder_of_page\""
         ]
       },
       {
