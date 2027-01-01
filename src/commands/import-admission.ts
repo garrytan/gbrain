@@ -141,18 +141,22 @@ export interface AdmitConvertedDocumentOptions {
 /**
  * A folder import names a document by its path inside the folder, so a folder that moved keeps its notes, and two folders
  * can hold different documents under one name. The import log says which folder the note's document came from: in a row of its
- * own, or, for a document imported before those were written, in the row of its import.
+ * own, or, for a document imported before those were written, in the row of its import. A row of its own counts only for the
+ * very document the note holds (`sha`): an import that another one got ahead of wrote a row and then was refused.
  */
-async function folderOfDocument(engine: BrainEngine, sourceId: string, slug: string): Promise<string | null> {
+async function folderOfDocument(engine: BrainEngine, sourceId: string, slug: string, sha: string | null): Promise<string | null> {
   const [last] = await engine.executeRaw<{ folder: string }>(
-    `SELECT source_ref AS folder FROM ingest_log WHERE source_id = $1 AND source_type IN ('directory', '${FOLDER_OF_DOCUMENT}')
-       AND pages_updated @> jsonb_build_array($2::text) ORDER BY source_type = '${FOLDER_OF_DOCUMENT}' DESC, id DESC LIMIT 1`, [sourceId, slug]);
+    `SELECT source_ref AS folder FROM ingest_log WHERE source_id = $1 AND (source_type = 'directory' OR source_type = '${FOLDER_OF_DOCUMENT}' AND summary IN ($3, $4))
+       AND pages_updated @> jsonb_build_array($2::text) ORDER BY (source_type = '${FOLDER_OF_DOCUMENT}' AND summary = $3) DESC, source_type = '${FOLDER_OF_DOCUMENT}' DESC, id DESC LIMIT 1`, [sourceId, slug, documentRow(slug, sha), documentRow(slug)]);
   return last?.folder ?? null;
 }
 
+/** The first rows did not say which document they were written for. */
+const documentRow = (slug: string, sha: string | null = null) => `Document ${slug}${sha === null ? '' : ` ${sha}`}`;
+
 /** Written before the note is, so that an import somebody stops, or a crash, leaves no note whose folder is unknown. */
-const recordFolder = (engine: BrainEngine, sourceId: string, slug: string, folder: string) => settledWrite(engine, eng => eng.logIngest({
-  source_type: FOLDER_OF_DOCUMENT, source_ref: folder, source_id: sourceId, pages_updated: [slug], summary: `Document ${slug}` }));
+const recordFolder = (engine: BrainEngine, sourceId: string, slug: string, sha: string, folder: string) => settledWrite(engine, eng => eng.logIngest({
+  source_type: FOLDER_OF_DOCUMENT, source_ref: folder, source_id: sourceId, pages_updated: [slug], summary: documentRow(slug, sha) }));
 
 export async function admitConvertedDocumentFile(
   engine: BrainEngine,
@@ -207,7 +211,7 @@ export async function admitConvertedDocumentFile(
     existingOriginId !== null &&
     existingOriginId === expectedOriginId;
 
-  const folder = opts.isDirectoryImport && opts.folder ? { here: opts.folder, last: await folderOfDocument(engine, sid, targetSlug) } : null;
+  const folder = opts.isDirectoryImport && opts.folder ? { here: opts.folder, last: await folderOfDocument(engine, sid, targetSlug, existingOriginalSha) } : null;
   if (existing && !existing.deleted_at) {
     if (!ownedBySameDocument) {
       throw opError(
@@ -222,7 +226,7 @@ export async function admitConvertedDocumentFile(
       existingOriginalSha === serialized.originalSha256 &&
       existing.content_hash === serialized.serializedSha256
     ) {
-      if (folder && (folder.last === null || opts.keepOtherFolders === false && folder.last !== folder.here)) await recordFolder(engine, sid, targetSlug, folder.here);
+      if (folder && (folder.last === null || opts.keepOtherFolders === false && folder.last !== folder.here)) await recordFolder(engine, sid, targetSlug, serialized.originalSha256, folder.here);
       return { slug: targetSlug, status: 'skipped', chunks: 0, error: 'unchanged' };
     }
 
@@ -251,7 +255,7 @@ export async function admitConvertedDocumentFile(
   const expectedRevision = ownedBySameDocument ? observedRevision ?? undefined : undefined;
 
   // A copy with the same bytes leaves the note to the folder it came from.
-  if (folder && (folder.last === null || folder.last !== folder.here && (opts.keepOtherFolders === false || existingOriginalSha !== serialized.originalSha256))) await recordFolder(engine, sid, targetSlug, folder.here);
+  if (folder && (folder.last === null || existingOriginalSha !== serialized.originalSha256 || opts.keepOtherFolders === false && folder.last !== folder.here)) await recordFolder(engine, sid, targetSlug, serialized.originalSha256, folder.here);
 
   const managed = await managedPersistenceEnabled(engine);
   if (managed) {

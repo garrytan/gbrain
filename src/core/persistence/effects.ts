@@ -1041,12 +1041,12 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
     if (code === 'embedding_configuration') {
       await failEffect(engine, effect, 'embedding_configuration'); return;
     }
-    // #12167: the attempts bound provider calls. A database that went away before one was made spends none: the base moves with the claim. A statement
+    // #12167: the attempts bound provider calls. A database that went away, or this process stopping, before one was made spends none: the base moves with the claim. A statement
     // timeout (57014) is charged, since a page whose own read always times out must still end; so is a drop that follows a request or leaves a hold behind.
     const source = databaseFailure(error);
-    if (attemptUnpaid(tried) && !signal?.aborted && source !== undefined && (source as { code?: unknown }).code !== '57014') {
+    if (attemptUnpaid(tried) && (signal?.aborted || (source !== undefined && (source as { code?: unknown }).code !== '57014'))) {
       const base = effect.data.embedding_retry_base === undefined ? 'embedding_attempt_base' : 'embedding_retry_base';
-      await whenDatabaseAnswers(() => requeueEffect(engine, effect, { ...effect.data, [base]: (effect.data[base] ?? 0) + 1 }, code, UNPAID_RETRY_MS), signal);
+      await whenDatabaseAnswers(() => requeueEffect(engine, effect, { ...effect.data, [base]: (effect.data[base] ?? 0) + 1 }, signal?.aborted ? 'embedding_aborted' : code, UNPAID_RETRY_MS), signal);
       return;
     }
     // #7772: the guard marks whatever the invocation preflight throws as a refusal, the stop signal's abort included; a stopped consumer retries below,

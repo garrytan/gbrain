@@ -10,7 +10,7 @@
  * pages with body text but no chunk rows on a keyed brain (fix: `gbrain embed
  * --stale`). The pending backlog stays the `embeddings` check's warning (it
  * ages the backlog; this check only counts it), and quarantined pages stay
- * `quarantined_pages`'. keyword_only (embed_skip by design), deleted chunks
+ * `quarantined_pages`'. keyword_only (marked embed_skip, held for approval or at a spend cap), deleted chunks
  * still inside the window and a brain keyless by choice are information.
  */
 import type { Check } from '../../doctor.ts';
@@ -46,7 +46,7 @@ async function runEmbeddingState(ctx: DoctorContext): Promise<Check[]> {
     const notes: string[] = [];
     if ((counts.pending ?? 0) > 0) notes.push(enabled ? 'The pending backlog is the embeddings check\'s to age and warn on.' : 'Embeddings are disabled by choice: keyword search reads the pending chunks.');
     if ((counts.quarantined ?? 0) > 0) notes.push('Quarantined pages are reviewed under quarantined_pages.');
-    if ((counts.keyword_only ?? 0) > 0) notes.push('Keyword-only chunks sit on embed_skip pages by design (split the page or approve a higher content_sanity.bytes_block; `gbrain pages unsearchable --state keyword_only` lists them).');
+    if ((counts.keyword_only ?? 0) > 0) notes.push('Keyword-only chunks sit on pages marked embed_skip, held for approval or at their spend cap (`gbrain pages unsearchable --state keyword_only` lists them; the embeddings check says why they wait).');
     if (deleted.within_window > 0) notes.push(`${deleted.within_window} chunk(s) on pages soft-deleted within ${deleted.window_hours}h wait for the purge lifecycle.`);
     if (deleted.held > 0) notes.push(`${deleted.held} chunk(s) on pages soft-deleted more than ${deleted.window_hours}h ago are held from the purge by design (a derived retirement inside generations.restore_days, a restorable atom, an open rename-identity pair, a parked derived-page origin or an archived source).`);
     if (deleted.purgeable > 0 || healable > 0) {

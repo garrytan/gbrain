@@ -23,9 +23,12 @@ import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../
 import { ASK_ABOVE_KEY, askAboveFor, askToSpend } from '../src/core/ask-above.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { isConsentRefusal, requireConsent, type ConsentEnv, type ConsentRefusal, type ConsentRequest } from '../src/core/consent.ts';
-import { estimateEmbedBackfillUsd } from '../src/core/embed-consent.ts';
+import { estimateEmbedBackfillUsd, planEmbedBackfill } from '../src/core/embed-consent.ts';
+import { readReleaseAsk, RELEASE_ASK_KEY, RELEASED_USD_KEY } from '../src/core/embedding-release.ts';
 import { currentEmbeddingSignature } from '../src/core/embedding.ts';
 import { importFromContent } from '../src/core/import-file.ts';
+import { runOversizedBackfill } from '../src/core/oversized-backfill.ts';
+import { holdPageEmbedding } from '../src/core/page-embedding-budget.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { makeRemediationStep } from '../src/core/remediation-step.ts';
 import type { RemediationPlan } from '../src/core/remediation/types.ts';
@@ -61,7 +64,7 @@ beforeEach(async () => {
     embedCalls++;
     return { embeddings: values.map(() => Array.from({ length: DIMS }, () => 0.01)), usage: { tokens: 1 } };
   }) as never);
-  await engine.unsetConfig(ASK_ABOVE_KEY);
+  for (const key of [ASK_ABOVE_KEY, 'pricing.overrides', RELEASED_USD_KEY, RELEASE_ASK_KEY]) await engine.unsetConfig(key);
   await engine.executeRaw('DELETE FROM minion_jobs');
   await engine.executeRaw('DELETE FROM content_chunks');
   await engine.executeRaw('DELETE FROM pages');
@@ -288,6 +291,131 @@ describe('gbrain embed', () => {
     expect((await embed('--stale', '--yes')).exit).toBe('0');
     expect(embedCalls).toBeGreaterThan(0);
   }, 60_000);
+
+  /** A long page of an earlier gbrain (between $0.50 and $5 at this rate; a note costs cents), then what a nightly run without a terminal does. */
+  async function longPage(over: { mark?: boolean; hold?: boolean }) {
+    await engine.setConfig('pricing.overrides', JSON.stringify({ [CHEAP]: { input: 1000, output: 0 } }));
+    await engine.executeRaw(`UPDATE content_chunks SET embedding = ('[' || array_to_string(array_fill(0.01, ARRAY[${DIMS}]), ',') || ']')::vector, model = 'text-embedding-3-small', embedded_at = now(), embedded_text_hash = md5(chunk_text)`);
+    await importFromContent(engine, 'chats/long', `---\ntype: note\ntitle: Long\n---\n# Long\n\n${'alice-example met acme-example. '.repeat(250)}\n`, { noEmbed: true });
+    const [page] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'chats/long'");
+    if (over.mark) {
+      await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"embed_skip":{"reason":"oversized","bytes":1500000}}'::jsonb WHERE id = $1`, [page!.id]);
+      await engine.executeRaw('UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = $1', [page!.id]);
+    }
+    if (over.hold) await holdPageEmbedding(engine, page!.id, 'archive_backfill');
+    const missing = async () => (await engine.executeRaw<{ slug: string }>('SELECT DISTINCT p.slug FROM pages p JOIN content_chunks c ON c.page_id = p.id WHERE c.embedding IS NULL ORDER BY 1')).map(row => row.slug);
+    let night = 0;
+    const nightly = async () => {
+      night++;
+      await importFromContent(engine, `notes/night-${night}`, `---\ntype: note\ntitle: Night\n---\n# Night\n\nNote ${night}.\n`, { noEmbed: true });
+      return { exit: (await embed('--stale')).exit, missing: await missing() };
+    };
+    return { nightly, missing };
+  }
+  const EMBEDDED = { exit: '0', missing: [] }, WAITS = { exit: '0', missing: ['chats/long'] };
+
+  for (const how of [{ hold: true }, { mark: true }]) {
+    test(`a nightly run goes on, and embeds a long page that opened without a question (${Object.keys(how)[0]})`, async () => {
+      const { nightly } = await longPage(how);
+      expect([await nightly(), await nightly(), await nightly()]).toEqual([WAITS, EMBEDDED, EMBEDDED]);
+      expect(await estimateEmbedBackfillUsd(engine, {})).toBe(0);
+    }, 120_000);
+  }
+
+  test('what was not waiting when the page opened counts again: another model, and text added later', async () => {
+    const { nightly } = await longPage({ hold: true });
+    expect([await nightly(), await nightly()]).toEqual([WAITS, EMBEDDED]);
+    await engine.executeRaw("UPDATE pages SET embedding_signature = 'other:model:3' WHERE slug = 'chats/long'");
+    await engine.executeRaw("UPDATE content_chunks SET model = 'other-model' WHERE page_id = (SELECT id FROM pages WHERE slug = 'chats/long')");
+    expect((await nightly()).exit).toBe('3');
+
+    await engine.executeRaw('DELETE FROM pages');
+    const grown = await longPage({ hold: true });
+    expect(await grown.nightly()).toEqual(WAITS);
+    await importFromContent(engine, 'chats/long', `---\ntype: note\ntitle: Long\n---\n# Long\n\n${'charlie-example met widget-co. '.repeat(250)}\n`, { noEmbed: true });
+    expect((await grown.nightly()).exit).toBe('3');
+  }, 120_000);
+
+  test('a page whose embedding failed, or that waited for weeks after it opened, does not stop the next nights', async () => {
+    const { nightly } = await longPage({ hold: true });
+    expect(await nightly()).toEqual(WAITS);
+    const [page] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'chats/long'");
+    await engine.executeRaw("UPDATE content_chunks SET embedding_pending_since = embedding_pending_since - interval '20 days' WHERE page_id = $1", [page!.id]);
+    await engine.executeRaw("UPDATE page_embedding_budget SET updated_at = updated_at - interval '19 days' WHERE page_id = $1", [page!.id]);
+    const started = await engine.reservePageEmbedding(page!.id, { approved: false, approvedCapUsd: null, configuredCapUsd: 10, signature: null, chunks: [{ chunkIndex: 0, costUsd: 0.1 }], junk: { reason: null } });
+    expect(started.kind).toBe('grant');
+    expect(await nightly()).toEqual(EMBEDDED);
+  }, 120_000);
+
+  test('a page cut into passages only after it opened does not stop the next nights either, before or after its first call', async () => {
+    const { nightly } = await longPage({ hold: true });
+    expect(await nightly()).toEqual(WAITS);
+    const [page] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'chats/long'");
+    await engine.executeRaw('UPDATE content_chunks SET embedding_pending_since = now() WHERE page_id = $1', [page!.id]);
+    const asks = async () => (await planEmbedBackfill(engine, { sourceId: undefined })).ask_usd ?? 0;
+    expect(await asks()).toBeLessThan(0.01);
+    await engine.reservePageEmbedding(page!.id, { approved: false, approvedCapUsd: null, configuredCapUsd: 10, signature: null, chunks: [{ chunkIndex: 0, costUsd: 0.1 }], junk: { reason: null } });
+    expect(await asks()).toBeLessThan(0.01);
+    expect(await nightly()).toEqual(EMBEDDED);
+  }, 120_000);
+
+  test('another model counts again for what had not begun, and for the rest of a page that had', async () => {
+    const { nightly } = await longPage({ hold: true });
+    expect(await nightly()).toEqual(WAITS);
+    const [page] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'chats/long'");
+    const signature = currentEmbeddingSignature()!;
+    const ask = async () => (await planEmbedBackfill(engine, { sourceId: undefined })).ask_usd ?? 0;
+    const row = (sig: string) => engine.executeRaw('UPDATE page_embedding_budget SET embedding_signature = $2 WHERE page_id = $1', [page!.id, sig]);
+    const both = async () => { await row('other:model:3'); const other = await ask(); await row(signature); return [other > 0.5, await ask() < 0.01]; };
+    const [opened] = await engine.executeRaw<{ embedding_signature: string }>('SELECT embedding_signature FROM page_embedding_budget WHERE page_id = $1', [page!.id]);
+    expect(opened!.embedding_signature).toBe(signature);
+    expect(await both()).toEqual([true, true]);
+    await engine.reservePageEmbedding(page!.id, { approved: false, approvedCapUsd: null, configuredCapUsd: 10, signature, chunks: [{ chunkIndex: 0, costUsd: 0.1 }], junk: { reason: null } });
+    expect(await both()).toEqual([true, true]);
+    expect(await nightly()).toEqual(EMBEDDED);
+  }, 120_000);
+
+  test('text added later, and another model, still count after a run with a limit embedded a part of them', async () => {
+    const part = (id: number, signature: string) => engine.reservePageEmbedding(id, { approved: false, approvedCapUsd: null, configuredCapUsd: 10, signature, chunks: [{ chunkIndex: 0, costUsd: 0.1 }], junk: { reason: null } });
+    const { nightly } = await longPage({ hold: true });
+    expect([await nightly(), await nightly()]).toEqual([WAITS, EMBEDDED]);
+    const [page] = await engine.executeRaw<{ id: number; signature: string }>("SELECT p.id, b.embedding_signature AS signature FROM pages p JOIN page_embedding_budget b ON b.page_id = p.id WHERE p.slug = 'chats/long'");
+    await importFromContent(engine, 'chats/long', `---\ntype: note\ntitle: Long\n---\n# Long\n\n${'charlie-example met widget-co. '.repeat(250)}\n`, { noEmbed: true });
+    expect((await part(page!.id, page!.signature)).kind).toBe('grant');
+    expect((await nightly()).exit).toBe('3');
+
+    await engine.executeRaw('UPDATE content_chunks SET embedding = NULL, embedding_pending_since = now() WHERE page_id = $1', [page!.id]);
+    expect((await part(page!.id, 'other:model:3')).kind).toBe('grant');
+    expect((await nightly()).exit).toBe('3');
+
+    // A page of up to 1 MiB takes no reservation, so its row still says when it opened.
+    await engine.executeRaw("UPDATE page_embedding_budget SET reason = 'released', updated_at = now() - interval '1 day' WHERE page_id = $1", [page!.id]);
+    await engine.executeRaw("UPDATE pages SET updated_at = now() - interval '2 days' WHERE id = $1", [page!.id]);
+    expect((await nightly()).exit).toBe('3');
+  }, 120_000);
+
+  test('the same after gbrain reindex --oversized', async () => {
+    const { nightly, missing } = await longPage({ mark: true });
+    expect((await runOversizedBackfill(engine)).reindexed).toBe(1);
+    expect(await missing()).toEqual(['chats/long']);
+    expect(await estimateEmbedBackfillUsd(engine, {})).toBeGreaterThan(0.5);
+    expect([await nightly(), await nightly()]).toEqual([EMBEDDED, EMBEDDED]);
+  }, 120_000);
+
+  test('an amount the owner set holds for a page with an old mark too: it waits, the agent is asked, new notes go on', async () => {
+    for (const reindex of [false, true]) {
+      await engine.executeRaw('DELETE FROM pages');
+      const { nightly } = await longPage({ mark: true });
+      await engine.setConfig(ASK_ABOVE_KEY, '0.4');
+      if (reindex) await runOversizedBackfill(engine);
+      expect([await nightly(), await nightly()]).toEqual([WAITS, WAITS]);
+      expect(await readReleaseAsk(engine)).toMatchObject({ pages: 1 });
+      await engine.setConfig(ASK_ABOVE_KEY, '0');
+      expect((await nightly()).exit).toBe('3');
+      await engine.setConfig(ASK_ABOVE_KEY, '5');
+      expect([await nightly(), await nightly()]).toEqual([WAITS, EMBEDDED]);
+    }
+  }, 120_000);
 
   test('features --auto-fix stops there too', async () => {
     await importFromContent(engine, 'notes/two', '---\ntype: note\ntitle: Two\n---\n# Two\n\nAnother synthetic paragraph.\n', { noEmbed: true });
