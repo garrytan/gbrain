@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { atomicStagingPath } from '../src/core/atomic-write.ts';
@@ -16,7 +16,7 @@ import { sha256 } from '../src/core/persistence/digest.ts';
 import { withEnv } from './helpers/with-env.ts';
 import type { Notice } from '../src/core/agent-output.ts';
 import { emitKeptFilesNotice, keptFilesNotice } from '../src/core/kept-files.ts';
-import { atOnce, holdFiles, keptFiles, replaceFile, sweepReplacedFiles, writePageFile } from '../src/core/replace-file.ts';
+import { askUnfinished, atOnce, holdFiles, keptFiles, replaceFile, sweepReplacedFiles, writePageFile } from '../src/core/replace-file.ts';
 
 const OLD = '# Plan\n\nFirst.\n', NEW = '# Plan\n\nFirst.\n\nThe agent added this.\n';
 let home: string, page: string;
@@ -38,7 +38,7 @@ function saveMeanwhile(edit: () => void, text: string | null = NEW): void {
 }
 
 beforeEach(() => {
-  home = mkdtempSync(join(tmpdir(), 'replace-file-'));
+  home = realpathSync(mkdtempSync(join(tmpdir(), 'replace-file-')));
   page = join(home, 'brain', 'notes', 'plan.md');
   mkdirSync(dirname(page), { recursive: true });
   writeFileSync(page, OLD);
@@ -362,6 +362,23 @@ for (const [name, set] of [
   await sweepReplacedFiles();
   expect([read(), ...keptFiles().map(kept => readFileSync(kept.file, 'utf8'))]).toEqual(name === 'without exchange' ? ['Next.\n', 'Rewritten.\n'] : ['Rewritten.\n']);
 });
+
+inHome('a process that goes on brings late text back by itself, but not while recovery may still need the page as it is', async () => {
+  let asked = 0, leave = [page];
+  askUnfinished(async () => { asked++; return new Set(leave); });
+  const until = async (done: () => boolean) => { while (!done()) await Bun.sleep(50); };
+  try {
+    const fd = openSync(page, 'a');
+    save();
+    writeSync(fd, 'late\n'); closeSync(fd);
+    await until(() => asked > 0);
+    await Bun.sleep(200);
+    expect(read()).toBe(NEW);
+    leave = [];
+    await until(() => read() !== NEW);
+    expect(read()).toBe(`${NEW}late\n`);
+  } finally { askUnfinished(async () => new Set()); }
+}, 120_000);
 
 inHome('a kill at any moment loses nothing, adds nothing twice and is finished by the next process', async () => {
   const script = `

@@ -13,6 +13,7 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { operations } from '../../src/core/operations.ts';
 import { installFaultHook, type FaultPoint } from '../../src/core/persistence/fault-points.ts';
+import { performManagedSync } from '../../src/core/persistence/sync-run.ts';
 import { runPersistenceAdministration } from '../../src/core/persistence/administration.ts';
 
 export interface StuckHeadWorkerConfig {
@@ -35,6 +36,8 @@ export interface StuckHeadWorkerConfig {
   hold?: boolean;
   /** Write nothing: print `{event:'status', blocker}`, the `gbrain sources writer status` row of `requestId` as this new process reads it. */
   status?: boolean;
+  /** Write nothing: sync the source with its uncommitted files, and report `done` with the sync's status. */
+  sync?: boolean;
 }
 
 const emit = (event: Record<string, unknown>) => process.stdout.write(`${JSON.stringify(event)}\n`);
@@ -48,6 +51,11 @@ if (import.meta.main) {
     if (config.status) {
       const status = await runPersistenceAdministration(engine, 'writer_status', { source_id: config.sourceId }) as { blockers: Array<{ request_id: string }> };
       emit({ event: 'status', blocker: status.blockers.find(row => row.request_id === config.requestId) ?? null });
+      process.exit(0);
+    }
+    if (config.sync) {
+      const { status } = await performManagedSync(engine, { sourceId: config.sourceId, noPull: true, noEmbed: true, noExtract: true, workingTree: true });
+      emit({ event: 'done', state: status });
       process.exit(0);
     }
     if (config.point) installFaultHook(async (point, detail) => {

@@ -17,7 +17,7 @@
  * home, or where that is on another disk in the checkout's Git directory or a hidden folder that Git and sync skip.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { atomicWriteFileSync, mkdirPrivate, type AtomicWriteOpts } from './atomic-write.ts';
 import { gbrainPath } from './config.ts';
@@ -45,10 +45,8 @@ interface Note {
   /** Set before added text goes to the page's file and taken away afterwards. Found by a later look, it means that nobody knows whether the text got there. */
   adding?: true;
   kept?: KeptWhy;
-  /** A sync said so. */
-  told?: true;
 }
-export interface KeptFile { id: string; path: string; file: string; at: string; why: KeptWhy; told: boolean }
+export interface KeptFile { id: string; path: string; file: string; at: string; why: KeptWhy }
 
 /** Without an answer whether a program still has the file open, how long it is held. */
 const UNKNOWN_HOLD_MS = 24 * 3_600_000;
@@ -65,6 +63,10 @@ const notesDirectory = () => gbrainPath('replaced');
 const noteFile = (id: string) => join(notesDirectory(), `${id}.json`);
 const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code;
 
+/** A page file's one name, whatever links lead to its folder: recovery records use the real one, a source's setting may not. */
+export function placeOf(path: string): string {
+  try { return join(realpathSync(dirname(path)), basename(path)); } catch { return resolve(path); } // silent-read-ok: a folder that is gone has no other name
+}
 /** The Git directory of the checkout a path is in. */
 function gitDirectory(path: string): string | null {
   for (let folder = dirname(resolve(path)); ; folder = dirname(folder)) {
@@ -142,7 +144,7 @@ export function replaceFile(path: string, staged: string | null, expected: strin
     const id = randomUUID();
     let note: Note;
     try {
-      note = { path: resolve(path), file: join(holdingFolder(path), id), at: Date.now(), before: expected, size: there.size, wrote: staged === null ? null : wrote ?? hashFile(staged) };
+      note = { path: placeOf(path), file: join(holdingFolder(path), id), at: Date.now(), before: expected, size: there.size, wrote: staged === null ? null : wrote ?? hashFile(staged) };
       writeFileSync(noteFile(id), JSON.stringify(note), { mode: 0o600, flag: 'wx' });
     } catch { return plain(); }
     const step = placeFile(path, staged, note.file, () => remove(noteFile(id)));
@@ -196,7 +198,7 @@ export function* holdFiles(paths: string[], expected: (path: string) => string |
   for (const path of paths) {
     try {
       const there = lstatSync(path, { throwIfNoEntry: false });
-      if (there?.isFile()) { const id = randomUUID(); notes.push([id, { path: resolve(path), file: join(holdingFolder(path), id), at: Date.now(), before: expected(path), size: there.size }]); }
+      if (there?.isFile()) { const id = randomUUID(); notes.push([id, { path: placeOf(path), file: join(holdingFolder(path), id), at: Date.now(), before: expected(path), size: there.size }]); }
     } catch { /* silent-read-ok: this disk can't hold the file, so Git replaces it as it always did */ }
     yield;
   }
@@ -328,13 +330,17 @@ const namesOf = (ending: string): string[] => {
 };
 const held = () => namesOf('.json');
 const tell = (error: unknown) => console.error(`[gbrain] replaced files in ${notesDirectory()} are still held: ${(error as Error).message}`);
+export type Unfinished = () => Promise<ReadonlySet<string>>;
+let unfinishedHere: Unfinished = async () => new Set();
+/** What the timer of this process asks before it brings text back. Without an answer it waits. */
+export function askUnfinished(ask: Unfinished): void { unfinishedHere = ask; }
 let sweeping: Promise<void> | null = null;
 /**
  * Brings late text back and deletes replaced files nobody can write into any more. Cheap when nothing is held; one file's
- * trouble never stops the caller. `unfinished` names the page files of saves that a stop cut off: recovery knows those only as
- * they were before or after the save, so late text waits until it is through (`sweepKeptFiles` in kept-files.ts asks the brain).
+ * trouble never stops the caller. `unfinished` names the page files of saves that are not through yet: recovery knows those only
+ * as they were before or after the save, so late text waits (`sweepKeptFiles` in kept-files.ts asks the brain).
  */
-export function sweepReplacedFiles(unfinished: () => Promise<ReadonlySet<string>> = async () => new Set()): Promise<void> {
+export function sweepReplacedFiles(unfinished: Unfinished = async () => new Set()): Promise<void> {
   return sweeping ??= (async () => {
     try {
       for (const id of namesOf(LIST)) try { alone(() => takeOver(join(notesDirectory(), id + LIST))); } catch (error) { tell(error); }
@@ -358,7 +364,8 @@ function sweepSoon(id?: string, wait = PAUSE_MS): void {
   if (id) mine.add(id);
   if (soon) return;
   soon = setTimeout(() => {
-    void settleAll([...mine], new Set()).catch(tell).then(() => {
+    const ids = [...mine];
+    void unfinishedHere().then(leave => settleAll(ids, leave), () => { /* silent-read-ok: a brain that is closed or away can't answer; asked again */ }).then(() => {
       soon = null;
       for (const one of mine) if (readNote(one)?.kept !== undefined || !lstatSync(noteFile(one), { throwIfNoEntry: false })) mine.delete(one);
       if (mine.size) sweepSoon(undefined, Math.min(wait * 2, 60_000));
@@ -376,9 +383,6 @@ function alone(decide: () => void): void {
 export function keptFiles(): KeptFile[] {
   return held().flatMap(id => {
     const note = readNote(id);
-    return note?.kept && lstatSync(note.file, { throwIfNoEntry: false }) ? [{ id, path: note.path, file: note.file, at: new Date(note.at).toISOString(), why: note.kept, told: !!note.told }] : [];
+    return note?.kept && lstatSync(note.file, { throwIfNoEntry: false }) ? [{ id, path: note.path, file: note.file, at: new Date(note.at).toISOString(), why: note.kept }] : [];
   });
-}
-export function markTold(ids: string[]): void {
-  for (const id of ids) { const note = readNote(id); if (note?.kept) saveNote(id, { ...note, told: true }); }
 }

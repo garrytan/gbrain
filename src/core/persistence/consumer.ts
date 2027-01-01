@@ -4,7 +4,7 @@ import { withoutPaidCallsOff } from '../paid-calls-off.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import type { GBrainConfig } from '../config.ts';
 import { claimableWriteSql, foregroundPrioritySql, claimGroupFollowers, claimNextLaneHead, claimNextWrite, publicationGroupKey, syncGroup, floorPreparationAttempts, hasClaimableWrite, getWriteRequestById, releaseUnpublishedClaim, renewWriteClaim, vacuumPersistenceQueues, independentGroup, sweepSegmentStorage, yieldToEventLoop } from './journal.ts';
-import { sweepKeptFiles } from '../kept-files.ts';
+import { lateTextWaitsFor, sweepKeptFiles } from '../kept-files.ts';
 import { expireDeferredWrites, overdueDeferredWorkSql } from './refresh-barrier.ts';
 import { connectionCapFailure, finishPreparationStalled, finishUnpublishedFailure, preparationAbortReason, recoverPublication, transientDatabaseFailure, type PreparedMutation } from './coordinator.ts';
 import { inStoredSlugScope } from './legacy-slug-put.ts';
@@ -334,6 +334,7 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     return typeof engine.onCheckout === 'function' ? (engine.onCheckout as (listener: () => void) => () => void).bind(this.engine) : undefined;
   }
   start(): void {
+    lateTextWaitsFor(this.engine);
     this.stopping = false; this.abort = new AbortController(); this.effectsStop = new AbortController(); this.fullTickRequested = true; this.idleDelayMs = this.pollMs;
     // #6317: one loud line when every round-trip of this consumer goes through a transaction-mode pooler with no direct route.
     const exposure = poolerExposureLine(consumerConnectionRoute(this.engine));

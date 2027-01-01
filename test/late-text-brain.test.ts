@@ -4,7 +4,7 @@
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SyncOpts } from '../src/commands/sync.ts';
@@ -127,11 +127,12 @@ test('a sync hears of kept text in its own source only and never where it is; gb
     notes.push([said.includes('late_text_kept'), said.includes('private-')]);
   }
   expect(notes).toEqual([[false, false], [true, false], [true, false]]);
-  // Found while another source was synced, it's told by the first sync of its own source, and only by that one.
-  await engine.executeRaw("INSERT INTO sources(id,name,local_path) VALUES('other','other',$1)", [other]);
-  const told = async () => ((await performSync(engine, { ...OPTS, sourceId: 'other', repoPath: other } as SyncOpts)).reason_notices ?? []).filter(notice => notice.code === 'late_text_kept').length;
+  // Found while another source was synced, it's told by every sync of its own source until somebody dealt with it.
+  const link = join(process.env.GBRAIN_HOME!, 'link'); symlinkSync(other, link);
+  await engine.executeRaw("INSERT INTO sources(id,name,local_path) VALUES('other','other',$1)", [link]);
+  const told = async () => ((await performSync(engine, { ...OPTS, sourceId: 'other', repoPath: link } as SyncOpts)).reason_notices ?? []).filter(notice => notice.code === 'late_text_kept').length;
   git(other, 'init', '-q'); commit(other);
-  expect([await told(), await told()]).toEqual([1, 0]);
+  expect([await told(), await told()]).toEqual([1, 1]);
   const doctor = async (remote: boolean) => await lateTextEntry.run({ remote } as DoctorContext) as Check[];
   expect((await doctor(false)).map(check => [check.name, check.message.includes('private-0.md')])).toEqual([['late_text_kept', true]]);
   expect(await doctor(true)).toEqual([]);

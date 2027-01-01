@@ -1,8 +1,8 @@
 /** Tells the person or their agent about text that came into a replaced page file late and could not go back by itself (replace-file.ts). */
-import { dirname, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { Notice } from './agent-output.ts';
 import type { BrainEngine } from './engine.ts';
-import { keptFiles, markTold, sweepReplacedFiles, type KeptFile } from './replace-file.ts';
+import { askUnfinished, keptFiles, placeOf, sweepReplacedFiles, type KeptFile, type Unfinished } from './replace-file.ts';
 
 const DOCS = 'docs/guides/repair.md#text-kept-while-a-file-was-replaced';
 const WHY: Record<KeptFile['why'], string> = {
@@ -31,19 +31,21 @@ export function keptFilesNotice(kept: KeptFile[], named = true): Notice | null {
       user_message: `${what}. The page file is ${first.path}, the kept text is ${first.file}. Should what is missing go into the page? Copy it there, or not, and then delete the kept file; that ends this notice.` } };
 }
 
-/** `sweepReplacedFiles`, but late text waits while recovery still has to finish a save of the same page file. */
-export const sweepKeptFiles = (engine: BrainEngine): Promise<void> => sweepReplacedFiles(async () => new Set((await engine.executeRaw<{ path: string }>(`WITH unfinished AS (
+const unfinishedIn = (engine: BrainEngine): Unfinished => async () => new Set((await engine.executeRaw<{ path: string }>(`WITH unfinished AS (
     SELECT recovery FROM persistence_requests WHERE recovery IS NOT NULL AND state IN ('queued','running','recovering')
     UNION ALL SELECT recovery FROM persistence_effects WHERE recovery IS NOT NULL)
   SELECT recovery->>'path' AS path FROM unfinished WHERE recovery->>'path' IS NOT NULL
-  UNION SELECT file->>'path' FROM unfinished, jsonb_array_elements(CASE WHEN jsonb_typeof(recovery->'files')='array' THEN recovery->'files' ELSE '[]'::jsonb END) file`)).map(row => resolve(row.path))));
+  UNION SELECT file->>'path' FROM unfinished, jsonb_array_elements(CASE WHEN jsonb_typeof(recovery->'files')='array' THEN recovery->'files' ELSE '[]'::jsonb END) file
+    WHERE file->>'path' IS NOT NULL`)).map(row => placeOf(row.path)));
+/** For a process that saves pages: late text waits while recovery may still have to finish a save of the same page file. */
+export const lateTextWaitsFor = (engine: BrainEngine): void => askUnfinished(unfinishedIn(engine));
+/** `sweepReplacedFiles` with the same rule. */
+export const sweepKeptFiles = (engine: BrainEngine): Promise<void> => sweepReplacedFiles(unfinishedIn(engine));
 
-/** What a caller on another machine hears: only about the source it works in, and never where a file is. `once`: a sync says it the first time it finds it. */
-export async function keptFilesNoticeIn(engine: BrainEngine, sourceId: string, once = false): Promise<Notice | null> {
-  const kept = keptOrNone().filter(file => !once || !file.told), root = kept.length ? await engine.readSourceLocalPath(sourceId) : null;
-  const here = root ? kept.filter(file => isInside(root, file.path)) : [];
-  if (once) markTold(here.map(file => file.id));
-  return keptFilesNotice(here, false);
+/** What a sync or a caller on another machine hears: only about the source it works in, and never where a file is. */
+export async function keptFilesNoticeIn(engine: BrainEngine, sourceId: string): Promise<Notice | null> {
+  const kept = keptOrNone(), root = kept.length ? await engine.readSourceLocalPath(sourceId) : null;
+  return keptFilesNotice(root && isAbsolute(root) ? kept.filter(file => isInside(placeOf(join(root, 'page')), file.path)) : [], false);
 }
 export const isOwnerHere = (remote: boolean): boolean => !remote && process.env.GBRAIN_ENFORCED_MEMBER === undefined;
 /** On a save: says it once. The owner on this machine hears about every kept file and where it is. */
@@ -53,4 +55,4 @@ export async function emitKeptFilesNotice(ctx: { engine: BrainEngine; remote?: b
   if (notice) ctx.emitNotice(notice);
 }
 function keptOrNone(): KeptFile[] { try { return keptFiles(); } catch { return []; } } // silent-read-ok: the save or sync is done; gbrain doctor says that the folder can't be read
-const isInside = (root: string, path: string): boolean => { const from = relative(root, dirname(path)); return from !== '..' && !from.startsWith(`..${sep}`) && !from.startsWith(sep); };
+const isInside = (page: string, path: string): boolean => { const from = relative(dirname(page), dirname(path)); return from !== '..' && !from.startsWith(`..${sep}`) && !from.startsWith(sep); };

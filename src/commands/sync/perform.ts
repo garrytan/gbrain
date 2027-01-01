@@ -124,7 +124,7 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
         if (!stopped()) serr(`[f6-incremental] post-sync skipped (${sourceId}): ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    const late = opts.dryRun ? null : await keptFilesNoticeIn(engine, sourceId, true);
+    const late = opts.dryRun || fromLockRecursion ? null : await keptFilesNoticeIn(engine, sourceId);
     if (late) result = { ...result, reason_notices: [...(result.reason_notices ?? []), late] };
     if (stopped()) return result;
     if (since && result.status !== 'up_to_date' && result.status !== 'dry_run') {
