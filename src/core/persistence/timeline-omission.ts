@@ -26,7 +26,7 @@ import { frontmatterBodyOffset, needsEmptyTimelineSentinel, parseMarkdown, timel
 import { findLineOutsideFencedCode, stepCodeFence } from '../fence-scan.ts';
 import { TIMELINE_HEADING_RE } from '../link-extraction.ts';
 import { isDatedTimelineLine } from '../timeline-citations.ts';
-import { bodyUnread } from '../page-body/page-shape.ts';
+import { fenceBody } from '../page-body/page-shape.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import type { Action } from '../agent-output.ts';
@@ -154,8 +154,9 @@ function countSections(lines: string[]): SectionCounts {
 
 /** The stored page's own text, when its Timeline is kept apart from it; undefined when no section in the text can be told from the Timeline. */
 function textBesideTimeline(prior: PageSnapshot | null | undefined): string | undefined {
-  if (!prior || prior.page.deleted_at || bodyUnread(prior.page) || !prior.page.timeline?.trim()) return undefined;
-  return prior.page.compiled_truth;
+  if (!prior || prior.page.deleted_at) return undefined;
+  const { compiled_truth, timeline } = fenceBody(prior.page);
+  return timeline.trim() ? compiled_truth : undefined;
 }
 
 /** What the caller's raw content says about its Timeline section; `prior` is the page it replaces. */
