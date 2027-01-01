@@ -16,6 +16,7 @@ import { credentialReadSources } from '../grants/shared-exposure.ts';
 import { opError } from '../ops/contract.ts';
 import { ENDED_FACT_SQL } from '../search/fact-relevance.ts';
 import { callerAccessAllowedSql, callerReadersAllowedSql, privateProvenanceFilterUnderPolicy, readHonorAliases, withCallerAccess } from '../search/private-visibility.ts';
+import { localFederatedSourceIds, resolveImplicitDefaultSourceId } from '../source-resolver.ts';
 import { isScopeSourceConfig, isSourceFederated } from '../sources-load.ts';
 import { LIMITED, some } from './limited.ts';
 import { SOURCE_LIMITS } from './tables.ts';
@@ -37,7 +38,9 @@ async function agentsOf(tx: BrainEngine, owner: string): Promise<Around> {
   };
   const tokens = await tx.executeRaw<Record<string, unknown>>('SELECT * FROM access_tokens WHERE revoked_at IS NULL AND member_id = $1 ORDER BY name, id', [owner]);
   const clients = await tx.executeRaw<Record<string, unknown>>('SELECT * FROM oauth_clients WHERE deleted_at IS NULL AND member_id = $1 ORDER BY client_name, client_id', [owner]);
-  const agents: Agent[] = [{ name: `any agent over stdio with --stdio-member ${owner}`, reads: new Set(sources.filter(everybodys).map(x => x.id)) }];
+  // As `gbrain serve` works it out where nothing names a source: no folder, no variable.
+  const first = await resolveImplicitDefaultSourceId(tx) ?? 'default';
+  const agents: Agent[] = [{ name: `any agent over stdio with --stdio-member ${owner}`, reads: new Set(await localFederatedSourceIds(tx, first, 'brain_default') ?? [first]) }];
   for (const t of tokens) agents.push({ name: `the key ${String(t.name ?? t.id)}`, reads: new Set(await credentialReadSources(tx, grantFromTokenRow(t as never), owner)) });
   for (const c of clients) agents.push({ name: `the app ${String(c.client_name ?? c.client_id)}`, reads: new Set(await credentialReadSources(tx, grantFromClient(grantFromRow(c)), owner)) });
   const closed = sources.filter(x => !everybodys(x) && isOthers(x) && !agents.some(a => a.reads.has(x.id))).map(x => x.id);

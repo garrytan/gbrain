@@ -46,7 +46,7 @@ It doesn't move yet:
 
 On the Rust engine every agent that is named as you, the brain's owner (`gbrain access owner`), reads all sources, private pages too. A key there has no list of sources. So the move asks you first, if the brain names an owner:
 
-- **An agent of yours reads only some of the sources today.** The move names each key and app with the sources it reads, and agents over stdio (`--stdio-member`), which read only the shared ones. If it's fine that they read everything, run the same command with `--leave-out source-limits`. If you also leave out other kinds, name them together: `--leave-out connections,source-limits`.
+- **An agent of yours reads only some of the sources today.** The move names each key and app with the sources it reads, and agents over stdio (`--stdio-member`), which read only the shared ones and the source they start in. If it's fine that they read everything, run the same command with `--leave-out source-limits`. If you also leave out other kinds, name them together: `--leave-out connections,source-limits`.
 - **A source belongs to somebody else, and no agent of yours reads it.** That is one set private to another member, or one that is linked to a member and not shared. Nothing is moved. If your agents may read it, add it to one of your keys with `gbrain auth rescope <key> --sources <all its sources>`. If they may not, keep the brain on its engine for now.
 
 Nobody else reads more there than before.

@@ -139,13 +139,13 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
     if (closed && closed.to !== dir) throw opError('config_error', `A move of this brain to ${closed.to} was begun before.`, `Go on with gbrain engine move --to ${closed.to}, or open the brain again with gbrain engine back.`);
     if (closed?.state === 'returning') throw opError('config_error', 'This brain is on its way back from the Rust engine.', 'Run gbrain engine back again first.');
     if (closed?.state !== 'moved') {
+      // One that was closed when the command was stopped has another copy to wait for. It takes saves again also if it's refused now.
+      if (closed) await openAgain(engine);
       const limited = await lookAtLimits(engine, leaveOut);
       if (limited && !limitedAsPrivate) {
         throw Object.assign(opError('invalid_params', `${aboutLimited(limited).join('\n')}\nNothing was moved, because that is for you to decide.`, 'To move the brain so, run the same command with --limited-as-private.'), { limited });
       }
       if (limited) aboutLimited(limited).forEach(l => say(l));
-      // One that was closed when the command was stopped has another copy to wait for.
-      if (closed) await openAgain(engine);
       const rounds = new BringOver(engine, bin, dir, leaveOut, different, say, limitedAsPrivate);
       const about = { moved_to: dir, ...(limited ? { limited } : {}), ...(google.length ? { google_sources: google.map(g => g.id) } : {}) };
       say(`Copying the brain.${config.engine === 'postgres' ? ' Everybody can go on saving.' : ''} If something comes in meanwhile that the Rust engine has no place for, such as a proposal that waits for your decision, the old brain keeps it, and the end of this names it.`);

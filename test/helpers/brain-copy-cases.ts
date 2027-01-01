@@ -495,6 +495,14 @@ export function brainCopyCases(get: () => BrainEngine): void {
       await config({});
       await key('wide', 'alice', ...(await run('SELECT id FROM sources')).map(x => x.id));
       expect((await said()).limits).toEqual([overStdio, expect.objectContaining({ agent: 'the key listless' })]);
+      // An agent over stdio starts in the brain's default source, and a brain with one folder and nothing beside it has no limit to ask about.
+      await run("UPDATE sources SET local_path = '/nowhere/den', config = '{\"federated\": false}' WHERE id = 'den'");
+      const alone = (...more: string[]) => get().transaction(async tx => {
+        for (const sql of ['DELETE FROM access_tokens', ...more]) await tx.executeRaw(sql);
+        throw await withEngineScope(tx, () => refuseClosedToOwner(tx, [])).then(() => new Error('nothing to ask'), e => e);
+      }).catch(e => e.source_limits ?? e.message);
+      expect(await alone("INSERT INTO config (key, value) VALUES ('sources.default', 'den')")).toEqual([{ agent: overStdio.agent, reads: ['den'] }]);
+      expect(await alone("DELETE FROM pages WHERE source_id <> 'den'", "DELETE FROM facts WHERE source_id <> 'den'", "UPDATE sources SET archived = true WHERE id NOT IN ('default', 'den')")).toBe('nothing to ask');
     } finally {
       await run("DELETE FROM access_tokens WHERE name IN ('bobs', 'narrow', 'listless', 'wide')");
       await run("DELETE FROM access_member_sources WHERE source_id = 'den'");

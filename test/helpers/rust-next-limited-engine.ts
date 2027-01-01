@@ -17,6 +17,7 @@ import { runEngineCopy } from '../../src/commands/engine-copy.ts';
 import { ask, rustNextConfig } from '../../src/cli/rust-next/client.ts';
 import { folderAccessFor } from '../../src/core/access/caller.ts';
 import { identityFor } from '../../src/core/access/principals.ts';
+import { closeForMove, readClosed } from '../../src/core/brain-copy/closed.ts';
 import { FATES } from '../../src/core/brain-copy/tables.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { RESTAMP_ALL_SQL } from '../../src/core/engine-sql/access-policy.ts';
@@ -256,8 +257,11 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
     });
     const closed = ['desk/board/inner/plan', 'desk/notes/for-bob', 'desk/notes/retold'], before = await everything(home);
     for (const flag of [[], ['--limited-as-private']]) {
+      // As one that an earlier move closed for saves before it was stopped. What is refused now takes saves again.
+      await inOld(home, e => closeForMove(e, folder(home), configOf(home) as never));
       const { code, err } = await move(home, ...flag);
       expect([code, err]).toEqual([1, expect.stringContaining('3 pages: ')]);
+      expect(await inOld(home, readClosed)).toBeNull();
       for (const part of [...closed, 'gbrain access owner reads-restricted on']) expect(err).toContain(part);
       expect((JSON.parse((await move(home, ...flag, '--json')).out).closed_to_owner as string[]).sort()).toEqual(closed);
     }
