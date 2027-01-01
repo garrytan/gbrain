@@ -507,6 +507,8 @@ export const stopsBackup = (state: CustodyState, id: string, path: string | null
   state.credentials.filter(({ current }) => !current.excluded && shares(current, id, path)).map(entry => entry.id);
 
 export type UnprotectedReason = 'custody_not_backed_up' | 'custody_backup_location_unknown' | 'custody_backup_not_discoverable' | 'custody_restore_unproven' | 'custody_recovery_unconfirmed' | 'custody_unverified' | 'custody_entry_damaged' | 'custody_unknown_copy' | 'excluded';
+/** Here the credential is encrypted and opens; only a second copy away from this machine isn't proved. */
+export const BACKUP_REASONS: ReadonlySet<string> = new Set<UnprotectedReason>(['custody_not_backed_up', 'custody_backup_location_unknown', 'custody_backup_not_discoverable', 'custody_restore_unproven', 'custody_recovery_unconfirmed']);
 
 export const keyFilesPresent = (state: CustodyState): string[] =>
   state.recovery.known_key_files.filter(file => file.recovery_id === state.recovery.recovery_id && existsSync(file.path)).map(file => file.path);
