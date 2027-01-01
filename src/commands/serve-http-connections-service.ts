@@ -10,6 +10,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { settleSavedKeyModels } from '../core/ai/gateway.ts';
 import { checkProviderKey } from '../core/ai/provider-key-check.ts';
+import { keyInConfigFile } from '../core/ai/provider-env.ts';
 import { otherKeyInUseNotice, providerKeyReport, savedKeyWarning } from '../core/ai/saved-key-report.ts';
 import { ALL_SAVED_KEY_PROVIDERS, isProviderKeyId, savedKeyId, SAVED_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
 import { DEFAULT_GITHUB_TOKEN_ENV, type RepoAccess } from '../core/github-saved-key.ts';
@@ -362,7 +363,7 @@ export class ConnectionsService {
     if (!name) return null;
     const ai = await providerKeyReport(provider, this.env, this.engine);
     if (ai) {
-      const row: ProviderRow = { ...ai, input: 'api_key', saved_key_used: true, can_test: false, saved_key_encrypted: await this.encryptedFor(provider) && ai.key_in_use !== 'config_file' && ai.fallback_key !== 'config_file', sources_using_other_keys: await this.sourcesWithOwnKey(provider) };
+      const row: ProviderRow = { ...ai, input: 'api_key', saved_key_used: true, can_test: false, saved_key_encrypted: await this.encryptedFor(provider) && !keyInConfigFile(provider), sources_using_other_keys: await this.sourcesWithOwnKey(provider) };
       return provider === 'github' ? withGitHubSources(row, this.engine, this.env) : row;
     }
     const shadow = detectEnvShadow(provider, this.env);

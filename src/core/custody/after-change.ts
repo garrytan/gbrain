@@ -34,7 +34,7 @@ export async function autoUpload(dirs: CustodyDirs, targetOf: Target): Promise<N
 /** Encrypts the saved keys and sign-ins once the recovery key is confirmed, or brings the key that opens them up to date. The change of the store has succeeded either way. */
 export async function tendSavedKeys(target: Target, when: 'first' | 'repair' | 'asked', path: string = credentialsPath()): Promise<Notice[]> {
   try {
-    const status = await new FileVaultBackend(path).encrypt(when), signIns = await tendSignIns(path);
+    const status = await new FileVaultBackend(path).encrypt(when), signIns = await tendSignIns(path, async () => {});
     const backup = await backUpStoredKey(path, target);
     const uploaded = backup === 'failed' ? [{ code: 'custody_backup_failed', message: 'The backup of the key that opens the saved keys did not complete. Run gbrain custody backup to see why.' }]
       : backup === 'exported' ? [{ code: 'custody_saved_keys_not_backed_up', message: 'The only backup of the key that opens the saved keys is on this computer. Make one with gbrain custody backup --out <file>, and keep it away from this computer.' }]

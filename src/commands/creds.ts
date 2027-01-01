@@ -27,7 +27,7 @@ import { ALL_SAVED_KEY_PROVIDERS, isProviderKeyId, savedKeyId } from '../core/ai
 import { GitHubSourceRefusal, previewGitHubSource, type RepoAccess } from '../core/github-saved-key.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { gbrainPath, loadConfig, toEngineConfig } from '../core/config.ts';
@@ -793,9 +793,10 @@ async function runEncryption(sub: 'encrypt' | 'decrypt', args: string[], rt: Res
     if (args.some(a => !a.startsWith('--'))) throw new CredentialError('creds_input_invalid', ` (usage: gbrain creds ${sub} [--json])`);
     if (!(rt.vault instanceof FileVaultBackend)) throw new CredentialError('creds_internal', ' (this vault has its own encryption)');
     const { path } = rt.vault;
-    const status = sub === 'encrypt' ? await rt.vault.encrypt('asked') : await rt.vault.decrypt();
-    const sign_ins_readable = sub === 'encrypt' ? (await tendSignIns(path)).map(notice => notice.message) : [];
+    const done = sub === 'encrypt' ? await rt.vault.encrypt('asked') : await rt.vault.decrypt();
+    const sign_ins_readable = sub === 'encrypt' ? (await tendSignIns(path, async () => {})).map(notice => notice.message) : [];
     const back = sub === 'decrypt' ? await returnSignIns(path) : { returned: [], kept: [] };
+    const status = sub === 'encrypt' && done === 'nothing_saved' && existsSync(path) && await rt.vault.encrypted() ? 'encrypted' : done; // only sign-ins were saved
     const key_backup = await backUpStoredKey(path);
     const text = {
       encrypted: `The saved keys in ${path} are encrypted. GBrain opens them by itself on this computer. An older GBrain refuses the file; run \`gbrain creds decrypt\` before you go back to one. Copies made before now can still be read.`,

@@ -718,7 +718,7 @@ function setEntry(shape: VaultFileShape, id: string, entry: CredentialEntry | nu
   const kept: Partial<CredentialMetaFields> = {};
   if (before?.use_declined_at && !entry.meta.use_allowed_at) kept.use_declined_at = before.use_declined_at;
   if (before?.use_allowed_at && entry.meta.use_allowed_at && before.github_sources) kept.github_sources = before.github_sources;
-  for (const field of [...OWNER_DETAILS, 'replaces_file'] as const) if (before?.[field] !== undefined) kept[field] = before[field];
+  for (const field of OWNER_DETAILS) if (before?.[field] !== undefined) kept[field] = before[field];
   shape.credentials[id] = { ...entry, meta: { ...kept, ...entry.meta } };
 }
 

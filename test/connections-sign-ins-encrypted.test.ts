@@ -18,11 +18,11 @@ import { withEnv } from './helpers/with-env.ts';
 
 const SESSION = 'b'.repeat(64), COOKIE = `gbrain_admin=${SESSION}`;
 const OLD = 'fake-chatgpt-cookie-000000000000', NEW = 'fake-chatgpt-cookie-111111111111', OWN = 'fake-slack-own-222222222222';
-let engine: PGLiteEngine, m: Machine, server: Server, base: string, works: boolean;
+let engine: PGLiteEngine, m: Machine, server: Server, base: string, works: boolean, env: Record<string, string>;
 
 beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); });
 afterAll(async () => { await engine.disconnect(); });
-beforeEach(() => { m = machine(); works = true; });
+beforeEach(() => { m = machine(); works = true; env = {}; });
 afterEach(async () => { await new Promise<void>(resolve => server.close(() => resolve())); cleanMachines(); });
 
 /** The server answers in this process, so it needs the throwaway home for the whole test. */
@@ -33,7 +33,7 @@ const test = (name: string, run: () => Promise<void>) => bunTest(name, () => wit
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   mountAdminConnections(app, {
     engine, issuerUrl: new URL(base), requireAdmin: createRequireAdmin(new Map([[SESSION, Date.now() + 3_600_000]])), adminLimits: createAdminLimiters(), usageGbrainHome: m.home,
-  } as unknown as Parameters<typeof mountAdminConnections>[1], { gbrainHome: m.home, env: {}, log: () => {}, probeSecret: async () => ({ ok: works }), probeConnection: async () => ({ ok: works }), backupTarget: async () => null });
+  } as unknown as Parameters<typeof mountAdminConnections>[1], { gbrainHome: m.home, env, log: () => {}, probeSecret: async () => ({ ok: works }), probeConnection: async () => ({ ok: works }), backupTarget: async () => null });
   await run();
 }));
 
@@ -83,6 +83,13 @@ describe('saved_key_encrypted', () => {
     await confirm();
     writeFileSync(join(m.gbrain, 'config.json'), JSON.stringify({ engine: 'pglite', openai_api_key: 'fake-openai-in-config-33333333' }));
     expect(await encrypted()).toMatchObject({ openai: false, anthropic: true });
+  });
+
+  test('a plain key in config.json counts even while another key goes first', async () => {
+    await confirm();
+    writeFileSync(join(m.gbrain, 'config.json'), JSON.stringify({ engine: 'pglite', openai_api_key: 'fake-openai-in-config-33333333', google_api_key: 'fake-google-in-config-44444444' }));
+    Object.assign(env, { OPENAI_API_KEY: 'fake-openai-in-environment-5555', GOOGLE_GENERATIVE_AI_API_KEY: 'fake-google-in-environment-6666' });
+    expect(await encrypted()).toMatchObject({ openai: false, gemini: false, anthropic: true });
   });
 
   test('saving again replaces a readable sign-in at once', async () => {

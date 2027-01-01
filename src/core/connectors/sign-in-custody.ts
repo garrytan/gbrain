@@ -50,13 +50,13 @@ export async function returnSignIns(vaultPath: string = credentialsPath()): Prom
   return { returned: done.returned.map(provider => NAMES[provider]), kept: done.kept };
 }
 
-/** Encrypts every readable sign-in beside `vaultPath`, and tries each one from there. Answers what is still readable. Never throws. */
-export async function tendSignIns(vaultPath: string = credentialsPath()): Promise<SignInNotice[]> {
+/** Encrypts every readable sign-in beside `vaultPath`, and tries each one from there. Answers what is still readable. Never throws. `backUp` is for a caller that backs up the key itself. */
+export async function tendSignIns(vaultPath: string = credentialsPath(), backUp?: (path: string) => Promise<unknown>): Promise<SignInNotice[]> {
   const home = homeOf(vaultPath);
   if (home === null) return [];
   await Promise.all(SIGN_IN_PROVIDERS.filter(provider => readableCopies(provider, home).length > 0).map(async provider => {
     try {
-      await takeOverSignIn(provider, home);
+      await takeOverSignIn(provider, home, backUp);
       if (!readableSignIns(home).some(left => left.provider === provider && left.why === 'waiting')) return;
       const saved = savedSignIn(provider, undefined, home);
       if (saved?.source === 'vault' && await accepted(saved.cred)) await connectorSignInWorked(provider, undefined, home);
