@@ -35,8 +35,12 @@ export function backupSettings(config: GBrainConfig, dir: string): BackupSetting
   return { daily: read('backup.daily', given?.daily) !== false, folder: folder ?? `${dir}-backups`, chosen: folder !== undefined };
 }
 
+/** A source whose commits a backup lacks. `last_in`: the newest one that has them. */
+export interface NotInIt { source: string; why: string; last_in?: string | null }
+export const notInIt = ({ source, why, last_in }: NotInIt) => `The commits of ${source} aren't in the backup, so a restore brings back its pages and facts, but neither its history nor its other files: ${why}${last_in ? ` (the backup ${last_in} has them, and stays until a newer one does)` : ''}`;
+
 /** The first line of a list: what the backup is of. */
-function head(file: string): { line?: string; at?: number } | null {
+function head(file: string): { line?: string; at?: number; about?: { without?: NotInIt[] } } | null {
   const fd = openSync(file, 'r');
   try {
     const parts: Buffer[] = [];
@@ -50,33 +54,33 @@ function head(file: string): { line?: string; at?: number } | null {
   // silent-read-ok: a damaged list is no backup; the engine names it in `gbrain engine backup --list`.
   } catch { return null; } finally { closeSync(fd); }
 }
-/** When the newest backup of this brain on this machine was made, or `null`. Another machine's brain can have the same folder. */
-export function newestBackup(dir: string, folder: string): number | null {
+/** When the newest backup of this brain on this machine was made, and what it lacks, or `null`. Another machine's brain can have the same folder. */
+function newestBackup(dir: string, folder: string): { at: number; without: NotInIt[] } | null {
   const text = <T>(read: () => T, none: T): T => { try { return read(); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return none; throw e; } };
   const line = text(() => readFileSync(join(dir, 'restored-as'), 'utf8'), '');
   for (const name of text(() => readdirSync(folder), [] as string[]).filter(f => f.endsWith('.backup')).sort().reverse()) {
     const it = text(() => head(join(folder, name)), null);
-    if (it?.line === line && typeof it.at === 'number') return it.at * 1000;
+    if (it?.line === line && typeof it.at === 'number') return { at: it.at * 1000, without: it.about?.without ?? [] };
   }
   return null;
 }
 export const isDue = (config: GBrainConfig, dir: string, now = Date.now()): boolean => {
   const { daily, folder } = backupSettings(config, dir);
-  return daily && now - (newestBackup(dir, folder) ?? 0) >= DAY;
+  return daily && now - (newestBackup(dir, folder)?.at ?? 0) >= DAY;
 };
 
 const age = (ms: number) => { const hours = Math.max(0, Math.floor(ms / 3_600_000)); return hours < 1 ? 'less than an hour' : hours < 48 ? `${hours} hour${hours === 1 ? '' : 's'}` : `${Math.floor(hours / 24)} days`; };
 const onOneDisk = (dir: string, folder: string) => statSync(dir).dev === statSync(folder).dev;
 
-/** One sentence on how it stands with the backups of this brain. `late`: there should be a newer one. */
-export function aboutBackups(config: GBrainConfig, dir: string, now = Date.now()): { says: string; late: boolean; off: boolean } {
+/** One sentence on how it stands with the backups of this brain. `late`: there should be a newer one. `newest`: when that was made. `lacks`: what a restore from it couldn't bring back. */
+export function aboutBackups(config: GBrainConfig, dir: string, now = Date.now()): { says: string; late: boolean; off: boolean; newest: number; lacks: string[] } {
   const { daily, folder } = backupSettings(config, dir);
-  const newest = newestBackup(dir, folder);
-  const late = daily && now - (newest ?? 0) >= LATE;
+  const it = newestBackup(dir, folder), newest = it?.at ?? 0, lacks = (it?.without ?? []).map(notInIt);
+  const late = daily && now - newest >= LATE;
   const how = late ? '; `gbrain autopilot --install` makes one each day, and `gbrain engine backup` makes one now' : daily ? '' : '; none is made by itself, because backup.daily is off';
-  if (newest === null) return { says: `There is no backup of this brain in ${folder}${how}`, late, off: !daily };
+  if (!it) return { says: `There is no backup of this brain in ${folder}${how}`, late, off: !daily, newest, lacks };
   const lost = onOneDisk(dir, folder) ? `, on the same disk as the brain, so it wouldn't survive the loss of that disk (\`gbrain config set backup.folder <folder>\` names another)` : '';
-  return { says: `The newest backup of this brain is ${age(now - newest)} old and is in ${folder}${lost}${how}`, late, off: !daily };
+  return { says: `The newest backup of this brain is ${age(now - newest)} old and is in ${folder}${lost}${how}`, late, off: !daily, newest, lacks };
 }
 
 /** A folder that somebody chose and that isn't there is on a disk that isn't there now. Made anew, it would fill the wrong one. */

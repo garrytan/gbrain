@@ -5,6 +5,7 @@
 //! | `<time>.backup` | one backup: what it is of, and the hash and place of each of its pieces. Its last 32 bytes are the SHA-256 of all before them |
 //! | `<time>.pieces` | the pieces that no backup before it had |
 //! | `git/` | the commits of the brain's repositories, for all backups together |
+//! | `damaged-<time>_<n>/` | the same as it was when a part of it was found damaged, for the backups up to that one |
 //! | `README.txt` | what this folder is |
 //! | `lock` | held by whoever writes here |
 //!
@@ -162,6 +163,11 @@ impl Kept {
 /// Seconds since 1970 as the name of a file, in the order of time.
 fn name_of(at: u64) -> String {
     crate::date_and_time(at).replace(':', "-")
+}
+/// Whether a backup can have this name.
+pub fn is_name(name: &str) -> bool {
+    let of_an_hour = name_of(0);
+    name.len() == of_an_hour.len() && name.bytes().zip(of_an_hour.bytes()).all(|(a, b)| if b.is_ascii_digit() { a.is_ascii_digit() } else { a == b })
 }
 /// The names of the files here that end so, without the end.
 fn names(dir: &Path, end: &str) -> Result<BTreeSet<String>> {
@@ -321,7 +327,7 @@ impl Folder {
         &self.backups
     }
     /// Those of this brain on this machine. The others can have what it lacks, so they are left alone.
-    fn ours(&self) -> impl Iterator<Item = &Kept> {
+    pub fn ours(&self) -> impl Iterator<Item = &Kept> {
         self.backups.all.iter().filter(|k| k.head.line == self.of.line)
     }
     /// Whether so many more bytes can be written here.
@@ -354,21 +360,23 @@ impl Folder {
         self.backups.damaged.retain(|n| n != name);
         self.sweep()
     }
-    /// Removes the oldest, unless it's the only one. Gives its name.
-    pub fn remove_oldest(&mut self) -> Result<Option<String>> {
-        let mut ours = self.ours().map(|k| k.name.clone());
-        let (Some(oldest), Some(_)) = (ours.next(), ours.next()) else {
+    /// Removes the oldest that isn't `needed`. The newest always stays. Gives its name.
+    pub fn remove_oldest(&mut self, needed: &BTreeSet<String>) -> Result<Option<String>> {
+        let ours: Vec<_> = self.ours().map(|k| k.name.clone()).collect();
+        let older = ours.split_last().map_or(&[][..], |o| o.1);
+        let Some(oldest) = older.iter().find(|n| !needed.contains(*n)).cloned() else {
             return Ok(None);
         };
-        drop(ours);
         self.remove(&oldest)?;
         Ok(Some(oldest))
     }
-    /// Removes the oldest until there are only so many.
-    pub fn keep(&mut self, most: usize) -> Result<Vec<String>> {
-        let mut gone = Vec::new();
-        while self.ours().count() > most.max(1) {
-            gone.extend(self.remove_oldest()?);
+    /// Removes all but the newest so many, and the `needed` ones before them.
+    pub fn keep(&mut self, most: usize, needed: &BTreeSet<String>) -> Result<Vec<String>> {
+        let ours: Vec<_> = self.ours().map(|k| k.name.clone()).collect();
+        let older = ours.len().saturating_sub(most.max(1));
+        let gone: Vec<_> = ours.into_iter().take(older).filter(|n| !needed.contains(n)).collect();
+        for name in &gone {
+            self.remove(name)?;
         }
         let oldest = self.ours().next().map(|k| k.name.clone());
         let damaged: Vec<_> = self.backups.damaged.iter().filter(|n| Some(*n) < oldest.as_ref()).cloned().collect();
