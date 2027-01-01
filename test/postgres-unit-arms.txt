@@ -607,6 +607,7 @@ test/fence-lossy-rewrite-refusal.test.ts
 test/fence-overlay-private-rows-14549.test.ts
 test/fence-repair-receipts.test.ts
 test/fenced-embed-reuse-6961.test.ts
+test/figure-back-at-an-earlier-value.test.ts
 test/file-bytes-stay-11623.test.ts
 test/file-drift-ghost-retire-and-delete-holds-11057.test.ts
 test/file-drift-normalisation-gst2568.test.ts
