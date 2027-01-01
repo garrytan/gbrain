@@ -175,11 +175,12 @@ function putBack(top: string, files: Leftover[]): string[] {
 /**
  * Whether `move` may still have leftovers here. A commit made in between (of files the move did not touch) leaves the rest
  * as unfinished as it was. One that has the incoming commit in its history means that the move is over, and what stands
- * here since then is the person's.
+ * here since then is the person's. A move back to an older commit has that one in its history from the start, and is over
+ * once the commit it left is gone from there.
  */
 function isOpen(top: string, move: Move, at: string): boolean {
   const within = (one: string, other: string) => one === other || one === nothing(top) || git(top, ['merge-base', '--is-ancestor', one, other]).code === 0;
-  return git(top, ['cat-file', '-e', `${move.to}^{commit}`]).code === 0 && !within(move.to, at) && within(move.from, at);
+  return git(top, ['cat-file', '-e', `${move.to}^{commit}`]).code === 0 && within(move.from, at) && (!within(move.to, at) || within(move.to, move.from));
 }
 
 const unsureOf = (files: Leftover[], left: string[]) => files.filter(file => file.unsure && !left.includes(file.path)).map(file => file.path);
