@@ -168,19 +168,30 @@ function find(provider: CredentialProviderName, account: string, gbrainHome?: st
   return { file, entry, used: from === 'file' ? file : from ? saved : null, from, locked: vault === null };
 }
 interface VaultNow { credentials: Record<string, CredentialEntry>; generations: Record<string, number> }
+const NO_VAULT: VaultNow = { credentials: {}, generations: {} };
+const custodyUsed = (gbrainHome?: string): boolean => existsSync(join(dirname(connectorsDir(gbrainHome)), 'custody', 'state.json'));
+/** Whether the vault is damaged or closed to this account although encryption was never on. Signing in and out then change the readable file, and the damaged one stays as it is. */
+function damagedUnencrypted(gbrainHome?: string): boolean {
+  if (custodyUsed(gbrainHome) || vaultNow(gbrainHome) !== null) return false;
+  try {
+    const raw = readFileSync(vaultPath(gbrainHome), 'utf8');
+    if (/"(?:key_id|locked_key|machine_key)"/.test(raw)) return false;
+    JSON.parse(raw);
+    return false;
+  } catch { return true; } // silent-read-ok: creds status and doctor name the damaged file
+}
 /** The vault as it can be read at once. Null: it is encrypted or damaged and doesn't open here. The sign-in to a remote brain under that name holds no vault. */
 function vaultNow(gbrainHome?: string): VaultNow | null {
-  const none: VaultNow = { credentials: {}, generations: {} };
   let raw: string;
-  try { raw = readFileSync(vaultPath(gbrainHome), 'utf8'); } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? none : null; }
-  if (raw.trim() === '' || isRemoteSignIn(raw)) return none;
+  try { raw = readFileSync(vaultPath(gbrainHome), 'utf8'); } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? NO_VAULT : null; }
+  if (raw.trim() === '' || isRemoteSignIn(raw)) return NO_VAULT;
   try {
     const { file } = readVaultFileNow(raw);
     return file && { credentials: file.credentials, generations: file.grant_generations ?? {} };
   } catch { return null; } // silent-read-ok: null makes whoever needs the sign-in refuse by name
 }
 function requireOpen(found: Found): void {
-  if (found.locked) throw new CredentialError('vault_key_unavailable', ' (a saved sign-in can be in it)');
+  if (found.locked) throw new CredentialError('vault_key_unavailable', ' (a saved sign-in can be in credentials.json, and gbrain creds status says whether that file is damaged)');
 }
 
 /** The digest of each sign-in this process last read from the vault, so only one that was really used from there proves it. */
@@ -337,7 +348,7 @@ function highestGeneration(found: Found, provider: CredentialProviderName, gbrai
 /** The writers without a promise know only the readable file, so they refuse beside a vault that is or will be encrypted. */
 function requireReadableStore(provider: CredentialProviderName, gbrainHome?: string): void {
   const { entry, locked } = find(provider, DEFAULT_ACCOUNT, gbrainHome);
-  if (locked || entry || existsSync(join(dirname(connectorsDir(gbrainHome)), 'custody', 'state.json'))) throw new CredentialError('creds_internal', ' (this change has to go through the encrypted store)');
+  if (locked || entry || custodyUsed(gbrainHome)) throw new CredentialError('creds_internal', ' (this change has to go through the encrypted store)');
 }
 
 export function saveCredential(cred: ConnectorCredential, gbrainHome?: string): void {
@@ -370,8 +381,8 @@ export async function commitConnectorCredentialAsync(
   const target = credentialPath(provider, gbrainHome), vault = new FileVaultBackend(vaultPath(gbrainHome));
   ensureDir(gbrainHome);
   const saved = await withVaultLockAsync(target, async (assertHeld) => {
-    const found = find(provider, account, gbrainHome), existing = found.used;
-    requireOpen(found);
+    const found = find(provider, account, gbrainHome), existing = found.used, unencrypted = account === DEFAULT_ACCOUNT && damagedUnencrypted(gbrainHome);
+    if (!unencrypted) requireOpen(found);
     const currentGen = existing ? (existing.grantGeneration ?? 0) : null;
     if (opts?.expectedGeneration !== undefined && currentGen !== opts.expectedGeneration) {
       throw new CredentialError('vault_generation_changed', ` for ${id} (read ${String(opts.expectedGeneration)}, now ${String(currentGen)})`);
@@ -389,7 +400,7 @@ export async function commitConnectorCredentialAsync(
       return next;
     }
     const highest = highestGeneration(found, provider, gbrainHome);
-    if (account === DEFAULT_ACCOUNT && !await vault.encrypted()) {
+    if (account === DEFAULT_ACCOUNT && (unencrypted || !await vault.encrypted())) {
       assertSecretFileUncommitted(target);
       const next: ConnectorCredential = { ...cred, grantGeneration: highest + 1 };
       delete next.account;
@@ -457,7 +468,7 @@ export async function deleteCredentialAsync(
   ensureDir(opts?.gbrainHome);
   return withVaultLockAsync(credentialPath(provider, opts?.gbrainHome), async (assertHeld) => {
     const found = find(provider, account, opts?.gbrainHome);
-    requireOpen(found);
+    if (!found.file || !damagedUnencrypted(opts?.gbrainHome)) requireOpen(found);
     if (opts?.expectedGeneration !== undefined) {
       const currentGen = found.used ? (found.used.grantGeneration ?? 0) : null;
       if (currentGen !== opts.expectedGeneration) {
@@ -514,7 +525,7 @@ export function signInStatus(provider: CredentialProviderName, account?: string)
 }
 
 /** What to say where a saved sign-in can't be read (`signInStatus` has a `problem`). */
-export const SIGN_INS_LOCKED = 'the saved sign-ins are encrypted and do not open here (run gbrain custody doctor)';
+export const SIGN_INS_LOCKED = 'the saved sign-ins do not open here (run gbrain custody doctor, and gbrain creds status to see whether the file is damaged)';
 
 /** The token of a service's readable file, for a setting that still names that file after the encrypted store took it over. */
 export function tokenOfTakenOverFile(path: string): string | null {

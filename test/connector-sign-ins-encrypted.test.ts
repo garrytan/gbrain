@@ -346,6 +346,34 @@ describe('what is not a sign-in or belongs to somebody else', () => {
     } finally { helper.stop(true); said.mockRestore(); _resetCliExitVerdictForTests(); process.exitCode = 0; }
   });
 
+  test('a damaged key file of somebody who never turned encryption on does not stop signing in and out', async () => {
+    const m = machine();
+    writePlain(m, SLACK);
+    const cut = '{"version":1,"clients":[],"credentials":{"openai:default":{"id":"openai:def';
+    writeFileSync(vaultFile(m), cut);
+    await inEnv(m, async () => {
+      await store.commitConnectorCredentialAsync({ ...SLACK, accessToken: 'fake-slack-bot-777777777777' });
+      expect(store.resolveApiToken('slack')).toMatchObject({ token: 'fake-slack-bot-777777777777', source: 'file' });
+      expect(await store.deleteCredentialAsync('slack')).toBe(true);
+      await expect(store.commitConnectorCredentialAsync({ ...SLACK, account: 'work' })).rejects.toThrow();
+    });
+    expect(readFileSync(vaultFile(m), 'utf8')).toBe(cut);
+  });
+
+  test('a cut-off encrypted file still refuses, also without its custody folder', async () => {
+    const m = machine();
+    await confirmed(m);
+    await inEnv(m, () => store.commitConnectorCredentialAsync(SLACK));
+    writeFileSync(vaultFile(m), readFileSync(vaultFile(m), 'utf8').slice(0, -20));
+    for (const gone of [false, true]) {
+      if (gone) rmSync(m.custody, { recursive: true });
+      await inEnv(m, async () => {
+        await expect(store.commitConnectorCredentialAsync(SLACK)).rejects.toMatchObject({ code: 'vault_key_unavailable' });
+        await expect(store.deleteCredentialAsync('slack')).rejects.toMatchObject({ code: 'vault_key_unavailable' });
+      });
+    }
+  });
+
   test('sign-ins that do not open are named by doctor, sync --all and the scheduled sync, not called missing', async () => {
     const m = machine();
     await confirmed(m);
