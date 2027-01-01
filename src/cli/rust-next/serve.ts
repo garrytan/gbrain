@@ -12,6 +12,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { loadConfigFileOnly, type GBrainConfig } from '../../core/config.ts';
 import { opError, OperationError } from '../../core/ops/contract.ts';
 import { requestCaller, resolveTrustProxy } from '../../core/request-caller.ts';
+import { startOnePasswordSchedule } from '../../core/creds/onepassword-schedule.ts';
 import { redirectStdoutLoggingToStderr } from '../../core/console-prefix.ts';
 import { parseStdioMemberFlag } from '../../core/stdio-member-flag.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs } from '../../mcp/stdio-lifecycle.ts';
@@ -333,7 +334,8 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
   });
   const hooks = answerHooks(() => current(config), () => ready());
   try { const { says, late } = aboutBackups(config, rustNextConfig(config).dir); if (late) process.stderr.write(`[gbrain serve] ${says}\n`); } catch (e) { process.stderr.write(`[gbrain serve] ${(e as Error).message}\n`); }
-  const release = () => { hooks.close(); stopEmbedding(); letGo(); };
+  const onePassword = startOnePasswordSchedule({ log: line => { process.stderr.write(`[gbrain serve] ${line}\n`); } });
+  const release = () => { onePassword.stop(); hooks.close(); stopEmbedding(); letGo(); };
 
   if (values.has('--http')) {
     if (values.has('--stdio-member')) throw opError('invalid_params', '--stdio-member is for stdio.', 'Over HTTP the token names the member: see http_tokens in config.json.');

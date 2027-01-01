@@ -303,7 +303,7 @@ async function resolveRememberCompanionBinding(
 }
 
 export async function submitRememberMutation(ctx: OperationContext, params: Record<string, unknown>, wait?: WriteWait,
-  opts: { visibilityDefaulted?: boolean } = {}): Promise<Record<string, unknown>> {
+  opts: { visibilityDefaulted?: boolean; shareHeld?: string } = {}): Promise<Record<string, unknown>> {
   const waitLeft = writeWaitLeft(wait);
   registerMutationPreparer('remember', prepareMemoryMutation);
   if (ctx.remote !== false && isRuleSlug(params.entity)) {
@@ -378,8 +378,9 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
         p.share === true ? 'Share it on a page every reader of this source can read, or drop share to keep the fact on your own page.'
           : 'Share it on a page every reader of this source can read, or pass visibility "private" to keep the fact on your own page.'), { reason: 'share_target_restricted' });
     }
-    // GST-2897 B: a member's share about another enabled member is stored private until the brain owner confirms it.
-    heldFor = p.share === true && ownPage !== null && !ownerSpeaksForItself(ctx) ? await otherMemberSubject(ctx.engine, entitySlug) : null;
+    // GST-2897 B: a member's share about another enabled member is stored private until the brain owner confirms it. A replay runs
+    // without that member, so it carries the hold the first admission gave the share.
+    heldFor = opts.shareHeld ?? (p.share === true && ownPage !== null && !ownerSpeaksForItself(ctx) ? await otherMemberSubject(ctx.engine, entitySlug) : null);
     const factIntent = { fact: String(p.fact).trim(), kind: (p.kind ?? 'fact') as never, visibility, entity_slug: entitySlug, ...(memberPage ? { page_slug: memberPage } : {}),
       stated: statedDetails({ ...p, valid_until: validUntil }, await unstatedFactDate(ctx.engine, p, plan.slug, plan.snapshot)) };
     let replacedCandidate: FactCandidate | null = null;
