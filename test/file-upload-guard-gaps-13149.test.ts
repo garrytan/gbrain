@@ -361,10 +361,15 @@ for (const backend of testBackends()) {
       const v1 = writeTempInput(join(workDir, `heidi-v1-${tag}`), 'cv.pdf', 'cv version 1');
       await operationsByName.file_upload!.handler(ctxFor(false, localStorageCfg(), 'notes'), { path: v1, page_slug: notesSlug });
 
-      // Without --source, sync finds the unique active page in 'notes' and updates it
+      // Without --source, sync finds the unique active page in 'notes'. Nothing says the uploaded file came from this folder,
+      // so it is kept (#14055) until --yes says to update it
       const syncDir = join(workDir, `heidi-sync-${tag}`);
       writeTempInput(syncDir, `${notesSlug}/cv.pdf`, 'cv version 2');
-      const okRes = await runFilesCaptured(engine, ['sync', syncDir]);
+      expect((await runFilesCaptured(engine, ['sync', syncDir])).exitCode).toBe(1);
+      expect(readFileSync(join(storageDir, `${notesSlug}/cv.pdf`), 'utf8')).toBe('cv version 1');
+      _resetCliExitVerdictForTests();
+      process.exitCode = 0;
+      const okRes = await runFilesCaptured(engine, ['sync', syncDir, '--yes']);
       expect(okRes.exitCode).toBe(0);
       expect(okRes.stdout).toContain('1 uploaded');
       expect(readFileSync(join(storageDir, `${notesSlug}/cv.pdf`), 'utf8')).toBe('cv version 2');

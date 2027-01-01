@@ -48,7 +48,7 @@
  * slugs, codes and amounts only.
  */
 import { execFileSync } from '../spawn.ts';
-import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError, type OperationContext } from '../ops/contract.ts';
@@ -65,6 +65,7 @@ import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { dailyLedger, FENCE_REPAIR_LEDGER, nextUtcMidnight } from '../budget/daily-ledger.ts';
 import { pricingSetCommand } from '../budget/no-pricing.ts';
 import type { CapSource } from '../consent.ts';
+import { writePageFileDirect } from '../replace-file.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { loadApprovedSet, previewChangedError, previewHash, retireAfterLastItem, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { clearGitHold, readGitHold, readGitSourceHolds, recordContentHoldRepair, recordHoldAttempt, type ContentHoldRepairState, type GitHoldRecord } from '../persistence/sync-holds.ts';
@@ -677,10 +678,10 @@ async function write(ctx: OperationContext, src: FenceSource, cand: Candidate, a
   if (sha256(readFileSync(abs)) !== cand.before) return { applied: false, outcome: 'skipped', reason: 'changed_since_read', detail: { ...detail, message: `${cand.path} changed after the repair read it, so nothing was written.` }, ...spend };
   const edits = after !== cand.content;
   const backup = edits ? createFrontmatterBackup(abs, { sourcePath: root, backupRoot: gbrainPath('backups', 'content-repair', makeFrontmatterBackupRunId()) }) : null;
-  if (edits) writeFileSync(abs, after);
+  if (edits) writePageFileDirect(abs, after, cand.before);
   const imported = await importFromFile(engine, abs, cand.sourcePath, { sourceId: src.id, noEmbed: !opts.embed });
   if (imported.status === 'error' || imported.refusal) {
-    if (edits) writeFileSync(abs, cand.content);
+    if (edits) writePageFileDirect(abs, cand.content, sha256(after));
     return refused(imported.refusal?.code ?? 'error', edits ? 'so the file was restored from its backup' : 'so the hold stays', 'still_invalid');
   }
   const holdCleared = cand.hold ? await kept(await clearGitHold(engine, { sourceId: src.id, incarnation: src.incarnation, path: cand.path, observedAt: observedAt ?? new Date().toISOString() })) : false;

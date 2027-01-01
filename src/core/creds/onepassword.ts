@@ -291,7 +291,7 @@ export async function test(deps: OnePasswordDeps): Promise<{ vault: VaultName; i
 }
 
 /** What a sync would do. Names only: it asks 1Password for the list and for no secret. */
-export async function preview(deps: OnePasswordDeps): Promise<{ vault: VaultName; items: OnePasswordRow[]; counts: Record<State, number> }> {
+export async function preview(deps: OnePasswordDeps): Promise<{ vault: VaultName; items: OnePasswordRow[]; counts: Record<State, number>; /** Items without a tag for GBrain: never opened, whatever other tags they have. */ untagged: number }> {
   const entries = await deps.vault.all(), { token, vault } = requireConnection(entries);
   const { items, name } = await look(await open(deps, token), vault, copiesOf(entries, vault.vault_id).length > 0, false), secrets = savedSecrets(entries);
   const plan = planOf(entries, vault, items), holders = new Map(copiesOf(entries, vault.vault_id).map(entry => [entry.meta.onepassword!.item_id, entry.id]));
@@ -304,7 +304,7 @@ export async function preview(deps: OnePasswordDeps): Promise<{ vault: VaultName
     return rowOf(item, id, state, step.reason ?? null, secrets, { ...step, kept: step.do === 'skip' && held });
   });
   for (const { entry, title, because } of plan.withdrawn) rows.push(rowOf({ id: entry.meta.onepassword!.item_id, title: title ?? entry.id }, entry.id, 'removed', because, secrets));
-  return { vault: { id: vault.vault_id, name: clean(name, secrets) }, items: sorted(rows), counts: countsOf(rows) };
+  return { vault: { id: vault.vault_id, name: clean(name, secrets) }, items: sorted(rows), counts: countsOf(rows), untagged: items.filter(item => !claimOf(item.tags)).length };
 }
 
 /** A copy that is out of use. Its name says where it was, so that one item can leave several. */
@@ -350,9 +350,10 @@ function applyPlan(entries: Readonly<Record<string, CredentialEntry>>, connected
     const previous = mine ? undefined : [...Object.values(entries), ...set.values()].filter(e => e.meta.onepassword_removed?.id === id)
       .sort((a, b) => b.meta.onepassword_removed!.removed_at.localeCompare(a.meta.onepassword_removed!.removed_at))[0];
     const stopped = !!previous?.meta.use_declined_at;
-    // The same item again, such as after its tag was taken off and put back: everything the owner set about the key goes on.
-    const back = previous?.meta.onepassword?.item_id === item.id ? previous.meta : null;
-    const { use_first_at, last_verified_at: _verified, onepassword_removed: _gone, ...before } = mine?.meta ?? back ?? { connected_at: at } as CredentialEntry['meta'];
+    // The same item again, such as after its tag was taken off and put back, also with another item in between: everything the owner set about the key goes on.
+    const own = mine ? undefined : Object.values(entries).find(e => e.meta.onepassword_removed?.id === id && e.meta.onepassword?.item_id === item.id)?.meta;
+    const { use_declined_at: _older, ...back } = own ?? { connected_at: at } as CredentialEntry['meta'];
+    const { use_first_at, last_verified_at: _verified, onepassword_removed: _gone, ...before } = mine?.meta ?? back as CredentialEntry['meta'];
     const { provider, account } = splitCredentialId(id!);
     set.set(id!, {
       id: id!, provider, kind: read.kind, client_ref: 'byo', secret: { token: read.value },

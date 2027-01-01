@@ -12,11 +12,12 @@
 
 import { readFileSync, readdirSync, statSync, lstatSync, existsSync } from 'fs';
 import { join, relative, basename } from 'path';
+import { writePageFile } from '../core/replace-file.ts';
+import { sha256 } from '../core/persistence/digest.ts';
 import { extractEntityRefs as canonicalExtractEntityRefs } from '../core/link-extraction.ts';
 import { createProgress, startHeartbeat } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { parseMarkdown, frontmatterBodyOffset, findTimelineSplitIndex, validatorFrontmatterFence } from '../core/markdown.ts';
-import { atomicWriteFileSync } from '../core/atomic-write.ts';
 import { withPageLock } from '../core/page-lock.ts';
 import { callerCwd, resolveCallerPath } from '../core/caller-path.ts';
 
@@ -346,6 +347,7 @@ export async function fixBacklinkGaps(
     try {
       await withPageLock(lockKey, async () => {
         let content = readFileSync(targetPath, 'utf-8');
+        const seen = sha256(content);
 
         const preError = firstEditBlockingError(content, targetPath);
         if (preError) {
@@ -387,7 +389,7 @@ export async function fixBacklinkGaps(
         }
 
         if (!dryRun) {
-          atomicWriteFileSync(targetPath, content, {
+          writePageFile(targetPath, content, seen, {
             verify: (onDisk) => {
               const diskError = firstEditBlockingError(onDisk, targetPath);
               if (diskError) throw new Error(`on-disk validation failed (${diskError})`);

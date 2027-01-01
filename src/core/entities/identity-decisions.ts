@@ -26,8 +26,10 @@ import { withEngineScope } from '../engine-scope.ts';
 import { listEntityIdentities } from '../entity-identity.ts';
 import { DEFAULT_SOURCE_ID } from '../sync-failure-ledger.ts';
 import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
-import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { sha256 } from '../persistence/digest.ts';
+import { replaceFile, writePageFileDirect } from '../replace-file.ts';
 import { dump, JSON_SCHEMA } from 'js-yaml';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -261,7 +263,8 @@ export async function applyIdentityProjection(engine: BrainEngine, plan: Identit
 
 export interface DecisionCommitReceipt { outcome: string; commit: string | null; paths: string[]; note?: string }
 
-export interface BrainFile { path: string; text: string | null; create?: true }
+/** `read`: what the caller read in the file and made `text` from. */
+export interface BrainFile { path: string; text: string | null; create?: true; read?: string }
 
 /**
  * Writes files (text) and removes others (null) under the checkout's commit lock and commits them through the door; a
@@ -295,9 +298,10 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
       for (const f of files) {
         const abs = join(root, f.path);
         before.set(abs, existsSync(abs) ? readFileSync(abs, 'utf8') : null);
-        if (f.text === null) { rmSync(abs, { force: true }); continue; }
-        const fd = openSync(abs, constants.O_WRONLY | constants.O_CREAT | (f.create ? constants.O_EXCL : constants.O_TRUNC) | constants.O_NOFOLLOW, 0o644);
-        try { writeSync(fd, f.text); } finally { closeSync(fd); }
+        const read = f.read ?? before.get(abs)!, seen = read === null ? null : sha256(read);
+        if (!f.create) { if (f.text === null) replaceFile(abs, null, seen); else writePageFileDirect(abs, f.text, seen); continue; }
+        const fd = openSync(abs, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
+        try { writeSync(fd, f.text!); } finally { closeSync(fd); }
       }
       try {
         const r = commitAndPush({ repo: root, cwd: root, paths: [...before.keys()], message });
@@ -310,7 +314,10 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
           || e.code === 'publish_secret_found' || e.code === 'publish_scan_unreadable' || e.code === 'git_hook_refused' || e.code === 'upstream_rewritten')) {
           return { outcome: 'committed_not_pushed', commit: null, paths: files.map(f => f.path), note: `Committed locally; nothing was pushed. ${e.code}: ${e.message}` };
         }
-        if (!landed) for (const [abs, text] of before) if (text === null) rmSync(abs, { force: true }); else writeFileSync(abs, text);
+        if (!landed) for (const { path, text: wrote } of files) {
+          const abs = join(root, path), text = before.get(abs)!, seen = wrote === null ? null : sha256(wrote);
+          if (text === null) replaceFile(abs, null, seen); else writePageFileDirect(abs, text, seen);
+        }
         throw e;
       }
     } finally {

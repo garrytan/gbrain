@@ -17,6 +17,11 @@ export const SYNC_ARGS = ['creds', '1password', 'sync', '--scheduled', '--json']
 /** Whether a sync is due in this process's gbrain folder. */
 export const onePasswordSyncDue = (): boolean => { try { return syncDue(credentialsPath()); } catch { return false; } }; // silent-read-ok: without a usable folder there is nothing to sync
 
+/** Starts the hourly sync again when the vault is connected but the small file is missing. Once per running gbrain is enough. */
+export async function resumeOnePassword(): Promise<void> {
+  try { await (await import('./onepassword.ts')).resume(new FileVaultBackend()); } catch { /* unreadable saved keys have messages of their own */ }
+}
+
 /** How this gbrain starts another command of itself. */
 export async function ownCommand(): Promise<{ cmd: string; args: string[] } | null> {
   const [{ resolveGbrainCliPath }, { resolveChildCliInvocation }] = await Promise.all([import('../../commands/autopilot.ts'), import('../minions/job-isolation.ts')]);
@@ -30,7 +35,7 @@ export function startOnePasswordSchedule({ log, everyMs = LOOK_EVERY_MS }: { log
     if (busy || stopped) return;
     busy = true;
     try {
-      if (!resumed) { resumed = true; try { await (await import('./onepassword.ts')).resume(new FileVaultBackend()); } catch { /* unreadable saved keys have messages of their own */ } }
+      if (!resumed) { resumed = true; await resumeOnePassword(); }
       if (!onePasswordSyncDue()) return;
       const own = await ownCommand();
       if (!own || stopped) return;

@@ -49,18 +49,18 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
   beforeAll(async () => {
     TITLES.forEach((title, i) => addThread(mail, `aa${i.toString(16)}`, Date.now() - (i + 1) * DAY / 4, `The first message of ${title}.`, title));
     mail.threads.get('aa0')!.messages[0]!.body = 'Your verification code is 482913. The first message of Kettle.';
-    people.all = [contact('c1', 'Bob Example', 'bob@example.com'), contact('c2', 'Carol Example', 'carol@example.com'), contact('c3', 'Dora Example', 'dora@example.com')];
+    people.all = [contact('c1', 'Bob Example', 'bob@example.com'), contact('c2', 'Carol Example', 'carol@example.com'), contact('c3', 'Dora Example', 'dora@example.com'), contact('c5', 'Fay Example', 'fay@example.com'), contact('c6', 'Gus Example', 'gus@example.com')];
     events.all = [event('e1', 'Tea', Date.now() + 2 * DAY), event('e2', 'Lunch', Date.now() + 3 * DAY)];
     await ok(['init', '--pglite', '--no-embedding', '--non-interactive']);
     await ok(['config', 'set', 'google.gmail.redact_credentials', 'true']);
     await ok(['sources', 'add', 'mail', '--kind', 'google', '--account', ME, '--access', 'env', '--token-env', 'FAKE_TOKEN', '--history-days', '60']);
     await ok(['sources', 'add', 'tiers', '--kind', 'google', '--account', ME, '--access', 'env', '--token-env', 'FAKE_TOKEN', '--services', 'gmail', '--ingest-tiers']);
     await ok(['sync', '--source', 'mail', '--no-embed']);
-    for (const title of [...TITLES, 'Bob Example', 'Carol Example', 'Dora Example', 'Tea', 'Lunch']) slugs[title] = await slugOf(title);
+    for (const title of [...TITLES, 'Bob Example', 'Carol Example', 'Dora Example', 'Fay Example', 'Gus Example', 'Tea', 'Lunch']) slugs[title] = await slugOf(title);
     await over(slugs.Noted!, `${(await page(slugs.Noted!)).trim()}\n\nMy note from before the move.\n`);
     await over(slugs.Private!, (await page(slugs.Private!)).replace(/^---\n/, '---\nvisibility: private\n'));
     await over(slugs['Carol Example']!, `${(await page(slugs['Carol Example']!)).trim()}\n\nCarol likes kettles.\n`);
-    for (const title of ['Purged', 'Purged long ago', 'Dora Example']) await drop(slugs[title]!, '--purge');
+    for (const title of ['Purged', 'Purged long ago', 'Dora Example', 'Fay Example']) await drop(slugs[title]!, '--purge');
     await over(slugs['Deleted noted']!, `${(await page(slugs['Deleted noted']!)).replace(/^---\n/, '---\ntags: [surprise]\n').trim()}\n\nMy note on a deleted page.\n\n${TABLE}`);
     await over(slugs['Deleted late']!, `${(await page(slugs['Deleted late']!)).replace(/^---\n/, '---\nvisibility: private\n').trim()}\n\nMy note on a deleted page.\n`);
     await over(slugs['Deleted dated']!, `${(await page(slugs['Deleted dated']!)).trim()}\n\n<!-- timeline -->\n\n- **2026-01-02** | Tea with Olga.\n\n${TABLE}`);
@@ -118,12 +118,15 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     mail.threads.get('aa8')!.messages.forEach(m => { m.labelIds = ['TRASH']; });
     addThread(mail, 'ab1', Date.now(), 'A new thread.', 'New');
     changed(...TITLES.slice(0, 11).map((_, i) => `aa${i.toString(16)}`), 'ab1');
-    people.changed = [contact('c1', 'Bob Sample', 'bob@example.com'), contact('c2', 'Carol Sample', 'carol@example.com'), contact('c3', 'Dora Example', 'new@example.com')];
+    people.changed = [contact('c1', 'Bob Sample', 'bob@example.com'), contact('c2', 'Carol Sample', 'carol@example.com'), contact('c3', 'Dora Example', 'new@example.com'),
+      // Gus and Fay are one contact now, under the ID of the one whose page was purged before the move.
+      { ...contact('c5', 'Fay Example', 'fay@example.org'), metadata: { previousResourceNames: ['people/c6'] } }, { resourceName: 'people/c6', metadata: { deleted: true } }];
+    people.all = people.all.filter(c => c.resourceName !== 'people/c6');
     events.changed = [event('e1', 'Tea', Date.now() + 5 * DAY), { id: 'e2', status: 'cancelled' }];
     const ran = await sync();
-    expect([ran.saved, ran.deleted, ran.waiting, ran.errors, ran.failing], JSON.stringify(ran)).toEqual([11, 2, 0, {}, []]);
+    expect([ran.saved, ran.deleted, ran.waiting, ran.errors, ran.failing], JSON.stringify(ran)).toEqual([11, 3, 0, {}, []]);
     expect(ran.notes).toEqual(['What was purged stays out, though Google still has it.']);
-    for (const title of ['Purged', 'Purged long ago', 'Purged later', 'Trashed later', 'Dora Example', 'Lunch']) expect([title, await there(slugs[title]!)]).toEqual([title, false]);
+    for (const title of ['Purged', 'Purged long ago', 'Purged later', 'Trashed later', 'Dora Example', 'Fay Example', 'Gus Example', 'Lunch']) expect([title, await there(slugs[title]!)]).toEqual([title, false]);
     for (const title of ['Kettle', 'Noted', 'Deleted', 'Trashed', 'Edited later', 'Private', 'Deleted noted']) {
       const text = await page(slugs[title]!);
       expect([title, times(text, `The first message of ${title}.`), times(text, `The second message of ${title}.`), times(text, 'My note'), times(text, 'visibility: private'), times(text, 'gbrain:own')]).toEqual([title, 1, 1, Number(['Noted', 'Edited later', 'Trashed', 'Deleted noted'].includes(title)), Number(['Private', 'Trashed', 'Deleted noted'].includes(title)), text.includes('My note') ? times(text, 'gbrain:own') : 0]);
@@ -144,7 +147,7 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     expect(times(await page(slugs['Trashed later']!), 'message of Trashed later.')).toBe(2);
     rmSync(join(dir, 'google', 'mail.items'));
     expect((await gbrain(['sync', '--source', 'mail', '--no-embed', '--full'])).code).toBe(0);
-    for (const title of ['Purged', 'Purged long ago', 'Purged later', 'Dora Example']) expect([title, await there(slugs[title]!)]).toEqual([title, false]);
+    for (const title of ['Purged', 'Purged long ago', 'Purged later', 'Dora Example', 'Fay Example']) expect([title, await there(slugs[title]!)]).toEqual([title, false]);
     expect(times(await page(slugs.Noted!), 'My note from before the move.')).toBe(1);
     // Of a page that was deleted before the move only the list of items said that it was private.
     rmSync(join(dir, 'google', 'mail.items'));

@@ -6,7 +6,9 @@
  * recognizer needs a dated bullet, so the two are indistinguishable later.
  *
  *   - `omitted`: no timeline sentinel and no `## Timeline` / `## History`
- *     heading outside code. A remote caller is refused when stored rows it saw
+ *     section outside code, or only ones that are the page's text beside its
+ *     Timeline (`isTimelineOf`; #13759, #13658: an ordinary History section is
+ *     not the Timeline). A remote caller is refused when stored rows it saw
  *     would be deleted, unless it passes `drop_timeline: true`; a local
  *     preserving writer (no expected_revision) keeps them.
  *   - `emptied`: the section is there with no entries: a deliberate delete for
@@ -14,12 +16,18 @@
  *   - `present`: a normal diff, reported.
  *
  * Admission records the section on the intent (`timeline_section`), so
- * failed-writes replay and put_pages batch children carry it unchanged.
+ * failed-writes replay and put_pages batch children carry it. Preparation
+ * compares it once more with the page it then holds (`timelineIntentNow`).
  * Maintenance, reconcile and file-import writers record none and keep the
  * shared projection policy.
  */
 import type { BrainEngine } from '../engine.ts';
-import { findTimelineSplitIndex, frontmatterBodyOffset, parseMarkdown } from '../markdown.ts';
+import { bareTimelineSectionLine, findTimelineSplitIndex, frontmatterBodyOffset, needsEmptyTimelineSentinel, parseMarkdown, timelineSentinelKind } from '../markdown.ts';
+import { findLineOutsideFencedCode, stepCodeFence } from '../fence-scan.ts';
+import { TIMELINE_HEADING_RE } from '../link-extraction.ts';
+import { materializedMarkerHash } from '../timeline-marker.ts';
+import { isDatedTimelineLine } from '../timeline-citations.ts';
+import { fenceBody } from '../page-body/page-shape.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import type { Action } from '../agent-output.ts';
@@ -85,7 +93,7 @@ function timelineOmissionRefusalCopy(
     suggestion: op === 'capture'
       ? 'Read the page with get_page include_content:true, keep its Timeline section in your content and resubmit with a new request_id. Only after explicit user confirmation to remove every dated entry, resubmit the same content via put_page with drop_timeline: true; to remove only some, send the section without those bullets.'
       : 'Read the page with get_page include_content:true, keep its Timeline section in your content and resubmit with a new request_id. Only after explicit user confirmation to remove every dated entry, resubmit the same content with drop_timeline: true; to remove only some, send the section without those bullets.',
-    why: `${op} content replaces the whole page, and a body without a Timeline section would delete dated entries other writers added (add_timeline_entry, imports); a remote write must say so explicitly.`,
+    why: `${op} content replaces the whole page, and a body without a Timeline section would delete dated entries other writers added (add_timeline_entry, imports); a remote write must say so explicitly. A section in ordinary words, a heading inside a code example, a section from the page's own text and a new History section beside the Timeline are not that Timeline section.`,
     docs: DOCS,
     fix: {
       mcp: { tool: 'get_page', arguments: { slug, source_id: sourceId, include_content: true } },
@@ -99,20 +107,142 @@ function timelineOmissionRefusalCopy(
   };
 }
 
-function hasTimelineHeading(lines: string[]): boolean {
-  let fenced = false;
-  for (const line of lines) {
-    if (/^\s*(`{3,}|~{3,})/.test(line)) { fenced = !fenced; continue; }
-    if (!fenced && TIMELINE_HEADING.test(line.trim())) return true;
+type SectionKind = typeof SECTION_KINDS[number];
+const SECTION_KINDS = ['timeline', 'history'] as const;
+/**
+ * One `## Timeline` or `## History` section outside code. `name`: its heading. `entries`: its dated lines; `words`: its
+ * other lines. `listed`: nothing but dated bullets in any form (`- 2024-05-01: …` too), what the parser takes for the
+ * Timeline. `written`: GBrain's own mark for a stored entry stands in it. `from` to `to`: its lines.
+ */
+interface Section { kind: SectionKind; name: string; entries: string[]; words: string[]; code: boolean; bullets: number; listed: boolean; written: boolean; from: number; to: number }
+interface Outline { markers: number; sections: Section[] }
+
+/**
+ * Which lines a code fence holds: 'closed', or 'open' below one that never closes. Fences pair as CommonMark pairs them;
+ * with `anyIndent` one also opens deeper than three spaces, as inside a list.
+ */
+function fencedLines(lines: string[], anyIndent: boolean): Array<'closed' | 'open' | undefined> {
+  const held = new Array<'closed' | 'open' | undefined>(lines.length).fill(undefined);
+  let fence: string | null = null, from = 0, indent = 0;
+  for (const [i, line] of lines.entries()) {
+    const at = /^\s*/.exec(line)![0].replaceAll('\t', '    ').length;
+    if (at > (!anyIndent ? 3 : fence === null ? Infinity : indent + 3)) continue;
+    const { open } = stepCodeFence(line.trimStart(), fence);
+    if (fence === null && open !== null) { from = i; indent = at; }
+    else if (fence !== null && open === null) held.fill('closed', from, i + 1);
+    fence = open;
   }
-  return false;
+  return fence === null ? held : held.fill('open', from);
 }
 
-/** What the caller's raw content says about its Timeline section. */
-export function timelineSectionOf(content: string, slug: string): TimelineSection {
-  const lines = content.slice(frontmatterBodyOffset(content)).split('\n');
-  if (findTimelineSplitIndex(lines) === -1 && !hasTimelineHeading(lines)) return 'omitted';
+const entryOf = (line: string): string => line.replace(/^[-*+#\s]+/, '').replace(/[\s*]+/g, ' ').trim();
+const isFiller = (line: string): boolean => !line || line === '---' || /^<!--.*-->$/.test(line);
+/** What a text says line by line, without headings, rules and comments. */
+const linesOf = (text: string): Set<string> => new Set(text.split('\n').map(line => line.trim()).filter(line => !isFiller(line) && !/^##?\s/.test(line)).map(entryOf));
+
+/**
+ * The Timeline markers and the headed sections that could be a Timeline. What either reading of the code fences puts in an example does not count: a refusal can be answered, deleted entries are gone from
+ * the page. Only a marker below a fence that never closes does count, because GBrain itself writes the marker under
+ * whatever text a page has.
+ */
+function outlineOf(lines: string[]): Outline {
+  const outline: Outline = { markers: 0, sections: [] };
+  const inList = fencedLines(lines, true), atMargin = fencedLines(lines, false);
+  let section: Section | null = null;
+  for (const [i, line] of lines.entries()) {
+    const trimmed = line.trim();
+    if (timelineSentinelKind(trimmed) === 'marker' && /^ {0,3}\S/.test(line) && inList[i] !== 'closed' && atMargin[i] !== 'closed') outline.markers++;
+    const code = Boolean(inList[i] || atMargin[i]), written = !code && materializedMarkerHash(line) !== null;
+    const step = bareTimelineSectionLine(line, section?.bullets ?? 0);
+    if (section && step === 'bullet') section.bullets++;
+    else if (section && step === 'other' && !written) section.listed = false;
+    if (code) {
+      if (section) section.code = true;
+      continue;
+    }
+    if (/^ {0,3}#{1,2}\s/.test(line)) {
+      if (section) section.to = i;
+      const kind = TIMELINE_HEADING.exec(trimmed)?.[1]?.toLowerCase() as SectionKind | undefined;
+      section = kind ? { kind, name: trimmed.replace(/^##\s+/, '').toLowerCase(), entries: [], words: [], code: false, bullets: 0, listed: true, written: false, from: i, to: lines.length } : null;
+      if (section) outline.sections.push(section);
+      continue;
+    }
+    if (!section) continue;
+    if (written) section.written = true;
+    if (step === 'bullet' || isDatedTimelineLine(line) || TIMELINE_HEADING_RE.test(line)) section.entries.push(entryOf(line));
+    else if (!isFiller(trimmed)) section.words.push(entryOf(line));
+  }
+  for (const each of outline.sections) each.listed &&= each.bullets > 0;
+  return outline;
+}
+
+const isEmpty = (section: Section): boolean => !section.entries.length && !section.words.length && !section.code;
+
+/**
+ * Is a sent section the page's Timeline, for a page that keeps its Timeline apart from its text? It is when it brings back
+ * a line that only the stored Timeline has. With only new entries it must be called what the Timeline is called, and not
+ * come from the text: from a section of that name with entries or words it still has, or from one that got this name. A
+ * section of the text with GBrain's mark in it is no such section: the parser left it there, and it is the Timeline.
+ * Everything else is text, so leaving the Timeline out beside it is refused or keeps the entries; it deletes nothing.
+ */
+function isTimelineOf(section: Section, text: string, timeline: string): boolean {
+  if (section.written) return true;
+  const inText = linesOf(text), stored = linesOf(timeline), { name, entries, words } = section;
+  const named = name === 'timeline' || name === outlineOf(timeline.split('\n')).sections[0]?.name;
+  if ((named || section.listed) && [...entries, ...words].some(line => stored.has(line) && !inText.has(line))) return true;
+  if (!named || !entries.length) return false;
+  const kept = outlineOf(text.split('\n')).sections.filter(each => each.name === name);
+  if (kept.some(each => each.written)) return true;
+  if (kept.some(each => each.entries.length || each.words.some(line => words.includes(line)))) return false;
+  return entries.some(line => stored.has(line)) || !entries.some(line => inText.has(line));
+}
+
+/** The stored page's own text and the Timeline kept apart from it; undefined when no section in the text can be told from the Timeline. */
+function textBesideTimeline(prior: PageSnapshot | null | undefined): [text: string, timeline: string] | undefined {
+  if (!prior || prior.page.deleted_at) return undefined;
+  const { compiled_truth, timeline } = fenceBody(prior.page);
+  return timeline.trim() ? [compiled_truth, timeline] : undefined;
+}
+
+/** What the caller's raw content says about its Timeline section; `prior` is the page it replaces. */
+export function timelineSectionOf(content: string, slug: string, prior?: PageSnapshot | null): TimelineSection {
+  const lines = content.slice(frontmatterBodyOffset(content)).split('\n'), sent = outlineOf(lines);
+  const marked = sent.markers > 0 && findLineOutsideFencedCode(lines, i => timelineSentinelKind(lines[i]!.trim()) === 'marker') !== -1;
+  const apart = textBesideTimeline(prior);
+  if (!marked && !apart && !sent.sections.length) return 'omitted';
+  if (!marked && apart) {
+    const kept = outlineOf(apart[0].split('\n'));
+    const emptied = SECTION_KINDS.some(kind => sent.sections.filter(section => section.kind === kind && isEmpty(section)).length
+      > kept.sections.filter(section => section.kind === kind && (isEmpty(section) || section.entries.length)).length);
+    if (!emptied && !sent.sections.some(section => isTimelineOf(section, ...apart))) return 'omitted';
+  }
   return bodyHasTimelineEntries(parseMarkdown(content, slug), slug) ? 'present' : 'emptied';
+}
+
+/**
+ * The intent with its section read again from the page preparation holds: entries can have come in since admission, and
+ * a page whose text is stored in segments is whole only here. A recorded omission stays one.
+ */
+export function timelineIntentNow(intent: Record<string, unknown>, slug: string, prior: PageSnapshot | null): Record<string, unknown> {
+  const { content, timeline_section: section } = intent;
+  if (typeof content !== 'string' || !isTimelineSection(section) || section === 'omitted') return intent;
+  return { ...intent, timeline_section: timelineSectionOf(content, slug, prior) };
+}
+
+/**
+ * When the Timeline was left out, everything that came is the page's text. The parser would take a dated section of it for
+ * the Timeline: when no marker follows it, or when a `---` rule stands right above it (`***` is the same rule).
+ */
+export function withDatedSectionsInText(content: string, intent: Record<string, unknown>, prior: PageSnapshot | null): string {
+  if (intent.timeline_section !== 'omitted' || !textBesideTimeline(prior)) return content;
+  const at = frontmatterBodyOffset(content), lines = content.slice(at).split('\n');
+  let ruled = false;
+  for (let i = findTimelineSplitIndex(lines); i !== -1 && timelineSentinelKind(lines[i]!.trim()) === 'dash'; i = findTimelineSplitIndex(lines)) {
+    lines[i] = '***';
+    ruled = true;
+  }
+  const body = ruled ? lines.join('\n') : content.slice(at);
+  return content.slice(0, at) + (needsEmptyTimelineSentinel(body) ? `${body.trimEnd()}\n\n<!-- timeline -->\n` : body);
 }
 
 export function isTimelineSection(value: unknown): value is TimelineSection {
