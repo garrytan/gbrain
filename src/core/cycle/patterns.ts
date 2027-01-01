@@ -1,4 +1,5 @@
 import { readSwitch } from '../config-switches.ts';
+import { loadTextExclusion, type TextExclusion } from './exclude-patterns.ts';
 import { maintenancePreflight, maintenanceStampFrontmatter, publishMaintenancePages, stampTarget, verifyMaintenanceOutputs, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { digest } from '../persistence/digest.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
@@ -201,7 +202,7 @@ export async function runPhasePatterns(
     cadenceKey = await patternsCadenceKey(engine, opts.sourceId ?? 'default');
 
     // Gather reflections within lookback window.
-    reflections = await gatherReflections(engine, config.lookbackDays, config.sourceSlugPrefix, opts.sourceId ?? 'default');
+    reflections = await gatherReflections(engine, config.lookbackDays, config.sourceSlugPrefix, opts.sourceId ?? 'default', await loadTextExclusion(engine));
     // GBRA-130 A-23: before any gate can skip the pass, so a failed append never waits on new evidence or a paid child.
     if (!opts.dryRun) retried = await retryPendingAppends(engine, opts, opts.sourceId ?? 'default');
   } catch (e) {
@@ -757,6 +758,7 @@ async function gatherReflections(
   lookbackDays: number,
   sourceSlugPrefix = 'wiki/personal/reflections',
   sourceId = 'default',
+  excludes: TextExclusion | null = null,
 ): Promise<ReflectionRef[]> {
   const since = new Date(Date.now() - lookbackDays * 24 * 60 * 60 * 1000).toISOString();
   // Reflections live under the configured source slug prefix (bound as a
@@ -776,7 +778,7 @@ async function gatherReflections(
   // A pattern is read by everyone who reads the source, so a reflection that not all of them get, or whose conversation
   // is private now, is not its evidence.
   const closed = await closedReflections(engine, rows.map(r => ({ id: Number(r.id), rawSource: r.raw_source })));
-  return rows.filter(r => !closed.has(Number(r.id))).map(r => ({
+  return rows.filter(r => !closed.has(Number(r.id)) && !excludes?.(`${r.slug}\n${r.title ?? ''}\n${r.compiled_truth ?? ''}`)).map(r => ({
     slug: r.slug,
     title: r.title ?? r.slug,
     // Both engines hand timestamptz back as Date; wrap so a string-returning

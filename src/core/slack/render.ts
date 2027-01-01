@@ -97,6 +97,13 @@ export function slackText(text: string, userName: (id: string) => string): strin
   }).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 }
 
+/** A file by name, with its link on Slack. The file itself is never read. */
+function fileText(f: NonNullable<SlackMessage['files']>[number]): string {
+  if (f.mode === 'tombstone') return '[file deleted]';
+  const name = `[file: ${(f.name ?? f.title ?? 'attachment').replace(/[[\]]/g, ' ')}]`;
+  return typeof f.permalink === 'string' && /^https:\/\/([a-z0-9-]+\.)+slack\.com\/[^\s()<>[\]]+$/i.test(f.permalink) ? `${name}(${f.permalink})` : name;
+}
+
 /** Outside text on one line: whitespace collapsed, then neutralized. */
 const inline = (text: string) => neutralizeOutsideText(text.replace(/\s+/g, ' ').trim());
 /** A speaker name inside gbrain's own anchor: no emphasis, colon, bracket or parenthesis can break out of it. */
@@ -164,7 +171,7 @@ function messageLines(m: SlackMessage, users: Readonly<Record<string, SlackUser>
   const forwards = forwardedMessages(m);
   const speaker = `${speakerName(base)}${user?.deleted ? ' (deactivated)' : ''}${user?.bot || (!m.user && m.bot_id) ? ' (bot)' : ''}`;
   const userName = (id: string) => users[id]?.name ?? id;
-  const files = (m.files ?? []).map(f => `[file: ${(f.name ?? f.title ?? 'attachment').replace(/[[\]]/g, ' ')}]`);
+  const files = (m.files ?? []).map(fileText);
   const said = !m.text?.trim() && !files.length && forwards.length ? '_(forwarded a message)_' : slackText(m.text ?? '', userName);
   const lines = m.subtype === 'tombstone' ? ['_(message deleted)_']
     : neutralizeOutsideText([said, files.join(' ')].filter(Boolean).join('\n').split(/\r\n?|[\n\u2028\u2029]/).map(line => line.trimStart()).filter(Boolean).join('\n')).split('\n');
@@ -176,6 +183,14 @@ function messageLines(m: SlackMessage, users: Readonly<Record<string, SlackUser>
     users, `↪ (forwarded by ${speakerName(base)}${f.writtenAt ? `, written ${anchorTime(f.writtenAt)}` : ''}) `));
   if (!lines.length) return [`**${speaker}** (${anchorTime(m.ts)}): ${text}${edited}`, ...quoted];
   return [`**${speaker}** (${anchorTime(m.ts)}): ${text}`, ...lines.slice(0, -1), `${lines.at(-1)}${edited}`, ...quoted];
+}
+
+/** What a page calls its conversation: in the title and in its first line, where people's names must not read like a message. */
+function chatNames(channel: SlackChannelInfo): { title: string; line: string } {
+  const name = channel.name.replace(/\s+/g, ' ').trim();
+  if (channel.kind === 'dm') return { title: `Slack DM with ${name}`, line: `**Direct message:** with ${speakerName(name)}` };
+  if (channel.kind === 'group_dm') return { title: `Slack group DM with ${name}`, line: `**Group message:** with ${speakerName(name)}` };
+  return { title: `#${name}`, line: `**Channel:** #${inline(name)}` };
 }
 
 export function renderSlackDay(input: SlackDayInput): string {
@@ -195,20 +210,22 @@ export function renderSlackDay(input: SlackDayInput): string {
       count++;
     }
   }
+  const names = chatNames(channel);
   const frontmatter: Record<string, unknown> = {
     type: 'slack',
-    title: `#${channel.name.replace(/\s+/g, ' ').trim()} ${day}`,
+    title: `${names.title} ${day}`,
     date: day,
     timezone: input.timezone,
     connector: 'slack',
     slack_team_id: input.account.teamId,
     slack_channel_id: channel.id,
     slack_channel: channel.name,
+    ...(channel.kind ? { slack_chat_kind: channel.kind } : {}),
     messages: count,
     ...(isPrivate ? { visibility: 'private' } : {}),
   };
-  const lines = [`# #${inline(channel.name)} ${day}`, '',
-    `**Channel:** #${inline(channel.name)} (${channel.id}) · **Day:** ${day} (${input.timezone}) · **Messages:** ${count}`, '', ...body];
+  const lines = [`# ${inline(names.title)} ${day}`, '',
+    `${names.line} (${channel.id}) · **Day:** ${day} (${input.timezone}) · **Messages:** ${count}`, '', ...body];
   const page = `---\n${dumpFrontmatterYaml(frontmatter, { lineWidth: 1000 })}---\n\n${lines.join('\n')}\n`;
   const bytes = Buffer.byteLength(page, 'utf8');
   if (bytes > MAX_SLACK_PAGE_BYTES) throw new SlackPageTooLargeError(bytes);

@@ -50,12 +50,22 @@ function valueAt(page: unknown, path: string): { has: boolean; value?: unknown }
       ? { has: true, value: (at.value as Record<string, unknown>)[key] } : { has: false }, { has: true, value: page });
 }
 
+/** Whether a decided text holds every line of the file's text, in its order: lines were added and nothing the file says is lost. */
+function addsToText(decision: ReconcileDecision, own: unknown): boolean {
+  if (decision.action !== 'set_value' || !['/timeline', '/compiled_truth'].includes(decision.path) || typeof own !== 'string' || typeof decision.value !== 'string') return false;
+  const told = own.trimEnd().split('\n');
+  let at = 0;
+  for (const line of decision.value.split('\n')) if (at < told.length && line === told[at]) at++;
+  return at === told.length;
+}
+
 /** The decided paths (automatic additive ones excepted) whose result drops what the file says there. */
 export function discardedFilePaths(file: unknown, database: unknown, decisions: readonly ReconcileDecision[], auto: readonly AutoDecision[] = []): string[] {
   const automatic = new Set(auto.map(decision => decision.path));
   return decisions.filter(decision => {
     if (automatic.has(decision.path) || decision.action === 'take_file') return false;
     const own = valueAt(file, decision.path);
+    if (addsToText(decision, own.value)) return false;
     if (decision.action === 'delete') return own.has;
     const kept = decision.action === 'take_database' ? valueAt(database, decision.path) : { has: true, value: decision.value };
     return own.has !== kept.has || digest(own.value ?? null) !== digest(kept.value ?? null);

@@ -34,6 +34,7 @@ import { syncIdentityDecisions } from '../../core/entities/identity-decisions.ts
 import { syncWithdrawalFiles } from '../../core/facts/withdrawal-files.ts';
 import { isConnectorSourceKind } from '../../core/persistence/connector-kinds.ts';
 import { backWithoutRecordsNotice } from '../../core/persistence/moved-on.ts';
+import { timelineCutNotice } from '../../core/persistence/timeline-cut.ts';
 import { deletedLinesNotice } from '../../core/trust/deleted-lines.ts';
 import { withEmbedRunBreaker } from '../../core/embed-run-breaker.ts';
 import { SyncInterrupted } from '../../core/persistence/sync-stop-class.ts';
@@ -132,6 +133,8 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
       if (kept) result = { ...result, reason_notices: [...(result.reason_notices ?? []), kept] };
       const back = await runTail(() => backWithoutRecordsNotice(engine, sourceId));
       if (back) result = { ...result, reason_notices: [...(result.reason_notices ?? []), back] };
+      const cut = await runTail(() => timelineCutNotice(engine, sourceId));
+      if (cut) result = { ...result, reason_notices: [...(result.reason_notices ?? []), cut] };
     }
     return result;
   } catch (error) {

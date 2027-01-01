@@ -169,12 +169,12 @@ function liveHolder(lock: { dev: number; ino: number }, roots: string[], proc: s
 }
 
 /**
- * Whether `lock` (the checkout's own index lock) is provably abandoned. `checkout` is the worktree root;
- * the lock's directory is the git directory that owns the index. A lock older than `staleMs` qualifies
+ * Whether `lock` (one of the checkout's own: index, HEAD or its branch) is provably abandoned. `checkout` is the worktree
+ * root; `gitDirs` are its git directories, by default the one that holds an index lock. A lock older than `staleMs` qualifies
  * whatever its size; a younger one only when it is empty and at least {@link RECLAIM_MIN_AGE_MS} old.
  * `proc` is where the process table is read (`/proc`; a test points it at a fixture tree).
  */
-export function proveIndexLockAbandoned(lock: string, checkout: string, staleMs: number, proc = '/proc'): IndexLockVerdict {
+export function proveIndexLockAbandoned(lock: string, checkout: string, staleMs: number, proc = '/proc', gitDirs = [dirname(lock)]): IndexLockVerdict {
   const blind = processTableBlind();
   if (blind) return doubt(blind);
   let before;
@@ -188,7 +188,7 @@ export function proveIndexLockAbandoned(lock: string, checkout: string, staleMs:
     if (SHARED_FILESYSTEMS.has(Number(statfsSync(dirname(lock)).type) >>> 0)) return doubt('the checkout is on a network or userspace filesystem, where a git on another machine is invisible');
   } catch { return doubt('the filesystem holding the lock could not be identified'); }
   let holder: string | null;
-  try { holder = liveHolder(before, [canonical(checkout), canonical(dirname(lock))], proc); }
+  try { holder = liveHolder(before, [checkout, ...gitDirs].map(canonical), proc); }
   catch { return doubt('the process table under /proc could not be read'); }
   if (holder) return doubt(holder);
   let after;
@@ -214,7 +214,7 @@ export function reclaimIndexLock(lock: string, checkout: string, proof: IndexLoc
   unlinkSync(aside);
   const receipt = { at: new Date().toISOString(), checkout, lock, size: proof.size, age_ms: Math.round(proof.ageMs), pid: process.pid };
   try { recordReceipt(receipt); } catch { /* the log line below still records it */ }
-  console.error(`[gbrain] reclaimed an abandoned Git index lock in ${checkout}: ${lock} (${proof.size} bytes, ${Math.round(proof.ageMs / 1000)}s old, no live process held it); retrying the Git effect`);
+  console.error(`[gbrain] reclaimed an abandoned Git lock in ${checkout}: ${lock} (${proof.size} bytes, ${Math.round(proof.ageMs / 1000)}s old, no live process held it); retrying the Git effect`);
   return receipt;
 }
 

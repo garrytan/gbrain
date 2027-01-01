@@ -9,7 +9,7 @@
 import type { OperationContext } from '../ops/contract.ts';
 import type { FactRow } from '../engine.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
-import type { TrustTier } from '../trust/tier.ts';
+import { isGuessOrigin, type TrustTier } from '../trust/tier.ts';
 import { CONSTRAINT_FACETS, facetKind, facetOfMetric } from './facets.ts';
 import { profileSelf, type ProfileSelf } from './remember.ts';
 
@@ -68,7 +68,7 @@ const order = (a: ProfileFact, b: ProfileFact): number =>
 /**
  * A save ends an older size on its own page alone, so a size gives way here to one of the same item, unit and period on
  * another of the person's pages that was saved later. When both are dated and the later one is dated earlier, or only the
- * later one is an agent's own conclusion, nobody can say which counts, and both stay. So do the rows of one page, and every other facet: it holds several statements.
+ * later one is an agent's conclusion or a tool's text, nobody can say which counts, and both stay. So do the rows of one page, and every other facet: it holds several statements.
  */
 function currentSizes(rows: FactRow[]): FactRow[] {
   const item = (r: FactRow) => {
@@ -78,7 +78,7 @@ function currentSizes(rows: FactRow[]): FactRow[] {
   const sizes = rows.flatMap(row => { const key = item(row); return key ? [{ key, row }] : []; });
   const savedLater = (a: FactRow, b: FactRow) => (iso(a.created_at).localeCompare(iso(b.created_at)) || Number(a.id) - Number(b.id)) > 0;
   const replaces = (a: FactRow, b: FactRow) => (a.source_id !== b.source_id || a.entity_slug !== b.entity_slug) && savedLater(a, b)
-    && !(originOf(a) === 'inferred' && originOf(b) !== 'inferred') && (!a.valid_from || !b.valid_from || iso(a.valid_from) >= iso(b.valid_from));
+    && !(isGuessOrigin(originOf(a)) && !isGuessOrigin(originOf(b))) && (!a.valid_from || !b.valid_from || iso(a.valid_from) >= iso(b.valid_from));
   return rows.filter(r => { const key = item(r); return !key || !sizes.some(s => s.key === key && replaces(s.row, r)); });
 }
 

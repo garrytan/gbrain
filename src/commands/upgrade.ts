@@ -958,6 +958,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
   const rustWarning = (await import('./rust-addon-upgrade.ts')).warnRustEngineRetiredAfterUpgrade(); // Rust brain or shadow on only
   if (rustWarning) report.warnings.push(rustWarning);
   const configNow = loadConfig();
+  report.warnings.push(...await (await import('../core/storage/default-folder.ts')).bringOverAtUpgrade(configNow?.storage)); // #13751: stored files leave /tmp before a restart empties it
   const rustNext = isRustNext(configNow);
   const brainCanOpen = configNow?.engine !== 'rust' && !rustNext;
   if (rustNext) {

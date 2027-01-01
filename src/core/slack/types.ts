@@ -41,9 +41,15 @@ export interface SlackSourceConfig {
 }
 
 /** Who a token belongs to: the account pin. */
-export interface SlackAccount { teamId: string; enterpriseId: string | null; team: string | null; botUserId: string | null }
+export interface SlackAccount { teamId: string; enterpriseId: string | null; team: string | null; botUserId: string | null; /** Set for a bot's token, never for a person's. */ botId?: string | null }
 
-export interface SlackChannelInfo { id: string; name: string; isPrivate: boolean; isArchived: boolean }
+export interface SlackChannelInfo { id: string; name: string; isPrivate: boolean; isArchived: boolean; /** Absent: a channel. */ kind?: SlackChatKind }
+
+export type SlackChatKind = 'dm' | 'group_dm' | 'private_channel' | 'channel';
+export const SLACK_CHAT_KINDS: readonly SlackChatKind[] = ['dm', 'group_dm', 'private_channel', 'channel'];
+
+/** A conversation a person is in. `with`: the other person of a direct message. */
+export interface SlackChat { id: string; kind: SlackChatKind; name: string; with: string | null; isArchived: boolean }
 
 /** A Slack message as conversations.history / conversations.replies return it (the fields gbrain reads). */
 export interface SlackMessage {
@@ -56,7 +62,7 @@ export interface SlackMessage {
   reply_count?: number;
   latest_reply?: string;
   edited?: { ts?: string; user?: string };
-  files?: Array<{ name?: string; title?: string }>;
+  files?: Array<{ name?: string; title?: string; permalink?: string; mode?: string }>;
   /** A forwarded message (Share message) arrives as an `is_share` attachment with the original's words, author and ts; link previews and app cards have no `is_share`. */
   attachments?: SlackAttachment[];
   bot_id?: string;

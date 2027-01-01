@@ -42,6 +42,7 @@ import { corpusFileStat, readCorpusProgress, runCorpusTurn, runCorpusWindows } f
 import { isClaudeCliSelfSessionId } from '../ai/providers/claude-cli-scratch.ts';
 import { writeHeartbeat } from './hook-heartbeat.ts';
 import { factsOfSession } from './corpus-source.ts';
+import { EXCLUDED_BY_PATTERN, textExclusionReason } from '../cycle/exclude-patterns.ts';
 import { resolveNoiseScrubberConfig } from '../facts/noise-scrubber-config.ts';
 import { OperationError } from '../ops/contract.ts';
 
@@ -425,6 +426,8 @@ async function runOne(job: HarvestJob): Promise<{
         );
         return { outcome: 'ok', reason: 'dream_output' };
       }
+      const excluded = await textExclusionReason(job.engine, raw);
+      if (excluded !== null) return { outcome: excluded === EXCLUDED_BY_PATTERN ? 'ok' : 'degraded', reason: excluded };
 
       const abort = new AbortController();
       const timer = setTimeout(() => abort.abort(), job.timeoutMs ?? HARVEST_JOB_TIMEOUT_MS);
@@ -597,6 +600,8 @@ async function runWritebackTurn(job: HarvestJob, full: string, ingestedPath: str
   if (await writerRefused(job)) return { outcome: 'degraded', reason: 'writer_coordinator_required' };
 
   const raw = await readFile(full, 'utf-8');
+  const excluded = await textExclusionReason(job.engine, raw);
+  if (excluded !== null) return { outcome: excluded === EXCLUDED_BY_PATTERN ? 'ok' : 'degraded', reason: excluded };
   const { runFactsPipeline } = await import('../facts/backstop.ts');
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), job.timeoutMs ?? HARVEST_JOB_TIMEOUT_MS);
