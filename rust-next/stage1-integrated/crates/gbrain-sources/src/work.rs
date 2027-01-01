@@ -338,7 +338,8 @@ impl Inner {
                 self.follow(s, at.as_deref(), to)?;
             }
             let mut waits = self.hides(s, pass.to.as_deref().or(at.as_deref()))?;
-            for h in pass.held {
+            // The newest first: what it changed of an older one's lines is taken back before that one's are looked for.
+            for h in pass.held.into_iter().rev() {
                 if h.for_now {
                     waits.insert(h.id, format!("{}: {}", h.path, h.why));
                 } else {
@@ -985,21 +986,6 @@ impl Inner {
     /// aren't both there, or both gone. The half keeps what it says. A page that says something else there by now stays as it is, and what was forgotten
     /// stays forgotten.
     fn take_back(&self, s: &Source, id: &str) -> Result<()> {
-        self.take_back_one(s, id)?;
-        // This one can have changed what another that waits already had written there. Now that one's lines are as it wrote them, the newest first.
-        let others: Vec<String> = self.engine.look(|all| {
-            let all: Vec<_> = all.iter().filter(|(_, w)| w.saving.source == s.place.source).collect();
-            let with = |id: &str, end: &str| all.iter().find(|(_, w)| w.saving.save.id.strip_suffix(end) == Some(id)).map(|(_, w)| &w.saving.save.files);
-            let Some(ours) = with(id, ":private") else { return Vec::new() };
-            let is_there_too = |id: &str| with(id, ":private").is_some_and(|files| files.iter().any(|f| ours.iter().any(|o| o.path == f.path)));
-            let mut waits: Vec<_> = all.iter().filter(|(_, w)| w.held.is_some()).map(|(at, w)| (*at, &w.saving.save.id)).collect();
-            waits.retain(|(_, other)| *other != id && is_there_too(other) && with(other, ":back").is_none());
-            waits.sort();
-            waits.into_iter().rev().map(|(_, id)| id.clone()).collect()
-        });
-        others.iter().try_for_each(|id| self.take_back_one(s, id))
-    }
-    fn take_back_one(&self, s: &Source, id: &str) -> Result<()> {
         let source = &s.place.source;
         let half = self.engine.look(|all| {
             let of = |id: &str| all.values().find(|w| w.saving.save.id == id && w.saving.source == *source).map(|w| w.saving.clone());
