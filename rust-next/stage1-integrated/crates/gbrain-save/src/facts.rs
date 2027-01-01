@@ -162,6 +162,21 @@ fn end_of_rows(table: &tables::Table) -> usize {
     table.rows.last().map_or(table.header.end, |r| r.line.end)
 }
 
+/// The file with a number of its own for each fact, as the store reads it.
+fn numbered(file: &str) -> Cow<'_, str> {
+    let Ok([table]) = <[tables::Table; 1]>::try_from(tables_of(file).unwrap_or_default()) else {
+        return file.into();
+    };
+    let mut out = Cow::from(file);
+    for (row, n) in table.rows.iter().zip(tables::numbers(&table.rows)).rev() {
+        if let (Some(n), Some(at)) = (n.filter(|n| *n != number(row)), row.cell("#")) {
+            let at = row.line.start + at.start..row.line.start + at.end;
+            out.to_mut().replace_range(at, &format!(" {n} "));
+        }
+    }
+    out
+}
+
 pub fn facts(file: &str) -> Result<Vec<Fact>> {
     let one = |r: &Row| {
         let (claim, active) = r.claim();
@@ -179,7 +194,7 @@ pub fn facts(file: &str) -> Result<Vec<Fact>> {
             active,
         }
     };
-    Ok(table(file)?
+    Ok(table(&numbered(file))?
         .map(|t| t.rows.iter().map(one).collect())
         .unwrap_or_default())
 }
@@ -244,6 +259,7 @@ pub(crate) fn timeline(file: &str) -> usize {
 
 /// Adds a row at the table's end, or a table to the page. Gives the row's number.
 pub fn with_fact(file: &str, new: &Fact) -> Result<(String, u64)> {
+    let file = &*numbered(file);
     let nl = end_of_line(file);
     let Some(table) = table(file)? else {
         let columns = if new.entity.is_empty() {
@@ -327,6 +343,7 @@ pub(crate) const FORGOTTEN: &str = "forgotten:";
 
 /// Strikes a row out. It stays as history, with its end and the reason in its last cell. One that is struck out already only learns that it's forgotten.
 pub fn struck(file: &str, row_number: u64, until: &str, why: &str) -> Result<String> {
+    let file = &*numbered(file);
     let table = table(file)?;
     let found = table
         .as_ref()

@@ -22,7 +22,7 @@ interface Limit { source: string; type: string; frontmatter: Raw; rules: string[
 const s = (v: unknown) => (v == null ? '' : String(v));
 const nameOf = (p: { source: string; slug: string }) => `${p.source}/${p.slug}`;
 const NAMED = 20;
-const some = (names: string[]) => names.slice(0, NAMED).join(', ') + (names.length > NAMED ? ` and ${names.length - NAMED} more` : '');
+export const some = (names: string[]) => names.slice(0, NAMED).join(', ') + (names.length > NAMED ? ` and ${names.length - NAMED} more` : '');
 const pages = (n: number) => (n === 1 ? '1 page' : `${n} pages`);
 export const LIMITED = `(${namesReadersSql('p')} OR p.page_readers IS NOT NULL OR p.folder_rule_ids IS NOT NULL)`;
 

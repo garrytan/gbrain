@@ -260,7 +260,7 @@ describe('gbrain engine back', () => {
         await engine.setConfig(DAYS, there);
         await engine.setConfig('search.mode', 'balanced');
         writeFileSync(join(folder, 'config.json'), JSON.stringify({ engine: 'rust-next', database_path: join(root, 'gone'), moved_from: { engine: 'pglite', database_path: join(root, 'old') }, ...(here && { cycle: { purge: { mcp_request_log_retention_days: here } } }) }));
-        await markClosed(engine, { state: 'moved', to: join(root, 'gone'), since: new Date().toISOString() });
+        await markClosed(engine, { state: 'moved', to: join(root, 'gone'), since: new Date().toISOString() }, null);
         const said: string[] = [];
         expect(await withEnv({ GBRAIN_HOME: root }, () => runEngineMove('back', ['--discard'], { open, out: l => said.push(l), err: l => said.push(l) })), said.join('\n')).toBe(0);
         expect([await engine.getConfig(DAYS), await engine.getConfig('search.mode') ?? null]).toEqual([after, null]);

@@ -24,7 +24,7 @@ const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 const url = process.env.GBRAIN_TEST_COPY_DATABASE_URL;
 const home = mkdtempSync(join(tmpdir(), 'or-'));
 const dir = join(home, 'copy');
-const kinds = [...Object.keys(LEFT_OUT), 'other-tables', 'image-embeddings', 'other-embeddings'];
+const kinds = [...Object.keys(LEFT_OUT), 'other-tables', 'image-embeddings', 'other-embeddings', 'source-limits'];
 let engine: BrainEngine;
 
 describe.skipIf(!PROGRAM)('a brain is copied while everybody saves', () => {

@@ -828,6 +828,7 @@ lint --first-parent
 profile --experiment
 migrate --only
 services --source
+engine --slug
 forget --all-subjects
 mounts --brain
 think --token
@@ -2521,6 +2522,7 @@ sources --as
 onboard --non-interactive
 maintain --owner-sender
 pglite-repair --break-lock
+engine --stdio-member
 export --restore-only
 decide --shadow
 extract-conversation-facts --url
@@ -8537,6 +8539,7 @@ eval --format
 config --name
 auth --bound-brain
 bootstrap --init
+engine --readers
 google --model
 jobs --require-canary
 jobs --pause

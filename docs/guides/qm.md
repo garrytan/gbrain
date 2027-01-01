@@ -179,7 +179,9 @@ deleted after it; awaiting ones expire at their TTL first). A repo-less brain wo
   Every fact is checked before any is saved, so one bad fact refuses the call and
   leaves the key unused. Repeating a claim in one call saves it once, with one
   id in `fact_ids`. The same key from the same person replays the first
-  receipt; from another person it is a separate write. A write still publishing
+  receipt; from another person it is a separate write. A call refused `pending_import`
+  (the page's file waits for an import) saved nothing for that fact: repeat it with the same key
+  once the import is done. A write still publishing
   answers `status: "pending"` with a `request_id` for `get_write_request`.
 - `memory_write {facts, idempotency_key, source_id}` (contract v2) saves the facts on a shared
   scope's page `memory/scope` in that scope source instead, `visibility: world`, readable by every

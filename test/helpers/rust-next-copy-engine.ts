@@ -24,11 +24,12 @@ const home = mkdtempSync(join(tmpdir(), 'cp-'));
 const dir = join(home, 'copy');
 let engine: BrainEngine;
 
+/** Its owner has sources that an agent over stdio doesn't read today, so each command has his yes to that. */
 async function run(command: 'copy' | 'compare', to: string, args: string[] = [], bin = PROGRAM) {
   const [out, err]: [string[], string[]] = [[], []];
   // The command closes the brain it opened, and this one stays open.
   const open = async () => Object.create(engine, { disconnect: { value: async () => undefined } }) as BrainEngine;
-  const code = await runEngineCopy(command, ['--to', to, ...args], { open, bin, out: l => out.push(l), err: l => err.push(l) });
+  const code = await runEngineCopy(command, ['--to', to, '--leave-out', 'source-limits', ...args], { open, bin, out: l => out.push(l), err: l => err.push(l) });
   return { code, out: out.join('\n'), err: err.join('\n') };
 }
 const env = (of: string) => {
@@ -116,7 +117,7 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
     await engine.executeRaw("INSERT INTO tasks (owner_id, task_id, title) VALUES ('alice', 't1', 'Call Bob')");
     const refused = await run('copy', dir);
     expect(refused.code).toBe(1);
-    expect(refused.err).toContain('--leave-out tasks');
+    expect(refused.err).toContain('--leave-out source-limits,tasks');
     expect(existsSync(dir)).toBe(false);
     await engine.executeRaw('DELETE FROM tasks');
   });
@@ -172,7 +173,7 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
   const changes: Array<[string, string, string]> = [
     ['a page is private now', `UPDATE pages SET frontmatter = '{"visibility": "private"}' WHERE slug = 'companies/acme-example'`, "UPDATE pages SET frontmatter = '{}' WHERE slug = 'companies/acme-example'"],
     ['a fact is private now', "UPDATE facts SET visibility = 'private' WHERE fact = 'Somebody sails'", "UPDATE facts SET visibility = 'world' WHERE fact = 'Somebody sails'"],
-    ['a source is private now', `UPDATE sources SET config = '{"private_to": "bob"}' WHERE id = 'desk'`, `UPDATE sources SET config = '{"federated": true}' WHERE id = 'desk'`],
+    ['a source is private now', `UPDATE sources SET config = '{"private_to": "owner"}' WHERE id = 'desk'`, `UPDATE sources SET config = '{"federated": true}' WHERE id = 'desk'`],
     ['a version is private now', `UPDATE page_versions SET frontmatter = '{"visibility": "private"}' WHERE change_reason = 'moved'`, "UPDATE page_versions SET frontmatter = '{}' WHERE change_reason = 'moved'"],
     ['a page waits to be made again, so it is private now', "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) SELECT 'pages', id::text, 'default', 'input_purged' FROM pages WHERE slug = 'companies/acme-example'", "DELETE FROM needs_rederive WHERE derived_id = (SELECT id::text FROM pages WHERE slug = 'companies/acme-example') AND derived_table = 'pages'"],
     ['what came from outside is shown now, and was as good as private', "UPDATE config SET value = 'label' WHERE key = 'trust.read_policy'", "UPDATE config SET value = 'filter' WHERE key = 'trust.read_policy'"],

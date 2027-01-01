@@ -322,9 +322,14 @@ async function replayAttempt(engine: BrainEngine, failedId: string): Promise<{ i
 
 /** The committed request that saved a refused `remember` after the import it waited for, or null. */
 export async function savedByReplay(engine: BrainEngine, row: WriteRequest): Promise<WriteRequest | null> {
+  const replay = await replayOf(engine, row);
+  return replay?.state === 'committed' ? replay : null;
+}
+/** The replay that saved or is still saving a refused remember; null when there is none or it ended without saving. */
+export async function replayOf(engine: BrainEngine, row: WriteRequest): Promise<WriteRequest | null> {
   if (row.operation !== 'remember' || row.error_code !== 'source_changed' || !rememberReplayable(row.intent)) return null;
   const { prior } = await replayAttempt(engine, row.id);
-  return prior?.state === 'committed' ? prior : null;
+  return prior && (prior.state === 'committed' || !isTerminal(prior)) ? prior : null;
 }
 
 /**
@@ -681,7 +686,9 @@ export async function replayImportedRemembers(ctx: OperationContext, sourceId: s
   const deadline = now() + (opts.budgetMs ?? IMPORT_REPLAY_BUDGET_MS);
   const limit = opts.limit ?? IMPORT_REPLAY_LIMIT;
   const candidates = (await failedWrites(ctx.engine, [sourceId])).filter(write => write.operation === 'remember' && write.producer === null
-    && (write.origin === PENDING_IMPORT || write.origin === SYNC_HELD));
+    && (write.origin === PENDING_IMPORT || write.origin === SYNC_HELD))
+    // GBRA-2454: the ones no sync replays come last, so however often a caller repeated one, they don't use up the time of the rest.
+    .sort((a, b) => Number(rememberReplayable(b.intent)) - Number(rememberReplayable(a.intent)));
   const report: ImportReplayReport = { examined: 0, replayed: 0, waiting: 0, skipped: 0, remaining: 0 };
   for (const [index, write] of candidates.entries()) {
     if (report.replayed >= limit || now() >= deadline) { report.remaining = candidates.length - index; break; }

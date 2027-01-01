@@ -1,12 +1,14 @@
 //! A page that is saved again without its facts or takes table keeps the table: the file is the record here, so without it the rows would be gone.
-//! Today's GBrain keeps them too. Only a table without rows takes them all away, and one without a row takes that one.
+//! Today's GBrain keeps them too. Only a table without rows takes them all away, and one without a row takes that one. The same goes for the dated
+//! entries of its timeline.
 
 use crate::commands::notice;
 use crate::facts::{as_the_store, end_of_line, timeline};
 use crate::page::{body, mark};
 use crate::{Result, refuse};
 use gbrain_pages::tables::{self, FACTS, Kind, TAKES, Table};
-use gbrain_pages::text::{lines, trim, without_code};
+use gbrain_pages::entries;
+use gbrain_pages::text::{halves, lines, timeline_heading, trim, without_code};
 use serde_json::Value;
 use std::ops::Range;
 
@@ -110,6 +112,97 @@ fn with_table(old: &str, new: &str, kind: &Kind, name: &str) -> Result<Option<St
             "Send the page with its table as get_page gave it.",
         ),
     }
+}
+
+/// Where the timeline of a page is that has dated entries, whether more than a heading says so, and those.
+fn dated(file: &str) -> Option<(Range<usize>, bool, Vec<String>)> {
+    let from = body(file);
+    let text = &file[from..];
+    let says = halves(text).1;
+    let all = days(&says);
+    if all.is_empty() {
+        return None;
+    }
+    let marked = timeline(file);
+    if marked < file.len() {
+        return Some((marked..file.len(), true, all));
+    }
+    // Only a heading. It goes on to the next one.
+    let each: Vec<(usize, &str)> = lines(text).collect();
+    let is_heading = |line: &str| trim(line).starts_with("## ");
+    let section = |n: usize| {
+        let below = each[n + 1..].iter().find(|l| is_heading(l.1));
+        each[n].0..below.map_or(text.len(), |l| l.0)
+    };
+    (0..each.len())
+        .filter(|n| timeline_heading(each[*n].1).is_some())
+        .map(section)
+        .find(|at| trim(&text[at.clone()]) == says)
+        .map(|at| (from + at.start..from + at.end, false, all))
+}
+/// What its entries say, one by one.
+fn days(timeline: &str) -> Vec<String> {
+    let all = entries(timeline).into_iter();
+    all.map(|e| format!("{} {} {}", e.date, e.source, e.summary))
+        .collect()
+}
+
+/// The new text with the dated entries that only the old one has. It counts as it is if it has the timeline too, with or without entries, or brings
+/// back one of them. An ordinary section about somebody's history isn't the timeline.
+pub fn with_timeline_of(old: &str, new: &str) -> Result<Option<String>> {
+    let Some((at, is_marked, had)) = dated(old) else {
+        return Ok(None);
+    };
+    let mut kept = old[at].replace("\r\n", "\n");
+    let name = |line: &str| {
+        let words = line.split_whitespace().map(str::to_lowercase);
+        words.collect::<Vec<_>>().join(" ")
+    };
+    let called = kept.lines().find(|l| timeline_heading(l).is_some());
+    let called = called.map(name);
+    let now = without_code(&new[body(new)..], true);
+    let is_there = now.lines().any(|line| {
+        let name = name(line);
+        matches!(&*name, "<!-- timeline -->" | "<!--timeline-->" | "--- timeline ---" | "## timeline")
+            || Some(&name) == called.as_ref()
+            || days(line).iter().any(|e| had.contains(e))
+    });
+    if is_there {
+        return Ok(None);
+    }
+    let no_place = || refuse(
+        "timeline_rows_would_be_removed",
+        "The new text has no timeline, and there is no place below it for the dated entries that the page has. Nothing was saved, because the page would lose them.",
+        "Send the page with its timeline as get_page gave it. A heading \"## Timeline\" with nothing below it takes the entries away.",
+    );
+    // A table among the entries is kept by itself. One that can't be read would spoil the new one.
+    for (kind, name) in [(&FACTS, "facts"), (&TAKES, "takes"), (&tables::LINKS, "links")] {
+        if name == "links" && !new.contains(&kind.begin()) {
+            continue;
+        }
+        let Ok(tables) = read(&kept, kind) else {
+            if new.contains(&kind.begin()) {
+                return no_place();
+            }
+            continue;
+        };
+        for table in tables.iter().rev() {
+            let above = kept[..table.all.start].trim_end();
+            let line = above.rfind('\n').map_or(0, |at| at + 1);
+            let is_its = trim(&above[line..]).eq_ignore_ascii_case(&format!("## {name}"));
+            let start = if is_its { line } else { table.all.start };
+            kept.replace_range(start..table.all.end, "");
+        }
+    }
+    let nl = end_of_line(new);
+    let marker = if is_marked { "" } else { "<!-- timeline -->\n\n" };
+    let kept = format!("{marker}{}\n", kept.trim_end()).replace('\n', nl);
+    let file = format!("{}{nl}{nl}{kept}", new.trim_end());
+    let now = days(&halves(&file[body(&file)..]).1);
+    if body(&file) != body(new) || mark(&file) != mark(new) || had.iter().any(|e| !now.contains(e)) {
+        return no_place();
+    }
+    Ok(Some(file))
 }
 
 /// The place after the empty lines there.
@@ -225,6 +318,77 @@ mod tests {
     }
     fn code(old: &str, new: &str) -> String {
         with_tables_of(old, new, true).map_or_else(|e| e.code.into(), |a| a.0)
+    }
+
+    const DAYS: &str = "- **2025-02-20** | desk — Signed\n- **2025-01-10** | desk — Met\n  twice\n";
+
+    #[test]
+    fn a_timeline_that_was_left_out_stays() {
+        let (f, t) = (facts(ROW), takes(TAKE));
+        let with = |old: &str, new: &str| with_timeline_of(old, new).unwrap().unwrap_or_default();
+        let marked = format!("<!-- timeline -->\n\n{DAYS}");
+        let named = format!("<!-- timeline -->\n\n## Timeline\n\n{DAYS}");
+        for (old, kept) in [
+            (format!("x\n\n{marked}"), &marked),
+            (format!("x\n\n{named}"), &named),
+            // Only a heading, also with more below it.
+            (format!("x\n\n## Timeline\n\n{DAYS}"), &named),
+            (format!("x\n\n## Timeline\n\n{DAYS}\n## More\n\nz\n"), &named),
+            // What the page keeps in tables goes back by itself.
+            (format!("x\n\n{named}\n## Facts\n\n{f}\n\n{t}\n"), &named),
+        ] {
+            for new in [
+                "y\n",
+                "y",
+                "---\ntitle: P\n---\n",
+                "",
+                "y\n\n## History\n\nFounded by three friends.\n",
+                "y\n\n## Timeline of the harbor\n\nLong.\n",
+                "y\n\n```\n## Timeline\n<!-- timeline -->\n```\n",
+                "---\ntitle: P\n---\ny\n\n---\n\n## History\n\nFounded by three friends.\n",
+            ] {
+                let all = with(&old, new);
+                assert_eq!(all, format!("{}\n\n{kept}", new.trim_end()), "{old}\n---\n{new}");
+                assert_eq!(with_timeline_of(&old, &all).unwrap(), None);
+            }
+            let all = with(&old.replace('\n', "\r\n"), "y\r\n");
+            assert_eq!(all, format!("y\n\n{kept}").replace('\n', "\r\n"));
+        }
+        let history = format!("x\n\n---\n\n## History\n\n{DAYS}");
+        assert_eq!(with(&history, "y\n"), format!("y\n\n---\n\n## History\n\n{DAYS}"));
+        // Both go back where they belong.
+        let old = format!("x\n\n## Facts\n\n{f}\n\n{named}");
+        let (all, _) = kept(&old, &with(&old, "y\n"));
+        assert_eq!(all, format!("y\n\n## Facts\n\n{f}\n\n{named}"));
+    }
+
+    #[test]
+    fn a_broken_table_below_the_timeline_does_not_come_back_beside_the_mended_one() {
+        let f = facts(ROW);
+        let broken = f.replace("\n<!--- gbrain:facts:end -->", "");
+        assert_ne!(broken, f);
+        let old = format!("x\n\n<!-- timeline -->\n\n{DAYS}\n## Facts\n\n{broken}\n");
+        let new = format!("y\n\n## Facts\n\n{f}\n");
+        assert_eq!(with_timeline_of(&old, &new).unwrap_err().code, "timeline_rows_would_be_removed");
+        assert_eq!(with_timeline_of(&old, &format!("{new}\n## Timeline\n\n{DAYS}")).unwrap(), None);
+    }
+
+    #[test]
+    fn a_timeline_that_he_sends_counts() {
+        for (heading, new) in [
+            ("## Timeline", "y\n\n## Timeline\n"),
+            ("## Timeline", "y\n\n<!-- timeline -->\n"),
+            ("## Timeline", "y\n\n## Timeline\n\n- **2026-01-01** | desk — New\n"),
+            ("## Timeline", "y\n\n## Log\n\n- **2025-01-10** | desk — Met\n"),
+            ("## History", "y\n\n## History\n"),
+            ("## History", "y\n\n## Timeline\n"),
+        ] {
+            let old = format!("x\n\n<!-- timeline -->\n\n{heading}\n\n{DAYS}");
+            assert_eq!(with_timeline_of(&old, new).unwrap(), None, "{new}");
+        }
+        for old in ["x\n", "x\n\n<!-- timeline -->\n", "x\n\n## History\n\nFounded in 2001.\n"] {
+            assert_eq!(with_timeline_of(old, "y\n").unwrap(), None, "{old}");
+        }
     }
 
     #[test]
