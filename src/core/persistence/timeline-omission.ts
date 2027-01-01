@@ -112,9 +112,9 @@ const SECTION_KINDS = ['timeline', 'history'] as const;
 /**
  * One `## Timeline` or `## History` section outside code. `name`: its heading. `entries`: its dated lines; `words`: its
  * other lines. `listed`: nothing but dated bullets in any form (`- 2024-05-01: …` too), what the parser takes for the
- * Timeline. `written`: GBrain's own mark for a stored entry stands in it. `from` to `to`: its lines.
+ * Timeline. `written`: GBrain's own mark for a stored entry stands in it. `lines`: all of it.
  */
-interface Section { kind: SectionKind; name: string; entries: string[]; words: string[]; code: boolean; bullets: number; listed: boolean; written: boolean; from: number; to: number }
+interface Section { kind: SectionKind; name: string; entries: string[]; words: string[]; code: boolean; bullets: number; listed: boolean; written: boolean; lines: string[] }
 interface Outline { markers: number; sections: Section[] }
 
 /**
@@ -153,17 +153,18 @@ function outlineOf(lines: string[]): Outline {
     const trimmed = line.trim();
     if (timelineSentinelKind(trimmed) === 'marker' && /^ {0,3}\S/.test(line) && inList[i] !== 'closed' && atMargin[i] !== 'closed') outline.markers++;
     const code = Boolean(inList[i] || atMargin[i]), written = !code && materializedMarkerHash(line) !== null;
-    const step = bareTimelineSectionLine(line, section?.bullets ?? 0);
+    const step = bareTimelineSectionLine(line, section?.bullets ?? 0), heading = !code && /^ {0,3}#{1,2}\s/.test(line);
+    if (!heading) section?.lines.push(line);
     if (section && step === 'bullet') section.bullets++;
     else if (section && step === 'other' && !written) section.listed = false;
     if (code) {
       if (section) section.code = true;
       continue;
     }
-    if (/^ {0,3}#{1,2}\s/.test(line)) {
-      if (section) section.to = i;
+    if (heading) {
       const kind = TIMELINE_HEADING.exec(trimmed)?.[1]?.toLowerCase() as SectionKind | undefined;
-      section = kind ? { kind, name: trimmed.replace(/^##\s+/, '').toLowerCase(), entries: [], words: [], code: false, bullets: 0, listed: true, written: false, from: i, to: lines.length } : null;
+      section = kind ? { kind, name: trimmed.replace(/^##\s+/, '').toLowerCase(), entries: [], words: [], code: false, bullets: 0, listed: true, written: false, lines: [] } : null;
+      section?.lines.push(line);
       if (section) outline.sections.push(section);
       continue;
     }
@@ -178,44 +179,43 @@ function outlineOf(lines: string[]): Outline {
 
 const isEmpty = (section: Section): boolean => !section.entries.length && !section.words.length && !section.code;
 
-/**
- * Is a sent section the page's Timeline, for a page that keeps its Timeline apart from its text? It is when it brings back
- * a line that only the stored Timeline has. With only new entries it must be called what the Timeline is called, and not
- * come from the text: from a section of that name with entries or words it still has, or from one that got this name. A
- * section of the text with GBrain's mark in it is no such section: the parser left it there, and it is the Timeline.
- * Everything else is text, so leaving the Timeline out beside it is refused or keeps the entries; it deletes nothing.
- */
-function isTimelineOf(section: Section, text: string, timeline: string): boolean {
-  if (section.written) return true;
-  const inText = linesOf(text), stored = linesOf(timeline), { name, entries, words } = section;
-  const named = name === 'timeline' || name === outlineOf(timeline.split('\n')).sections[0]?.name;
-  if ((named || section.listed) && [...entries, ...words].some(line => stored.has(line) && !inText.has(line))) return true;
-  if (!named || !entries.length) return false;
-  const kept = outlineOf(text.split('\n')).sections.filter(each => each.name === name);
-  if (kept.some(each => each.written)) return true;
-  if (kept.some(each => each.entries.length || each.words.some(line => words.includes(line)))) return false;
-  return entries.some(line => stored.has(line)) || !entries.some(line => inText.has(line));
+const sameName = (sections: Section[], name: string, counts: (section: Section) => boolean): number => sections.filter(each => each.name === name && counts(each)).length;
+const hasWordsOnly = (section: Section): boolean => !section.entries.length && !isEmpty(section);
+
+/** The stored page's sections that hold entries, and all its Timeline and History sections. Entries under no heading count as a Timeline. */
+function sectionsBefore(prior: PageSnapshot | null | undefined, slug: string): { all: Section[]; withEntries: Section[] } {
+  if (!prior || prior.page.deleted_at) return { all: [], withEntries: [] };
+  const { compiled_truth, timeline } = fenceBody(prior.page);
+  const all: Section[] = [], withEntries: Section[] = [];
+  const add = (lines: string[], headless: boolean) => {
+    const { sections } = outlineOf(headless ? ['## Timeline', ...lines] : lines);
+    for (const section of headless && isEmpty(sections[0]!) ? sections.slice(1) : sections) {
+      all.push(section);
+      if (bodyHasTimelineEntries(parseMarkdown(`# Page\n\n${section.lines.join('\n')}`, slug), slug)) withEntries.push(section);
+    }
+  };
+  add(compiled_truth.split('\n'), false);
+  add(timeline.split('\n'), true);
+  return { all, withEntries };
 }
 
-/** The stored page's own text and the Timeline kept apart from it; undefined when no section in the text can be told from the Timeline. */
-function textBesideTimeline(prior: PageSnapshot | null | undefined): [text: string, timeline: string] | undefined {
-  if (!prior || prior.page.deleted_at) return undefined;
-  const { compiled_truth, timeline } = fenceBody(prior.page);
-  return timeline.trim() ? [compiled_truth, timeline] : undefined;
+/**
+ * An entry may go only when the section it stood in comes back: under its heading, with entries or empty, and with as many
+ * sections of that heading as the page had; or with all its lines somewhere else. Otherwise the Timeline was left out.
+ */
+function cameBack(section: Section, all: Section[], sent: Section[]): boolean {
+  const { name } = section, lines = [...section.entries, ...section.words];
+  if (sent.some(each => lines.length > 0 && lines.every(line => each.entries.includes(line) || each.words.includes(line)))) return true;
+  return sameName(sent, name, () => true) >= sameName(all, name, () => true)
+    && sameName(sent, name, each => !hasWordsOnly(each)) >= sameName(all, name, each => !hasWordsOnly(each));
 }
 
 /** What the caller's raw content says about its Timeline section; `prior` is the page it replaces. */
 export function timelineSectionOf(content: string, slug: string, prior?: PageSnapshot | null): TimelineSection {
   const lines = content.slice(frontmatterBodyOffset(content)).split('\n'), sent = outlineOf(lines);
   const marked = sent.markers > 0 && findLineOutsideFencedCode(lines, i => timelineSentinelKind(lines[i]!.trim()) === 'marker') !== -1;
-  const apart = textBesideTimeline(prior);
-  if (!marked && !apart && !sent.sections.length) return 'omitted';
-  if (!marked && apart) {
-    const kept = outlineOf(apart[0].split('\n'));
-    const emptied = SECTION_KINDS.some(kind => sent.sections.filter(section => section.kind === kind && isEmpty(section)).length
-      > kept.sections.filter(section => section.kind === kind && (isEmpty(section) || section.entries.length)).length);
-    if (!emptied && !sent.sections.some(section => isTimelineOf(section, ...apart))) return 'omitted';
-  }
+  const before = sectionsBefore(prior, slug);
+  if (!marked && (!sent.sections.length && !before.withEntries.length || !before.withEntries.every(section => cameBack(section, before.all, sent.sections)))) return 'omitted';
   return bodyHasTimelineEntries(parseMarkdown(content, slug), slug) ? 'present' : 'emptied';
 }
 
@@ -234,7 +234,7 @@ export function timelineIntentNow(intent: Record<string, unknown>, slug: string,
  * the Timeline: when no marker follows it, or when a `---` rule stands right above it (`***` is the same rule).
  */
 export function withDatedSectionsInText(content: string, intent: Record<string, unknown>, prior: PageSnapshot | null): string {
-  if (intent.timeline_section !== 'omitted' || !textBesideTimeline(prior)) return content;
+  if (intent.timeline_section !== 'omitted' || !prior || prior.page.deleted_at) return content;
   const at = frontmatterBodyOffset(content), lines = content.slice(at).split('\n');
   let ruled = false;
   for (let i = findTimelineSplitIndex(lines); i !== -1 && timelineSentinelKind(lines[i]!.trim()) === 'dash'; i = findTimelineSplitIndex(lines)) {
