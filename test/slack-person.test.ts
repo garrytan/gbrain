@@ -711,6 +711,20 @@ describe('when a page cannot be saved', () => {
     }
   });
 
+  test('a reply also sent to the channel, or one left out, doesn\'t hold up its thread\'s page when it goes', async () => {
+    for (const subtype of ['thread_broadcast', 'bot_message']) {
+      const fake = workspace();
+      const extra = say(at(5, 10), 'Extra.', { subtype });
+      const gone = say(at(6, 9), 'This message was deleted.', { subtype: 'tombstone', replies: [extra, say(at(4, 10), 'Normal.')] });
+      fake.channels = [{ id: 'CGENERAL01', name: 'general', messages: [gone] }];
+      const s = shelf();
+      await run(fake, s, { settings: { skip: ['bot_message'] } });
+      gone.replies = [gone.replies![1]!, say(NOW + HOUR, 'Newer.')];
+      await run(fake, s, { now: NOW + 2 * HOUR, settings: { skip: ['bot_message'] } });
+      expect(s.pages.get(page('CGENERAL01', 6))).toContain('Newer.');
+    }
+  });
+
   test('the first day of a channel goes on after a message below a deleted one was deleted too', async () => {
     const fake = workspace();
     const gone = say(at(0, 1), 'This message was deleted.', { subtype: 'tombstone', replies: [say(at(0, 2), 'Notes.')] });

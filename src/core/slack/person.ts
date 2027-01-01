@@ -476,7 +476,7 @@ class PersonRun {
         if (!(m.reply_count ?? 0) || m.subtype === 'thread_broadcast') continue;
         replies.set(m.ts, (await this.api.replies(info.id, m.ts, this.signal)).filter(r => this.settings.start === null || ms(r.ts) >= this.settings.start));
       }
-      times.oldest = firstAt(present([...messages, ...[...replies.values()].flat().filter(r => !skippedMessage(r, this.settings.skip))]));
+      times.oldest = firstAt(present([...messages, ...[...replies.values()].flat().filter(r => r.subtype !== 'thread_broadcast' && !skippedMessage(r, this.settings.skip))]));
       if (saved && (await this.isAged(info.id, saved.first, times.first) || await this.isAged(info.id, saved.oldest, times.oldest))) { times = saved; return; }
       await this.knowPeople([...messages, ...[...replies.values()].flat()].flatMap(m => [m, ...forwardedMessages(m)])
         .flatMap(m => [...(m.user ? [m.user] : []), ...[...(m.text ?? '').matchAll(MENTION_RE)].map(match => match[1]!)]));
