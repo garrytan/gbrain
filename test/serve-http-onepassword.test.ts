@@ -91,6 +91,22 @@ describe('the calls for a screen', () => {
     expect(await rows()).toEqual(['connect_1password onepassword:default', 'sync_1password onepassword:default', 'sync_1password onepassword:default', 'restore openai:default', 'disconnect_1password onepassword:default']);
   });
 
+  test('send: the list, the owner\'s pick, which side counts, and the end of it', async () => {
+    const save = (token: string) => vault.put({ id: 'openai:default', provider: 'openai', kind: 'api_key', client_ref: 'byo', secret: { token }, meta: { account: 'default', connected_at: '2027-01-01T00:00:00.000Z' } });
+    await save(K1); await post('connect', { token: TOKEN }); await post('sync');
+    expect((await post('send')).body).toMatchObject({ status: 'can_send', keys: [{ id: 'openai:default', picked: false }] });
+    expect(fake.items).toEqual([]);
+    for (const body of [{ ids: [] }, { ids: 'openai:default' }, { ids: ['--stop'] }, { ids: ['openai:default', '--json'] }, { ids: ['nothing:here'] }, { ids: ['openai:default'], stop: ['openai:default'] }, { stop: ['openai:default'] }]) expect([body, (await post('send', body)).status]).toEqual([body, 400]);
+    expect((await post('send', { ids: ['openai:default'] })).body).toMatchObject({ status: 'synced', send: { keys: ['openai:default'], can_write: true }, items: [{ state: 'sent' }] });
+    fake.now += 3_600_000; fake.edit(fake.items[0]!, { value: 'fake-key-three-3333333' }); await save(K2);
+    expect((await post('sync')).body.items).toMatchObject([{ state: 'conflict', reason: 'differ' }]);
+    for (const body of [{}, { id: 'openai:default' }, { id: 'openai:default', from: 'both' }, { id: '--from', from: 'gbrain' }]) expect([body, (await post('keep', body)).status]).toEqual([body, 400]);
+    expect((await post('keep', { id: 'openai:default', from: 'gbrain' })).body.items).toMatchObject([{ state: 'sent' }]);
+    expect(fake.items[0]!.fields[0]!.value).toBe(K2);
+    expect((await post('send', { stop: ['openai:default'] })).body).toMatchObject({ status: 'stopped', send: { keys: [] } });
+    expect((await rows()).filter(row => row.endsWith('openai:default'))).toEqual(['send_to_1password openai:default', 'keep_gbrain_key openai:default', 'stop_sending_to_1password openai:default']);
+  });
+
   test('errors say what happened and what helps on a screen', async () => {
     const wrong = async (path: string, body: unknown, status: number, code: string) => {
       const res = await post(path, body);
@@ -117,7 +133,7 @@ describe('the calls for a screen', () => {
 });
 
 describe('who gets in', () => {
-  const PATHS = ['connect', 'test', 'preview', 'sync', 'restore', 'disconnect'];
+  const PATHS = ['connect', 'test', 'preview', 'sync', 'restore', 'send', 'keep', 'disconnect'];
   test('nobody without the owner\'s session, and no change without its CSRF token', async () => {
     await post('connect', { token: TOKEN });
     const before = JSON.stringify(await vault.all());

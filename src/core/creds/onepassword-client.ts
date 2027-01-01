@@ -21,7 +21,14 @@ export interface OnePasswordClient {
   items(vaultId: string): Promise<OnePasswordItem[]>;
   /** The built-in fields of these items, by item id. One that 1Password didn't give is missing from the answer. */
   fields(vaultId: string, itemIds: readonly string[]): Promise<Map<string, { updated_at: string; fields: OnePasswordField[] }>>;
+  /** A new API Credential. */
+  create(vaultId: string, item: { title: string; tags: string[]; key: string }): Promise<Written>;
+  /** Puts `value` into one built-in field and leaves everything else in the item. Null: it isn't the version from `updated_at` any more, and nothing was changed. */
+  change(vaultId: string, item: Pick<OnePasswordItem, 'id' | 'updated_at'>, field: string, value: string): Promise<Written | null>;
+  /** Into 1Password's archive, where the owner can restore it. False: as with `change`. */
+  archive(vaultId: string, item: Pick<OnePasswordItem, 'id' | 'updated_at'>): Promise<boolean>;
 }
+export interface Written { id: string; updated_at: string }
 export type OnePasswordConnect = (token: string) => Promise<OnePasswordClient>;
 
 /** 1Password takes at most this many items in one request. */
@@ -41,6 +48,20 @@ export function onePasswordFailure(error: unknown, token: string): CredentialErr
   return new CredentialError('onepassword_unreachable', said ? ` (${said})` : '');
 }
 
+/** 1Password is there and the token works, but this one write isn't done. */
+export class WriteRefused extends Error {
+  constructor(readonly reason: 'read_only' | 'changed_meanwhile' | 'cannot_edit') { super(reason); }
+}
+export function onePasswordWriteFailure(error: unknown, token: string): CredentialError | WriteRefused {
+  if (error instanceof WriteRefused) return error;
+  const failure = onePasswordFailure(error, token), raw = error instanceof Error ? error.message : String(error);
+  if (failure.code === 'onepassword_rate_limited') return failure;
+  if (/permission|forbidden/i.test(raw)) return new WriteRefused('read_only');
+  if (/item version|race condition|conflict occurred/i.test(raw)) return new WriteRefused('changed_meanwhile');
+  if (/unsupported field|validation error/i.test(raw)) return new WriteRefused('cannot_edit');
+  return failure;
+}
+
 type Library = typeof import('@1password/sdk');
 let library: Library | null = null;
 /** The library reads its WebAssembly from beside its own file, which a compiled gbrain doesn't have, so that one read gets the built-in copy. */
@@ -53,15 +74,19 @@ function load(): Library {
 
 const iso = (at: Date | string): string => new Date(at).toISOString();
 
-export const connectOnePassword: OnePasswordConnect = async token => {
-  /** A call that hangs ends as "can't be reached". The library has no way to stop one. */
-  const call = async <T>(run: () => Promise<T>): Promise<T> => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([run(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('no answer in 30 seconds')), CALL_MS); })]);
-    } catch (error) { throw onePasswordFailure(error, token); } finally { clearTimeout(timer); }
-  };
-  const client = await call(async () => load().createClient({ auth: token, integrationName: 'GBrain', integrationVersion: VERSION }));
+export const connectOnePassword: OnePasswordConnect = async token => overLibrary(await callAs(token)(async () => load().createClient({ auth: token, integrationName: 'GBrain', integrationVersion: VERSION })), token);
+
+/** A call that hangs ends as "can't be reached". The library has no way to stop one. */
+const callAs = (token: string) => async <T>(run: () => Promise<T>, failure: (error: unknown, token: string) => Error = onePasswordFailure): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([run(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('no answer in 30 seconds')), CALL_MS); })]);
+  } catch (error) { throw failure(error, token); } finally { clearTimeout(timer); }
+};
+
+/** The calls, over 1Password's own client. */
+export function overLibrary(client: Pick<Awaited<ReturnType<Library['createClient']>>, 'vaults' | 'items'>, token: string): OnePasswordClient {
+  const call = callAs(token);
   return {
     vaults: () => call(async () => (await client.vaults.list()).map(v => ({ id: v.id, name: v.title, items: v.activeItemCount }))),
     items: vaultId => call(async () => (await client.items.list(vaultId)).filter(i => i.state === 'active').map(i => ({ id: i.id, title: i.title, category: i.category, tags: [...i.tags], updated_at: iso(i.updatedAt) }))),
@@ -75,5 +100,24 @@ export const connectOnePassword: OnePasswordConnect = async token => {
       }
       return got;
     },
+    create: (vaultId, { title, tags, key }) => call(async () => {
+      const { ItemCategory, ItemFieldType } = load();
+      const made = await client.items.create({ vaultId, category: ItemCategory.ApiCredentials, title, tags, fields: [{ id: 'credential', title: 'credential', fieldType: ItemFieldType.Concealed, value: key }] });
+      return { id: made.id, updated_at: iso(made.updatedAt) };
+    }, onePasswordWriteFailure),
+    change: async (vaultId, { id, updated_at }, field, value) => {
+      const now = await call(() => client.items.get(vaultId, id));
+      const at = now.fields.findIndex(f => f.id === field);
+      if (iso(now.updatedAt) !== updated_at) return null;
+      if (at < 0) throw new WriteRefused('cannot_edit');
+      // 1Password refuses it when the item has another version by now.
+      const put = await call(() => client.items.put({ ...now, fields: now.fields.map((f, i) => i === at ? { ...f, value } : f) }), onePasswordWriteFailure);
+      return { id: put.id, updated_at: iso(put.updatedAt) };
+    },
+    archive: async (vaultId, { id, updated_at }) => {
+      if (iso((await call(() => client.items.get(vaultId, id))).updatedAt) !== updated_at) return false;
+      await call(() => client.items.archive(vaultId, id), onePasswordWriteFailure);
+      return true;
+    },
   };
-};
+}

@@ -848,6 +848,28 @@
         "answer(<inline>)"
       ],
       "method": "post",
+      "path": "/admin/api/v1/onepassword/send",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/onepassword/keep",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
       "path": "/admin/api/v1/onepassword/disconnect",
       "when": []
     },

@@ -979,6 +979,26 @@
             "<anonymous>"
           ],
           "method": "post",
+          "path": "/admin/api/v1/onepassword/send"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/onepassword/keep"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
           "path": "/admin/api/v1/onepassword/disconnect"
         },
         {
@@ -2563,6 +2583,26 @@
           ],
           "method": "post",
           "path": "/admin/api/v1/onepassword/restore"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/onepassword/send"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/onepassword/keep"
         },
         {
           "handlers": [

@@ -1021,6 +1021,7 @@ async function runImport(args: string[]): Promise<void> {
     delete e.meta.use_allowed_at;
     delete e.meta.github_sources; // the yes was for the other computer's sources
     delete e.meta.use_first_at;
+    delete e.meta.onepassword; // it can be older than the key in 1Password, so the sync has to compare them
     const matchingClient = resolvedClients.get(e.id);
     if (isGrantVault(vault)) {
       await vault.commitGrant({

@@ -1,5 +1,5 @@
 /**
- * creds/onepassword: keys from one 1Password vault into GBrain's saved keys.
+ * creds/onepassword: keys from one 1Password vault into GBrain's saved keys, and the ones the owner picked also back.
  *
  * An item comes in when it has the tag `gbrain/<service>` (or `gbrain/<service>/<account>`) and is an API credential or a
  * password. 1Password is where such a key is changed; GBrain holds a copy, marked with its item (`meta.onepassword`).
@@ -10,6 +10,9 @@
  *   - A copy is taken out of use only after the whole list was read and its item is gone or has lost its tag. It is then
  *     kept for 30 days. Any failure, and a vault that suddenly looks empty, changes nothing.
  *   - Cards, logins, notes and 1Password's own service account tokens never come in, whatever their tag.
+ *   - Nothing goes to 1Password except the keys the owner picked by name (`sends`). A key that is set here loses its mark,
+ *     and that is how the sync knows that it was changed here. Changed on both sides, or changed here and gone there: both
+ *     stay as they are until the owner says which one counts. A key removed here is archived there.
  *
  * Everything returned, written to the state file or thrown has names only, never a value or the token.
  */
@@ -17,10 +20,10 @@ import { rmSync } from 'node:fs';
 import { ALL_SAVED_KEY_PROVIDERS, isProviderKeyId } from '../ai/saved-provider-keys.ts';
 import { CredentialError, isCredentialError } from './errors.ts';
 import { checkKey, type KeyCheck } from './key-check.ts';
-import { connectOnePassword, onePasswordFailure, type OnePasswordClient, type OnePasswordConnect, type OnePasswordItem } from './onepassword-client.ts';
+import { connectOnePassword, onePasswordFailure, onePasswordWriteFailure, WriteRefused, type OnePasswordClient, type OnePasswordConnect, type OnePasswordItem, type Written } from './onepassword-client.ts';
 import { BLANK, readSyncState, statePath, writeState, type SyncError } from './onepassword-state.ts';
 import { OAUTH_MANAGED_PROVIDERS, PROVIDER_SLUG_RE, redactCredentialText, splitCredentialId, validateSecretValue } from './redact.ts';
-import { credentialId, grantGeneration, type CredentialEntry, type FileVaultBackend, type OnePasswordConnection, type OnePasswordSeen } from './vault.ts';
+import { credentialId, grantGeneration, type CredentialEntry, type FileVaultBackend, type OnePasswordConnection, type OnePasswordGone, type OnePasswordSeen } from './vault.ts';
 
 export const CONNECTION_ID = 'onepassword:default';
 const PROVIDER = 'onepassword';
@@ -32,6 +35,8 @@ const STALE_MS = 3 * HOUR;
 export const KEEP_REMOVED_MS = 30 * DAY;
 /** 1Password's times have whole seconds, and two edits can share one. An item read this soon after its edit is read once more. */
 const SETTLED_MS = 60_000;
+/** No write to 1Password begins later than this in a sync. After two minutes another sync may start, and the two could make the same item. */
+const WRITE_WITHIN_MS = 45_000;
 
 export interface OnePasswordDeps {
   vault: FileVaultBackend;
@@ -41,12 +46,14 @@ export interface OnePasswordDeps {
   env?: Record<string, string | undefined>;
 }
 
-type State = 'new' | 'changed' | 'unchanged' | 'removed' | 'conflict' | 'skipped' | 'waiting';
+type State = 'new' | 'changed' | 'unchanged' | 'removed' | 'conflict' | 'skipped' | 'waiting' | 'sent' | 'archived';
 type Reason =
   | 'tag_without_name' | 'tag_unreadable' | 'tag_typo' | 'tag_reserved' | 'tag_several' | 'wrong_type' | 'service_account_token' | 'value_empty' | 'value_unusable' | 'refused'
-  | 'provider_unreachable' | 'not_given' | 'set_by_hand' | 'two_items' | 'removed_here' | 'item_gone' | 'tag_gone' | 'tag_changed' | 'not_tried' | 'unclear';
+  | 'provider_unreachable' | 'not_given' | 'set_by_hand' | 'two_items' | 'removed_here' | 'item_gone' | 'tag_gone' | 'tag_changed' | 'not_tried' | 'unclear'
+  | 'differ' | 'gone_there' | 'to_compare' | 'not_sent' | 'read_only' | 'cannot_edit' | 'never_sent';
 export interface OnePasswordRow {
-  item_id: string;
+  /** Null: a key from here that has no item yet. */
+  item_id: string | null;
   /** The item's name in 1Password. */
   title: string;
   /** The key's name in GBrain, when the tag gives one. */
@@ -105,6 +112,14 @@ export function claimOf(tags: readonly string[]): Claim | null {
 /** The built-in field a key is in, for the only two types that come in. */
 const VALUE_FIELD: Readonly<Record<string, string>> = { ApiCredentials: 'credential', Password: 'password' };
 const SERVICE_ACCOUNT_TOKEN = /ops_[A-Za-z0-9+/=_-]{20,}/;
+/** An item that can hold a key, going by what the list shows. */
+const holdsKey = (item: OnePasswordItem): boolean => Object.hasOwn(VALUE_FIELD, item.category) && !/^service account auth token/i.test(item.title.trim());
+const asksFor = (item: OnePasswordItem, id: string): boolean => { const claim = claimOf(item.tags); return !!claim && 'id' in claim && claim.id === id; };
+/** The tag that gives this name back. A name that looks like a mistyped service needs its full form. */
+function tagOf(id: string): string {
+  const { provider, account } = splitCredentialId(id), short = `gbrain/${provider}`;
+  return account === 'default' && asksFor({ tags: [short] } as OnePasswordItem, id) ? short : `${short}/${account}`;
+}
 
 // ── What a sync would do ─────────────────────────────────────────────────────
 
@@ -112,11 +127,11 @@ const isCopyOf = (entry: CredentialEntry | undefined, vaultId: string): boolean 
 /** What must not show up in a title: the token and every saved key. */
 const savedSecrets = (entries: Readonly<Record<string, CredentialEntry>>): string[] => Object.values(entries).flatMap(entry => entry.secret.token ? [entry.secret.token] : []);
 
-interface Step { item: OnePasswordItem; id: string | null; do: 'skip' | 'conflict' | 'same' | 'read'; reason?: Reason; written?: string; near?: string }
-interface Plan { steps: Step[]; withdrawn: Array<{ entry: CredentialEntry; title: string | null; because: 'item_gone' | 'tag_gone' | 'tag_changed' }> }
+interface Step { item: OnePasswordItem; id: string | null; do: 'skip' | 'conflict' | 'same' | 'read' | 'ours'; reason?: Reason; written?: string; near?: string }
+interface Plan { steps: Step[]; withdrawn: Array<{ entry: CredentialEntry; title: string | null; because: Exclude<OnePasswordGone, 'replaced'> }> }
 
 /** Compares the whole list with what is saved. It decides everything that can be decided without reading a secret. */
-function planOf(entries: Readonly<Record<string, CredentialEntry>>, { vault_id, items: seen }: OnePasswordConnection, items: readonly OnePasswordItem[]): Plan {
+function planOf(entries: Readonly<Record<string, CredentialEntry>>, { vault_id, items: seen, sends = {} }: OnePasswordConnection, items: readonly OnePasswordItem[]): Plan {
   const claims = new Map(items.map(item => [item.id, claimOf(item.tags)] as const));
   const claimants = new Map<string, string[]>();
   for (const item of items) {
@@ -139,11 +154,16 @@ function planOf(entries: Readonly<Record<string, CredentialEntry>>, { vault_id, 
     if (!Object.hasOwn(VALUE_FIELD, item.category)) return [{ item, id, do: 'skip', reason: 'wrong_type' }];
     if (/^service account auth token/i.test(item.title.trim())) return [{ item, id, do: 'skip', reason: 'service_account_token' }];
     const held = entries[id], rivals = claimants.get(id)!;
+    const picked = Object.hasOwn(sends, id) ? sends[id]! : null;
+    if (held && picked && !isCopyOf(held, vault_id)) { // changed here, or not in 1Password yet: `outgoing` decides, for one item
+      const own = picked.item_id === null || picked.item_id === item.id ? null : claims.get(picked.item_id);
+      return [rivals.length > 1 && picked.item_id !== item.id || (own && ('skip' in own || own.id === id)) ? { item, id, do: 'conflict', reason: 'two_items' } : { item, id, do: 'ours' }];
+    }
     if (held && !isCopyOf(held, vault_id)) return [{ item, id, do: 'conflict', reason: 'set_by_hand' }];
     const holder = held?.meta.onepassword!.item_id;
     if (holder !== item.id && (rivals.length > 1 || (held && !leaving.has(id)))) return [{ item, id, do: 'conflict', reason: 'two_items' }];
     const last = Object.hasOwn(seen, item.id) ? seen[item.id]! : undefined, same = last?.changed === item.updated_at;
-    if (same && !held && last!.id === id) return [{ item, id, do: 'conflict', reason: 'removed_here' }];
+    if (same && !held && last!.id === id) return [picked?.item_id === item.id ? { item, id, do: 'ours' } : { item, id, do: 'conflict', reason: 'removed_here' }];
     const settled = same && !last!.again && Date.parse(last!.read_at) - Date.parse(last!.changed) >= SETTLED_MS;
     if (settled && last!.skip) return [{ item, id, do: 'skip', reason: last!.skip as Reason }];
     return [{ item, id, do: settled && holder === item.id ? 'same' : 'read' }];
@@ -151,15 +171,18 @@ function planOf(entries: Readonly<Record<string, CredentialEntry>>, { vault_id, 
   return { steps, withdrawn };
 }
 
+/** What the item's own "type" field says about the key. Null: it says nothing, so a key that is saved here already stays what it is. */
+type Kind = 'api_key' | 'bearer' | null;
 /** What reading one item gave. */
-type Read = { value: string; kind: 'api_key' | 'bearer'; check: KeyCheck | 'same' } | { skip: Reason; again?: true };
+type Read = { value: string; kind: Kind; check: KeyCheck | 'same' } | { skip: Reason; again?: true };
 
-function valueOf(item: OnePasswordItem, fields: ReadonlyArray<{ id: string; value: string }>, token: string): { value: string; kind: 'api_key' | 'bearer' } | { skip: Reason } {
+function valueOf(item: OnePasswordItem, fields: ReadonlyArray<{ id: string; value: string }>, token: string): { value: string; kind: Kind } | { skip: Reason } {
   if (fields.some(field => SERVICE_ACCOUNT_TOKEN.test(field.value) || field.value.includes(token))) return { skip: 'service_account_token' };
   const value = fields.find(field => field.id === VALUE_FIELD[item.category])?.value.trim() ?? '';
   if (value === '') return { skip: 'value_empty' };
   try { validateSecretValue(value, 'env', 'value'); } catch { return { skip: 'value_unusable' }; } // silent-read-ok: reported as the reason the item is skipped
-  return { value, kind: fields.some(field => field.id === 'type' && /bearer/i.test(field.value)) ? 'bearer' : 'api_key' };
+  const type = fields.find(field => field.id === 'type')?.value.trim();
+  return { value, kind: !type ? null : /bearer/i.test(type) ? 'bearer' : 'api_key' };
 }
 
 // ── What people read ─────────────────────────────────────────────────────────
@@ -188,12 +211,19 @@ function explain(reason: Reason, { id, written, near, kept }: { id: string | nul
     tag_gone: 'The item no longer has a tag for GBrain.',
     tag_changed: 'The item\'s tag now names another key.',
     not_tried: `Taken over, but not tried: GBrain has no way to check a key for ${service}.`,
+    differ: `GBrain and 1Password have different keys for ${id}. Nothing was changed on either side. Say which one counts: gbrain creds 1password keep ${id} --from gbrain, or --from 1password`,
+    gone_there: `${id} was changed in GBrain, and its item in 1Password was deleted or lost its tag. Nothing was changed on either side. To make a new item: gbrain creds 1password keep ${id} --from gbrain. To stop using the key here too: --from 1password`,
+    to_compare: 'GBrain and 1Password both have a key with this name. The sync compares them, and asks you if they differ.',
+    not_sent: 'It didn\'t get to 1Password just now. GBrain tries again at the next sync.',
+    read_only: 'The token may only read the vault. To send keys to 1Password, make a new service account with "Read & write" access to the same vault, and connect again with its token.',
+    cannot_edit: '1Password doesn\'t let GBrain change this item, because of another field in it. Put the key in there yourself, or delete the item and sync again.',
+    never_sent: 'What is saved here now is a 1Password service account token, a sign-in or a key that runs out. Those never go to 1Password.',
     unclear: `Taken over. ${service} neither accepted nor refused it, which can mean that the key is limited to some uses.`,
   } satisfies Record<Reason, string>)[reason];
   return kept ? `${text} Until then GBrain keeps the key it had.` : text;
 }
 
-function rowOf(item: Pick<OnePasswordItem, 'id' | 'title'>, id: string | null, state: State, reason: Reason | null, secrets: readonly string[], more: { written?: string; near?: string; kept?: boolean } = {}): OnePasswordRow {
+function rowOf(item: { id: string | null; title: string }, id: string | null, state: State, reason: Reason | null, secrets: readonly string[], more: { written?: string; near?: string; kept?: boolean } = {}): OnePasswordRow {
   return {
     item_id: item.id, title: clean(item.title, secrets) || '(no name)', id, state, reason, message: reason && explain(reason, { id, kept: false, ...more }),
     did_you_mean: more.near ? `gbrain/${more.near}` : null, used_by_gbrain: id !== null && isProviderKeyId(id),
@@ -201,9 +231,9 @@ function rowOf(item: Pick<OnePasswordItem, 'id' | 'title'>, id: string | null, s
 }
 
 /** "Waiting" solves itself; "skipped" needs the owner. */
-const skippedOr = (reason: Reason): State => reason === 'not_given' || reason === 'provider_unreachable' ? 'waiting' : 'skipped';
-const ORDER: State[] = ['conflict', 'skipped', 'waiting', 'new', 'changed', 'removed', 'unchanged'];
-const sorted = (rows: OnePasswordRow[]): OnePasswordRow[] => rows.sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || a.title.localeCompare(b.title) || a.item_id.localeCompare(b.item_id));
+const skippedOr = (reason: Reason): State => reason === 'not_given' || reason === 'provider_unreachable' || reason === 'not_sent' ? 'waiting' : 'skipped';
+const ORDER: State[] = ['conflict', 'skipped', 'waiting', 'new', 'changed', 'removed', 'sent', 'archived', 'unchanged'];
+const sorted = (rows: OnePasswordRow[]): OnePasswordRow[] => rows.sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || a.title.localeCompare(b.title) || (a.item_id ?? '').localeCompare(b.item_id ?? ''));
 const countsOf = (rows: readonly OnePasswordRow[]): Record<State, number> => Object.fromEntries(ORDER.map(state => [state, rows.filter(row => row.state === state).length])) as Record<State, number>;
 
 // ── Calls ────────────────────────────────────────────────────────────────────
@@ -225,8 +255,11 @@ function requireConnection(entries: Readonly<Record<string, CredentialEntry>>): 
 const open = async (deps: OnePasswordDeps, token: string): Promise<OnePasswordClient> => {
   const connect = deps.connect ?? connectOnePassword;
   const safe = async <T>(run: () => Promise<T>): Promise<T> => { try { return await run(); } catch (error) { throw onePasswordFailure(error, token); } };
+  const write = async <T>(run: () => Promise<T>): Promise<T> => { try { return await run(); } catch (error) { throw onePasswordWriteFailure(error, token); } };
   const client = await safe(() => connect(token));
-  return { vaults: () => safe(() => client.vaults()), items: vault => safe(() => client.items(vault)), fields: (vault, ids) => safe(() => client.fields(vault, ids)) };
+  return {
+    vaults: () => safe(() => client.vaults()), items: vault => safe(() => client.items(vault)), fields: (vault, ids) => safe(() => client.fields(vault, ids)),
+    create: (vault, item) => write(() => client.create(vault, item)), change: (vault, item, field, value) => write(() => client.change(vault, item, field, value)), archive: (vault, item) => write(() => client.archive(vault, item)) };
 };
 
 /** The whole list of the connected vault, or an error. An empty one is an error while there are copies from it. */
@@ -238,6 +271,8 @@ async function look(client: OnePasswordClient, vault: OnePasswordConnection, has
   if (items.length === 0 && hasCopies && !vaultIsEmpty) throw new CredentialError('onepassword_vault_empty');
   return { items, name: found.name };
 }
+/** Whether keys here have items in this vault, so that an empty list can't be right. */
+const hasItems = (entries: Readonly<Record<string, CredentialEntry>>, vault: OnePasswordConnection): boolean => copiesOf(entries, vault.vault_id).length > 0 || Object.values(vault.sends ?? {}).some(sent => sent.item_id !== null);
 const copiesOf = (entries: Readonly<Record<string, CredentialEntry>>, vaultId: string): CredentialEntry[] => Object.values(entries).filter(entry => isCopyOf(entry, vaultId));
 
 export interface VaultName { id: string; name: string }
@@ -267,7 +302,7 @@ export async function connect(deps: OnePasswordDeps, token: string, wanted?: str
     return { set: [entry], result: { vault: chosen, replaced: current !== null } };
   }).then(done => {
     const state = readSyncState(vault.path);
-    writeState(vault.path, { ...state, failures: 0, error: null, next_at: before?.vault.started_at ? iso(now) : null });
+    writeState(vault.path, { ...state, can_write: null, failures: 0, error: null, next_at: before?.vault.started_at ? iso(now) : null });
     return done;
   });
 }
@@ -283,9 +318,9 @@ export async function test(deps: OnePasswordDeps): Promise<{ vault: VaultName; i
 /** What a sync would do. Names only: it asks 1Password for the list and for no secret. */
 export async function preview(deps: OnePasswordDeps): Promise<{ vault: VaultName; items: OnePasswordRow[]; counts: Record<State, number> }> {
   const entries = await deps.vault.all(), { token, vault } = requireConnection(entries);
-  const { items, name } = await look(await open(deps, token), vault, copiesOf(entries, vault.vault_id).length > 0, false), secrets = savedSecrets(entries);
+  const { items, name } = await look(await open(deps, token), vault, hasItems(entries, vault), false), secrets = savedSecrets(entries);
   const plan = planOf(entries, vault, items), holders = new Map(copiesOf(entries, vault.vault_id).map(entry => [entry.meta.onepassword!.item_id, entry.id]));
-  const rows = plan.steps.map(step => {
+  const rows = plan.steps.filter(step => step.do !== 'ours').map(step => {
     const { item, id } = step, last = Object.hasOwn(vault.items, item.id) ? vault.items[item.id]! : undefined;
     const held = holders.has(item.id), again = step.do === 'read' && last?.changed === item.updated_at;
     // Read again only to be sure: nothing in it has changed, as far as the list tells.
@@ -294,16 +329,37 @@ export async function preview(deps: OnePasswordDeps): Promise<{ vault: VaultName
     return rowOf(item, id, state, step.reason ?? null, secrets, { ...step, kept: step.do === 'skip' && held });
   });
   for (const { entry, title, because } of plan.withdrawn) rows.push(rowOf({ id: entry.meta.onepassword!.item_id, title: title ?? entry.id }, entry.id, 'removed', because, secrets));
+  for (const out of outgoing(entries, vault, items)) {
+    const state = ({ create: 'sent', update: 'sent', archive: 'archived', compare: 'waiting', gone: 'conflict', never: 'skipped', end: null } as const)[out.do];
+    if (state) rows.push(rowOf(out.item ?? { id: null, title: titleOf(out.id, entries[out.id]) }, out.id, state, out.do === 'compare' ? 'to_compare' : out.do === 'gone' ? 'gone_there' : out.do === 'never' ? 'never_sent' : null, secrets));
+  }
   return { vault: { id: vault.vault_id, name: clean(name, secrets) }, items: sorted(rows), counts: countsOf(rows) };
 }
 
-/** A copy that is out of use. Its name says where it was, so that one item can leave several. */
-const keptId = (entry: CredentialEntry): string => `${PROVIDER}:removed-${entry.meta.onepassword!.item_id}.${entry.id.replace(':', '.')}`.toLowerCase();
-function keep(entry: CredentialEntry, because: 'item_gone' | 'tag_gone' | 'tag_changed', now: number): CredentialEntry {
+/** A copy that is out of use. Its name says where it was, so that one item can leave several, and one key several that it replaced. */
+const keptId = (entry: CredentialEntry, because: OnePasswordGone, now: number): string => `${PROVIDER}:removed-${entry.meta.onepassword!.item_id}.${entry.id.replace(':', '.')}${because === 'replaced' ? `.${now}` : ''}`.toLowerCase();
+function keep(entry: CredentialEntry, because: OnePasswordGone, now: number): CredentialEntry {
   const { use_allowed_at, use_first_at: _first, ...meta } = entry.meta;
   // What the owner decided about its use comes back with it. The permission itself isn't kept: this copy is in no use.
   const off = isProviderKeyId(entry.id) && !use_allowed_at && !meta.use_declined_at ? { use_declined_at: iso(now) } : {};
-  return { ...entry, id: keptId(entry), provider: PROVIDER, meta: { ...meta, ...off, onepassword_removed: { id: entry.id, removed_at: iso(now), because } } };
+  return { ...entry, id: keptId(entry, because, now), provider: PROVIDER, meta: { ...meta, ...off, onepassword_removed: { id: entry.id, removed_at: iso(now), because } } };
+}
+
+/** The key from an item, as it is saved here. `before`: the key it follows, whose settings stay. */
+function copyOf(item: OnePasswordItem, id: string, read: Extract<Read, { value: string }>, { before: mine, stopped, vaultId, secrets, at }: { before?: CredentialEntry; stopped: boolean; vaultId: string; secrets: readonly string[]; at: string }): CredentialEntry {
+  const { use_first_at, last_verified_at: _verified, ...before } = mine?.meta ?? { connected_at: at };
+  const { provider, account } = splitCredentialId(id);
+  return {
+    id, provider, kind: read.kind ?? mine?.kind ?? 'api_key', client_ref: 'byo', secret: { token: read.value },
+    meta: {
+      account, mutating: false, offline_capable: false, ...before, label: clean(item.title, secrets) || id,
+      ...(!mine && isProviderKeyId(id) ? stopped ? { use_declined_at: at } : { use_allowed_at: at } : {}),
+      // "Use this one first" was said about a key its provider had accepted.
+      ...(use_first_at && read.check === 'accepted' ? { use_first_at } : {}),
+      verification_status: read.check === 'accepted' ? 'verified' : 'unverified', ...(read.check === 'accepted' ? { last_verified_at: at } : {}),
+      onepassword: { vault_id: vaultId, item_id: item.id },
+    },
+  };
 }
 
 /** One save for the whole sync. `reads` has what came from 1Password for the items that had to be read. */
@@ -322,6 +378,7 @@ function applyPlan(entries: Readonly<Record<string, CredentialEntry>>, connected
     const { item, id } = step, held = id ? entries[id] : undefined, mine = held?.meta.onepassword?.item_id === item.id ? held : undefined;
     const last = Object.hasOwn(vault.items, item.id) ? vault.items[item.id] : undefined;
     const row = (state: State, reason: Reason | null, kept = false) => rows.push(rowOf(item, id, state, reason, secrets, { ...step, kept }));
+    if (step.do === 'ours') { if (last) seen[item.id] = last; continue; }
     if (step.do === 'same') { seen[item.id] = last!; row('unchanged', null); continue; }
     // A conflict forgets what was read, except for a key removed here: that one stays out because it is remembered.
     if (step.do === 'conflict') { if (step.reason === 'removed_here') seen[item.id] = last!; row('conflict', step.reason!); continue; }
@@ -335,36 +392,171 @@ function applyPlan(entries: Readonly<Record<string, CredentialEntry>>, connected
     }
     seen[item.id] = { ...mark, id: id! };
     const note = read.check === 'not_tried' || read.check === 'unclear' ? read.check : null;
-    if (mine?.secret.token === read.value && mine.kind === read.kind) { row('unchanged', null); continue; }
-    const { use_first_at, last_verified_at: _verified, ...before } = mine?.meta ?? { connected_at: at };
+    if (mine?.secret.token === read.value && (read.kind ?? mine.kind) === mine.kind) { row('unchanged', null); continue; }
     // What the owner last decided about the key with this name goes for the next one too, also when one item takes over from another in this sync.
     const previous = mine ? undefined : [...Object.values(entries), ...set.values()].filter(e => e.meta.onepassword_removed?.id === id)
       .sort((a, b) => b.meta.onepassword_removed!.removed_at.localeCompare(a.meta.onepassword_removed!.removed_at))[0];
-    const stopped = !!previous?.meta.use_declined_at;
-    const { provider, account } = splitCredentialId(id!);
-    set.set(id!, {
-      id: id!, provider, kind: read.kind, client_ref: 'byo', secret: { token: read.value },
-      meta: {
-        account, mutating: false, offline_capable: false, ...before, label: clean(item.title, secrets) || id!,
-        ...(!mine && isProviderKeyId(id!) ? stopped ? { use_declined_at: at } : { use_allowed_at: at } : {}),
-        // "Use this one first" was said about a key its provider had accepted.
-        ...(use_first_at && read.check === 'accepted' ? { use_first_at } : {}),
-        verification_status: read.check === 'accepted' ? 'verified' : 'unverified', ...(read.check === 'accepted' ? { last_verified_at: at } : {}),
-        onepassword: { vault_id: vault.vault_id, item_id: item.id },
-      },
-    });
+    set.set(id!, copyOf(item, id!, read, { before: mine, stopped: !!previous?.meta.use_declined_at, vaultId: vault.vault_id, secrets, at }));
     row(mine ? 'changed' : 'new', note);
   }
   for (const entry of Object.values(entries)) {
     const gone = entry.meta.onepassword_removed;
-    if (gone && (now - Date.parse(gone.removed_at) > KEEP_REMOVED_MS || (set.has(gone.id) && set.get(gone.id)!.meta.onepassword!.item_id === entry.meta.onepassword?.item_id))) remove.add(entry.id);
+    if (gone && (now - Date.parse(gone.removed_at) > KEEP_REMOVED_MS || (gone.because !== 'replaced' && set.has(gone.id) && set.get(gone.id)!.meta.onepassword!.item_id === entry.meta.onepassword?.item_id))) remove.add(entry.id);
   }
-  const next: OnePasswordConnection = { vault_id: vault.vault_id, vault_name: clean(vaultName, secrets), started_at: vault.started_at ?? at, items: seen };
+  // A pick goes with its key: to the item that gives it now, or away when the owner withdrew it in 1Password.
+  const sends = Object.fromEntries(Object.entries(vault.sends ?? {}).flatMap(([id, sent]) => {
+    const now = set.get(id) ?? (remove.has(id) ? undefined : entries[id]);
+    return isCopyOf(now, vault.vault_id) ? [[id, { item_id: now!.meta.onepassword!.item_id }]] : remove.has(id) ? [] : [[id, sent]];
+  }));
+  const next: OnePasswordConnection = { vault_id: vault.vault_id, vault_name: clean(vaultName, secrets), started_at: vault.started_at ?? at, items: seen, ...(Object.keys(sends).length > 0 ? { sends } : {}) };
   if (JSON.stringify(next) !== JSON.stringify(vault)) set.set(CONNECTION_ID, { ...connected.entry, meta: { ...connected.entry.meta, onepassword_vault: next } });
   return { set: [...set.values()], remove: [...remove].filter(id => !set.has(id)), result: sorted(rows) };
 }
 
+// ── To 1Password ─────────────────────────────────────────────────────────────
+
+/** Whether a saved key may ever go to 1Password. */
+const sendable = (entry: CredentialEntry): boolean => (entry.kind === 'api_key' || entry.kind === 'bearer') && !!entry.secret.token && !entry.secret.expiry && !entry.meta.service_login
+  && !reserved(entry.provider) && PROVIDER_SLUG_RE.test(entry.provider) && ACCOUNT.test(splitCredentialId(entry.id).account) && !SERVICE_ACCOUNT_TOKEN.test(entry.secret.token);
+const titleOf = (id: string, entry: CredentialEntry | undefined): string => {
+  const { provider, account } = splitCredentialId(id);
+  return entry?.meta.label ?? (account === 'default' ? nameOf(provider) : `${nameOf(provider)} (${account})`);
+};
+
+interface Out { id: string; do: 'create' | 'update' | 'compare' | 'archive' | 'gone' | 'never' | 'end'; item: OnePasswordItem | null }
+/** What the picked keys need in 1Password, after `planOf` has settled everything that changed only there. */
+function outgoing(entries: Readonly<Record<string, CredentialEntry>>, { vault_id, items: seen, sends = {} }: OnePasswordConnection, items: readonly OnePasswordItem[]): Out[] {
+  return Object.entries(sends).flatMap(([id, { item_id }]): Out[] => {
+    const entry = Object.hasOwn(entries, id) ? entries[id]! : undefined;
+    if (isCopyOf(entry, vault_id)) return [];
+    const item = items.find(i => i.id === item_id) ?? null, claim = item && claimOf(item.tags), last = item && Object.hasOwn(seen, item.id) ? seen[item.id]! : undefined;
+    const asBefore = !!item && last?.id === id && last.changed === item.updated_at, stands = !!item && asksFor(item, id) && holdsKey(item);
+    if (!entry) return stands ? asBefore ? [{ id, do: 'archive', item }] : [] : [{ id, do: 'end', item }];
+    if (!sendable(entry)) return [{ id, do: 'never', item }];
+    if (stands) return [{ id, do: asBefore ? 'update' : 'compare', item }];
+    if (claim && ('skip' in claim || claim.id === id)) return []; // its own row says what is wrong with the item
+    const others = items.filter(i => asksFor(i, id) && Object.hasOwn(VALUE_FIELD, i.category));
+    if (others.length > 0) return others.length === 1 && holdsKey(others[0]!) ? [{ id, do: 'compare', item: others[0]! }] : [];
+    return [{ id, do: item_id === null ? 'create' : 'gone', item }];
+  });
+}
+
+export interface KeepChoice { id: string; from: 'gbrain' | '1password' }
+
+/** Brings the picked keys to 1Password, one by one. Each is saved as done before the next, and one that can't go doesn't stop the import, which is done already. */
+async function sendPicked(deps: OnePasswordDeps, client: OnePasswordClient, { token, vault: { vault_id } }: Connected, items: readonly OnePasswordItem[], started: number, choice: KeepChoice | undefined): Promise<{ rows: OnePasswordRow[]; can_write: boolean | null }> {
+  const { vault } = deps, clock = deps.now ?? Date.now, check = deps.check ?? checkKey, rows: OnePasswordRow[] = [];
+  const entries = await vault.all(), connection = requireConnection(entries).vault, plan = outgoing(entries, connection, items), secrets = savedSecrets(entries);
+  const compare = plan.filter(out => out.do === 'compare').map(out => out.item!.id);
+  const got = compare.length > 0 ? await client.fields(vault_id, compare) : new Map<string, never>();
+  let canWrite: boolean | null = null, stop: 'read_only' | 'not_sent' | null = null, failed = 0;
+
+  /** Saves what is known now about one key and its item. */
+  const save = (id: string, item: Written | null, change: (entry: CredentialEntry | undefined) => { set?: CredentialEntry[]; remove?: string[] }): Promise<void> => vault.changeEntries(current => {
+    const still = requireConnection(current);
+    if (still.token !== token || still.vault.vault_id !== vault_id) throw new CredentialError('vault_generation_changed', ' for 1Password, which was connected again meanwhile');
+    const { [id]: _was, ...sends } = still.vault.sends ?? {}, seen = { ...still.vault.items };
+    for (const [key, value] of Object.entries(seen)) if (value.id === id) delete seen[key];
+    if (item) { sends[id] = { item_id: item.id }; seen[item.id] = { changed: item.updated_at, read_at: iso(clock()), id }; }
+    const { set = [], remove = [] } = change(current[id]);
+    return { set: [...set, { ...still.entry, meta: { ...still.entry.meta, onepassword_vault: { ...still.vault, items: seen, sends } } }], remove, result: undefined };
+  });
+  /** Both sides have `key` now. If it was changed here meanwhile, it keeps no mark, and the next sync sends it again. */
+  const linked = (id: string, item: Written, key: string) => save(id, item, entry => entry?.secret.token === key ? { set: [{ ...entry, meta: { ...entry.meta, onepassword: { vault_id, item_id: item.id } } }] } : {});
+
+  for (const { id, do: what, item } of plan) {
+    const entry = (await vault.all())[id], chosen = choice?.id === id ? choice.from : null;
+    const row = (state: State, reason: Reason | null = null, as: { id: string | null; title: string } | null = item) => rows.push(rowOf(as ?? { id: null, title: titleOf(id, entry) }, id, state, reason, secrets));
+    if (what === 'end') { await save(id, null, () => ({})); continue; }
+    if (!!entry !== (what !== 'archive') || isCopyOf(entry, vault_id)) continue; // changed this moment: the next sync looks again
+    if (what === 'never' || (entry && !sendable(entry))) { row('skipped', 'never_sent'); continue; }
+    try {
+      const key = entry?.secret.token ?? '';
+      let write: () => Promise<boolean> = async () => false;
+      const create = async () => { const made = await client.create(vault_id, { title: clean(titleOf(id, entry), secrets), tags: [tagOf(id)], key }); await linked(id, made, key); row('sent', null, { id: made.id, title: titleOf(id, entry) }); return true; };
+      const update = async () => { const put = await client.change(vault_id, item!, VALUE_FIELD[item!.category]!, key); if (put) { await linked(id, put, key); row('sent'); } return !!put; };
+      if (what === 'create') write = create;
+      else if (what === 'update') write = update;
+      else if (what === 'archive') write = async () => { const done = await client.archive(vault_id, item!); if (done) { await save(id, null, () => ({})); row('archived'); } return done; };
+      else if (what === 'gone') {
+        if (chosen === null) { row('conflict', 'gone_there'); continue; }
+        if (chosen === '1password') {
+          await save(id, null, now => now ? { set: [keep({ ...now, meta: { ...now.meta, onepassword: { vault_id, item_id: connection.sends![id]!.item_id! } } }, 'item_gone', clock())], remove: [id] } : {});
+          row('removed', 'item_gone');
+          continue;
+        }
+        write = create;
+      } else {
+        const answer = got.get(item!.id), read = answer && valueOf(item!, answer.fields, token);
+        if (!read) { row('waiting', 'not_given'); continue; }
+        if ('skip' in read) { row('skipped', read.skip); continue; }
+        secrets.push(read.value); // a title can have it in it
+        if (read.value === key) { await linked(id, { id: item!.id, updated_at: answer!.updated_at }, key); row('unchanged'); continue; }
+        if (chosen === null) { row('conflict', 'differ'); continue; }
+        if (chosen === '1password') {
+          const tried = await check(splitCredentialId(id).provider, read.value);
+          if (tried === 'refused' || tried === 'unreachable') { row(skippedOr(tried === 'refused' ? 'refused' : 'provider_unreachable'), tried === 'refused' ? 'refused' : 'provider_unreachable'); continue; }
+          const mark = { vault_id, item_id: item!.id };
+          await save(id, { id: item!.id, updated_at: answer!.updated_at }, now => now?.secret.token !== key ? {} : { set: [
+            keep({ ...now, meta: { ...now.meta, onepassword: mark } }, 'replaced', clock()), copyOf(item!, id, { ...read, check: tried }, { before: now, stopped: false, vaultId: vault_id, secrets, at: iso(clock()) }),
+          ] });
+          row('changed', tried === 'not_tried' || tried === 'unclear' ? tried : null);
+          continue;
+        }
+        write = update;
+      }
+      if (!stop && clock() - started > WRITE_WITHIN_MS) stop = 'not_sent';
+      if (stop) { row(skippedOr(stop), stop); continue; }
+      if (await write()) canWrite = true; else row('waiting', 'not_sent');
+    } catch (error) {
+      if (error instanceof WriteRefused) {
+        if (error.reason === 'read_only') { canWrite = false; stop = 'read_only'; }
+        row(error.reason === 'changed_meanwhile' ? 'waiting' : 'skipped', error.reason === 'changed_meanwhile' ? 'not_sent' : error.reason);
+      } else if (isCredentialError(error) && (error.code === 'onepassword_rate_limited' || error.code === 'onepassword_unreachable')) {
+        if (error.code === 'onepassword_rate_limited' || ++failed > 1) stop = 'not_sent';
+        row('waiting', 'not_sent');
+      } else throw error;
+    }
+  }
+  return { rows, can_write: canWrite };
+}
+
+export interface SendableKey {
+  id: string; title: string;
+  /** The owner picked it: a change or removal here goes to 1Password. */
+  picked: boolean;
+  /** An item in the vault has its tag already. Picking it makes no second one. */
+  in_1password: boolean;
+}
+/** The saved keys that could go to 1Password. Names only, and nothing is changed. */
+export async function sendList(deps: OnePasswordDeps): Promise<{ vault: VaultName; keys: SendableKey[]; can_write: boolean | null }> {
+  const entries = await deps.vault.all(), { token, vault } = requireConnection(entries), secrets = savedSecrets(entries);
+  const { items, name } = await look(await open(deps, token), vault, hasItems(entries, vault), false);
+  return {
+    vault: { id: vault.vault_id, name: clean(name, secrets) }, can_write: readSyncState(deps.vault.path).can_write ?? null,
+    keys: Object.values(entries).filter(sendable).map(entry => ({ id: entry.id, title: clean(titleOf(entry.id, entry), secrets), picked: Object.hasOwn(vault.sends ?? {}, entry.id), in_1password: items.some(item => asksFor(item, entry.id)) })).sort((a, b) => a.id.localeCompare(b.id)),
+  };
+}
+
+/** The owner's yes, for these names only, or the end of it. It sends nothing yet, and taking it back changes nothing on either side. */
+export async function pick(deps: OnePasswordDeps, ids: readonly string[], yes: boolean): Promise<string[]> {
+  const asked = [...new Set(ids.map(id => id.trim().toLowerCase()))];
+  return await deps.vault.changeEntries(entries => {
+    const { entry, vault } = requireConnection(entries), sends = { ...vault.sends };
+    if (yes && !vault.started_at) throw new CredentialError('creds_input_invalid', ' (do the first sync before you pick keys to send: gbrain creds 1password sync)');
+    for (const id of asked) {
+      const key = Object.hasOwn(entries, id) ? entries[id]! : undefined;
+      if (yes ? !key || !sendable(key) : !Object.hasOwn(sends, id)) throw new CredentialError('creds_input_invalid', ' (one of these names isn\'t in the list of keys that can be picked; gbrain creds 1password send shows it)');
+      if (!yes) delete sends[id];
+      else sends[id] ??= { item_id: isCopyOf(key, vault.vault_id) ? key!.meta.onepassword!.item_id : null };
+    }
+    return { set: [{ ...entry, meta: { ...entry.meta, onepassword_vault: { ...vault, sends } } }], result: asked };
+  });
+}
+
 export interface SyncOptions {
+  /** For one key that is different on the two sides: the side that counts. */
+  keep?: KeepChoice;
   /** The owner says that the vault really is empty. */
   vaultIsEmpty?: boolean;
   /** From the timer: does nothing unless a sync is due. */
@@ -375,6 +567,7 @@ export interface SyncOptions {
 export async function sync(deps: OnePasswordDeps, options: SyncOptions = {}): Promise<OnePasswordRow[] | null> {
   const { vault } = deps, clock = deps.now ?? Date.now, check = deps.check ?? checkKey;
   const release = await vault.leaseRefresh(CONNECTION_ID, 0).catch(error => { throw isCredentialError(error) && error.code === 'refresh_lease_busy' ? new CredentialError('onepassword_busy') : error; });
+  const started = clock();
   let goesOn = false;
   try {
     const state = readSyncState(vault.path);
@@ -383,8 +576,9 @@ export async function sync(deps: OnePasswordDeps, options: SyncOptions = {}): Pr
     try {
       const entries = await vault.all(), connected = requireConnection(entries), { token } = connected, { vault_id } = connected.vault;
       goesOn ||= !!connected.vault.started_at;
+      if (options.keep && !Object.hasOwn(connected.vault.sends ?? {}, options.keep.id)) throw new CredentialError('creds_input_invalid', ' (this key isn\'t one of those that go to 1Password)');
       const client = await open(deps, token);
-      const { items, name } = await look(client, connected.vault, copiesOf(entries, vault_id).length > 0, options.vaultIsEmpty === true);
+      const { items, name } = await look(client, connected.vault, hasItems(entries, connected.vault), options.vaultIsEmpty === true);
       const wanted = planOf(entries, connected.vault, items).steps.filter(step => step.do === 'read');
       const got = wanted.length > 0 ? await client.fields(vault_id, wanted.map(step => step.item.id)) : new Map<string, never>();
       const reads = new Map<string, Read>();
@@ -399,12 +593,13 @@ export async function sync(deps: OnePasswordDeps, options: SyncOptions = {}): Pr
         reads.set(item.id, tried === 'refused' ? { skip: 'refused', again: true } : tried === 'unreachable' ? { skip: 'provider_unreachable', again: true } : { ...value, check: tried });
       }));
       const now = clock();
-      const rows = await vault.changeEntries(current => {
+      const cameIn = await vault.changeEntries(current => {
         const still = requireConnection(current);
         if (grantGeneration(still.entry) !== grantGeneration(connected.entry)) throw new CredentialError('vault_generation_changed', ' for 1Password, which was connected again meanwhile');
         return applyPlan(current, still, items, reads, name, now);
       });
-      writeState(vault.path, { version: 1, last_attempt_at: iso(now), last_success_at: iso(now), next_at: iso(now + SYNC_EVERY_MS), failures: 0, error: null, rows });
+      const sent = await sendPicked(deps, client, connected, items, started, options.keep), rows = sorted([...cameIn, ...sent.rows]);
+      writeState(vault.path, { version: 1, last_attempt_at: iso(now), last_success_at: iso(now), next_at: iso(now + SYNC_EVERY_MS), failures: 0, error: null, rows, can_write: sent.can_write ?? state.can_write });
       return rows;
     } catch (caught) {
       const error = isCredentialError(caught) ? caught : new CredentialError('creds_internal');
@@ -463,6 +658,8 @@ export interface OnePasswordStatus {
   stale: string | null;
   items: OnePasswordRow[]; counts: Record<State, number>;
   withdrawn: Withdrawn[];
+  /** The direction to 1Password. `can_write`: null until it was tried once with this token. */
+  send: { keys: string[]; can_write: boolean | null; message: string | null };
   removed_copies: Array<{ id: string; removed_at: string; restorable_until: string }>;
 }
 
@@ -477,7 +674,7 @@ async function withdrawnFrom(entries: Readonly<Record<string, CredentialEntry>>,
   const latest = new Map<string, CredentialEntry>();
   for (const entry of Object.values(entries)) {
     const gone = entry.meta.onepassword_removed;
-    if (gone && !entries[gone.id] && !(latest.get(gone.id)?.meta.onepassword_removed!.removed_at! > gone.removed_at)) latest.set(gone.id, entry);
+    if (gone && gone.because !== 'replaced' && !entries[gone.id] && !(latest.get(gone.id)?.meta.onepassword_removed!.removed_at! > gone.removed_at)) latest.set(gone.id, entry);
   }
   return await Promise.all([...latest].sort(([a], [b]) => a.localeCompare(b)).map(async ([id, entry]): Promise<Withdrawn> => {
     const { removed_at, because } = entry.meta.onepassword_removed!, { provider } = splitCredentialId(id), service = nameOf(provider);
@@ -489,7 +686,7 @@ async function withdrawnFrom(entries: Readonly<Record<string, CredentialEntry>>,
       : provider === 'exa' ? ['Search the web for duplicate people'] : provider === 'github' ? ['Read GitHub sources that were allowed to use this key']
         : provider === 'voyage' ? Object.values(PAID_JOB_LABELS.search_index) : [`Everything that is set up to use ${service}`] : [];
     const restore = `gbrain creds 1password restore ${id}`;
-    const what = `${id} isn't used since ${removed_at}, because ${{ item_gone: 'its item is gone from 1Password', tag_gone: 'its tag was removed in 1Password', tag_changed: 'its tag in 1Password names another key now' }[because]}.`;
+    const what = `${id} isn't used since ${removed_at}, because ${{ item_gone: 'its item is gone from 1Password', tag_gone: 'its tag was removed in 1Password', tag_changed: 'its tag in 1Password names another key now', replaced: 'another key took its place' }[because]}.`;
     return {
       id, title: entry.meta.label ?? null, since: removed_at, because, restorable_until: iso(Date.parse(removed_at) + KEEP_REMOVED_MS), restore, in_use_instead: instead, stands_still: jobs,
       message: `${what} ${instead ? `GBrain calls ${service} with ${instead} instead.` : report ? `No other ${service} key is set, so this stands still: ${jobs.join('; ')}.` : 'GBrain itself doesn\'t use it, but programs that read it here no longer find it.'} To bring it back, tag it in 1Password again or run ${restore}. To leave it out and end this message: gbrain creds remove ${entry.id}`,
@@ -511,6 +708,7 @@ export async function status(deps: OnePasswordDeps): Promise<OnePasswordStatus> 
       : `No sync has run since ${since}. It runs while GBrain runs: start gbrain serve or gbrain autopilot, or run gbrain creds 1password sync yourself.`,
     items: state.rows, counts: countsOf(state.rows),
     withdrawn: await withdrawnFrom(entries, deps),
+    send: { keys: Object.keys(found?.vault.sends ?? {}).sort(), can_write: state.can_write ?? null, message: state.can_write === false ? explain('read_only', { id: null, kept: false }) : null },
     removed_copies: Object.values(entries).flatMap(entry => entry.meta.onepassword_removed ? [{ id: entry.meta.onepassword_removed.id, removed_at: entry.meta.onepassword_removed.removed_at, restorable_until: iso(Date.parse(entry.meta.onepassword_removed.removed_at) + KEEP_REMOVED_MS) }] : []).sort((a, b) => a.id.localeCompare(b.id)),
   };
 }

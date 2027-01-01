@@ -4603,6 +4603,7 @@ maintain --no-instructions
 retrieval-upgrade --room
 setup --query
 auth --grant-types
+creds --stop
 repos --path-format
 init --entity
 doctor --self-transfer
@@ -8691,6 +8692,7 @@ propose --brain
 bootstrap --scan-timeout
 repos --audit
 bench --limit
+creds --from
 init --conflicts
 policy --amount
 setup --by

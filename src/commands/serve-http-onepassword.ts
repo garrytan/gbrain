@@ -63,8 +63,10 @@ const ON_SCREEN: Readonly<Record<string, string>> = {
   onepassword_rate_limited: 'Nothing to do: GBrain tries again by itself, later each time.',
   onepassword_busy: 'Try again in a minute.',
   onepassword_cannot_restore: 'If another key has the name now, remove that one first.',
-  creds_input_invalid: 'Paste the whole token, without anything around it.',
+  creds_input_invalid: 'Check what was entered. A token has to be pasted whole, without anything around it.',
 };
+/** Never begins with a dash, so that it can't be read as a flag. */
+const SAVED_KEY = /^[a-z][a-z0-9_-]{0,47}:[a-zA-Z0-9._@+-]{1,128}$/;
 const helps = (code: string, otherwise: unknown): unknown => ON_SCREEN[code] ?? otherwise;
 
 export function mountOnePassword(app: Express, deps: OnePasswordRoutesDeps): void {
@@ -107,6 +109,19 @@ export function mountOnePassword(app: Express, deps: OnePasswordRoutesDeps): voi
     if (typeof id !== 'string' || id.trim() === '') throw invalid('the request has no id');
     const back = await restore(local, id);
     return logged(req, 'restore', back.id, { status: 'restored', ...back });
+  }));
+  // Without ids it lists what can go, by name. With ids it is the owner's yes for exactly those.
+  app.post('/admin/api/v1/onepassword/send', requireAdmin, connectionsLimit, guardMutation, answer(async (req, { ids, stop }) => {
+    if (ids === undefined && stop === undefined) return run(['send'], null);
+    const names = ids ?? stop;
+    if ((ids !== undefined && stop !== undefined) || !Array.isArray(names) || names.length === 0 || !names.every(name => typeof name === 'string' && SAVED_KEY.test(name))) throw invalid('ids, or stop, is a list with the names of saved keys');
+    const said = await run(['send', ...(stop === undefined ? [] : ['--stop']), ...names as string[]], null);
+    for (const name of names as string[]) await logged(req, stop === undefined ? 'send_to_1password' : 'stop_sending_to_1password', name, said);
+    return said;
+  }));
+  app.post('/admin/api/v1/onepassword/keep', requireAdmin, connectionsLimit, guardMutation, answer(async (req, { id, from }) => {
+    if (typeof id !== 'string' || !SAVED_KEY.test(id) || (from !== 'gbrain' && from !== '1password')) throw invalid('the request needs the id of a saved key, and from: gbrain or 1password');
+    return logged(req, from === 'gbrain' ? 'keep_gbrain_key' : 'keep_1password_key', id, await run(['keep', id, '--from', from], null));
   }));
   app.post('/admin/api/v1/onepassword/disconnect', requireAdmin, connectionsLimit, guardMutation, answer(async req => logged(req, 'disconnect_1password', CONNECTION_ID, { status: 'disconnected', ...await disconnect(local) })));
 }

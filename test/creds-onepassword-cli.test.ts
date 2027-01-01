@@ -70,6 +70,37 @@ describe('gbrain creds 1password', () => {
     expect(JSON.stringify(await vault.all())).not.toContain(TOKEN);
   });
 
+  test('a saved key to 1Password: the list, the owner\'s pick, a conflict and the end of it', async () => {
+    await vault.put({ id: 'openai:default', provider: 'openai', kind: 'api_key', client_ref: 'byo', secret: { token: K1 }, meta: { account: 'default', connected_at: '2027-01-01T00:00:00.000Z' } });
+    await connect();
+    expect((await run(['send', 'openai:default', '--json'])).json).toMatchObject({ ok: false, error: { code: 'creds_input_invalid' } }); // no sync yet
+    await run(['sync']);
+    expect((await run(['send', '--json'])).json).toMatchObject({ ok: true, status: 'can_send', can_write: null, keys: [{ id: 'openai:default', title: 'OpenAI', picked: false, in_1password: false }] });
+    expect((await run(['send'])).out).toContain('Nothing goes until you pick it');
+    expect(fake.items).toEqual([]);
+    const sent = await run(['send', 'openai:default', '--json']);
+    expect(sent.json).toMatchObject({ ok: true, status: 'synced', send: { keys: ['openai:default'], can_write: true }, items: [{ id: 'openai:default', state: 'sent' }] });
+    expect(fake.items[0]!.fields[0]!.value).toBe(K1);
+    expect((await run(['status'])).out).toContain('These keys also go to 1Password: openai:default.');
+
+    fake.now += 3_600_000; fake.edit(fake.items[0]!, { value: 'fake-key-three-3333333' });
+    await vault.put({ id: 'openai:default', provider: 'openai', kind: 'api_key', client_ref: 'byo', secret: { token: K2 }, meta: { account: 'default', connected_at: '2027-01-01T00:00:00.000Z' } });
+    expect((await run(['sync'])).out).toContain('gbrain creds 1password keep openai:default --from gbrain');
+    for (const args of [['keep', 'openai:default'], ['keep', 'openai:default', '--from', 'here'], ['keep', '--from', 'gbrain'], ['send', '--stop'], ['send', TOKEN]]) expect((await run([...args, '--json'])).json).toMatchObject({ ok: false, error: { code: 'creds_input_invalid' } });
+    expect((await run(['keep', 'openai:default', '--from', 'gbrain', '--json'])).json).toMatchObject({ status: 'synced', items: [{ state: 'sent' }] });
+    expect(fake.items[0]!.fields[0]!.value).toBe(K2);
+    expect((await run(['send', '--stop', 'openai:default', '--json'])).json).toMatchObject({ status: 'stopped', stopped: ['openai:default'], send: { keys: [] } });
+  });
+
+  test('a key from an exported bundle has no mark of an item: it can be older than the one in 1Password', async () => {
+    fake.add('OpenAI key', 'gbrain/openai', K1); await connect(); await run(['sync']);
+    const bundle = join(home, 'bundle.json');
+    const creds = (...args: string[]) => withEnv({ GBRAIN_HOME: home, HOME: home, CREDS_PASS: 'a long made-up passphrase' }, () => executeCreds(args, { vault, env: {}, stdinIsTTY: true, now: () => new Date(fake.now), logDir: join(home, 'logs'), stdout: part => { said += part; }, stderr: part => { said += part; } }));
+    expect(await creds('export', '--out', bundle, '--passphrase-env', 'CREDS_PASS')).toBe(0);
+    expect(await creds('import', bundle, '--passphrase-env', 'CREDS_PASS')).toBe(0);
+    expect((await vault.get('openai:default'))!.meta.onepassword).toBeUndefined();
+  });
+
   test('the same in words, with what to do next', async () => {
     fake.add('OpenAI key', 'gbrain/opnai', K1);
     expect((await run(['status'])).out).toContain('gbrain creds 1password connect --stdin');

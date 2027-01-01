@@ -5,7 +5,7 @@
  * so `--json` is their contract. No answer has a value or the token in it.
  */
 import { CredentialError } from '../core/creds/errors.ts';
-import { encryptionOf, status, connect, disconnect, preview, restore, sync, test, VaultChoiceError, type OnePasswordDeps, type OnePasswordRow, type OnePasswordStatus } from '../core/creds/onepassword.ts';
+import { encryptionOf, status, connect, disconnect, pick, preview, restore, sendList, sync, test, VaultChoiceError, type OnePasswordDeps, type OnePasswordRow, type OnePasswordStatus, type SendableKey } from '../core/creds/onepassword.ts';
 import { ENV_VAR_NAME_RE, validateSecretValue } from '../core/creds/redact.ts';
 import { FileVaultBackend, type CredentialVault } from '../core/creds/vault.ts';
 import type { StdinPayload } from '../core/stdin-read.ts';
@@ -21,7 +21,7 @@ export interface OnePasswordCliRuntime {
   onepassword?: Pick<OnePasswordDeps, 'connect' | 'check'>;
 }
 
-export const ONEPASSWORD_HELP = `gbrain creds 1password: bring API keys in from one 1Password vault, and keep them up to date
+export const ONEPASSWORD_HELP = `gbrain creds 1password: bring API keys in from one 1Password vault, keep them up to date, and send there the ones you pick
 
   connect     (--stdin | --from-env <VAR>) [--vault <name or ID>] [--json]
                           save the token of a 1Password service account. No key comes in yet
@@ -32,20 +32,27 @@ export const ONEPASSWORD_HELP = `gbrain creds 1password: bring API keys in from 
   test        [--json]    whether the saved token still opens the vault
   restore     <id> [--json]
                           bring back a key whose item was deleted or lost its tag (kept for 30 days)
+  send        [--json]    the saved keys that could also go to 1Password, by name. Nothing is sent
+  send        <id>... [--json]
+                          send these keys, and from then on each change or removal of them. Only the owner picks them
+  send        --stop <id>... [--json]
+                          stop that. The key stays on both sides
+  keep        <id> --from <gbrain|1password> [--json]
+                          for a key that is different on the two sides: the one that counts
   disconnect  [--json]    forget the token and stop. Every key stays, here and in 1Password
 
 Which items come in: an API Credential or a Password with the tag gbrain/<service>, such as gbrain/openai,
 gbrain/anthropic, gbrain/gemini, gbrain/voyage, gbrain/exa or gbrain/github. gbrain/openai/work is a second key.
-Cards, logins and 1Password's own tokens never come in. GBrain only reads the vault, and changes only the keys that
-came from it. Guide: docs/guides/onepassword-sync.md
+Cards, logins and 1Password's own tokens never go either way. GBrain changes only the keys that came from the vault, and
+writes to it only the keys picked with "send". Guide: docs/guides/onepassword-sync.md
 
   Example: pbpaste | gbrain creds 1password connect --stdin`;
 
-const VERBS: Readonly<Record<string, { booleans?: readonly string[]; valued?: readonly string[]; names?: 1 }>> = {
+const VERBS: Readonly<Record<string, { booleans?: readonly string[]; valued?: readonly string[]; names?: 1 | 'some' }>> = {
   connect: { booleans: ['--stdin'], valued: ['--from-env', '--vault'] },
   test: {}, preview: {}, status: {}, disconnect: {},
   sync: { booleans: ['--vault-is-empty', '--scheduled'] },
-  restore: { names: 1 },
+  restore: { names: 1 }, keep: { names: 1, valued: ['--from'] }, send: { names: 'some', booleans: ['--stop'] },
 };
 
 function read(verb: string, args: readonly string[]): { flags: Map<string, string>; names: string[] } {
@@ -62,12 +69,13 @@ function read(verb: string, args: readonly string[]): { flags: Map<string, strin
     else refuse(`unknown flag ${flag}`);
   }
   // Never says which word it was: it can be a token.
-  if (names.length !== (spec.names ?? 0) && !flags.has('--help') && !flags.has('-h')) refuse(spec.names ? 'the name of one key is needed' : 'unexpected word; the token is never taken from the command line');
+  if (spec.names !== 'some' && names.length !== (spec.names ?? 0) && !flags.has('--help') && !flags.has('-h')) refuse(spec.names ? 'the name of one key is needed' : 'unexpected word; the token is never taken from the command line');
   return { flags, names };
 }
 
 const line = (row: OnePasswordRow): string => `  ${row.state.padEnd(9)}  ${(row.id ?? '-').padEnd(20)}  "${row.title}"${row.message ? `\n             ${row.message}` : ''}\n`;
 const list = (rows: readonly OnePasswordRow[], none: string): string => rows.length === 0 ? `  ${none}\n` : rows.map(line).join('');
+const sendLine = (key: SendableKey): string => `  ${key.picked ? 'picked' : '-     '}  ${key.id.padEnd(20)}  "${key.title}"${key.in_1password ? ' (an item in the vault has its tag)' : ''}\n`;
 const NO_TAGS = 'No item has a tag for GBrain yet. Add the tag gbrain/openai (or another service) to one in 1Password.';
 const withdrawnText = ({ withdrawn }: OnePasswordStatus): string => withdrawn.length === 0 ? '' : `\nKeys that are gone in 1Password:\n${withdrawn.map(gone => `  ${gone.message}\n`).join('')}`;
 
@@ -77,7 +85,7 @@ function statusText(now: OnePasswordStatus): string {
   return `Connected to the 1Password vault "${now.vault!.name}".\n`
     + `Last sync: ${now.last_success_at ?? 'none yet'}. ${schedule.on ? `Runs every hour by itself${schedule.next_at ? `, next after ${schedule.next_at}` : ''}.` : 'Start it with: gbrain creds 1password sync'}\n`
     + (now.last_error ? `The last try failed (${now.last_error.at}): ${now.last_error.message} ${now.last_error.what_helps}\n` : '')
-    + (now.stale ? `${now.stale}\n` : '') + `${now.encryption.message}\n${now.last_success_at ? `\n${list(now.items, NO_TAGS)}` : ''}${withdrawnText(now)}`;
+    + (now.stale ? `${now.stale}\n` : '') + (now.send.keys.length > 0 ? `These keys also go to 1Password: ${now.send.keys.join(', ')}.${now.send.message ? ` ${now.send.message}` : ''}\n` : '') + `${now.encryption.message}\n${now.last_success_at ? `\n${list(now.items, NO_TAGS)}` : ''}${withdrawnText(now)}`;
 }
 
 async function readToken(flags: Map<string, string>, rt: OnePasswordCliRuntime, secrets: string[]): Promise<string> {
@@ -132,6 +140,23 @@ export async function runOnePassword(args: string[], rt: OnePasswordCliRuntime, 
     if (verb === 'preview') {
       const seen = await preview(deps), encryption = await encryptionOf(rt.vault);
       return say({ status: 'preview', ...seen, encryption }, `${encryption.message}\n\nA sync with the vault "${seen.vault.name}" would do this:\n${list(seen.items, NO_TAGS)}`);
+    }
+    if (verb === 'send' && names.length === 0) {
+      if (flags.has('--stop')) throw new CredentialError('creds_input_invalid', ' (name the keys that should stop going to 1Password)');
+      const found = await sendList(deps);
+      return say({ status: 'can_send', ...found }, `These saved keys can also go to the vault "${found.vault.name}". Nothing goes until you pick it:\n${found.keys.map(sendLine).join('') || '  None.\n'}To pick some: gbrain creds 1password send <id>...\n`);
+    }
+    if (verb === 'send' && flags.has('--stop')) {
+      const stopped = await pick(deps, names, false);
+      return say({ status: 'stopped', stopped, ...await status(deps) }, `No longer sent to 1Password: ${stopped.join(', ')}. Nothing was removed, here or there.\n`);
+    }
+    if (verb === 'send' || verb === 'keep') {
+      const from = flags.get('--from');
+      if (verb === 'keep' && from !== 'gbrain' && from !== '1password') throw new CredentialError('creds_input_invalid', ' (--from takes gbrain or 1password: the side whose key counts)');
+      if (verb === 'send') await pick(deps, names, true);
+      await sync(deps, verb === 'keep' ? { keep: { id: names[0]!.trim().toLowerCase(), from: from as 'gbrain' | '1password' } } : {});
+      const now = await status(deps);
+      return say({ status: 'synced', ...now }, `Synced with the vault "${now.vault?.name}".\n${list(now.items, NO_TAGS)}${withdrawnText(now)}`);
     }
     if (verb === 'sync') {
       const rows = await sync(deps, { vaultIsEmpty: flags.has('--vault-is-empty'), scheduled: flags.has('--scheduled') });

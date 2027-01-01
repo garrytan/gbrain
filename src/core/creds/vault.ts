@@ -121,15 +121,17 @@ export interface CredentialMetaFields {
   last_used_at?: string;
   /** Present only on keys and logins saved by `gbrain services login`. */
   service_login?: ServiceLogin;
-  /** Present only on copies the 1Password sync made (creds/onepassword.ts). It changes and removes no other entry. */
+  /** The 1Password item whose key this is (creds/onepassword.ts). The sync changes and removes no entry without it, and a key that is set here loses it. */
   onepassword?: { vault_id: string; item_id: string };
   /** `onepassword:default` only: the connected vault, and what the sync last saw of each marked item. */
   onepassword_vault?: OnePasswordConnection;
   /** A copy whose item was deleted or lost its tag: not in use, and kept for a while so that it can be restored. */
-  onepassword_removed?: { id: string; removed_at: string; because: 'item_gone' | 'tag_gone' | 'tag_changed' };
+  onepassword_removed?: { id: string; removed_at: string; because: OnePasswordGone };
 }
+/** `replaced`: the owner chose the key in 1Password over this one. */
+export type OnePasswordGone = 'item_gone' | 'tag_gone' | 'tag_changed' | 'replaced';
 
-export interface OnePasswordConnection { vault_id: string; vault_name: string; /** When the first sync went through. Before it, nothing runs by itself. */ started_at?: string; items: Record<string, OnePasswordSeen> }
+export interface OnePasswordConnection { vault_id: string; vault_name: string; /** When the first sync went through. Before it, nothing runs by itself. */ started_at?: string; items: Record<string, OnePasswordSeen>; /** The keys the owner picked to go to 1Password too, each with its item once there is one. */ sends?: Record<string, { item_id: string | null }> }
 /** `changed`: 1Password's time of the version that was read. `id`: the copy it gave. `skip`: why it gave none. `again`: read it again next time, although it didn't change. */
 export interface OnePasswordSeen { changed: string; read_at: string; id?: string; skip?: string; again?: true }
 

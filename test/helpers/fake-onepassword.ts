@@ -11,6 +11,9 @@ export class FakeOnePassword {
   /** Items 1Password lists but doesn't hand over. */
   withheld = new Set<string>();
   calls: string[] = [];
+  /** Thrown by writes only, as the library does. */
+  writeFails: unknown = null;
+  archived: FakeItem[] = [];
   now = Date.parse('2027-01-02T10:00:00.000Z');
   get items(): FakeItem[] { return this.vaults[0]!.items!; }
 
@@ -25,6 +28,28 @@ export class FakeOnePassword {
       fields: async (vaultId, ids) => {
         guard(`fields ${[...ids].sort().join(',')}`);
         return new Map(this.vaults.find(v => v.id === vaultId)!.items!.filter(i => ids.includes(i.id) && !this.withheld.has(i.id)).map(i => [i.id, { updated_at: i.updated_at, fields: structuredClone(i.fields) }]));
+      },
+      create: async (vaultId, { title, tags, key }) => {
+        guard(`create ${title}`); if (this.writeFails) throw this.writeFails;
+        const item: FakeItem = { id: `made-${this.calls.length}`, title, category: 'ApiCredentials', tags, updated_at: new Date(this.now).toISOString(), fields: [{ id: 'credential', value: key }] };
+        this.vaults.find(v => v.id === vaultId)!.items!.push(item);
+        return { id: item.id, updated_at: item.updated_at };
+      },
+      change: async (vaultId, { id, updated_at }, field, value) => {
+        guard(`change ${id}`);
+        const item = this.vaults.find(v => v.id === vaultId)!.items!.find(i => i.id === id)!;
+        if (item.updated_at !== updated_at) return null;
+        if (this.writeFails) throw this.writeFails;
+        item.fields.find(f => f.id === field)!.value = value; item.updated_at = new Date(this.now).toISOString();
+        return { id, updated_at: item.updated_at };
+      },
+      archive: async (vaultId, { id, updated_at }) => {
+        guard(`archive ${id}`);
+        const items = this.vaults.find(v => v.id === vaultId)!.items!, item = items.find(i => i.id === id)!;
+        if (item.updated_at !== updated_at) return false;
+        if (this.writeFails) throw this.writeFails;
+        this.archived.push(...items.splice(items.indexOf(item), 1));
+        return true;
       },
     };
   };
