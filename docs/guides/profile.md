@@ -48,8 +48,10 @@ them.
   instead of saving the fact where the profile never reads it, and passing another `source_id` with `facet` is refused
   (`profile_entity_not_self`).
 - The brain owner's profile is the owner's entity, the one `gbrain identity` names. The trusted local CLI and a
-  credential bound to the owner (`gbrain access owner set`) read and write it. The read also covers `memory/owner`
-  and the owner member's page, so facts saved before you named an owner or matched a person page stay in the profile.
+  credential bound to the owner (`gbrain access owner set`) read and write it. The read also covers `memory/owner`,
+  the owner member's page and every other person page with your email, so facts saved before you named an owner, matched
+  a person page or added a second page about yourself stay in the profile. From such another page it takes only facts
+  saved with a facet, and it reads none in a guest source.
 - A member credential's profile is its own member page, `memory/members/<member>`. A member never writes a profile
   fact onto another page and never reads the owner's profile: `remember` with `facet` and another `entity` is refused
   (`profile_entity_not_self`), and a member CLI under `GBRAIN_ENFORCED_MEMBER` cannot pass `facet` at all.

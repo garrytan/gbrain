@@ -55,6 +55,12 @@ export interface ProfileSelf {
    * the owner identity changed (an owner named, a person page matched) stays in the profile.
    */
   homes?: string[];
+  /**
+   * The other person pages with the owner's email, each in its own source (#14110): a second one can move the owner page
+   * elsewhere, and what was saved on the first stays in the profile. Only facts with a facet count there, because such a
+   * page can be in a folder that others write to. Pages in a guest source are left out.
+   */
+  pages?: Array<{ slug: string; source_id: string }>;
 }
 
 /**
@@ -70,7 +76,10 @@ export async function profileSelf(ctx: OperationContext, asOwner = false): Promi
   const owner = async (): Promise<ProfileSelf> => {
     const id = await ownerIdentity(ctx.engine);
     const homes = [RESERVED_OWNER_SLUG, ...(id.member ? [memberPageSlug(id.member)] : [])].filter(s => s !== id.entity.slug);
-    return { slug: id.entity.slug, basis: id.entity.basis, kind: 'owner', source_id: id.entity.source_id, homes };
+    const others = id.pages.filter(p => p.slug !== id.entity.slug || p.source_id !== id.entity.source_id);
+    const { isGuestSource } = await import('../guests/note.ts');
+    const guest = await Promise.all(others.map(p => isGuestSource(ctx.engine, p.source_id)));
+    return { slug: id.entity.slug, basis: id.entity.basis, kind: 'owner', source_id: id.entity.source_id, homes, pages: others.filter((_, i) => !guest[i]) };
   };
   if (asOwner || !appliesRemoteReadPolicy(ctx.remote)) return owner();
   if (ownerSpeaksForItself(ctx)) return owner();

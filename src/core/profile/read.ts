@@ -41,7 +41,7 @@ export interface ProfileBlock {
   preferences: ProfileFact[];
   /** Rows left out: what the budget cut, plus the owner's private profile rows an unbound credential cannot read. */
   withheld: number;
-  /** Set when part of the profile could not be read (more than PROFILE_SCAN_CAP facts scanned, or a failed read), so rows may be missing. */
+  /** Set when part of the profile could not be read (more than PROFILE_SCAN_CAP profile facts or preferences, or a failed read), so rows may be missing. */
   partial?: true;
 }
 
@@ -57,9 +57,6 @@ const originOf = (row: FactRow): string | null => {
   const o = row.write_origin as { content_origin?: unknown } | null | undefined;
   return typeof o?.content_origin === 'string' ? o.content_origin : null;
 };
-/** A faceted row from any slug the profile reads, or an unfaceted preference on one of the profile's own pages (`homes`). */
-const isProfileRow = (r: FactRow, homes: ReadonlySet<string>): boolean =>
-  facetOfMetric(r.claim_metric) !== null || (!r.claim_metric && r.kind === 'preference' && homes.has(r.entity_slug ?? ''));
 /** readProfile's result: the block before packing, plus the owner's private profile rows this caller cannot read. */
 export type ProfileRead = Omit<ProfileBlock, 'withheld'> & { private_hidden?: number };
 /** user_said before inferred, then newest first. */
@@ -79,31 +76,31 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
   const visibility = declined || worldOnlyFacts(ctx.remote) ? ['world' as const] : undefined;
   const excludePrivate = declined || await resolveExcludePrivatePages(ctx.engine, ctx.remote);
   const hideOwnerPrivate = !declined && visibility !== undefined && self.kind === 'owner';
-  const homes = new Set([self.slug, ...(self.homes ?? [])]);
   const rows: FactRow[] = [];
   const hidden: FactRow[] = [];
-  let scanned = 0;
   let partial = sources.length === 0;
   // A home is read in the owner page's source too: a bound owner's private profile fact is held on its member page there,
   // and a rebuild from that page's fence files it under the member page.
   const homeSources = [...new Set([...sources, ...readable])];
-  const targets: Array<[string, string]> = [...sources.map((s): [string, string] => [s, self.slug]), ...(self.homes ?? []).flatMap(h => homeSources.map((s): [string, string] => [s, h]))];
-  for (const [src, home] of targets) {
-    const slugs = await factEntitySlugs(ctx.engine, src, home, { excludePrivate: worldView }).catch(() => { partial = true; return [home]; });
-    for (const slug of slugs) {
-      for (let offset = 0; ; offset += PAGE) {
-        if (scanned >= PROFILE_SCAN_CAP) { partial = true; break; }
-        const page = await ctx.engine.listFactsByEntity(src, slug, { activeOnly: true, limit: PAGE, offset, visibility, excludePrivate, excludeAuditRows: true, eligibility });
-        scanned += page.length;
-        rows.push(...page.filter(r => isProfileRow(r, homes)));
-        if (page.length < PAGE) break;
-      }
-      for (let offset = 0; hideOwnerPrivate; offset += PAGE) {
-        if (scanned >= PROFILE_SCAN_CAP) { partial = true; break; }
-        const page = await ctx.engine.listFactsByEntity(src, slug, { activeOnly: true, limit: PAGE, offset, visibility: ['private'], excludePrivate, excludeAuditRows: true, eligibility });
-        scanned += page.length;
-        hidden.push(...page.filter(r => isProfileRow(r, homes)));
-        if (page.length < PAGE) break;
+  const homes: Array<[string, string]> = [...sources.map((s): [string, string] => [s, self.slug]), ...(self.homes ?? []).flatMap(h => homeSources.map((s): [string, string] => [s, h]))];
+  const pages = (self.pages ?? []).filter(p => !remoteRead || readable.includes(p.source_id)).map((p): [string, string] => [p.source_id, p.slug]);
+  const targets = await Promise.all([...homes, ...pages].map(async ([src, home], i) => ({ src, home, own: i < homes.length,
+    slugs: await factEntitySlugs(ctx.engine, src, home, { excludePrivate: worldView }).catch(() => { partial = true; return [home]; }) })));
+  const homeSlugs = new Set(homes.map(([, home]) => home));
+  // The rows are chosen in SQL, so no other fact about the caller uses up the cap (#14042), and no preference does for a facet.
+  for (const profileRows of ['facet', 'preference'] as const) {
+    let scanned = 0;
+    for (const { src, slugs, own } of targets) for (const slug of slugs) {
+      if (profileRows === 'preference' && !(own && homeSlugs.has(slug))) continue;
+      const reads: Array<[FactRow[], FactRow['visibility'][] | undefined]> = [[rows, visibility], ...(hideOwnerPrivate ? [[hidden, ['private']] as [FactRow[], FactRow['visibility'][]]] : [])];
+      for (const [into, only] of reads) {
+        for (let offset = 0; ; offset += PAGE) {
+          if (scanned >= PROFILE_SCAN_CAP) { partial = true; break; }
+          const page = await ctx.engine.listFactsByEntity(src, slug, { activeOnly: true, limit: PAGE, offset, profileRows, visibility: only, excludePrivate, excludeAuditRows: true, eligibility });
+          scanned += page.length;
+          into.push(...page);
+          if (page.length < PAGE) break;
+        }
       }
     }
   }

@@ -462,7 +462,8 @@ export async function listFactsByEntity(
         AND entity_slug = ${entitySlug}${opts?.sessionId ? sqlFragment` AND source_session = ${opts.sessionId}` : sqlFragment``}
         ${activeOnly ? sqlFragment`AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())` : sqlFragment``}
         ${unconsolidatedOnly ? sqlFragment`AND consolidated_at IS NULL` : sqlFragment``}
-        ${kinds ? sqlFragment`AND kind = ANY(${kinds}::text[])` : sqlFragment``}
+        ${kinds ? sqlFragment`AND kind = ANY(${kinds}::text[])` : sqlFragment``}${opts?.profileRows === 'facet' ? sqlFragment` AND claim_metric ~* ${PROFILE_METRIC_SQL_PATTERN}`
+          : opts?.profileRows === 'preference' ? sqlFragment` AND COALESCE(claim_metric, '') = '' AND kind = 'preference'` : sqlFragment``}
         ${visibilityClause(visibility)}${privacyClause(opts)}
         ${excludeAuditRows ? sqlFragment`AND source != ALL(${AUDIT_ROW_SOURCES}::text[])` : sqlFragment``}
         ${grepPat ? sqlFragment`AND fact ILIKE ${grepPat} ESCAPE '\\'` : sqlFragment``}${eligibilityClause(opts, activeOnly)}`;
