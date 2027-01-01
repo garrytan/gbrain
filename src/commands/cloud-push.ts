@@ -71,7 +71,7 @@ export async function cloudPushOffNote(ws: string, { exec, repoPhaseComplete }: 
     // A push that failed has its own notice, one that still runs isn't done, and work that is on the default branch by now needs none.
     const only = ref && main && ref !== main && readPushStatusForRoot(root)?.ok !== false
       ? await exec('git', ['-C', root, 'rev-list', '--count', 'HEAD', '--not', `refs/remotes/origin/${main}`]) : null;
-    if (ref && main && only && only !== '0' && await exec('git', ['-C', root, 'for-each-ref', '--contains', 'HEAD', '--count=1', ...['remotes', 'gbrain/had', 'worktree/gbrain/had'].map(kind => `refs/${kind}/origin/${ref}`)])) {
+    if (ref && main && only && only !== '0' && await exec('git', ['-C', root, 'for-each-ref', '--contains', 'HEAD', '--count', '1', ...['remotes', 'gbrain/had', 'worktree/gbrain/had'].map(kind => `refs/${kind}/origin/${ref}`)])) {
       return `Your work in this cloud session is pushed to the branch ${ref}, not to ${main}, so a later session that starts from ${main} does not have it. Ask the user whether it belongs on ${main}: merge it there, or run \`gbrain sources push --path ${dir} --branch ${shellQuote(main)}\`.`;
     }
     return null;
