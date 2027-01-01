@@ -121,7 +121,17 @@ export interface CredentialMetaFields {
   last_used_at?: string;
   /** Present only on keys and logins saved by `gbrain services login`. */
   service_login?: ServiceLogin;
+  /** Present only on copies the 1Password sync made (creds/onepassword.ts). It changes and removes no other entry. */
+  onepassword?: { vault_id: string; item_id: string };
+  /** `onepassword-sync:default` only: the connected vault, and what the sync last saw of each marked item. */
+  onepassword_vault?: OnePasswordConnection;
+  /** A copy whose item was deleted or lost its tag: not in use, and kept for a while so that it can be restored. */
+  onepassword_removed?: { id: string; removed_at: string; because: 'item_gone' | 'tag_gone' | 'tag_changed' };
 }
+
+export interface OnePasswordConnection { vault_id: string; vault_name: string; /** When the first sync went through. Before it, nothing runs by itself. */ started_at?: string; items: Record<string, OnePasswordSeen> }
+/** `changed`: 1Password's time of the version that was read. `id`: the copy it gave. `skip`: why it gave none. `again`: read it again next time, although it didn't change. */
+export interface OnePasswordSeen { changed: string; read_at: string; id?: string; skip?: string; again?: true }
 
 export interface CredentialEntry {
   /** Stable id: '<provider>:<account>', e.g. 'google:a@example.com'. */
@@ -813,6 +823,11 @@ export class FileVaultBackend implements GrantVault {
     return (await this.read()).credentials[id] ?? null;
   }
 
+  /** Every entry with its secret, as saved now. */
+  async all(): Promise<Record<string, CredentialEntry>> {
+    return (await this.read()).credentials;
+  }
+
   async put(entry: CredentialEntry): Promise<void> {
     assertSecretFileUncommitted(this.path);
     await this.locked(async (assertHeld) => {
@@ -847,6 +862,29 @@ export class FileVaultBackend implements GrantVault {
       setEntry(shape, id, null);
       await this.write(shape, assertHeld);
       return true;
+    });
+  }
+
+  /**
+   * Changes several entries in one save, or none when `change` throws or changes nothing. It gets the entries as they are
+   * saved now. Every changed or removed one counts as a new generation, as with a single change.
+   */
+  async changeEntries<T>(change: (entries: Readonly<Record<string, CredentialEntry>>) => { set?: CredentialEntry[]; remove?: string[]; result: T }): Promise<T> {
+    assertSecretFileUncommitted(this.path);
+    return this.locked(async (assertHeld) => {
+      const shape = await this.read();
+      const { set = [], remove = [], result } = change(structuredClone(shape.credentials));
+      if (set.length + remove.length === 0) return result;
+      const last = (id: string) => Math.max(grantGeneration(shape.credentials[id] ?? null) ?? 0, shape.grant_generations?.[id] ?? 0);
+      const generations = { ...(shape.grant_generations ?? {}) };
+      for (const id of remove) { generations[id] = last(id); delete shape.credentials[id]; }
+      for (const entry of set) {
+        generations[entry.id] = last(entry.id) + 1;
+        shape.credentials[entry.id] = { ...entry, meta: { ...entry.meta, grant_generation: generations[entry.id]! } };
+      }
+      shape.grant_generations = generations;
+      await this.write(shape, assertHeld);
+      return result;
     });
   }
 

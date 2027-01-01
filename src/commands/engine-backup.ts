@@ -11,7 +11,7 @@ import { atomicWriteFileSync } from '../core/atomic-write.ts';
 import { writeJsonDocument } from '../core/cli-force-exit.ts';
 import { configPath, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../core/config.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
-import { backupSettings, checkFolder } from '../core/rust-next/backup-settings.ts';
+import { backupSettings, checkFolder, notInIt, type NotInIt } from '../core/rust-next/backup-settings.ts';
 import { isRustNext } from '../core/rust-next/kind.ts';
 import { engineProgram } from '../core/rust-next/program.ts';
 import { spawn } from '../core/spawn.ts';
@@ -24,6 +24,8 @@ const HELP = {
 Backs up this brain on the opt-in Rust engine: every page with its history, facts, chats, who is in, embeddings, and the commits of its
 repositories. Saves and searches go on meanwhile. Only what is new since the last backup takes room, and the last seven stay. It leaves room
 on the disk: if there's too little, the oldest backup goes first, and the newest never.
+
+If the commits of a repository can't be read, the backup has everything else, and this says so and ends with 1. The last backup that has them stays.
 
 gbrain autopilot does it once a day. Settings:
   gbrain config set backup.folder <folder>   Where they go. Without it, <brain>-backups beside the brain, which a lost disk takes along
@@ -95,9 +97,11 @@ async function backup(o: Options, say: Say): Promise<object> {
   checkFolder(settings);
   if (!existsSync(engine.dir)) throw opError('config_error', `There is no brain in ${engine.dir}.`, `To make it again: gbrain engine restore ${engine.dir} --from ${settings.folder}`);
   writeAlong(engine.dir);
-  const said = await ask(engine, { op: 'backup', to: settings.folder }) as { backed_up: string; backup: { name: string; bytes: number; new_bytes: number }; removed: string[]; kept: number; repositories_not_in_it?: Array<{ source: string; why: string }> };
+  const said = await ask(engine, { op: 'backup', to: settings.folder }) as { backed_up: string; backup: { name: string; bytes: number; new_bytes: number }; removed: string[]; kept: number; repositories_not_in_it?: NotInIt[]; commits_were_damaged?: string };
   say(`${said.backup.name} is in ${said.backed_up}: ${size(said.backup.bytes)}, of which ${size(said.backup.new_bytes)} are new. There ${said.kept === 1 ? 'is 1 backup' : `are ${said.kept} backups`}.`);
-  for (const r of said.repositories_not_in_it ?? []) say(`The commits of ${r.source} aren't in it, only its pages: ${r.why}`);
+  if (said.commits_were_damaged) say(`A part of the commits in ${said.backed_up} was damaged, so they were written anew from your repositories (${said.commits_were_damaged}). An older backup can lack commits that your repositories don't have any more. If this happens again, that disk is failing.`);
+  // On stderr: `gbrain doctor` shows that of a daily backup that didn't go well.
+  for (const r of said.repositories_not_in_it ?? []) process.stderr.write(`${notInIt(r)}\n`);
   return said;
 }
 
@@ -107,7 +111,7 @@ async function restore(o: Options, say: Say): Promise<object> {
   if (o.replace && existsSync(dir)) await program(['stop', dir]);
   else if (!existsSync(dirname(dir))) mkdirSync(dirname(dir), { recursive: true, mode: 0o700 });
   const said = await program(['restore', dir, '--from', from, ...(o.at ? ['--at', o.at] : []), ...(o.replace ? ['--replace'] : [])]) as {
-    from: string; made_at: number; repositories: Array<{ source: string; is: string; path: string }>; embeddings_missing: Record<string, number | object>; from_the_backup: string; was_there?: string;
+    from: string; made_at: number; repositories: Array<{ source: string; is: string; path: string; why?: string | null; last_in?: string | null; without_history?: string }>; embeddings_missing: Record<string, number | object>; from_the_backup: string; was_there?: string;
     forgotten_since?: { pages: string[]; facts: number; facts_about: string[]; perhaps_forgotten: string[]; private: string[]; still_there: string[]; still_open: string[] }; not_known_what_was_forgotten_since?: string; status: { pages_indexed: number };
   };
   say(`The brain is in ${dir}, as it was at ${day(said.made_at)}: ${said.status.pages_indexed} pages.`);
@@ -119,7 +123,10 @@ async function restore(o: Options, say: Say): Promise<object> {
   if (again?.still_there.length) say(`Facts that you had forgotten since and that are there again, because they couldn't be taken out of their page. Forget them once more: ${again.still_there.join('; ')}`);
   if (again?.still_open.length) say(`On these pages somebody had made a fact private since, and their repository has lost that commit, so their text says it openly: ${again.still_open.join(', ')}. Change them before anybody else connects.`);
   if (said.not_known_what_was_forgotten_since) say(`The brain that was there can't be read, so whatever was purged, forgotten or made private since the backup is open again: ${said.not_known_what_was_forgotten_since}`);
-  for (const r of said.repositories) if (r.is !== 'as_it_was') say(r.is === 'from_the_backup' ? `The repository of ${r.source} was made again in ${resolve(dir, r.path)}.` : `The backup has no commits of ${r.source}. Its pages are there; gbrain sources add ${r.source} --path <folder> says where its folder is.`);
+  for (const r of said.repositories) {
+    if (r.is === 'from_the_backup') say(`The repository of ${r.source} was made again in ${resolve(dir, r.path)}${r.without_history ? `, with its newest files but without its history, because that part of the backup is damaged: ${r.without_history}` : '.'}`);
+    if (r.is === 'not_in_the_backup') say(`The repository of ${r.source} couldn't be made again, because its commits aren't in this backup${r.why ? `: ${r.why}` : '.'}\nIts pages and facts are there. ${r.last_in ? `The backup ${r.last_in} has its commits (--at ${r.last_in}). ` : ''}Once you have its repository, gbrain sources add ${r.source} --path <folder> says where it is.`);
+  }
   say(said.from_the_backup);
 
   const along = existsSync(join(dir, FILE)) ? JSON.parse(readFileSync(join(dir, FILE), 'utf8')) as Along : { config: {}, keys: {} };
@@ -161,15 +168,15 @@ export async function runEngineBackup(command: 'backup' | 'restore', args: strin
   if (typeof o === 'string') { process.stderr.write(`engine ${command}: ${o}\n\n${HELP[command]}`); return 2; }
   const say: Say = line => (o.json ? process.stderr : process.stdout).write(`${line}\n`);
   try {
-    const said = await (command === 'backup' ? backup : restore)(o, say);
+    const said: { repositories_not_in_it?: NotInIt[] } = await (command === 'backup' ? backup : restore)(o, say);
     if (o.json) await writeJsonDocument(JSON.stringify(said));
     else if (o.list) {
-      const { backups, damaged } = said as { backups: Array<{ name: string; bytes: number; was_at: string }>; damaged: string[] };
-      for (const b of backups) say(`${b.name}  ${size(b.bytes).padStart(8)}  ${b.was_at}`);
+      const { backups, damaged } = said as { backups: Array<{ name: string; bytes: number; was_at: string; without_the_commits_of?: string[] | null }>; damaged: string[] };
+      for (const b of backups) say(`${b.name}  ${size(b.bytes).padStart(8)}  ${b.was_at}${b.without_the_commits_of?.length ? `  without the commits of ${b.without_the_commits_of.join(', ')}` : ''}`);
       for (const name of damaged) say(`${name}  can't be read`);
       if (!backups.length && !damaged.length) say('No backups yet: gbrain engine backup makes one.');
     }
-    return 0;
+    return said.repositories_not_in_it?.length ? 1 : 0;
   } catch (e) {
     if (!(e instanceof OperationError)) throw e;
     if (o.json) await writeJsonDocument(JSON.stringify({ ok: false, error: e.toJSON() }));
