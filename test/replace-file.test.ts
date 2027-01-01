@@ -263,6 +263,26 @@ inHome('a save that is still going on is left alone by a sweep of another proces
   }
 });
 
+for (const [what, ending, record] of [
+  ['kept text', '.json', (note: object) => ({ ...note, wrote: sha256(NEW), placed: true, kept: 'page_changed' })],
+  ['the list of a pull that was killed', '.json.list', (note: object) => [['late', note]]],
+] as Array<[string, string, (note: object) => unknown]>) inHome(`a drive that is away during a sweep does not end ${what}; a file deleted on it does`, async () => {
+  const brain = join(home, 'brain'), held = join(dirname(page), '.gbrain-replaced', 'late'), at = new Date(Date.now() - 3_600_000);
+  await sweepReplacedFiles();
+  mkdirSync(notes(), { recursive: true }); mkdirSync(dirname(held));
+  writeFileSync(page, NEW); writeFileSync(held, 'Typed by a person.\n'); utimesSync(held, at, at);
+  const file = join(notes(), `late${ending}`);
+  writeFileSync(file, JSON.stringify(record({ path: page, file: held, at: at.getTime(), before: sha256(OLD), size: OLD.length }))); utimesSync(file, at, at);
+  renameSync(brain, `${brain}-away`);
+  await sweepReplacedFiles();
+  renameSync(`${brain}-away`, brain);
+  await sweepReplacedFiles();
+  expect([read(), ...keptFiles().map(kept => [kept.why, readFileSync(kept.file, 'utf8')])]).toEqual([NEW, ['page_changed', 'Typed by a person.\n']]);
+  unlinkSync(held);
+  await sweepReplacedFiles();
+  expect(heldNames()).toEqual([]);
+});
+
 inHome('a pull that Git refuses leaves no second name of an edited page', async () => {
   const steps = holdFiles([page]);
   steps.next();

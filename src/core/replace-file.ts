@@ -234,7 +234,9 @@ export async function inTurns<T>(steps: Generator<void, T>): Promise<T> {
 }
 /** Whether what is held is only a second name of the file that is still the page's: Git did not replace it. */
 const isPagesOwn = (note: Note): boolean => { const file = lstatSync(note.file, { throwIfNoEntry: false }); return !!file && lstatSync(note.path, { throwIfNoEntry: false })?.ino === file.ino; };
-/** The list of a process that died during a move: each file still held gets its own note. */
+/** Whether a held file is really deleted. With its disk away, as when a drive is unplugged, its folder and the page are missing too, and its note must stay. The file is asked last, as the drive can come back meanwhile. */
+const isGone = (note: Note): boolean => [dirname(note.file), note.path].some(path => lstatSync(path, { throwIfNoEntry: false })) && !lstatSync(note.file, { throwIfNoEntry: false });
+/** The list of a process that died during a move: each file still held gets its own note. It stays as long as one of them is out of reach. */
 function takeOver(list: string): void {
   if (Date.now() - statSync(list).mtimeMs < 10 * GOING_ON_MS) return;
   let notes: [string, Note][] = [];
@@ -243,7 +245,7 @@ function takeOver(list: string): void {
     if (isPagesOwn(note)) finish(id, note);
     else if (lstatSync(note.file, { throwIfNoEntry: false }) && !lstatSync(noteFile(id), { throwIfNoEntry: false })) saveNote(id, note);
   }
-  remove(list);
+  if (notes.every(([id, note]) => lstatSync(noteFile(id), { throwIfNoEntry: false }) || isGone(note))) remove(list);
 }
 
 const openHeld = (path: string) => openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -305,7 +307,7 @@ function settle(id: string, writers: Writers): void {
   if (!note) { const stat = lstatSync(noteFile(id), { throwIfNoEntry: false }); if (stat && Date.now() - stat.mtimeMs > GOING_ON_MS) remove(noteFile(id)); return; }
   if (!note.placed && Date.now() - note.at < GOING_ON_MS) return;
   let fd: number;
-  try { fd = openHeld(note.file); } catch (error) { if (codeOf(error) === 'ENOENT') return remove(noteFile(id)); throw error; }
+  try { fd = openHeld(note.file); } catch (error) { if (codeOf(error) !== 'ENOENT') throw error; if (isGone(note)) remove(noteFile(id)); return; }
   try {
     const written = isWritten(fd, note, writers), { hash, bytes } = hashDescriptor(fd);
     const there = lstatSync(note.path, { throwIfNoEntry: false }), page = there?.isFile() ? hashFile(note.path) : null;
