@@ -115,6 +115,21 @@ test('a refresh that waited in recovery_required does not stretch the typical du
   expect(retryAfterMs).toBeLessThanOrEqual(201_000);
 }), 120_000);
 
+test('a save refused before the merge is told how long refreshes hold saves, a managed sync how long they take', () => each(async f => {
+  _setRefreshFenceWaitForTests(0);
+  await history(f.engine, f, [200, 240, 220]);
+  await f.engine.executeRaw("UPDATE persistence_worktree_refreshes SET released_at=completed_at WHERE state='completed'");
+  await activeRefresh(f.engine, f, 'draining', 0);
+  expect((await refused(f)).retryAfterMs).toBe(2_000);
+  await f.engine.executeRaw("UPDATE persistence_worktree_refreshes SET released_at=created_at+interval '30 seconds' WHERE state='completed'");
+  const { body, retryAfterMs } = await refused(f);
+  expect(retryAfterMs).toBeGreaterThanOrEqual(20_000);
+  expect(retryAfterMs).toBeLessThanOrEqual(30_000);
+  expect(body.fix.why).toContain('until its merge is recorded');
+  const error = await assertManagedSyncAllowed(f.engine, f.worktreeId, f.alpha).then(() => null, e => e as OperationError);
+  expect(Number(/^retry_after_ms=(\d+)$/.exec(String(error!.detail))?.[1])).toBeGreaterThanOrEqual(200_000);
+}), 120_000);
+
 test('a managed sync the refresh refused gets the same derived hint', () => each(async f => {
   await history(f.engine, f, [120]);
   await activeRefresh(f.engine, f, 'fenced', 30);
