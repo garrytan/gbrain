@@ -50,7 +50,7 @@ fn file_of(shown: &Shown, new: Option<String>) -> File {
 }
 
 fn days_stay() -> Value {
-    notice("timeline_kept", "The new text has no timeline, so the page keeps the dated entries it had. To take them away, save the page with a heading \"## Timeline\" and only the entries that should stay.")
+    notice("timeline_kept", "The new text has no timeline, so the page keeps the one it had, with its dated entries and what stands below them. To take them away, save the page with a heading \"## Timeline\" and only the entries that should stay.")
 }
 fn add_notices(answer: &mut Value, more: Vec<Value>) {
     if !more.is_empty() {
