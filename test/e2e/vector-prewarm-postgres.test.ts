@@ -55,6 +55,21 @@ describe.skipIf(!RUN)('vector index prewarm on Postgres', () => {
     expect(plan.extension_available).toBe(true);
   });
 
+  test('a sign-bit index searches are told not to use is not loaded', async () => {
+    const [{ dims }] = await engine.executeRaw<{ dims: number }>("SELECT atttypmod AS dims FROM pg_attribute WHERE attrelid = 'content_chunks'::regclass AND attname = 'embedding'") as [{ dims: number }];
+    await engine.executeRaw(`CREATE INDEX bits_switched_off ON content_chunks USING hnsw ((binary_quantize(embedding)::bit(${dims})) bit_hamming_ops)`);
+    try {
+      const names = async () => (await readVectorPrewarmPlan(engine)).indexes.map(i => i.index);
+      expect(await names()).toContain('bits_switched_off');
+      await engine.setConfig('search.vector_bits_index', 'false');
+      expect(await names()).not.toContain('bits_switched_off');
+      expect(await names()).toContain('idx_chunks_embedding');
+    } finally {
+      await engine.unsetConfig('search.vector_bits_index');
+      await engine.executeRaw('DROP INDEX bits_switched_off');
+    }
+  });
+
   test('without the extension it refuses and calls no pg_prewarm', async () => {
     const r = recording();
     let code: string | undefined;
