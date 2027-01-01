@@ -34,7 +34,7 @@ import { withEngineScope } from '../core/engine-scope.ts';
 import { LATEST_VERSION } from '../core/migrate.ts';
 import { noteSchemaVersion } from '../core/migrate-pending.ts';
 import { readHonorAliases } from '../core/search/private-visibility.ts';
-import { isPageOfItem, KEPT_CONTACT_PAGES, keptContactPage } from '../core/connectors/owner-labels.ts';
+import { KEPT_CONTACT_PAGES, keptContactPage, pagesNamingItem } from '../core/connectors/owner-labels.ts';
 import { GMAIL_REDACT_CREDENTIALS_KEY, gmailRedactionOn } from '../core/google/gmail-redact.ts';
 import { markRendered } from '../core/google/own-text.ts';
 import { parseGoogleSourceConfig } from '../core/google/source-config.ts';
@@ -525,23 +525,20 @@ async function tellGoogles(engine: BrainEngine, dir: string, session: Talk, ther
     purges.push(...some.filter((_, i) => are[i]).map(m => ({ source, ...m })));
   }
   /** A contact's page keeps its name there when Google changes the contact's, so nothing else says later that it's the contact's once somebody wrote on it. */
-  const kept = new Map<string, string[]>();
-  for (const [source, { contacts }] of google) {
-    const config = await readSourceConfig(engine, source), { contactsDir } = parseGoogleSourceConfig(config, '');
-    const slugs = [...new Set(contacts.map(c => c.slug))], isWritten = new Map(contacts.map(c => [`${c.slug}\n${c.id}`, c.isWritten])), pagesThere = new Set((config[KEPT_CONTACT_PAGES] as string[] | undefined) ?? []), had = pagesThere.size;
-    for (let at = 0; at < slugs.length; at += PAGES_AT_ONCE) {
-      const some = await engine.executeRaw<{ slug: string; type: string; title: string; frontmatter: Record<string, unknown>; deleted: boolean }>('SELECT slug, type, title, frontmatter, deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])', [source, slugs.slice(at, at + PAGES_AT_ONCE)]);
-      for (const page of some) {
-        const id = String(page.frontmatter.google_contact_id), written = isWritten.get(`${page.slug}\n${id}`);
-        if (written !== undefined && (written || page.deleted) && !isPageOfItem({ ...page, text: false }, { google_contact_id: id }, contactsDir)) pagesThere.add(keptContactPage(page.slug, id));
+  const keep = async (tx: BrainEngine) => {
+    for (const [source, { contacts }] of google) if (contacts.length) {
+      const isWritten = new Map(contacts.map(c => [`${c.slug}\n${c.id}`, c.isWritten])), pagesThere = new Set(((await readSourceConfig(tx, source))[KEPT_CONTACT_PAGES] as string[] | undefined) ?? []), had = pagesThere.size;
+      for (const page of await pagesNamingItem(tx, source, 'google_contact_id')) {
+        const written = isWritten.get(`${page.slug}\n${page.item}`);
+        if (written !== undefined && (written || !page.live) && !page.own) pagesThere.add(keptContactPage(page.slug, page.item));
       }
+      if (pagesThere.size > had) await tx.updateSourceConfig(source, { [KEPT_CONTACT_PAGES]: [...pagesThere] });
     }
-    if (pagesThere.size > had) kept.set(source, [...pagesThere]);
-  }
+  };
   // A mark without a purge of its own would keep out every item of that name.
   await writeRows(engine, async tx => {
-    for (const [source, are] of kept) await tx.updateSourceConfig(source, { [KEPT_CONTACT_PAGES]: are });
     for (const { source, slug } of pages) await markRendered(tx, 'google', source, slug);
+    await keep(tx);
     for (const { source, slug, mark } of purges) await tx.executeRaw('INSERT INTO page_purges (source_id, content_hash, slug, request_id) SELECT $1, $2, $3, gen_random_uuid() WHERE EXISTS (SELECT 1 FROM sources WHERE id = $1) ON CONFLICT DO NOTHING', [source, mark, slug]);
   });
 }

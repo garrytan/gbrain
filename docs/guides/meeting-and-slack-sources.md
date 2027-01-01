@@ -108,7 +108,8 @@ from the old version are retired (struck where they are fenced, and expired
 in the database). When a meeting inside the lookback window is deleted
 upstream, its page is deleted and its facts are retired the same way. What you
 added to that page is hidden with it and stays in a copy only you can read
-([`gbrain pages kept`](memory-boundaries.md)).
+([`gbrain pages kept`](memory-boundaries.md)). A page you wrote yourself stays
+as it is, even if it has the meeting's `meeting_id`.
 Notes you added to the page's timeline stay, and other text you or an agent wrote
 on the page is moved to "Notes added to this page" at the end.
 

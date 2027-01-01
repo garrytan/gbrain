@@ -102,10 +102,11 @@ impl Brain {
 
     /// The pages of a source that a service fills: those that name something elsewhere in one of the fields `of`, also the deleted ones, each with these
     /// fields and those of `with`. In a brain that was copied, `was` is what the old one knew of the source or the page, and `was_service` whether a service
-    /// has ever written the page there. With `slug` it's only the pages of
+    /// has ever written the page there. `first` is, for each field of `of`, the oldest record of the page that has what the page has in it: what wrote that
+    /// one in the old brain, the names in its header, and with `lead` how its text begins. With `slug` it's only the pages of
     /// that name, with whether each is still as it was copied, and the text that a service wrote there last, if somebody has changed it there since. A page
     /// that was deleted before the copy was made has no file, so it comes with its text.
-    pub fn filled(&self, source: &str, of: &[String], with: &[String], slug: Option<&str>) -> Result<Value> {
+    pub fn filled(&self, source: &str, of: &[String], with: &[String], lead: bool, slug: Option<&str>) -> Result<Value> {
         let now = self.records.now()?;
         let was = |kept: &Value, only: Option<&[&str]>| {
             let row = kept["postgres"].as_str().and_then(|row| serde_json::from_str::<Value>(row).ok())?;
@@ -123,9 +124,31 @@ impl Brain {
                 "was": was(&p.kept, Some(&["write_origin", "content_author", "content_author_hash", "content_hash", "deleted_at", "version_history_gap_at"])),
             });
             let of_service = |v: &gbrain_records::rows::Version| was(&v.kept, None).is_some_and(|w| by_service(&w));
-            said["was_service"] = (by_service(&said["was"]) || now.versions(number)?.iter().any(of_service)).into();
+            let versions = now.versions(number)?;
+            said["was_service"] = (by_service(&said["was"]) || versions.iter().any(of_service)).into();
+            let is_copied = was(&p.kept, None).is_some();
+            let record = |was: Option<Value>, header: &Value, truth: &str| {
+                let lead: String = truth.chars().take(if lead { 4000 } else { 0 }).collect();
+                let channel = was.map_or(if is_copied { "here".into() } else { Value::Null }, |w| w["write_origin"]["channel"].clone());
+                json!({ "channel": channel, "header": header.as_object().map(|h| h.keys().collect::<Vec<_>>()).unwrap_or_default(), "lead": lead })
+            };
+            // Only the text that was copied has a record of who wrote it, and only for what its header named then: until the first change of the text
+            // here it's the page's, and then the first version's that has no record of its own. Whatever else a copied page names was added `here`.
+            let (copied, first_here) = (was(&p.kept, None), versions.iter().position(|v| was(&v.kept, None).is_none()));
+            let mut first = serde_json::Map::new();
+            for k in of.iter().filter(|k| p.frontmatter[k.as_str()].is_string()) {
+                let id = &p.frontmatter[k.as_str()];
+                let copied = || copied.clone().filter(|w| w["frontmatter"][k.as_str()] == *id);
+                first.insert(k.clone(), match versions.iter().position(|v| v.frontmatter[k.as_str()] == *id) {
+                    Some(n) => record(was(&versions[n].kept, None).or_else(|| copied().filter(|_| first_here == Some(n))), &versions[n].frontmatter, &versions[n].truth),
+                    None => {
+                        let text = if lead { now.body(number.into())?.truth } else { String::new() };
+                        record(copied().filter(|_| first_here.is_none()), &p.frontmatter, &text)
+                    }
+                });
+            }
+            said["first"] = first.into();
             if slug.is_some() {
-                let versions = now.versions(number)?;
                 let as_copied = p.updated_lsn <= COPIED_AT;
                 said["as_copied"] = as_copied.into();
                 if as_copied && p.deleted_at.is_some() {

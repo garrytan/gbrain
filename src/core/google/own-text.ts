@@ -15,7 +15,7 @@ import { stripFactsFence } from '../facts-fence.ts';
 import { parseMarkdown, serializePageToMarkdown, type ParsedMarkdown } from '../markdown.ts';
 import { materializeSegmentedBody } from '../page-body/ingest.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
-import type { ConnectorKind } from '../persistence/connector-kinds.ts';
+import { CONNECTOR_SOURCE_KINDS, connectorItemKeys, type ConnectorKind } from '../persistence/connector-kinds.ts';
 import { CONNECTOR_AUTHOR_PREFIX, CONNECTOR_NOTES_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { stripTakesFence } from '../takes-fence.ts';
@@ -127,6 +127,16 @@ export function ownTextBeside(page: Rendered, render: Rendered, last: { sure: bo
 async function ownTextOf(engine: BrainEngine, page: Page, render: Rendered, connector: ConnectorKind): Promise<string[]> {
   const compiled_truth = bodyUnread(page) ? (await materializeSegmentedBody(engine, Number(page.id), page.source_id)).compiled_truth : page.compiled_truth;
   return ownTextBeside({ ...page, compiled_truth } as Rendered, render, await lastRender(engine, page, connector));
+}
+
+/** Whether `to`, the page an item has now, has every line somebody wrote on `from`, the one it leaves. */
+export async function hasOwnText(engine: BrainEngine, from: Page, to: Page): Promise<boolean> {
+  const kind = CONNECTOR_SOURCE_KINDS.find(kind => connectorItemKeys(kind).some(keys => keys.every(key => from.frontmatter?.[key] != null))) ?? 'google';
+  const own = split(withOwnTextSection('', await ownTextOf(engine, from, to as Rendered, kind))).section;
+  // No connector writes a timeline, so all of it is somebody's. What its tables hold is compared as rows.
+  const dated = split(from.timeline ?? '').provider;
+  const there = new Set(`${to.compiled_truth}\n${to.timeline ?? ''}`.split('\n').map(line => line.trim()));
+  return `${own}\n${dated}`.split('\n').every(line => !line.trim() || there.has(line.trim()));
 }
 
 /** `body` with `own` in one section at its end. */

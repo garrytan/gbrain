@@ -257,15 +257,18 @@ function registerSuite(backend: TestBackend) {
         if (kept) await quietly(() => decideTrustProposal(engine, Number(kept.proposal_ref.slice(2)), 'accept', { confirmation: { via: 'tty' } }));
         if (managed) await quietly(() => settleConnectorWrites(engine, id));
       };
-      const set = (slug: string, key: string, value: unknown) => save('put_page', slug, content => ({
-        content: content.replace(new RegExp(`^${key}:.*\n`, 'm'), '').replace('---\n', `---\n${key}: ${JSON.stringify(value)}\n`) }));
-      const unset = (slug: string, key: string) => save('edit_page', slug, content => {
+      /** The lines of `key` in the header, with those of its list. */
+      const linesOf = (content: string, key: string) => {
         const lines = content.split('\n');
         const from = lines.findIndex(line => line.startsWith(`${key}:`));
+        if (from < 0) return '';
         let to = from + 1;
         while (/^(?:\s+|- )\S/.test(lines[to]!)) to++;
-        return { edits: [{ old_text: `${lines.slice(from, to).join('\n')}\n`, new_text: '' }] };
-      });
+        return `${lines.slice(from, to).join('\n')}\n`;
+      };
+      const set = (slug: string, key: string, value: unknown) => save('put_page', slug, content => ({
+        content: content.replace(linesOf(content, key), '').replace('---\n', `---\n${key}: ${JSON.stringify(value)}\n`) }));
+      const unset = (slug: string, key: string) => save('edit_page', slug, content => ({ edits: [{ old_text: linesOf(content, key), new_text: '' }] }));
       /** What the page's header says, written straight into the database. */
       const behind = <T>(work: (tx: BrainEngine) => Promise<T>) => maintenanceTransaction(engine, async tx => {
         await tx.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');

@@ -1416,7 +1416,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
         if (p.movedTo && !await tx.getPage(p.movedTo, { sourceId: row.source_id })) throw connectorPublicationRefusal('revision_conflict', 'The page that replaced this one is gone.', row,
           `Page ${p.movedTo} in ${row.source_id} was deleted before ${row.slug} could hand its records over, so ${row.slug} stays.`);
         if (p.movedTo && !await canHandOver(tx, row.source_id, row.slug, p.movedTo)) throw connectorPublicationRefusal('revision_conflict', 'Two pages of one item hold different records.', row,
-          `${row.slug} and ${p.movedTo} in ${row.source_id} each hold facts, takes or tags the other lacks, so ${row.slug} stays.`);
+          `${row.slug} and ${p.movedTo} in ${row.source_id} each hold notes, facts, takes or tags the other lacks, so ${row.slug} stays.`);
         if (p.movedTo) await tx.createVersion(p.movedTo, { sourceId: row.source_id });
         const moved = p.movedTo ? await carryPageRecords(tx, row.source_id, row.slug, p.movedTo) : undefined;
         // The history went along; the text this delete starts from stays with the deleted page.

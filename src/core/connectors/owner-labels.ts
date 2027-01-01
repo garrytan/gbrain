@@ -8,9 +8,13 @@ import { ruleCovers } from '../access/folder-rules.ts';
 import { appliedRules, coverageRows } from '../access/policy.ts';
 import { normalizeReaders } from '../access/principals.ts';
 import type { BrainEngine } from '../engine.ts';
+import { APPLE_CONTACTS_DEFAULT_DIR } from '../apple-contacts/types.ts';
 import { personSlugFromContact } from '../google/google-render.ts';
+import { DEFAULT_CONTACTS_DIR } from '../google/types.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
+import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
+import { PAGE_MOVED_ON_OP } from '../persistence/moved-on.ts';
 import { noncanonicalPrivateRequest } from '../persistence/visibility-request.ts';
 import { PRIVACY_ALIASES } from '../search/private-visibility.ts';
 import type { Page } from '../types.ts';
@@ -84,6 +88,10 @@ function setLabels(markdown: string, labels: (render: Frontmatter) => Frontmatte
 /** The page's text with the labels of `stored`, the page it replaces. */
 export const withLabels = (markdown: string, stored: Frontmatter) => setLabels(markdown, render => keptLabels(render, ownLabels(stored)));
 
+/** The text of an item's new page, which only those may read who may read each of `pages`, the headers of the live pages that name the item. The Rust engine's `withStoredLabels`. */
+export const withLabelsOfAll = (markdown: string, pages: readonly Frontmatter[]) => pages.length
+  ? setLabels(markdown, render => keptLabels(render, strictest(pages.map(page => ({ labels: ownLabels(page), readers: [] }))))) : markdown;
+
 /** The labels that ask for private on a page without a `visibility`. */
 const privateAliases = (labels: Frontmatter): Frontmatter => (labels.visibility != null ? {} : Object.fromEntries(Object.entries(PRIVACY_ALIASES)
   .filter(([key, values]) => typeof labels[key] === 'string' && values.includes((labels[key] as string).trim().toLowerCase())).map(([key]) => [key, labels[key]])));
@@ -127,7 +135,7 @@ async function itemKeys(engine: BrainEngine, sourceId: string, render: Frontmatt
 }
 
 /** A stored page and who made it: `text`, it is as a connector wrote it; `outside`, it was made over a connection; `local`, this machine wrote it last. */
-type StoredPage = { slug: string; type: string; title: string; frontmatter: unknown; live: boolean; hidden_at: number | null; text: boolean; kept: boolean; outside: boolean; local: boolean };
+type StoredPage = { slug: string; type: string; title: string; frontmatter: unknown; live: boolean; hidden_at: number | null; text: boolean; kept: boolean; outside: boolean; local: boolean; item: string | null; made_for: 'own' | 'text' | null; dir: string | null };
 
 const lastPart = (slug: string) => slug.slice(slug.lastIndexOf('/') + 1);
 /** Connectors end the name of a page with a hash of its item's id where the rest of the name can change. */
@@ -146,6 +154,89 @@ export const keptPageSql = (alias: string) => `COALESCE((SELECT kept_in.config->
 const isContact = (item: Frontmatter) => item.google_contact_id != null || item.apple_contact_id != null;
 /** SQL: a connector wrote the page, also when somebody has changed it since. */
 export const onceConnectorTextSql = (alias: string) => `(${connectorTextSql(alias)} OR EXISTS (SELECT 1 FROM page_versions once_of WHERE once_of.page_id = ${alias}.id AND ${connectorOriginSql('once_of')}))`;
+type ItemId = (typeof ITEM_IDS)[number];
+/**
+ * How every page of such an item begins, since these connectors exist. A line that somebody copied from one into a page of their own doesn't count.
+ * Each is a heading, what comes before the next empty line, and a line of the connector's.
+ * Mail and meetings need none: the names of their pages always ended in the hash of the id.
+ */
+const RENDERED_START: Partial<Record<ItemId, RegExp>> = {
+  google_contact_id: /^\s*#[^\n]*\n([^\n]+\n)*\n([^\n]+\n)*([^\n]* )?Contact: [^\n]*\. \[Source: Google Contacts\]\n\n## Open Threads/,
+  apple_contact_id: /^\s*#[^\n]*\n([^\n]+\n)*\n([^\n]+\n)*([^\n]* )?Contact: [^\n]*\. \[Source: Apple Contacts\]\n\n## Open Threads/,
+  event_id: /^\s*#[^\n]*\n([^\n]+\n)*\n\d{4}-\d{2}-\d{2}( \d{2}:\d{2})? \u2192 /,
+};
+/** What the header has on all pages of contacts. One that a person gave only the id has less. The name of an event's page tells by itself. */
+const RENDERED_KEYS: Partial<Record<ItemId, readonly string[]>> = {
+  google_contact_id: ['aliases', 'emails'], apple_contact_id: ['aliases', 'emails'],
+};
+/** Whether `markdown`, the file of a page without a row, is as a connector writes the page of a contact. */
+export const isContactRender = (markdown: string, key: 'google_contact_id' | 'apple_contact_id') => RENDERED_START[key]!.test(parseMarkdown(markdown).compiled_truth);
+/** Origins that don't say who wrote the text: an import, and what was put on older pages later. */
+const UNRECORDED = ['import', 'managed_file_import', 'managed_sync_import', 'trust_backfill', 'trust_claim', 'trust_relower'];
+
+/**
+ * SQL: who put the item's id in the header of page `alias`, by the oldest record of the page that has it: 'own', a connector
+ * did; 'text', nobody recorded it, and the header and text are as the connector writes them; null, somebody else did. What the page says
+ * now, its name and its later versions don't tell: anybody can put an id on a page, and a sync may have written over it since.
+ * Nor does the oldest record left of a page whose history has gaps. Where a long text isn't at hand, a recorded connector is enough.
+ */
+const madeForSql = (alias: string, key: ItemId) => {
+  const start = RENDERED_START[key];
+  const record = (from: string) => `SELECT ${connectorOriginSql(from)} AS by_connector, COALESCE(${from}.write_origin->>'channel', 'import') IN (${UNRECORDED.map(name => `'${name}'`).join(', ')}) AS unrecorded,
+      ${start ? `${boundedBodyPrefixSql(from)} ~ '${start.source}'` : 'NULL::boolean'} AS as_written, ${RENDERED_KEYS[key]?.map(name => `${from}.frontmatter ? '${name}'`).join(' AND ') ?? 'false'} AS has_header`;
+  return `(SELECT CASE WHEN ${alias}.version_history_gap_at IS NOT NULL THEN NULL WHEN first.by_connector AND first.as_written IS NOT FALSE THEN 'own'
+    WHEN first.unrecorded AND first.as_written AND first.has_header THEN CASE WHEN ${onceConnectorOriginSql(alias)} THEN 'own' ELSE 'text' END END
+    FROM (SELECT min(w.id) AS id FROM page_versions w WHERE w.page_id = ${alias}.id AND w.frontmatter->>'${key}' = ${alias}.frontmatter->>'${key}') oldest,
+      LATERAL (${record('v')} FROM (SELECT *, NULL::text AS truth_lead FROM page_versions) v WHERE v.id = oldest.id
+        UNION ALL ${record('p')} FROM pages p WHERE p.id = ${alias}.id AND oldest.id IS NULL) first)`;
+};
+const onceConnectorOriginSql = (alias: string) => `(${connectorOriginSql(alias)} OR EXISTS (SELECT 1 FROM page_versions once_of WHERE once_of.page_id = ${alias}.id AND ${connectorOriginSql('once_of')}))`;
+
+/** The same of a page that the Rust engine has. `gapAt`: its history has gaps. `first`: what wrote its oldest record with the id, the names in the header of that one, and how its text begins. */
+export function madeFor(key: ItemId, first: { channel: string | null; header: string[]; lead: string }, onceConnector: boolean, gapAt: string | null | undefined): NamingRow['made_for'] {
+  if (gapAt) return null;
+  const asWritten = RENDERED_START[key]?.test(first.lead) ?? null;
+  if (first.channel?.startsWith(CONNECTOR_AUTHOR_PREFIX) && !first.channel.includes('receipts')) return asWritten === false ? null : 'own';
+  return asWritten && RENDERED_KEYS[key]?.every(name => first.header.includes(name)) && UNRECORDED.includes(first.channel ?? 'import') ? onceConnector ? 'own' : 'text' : null;
+}
+
+/** `dir`: where the source puts its contacts, for a page that names one. `title`: null on the Rust engine, where a contact's page keeps its address when Google renames the contact. */
+type NamingRow = { slug: string; title: string | null; item: string | null; made_for: 'own' | 'text' | null; kept: boolean; dir: string | null };
+const contactsDirSql = (alias: string, key?: string) => key === 'google_contact_id' || key === 'apple_contact_id'
+  ? `COALESCE((SELECT contacts_in.config->>'${key === 'google_contact_id' ? 'g_contacts_dir' : 'ac_contacts_dir'}' FROM sources contacts_in WHERE contacts_in.id = ${alias}.source_id), '${key === 'google_contact_id' ? DEFAULT_CONTACTS_DIR : APPLE_CONTACTS_DEFAULT_DIR}')` : 'NULL::text';
+/** Whether the page is where a sync puts a contact who is called that. */
+const isAtItsName = ({ slug, title, dir }: NamingRow) => dir !== null && (title === null ? slug.startsWith(`${dir}/`) : [title, title.split('@')[0]!].some(displayName =>
+  personSlugFromContact({ resourceName: '', displayName, emails: [], phones: [], organization: null, title: null, groups: [], deleted: false }, false, dir) === slug));
+/**
+ * The pages among `pages` that a connector made for the item they name, whoever wrote on them or renamed them since. `pages`
+ * are all that name it, deleted ones too. One that only its text speaks for counts where the sync puts the contact, and while
+ * no other page has as much: a copy that somebody made has the same text.
+ */
+export function madeForItem<T extends NamingRow>(pages: readonly T[]): Set<T> {
+  const sure = (page: T) => page.made_for === 'own' || page.kept || endsInHashOf(page.slug, page.item);
+  const found = pages.filter(page => page.item !== null && (sure(page) || page.made_for === 'text'));
+  // The Rust engine lists a deleted page and the one that came back at its name.
+  const names = new Map<string, Set<string>>();
+  for (const page of found) names.set(page.item!, (names.get(page.item!) ?? new Set()).add(page.slug));
+  return new Set(found.filter(page => sure(page) || names.get(page.item!)!.size === 1 && isAtItsName(page)));
+}
+
+/** A page that names an item. `own`: it is the one a connector made for it. Any other is somebody's: no sync may write on it or delete it. */
+export interface NamingPage { slug: string; source_path: string | null; item: string; live: boolean; type: string; frontmatter: Record<string, unknown>; own: boolean }
+
+/** The pages of a source that name the item `id`, or any item, deleted ones too. */
+export async function pagesNamingItem(engine: BrainEngine, sourceId: string, key: ItemId, id?: string): Promise<NamingPage[]> {
+  const rows = await engine.executeRaw<Omit<NamingPage, 'own'> & NamingRow & { id: number; moved_to: number | null; item: string }>(
+    `SELECT id, (SELECT (o.completed_keys->0->>'to')::bigint FROM op_checkpoints o WHERE o.op = '${PAGE_MOVED_ON_OP}' AND o.fingerprint = pages.id::text AND (o.completed_keys->0->>'deleted_at')::timestamptz = pages.deleted_at) AS moved_to, slug, title, source_path, frontmatter->>'${key}' AS item, ${contactsDirSql('pages', key)} AS dir, deleted_at IS NULL AS live, type, frontmatter, ${madeForSql('pages', key)} AS made_for, ${key === 'google_contact_id' ? keptPageSql('pages') : 'false'} AS kept
+      FROM pages WHERE source_id = $1 AND ${id === undefined ? `frontmatter ? '${key}' AND frontmatter->>'${key}' IS NOT NULL` : `frontmatter @> jsonb_build_object('${key}', $2::text)`} ORDER BY id`, id === undefined ? [sourceId] : [sourceId, id]);
+  // What is left at an earlier name has given its versions to the page they moved to, so that one tells who made both.
+  const now = new Map(rows.map(row => [Number(row.id), row]));
+  const pageOf = (row: (typeof rows)[number]) => row.moved_to === null ? undefined : now.get(Number(row.moved_to));
+  const own = madeForItem(rows.filter(row => !pageOf(row)));
+  for (const row of rows) if (own.has(pageOf(row)!)) own.add(row);
+  return rows.map(row => ({ slug: row.slug, source_path: row.source_path, item: row.item, live: row.live, type: row.type, frontmatter: headerOf(row.frontmatter), own: own.has(row) }));
+}
+
 type ItemPage = { slug: string; type: string; title: string; frontmatter: unknown; text: boolean; kept?: boolean };
 
 /** Whether that is certain: a contact's name on a page doesn't say who made it. */
@@ -171,9 +262,10 @@ export function isPageOfItem(page: ItemPage, item: Frontmatter, contactsDir?: st
 /** The pages whose limits a render at `slug` keeps, and which of them are surely the item's. */
 async function pagesOfItem(engine: BrainEngine, sourceId: string, render: Frontmatter, slug: string) {
   const ids = await itemKeys(engine, sourceId, render);
+  const id = ITEM_IDS.find(key => typeof render[key] === 'string');
   const found = await engine.executeRaw<StoredPage>(
     `SELECT slug, type, title, frontmatter, deleted_at IS NULL AS live, EXTRACT(EPOCH FROM deleted_at)::float8 AS hidden_at, ${connectorTextSql('pages')} AS text, ${keptPageSql('pages')} AS kept, COALESCE(ingested_via NOT IN ('put_page', 'capture-cli'), false) AS outside,
-      COALESCE(revision_principal_kind = 'local_cli', true) AS local FROM pages WHERE source_id=$1 AND (slug=$2${ids.map((_, i) => ` OR frontmatter @> $${i + 3}::text::jsonb`).join('')}) ORDER BY slug=$2 DESC, slug`,
+      COALESCE(revision_principal_kind = 'local_cli', true) AS local, ${id ? `frontmatter->>'${id}' AS item, ${madeForSql('pages', id)}` : 'NULL AS item, NULL'} AS made_for, ${contactsDirSql('pages', id)} AS dir FROM pages WHERE source_id=$1 AND (slug=$2${ids.map((_, i) => ` OR frontmatter @> $${i + 3}::text::jsonb`).join('')}) ORDER BY slug=$2 DESC, slug`,
     [sourceId, slug, ...ids]);
   // The Gmail sweep removes every email page that names the thread, so what each of them says counts.
   const ofThread = (page: StoredPage) => page.type === 'email' && typeof render.thread_id === 'string';
@@ -187,14 +279,17 @@ async function pagesOfItem(engine: BrainEngine, sourceId: string, render: Frontm
   // The live page at `slug` is the one this write replaces: its limits count also when it is not surely the item's.
   const live = found.filter(page => page.live && known(page) && (page.slug === slug || sure(page) || named(page)));
   // While the item has no sure page, all that may be left of one counts, also a person page with the contact's id: its owner may have given it another name.
-  const pages = live.some(sure) ? live : found.filter(page => known(page) || page.slug !== slug && isContact(render) && page.type === 'person');
-  return { pages, sure, known };
+  // So does every live page that names it: before, its news went there.
+  const pages = live.some(sure) ? live : found.filter(page => known(page) || page.slug !== slug && (page.live || isContact(render) && page.type === 'person'));
+  const own = id && madeForItem(found.filter(page => page.item === render[id]));
+  return { pages, sure, known, own };
 }
 
 /** The pages a render at `slug` takes over from while no live page is there: those the item leaves at other addresses, or for an item that comes back the one that was hidden last. */
 export const pagesLeftFor = async (engine: BrainEngine, sourceId: string, render: Frontmatter, slug: string): Promise<string[]> => {
-  const { pages, known } = await pagesOfItem(engine, sourceId, render, slug);
-  const items = pages.filter(known);
+  const { pages, known, own } = await pagesOfItem(engine, sourceId, render, slug);
+  // Somebody's own page about an item keeps what it holds.
+  const items = own ? [...own] : pages.filter(known);
   const live = items.filter(page => page.live);
   return (live.length ? live : items.sort((a, b) => b.hidden_at! - a.hidden_at!).slice(0, 1)).map(page => page.slug);
 };

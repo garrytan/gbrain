@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GmailClient } from '../src/core/google/google-clients.ts';
 import { GbrainioGmailReader, gbrainioRunner, type GbrainioRun, type GbrainioRunResult } from '../src/core/google/gbrainio-gmail.ts';
-import { renderThreadPage } from '../src/core/google/google-render.ts';
+import { renderThreadPage, sha8 } from '../src/core/google/google-render.ts';
 import { detectThreadLoop, applyThreadLoopVerdict, invalidateSuppressionCache, openDueGraceHold } from '../src/core/google/loop-detect.ts';
 import { loopExtractionEligibility } from '../src/core/google/loops-extract.ts';
 import { classifyThreadTier } from '../src/core/google/ingest-tiers.ts';
@@ -1801,7 +1801,7 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
       // Moving slug on re-sync (when earliest pre-fix unsent DRAFT is stripped or earliest message is purged)
       // deletes the stale old-slug page so only the new clean slug remains live.
       const T_MOVE = '17ff900000000099';
-      const oldSlug = 'emails/2026-04-01-old-draft-subject-17ff9000';
+      const oldSlug = `emails/2026-04-01-old-draft-subject-${sha8(T_MOVE)}`;
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
       await engine.putPage(oldSlug, {
         title: 'Old draft subject',

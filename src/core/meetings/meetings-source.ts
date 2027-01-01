@@ -36,6 +36,7 @@ import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connec
 import { connectorAccountPinKey, connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
 import { resolveApiToken } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
+import { pagesNamingItem } from '../connectors/owner-labels.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError } from '../connectors/client.ts';
 import {
   afterConnectorPublish, afterStoppedConnectorRun, closeCoverageWindow, connectorDryRunResult, connectorOwedFacts, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
@@ -230,7 +231,7 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
         if (entry.started_at < window.from || entry.started_at >= window.to || listed.stubs.has(id) || state.pending[id]) continue;
         await handle(id, async () => {
           if (await provider!.fetchMeeting(id, { transcript: false, signal })) return;
-          await deleteMeeting(ctx, id, entry.path);
+          await deleteMeeting(ctx, id);
           delete state.seen[id];
           holds.drop(id);
         }, null);
@@ -299,9 +300,9 @@ interface PublishCtx extends ConnectorPublishCtx {
   cfg: MeetingsSourceConfig; account: MeetingAccount; summary: Summary; now: () => number;
 }
 
+/** The path of the live page this source made for the meeting, not of somebody's own page that names it. */
 async function existingPath(engine: BrainEngine, sourceId: string, meetingId: string): Promise<string | null> {
-  const [row] = await engine.executeRaw<{ slug: string; source_path: string | null }>(
-    `SELECT slug,source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'meeting_id'=$2 ORDER BY id LIMIT 1`, [sourceId, meetingId]);
+  const row = (await pagesNamingItem(engine, sourceId, 'meeting_id', meetingId)).find(page => page.own && page.live);
   return row ? row.source_path ?? `${row.slug}.md` : null;
 }
 
@@ -316,8 +317,9 @@ export async function publishMeeting(ctx: PublishCtx, record: MeetingRecord): Pr
   });
 }
 
-async function deleteMeeting(ctx: PublishCtx, meetingId: string, relPath: string): Promise<void> {
-  await deleteConnectorPage(ctx, relPath, `meetings(${ctx.sourceId}): ${meetingId} deleted upstream`, 'the meeting was deleted upstream');
+async function deleteMeeting(ctx: PublishCtx, meetingId: string): Promise<void> {
+  const relPath = await existingPath(ctx.engine, ctx.sourceId, meetingId);
+  if (relPath) await deleteConnectorPage(ctx, relPath, `meetings(${ctx.sourceId}): ${meetingId} deleted upstream`, 'the meeting was deleted upstream');
 }
 
 /** Facts and embeddings for the pages this run published (the connector path has no sync finalize). */

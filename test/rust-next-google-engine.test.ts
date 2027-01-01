@@ -232,6 +232,106 @@ describe.skipIf(!PROGRAM)('Google on the rust-next engine', () => {
     expect(did(await sync('folk'))).toEqual([1, 0, 0, {}]);
   }, 60_000);
 
+  test('a contact comes in once the page that somebody wrote under its name was deleted or has another name', async () => {
+    people.all = [contact('n1', 'Dan Example', 'dan@example.com'), contact('n2', 'Eve Example', 'eve@example.com')];
+    await add('names', 'contacts');
+    for (const name of ['dan', 'eve']) await ok(['put', `people/${name}-example`, '--source', 'names'], `---\ntype: person\ntitle: My page\n---\n\nMy own words.\n`);
+    expect((await sync('names')).saved).toBe(0);
+    await drop('people/dan-example', 'names');
+    const folder = ((JSON.parse(await ok(['sources', 'list', '--json'])).sources) as Array<{ id: string; local_path: string }>).find(s => s.id === 'names')!.local_path;
+    for (const args of [['mv', 'people/eve-example.md', 'people/my-eve.md'], ['-c', 'user.name=p', '-c', 'user.email=p@example.com', 'commit', '-qm', 'renamed']]) expect(Bun.spawnSync(['git', ...args], { cwd: folder }).exitCode).toBe(0);
+    await sync('names');
+    people.changed = people.all;
+    await sync('names');
+    for (const name of ['dan', 'eve']) expect(await page(`people/${name}-example`, 'names')).toContain(`${name}@example.com`);
+    expect(await page('people/my-eve', 'names')).toContain('My own words.');
+    expect(await page('people/my-eve', 'names')).not.toContain('eve@example.com');
+  }, 60_000);
+
+  test('a page that an earlier version took for the contact\'s is given up, and one of its own is known again without its line', async () => {
+    const at = (file: string) => join(dir, 'google', `taken.${file}`), lines = () => readFileSync(at('items'), 'utf8').split('\n').filter(Boolean);
+    const say = (name: string, mail: string) => { const c = contact(name === 'Dan' ? 'q1' : 'q2', `${name} Example`, mail); people.all = [...people.all.filter(p => p.resourceName !== c.resourceName), c]; people.changed = [c]; };
+    people.all = [contact('q2', 'Dora Example', 'dora@example.com')];
+    await add('taken', 'contacts');
+    await ok(['put', 'people/dan-example', '--source', 'taken'], '---\ntype: person\ntitle: Dan Example\ngoogle_contact_id: people/q1\naliases: [Dan]\nemails: [dan@copied.example]\n---\n\nMy own words.\n\nContact: dan@copied.example. [Source: Google Contacts]\n');
+    await sync('taken');
+    await over('people/dora-example', 'taken', `${(await page('people/dora-example', 'taken')).trim()}\n\nLikes kettles.\n`);
+    // As an earlier version left it: Google's text below yours, and the line that says it's the contact's.
+    await over('people/dan-example', 'taken', `${(await page('people/dan-example', 'taken')).trim()}\n\nContact: dan@example.com. [Source: Google Contacts]\n`);
+    const mine = await page('people/dan-example', 'taken'), { revision } = JSON.parse(await ok(['get', 'people/dan-example', '--source', 'taken', '--json']));
+    writeFileSync(at('items'), `${JSON.stringify({ k: 'c:people/q1', slug: 'people/dan-example', revision })}\n`, { flag: 'a' });
+    const { made_pages, ...earlier } = JSON.parse(readFileSync(at('json'), 'utf8'));
+    expect(made_pages).toBe(true);
+    writeFileSync(at('json'), JSON.stringify(earlier));
+    say('Dan', 'dan@new.example');
+    expect((await sync('taken')).notes.join(' ')).toContain('people/dan-example');
+    const own = slugs('taken')['c:people/q1']!;
+    expect([await page('people/dan-example', 'taken'), own.startsWith('people/dan-example-'), (await page(own, 'taken')).includes('dan@new.example')]).toEqual([mine, true, true]);
+    // A restored backup brings an older list, or none: her page is hers by its first text.
+    for (const [n, lose] of [() => writeFileSync(at('items'), `${lines().filter(l => !l.includes('people/q2"')).join('\n')}\n`), () => rmSync(at('items'))].entries()) {
+      lose();
+      say('Dora', `dora@${n}.example`);
+      people.changed = people.all;
+      await sync('taken');
+      const text = await page('people/dora-example', 'taken');
+      expect([text.includes(`dora@${n}.example`), text.includes('Likes kettles.')]).toEqual([true, true]);
+      expect((await ok(['list', '--source', 'taken', '--limit', '50'])).split('\n').map(l => l.split('\t')[0]!).filter(Boolean).sort()).toEqual(['people/dan-example', own, 'people/dora-example']);
+    }
+    people.all = [];
+    people.changed = ['q1', 'q2'].map(id => ({ resourceName: `people/${id}`, metadata: { deleted: true } }));
+    expect((await sync('taken')).deleted).toBe(2);
+    expect([await page('people/dan-example', 'taken'), await there(own, 'taken'), await there('people/dora-example', 'taken')]).toEqual([mine, false, false]);
+  }, 120_000);
+
+  test('a copy that somebody made of a contact\'s page is given up too, and stays when the contact goes', async () => {
+    const at = (file: string) => join(dir, 'google', `twins.${file}`);
+    people.all = [contact('f1', 'Fay Example', 'fay@example.com'), contact('f2', 'Fay Example', 'other@example.com')];
+    await add('twins', 'contacts');
+    expect((await sync('twins')).saved).toBe(2);
+    const [k, own] = Object.entries(slugs('twins')).find(([, slug]) => slug !== 'people/fay-example')!;
+    await ok(['put', 'people/my-fay', '--source', 'twins'], `${(await page(own, 'twins')).trim()}\n\nMy own words.\n`);
+    const mine = await page('people/my-fay', 'twins'), { revision } = JSON.parse(await ok(['get', 'people/my-fay', '--source', 'twins', '--json']));
+    // As an earlier version left it, which took the last page with the id.
+    writeFileSync(at('items'), `${JSON.stringify({ k, slug: 'people/my-fay', revision })}\n`, { flag: 'a' });
+    const { made_pages, ...earlier } = JSON.parse(readFileSync(at('json'), 'utf8'));
+    expect(made_pages).toBe(true);
+    writeFileSync(at('json'), JSON.stringify(earlier));
+    people.changed = [contact(k.split('/')[1]!, 'Fay Example', 'fay@new.example')];
+    expect((await sync('twins')).notes.join(' ')).toContain('people/my-fay');
+    expect([await page('people/my-fay', 'twins'), slugs('twins')[k], (await page(own, 'twins')).includes('fay@new.example')]).toEqual([mine, own, true]);
+    people.changed = [{ resourceName: k.slice(2), metadata: { deleted: true } }];
+    expect((await sync('twins')).deleted).toBe(1);
+    expect([await page('people/my-fay', 'twins'), await there(own, 'twins'), await there('people/fay-example', 'twins')]).toEqual([mine, false, true]);
+  }, 60_000);
+
+  test('a contact\'s page beside somebody\'s private page about it is private too, and stays so', async () => {
+    const at = (file: string) => join(dir, 'google', `shut.${file}`), closed = (text: string) => /^visibility: private$/m.test(text);
+    const note = (id: string, type = 'note') => `---\ntype: ${type}\ntitle: Mine\ngoogle_contact_id: people/${id}\nvisibility: private\n---\n\nMy own words.\n`;
+    people.all = [contact('s2', 'Gus Example', 'gus@example.com'), contact('s3', 'Hal Example', 'hal@example.com')];
+    await add('shut', 'contacts');
+    expect((await sync('shut')).saved).toBe(2);
+    const first = slugs('shut');
+    await ok(['put', 'people/gia-example', '--source', 'shut'], note('s1', 'person'));
+    await ok(['put', 'notes/gus', '--source', 'shut'], note('s2'));
+    // As an earlier version left it: what Google said of one contact went to somebody's own page.
+    const { revision } = JSON.parse(await ok(['get', 'notes/gus', '--source', 'shut', '--json']));
+    writeFileSync(at('items'), `${JSON.stringify({ k: 'c:people/s2', slug: 'notes/gus', revision })}\n`, { flag: 'a' });
+    const { made_pages, ...earlier } = JSON.parse(readFileSync(at('json'), 'utf8'));
+    expect(made_pages).toBe(true);
+    writeFileSync(at('json'), JSON.stringify(earlier));
+    for (const n of [1, 2]) {
+      people.changed = [contact('s1', 'Gia Example', `gia@${n}.example`), contact('s2', 'Gus Example', `gus@${n}.example`), contact('s3', 'Hal Example', `hal@${n}.example`)];
+      await sync('shut');
+      const is = slugs('shut');
+      expect(is['c:people/s2']).toBe(first['c:people/s2']!);
+      for (const [id, name, shut] of [['s1', 'gia', true], ['s2', 'gus', true], ['s3', 'hal', false]] as const) {
+        const text = await page(is[`c:people/${id}`]!, 'shut');
+        expect([text.includes(`${name}@${n}.example`), closed(text)]).toEqual([true, shut]);
+      }
+      for (const mine of ['people/gia-example', 'notes/gus']) expect((await page(mine, 'shut')).includes('@')).toBe(false);
+    }
+  }, 120_000);
+
   test('a contact that gets a new ID at Google keeps its page, its private mark and its purge', async () => {
     const at = (id: string, name: string, company: string, ...earlier: string[]): Item => ({ ...contact(id, name, `${id}@example.com`), organizations: [{ name: company }], metadata: { previousResourceNames: earlier } });
     people.all = [at('i1', 'Gail Example', 'Old Company'), at('i2', 'Hugo Example', 'Old Company'), at('i3', 'Ines Example', 'Old Company')];
