@@ -2368,7 +2368,8 @@
           "9 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
           "10 client_address text/text NULL",
           "11 client_address_kind text/text NULL",
-          "12 client_app text/text NULL"
+          "12 client_app text/text NULL",
+          "13 token_id text/text NULL"
         ],
         "flags": "relkind=r rls=false force_rls=false"
       },

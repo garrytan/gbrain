@@ -107,17 +107,20 @@ export interface McpRequestLogRow {
 
 const LOG_MCP_REQUEST_SQL = `INSERT INTO mcp_request_log (token_name, operation, latency_ms, status, agent_name, error_message, created_at, params)
        VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, now()), $8::jsonb)`;
-const LOG_HTTP_REQUEST_SQL = `INSERT INTO mcp_request_log (token_name, operation, latency_ms, status, agent_name, error_message, created_at, client_address, client_address_kind, client_app, params)
+const LOG_ADDRESS_SQL = `INSERT INTO mcp_request_log (token_name, operation, latency_ms, status, agent_name, error_message, created_at, client_address, client_address_kind, client_app, params)
        VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, now()), $8, $9, $10, $11::jsonb)`;
+const LOG_HTTP_REQUEST_SQL = `INSERT INTO mcp_request_log (token_name, operation, latency_ms, status, agent_name, error_message, created_at, client_address, client_address_kind, client_app, token_id, params)
+       VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, now()), $8, $9, $10, $11, $12::jsonb)`;
 
-/** The one writer of `mcp_request_log`. A row written while an HTTP request is handled says where it came from; a database without those columns (before v369) gets the row without them. */
+/** The one writer of `mcp_request_log`. A row written while an HTTP request is handled says where it came from; a database without those columns (before v370 or v369) gets the row without them. */
 export async function logMcpRequest(exec: Pick<SqlExecutor, 'executeRaw'>, row: McpRequestLogRow): Promise<void> {
   const scalars = [row.token_name, row.operation, row.latency_ms, row.status, row.agent_name, row.error_message ?? null, row.created_at ?? null];
   const params = [row.params ?? null];
   const caller = currentCaller();
-  if (caller) {
+  const from = caller && [caller.address, caller.kind, caller.app];
+  for (const [statement, values] of from ? [[LOG_HTTP_REQUEST_SQL, [...from, caller.tokenId ?? null]], [LOG_ADDRESS_SQL, from]] as const : []) {
     try {
-      await executeRawJsonb(exec, LOG_HTTP_REQUEST_SQL, [...scalars, caller.address, caller.kind, caller.app], params);
+      await executeRawJsonb(exec, statement, [...scalars, ...values], params);
       return;
     } catch (error) {
       if (!isMissingSchemaObject(error, 'column', CALLER_COLUMNS)) throw error;

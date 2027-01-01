@@ -8,6 +8,7 @@
  * 4. No production seam: the commands run as their own processes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -69,9 +70,10 @@ describe.skipIf(!PROGRAM)('a key for each agent, with the real engine', () => {
     const kept = [config, ...readdirSync(folder).map(f => join(folder, f))].map(f => readFileSync(f, 'utf8')).join('\n');
     const listed = await gbrain(['auth', 'list', '--json']);
     for (const token of [olga, alice, codex, reader]) { expect(kept).not.toContain(token); expect(listed.all).not.toContain(token); }
+    const id = (token: string) => createHash('sha256').update(token).digest('hex').slice(0, 16);
     expect(JSON.parse(listed.out).tokens).toEqual([
-      { name: 'alice-laptop', member: 'alice', source: 'team', scopes: ['read', 'write'] }, { name: 'codex', member: null, source: 'team', scopes: ['read', 'write'] },
-      { name: 'olga-laptop', member: 'olga', source: 'team', scopes: ['read', 'write'] }, { name: 'watcher', member: 'olga', source: null, scopes: ['read'] },
+      { id: id(alice), name: 'alice-laptop', member: 'alice', source: 'team', scopes: ['read', 'write'] }, { id: id(codex), name: 'codex', member: null, source: 'team', scopes: ['read', 'write'] },
+      { id: id(olga), name: 'olga-laptop', member: 'olga', source: 'team', scopes: ['read', 'write'] }, { id: id(reader), name: 'watcher', member: 'olga', source: null, scopes: ['read'] },
     ]);
 
     server = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve', '--http', '--port', String(port)], { env, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' });

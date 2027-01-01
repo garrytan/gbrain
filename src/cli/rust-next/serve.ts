@@ -15,9 +15,10 @@ import { requestCaller, resolveTrustProxy } from '../../core/request-caller.ts';
 import { startOnePasswordSchedule } from '../../core/creds/onepassword-schedule.ts';
 import { redirectStdoutLoggingToStderr } from '../../core/console-prefix.ts';
 import { parseStdioMemberFlag } from '../../core/stdio-member-flag.ts';
+import { logProtocolCalls } from '../../mcp/request-log.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs } from '../../mcp/stdio-lifecycle.ts';
 import { VERSION } from '../../version.ts';
-import { httpTokens } from './auth.ts';
+import { httpTokens, tokenId } from './auth.ts';
 import { keepRequestLog, mountOwner, type Call } from './request-log.ts';
 import { hold, rustNextConfig, START_MS, stillStarting, type RustNextConfig } from './client.ts';
 import { aboutBackups } from '../../core/rust-next/backup-settings.ts';
@@ -176,7 +177,7 @@ function current(config: GBrainConfig): GBrainConfig {
   return now ? { ...config, search: now.search, context: now.context } : config;
 }
 
-function server(started: GBrainConfig, caller: Caller, key: Key, { transport, header, pinned, keyed, log }: { transport: Transport; header?: string; pinned?: string; keyed?: string; log?: (call: Omit<Call, 'key'>) => void }): Server {
+function server(started: GBrainConfig, caller: Caller, key: Key, { transport, header, pinned, keyed, log }: { transport: Transport; header?: string; pinned?: string; keyed?: string; log?: (call: Omit<Call, 'key' | 'token'>) => void }): Server {
   const mcp = new Server({ name: 'gbrain', version: VERSION }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
   const who = JSON.stringify([caller, key]);
   mcp.setRequestHandler(ListToolsRequestSchema, async () => { log?.({ operation: 'tools/list', ms: 0 }); return { tools: [...TOOLS, ...commandTools(key)] }; });
@@ -248,13 +249,17 @@ async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
       const bearer = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
       const hash = bearer ? sha256(bearer) : null;
       const token = hash ? known.find(t => timingSafeEqual(t.hash, hash)) : undefined;
+      const from = requestCaller(req.ip, req.headers['user-agent']);
+      if (!token && hash) log.addRefused(tokenId(hash.toString('hex')), from);
       if (!token) { res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' }).end('{"error":"invalid_token"}'); return; }
       if (req.url?.split('?')[0] !== '/mcp') { res.writeHead(404).end(); return; }
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
-      const from = requestCaller(req.ip, req.headers['user-agent']), key = token.key.name ?? `no-name-${token.hash.toString('hex').slice(0, 8)}`;
-      const mcp = server(config, token.caller, token.key, { log: call => log.add({ key, ...call }, from), transport: 'http', header: FOR_OTHERS_HEADERS.find(name => name in req.headers), keyed: token.hash.toString('hex') });
+      const hex = token.hash.toString('hex'), key = token.key.name ?? `no-name-${hex.slice(0, 8)}`;
+      const add = (call: Omit<Call, 'key' | 'token'>) => log.add({ key, token: tokenId(hex), ...call }, from);
+      const mcp = server(config, token.caller, token.key, { log: add, transport: 'http', header: FOR_OTHERS_HEADERS.find(name => name in req.headers), keyed: hex });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on('close', () => { void transport.close(); void mcp.close(); });
+      logProtocolCalls(transport as unknown as Parameters<typeof logProtocolCalls>[0], add);
       await mcp.connect(transport as unknown as Parameters<typeof mcp.connect>[0]);
       await transport.handleRequest(req, res);
     } catch (e) {

@@ -139,7 +139,7 @@ describe('the request log of gbrain serve --http on the rust-next engine', () =>
     const log = new RequestLog(file), other = new Database(file);
     other.run('BEGIN IMMEDIATE');
     const began = Date.now();
-    expect(() => log.add({ key: 'alice-laptop', operation: 'query', ms: 1 }, { address: ALICE, kind: 'public', app: null })).toThrow('locked');
+    expect(() => log.add({ key: 'alice-laptop', token: 'a', operation: 'query', ms: 1 }, { address: ALICE, kind: 'public', app: null })).toThrow('locked');
     expect(Date.now() - began).toBeLessThan(700);
     other.close();
     const broken = `${file}-broken`;
@@ -153,12 +153,12 @@ describe('the request log of gbrain serve --http on the rust-next engine', () =>
     let wanted: unknown;
     const log = new RequestLog(file, () => config(wanted));
     const day = (n: number) => new Date(Date.now() - n * 86_400_000);
-    for (const days of [200, 100, 40, 1]) log.add({ key: 'alice-laptop', operation: 'query', ms: 1 }, { address: ALICE, kind: 'public', app: null }, day(days));
+    for (const days of [200, 100, 40, 1]) log.add({ key: 'alice-laptop', token: 'a', operation: 'query', ms: 1 }, { address: ALICE, kind: 'public', app: null }, day(days));
     const left = async () => (await log.page({}, 50, 0)).total;
     wanted = 'off';
     await log.prune();
     expect([await left(), await log.kept()]).toEqual([4, { retention_days: null, pruned_before: null }]);
-    await new RequestLog(file, () => null).prune();
+    for (const other of [null, { engine: 'pglite' }]) await new RequestLog(file, () => other as never).prune();
     expect(await left()).toBe(4);
     wanted = undefined;
     await log.prune();
@@ -178,6 +178,38 @@ describe('the request log of gbrain serve --http on the rust-next engine', () =>
     }
     writeFileSync(join(folder, 'config.json'), was);
     expect(existsSync(join(brain, 'request-log.sqlite'))).toBe(false);
+  }, 60_000);
+});
+
+describe('which key it was', () => {
+  const config = join(folder, 'config.json');
+  const withKeys = (change: (keys: { sha256: string; member: null; name: string }[]) => unknown[]) => { const was = JSON.parse(readFileSync(config, 'utf8')); writeFileSync(config, JSON.stringify({ ...was, http_tokens: change(was.http_tokens) })); };
+  const id = (token: string) => sha256(token).slice(0, 16);
+
+  test('a key that came back under the same name has a list of its own, and the one that was taken away is seen when it is tried', async () => {
+    const was = readFileSync(config, 'utf8');
+    try {
+      withKeys(keys => [...keys, { sha256: sha256('token-first'), member: null, name: 'again' }]);
+      const server = await serve({ GBRAIN_ADMIN_BOOTSTRAP_TOKEN: OWNER });
+      expect((await server.call('token-first', 'query', { 'x-forwarded-for': ALICE })).status).toBe(200);
+      withKeys(keys => keys.map(key => key.name === 'again' ? { ...key, sha256: sha256('token-second') } : key));
+      expect((await server.call('token-second', 'query', { 'x-forwarded-for': CHARLIE })).status).toBe(200);
+      for (const token of ['token-first', 'token-first', 'token-made-up']) expect((await server.call(token, 'query', { 'x-forwarded-for': ALICE })).status).toBe(401);
+      const owner = await signIn(server);
+      const addresses = async (more = '') => { const answer = await owner(`/admin/api/requests/addresses?agent=again${more}`); return [answer.token_ids, answer.addresses.map((a: any) => [a.client_address, a.calls, a.failed_calls])]; };
+      expect(await addresses()).toEqual([[id('token-first'), id('token-second')], [[ALICE, 2, 1], [CHARLIE, 1, 0]]]);
+      expect(await addresses(`&token_id=${id('token-second')}`)).toEqual([[id('token-second')], [[CHARLIE, 1, 0]]]);
+      expect(await owner(`/admin/api/requests?agent=again&token_id=${id('token-first')}&status=auth_failed`)).toMatchObject({ total: 1, rows: [{ operation: 'refused', error_message: 'This key was revoked.', client_address: ALICE, token_id: id('token-first') }] });
+      expect((await owner('/admin/api/requests')).total).toBe(3);
+    } finally { writeFileSync(config, was); }
+  }, 60_000);
+
+  test('the start of a session is a call too', async () => {
+    const server = await serve({ GBRAIN_ADMIN_BOOTSTRAP_TOKEN: OWNER });
+    const hello = await fetch(`${server.base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: 'Bearer token-alice', 'x-forwarded-for': ALICE },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'example', version: '1' } } }) });
+    expect(hello.status).toBe(200);
+    expect((await (await signIn(server))('/admin/api/requests')).rows).toMatchObject([{ operation: 'initialize', status: 'success', client_address: ALICE, token_id: id('token-alice') }]);
   }, 60_000);
 });
 
