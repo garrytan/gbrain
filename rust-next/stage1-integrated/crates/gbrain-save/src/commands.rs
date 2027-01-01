@@ -708,6 +708,9 @@ impl Ask<'_> {
         let Some((number, page)) = self.no_file_at(source, given)? else {
             return Ok(None);
         };
+        self.as_stored(source, number, page)
+    }
+    fn as_stored(&self, source: &str, number: u64, page: Page) -> Result<Option<(Shown, Body)>> {
         let now = self.host.store().snapshot()?;
         let Some(body) = now.read_body(&self.who.caller, number)? else {
             return Ok(None);
@@ -765,6 +768,9 @@ impl Ask<'_> {
             };
             if page.path.is_empty() {
                 return without_a_file(source, &page);
+            }
+            if self.host.is_gone(source) {
+                return Ok(self.as_stored(source, number, page)?.map(|s| s.0));
             }
             let path = self.host.path(source, &page.slug)?;
             let newest = self.host.file(source, &path)?;

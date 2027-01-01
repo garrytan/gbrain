@@ -1344,6 +1344,7 @@ test/remember-old-slug-13121.test.ts
 test/remember-pageless-entity-gst2446.test.ts
 test/remember-private-page-other-source.test.ts
 test/remember-refresh-syncing-diagnosis.test.ts
+test/remember-replay-target.test.ts
 test/remember-restated-private-2875.test.ts
 test/remember-saves-what-is-new.test.ts
 test/remember-segmented-entity-9213.test.ts
@@ -1422,6 +1423,7 @@ test/save-names-purged-rows.test.ts
 test/saved-is-not-called-unsaved.test.ts
 test/saved-key-goes-first.test.ts
 test/saved-rule-shared-check.test.ts
+test/saves-beside-refresh-import.test.ts
 test/saves-never-wait-for-facts-11880.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts
