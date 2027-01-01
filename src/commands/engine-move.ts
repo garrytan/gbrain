@@ -343,7 +343,7 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       if (typeof undone === 'number') return undone;
       counts = undone;
       const { waiting } = await session.ask({ done: {} }) as { waiting?: Record<string, string[]> };
-      for (const [source, files] of Object.entries(waiting ?? {})) if (files.length) say(`Git was busy in the repository of ${source}, so what was saved on the Rust engine isn't committed there for these files, though the pages in this brain have it: ${files.join(', ')}. Compare them with gbrain sources git-gap ${source}, and commit what belongs there.`);
+      for (const [source, files] of Object.entries(waiting ?? {})) say(`Git was busy in the repository of ${source}, so what was saved on the Rust engine isn't committed there for these files, though the pages in this brain have it: ${files.join(', ')}. Compare them with gbrain sources git-gap ${source}, and commit what belongs there.`);
     }
     await returnChatRecords(engine, dir);
     await keepRemoteHad(engine);

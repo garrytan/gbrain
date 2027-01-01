@@ -318,7 +318,8 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
                     left = waiting(files, false);
                 }
                 keep(dir, MOVED_BACK, b"{}")?;
-                return tell(out, &json!({ "moved_back": true, "waiting": left }));
+                left.retain(|_, files| !files.is_empty());
+                return tell(out, &if left.is_empty() { json!({ "moved_back": true }) } else { json!({ "moved_back": true, "waiting": left }) });
             }
         }
     }
