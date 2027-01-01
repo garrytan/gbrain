@@ -2764,6 +2764,7 @@ lint --accept-pending
 @export --brain
 sources --unindexed
 mounts --db-url
+hook --contains
 jobs --params
 sync --kind
 graph-query --type

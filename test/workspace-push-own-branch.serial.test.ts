@@ -385,7 +385,7 @@ describe('a cloud session, whose folder is gone when it ends', () => {
     writeFileSync(refuse, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
     work('Half a draft.');
     expect(push().status).toBe(1);
-    expect(git(ws, 'config', '--get', 'branch.draft.merge')).toBe('refs/heads/main');
+    expect(spawnSync('git', ['-C', ws, 'config', '--get', 'branch.draft.merge']).status).toBe(1);
     rmSync(refuse);
     git(origin, 'branch', 'draft', 'main');
     expect(push().out).toContain('push_branch_unpublished');
@@ -407,6 +407,33 @@ describe('a cloud session, whose folder is gone when it ends', () => {
     work('Third note.');
     expect(push().out).toContain('upstream_rewritten');
     expect(branches()).toEqual(['main']);
+  }, T);
+
+  for (const [how, make] of [['a merge', ['merge', '-q', '--no-edit', 'FETCH_HEAD']], ['a cherry-pick', ['cherry-pick', 'FETCH_HEAD']], ['a rebase', ['rebase', '-q', 'FETCH_HEAD']]] as const) test(`a shallow clone keeps its notes after ${how} and a push without -u, and says that main lacks them`, async () => {
+    process.env.CLAUDE_CODE_REMOTE = 'true';
+    const seed = join(root, 'seed'), url = git(ws, 'remote', 'get-url', 'origin');
+    await attach();
+    git(ws, 'add', '-A');
+    git(ws, 'commit', '-q', '--allow-empty', '-m', 'attached');
+    git(ws, 'push', '-q', 'origin', 'main');
+    git(seed, 'pull', '-q', origin, 'main');
+    git(ws, 'config', '--replace-all', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main');
+    git(ws, 'switch', '-q', '-c', 'claude/notes');
+    writeFileSync(join(ws, 'PLAN.md'), 'A plan.\n');
+    git(ws, 'add', '.');
+    git(ws, 'commit', '-qm', 'plan');
+    writeFileSync(join(seed, 'OTHER.md'), 'Other.\n');
+    git(seed, 'add', '.');
+    git(seed, 'commit', '-qm', 'other');
+    git(seed, 'push', '-q', origin, 'main');
+    git(ws, 'fetch', '-q', url, 'main');
+    git(ws, '-c', 'user.name=E', '-c', 'user.email=e@example.invalid', ...make);
+    git(ws, 'push', '-q', 'origin', 'claude/notes');
+    work('A note.');
+    const r = push();
+    expect(r.status, r.out).toBe(0);
+    expect(onOrigin('claude/notes')).toContain('A note.');
+    expect(await hook('session-start')).toContain('pushed to the branch claude/notes, not to main');
   }, T);
 
   test('what main has already, such as its allow-list, does not stop a new branch', () => {

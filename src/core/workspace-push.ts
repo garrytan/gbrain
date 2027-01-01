@@ -1046,8 +1046,9 @@ export function publishedBranch(root: string): string | Unpublished {
   main = (said && /^ref: refs\/heads\/(.+)\tHEAD$/m.exec(said)?.[1]) || main;
   const there = heads?.includes(branch), at = there && said!.split('\n').find(line => line.endsWith(`\trefs/heads/${branch}`))!.split('\t')[0]!;
   const moves = (ref: string) => tryGit(root, ['reflog', 'show', '--format=%H %gs', ref])?.split('\n') ?? [];
-  // What origin has of it was pushed or committed here, so nobody else's work is on it.
-  const free = there === false || !!at && tryGit(root, ['merge-base', '--is-ancestor', at, 'HEAD']) !== null && (moves(`refs/remotes/origin/${branch}`).includes(`${at} update by push`) || moves(`refs/heads/${branch}`).some(move => move.startsWith(`${at} commit`)));
+  const madeHere = (move: string) => move.startsWith(`${at} `) && /^\w+ (?:commit|cherry-pick|revert|am)\b|: Merge made by|\(finish\): /.test(move) && !/fast-forward$/i.test(move) && !move.endsWith(` onto ${at}`);
+  // What origin has of it was pushed or made here, so nobody else's work is on it.
+  const free = there === false || !!at && tryGit(root, ['merge-base', '--is-ancestor', at, 'HEAD']) !== null && (moves(`refs/remotes/origin/${branch}`).includes(`${at} update by push`) || moves(`refs/heads/${branch}`).some(madeHere));
   if (!follows) {
     if (!heads!.length || there && (upstream || main === branch || heads!.length === 1)) return branch;
     if (there) return { code: 'push_branch_unpublished', free, reason: `branch ${branch} follows no branch, and origin has one of that name that may be somebody else's, so nothing was committed or pushed`,
@@ -1088,12 +1089,12 @@ export function nothingToPush(root: string, branch?: string): boolean {
 /** Whether `entry` is a push that waited for an answer about work that is gone or on origin by now. */
 export const settledByItself = (entry: PushStatusEntry): boolean => !entry.ok && WAITS_FOR_USER.includes(entry.code) && !!entry.repoRoot && nothingToPush(entry.repoRoot, entry.waits);
 
-/** Records the upstream as `git push -u` does, so that the next push knows that this branch is published: where there is none, and where the user named the branch although it followed another. Returns how to take that back. */
+/** Records the upstream as `git push -u` does, so that the next push knows that this branch is published: where there is none, and where the user named the branch although it followed another. Returns how to take that back: the branch then follows none, so a hook that pushes doesn't send it to the one it came from. */
 function recordPublished(root: string, branch: string, named: boolean): (() => void) | undefined {
   const keys = [`branch.${branch}.remote`, `branch.${branch}.merge`] as const, before = keys.map(key => tryGit(root, ['config', '--get', key]));
   if (before[0] !== null && before[0] !== '.' && !(named && before[0] === 'origin' && upstreamOnOrigin(root, branch) !== branch)) return;
   ['origin', `refs/heads/${branch}`].forEach((value, i) => tryGit(root, ['config', keys[i]!, value]));
-  return () => before.forEach((value, i) => tryGit(root, value === null ? ['config', '--unset', keys[i]!] : ['config', keys[i]!, value]));
+  return () => keys.forEach(key => tryGit(root, ['config', '--unset', key]));
 }
 
 /** Not `--short`: that answers `heads/<branch>` when a tag has the same name. */
