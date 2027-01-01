@@ -5,7 +5,8 @@
  * 1. Protects: every call says which address it came from; a caller can't choose it; only the owner's sign-in reads it; it goes when the owner says so, and is no part of the brain.
  * 2. Fails when: a key, no key or another header gets an address out; the file is open to others; old calls stay; or a log that can't be written stops a call.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { afterAll, afterEach, beforeAll, describe, expect, test, spyOn } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -129,6 +130,19 @@ describe('the request log of gbrain serve --http on the rust-next engine', () =>
     expect(server.said().match(/can't be written down/g)).toHaveLength(1);
     expect(await (await signIn(server))('/admin/api/requests')).toEqual({ error: 'service_unavailable' });
   }, 60_000);
+
+  test('a log that another program holds makes no call wait, and one that is no database is closed again', () => {
+    const log = new RequestLog(file), other = new Database(file);
+    other.run('BEGIN IMMEDIATE');
+    const began = Date.now();
+    expect(() => log.add({ key: 'alice-laptop', operation: 'query', ms: 1 }, { address: ALICE, kind: 'public', app: null })).toThrow('locked');
+    expect(Date.now() - began).toBeLessThan(700);
+    other.close();
+    const broken = `${file}-broken`;
+    writeFileSync(broken, 'not a database'.repeat(100), { mode: 0o600 });
+    const close = spyOn(Database.prototype, 'close');
+    try { expect(() => new RequestLog(broken)).toThrow('not a database'); expect(close).toHaveBeenCalledTimes(1); } finally { close.mockRestore(); }
+  });
 
   test('calls go after 90 days, or when the owner says', async () => {
     const config = (value?: unknown) => ({ engine: 'rust-next', cycle: { purge: { mcp_request_log_retention_days: value } } }) as never;

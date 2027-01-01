@@ -41,10 +41,10 @@ export class RequestLog implements RequestLogReads {
     createPrivateFile(path);
     assertPrivateFile(path, 'the request log');
     this.db = new Database(path, { readwrite: true, create: false, strict: true });
-    this.db.run('PRAGMA busy_timeout = 1000');
-    this.db.run('PRAGMA journal_mode = WAL');
-    this.db.run('PRAGMA synchronous = NORMAL');
-    this.db.run(TABLES);
+    try {
+      // A call waits no longer than this for another program that holds the file. Its row is lost then, not its answer.
+      for (const first of ['PRAGMA busy_timeout = 50', 'PRAGMA journal_mode = WAL', 'PRAGMA synchronous = NORMAL', TABLES]) this.db.run(first);
+    } catch (e) { this.db.close(); throw e; }
   }
 
   add({ key, operation, ms, error }: Call, from: RequestCaller, at = new Date()): void {

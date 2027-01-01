@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, statSync, type Stats 
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { custodyError } from './errors.ts';
+import { onReadOnlyDisk } from './key-file.ts';
 import { safeFolder } from './owner-only.ts';
 
 export interface DestinationRules {
@@ -11,6 +12,8 @@ export interface DestinationRules {
   stores: readonly string[];
   /** Files that hold a key, by path. */
   keyFiles: readonly string[];
+  /** The machine key in use, which is one of them. */
+  machineKeyFile?: string;
   /** Managed paths of the local install, local storage and every registered source, archived ones too. */
   reserved: readonly string[];
   /** False when the list of brain sources could not be read. */
@@ -77,8 +80,10 @@ export function checkDestination(path: string, kind: 'secret' | 'key' | 'machine
   if (!path || path === '-' || path.includes('\0')) unsafe('The output has to be a file path.', 'not_a_path');
   const absolute = resolve(path);
   if (systemFolder(absolute, kind)) unsafe('The output is in a system folder. Choose a new private path, for example in /dev/shm or in your home folder.', 'system_folder');
-  const parent = kind === 'backup' || process.platform === 'win32' ? resolveReal(dirname(absolute)) : safeFolder(dirname(absolute), USE[kind]);
-  const real = join(parent, basename(absolute)), last = statOrNull(real, false);
+  // The host's own file: nobody in here can put another one in its place.
+  const hosts = kind === 'machine_key' && onReadOnlyDisk(absolute);
+  const parent = kind === 'backup' || hosts || process.platform === 'win32' ? resolveReal(dirname(absolute)) : safeFolder(dirname(absolute), USE[kind]);
+  const real = join(parent, basename(absolute)), last = statOrNull(real, hosts);
   if (last?.isSymbolicLink()) unsafe('The output path is a symlink.', 'symlink');
   if (last && kind === 'folder' && !last.isDirectory()) unsafe('A file is at the path where the new folder would go. Name a folder that does not exist yet.', 'not_a_folder');
   if (last && kind !== 'folder' && !last.isFile()) unsafe('Something other than a regular file is at the output path.', 'not_regular');
@@ -92,6 +97,7 @@ export function checkDestination(path: string, kind: 'secret' | 'key' | 'machine
   }
   if (isInside(real, rules.gbrainHome)) unsafe('The output is inside the gbrain folder.', 'gbrain_folder');
   for (const key of rules.keyFiles) {
+    if (kind === 'machine_key' && last && key === rules.machineKeyFile) continue;
     const keyStat = statOrNull(key);
     if (resolveReal(key) === real || keyStat && last && keyStat.dev === last.dev && keyStat.ino === last.ino) unsafe('The output path is a key file.', 'key_file');
   }
