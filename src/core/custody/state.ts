@@ -17,6 +17,7 @@ import { EnvelopeError, isRecipient, machineKeyIdOf, openRaw, recoveryCheck, rec
 import { custodyError } from './errors.ts';
 import { holdFolder, isHolding } from './made.ts';
 import { requireStoreDisk } from './owner-only.ts';
+import { onReadOnlyDisk } from './key-file.ts';
 import { keyLeftAt, openMachineKey, writeKeyFile, type OpenKey } from './keys.ts';
 import { shellPath } from './shown.ts';
 import { holdStops } from './stop.ts';
@@ -290,7 +291,7 @@ export function keysInUse(dirs: CustodyDirs): { ids: ReadonlySet<string>; /** Wh
 /** The machine keys of stores that a killed command never put in place. In a copied home they are `away`: the first home may have put that store in place since. Call only under the lock. */
 export function unpublishedKeys(dirs: CustodyDirs): Array<{ id: string; path: string; store: string; away: Away; /** On the same disk as this home. */ beside: boolean }> {
   const { ids, paths } = keysInUse(dirs);
-  return unpublishedStores(dirs).flatMap(store => { const key = recordAt(join(dirs.home, store, 'state.json'))?.machine_key; return key && !ids.has(key.id) && !paths.has(key.path) ? [{ id: key.id, path: key.path, store, away: nameAway(dirs, store), beside: keyWithHome(dirs, key.path) }] : []; });
+  return unpublishedStores(dirs).flatMap(store => { const key = recordAt(join(dirs.home, store, 'state.json'))?.machine_key; return key && !ids.has(key.id) && !paths.has(key.path) && !onReadOnlyDisk(key.path) ? [{ id: key.id, path: key.path, store, away: nameAway(dirs, store), beside: keyWithHome(dirs, key.path) }] : []; });
 }
 
 /** What a new store is called until it is put in place. The name says which record gbrain wrote there, so another file that only looks like one is never taken for it. */
@@ -406,6 +407,7 @@ export function publishNewStore(dirs: CustodyDirs, state: CustodyState, machineI
     ...state,
     applying: files.current.length === 0 ? null : { op, kind: 'create', files: files.current.map(file => ({ staged: stagedAt(file), target: currentPath(dirs, file.id), old_sha256: null, new_sha256: file.digest })) },
   };
+  const keyWasThere = existsSync(state.machine_key.path);
   const building = join(dirs.home, buildingName(dirs, next)), its = recordOf(building), made = newFiles();
   try {
     for (const folder of [building, join(building, 'versions')]) { mkdirSync(folder, { recursive: true, mode: 0o700 }); holdFolder(folder); }
@@ -433,7 +435,7 @@ export function publishNewStore(dirs: CustodyDirs, state: CustodyState, machineI
   } catch (error) {
     // What a trial restore made is looked at and deleted with its folder.
     if (existsSync(building) && !isHolding()) {
-      if (existsSync(state.machine_key.path)) noteKey(dirs, { id: state.machine_key.id, path: state.machine_key.path }, homeStamp(dirs));
+      if (!keyWasThere && existsSync(state.machine_key.path)) noteKey(dirs, { id: state.machine_key.id, path: state.machine_key.path }, homeStamp(dirs));
       for (const folder of [building, staging]) dropFrom(folder, (bytes, path) => sealedDigest(bytes) === its || made.isOurs(bytes, path));
     }
     throw error;

@@ -41,7 +41,7 @@ export function KeyFiles({ list, onDone }: { list: KeyFileList; onDone: (text: s
       <h2 id="key-files-title" style={{ fontSize: 18, margin: 0 }}>Private key files</h2>
       <button type="button" className="btn btn-secondary" disabled={!ready} onClick={() => setSaving({})}>Add a file</button>
     </div>
-    <p className="grant-help" style={{ fontSize: 13, marginBottom: 16 }}>Keep SSH keys and other secret files here, encrypted. {ready ? 'The original file on your computer stays as it is.' : 'Set up encryption above first.'}</p>
+    <p className="grant-help" style={{ fontSize: 13, marginBottom: 16 }}>Keep SSH keys and other secret files here, encrypted. {ready ? 'The original file on your computer stays as it is.' : list.encryption.state === 'locked' ? 'Open your saved sign-ins above first.' : 'Set up encryption above first.'}</p>
     {error && <p role="alert" style={{ color: 'var(--error)', marginBottom: 12 }}>{error}</p>}
     {ready && list.files.length === 0 && <p>No files yet.</p>}
     {list.files.length > 0 && <div style={{ overflowX: 'auto' }}><table className="keys-table" aria-labelledby="key-files-title">

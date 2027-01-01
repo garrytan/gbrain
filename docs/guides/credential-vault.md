@@ -103,7 +103,16 @@ Out of the box `credentials.json` is a readable file that only your account can 
 
 **Before you go back to an older GBrain,** run `gbrain creds decrypt`. An older version refuses the encrypted file and changes nothing in it. `decrypt` writes the file back as it was, and it stays readable until you run `gbrain creds encrypt`. It refuses where Git would commit the readable file.
 
-**When the machine key is lost,** saved keys can't be read and nothing is written over them. Run `gbrain custody machine-key new` with your recovery key, and they work again. In a container, keep the machine key's folder on a volume, or the next update loses it.
+**When the machine key is lost,** saved keys can't be read and nothing is written over them. Run `gbrain custody machine-key new` with your recovery key, and they work again. In a container, an update empties every folder that isn't on a volume, so the machine key needs a place that stays.
+
+<a id="machine-key-from-the-host"></a>
+**A host that has secret files can keep the machine key.** Then a copy or a backup of your data disk doesn't open the saved keys, and each update finds the key again. It still doesn't protect against a program that runs on the server as the same user.
+
+1. Make a key: `gbrain custody machine-key make --out /dev/shm/gbrain-machine-key`. It prints no key and changes nothing else.
+2. Give that one line to your host as a secret file, for example `/etc/secrets/gbrain-machine-key`, and delete the first file. Hosts usually add a secret file with the next deploy.
+3. Check that the file is there. Then set up encryption and name that path as the machine key: on the dashboard, or with `gbrain custody init --machine-key /etc/secrets/gbrain-machine-key`. If encryption is on already, use `gbrain custody machine-key new --machine-key /etc/secrets/gbrain-machine-key`.
+
+GBrain uses a key file that is there already and never writes over it. On a disk that is mounted read-only, it may belong to root, be a link and be readable by others. Anywhere else it has to be a private file (0600) of the user that runs GBrain. **On a new server,** copy the data disk and put the same secret file in place. Without the secret file, `gbrain custody machine-key new` opens everything with the recovery key alone.
 
 **On another computer** you need the vault file, a [custody backup](credential-custody.md#back-up) made after the encryption, and the recovery key:
 
