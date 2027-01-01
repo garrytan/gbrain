@@ -25,7 +25,7 @@ import { doctorVerify } from '../check-fix.ts';
 import { fullSyncArgv, readFailedLedger, toolResultsNote } from '../../../core/connectors/failed-ledger.ts';
 import { getConnectorProvider } from '../../../core/connectors/registry.ts';
 import { connectorProviderNames } from '../../../core/connectors/registry.ts';
-import { loadCredential } from '../../../core/connectors/credentials.ts';
+import { loadCredential, SIGN_INS_LOCKED, signInStatus } from '../../../core/connectors/credentials.ts';
 import {
   authErrorAtKey,
   autoSyncKey,
@@ -47,14 +47,17 @@ export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check>
   }
 
   const problems: string[] = [];
-  let anyCredential = false;
+  let anyCredential = false, locked = false;
   let fix: Action | undefined;
   const now = Date.now();
   const sourceId = (await engine.getConfig(sourceIdKey())) || 'default';
 
   for (const provider of connectorProviderNames()) {
     const cred = loadCredential(provider);
-    if (!cred) continue;
+    if (!cred) {
+      locked ||= signInStatus(provider).problem !== null;
+      continue;
+    }
     anyCredential = true;
 
     const failed = Object.values(await readFailedLedger(engine, provider, sourceId));
@@ -119,7 +122,8 @@ export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check>
     // ingest_log read is best-effort
   }
 
-  if (!anyCredential) {
+  if (locked) problems.unshift(SIGN_INS_LOCKED);
+  if (!anyCredential && !locked) {
     return { name, status: 'ok', message: 'No chat connectors configured (optional).' };
   }
   if (problems.length === 0) {

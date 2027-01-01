@@ -794,7 +794,7 @@ export async function maybeDispatchConnectorSyncs(
   const nowMs = opts.nowMs ?? Date.now();
 
   const { connectorProviderNames } = await import('../core/connectors/registry.ts');
-  const { loadCredential } = await import('../core/connectors/credentials.ts');
+  const { loadCredential, SIGN_INS_LOCKED, signInStatus } = await import('../core/connectors/credentials.ts');
   const {
     autoSyncKey,
     authErrorAtKey,
@@ -817,8 +817,14 @@ export async function maybeDispatchConnectorSyncs(
 
   for (const provider of connectorProviderNames()) {
     const cred = loadCredential(provider);
-    if (!cred) continue; // no credential → nothing to sync
     if (!isTruthy(await engine.getConfig(autoSyncKey(provider)))) continue; // opt-in only
+    if (!cred) { // none saved → nothing to sync; one that can't be read is said
+      if (signInStatus(provider).problem) {
+        if (opts.jsonMode) emit(JSON.stringify({ event: 'connector_sync_skipped', provider, reason: 'sign_ins_locked' }));
+        else log(`[dispatch] skipped connector-sync ${provider}: ${SIGN_INS_LOCKED}`);
+      }
+      continue;
+    }
     // A dead cookie stamps auth_error_at; skip until the user re-auths (a fresh
     // credential's savedAt will be newer than the stale error).
     const authErrorAt = await engine.getConfig(authErrorAtKey(provider));

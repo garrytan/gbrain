@@ -20,7 +20,7 @@
  */
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { atomicWriteFileSync, validateAtomicStagingPath } from '../atomic-write.ts';
 import { gbrainPath } from '../config.ts';
@@ -353,11 +353,12 @@ export async function saveCredentialAsync(cred: ConnectorCredential, opts?: { gb
 /**
  * Saves a sign-in: into the encrypted vault when there is one or when it has a name of its own, otherwise into the
  * readable file. `expectedGeneration` refuses a save that was prepared before another one. `preserveGeneration` only
- * changes what is known about the saved sign-in (its check dates and label), never its secret.
+ * changes what is known about the saved sign-in (its check dates and label), never its secret. A key the owner saved
+ * under the same name without signing in is refused, not replaced, unless `ownKeyToo` says they chose that key.
  */
 export async function commitConnectorCredentialAsync(
   cred: ConnectorCredential,
-  opts?: { gbrainHome?: string; expectedGeneration?: number | null; preserveGeneration?: boolean; waitMs?: number },
+  opts?: { gbrainHome?: string; expectedGeneration?: number | null; preserveGeneration?: boolean; waitMs?: number; ownKeyToo?: boolean },
 ): Promise<ConnectorCredential> {
   const { provider } = cred, gbrainHome = opts?.gbrainHome, account = signInAccount(cred.account), id = idOf(provider, account);
   const target = credentialPath(provider, gbrainHome), vault = new FileVaultBackend(vaultPath(gbrainHome));
@@ -394,7 +395,7 @@ export async function commitConnectorCredentialAsync(
     await vault.changeEntry(id, (current, inVault) => {
       assertHeld();
       if (opts?.expectedGeneration !== undefined && !isDeepStrictEqual(current, found.entry)) throw new CredentialError('vault_generation_changed', ` for ${id}`);
-      if (current && !current.secret.sign_in && !(found.from === 'vault' && isDeepStrictEqual(current, found.entry))) {
+      if (current && !current.secret.sign_in && !(opts?.ownKeyToo && found.from === 'vault' && isDeepStrictEqual(current, found.entry))) {
         throw new CredentialError('creds_input_invalid', ` (${id} is another key, which a new sign-in would delete; remove it first with gbrain creds remove ${id}, or save this sign-in under another account name)`);
       }
       generation = Math.max(highest, inVault) + 1;
@@ -441,10 +442,10 @@ export function deleteCredential(provider: CredentialProviderName, gbrainHome?: 
   return withVaultLock(credentialPath(provider, gbrainHome), (assertHeld) => dropPlain(provider, readPlain(provider, gbrainHome), assertHeld, gbrainHome));
 }
 
-/** Removes every copy of one saved sign-in, the readable one and the one in the vault, and no other key under that name. Returns whether there was one. */
+/** Removes every copy of one saved sign-in, the readable one and the one in the vault, and no other key under that name unless `ownKeyToo`. Returns whether there was one. */
 export async function deleteCredentialAsync(
   provider: CredentialProviderName,
-  opts?: { gbrainHome?: string; expectedGeneration?: number | null; waitMs?: number; account?: string },
+  opts?: { gbrainHome?: string; expectedGeneration?: number | null; waitMs?: number; account?: string; ownKeyToo?: boolean },
 ): Promise<boolean> {
   const account = signInAccount(opts?.account), id = idOf(provider, account);
   ensureDir(opts?.gbrainHome);
@@ -457,7 +458,7 @@ export async function deleteCredentialAsync(
         throw new CredentialError('vault_generation_changed', ` for ${id} (read ${String(opts.expectedGeneration)}, now ${String(currentGen)})`);
       }
     }
-    const inVault = found.from === 'vault' || found.entry?.secret.sign_in !== undefined;
+    const inVault = found.entry?.secret.sign_in !== undefined || (opts?.ownKeyToo === true && found.from === 'vault');
     if (inVault) await new FileVaultBackend(vaultPath(opts?.gbrainHome)).changeEntry(id, current => {
       const same = isDeepStrictEqual(current, found.entry);
       if (!same && opts?.expectedGeneration !== undefined) throw new CredentialError('vault_generation_changed', ` for ${id}`);
@@ -504,6 +505,15 @@ export function signInStatus(provider: CredentialProviderName, account?: string)
     if (error instanceof CredentialError && error.code === 'vault_key_unavailable') return { resolved: null, problem: error.code };
     throw error;
   }
+}
+
+/** What to say where a saved sign-in can't be read (`signInStatus` has a `problem`). */
+export const SIGN_INS_LOCKED = 'the saved sign-ins are encrypted and do not open here (run gbrain custody doctor)';
+
+/** The token of a service's readable file, for a setting that still names that file after the encrypted store took it over. */
+export function tokenOfTakenOverFile(path: string): string | null {
+  const provider = SIGN_IN_PROVIDERS.find(name => resolve(path) === resolve(credentialPath(name)));
+  return provider && !existsSync(path) ? savedSignIn(provider)?.cred.accessToken ?? null : null;
 }
 
 /** Where an API token came from: a source's `--token-env` variable, the provider env override, the readable file or the vault. */

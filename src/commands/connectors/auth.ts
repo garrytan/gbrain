@@ -17,7 +17,7 @@ import { directiveBlock } from '../../core/agent-markers.ts';
 import { isHumanStdout, isInteractive } from '../../core/interaction.ts';
 import { readStdinPayload } from '../../core/stdin-read.ts';
 import { ConnectorClient, probeFailure } from '../../core/connectors/client.ts';
-import { commitConnectorCredentialAsync, deleteCredentialAsync, signInPath } from '../../core/connectors/credentials.ts';
+import { commitConnectorCredentialAsync, deleteCredentialAsync, loadCredential, signInPath } from '../../core/connectors/credentials.ts';
 import { getConnectorProvider, isConnectorProviderName } from '../../core/connectors/registry.ts';
 import { isTokenProviderName, type ChatHistoryProvider, type ConnectorCredential, type ProbeResult } from '../../core/connectors/types.ts';
 
@@ -265,5 +265,7 @@ export async function runConnectorLogout(args: string[]): Promise<void> {
     return;
   }
   const removed = await deleteCredentialAsync(provider);
-  console.log(removed ? `Removed ${provider} credential.` : `No ${provider} credential to remove.`);
+  const own = loadCredential(provider);
+  console.log(removed ? `Removed ${provider} credential.` : own ? `No ${provider} sign-in to remove.` : `No ${provider} credential to remove.`);
+  if (own) console.log(`${provider}:default is a key you saved yourself. It stays, and GBrain still uses it for ${provider}. To remove it, run gbrain creds remove ${provider}:default.`);
 }
