@@ -230,6 +230,8 @@
     ]
   },
   "dependencies": {
+    "@1password/sdk": "0.6.0",
+    "@1password/sdk-core": "0.6.0",
     "@ai-sdk/anthropic": "^3.0.125",
     "@ai-sdk/google": "^3.0.64",
     "@ai-sdk/openai": "^3.0.147",

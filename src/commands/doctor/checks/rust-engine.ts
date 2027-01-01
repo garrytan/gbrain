@@ -29,8 +29,11 @@ const statusFix = (check: string) => agentFix(['gbrain', 'sources', 'status'], '
 function aboutBackup(config: GBrainConfig, dir: string, last: Went | undefined): Check {
   const name = 'rust_backup';
   try {
-    const { says, late, off } = aboutBackups(config, dir);
-    const failed = !off && last?.ok === false ? `; the last try, at ${last.at}, failed: ${(last.said ?? '').split('\n').slice(0, 2).join(' ').slice(0, 300)}` : '';
+    const { says, late, off, newest, lacks } = aboutBackups(config, dir);
+    // One that lacks something ends as failed too, and says no more than the backup does.
+    const isOlder = newest < Date.parse(last?.at ?? '') - (last?.seconds ?? 0) * 1000 - 5000;
+    const failed = !off && last?.ok === false && isOlder ? `; the last try, at ${last.at}, failed: ${(last.said ?? '').split('\n').slice(0, 2).join(' ').slice(0, 300)}` : '';
+    if (lacks.length) return { name, status: 'warn', message: `${says}${failed}. ${joined(lacks)}`, details: { problems: lacks }, fix_unavailable_reason: 'no_safe_automatic_fix' };
     if (!late && !failed) return { name, status: 'ok', message: says, ...(off ? { severity: 'info' as const, readiness_state: 'disabled_by_choice' as const } : {}) };
     return { name, status: 'warn', message: `${says}${failed}`, fix: agentFix(['gbrain', 'engine', 'backup'], 'Backs up the whole brain now, also while it is in use.', name) };
   } catch (e) {

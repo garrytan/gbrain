@@ -28,6 +28,7 @@ import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { enforceTokenBudget, resultTokens } from './token-budget.ts';
 import { configFlagOn, factDateHeader, factObservationDates } from './evidence-date.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
+import { isListFacetMetric } from '../profile/facets.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { conversationSignal } from './evidence-delivery.ts';
 import { factsFromQuotedPages } from './transcript-quote.ts';
@@ -272,10 +273,10 @@ function factRow(f: FactCandidate, score: number, pageSlug: string | undefined, 
 /**
  * Stamp `superseded_claim` on page rows whose page is the source of an older
  * fact for the same entity and typed claim slot as a newer matched fact.
- * Untyped claims are never compared.
+ * Untyped claims are never compared, nor are two facts of a profile facet that holds several.
  */
 async function stampSupersededClaims(engine: BrainEngine, results: SearchResult[], facts: FactCandidate[]): Promise<void> {
-  const typed = facts.filter(f => f.entity_slug && f.claim_metric);
+  const typed = facts.filter(f => f.entity_slug && f.claim_metric && !isListFacetMetric(f.claim_metric));
   const pages = results.filter(r => !r.fact_row && r.slug);
   if (!typed.length || !pages.length) return;
   const rows = await engine.executeRaw<{ id: number; source_markdown_slug: string; source_id: string; entity_slug: string; claim_metric: string; claim_period: string | null; valid_from: Date | string | null }>(

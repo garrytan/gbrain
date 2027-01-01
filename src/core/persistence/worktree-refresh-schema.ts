@@ -41,6 +41,12 @@ export type WorktreeRefreshState = typeof ACTIVE_REFRESH_STATES[number] | 'compl
 export const ACTIVE_REFRESH_STATES_SQL = "('draining','fenced','merged','syncing','recovery_required')";
 
 /**
+ * A refresh that holds writes: every active state, except `syncing` once the merge is recorded (`released_at`). Its member
+ * syncs then run beside writes as any managed sync does. A refresh an older process moved to `syncing` stays holding.
+ */
+export const HOLDING_REFRESH_SQL = `state IN ${ACTIVE_REFRESH_STATES_SQL} AND (state<>'syncing' OR released_at IS NULL)`;
+
+/**
  * Effect kinds that touch the checkout. Embedding and facts-backstop effects
  * read only the database, so a refresh neither waits for them nor stops them.
  */

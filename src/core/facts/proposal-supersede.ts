@@ -16,7 +16,9 @@
  * `decide_proposal`), whose publication makes the file and database one unit.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { replaceFile, writePageFileDirect } from '../replace-file.ts';
+import { sha256 } from '../persistence/digest.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { formatFenceDate, parseFactsFenceFor, type ParsedFact } from '../facts-fence.ts';
@@ -339,13 +341,13 @@ function publishFile(filePath: string, body: string, expected: string, slug: str
     rmSync(tmp, { force: true });
     throw new ProposalConflictError('the rewritten facts fence failed validation');
   }
-  renameSync(tmp, filePath);
+  replaceFile(filePath, tmp, sha256(expected));
 }
 
 /** Restore a failed publication only while the checkout still carries this operation's published bytes. */
 function restorePublishedFile(filePath: string, before: string, published: string, slug: string, sourceId: string): void {
   if (existsSync(filePath) && readFileSync(filePath, 'utf-8') === published) {
-    writeFileSync(filePath, before, 'utf-8');
+    writePageFileDirect(filePath, before, sha256(published));
     return;
   }
   console.warn(`[facts.proposal] ${slug} (file_database_drift: the proposal transaction failed after publication and the file changed again, `

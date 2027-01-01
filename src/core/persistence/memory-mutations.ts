@@ -1,5 +1,6 @@
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import { emitReplacedNotice } from './git-push-holds.ts';
+import { emitKeptFilesNotice } from '../kept-files.ts';
 import { screenWriteSecrets } from './write-secrets.ts';
 import { assertStorageSourceWriter } from '../storage-manifest/door.ts';
 import { forgetRequiresOwner, guardRemoteForget, remoteForgetRaced, supersessionGuarded } from '../trust/supersede-handlers.ts';
@@ -303,7 +304,7 @@ async function resolveRememberCompanionBinding(
 }
 
 export async function submitRememberMutation(ctx: OperationContext, params: Record<string, unknown>, wait?: WriteWait,
-  opts: { visibilityDefaulted?: boolean } = {}): Promise<Record<string, unknown>> {
+  opts: { visibilityDefaulted?: boolean; shareHeld?: string } = {}): Promise<Record<string, unknown>> {
   const waitLeft = writeWaitLeft(wait);
   registerMutationPreparer('remember', prepareMemoryMutation);
   if (ctx.remote !== false && isRuleSlug(params.entity)) {
@@ -378,8 +379,9 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
         p.share === true ? 'Share it on a page every reader of this source can read, or drop share to keep the fact on your own page.'
           : 'Share it on a page every reader of this source can read, or pass visibility "private" to keep the fact on your own page.'), { reason: 'share_target_restricted' });
     }
-    // GST-2897 B: a member's share about another enabled member is stored private until the brain owner confirms it.
-    heldFor = p.share === true && ownPage !== null && !ownerSpeaksForItself(ctx) ? await otherMemberSubject(ctx.engine, entitySlug) : null;
+    // GST-2897 B: a member's share about another enabled member is stored private until the brain owner confirms it. A replay runs
+    // without that member, so it carries the hold the first admission gave the share.
+    heldFor = opts.shareHeld ?? (p.share === true && ownPage !== null && !ownerSpeaksForItself(ctx) ? await otherMemberSubject(ctx.engine, entitySlug) : null);
     const factIntent = { fact: String(p.fact).trim(), kind: (p.kind ?? 'fact') as never, visibility, entity_slug: entitySlug, ...(memberPage ? { page_slug: memberPage } : {}),
       stated: statedDetails({ ...p, valid_until: validUntil }, await unstatedFactDate(ctx.engine, p, plan.slug, plan.snapshot)) };
     let replacedCandidate: FactCandidate | null = null;
@@ -430,6 +432,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   const response = { ...throwIfHeld(withRememberTarget(row, () => writeResponse(written))), ...(screened.redacted ? { secrets_redacted: screened.redacted } : {}) };
   emitFenceNotice(ctx, response, row.slug);
   await emitReplacedNotice(ctx, row.source_id);
+  await emitKeptFilesNotice(ctx, row.source_id);
   if (keptElsewhere) ctx.emitNotice?.(keptElsewhere);
   return rememberLanded(ctx, written, response);
 }
@@ -708,6 +711,7 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
     worktreeId: binding?.worktree_id ?? null, topologyGeneration: binding?.topology_generation ?? null, deferrable: true }), waitLeft);
   const written = await waitForWrite(ctx.engine, row, ctx.config, waitLeft?.() ?? ctx.writeWaitMs);
   await emitReplacedNotice(ctx, sourceId);
+  await emitKeptFilesNotice(ctx, sourceId);
   const affectedSlugs = plan ? [...new Set([...plan.slugs, ...(heldOn ? [heldOn] : [])])] : (slug ? [slug] : []);
   return withStaleCompiledViews(ctx, written, await withSimilarActive(ctx, operation, sourceId, p, writeResponse(written)), affectedSlugs);
 }

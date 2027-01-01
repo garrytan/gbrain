@@ -147,7 +147,7 @@ export function maybeImportConvertibleDocument(
   engine: BrainEngine,
   filePath: string,
   importRelPath: string,
-  opts: { sourceId?: string; noEmbed?: boolean; slug?: string; isDirectoryImport?: boolean },
+  opts: { sourceId?: string; noEmbed?: boolean; slug?: string; isDirectoryImport?: boolean; folder?: string; keepOtherFolders?: boolean },
 ): Promise<ImportResult> | null {
   if (!isConvertibleDocumentPath(filePath)) return null;
   return admitConvertedDocumentFile(engine, filePath, importRelPath, opts);

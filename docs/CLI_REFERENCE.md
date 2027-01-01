@@ -81,7 +81,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain conversation-parser` | — | Run `gbrain conversation-parser --help`. |
 | `gbrain core` | — | Subcommands: list, show, status, add, remove — Always-loaded core memory (also diff\|ack\|init\|suggest) |
 | `gbrain correct` | — | Save the user's correction as a standing rule and fix the fact |
-| `gbrain creds` | — | Subcommands: list, set, status, use, remove, export, +3 more — Generic credential vault (redacted output; encrypted bundles) |
+| `gbrain creds` | — | Subcommands: list, set, status, use, remove, export, +4 more — Generic credential vault (redacted output; encrypted bundles; keys from a 1Password vault) |
 | `gbrain custody` | — | Subcommands: init, put, get, backup, restore — Encrypted SSH keys and secret files, with backups one recovery key opens |
 
 ### D

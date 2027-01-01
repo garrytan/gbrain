@@ -39,7 +39,7 @@ import type { WriteRequest } from '../src/core/persistence/model.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { commitFile, git, page, withRefreshFixture, type RefreshFixture } from './helpers/worktree-refresh-fixture.ts';
+import { commitFile, git, holdUntilCompleted, page, withRefreshFixture, type RefreshFixture } from './helpers/worktree-refresh-fixture.ts';
 
 const backends = testBackends();
 const engines: BrainEngine[] = [];
@@ -102,7 +102,7 @@ const ownerHost = async (f: RefreshFixture) => (await f.engine.executeRaw<{ owne
 const drive = async (f: RefreshFixture, row: WriteRequest, ms = 5_000) => waitForWrite(f.engine, (await getWriteRequestById(f.engine, row.id))!, { engine: f.engine.kind } as never, ms);
 
 /** Runs `fn` while a real refresh of the checkout is paused at its drained boundary; the refresh changes alpha/two.md by default. `at` runs at every later boundary.
- * Stops the consumer that the member syncs started just before the release, so no released write is claimed until the test drives one. */
+ * Without `at` the refresh holds writes until it completes, and stops the consumer that the member syncs started just before that, so no released write is claimed until the test drives one. */
 async function duringRefresh(f: RefreshFixture, fn: () => Promise<void>, change: [string, string] = ['alpha/two.md', page('Alpha two', 'An upstream observation.')],
   at?: (point: RefreshBoundary) => Promise<void>) {
   f.push(...change);
@@ -110,6 +110,7 @@ async function duringRefresh(f: RefreshFixture, fn: () => Promise<void>, change:
   let reached!: () => void; const drained = new Promise<void>(resolve => { reached = resolve; });
   const refresh = refreshWorktree(f.engine, f.alpha, { hooks: { boundary: async point => {
     if (point === 'drained') { reached(); await gate; } else await at?.(point);
+    if (point === 'syncing' && !at) await holdUntilCompleted(f.engine);
     if (point === 'synced') await disposePersistenceConsumer(f.engine);
   } } });
   await drained;
@@ -162,15 +163,11 @@ test('polls follow the original deferred write across refresh phases and do not 
   }, undefined, async point => {
     if (point !== 'fenced' && point !== 'syncing') return;
     const receipt = await poll();
-    expect(receipt.deferred).toEqual({ refresh_id: deferred.deferred_refresh_id, refresh_state: point, refresh_released: false });
-    expect(receipt.diagnostic.assessment).toBe('blocked');
+    expect(receipt.deferred).toEqual({ refresh_id: deferred.deferred_refresh_id, refresh_state: point, refresh_released: point === 'syncing' });
+    expect(receipt.diagnostic).toMatchObject(point === 'syncing' ? { assessment: 'pending', reason: 'pending' } : { assessment: 'blocked' });
+    expect((await requestRow(f, deferred.request_id)).state).toBe('deferred');
   });
   expect(refresh.status).toBe('completed');
-  expect(await poll()).toMatchObject({
-    state: 'queued', deferred: { refresh_state: 'completed', refresh_released: true },
-    diagnostic: { assessment: 'pending', reason: 'pending' },
-  });
-  expect((await requestRow(f, deferred.request_id)).state).toBe('deferred');
   expect((await settle(f, deferred)).state).toBe('committed');
   const done = await poll();
   expect(done).toMatchObject({ request_id: deferred.request_id, state: 'committed', retry_after_ms: null });
@@ -184,7 +181,9 @@ test('a poll spanning a refresh takeover sees the resume marker while syncing an
     const out = await call(f, 'put_page', { slug: 'notes/adoption', content: page('Adoption', 'One write.') });
     row = await requestRow(f, out.body.request_id);
   }, undefined, async point => {
-    if (point === 'syncing') throw new Error('interrupted during sync');
+    if (point !== 'syncing') return;
+    await holdUntilCompleted(f.engine);
+    throw new Error('interrupted during sync');
   })).rejects.toThrow('interrupted during sync');
   const refresh_id = row.deferred_refresh_id;
   if (!refresh_id) throw new Error('Expected a linked refresh');
@@ -577,8 +576,6 @@ test('item 2 (confirmation): polling a receipt never publishes a released deferr
   const refresh = await duringRefresh(f, async () => {
     deferred = await requestRow(f, (await call(f, 'put_page', { slug: 'notes/polled', content: page('Polled', 'deferred') })).body.request_id);
     await disposePersistenceConsumer(f.engine);
-  }, undefined, async point => {
-    if (point === 'synced') await disposePersistenceConsumer(f.engine);
   });
   expect((await refresh).status).toBe('completed');
   for (let i = 0; i < 3; i++) await call(f, 'get_write_request', { request_id: deferred.request_id });

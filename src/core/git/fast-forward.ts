@@ -4,8 +4,10 @@
  * refuse instead, as it does for any other local file. A git that does not know the option refuses too.
  */
 import { lstatSync, readlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
+import { sha256 } from '../persistence/digest.ts';
+import { atOnce, holdFiles } from '../replace-file.ts';
 import { git, type GitRun } from './git-run.ts';
 import { withIndexRetry } from './index-restore.ts';
 
@@ -109,10 +111,27 @@ export function sparseRefusal(root: string, target: string): string | null {
   return local.length ? `These local files would be overwritten:\n${local.map(p => `\t${p}\n`).join('')}` : null;
 }
 
-/** Run a move to `target`; when only files with the incoming content block it, run it once more over them. */
-export function moveKeepingLocalFiles(root: string, target: string, move: () => GitRun): GitRun {
+/** Before a move to `target`: keeps the pages it replaces or removes until nobody writes into them any more (replace-file.ts). Run the result after the move. */
+export function* holdMovedPages(root: string, target: string): Generator<void, () => Generator<void, void>> {
+  const changed = git(root, ['diff', '--name-only', '--diff-filter=MDT', '-z', '--no-renames', 'HEAD', target]).stdout.split('\0').filter(path => /\.mdx?$/i.test(path));
+  if (!changed.length) return function* () {};
+  const top = topOf(root), commit = git(root, ['rev-parse', `${target}^{commit}`]).stdout.trim();
+  const done = yield* holdFiles(changed.map(path => join(top, path)));
+  return () => done(path => {
+    const written = git(top, ['cat-file', '--filters', `${commit}:${relative(top, path).split(sep).join('/')}`]);
+    return written.code === 0 ? sha256(written.stdout) : null;
+  });
+}
+
+/** Run a move to `target`; when only files with the incoming content block it, run it once more over them. `holdsPages` false: a checkout of gbrain itself, not of a brain. */
+export function moveKeepingLocalFiles(root: string, target: string, move: () => GitRun, holdsPages = true): GitRun {
   const kept = sparseRefusal(root, target);
   if (kept) return { code: 1, stdout: '', stderr: kept };
+  if (!holdsPages) return moveOver(root, target, move);
+  const done = atOnce(holdMovedPages(root, target));
+  try { return moveOver(root, target, move); } finally { atOnce(done()); }
+}
+function moveOver(root: string, target: string, move: () => GitRun): GitRun {
   const first = move();
   const undo = first.code === 0 ? null : adoptSameContent(root, first.stderr, target);
   if (!undo) return first;
