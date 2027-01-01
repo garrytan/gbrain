@@ -5,7 +5,8 @@
 import { existsSync, openSync, readFileSync, closeSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
 import { isAbsolute, join } from 'node:path';
-import type { GBrainConfig } from '../../core/config.ts';
+import { loadConfigFileOnly, type GBrainConfig } from '../../core/config.ts';
+import { isRustNext } from '../../core/rust-next/kind.ts';
 import { opError } from '../../core/ops/contract.ts';
 import { configuredEngine, engineProgram, laterEngine } from '../../core/rust-next/program.ts';
 import { parseSemver, semverGt } from '../../core/semver.ts';
@@ -22,8 +23,8 @@ const BRAIN_IN_USE = 75;
 const DISK_FULL = 74;
 /** And when a later release may have written what it can't read. */
 const BRAIN_NEWER = 76;
-/** Either is in the folder of a brain that was left with `gbrain engine back`. */
-const LEFT = ['moved-back.json', 'given-up.json'];
+/** In the folder of a brain that was left with `gbrain engine back`. With `given_up` in it, that was without what was saved there. The engine of 0.60.897.0 knows this file too. */
+export const LEFT = 'moved-back.json';
 /** An engine that is stopping, or was just started, has this long to let go of the brain or to answer. */
 const IN_USE_MS = 30_000;
 /** An engine started by one command stays this long for the next, and long enough to push what that one saved: it does so once a minute. */
@@ -76,6 +77,19 @@ function lastError(log: string): { code?: string; message?: string } | null {
     return (JSON.parse(last) as { error?: { code?: string; message?: string } }).error ?? null;
   // silent-read-ok: a program that wrote no error of its own is named with the log's path instead.
   } catch { return null; }
+}
+
+/** A restart helps only whoever began before config.json named the other brain. */
+function whatNow(dir: string): string {
+  const now = loadConfigFileOnly();
+  if (!isRustNext(now) || now?.database_path !== dir) return 'Restart this gbrain serve, or the agent that has it open. Then it uses the brain that config.json names, and you can save this again.';
+  return (JSON.parse(readFileSync(join(dir, LEFT), 'utf8')) as { given_up?: boolean }).given_up
+    ? `config.json still names it. If gbrain engine back --discard stopped before its end, run it again. Otherwise write the brain that is in use there, or delete ${join(dir, LEFT)} to open this one again. What was saved in the other brain since isn't in it.`
+    : 'config.json still names this brain. If gbrain engine back stopped before its end, run it again: it finishes, and nothing saved is lost. Then restart every gbrain serve and agent, and save this again. If it ended, this config.json is an older copy: write the brain that is in use there.';
+}
+
+export function refuseIfLeft(dir: string): void {
+  if (existsSync(join(dir, LEFT))) throw opError('config_error', 'This brain isn\'t in use any more, so nothing is read or saved in it: somebody went back to the one it was copied from.', whatNow(dir));
 }
 
 export const stillStarting = () => opError('rust_engine_starting', 'The rust-next engine is still getting this brain ready, or another gbrain-engine command is working on it. Nothing was read or saved.', 'Wait a minute, then ask the same again. Leave the brain\'s folder and the engine alone meanwhile.');
@@ -131,7 +145,7 @@ async function connected(config: RustNextConfig, startMs: number): Promise<Socke
   }
   if (ended === DISK_FULL) throw opError('config_error', 'The disk with the rust-next brain is full, so it can\'t be opened. What was saved is safe.', 'Make room on that disk, then try again.');
   // What the log says can be from the engine of another agent.
-  if (LEFT.some(name => existsSync(join(config.dir, name)))) throw opError('config_error', 'This brain isn\'t in use any more, so nothing is read or saved in it: somebody went back to the one it was copied from.', 'Restart this gbrain serve, or the agent that has it open. Then it uses the brain that config.json names, and you can save this again.');
+  refuseIfLeft(config.dir);
   if (ended === null || ended === BRAIN_IN_USE) throw stillStarting();
   const said = lastError(log);
   if (ended === BRAIN_NEWER) throw opError('config_error', `The rust-next engine can't read this brain: ${said?.message ?? 'a later gbrain wrote it, or a file in its folder is damaged. Nothing was changed'}.`, config.bin ? `If a later gbrain used it, use the program of that release or a later one, not ${config.bin}.` : 'If a later gbrain used it, update gbrain to that release or a later one.');

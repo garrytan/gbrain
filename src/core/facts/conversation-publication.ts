@@ -89,6 +89,8 @@ import { AUDIT_ROW_SOURCES, CONVERSATION_EXTRACTOR_VERSION, CONVERSATION_FACTS_S
 import { ALLOWED_TYPES, pageTypesForAllowed, type AllowedType } from './conversation-types.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { conversationDerivation } from '../persistence/derived-facts.ts';
+import { factsOthersState, forgetRestated, passOnDropped, saysThe } from './conversation-restatement.ts';
+import { carryRestatements, recordRestatement } from './derivation-inputs.ts';
 import { inheritRelinkedEntities, type RelinkCarryActiveScope } from './conversation-relink-carry.ts';
 import { ownerOf, sourceIdentity } from './conversation-owner-guard.ts';
 import { recordOwnerEntityChoice } from '../identity/owner-entity-record.ts';
@@ -99,7 +101,7 @@ import { applyGateDecision, derivedGateConfig, derivedGateInput } from '../trust
 import { decideFactWrite, recordFlaggedRow } from '../write-gate-store.ts';
 import { sourceWindowKey, type SourceWindow } from '../page-body/derivations.ts';
 import { bytesToHex, clearWholePageProgress, hexToBytes, hydrateStagedFactRow, isValidStagedSegmentOutput, upsertWholePageDerivationsSafe, validateManagedSegmentsPublication, validateManagedWholePageProgress, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, wholePageProgressDerivationInput, wholePageStagedDerivationInput, type BudgetCutPage, type ManagedWholePageProgress, type StagedSegmentEntry } from './conversation-page-progress.ts';
-import { findCaptureDuplicate } from './capture-dedup.ts';
+import { findCaptureDuplicate, type CaptureMatch } from './capture-dedup.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { normalizeSlot } from './slots.ts';
 import { unbackedEntitySql, withdrawalCoversRowSql } from './withdrawal-schema.ts';
@@ -818,7 +820,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     // Only bypass same-page capture dedup when this publication is retiring prior rows of slug; gate-blocked and window-only batches deduplicate against retained rows.
     const scope = { engine: tx, sourceId, lane: CONVERSATION_FACTS_SOURCE_PREFIX, sessionId: null, anchor: null, ...(replacingPage ? { replacingPage: slug } : {}) };
     const published: typeof kept = [];
-    let duplicates = 0;
+    const restated: Array<{ id: number; row: UnnumberedFact; index: number }> = [];
     const candidates = priorBlockedFull
       ? (hasActive ? kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source)) : [])
       : (retire || opts.scope === 'window' || segments ? kept : kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source)));
@@ -829,14 +831,15 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
         [sourceId, row.entity_slug, row.dimension, (row.valid_from ? new Date(row.valid_from) : new Date()).toISOString()]))[0]?.value_hash : undefined)) as Array<string | undefined>;
     const copies = await pipelined(tx, candidates.map(({ row }, i) => async () =>
       OUTCOME_SOURCES.has(row.source) || (priors[i] !== undefined && priors[i] !== valueHash(row.value!)) ? null
-        : findCaptureDuplicate(scope, { fact: row.fact, entitySlug: row.entity_slug ?? null, visibility: row.visibility ?? 'private', attributedTo: row.attributed_to ?? null })));
+        : findCaptureDuplicate(scope, { fact: row.fact, entitySlug: row.entity_slug ?? null, visibility: row.visibility ?? 'private', attributedTo: row.attributed_to ?? null, reading: row }))) as Array<CaptureMatch | null>;
     for (const [i, entry] of candidates.entries()) {
-      if (copies[i]) duplicates++;
+      const copy = copies[i];
+      if (copy) restated.push({ id: copy.id, row: entry.row, index: entry.index });
       else published.push(entry);
     }
-    return { published, duplicates };
+    return { published, restated };
   };
-  let { published, duplicates } = await select();
+  let { published, restated } = await select();
   let leftOut = { purged: 0, withdrawn: 0 };
   if (retire && hasActive) {
     const facts = published.flatMap(({ row }) => OUTCOME_SOURCES.has(row.source) ? [] : [row]);
@@ -847,7 +850,10 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
       ({ published } = await select());
     }
   }
+  const shared = await factsOthersState(tx, sourceId, slug);
+  const leaving = retire ? 'all' : segments ? { moves: segments.moves, ...(blockSegmentRetire ? {} : { replace: segments.replace, live: segments.live }) } : 'none';
   const { deleted, ids, purged, unguarded, superseded } = await withWriteTrust(tx, trust, async () => {
+    await passOnDropped(tx, sourceId, slug, shared, published.map(({ row }) => row), leaving);
     if (retire) return replaceConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true });
     let retiredWindows = 0;
     if (segments) {
@@ -871,10 +877,16 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     const decision = stored[i]?.decision;
     if (decision && ids.length === stored.length) await recordFlaggedRow(tx, decision, { table: 'facts', id, sourceId });
   }
+  if (current) await forgetRestated(tx, sourceId, current.id, leaving);
+  await carryRestatements(tx, sourceId, shared.flatMap(old => ids.filter((_, i) => stored[i] && saysThe(old, stored[i].row)).slice(0, 1).map(to => ({ from: old.id, to }))));
+  for (const { id, row, index } of restated) {
+    const window = segments?.windows[index];
+    await recordRestatement(tx, id, derivation.inputs, sourceId, row, current && window ? { pageId: current.id, key: sourceWindowKey(window) } : null);
+  }
   if (stored.some(({ row }) => row.source === TERMINAL_AUDIT_SOURCE)) await recordReextractMemo(tx, sourceId, slug); // #6764
   // Every committed publication starts the page's next generation, also one that changed no fact row.
   await bumpConversationPublicationSeq(tx, sourceId, slug);
-  return { deleted, facts_inserted: stored.filter(({ row }) => !OUTCOME_SOURCES.has(row.source)).length, duplicates_skipped: duplicates, purged_skipped: purged.size + leftOut.purged, ...(unguarded.size + leftOut.withdrawn ? { withdrawn_skipped: unguarded.size + leftOut.withdrawn } : {}), ...(gateBlocked ? { gate_blocked: true } : {}) };
+  return { deleted, facts_inserted: stored.filter(({ row }) => !OUTCOME_SOURCES.has(row.source)).length, duplicates_skipped: restated.length, purged_skipped: purged.size + leftOut.purged, ...(unguarded.size + leftOut.withdrawn ? { withdrawn_skipped: unguarded.size + leftOut.withdrawn } : {}), ...(gateBlocked ? { gate_blocked: true } : {}) };
 }
 
 /**

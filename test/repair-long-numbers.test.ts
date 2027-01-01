@@ -45,7 +45,7 @@ describe('the digits of a file', () => {
   });
 });
 
-const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args], { env: process.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 for (const backend of testBackends()) {
   describe(`gbrain repair long-numbers (${backend})`, () => {
@@ -75,13 +75,13 @@ for (const backend of testBackends()) {
     const page = (fields: string, text = 'A post.') => `---\ntitle: A post\ntype: note\n${fields}\nlikes: 42\n---\n\n${text}\n`;
     const sync = (more: Record<string, unknown> = {}) => inHome(() => performSync(engine, { repoPath: checkout, sourceId: source, noPull: true, noEmbed: true, noExtract: true, concurrency: 1, ...more } as never));
     /** A folder with these files, read as an earlier gbrain did: every long number in the rows is rounded, with the content hash that fits. */
-    const brain = async (files: Record<string, string>, opts: { config?: string; before?: Record<string, string>; own?: boolean } = {}) => {
+    const brain = async (files: Record<string, string>, opts: { config?: string; before?: Record<string, string> | Array<Record<string, string>>; own?: boolean } = {}) => {
       await managed(false);
       mkdirSync(checkout);
       git(checkout, 'init', '-q');
       git(checkout, 'config', 'user.name', 'Example');
       git(checkout, 'config', 'user.email', 'example@example.invalid');
-      if (opts.before) write(opts.before, 'before');
+      for (const before of [opts.before ?? []].flat()) write(before, 'before');
       write(files, 'files');
       await engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)', [source, checkout]);
       await sync();
@@ -200,6 +200,37 @@ for (const backend of testBackends()) {
         'posts/sibling post_id': 'nothing_found', 'posts/counter post_id': 'too_short', 'posts/shifted ids.0': 'nothing_found', 'posts/same ids.1': 'put_back' });
     });
 
+    test('two numbers of a list that round alike stay when nothing says which is which', async () => {
+      const near = '1234567890123456788', at = (yaml: string, text?: string) => page(`post_id: 1\n${yaml}`, text), two = `ids: [${rounded(ID)}, ${rounded(near)}]`;
+      await brain({
+        'posts/went.md': at(`ids: [${rounded(near)}]`),
+        'posts/text.md': at(two, `See ${ID}.`),
+        'posts/beside.md': at(`ids: ["${ID}", ${rounded(near)}]`, `See ${ID}.`),
+        'posts/posts.md': at(`posts: [{id: ${rounded(ID)}, n: 1}, {id: ${rounded(near)}, n: 2}]\nurl: https://example.com/status/${ID}`),
+        'posts/same.md': at(two, `See ${ID}.`),
+        'posts/zeros.md': at(`ids: [${rounded(ID)}]`),
+        'posts/twice.md': at(`ids: [${rounded(near)}]`),
+        'posts/elsewhere.md': at(`posts: [{thread: ${rounded(THREAD)}}, {thread: ${rounded(THREAD)}}]`),
+        'posts/root.md': page(`post_id: 1\naddress: https://example.com/status/${THREAD}`),
+        'posts/swapped.md': at(`posts: [{id: ${rounded(near)}, done: false}, {id: ${rounded(ID)}, done: true}]`),
+        'posts/thread.md': at(`root: ${rounded(ID)}\nids: [${rounded(ID)}, 5]`, `See ${ID}.`),
+      }, { before: [{ 'posts/went.md': at(`ids: [${ID}]`), 'posts/zeros.md': at(`ids: [${ID}]`), 'posts/swapped.md': at(`posts: [{id: ${ID}, done: true}, {id: ${near}, done: false}]`) }, { 'posts/twice.md': at(`ids: [${ID}]`) }, { 'posts/twice.md': at(two), 'posts/zeros.md': at(`ids: [${ID}, "${rounded(ID)}"]`), 'posts/went.md': at(`ids: [${ID}, ${near}]`), 'posts/same.md': at(`ids: [${ID}, ${near}]`, `See ${ID}.`) }] });
+      await managed(false);
+      await engine.executeRaw(`UPDATE pages SET frontmatter = jsonb_set(frontmatter, '{ids,0}', to_jsonb($2::text)) WHERE source_id = $1 AND slug = 'posts/beside'`, [source, ID]);
+      await managed(true);
+      const preview = await repair();
+      expect(Object.fromEntries(list(preview).map(line => [`${line[1]} ${line[2]}`, `${line[5]} ${line[4]}`.trim()]))).toEqual({
+        'posts/went ids.0': `places_disagree ${ID} or ${near}`, 'posts/text ids.0': `several_fit ${ID}`, 'posts/text ids.1': `several_fit ${ID}`, 'posts/beside ids.1': `several_fit ${ID}`,
+        'posts/posts posts.0.id': `several_fit ${ID}`, 'posts/posts posts.1.id': `several_fit ${ID}`, 'posts/same ids.0': `put_back ${ID}`, 'posts/same ids.1': `put_back ${near}`,
+        'posts/zeros ids.0': `places_disagree ${ID} or ${rounded(ID)}`, 'posts/swapped posts.0.id': `several_fit ${ID} or ${near}`, 'posts/swapped posts.1.id': `several_fit ${ID} or ${near}`,
+        'posts/twice ids.0': `places_disagree ${ID} or ${rounded(ID)}`, 'posts/elsewhere posts.0.thread': `several_fit ${THREAD}`, 'posts/elsewhere posts.1.thread': `several_fit ${THREAD}`,
+        'posts/thread root': `put_back ${ID}`, 'posts/thread ids.0': `put_back ${ID}`,
+      });
+      await repair({ apply: true, expect: preview.preview_hash });
+      const ids = async (slug: string) => (await engine.executeRaw<{ ids: string }>(`SELECT (frontmatter->'ids')::text AS ids FROM pages WHERE source_id = $1 AND slug = $2`, [source, slug]))[0]!.ids.replace(/["\s]/g, '');
+      expect([await ids('posts/went'), await ids('posts/text'), await ids('posts/same')]).toEqual([`[${rounded(near)}]`, `[${rounded(ID)},${rounded(near)}]`, `[${ID},${near}]`]);
+    });
+
     test('taking back leaves a file that was right, and covers every run of a page', async () => {
       const REPLY = '1534567890123456701';
       await brain({ 'posts/mixed.md': page(`post_id: ${rounded(ID)}\nthread: ${THREAD}\nreply_to: ${rounded(REPLY)}`, `See ${ID}.`), 'posts/other.md': page(`post_id: 1\nurls: "x ${REPLY}"`) }, { config: '{"canonical": "git"}' });
@@ -214,6 +245,32 @@ for (const backend of testBackends()) {
       expect(outcomes(await repair({ driftClass: 'restore' }))).toEqual({});
     });
 
+    test('what an earlier run wrote proves nothing after it was taken back', async () => {
+      const near = '1234567890123456788', ids = (...list: string[]) => `ids: [${list.join(', ')}]`, two = [rounded(ID), rounded(near)];
+      await withEnv({ GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' }, () => brain({
+        'posts/guess.md': page(ids(...two), `See ${ID}.`), 'posts/kept.md': page(ids(...two), `See ${ID}.`), 'posts/proved.md': page(ids(...two)), 'posts/half.md': page(ids(...two), `See ${ID}.`),
+      }, { config: '{"canonical": "git"}', before: { 'posts/proved.md': page(ids(ID, near)) } }));
+      // What gbrain 0.60.897.0 did with the first two: the text's number for both.
+      const ledger = await inHome(async () => longNumbersFiles((await resolveRepairScope(engine, source)).brain_id).ledger), run = { at: new Date().toISOString(), brain_id: (await resolveRepairScope(engine, source)).brain_id, run: 'earlier', mode: 'put-back' as const };
+      const found = await engine.executeRaw<{ id: number; slug: string; revision: string; frontmatter: { ids: Array<string | number> } }>('SELECT id::int AS id, slug, knowledge_revision::text AS revision, frontmatter FROM pages WHERE source_id = $1', [source]);
+      const wrote = (slug: string) => slug === 'posts/proved' ? [ID, near] : [ID, ID];
+      await inHome(async () => {
+        ledger.record({ ...run, pages: found.map(row => ({ id: row.id, source_id: source, slug: row.slug, revision: row.revision, changes: row.frontmatter.ids.map((from, n) => ({ path: ['ids', String(n)], from, to: wrote(row.slug)[n]!, file: true })) })) });
+        ledger.record({ ...run, done: found.filter(row => row.slug !== 'posts/half').map(row => row.id) });
+      });
+      write({ 'posts/guess.md': page(ids(ID, ID), `See ${ID}.`), 'posts/half.md': page(ids(ID, ID), `See ${ID}.`), 'posts/proved.md': page(ids(ID, near)) }, 'put back');
+      await managed(false);
+      for (const row of found) if (row.slug !== 'posts/half') await engine.executeRaw("UPDATE pages SET frontmatter = jsonb_set(frontmatter, '{ids}', $2::text::jsonb) WHERE id = $1", [row.id, JSON.stringify(wrote(row.slug))]);
+      await engine.executeRaw("INSERT INTO page_versions (page_id, compiled_truth, frontmatter) SELECT id, 'x', frontmatter FROM pages WHERE source_id = $1 AND slug = 'posts/kept'", [source]);
+      await managed(true);
+      expect(await apply({ driftClass: 'restore' })).toMatchObject({ complete: true, repaired: 3, remaining: {} });
+      expect(Object.fromEntries(list(await repair()).map(line => [`${line[1]} ${line[2]}`, `${line[5]} ${line[4]}`]))).toEqual({
+        'posts/guess ids.0': `several_fit ${ID}`, 'posts/guess ids.1': `several_fit ${ID}`, 'posts/kept ids.0': `several_fit ${ID}`, 'posts/kept ids.1': `several_fit ${ID}`,
+        'posts/half ids.0': `several_fit ${ID}`, 'posts/half ids.1': `several_fit ${ID}`,
+        'posts/proved ids.0': `put_back ${ID}`, 'posts/proved ids.1': `put_back ${near}`,
+      });
+    });
+
     test('taking back leaves a page that the run found right or did not touch', async () => {
       await brain({ 'posts/own.md': page(`post_id: ${rounded(ID)}`, `See ${ID}.`), 'posts/ours.md': page(`post_id: ${rounded(THREAD)}`, `See ${THREAD}.`) }, { config: '{"canonical": "git"}' });
       const preview = await repair();
@@ -226,6 +283,44 @@ for (const backend of testBackends()) {
       expect(list(back).map(line => line[1])).toEqual(['posts/ours']);
       await repair({ driftClass: 'restore', apply: true, expect: back.preview_hash });
       expect(await rows()).toEqual({ 'posts/ours': rounded(THREAD), 'posts/own': ID });
+    });
+
+    test('taking back leaves a page whose file has an uncommitted edit whole, and takes it back after the commit', async () => {
+      await brain({ 'posts/open.md': page(`post_id: ${rounded(ID)}`, `See ${ID}.`), 'posts/fine.md': page(`post_id: ${rounded(THREAD)}`, `See ${THREAD}.`) }, { config: '{"canonical": "git"}' });
+      expect(await apply()).toMatchObject({ repaired: 2, remaining: {} });
+      const file = join(checkout, 'posts/open.md'), mine = `${readFileSync(file, 'utf8')}Mine.\n`;
+      writeFileSync(file, mine);
+      expect(await apply({ driftClass: 'restore' })).toMatchObject({ complete: true, repaired: 1, remaining: { uncommitted_edits: 1 } });
+      expect(await rows()).toEqual({ 'posts/fine': rounded(THREAD), 'posts/open': ID });
+      expect(readFileSync(file, 'utf8')).toBe(mine);
+      git(checkout, 'commit', '-qam', 'mine');
+      expect(await apply({ driftClass: 'restore' })).toMatchObject({ complete: true, repaired: 1, remaining: {} });
+      expect(await rows()).toEqual({ 'posts/fine': rounded(THREAD), 'posts/open': rounded(ID) });
+      expect(readFileSync(file, 'utf8')).toBe(mine.replace(`post_id: ${ID}`, `post_id: ${rounded(ID)}`));
+    });
+
+    test('taking back that was cut off between row and file is offered again', async () => {
+      const text = page(`post_id: ${rounded(ID)}`, `See ${ID}.`), path = join(checkout, 'posts/a.md');
+      const commit = (message: string) => { if (git(checkout, 'status', '--porcelain')) git(checkout, 'commit', '-qam', message); };
+      await brain({ 'posts/a.md': text });
+      await apply();
+      const repaired = readFileSync(path, 'utf8'), ledger = (await inHome(async () => longNumbersFiles((await resolveRepairScope(engine, source)).brain_id))).ledger.path;
+      expect(repaired).toContain(`post_id: ${ID}`);
+      commit('repaired');
+      await apply({ driftClass: 'restore' });
+      expect(readFileSync(path, 'utf8')).toBe(text);
+      // What a kill in between leaves: the row is back, the file isn't, and the ledger has no line of what was done.
+      writeFileSync(path, repaired);
+      commit('as the kill left it');
+      const lines = readFileSync(ledger, 'utf8').trimEnd().split('\n');
+      expect(JSON.parse(lines.at(-1)!)).toMatchObject({ mode: 'restore', done: [expect.any(Number)] });
+      writeFileSync(ledger, `${lines.slice(0, -1).join('\n')}\n`);
+      expect(await rows()).toEqual({ 'posts/a': rounded(ID) });
+      expect(outcomes(await repair({ driftClass: 'restore' }))).toEqual({ take_back: 1 });
+      await apply({ driftClass: 'restore' });
+      expect(readFileSync(path, 'utf8')).toBe(text);
+      expect(await rows()).toEqual({ 'posts/a': rounded(ID) });
+      expect(outcomes(await repair({ driftClass: 'restore' }))).toEqual({});
     });
 
     test('two pages of one file, from before a file could have only one, are written one after the other', async () => {

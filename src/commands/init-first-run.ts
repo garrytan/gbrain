@@ -70,7 +70,7 @@ export function archiveLine(state: 'on' | 'offered', embedding: boolean): string
   return 'Conversation archive: on. gbrain keeps one redacted page per conversation per day from your agent sessions (Claude Code, Codex, OpenClaw, Hermes, Grok) '
     + 'in the conversations source, written by the maintenance pass. '
     + (embedding
-      ? 'New days are embedded like any new page (unattended upkeep caps that at maintenance.embed_daily_usd); older history is keyword-only until you approve its cost (gbrain embed --held --dry-run). '
+      ? 'New days are embedded like any new page (unattended upkeep caps that at maintenance.embed_daily_usd); older history follows by itself while all of it costs at most $5 (or sync.cost_gate_min_usd, if you set it), and above that you are asked first (see the cost: gbrain embed --held --dry-run). '
       : 'Without an embedding key nothing leaves this machine. ')
     + 'Turn off: gbrain transcripts archive off.';
 }

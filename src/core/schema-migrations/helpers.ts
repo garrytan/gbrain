@@ -38,6 +38,34 @@ export function setQuietMigrationNotices(quiet: boolean): void {
   quietMigrationNotices = quiet;
 }
 
+const COLUMN_LOCK_WAIT_MS = 2_000;
+
+/**
+ * Adds nullable columns to a table in use. While ALTER TABLE waits for its lock, every later read and write of the table
+ * waits behind it, for as long as a backup or a long read holds it: so it waits briefly, lets them through and tries
+ * again, up to the schema lock timeout. For a migration with `transaction: false`: inside the runner's transaction the
+ * first wait that gives up would end the transaction.
+ */
+export async function addColumnsInShortWaits(engine: BrainEngine, version: number, table: string, columns: Record<string, string>): Promise<void> {
+  const names = Object.keys(columns);
+  const there = await engine.executeRaw('SELECT attname FROM pg_attribute WHERE attrelid = to_regclass($1) AND attname = ANY($2::text[]) AND NOT attisdropped', [table, names]);
+  if (there.length === names.length) return;
+  const statement = `ALTER TABLE ${table} ${names.map(name => `ADD COLUMN IF NOT EXISTS ${name} ${columns[name]}`).join(', ')}`;
+  if (engine.kind === 'pglite') return runMigrationStatement(engine, version, statement);
+  const timeoutMs = Math.max(1, Math.round(resolveSchemaLockTimeoutMs()));
+  for (const giveUp = Date.now() + timeoutMs; ; await new Promise(r => setTimeout(r, 500))) {
+    try {
+      return await engine.transaction(async tx => {
+        await tx.executeRaw(`SET LOCAL lock_timeout = '${Math.min(COLUMN_LOCK_WAIT_MS, timeoutMs)}ms'`);
+        await tx.executeRaw(statement);
+      });
+    } catch (error) {
+      if (!isLockTimeoutError(error)) throw error;
+      if (Date.now() >= giveUp) throw schemaLockBlockedError({ step: `migration v${version} (${table}.${names.join(', ')})`, timeoutMs, sessions: null, sampledDuringWait: false });
+    }
+  }
+}
+
 /**
  * Postgres-only: drops `indexName` iff it currently exists AND is invalid — the
  * leftover of a `CREATE INDEX CONCURRENTLY` that failed partway through. Callers

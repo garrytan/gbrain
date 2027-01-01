@@ -73,17 +73,22 @@ export async function checkParkedEffects(engine: BrainEngine, sourceIds?: string
     const pushHolds = await (await import('../../../core/persistence/git-push-holds.ts')).readGitPushHolds(engine, sourceIds);
     // GBRA-133: per source, effects that have waited on a busy worktree for over 10 minutes (a catch-up that does not move).
     const stalled = await (await import('../../../core/persistence/effect-catchup.ts')).readStalledCatchups(engine, sourceIds);
+    // #13743: per source, page writes whose Git backup has waited over 10 minutes for a branch (a rebase or a detached HEAD somebody left).
+    const branchless = await engine.executeRaw<{ source_id: string; waiting: number; root: string | null }>(`SELECT e.source_id,count(*)::int AS waiting,
+        (SELECT min(b.local_path) FROM persistence_host_bindings b WHERE b.worktree_id=e.worktree_id) AS root FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id
+      WHERE e.kind='git' AND e.state IN ('queued','running') AND e.error_code='git_detached_head'${scoped} GROUP BY e.source_id,e.worktree_id HAVING min(r.created_at) < now() - interval '10 minutes' ORDER BY 1`, params);
     // GBRA-133: parked Git targets grouped per source and code, each with one bulk command instead of one per request.
     const groups = await readParkedGroups(engine, sourceIds);
     const details = { parked_effects: count, exact: true, inspected: rows.length, truncated: count > rows.length, effects, parked_groups: groups, git_push_holds: pushHolds,
-      ...(stalled.length ? { stalled_catchups: stalled } : {}), ...(reclaims ? { index_lock_reclaims: reclaims } : {}) };
+      ...(stalled.length ? { stalled_catchups: stalled } : {}), ...(branchless.length ? { waiting_for_branch: branchless } : {}), ...(reclaims ? { index_lock_reclaims: reclaims } : {}) };
     const conflicts = pushHolds.filter(hold => hold.conflict);
     const pushNote = pushHolds.length ? ' Git backups not pushed: ' + pushHolds.map(hold => `${hold.source_id} ${hold.retrying} retrying, ${hold.parked} parked (${hold.codes.join(', ')})${hold.conflict
       ? `, CONFLICT in ${hold.conflict.paths.join(', ')}: ask the user which version wins (${hold.fix.argv?.join(' ')})` : hold.parked ? `: ${hold.fix.argv?.join(' ')}` : ''}`).join(' | ') + '.' : '';
     const stalledNote = stalled.length ? ' Catch-up not progressing: ' + stalled.map(item => `${item.source_id} ${item.stalled_effects} effect(s) have waited on a busy canonical worktree since ${item.busy_since} `
       + `(${item.busy_effects} waiting now, up to ${item.busy_retries} busy retries); see who holds it: ${item.fix.argv?.join(' ')}`).join(' | ') + '.' : '';
-    if (!count && (conflicts.length || stalled.length)) return { name: 'parked_effects', status: 'warn', details,
-      message: `No effect is parked yet, but ${conflicts.length ? 'Git backups are held by a conflict between this machine and the remote' : 'a backlog of effects is not moving'}.${pushNote}${stalledNote}` };
+    const branchNote = branchless.length ? ' No branch is checked out: ' + branchless.map(item => `${item.waiting} saved page write(s) of ${item.source_id} are not backed up to Git until somebody finishes or aborts the rebase or bisect in ${item.root ?? 'its checkout'}, or runs git switch <branch> there`).join(' | ') + '.' : '';
+    if (!count && (conflicts.length || stalled.length || branchless.length)) return { name: 'parked_effects', status: 'warn', details,
+      message: `No effect is parked yet, but ${conflicts.length ? 'Git backups are held by a conflict between this machine and the remote' : stalled.length ? 'a backlog of effects is not moving' : 'Git backups wait for a branch'}.${pushNote}${stalledNote}${branchNote}` };
     if (!count) return { name: 'parked_effects', status: 'ok', message: `No Git or withdrawal effect is parked.${pushNote}${reclaims ? reclaimNote(reclaims) : ''}`, details };
     const grouped = groups.map(group => `${group.source_id} ${group.code}: ${group.targets} target(s) in ${group.effects} Git effect(s). ${group.next}`);
     const listed = effects.map(effect => `${effect.kind} ${effect.source_id}: ${effect.parked.map(target =>
@@ -94,7 +99,7 @@ export async function checkParkedEffects(engine: BrainEngine, sourceIds?: string
         (count > rows.length ? ` (first ${rows.length} of ${count} shown)` : '') +
         (effects.some(effect => effect.parked.some(target => target.error_code === 'git_target_pending'))
           ? '. git_target_pending: Git still lists a removed page file in the index; on Windows close the program holding it open (a sync watcher, indexer or antivirus), check with `git -c core.fscache=false status` on the brain host, then run the retry command.' : '') +
-        pushNote + stalledNote + (reclaims ? reclaimNote(reclaims) : '') };
+        pushNote + stalledNote + branchNote + (reclaims ? reclaimNote(reclaims) : '') };
   } catch (error) {
     return { name: 'parked_effects', status: 'warn',
       message: `Parked effects could not be read: ${error instanceof Error ? error.message : String(error)}. Health is unknown.`,

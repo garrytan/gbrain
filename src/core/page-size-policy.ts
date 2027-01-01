@@ -54,12 +54,12 @@ export function largePageBodyFilter(alias: string): string {
  * `pages` row aliased `page`: the row is held or capped and still applies.
  * The budget meters large pages only, so a row left on a page edited down to
  * the inline threshold or under no longer applies, except a conversation-archive
- * hold (archive_backfill, archive_open_day; GST-2768) or an imported call's hold (call_import; GST-2731), or a page whose writer has paid model calls off (paid_calls_off; paid-calls-off.ts), which apply at any size. The one rule the embedding
+ * hold (archive_backfill, archive_open_day; GST-2768), the hold after an outdated size mark (old_size_mark) or an imported call's hold (call_import; GST-2731), or a page whose writer has paid model calls off (paid_calls_off, alone or with the hold it found; paid-calls-off.ts), which apply at any size. The one rule the embedding
  * queue, the held list (`gbrain embed --held`) and the held count (doctor
  * `partial_embedding`) share.
  */
 export function budgetRowAppliesFilter(budget: string, page: string): string {
-  return `${budget}.state <> 'open' AND (${largePageBodyFilter(page)} OR ${budget}.reason IN ('archive_backfill', 'archive_open_day', 'call_import', 'paid_calls_off'))`;
+  return `${budget}.state <> 'open' AND (${largePageBodyFilter(page)} OR ${budget}.reason IN ('archive_backfill', 'archive_open_day', 'old_size_mark', 'call_import', 'paid_calls_off', 'paid_calls_off:upgrade_backfill', 'paid_calls_off:archive_backfill', 'paid_calls_off:old_size_mark'))`;
 }
 
 /** SQL over a `pages` row aliased `alias`: the page has a held or capped budget row that still applies (budgetRowAppliesFilter). */

@@ -2,7 +2,7 @@
 
 Save an API key in one 1Password vault, on your phone or computer, and GBrain uses it. Change it there, and GBrain follows. You never paste a key into GBrain again.
 
-GBrain reads one vault and nothing else. It takes only the items you tag for it, and it never writes to 1Password.
+GBrain reads one vault and nothing else, and takes only the items you tag for it. It writes nothing to 1Password until you [pick keys that should go there too](#send-keys-to-1password).
 
 **Say to your agent:** *"Which keys would GBrain take from 1Password?"* (runs `gbrain creds 1password preview`)
 
@@ -21,7 +21,7 @@ GBrain keeps a copy of each key on its own computer, so it works when 1Password 
 You do this once. You need a 1Password account that may create service accounts and a computer with a browser.
 
 1. **Make a vault of its own in 1Password,** such as "GBrain". 1Password lets no service account into its built-in vaults (Personal, Private, Employee or the default Shared one).
-2. **Make a service account** on 1password.com: **Developer > Directory**, then **Other** under "Infrastructure Secrets Management", then **Create a Service Account** ([1Password's steps](https://developer.1password.com/docs/service-accounts/get-started/#create-a-service-account)). Give it only that vault, and only permission to read items. Neither can be changed later; you'd make a new service account.
+2. **Make a service account** on 1password.com: **Developer > Directory**, then **Other** under "Infrastructure Secrets Management", then **Create a Service Account** ([1Password's steps](https://developer.1password.com/docs/service-accounts/get-started/#create-a-service-account)). Give it only that vault. Permission to read items is enough; choose "Read & write" only if you also want to [send keys to 1Password](#send-keys-to-1password). Neither can be changed later; you'd make a new service account.
 3. **Copy its token.** It begins with `ops_`, and 1Password shows it only once. Save it in 1Password, in another vault.
 4. **Hand it to GBrain,** in a terminal on GBrain's computer. On a Mac with the token on the clipboard:
 
@@ -37,6 +37,29 @@ You do this once. You need a 1Password account that may create service accounts 
    ```
 
 From then on GBrain looks every hour by itself, as long as `gbrain serve` or `gbrain autopilot` runs. To get a change at once, run `sync` again.
+
+## Keep the token in a file of your host
+
+Many hosts can put a secret into a file that only your program reads, such as `/etc/secrets/onepassword-token`. GBrain can take the token from there, so that none is saved with the keys.
+
+This is worth it when your host has such a place for secrets and no other readable key or token lies on GBrain's disk. Otherwise a copy of that disk gives away the others all the same, and the token can stay where it is.
+
+1. Make the secret file at your host. Put only the token in it. In a folder of your own, run `chmod 600` on it; on a disk that the host mounts read-only, its permissions don't matter.
+2. On that computer, run this with the whole path:
+
+   ```bash
+   gbrain creds 1password connect --token-file /etc/secrets/onepassword-token
+   ```
+
+It works the same for a new connection and for one that is already there. GBrain first reads the file, opens the vault with its token and lists the items once. A token for another vault, or one that doesn't work, changes nothing. Only then is the saved token removed from `credentials.json`; every key, and the hourly sync, goes on as before.
+
+To check it: `gbrain creds 1password status` names the file, and `gbrain creds 1password test` opens the vault with its token.
+
+GBrain reads the file each time. To change the token, change the file. If the file is missing or wrong after a new deploy, `status` and `gbrain doctor` say so, every key stays in use as it was, and the sync goes on within an hour of the file being back. GBrain doesn't go back to an older token.
+
+Copies and backups of `credentials.json` from before the move still have the old token, and a disk can keep what was deleted. If that matters, make a new service account for the same vault, put its token in the file, and delete the old account in 1Password. If you go back to a GBrain older than 0.60.898.0, leave the token in the file. That one says 1Password isn't connected and syncs nothing; every key stays, and the sync goes on once you update again.
+
+To save the token in GBrain again: `gbrain creds 1password connect --stdin`.
 
 ## Give GBrain a key
 
@@ -55,13 +78,13 @@ From then on GBrain looks every hour by itself, as long as `gbrain serve` or `gb
 | `gbrain/weather`, or another name | Nothing in GBrain itself. It is saved as `weather:default` for programs that read keys here |
 | `gbrain/openai/work` | A second key, saved as `openai:work`. GBrain itself uses only the first kind |
 
-An item without one of these tags is never opened, whatever other tags it has. `gbrain creds 1password preview` says how many there are.
+A sync doesn't open an item without one of these tags, whatever other tags it has. `gbrain creds 1password preview` says how many there are. If you take the tag off later, GBrain has read that key already; make a new one at the service if it shouldn't have it.
 
 The tag is your permission: GBrain calls that service with the key from then on, background jobs included, within your spending limits. `gbrain creds use openai off` stops that and keeps the key.
 
 A key in the environment (such as `OPENAI_API_KEY`) or in `config.json` still goes first.
 
-**What never comes in,** whatever its tag: cards, logins, notes, 1Password's own service account tokens, and the [recovery key](credential-custody.md) of GBrain's encrypted credentials or a backup of them. An item without a GBrain tag is never opened. GBrain sees only what 1Password's list shows, such as its name.
+**What never comes in,** whatever its tag: cards, logins, notes, 1Password's own service account tokens, and the [recovery key](credential-custody.md) of GBrain's encrypted credentials or a backup of them. A sync doesn't open an item without a GBrain tag. GBrain sees only what 1Password's list shows, such as its name.
 
 ## What GBrain does with a change
 
@@ -77,7 +100,41 @@ A key in the environment (such as `OPENAI_API_KEY`) or in `config.json` still go
 
 **A key you set in GBrain by hand** is never changed or removed by the sync. If an item has the same name, the status shows both. To use the one in 1Password, remove the other one: `gbrain creds remove openai:default`.
 
-**A key you remove in GBrain** stays out, until you change its item in 1Password.
+**A key you remove in GBrain** stays out, until you change its item in 1Password. Its item stays there, unless you [picked the key to go there too](#send-keys-to-1password).
+
+## Send keys to 1Password
+
+This direction is off until you pick keys by name. First see what could go. Nothing is sent, and no key is shown:
+
+```bash
+gbrain creds 1password send
+```
+
+Then name the ones you want:
+
+```bash
+gbrain creds 1password send openai:default exa:default
+```
+
+Your pick is your yes for those keys only. Each gets an item in the vault, with the tag that belongs to it. If an API Credential or a Password has that tag already, GBrain uses that one and makes no second. **Agents: show the list and let the user pick. Never pick for them.**
+
+The service account needs "Read & write" access to the vault. With a token that may only read, keys still come in, and the status says what the other direction needs. To change it, make a new service account for the same vault and connect again with its token.
+
+| For a picked key | What happens at the next sync |
+|---|---|
+| **You change it in GBrain** | The key in its item changes. Everything else in the item stays. 1Password keeps the version before it in the item's history |
+| **You change it in 1Password** | It comes in, as always |
+| **You change it on both sides** | Nothing, on either side. The status says so, and you choose: `gbrain creds 1password keep openai:default --from gbrain`, or `--from 1password`. A GBrain key that loses is kept for 30 days |
+| **You say which side counts** | That one does, also when only the other one changed. If it doesn't get through, both stay and the status asks you again. GBrain doesn't repeat your choice later, when one of them may be newer |
+| **You remove it in GBrain** | Its item goes to 1Password's archive, where you can restore it. The pick ends. To leave the item where it is, run `send --stop` for the key first, or before the next sync |
+| **You delete or archive its item, or take the tag off** | GBrain stops using the key and keeps it for 30 days. The pick ends |
+| **You change it in GBrain and delete its item** | Nothing. You choose with `keep`, as above |
+
+These never go to 1Password: website logins, sign-ins such as Google's, keys that run out by themselves, the payment browser's key, 1Password's own tokens, and the recovery key or a backup of GBrain's encrypted credentials.
+
+To stop it: `gbrain creds 1password send --stop openai:default`. The key stays on both sides. If the key that is there now was set in GBrain, it is your own again: whatever happens to its item, GBrain keeps the key. The status then says that it leaves the item alone, until you take the tag off. One that came from 1Password goes on following its item. Disconnecting does the same for every picked key.
+
+A GBrain older than 0.60.898.0 that syncs with a token saved in it forgets what you picked. After you update again, run `gbrain creds 1password send` and pick the keys once more.
 
 ## See how it stands
 
@@ -95,7 +152,7 @@ GBrain keeps a deleted key for 30 days:
 gbrain creds 1password restore openai:default
 ```
 
-It is your own key after that, and the sync leaves it alone. Or undo the deletion in 1Password (**Recently Deleted**, or add the tag again); then it goes on being synced.
+It is your own key after that, and the sync leaves it alone. If you had picked it to go to 1Password too, that ends, so that it isn't written over the key there. Or undo the deletion in 1Password (**Recently Deleted**, or add the tag again); then it goes on being synced.
 
 ## Stop it
 
@@ -105,7 +162,7 @@ gbrain creds 1password disconnect
 
 GBrain forgets the token and stops looking. Every key stays, in GBrain and in 1Password. To end the token itself, delete the service account in 1Password.
 
-To change the vault, disconnect and connect again. To change only the token, connect again with the new one.
+To change the vault, disconnect and connect again. To change only the token, connect again with the new one, or change [its file](#keep-the-token-in-a-file-of-your-host).
 
 After a disconnect, connecting starts afresh: every tagged item comes in at the next sync, also a key that you had removed in GBrain. `preview` shows which.
 
@@ -113,17 +170,17 @@ After a disconnect, connecting starts afresh: every tagged item comes in at the 
 
 **Everyone who may edit that vault can change which key GBrain uses.** Someone could put in a key of their own account and then see there what GBrain sends. Keep the vault to people you trust with your brain. They can't replace a key you set by hand, your Google sign-in, or anything that didn't come from the vault.
 
-Somebody who takes the token can read that one vault, until you delete the service account.
+Everyone who can open that vault can read the keys you send there. Somebody who takes the token can read that one vault, and change it if the token may write, until you delete the service account.
 
 **If the recovery key of your encrypted credentials and a backup of them are in that vault, whoever can read the vault can also open the encrypted keys.** That goes for the token too.
 
 ## Limits of 1Password
 
-A sync asks 1Password about three things when nothing changed, so an hourly one is about 75 requests a day. The smallest limit, for personal and Families accounts, is 1,000 a day for the whole account ([1Password's list](https://developer.1password.com/docs/service-accounts/rate-limits/)). If a limit is reached, GBrain waits an hour, then longer, up to six hours.
+A sync asks 1Password about three things when nothing changed, so an hourly one is about 75 requests a day. The smallest limit, for personal and Families accounts, is 1,000 a day for the whole account ([1Password's list](https://developer.1password.com/docs/service-accounts/rate-limits/)). Writing is limited too: 100 an hour for most accounts. If a limit is reached, GBrain waits an hour, then longer, up to six hours.
 
 ## For programs and the dashboard
 
-Every command takes `--json`. The same calls are on the web dashboard's API for the signed-in owner, under `/admin/api/v1/onepassword`: `GET` for the status, `POST` to `/connect`, `/test`, `/preview`, `/sync`, `/restore` and `/disconnect`. No answer has a key or the token in it. It works with every engine, the Rust engine included; the web API needs the PGLite or Postgres engine, which have the dashboard.
+Every command takes `--json`. The same calls are on the web dashboard's API for the signed-in owner, under `/admin/api/v1/onepassword`: `GET` for the status, `POST` to `/connect`, `/test`, `/preview`, `/sync`, `/restore`, `/send`, `/keep` and `/disconnect`. No answer has a key or the token in it. It works with every engine, the Rust engine included; the web API needs the PGLite or Postgres engine, which have the dashboard.
 
 ## Errors
 
@@ -132,6 +189,9 @@ Every command takes `--json`. The same calls are on the web dashboard's API for 
 
 <a id="onepassword_token_invalid"></a>
 **`onepassword_token_invalid`.** 1Password refuses the token: it wasn't copied whole, or the service account was deleted or its token replaced. Connect again with a new token for the same vault. Every key stays meanwhile.
+
+<a id="onepassword_token_file"></a>
+**`onepassword_token_file`.** The token should come from [a file of your host](#keep-the-token-in-a-file-of-your-host), and that file is missing, holds something else, or other users may open it. The message names the file and what is wrong. Put it back at the same path, and the sync goes on by itself. Or save the token in GBrain: `gbrain creds 1password connect --stdin`. Every key stays meanwhile.
 
 <a id="onepassword_rate_limited"></a>
 **`onepassword_rate_limited`.** 1Password had too many requests from your account, perhaps from other programs. GBrain tries again by itself.

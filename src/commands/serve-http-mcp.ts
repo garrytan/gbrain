@@ -65,7 +65,7 @@ const actorResourceRefusal = () => new McpError(ErrorCode.InvalidRequest,
 import { serializeError } from '../core/errors.ts';
 import { VERSION } from '../version.ts';
 import { safeHexEqual } from '../core/timing-safe.ts';
-import { writeRequestLog } from '../mcp/request-log.ts';
+import { logProtocolCalls, logRefusedCall, writeRequestLog } from '../mcp/request-log.ts';
 import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { withBearerScopeHint } from './serve-http-oauth.ts';
 import { mcpForegroundMiddleware } from '../core/foreground-activity.ts';
@@ -173,7 +173,8 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
   const limiters = buildDefaultLimiters();
   const ipLimit = rateLimitStep('GBRAIN_HTTP_RATE_LIMIT_IP', limiters.ip, req => req.ip ?? req.socket.remoteAddress ?? 'unknown', 'Too many requests');
   const tokenLimit = rateLimitStep('GBRAIN_HTTP_RATE_LIMIT_TOKEN', limiters.token,
-    req => createHash('sha256').update(((req as any).auth as AuthInfo).token).digest('hex'), 'Too many requests for this token');
+    req => createHash('sha256').update(((req as any).auth as AuthInfo).token).digest('hex'), 'Too many requests for this token',
+    req => { const { clientId, clientName } = (req as any).auth as AuthInfo; void logRefusedCall(engine, clientId, clientName ?? clientId, 'rate_limited', 'Too many requests for this key.'); });
   const mcpVerifier = ctx.relayAdminTokenHash
     ? {
         async verifyAccessToken(token: string) {
@@ -260,7 +261,7 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
       onBehalfOfHeader: req.get(ON_BEHALF_OF_HEADER), roomHeader: req.get(ROOM_HEADER), guestHeader: req.get(GUEST_HEADER), actorHeader: req.get(ACTOR_HEADER), audienceHeader: req.get(QM_AUDIENCE_HEADER),
       userAgent: req.get('user-agent'), agentLabel: parseAgentLabel(req.get(AGENT_LABEL_HEADER)), ...(scopedGrant ? { scopedGrant } : {}) };
     const server = createMcpRequestServer(ctx, state, writeback, writeback?.enabled ? await engine.getConfig(OWNER_MEMBER_KEY).catch(() => null) : null);
-    await serveMcpRequest(server, req, res, scopedGrant);
+    await serveMcpRequest(server, req, res, scopedGrant, ({ operation, ms, error }) => writeRequestLog(engine, { token_name: authInfo.clientId, agent_name: agentName, operation, latency_ms: ms, status: error === undefined ? 'success' : 'error', error_message: error }));
   }
 }
 
@@ -821,17 +822,18 @@ function mcpBodyCap(): number {
 }
 
 /** One rate-limit bucket as an Express step: a no-op while `envName` is unset, else 429 with Retry-After once the key's bucket is empty. */
-function rateLimitStep(envName: string, limiter: RateLimiter, key: (req: Request) => string, message: string) {
+function rateLimitStep(envName: string, limiter: RateLimiter, key: (req: Request) => string, message: string, refused?: (req: Request) => void) {
   const enabled = positiveEnvInt(envName) !== undefined;
   return (req: Request, res: Response, next: NextFunction) => {
     if (!enabled) return next();
     const check = limiter.check(key(req));
     if (check.allowed) return next();
+    refused?.(req);
     res.set('Retry-After', String(check.retryAfter ?? 60)).status(429).json({ error: 'rate_limited', message });
   };
 }
 
-async function serveMcpRequest(server: Server, req: Request, res: Response, scopedGrant?: ScopedGrantContext): Promise<void> {
+async function serveMcpRequest(server: Server, req: Request, res: Response, scopedGrant: ScopedGrantContext | undefined, log: Parameters<typeof logProtocolCalls>[1]): Promise<void> {
   // F14: wrap transport setup + handleRequest in try/catch. Without this,
   // an SDK-level throw (e.g., schema parse failure on a malformed request)
   // propagates to express's default error handler, which renders an HTML
@@ -843,6 +845,7 @@ async function serveMcpRequest(server: Server, req: Request, res: Response, scop
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined as any, maxRequestBodySize: bodyCap });
     // #2844: per-request teardown (SDK stateless pattern) — without it every POST /mcp leaks the transport+Server pair (~3GB/day RSS). Registered BEFORE connect/handleRequest so early disconnects and handleRequest throws still clean up; best-effort catches so cleanup never surfaces an unhandledRejection.
     res.on('close', () => { transport.close().catch(() => {}); server.close().catch(() => {}); });
+    if (!scopedGrant) logProtocolCalls(transport as unknown as Parameters<typeof logProtocolCalls>[0], log);
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
   } catch (e) {

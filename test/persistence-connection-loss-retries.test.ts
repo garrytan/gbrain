@@ -99,9 +99,10 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
       "SELECT state,error_code FROM persistence_effects WHERE request_id=$1::uuid AND kind='embedding'", [row.id]))[0]!;
     const spend = async () => (await engine.executeRaw<{ spent_usd: number; reserved_usd: number }>(
       'SELECT b.spent_usd::float8 AS spent_usd, b.reserved_usd::float8 AS reserved_usd FROM page_embedding_budget b JOIN pages p ON p.id=b.page_id WHERE p.source_id=$1', [requests.sourceId]))[0]!;
-    const pass = async (opts: { drop?: () => Error; dropChecks?: () => Error; dropPolicy?: () => Error; dropAfterReserve?: number; release?: 'lost' | 'reply lost'; reserveReplyLost?: boolean; dropBetween?: () => Error; dropPolicyBetween?: () => Error; dropJobGuardBetween?: () => Error; dropInstall?: () => Error; provider?: () => void } = {}) => {
+    const pass = async (opts: { stop?: 'before' | 'during'; drop?: () => Error; dropChecks?: () => Error; dropPolicy?: () => Error; dropAfterReserve?: number; release?: 'lost' | 'reply lost'; reserveReplyLost?: boolean; dropBetween?: () => Error; dropPolicyBetween?: () => Error; dropJobGuardBetween?: () => Error; dropInstall?: () => Error; provider?: () => void } = {}) => {
       await engine.executeRaw("UPDATE persistence_effects SET next_attempt_at=CASE WHEN kind='embedding' THEN now() ELSE now()+interval '1 hour' END WHERE request_id=$1::uuid", [row.id]);
       let embedding = false, calls = 0, reserved = 0;
+      const stopping = new AbortController(), stop = () => { stopping.abort(new Error('consumer stopped')); throw stopping.signal.reason; };
       // The first statement after the page's spend was reserved the given number of times loses the connection.
       let down = false;
       const flaky = new Proxy(engine, { get(target, prop) {
@@ -127,11 +128,12 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
         };
         return typeof value === 'function' ? value.bind(target) : value;
       } });
-      const run = () => runPersistenceEffects(flaky, { engine: engine.kind, embedding_disabled: false }, { hostId: localHostId(), limit: 1,
+      const run = () => runPersistenceEffects(flaky, { engine: engine.kind, embedding_disabled: false }, { hostId: localHostId(), limit: 1, signal: stopping.signal,
         embedding: { signature: `test:model:${column!.dims}`, model: 'test:model',
           embed: async (texts: string[]) => {
             embedding = true;
-            const send = () => invokeAI({ operation: 'embed', kind: 'embedding', model: 'test:model' }, async () => { calls++; opts.provider?.(); return texts.map(() => new Float32Array(column!.dims).fill(0.1)); }, () => null);
+            if (opts.stop === 'before') stopping.abort(new Error('consumer stopped'));
+            const send = () => invokeAI({ operation: 'embed', kind: 'embedding', model: 'test:model' }, async () => { calls++; if (opts.stop === 'during') stop(); opts.provider?.(); return texts.map(() => new Float32Array(column!.dims).fill(0.1)); }, () => null);
             if (opts.dropBetween || opts.dropPolicyBetween || opts.dropJobGuardBetween) await send();
             return send();
           } } });
@@ -164,6 +166,16 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
     const { pass } = await embeddingEffect(engine, shape);
     for (let i = 0; i < MAX_RATE_LIMIT_RETRIES + 2; i++) expect(await pass({ dropChecks: dropped })).toMatchObject({ calls: 0, state: 'queued' });
     expect(await pass()).toEqual({ calls: 1, state: 'committed', error_code: null });
+  });
+
+  for (const shape of ['inline', 'segmented', 'large'] as const) check(`a process stopped before the provider was asked spends no attempt; one stopped after is charged (${shape} page)`, async engine => {
+    const { pass, attempts, spend } = await embeddingEffect(engine, shape);
+    for (let i = 0; i < MAX_RATE_LIMIT_RETRIES + 2; i++) expect(await pass({ stop: 'before' })).toMatchObject({ calls: 0, state: 'queued', error_code: 'embedding_aborted' });
+    expect(await attempts()).toBe(0);
+    if (shape === 'large') expect((await spend()).reserved_usd).toBe(0);
+    expect(await pass({ stop: 'during' })).toMatchObject({ calls: 1, state: 'queued' });
+    expect(await attempts()).toBe(1);
+    if (shape !== 'large') expect(await pass()).toEqual({ calls: 1, state: 'committed', error_code: null });
   });
 
   check('a drop after the page\'s facts were paid for is charged, so the same facts are never bought without end', async engine => {

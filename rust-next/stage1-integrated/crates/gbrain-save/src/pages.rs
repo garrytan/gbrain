@@ -335,7 +335,7 @@ impl Ask<'_> {
         // An edit names what it takes away. A whole page can lack its timeline without anybody noticing.
         let (new, dated) = match old.filter(|_| self.p.content.is_some()) {
             Some(o) => with_timeline_of(&o.seen, new)?,
-            None => (new.into(), None),
+            None => (new.into(), Vec::new()),
         };
         let (new, mut notices) = match old {
             Some(o) => with_tables_of(&o.seen, &new, self.owns(&self.access(), &source))?,

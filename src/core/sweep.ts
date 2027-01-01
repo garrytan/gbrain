@@ -58,6 +58,7 @@ import type { CapabilityReport } from './capability.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
+import { EXCLUDED_BY_PATTERN, textExclusionOrReason, type TextExclusion } from './cycle/exclude-patterns.ts';
 import { TextScanLimitError } from './text-scan.ts';
 import { recordLinkExtractionFailures } from './persistence/links-extraction-holds.ts';
 import { effectiveLinkExtractorWatermark } from './link-extraction-watermark.ts';
@@ -764,6 +765,22 @@ async function writeCorpusSkipSidecar(full: string, skipped: string): Promise<vo
   await writeFile(full + CORPUS_INGESTED_SUFFIX, JSON.stringify({ ingested_at: new Date().toISOString(), skipped }) + '\n');
 }
 
+/** What the last read of an excluded file saw, so the next sweep of this process doesn't read it again. */
+const excludedFilesSeen = new Map<string, string>();
+
+async function excludedFile(full: string, excludes: TextExclusion, patterns: string): Promise<boolean> {
+  if (!patterns) return false;
+  // silent-read-ok: a file that can't be read here stays a candidate, and the pass reports it when it reads it
+  const at = await stat(full).catch(() => null);
+  const seen = at && `${at.mtimeMs}:${at.size}:${patterns}`;
+  if (seen && excludedFilesSeen.get(full) === seen) return true;
+  // silent-read-ok: as above
+  const raw = await readFile(full, 'utf-8').catch(() => null);
+  if (raw === null || !excludes(raw)) { excludedFilesSeen.delete(full); return false; }
+  if (seen) excludedFilesSeen.set(full, seen);
+  return true;
+}
+
 async function runCorpusIngestPass(
   engine: BrainEngine,
   ctx: PassCtx & {
@@ -792,6 +809,13 @@ async function runCorpusIngestPass(
   const { extractionConfigFingerprint } = await import('./facts/extraction-availability.ts');
   const fingerprint = await extractionConfigFingerprint(engine).catch(() => null);
 
+  const { applyCaptureGate, captureLaneForFile, resolveCaptureGate } = await import('./context/capture-consent.ts');
+  let resolvedGate: Awaited<ReturnType<typeof resolveCaptureGate>> | undefined;
+  const captureGate = async () => resolvedGate ??= await resolveCaptureGate(engine);
+  // #13603: an excluded file is never read by a model and never marked as read. A file capture switched off goes on to be retired.
+  const exclusion = await textExclusionOrReason(engine);
+  const leftOut = async (full: string, name: string): Promise<boolean> =>
+    !('reason' in exclusion) && !overBudget() && await excludedFile(full, exclusion.excludes, exclusion.patterns) && (await captureGate())[captureLaneForFile(name)].action !== 'retire';
   const failures = { fingerprint, now, repaired: (record: CorpusFailureRecord) => corpusTablesReadable(engine, record) };
   for (const [dir, base, location] of [...dirs.map(d => [d, corpusSpoolDir(d), 'spool'] as const), ...dirs.map(d => [d, d, 'legacy'] as const)]) {
     let entries: string[];
@@ -806,7 +830,8 @@ async function runCorpusIngestPass(
     if (txtFiles.length === 0) continue;
     // #5887: finished files re-enter when changed since their `.progress`.
     const picked = await windows.selectCorpusCandidates(base, txtFiles, entrySet, batchLimit - candidates.length, overBudget,
-      (full) => windows.corpusFileParked(full, failures));
+      (full) => windows.corpusFileParked(full, failures), leftOut);
+    skip(EXCLUDED_BY_PATTERN, picked.leftOut);
     skip('already_ingested', picked.alreadyIngested);
     skip('corpus_mark_not_ours', picked.foreignMarks);
     const label = (name: string) => dir !== dirs[0] ? join(base, name) : location === 'spool' ? join(CORPUS_SPOOL_SUBDIR, name) : name;
@@ -826,9 +851,8 @@ async function runCorpusIngestPass(
   // keyless/kill-switch short-circuits so an operator's OFF retires banked
   // files even when the brain cannot extract — otherwise they linger eligible
   // and a later re-enable would extract text the operator already revoked.
-  const { applyCaptureGate, captureLaneForFile, resolveCaptureGate } = await import('./context/capture-consent.ts');
   const { factsOfSession, resolveCorpusFileSource } = await import('./context/corpus-source.ts');
-  const gate = await resolveCaptureGate(engine);
+  const gate = await captureGate();
   const retireCandidatesIfOff = async (): Promise<Set<string>> => {
     const retired = new Set<string>();
     for (const { base, name, label } of candidates) {
@@ -855,6 +879,13 @@ async function runCorpusIngestPass(
   if (keyless || extractionOff) {
     const retired = await retireCandidatesIfOff();
     skip(keyless ? 'keyless' : 'extraction_disabled', candidates.length - retired.size);
+    return;
+  }
+
+  if ('reason' in exclusion) {
+    const retired = await retireCandidatesIfOff();
+    skip(exclusion.reason, candidates.length - retired.size);
+    log(`[sweep] ${exclusion.message}`);
     return;
   }
 
@@ -929,6 +960,7 @@ async function runCorpusIngestPass(
       const raw = await readFile(full, 'utf-8');
 
       if (isDreamOutput(raw)) { await writeCorpusSkipSidecar(full, 'dream_output'); skip('dream_output'); continue; }
+      if (exclusion.excludes(raw)) { skip(EXCLUDED_BY_PATTERN); continue; }
 
       // #6268 source fidelity: every corpus file's facts, links and manifest
       // go to the source its NAME (or its session's frozen record) carries,

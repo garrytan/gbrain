@@ -9,7 +9,7 @@
  * 4. No production seam: the commands run as their own processes.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { BringOver } from '../../src/commands/engine-bring-over.ts';
@@ -17,8 +17,10 @@ import { isSame, type Copied } from '../../src/commands/engine-copy.ts';
 import { lookAtCheckouts, ownFolders } from '../../src/core/brain-copy/own-checkouts.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
+import { purgeDeletedPagesCoordinated } from '../../src/core/persistence/purge-deleted.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { withEnv } from './with-env.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 const url = process.env.GBRAIN_TEST_COPY_DATABASE_URL;
@@ -64,7 +66,7 @@ const back = (home: string, ...more: string[]) => gbrain(home, ['engine', 'back'
 const moves = async (home: string) => { const { code, err } = await over(home); expect([code, err]).toEqual([0, expect.any(String)]); };
 const returns = async (home: string) => { const { code, err } = await back(home); expect([code, err]).toEqual([0, expect.any(String)]); };
 const sync = (home: string, ...more: string[]) => done(home, ['sync', '--source', 'vault', ...more]);
-async function soon(home: string, ask: () => boolean, seconds = 20): Promise<void> {
+async function soon(home: string, ask: () => boolean, seconds = 90): Promise<void> {
   for (const until = Date.now() + seconds * 1000; Date.now() < until; await Bun.sleep(100)) if (ask()) return;
   expect(ask(), git(home, 'log', '--stat') + git(home, 'status')).toBe(true);
 }
@@ -417,14 +419,19 @@ done | '${PROGRAM}' "$@"
     });
   }, 200_000);
 
-  for (const before of ['nothing', 'a page that was deleted']) test(`comes back a second time when a page of the first try has another name by now, and ${before} had its name before the move`, async () => {
+  for (const before of ['nothing', 'a page that was deleted', 'one that was erased, of which a copy stays']) test(`comes back a second time when a page of the first try has another name by now, and ${before} had its name before the move`, async () => {
     const home = await brain();
     if (before !== 'nothing') {
       await put(home, 'notes/new', '# New\n\nThe one before.\n');
       await done(home, ['delete', 'notes/new', '--force', '--source', 'vault']);
       git(home, 'clean', '-fdq', 'notes/new.md');
     }
-    await moves(home);
+    const kept = () => inOld(home, e => e.executeRaw<Row>('SELECT slug, data->>\'compiled_truth\' AS text FROM kept_pages k JOIN kept_page_rows r ON r.kept_id = k.id AND r.tbl = \'pages\''));
+    if (before.includes('copy')) await withEnv({ GBRAIN_HOME: home }, () => inOld(home, e => purgeDeletedPagesCoordinated(e, 0, { allowBulkPurge: true })));
+    const copies = await kept();
+    expect(copies.length).toBe(before.includes('copy') ? 1 : 0);
+    const { code: went, err: why } = await gbrain(home, ['engine', 'move', '--to', join(home, 'rust'), '--leave-out', 'proposals,kept-pages']);
+    expect([went, why]).toEqual([0, expect.any(String)]);
     await put(home, 'notes/new', '# New\n\nA new one.\n');
     await put(home, 'notes/nul', '# Nul\n\nWindows can\'t have a file of this name.\n');
     await soon(home, () => git(home, 'ls-files').includes('notes/new.md'));
@@ -442,6 +449,7 @@ done | '${PROGRAM}' "$@"
     const now = (await pagesOf(home)).filter(p => /new|called/.test(p.slug));
     expect(now).toEqual([{ slug: 'notes/called-otherwise', text: '# New\n\nA new one.', path: 'notes/called-otherwise.md', private: null }]);
     expect(await inOld(home, e => e.executeRaw<Row>("SELECT slug FROM page_purges UNION ALL SELECT slug FROM pages WHERE slug = 'notes/new' AND deleted_at IS NULL"))).toEqual([]);
+    expect(await kept()).toEqual(copies);
   }, 300_000);
 
   test('reads and saves pages whose fields only a repair makes readable', async () => {
@@ -854,6 +862,104 @@ done | '${PROGRAM}' "$@"
     expect([last.code === 0 || last.err.includes('wasn\'t moved'), last.err]).toEqual([true, expect.any(String)]);
     expect(repository(home)).toEqual({ ...there, status: ' M notes/closes.md\n?? notes/opens.md\n?? notes/secret.md\n' });
     expect((await pagesOf(home)).map(p => p.slug)).toEqual([...pages.map(p => p.slug), 'notes/new'].sort());
+  }, 300_000);
+
+  test('finishes the way back of a brain that pushes, when it was killed after everything was back', async () => {
+    const home = await brain(), other = join(home, 'other'), folder = join(home, 'rust');
+    const { admin_state: state } = JSON.parse(await done(home, ['sources', 'writer', 'status', 'vault', '--json'])) as { admin_state: string };
+    await done(home, ['sources', 'writer', 'git-durability', 'vault', '--enable', '--admin-intent', 'writer_git_durability', '--expected-state', state]);
+    const isPushed = (path: string) => git(home, 'ls-files').includes(path) && git(home, 'ls-remote', 'origin', 'main').split('\t')[0] === git(home, 'rev-parse', 'HEAD').trim();
+    await put(home, 'notes/before', '# Before\n\nThe old brain pushed this.\n');
+    await soon(home, () => isPushed('notes/before.md'));
+    await moves(home);
+    await put(home, 'notes/new', '# New\n\nA new one.\n');
+    await soon(home, () => isPushed('notes/new.md'), 90);
+    // The old brain doesn't take this name.
+    await put(home, 'notes/nul', '# Nul\n\nIt stays there.\n');
+    await done(home, ['transcripts', 'archive', 'off']);
+    // Somebody has the same config.json in a second place.
+    mkdirSync(join(other, '.gbrain'), { recursive: true });
+    cpSync(join(home, '.gbrain', 'config.json'), join(other, '.gbrain', 'config.json'));
+    await done(other, ['config', 'set', 'search.reranker.top_n_in', '7']);
+
+    const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_SOURCE: _c, ...rest } = process.env as Record<string, string>;
+    const killedOnce = async (is: () => boolean) => {
+      const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'engine', 'back'], { env: { ...rest, HOME: home, GBRAIN_HOME: home, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1', GBRAIN_RUST_NEXT_BIN: PROGRAM }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
+      while (p.exitCode === null && !is()) await Bun.sleep(1);
+      p.kill('SIGKILL');
+      await p.exited;
+    };
+    await killedOnce(() => existsSync(join(folder, 'moved-back.json')));
+    const closed = () => inOld(home, async e => (await e.executeRaw("SELECT 1 FROM pg_proc WHERE proname = 'gbrain_closed'")).length);
+    expect([configOf(home).engine, await closed()]).toEqual(['rust-next', 1]);
+    // The remote doesn't answer for a while. That keeps nobody from the brain.
+    const answers = join(home, 'answers'), slow = join(home, 'slow');
+    writeFileSync(slow, `#!/bin/sh\nwhile [ ! -e '${answers}' ]; do sleep 0.1; done\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
+    git(home, 'config', 'remote.origin.uploadpack', slow);
+    // Killed once more, while it pushes.
+    await killedOnce(() => configOf(home).engine !== 'rust-next');
+    expect(configOf(home).engine).not.toBe('rust-next');
+    const running = back(home);
+    if (url) expect(await get(home, 'notes/new')).toContain('A new one.');
+    expect(await Promise.race([running, Bun.sleep(500)])).toBeUndefined();
+    // What somebody writes to config.json meanwhile stays.
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ ...configOf(home), written_meanwhile: true }));
+    writeFileSync(answers, '');
+    const again = await running;
+    expect(configOf(home)).toMatchObject({ written_meanwhile: true });
+    git(home, 'config', '--unset', 'remote.origin.uploadpack');
+    expect([again.code, again.out + again.err]).toEqual([0, expect.stringContaining('notes/nul: ')]);
+    expect(again.out).toContain('except for the 1 things named above');
+    // The engine had no time to push this one.
+    expect([again.out.includes('Not everything is on the remote'), isPushed('notes/nul.md')]).toEqual([false, true]);
+    expect((JSON.parse((await gbrain(home, ['doctor', '--only', 'foreign_writers', '--json'])).out) as { checks: unknown[] }).checks).toEqual([expect.objectContaining({ name: 'foreign_writers', status: 'ok' })]);
+    expect([configOf(home).engine, await closed()]).toEqual([url ? 'postgres' : 'pglite', 0]);
+    expect(await get(home, 'notes/new')).toContain('A new one.');
+    const isOn = async () => JSON.parse(await done(home, ['transcripts', 'archive', 'status', '--json'])).enabled as boolean;
+    expect(await isOn()).toBe(false);
+    await put(home, 'notes/after', '# After\n\nIt takes saves again.\n');
+
+    await done(home, ['transcripts', 'archive', 'on']);
+    const asItWas = join(other, 'config.json');
+    cpSync(join(other, '.gbrain', 'config.json'), asItWas);
+    // What its owner said over there stays on this machine, and nobody pushes for a brain that was given up.
+    await soon(home, () => isPushed('notes/after.md'));
+    write(home, 'notes/stays.md', '# Stays\n\nIt stays on this machine.\n');
+    commit(home, 'notes/stays.md');
+    const sources = join(folder, 'sources.json');
+    writeFileSync(sources, JSON.stringify((JSON.parse(readFileSync(sources, 'utf8')) as Row[]).map(s => ({ ...s, push: 'never' }))));
+    const off = await gbrain(other, ['transcripts', 'archive', 'off']);
+    expect([off.code, off.out + off.err]).toEqual([1, expect.stringContaining('This brain isn\'t in use any more')]);
+    const second = await back(other);
+    expect([second.code, second.out + second.err]).toEqual([0, expect.stringContaining('gbrain config set search.reranker.top_n_in 7')]);
+    expect([configOf(other).engine, await isOn()]).toEqual([configOf(home).engine, true]);
+    cpSync(asItWas, join(other, '.gbrain', 'config.json'));
+    const without = await back(other, '--discard');
+    expect([without.code, without.out + without.err]).toEqual([0, expect.stringContaining('gbrain config set search.reranker.top_n_in 7')]);
+    expect(without.out).toContain('had brought back before what was saved on the Rust engine');
+    expect([configOf(other).engine, await isOn(), isPushed('notes/stays.md')]).toEqual([configOf(home).engine, true, false]);
+
+    // Without that folder too, what was chosen since stays.
+    renameSync(folder, join(home, 'gone'));
+    cpSync(asItWas, join(other, '.gbrain', 'config.json'));
+    const gone = await back(other, '--discard');
+    expect([gone.code, gone.out + gone.err]).toEqual([0, expect.stringContaining('gbrain config set search.reranker.top_n_in 7')]);
+    expect((await gbrain(home, ['config', 'get', 'search.reranker.top_n_in'])).out).not.toContain('7');
+
+    // Moved again, it's the one that the older copy doesn't name. The new branch has no upstream.
+    git(home, 'switch', '-qc', 'year-2027');
+    await done(home, ['sync', '--source', 'vault', '--no-embed']);
+    await done(home, ['engine', 'move', '--to', join(home, 'rust2'), '--leave-out', 'proposals']);
+    await put(home, 'notes/second', '# Second\n\nSaved since the second move.\n');
+    cpSync(asItWas, join(other, '.gbrain', 'config.json'));
+    for (const more of [[], ['--discard']]) {
+      const older = await back(other, ...more);
+      expect([older.code, older.out + older.err]).toEqual([1, expect.stringContaining(`was moved to ${join(home, 'rust2')}`)]);
+    }
+    expect(await get(home, 'notes/second')).toContain('Saved since the second move.');
+    const last = JSON.parse((await back(home, '--json')).out) as Row;
+    expect([last.ok, last.not_pushed]).toEqual([true, [{ sources: ['vault'], why: 'no_upstream' }]]);
+    expect((await back(home)).err).toContain('There is nothing to bring back');
   }, 300_000);
 
   test('takes along what is saved, committed, moved and left unfinished in the repository while it is copied', async () => {

@@ -421,7 +421,7 @@ async function recordedPushFailureCheck(
   return {
     superseded: false,
     check: pushHealthCheck(target, 'warn', `last workspace push FAILED${target ? ` for ${target}` : ''} (${s.ts ?? 'unknown'}): ${s.reason ?? 'unknown'}${rest}`,
-      ` — run \`gbrain sources push${target ? ` --path ${target}` : ''}\``),
+      s.suggestion ? `. ${s.suggestion}` : ` — run \`gbrain sources push${target ? ` --path ${target}` : ''}\``),
   };
 }
 

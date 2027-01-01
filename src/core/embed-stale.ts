@@ -28,6 +28,7 @@ import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
 import { wrapChunkTextsForStoredMode } from './embedding-context.ts';
 import { healOversizedPageChunks, healedChunksToStaleRows } from './embed-oversize-heal.ts';
 import { healAndReportOverLength } from './embed-overlength-heal.ts';
+import { releaseForStaleRun } from './embedding-release.ts';
 import { hasSignatureDrift, invalidateStaleSignatureEmbeddingsGuarded, splitEmbeddingSignature, currentSpaceChunkPredicate } from './embedding-invalidation.ts';
 import {
   resolveActiveEmbeddingColumnFromEngine,
@@ -41,7 +42,7 @@ import { contentDriftSweepLine, runContentDriftSweep, type ContentDriftSweepStat
 import { meterPageBatch, spendGrantKeepingPaid } from './page-embedding-budget.ts';
 import { stopAtWrongWidth, WRONG_WIDTH_STOP } from './ai/embedding-answer-faults.ts';
 import { BudgetExhausted } from './budget/budget-tracker.ts';
-import { isCostCapAbort } from './embed-cost-cap.ts';
+import { stoppedByOwnLimit } from './embed-cost-cap.ts';
 import { acquirePageEmbeddingLease, stillPendingChunks } from './page-embedding-lease.ts';
 import { chunkGenerationFilter, chunkVisibleFilter, currentTextProjectionFilter } from './search/safe-chunks.ts';
 import { embedSegmentedPage, embedSegmentedRows, readSegmentedEmbedPage, type SegmentedEmbedOpts } from './page-body/segmented-embedding.ts';
@@ -95,6 +96,8 @@ export interface EmbedStaleOpts {
   signal?: AbortSignal;
   deadline?: number;
   assertOwned?: (tx?: BrainEngine) => Promise<void>;
+  /** An unattended run: once its queue is empty it opens and embeds what waited for an outdated reason (embedding-release.ts). Never set for a queue the user agreed to a price for. */
+  releaseWaiting?: boolean;
   /**
    * Fired once per batch with the cursor after that batch finishes. Caller
    * uses this for crash-resumable progress (Minion `job.updateProgress`).
@@ -488,7 +491,7 @@ export async function embedStaleForSource(
     budgetRefusal = err;
     process.stderr.write(`\n  [embed-stale] error on ${keySourceId}/${slug}: ${err.message}\n`);
   };
-  const deadlinePassed = () => Date.now() >= (opts.deadline ?? Infinity), callerCancelled = () => (Boolean(signal?.aborted) && !isCostCapAbort(signal)) || deadlinePassed();
+  const deadlinePassed = () => Date.now() >= (opts.deadline ?? Infinity), callerCancelled = () => (Boolean(signal?.aborted) && !stoppedByOwnLimit(signal)) || deadlinePassed();
   const cancelled = () => !!signal?.aborted || deadlinePassed(), stopped = () => refused !== undefined || budgetRefusal !== undefined || cancelled();
   if (stopped()) return { ...result, aborted: true };
   await opts.assertOwned?.();
@@ -584,6 +587,15 @@ export async function embedStaleForSource(
   if (sweep.state === 'failed') process.stderr.write(`\n  [embed-stale] ${contentDriftSweepLine(sweep, true)}\n`);
   if (stopped()) return { ...result, aborted: true };
 
+  /** Once the queue is drained: opens the next portion of what waits (embedding-release.ts), and rescans unless something failed. */
+  const releasedMore = async (): Promise<boolean> => {
+    if (!opts.releaseWaiting || stopped()) return false;
+    const release = await releaseForStaleRun(engine, { sourceId, assertOwned: opts.assertOwned });
+    if (!release.pages || result.failures || stopped()) return false;
+    afterPageId = 0; afterChunkIndex = -1;
+    return true;
+  };
+
   for (;;) {
     if (stopped()) {
       result.aborted = true;
@@ -599,6 +611,7 @@ export async function embedStaleForSource(
       }),
     );
     if (batch.length === 0) {
+      if (await releasedMore()) continue;
       const remaining = await tallyRemainingStaleWork(engine, result, { sourceId, signature, projectionBlocked });
       if (remaining || result.chunksProcessed || result.blocked) {
         result.remaining = remaining;
@@ -744,6 +757,7 @@ export async function embedStaleForSource(
 
     // Short batch = end of stale set; advance and exit.
     if (batch.length < batchSize) {
+      if (await releasedMore()) continue;
       result.remaining = await tallyRemainingStaleWork(engine, result, { sourceId, signature, projectionBlocked });
       result.complete = result.remaining === 0 && !result.blocked;
       result.done = true;

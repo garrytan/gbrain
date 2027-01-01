@@ -47,7 +47,7 @@ export function embedAllDone(mark: EmbedAllMark): SqlFragment {
 }
 
 /** One page's stored chunk text by size, for the price of a run (embed-consent.ts). */
-export interface EmbedAllTextRow { title: string | null; mode: CRMode | null; n: number | string; chars: number | string; wrappable: number | string }
+export interface EmbedAllTextRow { title: string | null; mode: CRMode | null; n: number | string; chars: number | string; wrappable: number | string; released?: boolean }
 
 /** The chunk text a continued run still has to embed, per page. */
 export async function readEmbedAllRemainingText(raw: Raw, mark: EmbedAllMark, sourceId: string | undefined): Promise<EmbedAllTextRow[]> {

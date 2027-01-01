@@ -1432,7 +1432,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "1620 column(s) verified against live schema",
+          "message": "1621 column(s) verified against live schema",
           "name": "schema_columns",
           "priority": "hygiene",
           "status": "ok"
@@ -4039,6 +4039,19 @@
           "elapsed_ms": "<volatile>",
           "message": "No rename that lost its page identity is waiting for a disposition.",
           "name": "rename_identity_downgrades",
+          "priority": "hygiene",
+          "status": "ok"
+        },
+        {
+          "category": "brain",
+          "details": {
+            "count": 0,
+            "docs": "docs/guides/live-sync.md#a-file-that-lost-most-of-its-timeline",
+            "pages": []
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "No file that came in over the last 30 days took most of the Timeline off its page.",
+          "name": "timeline_cut_by_file",
           "priority": "hygiene",
           "status": "ok"
         },

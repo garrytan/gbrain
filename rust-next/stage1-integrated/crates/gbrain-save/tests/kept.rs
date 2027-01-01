@@ -334,13 +334,38 @@ fn all_below_the_mark_stays_and_dates_of_a_page_s_own_history_are_no_timeline() 
         left.sort();
         assert!(left.iter().all(|d| text.contains(d)) && all.iter().all(|d| left.contains(&d.as_str())), "{name}: {all:?}");
     }
+    // Without the mark, a history before the timeline is the page's own text. It's there once, however often the page is saved.
+    let timeline = "\n## Timeline\n\n- **2026-02-02** | desk — Signed\n";
+    for (name, was, sent) in [
+        ("beside", format!("{HARBOR}{history}{timeline}"), format!("{SHED}{history}")),
+        ("between", format!("{HARBOR}{history}\n## Notes\n\nA line.\n{timeline}"), format!("{SHED}{history}\n## Notes\n\nA line.\n")),
+        ("after", format!("{HARBOR}{timeline}{history}"), SHED.to_string()),
+        ("far", format!("{HARBOR}{timeline}\n## Notes\n\nA line.\n{history}"), format!("{SHED}\n## Notes\n\nA line.\n")),
+        ("half", format!("{HARBOR}{timeline}{history}"), format!("{SHED}{history}")),
+    ] {
+        let b = Test::new(&format!("kept-beside-{name}"));
+        b.write("team", "people/alice", &was);
+        for n in 0..3 {
+            let sent = sent.replace("the shed", &format!("the shed {n}"));
+            let told = b.ok(&local(), "put_page", save("team", &sent, &format!("again-{n}")));
+            let text = b.text("team", "people/alice").unwrap();
+            assert_eq!(codes(&told), ["timeline_kept"], "{name}: {text}");
+            assert_eq!(["Signed", "Founded", "## History", "## Timeline"].map(|t| text.matches(t).count()), [1; 4], "{name}: {text}");
+        }
+    }
     // What a heading without the mark doesn't bring along is named.
     let b = Test::new("kept-below-none");
     b.write("team", "people/alice", &format!("{HARBOR}\n{second}"));
     let told = b.ok(&local(), "put_page", save("team", SHED, "again"));
     let text = b.text("team", "people/alice").unwrap();
     assert!(text.contains("Signed") && !text.contains("First meeting"), "{text}");
-    assert_eq!(codes(&told), ["timeline_rows_removed"]);
+    assert_eq!(codes(&told), ["timeline_kept", "timeline_rows_removed"]);
+    // Nothing has to stand above it.
+    let b = Test::new("kept-from-the-first-line");
+    b.write("team", "people/alice", history.trim_start());
+    let told = b.ok(&local(), "put_page", save("team", SHED, "again"));
+    let text = b.text("team", "people/alice").unwrap();
+    assert!(codes(&told) == ["timeline_kept"] && text.contains("Founded"), "{text}");
 }
 
 #[test]
@@ -358,6 +383,12 @@ fn a_timeline_never_ends_up_among_the_fields_nor_open_to_everybody() {
         assert_eq!(b.code(&olga, "put_page", save("team", &text, n)), code, "{n}");
         assert_eq!(b.text("team", "people/alice"), was, "{n}");
     }
+    // Also when another dated line of the page is gone with the old text.
+    let dated = format!("{HARBOR}\n## History\n\n- **2020-05-05** | desk — Founded\n{timeline}").replacen("---\n", "---\nvisibility: private\n", 1);
+    b.write("team", "people/bob", &dated);
+    let both = with(&save("team", &open, "both"), json!({ "slug": "people/bob" }));
+    assert_eq!(b.code(&olga, "put_page", both), "visibility_not_applied");
+    assert_eq!(b.text("team", "people/bob"), Some(dated));
     // `## History` without an entry is about something else.
     let told = b.ok(&olga, "put_page", save("team", &format!("{SHED}\n## History\n\nFounded long ago.\n"), "history"));
     assert_eq!(codes(&told), ["timeline_kept", "visibility_kept"]);
