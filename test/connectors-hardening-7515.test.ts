@@ -258,6 +258,22 @@ describe('#7515 (c) auto_sync=false holds for queued jobs and --all', () => {
     }
   });
 
+  test('a queued sync embeds when it was asked to', async () => {
+    const state = newFixtureState(conversations(2));
+    const srv = startFixture(chatgptHandler(state));
+    try {
+      await withEnv({ GBRAIN_HOME: home, ...ENV }, async () => {
+        saveCookie('chatgpt');
+        const handler = makeConnectorSyncHandler(engine, { fetchImpl: routeTo({ [CHATGPT_BASE_URL]: srv.baseUrl }, []), now: () => NOW_MS, sleep: () => Promise.resolve() });
+        const run = async (over: Record<string, unknown> = {}) => (await handler(fakeJob({ provider: 'chatgpt', sourceId: 'default', explicit: true, ...over }))) as { status: string; embedKickoff: string; listed: number };
+        expect((await run()).embedKickoff).toBe('below_threshold');
+        await run({ full: true, embed: true }).then(r => expect(r.embedKickoff).toBe('none'));
+      });
+    } finally {
+      srv.stop();
+    }
+  });
+
   async function cli(args: string[]): Promise<{ chatgpt: number; claude: number }> {
     const gpt = startFixture(chatgptHandler(newFixtureState(conversations(1))));
     const cl = startFixture(claudeHandler(newFixtureState(conversations(1))));

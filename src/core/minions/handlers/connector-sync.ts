@@ -8,7 +8,7 @@
  * submit this job.
  *
  * Copies the embed-backfill skeleton: strict param parse, per-provider
- * single-flight DB lock (already_in_progress on contention, never a throw),
+ * single-flight DB lock (already_in_progress on contention; a job from the command line waits its turn instead),
  * signal threading, progress → job.updateProgress, terminal auth/forbidden
  * returned (NOT thrown — a retry can't fix a dead cookie), lock released in
  * finally. Registered via registerBuiltinJob (in GATEWAY_REFRESH_JOB_NAMES):
@@ -17,6 +17,7 @@
  * refresh matters on a worker booted before `config set`.
  */
 
+import { JobDeferredError } from '../errors.ts';
 import { tryAcquireDbLock } from '../../db-lock.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionJobContext } from '../types.ts';
@@ -38,10 +39,14 @@ interface ConnectorSyncJobParams {
   sourceId: string;
   full?: boolean;
   limit?: number;
+  windowDays?: number;
+  embed: boolean;
   maxRequests?: number;
   deadlineSec?: number;
   /** Queued by an explicit `connectors sync <provider> --background`: runs even with auto_sync off. */
   explicit: boolean;
+  /** Queued from the command line, `--all` included: waits for a sync that is running. Autopilot's comes round again. */
+  requested: boolean;
 }
 
 const positive = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
@@ -57,9 +62,12 @@ function parseParams(data: Record<string, unknown>): ConnectorSyncJobParams {
     sourceId,
     full: data.full === true,
     limit: typeof data.limit === 'number' ? data.limit : undefined,
+    windowDays: typeof data.windowDays === 'number' ? data.windowDays : undefined,
+    embed: data.embed === true,
     maxRequests: positive(data.maxRequests),
     deadlineSec: positive(data.deadlineSec),
     explicit: data.explicit === true,
+    requested: data.explicit === true || data.requested === true,
   };
 }
 
@@ -68,6 +76,8 @@ export function makeConnectorSyncHandler(engine: BrainEngine, deps: ConnectorSyn
     const params = parseParams(job.data);
     const lock = await tryAcquireDbLock(engine, connectorSyncLockId(params.provider), CONNECTOR_SYNC_LOCK_TTL_MIN);
     if (!lock) {
+      // A sync someone asked for keeps its own options (all chats, embeddings), which the running one may not have.
+      if (params.requested) throw new JobDeferredError('connector_sync_running', `Another ${params.provider} sync is running; this one starts after it.`, 60_000);
       return { status: 'already_in_progress', provider: params.provider };
     }
     try {
@@ -79,6 +89,8 @@ export function makeConnectorSyncHandler(engine: BrainEngine, deps: ConnectorSyn
         sourceId: params.sourceId,
         full: params.full,
         limit: params.limit,
+        windowDays: params.windowDays,
+        embed: params.embed,
         maxRequests: params.maxRequests,
         deadlineAt: params.deadlineSec !== undefined ? (deps.now ?? Date.now)() + params.deadlineSec * 1000 : undefined,
         signal: job.signal,

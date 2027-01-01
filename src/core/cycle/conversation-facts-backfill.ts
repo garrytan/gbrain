@@ -214,10 +214,7 @@ export async function runPhaseConversationFactsBackfill(
   const maxTotalWalltimeMs = cfg.maxTotalWalltimeMin * 60_000;
   const maxWalltimeMs = cfg.maxWalltimeMin * 60_000;
 
-  const { withoutGuestSources } = await import('../guests/derived.ts');
-  const listed = await withoutGuestSources(engine, 'conversation_facts_backfill', await listSources(engine), src => src.id);
-  const excluded = listed.filter(src => cfg.excludeSources.includes(src.id)).map(src => src.id);
-  const sources = listed.filter(src => !excluded.includes(src.id));
+  const { sources, excluded } = await conversationFactsSources(engine, cfg.excludeSources);
   if (sources.length === 0) {
     return {
       phase: 'conversation_facts_backfill',
@@ -488,6 +485,14 @@ function sumRetryPauses(results: RetryCounts[]) {
     pages_skipped_retry_paused: results.reduce((n, r) => n + (r.pages_skipped_retry_paused ?? 0), 0),
     retry_paused_pages: results.flatMap(r => r.retry_paused_pages ?? []).slice(0, 50),
   };
+}
+
+/** The sources a run that names none may read: neither guest sources nor those `exclude_sources` leaves out (read here unless given). */
+export async function conversationFactsSources(engine: BrainEngine, exclude?: string[]) {
+  const leftOut = exclude ?? parseSourceList(await engine.getConfig(`${CFG_PREFIX}.exclude_sources`));
+  const { withoutGuestSources } = await import('../guests/derived.ts');
+  const listed = await withoutGuestSources(engine, 'conversation_facts_backfill', await listSources(engine), src => src.id);
+  return { sources: listed.filter(src => !leftOut.includes(src.id)), excluded: listed.filter(src => leftOut.includes(src.id)).map(src => src.id) };
 }
 
 /** `exclude_sources`: a JSON array of source ids or a comma-separated list; anything else excludes nothing. */

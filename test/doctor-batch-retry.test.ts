@@ -11,7 +11,7 @@ import { withEnv } from './helpers/with-env.ts';
 import { checkBatchRetryHealth } from '../src/commands/doctor.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { BATCH_RETRY_FEATURE_NAME } from '../src/core/audit/batch-retry-audit.ts';
-import { isoWeekFilename } from '../src/core/audit-week-file.ts';
+import { computeIsoWeekFilename } from '../src/core/audit/audit-writer.ts';
 
 // Minimal stub engine — checkBatchRetryHealth doesn't use it (the audit
 // read is via filesystem). Cast suppresses BrainEngine's many required
@@ -29,7 +29,7 @@ afterEach(() => {
 });
 
 function writeEvent(now: Date, event: Record<string, unknown>) {
-  const filename = isoWeekFilename(BATCH_RETRY_FEATURE_NAME, now);
+  const filename = computeIsoWeekFilename(BATCH_RETRY_FEATURE_NAME, now);
   const filePath = path.join(tmpDir, filename);
   fs.appendFileSync(filePath, JSON.stringify({ ts: now.toISOString(), ...event }) + '\n');
 }
@@ -132,7 +132,7 @@ describe('checkBatchRetryHealth — codex H-9 corruption tolerance', () => {
     await withEnv({ GBRAIN_AUDIT_DIR: tmpDir }, async () => {
       const now = new Date();
       writeEvent(now, { site: 'extract.links_inc', batch_size: 100, attempt: 1, outcome: 'success', delay_ms: 1000, error_message_summary: 'a' });
-      const filename = isoWeekFilename(BATCH_RETRY_FEATURE_NAME, now);
+      const filename = computeIsoWeekFilename(BATCH_RETRY_FEATURE_NAME, now);
       const filePath = path.join(tmpDir, filename);
       fs.appendFileSync(filePath, '{not json}\nstill not\n');
       const check = await checkBatchRetryHealth(stubEngine);
