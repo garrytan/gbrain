@@ -13,7 +13,8 @@
 import type { BrainEngine } from '../engine.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { RETENTION_CASCADE_PAGE_SQL } from '../engine-sql/derived-purge-filter.ts';
-import { handOverRestatedFacts, RESTATING_PAGES, RESTATING_WINDOWS } from '../engine-sql/restated-facts.ts';
+import { handOverRestatedFacts } from '../engine-sql/restated-facts.ts';
+import { RESTATING_PAGES, RESTATING_WINDOWS } from '../engine-sql/restating-tables.ts';
 import { claimMarks } from '../facts-fence.ts';
 import { extractedFromPageSql } from './gone-page-facts.ts';
 

@@ -4,7 +4,7 @@
  * by the correction, and reading its note again must not bring it back while the correction holds.
  */
 import type { BrainEngine } from '../engine.ts';
-import { RESTATING_PAGES } from '../engine-sql/restated-facts.ts';
+import { RESTATING_PAGES } from '../engine-sql/restating-tables.ts';
 import { isBoundFactWithdrawn } from './withdrawal.ts';
 
 interface ExtractedClaim { fact: string; entity_slug: string | null; visibility?: string; attributed_to?: string | null; valid_from?: Date | null }

@@ -515,7 +515,7 @@ src/core/facts/embedding-stale-members.ts	execute_raw	3	master's embed --stale -
 src/core/facts/facts-home.ts	execute_raw	2
 src/core/facts/fence-fact-append.ts	execute_raw	2
 src/core/facts/fence-write.ts	execute_raw	1
-src/core/facts/figure-series.ts	execute_raw	1	#13840 the other readings of one figure, read on the caller's transaction; no typed engine method filters facts by metric and reader
+src/core/facts/figure-series.ts	execute_raw	2	#13840 the other readings of one figure, and the save time of one that comes back into the index, on the caller's transaction; no typed engine method filters facts by metric and reader or sets created_at
 src/core/facts/file-body-guard.ts	execute_raw	2	#13395: firstTextWrite reads the write journal for the page beside the states replaceableFile compares; both move behind typed methods together
 src/core/facts/filed-facts.ts	execute_raw	2	where a page's filed facts came from: one read of facts with the requests that wrote them, one of the remember receipts; plain SQL the Postgres and PGLite engines share
 src/core/facts/forget.ts	execute_raw	3	#11568: under the page lock, before a supersession or retirement strikes its row, forget re-reads the row FOR UPDATE so an expiry a racing reconcile undid is reasserted, or reported as already_expired or not_found (one SELECT; converts with the facts forget path)
