@@ -9,9 +9,9 @@
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
 import A_0_assets_index_BRzx3EBf_css from '../admin/dist/assets/index-BRzx3EBf.css' with { type: 'file' };
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
-import A_1_assets_index_CHlsu6dW_js from '../admin/dist/assets/index-CHlsu6dW.js' with { type: 'file' };
+import A_1_assets_index_gGI_Cq60_js from '../admin/dist/assets/index-gGI_Cq60.js' with { type: 'file' };
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
-import A_2_assets_index_gGI_Cq60_js from '../admin/dist/assets/index-gGI_Cq60.js' with { type: 'file' };
+import A_2_assets_index_shhHkqpl_js from '../admin/dist/assets/index-shhHkqpl.js' with { type: 'file' };
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
 import A_3_assets_pay_B7CYkuqN_js from '../admin/dist/assets/pay-B7CYkuqN.js' with { type: 'file' };
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
@@ -28,8 +28,8 @@ export interface AdminAsset {
 
 export const ADMIN_ASSETS: Record<string, AdminAsset> = {
   "/admin/assets/index-BRzx3EBf.css": { path: A_0_assets_index_BRzx3EBf_css as unknown as string, mime: "text/css; charset=utf-8" },
-  "/admin/assets/index-CHlsu6dW.js": { path: A_1_assets_index_CHlsu6dW_js as unknown as string, mime: "application/javascript; charset=utf-8" },
-  "/admin/assets/index-gGI_Cq60.js": { path: A_2_assets_index_gGI_Cq60_js as unknown as string, mime: "application/javascript; charset=utf-8" },
+  "/admin/assets/index-gGI_Cq60.js": { path: A_1_assets_index_gGI_Cq60_js as unknown as string, mime: "application/javascript; charset=utf-8" },
+  "/admin/assets/index-shhHkqpl.js": { path: A_2_assets_index_shhHkqpl_js as unknown as string, mime: "application/javascript; charset=utf-8" },
   "/admin/assets/pay-B7CYkuqN.js": { path: A_3_assets_pay_B7CYkuqN_js as unknown as string, mime: "application/javascript; charset=utf-8" },
   "/admin/assets/pay-CSajqvgI.css": { path: A_4_assets_pay_CSajqvgI_css as unknown as string, mime: "text/css; charset=utf-8" },
   "/admin/index.html": { path: A_5_index_html as unknown as string, mime: "text/html; charset=utf-8" },

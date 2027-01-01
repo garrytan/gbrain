@@ -74,10 +74,10 @@ function managedPaths(home: string): string[] {
 export async function destinationRules(dirs: CustodyDirs, open: OpenEngine | null, allow: { git: boolean; unchecked: boolean }, given?: string[]): Promise<DestinationRules> {
   const { config, known } = settings();
   const sources = given ?? (known ? await sourcePaths(config, open) : null);
-  let keyFiles: string[] = [];
-  if (storeStatus(dirs) === 'present') try { const state = readState(dirs); keyFiles = [state.machine_key.path, ...state.recovery.known_key_files.map(file => file.path)]; } catch { /* silent-read-ok: the command itself reports a damaged store */ }
+  let keyFiles: string[] = [], machineKeyFile: string | undefined;
+  if (storeStatus(dirs) === 'present') try { const state = readState(dirs); machineKeyFile = state.machine_key.path; keyFiles = [machineKeyFile, ...state.recovery.known_key_files.map(file => file.path)]; } catch { /* silent-read-ok: the command itself reports a damaged store */ }
   return {
-    gbrainHome: dirs.home, stores: [dirs.custody, dirs.creds], keyFiles, reserved: [...managedPaths(dirs.home), ...gbrainFolders(dirs, config), ...(sources ?? [])],
+    gbrainHome: dirs.home, stores: [dirs.custody, dirs.creds], keyFiles, machineKeyFile, reserved: [...managedPaths(dirs.home), ...gbrainFolders(dirs, config), ...(sources ?? [])],
     sourcesKnown: sources !== null, allowGit: allow.git, allowUnchecked: allow.unchecked,
   };
 }

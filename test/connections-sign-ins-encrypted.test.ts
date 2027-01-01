@@ -38,8 +38,8 @@ const test = (name: string, run: () => Promise<void>) => bunTest(name, () => wit
 }));
 
 const list = async (): Promise<Record<string, any>> => (await fetch(`${base}/admin/api/v1/connections`, { headers: { cookie: COOKIE } })).json() as Promise<Record<string, any>>;
-const post = async (path: string, body: unknown = {}) => {
-  const res = await fetch(`${base}/admin/api/v1/connections/${path}`, { method: 'POST', headers: { cookie: COOKIE, origin: base, 'content-type': 'application/json', 'x-gbrain-csrf': (await list()).csrf_token, 'idempotency-key': crypto.randomUUID() }, body: JSON.stringify(body) });
+const post = async (path: string, body: unknown = {}, token?: string) => {
+  const res = await fetch(`${base}/admin/api/v1/connections/${path}`, { method: 'POST', headers: { cookie: COOKIE, origin: base, 'content-type': 'application/json', 'x-gbrain-csrf': token ?? (await list()).csrf_token, 'idempotency-key': crypto.randomUUID() }, body: JSON.stringify(body) });
   const text = await res.text();
   for (const value of [OLD, NEW, OWN]) expect(text).not.toContain(value);
   return { status: res.status, body: JSON.parse(text) };
@@ -111,4 +111,21 @@ test('several accounts of one service are listed, tested and removed on their ow
   expect((await post('slack:default/revoke')).body).toMatchObject({ outcome: 'revoked' });
   expect(await ids()).toEqual(['slack:t0123-u0456']);
   expect((await list()).providers.find((row: any) => row.provider === 'slack')).toMatchObject({ saved_key: 'on', saved_key_encrypted: true });
+});
+
+test('without the key of this computer nothing is saved or deleted, and the recovery key opens the sign-ins again', async () => {
+  const { key, keyFile } = await m.init();
+  rmSync(keyFile);
+  expect((await m.run(['recovery', 'confirm', '--recovery-key-stdin'], piped(key))).json).toMatchObject({ confirmed: true });
+  expect((await post('slack:default/secret', { secret: OWN })).status).toBe(200);
+  const { csrf_token } = await list();
+  rmSync(m.keys, { recursive: true });
+  const before = readFileSync(join(m.gbrain, 'credentials.json'), 'utf8');
+  for (const [path, body] of [['chatgpt:default/secret', { secret: NEW, kind: 'browser_session' }], ['slack:default/secret', { secret: NEW }], ['slack:default/test', {}], ['slack:default/revoke', {}]] as const) {
+    expect((await post(path, body, csrf_token)).body).toMatchObject({ code: 'VAULT_KEY_UNAVAILABLE', status: 503 });
+  }
+  expect([holding(NEW), holding(OWN)]).toEqual([[], []]);
+  expect(readFileSync(join(m.gbrain, 'credentials.json'), 'utf8')).toBe(before);
+  expect((await m.run(['machine-key', 'new', '--recovery-key-stdin'], piped(key))).json).toMatchObject({ ok: true });
+  expect((await post('slack:default/test')).body).toMatchObject({ ok: true, connection: { credential_id: 'slack:default' } });
 });
