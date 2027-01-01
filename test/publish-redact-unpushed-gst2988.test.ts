@@ -40,6 +40,7 @@ import { purgeSecretsForSlugs, recordOccurrence, reveal, seal } from '../src/cor
 import { computeIsoWeekFilename } from '../src/core/audit/audit-writer.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { TYPED_LATE, typedDuring } from './helpers/typed-late.ts';
 
 const PG_URL = process.env.DATABASE_URL;
 const dir = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-2988-')));
@@ -243,6 +244,13 @@ describe('GST-2988 a publish redacts unpushed secrets', () => {
     expect(file).not.toContain(token);
     expect(file).toMatch(/^Deploy token <REDACTED:[a-z0-9_]+:ss_[0-9a-f]{12}>\nlocal line\n$/);
     expect(git(r.root, 'diff')).toContain('+local line');
+    expectRemoteClean(r);
+  }, 60_000);
+
+  test('what somebody types into a file while it is redacted stays', async () => {
+    const r = repo();
+    commit(r.root, 'notes.md', `Deploy token ${token}\n`);
+    expect(await inHome(r, () => typedDuring(join(r.root, 'notes.md'), () => publish(r)))).toMatch(new RegExp(`^Deploy token <REDACTED:[a-z0-9_]+:ss_[0-9a-f]{12}>\\n${TYPED_LATE}$`));
     expectRemoteClean(r);
   }, 60_000);
 

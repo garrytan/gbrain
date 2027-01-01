@@ -340,9 +340,9 @@ async function* sources(tx: Reader, seen: Survey): AsyncGenerator<Raw> {
 async function readSoFar(tx: Reader, source: ConnectorSourceRow): Promise<GoogleSoFar> {
   const state = await readConnectorCursorState(tx, source).catch(e => { if (e instanceof SyntaxError) return null; throw e; }) as unknown as GoogleSourceState | null;
   const { gmail_history_id, gmail_backfill_done, gmail_backfill_cutoff_ms, gmail_gap_after_ms, gmail_gap_floor_ms, gmail_newest_ms, gmail_pending_thread_ids, calendar_sync_token, calendar_id, calendar_horizon_ms,
-    contacts_sync_token, contacts_person_fields, contacts_relist, contact_groups } = state ?? {} as Partial<GoogleSourceState>;
+    contacts_sync_token, contacts_person_fields, contacts_relist, contact_groups, contact_ids } = state ?? {} as Partial<GoogleSourceState>;
   return { gmail_history_id, gmail_backfill_done, gmail_backfill_cutoff_ms, gmail_gap_open: gmail_gap_after_ms != null || gmail_gap_floor_ms != null, gmail_newest_ms, gmail_pending_thread_ids, calendar_sync_token, calendar_id, calendar_horizon_ms,
-    contacts_sync_token, contacts_person_fields, contacts_relisting: !!contacts_relist, contact_groups, failing: Object.keys((state?.item_holds as { items?: object } | undefined)?.items ?? {}), redact: await gmailRedactionOn(tx) };
+    contacts_sync_token, contacts_person_fields, contacts_relisting: !!contacts_relist, contact_groups, contact_ids, failing: Object.keys((state?.item_holds as { items?: object } | undefined)?.items ?? {}), redact: await gmailRedactionOn(tx) };
 }
 
 /** Rows that say something about another row. */

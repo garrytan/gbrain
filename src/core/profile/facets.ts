@@ -34,6 +34,12 @@ export const facetKind = (facet: string): ProfileFacet => facet.split('.')[0] as
 export const isProfileMetricLabel = (label: string | null | undefined): boolean =>
   typeof label === 'string' && label.trim().toLowerCase().startsWith(PROFILE_METRIC_PREFIX);
 
+/** A profile metric that holds several statements at once (two allergies, two hard limits): all but a size item, which has one current value. */
+export const isListFacetMetric = (metric: string | null | undefined): boolean => {
+  const facet = facetOfMetric(metric);
+  return facet !== null && facetKind(facet) !== 'size';
+};
+
 /** SQL twin of facetOfMetric(metric) !== null: a case-insensitive POSIX pattern for `claim_metric ~* pattern`. */
 export const PROFILE_METRIC_SQL_PATTERN = `^\\s*profile\\.\\s*(${PROFILE_FACETS.filter(f => f !== 'size').join('|')}|size\\.${ITEM_RE.source.slice(1, -1)})\\s*$`;
 

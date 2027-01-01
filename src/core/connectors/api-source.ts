@@ -20,7 +20,9 @@
  */
 import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { replaceFile, writePageFile } from '../replace-file.ts';
+import { sha256 } from '../persistence/digest.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import type { Page } from '../types.ts';
@@ -33,7 +35,6 @@ import { hasHeaderComment } from './header-comment.ts';
 import { withStoredLabels } from './owner-labels.ts';
 import { purgedItemSkipped, purgedPageOfItem } from './purged-item.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from './client.ts';
-import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -483,18 +484,18 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         if (disk && await onlyCopyOfText(root, checkoutPath(root, ctx.dir, relPath), relPath, disk.text, existing)) {
           process.stderr.write(`[${ctx.tag}] ${sourceId}: ${slug} is private, so the brain alone keeps it, but its file ${relPath} has text that is neither in the brain nor in Git. The file was left as it is: move that text to a page of your own, then delete the file and commit the deletion.\n`);
         } else if (disk) {
-          commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.privateMessage, { lockWaitMs: 30_000, beforeCommit: change(() => rmSync(filePath)) });
+          commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.privateMessage, { lockWaitMs: 30_000, beforeCommit: change(() => replaceFile(filePath, null, disk.sha)) });
         }
       } else {
         try {
           commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000, noQueue: true, beforeCommit: change(() => {
             mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
-            atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
+            writePageFile(filePath, markdown, disk?.sha ?? null, { mode: 0o600 });
           }) });
         } catch (error) {
           if (changed && readWorkingFile(filePath)?.text === markdown) {
-            if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
-            else try { rmSync(filePath); } catch { /* already gone */ }
+            if (disk) writePageFile(filePath, disk.text, sha256(markdown), { mode: 0o600 });
+            else try { replaceFile(filePath, null, sha256(markdown)); } catch { /* already gone */ }
           }
           throw error;
         }
@@ -589,10 +590,10 @@ export async function flushStagedConnectorGit(
             );
           }
         }
-        for (const r of removalsToApply.values()) rmSync(r.filePath, { force: true });
+        for (const r of removalsToApply.values()) replaceFile(r.filePath, null, r.expectedFileSha);
         for (const w of batch.writes) {
           mkdirSync(join(w.filePath, '..'), { recursive: true, mode: 0o700 });
-          atomicWriteFileSync(w.filePath, w.markdown, { mode: 0o600 });
+          writePageFile(w.filePath, w.markdown, w.expectedFileSha, { mode: 0o600 });
         }
       },
     });
@@ -662,7 +663,7 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
     if (disk && await onlyCopyOfText(root, checkoutPath(root, ctx.dir, relPath), relPath, disk.text, null)) {
       process.stderr.write(`[${ctx.tag}] ${sourceId}: ${slug} is gone at its source and leaves the brain, but its file ${relPath} has text that is neither in the brain nor in Git. The file was left as it is: move that text to a page of your own, then delete the file and commit the deletion.\n`);
     } else if (disk) {
-      rmSync(filePath);
+      replaceFile(filePath, null, disk.sha);
       const { commitPathsLocked } = await import('../git/commit-push.ts');
       commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], commitMessage, { lockWaitMs: 30_000 });
     }
