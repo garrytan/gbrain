@@ -47,7 +47,8 @@ function inTheWay(top: string, path: string): boolean {
   return false;
 }
 const statHere = (top: string, path: string) => inTheWay(top, path) ? null : statAt(top, path);
-const there = (top: string, path: string) => statHere(top, path) !== null;
+/** A folder is never an incoming file. */
+const there = (top: string, path: string) => statHere(top, path)?.isDirectory() === false;
 const sameCopy = (a: Stat | null, b: Stat | null) => a === null || b === null ? a === b : a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 
 /** Nothing stands at `path`, and no file or link stands where one of its folders would be. */
@@ -149,11 +150,13 @@ function putBack(top: string, files: Leftover[]): string[] {
 const unsureOf = (files: Leftover[], left: string[]) => files.filter(file => file.unsure && !left.includes(file.path)).map(file => file.path);
 
 /** Undo `move`, which did not finish. Returns the files that are still not back, or null when Git can't say what changed here. Files that a commit changed since are not its leftovers. */
-function undo(root: string, top: string, move: Move): { put: number; left: string[]; unsure: string[] } | null {
+function undo(root: string, top: string, move: Move, mine: (path: string) => boolean = () => false): { put: number; left: string[]; unsure: string[] } | null {
   const at = head(top), changed = changedHere(top, move.from, move.to);
   if (!changed) return null;
-  const own = new Set([...move.own, ...at === move.from ? [] : lines(git(top, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', move.from, at]).stdout)]);
-  const gits = leftovers(top, changed.filter(file => !own.has(file.path)),
+  const since = at === move.from ? null : git(top, ['log', '-m', '-z', '--format=', '--name-only', '--no-renames', `${move.from}..${at}`]);
+  if (since && since.code !== 0) return null;
+  const own = new Set([...move.own, ...lines(since?.stdout ?? '')]);
+  const gits = leftovers(top, changed.filter(file => !own.has(file.path) && !mine(file.path)),
     (held, file) => {
       const arriving = versionOf(held, top, move.to, file.arriving ?? file.path);
       return arriving?.length === held.length ? 'sure' : (arriving ?? versionOf(held, top, move.from, file.path)) !== null && 'unsure';
@@ -166,17 +169,19 @@ function undo(root: string, top: string, move: Move): { put: number; left: strin
 /**
  * Put back what an earlier move that stopped left behind; returns files still missing or cut because they cannot be
  * written now. Only a move that gbrain noted: without a note nothing tells its leftovers from the person's own copies.
- * `unsure` hears which files the person may have shortened or deleted since; without it they are named on stderr.
+ * `mine`: files gbrain itself wrote just now, which are left alone. `unsure` hears which files the person may have
+ * shortened or deleted since; without it they are named on stderr.
  */
-export function undoUnfinishedMove(root: string, opts: { unsure?: (paths: string[]) => void } = {}): string[] {
+export function undoUnfinishedMove(root: string, opts: { mine?: (path: string) => boolean; unsure?: (paths: string[]) => void } = {}): string[] {
   const note = readNote(root);
   if (!note) return [];
   const top = topOf(root), at = head(top);
-  // A commit made in between (of files the move did not touch) leaves the rest as unfinished as it was.
-  const open = git(top, ['cat-file', '-e', `${note.to}^{commit}`]).code === 0
-    && (note.from === at || git(top, ['merge-base', '--is-ancestor', note.from, at]).code === 0);
+  // A commit made in between (of files the move did not touch) leaves the rest as unfinished as it was. One that has the
+  // incoming commit in its history means that the move is over, and what stands here since then is the person's.
+  const within = (one: string, other: string) => git(top, ['merge-base', '--is-ancestor', one, other]).code === 0;
+  const open = git(top, ['cat-file', '-e', `${note.to}^{commit}`]).code === 0 && !within(note.to, at) && within(note.from, at);
   if (!open) { dropNote(root); return []; }
-  const undone = undo(root, top, note);
+  const undone = undo(root, top, note, opts.mine);
   if (!undone) throw cannotSay(top);
   const { left, unsure } = undone;
   if (unsure.length) (opts.unsure ?? (paths => { process.stderr.write(`[gbrain] ${wasPutBack(top, paths)} ${ifYours(paths)}\n`); }))(unsure);
@@ -196,11 +201,11 @@ const cutShort = (top: string, paths: string[]) => {
 const cannotSay = (top: string) => opError('storage_error', `An earlier update of ${top} stopped part-way, and Git can't say which files it left incomplete: ${git(top, ['status', '--porcelain', '-uno']).stderr.trim().split('\n')[0]} Nothing was changed.`,
   `Run git status in ${top}, fix what it complains about, then run the same command again.`);
 
-/** Before a commit: put back what a stopped move left, so its cut-off files are never published as the person's edits. */
-export function assertNoneCutShort(root: string, paths: string[]): void {
+/** Before a commit: put back what a stopped move left, so its cut-off files are never published as the person's edits. `written`: gbrain itself has just written or deleted `paths`, so they stay. */
+export function assertNoneCutShort(root: string, paths: string[], written = false): void {
   const asked = (path: string) => paths.some(named => named === '' || named === '.' || path === named || path.startsWith(`${named}/`));
   let unsure: string[] = [];
-  const left = undoUnfinishedMove(root, { unsure: put => { unsure = put; } }).filter(asked);
+  const left = undoUnfinishedMove(root, { ...(written ? { mine: asked } : {}), unsure: put => { unsure = put; } }).filter(asked);
   if (left.length) throw cutShort(topOf(root), left);
   if (!unsure.length) return;
   const top = topOf(root), mine = unsure.filter(asked);

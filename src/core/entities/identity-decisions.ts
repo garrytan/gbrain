@@ -307,7 +307,7 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
             throw e;
           }
         }
-        const r = commitAndPush({ repo: root, cwd: root, paths: [...before.keys()], message });
+        const r = commitAndPush({ repo: root, cwd: root, paths: [...before.keys()], message, written: true });
         return { outcome: r.outcome, commit: r.committed ?? r.sha, paths: files.map(f => f.path),
           ...(r.outcome === 'committed_local' ? { note: 'Committed locally; this checkout has no remote or is managed, so nothing was pushed.' } : {}) };
       } catch (e) {

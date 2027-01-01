@@ -222,7 +222,7 @@ export function rewriteFileSync(path: string, content: string | Uint8Array): voi
       fsyncSync(fd);
     } catch (error) {
       if (!copied) throw error;
-      chmodSync(copy, fstatSync(fd).mode & 0o7777);
+      try { chmodSync(copy, fstatSync(fd).mode & 0o7777); } catch { /* silent-read-ok: a disk without rights; the whole text matters more */ }
       return renameSync(copy, file);
     }
     if (copied) rmSync(copy, { force: true });

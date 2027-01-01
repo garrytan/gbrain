@@ -227,6 +227,44 @@ describe('an update that stopped part-way', () => {
     }, 60_000);
   }
 
+  const inGbrain = (script: string) => inChild(`const { commitPathsLocked } = await import(${JSON.stringify(join(MODULES, 'git/commit-push.ts'))});
+import { rmSync, writeFileSync, readFileSync } from 'node:fs';
+const file = ${JSON.stringify(at('long.md'))}, commit = (opts = {}) => commitPathsLocked(${JSON.stringify(reader)}, ['long.md'], 'from gbrain', { lockWaitMs: 1000, ...opts });
+${script}`);
+
+  test('a note that gbrain deletes or shortens after the kill stays so, and is committed', async () => {
+    for (const edit of ['rmSync(file); commit();', `writeFileSync(file, readFileSync(file, 'utf8').slice(0, 5_000)); commit();`, 'commit({ beforeCommit: () => rmSync(file) });']) {
+      killed(); unlock();
+      expect(inGbrain(edit).status).toBe(0);
+      expect(git(reader, 'log', '--format=%s', '-1')).toBe('from gbrain');
+      expect(read('long.md')?.length ?? 0).toBeLessThan(6_000);
+      expect(read('a.md')).toBe(files['a.md']);
+      git(reader, 'reset', '-q', '--hard', 'HEAD~1');
+    }
+  }, 60_000);
+
+  test('after the update landed, a note brought back to the incoming version is the person\'s, whatever was committed since', async () => {
+    git(reader, 'fetch', '-q'); noteOfKilled();
+    git(reader, 'merge', '-q', '--ff-only', 'origin/main');
+    git(reader, 'revert', '--no-edit', 'HEAD');
+    put(reader, 'new/today.md', incoming['new/today.md']); put(reader, 'a.md', incoming['a.md']);
+    expect(commitInChild('a.md')).not.toContain('error');
+    expect([read('new/today.md'), read('a.md')]).toEqual([incoming['new/today.md'], incoming['a.md']]);
+  }, 60_000);
+
+  test('a note that takes the place of a folder: the folder comes back when the download fails', async () => {
+    put(writer, 'notes/old.md', 'In a folder.\n'); git(writer, 'add', '-A'); git(writer, 'commit', '-qm', 'a folder'); git(writer, 'push', '-q', 'origin', 'main');
+    expect(await sync()).toBe('pulled');
+    rmSync(join(writer, 'notes'), { recursive: true }); put(writer, 'notes', 'A note now.\n'); put(writer, 'z.bin', 'v3\n');
+    git(writer, 'add', '-A'); git(writer, 'commit', '-qm', 'a note'); git(writer, 'push', '-q', 'origin', 'main');
+    store('grep -v v3');
+    expect(await sync()).not.toBe('pulled');
+    expect([read('notes/old.md'), status()]).toEqual(['In a folder.\n', '']);
+    store('cat');
+    expect(await sync()).toBe('pulled');
+    expect([read('notes'), status()]).toEqual(['A note now.\n', '']);
+  }, 60_000);
+
   test('a file the person had changed before the update stays theirs', async () => {
     store('false');
     put(reader, 'gone.md', 'My own wording.\n');
@@ -326,7 +364,8 @@ describe("the person's own copies of incoming files", () => {
 
   for (const how of ['sync', 'shared'] as const) test(`stay when the download fails, ${how}`, async () => {
     store('false'); mine();
-    expect(pullInChild(how).status).not.toBe(0);
+    pullInChild(how);
+    expect(head()).not.toBe(tip);
     expect(contents(own)).toEqual(own);
   }, 60_000);
 

@@ -236,7 +236,7 @@ async function commitDerivedChanges(engine: BrainEngine, label: string, changes:
         if (!paths.length) return;
         const message = `gbrain: ${label} write-through (${paths.length} generated file(s))`;
         if (!commitLockHeld()) await (await acquireCommitLockAsync(checkoutRoot(root), DERIVED_COMMIT_LOCK_WAIT_MS)).release();
-        if (managed) commitAndPush({ repo: root, cwd: root, paths, message, lockWaitMs: DERIVED_COMMIT_LOCK_TAKE_MS });
+        if (managed) commitAndPush({ repo: root, cwd: root, paths, message, written: true, lockWaitMs: DERIVED_COMMIT_LOCK_TAKE_MS });
         else commitPathsLocked(root, paths, message, { lockWaitMs: DERIVED_COMMIT_LOCK_TAKE_MS });
       };
       if (managed) await commit();
