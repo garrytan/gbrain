@@ -55,6 +55,9 @@ export function httpTokens(config: GBrainConfig | null): HttpToken[] {
   return [...made, ...((Array.isArray(given) ? given : []) as Array<Record<string, unknown>>).map(t => checked(t, 'http_tokens in config.json'))];
 }
 
+/** Which key it is, for the owner. It says nothing about the key itself. */
+export const tokenId = (sha256: string) => sha256.slice(0, 16);
+
 const mayDo = (t: HttpToken) => (t.read_only ? 'reads' : 'reads and saves');
 const whose = (t: HttpToken) => t.member ?? 'nobody\'s: only what isn\'t private';
 
@@ -85,7 +88,7 @@ async function create(config: GBrainConfig, args: string[]) {
 async function list(args: string[]) {
   const { json } = read('gbrain auth list', args, [], ['--json'], 0);
   const all = httpTokens(loadConfigFileOnly());
-  if (json) { await writeJsonDocument(JSON.stringify({ tokens: all.map(t => ({ name: t.name ?? null, member: t.member, source: t.source ?? null, scopes: t.read_only ? ['read'] : ['read', 'write'] })) }, null, 2)); return; }
+  if (json) { await writeJsonDocument(JSON.stringify({ tokens: all.map(t => ({ id: tokenId(t.sha256), name: t.name ?? null, member: t.member, source: t.source ?? null, scopes: t.read_only ? ['read'] : ['read', 'write'] })) }, null, 2)); return; }
   for (const t of all) process.stdout.write(`${(t.name ?? '(no name)').padEnd(24)}  ${whose(t)}, ${mayDo(t)}${t.source ? `, saves to ${t.source}` : ''}\n`);
   if (all.length === 0) process.stdout.write('No keys yet: gbrain auth create <name>\n');
 }

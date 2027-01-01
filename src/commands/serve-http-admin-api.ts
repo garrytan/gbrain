@@ -586,7 +586,7 @@ export function mountRequestLogApi(app: Express, requireAdmin: RequestHandler, l
       const filter = (name: string): string | undefined => { const value = req.query[name]; return typeof value === 'string' && value && value !== 'all' ? value : undefined; };
       const address = filter('address');
       const { rows, total } = await log.page({
-        agent: filter('agent'), operation: filter('operation'), status: filter('status'), address: address === 'not_recorded' ? null : address,
+        agent: filter('agent'), operation: filter('operation'), status: filter('status'), address: address === 'not_recorded' ? null : address, tokenId: filter('token_id'),
       }, limit, offset);
       res.json({ rows, total, page, pages: Math.ceil(total / limit), ...await log.kept() });
     } catch {
@@ -595,11 +595,11 @@ export function mountRequestLogApi(app: Express, requireAdmin: RequestHandler, l
   });
 
   app.get('/admin/api/requests/addresses', requireAdmin, async (req: Request, res: Response) => {
-    const agent = req.query.agent;
+    const { agent, token_id: tokenId } = req.query;
     if (typeof agent !== 'string' || !agent) { res.status(400).json({ error: 'agent required' }); return; }
     try {
-      const [{ addresses, total }, kept] = await Promise.all([log.addresses(agent), log.kept()]);
-      res.json({ agent, ...kept, addresses, total_addresses: total });
+      const [{ addresses, total, token_ids }, kept] = await Promise.all([log.addresses(agent, typeof tokenId === 'string' && tokenId ? tokenId : undefined), log.kept()]);
+      res.json({ agent, ...kept, addresses, total_addresses: total, token_ids });
     } catch {
       res.status(503).json({ error: 'service_unavailable' });
     }
@@ -610,7 +610,7 @@ function mountAdminKeyApi(app: Express, ctx: ServeHttpContext): void {
   const { engine, sql, requireAdmin } = ctx;
   mountRequestLogApi(app, requireAdmin, {
     page: (...asked) => readRequestLogPage(engine, ...asked),
-    addresses: agent => readRequestAddresses(engine, agent),
+    addresses: (...asked) => readRequestAddresses(engine, ...asked),
     kept: async () => { const [retention_days, { pruned_before }] = await Promise.all([readMcpLogRetentionDays(engine), readMcpUsageCoverage(engine, 1)]); return { retention_days, pruned_before }; },
   });
 

@@ -429,6 +429,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         return Response.json(authFailureBody(auth.code), { status: 401, headers: corsHeaders(origin) });
       }
 
+      currentCaller()!.tokenId = auth.tokenId;
       // Post-auth token-id rate limit. Limits runaway authed clients.
       const tokCheck = limiters.token.check(auth.tokenId!);
       if (!tokCheck.allowed) {
