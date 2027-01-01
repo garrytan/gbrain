@@ -345,7 +345,7 @@ async function backOnBranch(engine: BrainEngine, effect: PersistenceEffect, bind
       ORDER BY id DESC LIMIT 1`, [effect.worktree_id, path, effect.id, slug, effect.source_id]);
     if (last?.commit) await putBackFile(root, path, last.commit, signal);
     // Once only: a push that fails from here on is tried again with what the branch has then, which may be somebody's undo.
-    await engine.executeRaw(`UPDATE persistence_effects SET data=data #- ARRAY['waited',$2::text] WHERE worktree_id=$1::uuid AND kind='git' AND state<>'committed' AND data->'waited'->>$2 IS NOT NULL`, [effect.worktree_id, path]);
+    await engine.executeRaw(`UPDATE persistence_effects SET data=data #- ARRAY['waited',$2::text] WHERE worktree_id=$1::uuid AND kind='git' AND state<>'committed' AND data->'waited'->>$2 IS NOT NULL AND ${PERSISTENCE_PROTOCOL_PREDICATE}`, [effect.worktree_id, path]);
     delete effect.data.waited[path];
   }
   delete effect.data.waited;
@@ -355,7 +355,7 @@ async function backOnBranch(engine: BrainEngine, effect: PersistenceEffect, bind
 async function notePassing(engine: BrainEngine, effect: PersistenceEffect, path: string, outcome: Record<string, unknown>): Promise<void> {
   if (typeof outcome.detached !== 'string') return;
   effect.data.passing = { ...effect.data.passing, [path]: outcome.detached };
-  await engine.executeRaw("UPDATE persistence_effects SET data=jsonb_set(data,'{passing}',$3::text::jsonb) WHERE id=$1 AND execution_token=$2::uuid",
+  await engine.executeRaw(`UPDATE persistence_effects SET data=jsonb_set(data,'{passing}',$3::text::jsonb) WHERE id=$1 AND execution_token=$2::uuid AND ${PERSISTENCE_PROTOCOL_PREDICATE}`,
     [effect.id, effect.execution_token, JSON.stringify(effect.data.passing)]);
 }
 

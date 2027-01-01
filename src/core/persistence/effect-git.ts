@@ -774,7 +774,7 @@ export async function detachedAt(root: string, signal?: AbortSignal): Promise<st
 
 /**
  * #13743: puts a file (or its removal) back as `commit` has it, a commit gbrain made while no branch was checked out and
- * the way back to the branch dropped. Only when the branch has the file unchanged since the two parted and nobody touched
+ * the way back to the branch dropped. Only when the branch has the file as it was when the two parted, or as a later version that the write was made on, and nobody touched
  * it in the checkout: then the page write is the only change. Otherwise the file stays as it is.
  */
 export async function putBackFile(root: string, path: string, commit: string, signal?: AbortSignal): Promise<void> {
@@ -788,7 +788,13 @@ export async function putBackFile(root: string, path: string, commit: string, si
       const entry = entries.get(path);
       return entry ? `${entry.mode} ${entry.oid}` : null;
     }));
-    if (before === undefined || kept === undefined || before !== branch || kept === before || (branch === null && existsSync(join(root, path)))) return;
+    if (before === undefined || kept === undefined || kept === branch || (branch === null && existsSync(join(root, path)))) return;
+    if (before !== branch) {
+      // The branch may have one of the versions the write was made on, such as an edit that the rebase replayed.
+      const steps = await git(session, ['log', '--format=', '--raw', '--no-renames', '--no-abbrev', '--full-history', `${parted.stdout.trim()}..${commit}`, '--', ...literalPathspecs([path])]);
+      const had = [...steps.stdout.matchAll(/^:(\d+) \d+ ([0-9a-f]+) /gm)].map(([, mode, oid]) => /^0+$/.test(mode!) ? null : `${mode} ${oid}`);
+      if (steps.code !== 0 || !had.includes(branch!)) return;
+    }
     const status = await git(session, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', '--', ...literalPathspecs([path])]);
     if (status.code !== 0 || status.stdout) return;
     const restored = await git(session, ['restore', `--source=${commit}`, '--worktree', '--', ...literalPathspecs([path])]);

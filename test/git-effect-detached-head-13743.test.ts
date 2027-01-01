@@ -20,6 +20,7 @@ import { effectSeams } from '../src/core/persistence/effect-git.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 
 const fixture = createGitCoalescingFixture('detached-head');
@@ -42,7 +43,8 @@ for (const backend of testBackends()) {
     const errors = async (b: CoalescingBrain) => (await b.engine.executeRaw<{ error_code: string | null }>("SELECT DISTINCT error_code FROM persistence_effects WHERE kind='git' AND state<>'committed'")).map(r => r.error_code);
 
     /** Page 1 is saved, pushed and synced. */
-    const withPage = (run: (b: CoalescingBrain, repo: Repo) => Promise<void>) => fixture.withBrain(backend, async b => {
+    /** `floor` 2: a brain with shared skills, where every statement on an effect names its protocol. */
+    const withPage = (run: (b: CoalescingBrain, repo: Repo) => Promise<void>, floor = 1) => fixture.withBrain(backend, async b => {
       const repo = fixture.makeRepo(b.home, 'brain');
       harden(repo);
       await bindSource(b.engine, 'default', repo);
@@ -54,6 +56,12 @@ for (const backend of testBackends()) {
         await attempt(b);
         expect(onRemote(repo, 1)).toContain('First.');
         await sync(b);
+        if (floor === 2) await b.engine.transaction(async tx => {
+          await declarePersistenceProtocol(tx);
+          await tx.executeRaw("INSERT INTO persistence_writer_protocols(worktree_id,host_id,owner_epoch,protocol_version) SELECT id,owner_host_id,owner_epoch,2 FROM persistence_worktrees WHERE state='active'");
+          await tx.executeRaw("SELECT set_config('gbrain.writer_quiesced','true',true)");
+          await tx.executeRaw('UPDATE persistence_brain SET skill_bundles_enabled=true,writer_protocol_floor=2 WHERE singleton=1');
+        });
         await run(b, repo);
       });
     });
@@ -102,6 +110,26 @@ for (const backend of testBackends()) {
       await sync(b);
       expect(await inBrain(b, 1)).toMatch(/Edited twice\.[^]*Call Anna\./);
       expect([(await inBrain(b, 2)).includes('Second.'), await inBrain(b, 3)]).toEqual([true, '']);
+    }, way === '--abort' ? 2 : 1), 120_000);
+
+    test('git rebase --abort after the rebase replayed an earlier edit of the page', () => withPage(async (b, repo) => {
+      git(repo.root, 'branch', 'theirs');
+      await save(b, 1, ' Second.');
+      await attempt(b);
+      await sync(b);
+      for (const [branch, text] of [['main', 'ours'], ['theirs', 'theirs']] as const) {
+        git(repo.root, 'switch', '-q', branch);
+        writeFileSync(join(repo.root, 'README.md'), text);
+        git(repo.root, 'commit', '-qam', text);
+      }
+      git(repo.root, 'switch', '-q', 'main');
+      expect(() => git(repo.root, 'rebase', '-q', 'theirs')).toThrow();
+      await save(b, 1, ' Edited.');
+      await waiting(b, repo);
+      git(repo.root, 'rebase', '--abort');
+      expect(readFileSync(file(repo, 1), 'utf8')).toContain('Second.');
+      await attempt(b);
+      expect([await errors(b), onRemote(repo, 1)?.includes('Edited.'), readFileSync(file(repo, 1), 'utf8').includes('Edited.')]).toEqual([[], true, true]);
     }), 120_000);
 
     test('a later write that is done already: a deleted page and an undone edit stay that way when the earlier backup runs last', () => withPage(async (b, repo) => {
@@ -167,7 +195,7 @@ for (const backend of testBackends()) {
       git(repo.root, 'remote', 'set-url', 'origin', repo.remote);
       await attempt(b);
       expect([(await gitStates(b.engine)).queued, readFileSync(file(repo, 1), 'utf8'), onRemote(repo, 1)?.includes('Edited.')]).toEqual([undefined, before, false]);
-    }), 120_000);
+    }, 2), 120_000);
 
     test('an old commit checked out: the page waits, and reaches the remote after the switch back', () => withPage(async (b, repo) => {
       git(repo.root, 'checkout', '-q', 'HEAD~1');
