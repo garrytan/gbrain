@@ -310,6 +310,10 @@
         "name": "rust_backup"
       },
       {
+        "category": "brain",
+        "name": "late_text_kept"
+      },
+      {
         "category": "ops",
         "name": "connection"
       },
@@ -1340,10 +1344,6 @@
       {
         "category": "brain",
         "name": "sync_overwritten_db_edits"
-      },
-      {
-        "category": "brain",
-        "name": "late_text_kept"
       },
       {
         "category": "brain",

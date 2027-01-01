@@ -56,6 +56,9 @@ export const sweepKeptFiles = (engine: BrainEngine, repoPath?: string): Promise<
   return (path, at) => names.has(path) || Date.now() - at < ANOTHER_BRAINS_MS && !pages.some(page => isInside(page, path)) && isManagedFilesystemPath(path);
 });
 
+/** The same for a brain on the rust-next engine, which has no such saves of its own: only files in a folder that another brain here manages wait. */
+export const sweepKeptFilesOfRustNext = (): Promise<void> => sweepReplacedFiles(async () => (path, at) => Date.now() - at < ANOTHER_BRAINS_MS && isManagedFilesystemPath(path));
+
 /** What a sync or a caller on another machine hears: only about the source it works in, and never where a file is. */
 export async function keptFilesNoticeIn(engine: BrainEngine, sourceId: string): Promise<Notice | null> {
   const kept = keptOrNone(), root = kept.length ? await engine.readSourceLocalPath(sourceId) : null;
@@ -68,5 +71,5 @@ export async function emitKeptFilesNotice(ctx: { engine: BrainEngine; remote?: b
   const notice = isOwnerHere(ctx.remote !== false) ? keptFilesNotice(keptOrNone()) : await keptFilesNoticeIn(ctx.engine, sourceId);
   if (notice) ctx.emitNotice(notice);
 }
-function keptOrNone(): KeptFile[] { try { return keptFiles(); } catch { return []; } } // silent-read-ok: the save or sync is done; gbrain doctor says that the folder can't be read
+export function keptOrNone(): KeptFile[] { try { return keptFiles(); } catch { return []; } } // silent-read-ok: the save or sync is done; gbrain doctor says that the folder can't be read
 const isInside = (page: string, path: string): boolean => { const from = relative(dirname(page), dirname(path)); return from !== '..' && !from.startsWith(`..${sep}`) && !from.startsWith(sep); };

@@ -19,4 +19,4 @@ async function runLateText(ctx: DoctorContext): Promise<Check[]> {
   return checks;
 }
 
-export const lateTextEntry: DoctorEntry = { name: 'late_text_kept', emits: ['late_text_kept'], unrecorded: true, ownerOnly: true, appliesTo: forOwner, run: runLateText };
+export const lateTextEntry: DoctorEntry = { name: 'late_text_kept', emits: ['late_text_kept'], tier: 'quick', unrecorded: true, ownerOnly: true, appliesTo: forOwner, run: runLateText };

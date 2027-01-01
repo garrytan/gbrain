@@ -276,6 +276,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   ipcSocketPathEntry,
   projectionResidentEntry,
   rustEngineEntry,
+  lateTextEntry,
   offlineConnectionEntry,
   dbChecksGateEntry,
   connectionEntry,
@@ -438,7 +439,6 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   storedFilePointersEntry,
   unindexedFilesEntry,
   overwrittenEditsEntry,
-  lateTextEntry,
   rowsBehindEntry,
   syncConfigKeysEntry,
   // #6712 PR 4a: the read-only convergence shadow (deep tier: a full level read per source).

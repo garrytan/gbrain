@@ -9,7 +9,7 @@
  * 4. No production seam: the commands run as their own processes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -258,4 +258,30 @@ describe.skipIf(!PROGRAM)('sources with the real engine', () => {
     expect(await listed()).toEqual(before);
     expect(existsSync(join(dir, 'files', 'fresh'))).toBe(false);
   }, 90_000);
+
+  test('a line written while gbrain corrected the note comes back with the next sync, and one that can\'t is told', async () => {
+    repository('fixes', { 'one.md': '---\ntitle: One\nslug: wrong-one\n---\n\nThe wozzle lamp\n', 'two.md': '---\ntitle: Two\nslug: wrong-two\n---\n\nThe wozzle chair\n' });
+    expect((await gbrain(['sources', 'add', 'fixes', '--path', at('fixes')])).code).toBe(0);
+    const correctWhileOpen = async (name: string, line: string) => {
+      const open = openSync(join(at('fixes'), name), 'a');
+      const fixed = await gbrain(['frontmatter', 'validate', join(at('fixes'), name), '--fix', '--yes']);
+      expect(readFileSync(join(at('fixes'), name), 'utf8'), fixed.all).not.toContain('slug: wrong');
+      writeSync(open, line);
+      closeSync(open);
+    };
+    await correctWhileOpen('one.md', 'A late wozzle line\n');
+    const synced = await gbrain(['sync', '--source', 'fixes']);
+    expect({ code: synced.code, text: readFileSync(join(at('fixes'), 'one.md'), 'utf8') }, synced.all).toEqual({ code: 0, text: expect.stringContaining('The wozzle lamp\nA late wozzle line\n') });
+    expect(synced.err).not.toContain('That text is kept');
+
+    await correctWhileOpen('two.md', 'Another late line\n');
+    rmSync(join(at('fixes'), 'two.md'));
+    const kept = await gbrain(['sync', '--source', 'fixes']);
+    expect({ code: kept.code, there: existsSync(join(at('fixes'), 'two.md')) }).toEqual({ code: 0, there: false });
+    expect(kept.err).toContain('That text is kept');
+    expect(kept.err).toContain('gbrain doctor');
+    const check = (await gbrain(['doctor', '--json'])).json().checks.find((c: { name: string }) => c.name === 'late_text_kept');
+    expect(readFileSync(check.details.files[0].file, 'utf8')).toContain('The wozzle chair\nAnother late line\n');
+    rmSync(check.details.files[0].file);
+  }, 60_000);
 });
