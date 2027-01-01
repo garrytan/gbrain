@@ -423,11 +423,11 @@ test('memory_write refused during the import saves its facts once when the same 
   f.push(`alpha/${own}`, `${text(f, own).trimEnd()}\n\nAdded on another computer.\n`);
   const facts = ['Alice cannot eat peanuts', 'Alice likes the window seat'];
   const during: Array<Awaited<ReturnType<typeof write>>> = [];
-  expect((await refreshing(f, { syncing: async () => { for (let i = 0; i < 2; i++) during.push(await write('k1', ...facts)); } })).status).toBe('completed');
-  for (const refused of during) {
+  expect((await refreshing(f, { syncing: async () => { for (let i = 0; i < 2; i++) during.push(await write('k1', ...facts)); during.push(await write('k2', 'Alice sings')); } })).status).toBe('completed');
+  for (const [i, refused] of during.entries()) {
     expect(refused.isError).toBe(true);
     expect(refused.text).toContain('pending_import');
-    expect(refused.text).toContain('repeat this call with the same idempotency_key k1');
+    expect(refused.text).toContain(`repeat this call with the same idempotency_key ${i < 2 ? 'k1' : 'k2'}`);
     expect(refused.text).not.toContain('new request_id');
   }
   for (const fact of facts) expect(await times(fact)).toEqual([0, 0]);
@@ -440,6 +440,10 @@ test('memory_write refused during the import saves its facts once when the same 
   expect((await write('k1', ...facts)).result).toEqual(saved.result);
   for (const fact of facts) expect(await times(fact)).toEqual([1, 1]);
   expect(text(f, own)).toContain('Added on another computer.');
+  // A request of an earlier source under this id can't be compared, so its key takes no other facts.
+  await f.engine.executeRaw('UPDATE persistence_requests SET source_incarnation=gen_random_uuid() WHERE source_id=$1 AND state=$2', [f.alpha, 'conflict']);
+  expect((await write('k2', 'Alice dances')).isError).toBe(true);
+  expect(await times('Alice dances')).toEqual([0, 0]);
 }), 180_000);
 
 test('a correction made during the import puts its rule in force once the import has saved its fact', () => each('0', async f => {

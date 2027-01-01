@@ -325,7 +325,7 @@ const memory_write: Operation = {
       for (let first = true; ; first = false) {
         const prior = await getWriteRequest(ctx.engine, principal, item.request_id);
         if (prior?.error_code !== 'source_changed' || (prior.error_detail as { origin?: unknown } | null)?.origin !== PENDING_IMPORT || rememberReplayable(prior.intent)) break;
-        if (first) await saveFact(item).catch(e => { if (!(e instanceof OperationError) || e.writeError !== 'source_changed') throw e; });
+        if (first) await saveFact(item).catch(e => { if (!(e instanceof OperationError) || e.detail !== PENDING_IMPORT) throw e; });
         item.request_id = uuidV5(item.request_id, 'after-import');
       }
     }
