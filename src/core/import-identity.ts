@@ -124,13 +124,20 @@ async function recordedOrigin(engine: BrainEngine, sourceId: string, page: Page,
 
 const FILE_URI = 'file://';
 
+/** What `gbrain capture` stores as the origin of a note: it says how the note came, and names nothing to keep. */
+const CAPTURED_TEXT = new Set(['cli-positional', 'cli-file', 'stdin']);
+
+/** Whether the file a page is imported from becomes its origin. One that names something (a message id, a web address) stays. */
+export const fileBecomesOrigin = (existingUri: string | null | undefined, captured: boolean) =>
+  !existingUri || existingUri.startsWith('file:') || captured && CAPTURED_TEXT.has(existingUri);
+
 /**
  * The `source_uri` recording where a file import came from, so a later import
- * can bind move inference to it. Non-file provenance (a capture URI, a message
- * id) is never replaced.
+ * can bind move inference to it. `captured`: also for a page that began as a captured note (`gbrain import`, so that a
+ * second folder finds whose note the page holds).
  */
-export function fileOriginUri(existingUri: string | null | undefined, sourceRoot: string | undefined, sourcePath: string | undefined): string | null {
-  if (sourceRoot === undefined || sourcePath === undefined || (existingUri && !existingUri.startsWith(FILE_URI))) return null;
+export function fileOriginUri(existingUri: string | null | undefined, sourceRoot: string | undefined, sourcePath: string | undefined, captured = false): string | null {
+  if (sourceRoot === undefined || sourcePath === undefined || !fileBecomesOrigin(existingUri, captured)) return null;
   const file = pathUnderRoot(sourceRoot, sourcePath);
   return file ? FILE_URI + file : null;
 }
@@ -264,7 +271,7 @@ export function slugCollisionSkip(existing: Pick<Page, 'source_path' | 'deleted_
  * A repo-relative path joined to its (absolute, normalized) import root, or
  * null when it would escape the root.
  */
-export function pathUnderRoot(root: string, relativePath: string): string | null {
+function pathUnderRoot(root: string, relativePath: string): string | null {
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the joined path is checked to stay inside `root` on the next line before any filesystem probe, and it is only ever used for existsSync/realpath, never read or written
   const full = resolve(root, relativePath);
   return full.startsWith(root.endsWith(sep) ? root : root + sep) ? full : null;

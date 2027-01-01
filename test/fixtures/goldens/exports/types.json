@@ -1730,9 +1730,9 @@
       },
       {
         "kind": "variable",
-        "name": "FOLDER_OF_PAGE",
+        "name": "FOLDER_OF_DOCUMENT",
         "signature": [
-          "\"folder_of_page\""
+          "\"folder_of_document\""
         ]
       },
       {
@@ -14779,9 +14779,9 @@
       },
       {
         "kind": "variable",
-        "name": "FOLDER_OF_PAGE",
+        "name": "FOLDER_OF_DOCUMENT",
         "signature": [
-          "\"folder_of_page\""
+          "\"folder_of_document\""
         ]
       },
       {

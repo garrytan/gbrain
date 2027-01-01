@@ -8,8 +8,7 @@ import { withUnmanagedBeliefs } from './belief/projection-point.ts';
 import { maintenanceTransaction, ownerSourceGateInput, suppliedTrustMarkerView, trustMarkerChanged, writeTrustOfGate } from './persistence/attribution.ts';
 import { assertImportBase, sameCanonicalImport, sameContentAnyKeyOrder } from './page-state/import-guard.ts';
 import { stabilizeSafetyAssessments } from './persistence/reconcile-safety.ts';
-import { claimPageForFolder } from './import-folder-log.ts';
-import { decideImportIdentity, fileOfAnotherFolder, slugCollisionSkip, fileOriginUri, importRootOf } from './import-identity.ts';
+import { assertKeepsOtherFolder, decideImportIdentity, fileOfAnotherFolder, slugCollisionSkip, fileOriginUri, importRootOf } from './import-identity.ts';
 import { readSourceFileSync } from './minions/source-filesystem.ts';
 import { readFileSync, statSync, lstatSync } from 'fs';
 import { basename, extname } from 'path';
@@ -543,10 +542,9 @@ export async function importFromContent(
     };
 
     const codeFile = await codeIndexOf(engine, parsedPage, slug, existing, opts.restoreCodePages === true); // #12572
-    const originUri = fileOriginUri(existing?.source_uri, opts.sourceRoot, opts.sourcePath);
+    const originUri = fileOriginUri(existing?.source_uri, opts.sourceRoot, opts.sourcePath, opts.keepOtherFolders !== undefined);
     // An unchanged copy leaves the page to the folder it came from.
     const ofOther = opts.keepOtherFolders && originUri !== null && fileOfAnotherFolder(existing, originUri.slice('file://'.length)) !== null;
-    if (opts.keepOtherFolders === false) await claimPageForFolder(engine, existing, slug, sourceId ?? 'default', opts.sourceRoot, opts.sourcePath, false);
     const persistUnchanged = async (refreshBody = false) => {
       return maintenanceTransaction(engine, async tx => {
         await assertImportBase(tx, slug, sourceId ?? 'default', existing);
@@ -608,7 +606,7 @@ export async function importFromContent(
       return { slug, status: 'skipped', chunks: 0, parsedPage, ...(typeWarning ? { type_warning: typeWarning } : {}), ...(resealed ? { resealed } : {}), ...fenceFields };
     }
 
-    if (opts.keepOtherFolders) await claimPageForFolder(engine, existing, slug, sourceId ?? 'default', opts.sourceRoot, opts.sourcePath, true);
+    if (opts.keepOtherFolders) assertKeepsOtherFolder(existing, slug, sourceId ?? 'default', opts.sourceRoot, opts.sourcePath);
     // Identity dedup (#1309): move, skip a true duplicate, or index both.
     // See decideImportIdentity for the posture.
     const fmId = (parsed.frontmatter as Record<string, unknown> | undefined)?.id;
@@ -1052,7 +1050,7 @@ export async function importFromFile(
     /** GBRA-217: a sync import's reason from Git and history-gap marker for the snapshot this import archives. */ history?: import('./page-state/versions.ts').VersionHistory;
     /** Wave B: the segmented-storage policy, read once per command; with the switch on, a Markdown file over the single-string ceiling imports streamed. Absent: it refuses as before. */
     bodyPolicy?: PageBodyPolicy;
-    /** `gbrain import` of a folder or file: true refuses a file whose page holds the note of another folder's file, false (`--fresh`) lets it win. */ keepOtherFolders?: boolean;
+    /** `gbrain import` of a folder or file: a page that holds the note of another folder's file is refused, not replaced. */ keepOtherFolders?: boolean;
     /** GST-4056: the channel of this write, stored as the page's content author (importFromContent `content_author`). */
     content_author?: string | null; /** The file's text, when the caller has already acted on it: the file is not read again. */ text?: string;
     /** importFromContent `beforeCommit`; a file that is not Markdown ignores it. */
@@ -1357,7 +1355,7 @@ export async function importCodeFile(
     return result;
   }
 
-  if (opts.keepOtherFolders !== undefined && existing?.content_hash !== hash) await claimPageForFolder(engine, existing, slug, sourceId ?? 'default', opts.sourceRoot, relativePath, opts.keepOtherFolders);
+  if (opts.keepOtherFolders && existing?.content_hash !== hash) assertKeepsOtherFolder(existing, slug, sourceId ?? 'default', opts.sourceRoot, relativePath);
   // Chunk via tree-sitter code chunker. The chunker returns per-chunk
   // metadata (symbol_name, symbol_type, language, start_line, end_line)
   // which we persist as columns so the v0.19.0 query --lang + code-def +
@@ -1928,7 +1926,7 @@ export async function importImageFile(
     }
   }
 
-  if (opts.keepOtherFolders !== undefined && existing?.content_hash !== hash) await claimPageForFolder(engine, existing, imageSlug, sourceOpts.sourceId, importRootOf(filePath, relativePath), relativePath, opts.keepOtherFolders);
+  if (opts.keepOtherFolders && existing?.content_hash !== hash) assertKeepsOtherFolder(existing, imageSlug, sourceOpts.sourceId, importRootOf(filePath, relativePath), relativePath);
   // Decode HEIC/AVIF; pass-through for universal codecs.
   let decoded: { buf: Buffer; mime: string };
   try {

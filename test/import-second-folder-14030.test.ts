@@ -208,6 +208,15 @@ for (const backend of testBackends()) for (const managed of [true, false]) descr
     expect((await f.run('beta')).refused[0]).toContain(f.at('moved/bob.md'));
   });
 
+  brain('a captured note that the first folder holds word for word is kept from the second', async b => {
+    const f = folders(b), text = '# Bob\n\nMet Bob at the fair.\n';
+    await capture.handler(b.ctx, { source_uri: 'stdin', slug: 'bob', content: text });
+    f.put('alpha/bob.md', readFileSync(join(b.root, 'bob.md'))); f.put('beta/bob.md', '# Bob\n\nBeta: Bob is a lawyer.\n');
+    expect(await f.run('alpha')).toMatchObject({ errors: 0 });
+    expect(await f.run('beta')).toMatchObject({ imported: 0, errors: 1 });
+    expect(await f.text('bob')).toContain('at the fair');
+  });
+
   brain('the import history lists the imports, not each document', async b => {
     const f = folders(b, ['--convert-documents']);
     f.put('alpha/one.md', '# One\n\nText.\n'); await f.run('alpha');

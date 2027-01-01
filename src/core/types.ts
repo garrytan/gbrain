@@ -2081,8 +2081,8 @@ export interface BrainHealth {
 }
 
 // Ingest log
-/** `ingest_log` rows that name the folder one page's file came from (import-folder-log.ts). `getIngestLog` leaves them out: they are no import of their own. */
-export const FOLDER_OF_PAGE = 'folder_of_page';
+/** `ingest_log` rows that name the folder one document came from (commands/import-admission.ts). `getIngestLog` leaves them out: they are no import of their own. */
+export const FOLDER_OF_DOCUMENT = 'folder_of_document';
 
 export interface IngestLogEntry {
   id: number;

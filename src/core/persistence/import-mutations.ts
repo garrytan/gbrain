@@ -40,8 +40,7 @@ import { isPathContained, realpathOrResolve } from '../path-confine.ts';
 import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
 import { sameSafetyAssessments } from './reconcile-safety.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
-import { anotherFolderRefusal, fileOfAnotherFolder, importRootOf, noteOfAnotherFolder } from '../import-identity.ts';
-import { claimPageForFolder } from '../import-folder-log.ts';
+import { anotherFolderRefusal, fileBecomesOrigin, fileOfAnotherFolder, noteOfAnotherFolder } from '../import-identity.ts';
 import { editedSince, folderImportRefusal, pageHoldsFile, readErasedPages, readImportBases } from './folder-import-merge.ts';
 import { isCodeFilePath } from '../sync.ts';
 
@@ -260,10 +259,11 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
         }
         // #5470: an import whose publication would change nothing takes no admission.
         const unchanged = await unchangedManagedImport(screening, binding, intent, snapshot).catch((error: unknown) => error as Error);
-        if (unchanged === true && opts.keepOtherFolders === false && external && snapshot!.page.source_path === member.sourcePath) {
-          // With --fresh the page belongs to this folder from now on, also when its text stays the same. Its path doesn't change, so no other page's claim is touched.
-          if (fileOfAnotherFolder(snapshot!.page, member.inputPath)) await engine.refreshPageOrigin(member.slug, { sourceId, sourcePath: member.sourcePath, sourceUri: pathToFileURL(realpathOrResolve(member.inputPath)).href });
-          else await claimPageForFolder(engine, snapshot!.page, member.slug, sourceId, importRootOf(member.inputPath, member.sourcePath), member.sourcePath, false);
+        const uri = snapshot?.page.source_uri;
+        if (unchanged === true && external && opts.keepOtherFolders !== undefined && snapshot!.page.source_path === member.sourcePath
+          && (uri?.startsWith('file:') ? !opts.keepOtherFolders && fileOfAnotherFolder(snapshot!.page, member.inputPath) : fileBecomesOrigin(uri, true))) {
+          // The text stays the same, and the page belongs to this folder from now on: it had none, or --fresh takes it. Its path doesn't change, so no other page's claim is touched.
+          await engine.refreshPageOrigin(member.slug, { sourceId, sourcePath: member.sourcePath, sourceUri: pathToFileURL(realpathOrResolve(member.inputPath)).href });
         }
         if (unchanged === true && recorded) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
         if (opts.keepOtherFolders && external && unchanged !== true && lastRead !== member.inputHash) {
@@ -274,7 +274,6 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
           if (other) throw anotherFolderRefusal(member.slug, sourceId, member.inputPath, other);
         }
         if (unchanged instanceof Error) throw unchanged;
-        if (opts.keepOtherFolders !== undefined && external && !snapshot?.page.source_uri?.startsWith('file:')) await claimPageForFolder(engine, snapshot?.page ?? null, member.slug, sourceId, importRootOf(member.inputPath, member.sourcePath), member.sourcePath, opts.keepOtherFolders);
         await assertRead();
         member.params = { ...intent, ...(members.length > 1 ? { import_batch: batch } : {}), request_id: randomUUID(), source_id: sourceId };
         fresh.push(member);
