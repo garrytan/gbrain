@@ -449,6 +449,19 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       expect(first!.slug).not.toBe(slug);
     }, 240_000);
 
+    test("its first page beside somebody's private page about it is private too, and stays so", async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const [[key, value]] = Object.entries(item.id) as [[string, string]];
+      await s.mutate('put_page', { slug: 'notes/mine', content: `---\ntitle: Mine\ntype: note\n${key}: ${value}\nvisibility: private\n---\n\nMy own words.\n` });
+      const mine = await s.live();
+      for (const text of ['zebracorn one', 'zebracorn two']) {
+        const after = await s.sync(() => item.say(text));
+        expect(after).toContainEqual(mine[0]!);
+        expect(after.filter(page => page.slug !== 'notes/mine').map(page => [page.text.includes(text), page.text.includes('"visibility": "private"')])).toEqual([[true, true]]);
+      }
+    }, 240_000);
+
     test("somebody's own page about it neither counts as its page nor brings it back", async () => {
       const item = make();
       const s = await start(item, managed);
@@ -674,6 +687,23 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       expect(await s.sync(item.gone!)).toEqual([]);
     }, 240_000);
 
+    for (const slug of ['projects/alpha/bob-example', 'people/my-bob']) for (const purged of [true, false]) test(`a copy of the contact's page at ${slug}, brought in with gbrain import, stays as it is ${purged ? 'once that page was purged' : 'beside it'}`, async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      const { page, tags } = (await engine.readPageSnapshot(first!.slug, { sourceId: s.id }))!;
+      await s.mutate('put_page', { slug, content: `${serializePageToMarkdown(page, tags).trim()}\n\nMy own words.\n` });
+      await engine.executeRaw(`UPDATE pages SET write_origin='{"channel":"import"}', content_author=NULL, content_author_hash=NULL WHERE source_id=$1 AND slug=$2`, [s.id, slug]);
+      const mine = (await s.live()).filter(other => other.slug === slug);
+      expect(mine).toHaveLength(1);
+      if (purged) await s.purge(first!.slug);
+      const after = await s.sync(() => item.say('zebracorn two'));
+      expect(after.filter(other => other.slug === slug)).toEqual(mine);
+      expect(after.some(other => other.text.includes('zebracorn two'))).toBe(!purged);
+      expect(await s.sync(item.gone!)).toEqual(mine);
+      if (managed) expect(s.files()).toContain('My own words.');
+    }, 240_000);
+
     test("somebody's own page with the name of the contact stays when that goes at Google", async () => {
       const item = items.contacts!();
       const s = await start(item, managed);
@@ -693,6 +723,26 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       const after = await s.sync(() => item.say('zebracorn two'));
       expect(after.map(page => page.slug)).toEqual([second!.slug]);
       for (const has of ['zebracorn two', 'My own words.']) expect(after[0]!.text).toContain(has);
+    }, 240_000);
+
+    for (const [whose, gap] of [['its older page whose first versions are gone', true], ["somebody's own page that Google once wrote on", false]] as const) test(`a purged contact stays gone beside ${whose}`, async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      let older: string;
+      if (gap) {
+        older = (await s.sync(() => item.say('zebracorn one')))[0]!.slug;
+        await engine.executeRaw('UPDATE pages SET version_history_gap_at=now() WHERE source_id=$1', [s.id]);
+      } else {
+        older = 'people/bob-example';
+        await s.mutate('put_page', { slug: older, content: `---\ntitle: Bob Example\ntype: person\ngoogle_contact_id: ${CONTACT}\n---\n\nMy own words.\n` });
+        await s.edit(older, text => `${text.trim()}\n\nzebracorn one\n`);
+        await engine.executeRaw(`UPDATE pages SET write_origin='{"channel":"connector:google"}' WHERE source_id=$1`, [s.id]);
+      }
+      const two = await s.sync(() => item.say('zebracorn two'));
+      expect(two.map(page => page.text.includes('zebracorn two'))).toEqual(two.map(page => page.slug !== older));
+      expect(two).toHaveLength(2);
+      await s.purge(two.find(page => page.slug !== older)!.slug);
+      expect((await s.sync(() => item.say('zebracorn three'))).map(page => [page.slug, page.text.includes('zebracorn three')])).toEqual([[older, false]]);
     }, 240_000);
 
     test("purging somebody's own page about a person keeps no contact out", async () => {

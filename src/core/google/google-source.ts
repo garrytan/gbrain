@@ -44,7 +44,8 @@ import { getCliOptions, cliOptsToProgressOptions } from '../cli-options.ts';
 import { planPageFileRemovals } from '../connectors/page-file-removal.ts';
 import { pagesNamingItem, withStoredLabels } from '../connectors/owner-labels.ts';
 import { slugifyPath } from '../sync.ts';
-import { canHandOver, keptApart } from '../connectors/fence-carry.ts';
+import { canHandOver, keptApart, storedConnectorPage } from '../connectors/fence-carry.ts';
+import { serializePageToMarkdown } from '../markdown.ts';
 import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { ownerAddressSet } from './loops-owner-addresses.ts';
 import { sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
@@ -825,6 +826,21 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
     if (deps.opts.signal?.aborted) return 'aborted';
     const own = new Set((await querySourceEmailPages(deps, tid)).map((p) => p.slug));
     const threadPages = naming.filter((p) => own.has(p.slug));
+    // A page of somebody's own has the sender's words too. It keeps its text and becomes private.
+    for (const { slug, source_path } of naming.filter((p) => !own.has(p.slug))) try {
+      const page = await storedConnectorPage(deps.engine, deps.sourceId, slug, 'private re-tier');
+      if (!page) continue;
+      const text = applyTierFrontmatter(serializePageToMarkdown(page, await deps.engine.getTags(slug, { sourceId: deps.sourceId })), 'private');
+      if (await importRendered(deps, source_path ?? `${slug}.md`, text, g.activePack, g.summary, g.countedSlugs) === null) {
+        unsettled++;
+        deps.log(`[google] ${slug} could not be made private, so it is retried next sweep`);
+      } else rewritten++;
+    } catch (e) {
+      if (deps.managed) rethrowConnectorWriteError(e);
+      failed++;
+      failure = e instanceof Error ? e.message : String(e);
+      deps.log(`[google] making ${slug} private failed (retried next sweep): ${failure}`);
+    }
     if (!threadPages.length) continue;
     const seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null; excludedSettled?: boolean; deletedSlugs?: Set<string>; movedPending?: boolean; pendingWriteId?: string } = {};
     try {

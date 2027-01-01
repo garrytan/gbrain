@@ -304,6 +304,34 @@ describe.skipIf(!PROGRAM)('Google on the rust-next engine', () => {
     expect([await page('people/my-fay', 'twins'), await there(own, 'twins'), await there('people/fay-example', 'twins')]).toEqual([mine, false, true]);
   }, 60_000);
 
+  test('a contact\'s page beside somebody\'s private page about it is private too, and stays so', async () => {
+    const at = (file: string) => join(dir, 'google', `shut.${file}`), closed = (text: string) => /^visibility: private$/m.test(text);
+    const note = (id: string, type = 'note') => `---\ntype: ${type}\ntitle: Mine\ngoogle_contact_id: people/${id}\nvisibility: private\n---\n\nMy own words.\n`;
+    people.all = [contact('s2', 'Gus Example', 'gus@example.com'), contact('s3', 'Hal Example', 'hal@example.com')];
+    await add('shut', 'contacts');
+    expect((await sync('shut')).saved).toBe(2);
+    const first = slugs('shut');
+    await ok(['put', 'people/gia-example', '--source', 'shut'], note('s1', 'person'));
+    await ok(['put', 'notes/gus', '--source', 'shut'], note('s2'));
+    // As an earlier version left it: what Google said of one contact went to somebody's own page.
+    const { revision } = JSON.parse(await ok(['get', 'notes/gus', '--source', 'shut', '--json']));
+    writeFileSync(at('items'), `${JSON.stringify({ k: 'c:people/s2', slug: 'notes/gus', revision })}\n`, { flag: 'a' });
+    const { made_pages, ...earlier } = JSON.parse(readFileSync(at('json'), 'utf8'));
+    expect(made_pages).toBe(true);
+    writeFileSync(at('json'), JSON.stringify(earlier));
+    for (const n of [1, 2]) {
+      people.changed = [contact('s1', 'Gia Example', `gia@${n}.example`), contact('s2', 'Gus Example', `gus@${n}.example`), contact('s3', 'Hal Example', `hal@${n}.example`)];
+      await sync('shut');
+      const is = slugs('shut');
+      expect(is['c:people/s2']).toBe(first['c:people/s2']!);
+      for (const [id, name, shut] of [['s1', 'gia', true], ['s2', 'gus', true], ['s3', 'hal', false]] as const) {
+        const text = await page(is[`c:people/${id}`]!, 'shut');
+        expect([text.includes(`${name}@${n}.example`), closed(text)]).toEqual([true, shut]);
+      }
+      for (const mine of ['people/gia-example', 'notes/gus']) expect((await page(mine, 'shut')).includes('@')).toBe(false);
+    }
+  }, 120_000);
+
   test('a contact that gets a new ID at Google keeps its page, its private mark and its purge', async () => {
     const at = (id: string, name: string, company: string, ...earlier: string[]): Item => ({ ...contact(id, name, `${id}@example.com`), organizations: [{ name: company }], metadata: { previousResourceNames: earlier } });
     people.all = [at('i1', 'Gail Example', 'Old Company'), at('i2', 'Hugo Example', 'Old Company'), at('i3', 'Ines Example', 'Old Company')];

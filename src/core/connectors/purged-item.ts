@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown } from '../markdown.ts';
-import { endsInHashOf, isPageOfItem, isSurelyPageOfItem, ITEM_IDS, itemIds, keptPageSql, onceConnectorTextSql } from './owner-labels.ts';
+import { endsInHashOf, isPageOfItem, isSurelyPageOfItem, ITEM_IDS, itemIds, keptPageSql, onceConnectorTextSql, pagesNamingItem } from './owner-labels.ts';
 
 const MARK = 'item:';
 const sha256Hex = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -25,9 +25,14 @@ type LivePage = Parameters<typeof isPageOfItem>[0] & { made_at: number };
 const pageSql = `SELECT slug, type, title, frontmatter, EXTRACT(EPOCH FROM created_at)::float8 AS made_at, ${keptPageSql('pages')} AS kept,
   ${onceConnectorTextSql('pages')} AS text FROM pages`;
 
-/** The live pages that name the item, not counting page `except`. */
-const pagesNaming = (engine: BrainEngine, sourceId: string, item: Record<string, unknown>, except: number) =>
-  engine.executeRaw<LivePage>(`${pageSql} WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2 AND frontmatter @> $3::text::jsonb`, [sourceId, except, JSON.stringify(item)]);
+/** The live pages that name the item, not counting page `except`. `sure`: it is the one that the item's sync writes on, so a purge of another page doesn't keep the item out. */
+async function pagesNaming(engine: BrainEngine, sourceId: string, item: Record<string, unknown>, except: number): Promise<Array<LivePage & { sure: boolean }>> {
+  const pages = await engine.executeRaw<LivePage>(`${pageSql} WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2 AND frontmatter @> $3::text::jsonb`, [sourceId, except, JSON.stringify(item)]);
+  const key = ITEM_IDS.find(key => typeof item[key] === 'string');
+  if (!key || !pages.length) return pages.map(page => ({ ...page, sure: isSurelyPageOfItem(page, item) }));
+  const own = new Set((await pagesNamingItem(engine, sourceId, key, item[key] as string)).filter(page => page.own && page.live).map(page => page.slug));
+  return pages.map(page => ({ ...page, sure: own.has(page.slug) }));
+}
 
 /**
  * What a purge keeps about the item its page was made for, to store beside the hashes of the page's text. The first mark
@@ -40,7 +45,7 @@ export async function purgedItemMarks(tx: BrainEngine, sourceId: string, pageId:
   const { id } = (page.frontmatter ?? {}) as Record<string, unknown>;
   if (typeof id === 'string' && CHAT_PAGE.test(id)) marks.push(`${MARK}${id}`);
   for (const item of itemIds((page.frontmatter ?? {}) as Record<string, unknown>)) {
-    if (isPageOfItem(page, item) && !(await pagesNaming(tx, sourceId, item, pageId)).some(other => isSurelyPageOfItem(other, item))) marks.push(markOf(item));
+    if (isPageOfItem(page, item) && !(await pagesNaming(tx, sourceId, item, pageId)).some(other => other.sure)) marks.push(markOf(item));
   }
   return marks;
 }
@@ -74,7 +79,7 @@ export async function purgedPageOfItem(engine: BrainEngine, sourceId: string, ma
     ORDER BY at DESC`, [sourceId, items.map(markOf), slug, ends.map(end => `%${end}%`)]);
   const named = purges.filter(row => row.marked || row.slug === slug || ITEM_IDS.some(key => endsInHashOf(row.slug, render[key])));
   if (!named.length) return null;
-  const pages = (await Promise.all(items.map(async item => (await pagesNaming(engine, sourceId, item, 0)).map(page => ({ ...page, sure: isSurelyPageOfItem(page, item), its: isPageOfItem(page, item) }))))).flat();
+  const pages = (await Promise.all(items.map(async item => (await pagesNaming(engine, sourceId, item, 0)).map(page => ({ ...page, its: isPageOfItem(page, item) }))))).flat();
   if (pages.some(page => page.sure)) return null;
   // That purge found another page of the item, which was somebody's own if it is still there and no connector's.
   const purge = named.find(row => row.marked || !row.looked || pages.some(page => page.its && page.made_at < row.at));
