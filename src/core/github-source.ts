@@ -46,6 +46,8 @@ import { slugifyPath } from './sync.ts';
 
 import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, renameSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
+import { sha256 } from './persistence/digest.ts';
+import { replaceFile } from './replace-file.ts';
 
 import type { BrainEngine } from './engine.ts';
 import type { SyncOpts } from '../commands/sync.ts';
@@ -979,7 +981,7 @@ async function materializePage(deps: GitHubSyncDeps, filePath: string, content: 
     const result = await importPage(deps, tmpPath, activePack, rel, own.content_author);
     const current = existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
     if (current !== guard.expectedFileBytes) throw drift();
-    renameSync(tmpPath, filePath);
+    replaceFile(filePath, tmpPath, guard.expectedFileBytes === null ? null : sha256(guard.expectedFileBytes));
     return { ...result, created };
   } finally { rmSync(tmpPath, { force: true }); }
 }

@@ -33,11 +33,11 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { writePageFile } from '../replace-file.ts';
 import type { BrainEngine } from '../engine.ts';
 import { execFileSync } from '../spawn.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { gbrainPath } from '../config.ts';
-import { atomicWriteFileSync } from '../atomic-write.ts';
 import { createFrontmatterBackup, makeFrontmatterBackupRunId } from '../brain-writer.ts';
 import { factValues, parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../facts-fence.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
@@ -200,7 +200,7 @@ async function restoreFile(engine: BrainEngine, file: ClonedFile, runId: string)
   const hold = headHold(head!, file.slug)
     ?? (await importFromContent(engine, file.slug, head!, { sourceId: file.source_id, sourcePath: file.path, sourceRoot: file.root, noEmbed: true, holdNoncanonicalPrivate: true })).refusal;
   assertSourceFilesystemActive();
-  atomicWriteFileSync(abs, head!);
+  writePageFile(abs, head!, file.work_sha256);
   const detail = { path: file.path, slug: file.slug, backup, rows_moved: moved, rows_inserted: inserted };
   return hold ? { applied: true, outcome: 'held', reason: hold.code, detail: { ...detail, message: hold.message } } : { applied: true, outcome: 'restored', detail };
 }

@@ -215,6 +215,7 @@ import { missingRecordedFilesEntry } from './checks/missing-recorded-files.ts';
 import { storedFilePointersEntry } from './checks/stored-file-pointers.ts';
 import { uncommittedSyncDeletionsEntry } from './checks/uncommitted-sync-deletions.ts';
 import { overwrittenEditsEntry } from './checks/overwritten-edits.ts';
+import { lateTextEntry } from './checks/late-text.ts';
 import { rowsBehindEntry } from './checks/rows-behind.ts';
 import { managedSyncMovementEntry } from './checks/managed-sync-movement.ts';
 import { managedSyncLatencyEntry } from './checks/managed-sync-latency.ts';
@@ -277,6 +278,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   ipcSocketPathEntry,
   projectionResidentEntry,
   rustEngineEntry,
+  lateTextEntry,
   offlineConnectionEntry,
   dbChecksGateEntry,
   connectionEntry,

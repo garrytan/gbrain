@@ -36,6 +36,8 @@
 import type { Action } from '../agent-output.ts';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { sha256 } from '../persistence/digest.ts';
+import { replaceFile, writePageFileDirect } from '../replace-file.ts';
 
 import type { BrainEngine } from '../engine.ts';
 import { contentHash } from '../utils.ts';
@@ -496,7 +498,7 @@ async function commitPhantomRedirectTx(
           throw err;
         }
         if (currentBytes !== plan.bytes) throw fileMoved;
-        fs.renameSync(plan.tmpPath, plan.canonicalPath);
+        replaceFile(plan.canonicalPath, plan.tmpPath, sha256(plan.bytes));
       }
       return { outcome: 'deleted' as const, migrated };
     });
@@ -731,7 +733,7 @@ async function materializeCanonicalToDisk(
       '',
       { type: 'concept', title: titleFromSlug, tags: [] },
     );
-    fs.writeFileSync(canonicalPath, stubBody, 'utf-8');
+    writePageFileDirect(canonicalPath, stubBody, null);
     return;
   }
   const tags = await engine.getTags(canonicalSlug, { sourceId });
@@ -746,7 +748,7 @@ async function materializeCanonicalToDisk(
     },
   );
   fs.mkdirSync(path.dirname(canonicalPath), { recursive: true });
-  fs.writeFileSync(canonicalPath, body, 'utf-8');
+  writePageFileDirect(canonicalPath, body, null);
 }
 
 /** Frontmatter a bare phantom stub may carry; any other key is residue. */
@@ -833,7 +835,7 @@ function unlinkVerifiedClassicStubFile(args: {
   if (current !== expectedFileBytes) return phantomFileDriftToken(slug, sourceId, 'during');
 
   try {
-    fs.unlinkSync(targetToUnlink);
+    replaceFile(targetToUnlink, null, sha256(expectedFileBytes));
   } catch (err) {
     // ENOENT is fine (someone else got there first). Anything else
     // is logged but doesn't unwind the redirect — the next sync will

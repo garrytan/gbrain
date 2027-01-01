@@ -25,6 +25,7 @@ import { withEnv } from './helpers/with-env.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
 import { parseFactsFence } from '../src/core/facts-fence.ts';
+import { TYPED_LATE, typedDuring } from './helpers/typed-late.ts';
 
 let engine: PGLiteEngine;
 
@@ -95,6 +96,22 @@ describe('phantom-redirect merge (B-12)', () => {
       const backlinks = await engine.getBacklinks('people/alice-example');
       expect(backlinks.map(l => l.from_slug)).toEqual(['meetings/2026-01-01-sync']);
       expect(await engine.resolveSlugWithAlias('alice', 'default')).toBe('people/alice-example');
+    });
+  });
+
+  test('what somebody types into either file while the pages are merged stays', async () => {
+    await withBrain(async brainDir => {
+      const fence = FENCE('| 1 | Founded Acme | fact | 1.0 | world | high | 2017-01-01 |  | chat |  |');
+      await putPage('people/alice-example', '# alice-example\n');
+      writeMd(brainDir, 'people/alice-example.md', '# alice-example\n');
+      await putPage('alice', fence);
+      writeMd(brainDir, 'alice.md', fence);
+      const duplicate = path.join(brainDir, 'alice.md');
+      const canonical = await typedDuring(path.join(brainDir, 'people/alice-example.md'), async () => {
+        expect(await typedDuring(duplicate, () => redirect(brainDir), () => expect(fs.existsSync(duplicate)).toBe(false))).toBe(fence + TYPED_LATE);
+      });
+      expect(canonical).toContain('Founded Acme');
+      expect(canonical.endsWith(TYPED_LATE)).toBe(true);
     });
   });
 

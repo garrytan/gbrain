@@ -27,6 +27,7 @@ import { addThread, fakeGmail, gmailFetch } from './helpers/connector-holds-fixt
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { TYPED_LATE, typedDuring } from './helpers/typed-late.ts';
 
 const HOUR = 3_600_000;
 const NOW = Math.floor(Date.now() / 1000) * 1000;
@@ -220,6 +221,20 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
       expect(both.replace(/<!---.*?-->/g, '').trim()).toBe(`${NOTE.replace('mornings', 'evenings')}\n\nA later thought.`);
       await s.write(remote, content => content.slice(0, content.indexOf(HEADING)));
       expect((await s.sync(() => item.say('zebracorn five'))).notes).toBeNull();
+    }, 60_000);
+
+    if (!managed) test("what somebody types into the item's file while the sync writes or removes it stays", async () => {
+      const item = make();
+      const s = await start(item, managed);
+      await s.sync(() => item.say('zebracorn one'));
+      const file = join(s.dir, `${(await s.page()).slug}.md`), text = await withEnv({ GBRAIN_HOME: home }, () => typedDuring(file, () => s.sync(() => item.say('zebracorn two'))));
+      expect(text).toContain('zebracorn two');
+      expect(text.endsWith(TYPED_LATE)).toBe(true);
+
+      const other = make(), t = await start(other, managed);
+      await t.sync(() => other.say('zebracorn one'));
+      const gone = join(t.dir, `${(await t.page()).slug}.md`), before = readFileSync(gone, 'utf8');
+      expect(await withEnv({ GBRAIN_HOME: home }, () => typedDuring(gone, () => t.run(() => other.gone(true), true), () => expect(existsSync(gone)).toBe(false)))).toBe(before + TYPED_LATE);
     }, 60_000);
 
     for (const [when, settled] of [['right after the note', false], ['after another change', true]] as const) for (const remote of [true, false]) {

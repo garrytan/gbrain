@@ -75,9 +75,9 @@ pub(crate) const COPIED_TO: &str = "copied_to";
 /// The store itself, as the owner of rows. Pages and facts are numbered from 1.
 pub(crate) const STORE: u64 = 0;
 /// Goes up with every change that an older program mustn't meet: here, in the log, in `not-in-git` or in the indexes. It's looked at first.
-pub(crate) const FORMAT: u64 = 14;
+pub(crate) const FORMAT: u64 = 15;
 /// Since this one a brain only got more: 11 is `created_at` and `updated_at` of pages, 12 what changed in a copy, 13 the names of origins, 14 those that are
-/// links. It's opened, and what it hasn't is empty, but for those names, which are gathered then.
+/// links, 15 more ways to write one. It's opened, and what it hasn't is empty, but for those names, which are gathered then.
 const OLDEST: u64 = 10;
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -1167,7 +1167,7 @@ impl Store {
         };
         if format < FORMAT {
             store.write(Durability::Immediate, |w| {
-                if format < 14 {
+                if format < 15 {
                     w.note_origins()?;
                 }
                 w.count("format", FORMAT)

@@ -57,6 +57,8 @@
  */
 import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 
+import { replaceFile } from '../replace-file.ts';
+import { sha256 } from '../persistence/digest.ts';
 import type { BrainEngine } from '../engine.ts';
 import { connectorPages } from './connector-pages.ts';
 import { sanitizeText } from '../batch-rows.ts';
@@ -908,7 +910,7 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
       }
       assertSourceFilesystemActive();
       if (readFileSync(filePath, 'utf-8') !== bytes) throw new FileChangedDuringFence();
-      renameSync(tmpPath, filePath);
+      replaceFile(filePath, tmpPath, sha256(bytes));
       return true;
     }).catch(async error => {
       rmSync(tmpPath, { force: true });
