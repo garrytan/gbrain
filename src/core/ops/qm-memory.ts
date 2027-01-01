@@ -21,8 +21,8 @@ import type { Operation, OperationContext, ParamDef } from './contract.ts';
 import { opError, OperationError } from './contract.ts';
 import { federatedSearchScope, parseSourceIdParam } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
-import type { BrainEngine, FactRow } from '../engine.ts';
-import type { Principal, WriteRequest } from '../persistence/model.ts';
+import type { FactRow } from '../engine.ts';
+import type { WriteRequest } from '../persistence/model.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
 import { boundLibraryEvidenceBundle as boundLibraryEvidenceBundleInline } from '../libraries/render.ts';
 import { appliesRemoteReadPolicy, worldOnlyFacts } from '../search/private-visibility.ts';
@@ -222,17 +222,11 @@ async function refusedForImport(row: WriteRequest | null): Promise<boolean> {
   return row?.error_code === 'source_changed' && (row.error_detail as { origin?: unknown } | null | undefined)?.origin === PENDING_IMPORT
     && !(await import('../persistence/terminal-classify.ts')).rememberReplayable(row.intent);
 }
-/** What a receipt says about a memory_write fact refused that way: the request that saved it when the call was repeated, or that it isn't saved. Null for any other request. */
-export async function repeatedMemoryWrite(engine: BrainEngine, row: WriteRequest): Promise<{ saved_by?: { request_id: string; slug: string }; suggestion: string } | null> {
-  if (row.authority?.attestedOp !== 'memory_write') return null;
-  const { getWriteRequest } = await import('../persistence/journal.ts');
-  let at: WriteRequest | null = row;
-  while (at && await refusedForImport(at)) at = await getWriteRequest(engine, { kind: row.principal_kind, id: row.principal_id } as Principal, uuidV5(at.request_id, AFTER_IMPORT));
-  if (at === row) return null;
-  return at?.state === 'committed'
-    ? { saved_by: { request_id: at.request_id, slug: at.slug }, suggestion: `The same memory_write call, repeated after the import, saved this fact on ${at.slug} as request ${at.request_id}. Do not save it again.` }
-    : { suggestion: 'This fact is not saved, and no sync saves it. Once the page\'s file is imported, repeat the memory_write call with the same facts and the same idempotency_key; that saves it once.' };
-}
+/** What the receipt of a memory_write fact refused that way tells its caller; null for any other request. */
+export const repeatMemoryWrite = async (row: WriteRequest): Promise<{ suggestion: string } | null> =>
+  row.authority?.attestedOp === 'memory_write' && await refusedForImport(row)
+    ? { suggestion: 'This request saved nothing, and no sync saves it later. Once the page\'s file is imported, repeat the memory_write call with the same facts and the same idempotency_key: that saves them once, and if it was already repeated, it answers with the request that did.' }
+    : null;
 
 function parseFacts(raw: unknown, actorId: string): Array<Record<string, unknown>> {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > MEMORY_WRITE_MAX_FACTS) {

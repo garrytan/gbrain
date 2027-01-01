@@ -10,6 +10,7 @@ import { mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync }
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { _setRefreshFenceWaitForTests } from '../src/core/persistence/admission-retry.ts';
+import { parseWriteRequestId } from '../src/core/persistence/preconditions.ts';
 import { getWriteRequestById } from '../src/core/persistence/journal.ts';
 import type { WriteRequest } from '../src/core/persistence/model.ts';
 import { _resetRefreshBarrierCacheForTests } from '../src/core/persistence/refresh-barrier.ts';
@@ -388,6 +389,31 @@ for (const how of ['a rebase', 'an amended message'] as const) {
   })), 180_000);
 }
 
+test('a save that a rebase dropped because upstream had the same change and took it back stops recovery', () => each('0', f => interrupted(f, false, async ({ target, hook }) => {
+  const open = text(f, 'one.md');
+  const before = await f.engine.readPageSnapshot('one', { sourceId: f.alpha });
+  expect(await save(f, { slug: 'one', content: `${open.trimEnd()}\n\n- [x] Call the caterer\n`, ...(before ? { expected_revision: before.revision } : {}), wait_ms: 20_000 })).toMatchObject({ isError: false });
+  for (let i = 0; i < 100 && f.head() === target; i++) await new Promise(resolve => setTimeout(resolve, 100));
+  const saved = f.head(), ticked = text(f, 'one.md');
+  expect(saved).not.toBe(target);
+  await disposePersistenceConsumer(f.engine);
+  rmSync(hook);
+  f.push('alpha/one.md', ticked);
+  f.push('alpha/one.md', open);
+  git(f.root, 'pull', '-q', '--rebase', 'origin', 'main');
+  expect(text(f, 'one.md')).toBe(open);
+  await f.engine.executeRaw("UPDATE persistence_worktree_refreshes SET updated_at=now()-interval '1 hour' WHERE worktree_id=$1::uuid AND state='syncing'", [f.worktreeId]);
+  await resumeWorktreeRefreshes(f.engine);
+  expect((await f.refreshRows()).map(row => row.state)).not.toEqual(['completed']);
+  const refused = await refreshWorktree(f.engine, f.alpha, { resume: true }).then(() => null, error => error as { code: string; suggestion: string });
+  expect(refused?.code).toBe('refresh_recovery_required');
+  expect(refused?.suggestion).toContain(`merge --no-edit ${saved}`);
+  git(f.root, 'merge', '-q', '--no-edit', saved);
+  expect((await refreshWorktree(f.engine, f.alpha, { resume: true })).status).toBe('completed');
+  expect(text(f, 'one.md')).toContain('- [x] Call the caterer');
+  expect((await f.engine.getPage('one', { sourceId: f.alpha }))?.compiled_truth).toContain('- [x] Call the caterer');
+})), 180_000);
+
 test('a save whose commit was rewritten with other content still stops recovery, which names a merge that works', () => each('1', f => interrupted(f, false, async ({ hook, committed }) => {
   expect(await save(f, { slug: 'notes/rewritten', content: page('Rewritten', 'Saved beside the import.'), wait_ms: 20_000 })).toMatchObject({ isError: false });
   const holding = await committed('alpha/notes/rewritten.md');
@@ -436,7 +462,6 @@ test('memory_write refused during the import saves its facts once when the same 
   for (const fact of facts) expect(await times(fact)).toEqual([0, 0]);
   const unsaved = await receipt('k1');
   expect(unsaved).toMatchObject({ state: 'conflict', write_error_reason: 'pending_import' });
-  expect(unsaved.saved_by).toBeUndefined();
   expect(unsaved.suggestion).toContain('repeat the memory_write call with the same facts and the same idempotency_key');
   expect(JSON.stringify(unsaved).toLowerCase()).not.toContain('do not save it again');
   const other = await write('k1', 'Alice cannot eat walnuts');
@@ -447,10 +472,7 @@ test('memory_write refused during the import saves its facts once when the same 
   expect(saved.result.fact_ids).toHaveLength(2);
   expect((await write('k1', ...facts)).result).toEqual(saved.result);
   for (const fact of facts) expect(await times(fact)).toEqual([1, 1]);
-  const now = await receipt('k1');
-  expect(now.saved_by).toEqual({ request_id: saved.result.request_id, slug: `memory/members/${member}` });
-  expect(now.suggestion).toContain('Do not save it again');
-  expect(now.diagnosis).toBeUndefined();
+  expect((await receipt('k1')).suggestion).toContain('if it was already repeated, it answers with the request that did');
   expect(text(f, own)).toContain('Added on another computer.');
   // A request of an earlier source under this id can't be compared, so its key takes no other facts.
   await f.engine.executeRaw('UPDATE persistence_requests SET source_incarnation=gen_random_uuid() WHERE source_id=$1 AND state=$2', [f.alpha, 'conflict']);
@@ -458,7 +480,7 @@ test('memory_write refused during the import saves its facts once when the same 
   expect(await times('Alice dances')).toEqual([0, 0]);
 }), 180_000);
 
-for (const finish of ['resumed after it', 'resumed during it and after it', 'approved after it'] as const) test(`a correction made during the import, ${finish}, puts its rule in force once the import has saved its fact`, () => each('0', async f => {
+for (const finish of ['resumed after it', 'resumed during it and after it', 'resumed during it without reaching the queue and after it', 'approved after it'] as const) test(`a correction made during the import, ${finish}, puts its rule in force once the import has saved its fact`, () => each('0', async f => {
   const person = (line: string) => `---\ntitle: Dora Example\ntype: person\n---\nDora is a person.${line}\n`, entity = 'people/dora-example';
   f.push(`alpha/${entity}.md`, person(''));
   await refreshing(f, {});
@@ -471,6 +493,10 @@ for (const finish of ['resumed after it', 'resumed during it and after it', 'app
   await refreshing(f, { syncing: async () => {
     receipt = await runCorrect(f.ctx(f.alpha), { rule: 'Never send visitors to room 12.', fact_id: String(wrong.body.id), corrected_fact: 'Dora sits in room 40', entity });
     if (finish === 'resumed during it and after it') for (let i = 0; i < 2; i++) expect(await resumeCorrect(f.ctx(f.alpha), String(receipt.receipt_id))).toMatchObject({ state: 'partial' });
+    if (finish === 'resumed during it without reaching the queue and after it') {
+      expect(await resumeCorrect(f.ctx(f.alpha), String(receipt.receipt_id))).toMatchObject({ state: 'partial' });
+      expect(await f.engine.executeRaw('UPDATE persistence_requests SET request_id=gen_random_uuid() WHERE request_id=$1::uuid RETURNING id', [parseWriteRequestId(`${receipt.receipt_id}.fact.2`)])).toHaveLength(1);
+    }
   } });
   expect(receipt.state).toBe('partial');
   const rules = await f.engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND slug LIKE 'rules/%'", [f.alpha]);

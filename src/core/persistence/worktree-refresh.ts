@@ -216,11 +216,13 @@ async function ancestry(git: Git, root: string, ancestor: string, descendant: st
   const out = await git(['-C', root, 'merge-base', '--is-ancestor', ancestor, descendant]);
   return out.code === 0 ? true : out.code === 1 ? false : null;
 }
-/** GBRA-2454: whether `holder` has a save: its commit, or after a rebase or an amended message the same change under another commit id. Doubt counts as no. */
+/** GBRA-2454: whether `holder` has a save: its commit, or after a rebase or an amended message the same change under another commit id, still there (merging the save would change nothing). Doubt counts as no. */
 async function holdsSave(git: Git, root: string, save: string, holder: string): Promise<boolean> {
   if (await ancestry(git, root, save, holder) === true) return true;
   const own = await git(['-C', root, 'cherry', holder, save]);
-  return own.code === 0 && own.stdout.startsWith('-') && !/^\+/m.test(own.stdout);
+  if (own.code !== 0 || !own.stdout.startsWith('-') || /^\+/m.test(own.stdout)) return false;
+  const merged = await git(['-C', root, 'merge-tree', holder, save]), tree = await git(['-C', root, 'rev-parse', `${holder}^{tree}`]);
+  return merged.code === 0 && tree.code === 0 && tree.stdout.trim() !== '' && merged.stdout.trim() === tree.stdout.trim();
 }
 /**
  * GST-1457: a member that synced on this refresh's line (its last_commit descends from old_head) to a commit HEAD does not contain (ahead
