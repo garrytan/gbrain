@@ -116,6 +116,7 @@ import {
   readPushStatuses,
   PUSH_UNSEEN_ENV,
   readPushStatusForRoot,
+  settledByItself,
   sanitizePushReason,
   summarizePushStatuses,
   workspaceRootHash,
@@ -951,12 +952,12 @@ async function dirtyTreePush(
  * per-turn push. Two 1s-capped git probes; never throws. */
 async function treeNeedsPush(root: string): Promise<boolean> {
   // Dirty tree → always needs a push. For "ahead", measure against the SAME
-  // ref workspacePush targets (origin/<default-branch>), NOT @{u}: a branch
+  // ref workspacePush targets (origin/<this branch>), NOT @{u}: a branch
   // with no upstream makes `@{u}..HEAD` error → 0, which would report a clean
   // + committed-but-unpushed tree as push_clean and silently strand it (the
   // exact tail-loss the per-turn push exists to prevent). When the origin ref
-  // doesn't resolve yet (never pushed), any commit past the empty tree counts
-  // as needs-push.
+  // doesn't resolve yet (never pushed), any commit that no branch of origin
+  // has counts as needs-push.
   const status = await tryExecAsync('git', ['-C', root, 'status', '--porcelain']);
   if (withoutPhysicalRootMetadata(status ?? '') !== '') return true;
   const branch = await tryExecAsync('git', ['-C', root, 'branch', '--show-current']);
@@ -964,8 +965,7 @@ async function treeNeedsPush(root: string): Promise<boolean> {
   if (b) {
     const ahead = await tryExecAsync('git', ['-C', root, 'rev-list', '--count', `origin/${b}..HEAD`]);
     if (ahead !== null) return (parseInt(ahead, 10) || 0) > 0;
-    // origin/<b> doesn't exist (never pushed) → any local commit needs pushing.
-    const have = await tryExecAsync('git', ['-C', root, 'rev-list', '--count', 'HEAD']);
+    const have = await tryExecAsync('git', ['-C', root, 'rev-list', '--count', 'HEAD', '--not', '--glob', 'refs/remotes/origin']);
     return (parseInt(have ?? '0', 10) || 0) > 0;
   }
   // Detached HEAD / no branch name — fall back to the upstream measure.
@@ -1072,7 +1072,8 @@ interface PushAnnounceState {
 }
 
 /**
- * The pending ≤300-char failure banner, or null. `record()` marks the due
+ * The pending failure banner, or null: ≤300 characters, then the command when the push waits for an answer of the user's (one such
+ * workspace per banner; the others follow on the next turns). `record()` marks the due
  * failures announced and is called ONLY after the banner actually reached
  * stdout — a deadline-suppressed banner must re-fire next turn. Announce
  * state is a sidecar next to each per-root status file (`<file>.announced`):
@@ -1094,18 +1095,18 @@ function pendingPushFailureBanner(): { text: string; record: () => void } | null
       } catch {
         return true; // never announced (or unreadable state) → due
       }
-    });
+    }).filter((e) => !settledByItself(e));
     if (due.length === 0) return null;
-    const first = due[0]!;
+    const first = due.find((e) => e.suggestion) ?? due[0]!;
     const which = first.repoRoot ?? 'the workspace';
     const more = due.length > 1 ? ` (+${due.length - 1} more workspace(s))` : '';
     const text = (
       `NOTICE: the background workspace push for ${which} is FAILING ` +
       `(${sanitizePushReason(first.reason)})${more} — recent work is ` +
       'NOT on GitHub. Run gbrain doctor.'
-    ).slice(0, PUSH_BANNER_MAX_CHARS);
+    ).slice(0, PUSH_BANNER_MAX_CHARS) + (first.suggestion ? ` ${first.suggestion.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')}` : '');
     const record = () => {
-      for (const e of due) {
+      for (const e of first.suggestion ? [first] : due) {
         try {
           writeFileSync(
             `${e.file}.announced`,
