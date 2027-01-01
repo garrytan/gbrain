@@ -135,7 +135,7 @@ async function savesOnTarget(git: Git, root: string, row: SavedSince): Promise<s
   try { records = readLedger(location.common); } catch (error) { throw unknown(`gbrain's record of its own commits could not be read (${error instanceof Error ? error.message : String(error)})`); }
   const since = new Date(row.created_at).getTime() - SAVE_COMMITS_SLACK_MS, replaced = new Set<string>(), saves = new Set<string>();
   // A commit is recorded before its branch moves, so one that lost that race is in the record but HEAD never held it.
-  const heads = [...new Set(await read(['reflog', 'show', `--max-count=${SAVE_COMMITS_MAX}`, '--format=%H', 'HEAD']) ?? [])];
+  const heads = [...new Set(await read(['reflog', 'show', '-n', String(SAVE_COMMITS_MAX), '--format=%H', 'HEAD']) ?? [])];
   const held = heads.length ? await read(['rev-list', '--ignore-missing', ...heads, '--not', row.target_head, row.old_head]) : null, line = held && new Set(held);
   for (const record of records) {
     if (record.e !== 'commit' || !['effect', 'door', 'redact_rebuild'].includes(record.writer) || Date.parse(record.t) < since || line && !line.has(record.sha)) continue;
