@@ -35,10 +35,21 @@ export function valueOf(number: string): string {
  * gets its digits only where it is certain that nothing else took its place.
  */
 export function withDigitsOf<T>(file: unknown, value: T): T {
+  const asText = Map.groupBy([...leaves(file)].filter(item => typeof item === 'string' && LONG.test(item)), Number);
+  if (![...leaves(value)].some(item => String(Number(item)) === String(item) && asText.get(Number(item))?.some(digits => isRounded(item, digits)))) return value;
+  // What the file has as a number JavaScript keeps whole, so it stays a number.
+  const kept = new Set<unknown>([...leaves(file)].filter(item => typeof item === 'number'));
+  const texts = new WeakMap<object, string | undefined>();
+  const looks = (one: unknown): string | undefined => {
+    if (typeof one !== 'object' || one === null) return looksOf(one);
+    if (!texts.has(one)) texts.set(one, looksOf(one));
+    return texts.get(one);
+  };
   // A code padded with zeros is no number that was rounded: a 1 elsewhere on the page is a 1.
   const fits = Map.groupBy([...new Set(longNumbers(file))].filter(digits => !/^-?0/.test(digits)), Number);
   const only = (item: unknown): unknown => {
     if (typeof item === 'object' && item !== null) return mapped(item, only);
+    if (kept.has(item)) return item;
     const [digits, another] = fits.get(Number(item)) ?? [];
     return another === undefined && isRounded(item, digits) ? digits : item;
   };
@@ -123,7 +134,7 @@ export function* longNumbers(value: unknown): Generator<string> {
 }
 
 /** `value` as text that is the same for values that are the same but for rounding. */
-const looks = (value: unknown): string | undefined => JSON.stringify(value, (_key, item: unknown) => LONG.test(String(item)) ? Number(item)
+const looksOf = (value: unknown): string | undefined => JSON.stringify(value, (_key, item: unknown) => LONG.test(String(item)) ? Number(item)
   : isFields(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : 1)) : item);
 
 /** Whether two values are the same but for long numbers that one of them has rounded, in any order of fields. */

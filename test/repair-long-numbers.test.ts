@@ -299,6 +299,30 @@ for (const backend of testBackends()) {
       expect(readFileSync(file, 'utf8')).toBe(mine.replace(`post_id: ${ID}`, `post_id: ${rounded(ID)}`));
     });
 
+    test('taking back that was cut off between row and file is offered again', async () => {
+      const text = page(`post_id: ${rounded(ID)}`, `See ${ID}.`), path = join(checkout, 'posts/a.md');
+      const commit = (message: string) => { if (git(checkout, 'status', '--porcelain')) git(checkout, 'commit', '-qam', message); };
+      await brain({ 'posts/a.md': text });
+      await apply();
+      const repaired = readFileSync(path, 'utf8'), ledger = (await inHome(async () => longNumbersFiles((await resolveRepairScope(engine, source)).brain_id))).ledger.path;
+      expect(repaired).toContain(`post_id: ${ID}`);
+      commit('repaired');
+      await apply({ driftClass: 'restore' });
+      expect(readFileSync(path, 'utf8')).toBe(text);
+      // What a kill in between leaves: the row is back, the file isn't, and the ledger has no line of what was done.
+      writeFileSync(path, repaired);
+      commit('as the kill left it');
+      const lines = readFileSync(ledger, 'utf8').trimEnd().split('\n');
+      expect(JSON.parse(lines.at(-1)!)).toMatchObject({ mode: 'restore', done: [expect.any(Number)] });
+      writeFileSync(ledger, `${lines.slice(0, -1).join('\n')}\n`);
+      expect(await rows()).toEqual({ 'posts/a': rounded(ID) });
+      expect(outcomes(await repair({ driftClass: 'restore' }))).toEqual({ take_back: 1 });
+      await apply({ driftClass: 'restore' });
+      expect(readFileSync(path, 'utf8')).toBe(text);
+      expect(await rows()).toEqual({ 'posts/a': rounded(ID) });
+      expect(outcomes(await repair({ driftClass: 'restore' }))).toEqual({});
+    });
+
     test('two pages of one file, from before a file could have only one, are written one after the other', async () => {
       await brain({ 'posts/a.md': page(`post_id: ${rounded(ID)}`, `See ${ID}.`), 'posts/b.md': page(`post_id: ${rounded(ID)}`, `See ${ID}.`) }, { config: '{"canonical": "git"}' });
       const [index] = await engine.executeRaw<{ def: string }>("SELECT pg_get_indexdef('pages_live_origin_key'::regclass) AS def");

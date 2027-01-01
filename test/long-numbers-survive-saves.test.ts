@@ -51,6 +51,21 @@ test("a file's right digits replace rounded ones, and nothing else", () => {
   for (const [own, page] of [[POST, `post_id: '${near}'`], [POST, 'post_id: 5'], [POST, 'title: A'], [rounded, `post_id: '${POST}'`], ['5', `post_id: ${rounded}`]] as const) expect(written(file(`post_id: ${own}`), page)).toBe(file(page));
 });
 
+test('a number that JavaScript keeps whole stays a number, whatever else changes', () => {
+  const events = (done: boolean, post: unknown = POST) => ({ post, events: [1735689600000000, 1735689700000000, 1234567890123456800].map(at_us => ({ at_us, done })) });
+  const edited = events(true, Number(POST));
+  expect(withDigitsOf(events(false), edited)).toEqual(events(true));
+  expect(withDigitsOf(events(false), events(true))).toEqual(events(true));
+});
+
+test('an edit on a page with many alike numbers is quick', () => {
+  const page = (seen: string) => ({ devices: Object.fromEntries(Array.from({ length: 1500 }, (_, i) =>
+    [`phone-${i}`, { iccid: String(89390100001234560000n + BigInt(i)), team: `team ${i % 7}`, seen: i ? 'monday' : seen }])) });
+  const edited = page('tuesday'), start = performance.now();
+  expect(withDigitsOf(page('monday'), edited)).toBe(edited);
+  expect(performance.now() - start).toBeLessThan(2000);
+});
+
 test('when two numbers of the file fit, a changed list keeps the rounded one', () => {
   const A = POST, B = '1234567890123456788', R = Number(POST), C = '2234567890123456789', near = (digits: string) => String(BigInt(digits) - 1n);
   const both = { posts: [{ id: A, text: 'a', likes: 1 }, { id: B, text: 'b', likes: 2 }] };

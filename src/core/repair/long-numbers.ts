@@ -275,7 +275,10 @@ async function planRestore(engine: BrainEngine, ledger: LongNumbersFiles['ledger
   for (let at = 0; at < wanted.length; at += READ) {
     const some = wanted.slice(at, at + READ), live = new Map((await readRows(engine, some.map(page => page.id))).map(row => [row.id, row]));
     for (const page of some) {
-      const row = live.get(page.id), changes = page.changes.filter(change => row && valueAt(row.frontmatter, change.path) === change.to);
+      const row = live.get(page.id), has = (change: NumberChange, number: unknown) => !!row && String(valueAt(row.frontmatter, change.path)) === String(number);
+      // Taking back writes the row before the file. A run that was cut off in between left its number in the file alone.
+      const fileOnly = page.changes.some(change => change.file) && page.changes.every(change => has(change, change.from));
+      const changes = page.changes.filter(change => fileOnly || row && valueAt(row.frontmatter, change.path) === change.to);
       for (const change of page.changes) if (!changes.includes(change) && !unsure.has(page.id)) left.push([page.source_id, page.slug, field(change.path), String(change.to), String(change.from), row ? 'changed_since' : 'page_gone', '']);
       if (changes.length) pages.push({ ...page, revision: row!.revision, changes: changes.map(({ path, from, to, file }) => ({ path, from: to, to: from, file })) });
     }
@@ -491,7 +494,8 @@ export const longNumbersRepair: RepairHandler = {
     if (mode === 'restore') {
       const { left: refused } = await inFiles(fine, true), ready = fine.filter(page => refused.get(page.id) !== 'uncommitted_edits');
       for (const page of fine) if (!ready.includes(page)) leave(page, 'uncommitted_edits');
-      await putFiles(await putRows(ready));
+      const back = await putFiles(await putRows(ready));
+      done.splice(0, done.length, ...back.map(page => page.id));
     } else await putRows(await putFiles(fine));
     if (fine.length) ledger.record({ ...line, done });
     return { applied: pagesDone > 0 || commits > 0, outcome: mode === 'restore' ? 'taken_back' : 'put_back', detail: { pages: pagesDone, already, commits, ...(kept.length ? { left, examples: kept } : {}) } };
