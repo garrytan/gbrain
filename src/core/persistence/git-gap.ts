@@ -299,7 +299,7 @@ export async function worktreeBlobOid(path: string, format: ObjectFormat): Promi
     size = stat.size;
   } catch { return null; }
   const hash = createHash(format).update(`blob ${size}\0`);
-  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  try { for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; throw e; }
   return hash.digest('hex');
 }
 

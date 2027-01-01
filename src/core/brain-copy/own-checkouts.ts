@@ -311,7 +311,12 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
     const onTheirWay = since !== 'open' ? new Set<string>() : ours?.pages ?? await beingCommitted(engine, source, began);
     const isOnItsWay = (path: string) => onTheirWay.has(taken.get(path)?.slug ?? slugifyPath(path).toLowerCase());
     const texts = new Map<string, Buffer>();
-    const filesOf = async (some: ReadonlyArray<{ path: string }>) => { texts.clear(); for (const { path } of some) texts.set(path, readFileSync(join(root, path))); return some.map(({ path }) => texts.get(path)!); };
+    const filesOf = async (some: ReadonlyArray<{ path: string }>) => {
+      texts.clear();
+      // A page can be deleted or renamed meanwhile, and its file with it.
+      for (const { path } of some) try { texts.set(path, readFileSync(join(root, path))); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+      return some.map(({ path }) => texts.get(path));
+    };
     const isOurs = (p: GitGapPage) => p.path !== null && ours!.pages.has(p.slug) && !ours!.isStaged(p.path) && isNameOf(p.path, p.slug) && !found.pages.has(Number(p.id)) && !!lstatSync(join(root, p.path), { throwIfNoEntry: false })?.isFile();
     // One that only certain readers get is private on the other side, so what only the page says stays out of Git. Its owner commits it, if anybody does.
     const limited = since !== 'closed' || isForOne ? new Set<number>() : await limitedOf(engine, unsettled.map(p => Number(p.id)));
