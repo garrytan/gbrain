@@ -238,17 +238,14 @@ src/commands/reinit-sources.ts	execute_raw	7	#13323: only reads a private copy o
 src/commands/repair-jsonb.ts	driver_call	4
 src/commands/repair-propose.ts	execute_raw	1
 src/commands/serve-health.ts	execute_raw	1
-src/commands/serve-http-access.ts	execute_raw	1
-src/commands/serve-http-admin-api.ts	execute_raw	5	GST-6165: /admin/api/stats coalesced 4 sql_template calls into 1 abortable executeRaw (net -3 raw SQL sites)
+src/commands/serve-http-admin-api.ts	execute_raw	3	GST-6165: /admin/api/stats coalesced 4 sql_template calls into 1 abortable executeRaw (net -3 raw SQL sites)
 src/commands/serve-http-admin-api.ts	sql_template	8
 src/commands/serve-http-api-keys.ts	execute_raw	2
 src/commands/serve-http-clients.ts	execute_raw	1
-src/commands/serve-http-key-view.ts	execute_raw	1	the one insert of a saved_key row into mcp_request_log, the same statement as serve-http-access.ts#audit; no typed engine method writes that log yet, and it converts with it
-src/commands/serve-http-mcp.ts	execute_raw	6
 src/commands/serve-http-metrics.ts	execute_raw	2
 src/commands/serve-http-registration.ts	execute_raw	2
 src/commands/serve-http-registration.ts	sql_template	3
-src/commands/serve-http-webhooks.ts	execute_raw	5
+src/commands/serve-http-webhooks.ts	execute_raw	4
 src/commands/serve-http.ts	sql_template	1
 src/commands/skill-brain-bridge.ts	execute_raw	15	GST-4236 G2/G6: sources, persistence_brain, unmanaged precondition checks, unpolicied-source lockdown, and access_members lookups alongside sources/shared-skills raw SQL; converts with Track 2
 src/commands/skill-follow.ts	execute_raw	4	GST-4236 G2: shared_skill_policies/heads/packs lookups for personal skill follow alongside core/shared-skills raw SQL; converts with Track 2
@@ -550,7 +547,6 @@ src/core/facts/withdrawal-files.ts	execute_raw	6	withdrawal files in Git: reads 
 src/core/facts/withdrawal.ts	execute_raw	18	+1 a claim taken back under both labels is withdrawn on the owned memory page that held it too, inside the same transaction; +1 #6333 withdrawsOtherFacts reads whether a withdrawal would end another active fact, so learned_undo refuses before it reaches one; converts with the facts withdrawal area
 src/core/facts/write-single.ts	execute_raw	2
 src/core/facts/writeback-audience.ts	execute_raw	2	reads access_tokens/oauth_clients for audience heuristic (GST-3180) and conditional INSERT ON CONFLICT DO NOTHING for brain.audience auto-stamp (#11372); no typed setConfigIfUnset engine method exists yet
-src/core/facts/writeback-settings.ts	execute_raw	1
 src/core/feedback/store.ts	execute_raw	19
 src/core/fence-repair/attempts.ts	execute_raw	2
 src/core/fence-repair/census-store.ts	execute_raw	9
@@ -1243,7 +1239,6 @@ src/core/storage-manifest/adopt.ts	execute_raw	4
 src/core/storage-manifest/door.ts	execute_raw	1
 src/core/storage-manifest/find.ts	execute_raw	4
 src/core/storage-manifest/source.ts	execute_raw	4
-src/core/surface-audit.ts	execute_raw	1
 src/core/sweep.ts	execute_raw	4	#13277: the source a refused transcript waits in, by its recorded incarnation; moves with the other three
 src/core/sync-anchor.ts	execute_raw	11
 src/core/sync-applicability.ts	execute_raw	1
@@ -1350,9 +1345,8 @@ src/eval/brainbench/trust-suites.ts	execute_raw	1
 src/eval/longmemeval/harness.ts	execute_raw	2
 src/eval/longmemeval/retrieval-arms.ts	execute_raw	2
 src/eval/shared/embed-cache.ts	driver_call	4
-src/mcp/http-transport.ts	sql_template	3
+src/mcp/http-transport.ts	sql_template	2
 src/mcp/source-preflight.ts	execute_raw	1
-src/mcp/request-log.ts	execute_raw	1	the six mcp_request_log inserts of serve-http-mcp.ts, moved behind one writer (#12456)
 src/core/settled-transaction.ts	execute_raw	2	GST-7217: reads the transaction id inside the caller's transaction and its status after a lost connection
 src/libraries/cache.ts	driver_call	3	GBLIB-289767: local disposable bun:sqlite catalog sidecar LRU cache bookkeeping (not brain DB)
 src/libraries/catalog.ts	driver_call	8	GBLIB-289767: local disposable bun:sqlite catalog sidecar for snapshot pointer & pin records (not brain DB)
