@@ -188,6 +188,29 @@ for (const backend of testBackends()) describe(`what you told gbrain about yours
     for (const word of ['sesame', 'mustard', 'celery', 'size 9']) expect(bob.text).not.toContain(word);
   }, 120_000);
 
+  test("the page of a child with the family's email adds nothing to the owner's profile, and takes nothing out of it", async () => {
+    await person(engine, OWNER, 'Alice Example', { email: EMAIL });
+    await addMember(engine, 'alice', { email: EMAIL });
+    await setOwner(engine, 'alice');
+    await tell(engine, 'Wears shoe size 10', { facet: 'size.shoe' });
+    await person(engine, 'people/tommy-example', 'Tommy Example', { email: EMAIL });
+    __resetPrivateVisibilityCacheForTests();
+    await tell(engine, 'Wears shoe size 3', { facet: 'size.shoe', entity: 'people/tommy-example' });
+    await tell(engine, 'Allergic to penicillin', { facet: 'allergy', entity: 'people/tommy-example' });
+    await tell(engine, 'Eats vegetarian', { facet: 'diet' });
+    expect(claims(await block(engine))).toEqual(['Eats vegetarian', 'Wears shoe size 10']);
+
+    await person(engine, 'notes/alice', 'Alice E', { email: EMAIL, aliases: ['Alice Example'] });
+    await tell(engine, 'Allergic to sesame', { facet: 'allergy', entity: 'notes/alice' });
+    expect(claims(await block(engine))).toEqual(['Allergic to sesame', 'Eats vegetarian', 'Wears shoe size 10']);
+    await engine.executeRaw("UPDATE access_members SET email = NULL WHERE id = 'alice'");
+    await addMember(engine, 'guardian', { email: EMAIL });
+    await setOwner(engine, 'guardian');
+    expect(claims(await block(engine))).toEqual([]);
+    await engine.softDeletePage('people/tommy-example', { sourceId: 'default' });
+    expect(claims(await block(engine))).toEqual(['Allergic to sesame', 'Wears shoe size 10']);
+  }, 120_000);
+
   test("a new size takes the place of the one saved on another of the owner's pages, and every other size and facet stays", async () => {
     await tell(engine, 'Wears shoe size 9', { facet: 'size.shoe' });
     await person(engine, OWNER, 'Alice Example', { email: EMAIL });
