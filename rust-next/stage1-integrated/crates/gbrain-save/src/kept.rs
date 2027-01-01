@@ -170,12 +170,23 @@ pub fn with_timeline_of(old: &str, new: &str) -> Result<Option<String>> {
     if is_there {
         return Ok(None);
     }
-    // A table among the entries is kept by itself.
+    let no_place = || refuse(
+        "timeline_rows_would_be_removed",
+        "The new text has no timeline, and there is no place below it for the dated entries that the page has. Nothing was saved, because the page would lose them.",
+        "Send the page with its timeline as get_page gave it. A heading \"## Timeline\" with nothing below it takes the entries away.",
+    );
+    // A table among the entries is kept by itself. One that can't be read would spoil the new one.
     for (kind, name) in [(&FACTS, "facts"), (&TAKES, "takes"), (&tables::LINKS, "links")] {
         if name == "links" && !new.contains(&kind.begin()) {
             continue;
         }
-        for table in read(&kept, kind).unwrap_or_default().iter().rev() {
+        let Ok(tables) = read(&kept, kind) else {
+            if new.contains(&kind.begin()) {
+                return no_place();
+            }
+            continue;
+        };
+        for table in tables.iter().rev() {
             let above = kept[..table.all.start].trim_end();
             let line = above.rfind('\n').map_or(0, |at| at + 1);
             let is_its = trim(&above[line..]).eq_ignore_ascii_case(&format!("## {name}"));
@@ -189,11 +200,7 @@ pub fn with_timeline_of(old: &str, new: &str) -> Result<Option<String>> {
     let file = format!("{}{nl}{nl}{kept}", new.trim_end());
     let now = days(&halves(&file[body(&file)..]).1);
     if body(&file) != body(new) || mark(&file) != mark(new) || had.iter().any(|e| !now.contains(e)) {
-        return refuse(
-            "timeline_rows_would_be_removed",
-            "The new text has no timeline, and there is no place below it for the dated entries that the page has. Nothing was saved, because the page would lose them.",
-            "Send the page with its timeline as get_page gave it. A heading \"## Timeline\" with nothing below it takes the entries away.",
-        );
+        return no_place();
     }
     Ok(Some(file))
 }
@@ -353,6 +360,17 @@ mod tests {
         let old = format!("x\n\n## Facts\n\n{f}\n\n{named}");
         let (all, _) = kept(&old, &with(&old, "y\n"));
         assert_eq!(all, format!("y\n\n## Facts\n\n{f}\n\n{named}"));
+    }
+
+    #[test]
+    fn a_broken_table_below_the_timeline_does_not_come_back_beside_the_mended_one() {
+        let f = facts(ROW);
+        let broken = f.replace("\n<!--- gbrain:facts:end -->", "");
+        assert_ne!(broken, f);
+        let old = format!("x\n\n<!-- timeline -->\n\n{DAYS}\n## Facts\n\n{broken}\n");
+        let new = format!("y\n\n## Facts\n\n{f}\n");
+        assert_eq!(with_timeline_of(&old, &new).unwrap_err().code, "timeline_rows_would_be_removed");
+        assert_eq!(with_timeline_of(&old, &format!("{new}\n## Timeline\n\n{DAYS}")).unwrap(), None);
     }
 
     #[test]

@@ -297,3 +297,25 @@ fn a_page_keeps_its_dated_entries_whoever_saves_it_without_them() {
         }
     }
 }
+
+#[test]
+fn a_page_that_another_one_closes_opens_with_nothing_that_was_left_out() {
+    let days = "<!-- timeline -->\n\n- **2026-02-01** | desk — Owes 40,000\n";
+    let from = |fields: &str, rest: &str| format!("---\ntitle: Sum\n{fields}---\nThe sum.\n{rest}");
+    let table = "\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source |\n|--|--|--|--|--|--|--|--|--|\n| 1 | Owes 50,000 | fact | 1.0 | world | medium | | | desk |\n<!--- gbrain:facts:end -->\n\n";
+    for (n, rest) in [days, table].into_iter().enumerate() {
+        for (m, (had, open)) in [("derived_from: notes/secret\n", ""), ("derived_from: notes/secret\n", "visibility: world\n"), ("type: atom\n", "type: atom\nvisibility: world\n")].into_iter().enumerate() {
+            let b = Test::new(&format!("closed-{n}{m}"));
+            b.write("team", "notes/secret", "---\nvisibility: private\n---\n# Secret\n");
+            b.write("team", "notes/sum", &from(had, rest));
+            let save = |text: &str, r: &str| json!({ "slug": "notes/sum", "source_id": "team", "content": text, "force": true, "request_id": r });
+            assert_eq!(b.ok(&local(), "get_page", json!({ "slug": "notes/sum", "source_id": "team" }))["visibility"], "private");
+            assert_eq!(b.code(&local(), "put_page", save(&from(open, ""), "r1")), "visibility_not_applied", "{n}{m}");
+            // It stays closed, so it keeps them.
+            b.ok(&local(), "put_page", save(&from(had, "More.\n"), "r2"));
+            assert!(b.text("team", "notes/sum").unwrap().contains("0,000"));
+            b.ok(&local(), "put_page", save(&from(open, if n == 0 { "## Timeline\n" } else { "<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source |\n|--|--|--|--|--|--|--|--|--|\n<!--- gbrain:facts:end -->\n" }), "r3"));
+            assert!(!b.text("team", "notes/sum").unwrap().contains("0,000"));
+        }
+    }
+}
