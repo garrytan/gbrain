@@ -923,7 +923,8 @@ fn the_last_backup_with_a_repository_stays_until_a_later_one_has_it() {
     // Found damaged, it's kept beside the new one for that backup alone. One that was there already has something else, and another's folder is nobody's.
     let aside = |n: u32| d.join("kept").join(format!("damaged-{last}_{n}"));
     run("cp", d, &["-r", "kept/git", aside(1).to_str().unwrap()]);
-    std::fs::create_dir(d.join("kept/damaged-0.old")).unwrap();
+    let others = ["damaged-0.old".to_owned(), format!("damaged-{last}_1.saved")].map(|n| d.join("kept").join(n));
+    others.iter().for_each(|at| std::fs::create_dir(at).unwrap());
     damage(&d.join("kept/git"));
     for _ in 0..9 {
         let made = backup();
@@ -934,7 +935,7 @@ fn the_last_backup_with_a_repository_stays_until_a_later_one_has_it() {
     std::fs::rename(d.join("unplugged"), d.join("shop")).unwrap();
     backup();
     assert!(names().len() == 7 && !names().contains(&last), "{:?}", names());
-    assert!(!aside(1).exists() && !aside(2).exists() && d.join("kept/damaged-0.old").exists());
+    assert!(!aside(1).exists() && !aside(2).exists() && others.iter().all(|at| at.exists()));
 
     // Its newest commit can't be read any more, so nothing says what it had.
     let last = names()[0].clone();
@@ -1077,7 +1078,7 @@ fn files_beside_the_store_go_on_from_the_living_brain() {
     }
     said(d, &["restore", "other", "--from", "kept", "--replace"]);
     assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(d.join("other/chats.json")).unwrap()).unwrap()["source"], Value::Null);
-    assert!(d.join("other/chats.redacted/three.json").exists());
+    assert!(!d.join("other/chats.redacted/three.json").exists());
 }
 
 /// A restore in the place of a brain that lives: everything of the backup is there again, but for what was forgotten since, and nothing is lost.

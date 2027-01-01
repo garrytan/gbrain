@@ -25,14 +25,14 @@ const GOOGLE: &str = "google";
 /// `there`: the folder of the brain that is there, and `old` that brain if it can be read. `is_same`: the backup is of this brain, as far as that can be told.
 /// `at`: the new one's folder, with everything that the backup has.
 pub fn go_on(there: &Path, old: Option<&Brain>, is_same: bool, at: &Path) -> Result<()> {
+    // Another brain has other readers, also of sources with the same names.
+    if !is_same {
+        return Ok(());
+    }
     for name in json_files(&there.join(RECORDS))? {
         if let Some(text) = read(&there.join(RECORDS).join(&name))? {
             write(&at.join(RECORDS), &name, &text)?;
         }
-    }
-    // Another brain's sources can have the same names and other readers.
-    if !is_same {
-        return Ok(());
     }
     // How far each has read stays as in the backup, so what is missing since is read again.
     choose(there, at, CHATS, &["off", "source", "timezone"])?;

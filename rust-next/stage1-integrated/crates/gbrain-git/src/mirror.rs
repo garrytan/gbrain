@@ -90,6 +90,12 @@ impl Branch {
     }
 }
 
+/// Whether the branch has a newest commit that can't be read.
+pub fn has_lost_its_tip(root: &Path, branch: &str) -> Result<bool> {
+    let name = format!("refs/heads/{branch}");
+    let is = |what: &str| Ok::<_, Error>(run(git(root).args(["rev-parse", "--verify", "--quiet", what]), b"")?.0);
+    Ok(is(&name)? && !is(&format!("{name}^{{commit}}"))?)
+}
 /// Whether the repository of this folder has the commit.
 pub fn has(root: &Path, commit: &str) -> bool {
     run(git(root).args(["cat-file", "-e", &format!("{commit}^{{commit}}")]), b"").is_ok_and(|r| r.0)
@@ -147,7 +153,7 @@ impl Mirror {
         let mut said = None;
         for format in ["sha1", "sha256"] {
             let at = self.folder(format);
-            if !at.exists() {
+            if !at.join("HEAD").exists() {
                 continue;
             }
             let Some(why) = damage(&at)? else { continue };
