@@ -585,6 +585,14 @@ describe('when something is in the way', () => {
       expect(of(await sync())).toEqual([['archived', null]]);
       expect(await key()).toBeNull();
     });
+    test('a key that came from 1Password, was picked and then set here is the owner\'s own once it is no longer sent', async () => {
+      const item = fake.add('OpenAI', 'gbrain/openai', K1); await sync(); passes(HOUR); await pick(ID);
+      await set(K2); await lost(sync); expect(of(await sync())).toEqual([['unchanged', null]]);
+      await op.pick(deps, [ID], false); passes(HOUR); fake.edit(item, { value: K3 });
+      expect(of(await sync())).toEqual([['conflict', 'set_by_hand']]);
+      passes(HOUR); fake.drop(item); await sync();
+      expect(await key()).toBe(K2);
+    });
     test('removed here, and then 1Password is named: it comes back', async () => {
       await set(K1); await pick(ID); await lost(sync); await vault.delete(ID);
       expect(of(await sync({ keep: { id: ID, from: '1password' } }))).toEqual([['new', null]]);

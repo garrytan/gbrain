@@ -57,7 +57,7 @@ To check it: `gbrain creds 1password status` names the file, and `gbrain creds 1
 
 GBrain reads the file each time. To change the token, change the file. If the file is missing or wrong after a new deploy, `status` and `gbrain doctor` say so, every key stays in use as it was, and the sync goes on within an hour of the file being back. GBrain doesn't go back to an older token.
 
-Copies and backups of `credentials.json` from before the move still have the old token, and a disk can keep what was deleted. If that matters, make a new service account for the same vault, put its token in the file, and delete the old account in 1Password. If you go back to a GBrain older than 0.60.899.0, leave the token in the file. That one says 1Password isn't connected and syncs nothing; every key stays, and the sync goes on once you update again.
+Copies and backups of `credentials.json` from before the move still have the old token, and a disk can keep what was deleted. If that matters, make a new service account for the same vault, put its token in the file, and delete the old account in 1Password. If you go back to a GBrain older than 0.60.898.0, leave the token in the file. That one says 1Password isn't connected and syncs nothing; every key stays, and the sync goes on once you update again.
 
 To save the token in GBrain again: `gbrain creds 1password connect --stdin`.
 
@@ -134,7 +134,7 @@ These never go to 1Password: website logins, sign-ins such as Google's, keys tha
 
 To stop it: `gbrain creds 1password send --stop openai:default`. The key stays on both sides. If the key that is there now was set in GBrain, it is your own again: whatever happens to its item, GBrain keeps the key. The status then says that it leaves the item alone, until you take the tag off. One that came from 1Password goes on following its item. Disconnecting does the same for every picked key.
 
-A GBrain older than 0.60.899.0 that syncs with a token saved in it forgets what you picked. After you update again, run `gbrain creds 1password send` and pick the keys once more.
+A GBrain older than 0.60.898.0 that syncs with a token saved in it forgets what you picked. After you update again, run `gbrain creds 1password send` and pick the keys once more.
 
 ## See how it stands
 
