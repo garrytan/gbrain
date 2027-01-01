@@ -201,9 +201,10 @@ function replaceFile(filePath: string, content: string | Uint8Array, opts?: Atom
  * Replace the text of a file that exists, all of it or nothing: a full disk or a kill leaves the old text (#13521). For the
  * caller it is a write in place: a symlink stays and the file it names changes, the owner and mode stay, and a file this
  * process may not write is refused. Where a new file can't take its place (another hard link, a folder this process may not
- * write in, an owner or mode it may not set), it is written in place.
+ * write in, an owner or mode it may not set), it is written in place. A file that isn't there is created.
  */
 export function rewriteFileSync(path: string, content: string | Uint8Array): void {
+  if (!existsSync(path)) return writeFileSync(path, content);
   const file = realpathSync(path);
   closeSync(openSync(file, constants.O_WRONLY));
   assertNotLossyRewrite(file, content);

@@ -275,7 +275,7 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
     const lock = acquireCommitLock(checkoutRoot(root));
     const prior = process.env[COMMIT_LOCK_ENV];
     process.env[COMMIT_LOCK_ENV] = lock.lockPath;
-    const before = new Map<string, string | null>();
+    const before = new Map<string, Uint8Array | null>(); // the bytes as they were, to put back
     try {
       if (recheck) files = await recheck();
       if (!files.length) return null;
@@ -296,7 +296,7 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
       try {
         for (const f of files) {
           const abs = join(root, f.path);
-          before.set(abs, existsSync(abs) ? readFileSync(abs, 'utf8') : null);
+          before.set(abs, existsSync(abs) ? readFileSync(abs) : null);
           if (f.text === null) { rmSync(abs, { force: true }); continue; }
           if (before.get(abs) !== null && !f.create) { rewriteFileSync(abs, f.text); continue; }
           try { writeFileSync(abs, f.text, { flag: 'wx' }); } catch (e) {
@@ -314,8 +314,8 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
           || e.code === 'publish_secret_found' || e.code === 'publish_scan_unreadable' || e.code === 'git_hook_refused' || e.code === 'upstream_rewritten')) {
           return { outcome: 'committed_not_pushed', commit: null, paths: files.map(f => f.path), note: `Committed locally; nothing was pushed. ${e.code}: ${e.message}` };
         }
-        if (!landed) for (const [abs, text] of before) {
-          try { if (text === null) rmSync(abs, { force: true }); else if (existsSync(abs)) rewriteFileSync(abs, text); else writeFileSync(abs, text); } catch { /* silent-read-ok: the others are still taken back, and the first failure is the one to report */ }
+        if (!landed) for (const [abs, was] of before) {
+          try { if (was === null) rmSync(abs, { force: true }); else rewriteFileSync(abs, was); } catch { /* silent-read-ok: the others are still taken back, and the first failure is the one to report */ }
         }
         throw e;
       }

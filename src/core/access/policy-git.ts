@@ -17,7 +17,7 @@
  * baseline, so a narrowing a later plain commit removed is applied again with its removal held.
  */
 import { spawnSync } from '../spawn.ts';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { rewriteFileSync } from '../atomic-write.ts';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -243,7 +243,7 @@ export async function commitPolicyFile(root: string, relPath: string, edit: (cur
       const current = existsSync(file) ? readFileSync(file, 'utf8') : null;
       mkdirSync(join(root, POLICY_DIR), { recursive: true });
       const next = edit(current);
-      if (current === null) writeFileSync(file, next); else rewriteFileSync(file, next);
+      rewriteFileSync(file, next);
       try {
         const r = commitAndPush({ repo: root, cwd: root, paths: [file], message });
         return { outcome: r.outcome, commit: r.committed ?? r.sha, path: relPath,
