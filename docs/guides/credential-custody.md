@@ -16,7 +16,7 @@ gbrain custody backup --out ~/gbrain-credentials.age
 ```
 
 It needs no account, no server and no brain. Nothing leaves your machine unless you set up storage or copy a file yourself.
-**Confirming the recovery key also encrypts [the keys and sign-ins saved with `gbrain creds`](credential-vault.md#encryption).**
+**Confirming the recovery key also encrypts [the keys and sign-ins GBrain has saved](credential-vault.md#encryption), those of Slack, ChatGPT, Claude, Fireflies and iMessage included.**
 Their file stays separate; its key is stored here under the name `saved-keys`. The store is also separate from the
 [secret store](secret-store.md), which holds text that gbrain redacted from pages.
 

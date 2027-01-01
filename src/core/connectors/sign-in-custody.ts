@@ -20,7 +20,7 @@ const NAMES: Record<CredentialProviderName, string> = { chatgpt: 'ChatGPT', clau
 export function readableNote({ provider, files, why }: ReadableSignIn): string {
   const name = NAMES[provider], where = files.join(', ');
   switch (why) {
-    case 'waiting': return `A readable copy of the ${name} sign-in is still on this computer. GBrain removes it as soon as the encrypted one has worked once, which the next sync or test tries. If it no longer works, sign in again.`;
+    case 'waiting': return `A readable copy of the ${name} sign-in is still on this computer. GBrain removes it as soon as the encrypted one has worked once, which the next sync or test tries. If it no longer works, sign in again, or remove it with gbrain creds remove ${provider}:default.`;
     case 'not_taken_over': return `The ${name} sign-in is not encrypted yet. Run gbrain creds encrypt. It encrypts it, or says what is missing.`;
     case 'other_key': return `The ${name} sign-in in ${where} is not encrypted, because another key is saved as ${provider}:default. To keep the one in use, run gbrain creds remove ${provider}:default. To use the other one, delete that file.`;
     case 'older': return `An older readable copy of the ${name} sign-in is in ${where}. GBrain uses the newer, encrypted one. Delete that file if you don't need it.`;

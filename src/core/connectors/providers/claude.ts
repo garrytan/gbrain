@@ -317,7 +317,7 @@ export const claudeProvider: ChatHistoryProvider = {
       '  2. Open DevTools → Application → Cookies → claude.ai; copy the `sessionKey` value.',
       '  3. Run: gbrain connectors auth claude --cookie -   (paste `sessionKey=<value>`, then Ctrl-D)',
       '',
-      'Your cookie is stored only on this machine at ~/.gbrain/connectors/claude.json (0600)',
+      'Your cookie is stored only on this machine, in ~/.gbrain, and encrypted once encryption is set up',
       'and is sent only to claude.ai. If a sync is blocked, use the official export',
       '(Settings → Privacy → Export data) and `gbrain transcripts ingest conversations.json`.',
     ].join('\n');

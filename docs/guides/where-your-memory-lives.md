@@ -47,7 +47,7 @@ them does no harm, because gbrain writes new ones.
 
 **A third place needs a copy of its own: `~/.gbrain` on the machine that runs
 gbrain.** It holds `config.json` with provider keys and local settings, the
-logins of connected accounts (`connectors/`) and the keys of the
+logins of connected accounts (`connectors/`, or encrypted in `credentials.json`) and the keys of the
 [secret store](secret-store.md) (`secret-store/keys/`). Git has none of these,
 a `pg_dump` has none, and `gbrain backup create` leaves credentials and key
 files out on purpose. Keep the keys somewhere safe, for example with

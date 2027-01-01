@@ -93,14 +93,25 @@ The points above also hold for these two keys, with these differences:
 
 **Say to your agent:** *"Are my saved keys encrypted, and what do I have to do for it?"* (runs `gbrain custody doctor` and `gbrain custody status`)
 
-Out of the box `credentials.json` is a readable file that only your account can open. **To encrypt it, set up [encrypted credentials](credential-custody.md#set-up) once and confirm the recovery key,** at a terminal or [on the dashboard](../mcp/ADMIN.md#set-up-encryption-on-the-dashboard). At that moment GBrain encrypts the saved keys too, and keeps them encrypted from then on. A running server keeps working. If you confirmed a recovery key before GBrain could do this, the next save encrypts them, or run `gbrain creds encrypt` now. Then [make a new backup](credential-custody.md#back-up) of the encrypted store, because older ones lack the key of this file. With storage set up, GBrain does that itself, and tries again with the next save if it fails. `gbrain custody doctor` names the key while no backup has it.
+Out of the box `credentials.json` is a readable file that only your account can open. **To encrypt it, set up [encrypted credentials](credential-custody.md#set-up) once and confirm the recovery key,** at a terminal or [on the dashboard](../mcp/ADMIN.md#set-up-encryption-on-the-dashboard). At that moment GBrain encrypts the saved keys too, and keeps them encrypted from then on. The sign-ins of Slack, ChatGPT, Claude, Fireflies and iMessage [move in with them](#connector-sign-ins). A running server keeps working. If you confirmed a recovery key before GBrain could do this, the next save encrypts them, or run `gbrain creds encrypt` now. Then [make a new backup](credential-custody.md#back-up) of the encrypted store, because older ones lack the key of this file. With storage set up, GBrain does that itself, and tries again with the next save if it fails. `gbrain custody doctor` names the key while no backup has it.
 
 - **Nothing to type afterwards.** GBrain opens the file with this computer's machine key, which is outside `~/.gbrain`. So a copy of the `.gbrain` folder no longer gives anyone your keys.
 - **It doesn't protect against a program that runs as you,** because that can read the machine key too. Older copies of the file stay readable.
 - **GBrain never encrypts before a recovery key is confirmed.** Without one, a lost machine key would lose every saved key. On Windows itself `gbrain custody` doesn't work yet, so the file stays readable there; it works in WSL.
 - **`used-provider-keys.json` stays readable.** It holds provider names and dates, no key.
 
-**Before you go back to an older GBrain,** run `gbrain creds decrypt`. An older version refuses the encrypted file and changes nothing in it. `decrypt` writes the file back as it was, and it stays readable until you run `gbrain creds encrypt`. It refuses where Git would commit the readable file.
+**Before you go back to an older GBrain,** run `gbrain creds decrypt`. An older version refuses the encrypted file and changes nothing in it. `decrypt` writes the file back as it was, and the sign-ins of Slack, ChatGPT, Claude, Fireflies and iMessage into the files an older version reads, so you don't have to sign in again. All of them stay readable until you run `gbrain creds encrypt`. It refuses where Git would commit the readable file.
+
+<a id="connector-sign-ins"></a>
+### Sign-ins of Slack, ChatGPT, Claude, Fireflies and iMessage
+
+Without encryption, each is a readable file in `~/.gbrain/connectors/`. Once encryption is on, GBrain saves them in the encrypted file, as `slack:default` for example. It moves the ones you already had by itself: when you turn encryption on, after an update and when the server starts. You don't sign in again.
+
+- **The readable file goes only after the encrypted sign-in has worked.** GBrain writes it encrypted, reads it back and compares it, and then tries it with the service. Until that has worked, both exist and GBrain uses the same sign-in from either. For iMessage the next sync is the try.
+- **What is still readable is named** by `gbrain custody doctor` and on the dashboard, with the reason. GBrain never deletes a file it can't read as a sign-in, a copy you made yourself, or one that differs from the saved sign-in.
+- **If you went back to an older GBrain without `gbrain creds decrypt`,** it shows these services as not connected. Nothing is lost: they are there again with the newer version, or run `decrypt` with the newer one first.
+
+**Not covered: what another program keeps for itself.** GBrain can't encrypt the sign-in of a program it reads from, such as the Signal app, the browser or the AWS command line, because that program has to read it. Keys in `config.json` and in environment variables stay readable too.
 
 **When the machine key is lost,** saved keys can't be read and nothing is written over them. Run `gbrain custody machine-key new` with your recovery key, and they work again. In a container, keep the machine key's folder on a volume, or the next update loses it.
 

@@ -58,7 +58,8 @@ route Perplexity users to the conversation-archive manual-conversion path.
 ## Setup (per provider)
 
 The primary lane is a browser session cookie. It stays on this machine
-(`~/.gbrain/connectors/<provider>.json`, mode 0600) and is sent only to the
+(`~/.gbrain/connectors/<provider>.json`, mode 0600, or encrypted once
+`gbrain custody` is set up) and is sent only to the
 provider's own host.
 
 ```bash
@@ -137,9 +138,9 @@ start-script for you and runs the tick that dispatches the sync (credential-gate
 
 ## Credential Care
 
-- Credentials live at `~/.gbrain/connectors/<provider>.json` (0600), never in the
-  DB, `sources.config`, or any MCP payload. `GBRAIN_CONNECTOR_<PROVIDER>_COOKIE`
-  overrides the file (incident escape hatch).
+- Credentials live at `~/.gbrain/connectors/<provider>.json` (0600), or encrypted in
+  `~/.gbrain/credentials.json` once encryption is on, and never in the DB, `sources.config`, or any MCP payload. `GBRAIN_CONNECTOR_<PROVIDER>_COOKIE`
+  overrides both (incident escape hatch).
 - `gbrain connectors status` shows provenance + expiry (never the value).
 - `gbrain connectors logout <provider>` deletes a credential.
 - Cookies expire (days to weeks). When one dies, sync stamps `auth_error_at`,
@@ -173,8 +174,8 @@ This skill guarantees:
   `type: conversation`, via the native `runTranscriptsIngest` pipeline (same
   redaction, slugging, part-splitting, and 4-layer idempotency as the export-file
   lane) — never a hand-rolled importer.
-- Credentials are stored file-plane at `~/.gbrain/connectors/<provider>.json`
-  (0600, dir 0700), never in the DB / config planes / `sources.config` / any op
+- Credentials are stored at `~/.gbrain/connectors/<provider>.json` (0600, dir 0700)
+  or in the encrypted credential vault, never in the DB / config planes / `sources.config` / any op
   payload; `connectors status` shows provenance and expiry only.
 - Sync is incremental: a durable config-scalar watermark plus a trailing-window
   re-list; the watermark advances ONLY on a fully clean run (no fetch errors, no

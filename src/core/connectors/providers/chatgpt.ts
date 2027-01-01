@@ -259,7 +259,7 @@ export const chatgptProvider: ChatHistoryProvider = {
       '  3. Copy the full `Cookie:` request header value.',
       '  4. Run: gbrain connectors auth chatgpt --cookie -   (paste, then Ctrl-D)',
       '',
-      'Your cookie is stored only on this machine at ~/.gbrain/connectors/chatgpt.json (0600)',
+      'Your cookie is stored only on this machine, in ~/.gbrain, and encrypted once encryption is set up',
       'and is sent only to chatgpt.com. If a sync is blocked by a Cloudflare challenge,',
       'use the official export instead (Settings → Data controls → Export) and',
       '`gbrain transcripts ingest conversations.json`.',

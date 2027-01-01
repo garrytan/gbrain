@@ -14,7 +14,8 @@
  * its output. Adding a provider is one leaf file.
  *
  * Trust: credentials are session cookies / bearer tokens — password-equivalent.
- * They live file-plane at `~/.gbrain/connectors/<provider>.json` @0600, never in
+ * They live at `~/.gbrain/connectors/<provider>.json` @0600, or in the encrypted
+ * vault once encryption is on, never in
  * the DB, `sources.config`, the config planes, or any op payload. See
  * `credentials.ts`.
  */

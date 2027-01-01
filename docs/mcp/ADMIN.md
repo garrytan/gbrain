@@ -597,6 +597,8 @@ Until you set up [encryption](../guides/credential-vault.md#encryption), what yo
 
 Nothing is set up before step 3, so you can stop and start again with a new key. GBrain keeps the recovery key nowhere: not in a file, a log, the page's address or the browser's storage. **In a container, open "Where this computer keeps its own key" in step 3** and name a file on a volume, outside `.gbrain`. If that key is lost, only the recovery key opens your credentials, with `gbrain custody machine-key new`.
 
+The sign-ins you already had for Slack, ChatGPT, Claude, Fireflies and iMessage are encrypted at the same moment. The page names each one that is still readable somewhere and says why; **Try again now** tries those again. It can't encrypt [what another program keeps for itself](../guides/credential-vault.md#connector-sign-ins).
+
 If the set-up was started with `gbrain custody init`, the page asks only for that recovery key, and names the copy that is still on the computer. The key is shown only on a private address. On a public one you can paste a recovery key you already have.
 
 ### Private key files

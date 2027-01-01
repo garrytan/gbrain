@@ -172,7 +172,7 @@ export const CODES = {
     docs: 'docs/guides/apple-setup.md#apple_helper_not_running',
     suggestion: 'Start GBrain Helper on this Mac and check gbrain config get apple.helper.port names its port, then run gbrain sync --source <id>.' },
   apple_helper_unauthorized: { class: 'caller', actor: 'user', summary: "GBrain Helper refused the token gbrain sent, or gbrain has no helper token, so nothing was imported.",
-    why: 'The helper answers only a request that carries one of its own tokens with the read:imessage scope; the token is read from the source\'s --token-env variable when it names one, else GBRAIN_CONNECTOR_IMESSAGE_TOKEN, else the 0600 file ~/.gbrain/connectors/imessage.json.',
+    why: 'The helper answers only a request that carries one of its own tokens with the read:imessage scope; the token is read from the source\'s --token-env variable when it names one, else GBRAIN_CONNECTOR_IMESSAGE_TOKEN, else the token saved in ~/.gbrain/connectors/imessage.json or encrypted in the credential vault.',
     docs: 'docs/guides/apple-setup.md#apple_helper_unauthorized',
     suggestion: "Save the helper's current token where GBrain reads it, then run gbrain sync --source <id>." },
   apple_schema_mismatch: { class: 'caller', summary: "GBrain Helper does not recognise the layout of the Messages database (macOS may have changed it), so nothing was imported.",

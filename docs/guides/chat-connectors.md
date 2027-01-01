@@ -75,7 +75,7 @@ lane (`gbrain transcripts ingest <export-file>`). Verify with
 ## How it works
 
 ```
-  cookie/token (~/.gbrain/connectors/<p>.json, 0600)
+  cookie/token (~/.gbrain, encrypted once you set that up)
         │
         ▼
   ConnectorClient ── list (metadata, newest-first, stop at watermark−7d)
@@ -246,8 +246,9 @@ Env override for a credential (incident escape hatch):
 ## Security & posture
 
 - Credentials are session cookies / tokens — password-equivalent. They live
-  file-plane at `~/.gbrain/connectors/<provider>.json` (0600, dir 0700), never in
-  the DB, `sources.config`, the config planes, or any op payload. The only
+  at `~/.gbrain/connectors/<provider>.json` (0600, dir 0700), or
+  [encrypted](credential-vault.md#connector-sign-ins) in
+  `~/.gbrain/credentials.json` once encryption is on, and never in the DB, `sources.config`, the config planes, or any op payload. The only
   network egress is to the provider's own host.
 - Transcripts are redacted (secret patterns) before any page is written, exactly
   as the export-file lane does; the spool is 0600 and pruned after ingest.

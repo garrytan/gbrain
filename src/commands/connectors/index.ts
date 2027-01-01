@@ -41,7 +41,7 @@ function printHelp(): void {
       '  logout <provider>     Delete a stored credential.',
       '  providers             List available connector providers.',
       '',
-      'Runs on the host machine only; credentials live at ~/.gbrain/connectors/*.json (0600).',
+      'Runs on the host machine only; credentials live in ~/.gbrain, encrypted once `gbrain custody` is set up.',
       'Distinct from `gbrain connect` (which onboards THIS agent to a remote brain).',
     ].join('\n'),
   );

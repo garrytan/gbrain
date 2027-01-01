@@ -227,7 +227,7 @@ Or connect the account and skip the manual export entirely. `gbrain connectors`
 syncs your ChatGPT and Claude conversation history live, using your own browser
 session cookie — incrementally (a durable per-provider watermark, plus a
 trailing-window gap-heal), through the same redaction + idempotency pipeline, and
-optionally on a schedule. Credentials stay on your machine (`~/.gbrain/connectors/*.json`,
+optionally on a schedule. Credentials stay on your machine (`~/.gbrain/connectors/*.json`, or encrypted once you set that up,
 0600) and are sent only to the provider's own host:
 
 ```bash

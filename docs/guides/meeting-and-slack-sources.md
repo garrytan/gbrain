@@ -25,7 +25,8 @@ printf '%s' "$KEY" | gbrain connectors auth fireflies --token -
 
 The key is checked against the provider before it is saved, and saved only
 on this machine at `~/.gbrain/connectors/fireflies.json` (mode 0600, the
-directory 0700). It is never written to `sources.config`, the database, a
+directory 0700), or [encrypted](credential-vault.md#connector-sign-ins)
+once encryption is on. It is never written to `sources.config`, the database, a
 log or an error message. A key passed as an argument (`--token <key>`) is
 refused, because the command line lands in shell history and the process
 list. A failed check saves nothing unless you add `--force`.
@@ -169,7 +170,8 @@ printf '%s' "$SLACK_TOKEN" | gbrain connectors auth slack --token -
 ```
 
 It is checked with `auth.test` before it is saved to
-`~/.gbrain/connectors/slack.json` (0600). `--token-env <NAME>` on the
+`~/.gbrain/connectors/slack.json` (0600), or [encrypted](credential-vault.md#connector-sign-ins)
+once encryption is on. `--token-env <NAME>` on the
 source, then `GBRAIN_CONNECTOR_SLACK_TOKEN`, override the saved token, as for
 meetings.
 
