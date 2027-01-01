@@ -38,6 +38,27 @@ You do this once. You need a 1Password account that may create service accounts 
 
 From then on GBrain looks every hour by itself, as long as `gbrain serve` or `gbrain autopilot` runs. To get a change at once, run `sync` again.
 
+## Keep the token in a file of your host
+
+Many hosts can put a secret into a file that only your program reads, such as `/etc/secrets/onepassword-token`. GBrain can take the token from there, so that none is saved with the keys.
+
+1. Make the secret file at your host. Put only the token in it. In a folder of your own, run `chmod 600` on it; on a disk that the host mounts read-only, its permissions don't matter.
+2. On that computer, run this with the whole path:
+
+   ```bash
+   gbrain creds 1password connect --token-file /etc/secrets/onepassword-token
+   ```
+
+It works the same for a new connection and for one that is already there. GBrain first reads the file, opens the vault with its token and lists the items once. A token for another vault, or one that doesn't work, changes nothing. Only then is the saved token removed from `credentials.json`; every key, and the hourly sync, goes on as before.
+
+To check it: `gbrain creds 1password status` names the file, and `gbrain creds 1password test` opens the vault with its token.
+
+GBrain reads the file each time. To change the token, change the file. If the file is missing or wrong after a new deploy, `status` and `gbrain doctor` say so, every key stays in use as it was, and the sync goes on within an hour of the file being back. GBrain doesn't go back to an older token.
+
+Copies and backups of `credentials.json` from before the move still have the old token, and a disk can keep what was deleted. If that matters, make a new service account for the same vault, put its token in the file, and delete the old account in 1Password. A GBrain older than 0.60.899.0 doesn't know about the file and says that 1Password isn't connected; the keys stay.
+
+To save the token in GBrain again: `gbrain creds 1password connect --stdin`.
+
 ## Give GBrain a key
 
 1. In 1Password, make an item of the type **API Credential** and put the key in the field **credential**. A **Password** item works too.
@@ -136,7 +157,7 @@ gbrain creds 1password disconnect
 
 GBrain forgets the token and stops looking. Every key stays, in GBrain and in 1Password. To end the token itself, delete the service account in 1Password.
 
-To change the vault, disconnect and connect again. To change only the token, connect again with the new one.
+To change the vault, disconnect and connect again. To change only the token, connect again with the new one, or change [its file](#keep-the-token-in-a-file-of-your-host).
 
 After a disconnect, connecting starts afresh: every tagged item comes in at the next sync, also a key that you had removed in GBrain. `preview` shows which.
 
@@ -163,6 +184,9 @@ Every command takes `--json`. The same calls are on the web dashboard's API for 
 
 <a id="onepassword_token_invalid"></a>
 **`onepassword_token_invalid`.** 1Password refuses the token: it wasn't copied whole, or the service account was deleted or its token replaced. Connect again with a new token for the same vault. Every key stays meanwhile.
+
+<a id="onepassword_token_file"></a>
+**`onepassword_token_file`.** The token should come from [a file of your host](#keep-the-token-in-a-file-of-your-host), and that file is missing, holds something else, or other users may open it. The message names the file and what is wrong. Put it back at the same path, and the sync goes on by itself. Or save the token in GBrain: `gbrain creds 1password connect --stdin`. Every key stays meanwhile.
 
 <a id="onepassword_rate_limited"></a>
 **`onepassword_rate_limited`.** 1Password had too many requests from your account, perhaps from other programs. GBrain tries again by itself.

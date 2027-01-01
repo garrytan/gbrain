@@ -11,6 +11,8 @@ export class FakeOnePassword {
   /** Items 1Password lists but doesn't hand over. */
   withheld = new Set<string>();
   calls: string[] = [];
+  /** Other tokens that work, each with the vaults it opens. */
+  tokens: Record<string, string[]> = {};
   /** Thrown by writes only, as the library does. */
   writeFails: unknown = null;
   archived: FakeItem[] = [];
@@ -20,10 +22,11 @@ export class FakeOnePassword {
   connect = async (token: string): Promise<OnePasswordClient> => {
     this.calls.push('sign in');
     if (this.fails) throw this.fails;
-    if (token !== TOKEN) throw new Error(`invalid service account token, please make sure you provide a valid service account token: ${token}`);
+    const opens = this.tokens[token] ?? (token === TOKEN ? this.vaults.map(v => v.id) : undefined);
+    if (!opens) throw new Error(`invalid service account token, please make sure you provide a valid service account token: ${token}`);
     const guard = (name: string) => { this.calls.push(name); if (this.fails) throw this.fails; };
     return {
-      vaults: async () => { guard('vaults'); return this.vaults.map(({ id, name, items = [] }) => ({ id, name, items: items.length })); },
+      vaults: async () => { guard('vaults'); return this.vaults.filter(v => opens.includes(v.id)).map(({ id, name, items = [] }) => ({ id, name, items: items.length })); },
       items: async vaultId => { guard('items'); return this.vaults.find(v => v.id === vaultId)!.items!.map(({ fields: _, ...item }) => structuredClone(item)); },
       fields: async (vaultId, ids) => {
         guard(`fields ${[...ids].sort().join(',')}`);

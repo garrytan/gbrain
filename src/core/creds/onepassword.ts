@@ -17,13 +17,16 @@
  * Everything returned, written to the state file or thrown has names only, never a value or the token.
  */
 import { existsSync, rmSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { ALL_SAVED_KEY_PROVIDERS, isProviderKeyId } from '../ai/saved-provider-keys.ts';
+import { MAX_KEY_FILE_BYTES, readPrivateKeyFile, type KeyFileProblem } from '../custody/key-file.ts';
 import { CredentialError, isCredentialError } from './errors.ts';
 import { checkKey, type KeyCheck } from './key-check.ts';
 import { connectOnePassword, onePasswordFailure, onePasswordWriteFailure, WriteRefused, type OnePasswordClient, type OnePasswordConnect, type OnePasswordItem, type Written } from './onepassword-client.ts';
 import { BLANK, readSyncState, statePath, writeState, type SyncError } from './onepassword-state.ts';
 import { OAUTH_MANAGED_PROVIDERS, PROVIDER_SLUG_RE, redactCredentialText, splitCredentialId, validateSecretValue } from './redact.ts';
 import { credentialId, grantGeneration, type CredentialEntry, type FileVaultBackend, type OnePasswordConnection, type OnePasswordGone, type OnePasswordSeen } from './vault.ts';
+import { removeStoppedWrites } from './vault-custody.ts';
 
 /** A name of its own: people have saved 1Password tokens for their scripts as `onepassword`, and those stay ordinary keys. */
 export const ONEPASSWORD_PROVIDER = 'onepassword-sync';
@@ -131,8 +134,12 @@ function tagOf(id: string): string {
 // ── What a sync would do ─────────────────────────────────────────────────────
 
 const isCopyOf = (entry: CredentialEntry | undefined, vaultId: string): boolean => entry?.meta.onepassword?.vault_id === vaultId && !entry.meta.onepassword_removed;
-/** What must not show up in a title: the token and every saved key. */
-const savedSecrets = (entries: Readonly<Record<string, CredentialEntry>>): string[] => Object.values(entries).flatMap(entry => entry.secret.token ? [entry.secret.token] : []);
+/** What must not show up in a title: the token, wherever it is, and every saved key. */
+function savedSecrets(entries: Readonly<Record<string, CredentialEntry>>): string[] {
+  const saved = Object.values(entries).flatMap(entry => entry.secret.token ? [entry.secret.token] : []), file = connectionIn(entries)?.vault.token_file;
+  const own = file === undefined ? null : tokenIn(file);
+  return own && 'token' in own ? [...saved, own.token] : saved;
+}
 
 interface Step { item: OnePasswordItem; id: string | null; do: 'skip' | 'conflict' | 'same' | 'read' | 'ours'; reason?: Reason; written?: string; near?: string }
 interface Plan { steps: Step[]; withdrawn: Array<{ entry: CredentialEntry; title: string | null; because: Exclude<OnePasswordGone, 'replaced'> }> }
@@ -250,10 +257,29 @@ const countsOf = (rows: readonly OnePasswordRow[]): Record<State, number> => Obj
 const iso = (at: number): string => new Date(at).toISOString();
 const errorOf = (error: CredentialError, at: number): SyncError => ({ code: error.code, message: error.problem, what_helps: error.fix, at: iso(at) });
 
-interface Connected { entry: CredentialEntry; token: string; vault: OnePasswordConnection }
+/** The token in a file that the host keeps, or why there is none. It is read each time, so a new one counts from the next call on. */
+function tokenIn(path: string): { token: string } | { problem: string } {
+  let read: Buffer | KeyFileProblem;
+  try { read = readPrivateKeyFile(path); } catch (error) { return { problem: `it can't be read (${String((error as NodeJS.ErrnoException).code ?? 'unknown error')})` }; } // silent-read-ok: the caller says it
+  if (!Buffer.isBuffer(read)) {
+    return { problem: read.problem === 'unsafe_permissions' ? `other users of this computer may open it (mode ${read.mode}; run chmod 600 on it)`
+      : { missing: 'there is no such file', not_regular: `it is a link, not an ordinary file, or larger than ${MAX_KEY_FILE_BYTES} bytes`, other_owner: 'it belongs to another user, or this one may not open it' }[read.problem] };
+  }
+  const token = read.toString('utf8').trim();
+  return /^ops_[A-Za-z0-9_=.+/-]+$/.test(token) ? { token } : { problem: 'it holds no 1Password service account token, which begins with ops_, or something else besides it' };
+}
+function tokenFrom(path: string): string {
+  if (!isAbsolute(path)) throw new CredentialError('creds_input_invalid', ' (--token-file takes the whole path of the file, from / on, and never the token)');
+  const read = tokenIn(path);
+  if ('problem' in read) throw new CredentialError('onepassword_token_file', ` (${path}: ${read.problem})`);
+  return read.token;
+}
+
+interface Connected { entry: CredentialEntry; /** Throws when it should come from a file and can't. */ readonly token: string; vault: OnePasswordConnection }
 function connectionIn(entries: Readonly<Record<string, CredentialEntry>>): Connected | null {
   const entry = entries[CONNECTION_ID];
-  return entry?.secret.token && entry.meta.onepassword_vault ? { entry, token: entry.secret.token, vault: entry.meta.onepassword_vault } : null;
+  const vault = entry?.meta.onepassword_vault, saved = entry?.secret.token, file = vault?.token_file;
+  return entry && vault && (saved || file) ? { entry, vault, get token() { return file === undefined ? saved! : tokenFrom(file); } } : null;
 }
 function requireConnection(entries: Readonly<Record<string, CredentialEntry>>): Connected {
   const found = connectionIn(entries);
@@ -290,10 +316,13 @@ export class VaultChoiceError extends CredentialError {
   constructor(readonly vaults: VaultName[], detail: string) { super('onepassword_vault_choice', detail); }
 }
 
-/** Saves the token once it opens the wanted vault. No key comes in yet; a new token for the same vault keeps everything. */
-export async function connect(deps: OnePasswordDeps, token: string, wanted?: string): Promise<{ vault: VaultName; replaced: boolean }> {
-  const { vault } = deps, now = (deps.now ?? Date.now)();
-  const vaults = (await (await open(deps, token)).vaults()).map(({ id, name }) => ({ id, name: clean(name, [token]) }));
+/**
+ * Saves the token, or the path of the file it is in, once it opens the wanted vault. No key comes in yet; a new token for
+ * the same vault keeps everything. With a file, the list is read with it once before the saved token goes.
+ */
+export async function connect(deps: OnePasswordDeps, given: string | { file: string }, wanted?: string): Promise<{ vault: VaultName; replaced: boolean; /** The token that was saved here is gone from the file with the keys. */ removed_saved_token: boolean; /** It already runs every hour. */ started: boolean }> {
+  const { vault } = deps, now = (deps.now ?? Date.now)(), file = typeof given === 'string' ? null : given.file, token = typeof given === 'string' ? given : tokenFrom(given.file);
+  const client = await open(deps, token), vaults = (await client.vaults()).map(({ id, name }) => ({ id, name: clean(name, [token]) }));
   if (vaults.length === 0) throw new CredentialError('onepassword_vault_missing', ' (this token opens no vault)');
   const before = connectionIn(await vault.all());
   const asked = wanted?.trim();
@@ -301,15 +330,18 @@ export async function connect(deps: OnePasswordDeps, token: string, wanted?: str
   if (!asked && before && named.length === 0) throw new CredentialError('onepassword_vault_other', ` (${clean(before.vault.vault_name, [token])}), and this token doesn't open it`);
   const chosen = named.length === 1 ? named[0]! : named.find(v => v.id === asked);
   if (!chosen) throw new VaultChoiceError(vaults, asked ? named.length > 1 ? ' (several have that name, so use the ID)' : ' (this token opens no vault with that name)' : '');
+  if (file !== null) await client.items(chosen.id);
   return await vault.changeEntries(entries => {
     const current = connectionIn(entries);
     if (current && current.vault.vault_id !== chosen.id) throw new CredentialError('onepassword_vault_other', ` (${clean(current.vault.vault_name, [token])})`);
     if (!current && entries[CONNECTION_ID]) throw new CredentialError('creds_input_invalid', ` (${CONNECTION_ID} is a key you saved by hand, and connecting would replace it; save it under another name and remove this one first)`);
+    const { token_file: _before, ...kept } = current?.vault ?? { items: {} };
     const entry: CredentialEntry = {
-      id: CONNECTION_ID, provider: ONEPASSWORD_PROVIDER, kind: 'bearer', client_ref: 'byo', secret: { token },
-      meta: { account: 'default', connected_at: iso(now), onepassword_vault: { items: {}, ...current?.vault, vault_id: chosen.id, vault_name: chosen.name } },
+      id: CONNECTION_ID, provider: ONEPASSWORD_PROVIDER, kind: 'bearer', client_ref: 'byo', secret: file === null ? { token } : {},
+      meta: { account: 'default', connected_at: iso(now), onepassword_vault: { ...kept, vault_id: chosen.id, vault_name: chosen.name, ...(file === null ? {} : { token_file: file }) } },
     };
-    return { set: [entry], result: { vault: chosen, replaced: current !== null } };
+    if (file !== null) removeStoppedWrites(vault.path); // a killed write can have left the saved token beside the file
+    return { set: [entry], result: { vault: chosen, replaced: current !== null, removed_saved_token: file !== null && !!current?.entry.secret.token, started: !!current?.vault.started_at } };
   }).then(done => {
     const state = readSyncState(vault.path);
     writeState(vault.path, { ...state, can_write: null, failures: 0, error: null, next_at: before?.vault.started_at ? iso(now) : null });
@@ -421,7 +453,7 @@ function applyPlan(entries: Readonly<Record<string, CredentialEntry>>, connected
     const now = set.get(id) ?? (remove.has(id) ? undefined : entries[id]);
     return isCopyOf(now, vault.vault_id) ? [[id, { item_id: now!.meta.onepassword!.item_id }]] : remove.has(id) ? [] : [[id, sent]];
   }));
-  const next: OnePasswordConnection = { vault_id: vault.vault_id, vault_name: clean(vaultName, secrets), started_at: vault.started_at ?? at, items: seen, ...(Object.keys(sends).length > 0 ? { sends } : {}) };
+  const { sends: _picked, ...as } = vault, next: OnePasswordConnection = { ...as, vault_name: clean(vaultName, secrets), started_at: vault.started_at ?? at, items: seen, ...(Object.keys(sends).length > 0 ? { sends } : {}) };
   if (JSON.stringify(next) !== JSON.stringify(vault)) set.set(CONNECTION_ID, { ...connected.entry, meta: { ...connected.entry.meta, onepassword_vault: next } });
   return { set: [...set.values()], remove: [...remove].filter(id => !set.has(id)), result: sorted(rows) };
 }
@@ -459,7 +491,7 @@ function outgoing(entries: Readonly<Record<string, CredentialEntry>>, { vault_id
 export interface KeepChoice { id: string; from: 'gbrain' | '1password' }
 
 /** Brings the picked keys to 1Password, one by one. Each is saved as done before the next, and one that can't go doesn't stop the import, which is done already. */
-async function sendPicked(deps: OnePasswordDeps, client: OnePasswordClient, { token, vault: { vault_id } }: Connected, items: readonly OnePasswordItem[], started: number, choice: KeepChoice | undefined): Promise<{ rows: OnePasswordRow[]; can_write: boolean | null }> {
+async function sendPicked(deps: OnePasswordDeps, client: OnePasswordClient, { token, entry: { secret: { token: saved } }, vault: { vault_id, token_file } }: Connected, items: readonly OnePasswordItem[], started: number, choice: KeepChoice | undefined): Promise<{ rows: OnePasswordRow[]; can_write: boolean | null }> {
   const { vault } = deps, clock = deps.now ?? Date.now, check = deps.check ?? checkKey, rows: OnePasswordRow[] = [];
   const entries = await vault.all(), connection = requireConnection(entries).vault, plan = outgoing(entries, connection, items), secrets = savedSecrets(entries);
   const compare = plan.filter(out => out.do === 'compare').map(out => out.item!.id);
@@ -469,7 +501,7 @@ async function sendPicked(deps: OnePasswordDeps, client: OnePasswordClient, { to
   /** Saves what is known now about one key and its item, or nothing when `change` gives null. A pick that the owner took back meanwhile stays taken back. */
   const save = (id: string, item: Written | null, change: (entry: CredentialEntry | undefined) => { set?: CredentialEntry[]; remove?: string[] } | null): Promise<boolean> => vault.changeEntries(current => {
     const still = requireConnection(current);
-    if (still.token !== token || still.vault.vault_id !== vault_id) throw new CredentialError('vault_generation_changed', ' for 1Password, which was connected again meanwhile');
+    if (still.entry.secret.token !== saved || still.vault.token_file !== token_file || still.vault.vault_id !== vault_id) throw new CredentialError('vault_generation_changed', ' for 1Password, which was connected again meanwhile');
     const { [id]: picked, ...sends } = still.vault.sends ?? {}, seen = { ...still.vault.items };
     for (const [key, value] of Object.entries(seen)) if (value.id === id) delete seen[key];
     if (item) { if (picked) sends[id] = { item_id: item.id }; seen[item.id] = { changed: item.updated_at, read_at: iso(clock()), id }; }
@@ -632,8 +664,9 @@ export async function sync(deps: OnePasswordDeps, options: SyncOptions = {}): Pr
       const error = isCredentialError(caught) ? caught : new CredentialError('creds_internal');
       if (error.code === 'onepassword_not_connected') rmSync(statePath(vault.path), { force: true }); // or the schedule would try each minute
       else if (error.code !== 'vault_generation_changed') { // whoever changed the connection meanwhile has written how it stands
-        const now = clock(), failures = state.failures + 1;
-        writeState(vault.path, { ...state, last_attempt_at: iso(now), failures, error: errorOf(error, now), next_at: goesOn ? iso(now + Math.min(SYNC_EVERY_MS * 2 ** (failures - 1), LONGEST_WAIT_MS)) : null });
+        // A missing file costs 1Password nothing, and the next deploy can bring it back: no longer waits for that.
+        const now = clock(), failures = error.code === 'onepassword_token_file' ? 0 : state.failures + 1;
+        writeState(vault.path, { ...state, last_attempt_at: iso(now), failures, error: errorOf(error, now), next_at: goesOn ? iso(now + Math.min(SYNC_EVERY_MS * 2 ** Math.max(failures - 1, 0), LONGEST_WAIT_MS)) : null });
       }
       throw caught;
     }
@@ -683,6 +716,8 @@ export interface OnePasswordStatus {
   connected: boolean;
   vault: VaultName | null;
   encryption: { on: boolean; message: string };
+  /** Where the token is. `problem`: why it can't be read from its file right now. */
+  token: { from: 'saved' | 'file'; file: string | null; problem: string | null } | null;
   schedule: { on: boolean; every_minutes: number; next_at: string | null };
   last_attempt_at: string | null; last_success_at: string | null;
   last_error: SyncError | null;
@@ -695,11 +730,18 @@ export interface OnePasswordStatus {
   removed_copies: Array<{ id: string; removed_at: string; restorable_until: string }>;
 }
 
-export async function encryptionOf(vault: FileVaultBackend): Promise<OnePasswordStatus['encryption']> {
-  const on = await vault.encrypted();
-  return { on, message: on
-    ? 'The token and the keys are saved encrypted on this computer.'
-    : 'Encryption is off: the token and every key that comes in are saved as readable text in a file on this computer, which only this computer\'s user account may open. To encrypt them, set up gbrain custody first.' };
+/** `tokenFile`: where the token is about to come from, or null when it is about to be saved. Without it: as it is now. */
+export async function encryptionOf(vault: FileVaultBackend, tokenFile?: string | null): Promise<OnePasswordStatus['encryption']> {
+  const on = await vault.encrypted(), file = tokenFile === undefined ? connectionIn(await vault.all())?.vault.token_file ?? null : tokenFile;
+  const what = file === null ? 'the token and every key that comes in are' : 'every key that comes in is';
+  return { on, message: (on
+    ? `${file === null ? 'The token and the keys' : 'The keys'} are saved encrypted on this computer.`
+    : `Encryption is off: ${what} saved as readable text in a file on this computer, which only this computer's user account may open. To encrypt ${file === null ? 'them' : 'the keys'}, set up gbrain custody first.`)
+    + (file === null ? '' : ' The token stays in its own file, and GBrain saves no copy of it.') };
+}
+function tokenStatus(found: Connected | null): OnePasswordStatus['token'] {
+  const file = found?.vault.token_file, read = file === undefined ? null : tokenIn(file);
+  return found && { from: file === undefined ? 'saved' : 'file', file: file ?? null, problem: read && 'problem' in read ? new CredentialError('onepassword_token_file', ` (${file}: ${read.problem})`).problem : null };
 }
 
 async function withdrawnFrom(entries: Readonly<Record<string, CredentialEntry>>, deps: OnePasswordDeps): Promise<Withdrawn[]> {
@@ -734,6 +776,7 @@ export async function status(deps: OnePasswordDeps): Promise<OnePasswordStatus> 
     connected: found !== null,
     vault: found && { id: found.vault.vault_id, name: found.vault.vault_name },
     encryption: await encryptionOf(vault),
+    token: tokenStatus(found),
     schedule: { on: !!found?.vault.started_at, every_minutes: SYNC_EVERY_MS / 60_000, next_at: state.next_at },
     last_attempt_at: state.last_attempt_at, last_success_at: state.last_success_at, last_error: state.error,
     stale: !late ? null : state.error ? `No sync has gone through since ${since}. ${state.error.what_helps}`

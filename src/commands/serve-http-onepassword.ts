@@ -53,11 +53,12 @@ const runOwn: OnePasswordRun = async (args, input) => {
 
 const STATUS: Readonly<Record<string, number>> = {
   creds_input_invalid: 400, creds_secret_empty: 400, creds_secret_multiline: 400, onepassword_token_invalid: 400, onepassword_cannot_restore: 404, onepassword_rate_limited: 429, onepassword_unreachable: 503,
-  onepassword_not_connected: 409, onepassword_vault_choice: 409, onepassword_vault_other: 409, onepassword_vault_missing: 409, onepassword_vault_empty: 409, onepassword_busy: 409, vault_generation_changed: 409, vault_locked: 409,
+  onepassword_not_connected: 409, onepassword_token_file: 409, onepassword_vault_choice: 409, onepassword_vault_other: 409, onepassword_vault_missing: 409, onepassword_vault_empty: 409, onepassword_busy: 409, vault_generation_changed: 409, vault_locked: 409,
 };
 /** What helps, for somebody who looks at a screen instead of a terminal. */
 const ON_SCREEN: Readonly<Record<string, string>> = {
   onepassword_not_connected: 'Make a service account in 1Password that may read one vault, and paste its token here.',
+  onepassword_token_file: 'Put the file with the token back on the computer GBrain runs on, or paste the token here.',
   onepassword_vault_choice: 'Choose the vault that GBrain should read.',
   onepassword_vault_empty: 'If you did empty the vault, confirm it. GBrain then stops using those keys and keeps them for 30 days.',
   onepassword_rate_limited: 'Nothing to do: GBrain tries again by itself, later each time.',

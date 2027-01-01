@@ -1572,6 +1572,7 @@ serve --tools-json
 works --youtube-playlist
 serve --source-guard
 @sync --brain
+doctor --token-file
 eval --no-trajectory
 doctor --no-cron
 migrate --explain
@@ -9052,6 +9053,7 @@ correct --request-id
 capture --explain
 calibration --limit
 embeddings --db-url
+creds --token-file
 brainstorm --max-ideas-per-judge-call
 doctor --raw-only
 identity --yes

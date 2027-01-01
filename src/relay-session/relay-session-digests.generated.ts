@@ -12,7 +12,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/commands/relay-v2.ts", "fb74250436c3e7786374b029f77cff6b24e71c2bc8121d67f361c81a53ad0372"],
   ["src/commands/relay.ts", "a386979cff6a3a3de8cd7dfd1d64a2c8d9334adf741d5e8a007fd0a89e31ec3c"],
   ["src/core/bun-start-flags.ts", "245dc14ecd8387e93688f4537aa9b6d9e2bb08e8e57ba08a6d69f1a07c929b62"],
-  ["src/core/creds/errors.ts", "9dfa6a5b9f9905a0785baa16ac3a522d1cbaf4e21abd8e073f64439aa5d0bc8f"],
+  ["src/core/creds/errors.ts", "b16b696f2e5e26bc9615bc2633b3c47868d09b1a2ba9ffe3e31fb09ebe6917a5"],
   ["src/core/creds/vault-seal.ts", "1b99adb15cf625dbc429b335f46931e52e7b8014e8eeeef29f726e8583cd8ea9"],
   ["src/core/custody/key-file.ts", "1001e76918e69bfe3149b943a007b18fed2128bdfe8a279f7a81252b10248338"],
   ["src/core/env-trust.ts", "1b192eca225d798eda4d77da599f104ca6924fd52324b9b9789208d70772c86c"],

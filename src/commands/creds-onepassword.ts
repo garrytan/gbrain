@@ -23,8 +23,9 @@ export interface OnePasswordCliRuntime {
 
 export const ONEPASSWORD_HELP = `gbrain creds 1password: bring API keys in from one 1Password vault, keep them up to date, and send there the ones you pick
 
-  connect     (--stdin | --from-env <VAR>) [--vault <name or ID>] [--json]
-                          save the token of a 1Password service account. No key comes in yet
+  connect     (--stdin | --from-env <VAR> | --token-file <path>) [--vault <name or ID>] [--json]
+                          save the token of a 1Password service account. No key comes in yet. With --token-file the
+                          token stays in that file, such as a secret file of your host, and the saved one is removed
   preview     [--json]    what a sync would do. Names only; no secret is read
   sync        [--json] [--vault-is-empty]
                           do it now. After the first one GBrain does it every hour by itself
@@ -49,7 +50,7 @@ writes to it only the keys picked with "send". Guide: docs/guides/onepassword-sy
   Example: pbpaste | gbrain creds 1password connect --stdin`;
 
 const VERBS: Readonly<Record<string, { booleans?: readonly string[]; valued?: readonly string[]; names?: 1 | 'some' }>> = {
-  connect: { booleans: ['--stdin'], valued: ['--from-env', '--vault'] },
+  connect: { booleans: ['--stdin'], valued: ['--from-env', '--token-file', '--vault'] },
   test: {}, preview: {}, status: {}, disconnect: {},
   sync: { booleans: ['--vault-is-empty', '--scheduled'] },
   restore: { names: 1 }, keep: { names: 1, valued: ['--from'] }, send: { names: 'some', booleans: ['--stop'] },
@@ -85,13 +86,13 @@ function statusText(now: OnePasswordStatus): string {
   const { schedule } = now;
   return `Connected to the 1Password vault "${now.vault!.name}".\n`
     + `Last sync: ${now.last_success_at ?? 'none yet'}. ${schedule.on ? `Runs every hour by itself${schedule.next_at ? `, next after ${schedule.next_at}` : ''}.` : 'Start it with: gbrain creds 1password sync'}\n`
+    + (now.token?.file ? `The token comes from ${now.token.file}.${now.token.problem ? ` ${now.token.problem}` : ''}\n` : '')
     + (now.last_error ? `The last try failed (${now.last_error.at}): ${now.last_error.message} ${now.last_error.what_helps}\n` : '')
     + (now.stale ? `${now.stale}\n` : '') + (now.send.keys.length > 0 ? `These keys also go to 1Password: ${now.send.keys.join(', ')}.${now.send.message ? ` ${now.send.message}` : ''}\n` : '') + `${now.encryption.message}\n${now.last_success_at ? `\n${list(now.items, NO_TAGS)}` : ''}${withdrawnText(now)}`;
 }
 
 async function readToken(flags: Map<string, string>, rt: OnePasswordCliRuntime, secrets: string[]): Promise<string> {
   const variable = flags.get('--from-env');
-  if ((variable !== undefined) === flags.has('--stdin')) throw new CredentialError('creds_input_invalid', ' (pass the token with exactly one of --stdin or --from-env <VAR>)');
   let raw: string;
   if (variable !== undefined) {
     if (!ENV_VAR_NAME_RE.test(variable)) throw new CredentialError('creds_input_invalid', ' (--from-env takes the name of a variable, never the token)');
@@ -124,15 +125,15 @@ export async function runOnePassword(args: string[], rt: OnePasswordCliRuntime, 
     const say = (answer: Record<string, unknown>, text: string): number => { rt.stdout(json ? `${JSON.stringify({ ok: true, ...answer }, null, 2)}\n` : text); return 0; };
 
     if (verb === 'connect') {
-      const encryption = await encryptionOf(rt.vault);
+      if (['--stdin', '--from-env', '--token-file'].filter(flag => flags.has(flag)).length !== 1) throw new CredentialError('creds_input_invalid', ' (pass the token with exactly one of --stdin, --from-env <VAR> or --token-file <path>)');
+      const file = flags.get('--token-file') ?? null, encryption = await encryptionOf(rt.vault, file);
       // Before the token is read, so that whoever pastes it knows.
       if (!encryption.on) rt.stderr(`${encryption.message}\n`);
-      const token = await readToken(flags, rt, secrets);
-      const done = await connect(deps, token, flags.get('--vault'));
+      const { removed_saved_token, started, ...done } = await connect(deps, file === null ? await readToken(flags, rt, secrets) : { file }, flags.get('--vault'));
       let next: Awaited<ReturnType<typeof preview>> | null = null, problem: string | null = null;
       try { next = await preview(deps); } catch (error) { problem = error instanceof CredentialError ? `${error.problem} ${error.fix}` : 'The list couldn\'t be read just now.'; } // silent-read-ok: the connection is saved; the answer says that the list is missing
-      return say({ status: 'connected', ...done, encryption, items: next?.items ?? null, counts: next?.counts ?? null, untagged: next?.untagged ?? null, preview_problem: problem },
-        `Connected to the 1Password vault "${done.vault.name}". No key has come in yet. ${problem ?? `A sync would do this:\n${list(next!.items, NO_TAGS)}${untaggedText(next!.untagged)}`}\nStart it with: gbrain creds 1password sync\n`);
+      return say({ status: 'connected', ...done, token: { from: file === null ? 'saved' : 'file', file, problem: null }, removed_saved_token, encryption, items: next?.items ?? null, counts: next?.counts ?? null, untagged: next?.untagged ?? null, preview_problem: problem },
+        `Connected to the 1Password vault "${done.vault.name}". ${file === null ? '' : `GBrain reads the token from ${file} each time and saves no copy of it. ${removed_saved_token ? 'The one it had saved is removed from its file with the keys. Copies and backups of that file from before still have it. ' : ''}`}${done.replaced ? 'Every key stays as it was.' : 'No key has come in yet.'} ${problem ?? `A sync would do this:\n${list(next!.items, NO_TAGS)}${untaggedText(next!.untagged)}`}\n${started ? 'It goes on by itself every hour. To do it now: gbrain creds 1password sync' : 'Start it with: gbrain creds 1password sync'}\n`);
     }
     if (verb === 'test') {
       const works = await test(deps);
