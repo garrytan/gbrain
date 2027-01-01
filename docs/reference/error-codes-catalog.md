@@ -1850,7 +1850,7 @@ Reasons: `missing`, `altered`, `older_copy`, `unknown_copy`, `file_in_the_way`.
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| This machine's own key is missing, unsafe or belongs to another store. Live credential files keep working. | The machine key opens the encrypted files here, and lives outside the gbrain folder. | Leave any file at that path untouched, and run gbrain custody machine-key new with the recovery key and a fresh private path. | host_admin | `gbrain doctor --json` | 1 | no |
+| This machine's own key is missing, unsafe or belongs to another store. Live credential files keep working. | The machine key opens the encrypted files here, and lives outside the gbrain folder. | If your host puts that file there, set it again in the host's settings and restart. If it is lost, leave any file at that path untouched, and run gbrain custody machine-key new with the recovery key and a fresh private path. | host_admin | `gbrain doctor --json` | 1 | no |
 
 Reasons: `missing`, `unsafe_permissions`, `not_regular`, `other_owner`, `mismatch`.
 
