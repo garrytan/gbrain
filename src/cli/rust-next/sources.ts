@@ -291,7 +291,7 @@ export async function runRustNextSync(gbrain: GBrainConfig, args: string[]): Pro
   const places = (await all(config)).filter(s => !source || s.id === source);
   const google = new Map<string, Awaited<ReturnType<typeof syncGoogle>>>();
   for (const s of googleSources(config.dir, places)) google.set(s.id, await syncGoogle(gbrain, config, s.id, s.path, flags.has('--full')));
-  await sweepKeptFilesOfRustNext();
+  await sweepKeptFilesOfRustNext((await all(config)).map(s => s.path));
   const synced = (await ask(config, { op: 'sync', ...(source ? { source } : {}), pull: !flags.has('--no-pull') })).synced as Synced[];
   if (!flags.has('--no-embed') && !flags.has('--no-auto-embed')) embedLater(gbrain);
   const paths = new Map((await all(config)).map(s => [s.id, s.path]));

@@ -3,6 +3,7 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { Notice } from './agent-output.ts';
 import type { BrainEngine } from './engine.ts';
 import { isManagedFilesystemPath } from './persistence/filesystem-guard.ts';
+import { existingHostIdFor } from './persistence/identity.ts';
 import { askUnfinished, keptFiles, placeOf, sweepReplacedFiles, type KeptFile, type Leave } from './replace-file.ts';
 
 const DOCS = 'docs/guides/repair.md#text-kept-while-a-file-was-replaced';
@@ -33,31 +34,43 @@ export function keptFilesNotice(kept: KeptFile[], named = true): Notice | null {
 }
 
 const ANOTHER_BRAINS_MS = 24 * 3_600_000;
-/** The page files of saves that recovery still has to finish, and of those it has put back and that run again now: late text would make such a save a conflict. */
-const unfinishedIn = async (engine: BrainEngine): Promise<ReadonlySet<string>> => new Set((await engine.executeRaw<{ path: string }>(`WITH unfinished AS (
-    SELECT recovery FROM persistence_requests WHERE recovery IS NOT NULL AND state IN ('queued','deferred','running','recovering')
-    UNION ALL SELECT recovery FROM persistence_effects WHERE recovery IS NOT NULL)
-  SELECT recovery->>'path' AS path FROM unfinished WHERE recovery->>'path' IS NOT NULL
-  UNION SELECT file->>'path' FROM unfinished, jsonb_array_elements(CASE WHEN jsonb_typeof(recovery->'files')='array' THEN recovery->'files' ELSE '[]'::jsonb END) file
-    WHERE file->>'path' IS NOT NULL
-  UNION SELECT s.local_path || '/' || COALESCE(p.source_path, r.slug || '.md') FROM persistence_requests r JOIN sources s ON s.id=r.source_id
-    LEFT JOIN pages p ON p.source_id=r.source_id AND p.slug=r.slug
-    WHERE r.recovery IS NULL AND r.claim_phase IS NOT NULL AND r.state IN ('queued','deferred','running') AND s.local_path IS NOT NULL`)).map(row => placeOf(row.path)));
-/** For a process that saves pages: late text waits while recovery may still have to finish a save of the same page file. */
-export const lateTextWaitsFor = (engine: BrainEngine): void => askUnfinished(engine, async () => { const names = await unfinishedIn(engine); return path => names.has(path); });
-export const lateTextWaitsNoMore = (engine: BrainEngine): void => askUnfinished(engine, null);
+/** The folders of this brain's sources on this computer: after `gbrain sources writer transfer`, `sources.local_path` may still name the old one's. */
+const foldersOf = (engine: BrainEngine): Promise<Array<{ id: string; folder: string }>> => engine.executeRaw(`SELECT id, local_path AS folder FROM sources WHERE local_path <> ''
+  UNION SELECT b.source_id, h.local_path || '/' || b.relative_path FROM persistence_source_bindings b JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id
+    WHERE h.host_id::text=$1`, [existingHostIdFor(engine)]);
+const isInAny = (folders: Array<string | null | undefined>): ((path: string) => boolean) => {
+  const pages = folders.flatMap(folder => folder && isAbsolute(folder) ? [placeOf(join(folder, 'page'))] : []);
+  return path => pages.some(page => isInside(page, path));
+};
 /**
- * `sweepReplacedFiles` with the same rule. All brains of this home hold their files in one folder, and only a page's own brain knows
- * whether a save of it is unfinished. So a file in a managed folder that isn't this brain's is left to the others for a day.
+ * The page files of saves that recovery still has to finish, and every file of a source in which one runs again that recovery has put back:
+ * late text would make such a save a conflict. That one has no recovery record any more that names its files.
  */
+const unfinishedIn = async (engine: BrainEngine, folders?: Array<{ id: string; folder: string }>): Promise<(path: string) => boolean> => {
+  const names = new Set((await engine.executeRaw<{ path: string }>(`WITH unfinished AS (
+      SELECT recovery FROM persistence_requests WHERE recovery IS NOT NULL AND state IN ('queued','deferred','running','recovering')
+      UNION ALL SELECT recovery FROM persistence_effects WHERE recovery IS NOT NULL)
+    SELECT recovery->>'path' AS path FROM unfinished WHERE recovery->>'path' IS NOT NULL
+    UNION SELECT file->>'path' FROM unfinished, jsonb_array_elements(CASE WHEN jsonb_typeof(recovery->'files')='array' THEN recovery->'files' ELSE '[]'::jsonb END) file
+      WHERE file->>'path' IS NOT NULL`)).map(row => placeOf(row.path)));
+  const again = new Set((await engine.executeRaw<{ source_id: string }>(`SELECT DISTINCT source_id FROM persistence_requests
+    WHERE recovery IS NULL AND claim_phase IS NOT NULL AND state IN ('queued','deferred','running')`)).map(row => row.source_id));
+  const waits = isInAny(again.size ? (folders ?? await foldersOf(engine)).filter(one => again.has(one.id)).map(one => one.folder) : []);
+  return path => names.has(path) || waits(path);
+};
+/** For a process that saves pages: late text waits while recovery may still have to finish a save of the same page file. */
+export const lateTextWaitsFor = (engine: BrainEngine): void => askUnfinished(engine, () => unfinishedIn(engine));
+export const lateTextWaitsNoMore = (engine: BrainEngine): void => askUnfinished(engine, null);
+/** All brains of this home hold their files in one folder, and only a page's own brain knows whether a save of it is unfinished. So a file in a managed folder that isn't this brain's is left to the others for a day. */
+const leftToOthers = (own: (path: string) => boolean): Leave => (path, at) => Date.now() - at < ANOTHER_BRAINS_MS && !own(path) && isManagedFilesystemPath(path);
+/** `sweepReplacedFiles` with both rules. */
 export const sweepKeptFiles = (engine: BrainEngine, repoPath?: string): Promise<void> => sweepReplacedFiles(async (): Promise<Leave> => {
-  const names = await unfinishedIn(engine), roots = [...await engine.listSourceLocalPaths(), await engine.getConfig('sync.repo_path'), repoPath];
-  const pages = roots.filter((root): root is string => !!root && isAbsolute(root)).map(root => placeOf(join(root, 'page')));
-  return (path, at) => names.has(path) || Date.now() - at < ANOTHER_BRAINS_MS && !pages.some(page => isInside(page, path)) && isManagedFilesystemPath(path);
+  const folders = await foldersOf(engine), unfinished = await unfinishedIn(engine, folders);
+  const others = leftToOthers(isInAny([...folders.map(one => one.folder), await engine.getConfig('sync.repo_path'), repoPath]));
+  return (path, at) => unfinished(path) || others(path, at);
 });
-
-/** The same for a brain on the rust-next engine, which has no such saves of its own: only files in a folder that another brain here manages wait. */
-export const sweepKeptFilesOfRustNext = (): Promise<void> => sweepReplacedFiles(async () => (path, at) => Date.now() - at < ANOTHER_BRAINS_MS && isManagedFilesystemPath(path));
+/** The same for a brain on the rust-next engine with these folders, which has no such saves of its own. */
+export const sweepKeptFilesOfRustNext = (folders: Array<string | undefined>): Promise<void> => sweepReplacedFiles(async () => leftToOthers(isInAny(folders)));
 
 /** What a sync or a caller on another machine hears: only about the source it works in, and never where a file is. */
 export async function keptFilesNoticeIn(engine: BrainEngine, sourceId: string): Promise<Notice | null> {

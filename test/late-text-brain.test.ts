@@ -17,6 +17,7 @@ import { operations } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
 import { writePageFile } from '../src/core/replace-file.ts';
+import { sweepKeptFiles } from '../src/core/kept-files.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { markGitDurable } from './helpers/git-fixture.ts';
@@ -121,6 +122,19 @@ test('a sync also brings back late text of a folder that no brain has yet', () =
   await Bun.sleep(100);
   await sync(false);
   expect([readFileSync(path, 'utf8'), existsSync(join(root, 'notes/plan.md'))]).toEqual([`${note('Second.')}Typed by a person.\n`, true]);
+}), 120_000);
+
+test('late text comes back at once in a source that this computer took over from another one', () => managed(undefined, async ({ engine, ctx, root, sync }) => {
+  const path = join(root, 'notes/plan.md');
+  await sync(false);
+  const fd = openSync(path, 'a');
+  await op('put_page').handler(ctx, { slug: 'notes/plan', content: note('The agent changed this.'), expected_revision: (await engine.readPageSnapshot('notes/plan', { sourceId: 'default' }))!.revision });
+  writeSync(fd, 'Typed by a person.\n'); closeSync(fd);
+  // As `gbrain sources writer transfer` leaves it: only the host's binding names the folder here.
+  for (const sql of ['ALTER TABLE sources DISABLE TRIGGER USER', `UPDATE sources SET local_path='/folder-of-the-other-computer' WHERE id='default'`, 'ALTER TABLE sources ENABLE TRIGGER USER']) await engine.executeRaw(sql);
+  await Bun.sleep(100);
+  await sweepKeptFiles(engine);
+  expect(readFileSync(path, 'utf8')).toEndWith('The agent changed this.\nTyped by a person.\n');
 }), 120_000);
 
 test('a sync hears of kept text in its own source only and never where it is; gbrain doctor names it to the owner here', () => classic(undefined, async ({ engine, root }) => {

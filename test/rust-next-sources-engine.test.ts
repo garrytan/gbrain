@@ -260,7 +260,8 @@ describe.skipIf(!PROGRAM)('sources with the real engine', () => {
   }, 90_000);
 
   test('a line written while gbrain corrected the note comes back with the next sync, and one that can\'t is told', async () => {
-    repository('fixes', { 'one.md': '---\ntitle: One\nslug: wrong-one\n---\n\nThe wozzle lamp\n', 'two.md': '---\ntitle: Two\nslug: wrong-two\n---\n\nThe wozzle chair\n' });
+    repository('fixes', { 'one.md': '---\ntitle: One\nslug: wrong-one\n---\n\nThe wozzle lamp\n', 'two.md': '---\ntitle: Two\nslug: wrong-two\n---\n\nThe wozzle chair\n',
+      'three.md': '---\ntitle: Three\nslug: wrong-three\n---\n\nThe wozzle table\n' });
     expect((await gbrain(['sources', 'add', 'fixes', '--path', at('fixes')])).code).toBe(0);
     const correctWhileOpen = async (name: string, line: string) => {
       const open = openSync(join(at('fixes'), name), 'a');
@@ -273,6 +274,13 @@ describe.skipIf(!PROGRAM)('sources with the real engine', () => {
     const synced = await gbrain(['sync', '--source', 'fixes']);
     expect({ code: synced.code, text: readFileSync(join(at('fixes'), 'one.md'), 'utf8') }, synced.all).toEqual({ code: 0, text: expect.stringContaining('The wozzle lamp\nA late wozzle line\n') });
     expect(synced.err).not.toContain('That text is kept');
+
+    // After `gbrain engine move` the folder still carries the mark of the brain that had it before.
+    await correctWhileOpen('three.md', 'A late line before the move\n');
+    writeFileSync(join(at('fixes'), '.gbrain-owner.json'), '{}');
+    expect((await gbrain(['sync', '--source', 'fixes'])).code).toBe(0);
+    expect(readFileSync(join(at('fixes'), 'three.md'), 'utf8')).toEndWith('The wozzle table\nA late line before the move\n');
+    rmSync(join(at('fixes'), '.gbrain-owner.json'));
 
     await correctWhileOpen('two.md', 'Another late line\n');
     rmSync(join(at('fixes'), 'two.md'));
