@@ -879,6 +879,7 @@ test/large-pages/upload-over-ceiling.test.ts
 test/large-pages/upload-provenance-7873.test.ts
 test/large-pages/upload-review.test.ts
 test/large-pages/v252-master-reader-compat.test.ts
+test/late-text-brain.test.ts
 test/learning-decide.test.ts
 test/learning-duplicates.test.ts
 test/learning-ledger.test.ts
@@ -1233,6 +1234,7 @@ test/private-notes-stay-private.serial.test.ts
 test/private-page-facts-stay-out-of-git.test.ts
 test/private-page-second-copy.test.ts
 test/private-source-commits.test.ts
+test/profile-facts-stay-readable.test.ts
 test/projection-rebuild-progress-9192.test.ts
 test/promoted-person-keeps-facts.test.ts
 test/promoted-takes-kept.test.ts

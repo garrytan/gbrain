@@ -54,6 +54,32 @@ export function isOpenElsewhere(fd: number, path: string): boolean | null {
   return held === 'none' ? null : held === 'busy';
 }
 
+const ALL = 1, OPEN_FILES = 1, ON_DISK = 1, MAY_WRITE = 2;
+/**
+ * macOS: every file on disk that a program has open to write into now, as `device:inode`. One look over all programs takes as
+ * long as asking about one file, so whoever has many files to ask about looks once. Null when the system can't say.
+ */
+export function filesOpenToWrite(): ReadonlySet<string> | null {
+  if (process.platform !== 'darwin') return null;
+  const processes = systemCall('proc_listpids', ['i32', 'i32', 'ptr', 'i32']), files = systemCall('proc_pidinfo', ['i32', 'i32', 'i64', 'ptr', 'i32']), about = systemCall('proc_pidfdinfo', ['i32', 'i32', 'i32', 'ptr', 'i32']);
+  if (!processes || !files || !about) return null;
+  /** Asks again with more room as long as the answer fills all of it. */
+  const all = (size: number, ask: (into: Uint8Array) => number): DataView | null => {
+    for (;; size *= 4) { const into = new Uint8Array(size), got = ask(into); if (got < size) return got > 0 ? new DataView(into.buffer, 0, got) : null; }
+  };
+  const ids = all(16_384, into => processes(ALL, 0, into, into.length).result);
+  if (!ids) return null;
+  const found = new Set<string>(), one = new Uint8Array(512), info = new DataView(one.buffer);
+  for (let at = 0; at < ids.byteLength; at += 4) {
+    const id = ids.getInt32(at, true), open = id > 0 ? all(8_192, into => files(id, OPEN_FILES, 0, into, into.length).result) : null;
+    for (let file = 0; open && file < open.byteLength; file += 8) {
+      if (open.getUint32(file + 4, true) !== ON_DISK || about(id, open.getInt32(file, true), ON_DISK, one, one.length).result <= 0) continue;
+      if (info.getUint32(0, true) & MAY_WRITE) found.add(`${info.getUint32(24, true)}:${info.getBigUint64(32, true)}`);
+    }
+  }
+  return found;
+}
+
 /** Whether nobody else can write into the file now. On macOS nobody else may have it open at all. No when that can't be found out. */
 function isAlone(fd: number, path: string): boolean {
   if (LINUX) return lease(fd) === 'held';

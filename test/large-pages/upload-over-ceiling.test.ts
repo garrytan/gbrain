@@ -139,6 +139,13 @@ for (const kind of testBackends()) {
       for (const [key, value] of Object.entries(after)) expect([key, value]).toEqual([key, prior[key] ?? [0, 0]]);
     }, 600_000);
 
+    test('a 25 MiB upload cannot write the record of a merge, which only gbrain writes (#13831)', async () => {
+      await setConfig('write_gate.agent_mode', 'off');
+      const id = await staged(`---\ntitle: Huge notes\ntype: note\nmerged_into: people/alice-example\ndedupe_collapse: {}\n---\n${conversation(25 * MiB, 'merge')}`, 'notes/huge-merge-record');
+      expect((await commitRefusal({ upload_id: id })).code).toBe('reserved_frontmatter_key');
+      expect(await stored('notes/huge-merge-record')).toBeUndefined();
+    }, 600_000);
+
     for (const [label, head, close] of [['Visibility: Private', 'Visibility: Private\n', '---'], ['a duplicate visibility key', 'visibility: private\nvisibility: world\n', '---'],
       ['an unparseable block', 'visibility: private\nfoo: [unclosed\n', '---'], ['a block closed with dots', 'visibility: private\n', '...']] as const) {
       test(`a 25 MiB upload that asks for visibility: private as ${label} is refused and nothing is stored (#7841)`, async () => {
