@@ -576,7 +576,7 @@ async function sendPicked(deps: OnePasswordDeps, client: OnePasswordClient, { to
         if (connection.sends![id]!.sending && ('skip' in read || !wroteIt(connection, id, read.value))) await sending(id, null); // the owner's, whatever he puts there later
         if ('skip' in read) { row('skipped', read.skip); continue; }
         secrets.push(read.value); // a title can have it in it
-        if (read.value === key) { await linked(id, { id: item!.id, updated_at: answer!.updated_at }, key); row('unchanged'); continue; }
+        if (read.value === key) { await linked(id, { id: item!.id, updated_at: answer!.updated_at }, key, wroteIt(connection, id, key) ? 'gbrain' : undefined); row('unchanged'); continue; }
         if (chosen === null) { row('conflict', 'differ'); continue; }
         if (chosen === '1password') {
           const tried = await check(splitCredentialId(id).provider, read.value);
