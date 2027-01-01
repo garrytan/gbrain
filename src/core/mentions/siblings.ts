@@ -144,7 +144,7 @@ export async function siblingCanonical(engine: BrainEngine, sourceId: string, sl
 
 /**
  * Every `entity_slug` facts about this page may be stored under: the page,
- * its identity siblings, the slug of its title subject (what a fact saved
+ * its identity siblings, the pages merged into it, the slug of its title subject (what a fact saved
  * by name got before its siblings resolved) and its bare basename
  * (`companies/acme-example` -> `acme-example`, what a fact saved before the
  * page existed got, #4828) when no other page claims that basename, plus the
@@ -185,7 +185,36 @@ export async function factEntitySlugs(engine: BrainEngine, sourceId: string, slu
   const titleKeys = !page.readable ? [] : namedKeys(titleName(page.title ?? '')).flatMap(key => dir ? [key, dir + key] : [key]);
   const basename = await unclaimedBasename(engine, sourceId, slug, cutoff);
   const oldSlugs = lacksRawSql(engine) ? [] : await readOldSlugs(engine, sourceId, slug, opts.excludePrivate ?? true);
-  return [...new Set([slug, ...siblings.pages.map(p => p.slug), ...(subject && subject !== slug ? [subject] : []), ...(basename ? [basename, ...(page.readable ? fileKeys(basename, nameKey) : [])] : []), ...(folded ? [folded] : []), ...oldSlugs, ...titleKeys, ...named])];
+  const merged = await mergedPages(engine, sourceId, slug, { excludePrivate: opts.excludePrivate ?? true, ...cutoff });
+  return [...new Set([slug, ...siblings.pages.map(p => p.slug), ...merged, ...(subject && subject !== slug ? [subject] : []), ...(basename ? [basename, ...(page.readable ? fileKeys(basename, nameKey) : [])] : []), ...(folded ? [folded] : []), ...oldSlugs, ...titleKeys, ...named])];
+}
+
+/**
+ * #13831: the live pages whose `merged_into` leads to `slug`, directly or through other merged pages. Their facts stay under
+ * their own slugs, while each of their names opens `slug` (entities/resolve.ts followRetirement). Only a merge that
+ * `gbrain dedupe` made or that is in the owner's own notes counts: any writer can put `merged_into` on a page of theirs, and
+ * that must not file facts under a person they may not write about. A page the caller may not read adds nothing.
+ * `superseded_by` says that a page was replaced, so its facts stay with it.
+ */
+async function mergedPages(engine: BrainEngine, sourceId: string, slug: string, opts: { excludePrivate: boolean; beforeDate?: string; beforeDateInclusive?: boolean }): Promise<string[]> {
+  if (lacksRawSql(engine)) return [];
+  const [{ COLLAPSE_KEY, MAX_RETIREMENT_HOPS, redirectSlug }, { privatePagesFilterForCaller }, { quarantineFilterFragment }, { rederiveHiddenSql }, { OWNER_TIER_FLOOR, tiersAtOrAbove }] = await Promise.all([
+    import('../entities/resolve.ts'), import('../search/private-visibility.ts'), import('../quarantine.ts'), import('../eligibility/sql.ts'),
+    import('../trust/tier.ts')]);
+  const cutoffSql = opts.beforeDate ? ` AND COALESCE(effective_date, updated_at, created_at) ${opts.beforeDateInclusive ? '<=' : '<'} $4::text::timestamptz` : '';
+  const found = new Set([slug]);
+  for (let hop = 0, into = [slug]; into.length && hop < MAX_RETIREMENT_HOPS; hop++) {
+    const rows = await engine.executeRaw<{ slug: string; target: string }>(
+      `SELECT slug, frontmatter->>'merged_into' AS target FROM pages
+        WHERE source_id = $1 AND deleted_at IS NULL AND frontmatter ? 'merged_into'
+          AND EXISTS (SELECT 1 FROM unnest($2::text[]) AS t(slug) WHERE strpos(frontmatter->>'merged_into', t.slug) > 0)
+          AND (frontmatter ? '${COLLAPSE_KEY}' OR trust_tier = ANY($3::text[])) AND NULLIF(btrim(frontmatter->>'superseded_by'), '') IS NULL
+          AND ${quarantineFilterFragment('pages')} AND ${rederiveHiddenSql('pages', 'pages')}${opts.excludePrivate ? ` AND ${privatePagesFilterForCaller('pages')}` : ''}${cutoffSql}
+        ORDER BY slug`, [sourceId, into, tiersAtOrAbove(OWNER_TIER_FLOOR), ...(opts.beforeDate ? [opts.beforeDate] : [])]);
+    into = rows.filter(r => !found.has(r.slug) && into.includes(redirectSlug(r.target) ?? '')).map(r => r.slug);
+    for (const merged of into) found.add(merged);
+  }
+  return [...found].slice(1);
 }
 
 /**

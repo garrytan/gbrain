@@ -133,6 +133,22 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move`,
     expect([atHead(root, 'talks/launch.md') === null, atHead(other, 'talks/launch.md')]).toEqual([false, null]);
   }), 240_000);
 
+  test('an atom or event goes along with the one page it names, by slug, file or link, and stays when it names another too', () => twoSources(databaseUrl, async ({ engine, put }) => {
+    const made: Array<[string, string, string]> = [
+      ['along-slug', 'atoms', '[talks/launch]'], ['along-file', 'atoms', 'talks/launch.md'], ['along-link', 'atoms', '["[[talks/launch|The launch]]"]'], ['along-bare', 'atoms', '[[talks/launch]]'],
+      ['along-near', 'talks', '"[The launch](launch.md)"'], ['along-both', 'atoms', '[talks/launch, "[The launch](../talks/launch.md)"]'], ['along-event', 'life', '["[[talks/launch]]"]'],
+      ['stays-other', 'atoms', '["[[talks/launch]]", "[[talks/other]]"]'], ['stays-unread', 'atoms', '[talks/launch, 5, "from [[talks/launch]]"]'],
+    ];
+    for (const name of ['launch', 'other']) await put('default', `talks/${name}`, page(name, `The ${name} talk.`));
+    for (const [name, folder, from] of made) await put('default', `${folder}/${name}`,
+      `---\n${folder === 'life' ? 'type: event\ncaptured_via: life-chronicle:page' : 'type: atom\nsource_slug: talks/launch'}\ntitle: ${name}\nvisibility: world\nderived_from: ${from}\n---\n\nMade from the talk.\n`);
+    await settleManagedGitEffects(engine);
+    const { preview } = await move(engine, ['talks/launch'], 'default', 'private');
+    const slugs = made.map(([name, folder]) => `${folder}/${name}`), along = slugs.filter(slug => slug.includes('along'));
+    expect(preview.pages.map((item: any) => [item.slug, item.made_from]).sort()).toEqual([...along.map(slug => [slug, 'talks/launch']), ['talks/launch', null]].sort());
+    for (const slug of slugs) expect([slug, (await where(engine, slug)).map(row => row.source_id)]).toEqual([slug, [along.includes(slug) ? 'private' : 'default']]);
+  }), 240_000);
+
   test('between two git-canonical sources a private page gets its file in the private one, and loses it on the way back', () => twoSources(databaseUrl, async ({ engine, root, other, put }) => {
     await put('default', 'notes/secret', page('Secret', 'The marigold plan.', PRIVATE));
     await settleManagedGitEffects(engine);

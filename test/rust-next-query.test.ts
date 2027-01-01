@@ -769,3 +769,23 @@ test('a disk that is too full to open the brain is named', async () => {
   expect(code).not.toBe(0);
   expect(err).toContain('The disk with the rust-next brain is full');
 });
+
+test('a brain that somebody went back from says what opens one again, while config.json still names it', async () => {
+  const left = join(root, 'left');
+  mkdirSync(left);
+  writeFileSync(join(left, 'engine'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  config({ database_path: left, rust_next_bin: join(left, 'engine') });
+  for (const [said, what] of [[{}, 'If gbrain engine back stopped before its end, run it again'], [{ given_up: true }, `delete ${join(left, 'moved-back.json')}`]] as const) {
+    writeFileSync(join(left, 'moved-back.json'), JSON.stringify(said));
+    const { err, code } = await gbrain(['query', 'kettle', '--json']);
+    expect([code === 0, err]).toEqual([false, expect.stringContaining(what)]);
+    expect(err).toContain('nothing is read or saved in it');
+    expect(err).toContain('the brain that is in use there');
+  }
+  // One that was open before somebody wrote the brain in use there, and left this line in it.
+  writeFileSync(join(left, 'moved-back.json'), '{}');
+  config({ engine: 'postgres', database_url: 'postgresql://localhost/none', database_path: left });
+  const open = `import { ask } from './src/cli/rust-next/client.ts'; await ask({ dir: ${JSON.stringify(left)}, bin: ${JSON.stringify(join(left, 'engine'))} }, { op: 'status' }).catch(e => console.log(e.suggestion));`;
+  const p = Bun.spawn(['bun', '--no-env-file', '-e', open], { env: env(), stdout: 'pipe', stderr: 'inherit' });
+  expect(await new Response(p.stdout).text()).toStartWith('Restart this gbrain serve');
+}, 30_000);

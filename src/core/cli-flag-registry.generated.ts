@@ -1457,6 +1457,7 @@ whoknows --json
 repos --usage
 apply-migrations --break-lock
 skillpack --since
+engine --manifest
 doctor --confidence
 extract-conversation-facts --class
 sources --no-cron
@@ -2622,6 +2623,7 @@ relay --opencode-v2-username
 doctor --auto-fix
 backup --no-source-files
 doctor --require-protected
+engine --push-only
 google --json
 publish --border
 hook --sdk-url
@@ -2668,6 +2670,7 @@ repos --http
 upgrade --expected-epoch
 embeddings --only
 files --progress-json
+google --discard
 decide --dataset
 sync --token
 embed --progress-interval
@@ -3470,6 +3473,7 @@ lint --brain
 dedupe --off
 creds --provider
 skills-loop --revoke-source
+engine --confirm-relocated-root
 auth --before
 doctor --reauth
 doctor --user
@@ -3699,6 +3703,7 @@ forget --request-id
 protocol --format
 setup --gbrain-skill-resolver
 works --remove-pages
+engine --admin-intent
 sync --remediation-plan
 migrate --purge
 schema --force
@@ -4586,6 +4591,7 @@ dedupe --json
 migrate --prune-orphans
 lint --scopes
 google --import
+engine --scan-secrets
 relay --isolation
 lint --ff-only
 repos --recurse-submodules
@@ -4852,6 +4858,7 @@ relay --version
 takes --batch-size
 doctor --grep
 transcripts --source
+engine --wait
 waiting --source
 capture --term
 config --gbrain-bin
@@ -5447,6 +5454,7 @@ calibration --http
 quarantine --scopes
 relay --socket
 auth --background
+engine --self-transfer
 init --label-lowerings
 transcripts --harness
 maintain --agent
@@ -6055,6 +6063,7 @@ git --allow-outside-source-root
 think --model
 quarantine --progress-json
 sources --private-facts
+doctor --discard
 jobs --slug
 agent --http
 init --embedding-model
@@ -6221,6 +6230,7 @@ setup --sources
 recall --experiment
 doctor --no-embed-cache
 protocol --url
+engine --expected-epoch
 people --json
 jobs --terms-url
 bootstrap --private
@@ -7213,6 +7223,7 @@ bootstrap --expect-remote
 serve --advertise
 access --qm
 @library --brain
+git --filters
 doctor --reset-checkpoint
 serve --id
 upgrade --yes
@@ -7614,6 +7625,7 @@ upgrade --exit-code
 trust --json
 graph-query --request-id
 graph-query --mcp-only
+engine --expected-state
 protocol --experiment
 sync --timings
 doctor --target

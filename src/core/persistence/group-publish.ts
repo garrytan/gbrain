@@ -423,7 +423,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
               };
               assertUnedited();
               await seam('before_publication', row);
-              await withFilesystemPublication([file.record.root], async () => publishPersistenceFile(member.file!, file.record.staging?.publication?.path, assertUnedited));
+              await withFilesystemPublication([file.record.root], async () => publishPersistenceFile(member.file!, file.record.beforeHash, file.record.staging?.publication?.path, assertUnedited));
               await seam('after_publication', row);
               if (attribute) await setMemberAttribution(tx, publicationAttribution(row, member.trust));
             }

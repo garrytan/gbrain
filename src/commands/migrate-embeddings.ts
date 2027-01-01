@@ -769,6 +769,7 @@ export async function executeMigrationFlow(
     // against) our own locks; it heartbeats them instead (lock-loss aborts).
     const embedResult: EmbedResult = await runEmbedCore(engine, {
       stale: true,
+      waiting: 'leave',
       catchUp: true,
       singleFlight: true,
       includeNullSignature: true,

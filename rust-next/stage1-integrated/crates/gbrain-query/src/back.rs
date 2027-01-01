@@ -1,17 +1,22 @@
 //! The way back from a copy to the brain it came from: all that isn't as it was copied. For the brain's owner alone.
 
 use crate::brain::Brain;
-use crate::copy::{MOVED_BACK, bad, copy_of, keep, tell};
+use crate::copy::{MOVED_BACK, bad, copy_of, has_moved_back, keep, says, tell};
 use crate::records::Records;
 use gbrain_records::load::{Now, is_copied};
 use gbrain_records::rows::{Body, Fact, Page, Version};
-use gbrain_records::store::{Called, Error, Reader, Result, Tables};
+use gbrain_records::store::{Called, Error, Reader, Result, Store, Tables};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
+/// A program of release 0.60.897.0 looks whether its brain was left, and only then waits for it, for 0.2 seconds. Whoever leaves a brain keeps it longer than that.
+const LAST_LOOK: Duration = Duration::from_secs(2);
+/// In the file that says so, until it's certain that no such program gets the brain any more.
+const LEAVING: &str = "leaving";
 /// Enough for one answer.
 const BYTES_AT_ONCE: usize = 16 << 20;
 
@@ -144,22 +149,24 @@ fn pages(brain: &Brain, after: u64, most: usize) -> Result<Value> {
     Ok(json!({ "pages": all, "next": (seen >= most).then_some(last) }))
 }
 /// What saves say that nobody reads, because Git has another text of the same file. Whoever made them hasn't settled that.
-fn held(brain: &Brain) -> Value {
+fn held(brain: &Brain) -> Result<Value> {
     let Records::Followed(files) = &brain.records else {
-        return json!({ "held": [] });
+        return Ok(json!({ "held": [] }));
     };
     let mut all = Vec::new();
     for source in files.sources() {
-        for file in files
-            .held(&source)
-            .into_iter()
-            .filter_map(|k| k.save)
-            .flat_map(|s| s.files)
-        {
+        let mut waits = files.held(&source);
+        for id in waits.iter().map(|k| k.id.clone()).collect::<Vec<_>>() {
+            // The half that stays here was taken back with it.
+            if files.known(&format!("{id}:back"))?.is_some() {
+                waits.extend(files.known(&format!("{id}:private"))?);
+            }
+        }
+        for file in waits.into_iter().filter_map(|k| k.save).flat_map(|s| s.files) {
             all.push(json!({ "source": source, "path": file.path, "text": file.bytes }));
         }
     }
-    json!({ "held": all })
+    Ok(json!({ "held": all }))
 }
 /// What was forgotten here, each with a print of the words and never the words, after the first `from` of them.
 /// The commit that every source was read up to, and the files up to there that aren't read, with why.
@@ -264,6 +271,19 @@ enum Wish {
     Done {},
 }
 
+/// Whoever leaves a brain keeps it until that is certain. If nobody has it although it isn't, that one was killed, and an older program may have saved here since.
+fn was_it_left(dir: &Path) -> Result<()> {
+    let until = Instant::now() + 2 * LAST_LOOK;
+    while says(dir, LEAVING) {
+        match Store::hold(dir) {
+            Ok(_held) if says(dir, LEAVING) => std::fs::remove_file(dir.join(MOVED_BACK))?,
+            Err(why) if Instant::now() > until => return Err(why),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Answers the other side line by line, and holds the brain meanwhile: nobody else reads it or saves in it. The first answer says which brain it is a
 /// copy of, or that it was moved back already.
 pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()> {
@@ -272,12 +292,14 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             "not_a_copy: the brain in this folder isn't a copy of another one".into(),
         ));
     };
-    let brain = match Brain::open(dir) {
-        // Also when another one of these had it until now.
-        Err(_) if dir.join(MOVED_BACK).exists() => {
-            return tell(out, &json!({ "of": was.from, "moved_back": true }));
+    let brain = loop {
+        was_it_left(dir)?;
+        match Brain::open(dir) {
+            // Another one of these had it until now, and may be at its end.
+            Err(_) if says(dir, LEAVING) => {}
+            Err(_) if has_moved_back(dir) => return tell(out, &json!({ "of": was.from, "moved_back": true })),
+            brain => break brain?,
         }
-        brain => brain?,
     };
     if let Records::Followed(files) = &brain.records {
         // What a save waits for shows now, and not between two answers.
@@ -299,12 +321,33 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             Wish::Withdrawals { after, most } => tell(out, &withdrawals(&brain, after, most)?)?,
             Wish::AreForgotten { claims } => tell(out, &are_forgotten(&brain, &claims)?)?,
             Wish::Purged { source, hashes } => tell(out, &json!({ "purged": brain.were_purged(&source, &hashes)? }))?,
-            Wish::Held {} => tell(out, &held(&brain))?,
+            Wish::Held {} => tell(out, &held(&brain)?)?,
             Wish::Done {} => {
+                keep(dir, MOVED_BACK, json!({ LEAVING: true }).to_string().as_bytes())?;
+                std::thread::sleep(LAST_LOOK);
                 keep(dir, MOVED_BACK, b"{}")?;
                 return tell(out, &json!({ "moved_back": true }));
             }
         }
     }
+    Ok(())
+}
+
+/// Gives this brain up, and returns once nobody has it open and nobody will. `stop` asks whoever answers to stop.
+pub fn leave(dir: &Path, mut stop: impl FnMut() -> Result<()>) -> Result<()> {
+    let held = loop {
+        // Until one that was still opening the brain answers, and can be stopped too.
+        stop()?;
+        match Store::hold(dir) {
+            Err(Error::Refused(_)) => {}
+            held => break held?,
+        }
+    };
+    // Everything may be back in the other brain already.
+    if !dir.join(MOVED_BACK).exists() || says(dir, LEAVING) {
+        keep(dir, MOVED_BACK, json!({ "given_up": true, "unfinished": true }).to_string().as_bytes())?;
+    }
+    std::thread::sleep(LAST_LOOK);
+    drop(held);
     Ok(())
 }

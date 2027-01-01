@@ -722,9 +722,11 @@ fn add_what_git_lacks(d: &Path, name: &str) {
     put(d, "olga", name, &format!("{name}-secret"), &format!("{PRIVATE}The {name} is for sale.\n"));
     done(ask(d, "olga", name, "remember", &json!({ "fact": format!("The {name} opens at nine."), "provenance": "chat", "source_id": name, "request_id": name })));
 }
+/// A Git process of an engine that was just stopped can still write in there, so they are put aside.
 fn lose(d: &Path, all: &[&str]) {
     for name in all {
-        std::fs::remove_dir_all(d.join(name)).unwrap();
+        let aside = (0..).map(|n| d.join(format!("lost-{n}"))).find(|at| !at.exists()).unwrap();
+        std::fs::rename(d.join(name), aside).unwrap();
     }
 }
 
@@ -740,9 +742,9 @@ fn a_repository_that_lacks_a_part_keeps_nothing_else_from_coming_back() {
     git_in(d, &["clone", "-q", "--filter=blob:none", &url, "shop"]);
     brain(d, &[("team", "team"), ("shop", "shop")]);
     // Its pages have the name of the repository that they were made in.
-    let shop_has_all = |d: &Path| {
+    let shop_has_all = |d: &Path, plan: &str| {
         let page = |slug: &str| ask(d, "olga", "shop", "get_page", &json!({ "slug": slug, "source_id": "shop", "include_content": true })).to_string();
-        assert!(page("plan").contains("The shop-origin has plan 3.") && page("shop-origin-1").contains("Page 1") && page("shop-secret").contains("The shop is for sale."), "{} {} {}", page("plan"), page("shop-origin-1"), page("shop-secret"));
+        assert!(page("plan").contains(plan) && page("shop-origin-1").contains("Page 1") && page("shop-secret").contains("The shop is for sale."), "{} {} {}", page("plan"), page("shop-origin-1"), page("shop-secret"));
         let facts = send(d, &json!({ "op": "recall", "caller": { "member": "olga" }, "ask": { "grep": "shop opens", "limit": 20 } }))["recalled"].to_string();
         assert!(facts.contains("at nine"), "{facts}");
     };
@@ -778,7 +780,7 @@ fn a_repository_that_lacks_a_part_keeps_nothing_else_from_coming_back() {
     {
         let _running = serve(d);
         has_all_of(d, "team", true);
-        shop_has_all(d);
+        shop_has_all(d, "plan 3.");
         put(d, "olga", "team", "crane", "The crane is new.\n");
         in_git(d, "olga", "team", "put crane");
         // Another folder under its name doesn't take its pages away.
@@ -789,14 +791,14 @@ fn a_repository_that_lacks_a_part_keeps_nothing_else_from_coming_back() {
             let said = send(d, &json!({ "op": "add_source", "place": place, "open": true, "is_older": false }));
             assert!(said["added"].is_null(), "{other}: {said}");
             send(d, &json!({ "op": "sync", "source": "shop", "pull": false }));
-            shop_has_all(d);
+            shop_has_all(d, "plan 3.");
         }
         // Its own does.
         git_in(d, &["clone", "-q", &url, "shop"]);
         let place = json!({ "source": "shop", "root": d.join("shop"), "branch": "main", "push": "never" });
         let said = send(d, &json!({ "op": "add_source", "place": place, "open": true, "is_older": false }));
         assert_eq!(said["added"], true, "{said}");
-        shop_has_all(d);
+        shop_has_all(d, "plan 3.");
         put(d, "olga", "shop", "shop-crane", "The crane of the shop.\n");
         in_git(d, "olga", "shop", "put shop-crane");
     }
@@ -809,13 +811,22 @@ fn a_repository_that_lacks_a_part_keeps_nothing_else_from_coming_back() {
     }
     let how = why.split_once("This gets them: ").expect(why).1;
     run("sh", d, &["-c", how]);
+    // The next fetch gets all of it too.
+    let origin = &d.join("shop-origin");
+    for n in 4..=6 {
+        std::fs::write(origin.join("plan.md"), format!("The shop-origin has plan {n}.\n")).unwrap();
+        git_in(origin, &["commit", "-qam", &format!("plan {n}")]);
+    }
+    git_in(&d.join("shop"), &["fetch", "-q"]);
+    git_in(&d.join("shop"), &["merge", "-q", "--no-edit", "origin/main"]);
     let made = said(d, &["backup", "brain", "--to", "kept"]);
     assert!(made["repositories_not_in_it"].is_null(), "{made}");
     lose(d, &["brain", "team", "shop", "shop-origin"]);
     let back = said(d, &["restore", "brain", "--from", "kept"]);
     assert_eq!(back["repositories"][1]["is"], "from_the_backup", "{back}");
     let _running = serve(d);
-    shop_has_all(d);
+    send(d, &json!({ "op": "sync", "source": "shop", "pull": false }));
+    shop_has_all(d, "plan 6.");
 }
 
 /// The largest file with objects in there, with one bit another.
@@ -878,7 +889,7 @@ fn a_damaged_commit_in_the_backups_keeps_nothing_else_from_coming_back() {
                 has_all_of(d, name, true);
             }
         }
-        std::fs::remove_dir_all(d.join("brain")).unwrap();
+        lose(d, &["brain"]);
         for name in ["brain", "team", "shop"] {
             std::fs::rename(d.join("away").join(name), d.join(name)).unwrap();
         }
@@ -902,7 +913,7 @@ fn a_damaged_commit_in_the_backups_keeps_nothing_else_from_coming_back() {
                 has_all_of(d, name, true);
             }
             drop(running);
-            std::fs::remove_dir_all(d.join("brain")).unwrap();
+            lose(d, &["brain"]);
         }
     }
 }

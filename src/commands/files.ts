@@ -13,6 +13,8 @@ import {
   ensureUnboundOwnerClaimed,
   FILES_OWNERSHIP_UPSERT_WHERE_SQL,
   inspectFileUploadOwnership,
+  inspectSyncedFile,
+  recordSyncFolder,
   isStoragePathUnrecorded,
   normalizeFileHash,
   readActivePageId,
@@ -167,7 +169,7 @@ export async function runFiles(engine: BrainEngine, args: string[]) {
       console.error(`  upload <file> --page <slug>  Upload file linked to page`);
       console.error(`  upload-raw <file> --page <slug> [--type <type>]  Smart upload with .redirect.yaml pointer`);
       console.error(`  signed-url <path>         Generate signed URL for stored file`);
-      console.error(`  sync <dir>                Upload directory to storage`);
+      console.error(`  sync <dir> [--yes]        Upload directory to storage (--yes: replace other files stored under the same names)`);
       console.error(`  remove <storage-path>... [--yes]  Delete stored files no page has any more (irreversible)`);
       console.error(`  verify                    Verify all uploads match local`);
       console.error(`  mirror <dir> [--dry-run]  Mirror files to cloud storage`);
@@ -655,7 +657,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
   const dryRun = hasExplicitDryRunOrPreviewFlag(args);
   const dir = firstPositionalArg(args, new Set(['--source']));
   if (!dir || !existsSync(dir)) {
-    console.error('Usage: gbrain files sync <directory>');
+    console.error('Usage: gbrain files sync <directory> [--yes]');
     process.exit(1);
   }
 
@@ -673,6 +675,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
   const resolvedSource = await resolveUploadSourceWithTier(engine, args);
   const defaultSourceId = resolvedSource.source_id;
   const sourcePinned = resolvedSource.tier !== 'seed_default';
+  const syncFolder = computeMirrorPrefix(dir).slice(0, -1);
 
   console.log(`Found ${files.length} files to sync`);
 
@@ -709,15 +712,8 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
       }
     }
 
-    const ownership = await inspectFileUploadOwnership(engine, {
-      storagePath,
-      sourceId,
-      pageSlug,
-      targetPageId,
-      filename,
-      hash,
-      remote: false,
-    });
+    const ownership = await inspectSyncedFile(engine, { storagePath, sourceId, pageSlug, targetPageId, filename, hash, remote: false },
+      { syncFolder, replace: args.includes('--yes') });
     if (ownership.kind === 'conflict') {
       console.error(`  CONFLICT ${storagePath}: ${ownership.error.message}`);
       conflicts++;
@@ -742,6 +738,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
           }
           throw claimErr;
         }
+        await recordSyncFolder(engine, ownership.row, { storagePath, syncFolder, hash });
         skipped++;
         continue;
       }
@@ -762,7 +759,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
     const conflict = await uploadAndRecordGuarded(engine, storage, {
       filePath, storagePath, pageSlug, filename, mimeType, sizeBytes: stat.size, hash, contentHash: hash,
       sourceId, targetPageId, exclusive: ownership.kind === 'free', claimRollback,
-      metadata: { storage: storageConfig.backend },
+      metadata: { storage: storageConfig.backend, sync_folders: [syncFolder], sync_hash: hash },
       keepObjectOnDbError: true,
     });
     if (conflict) {
