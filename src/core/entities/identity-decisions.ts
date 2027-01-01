@@ -315,7 +315,7 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
           return { outcome: 'committed_not_pushed', commit: null, paths: files.map(f => f.path), note: `Committed locally; nothing was pushed. ${e.code}: ${e.message}` };
         }
         if (!landed) for (const [abs, text] of before) {
-          try { if (text === null) rmSync(abs, { force: true }); else if (existsSync(abs)) rewriteFileSync(abs, text); else writeFileSync(abs, text); } catch { /* the others are still taken back, and the first failure is the one to report */ }
+          try { if (text === null) rmSync(abs, { force: true }); else if (existsSync(abs)) rewriteFileSync(abs, text); else writeFileSync(abs, text); } catch { /* silent-read-ok: the others are still taken back, and the first failure is the one to report */ }
         }
         throw e;
       }

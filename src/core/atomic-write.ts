@@ -147,8 +147,7 @@ function replaceFile(filePath: string, content: string | Uint8Array, opts?: Atom
   let mode: number | null = null;
   try {
     if (existsSync(filePath)) mode = statSync(filePath).mode & 0o7777;
-  } catch {
-    /* stat raced a delete — fall through with default mode */
+  } catch { // silent-read-ok: stat raced a delete — fall through with default mode
   }
 
   const finalMode = opts?.mode ?? mode;
@@ -192,8 +191,7 @@ function replaceFile(filePath: string, content: string | Uint8Array, opts?: Atom
         const attempted = readFileSync(tmpPath);
         if (attempted.equals(buf.subarray(0, attempted.length))) unlinkSync(tmpPath);
       }
-    } catch {
-      /* best-effort cleanup */
+    } catch { // silent-read-ok: best-effort cleanup; the write's own error is rethrown below
     }
     throw err;
   }

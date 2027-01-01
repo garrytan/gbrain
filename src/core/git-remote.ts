@@ -25,7 +25,7 @@ import { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, GIT_ENV, GIT_ENV_AUTH, durab
 export { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, buildGitEnv, GIT_ENV, GIT_ENV_AUTH, durableSsrfFlags } from './git-transport.ts';
 import { pullShared, acquireCommitLockAsync } from './git/commit-push.ts';
 import { adoptSameContent, blockedFiles, blockedNextStep, blockedReason, FAST_FORWARD, sparseRefusal, type BlockedFiles } from './git/fast-forward.ts';
-import { startMove, type Unfinished } from './git/unfinished-move.ts';
+import { clearUnfinished, hasUnfinishedMove, startMove, type Unfinished } from './git/unfinished-move.ts';
 
 export type RemoteUrlErrorCode =
   | 'invalid_url'
@@ -254,6 +254,13 @@ export async function pullRepo(repoPath: string, opts: { timeoutMs?: number; sig
   } finally {
     await lock.release();
   }
+}
+
+/** Before a sync reads the checkout: put back what an update that stopped left, or refuse when one of the files `reads` names can't be written yet. */
+export async function putBackUnfinished(root: string, reads: (path: string) => boolean, signal?: AbortSignal): Promise<void> {
+  if (!hasUnfinishedMove(root)) return;
+  const lock = await acquireCommitLockAsync(root, undefined, signal);
+  try { clearUnfinished(root, undefined, reads); } finally { await lock.release(); }
 }
 
 /**

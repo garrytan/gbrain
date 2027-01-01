@@ -613,7 +613,6 @@ src/core/apple-contacts/enrich.ts#proposeEnrichment	promise_catch_empty	1	landed
 src/core/apple-contacts/enrich.ts#runAppleContactsEnrichment	promise_catch_empty	3	landed on master (#9950) after this guard was written; known debt, fix by a typed degraded marker
 src/core/apple-contacts/identity-match.ts#decidedDifferent	promise_catch_empty	1
 src/core/apple/contacts-client.ts#readAppleContactsToken	catch_empty	1
-src/core/atomic-write.ts#atomicWriteFileSync	catch_empty	2
 src/core/audit/self-upgrade-audit.ts#readAllSelfUpgrades	catch_empty	1
 src/core/autopilot-heartbeat.ts#readAutopilotHeartbeat	catch_empty	1
 src/core/autopilot-heartbeat.ts#readDaemonStaleAfter	catch_empty	1
