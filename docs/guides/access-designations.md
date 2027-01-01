@@ -132,8 +132,12 @@ These rules follow the origin, so nobody writes them by hand:
   and any page whose `derived_from` names a private page are private whatever their own field says. An entry of
   `derived_from` is a page's slug, or one link to it: `[[meetings/call]]`, `[[meetings/call|The call]]` or
   `[The call](../meetings/call.md)`. A link counts as the path it says, so write the folder too: a file name alone
-  isn't looked for in other folders. GBrain reads one link per entry and no words around it. An
-  entry that starts with a bracket and ends with a Markdown link counts as that last link;
+  isn't looked for in other folders. Letters can be written with percent codes, as in `call%20notes.md`. A Markdown link
+  that starts with a folder's name, such as `calls/monday.md`, counts from the page's own folder and from the top of the
+  source. A date or a number without quotes counts as the page of that name. GBrain reads one link per entry and no words
+  around it. An entry that starts with a bracket and ends with a Markdown link counts as that last link. If you rename a
+  page to another folder, a link that starts with `../` or has no folder leads somewhere else, so write a slug or
+  `[[folder/page]]` there. A slug always counts; a file name with accents or capitals of another script may not;
 - anything derived from a page that names `readable_by` or sits under a folder or page rule is hidden from every
   remote caller, except a credential bound to the owner: the owner reads a derived page or a fact when it reads every
   origin of it (a folder rule kept to the owner, or readers that list the owner). Three operator settings change this,

@@ -30,7 +30,7 @@ import { ownerIdentity } from '../identity/owner.ts';
 import { ENTITY_LINKABLE_SQL } from '../facts/attribution.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { displayName, isAssistantName, nameMentions, relationshipOfKey, type CandidateKind } from './names.ts';
+import { candidateId, displayName, isAssistantName, nameMentions, relationshipOfKey, type CandidateKind } from './names.ts';
 
 export const MIN_CONVERSATIONS_KEY = 'people.candidates.min_conversations';
 export const MIN_FACTS_KEY = 'people.candidates.min_facts';
@@ -101,10 +101,7 @@ export interface CandidatesReport {
 const LIVE = 'f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())';
 const NOT_WITHDRAWN = notWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', keyMatch: 'distinct' });
 
-/** The stable, name-free id of a candidate: 16 hex of sha256 over the source and its key. */
-export function candidateId(sourceId: string, key: string): string {
-  return createHash('sha256').update(`people-candidate-v1\u0000${sourceId}\u0000${key}`).digest('hex').slice(0, 16);
-}
+export { candidateId };
 
 /** The member an identity decision about a candidate names: a name-free, tilde-led slug no page can hold. */
 export const candidateMember = (sourceId: string, id: string) => ({ source_id: sourceId, slug: `~people/${id}` });

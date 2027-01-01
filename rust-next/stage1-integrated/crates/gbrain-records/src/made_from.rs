@@ -33,14 +33,45 @@ struct Origins {
     /// An event that doesn't say where it was read.
     is_lost: bool,
 }
-/// The path in a link that is all of `entry`, as Obsidian and Markdown editors write one: `[[page|Title]]`, which YAML reads as a list in a list if it has no quotes, or
-/// `[Title](../folder/page.md)`. Without what comes after the page. Shipped GBrain reads the same in `src/core/search/declared-origins.ts`.
-fn linked(page: &Page, entry: &Value) -> Option<String> {
+/// What YAML makes of a name without quotes: a number, or in a brain that was copied a date with the time.
+const MIDNIGHT: &str = "T00:00:00.000Z";
+fn word(v: &Value) -> Option<String> {
+    v.as_str().map(|s| s.strip_suffix(MIDNIGHT).unwrap_or(s).into()).or_else(|| v.as_number().map(ToString::to_string))
+}
+/// `path` with its percent codes read. One that is no good UTF-8, or a zero, stays as it is.
+fn decoded(path: &str) -> String {
+    let (mut out, mut rest) = (String::new(), path);
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let mut bytes = Vec::new();
+        while let Some(b) = rest.strip_prefix('%').and_then(|r| r.get(..2)).filter(|r| r.bytes().all(|b| b.is_ascii_hexdigit())).and_then(|r| u8::from_str_radix(r, 16).ok()).filter(|b| *b != 0) {
+            bytes.push(b);
+            rest = &rest[3..];
+        }
+        for part in bytes.utf8_chunks() {
+            out.push_str(part.valid());
+            out.extend(part.invalid().iter().map(|b| format!("%{b:02x}")));
+        }
+        if let Some(more) = rest.strip_prefix('%') {
+            out.push('%');
+            rest = more;
+        }
+    }
+    out + rest
+}
+/// The paths that a link says which is all of `entry`, as Obsidian and Markdown editors write one: `[[page|Title]]`, which YAML reads as a list in a list if it has no
+/// quotes, or `[Title](../folder/page.md)`. Without what comes after the page. There are two if a Markdown link starts with a folder's name: from the page's own folder and
+/// from the top. Shipped GBrain reads the same in `src/core/search/declared-origins.ts`.
+fn linked(page: &Page, entry: &Value) -> Vec<String> {
+    read_link(page, entry).unwrap_or_default()
+}
+fn read_link(page: &Page, entry: &Value) -> Option<Vec<String>> {
     let bare = |mut v: &Value| {
         while let Some([one @ Value::Array(_)]) = v.as_array().map(|a| &a[..]) {
             v = one;
         }
-        Some(v.as_array()?.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?.join(", "))
+        Some(v.as_array()?.iter().map(word).collect::<Option<Vec<_>>>()?.join(", "))
     };
     let text = entry.as_str().map(|s| s.trim_matches(space)).unwrap_or_default();
     let quoted = text.strip_prefix("[[").and_then(|t| t.strip_suffix("]]")).filter(|t| !t.contains(['[', ']']));
@@ -48,13 +79,10 @@ fn linked(page: &Page, entry: &Value) -> Option<String> {
     let (target, is_near) = if let Some(inner) = wiki {
         (inner.split(['|', '#']).next()?.trim_end_matches('\\').to_owned(), false)
     } else {
-        let (title, to) = text.strip_prefix('[')?.strip_suffix(')')?.split_once("](")?;
+        let (_, to) = text.strip_prefix('[')?.strip_suffix(')')?.rsplit_once("](")?;
         let to = to.trim_start_matches(space);
         let to = to.strip_prefix('<').map_or_else(|| to.split(space).next(), |t| t.split_once('>').map(|t| t.0))?;
-        if title.contains("](") || text.matches("](").count() > 1 {
-            return None;
-        }
-        (to.split(['#', '?']).next()?.replace("%20", " "), true)
+        (decoded(to.split(['#', '?']).next()?), true)
     };
     let target = target.trim_matches(space);
     let own = target.strip_prefix(&*page.source).and_then(|t| t.strip_prefix(':')).unwrap_or(target);
@@ -68,10 +96,12 @@ fn linked(page: &Page, entry: &Value) -> Option<String> {
     if rest.is_empty() || rest.contains(':') {
         return None;
     }
-    let mut folders: Vec<&str> = if is_here { page.slug.split('/').collect() } else { Vec::new() };
+    let mut folders: Vec<&str> = page.slug.split('/').collect();
     folders.truncate(folders.len().saturating_sub(1 + up));
     folders.push(rest);
-    Some(folders.join("/"))
+    let near = folders.join("/");
+    let top = || rest.to_owned();
+    Some(if is_here { vec![near] } else if is_near && !file.starts_with('/') { vec![top(), near] } else { vec![top()] })
 }
 fn origins_of(page: &Page) -> Origins {
     let f = &page.frontmatter;
@@ -79,12 +109,12 @@ fn origins_of(page: &Page) -> Origins {
         Value::Array(all) => &all[..],
         one => std::slice::from_ref(one),
     };
-    let mut names: Vec<&str> = declared.iter().filter_map(Value::as_str).collect();
+    let mut names: Vec<String> = declared.iter().filter_map(word).collect();
     if page.kind == "atom" {
-        names.extend(f["source_slug"].as_str());
+        names.extend(f["source_slug"].as_str().map(String::from));
     }
-    let mut names: Vec<String> = names.into_iter().map(|n| n.strip_suffix(".md").unwrap_or(n).into()).collect();
-    for path in declared.iter().filter_map(|e| linked(page, e)) {
+    let mut names: Vec<String> = names.into_iter().map(|n| n.strip_suffix(".md").map(String::from).unwrap_or(n)).collect();
+    for path in declared.iter().flat_map(|e| linked(page, e)) {
         names.extend([path.to_lowercase(), slug(&path)]);
     }
     let depth = f["event"]["depth"].as_str();

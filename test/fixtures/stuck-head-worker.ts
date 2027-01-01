@@ -12,7 +12,9 @@ import { readFileSync } from 'node:fs';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { operations } from '../../src/core/operations.ts';
+import { sweepKeptFiles } from '../../src/core/kept-files.ts';
 import { installFaultHook, type FaultPoint } from '../../src/core/persistence/fault-points.ts';
+import { performManagedSync } from '../../src/core/persistence/sync-run.ts';
 import { runPersistenceAdministration } from '../../src/core/persistence/administration.ts';
 
 export interface StuckHeadWorkerConfig {
@@ -23,6 +25,8 @@ export interface StuckHeadWorkerConfig {
   slug: string;
   content: string;
   requestId: string;
+  /** The revision the write replaces, for a page that exists. */
+  revision?: string;
   /** Absent: the write runs to its end and the worker reports its state and how long it took. */
   point?: FaultPoint;
   /** The reply deadline (default 30000, the most a write may wait). */
@@ -33,6 +37,8 @@ export interface StuckHeadWorkerConfig {
   hold?: boolean;
   /** Write nothing: print `{event:'status', blocker}`, the `gbrain sources writer status` row of `requestId` as this new process reads it. */
   status?: boolean;
+  /** Write nothing: sync the source with its uncommitted files, and report `done` with the sync's status. */
+  sync?: boolean;
 }
 
 const emit = (event: Record<string, unknown>) => process.stdout.write(`${JSON.stringify(event)}\n`);
@@ -48,6 +54,13 @@ if (import.meta.main) {
       emit({ event: 'status', blocker: status.blockers.find(row => row.request_id === config.requestId) ?? null });
       process.exit(0);
     }
+    if (config.sync) {
+      // The consumer's own upkeep may look at held files at any moment, also between a recovery and the save that runs again.
+      installFaultHook(async point => { if (point === 'consumer:preparing') await sweepKeptFiles(engine); });
+      const { status } = await performManagedSync(engine, { sourceId: config.sourceId, noPull: true, noEmbed: true, noExtract: true, workingTree: true });
+      emit({ event: 'done', state: status });
+      process.exit(0);
+    }
     if (config.point) installFaultHook(async (point, detail) => {
       if (point !== config.point || detail.requestId !== config.requestId) return;
       emit({ event: 'boundary', point });
@@ -57,7 +70,7 @@ if (import.meta.main) {
     const started = performance.now();
     const write = () => put.handler({ engine, config: { engine: config.engine, embedding_disabled: true } as never, logger: { info() {}, warn() {}, error() {} },
       dryRun: false, remote: config.auth !== undefined, sourceId: config.sourceId, ...(config.auth ? { auth: config.auth as never } : {}) },
-    { slug: config.slug, content: config.content, request_id: config.requestId, wait_ms: config.waitMs ?? 30_000 });
+    { slug: config.slug, content: config.content, request_id: config.requestId, ...(config.revision ? { expected_revision: config.revision } : {}), wait_ms: config.waitMs ?? 30_000 });
     const out = await write().catch(async error => {
       if (!config.hold || (error as { code?: string }).code !== 'write_pending') throw error;
       emit({ event: 'failure', code: 'write_pending', message: (error as Error).message });

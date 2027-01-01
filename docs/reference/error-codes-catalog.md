@@ -6545,7 +6545,7 @@ More: [docs/guides/write-refusals.md#requester_scope_unknown](../../docs/guides/
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A remote page write tried to add or change a frontmatter key only a trusted derived writer sets (`retired_by`, `retired_at`, `retired_generation`); nothing was written. | Those keys mark a page a derived writer retired, which the purge holds for 30 days and the repairs treat as machine-owned. A remote caller that could set them could make a page look machine-retired. Carrying the stored value unchanged, or dropping the key, is allowed. | Remove the key from the frontmatter (or keep the stored value) and write the page again. | agent | `repeat the read that failed` | 1 | no |
+| A remote page write tried to add or change a frontmatter key only GBrain itself sets (`retired_by`, `retired_at`, `retired_generation`, `dedupe_collapse`), or to change `merged_into` on a page `gbrain dedupe` merged; nothing was written. | The `retired_` keys mark a page a derived writer retired, which the purge holds for 30 days and the repairs treat as machine-owned. `dedupe_collapse` records a merge, and the facts of a merged page show on the page it names, so a remote caller that could set it could file facts under a person it may not write about. Carrying the stored value unchanged, or dropping the key, is allowed. | Remove the key from the frontmatter (or keep the stored value) and write the page again. | agent | `repeat the read that failed` | 1 | no |
 
 <a id="reset_upstream_refused"></a>
 ### reset_upstream_refused
@@ -7965,7 +7965,7 @@ More: [docs/guides/skill-development.md#skills_subcommand_unavailable](../../doc
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| Document admission refused to overwrite an unrelated page at the target slug, or the document's own note after someone edited it, so nothing was written. | Converted documents only replace pages they own by matching document provenance and never overwrite hand-written notes, edits to a converted note, or another document's page. | Pass an explicit --slug that does not collide with an existing note, or rename the source document before importing. For an edited note, ask the user whether to import beside it or to delete it first. | agent | `repeat the read that failed` | 1 | no |
+| An import refused to overwrite an unrelated page at the target slug, the note of another folder's file with the same path, or a document's own note after someone edited it, so nothing was written for that file. | Converted documents only replace pages they own by matching document provenance and never overwrite hand-written notes, edits to a converted note, or another document's page. A folder import names a page by the path inside the folder, so two folders can hold different notes that want one page. | Pass an explicit --slug that does not collide with an existing note, or rename the source document before importing. For two folders, rename the refused file (renaming the first folder's file frees the page for the second), import the folder into a source of its own (--source), or pass --fresh to let it win. For an edited note, ask the user whether to import beside it or to delete it first. | agent | `repeat the read that failed` | 1 | no |
 
 <a id="slug_page_mismatch"></a>
 ### slug_page_mismatch
