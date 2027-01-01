@@ -635,7 +635,9 @@ body is materialized in memory.
 
 ### Audit log
 
-Every `/mcp` request writes one row to `mcp_request_log`:
+Every `/mcp` call that gets past the sign-in and the rate limits writes one row to
+`mcp_request_log`. A call refused with `401` or `429` isn't in it, so tries with a
+revoked key don't show:
 
 ```bash
 psql "$DATABASE_URL" -c \
@@ -645,8 +647,8 @@ psql "$DATABASE_URL" -c \
 ```
 
 `status` is one of: `success`, `error`, `auth_failed`, `rate_limited`,
-`body_too_large`, `parse_error`, `unknown_method`. Failed-auth rows have
-`token_name = NULL`. Inserts are fire-and-forget so audit failures
+`body_too_large`, `parse_error`, `unknown_method`. `gbrain serve --http` no longer writes
+`auth_failed` and `rate_limited`; rows with them are from older versions. Inserts are fire-and-forget so audit failures
 never block requests. The row also has the caller's address and what the client calls
 itself (`client_address`, `client_address_kind`, `client_app`). Only the owner's admin
 sign-in reads those; no operation, live event or report returns them.

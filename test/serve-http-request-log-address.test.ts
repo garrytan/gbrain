@@ -263,9 +263,13 @@ for (const kind of testBackends()) {
         const unknown = { client_address: null, client_address_kind: 'not_recorded' };
         expect((await owner(app, `/admin/api/requests?agent=${alice.id}`)).json).toMatchObject({ total: 1, rows: [{ operation: 'whoami', ...unknown, client_app: null }] });
         expect((await owner(app, `/admin/api/requests/addresses?agent=${alice.id}`)).json).toMatchObject({ total_addresses: 1, addresses: [{ ...unknown, calls: 1, client_apps: [] }] });
+        expect((await tool(app, alice.token, 'set_memory_writeback', { mode: 'off' }, { 'x-forwarded-for': ALICE })).json.result.isError).toBeFalsy();
+        expect(await engine.getConfig('memory.agent_writeback')).toBe('off');
+        expect(await engine.executeRaw("SELECT 1 FROM mcp_request_log WHERE operation = 'memory_setting_change'")).toHaveLength(1);
         await engine.setConfig(MCP_LOG_RETENTION_KEY, '30');
         expect((await runMcpLogRetention(engine))?.deleted).toBe(0);
       } finally {
+        await engine.unsetConfig('memory.agent_writeback');
         await engine.unsetConfig(MCP_LOG_RETENTION_KEY);
         await engine.executeRaw('ALTER TABLE mcp_request_log ADD COLUMN client_address TEXT, ADD COLUMN client_address_kind TEXT, ADD COLUMN client_app TEXT');
       }

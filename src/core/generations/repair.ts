@@ -253,11 +253,12 @@ async function selectEntries(db: BrainEngine, adapter: GenerationAdapter<unknown
     if (adapter.fence && selection.since) {
       const entries: Entry[] = [];
       for (const lost of await scanLostFenceGenerations(db, adapter.kind as FenceGenerationKind, sources, where, params.slice(2))) {
-        words.set(lost.id, { back: lost.rows.map(row => row.claim), ends: [], reworded: lost.reworded, lost });
-        if (!lost.rows.length || lost.why !== 'in_code' && !includeAmbiguous) continue;
-        const plan = await planLostRestore(db, lost);
+        const back = includeAmbiguous ? lost.rows : lost.rows.filter(row => row.why === 'in_code');
+        words.set(lost.id, { back: back.map(row => row.claim), ends: [], reworded: lost.reworded, lost });
+        if (!back.length) continue;
+        const plan = await planLostRestore(db, { ...lost, rows: back });
         entries.push({ mode: 'restore', id: lost.id, source_id: lost.source_id, owner_key: lost.owner_key, generation: lost.generation, restore_to: lost.prev_generation, restore_to_id: lost.prev_id,
-          revive: lost.rows.map(row => row.key), retire: [], ...(typeof plan === 'string' ? { refused: [`${lost.owner_key}: ${plan}`] } : { refused: [], lost: plan }) });
+          revive: back.map(row => row.key), retire: [], ...(typeof plan === 'string' ? { refused: [`${lost.owner_key}: ${plan}`] } : { refused: [], lost: plan }) });
       }
       return entries;
     }
@@ -325,14 +326,17 @@ function describeEntry(entry: Entry, words?: RestoreWords): string {
     + (words ? `; brings back: ${quoted(words.back)}; ends: ${quoted(words.ends)}` : '');
 }
 
-/** How the rows of a `--since` restore of a fence kind ended, as the ledger has it. */
-function describeLost(lost: LostFenceGeneration): string {
-  const at = lost.created_at.slice(0, 16);
-  const struck = lost.rows.filter(row => row.struck).map(row => `; the same words are struck in row ${row.struck}: ${quoted([row.claim])}`).join('');
-  if (lost.why === 'in_code') return `ended ${at}, when the facts table stood in a code block`;
-  if (lost.why === 'unproven') return `ended ${at} in a code block, but none of the page's last 50 versions since it was last deleted shows them outside one: they may be a quoted example`;
-  return `left out ${at} by a save that kept the table${struck}`;
+/** How `rows` of a `--since` restore of a fence kind ended, as the ledger and the page have it. */
+function describeLost(lost: LostFenceGeneration, rows: LostFenceGeneration['rows']): string {
+  const at = lost.created_at.slice(0, 16), groups = [...Map.groupBy(rows, row => row.why)];
+  return groups.map(([why, some]) => (groups.length > 1 ? `${quoted(some.map(row => row.claim))}: ` : '') + {
+    in_code: `ended ${at}, when the facts table stood in a code block`,
+    changed: `ended ${at} in a code block, and the page has changed since: it has the fact no more, struck out, or in other words or cells`,
+    unproven: `ended ${at} in a code block, but none of the page's last 50 versions since it was last deleted shows it outside one: it may be a quoted example`,
+    edited: `left out ${at} by a save that kept the table${some.filter(row => row.struck).map(row => `; the same words are struck in row ${row.struck}: ${quoted([row.claim])}`).join('')}`,
+  }[why]).join('; ');
 }
+const unsureRows = (lost: LostFenceGeneration) => lost.rows.filter(row => row.why !== 'in_code');
 
 async function hashParts(engine: BrainEngine, scope: RepairScope, selection: GenerationsSelection, entries: Entry[]) {
   const sources = await engine.executeRaw<{ id: string; incarnation: string }>('SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id', [scope.source_ids]);
@@ -372,8 +376,8 @@ export const generationsRepair: RepairHandler = {
       if (entries.some(entry => entry.mode === 'restore' && entry.lost)) warnings.push(LOST_ROW_TIERS);
       const reworded = [...words.values()].reduce((sum, entry) => sum + (entry.reworded ?? 0), 0);
       if (reworded) warnings.push(`${reworded} row(s) were reworded in place, so their earlier text is not brought back. To undo one page's last table change whole, preview it with --key page:<slug> instead of --since.`);
-      const ambiguous = [...words.values()].flatMap(({ lost }) => lost?.rows.length && lost.why !== 'in_code' ? [lost] : []);
-      const unsure = ambiguous.reduce((sum, lost) => sum + lost.rows.length, 0);
+      const ambiguous = [...words.values()].flatMap(({ lost }) => lost && unsureRows(lost).length ? [lost] : []);
+      const unsure = ambiguous.reduce((sum, lost) => sum + unsureRows(lost).length, 0);
       if (unsure) warnings.push(`${unsure} row(s) are listed as ambiguous: gbrain can't tell whether somebody removed them on purpose. ${opts?.includeAmbiguous
         ? 'This set brings them back too.' : 'They stay as they are. Show them to the user; --include-ambiguous adds them to the restore, with --key page:<slug> for one page.'}`);
       const hash = previewHash(await hashParts(engine, scope, selection, entries));
@@ -384,9 +388,9 @@ export const generationsRepair: RepairHandler = {
         listing: [...entries.map(entry => {
           const lost = entry.mode === 'restore' ? words.get(entry.id)?.lost : undefined;
           return { item: `${entry.source_id}:${entry.mode === 'cleanup' ? entry.slug : entry.owner_key}`,
-            class: entry.mode === 'cleanup' ? entry.state : entry.refused.length ? 'refused' : lost && lost.why !== 'in_code' ? 'ambiguous' : entry.mode,
-            detail: describeEntry(entry, entry.mode === 'restore' ? words.get(entry.id) : undefined) + (lost ? `; ${describeLost(lost)}` : '') };
-        }), ...(opts?.includeAmbiguous ? [] : ambiguous).map(lost => ({ item: `${lost.source_id}:${lost.owner_key}`, class: 'ambiguous', detail: `${quoted(lost.rows.map(row => row.claim))}: ${describeLost(lost)}` }))] };
+            class: entry.mode === 'cleanup' ? entry.state : entry.refused.length ? 'refused' : lost && opts?.includeAmbiguous && unsureRows(lost).length ? 'ambiguous' : entry.mode,
+            detail: describeEntry(entry, entry.mode === 'restore' ? words.get(entry.id) : undefined) + (lost ? `; ${describeLost(lost, opts?.includeAmbiguous ? lost.rows : lost.rows.filter(row => row.why === 'in_code'))}` : '') };
+        }), ...(opts?.includeAmbiguous ? [] : ambiguous).map(lost => ({ item: `${lost.source_id}:${lost.owner_key}`, class: 'ambiguous', detail: `${quoted(unsureRows(lost).map(row => row.claim))}: ${describeLost(lost, unsureRows(lost))}` }))] };
     }
     const originHoldCleanup = selection.held === true && isOrphanedOriginCleanupKind(adapter.kind);
     if (selection.mode === 'cleanup' && !adapter.publishesInPlace && !adapter.fence && !originHoldCleanup) {
