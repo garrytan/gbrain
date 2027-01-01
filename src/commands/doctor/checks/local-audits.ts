@@ -248,7 +248,7 @@ async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
           const remediation = makeRemediationStep({
             id: 'conversation_facts_backfill',
             job: 'extract-conversation-facts',
-            params: { sourceId: 'default', maxCostUsd: 5 },
+            params: { maxCostUsd: 5 },
             severity: 'medium',
             est_seconds: 600,
             est_usd_cost: 5,
