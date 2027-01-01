@@ -957,6 +957,9 @@ admin sign-in only:
   used the key, newest first, at most 200 (`total_addresses` says how many there are), with
   `first_seen`, `last_seen`, `calls`, `failed_calls` and the last five `client_apps`.
 
+The Rust engine has no dashboard yet and answers the same two calls, from a log of its own
+([how](../reference/engines-internals.md#the-rust-next-engine-a-preview)).
+
 Calls from before this existed say `not_recorded`. Addresses are deleted with the rest of
 the log (below); with retention off they stay.
 

@@ -13,7 +13,7 @@ import { rescopeClientGrant } from '../core/grants/service.ts';
 import { resolveOwnerHolders } from '../core/owner-holder.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
 import { lifetimeUsage, readMcpLogRetentionDays } from '../core/mcp-request-log-retention.ts';
-import { readRequestAddresses, readRequestLogPage } from '../core/engine-sql/request-log.ts';
+import { readRequestAddresses, readRequestLogPage, type RequestLogReads } from '../core/engine-sql/request-log.ts';
 import { readMcpUsageCoverage } from '../core/mcp-usage.ts';
 import { VERSION } from '../version.ts';
 import { mountAdminApiKeys } from './serve-http-api-keys.ts';
@@ -208,7 +208,7 @@ export function createRequireAdmin(adminSessions: AdminSessions): RequestHandler
 }
 
 /** POST /admin/login: bootstrap-credential login that opens a cookie session. */
-export function mountAdminLogin(app: Express, ctx: ServeHttpContext): void {
+export function mountAdminLogin(app: Express, ctx: Pick<ServeHttpContext, 'adminLimits' | 'bootstrapHash' | 'adminSessions' | 'adminCookie'>): void {
   const { adminLimits, bootstrapHash } = ctx;
   // ---------------------------------------------------------------------------
   // Admin authentication (cookie-based)
@@ -576,8 +576,8 @@ function mountAdminCalibrationApi(app: Express, ctx: ServeHttpContext): void {
   });
 }
 
-function mountAdminKeyApi(app: Express, ctx: ServeHttpContext): void {
-  const { engine, sql, requireAdmin } = ctx;
+/** The owner's two reads of the request log: call by call, and by address. Every engine answers them, each from its own log. */
+export function mountRequestLogApi(app: Express, requireAdmin: RequestHandler, log: RequestLogReads): void {
   app.get('/admin/api/requests', requireAdmin, async (req: Request, res: Response) => {
     try {
       const page = parseInt(req.query.page as string) || 1;
@@ -585,11 +585,10 @@ function mountAdminKeyApi(app: Express, ctx: ServeHttpContext): void {
       const offset = (page - 1) * limit;
       const filter = (name: string): string | undefined => { const value = req.query[name]; return typeof value === 'string' && value && value !== 'all' ? value : undefined; };
       const address = filter('address');
-      const { rows, total } = await readRequestLogPage(engine, {
+      const { rows, total } = await log.page({
         agent: filter('agent'), operation: filter('operation'), status: filter('status'), address: address === 'not_recorded' ? null : address,
       }, limit, offset);
-      const [retention_days, pruned_before] = await Promise.all([readMcpLogRetentionDays(engine), readMcpUsageCoverage(engine, 1).then(c => c.pruned_before)]);
-      res.json({ rows, total, page, pages: Math.ceil(total / limit), retention_days, pruned_before });
+      res.json({ rows, total, page, pages: Math.ceil(total / limit), ...await log.kept() });
     } catch {
       res.status(503).json({ error: 'service_unavailable' });
     }
@@ -599,11 +598,20 @@ function mountAdminKeyApi(app: Express, ctx: ServeHttpContext): void {
     const agent = req.query.agent;
     if (typeof agent !== 'string' || !agent) { res.status(400).json({ error: 'agent required' }); return; }
     try {
-      const [{ addresses, total }, retention_days, { pruned_before }] = await Promise.all([readRequestAddresses(engine, agent), readMcpLogRetentionDays(engine), readMcpUsageCoverage(engine, 1)]);
-      res.json({ agent, retention_days, pruned_before, addresses, total_addresses: total });
+      const [{ addresses, total }, kept] = await Promise.all([log.addresses(agent), log.kept()]);
+      res.json({ agent, ...kept, addresses, total_addresses: total });
     } catch {
       res.status(503).json({ error: 'service_unavailable' });
     }
+  });
+}
+
+function mountAdminKeyApi(app: Express, ctx: ServeHttpContext): void {
+  const { engine, sql, requireAdmin } = ctx;
+  mountRequestLogApi(app, requireAdmin, {
+    page: (...asked) => readRequestLogPage(engine, ...asked),
+    addresses: agent => readRequestAddresses(engine, agent),
+    kept: async () => { const [retention_days, { pruned_before }] = await Promise.all([readMcpLogRetentionDays(engine), readMcpUsageCoverage(engine, 1)]); return { retention_days, pruned_before }; },
   });
 
   mountAdminApiKeys(app, requireAdmin, engine);

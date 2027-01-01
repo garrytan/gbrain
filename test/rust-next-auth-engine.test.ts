@@ -31,9 +31,9 @@ const key = async (...args: string[]) => {
   expect(made.code, made.all).toBe(0);
   return made.out.trim();
 };
-const post = (token: string, name: string, args: object) => fetch(`http://127.0.0.1:${port}/mcp`, {
+const post = (token: string, name: string, args: object, more: Record<string, string> = {}) => fetch(`http://127.0.0.1:${port}/mcp`, {
   method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-  headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}` },
+  headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}`, ...more },
 });
 const call = async (token: string, name: string, args: object) => {
   const { result } = await (await post(token, name, args)).json() as { result: { isError?: boolean; content: Array<{ text: string }> } };
@@ -107,6 +107,15 @@ describe.skipIf(!PROGRAM)('a key for each agent, with the real engine', () => {
     expect((await gbrain(['sync'])).code).toBe(0);
     const log = Bun.spawnSync(['git', 'log', '--format=%an %B', '--', 'note-2-1.md'], { cwd: repo }).stdout.toString();
     expect(log).toContain('codex');
+
+    // The address a key was used from is in the server's log, and in neither the brain nor its backup.
+    expect((await post(codex, 'whoami', {}, { 'x-forwarded-for': '203.0.113.7' })).status).toBe(200);
+    expect((await gbrain(['engine', 'backup'])).code).toBe(0);
+    const logged = (at: string) => Bun.spawnSync(['grep', '-rlaF', '203.0.113.7', at]).stdout.toString().split('\n').filter(Boolean);
+    expect(readdirSync(`${dir}-backups`).some(name => name.endsWith('.backup'))).toBe(true);
+    expect([dir, `${dir}-backups`, repo].flatMap(logged)).toEqual([]);
+    expect(logged(home).every(at => at.startsWith(join(home, '.gbrain', 'serve', 'request-log.sqlite')))).toBe(true);
+    expect(logged(home)).not.toEqual([]);
 
     expect((await gbrain(['auth', 'revoke', 'alice-laptop'])).code).toBe(0);
     expect((await post(alice, 'whoami', {})).status).toBe(401);

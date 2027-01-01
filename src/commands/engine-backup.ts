@@ -43,7 +43,7 @@ beside it, in a folder of another name. Stop gbrain serve and gbrain autopilot f
 `,
 };
 /** What a restored brain needs of config.json. Nothing in it opens anything. */
-const TAKEN = ['embedding_model', 'embedding_dimensions', 'embedding_disabled', 'expansion_model', 'chat_model', 'chat_fallback_chain', 'chat_fallback_on_refusal', 'azure_openai_endpoint', 'azure_openai_deployment', 'azure_openai_use_entra', 'search', 'context', 'backup', 'http_tokens'];
+const TAKEN = ['embedding_model', 'embedding_dimensions', 'embedding_disabled', 'expansion_model', 'chat_model', 'chat_fallback_chain', 'chat_fallback_on_refusal', 'azure_openai_endpoint', 'azure_openai_deployment', 'azure_openai_use_entra', 'search', 'context', 'cycle', 'backup', 'http_tokens'];
 const FILE = 'from-gbrain.json';
 interface Along { config: Record<string, unknown>; keys: Record<string, unknown> }
 const KEY_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.json$/;

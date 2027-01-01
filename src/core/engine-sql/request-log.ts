@@ -11,6 +11,13 @@ export interface RequestAddress {
   calls: number; failed_calls: number; client_apps: string[];
 }
 
+/** What the owner's two calls need of a log (mountRequestLogApi). The rust-next engine has one of its own, in src/cli/rust-next/request-log.ts. */
+export interface RequestLogReads {
+  page(filter: RequestLogFilter, limit: number, offset: number): Promise<{ rows: Record<string, unknown>[]; total: number }>;
+  addresses(agent: string): Promise<{ addresses: RequestAddress[]; total: number }>;
+  kept(): Promise<{ retention_days: number | null; pruned_before: string | null }>;
+}
+
 export const MAX_REQUEST_ADDRESSES = 200;
 const MAX_APPS = 5;
 const LOG = sqlFragment`mcp_request_log`;
