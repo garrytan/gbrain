@@ -31,6 +31,7 @@ import { loadWorkspaceAllowlist } from '../secret-scan-allowlist.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
+import { assertNoneCutShort, clearUnfinished, hasUnfinishedMove, undoUnfinishedMove } from './unfinished-move.ts';
 import { blockedFiles, blockedReason, behindTarget, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
 import { absGitPath, indexEntries, restoreIndex, restoreRemoved, sleeper, withIndexRetry } from './index-restore.ts';
 export type { SkippedPath } from './skipped-paths.ts';
@@ -154,6 +155,8 @@ export interface CommitPushOptions {
   scanProgress?: (line: string) => void;
   /** Commit the pending write-through files (`--pending`) instead of named paths. */
   pending?: boolean;
+  /** gbrain itself has just written or deleted `paths`: none of them is what a stopped update left. */
+  written?: boolean;
   /** `--untrack` (#7753): remove the named paths from Git and the index, keeping the files on disk. */
   untrack?: boolean;
   /** GST-2964: what the brain says about the code-extension files an untrack in a managed canonical worktree names (read by src/commands/git.ts); absent, they refuse. */
@@ -276,6 +279,11 @@ export function acquireCommitLock(root: string, waitMs = defaultLockWaitMs()): C
   return withLegacy(root, handle, lockPath, legacyPath, waitMs);
 }
 
+/** The lock, or null while another writer holds it. */
+function lockUnlessBusy(root: string, waitMs?: number): CommitLock | null {
+  try { return acquireCommitLock(root, waitMs); } catch (e) { if ((e as { code?: string }).code !== 'commit_lock_busy') throw e; return null; }
+}
+
 function withLegacy(root: string, handle: NativeLockSyncHandle, lockPath: string, legacyPath: string, waitMs: number): CommitLock {
   let legacy: NativeLockSyncHandle | null;
   try { legacy = acquireNativeLockSync(legacyPath, { timeoutMs: waitMs }); }
@@ -383,7 +391,7 @@ function stagedPaths(root: string, rel: string[]): string[] {
  * `untrack`: commit the removal of the named paths instead (#7753); `db_only` (GST-2519, a managed canonical worktree)
  * admits only files under a storage.db_only dir HEAD's gbrain.yml declares (untrackAdmitted).
  */
-export interface CommitScope { roots: string[]; lockPath: string; markHeld: boolean; owned?: true; bases?: ReadonlyMap<string, string>; untrack?: 'any' | { dbOnly: ManagedFilesystemRoot; pages?: UntrackPageVerdict }; assertAllowedPaths?: (paths: readonly string[]) => void }
+export interface CommitScope { roots: string[]; lockPath: string; markHeld: boolean; owned?: true; /** gbrain itself has just written or deleted the named files. */ written?: boolean; bases?: ReadonlyMap<string, string>; untrack?: 'any' | { dbOnly: ManagedFilesystemRoot; pages?: UntrackPageVerdict }; assertAllowedPaths?: (paths: readonly string[]) => void }
 
 /** GST-2116: a run that left a named path uncommitted fails after committing the rest (`writer_coordinator_required` in a managed worktree, else `commit_paths_skipped`). */
 function skippedPathsError(root: string, skipped: SkippedPath[], result: CommitPushResult, managed?: ManagedFilesystemRoot, publish?: unknown, dryRun = false): OperationError {
@@ -541,6 +549,7 @@ function stagePaths(root: string, rel: string[], before: string[], flagged: stri
  */
 export function commitPaths(root: string, rel: string[], message: string, scope: CommitScope): { sha: string | null; skipped: SkippedPath[] } {
   if (!scope.owned) assertNotOwnedPaths(rel, 'Refusing to commit');
+  assertNoneCutShort(root, rel, scope.written);
   admitPaths(root, rel, scope.roots, scope.bases);
   const dirtyBefore = directoryStatus(root, rel);
   const before = indexEntries(root, rel), flagged = flaggedEntries(root, rel), sparseOut: SkippedPath[] = [];
@@ -788,9 +797,10 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
     if (!opts.noQueue && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
     throw e;
   }
-  try { opts.beforeCommit?.();
+  try {
+    if (opts.beforeCommit) { clearUnfinished(root, path => paths.includes(path)); opts.beforeCommit(); }
     const pending = withoutUnmergedPaths(root, [...dirtyPaths(root, readPendingWriteThrough(root).map(e => e.path).filter(p => !paths.includes(p) && insideSourceRoots(p, roots)))]);
-    const scope = { roots, lockPath: lock.lockPath, markHeld: false };
+    const scope = { roots, lockPath: lock.lockPath, markHeld: false, written: true };
     let commit: ReturnType<typeof commitPaths>;
     try {
       commit = commitPaths(root, [...paths, ...pending], pending.length ? `${message} (+${pending.length} pending write-through file(s))` : message, scope);
@@ -1355,20 +1365,21 @@ function advanceLocked(root: string, target: string, expectedHead: string): Move
   const blocked = blockedFiles(root, r.stderr, target);
   if (blocked) return { checkout: 'lagging', reason: blockedReason(blocked), blocked_files: blocked, behind: behindTarget(root, target) };
   throw opError('git_unavailable', `git could not fast-forward ${root} to ${target.slice(0, 12)}.`,
-    `${r.stderr.trim().slice(0, 300) || `exit ${r.code}`}. Nothing in the working tree changed; run gbrain git commit-push --pull once git works in this checkout.`, { detail: target });
+    `${r.stderr.trim().slice(0, 300) || `exit ${r.code}`}. ${r.unfinished?.message ?? 'Nothing in the working tree changed.'} Run gbrain git commit-push --pull once git works in this checkout.`, { detail: target });
 }
 
 function advanceWithLock(root: string, target: string, expectedHead: string, onlyWhenClean: boolean, lockWaitMs?: number): Moved {
-  let lock: CommitLock;
-  try { lock = acquireCommitLock(root, lockWaitMs); } catch (e) {
-    if ((e as { code?: string }).code !== 'commit_lock_busy') throw e;
-    return { checkout: 'lagging', reason: 'another writer held the commit lock; the next publish or --pull advances the checkout' };
-  }
+  const lock = lockUnlessBusy(root, lockWaitMs);
+  if (!lock) return { checkout: 'lagging', reason: 'another writer held the commit lock; the next publish or --pull advances the checkout' };
   try {
     if (onlyWhenClean && git(root, ['status', '--porcelain']).stdout.trim()) {
       return { checkout: 'lagging', reason: 'the checkout has local edits and this unattended run never moves files under them' };
     }
     return advanceLocked(root, target, expectedHead);
+  } catch (e) {
+    // The push has landed; only the files here wait for what an earlier update left.
+    if (!(e instanceof OperationError) || e.code !== 'storage_error') throw e;
+    return { checkout: 'lagging', reason: `${e.message.replace(/ Nothing was changed\.$/, '')} ${e.suggestion ?? ''}`.trim() };
   } finally {
     lock.release();
   }
@@ -1485,7 +1496,7 @@ function commitPathsOnly(root: string, opts: CommitPushOptions, where: string, r
   let commit: ReturnType<typeof commitPaths>;
   try {
     assertNoOperationInProgress(root);
-    commit = commitPaths(root, rel, opts.message.trim(), { roots, lockPath: lock.lockPath, markHeld: true, bases: scopeBases(root, opts, rel),
+    commit = commitPaths(root, rel, opts.message.trim(), { roots, lockPath: lock.lockPath, markHeld: true, bases: scopeBases(root, opts, rel), written: opts.written || opts.pending,
       ...(opts.assertAllowedPaths ? { assertAllowedPaths: opts.assertAllowedPaths } : {}), ...(opts.untrack ? { untrack: managed ? { dbOnly: managed, pages: opts.untrackPages } : 'any' as const } : {}) });
   } finally {
     lock.release();
@@ -1523,7 +1534,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
     const lock = acquireCommitLock(root, opts.lockWaitMs);
     try {
       assertNoOperationInProgress(root);
-      if (rel.length) ({ sha: committed, skipped } = commitPaths(root, rel, opts.message!.trim(), { roots: opts.allowOutsideSourceRoot ? [''] : roots, lockPath: lock.lockPath, markHeld: true, bases: scopeBases(root, opts, rel),
+      if (rel.length) ({ sha: committed, skipped } = commitPaths(root, rel, opts.message!.trim(), { roots: opts.allowOutsideSourceRoot ? [''] : roots, lockPath: lock.lockPath, markHeld: true, bases: scopeBases(root, opts, rel), written: opts.written || opts.pending,
         ...(opts.assertAllowedPaths ? { assertAllowedPaths: opts.assertAllowedPaths } : {}), ...(opts.untrack ? { untrack: managed ? { dbOnly: managed, pages: opts.untrackPages } : 'any' as const } : {}) }));
       settlePending(root);
     } finally {
@@ -1646,7 +1657,16 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
   assertManagedFilesystemWrite(root);
   const out = () => git(root, ['symbolic-ref', '--quiet', 'HEAD']).stdout.trim(), on = opts.on ? `refs/heads/${opts.on}` : out();
   const ctx = withBranch(resolveCtx(root), opts.remoteBranch);
-  if (opts.requireClean && git(root, ['status', '--porcelain']).stdout.trim()) return { status: 'skipped_dirty' };
+  // Files that an update which stopped part-way left behind are no edits in progress.
+  const edits = () => {
+    if (!git(root, ['status', '--porcelain']).stdout.trim()) return false;
+    const left = new Set(undoUnfinishedMove(root).map(path => ` D ${path}`));
+    return git(root, ['status', '--porcelain', '-z', '--no-renames']).stdout.split('\0').some(entry => entry && !left.has(entry));
+  };
+  if (opts.requireClean && git(root, ['status', '--porcelain']).stdout.trim()) {
+    const lock = hasUnfinishedMove(root) ? lockUnlessBusy(root, 0) : null; // busy: an update is under way, and its files are no edits to wait for
+    try { if (!lock || edits()) return { status: 'skipped_dirty' }; } finally { lock?.release(); }
+  }
   assertNoOperationInProgress(root);
   const held = heldBy(ctx);
   const fetched = remoteGit(root, 'fetch', [...fetchFlags(root), '--', ctx.remote, `+${ctx.mergeRef}:${ctx.trackingRef}`], opts.fetchTimeoutMs ?? 300_000);
@@ -1657,7 +1677,7 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
   const lock = acquireCommitLock(root, opts.lockWaitMs);
   try {
     assertNoOperationInProgress(root);
-    if (opts.requireClean && git(root, ['status', '--porcelain']).stdout.trim()) return { status: 'skipped_dirty' };
+    if (opts.requireClean && edits()) return { status: 'skipped_dirty' };
     if (out() !== on) return { status: 'lagging', reason: `another branch than ${on.replace(/^refs\/heads\//, '')} was checked out meanwhile` };
     const head = gitOk(root, ['rev-parse', 'HEAD'], 'rev-parse HEAD');
     if (head === remoteTip || isAncestor(root, remoteTip, head)) return { status: head === remoteTip ? 'up_to_date' : 'ahead' };

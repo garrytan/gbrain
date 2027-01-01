@@ -262,7 +262,7 @@ export function commitOwnedBatch(input: OwnedBatchInput, state: OwnedFolderState
     if (!touched.size) return result;
     let commit: ReturnType<typeof commitPaths>;
     try {
-      commit = commitPaths(root, [...touched.keys()], input.message, { roots: [''], lockPath: lock.lockPath, markHeld: false, owned: true });
+      commit = commitPaths(root, [...touched.keys()], input.message, { roots: [''], lockPath: lock.lockPath, markHeld: false, owned: true, written: true });
     } catch (error) {
       restore(root, touched);
       throw error;

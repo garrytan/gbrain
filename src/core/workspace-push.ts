@@ -1019,6 +1019,20 @@ async function unfinishedGitOperation(root: string): Promise<Required<Pick<Works
   }
 }
 
+/** Puts back what an update of the checkout that stopped left cut short or missing (#14140); `git add -A` would take it for the user's edits. What it says when it can't, or when the user may have made such an edit. */
+async function cutShortByUpdate(root: string): Promise<Required<Pick<WorkspacePushResult, 'code' | 'reason' | 'suggestion'>> | null> {
+  const [{ acquireCommitLockAsync }, { assertNoneCutShort, hasUnfinishedMove }] = await Promise.all([import('./git/commit-push.ts'), import('./git/unfinished-move.ts')]);
+  if (!hasUnfinishedMove(root)) return null;
+  try {
+    const lock = await acquireCommitLockAsync(root);
+    try { assertNoneCutShort(root, ['.']); } finally { await lock.release(); }
+    return null;
+  } catch (e) {
+    if (!(e instanceof OperationError)) throw e;
+    return { code: e.code, reason: `${e.code}: ${e.message}`, suggestion: e.suggestion ?? '' };
+  }
+}
+
 /** `free`: origin answered and has no branch of that name, or one that only this checkout pushed. */
 type Unpublished = Required<Pick<WorkspacePushResult, 'reason' | 'suggestion'>> & Pick<WorkspacePushResult, 'code'> & { free?: boolean };
 /** A push that waits for an answer of the user's: its status keeps the command, and the same answer is not asked for again. */
@@ -1214,6 +1228,11 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
     if (started) {
       log(`PUSH BLOCKED: ${started.reason}`);
       return finish({ ok: false, status: 'error', ...started, repoRoot: root, branch });
+    }
+    const cut = await cutShortByUpdate(root);
+    if (cut) {
+      log(`PUSH BLOCKED: ${cut.reason}`);
+      return finish({ ok: false, status: 'error', ...cut, repoRoot: root, branch });
     }
     const switched = () => checkedOutBranch(root) !== here;
 

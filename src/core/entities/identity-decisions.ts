@@ -26,7 +26,7 @@ import { withEngineScope } from '../engine-scope.ts';
 import { listEntityIdentities } from '../entity-identity.ts';
 import { DEFAULT_SOURCE_ID } from '../sync-failure-ledger.ts';
 import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
-import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { sha256 } from '../persistence/digest.ts';
 import { replaceFile, writePageFileDirect } from '../replace-file.ts';
@@ -277,7 +277,7 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
     const lock = acquireCommitLock(checkoutRoot(root));
     const prior = process.env[COMMIT_LOCK_ENV];
     process.env[COMMIT_LOCK_ENV] = lock.lockPath;
-    const before = new Map<string, string | null>();
+    const before = new Map<string, Uint8Array | null>(); // the bytes as they were, to put back
     try {
       if (recheck) files = await recheck();
       if (!files.length) return null;
@@ -295,16 +295,19 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
           'Run the command again: it picks the next free name.');
       }
       for (const dir of new Set(files.map(f => dirname(f.path)))) mkdirSync(join(root, dir), { recursive: true });
-      for (const f of files) {
-        const abs = join(root, f.path);
-        before.set(abs, existsSync(abs) ? readFileSync(abs, 'utf8') : null);
-        const read = f.read ?? before.get(abs)!, seen = read === null ? null : sha256(read);
-        if (!f.create) { if (f.text === null) replaceFile(abs, null, seen); else writePageFileDirect(abs, f.text, seen); continue; }
-        const fd = openSync(abs, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
-        try { writeSync(fd, f.text!); } finally { closeSync(fd); }
-      }
       try {
-        const r = commitAndPush({ repo: root, cwd: root, paths: [...before.keys()], message });
+        for (const f of files) {
+          const abs = join(root, f.path);
+          before.set(abs, existsSync(abs) ? readFileSync(abs) : null);
+          const read = f.read ?? before.get(abs)!, seen = read === null ? null : sha256(read);
+          if (!f.create) { if (f.text === null) replaceFile(abs, null, seen); else writePageFileDirect(abs, f.text, seen); continue; }
+          try { writeFileSync(abs, f.text!, { flag: 'wx' }); } catch (e) {
+            before.delete(abs); // nothing to take back: another program's file, or the cut-off start of this one
+            if ((e as NodeJS.ErrnoException).code !== 'EEXIST') rmSync(abs, { force: true });
+            throw e;
+          }
+        }
+        const r = commitAndPush({ repo: root, cwd: root, paths: [...before.keys()], message, written: true });
         return { outcome: r.outcome, commit: r.committed ?? r.sha, paths: files.map(f => f.path),
           ...(r.outcome === 'committed_local' ? { note: 'Committed locally; this checkout has no remote or is managed, so nothing was pushed.' } : {}) };
       } catch (e) {
@@ -315,8 +318,10 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
           return { outcome: 'committed_not_pushed', commit: null, paths: files.map(f => f.path), note: `Committed locally; nothing was pushed. ${e.code}: ${e.message}` };
         }
         if (!landed) for (const { path, text: wrote } of files) {
-          const abs = join(root, path), text = before.get(abs)!, seen = wrote === null ? null : sha256(wrote);
-          if (text === null) replaceFile(abs, null, seen); else writePageFileDirect(abs, text, seen);
+          const abs = join(root, path), seen = wrote === null ? null : sha256(wrote);
+          if (!before.has(abs)) continue;
+          const text = before.get(abs)!;
+          try { if (text === null) replaceFile(abs, null, seen); else writePageFileDirect(abs, text, seen); } catch { /* silent-read-ok: the others are still taken back, and the first failure is the one to report */ }
         }
         throw e;
       }
