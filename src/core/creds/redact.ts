@@ -17,6 +17,7 @@ export const PROVIDER_SLUG_RE = /^[a-z][a-z0-9_-]{0,47}$/;
 /** Providers whose vault namespace is owned by a dedicated OAuth connect command, not `creds set`. */
 export const OAUTH_MANAGED_PROVIDERS: Readonly<Record<string, string>> = {
   google: 'gbrain google connect',
+  'onepassword-sync': 'gbrain creds 1password connect',
 };
 
 /** POSIX environment variable name for --from-env <VAR> (blocks raw secrets passed as var names). */
@@ -25,6 +26,8 @@ export const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 const SECRET_SHAPES: readonly RegExp[] = [
+  /\bops_[A-Za-z0-9_+/=-]{8,}/g,
+  /AGE-SECRET-KEY-[A-Z0-9-]{8,}/gi,
   /\bsk-[A-Za-z0-9_-]{8,}\b/g,
   /\bgh[pousr]_[A-Za-z0-9_]{8,}\b/g,
   /\bxox[baprs]-[A-Za-z0-9-]{8,}\b/g,

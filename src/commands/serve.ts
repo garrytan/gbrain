@@ -21,6 +21,7 @@ import { RESIDENT_POOL_FLOOR } from '../core/pg-access-classify.ts';
 import { redirectStdoutLoggingToStderr } from '../core/console-prefix.ts';
 import { startFactsDrainScheduler, type FactsDrainScheduler, type FactsDrainSchedulerOpts } from '../core/facts/drain-scheduler.ts';
 import { startMovementWatch, type MovementWatch } from '../core/persistence/sync-movement.ts';
+import { startOnePasswordSchedule } from '../core/creds/onepassword-schedule.ts';
 import { startServeHeadWatcher } from '../core/serve-head-watcher.ts';
 import { startMcpLogPruneTicker, type McpLogPruneTicker, type McpLogPruneTickerOpts } from '../core/mcp-request-log-retention.ts';
 import { isReadOnlyServeArgs, readOnlyServeSkipsResidentDuties } from '../core/direct-pool-profile.ts';
@@ -741,7 +742,8 @@ function installResidentTickers(engine: BrainEngine, opts: ServeOptions, deps: S
   // The watch keeps its own unref'd timer: the injected lifecycle timers are the parent watchdog's and the idle sweep's, which tests count.
   const movementWatch: MovementWatch = startMovementWatch(engine, { log: deps.log });
   const headWatcher = startServeHeadWatcher(engine, { log: deps.log });
-  return { stop: async () => { const settledHead = headWatcher.stop(); const settledFacts = factsDrain?.stop(); movementWatch.stop(); mcpLogPrune?.stop(); await Promise.allSettled([settledHead, settledFacts]); } };
+  const onePassword = startOnePasswordSchedule({ log: deps.log });
+  return { stop: async () => { onePassword.stop(); const settledHead = headWatcher.stop(); const settledFacts = factsDrain?.stop(); movementWatch.stop(); mcpLogPrune?.stop(); await Promise.allSettled([settledHead, settledFacts]); } };
 }
 
 function armResidentTickers(

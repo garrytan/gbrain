@@ -1,4 +1,5 @@
 import { PENDING_IMPORT, pendingImportRefusal } from './pending-import.ts';
+import { rememberReplayable } from './terminal-classify.ts';
 import { deferredWaiting } from './refresh-barrier.ts';
 import { withSupersedes } from './import-deferral.ts';
 import { withAdoptedLocalEdit } from './local-edit-adoption.ts';
@@ -461,7 +462,7 @@ export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number 
   }
   // #6693: a write refused while its page's file awaited import says so, with the wait (remember) or the sync to run first.
   if (isTerminal(row) && reason === 'source_changed' && (row.error_detail as { origin?: unknown } | null | undefined)?.origin === PENDING_IMPORT) {
-    const replayable = row.operation === 'remember' && typeof (row.intent as { entity_slug?: unknown } | null)?.entity_slug === 'string';
+    const replayable = row.operation === 'remember' && rememberReplayable(row.intent);
     const pending = pendingImportRefusal(row, row.authority?.remote === true, undefined, undefined, { replayable });
     Object.assign(error, { suggestion: pending.suggestion, fix: pending.fix, reason: pending.reason, detail: pending.detail, docs: pending.docs ?? error.docs });
   }

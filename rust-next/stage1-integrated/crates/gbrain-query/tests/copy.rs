@@ -2132,6 +2132,49 @@ fn a_page_of_a_copy_stays_where_it_is_while_git_would_not_take_it() {
     assert!(again["refused"]["code"] != "writer_busy", "{again}");
 }
 
+/// A round locks files too, among them those of a save that waits while its folder is kept out of Git by now. Here they're so many that the page's are among them.
+#[test]
+fn a_page_of_a_copy_moves_while_a_save_of_very_many_files_waits_there() {
+    let dir = folder("move-many");
+    let (_, why, ok) = run("copy", &dir.0, &brain_with("s"));
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let Records::Followed(files) = &b.records else { panic!("no files") };
+    let repo = dir.0.join("files/t");
+    let commit = || {
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "by hand"]);
+    };
+    std::fs::create_dir_all(repo.join("raw")).unwrap();
+    for n in 0..400 {
+        let head = "| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|";
+        let rows = format!("<!--- gbrain:facts:begin -->\n{head}\n| 1 | Likes kettles | fact | 1.0 | world | high | 2026-01-01 |  | chat |  |\n<!--- gbrain:facts:end -->");
+        std::fs::write(repo.join(format!("raw/call-{n}.md")), format!("# Call {n}\n\n## Facts\n\n{rows}\n")).unwrap();
+    }
+    commit();
+    files.round("t").unwrap();
+    let ask = |name: &str, ask: Value| b.command(Caller::local(), serde_json::from_value(json!({})).unwrap(), name, &ask).unwrap();
+    let said = ask("remember", json!({ "fact": "Likes kettles", "provenance": "chat", "share": true, "source_id": "t", "request_id": "r1" }));
+    files.round("t").unwrap();
+    // Nothing goes to Git before it's clear which folder is meant.
+    let name = |text: &str| {
+        std::fs::write(repo.join("gbrain.yml"), text).unwrap();
+        commit();
+    };
+    name("storage:\n  db_only: 5\n");
+    let seen = goes(&b, "s", "t", false, &json!({ "preview": true }));
+    let said = ask("forget", json!({ "fact_id": said["answer"]["id"], "request_id": "f1" }));
+    assert_eq!(said["refused"], Value::Null, "{said}");
+    assert!(!files.round("t").unwrap());
+    name("storage:\n  db_only:\n    - raw/\n");
+    let (done, is_done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let went = goes(&b, "s", "t", false, &json!({ "expected_revision": seen["answer"]["was"]["revision"], "request_id": "move" }));
+        done.send(went["answer"]["status"].clone()).unwrap();
+    });
+    assert_eq!(is_done.recv_timeout(std::time::Duration::from_secs(60)), Ok(json!("moved")));
+}
+
 /// A page that is marked private waits beside the other source's repository for as long as others read that one.
 #[test]
 fn a_page_of_a_copy_that_has_moved_is_not_back_where_it_was_much_later() {

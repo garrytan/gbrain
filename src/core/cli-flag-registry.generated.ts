@@ -602,6 +602,7 @@ sources --list-out
 eval --sampling
 skills-loop --dry-run
 apply-migrations --force-schema
+autopilot --scheduled
 config --egress
 reindex --source
 forget --help
@@ -3349,6 +3350,7 @@ extract-conversation-facts --background
 jobs --no-index
 sources --min-trust
 claw-test --local
+repos --parents
 skills-loop --description
 code-callees --no-embed
 serve --path
@@ -4275,6 +4277,7 @@ facts --retry-model
 repair --skip
 init --parked-code
 autopilot --repo
+repos --ignore-missing
 setup --port
 book-mirror --timeout-ms
 embed --stale
@@ -4446,6 +4449,7 @@ doctor --params
 custody --fingerprint
 append --force
 capture --revision
+sources --ignore-missing
 setup --link
 init --repo
 skill-resolver --previous
@@ -4759,6 +4763,7 @@ auth --fix
 works --resume
 serve --brain
 repair-jsonb --quiet
+google --vault
 access --template
 creds --mutating
 relay --action
@@ -5878,6 +5883,7 @@ profile --mcp-only
 policy --source
 compile-context --include-rules
 sources --allow-unverified-remote
+creds --scheduled
 brainstorm --judge-model
 core --slug
 extract-conversation-facts --source
@@ -6220,6 +6226,7 @@ bootstrap --private
 sources --approved
 sources --is-shallow-repository
 jobs --view
+sources --parents
 post-upgrade --instructions-only
 repos --personal
 hook --no-follow-tags
@@ -6384,6 +6391,7 @@ creds --embedding-dimensions
 hook --no-tags
 works --progress-interval
 post-upgrade --once
+creds --vault-is-empty
 skill-resolver --source
 routing-eval --brain
 auth --sources
@@ -6507,6 +6515,7 @@ agent --fanout-manifest
 hook --env
 jobs --retry-failed
 apple-contacts --value
+google --vault-is-empty
 onboard --remediate
 relay --destination-driver
 edge-proposals --url
@@ -8040,6 +8049,7 @@ setup --household-members
 mcp --resume
 db-repair --timings
 sources --exclude
+serve --scheduled
 doctor --not
 doctor --delete-brain
 auth --surface
@@ -8085,6 +8095,7 @@ maintain --no-schema-pack
 relay --mock-driver
 brainstorm --max-cost
 init --input
+creds --vault
 quarantine --expand-transcripts
 schema --dims
 doctor --pglite
