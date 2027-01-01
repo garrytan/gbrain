@@ -2,7 +2,7 @@
  * The `providers` list, the on/off switch and the save, test and removal answers of /admin/api/v1/connections: the owner
  * always sees which key is in use. Made-up keys; no provider is called.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -101,12 +101,13 @@ describe('GET /admin/api/v1/connections providers', () => {
     await withEnv(clean({ OPENAI_API_KEY: OTHER, ANTHROPIC_API_KEY: OTHER }), async () => {
       start();
       await reconfigureGatewayWithEngine(engine);
-      const asked = spyOn(engine.db, 'query');
+      const held = engine as unknown as { _db: typeof engine.db }, db = held._db, asked: string[] = [];
+      held._db = new Proxy(db, { get: (_, name) => name === 'query' ? (sql: string, ...more: unknown[]) => { asked.push(/FROM (\w+)/.exec(sql)?.[1] ?? sql); return db.query(sql, ...more as []); } : Reflect.get(db, name) });
       try {
         const { rows } = await list();
         expect(rows.openai!.spending_limits).not.toEqual([]);
-        expect(asked.mock.calls.map(([sql]) => sql.match(/FROM (\w+)/)?.[1]).sort()).toEqual(['config', 'sources']);
-      } finally { asked.mockRestore(); }
+        expect(asked.sort()).toEqual(['config', 'sources']);
+      } finally { held._db = db; }
     });
   });
 
