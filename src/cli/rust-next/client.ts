@@ -88,6 +88,10 @@ function whatNow(dir: string): string {
     : 'config.json still names this brain. If gbrain engine back stopped before its end, run it again: it finishes, and nothing saved is lost. Then restart every gbrain serve and agent, and save this again. If it ended, this config.json is an older copy: write the brain that is in use there. Don\'t run it again if that brain was moved again since, because it would be brought back.';
 }
 
+export function refuseIfLeft(dir: string): void {
+  if (existsSync(join(dir, LEFT))) throw opError('config_error', 'This brain isn\'t in use any more, so nothing is read or saved in it: somebody went back to the one it was copied from.', whatNow(dir));
+}
+
 export const stillStarting = () => opError('rust_engine_starting', 'The rust-next engine is still getting this brain ready, or another gbrain-engine command is working on it. Nothing was read or saved.', 'Wait a minute, then ask the same again. Leave the brain\'s folder and the engine alone meanwhile.');
 
 async function connect(config: RustNextConfig, startMs = START_MS): Promise<Socket> {
@@ -141,7 +145,7 @@ async function connected(config: RustNextConfig, startMs: number): Promise<Socke
   }
   if (ended === DISK_FULL) throw opError('config_error', 'The disk with the rust-next brain is full, so it can\'t be opened. What was saved is safe.', 'Make room on that disk, then try again.');
   // What the log says can be from the engine of another agent.
-  if (existsSync(join(config.dir, LEFT))) throw opError('config_error', 'This brain isn\'t in use any more, so nothing is read or saved in it: somebody went back to the one it was copied from.', whatNow(config.dir));
+  refuseIfLeft(config.dir);
   if (ended === null || ended === BRAIN_IN_USE) throw stillStarting();
   const said = lastError(log);
   if (ended === BRAIN_NEWER) throw opError('config_error', `The rust-next engine can't read this brain: ${said?.message ?? 'a later gbrain wrote it, or a file in its folder is damaged. Nothing was changed'}.`, config.bin ? `If a later gbrain used it, use the program of that release or a later one, not ${config.bin}.` : 'If a later gbrain used it, update gbrain to that release or a later one.');

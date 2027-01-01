@@ -24,6 +24,7 @@ import { LEFT_OUT, LEFT_OUT_COLUMNS } from '../core/brain-copy/tables.ts';
 import { writeWaiting } from '../core/brain-copy/waiting.ts';
 import { configDir, effectiveEnvDatabaseUrl, loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
+import { canonicalizePathWithAncestors } from '../core/path-confine.ts';
 import { readSourceConfig } from '../core/sync-upstream-rewrite.ts';
 import { constructEngine } from '../core/engine-construct.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
@@ -300,6 +301,10 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
   };
   try {
     let closed = await readClosed(engine);
+    const named = isRustNext(file) ? file.database_path! : null;
+    if (named && closed?.to && canonicalizePathWithAncestors(named) !== canonicalizePathWithAncestors(closed.to)) {
+      throw opError('config_error', `This config.json names the brain in ${named}, but the old brain was moved to ${closed.to}. Nothing was changed.`, `If it was moved again since, this config.json is an older copy: set database_path in it to ${closed.to}, and it uses that brain. If you gave the folder another name, give it that one back first.`);
+    }
     if (!closed && !isRustNext(file)) throw opError('config_error', 'This brain wasn\'t moved, and it takes saves.', 'There is nothing to bring back.');
     if (closed?.state === 'closing') {
       await openAgain(engine);
@@ -315,7 +320,8 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       // One that had that folder until now may have brought back a part, or all.
       closed = await readClosed(engine);
       isMixed ||= closed?.state === 'returning';
-      const isFirst = closed !== null || !existsSync(join(dir, LEFT)) || saysLeft(dir, 'unfinished');
+      const isFirst = closed !== null || (existsSync(dir) && !existsSync(join(dir, LEFT))) || saysLeft(dir, 'unfinished');
+      const wasBack = !isFirst && existsSync(join(dir, LEFT)) && !saysLeft(dir, 'given_up');
       await openAgain(engine);
       await keepRemoteHad(engine);
       // That folder may be damaged, and he goes back without it all the same.
@@ -327,7 +333,8 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       if (isRustNext(file)) saveConfig(old);
       return done({ discarded: dir, ...(isMixed ? { partly_brought_back: true } : {}), ...(open ? { still_open: open } : {}), ...(differ.length ? { settings_differ: differ } : {}) }, [isMixed
         ? 'This brain is in use again. gbrain engine back had begun before, so it has some of what was saved on the Rust engine, and nobody checked which.'
-        : `This brain is in use again, without what was saved on the Rust engine. That is still in ${dir}.`,
+        : wasBack ? 'This brain is in use again. gbrain engine back had brought back before what was saved on the Rust engine.'
+          : `This brain is in use again, without what was saved on the Rust engine. That is still in ${dir}.`,
       ...(inUse ? ['What it committed to your own repositories stays there, and the next gbrain sync reads it. To go on without it, take those commits back with git revert first.'] : []),
       ...(unknown ? ['What you turned on or off there can\'t all be read. gbrain transcripts archive status and gbrain google status say how it is here.'] : []), open ?? RESTART]);
     }
@@ -362,9 +369,11 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       if (isRustNext(file)) await returnSettings(engine, file);
       await openAgain(engine);
     }
+    // A remote that doesn't answer keeps nobody from this brain.
+    if (isRustNext(file)) saveConfig(old);
     // It pushes once a minute, and what it committed last is this brain's to push now. Not before its program is gone.
     await session.end();
-    const unpushed = await pushLast(engine, dir);
+    const unpushed = await pushLast(engine, dir, say);
     for (const { said } of unpushed) say(said);
     // Somebody who has the same brain in another config.json opened it before.
     const differ = !closed ? await differing() : [];
@@ -376,7 +385,7 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
 }
 
 /** Where both brains push what they save: what isn't on the remote afterwards, and why. */
-async function pushLast(engine: BrainEngine, dir: string): Promise<Array<{ sources: string[]; why: string; said: string }>> {
+async function pushLast(engine: BrainEngine, dir: string, say: (line: string) => void): Promise<Array<{ sources: string[]; why: string; said: string }>> {
   const own = [...await ownFolders(engine)], todo = (ids: string[]) => `gbrain sources git-reconcile ${ids.join(' ')} tries it again.`;
   if (!own.length) return [];
   let ids = own.map(([id]) => id);
@@ -385,7 +394,8 @@ async function pushLast(engine: BrainEngine, dir: string): Promise<Array<{ sourc
     const isOn = await Promise.all(own.map(async ([id, path]) => there.some(s => s.source === id && s.push === 'usual') && (await gitDurabilityPolicy(await getWorktreeBinding(engine, id), path)).durable));
     ids = ids.filter((_, i) => isOn[i]);
     if (!ids.length) return [];
-    return (await reconcileSources(engine, { sourceIds: ids, waitMs: 60_000 })).filter(r => !['in_sync', 'published', 'fast_forwarded', 'no_repo', 'no_upstream'].includes(r.status))
+    say(`This brain is in use again. Now what was saved last in ${ids.join(', ')} is pushed. If you stop this, ${todo(ids)}`);
+    return (await reconcileSources(engine, { sourceIds: ids, waitMs: 30_000, fetchTimeoutMs: 30_000 })).filter(r => !['in_sync', 'published', 'fast_forwarded', 'no_repo', 'no_upstream'].includes(r.status))
       .map(r => ({ sources: r.sources, why: r.error?.code ?? r.status, said: `Not everything is on the remote: ${reconcileLine(r)} ${todo(r.sources)}` }));
     // capability-refusal-ok: everything is back, and only the push is missing. It's named.
   } catch (e) { return [{ sources: ids, why: e instanceof OperationError ? e.code : 'internal_error', said: `Not everything may be on the remote: ${(e as Error).message} ${todo(ids)}` }]; }
