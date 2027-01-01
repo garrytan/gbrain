@@ -65,7 +65,7 @@ export function upgradeClone(o: CloneUpgrade): boolean {
   try {
     if (from && !unfinishedCloneUpgrade(o.repoRoot)) atomicWriteTextFile(recordPath(o.repoRoot), `${JSON.stringify({ repo_root: real(o.repoRoot), from_version: o.fromVersion, from_sha: from } satisfies UnfinishedCloneUpgrade)}\n`, { freshMode: 0o600 });
     if (o.to === '@{upstream}') execFileSync('git', ['-C', o.repoRoot, 'fetch'], { stdio: cliChildStdio(), timeout: 120_000 });
-    const moved = moveKeepingLocalFiles(o.repoRoot, o.to, () => git(o.repoRoot, [...FAST_FORWARD, o.to], { timeoutMs: 120_000 }));
+    const moved = moveKeepingLocalFiles(o.repoRoot, o.to, () => git(o.repoRoot, [...FAST_FORWARD, o.to], { timeoutMs: 120_000 }), false);
     if (moved.code !== 0) {
       const blocked = blockedFiles(o.repoRoot, moved.stderr, o.to);
       if (!blocked) throw new Error(`git merge --ff-only ${o.to}: ${moved.stderr.trim() || `exit ${moved.code}`}`);

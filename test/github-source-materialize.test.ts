@@ -11,6 +11,7 @@ import { importFile } from '../src/core/import-file.ts';
 import { PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { unpurgePage } from '../src/core/persistence/page-purge.ts';
+import { TYPED_LATE, typedDuring } from './helpers/typed-late.ts';
 
 let engine: PGLiteEngine;
 
@@ -357,6 +358,28 @@ describe('github-source materialize', () => {
         expect(fx.calls.length).toBe(before);
         expect(await pageSlugs(engine)).not.toContain('gh/acme/app/3');
         expect(existsSync(join(dir, 'gh', REPO, '3.md'))).toBe(false);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('what somebody types into the file of an issue that changes, or is deleted, stays', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ghsrc-late-'));
+    const fx = makeFixture();
+    const fetchImpl = buildFetch(fx), file = join(dir, 'gh', REPO, '1.md'), gone = join(dir, 'gh', REPO, '3.md');
+    try {
+      await insertSource(engine, dir);
+      await withEnv({ GH_TOKEN: 'test-token' }, async () => {
+        await runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', full: true }, fetchImpl);
+        fx.items.get(1)!.body = 'Another text.';
+        fx.items.get(1)!.updated_at = '2026-08-20T00:00:00Z';
+        const text = await typedDuring(file, () => runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', githubItem: { repo: REPO, number: 1, kind: 'issue' } }, fetchImpl));
+        expect(text).toContain('Another text.');
+        expect(text.endsWith(TYPED_LATE)).toBe(true);
+        const before = readFileSync(gone, 'utf-8');
+        expect(await typedDuring(gone, () => runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', githubItem: { repo: REPO, number: 3, kind: 'pr', deleted: true } }, fetchImpl),
+          () => expect(existsSync(gone)).toBe(false))).toBe(before + TYPED_LATE);
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -314,6 +314,10 @@
         "name": "rust_backup"
       },
       {
+        "category": "brain",
+        "name": "late_text_kept"
+      },
+      {
         "category": "ops",
         "name": "connection"
       },

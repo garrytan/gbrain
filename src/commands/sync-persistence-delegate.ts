@@ -182,14 +182,16 @@ export async function maybeDelegateSyncToPersistence(hostConfig:GBrainConfig|nul
     // GBRA-133 PR 3a: a deadline that stopped a run which committed nothing is a stall (code, why, fix), never a clean resumable stop.
     const stall=deadline.stalled?syncDeadlineStallNotice(args,{deadlineMs:params.timeoutSeconds*1000,graceMs:0,reason:'delegated deadline'}):null;
     if(stall)setCliExitVerdict(1);
+    const {printTailNotice,syncTailJsonFields}=await import('./sync/run.ts');
     if(args.includes('--json')) {
       await writeStdoutFinal(JSON.stringify({ ...buildSingleSyncJsonEnvelope(sourceId,result),
-        ...(result.managedWrite ? { managed_write: result.managedWrite } : {}), ...drainJsonFields(result,resume,sourceId), ...(stall ? { deadline_stall: JSON.parse(stall) } : {}) })+'\n');
+        ...(result.managedWrite ? { managed_write: result.managedWrite } : {}), ...drainJsonFields(result,resume,sourceId), ...syncTailJsonFields(result), ...(stall ? { deadline_stall: JSON.parse(stall) } : {}) })+'\n');
       printManagedSyncDiagnostic(result, process.stderr);
       for(const line of formatDrainSummary(result,resume,sourceId))process.stderr.write(line+'\n');
     }
     else {
       (await import('./sync.ts')).printSyncResult(result);
+      printTailNotice(result);
       for(const line of formatDrainSummary(result,resume,sourceId))process.stdout.write(line+'\n');
       if(stall)process.stdout.write(stall+'\n');
       if(!params.options.dryRun&&!params.options.noEmbed&&result.added+result.modified>0) {

@@ -304,6 +304,27 @@ describe.skipIf(!PROGRAM)('Google on the rust-next engine', () => {
     expect([await page('people/my-fay', 'twins'), await there(own, 'twins'), await there('people/fay-example', 'twins')]).toEqual([mine, false, true]);
   }, 60_000);
 
+  test('a contact that gets a new ID at Google keeps its page, its private mark and its purge', async () => {
+    const at = (id: string, name: string, company: string, ...earlier: string[]): Item => ({ ...contact(id, name, `${id}@example.com`), organizations: [{ name: company }], metadata: { previousResourceNames: earlier } });
+    people.all = [at('i1', 'Gail Example', 'Old Company'), at('i2', 'Hugo Example', 'Old Company'), at('i3', 'Ines Example', 'Old Company')];
+    await add('ids', 'contacts');
+    expect((await sync('ids')).saved).toBe(3);
+    await over('people/gail-example', 'ids', (await page('people/gail-example', 'ids')).replace(/^---\n/, '---\nvisibility: private\n'));
+    await drop('people/hugo-example', 'ids', '--purge');
+    people.changed = [{ resourceName: 'people/i1', metadata: { deleted: true } }, at('j1', 'Gail Example', 'New Company', 'people/i1'), at('j2', 'Hugo Example', 'New Company', 'people/i2')];
+    expect(did(await sync('ids'))).toEqual([1, 0, 0, {}]);
+    const is = async () => [slugs('ids'), await page('people/gail-example', 'ids'), await there('people/hugo-example', 'ids')];
+    const same = { 'c:people/i1': 'people/gail-example', 'c:people/i2': 'people/hugo-example', 'c:people/i3': 'people/ines-example' };
+    expect(await is()).toEqual([same, expect.stringMatching(/visibility: private[^]*New Company/), false]);
+    // A complete list says no earlier IDs.
+    people.all = [at('j1', 'Gail Example', 'Newer Company'), at('j2', 'Hugo Example', 'Newer Company'), people.all[2]!];
+    people.changed = [];
+    expect(did(await sync('ids', '--full'))).toEqual([1, 0, 0, {}]);
+    expect(await is()).toEqual([same, expect.stringMatching(/visibility: private[^]*Newer Company/), false]);
+    people.changed = [{ resourceName: 'people/j1', metadata: { deleted: true } }];
+    expect(did(await sync('ids'))).toEqual([0, 1, 0, {}]);
+  }, 60_000);
+
   test('a list that lacks more than 200 contacts deletes none of them', async () => {
     people.all = Array.from({ length: 201 }, (_, i) => contact(`m${i}`, `Person Number ${i}`, `p${i}@example.com`));
     await add('many', 'contacts');

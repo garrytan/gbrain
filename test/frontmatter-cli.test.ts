@@ -233,6 +233,18 @@ describe('gbrain frontmatter CLI (B4)', () => {
     });
   });
 
+  test('generate --fix leaves a note that is not UTF-8 as it is, names it and goes on with the next one', async () => {
+    const people = join(tmp, 'people'), bruno = Buffer.from('# Bruno\n\nUn caff\xe8.\n', 'latin1');
+    mkdirSync(people);
+    for (const name of ['anna', 'carla']) writeFileSync(join(people, `${name}.md`), `# ${name}\n\nA note.\n`);
+    writeFileSync(join(people, 'bruno.md'), bruno);
+    const { out } = await runFm(['generate', tmp, '--fix', '--json']);
+    expect(JSON.parse(out)).toMatchObject({ written: 2, notUtf8: ['people/bruno.md'] });
+    expect(readFileSync(join(people, 'bruno.md'))).toEqual(bruno);
+    for (const name of ['anna', 'carla']) expect(readFileSync(join(people, `${name}.md`), 'utf8')).toStartWith('---\n');
+    expect((await runFm(['generate', tmp, '--fix'])).out).toContain('Left as they are, not valid UTF-8: people/bruno.md.');
+  });
+
   test('generate --fix on a BOM-prefixed file infers the heading title and writes a BOM-free body (#4798)', async () => {
     // Under `docs/guides/` the rule's titleStrategy is `heading`, so the title
     // comes from `# …`. A leading U+FEFF used to defeat the `^#` match (title

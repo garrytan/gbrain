@@ -34,6 +34,7 @@
  * Fence rows (facts, takes, timeline) keep their own tiers on these rewrites.
  */
 import { randomUUID } from 'node:crypto';
+import { sha256 } from '../persistence/digest.ts';
 import type { BrainEngine } from '../engine.ts';
 import { heldPrivacyLabels, queueTierProjection, recordAgentPageLowering, withLabels, type HeldPrivacyLabels } from './page-write.ts';
 import { plannedDigest, readPageDrift } from './provenance-drift.ts';
@@ -456,8 +457,8 @@ async function publishOwnerPage(engine: BrainEngine, input: PageActionInput, int
  * repair's write was committed. Best-effort: the caller rethrows the database failure either way.
  */
 async function restoreOwnerRepairFile(engine: BrainEngine, input: PageActionInput, target: OwnerRepairTarget, rendered: WriteThroughResult): Promise<void> {
-  const { existsSync, readFileSync, rmSync } = await import('node:fs');
-  const { atomicWriteFileSync } = await import('../atomic-write.ts');
+  const { existsSync, readFileSync } = await import('node:fs');
+  const { replaceFile, writePageFile } = await import('../replace-file.ts');
   const { commitWriteThroughFile } = await import('../brain-repo-durability.ts');
   const { withSourceFilesystemLock } = await import('../minions/source-filesystem.ts');
   const { slug } = input;
@@ -466,8 +467,9 @@ async function restoreOwnerRepairFile(engine: BrainEngine, input: PageActionInpu
     await withSourceFilesystemLock(engine, target.writeRoot, async () => {
       if ((existsSync(path) ? readFileSync(path, 'utf-8') : null) !== rendered.content) return;
       if ((await engine.readPageSnapshot(slug, { sourceId: input.sourceId }))?.revision !== input.expectedRevision) return;
-      if (target.expectedFileBytes === null) rmSync(path, { force: true });
-      else atomicWriteFileSync(path, target.expectedFileBytes);
+      const seen = sha256(rendered.content!);
+      if (target.expectedFileBytes === null) replaceFile(path, null, seen);
+      else writePageFile(path, target.expectedFileBytes, seen);
       if (rendered.committed) commitWriteThroughFile(target.writeRoot, path, slug, 'restore write-through');
     });
   } catch (error) {

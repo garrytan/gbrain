@@ -19,6 +19,7 @@ import { gitChildEnv } from '../../core/git-env.ts';
 import { CommandAccessProvider, EnvAccessProvider } from '../../core/google/access.ts';
 import { CALENDAR_HORIZON_DAYS, CalendarSyncWindow, planCalendarPage, staleCalendarPages } from '../../core/google/calendar-window.ts';
 import { redactThreadBodies } from '../../core/google/gmail-redact.ts';
+import { idAtGoogle, type Standing, withFirstIds } from '../../core/google/contact-ids.ts';
 import { CalendarClient, calendarUnreadableStatus, CONTACT_PERSON_FIELDS, GmailClient, GoogleCursorExpiredError, GoogleSyncTokenRejectedError, PeopleClient } from '../../core/google/google-clients.ts';
 import { calendarRelPath, personSlugFromContact, renderCalendarEventPage, renderPersonPage, renderThreadPage } from '../../core/google/google-render.ts';
 import { ownTextBeside, withOwnTextSection } from '../../core/google/own-text.ts';
@@ -188,6 +189,11 @@ async function pagesOf(gbrain: GBrainConfig, config: RustNextConfig, dir: string
   return {
     ours: itemsPage,
     isKnown: (k: string) => !!itemsPage(k) || found.has(k),
+    async standing(k: string): Promise<Standing> {
+      const ours = itemsPage(k) ?? found.get(k), page = ours?.slug && !ours.gone && !ours.left ? await get(ours.slug) : null;
+      if (page && !page.deleted) return parseMarkdown(page.content).frontmatter.visibility === 'private' ? 3 : 2;
+      return ours || await werePurged(k, '', false) ? 1 : 0;
+    },
     get,
     isOf,
     isFree,
@@ -385,6 +391,10 @@ async function readGoogle(gbrain: GBrainConfig, config: RustNextConfig, source: 
       token = null;
     }
     list ??= await client.listConnections({});
+    const { contacts: listedNow, later, isNew } = await withFirstIds(list.contacts, was?.ids, id => pages.standing(`c:${id}`));
+    list.contacts = listedNow;
+    // Google may not say them again.
+    if (was && isNew) { was.ids = later; save(); }
     let groups = was?.groups ?? {};
     if (list.contacts.some(c => c.groups.length > 0)) try {
       const now = await client.listContactGroups();
@@ -414,9 +424,9 @@ async function readGoogle(gbrain: GBrainConfig, config: RustNextConfig, source: 
       const listed = new Set(list.contacts.map(c => `c:${c.resourceName}`));
       missing('contacts', pages.live('c:').filter(i => !listed.has(i.k)));
     }
-    settings.contacts = { token: list.nextSyncToken ?? (token && was!.token), fields: CONTACT_PERSON_FIELDS, groups };
+    settings.contacts = { token: list.nextSyncToken ?? (token && was!.token), fields: CONTACT_PERSON_FIELDS, groups, ids: later };
     save();
-    await drain('c', id => client.getContact(id), (_, c) => apply(c));
+    await drain('c', id => client.getContact(idAtGoogle(later, id)), (id, c) => apply({ ...c, resourceName: id }));
   }
 
   async function calendar() {
@@ -537,7 +547,7 @@ async function movedHere(config: RustNextConfig, source: string): Promise<{ sett
   return { items, settings: {
     config: kept, own_pages: true, made_pages: true, ...(far.redact ? { redact_credentials: true } : {}), waiting: [...waiting].map(k => ({ k })),
     ...(far.gmail_history_id && far.gmail_backfill_done && !far.gmail_gap_open ? { gmail: { history: far.gmail_history_id, since: far.gmail_backfill_cutoff_ms ?? since, read: far.gmail_newest_ms ?? 0 } } : {}),
-    contacts: { token: far.contacts_relisting ? null : far.contacts_sync_token ?? null, fields: far.contacts_person_fields ?? '', groups: far.contact_groups ?? {} },
+    contacts: { token: far.contacts_relisting ? null : far.contacts_sync_token ?? null, fields: far.contacts_person_fields ?? '', groups: far.contact_groups ?? {}, ids: far.contact_ids },
     ...(far.calendar_sync_token ? { calendar: { token: far.calendar_sync_token, id: calendar, since, ...(far.calendar_horizon_ms ? { horizon: far.calendar_horizon_ms } : {}) } } : {}),
   } };
 }

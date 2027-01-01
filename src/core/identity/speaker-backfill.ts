@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { isUtf8 } from 'node:buffer';
 import { join } from 'node:path';
+import { writePageFile } from '../replace-file.ts';
 import type { BrainEngine } from '../engine.ts';
 import { fenceLockRow, syncLockId, tryAcquireDbLock } from '../db-lock.ts';
 import type { GBrainConfig } from '../config.ts';
@@ -34,7 +35,6 @@ import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { assertLegacyFilesystemWriter } from '../persistence/filesystem-guard.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
-import { atomicWriteFileSync } from '../atomic-write.ts';
 import { resolveOwnedDestination } from '../owned-folder/destination.ts';
 import { commitOwnedBatch, readOwnedState, writeOwnedState } from '../owned-folder/writer.ts';
 import { acquireCommitLock, COMMIT_LOCK_ENV, commitAndPush } from '../git/commit-push.ts';
@@ -339,7 +339,7 @@ async function replaceGoogleFile(tx: BrainEngine, source: Source, item: Item, lo
   if (hash !== item.post_file_sha) {
     const guard = await replaceableFile(tx, source.id, item.slug, locPath);
     if (!guard.ok || guard.expectedFileBytes !== bytes || readReviewedFile(locPath, source.id, item.slug, brainFlag) !== bytes) throw drift(source.id, item.slug, brainFlag);
-    atomicWriteFileSync(locPath, content, { mode: 0o600 });
+    writePageFile(locPath, content, hash, { mode: 0o600 });
   }
   return content;
 }
