@@ -174,7 +174,7 @@ const SCENARIOS: Array<{ name: string; purges?: true; saves?: true; crowd?: true
     await readConversations(b, c.person, parts.map(part).sort());
     expect(await recalled(c, all)).toEqual(all);
   } },
-  { name: 'a conversation read again keeps what only it says, passes on what it no longer says, and adds no copies', run: async (c, b) => {
+  { name: 'a conversation read again keeps what only it says, passes on what it no longer says, and adds no copies', saves: true, run: async (c, b) => {
     await b.engine.setConfig('facts.default_visibility', 'world');
     const [both, own] = milestones(c, 0, 2) as [string, string];
     await putConversation(b, c.a, [both, own]);
