@@ -71,7 +71,7 @@ export function withDigitsOf<T>(file: unknown, value: T): T {
     const numbers = unsure(old);
     if (!numbers.length && !unsure(item).length) return true;
     if (!isFields(old) || !isFields(item) || String(numbers) !== String(unsure(item))) return false;
-    const exact = new Set(longNumbers(old));
+    const exact = new Set(longNumbers(old)), changed = Object.keys(old).filter(key => looks(old[key]) !== looks(item[key])).length;
     if ([...longNumbers(item)].some(digits => String(Number(digits)) !== digits && fits.has(Number(digits)) && !exact.has(digits))) return false;
     holders ??= [...objects(file)].map(object => ({ object, held: new Set(unsure(object)) })).filter(one => one.held.size);
     return !holders.some(({ object, held }) => {
@@ -79,7 +79,7 @@ export function withDigitsOf<T>(file: unknown, value: T): T {
       if (object === old) return false;
       const apart = [...new Set([...Object.keys(object), ...Object.keys(old)])].filter(key => looks(object[key]) !== looks(old[key]));
       const like = (one: Record<string, unknown>) => apart.filter(key => Object.hasOwn(item, key) && Object.hasOwn(one, key) && looks(one[key]) === looks(item[key])).length;
-      return !apart.length || like(object) > 0 && like(object) >= like(old);
+      return !apart.length || like(object) >= like(old) && (like(object) > 0 || changed > 1);
     });
   };
   return follow(file, value, new Set()) as T;
@@ -110,7 +110,7 @@ export function* longNumbers(value: unknown): Generator<string> {
 }
 
 /** `value` as text that is the same for values that are the same but for rounding. */
-const looks = (value: unknown): string | undefined => JSON.stringify(value, (_key, item: unknown) => LONG.test(String(item)) ? String(Number(item))
+const looks = (value: unknown): string | undefined => JSON.stringify(value, (_key, item: unknown) => LONG.test(String(item)) ? Number(item)
   : isFields(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : 1)) : item);
 
 /** Whether two values are the same but for long numbers that one of them has rounded, in any order of fields. */
@@ -123,6 +123,6 @@ export function sameButRounded(a: unknown, b: unknown): boolean {
 
 const LONG = /^-?\d{16,}$/;
 
-/** Whether `value` is what JavaScript makes of the long number `exact` and lost some of its digits. */
+/** Whether `value` is what JavaScript makes of the long number `exact`, or that number itself read from an older row. */
 const isRounded = (value: unknown, exact: unknown): boolean => typeof exact === 'string' && LONG.test(exact)
-  && (typeof value === 'number' || typeof value === 'string') && String(value) !== exact && String(value) === String(Number(exact));
+  && (typeof value === 'number' ? value === Number(exact) : value !== exact && value === String(Number(exact)));

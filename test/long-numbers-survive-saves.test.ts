@@ -89,6 +89,8 @@ test('when two numbers of the file fit, a changed list keeps the rounded one', (
     ['the number of a field put in a list', { featured: A, posts: [B] }, { featured: null, posts: [R, R] }, { featured: null, posts: [R, R] }],
     ['a post copied from another day', { days: [{ day: 1, posts: [post(A, 'a', 1)] }, { day: 2, posts: [post(B, 'b', 2)] }] }, { days: [{ day: 1, posts: [post(R, 'b', 2)] }, { day: 2, posts: [post(R, 'b', 2)] }] }, { days: [{ day: 1, posts: [post(R, 'b', 2)] }, { day: 2, posts: [post(R, 'b', 2)] }] }],
     ['a post in the place of another, with its whole number', { posts: [{ id: A, by: C, text: 'a' }, { id: B, by: near(C), text: 'b' }] }, { posts: [{ id: B, by: Number(C), text: 'b edited' }, { id: R, by: Number(C), text: 'b' }] }, { posts: [{ id: B, by: Number(C), text: 'b edited' }, { id: R, by: Number(C), text: 'b' }] }],
+    ['another post in the place of one', { posts: [{ id: C, by: A, text: 'a' }, { id: '2222222222222222222', by: B, text: 'b' }] }, { posts: [{ id: '3333333333333333333', by: R, text: 'c' }, { id: '2222222222222222222', by: R, text: 'b' }] }, { posts: [{ id: '3333333333333333333', by: R, text: 'c' }, { id: '2222222222222222222', by: R, text: 'b' }] }],
+    ['a copied post whose 22-digit number is whole in the file', { posts: [{ id: A, tx: '1111111111111111111111' }, { id: B, tx: '2222222222222222222222' }] }, { posts: [{ id: R, tx: 2222222222222222222222 }, { id: R, tx: 2222222222222222222222 }] }, { posts: [{ id: R, tx: '2222222222222222222222' }, { id: R, tx: '2222222222222222222222' }] }],
     ['a field beside a changed list', { featured: A, ids: [B] }, { featured: R, ids: [R, 42] }, { featured: A, ids: [B, 42] }],
     ['another number in the same field', { post_id: A }, { post_id: 5 }, { post_id: 5 }],
   ] as const) expect(withDigitsOf(file, page) as unknown, name).toEqual(saved);
@@ -169,6 +171,24 @@ for (const backend of testBackends()) {
       const { content, revision } = await call('get_page', { slug: `posts/${name}`, include_content: true });
       await call('put_page', { slug: `posts/${name}`, content: `${content}\nOne more line.\n`, expected_revision: revision });
     };
+
+    test('a page whose number is rounded in its file too takes a tag and a save', async () => {
+      const whole = String(Number(POST)), path = join(checkout, 'posts/whole.md');
+      writeFileSync(path, `---\ntitle: Post whole\ntype: note\npost_id: ${whole}\nthreads:\n  - "${whole}"\nlikes: 42\n---\n\nA post, whole.\n`);
+      git(checkout, 'add', '-A');
+      git(checkout, 'commit', '-qm', 'whole');
+      await sync();
+      await store(`{"post_id": ${whole}, "threads": [${whole}]}`, 'posts/whole');
+      await call('add_tag', { slug: 'posts/whole', tag: 'kept' });
+      await store(`{"post_id": ${whole}, "threads": [${whole}]}`, 'posts/whole');
+      await save('whole');
+      expect(inFile('whole')).toMatchObject({ post_id: whole, threads: [whole], likes: 42 });
+      expect(readFileSync(path, 'utf8')).toContain('One more line.');
+      rmSync(path);
+      git(checkout, 'add', '-A');
+      git(checkout, 'commit', '-qm', 'without it');
+      await sync();
+    });
 
     test('a number an earlier gbrain rounded in the database never replaces the right one in the file', async () => {
       await asNumbers(String(Number(POST)), String(Number(THREAD)));

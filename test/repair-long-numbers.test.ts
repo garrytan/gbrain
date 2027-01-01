@@ -208,9 +208,12 @@ for (const backend of testBackends()) {
         'posts/posts.md': at(`posts: [{id: ${rounded(ID)}, n: 1}, {id: ${rounded(near)}, n: 2}]\nurl: https://example.com/status/${ID}`),
         'posts/same.md': at(two, `See ${ID}.`),
         'posts/zeros.md': at(`ids: [${rounded(ID)}]`),
+        'posts/twice.md': at(`ids: [${rounded(near)}]`),
+        'posts/elsewhere.md': at(`posts: [{thread: ${rounded(THREAD)}}, {thread: ${rounded(THREAD)}}]`),
+        'posts/root.md': page(`post_id: 1\naddress: https://example.com/status/${THREAD}`),
         'posts/swapped.md': at(`posts: [{id: ${rounded(near)}, done: false}, {id: ${rounded(ID)}, done: true}]`),
         'posts/thread.md': at(`root: ${rounded(ID)}\nids: [${rounded(ID)}, 5]`, `See ${ID}.`),
-      }, { before: [{ 'posts/went.md': at(`ids: [${ID}]`), 'posts/zeros.md': at(`ids: [${ID}]`), 'posts/swapped.md': at(`posts: [{id: ${ID}, done: true}, {id: ${near}, done: false}]`) }, { 'posts/zeros.md': at(`ids: [${ID}, "${rounded(ID)}"]`), 'posts/went.md': at(`ids: [${ID}, ${near}]`), 'posts/same.md': at(`ids: [${ID}, ${near}]`, `See ${ID}.`) }] });
+      }, { before: [{ 'posts/went.md': at(`ids: [${ID}]`), 'posts/zeros.md': at(`ids: [${ID}]`), 'posts/swapped.md': at(`posts: [{id: ${ID}, done: true}, {id: ${near}, done: false}]`) }, { 'posts/twice.md': at(`ids: [${ID}]`) }, { 'posts/twice.md': at(two), 'posts/zeros.md': at(`ids: [${ID}, "${rounded(ID)}"]`), 'posts/went.md': at(`ids: [${ID}, ${near}]`), 'posts/same.md': at(`ids: [${ID}, ${near}]`, `See ${ID}.`) }] });
       await managed(false);
       await engine.executeRaw(`UPDATE pages SET frontmatter = jsonb_set(frontmatter, '{ids,0}', to_jsonb($2::text)) WHERE source_id = $1 AND slug = 'posts/beside'`, [source, ID]);
       await managed(true);
@@ -219,6 +222,7 @@ for (const backend of testBackends()) {
         'posts/went ids.0': `places_disagree ${ID} or ${near}`, 'posts/text ids.0': `several_fit ${ID}`, 'posts/text ids.1': `several_fit ${ID}`, 'posts/beside ids.1': `several_fit ${ID}`,
         'posts/posts posts.0.id': `several_fit ${ID}`, 'posts/posts posts.1.id': `several_fit ${ID}`, 'posts/same ids.0': `put_back ${ID}`, 'posts/same ids.1': `put_back ${near}`,
         'posts/zeros ids.0': `places_disagree ${ID} or ${rounded(ID)}`, 'posts/swapped posts.0.id': `several_fit ${ID} or ${near}`, 'posts/swapped posts.1.id': `several_fit ${ID} or ${near}`,
+        'posts/twice ids.0': `places_disagree ${ID} or ${rounded(ID)}`, 'posts/elsewhere posts.0.thread': `several_fit ${THREAD}`, 'posts/elsewhere posts.1.thread': `several_fit ${THREAD}`,
         'posts/thread root': `put_back ${ID}`, 'posts/thread ids.0': `put_back ${ID}`,
       });
       await repair({ apply: true, expect: preview.preview_hash });
@@ -243,7 +247,7 @@ for (const backend of testBackends()) {
     test('what an earlier run wrote proves nothing after it was taken back', async () => {
       const near = '1234567890123456788', ids = (...list: string[]) => `ids: [${list.join(', ')}]`, two = [rounded(ID), rounded(near)];
       await withEnv({ GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' }, () => brain({
-        'posts/guess.md': page(ids(...two), `See ${ID}.`), 'posts/kept.md': page(ids(...two), `See ${ID}.`), 'posts/proved.md': page(ids(...two)),
+        'posts/guess.md': page(ids(...two), `See ${ID}.`), 'posts/kept.md': page(ids(...two), `See ${ID}.`), 'posts/proved.md': page(ids(...two)), 'posts/half.md': page(ids(...two), `See ${ID}.`),
       }, { config: '{"canonical": "git"}', before: { 'posts/proved.md': page(ids(ID, near)) } }));
       // What gbrain 0.60.897.0 did with the first two: the text's number for both.
       const ledger = await inHome(async () => longNumbersFiles((await resolveRepairScope(engine, source)).brain_id).ledger), run = { at: new Date().toISOString(), brain_id: (await resolveRepairScope(engine, source)).brain_id, run: 'earlier', mode: 'put-back' as const };
@@ -251,16 +255,17 @@ for (const backend of testBackends()) {
       const wrote = (slug: string) => slug === 'posts/proved' ? [ID, near] : [ID, ID];
       await inHome(async () => {
         ledger.record({ ...run, pages: found.map(row => ({ id: row.id, source_id: source, slug: row.slug, revision: row.revision, changes: row.frontmatter.ids.map((from, n) => ({ path: ['ids', String(n)], from, to: wrote(row.slug)[n]!, file: true })) })) });
-        ledger.record({ ...run, done: found.map(row => row.id) });
+        ledger.record({ ...run, done: found.filter(row => row.slug !== 'posts/half').map(row => row.id) });
       });
-      write({ 'posts/guess.md': page(ids(ID, ID), `See ${ID}.`), 'posts/proved.md': page(ids(ID, near)) }, 'put back');
+      write({ 'posts/guess.md': page(ids(ID, ID), `See ${ID}.`), 'posts/half.md': page(ids(ID, ID), `See ${ID}.`), 'posts/proved.md': page(ids(ID, near)) }, 'put back');
       await managed(false);
-      for (const row of found) await engine.executeRaw("UPDATE pages SET frontmatter = jsonb_set(frontmatter, '{ids}', $2::text::jsonb) WHERE id = $1", [row.id, JSON.stringify(wrote(row.slug))]);
+      for (const row of found) if (row.slug !== 'posts/half') await engine.executeRaw("UPDATE pages SET frontmatter = jsonb_set(frontmatter, '{ids}', $2::text::jsonb) WHERE id = $1", [row.id, JSON.stringify(wrote(row.slug))]);
       await engine.executeRaw("INSERT INTO page_versions (page_id, compiled_truth, frontmatter) SELECT id, 'x', frontmatter FROM pages WHERE source_id = $1 AND slug = 'posts/kept'", [source]);
       await managed(true);
       expect(await apply({ driftClass: 'restore' })).toMatchObject({ complete: true, repaired: 3, remaining: {} });
       expect(Object.fromEntries(list(await repair()).map(line => [`${line[1]} ${line[2]}`, `${line[5]} ${line[4]}`]))).toEqual({
         'posts/guess ids.0': `several_fit ${ID}`, 'posts/guess ids.1': `several_fit ${ID}`, 'posts/kept ids.0': `several_fit ${ID}`, 'posts/kept ids.1': `several_fit ${ID}`,
+        'posts/half ids.0': `several_fit ${ID}`, 'posts/half ids.1': `several_fit ${ID}`,
         'posts/proved ids.0': `put_back ${ID}`, 'posts/proved ids.1': `put_back ${near}`,
       });
     });

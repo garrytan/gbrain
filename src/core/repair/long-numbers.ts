@@ -89,8 +89,8 @@ function noteSameField(page: ScannedPage, place: Place, data: unknown): void {
       const { same, fit } = lists.get(key)!;
       if (!same) {
         const digits = fit.get(Math.abs(Number(found.stored))) ?? [];
-        // Beside a whole number, one that ends in zeros may be whole as well; alone it is the same damage.
-        if (digits.some(one => roundsTo(one, found.stored))) for (const one of digits) found.others.add(one);
+        // Beside a whole number, one that ends in zeros may be whole as well; alone it is the same damage, and twice it may be two numbers, of which one is left.
+        if (digits.some(one => roundsTo(one, found.stored)) || digits.length > 1 && !found.repeated) for (const one of digits) found.others.add(one);
         continue;
       }
     }
@@ -99,16 +99,16 @@ function noteSameField(page: ScannedPage, place: Place, data: unknown): void {
   }
 }
 
-type Runs = Map<number, Array<{ from: number; changes: NumberChange[] }>>;
+type Runs = Map<number, Array<{ from: number; changes: Change[] }>>;
 /** What earlier runs of this repair wrote, by page. `from` is a minute early: the clocks of Git and the database may differ from this machine's. */
 function earlierRuns(ledger: LongNumbersFiles['ledger'], brainId: string): Runs {
   const runs: Runs = new Map();
   for (const line of ledger.lines as LongNumbersLine[]) if (line?.brain_id === brainId && line.mode === 'put-back') for (const page of line.pages ?? []) runs.set(page.id, [...runs.get(page.id) ?? [], { from: Date.parse(line.at) - 60_000, changes: page.changes }]);
   return runs;
 }
-/** An older version without what an earlier run wrote in it: after `--class restore` that would prove the run right by itself. */
+/** A file or an older version of it without what an earlier run wrote there, which would prove that run right by itself. */
 function withoutRuns(runs: Runs, page: ScannedPage, data: Json, at: number): Json {
-  const ours = (runs.get(page.id) ?? []).filter(run => at >= run.from).flatMap(run => run.changes).filter(change => String(valueAt(data, change.path)) === String(change.to));
+  const ours = (runs.get(page.id) ?? []).filter(run => at >= run.from).flatMap(run => run.changes).filter(change => change.file && String(valueAt(data, change.path)) === String(change.to));
   return ours.length ? withNumbers(data, ours.map(({ path, from, to }) => ({ path, from: to, to: from }))) : data;
 }
 
@@ -213,7 +213,7 @@ async function examineFiles(files: SourceFiles, pages: ScannedPage[], runs: Runs
     if (!file.bytes) continue;
     // silent-read-ok: a file that does not parse is listed with its page as file_unreadable
     try { page.file = { state: 'read', bytes: file.bytes, data: parseDataFrontmatter(file.bytes.toString('utf8')).data }; } catch { page.file = { state: 'unreadable' }; continue; }
-    noteSameField(page, 'file', page.file.data);
+    noteSameField(page, 'file', withoutRuns(runs, page, page.file.data, Date.now()));
     const head = tree?.blobs.get(file.rel);
     if (head && await worktreeBlobOid(file.path, tree!.format) !== head.oid) page.file = { state: 'edited' };
   }
@@ -240,7 +240,7 @@ async function examineFiles(files: SourceFiles, pages: ScannedPage[], runs: Runs
 /** Numbers that no place of their own page names, looked for in the names and fields of the source's other open pages, in one pass. */
 async function examineOtherPages(engine: BrainEngine, sourceId: string, pages: ScannedPage[]): Promise<void> {
   const wanted = new Map<number, Found[]>();
-  for (const page of pages) for (const found of page.numbers) if (!found.places.size && !found.named && !found.repeated) { const key = Math.abs(Number(found.stored)); wanted.set(key, [...wanted.get(key) ?? [], found]); }
+  for (const page of pages) for (const found of page.numbers) if (!found.places.size && !found.named) { const key = Math.abs(Number(found.stored)); wanted.set(key, [...wanted.get(key) ?? [], found]); }
   for (let after = 0; wanted.size;) {
     const rows = await engine.executeRaw<{ id: number; said: string[] | null }>(`SELECT p.id::int AS id, ARRAY(SELECT DISTINCT m[1] FROM regexp_matches(p.slug || ' ' || p.frontmatter::text, '([0-9]{16,})', 'g') m) AS said
       FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.id > $2 AND (p.slug ~ '[0-9]{16}' OR p.frontmatter::text ~ '[0-9]{16}') AND ${privacyPartSql('p')} ORDER BY p.id LIMIT ${READ * 5}`, [sourceId, after]);
