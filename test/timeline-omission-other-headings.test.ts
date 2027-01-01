@@ -18,6 +18,7 @@ import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { renderMaterializedBullet } from '../src/core/persistence/canonical-projections.ts';
 import { timelineSectionOf } from '../src/core/persistence/timeline-omission.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -390,6 +391,8 @@ describe('which section of a rewrite is the Timeline', () => {
       stored('Text.\n\n## History of the company\n\nStarted small.', '## History\n\n- **2026-08-01** | notes — Launch review'), 'present'],
     ['an entry that also stood in the text', 'Text.\n\n## Timeline\n\n- **2026-08-01** | notes — Launch review', stored('Text.\n\n- **2026-08-01** | notes — Launch review'), 'present'],
     ['a new Timeline of plans', 'Text.\n\n## Timeline\n\nWe plan to launch next spring. [Source: notes, 2026-08-01]', stored('Text.'), 'omitted'],
+    ['entries under the heading that holds a bullet GBrain wrote', 'Text.\n\n## Timeline\n\n- **2026-07-09** | notes — Call held',
+      stored(`Text.\n\n## Timeline\n\n${renderMaterializedBullet({ date: '2026-07-01', source: 'notes', summary: 'Budget talk' }, slug)}\n- **2026-07-09** | notes — Call held`), 'present'],
     ['a Timeline of plain dated bullets', 'Text.\n\n## Timeline\n\n- 2026-08-05: Call held\n', null, 'present'],
     ['plain dated bullets under a marker', 'Text.\n\n<!-- timeline -->\n\n- 2026-08-05: Call held\n', null, 'present'],
     ['a marker in a code example', 'Text.\n\n```\n<!-- timeline -->\n```\n', null, 'omitted'],

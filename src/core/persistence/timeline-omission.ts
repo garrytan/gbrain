@@ -180,7 +180,8 @@ const isEmpty = (section: Section): boolean => !section.entries.length && !secti
 /**
  * Is a sent section the page's Timeline, for a page that keeps its Timeline apart from its text? It is when it brings back
  * a line that only the stored Timeline has. With only new entries it must be called what the Timeline is called, and not
- * come from the text: from a section of that name with entries or words it still has, or from one that got this name.
+ * come from the text: from a section of that name with entries or words it still has, or from one that got this name. A
+ * section of the text with GBrain's mark in it is no such section: the parser left it there, and it is the Timeline.
  * Everything else is text, so leaving the Timeline out beside it is refused or keeps the entries; it deletes nothing.
  */
 function isTimelineOf(section: Section, text: string, timeline: string): boolean {
@@ -190,6 +191,7 @@ function isTimelineOf(section: Section, text: string, timeline: string): boolean
   if ((named || section.listed) && [...entries, ...words].some(line => stored.has(line) && !inText.has(line))) return true;
   if (!named || !entries.length) return false;
   const kept = outlineOf(text.split('\n')).sections.filter(each => each.name === name);
+  if (kept.some(each => each.written)) return true;
   if (kept.some(each => each.entries.length || each.words.some(line => words.includes(line)))) return false;
   return entries.some(line => stored.has(line)) || !entries.some(line => inText.has(line));
 }
