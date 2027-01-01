@@ -12,10 +12,11 @@
  * (`recovery_version_unsupported`: an upgrade is its exit). Every other blocker is live and transient (a foreground publication,
  * a refresh or recovery making progress, a lapsed lease the next consumer reclaims), so the drain keeps its progress-aware wait.
  */
+import { shownPathspecs } from '../git-env.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import { cliRenderContext, renderAction, type Action, type RenderedAction } from '../agent-output.ts';
+import { cliRenderContext, renderAction, type Action, type RenderedAction, shellQuote } from '../agent-output.ts';
 import { claimStateOf } from './claim-phase.ts';
 import { isTerminal, type RequestState } from './model.ts';
 import { sha256 } from './digest.ts';
@@ -234,7 +235,7 @@ export function headBlockerAction(blocker: HeadBlocker, sourceId: string, resume
         + `bytes it cannot account for, so every write to source ${sourceId} waits and waiting does not clear it. The preview changes nothing (it writes only private diffs) `
         + 'and lists the file with its only choice, --keep withdrawn; applying it is the user\'s call.',
       user_message: `${path} was edited while gbrain was removing a withdrawn fact from it, so gbrain will not touch the file and writes to source ${sourceId} are paused. `
-        + `Either restore the committed version (git -C ${dirname(path)} checkout -- ${basename(path)}) and run: ${resumeCommand}. Or run ${preview.join(' ')}, which shows the diff `
+        + `Either restore the committed version (git -C ${shellQuote([dirname(path)])} checkout -- ${shellQuote(shownPathspecs([basename(path)]))}) and run: ${resumeCommand}. Or run ${preview.join(' ')}, which shows the diff `
         + 'and offers --keep withdrawn: it backs the edited file up, then writes the version without the withdrawn fact. Do not delete the file. Either way, make the edit '
         + 'again afterwards, leaving the withdrawn fact out.',
       verify: { argv: status } };

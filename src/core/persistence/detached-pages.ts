@@ -16,7 +16,7 @@
  * managed sources on their owner host).
  */
 import { execFileSync } from '../spawn.ts';
-import { GIT_READ_ENV, gitChildEnv } from '../git-env.ts';
+import { GIT_READ_ENV, gitChildEnv, literalPathspecs } from '../git-env.ts';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { classifyPreservedSourcePath } from '../classic-file-holds.ts';
@@ -48,7 +48,7 @@ const DOCS = 'docs/storage-tiering.md#restoring-a-page-whose-file-is-gone';
 export function inSyncableTree(path: string): boolean {
   if (!existsSync(path)) return false;
   try {
-    return execFileSync('git', ['-C', dirname(path), 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', basename(path)],
+    return execFileSync('git', ['-C', dirname(path), 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...literalPathspecs([basename(path)])],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: gitChildEnv() }).length > 0;
   } catch {
     return true;

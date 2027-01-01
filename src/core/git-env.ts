@@ -31,6 +31,9 @@ export const literalPathspecs = (paths: readonly string[]): string[] => paths.ma
   return `:(literal)${path}`;
 });
 
+/** The same for a command shown to a person: a name Git would read as a pattern (`a [final].md`) is marked literal, an ordinary one stays as it is. */
+export const shownPathspecs = (paths: readonly string[]): string[] => paths.map(path => /^:|[*?[\\]/.test(path) ? literalPathspecs([path])[0]! : path);
+
 /**
  * Extra env for a Git call that only reads (diff, ls-files, cat-file, rev-parse, status): `GIT_OPTIONAL_LOCKS=0` stops Git
  * taking `index.lock` to refresh the index opportunistically, so a sync never holds the lock a concurrent commit needs.

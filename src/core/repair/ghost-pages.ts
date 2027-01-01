@@ -39,6 +39,8 @@
  * pages are purged by the autopilot purge phase after 72 h; until then
  * `gbrain restore <slug> --force` undoes one page.
  */
+import { shellQuote } from '../agent-output.ts';
+import { shownPathspecs } from '../git-env.ts';
 import { existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -89,7 +91,7 @@ export const UNRESOLVABLE_NOTE = 'A page whose recorded file path names no file 
 /** The `unresolvable` detail every reader prints. */
 export const unresolvableDetail = (count: number, samples: UnresolvablePage[]) => ({ code: UNRESOLVABLE_PATH_CODE, count, samples, note: UNRESOLVABLE_NOTE, docs: DOCS });
 /** The exact restore command for one pack-member ghost. */
-export const skillPathRestore = (root: string | undefined, ghost: GhostPage) => `git -C ${root ?? '<source root>'} checkout -- ${ghost.path}`;
+export const skillPathRestore = (root: string | undefined, ghost: GhostPage) => `git -C ${root ? shellQuote([root]) : '<source root>'} checkout -- ${shellQuote(shownPathspecs([ghost.path]))}`;
 /** The `skill_paths` detail every reader prints. */
 export function skillPathDetail(root: string | undefined, ghosts: GhostPage[], count = ghosts.length) {
   const sample = ghosts.slice(0, SKILL_PATH_SAMPLE);

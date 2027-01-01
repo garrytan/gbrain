@@ -13,12 +13,13 @@
  * Any other error returns null and keeps today's failure path.
  * `classicFileHoldFix` is the fix every hold surface renders for these codes.
  */
+import { shellQuote } from './agent-output.ts';
 import { PAGE_MAX_BYTES } from './page-size-policy.ts';
 import { closeSync, existsSync, lstatSync, openSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, sep } from 'node:path';
 import { execFileSync } from './spawn.ts';
 import type { Action } from './agent-output.ts';
-import { gitChildEnv, literalPathspecs } from './git-env.ts';
+import { gitChildEnv, literalPathspecs, shownPathspecs } from './git-env.ts';
 import { relativeEscapesRoot } from './path-confine.ts';
 import { buildGitInvocation, isWithinRoot } from './sync-git.ts';
 import type { GitHoldRecord } from './persistence/sync-holds.ts';
@@ -224,9 +225,9 @@ export function classicFileHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'pa
       why: 'Which files a sparse checkout leaves out is the user\'s choice; sync never imports a file it cannot read from the working tree.', then: sync, verify };
   }
   if (record.code === 'absent_from_worktree') {
-    return { ask_user: true, argv: ['git', '-C', '<checkout>', 'restore', '--', path], inputs: checkout, consent: [], actor: 'agent', requires_exclusive: false, docs,
+    return { ask_user: true, argv: ['git', '-C', '<checkout>', 'restore', '--', ...shownPathspecs([path])], inputs: checkout, consent: [], actor: 'agent', requires_exclusive: false, docs,
       user_message: `${path} is committed but was deleted from the checkout and the deletion is not committed, so sync holds it and ${rest}. Choose: restore it `
-        + `(git -C <checkout> restore -- ${path}) and the next sync imports it; or commit the deletion (gbrain git commit-push --path <checkout> -m 'Delete ${path}' -- ${path}) and the next sync clears the hold.`,
+        + `(git -C <checkout> restore -- ${shellQuote(shownPathspecs([path]))}) and the next sync imports it; or commit the deletion (gbrain git commit-push --path <checkout> -m ${shellQuote([`Delete ${path}`])} -- ${shellQuote([path])}) and the next sync clears the hold.`,
       why: 'Whether the file was deleted on purpose is the user\'s call; restoring brings back the committed bytes, committing the deletion removes it from Git.', then: sync, verify };
   }
   if (reason === 'permission_denied') {

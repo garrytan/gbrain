@@ -9,6 +9,8 @@
  * Nothing is noted in the pending write-through ledger, so no other writer can commit part of a batch, and a commit
  * that fails restores every file it touched.
  */
+import { shellQuote } from '../agent-output.ts';
+import { shownPathspecs } from '../git-env.ts';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { sha256 } from '../persistence/digest.ts';
@@ -147,7 +149,7 @@ function symlinkOnPath(root: string, checkoutRel: string): boolean {
 
 export function ownedConflict(path: string, why: string, sourceId: string): OperationError {
   return new OperationError('owned_folder_conflict', `${path} ${why}, so gbrain left it as it is and kept those pages in the database only.`,
-    `Move the file out of ${OWNED_FOLDER_ROOT}/ (or restore the committed file: git checkout -- ${path}), then run gbrain sync --source ${sourceId}.`,
+    `Move the file out of ${OWNED_FOLDER_ROOT}/ (or restore the committed file: git checkout -- ${shellQuote(shownPathspecs([path]))}), then run gbrain sync --source ${sourceId}.`,
     'docs/guides/apple-setup.md#owned_folder_conflict');
 }
 

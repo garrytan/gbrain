@@ -22,6 +22,7 @@
  *
  * Managed canonical worktrees are skipped: their owner is the only writer.
  */
+import { shownPathspecs } from '../../../core/git-env.ts';
 import { execFileSync } from '../../../core/spawn.ts';
 import { realpathSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
@@ -106,7 +107,7 @@ function dirtyAge(found: Checkout[], now: number): Omit<Check, 'name'> {
   const first = reports[0]!;
   return { status: 'warn', details,
     message: `Files have sat staged but uncommitted for more than ${DIRTY_AGE_WARN_MS / 60_000} minutes: ${lines.join(' | ')}. The next commit made without paths by any writer (a cron's git add plus git commit) publishes them, stale or not.`,
-    fix: { ask_user: true, argv: ['git', '-C', first.root, 'restore', '--staged', '--', ...first.staged], consent: [], actor: 'user', requires_exclusive: false,
+    fix: { ask_user: true, argv: ['git', '-C', first.root, 'restore', '--staged', '--', ...shownPathspecs(first.staged)], consent: [], actor: 'user', requires_exclusive: false,
       why: 'Another writer staged these files and never committed them; unstaging keeps their bytes on disk, committing them publishes that writer\'s work.',
       user_message: `${first.staged_count} file(s) in ${first.root} have been staged but not committed for a while (${list(first.staged)}). Commit them by name with gbrain git commit-push, or unstage them (their bytes stay on disk)?`,
       verify: doctorVerify('dirty_age') } };
