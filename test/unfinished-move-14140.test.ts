@@ -174,6 +174,59 @@ describe('an update that stopped part-way', () => {
     expect(status()).toBe('');
   }, 60_000);
 
+  /** An update killed together with gbrain while it wrote the files, with room for everything since. */
+  const killed = () => {
+    store(`kill -9 $(ps -o ppid= -p $PPID) $PPID; cat`);
+    expect(pullInChild('shared').signal).toBe('SIGKILL');
+    store('cat');
+  };
+  const unlock = () => rmSync(join(reader, '.git', 'index.lock'), { force: true });
+
+  test('the index lock of a killed Git: the next pull is refused and takes no file away', async () => {
+    killed();
+    writeFileSync(join(reader, '.git', 'index.lock'), '');
+    const held = contents(incoming);
+    expect(held['a.md']).toBe('New text.\n');
+    for (const how of ['sync', 'shared'] as const) {
+      const locked = pullInChild(how);
+      expect(locked.status).not.toBe(0);
+      expect(`${locked.stdout}${locked.stderr}`).toContain('index');
+      expect(contents(incoming)).toEqual(held);
+    }
+    unlock();
+    expect(pullInChild('shared').status).toBe(0);
+    expectWhole();
+  }, 60_000);
+
+  for (const [what, edit, kept] of [
+    ['shortened', () => truncateSync(at('long.md'), 5_000), () => read('long.md')!.length < 6_000],
+    ['deleted', () => rmSync(at('long.md')), () => read('long.md') === null],
+  ] as const) {
+    test(`a note ${what} after the kill: a commit says that it was put back, and takes the edit made again`, async () => {
+      killed(); unlock();
+      edit();
+      const first = commitInChild('long.md');
+      expect(first).toContain('long.md');
+      expect(first).toContain('do that again');
+      expect(first).toContain('Nothing was committed');
+      expect(read('long.md')).toBe(git(reader, 'show', 'HEAD:long.md') + (files['long.md'].endsWith('\n') ? '\n' : ''));
+      edit();
+      commitInChild('long.md');
+      expect(git(reader, 'log', '--format=%s', '--no-merges', 'HEAD', '--not', tip).split('\n')).toContain('a commit');
+      expect(kept()).toBe(true);
+    }, 60_000);
+
+    test(`a note ${what} after the kill: a pull names it`, async () => {
+      killed(); unlock();
+      edit();
+      const pulled = pullInChild('shared');
+      expect(pulled.status).toBe(0);
+      expect(pulled.stderr).toContain('long.md');
+      expect(pulled.stderr).toContain('do that again');
+      expectWhole();
+    }, 60_000);
+  }
+
   test('a file the person had changed before the update stays theirs', async () => {
     store('false');
     put(reader, 'gone.md', 'My own wording.\n');
@@ -192,6 +245,39 @@ function leaveHalfDone(): void {
   put(reader, 'long.md', incoming['long.md'].slice(0, 5_000));
   put(reader, 'new/today.md', incoming['new/today.md'].slice(0, 5_000));
 }
+
+describe('incoming files that are staged already', () => {
+  const ways = { sync: () => sync(), shared: () => allowed(() => pullShared(reader)).then(pulled => pulled.status as string) };
+  for (const [how, pull] of Object.entries(ways)) {
+    test(`a new note taken from the remote early stays, ${how}`, async () => {
+      git(reader, 'fetch', '-q'); git(reader, 'checkout', '-q', 'origin/main', '--', 'new/today.md');
+      await pull();
+      expectWhole();
+    }, 60_000);
+
+    test(`a squashed merge that is not committed yet stays, ${how}`, async () => {
+      git(reader, 'fetch', '-q'); git(reader, 'merge', '-q', '--squash', 'origin/main');
+      await pull();
+      expectWhole();
+    }, 60_000);
+
+    test(`a move that stopped only before the branch, ${how}: the next pull has every file`, async () => {
+      const lock = join(reader, '.git', 'refs', 'heads', 'main.lock');
+      writeFileSync(lock, '');
+      expect(pullInChild(how as 'sync' | 'shared').status).not.toBe(0);
+      expect(contents(incoming)).toEqual(incoming);
+      rmSync(lock);
+      await pull();
+      expectWhole();
+    }, 60_000);
+  }
+
+  test('the scheduled pull that waits for a staged note takes nothing away', async () => {
+    git(reader, 'fetch', '-q'); git(reader, 'checkout', '-q', 'origin/main', '--', 'new/today.md');
+    await allowed(() => pullShared(reader, { requireClean: true }));
+    expect(read('new/today.md')).toBe(incoming['new/today.md']);
+  }, 60_000);
+});
 
 describe('a checkout an older version left half-updated', () => {
   test('gbrain sync gets past it', async () => {
