@@ -195,9 +195,10 @@ type NamingRow = { slug: string; item: string | null; made_for: 'own' | 'text' |
 export function madeForItem<T extends NamingRow>(pages: readonly T[]): Set<T> {
   const sure = (page: T) => page.made_for === 'own' || page.kept || endsInHashOf(page.slug, page.item);
   const found = pages.filter(page => page.item !== null && (sure(page) || page.made_for === 'text'));
-  const times = new Map<string, number>();
-  for (const page of found) times.set(page.item!, (times.get(page.item!) ?? 0) + 1);
-  return new Set(found.filter(page => sure(page) || times.get(page.item!) === 1));
+  // The Rust engine lists a deleted page and the one that came back at its name.
+  const names = new Map<string, Set<string>>();
+  for (const page of found) names.set(page.item!, (names.get(page.item!) ?? new Set()).add(page.slug));
+  return new Set(found.filter(page => sure(page) || names.get(page.item!)!.size === 1));
 }
 
 /** A page that names an item. `own`: it is the one a connector made for it. Any other is somebody's: no sync may write on it or delete it. */

@@ -399,8 +399,8 @@ async function readGoogle(gbrain: GBrainConfig, config: RustNextConfig, source: 
       for (const slug of [personSlugFromContact(c, false, cfg.contactsDir)!, personSlugFromContact(c, true, cfg.contactsDir)!]) {
         const there = await pages.get(slug);
         if (there && !pages.isFree(there, slug)) {
-          // One that names the contact is somebody's too, as no item has it: only its text or the name of a contact's second page says that it's from here.
-          if (pages.isOf(there, k) ? !endsInHashOf(slug, c.resourceName) && there.content.trim() !== page.markdown.trim() : parseMarkdown(there.content).frontmatter.google_contact_id) continue;
+          // One that names the contact is somebody's too, as no item has it, whatever is on it now: only the name of a contact's second page says that it's from here.
+          if (pages.isOf(there, k) ? !endsInHashOf(slug, c.resourceName) : parseMarkdown(there.content).frontmatter.google_contact_id) continue;
           if (!pages.isOf(there, k)) { ran.notes.push(`${slug} is a page of your own, so the contact of this name was left out.`); return; }
         }
         return pages.save(k, slug, page.markdown);

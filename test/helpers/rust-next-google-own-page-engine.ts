@@ -164,6 +164,10 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
     await ok(['sync', '--source', 'people', '--no-embed']);
     expect(await news('again')).toEqual([theirs('Lone')]);
     expect(await slugs()).toEqual(left);
+    rmSync(join(dir, 'google', 'people.items'));
+    await sync('Sample', 'more');
+    expect(await news('more')).toEqual(own);
+    expect(await slugs()).toEqual(left);
   }, 120_000);
 
   test('and after the way back', async () => {
