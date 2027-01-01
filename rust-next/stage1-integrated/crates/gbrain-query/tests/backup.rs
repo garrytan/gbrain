@@ -959,7 +959,8 @@ fn what_the_living_brain_knows_is_about_the_same_fact() {
     drop(running);
 
     // What Git had of all that since is gone.
-    std::fs::remove_dir_all(d.join("team")).unwrap();
+    // A Git that it was just running may still write there.
+    std::fs::rename(d.join("team"), d.join("team-then")).unwrap();
     std::fs::rename(&lost, d.join("team")).unwrap();
     let back = said(d, &["restore", "brain", "--from", "kept", "--replace"]);
     assert_eq!((&back["forgotten_since"]["facts"], &back["forgotten_since"]["still_there"], &back["forgotten_since"]["still_open"]), (&json!(3), &json!([]), &json!(["team/harbour"])), "{back}");
@@ -1095,7 +1096,8 @@ fn a_forgotten_fact_is_found_by_its_number_and_by_every_name_of_its_page() {
     assert_eq!(the(d, "olga", "chess"), [] as [Value; 0]);
     drop(running);
 
-    std::fs::remove_dir_all(d.join("team")).unwrap();
+    // A Git that it was just running may still write there.
+    std::fs::rename(d.join("team"), d.join("team-then")).unwrap();
     std::fs::rename(d.join("lost"), d.join("team")).unwrap();
     let back = said(d, &["restore", "brain", "--from", "kept", "--replace"]);
     let _running = serve(d);
