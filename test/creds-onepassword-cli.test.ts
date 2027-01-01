@@ -10,6 +10,7 @@ import { executeCreds, type CredsRuntimeDeps } from '../src/commands/creds.ts';
 import type { Check } from '../src/commands/doctor.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { onePasswordEntry } from '../src/commands/doctor/checks/onepassword-sync.ts';
+import { importBundle } from '../src/core/creds/export.ts';
 import { checkKey, type KeyCheck } from '../src/core/creds/key-check.ts';
 import { onePasswordFailure } from '../src/core/creds/onepassword-client.ts';
 import { onePasswordSyncDue, startOnePasswordSchedule, SYNC_ARGS } from '../src/core/creds/onepassword-schedule.ts';
@@ -68,6 +69,26 @@ describe('gbrain creds 1password', () => {
     expect((await vault.get('openai:default'))?.secret.token).toBe(K1);
     expect((await run(['disconnect', '--json'])).json).toMatchObject({ status: 'disconnected', kept: ['exa:default'] });
     expect(JSON.stringify(await vault.all())).not.toContain(TOKEN);
+  });
+
+  test('keys somebody saved as "onepassword" for scripts of their own stay theirs: kept by connect, and in an export', async () => {
+    const own = async (args: string[], stdin = '') => withEnv({ GBRAIN_HOME: home, HOME: home, BUNDLE_PASSPHRASE: 'correct-horse-battery-test' }, () => executeCreds(args, { vault, env: { BUNDLE_PASSPHRASE: 'correct-horse-battery-test' }, stdinIsTTY: false, readStdin: async () => ({ ok: true, text: stdin, raw: Buffer.from(stdin) }), stdout: part => { said += part; }, stderr: part => { said += part; } }));
+    expect(await own(['set', 'onepassword', '--stdin'], K1)).toBe(0);
+    expect(await own(['set', 'onepassword', '--account', 'work', '--stdin'], K2)).toBe(0);
+    const before = await vault.all();
+    fake.add('Exa', 'gbrain/exa', 'fake-key-three-3333333');
+    expect((await connect()).code).toBe(0);
+    expect((await run(['sync', '--json'])).code).toBe(0);
+    expect(await vault.all()).toMatchObject(before);
+
+    const bundle = join(home, 'keys.bundle');
+    await own(['export', '--out', bundle, '--passphrase-env', 'BUNDLE_PASSPHRASE']);
+    const { credentials } = importBundle(JSON.parse(readFileSync(bundle, 'utf8')), 'correct-horse-battery-test');
+    expect(credentials.map(entry => entry.id).sort()).toEqual(['exa:default', 'onepassword:default', 'onepassword:work']);
+    expect(JSON.stringify(credentials)).not.toContain(TOKEN);
+
+    expect((await run(['disconnect', '--json'])).code).toBe(0);
+    expect(await vault.all()).toMatchObject(before);
   });
 
   test('the same in words, with what to do next', async () => {

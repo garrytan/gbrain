@@ -443,6 +443,11 @@ describe('connecting', () => {
     expect(await failure(() => op.connect(deps, 'ops_wrong-but-long-enough-000'))).toBe('onepassword_token_invalid');
     expect(existsSync(vault.path)).toBe(false);
   });
+  test('a key saved by hand under the connection\'s own name is never replaced', async () => {
+    await byHand(op.CONNECTION_ID, K1);
+    expect(await failure(() => op.connect(deps, TOKEN))).toBe('creds_input_invalid');
+    expect(await key(op.CONNECTION_ID)).toBe(K1);
+  });
   test('several vaults: it asks which one, and takes the name or the ID', async () => {
     fake.vaults.push({ id: 'vault-2', name: 'Work', items: [] });
     try { await op.connect(deps, TOKEN); } catch (error) { expect((error as op.VaultChoiceError).vaults).toEqual([{ id: 'vault-1', name: 'GBrain' }, { id: 'vault-2', name: 'Work' }]); }

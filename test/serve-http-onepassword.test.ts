@@ -88,7 +88,7 @@ describe('the calls for a screen', () => {
     expect((await vault.get('openai:default'))?.secret.token).toBe(K1);
     expect((await post('disconnect')).body).toMatchObject({ status: 'disconnected' });
     expect((await get()).body.connected).toBe(false);
-    expect(await rows()).toEqual(['connect_1password onepassword:default', 'sync_1password onepassword:default', 'sync_1password onepassword:default', 'restore openai:default', 'disconnect_1password onepassword:default']);
+    expect(await rows()).toEqual(['connect_1password onepassword-sync:default', 'sync_1password onepassword-sync:default', 'sync_1password onepassword-sync:default', 'restore openai:default', 'disconnect_1password onepassword-sync:default']);
   });
 
   test('errors say what happened and what helps on a screen', async () => {
@@ -137,7 +137,7 @@ describe('who gets in', () => {
     await post('sync');
     const listed = (await get('connections')).body.connections.map((c: { credential_id: string }) => c.credential_id);
     expect(listed).toEqual(['openai:default']);
-    expect((await post('show', {}, {}, 'connections/onepassword:default/')).status).toBe(404);
+    expect((await post('show', {}, {}, 'connections/onepassword-sync:default/')).status).toBe(404);
 
     // Replaced on the Credentials page, it is the owner's own from then on.
     const saved = await post('secret', { secret: K2, expected_generation: (await vault.get('openai:default'))!.meta.grant_generation, replace: true }, {}, 'connections/openai:default/');

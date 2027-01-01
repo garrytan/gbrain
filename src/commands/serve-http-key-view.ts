@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import type { Express, Request, RequestHandler, Response } from 'express';
+import { ONEPASSWORD_PROVIDER } from '../core/creds/onepassword.ts';
 import { buildProblemDetails, ConnectionProblemError } from '../core/creds/problem-details.ts';
 import type { CredentialVault } from '../core/creds/vault.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -76,7 +77,7 @@ export function mountShowSavedKey(app: Express, deps: {
       }
       const { credentialId, store } = parseConnectionId(String(req.params.id ?? ''), correlationId);
       const entry = store === 'vault' ? await deps.vault.get(credentialId) : null;
-      const key = entry && entry.provider !== 'onepassword' && (entry.kind === 'api_key' || entry.kind === 'bearer') ? entry.secret.token : undefined;
+      const key = entry && entry.provider !== ONEPASSWORD_PROVIDER && (entry.kind === 'api_key' || entry.kind === 'bearer') ? entry.secret.token : undefined;
       if (!entry || !key) return refuse('CONNECTION_NOT_FOUND', `There is no saved key named ${credentialId}. Google and chat sign-ins are not shown.`);
       try {
         if (!deps.engine) throw new Error('no database');

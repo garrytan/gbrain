@@ -22,8 +22,9 @@ import { BLANK, readSyncState, statePath, writeState, type SyncError } from './o
 import { OAUTH_MANAGED_PROVIDERS, PROVIDER_SLUG_RE, redactCredentialText, splitCredentialId, validateSecretValue } from './redact.ts';
 import { credentialId, grantGeneration, type CredentialEntry, type FileVaultBackend, type OnePasswordConnection, type OnePasswordSeen } from './vault.ts';
 
-export const CONNECTION_ID = 'onepassword:default';
-const PROVIDER = 'onepassword';
+/** A name of its own: people have saved 1Password tokens for their scripts as `onepassword`, and those stay ordinary keys. */
+export const ONEPASSWORD_PROVIDER = 'onepassword-sync';
+export const CONNECTION_ID = `${ONEPASSWORD_PROVIDER}:default`;
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 export const SYNC_EVERY_MS = HOUR;
 const LONGEST_WAIT_MS = 6 * HOUR;
@@ -65,8 +66,8 @@ export interface OnePasswordRow {
 const KNOWN = ALL_SAVED_KEY_PROVIDERS.map(p => p.provider);
 const nameOf = (provider: string): string => ALL_SAVED_KEY_PROVIDERS.find(p => p.provider === provider)?.name ?? provider;
 const ACCOUNT = /^[a-z0-9._@+-]{1,128}$/;
-/** `aside` is the payment browser's, which the dashboard connects. */
-const reserved = (provider: string): boolean => Object.hasOwn(OAUTH_MANAGED_PROVIDERS, provider) || provider === 'aside';
+/** `aside` is the payment browser's, which the dashboard connects. 1Password's own tokens never come in. */
+const reserved = (provider: string): boolean => Object.hasOwn(OAUTH_MANAGED_PROVIDERS, provider) || provider === 'aside' || provider === 'onepassword';
 
 /** How many letters have to be added, dropped, changed or swapped with their neighbour. */
 function typos(a: string, b: string): number {
@@ -260,8 +261,9 @@ export async function connect(deps: OnePasswordDeps, token: string, wanted?: str
   return await vault.changeEntries(entries => {
     const current = connectionIn(entries);
     if (current && current.vault.vault_id !== chosen.id) throw new CredentialError('onepassword_vault_other', ` (${clean(current.vault.vault_name, [token])})`);
+    if (!current && entries[CONNECTION_ID]) throw new CredentialError('creds_input_invalid', ` (${CONNECTION_ID} is a key you saved by hand, and connecting would replace it; save it under another name and remove this one first)`);
     const entry: CredentialEntry = {
-      id: CONNECTION_ID, provider: PROVIDER, kind: 'bearer', client_ref: 'byo', secret: { token },
+      id: CONNECTION_ID, provider: ONEPASSWORD_PROVIDER, kind: 'bearer', client_ref: 'byo', secret: { token },
       meta: { account: 'default', connected_at: iso(now), onepassword_vault: { items: {}, ...current?.vault, vault_id: chosen.id, vault_name: chosen.name } },
     };
     return { set: [entry], result: { vault: chosen, replaced: current !== null } };
@@ -298,12 +300,12 @@ export async function preview(deps: OnePasswordDeps): Promise<{ vault: VaultName
 }
 
 /** A copy that is out of use. Its name says where it was, so that one item can leave several. */
-const keptId = (entry: CredentialEntry): string => `${PROVIDER}:removed-${entry.meta.onepassword!.item_id}.${entry.id.replace(':', '.')}`.toLowerCase();
+const keptId = (entry: CredentialEntry): string => `${ONEPASSWORD_PROVIDER}:removed-${entry.meta.onepassword!.item_id}.${entry.id.replace(':', '.')}`.toLowerCase();
 function keep(entry: CredentialEntry, because: 'item_gone' | 'tag_gone' | 'tag_changed', now: number): CredentialEntry {
   const { use_allowed_at, use_first_at: _first, ...meta } = entry.meta;
   // What the owner decided about its use comes back with it. The permission itself isn't kept: this copy is in no use.
   const off = isProviderKeyId(entry.id) && !use_allowed_at && !meta.use_declined_at ? { use_declined_at: iso(now) } : {};
-  return { ...entry, id: keptId(entry), provider: PROVIDER, meta: { ...meta, ...off, onepassword_removed: { id: entry.id, removed_at: iso(now), because } } };
+  return { ...entry, id: keptId(entry), provider: ONEPASSWORD_PROVIDER, meta: { ...meta, ...off, onepassword_removed: { id: entry.id, removed_at: iso(now), because } } };
 }
 
 /** One save for the whole sync. `reads` has what came from 1Password for the items that had to be read. */
