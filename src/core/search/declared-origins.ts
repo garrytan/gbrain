@@ -36,13 +36,13 @@ export function declaredSlugsSql(p: string): string {
       || CASE WHEN ${namesLinkSql(p)} THEN ARRAY(SELECT unnest(ARRAY[lower(linked_page.path), ${slugOfPathSql('linked_page.path')}]) FROM (
         SELECT CASE WHEN up IS NULL THEN rest ELSE ltrim(array_to_string((string_to_array(${p}.slug, '/'))[1:cardinality(string_to_array(${p}.slug, '/')) - 1 - up], '/') || '/' || rest, '/') END AS path FROM (
         SELECT regexp_replace(file, '^(\\.{0,2}/)+', '') AS rest, CASE WHEN file ~ '^\\.\\.?/' THEN (length(file) - length(regexp_replace(file, '\\.\\./', '', 'g'))) / 3
-          WHEN md AND strpos(file, '/') = 0 THEN 0 END AS up FROM (
+          WHEN md AND file !~ '/' THEN 0 END AS up FROM (
         SELECT md, regexp_replace(regexp_replace(btrim(target), '^' || ${p}.source_id || ':', ''), '\\.mdx?$', '', 'i') AS file FROM (
         SELECT said ~ '\\)$' AS md, CASE WHEN said ~ '^\\[.*\\]\\(.+\\)$' AND said !~ '\\]\\(.*\\]\\('
             THEN replace(regexp_replace(regexp_replace(said, '^.*\\]\\(\\s*(?:<([^>]*)>.*|([^\\s<]\\S*?)(?:\\s.*)?)\\)$', '\\1\\2'), '[#?].*$', ''), '%20', ' ')
           WHEN said ~ '^\\[\\[[^][]+\\]\\]$|^\\[+".+"\\]+$' THEN regexp_replace(regexp_replace(said, '^[\\["]+|["\\]]+$|"(?=, )|(?<=, )"', '', 'g'), '\\\\*[|#].*$', '') END AS target
         FROM (SELECT btrim(link_entry.said, E' \\t\\r\\n') AS said FROM ${entries('link_entry(said)')} OFFSET 0) link_text OFFSET 0) link_target OFFSET 0) link_file OFFSET 0) link_path
-        WHERE rest <> '' AND strpos(rest, ':') = 0 OFFSET 0) linked_page) ELSE ARRAY[]::text[] END`;
+        WHERE rest <> '' AND rest !~ ':' OFFSET 0) linked_page) ELSE ARRAY[]::text[] END`;
 }
 
 /** The row's frontmatter for the SQL functions that read `derived_from` as slugs (gbrain_access_origin_*): a link gives its page's slug too. */
