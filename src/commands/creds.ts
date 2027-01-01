@@ -829,7 +829,7 @@ async function runRemove(args: string[]): Promise<void> {
   }
   const vault = openVault();
   const synced = (await vault.get(id))?.meta.onepassword !== undefined && !id.startsWith(`${ONEPASSWORD_PROVIDER}:`);
-  const sent = (await onePasswordSends(vault))[id]?.item_id;
+  const picked = (await onePasswordSends(vault))[id], sent = picked?.item_id ?? picked?.sending;
   const deleted = await vault.delete(id);
   if (json) {
     process.stdout.write(JSON.stringify({ ok: deleted, status: deleted ? 'removed' : 'not_found' }, null, 2) + '\n');

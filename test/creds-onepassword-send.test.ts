@@ -232,6 +232,33 @@ describe('the side the owner names', () => {
     fake.writeFails = null; passes(HOUR);
     expect(of(await sync())).toEqual([['archived', null]]);
   });
+  test('a removal over a change there that doesn\'t get through is asked again, and a key set here meanwhile isn\'t written over that change', async () => {
+    const item = await sent(); await vault.delete(ID); fake.edit(item, { value: K3 }); passes(HOUR); fake.writeFails = new Error('rate limit exceeded');
+    expect(of(await keeps('gbrain'))).toEqual([['conflict', 'keep_again']]);
+    fake.writeFails = null; await set(K2); passes(HOUR); fake.calls = [];
+    expect(of(await sync())).toEqual([['conflict', 'differ']]);
+    expect([await key(), item.fields[0]!.value, writes()]).toEqual([K2, K3, []]);
+  });
+  test.each(['gbrain', '1password'] as const)('%s: a key set here while the choice is carried out is another one, and the owner is asked', async from => {
+    for (const before of [K2, null]) {
+      const item = await sent(); if (before) await set(before); else await vault.delete(ID);
+      fake.edit(item, { value: K3 }); passes(HOUR); fake.calls = [];
+      const change = vault.changeEntries.bind(vault); let meanwhile = true;
+      vault.changeEntries = (async (run: never) => { if (meanwhile) { meanwhile = false; await set('fake-key-four-44444444'); } return change(run); }) as typeof vault.changeEntries;
+      expect(of(await keeps(from))).toEqual([['conflict', 'differ']]);
+      vault.changeEntries = change;
+      expect([await key(), item.fields[0]!.value, writes()]).toEqual(['fake-key-four-44444444', K3, []]);
+      await op.pick(deps, [ID], false); await vault.delete(ID); fake.drop(item); passes(HOUR); await sync();
+    }
+  });
+  test('connected to another vault while the choice is carried out: no key of the first vault comes in, and nothing is written', async () => {
+    fake.vaults.push({ id: 'vault-2', name: 'Second', items: [] });
+    const item = await sent(); await set(K2); fake.edit(item, { value: K3 }); fake.calls = [];
+    const change = vault.changeEntries.bind(vault); let meanwhile = true;
+    vault.changeEntries = (async (run: never) => { if (meanwhile) { meanwhile = false; await op.disconnect(deps); await op.connect(deps, TOKEN, 'vault-2'); } return change(run); }) as typeof vault.changeEntries;
+    expect(await failure(() => keeps('1password'))).toBe('vault_generation_changed');
+    expect([await key(), item.fields[0]!.value, writes()]).toEqual([K2, K3, []]);
+  });
   test('a choice that doesn\'t get through isn\'t promised for later, and nothing is overwritten', async () => {
     const item = await sent(); await set(K2); passes(1000); fake.edit(item, { value: K3 }); passes(HOUR);
     fake.writeFails = new Error('rate limit exceeded');
@@ -464,7 +491,7 @@ describe('when something is in the way', () => {
   test('GBrain ends between the write and its own note: the item is found again, not made again', async () => {
     await set(K1); await pick(ID);
     const change = vault.changeEntries.bind(vault); let saves = 0;
-    vault.changeEntries = (async (run: never) => { if (++saves === 2) throw new Error('killed'); return change(run); }) as typeof vault.changeEntries;
+    vault.changeEntries = (async (run: never) => { if (++saves === 3) throw new Error('killed'); return change(run); }) as typeof vault.changeEntries;
     await expect(sync()).rejects.toThrow('killed');
     expect(there()).toHaveLength(1);
     vault.changeEntries = change; passes(HOUR);
@@ -472,11 +499,48 @@ describe('when something is in the way', () => {
     expect(there()).toHaveLength(1);
 
     await set(K2); saves = 0; passes(HOUR);
-    vault.changeEntries = (async (run: never) => { if (++saves === 2) throw new Error('killed'); return change(run); }) as typeof vault.changeEntries;
+    vault.changeEntries = (async (run: never) => { if (++saves === 3) throw new Error('killed'); return change(run); }) as typeof vault.changeEntries;
     await expect(sync()).rejects.toThrow('killed');
     vault.changeEntries = change; passes(HOUR);
     expect(of(await sync())).toEqual([['unchanged', null]]);
     expect([await key(), there()[0]!.fields[0]!.value]).toEqual([K2, K2]);
+  });
+  describe.each(['its answer is lost', 'GBrain ends right after it'] as const)('a write gets there, but %s', how => {
+    const lost = async (run: () => Promise<unknown>) => {
+      const connect = fake.connect, change = vault.changeEntries.bind(vault); let wrote = false;
+      const late = async <T>(write: Promise<T>): Promise<T> => { const done = await write; wrote = true; if (how === 'its answer is lost') throw new Error('no answer in 30 seconds'); return done; };
+      deps.connect = async token => { const client = await connect(token); return { ...client, create: (v, item) => late(client.create(v, item)), change: (v, item, field, value) => late(client.change(v, item, field, value)) }; };
+      vault.changeEntries = (async (act: never) => { if (wrote && how !== 'its answer is lost') throw new Error('killed'); return change(act); }) as typeof vault.changeEntries;
+      await run().catch(error => expect(String(error)).toContain('killed'));
+      expect(wrote).toBe(true);
+      deps.connect = connect; vault.changeEntries = change; passes(HOUR);
+    };
+    test.each(['new', 'changed'] as const)('a %s key that is then removed here stays away, and its item is archived', async what => {
+      if (what === 'changed') { await sent(); await set(K2); } else { await set(K1); await pick(ID); }
+      await lost(sync); await vault.delete(ID);
+      expect(of(await sync())).toEqual([['archived', null]]);
+      expect([await key(), there().length, fake.archived.length]).toEqual([null, 0, 1]);
+      passes(HOUR); expect(of(await sync())).toEqual([]);
+    });
+    test.each(['new', 'changed'] as const)('a %s key that is then removed here, but the item has another one by now: that is the owner\'s, and comes in', async what => {
+      if (what === 'changed') { await sent(); await set(K2); } else { await set(K1); await pick(ID); }
+      await lost(sync); await vault.delete(ID); fake.edit(there()[0]!, { value: K3 }); passes(HOUR);
+      expect(of(await sync())).toEqual([['new', null]]);
+      expect([await key(), there().length]).toEqual([K3, 1]);
+    });
+    test('removed here, and then 1Password is named: it comes back', async () => {
+      await set(K1); await pick(ID); await lost(sync); await vault.delete(ID);
+      expect(of(await sync({ keep: { id: ID, from: '1password' } }))).toEqual([['new', null]]);
+      expect([await key(), there().length]).toEqual([K1, 1]);
+    });
+    test('no key is in what is written down about it', async () => {
+      await set(K1); await pick(ID); await lost(sync);
+      const { meta } = (await vault.get(op.CONNECTION_ID))!;
+      expect(meta.onepassword_vault!.sends![ID]!.sending).toMatch(/^[0-9a-f]{64}$/);
+      expect(JSON.stringify(meta)).not.toContain(K1);
+      await sync();
+      expect((await vault.get(op.CONNECTION_ID))!.meta.onepassword_vault!.sends![ID]!.sending).toBeUndefined();
+    });
   });
   test('a slow sync writes nothing late, when another one may have begun', async () => {
     await set(K1); await pick(ID);
