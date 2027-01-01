@@ -6217,6 +6217,9 @@ function chronicleOriginNotVisibleSql(p, snapshotFilterSql, declaredLineageSql) 
     WHERE NOT ${snapshotFilterSql("chronicle_origin")} OR ${declaredLineageSql("chronicle_origin")}))`;
 }
 
+// src/core/engine-sql/restating-tables.ts
+var RESTATING_PAGES = "restating_pages", RESTATING_WINDOWS = "restating_windows";
+
 // src/core/facts/provenance-slug-sql.ts
 function tableReadableUnderRlsSql(table, aliasPrefix, opts) {
   const pol = `${aliasPrefix}pol`;
@@ -6284,7 +6287,7 @@ function madeRows(closed) {
         WHERE cl_d.input_table = '${table}' AND NOT starts_with(cl_d.input_id, '~closed:') AND (${source} IS NULL OR ${source} IN (${closed}))`);
   return `WITH RECURSIVE cl_made(k) AS (SELECT cl_m.k FROM unnest(ARRAY(${first.join(`
         UNION ALL `)}
-        UNION ALL SELECT ${edge} FROM derivation_inputs cl_d WHERE cl_d.input_table NOT IN ('${Object.keys(INPUT_SOURCES).join("', '")}'))) cl_m(k)
+        UNION ALL SELECT ${edge} FROM derivation_inputs cl_d WHERE cl_d.input_table NOT IN ('${[...Object.keys(INPUT_SOURCES), RESTATING_PAGES, RESTATING_WINDOWS].join("', '")}'))) cl_m(k)
         WHERE COALESCE(CASE ${KIND} WHEN 'pages' THEN (SELECT cl_p.source_id FROM pages cl_p WHERE cl_p.id = ${number(ID)}) WHEN 'facts' THEN (SELECT cl_f.source_id FROM facts cl_f WHERE cl_f.id = ${number(ID)}) END, '') NOT IN (${closed})
       UNION SELECT cl_n.k FROM cl_made cl_m CROSS JOIN LATERAL (
         SELECT ${edge} FROM derivation_inputs cl_d WHERE cl_d.input_table = ${KIND} AND cl_d.input_id = ${ID}

@@ -3,11 +3,13 @@
  * another source: a saved `think` answer, a take, a timeline row or a fact whose recorded inputs (`derivation_inputs`,
  * followed transitively) reach a row there. Nothing is stored for it: the test reads the closing marks each time, so the
  * derived row reads again when the source's owner opens the source. An input row that is gone may have been one of the
- * closed source's, so it counts as one while a mark exists. A page whose text holds such a fact, take or timeline row
+ * closed source's, so it counts as one while a mark exists. Another note that states a fact too
+ * (engine-sql/restated-facts.ts) is no input: the fact was not made from it. A page whose text holds such a fact, take or timeline row
  * counts as made from its inputs too, and closes as a whole. A concept's or question's input pages are tested apart
  * (originAllowedSql). A role that cannot read every derivation edge, or one of the
  * other tables the test follows, reads every row as closed.
  */
+import { RESTATING_PAGES, RESTATING_WINDOWS } from '../engine-sql/restating-tables.ts';
 import { tablesReadableUnderRlsSql } from '../facts/provenance-slug-sql.ts';
 
 const MARKED = `SELECT source_id FROM access_pending_coverage WHERE prefix = '' AND detail -> 'purge_replay' IS NOT NULL`;
@@ -35,7 +37,7 @@ function madeRows(closed: string): string {
     `SELECT ${edge} FROM derivation_inputs cl_d ${join}
         WHERE cl_d.input_table = '${table}' AND NOT starts_with(cl_d.input_id, '~closed:') AND (${source} IS NULL OR ${source} IN (${closed}))`);
   return `WITH RECURSIVE cl_made(k) AS (SELECT cl_m.k FROM unnest(ARRAY(${first.join('\n        UNION ALL ')}
-        UNION ALL SELECT ${edge} FROM derivation_inputs cl_d WHERE cl_d.input_table NOT IN ('${Object.keys(INPUT_SOURCES).join("', '")}'))) cl_m(k)
+        UNION ALL SELECT ${edge} FROM derivation_inputs cl_d WHERE cl_d.input_table NOT IN ('${[...Object.keys(INPUT_SOURCES), RESTATING_PAGES, RESTATING_WINDOWS].join("', '")}'))) cl_m(k)
         WHERE COALESCE(CASE ${KIND} WHEN 'pages' THEN (SELECT cl_p.source_id FROM pages cl_p WHERE cl_p.id = ${number(ID)}) WHEN 'facts' THEN (SELECT cl_f.source_id FROM facts cl_f WHERE cl_f.id = ${number(ID)}) END, '') NOT IN (${closed})
       UNION SELECT cl_n.k FROM cl_made cl_m CROSS JOIN LATERAL (
         SELECT ${edge} FROM derivation_inputs cl_d WHERE cl_d.input_table = ${KIND} AND cl_d.input_id = ${ID}

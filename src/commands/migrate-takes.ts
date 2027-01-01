@@ -2,7 +2,7 @@ import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { OWNER_ONLY_LINEAGE_SINCE, READ_SOURCE_OWNER_ONLY_SQL } from '../core/access/owner-only.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
-import { RESTATING_PAGES, RESTATING_WINDOWS } from '../core/engine-sql/restated-facts.ts';
+import { RESTATING_PAGES, RESTATING_WINDOWS } from '../core/engine-sql/restating-tables.ts';
 import { classifyItemFailure } from '../core/item-failure.ts';
 import type { ProgressReporter } from '../core/progress.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';

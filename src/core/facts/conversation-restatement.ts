@@ -1,6 +1,7 @@
 /** #13291: a claim that several conversations hold is stored once. What happens to it when one of them is extracted again. */
 import type { BrainEngine } from '../engine.ts';
-import { handOverRestatedFacts, RESTATING_PAGES, RESTATING_WINDOWS } from '../engine-sql/restated-facts.ts';
+import { handOverRestatedFacts } from '../engine-sql/restated-facts.ts';
+import { RESTATING_PAGES, RESTATING_WINDOWS } from '../engine-sql/restating-tables.ts';
 import type { SourceWindow } from '../page-body/derivations.ts';
 import { sourceWindowKey } from '../page-body/derivations.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from './audit-sources.ts';

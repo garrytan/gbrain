@@ -22,6 +22,9 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { durableGitRepo } from './helpers/git-publication.ts';
 import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -84,6 +87,9 @@ const row = (n: number, value: number, date: string, source: string, visibility 
 const fence = (...rows: string[]) => ['<!--- gbrain:facts:begin -->', '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | claim_metric | claim_value | claim_unit | claim_period |',
   `|${'---|'.repeat(14)}`, ...rows, '<!--- gbrain:facts:end -->'].join('\n');
 const table = (...rows: string[]) => parseFactsFence(fence(...rows)).facts;
+const person = (values: number[], date = '', text = 'Short.') => `---\ntitle: Alice Example\ntype: person\n${date ? `date: ${date}\n` : ''}---\n${text}\n\n## Facts\n\n${fence(...values.map((value, i) => row(i + 1, value, '', 'user, notes')))}\n`;
+/** The index as the version before #13840 left it: a later row with the words of an earlier one is not in it. */
+const withoutRepeats = (engine: BrainEngine, rows: number[]) => engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw('DELETE FROM facts WHERE source_markdown_slug=$1 AND row_num=ANY($2::int[])', [ALICE, rows]), TEST_WRITE_ATTRIBUTION));
 
 test('rows of one figure that moved in between are all indexed; repeats, and a private row after a shared one, are not', () => {
   for (const source of ['mcp:put_page', 'call notes']) {
@@ -95,6 +101,14 @@ test('rows of one figure that moved in between are all indexed; repeats, and a p
   expect([...duplicateActiveFenceRows(table(row(1, 50, '2026-01-31', 'mcp:put_page'), row(2, 50, '2026-03-31', 'mcp:put_page'), row(3, 40, '2026-04-30', 'mcp:put_page')))]).toEqual([2]);
   expect([...duplicateActiveFenceRows(table(row(1, 50, '2026-01-31', 'mcp:put_page'), row(2, 40, '', 'mcp:put_page'), row(3, 50, '2026-03-31', 'mcp:put_page')))]).toEqual([]);
   expect([...duplicateActiveFenceRows(table(row(1, 50, '', 'mcp:put_page'), row(2, 40, '', 'mcp:put_page', 'private'), row(3, 50, '', 'mcp:put_page')))]).toEqual([]);
+});
+
+test('a table of years of readings is read once, not once for each pair of them', () => {
+  let read = 0;
+  const facts = table(...Array.from({ length: 300 }, (_, i) => row(i + 1, 70 + i % 2, new Date(Date.UTC(2022, 0, i + 1)).toISOString().slice(0, 10), 'mcp:put_page')))
+    .map(f => Object.defineProperty({ ...f }, 'claimValue', { get: () => { read++; return f.claimValue; } }));
+  expect(duplicateActiveFenceRows(facts).size).toBe(0);
+  expect(read).toBeLessThanOrEqual(facts.length * 2);
 });
 
 for (const backend of testBackends()) describe(backend, () => {
@@ -143,6 +157,41 @@ for (const backend of testBackends()) describe(backend, () => {
     await page(50, 40, 40);
     await b.night();
     expect(await b.values()).toEqual([50, 40]);
+  });
+
+  for (const date of ['', '2026-05-01']) for (const how of ['the night', 'an edit of another sentence']) {
+    const named = `${how}${date ? ', on a page with a date' : ''}`;
+    scenario(`a reading an older version left out comes back in its place, not as the latest one: ${named}`, async b => {
+      const back = async (values: number[]) => how === 'the night' ? b.night() : b.put(ALICE, person(values, date, 'Another sentence.'));
+      const latest = async () => (await b.recall()).find(fact => fact.includes(' weighs '));
+      await b.put(ALICE, person([50, 40, 50, 40, 60], date));
+      await withoutRepeats(b.engine, [3, 4]);
+      expect(await b.trajectory()).toEqual([50, 40, 60]);
+      await back([50, 40, 50, 40, 60]);
+      expect(await b.trajectory()).toEqual([50, 40, 50, 40, 60]);
+      expect(await latest()).toContain(' 60 kg');
+      expect(await b.offered()).toBe(0);
+    });
+  }
+
+  scenario('a reading that comes back stays before a newer one remembered since, here or on another page', async b => {
+    await b.put(ALICE, person([50, 40, 50]));
+    await withoutRepeats(b.engine, [3]);
+    await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw( // gbrain-allow-direct-insert: a reading another page holds
+      "INSERT INTO facts (source_id, source_markdown_slug, entity_slug, fact, source, visibility, claim_metric, claim_value, claim_unit) VALUES ('default', 'meetings/chat', $1, $2, 'user, chat', 'world', 'weight', 60, 'kg')", [ALICE, claim(60)]), TEST_WRITE_ATTRIBUTION));
+    await b.night();
+    expect(await b.trajectory()).toEqual([50, 40, 50, 60]);
+    expect(await b.remember({ fact: claim(50), ...typed(50) })).toBe('inserted');
+    await b.night();
+    expect(await b.trajectory()).toEqual([50, 40, 50, 60, 50]);
+  });
+
+  scenario('with more than fifty readings of one value, a note that repeats the latest one adds nothing', async b => {
+    const day = (n: number) => new Date(Date.UTC(2026, 0, 1 + n)).toISOString().slice(0, 10);
+    await b.put(ALICE, `---\ntitle: Alice Example\ntype: person\n---\nShort.\n\n## Facts\n\n${fence(...Array.from({ length: 120 }, (_, i) => row(i + 1, 50 + i % 2, day(i), 'mcp:put_page')))}\n`);
+    for (const [i, slug] of ['meetings/note-a', 'meetings/note-b', 'meetings/note-a'].entries()) await b.note(slug, day(slug.endsWith('a') ? 121 : 122), 50, `Draft ${i}.`);
+    expect(parseFactsFence((await b.op('get_page', { slug: ALICE })).compiled_truth).facts.length).toBe(121);
+    expect((await b.values()).length).toBe(121);
   });
 
   scenario('told without a date between two dated notes, a value is still between them after a night', async b => {
@@ -213,6 +262,20 @@ for (const backend of testBackends()) describe(backend, () => {
     expect((await b.op('remember', { fact: claim(50), ...typed(50), entity: ALICE, provenance: 'user, chat', visibility: 'world' }, { ...b.ctx, remote: true })).status).toBe('duplicate');
   });
 });
+
+test('a reading an older version left out comes back in its place on a brain without a folder', () => withEnv(env, async () => {
+  const engine = new PGLiteEngine();
+  await engine.connect({});
+  try {
+    await engine.initSchema();
+    await engine.setConfig('embedding_disabled', 'true');
+    await importFromContent(engine, ALICE, person([50, 40, 50, 60]), { noEmbed: true });
+    await runExtractFacts(engine, { sourceId: 'default' } as never);
+    await engine.executeRaw('DELETE FROM facts WHERE row_num=3');
+    for (let night = 0; night < 2; night++) await runExtractFacts(engine, { sourceId: 'default' } as never);
+    expect((await engine.findTrajectory({ entitySlug: ALICE, metric: 'weight', sourceId: 'default' } as never)).map(p => p.value)).toEqual([50, 40, 50, 60]);
+  } finally { await engine.disconnect(); }
+}), 60_000);
 
 test('three notes give three readings on a brain without a folder', () => withEnv(env, async () => {
   const engine = new PGLiteEngine();

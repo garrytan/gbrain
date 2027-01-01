@@ -53,7 +53,7 @@ export { UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
 import { folderHoldingSlug, isHoldingSlug, UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
 import { facetOfMetric } from '../profile/facets.ts';
 import { normalizeMetricLabel } from './typed-claim.ts';
-import { movedBetween } from './figure-series.ts';
+import { ReadingSeries } from './figure-series.ts';
 import { saysAllOf } from './restatement.ts';
 import { isExtractedSource } from './audit-sources.ts';
 export { METRIC_NORMALIZATION_MAP, normalizeMetricLabel } from './typed-claim.ts';
@@ -124,21 +124,37 @@ export function duplicateActiveFenceRows(facts: ParsedFact[]): Set<number> {
 export function repeatedFenceRows(facts: ParsedFact[]): Map<number, number> {
   const seen = new Map<string, ParsedFact[]>();
   const duplicates = new Map<number, number>();
+  const table = new TableReadings(facts);
   for (const f of facts) {
     if (!f.active) continue;
     const key = `${f.claim}\u0000${f.source ?? FENCE_SOURCE_DEFAULT}\u0000${f.entity ?? ''}`;
     const kept = seen.get(key) ?? [];
     const repeats = kept.find(k => attributionCompatible(k.attributedTo, f.attributedTo) && (k.visibility === f.visibility || k.visibility === 'world')
-      && (isExtractedSource(f.source) || saysAllOf(cellDetails(k), cellDetails(f))) && !movedInTable(facts, k, f));
+      && (isExtractedSource(f.source) || saysAllOf(table.cell(k), table.cell(f))) && !table.moved(k, f));
     if (repeats) duplicates.set(f.rowNum, repeats.rowNum);
-    else seen.set(key, [...kept, f]);
+    else if (kept.push(f) === 1) seen.set(key, kept);
   }
   return duplicates;
 }
 
-/** Whether the table states another value of the figure between its rows `k` and `f`, whoever may read it. */
-export const movedInTable = (facts: readonly ParsedFact[], k: ParsedFact, f: ParsedFact): boolean =>
-  movedBetween(cellDetails(k), cellDetails(f), facts.filter(r => r.active && (r.entity ?? '') === (f.entity ?? '')).map(cellDetails));
+/** A facts table's readings, each row's cells read once: whether the table states another value of a figure between its rows `k` and `f`, whoever may read it. */
+export class TableReadings {
+  private readonly cells = new Map<ParsedFact, ReturnType<typeof cellDetails>>();
+  private readonly entities = new Map<string, ReadingSeries>();
+  constructor(facts: readonly ParsedFact[]) { for (const f of facts) this.add(f); }
+  cell(f: ParsedFact) {
+    const cell = this.cells.get(f) ?? cellDetails(f);
+    this.cells.set(f, cell);
+    return cell;
+  }
+  private series(entity = '') {
+    const series = this.entities.get(entity) ?? new ReadingSeries([]);
+    this.entities.set(entity, series);
+    return series;
+  }
+  add(f: ParsedFact): void { if (f.active) this.series(f.entity).add(this.cell(f)); }
+  moved(k: ParsedFact, f: ParsedFact): boolean { return this.series(f.entity).movedBetween(this.cell(k), this.cell(f)); }
+}
 
 /** What a fence row says beside its text; an undated claim has no save time there, so two undated ones are as of the same day. */
 export const cellDetails = (f: ParsedFact) => ({ fact: f.claim, valid_from: parseValidDate(f.validFrom) ?? null, valid_until: parseValidUntil(f.validUntil) ?? null, created_at: new Date(0), row_num: f.rowNum,
