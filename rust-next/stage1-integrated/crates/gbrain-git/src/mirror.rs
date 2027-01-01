@@ -181,20 +181,29 @@ impl Mirror {
         if all.is_empty() {
             return Ok(());
         }
-        let wanted = (0..).zip(&all).map(|(n, c): (usize, _)| format!("+{c}:{KEPT}/{name}/{n}"));
-        let mut c = git(&to);
-        // By its folder, so nothing goes over the network, and any commit can be asked for.
-        c.args(["-c", "protocol.version=2", "-c", "protocol.file.allow=always"]);
-        c.args(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-auto-gc", "--update-shallow"]);
         // What an earlier clone left out is taken in once the repository has it. A branch that is cut off itself would take it from the others again.
-        let is_whole = || {
-            let Ok(cut) = std::fs::read_to_string(b.at.join(line(git(&b.at).args(["rev-parse", "--git-path", "shallow"]))?)) else { return Ok::<_, Error>(true) };
-            let first = text(&output(git(&b.at).args(["rev-list", "--max-parents=0"]).args(&all), b"")?);
-            Ok(!first.lines().any(|f| cut.lines().any(|c| c == f)))
+        let cut = match std::fs::read_to_string(b.at.join(line(git(&b.at).args(["rev-parse", "--git-path", "shallow"]))?)) {
+            Ok(cut) if to.join("shallow").exists() => cut,
+            _ => String::new(),
         };
-        let all_of_it = to.join("shallow").exists() && is_whole()?;
-        c.args(all_of_it.then_some("--depth=2147483647")).arg(&b.at).args(wanted);
-        output(&mut c, b"").map(drop)
+        let (mut whole, mut cut_off) = (Vec::new(), Vec::new());
+        for (n, commit) in all.iter().enumerate() {
+            let first = if cut.is_empty() { String::new() } else { text(&output(git(&b.at).args(["rev-list", "--max-parents=0", commit]), b"")?) };
+            let to = if first.lines().any(|f| cut.lines().any(|c| c == f)) { &mut cut_off } else { &mut whole };
+            to.push(format!("+{commit}:{KEPT}/{name}/{n}"));
+        }
+        for (wanted, is_whole) in [(cut_off, false), (whole, true)] {
+            if wanted.is_empty() {
+                continue;
+            }
+            let mut c = git(&to);
+            // By its folder, so nothing goes over the network, and any commit can be asked for.
+            c.args(["-c", "protocol.version=2", "-c", "protocol.file.allow=always"]);
+            c.args(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-auto-gc", "--update-shallow"]);
+            c.args((is_whole && to.join("shallow").exists()).then_some("--depth=2147483647")).arg(&b.at).args(wanted);
+            output(&mut c, b"")?;
+        }
+        Ok(())
     }
     /// Removes what only backups need that aren't among these, and what a fetch that was cut short has left. Nobody else may use the folder meanwhile.
     /// `has_room` is asked before it's packed anew, which takes as much room again for a while.
