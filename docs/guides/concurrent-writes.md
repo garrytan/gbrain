@@ -386,7 +386,9 @@ For a `queued` receipt with `deferred.refresh_id`, poll the original request.
 When the linked refresh can be read, `deferred.refresh_state` shows its phase
 (`draining`, `fenced`, `merged`, `syncing`, `recovery_required`, `completed`,
 or `aborted`) and `deferred.refresh_released` says whether that barrier has
-lifted.
+lifted. It lifts as soon as the merge is recorded: `syncing` with
+`refresh_released: true` means the write no longer waits for the refresh, which
+is still importing other files.
 `deferred.refresh_resumed: true` means a resume attempt was recorded, even
 if the phase stayed `syncing`. It does not guarantee success. An
 unreleased refresh can report `blocked` / `writer_busy` even after two minutes.
