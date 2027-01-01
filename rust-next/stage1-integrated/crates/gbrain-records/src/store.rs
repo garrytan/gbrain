@@ -1040,6 +1040,10 @@ impl Store {
     pub fn is_whole(dir: &Path, cache_bytes: usize) -> Result<bool> {
         Ok(Self::if_whole(dir, cache_bytes, Arc::default())?.is_some())
     }
+    /// Keeps everybody else from opening the brain in this folder, until the file is dropped.
+    pub fn hold(dir: &Path) -> Result<File> {
+        only_one(dir)
+    }
     pub(crate) fn if_whole(dir: &Path, cache_bytes: usize, io: Arc<Io>) -> Result<Option<Self>> {
         if !rows_in(dir).exists() {
             return Ok(None);
