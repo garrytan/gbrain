@@ -511,6 +511,9 @@ impl Inner {
     pub fn gone(&self) -> BTreeMap<String, (Place, String)> {
         self.gone.lock().unwrap().clone()
     }
+    pub fn is_gone(&self, source: &str) -> bool {
+        self.gone.lock().unwrap().contains_key(source)
+    }
     pub fn place(&self, source: &str) -> Result<Place> {
         Ok(self.source(source)?.place.clone())
     }

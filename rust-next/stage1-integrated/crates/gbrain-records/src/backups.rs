@@ -5,6 +5,7 @@
 //! | `<time>.backup` | one backup: what it is of, and the hash and place of each of its pieces. Its last 32 bytes are the SHA-256 of all before them |
 //! | `<time>.pieces` | the pieces that no backup before it had |
 //! | `git/` | the commits of the brain's repositories, for all backups together |
+//! | `damaged-<time>/` | the same as it was when a part of it was found damaged, for the backups up to that one |
 //! | `README.txt` | what this folder is |
 //! | `lock` | held by whoever writes here |
 //!
@@ -321,7 +322,7 @@ impl Folder {
         &self.backups
     }
     /// Those of this brain on this machine. The others can have what it lacks, so they are left alone.
-    fn ours(&self) -> impl Iterator<Item = &Kept> {
+    pub fn ours(&self) -> impl Iterator<Item = &Kept> {
         self.backups.all.iter().filter(|k| k.head.line == self.of.line)
     }
     /// Whether so many more bytes can be written here.
@@ -354,21 +355,23 @@ impl Folder {
         self.backups.damaged.retain(|n| n != name);
         self.sweep()
     }
-    /// Removes the oldest, unless it's the only one. Gives its name.
-    pub fn remove_oldest(&mut self) -> Result<Option<String>> {
-        let mut ours = self.ours().map(|k| k.name.clone());
-        let (Some(oldest), Some(_)) = (ours.next(), ours.next()) else {
+    /// Removes the oldest that isn't `needed`. The newest always stays. Gives its name.
+    pub fn remove_oldest(&mut self, needed: &BTreeSet<String>) -> Result<Option<String>> {
+        let ours: Vec<_> = self.ours().map(|k| k.name.clone()).collect();
+        let older = ours.split_last().map_or(&[][..], |o| o.1);
+        let Some(oldest) = older.iter().find(|n| !needed.contains(*n)).cloned() else {
             return Ok(None);
         };
-        drop(ours);
         self.remove(&oldest)?;
         Ok(Some(oldest))
     }
-    /// Removes the oldest until there are only so many.
-    pub fn keep(&mut self, most: usize) -> Result<Vec<String>> {
+    /// Removes the oldest until there are only so many, or all that are left are `needed`.
+    pub fn keep(&mut self, most: usize, needed: &BTreeSet<String>) -> Result<Vec<String>> {
         let mut gone = Vec::new();
-        while self.ours().count() > most.max(1) {
-            gone.extend(self.remove_oldest()?);
+        while self.ours().count() > most.max(1)
+            && let Some(oldest) = self.remove_oldest(needed)?
+        {
+            gone.push(oldest);
         }
         let oldest = self.ours().next().map(|k| k.name.clone());
         let damaged: Vec<_> = self.backups.damaged.iter().filter(|n| Some(*n) < oldest.as_ref()).cloned().collect();

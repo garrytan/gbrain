@@ -1,0 +1,102 @@
+//! What gbrain keeps in files of its own beside the store, when a brain is made again in the place of one that is there. The backup has them as they were
+//! then. What gbrain knows of the chats, and what the owner chose for them and for Google, is as in the brain that is there.
+
+use crate::brain::Brain;
+use gbrain_records::access::Caller;
+use gbrain_records::disk::{open_private, sync_dir};
+use gbrain_records::store::Result;
+use gbrain_save::commands::Key;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
+
+/// `src/core/rust-next/chat-records.ts`: a file for each chat.
+const RECORDS: &str = "chats.redacted";
+/// `src/cli/rust-next/archive.ts`: every page that was ever made of a chat, and the settings.
+const NAMES: &str = "chats.names";
+const CHATS: &str = "chats.json";
+/// `src/core/rust-next/google-settings.ts`: a file for each source.
+const GOOGLE: &str = "google";
+
+/// `there`: the folder of the brain that is there, and `old` that brain if it can be read. `at`: the new one's folder, with everything that the backup has.
+pub fn go_on(there: &Path, old: Option<&Brain>, at: &Path) -> Result<()> {
+    for name in json_files(&there.join(RECORDS))? {
+        if let Some(text) = read(&there.join(RECORDS).join(&name))? {
+            write(&at.join(RECORDS), &name, &text)?;
+        }
+    }
+    // How far each has read stays as in the backup, so what is missing since is read again.
+    choose(there, at, CHATS, &["off", "source", "timezone"])?;
+    for name in json_files(&at.join(GOOGLE))? {
+        choose(&there.join(GOOGLE), &at.join(GOOGLE), &name.to_string_lossy(), &["config", "redact_credentials"])?;
+    }
+    if let (Some(old), Some(now)) = (old, read(&there.join(NAMES))?) {
+        let mut all = read(&at.join(NAMES))?.unwrap_or_default();
+        let known: BTreeSet<_> = String::from_utf8_lossy(&all).lines().map(str::to_owned).collect();
+        for line in String::from_utf8_lossy(&now).lines().filter(|l| !known.contains(*l)) {
+            // One that is still there is saved again if the backup lacks it.
+            if let Some((source, slug)) = line.split_once(' ')
+                && was_deleted(old, source, slug)?
+            {
+                all.extend_from_slice(line.as_bytes());
+                all.push(b'\n');
+            }
+        }
+        write(at, NAMES.as_ref(), &all)?;
+    }
+    Ok(())
+}
+/// Whether the page isn't there any more, or another one of the same day.
+fn was_deleted(old: &Brain, source: &str, slug: &str) -> Result<bool> {
+    let page = |slug: &str| -> Result<Option<String>> {
+        let said = old.command(Caller::local(), Key::default(), "get_page", &json!({ "slug": slug, "source_id": source, "include_content": true }))?;
+        Ok(said["answer"]["content"].as_str().map(str::to_owned))
+    };
+    let Some(first) = page(slug)? else { return Ok(true) };
+    let about = first.strip_prefix("---\n").and_then(|t| t.split_once("\n---")).map_or("", |t| t.0);
+    let parts = about.lines().find_map(|l| l.trim().strip_prefix("parts:")?.trim().parse::<u32>().ok()).unwrap_or(1);
+    for part in 2..=parts {
+        if page(&format!("{slug}-p{part}"))?.is_none() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+/// Of the file `name`, `keys` are as in the brain that is there.
+fn choose(there: &Path, at: &Path, name: &str, keys: &[&str]) -> Result<()> {
+    let Some(now) = read(&there.join(name))? else { return Ok(()) };
+    let was = read(&at.join(name))?.unwrap_or_else(|| b"{}".to_vec());
+    // One that can't be read says nothing of what was chosen. It stays so: gbrain names it, and does nothing until somebody has looked at it.
+    let Ok(now) = serde_json::from_slice::<Map<String, Value>>(&now) else { return write(at, name.as_ref(), &now) };
+    let mut new = serde_json::from_slice::<Map<String, Value>>(&was).unwrap_or_default();
+    for key in keys {
+        match now.get(*key) {
+            Some(value) => new.insert((*key).into(), value.clone()),
+            None => new.remove(*key),
+        };
+    }
+    write(at, name.as_ref(), &serde_json::to_vec_pretty(&new)?)
+}
+fn json_files(at: &Path) -> Result<Vec<OsString>> {
+    match std::fs::read_dir(at) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        all => Ok(all?.map(|f| f.map(|f| f.file_name())).filter(|n| n.as_ref().is_err() || n.as_ref().is_ok_and(|n| n.to_string_lossy().ends_with(".json"))).collect::<std::io::Result<_>>()?),
+    }
+}
+fn read(file: &Path) -> Result<Option<Vec<u8>>> {
+    match std::fs::read(file) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        text => Ok(Some(text?)),
+    }
+}
+fn write(folder: &Path, name: &std::ffi::OsStr, text: &[u8]) -> Result<()> {
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
+    let mut file = open_private(&folder.join(name))?;
+    file.set_len(0)?;
+    file.write_all(text)?;
+    file.sync_all()?;
+    Ok(sync_dir(folder)?)
+}
