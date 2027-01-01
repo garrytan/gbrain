@@ -17,6 +17,7 @@ import { refreshWorktree } from '../src/core/persistence/worktree-refresh.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { page, withRefreshFixture } from './helpers/worktree-refresh-fixture.ts';
@@ -294,7 +295,7 @@ describe('files that Git does not have', () => {
 
 const url = process.env.DATABASE_URL;
 const engines: Array<[string, () => Promise<BrainEngine>]> = [['PGLite', async () => { const e = new PGLiteEngine(); await e.connect({}); return e as BrainEngine; }]];
-if (url && process.env.GBRAIN_TEST_ALLOW_DATABASE_URL === '1') engines.push(['Postgres', async () => { const e = new PostgresEngine(); await e.connect({ database_url: url }); return e as unknown as BrainEngine; }]);
+if (url && process.env.GBRAIN_TEST_ALLOW_DATABASE_URL === '1') engines.push(['Postgres', async () => { assertSafeE2eDatabaseUrl(url); const e = new PostgresEngine(); await e.connect({ database_url: url }); return e as unknown as BrainEngine; }]);
 
 for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) test(`${databaseUrl ? 'Postgres' : 'PGLite'}: a sync of the working tree does not take a note that an update left cut short, and takes the whole one later`, async () => {
   const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
