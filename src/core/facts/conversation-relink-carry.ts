@@ -18,7 +18,6 @@
 import type { BrainEngine, FactAttribution } from '../engine.ts';
 import { unbackedEntitySql } from './withdrawal-schema.ts';
 import { entityLinkable } from './attribution.ts';
-import { peopleVerdicts } from '../people/candidates.ts';
 import { candidatesOfFact } from '../people/names.ts';
 import { appendContextNote, CONTEXT_NOTE_SEPARATOR } from './subject-infer.ts';
 import { OWNER_FALLBACK_NOTE, OWNER_MOVE_NOTE, OWNER_RELINK_NOTE, SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';
@@ -80,6 +79,7 @@ async function promotedPeople(db: BrainEngine, sourceId: string, slug: string): 
   }
   for (const id of split) people.delete(id);
   if (!people.size) return people;
+  const { peopleVerdicts } = await import('../people/candidates.ts');
   const verdicts = await peopleVerdicts(db, sourceId);
   for (const id of [...people.keys()]) if (verdicts.get(id) === 'mixed_name') people.delete(id);
   return people;
