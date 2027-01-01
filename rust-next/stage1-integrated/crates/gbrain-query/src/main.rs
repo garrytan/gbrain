@@ -43,6 +43,7 @@ gbrain-engine compare-some <dir>       the same for the pages and facts on its i
 gbrain-engine count-copy <dir>      how many rows of each kind a copy has
 gbrain-engine tidy-copy <dir>       makes a copy's own repositories forget what they had before it was brought up to date
 gbrain-engine back <dir>       says what isn't as it was copied, asked line by line, and closes the brain once the other one has it
+gbrain-engine leave <dir>       returns once nobody has a brain open that somebody went back from, also none that began to open it before
 gbrain-engine backup <dir> --to <folder>       the whole brain, also while it's served. Only what is new since the last one takes room, and the last 7 stay
 gbrain-engine backups <folder>       which there are
 gbrain-engine restore <dir> --from <folder> [--at <name>] [--replace]       makes the brain again in a new folder, from the newest backup or that one, or in the place of the one that is there
@@ -52,6 +53,8 @@ const LINE_MOST: u64 = 64 << 20;
 const SOCKET: &str = "engine.sock";
 /// The exit code when another engine has the brain: worth another try.
 const BRAIN_IN_USE: i32 = 75;
+/// An engine that doesn't stop by then is somebody's to stop.
+const LEAVES_WITHIN: Duration = Duration::from_secs(30);
 /// The exit code when the disk is too full to open the brain.
 const DISK_FULL: i32 = 74;
 /// The exit code when a later release may have written what this one can't read: the later program is worth a try.
@@ -302,6 +305,21 @@ fn run(args: &[String]) -> Result<()> {
                 std::io::stdin().lock(),
                 &mut std::io::stdout().lock(),
             )?;
+        }
+        (Some("leave"), Some(dir)) => {
+            let (dir, until) = (Path::new(dir), Instant::now() + LEAVES_WITHIN);
+            let busy = || Error::Refused("brain_in_use: its engine doesn't stop".into());
+            gbrain_query::back::leave(dir, || {
+                let left = until.checked_duration_since(Instant::now()).filter(|l| !l.is_zero()).ok_or_else(busy)?;
+                let Ok(running) = UnixStream::connect(dir.join(SOCKET)) else {
+                    return Ok(());
+                };
+                running.set_read_timeout(Some(left))?;
+                // It may be gone before it answers, and the next look shows that.
+                let _ = send(&running, &json!({ "op": "stop" })).and_then(|_| Ok((&running).read_to_end(&mut Vec::new())?));
+                Ok(())
+            })?;
+            println!("{}", json!({ "left": dir }));
         }
         (Some("backup"), Some(dir)) => {
             let to = std::path::absolute(need("--to")?)?;

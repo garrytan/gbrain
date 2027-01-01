@@ -4,23 +4,28 @@
  *
  * Before the 24 MiB page ceiling, the import gate stored any page over
  * `content_sanity.bytes_block` (500 KB) with a gate-written
- * `embed_skip: { reason: oversized }` marker and zero chunks, so it was
- * invisible to keyword and vector search. Removing the marker alone does not
- * help: import returns early on an unchanged content hash, so the page would
- * stay chunkless. This backfill rewrites each such page through the normal
- * write path (the canonical owner on a managed brain, exactly like
- * `gbrain quarantine clear`) with the marker and its `content_flag: oversized`
- * removed and a forced re-chunk. That is CPU-only and runs with embeddings
- * disabled: chunks land with NULL vectors and become keyword-searchable at
- * once; the embedding sweep fills vectors later.
+ * `embed_skip: { reason: oversized }` marker and, for a while, zero chunks.
+ * The embedding sweep takes such a marker off by itself once the page fits the
+ * limit (embedding-release.ts); this pass does it at once for every page:
+ *
+ * - A page that has its chunks only loses the marker and its
+ *   `content_flag: oversized`, in place, and no file is written.
+ * - A chunkless page is rewritten through the normal write path (the canonical
+ *   owner on a managed brain, exactly like `gbrain quarantine clear`) with a
+ *   forced re-chunk: import returns early on an unchanged content hash, so it
+ *   would stay chunkless. When the rewrite is refused, for example because its
+ *   file was edited since, the next stale run takes the marker off and its
+ *   chunkless-page safety net chunks the page.
+ *
+ * It is CPU-only and runs with embeddings disabled: the chunks wait with NULL
+ * vectors, keyword-searchable at once, and the embedding sweep fills them
+ * under the limits every page has. It places no hold.
  *
  * Limits are preserved: a page still above the effective `bytes_block`
  * (env `GBRAIN_PAGE_BLOCK_BYTES`, file or DB `content_sanity.bytes_block`)
  * keeps its marker and gets no vectors, and only the gate-written marker shape
  * (`reason: oversized`) is touched. A chunkless one is still re-chunked with
- * the marker kept (#6722), so every page up to the ceiling is keyword-searchable. A large page (over `pages.inline_max_bytes`) is held in
- * `page_embedding_budget` before its rewrite, so no paid embedding starts
- * until the user approves the previewed cost (`gbrain embed --held --source S --max-usd N`).
+ * the marker kept (#6722), so every page up to the ceiling is keyword-searchable.
  *
  * Idempotent and resumable: the work list is recomputed from the markers on
  * every run, so a page done is never redone and an interrupted run continues.
@@ -37,15 +42,17 @@ import { managedPersistenceEnabled } from './persistence/ownership.ts';
 import { submitPageMutation } from './persistence/page-mutations.ts';
 import { resolveCliWriteWaitMs } from './persistence/write-wait.ts';
 import { effectiveBytesBlock } from './import-screen.ts';
-import { PAGE_MAX_BYTES, isLargePageBytes } from './page-size-policy.ts';
-import { estimatePageEmbedUsd, holdPageEmbedding } from './page-embedding-budget.ts';
+import { PAGE_MAX_BYTES } from './page-size-policy.ts';
+import { estimatePageEmbedUsd } from './page-embedding-budget.ts';
+import { PAGE_HOLD_MARKER_SQL } from './engine-sql/page-embedding-budget.ts';
 import { currentEmbeddingSignature } from './embedding.ts';
+import { clearOutdatedSizeMarks, holdBeforeRewrite, queueUnmarkedPages, releaseForStaleRun, takeReleaseAskNotice } from './embedding-release.ts';
 import { budgetLimitedReport } from './held-embedding.ts';
 import type { PageType } from './types.ts';
 import { materializedSnapshot } from './persistence/segmented-apply.ts';
 import { verifiedContentAuthor } from './persistence/content-author-schema.ts';
 
-/** The `page_embedding_budget.reason` a backfilled large page waits under. */
+/** The `page_embedding_budget.reason` large pages wait under when an older gbrain's backfill held them; nothing places it now. */
 export const BACKFILL_HOLD_REASON = 'upgrade_backfill';
 
 const OVERSIZED_MARKER_SQL = `p.deleted_at IS NULL AND p.frontmatter->'${EMBED_SKIP_KEY}'->>'reason' = 'oversized'`;
@@ -61,7 +68,7 @@ export interface OversizedBackfillReceipt {
   /** Size-skipped pages under the block when the run started. */
   candidates: number;
   reindexed: number;
-  /** Large pages whose embedding waits for approval. */
+  /** Pages of this run whose embedding still waits for approval under an earlier hold. */
   held_for_approval: number;
   failed: Array<{ slug: string; source_id: string; error: string }>;
   /** Candidates this run did not reach (limit or time budget); the same command continues. */
@@ -80,12 +87,14 @@ export interface OversizedBackfillReceipt {
   approvals: string[];
 }
 
-interface Candidate { id: number; slug: string; source_id: string; bytes: number }
+interface Candidate { id: number; slug: string; source_id: string; bytes: number; chunked: boolean; held: boolean }
 
 async function listCandidates(engine: BrainEngine, block: number, opts: { sourceId?: string; afterId: number; limit: number }): Promise<Candidate[]> {
   const params: unknown[] = [block, opts.afterId, opts.limit];
   const source = opts.sourceId ? ` AND p.source_id = $${params.push(opts.sourceId)}` : '';
-  const rows = await engine.executeRaw<Candidate>(`SELECT p.id, p.slug, p.source_id, ${PAGE_BYTES_SQL}::bigint AS bytes FROM pages p
+  const rows = await engine.executeRaw<Candidate>(`-- chunk-visibility-ok: asks only whether the page has any chunk, never reads one
+    SELECT p.id, p.slug, p.source_id, ${PAGE_BYTES_SQL}::bigint AS bytes,
+      EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id) AS chunked, COALESCE((SELECT b.state = 'held' FROM page_embedding_budget b WHERE b.page_id = p.id), ${PAGE_HOLD_MARKER_SQL} IS NOT NULL) AS held FROM pages p
     WHERE ${OVERSIZED_MARKER_SQL} AND ${CANDIDATE_SQL} AND p.id > $2${source} ORDER BY p.id LIMIT $3`, params);
   return rows.map(row => ({ ...row, id: Number(row.id), bytes: Number(row.bytes) }));
 }
@@ -99,30 +108,24 @@ async function countMarked(engine: BrainEngine, block: number, sourceId: string 
   return { candidates: Number(row?.candidates ?? 0), over: Number(row?.over ?? 0) };
 }
 
-/** Rewrite one page re-chunked with no embedding: without its size-gate markers under the block, with them kept over it. */
-async function reindexPage(engine: BrainEngine, page: Candidate, managed: boolean, overBlock: boolean): Promise<void> {
+/** Takes the size-gate markers off a page under the block; a chunkless page is rewritten re-chunked with no embedding, over the block with the markers kept. False while the page's file is still being published. */
+async function reindexPage(engine: BrainEngine, page: Candidate, managed: boolean, block: number): Promise<boolean> {
+  const overBlock = page.bytes > block;
+  if (page.chunked && !overBlock) {
+    return (await engine.transaction(tx => clearOutdatedSizeMarks(tx, [page], block))).length > 0;
+  }
   // Every candidate is within the single-string ceiling, so a segmented body is read back whole and rewritten through the segmented write path.
   const snapshot = await materializedSnapshot(engine, await engine.readPageSnapshot(page.slug, { sourceId: page.source_id }));
-  if (!snapshot || snapshot.page.id !== page.id) return;
+  if (!snapshot || snapshot.page.id !== page.id) return true;
   const fm = { ...((snapshot.page.frontmatter ?? {}) as Record<string, unknown>) };
-  if ((fm[EMBED_SKIP_KEY] as { reason?: unknown } | undefined)?.reason !== 'oversized') return;
-  let prior: { state: string; reason: string | null } | null | undefined;
+  if ((fm[EMBED_SKIP_KEY] as { reason?: unknown } | undefined)?.reason !== 'oversized') return true;
   if (!overBlock) {
+    await holdBeforeRewrite(engine, page.id);
     delete fm[EMBED_SKIP_KEY];
     if ((fm[CONTENT_FLAG_KEY] as { reason?: unknown } | undefined)?.reason === 'oversized') delete fm[CONTENT_FLAG_KEY];
-    if (isLargePageBytes(page.bytes)) {
-      [prior = null] = await engine.executeRaw<{ state: string; reason: string | null }>('SELECT state, reason FROM page_embedding_budget WHERE page_id = $1', [page.id]);
-      await holdPageEmbedding(engine, page.id, BACKFILL_HOLD_REASON);
-    }
   }
-  try {
-    await rewritePage(engine, page, snapshot, fm, managed);
-  } catch (error) {
-    // #7185: a rewrite that did not land keeps the marker, so the hold placed for it would wait on nothing; put the row back.
-    if (prior === null) await engine.executeRaw('DELETE FROM page_embedding_budget WHERE page_id = $1', [page.id]);
-    else if (prior) await engine.executeRaw('UPDATE page_embedding_budget SET state = $2, reason = $3, updated_at = now() WHERE page_id = $1', [page.id, prior.state, prior.reason]);
-    throw error;
-  }
+  await rewritePage(engine, page, snapshot, fm, managed);
+  return true;
 }
 
 async function rewritePage(engine: BrainEngine, page: Candidate, snapshot: NonNullable<Awaited<ReturnType<typeof materializedSnapshot>>>, fm: Record<string, unknown>, managed: boolean): Promise<void> {
@@ -141,7 +144,7 @@ async function rewritePage(engine: BrainEngine, page: Candidate, snapshot: NonNu
   const ctx = { engine, config, remote: false, dryRun: false, sourceId: page.source_id, writeWaitMs: resolveCliWriteWaitMs({ config }),
     logger: { info: () => {}, warn: (m: string) => console.error(m), error: (m: string) => console.error(m) } } as unknown as OperationContext;
   await submitPageMutation(ctx, { operation: 'put_page', managedFileImport: true, params: { slug: page.slug, source_id: page.source_id, content: markdown,
-    kind: 'managed_quarantine_clear', expected_revision: snapshot.revision, request_id: randomUUID(), ...(author ? { content_author: author } : {}) } });
+    kind: 'managed_quarantine_clear', defer_embedding: true, expected_revision: snapshot.revision, request_id: randomUUID(), ...(author ? { content_author: author } : {}) } });
 }
 
 export async function runOversizedBackfill(engine: BrainEngine, opts: {
@@ -176,16 +179,17 @@ export async function runOversizedBackfill(engine: BrainEngine, opts: {
       const overBlock = page.bytes > block;
       if (receipt.dry_run) {
         if (overBlock) { receipt.rechunked_over_block++; continue; }
-        if (isLargePageBytes(page.bytes)) receipt.held_for_approval++;
+        if (page.held) receipt.held_for_approval++;
         pendingChars += page.bytes;
         continue;
       }
       try {
-        await reindexPage(engine, page, managed, overBlock);
+        if (!await reindexPage(engine, page, managed, block)) continue;
         receipt.reindexed++;
         if (overBlock) { receipt.rechunked_over_block++; continue; }
         touched.push(page.id);
-        if (isLargePageBytes(page.bytes)) receipt.held_for_approval++;
+        await queueUnmarkedPages(engine, [page.id]);
+        if (page.held) receipt.held_for_approval++;
       } catch (error) {
         receipt.failed.push({ slug: page.slug, source_id: page.source_id, error: (error instanceof Error ? error.message : String(error)).split('\n')[0].slice(0, 300) });
       }
@@ -228,33 +232,32 @@ export function formatOversizedBackfillReceipt(r: OversizedBackfillReceipt): str
 }
 
 /**
- * `gbrain post-upgrade`: a two-minute backfill pass, then the receipt. When
- * large pages wait for paid embedding, an [AGENT] block asks the user with the
- * previewed cost before anything is spent. Best-effort: never blocks upgrade.
+ * `gbrain post-upgrade`: a two-minute backfill pass, then the receipt, then the
+ * first portion of what an older gbrain held for approval opens
+ * (embedding-release.ts). Where that must ask, an [AGENT] block puts the amount
+ * to the user once, before anything is spent. Best-effort: never blocks upgrade.
  */
 export async function printOversizedBackfillUpgradeNotice(engine: BrainEngine): Promise<void> {
   try {
-    const block = await effectiveBytesBlock(engine);
-    if ((await countMarked(engine, block, undefined)).candidates === 0) return;
-    const receipt = await runOversizedBackfill(engine, { deadlineMs: 120_000 });
-    const lines = ['', ...formatOversizedBackfillReceipt(receipt)];
-    if (receipt.embedding_enabled && receipt.held_for_approval > 0) {
+    const lines: string[] = [];
+    if ((await countMarked(engine, await effectiveBytesBlock(engine), undefined)).candidates > 0) {
+      lines.push('', ...formatOversizedBackfillReceipt(await runOversizedBackfill(engine, { deadlineMs: 120_000 })));
+    }
+    await releaseForStaleRun(engine);
+    const ask = await takeReleaseAskNotice(engine, 'post-upgrade');
+    if (ask) {
       const [{ directiveBlock }, { isHumanStdout }] = await Promise.all([import('./agent-markers.ts'), import('./interaction.ts')]);
       lines.push(...directiveBlock({
-        ask: `Embed the ${receipt.held_for_approval} large page(s) that are searchable by keyword now?`,
-        why: 'Pages an older gbrain skipped for size are re-indexed and keyword-searchable. Embedding them adds semantic search and calls the paid embedding provider.',
-        risk: `About $${(receipt.estimated_usd ?? 0).toFixed(2)} in total; each page is capped by embed.max_usd_per_page and the run by --max-usd (the lowest cap wins).`,
+        ask: 'Embed the saved pages that wait for approval now?',
+        why: ask.why,
+        risk: 'Calls the paid embedding provider; each run is capped by --max-usd and each page by embed.max_usd_per_page (the lowest cap wins).',
         consent: 'paid',
         actor: 'user',
         next: 'ask_user',
-        if_yes: `Preview: ${receipt.commands.preview.join(' ')}. Then, one source at a time, run ${receipt.approvals.join('; ') || 'the approve command the preview prints'}.`,
+        if_yes: 'Preview: gbrain embed --held --dry-run. Then, one source at a time, run the approve command the preview prints.',
         if_no: 'Nothing to do: the pages stay keyword-searchable and doctor lists them under partial_embedding.',
         verify: 'gbrain doctor --only partial_embedding --json',
-      }, {
-        showUser: `${receipt.held_for_approval} large page(s) that older gbrain skipped are searchable by keyword now. `
-          + `Embedding them for semantic search costs about $${(receipt.estimated_usd ?? 0).toFixed(2)}. Embed them?`,
-        human: isHumanStdout(),
-      }).trimEnd().split('\n'));
+      }, { showUser: ask.fix!.user_message!, human: isHumanStdout() }).trimEnd().split('\n'));
     }
     for (const line of lines) console.log(line);
   } catch (error) {
