@@ -6,7 +6,6 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import net from 'node:net';
 import postgres from '#postgres';
 
@@ -19,17 +18,9 @@ type Q = {
   peek: () => unknown;
 };
 
-const esm = (path: string) => import(path).then(m => m.default as (initial?: unknown[]) => Q);
-const EsmQueue = await esm('../vendor/postgres/src/queue.js');
-const CfQueue = await esm('../vendor/postgres/cf/src/queue.js');
-const CjsQueue = createRequire(import.meta.url)('../vendor/postgres/cjs/src/queue.js') as (initial?: unknown[]) => Q;
-const copies: Array<[string, (initial?: unknown[]) => Q]> = [
-  ['src', EsmQueue],
-  ['cjs/src', CjsQueue],
-  ['cf/src', CfQueue],
-];
+const { default: Queue } = await import(new URL('../vendor/postgres/src/queue.js', import.meta.url).href) as { default: () => Q };
 
-describe.each(copies)('vendored Queue (%s): pop', (_name, Queue) => {
+describe('vendored Queue: pop', () => {
   test('pop takes the newest entry, shift takes the oldest, and empty pop returns undefined', () => {
     const q = Queue();
     expect(q.pop()).toBeUndefined();
@@ -77,8 +68,8 @@ describe.each(copies)('vendored Queue (%s): pop', (_name, Queue) => {
 });
 
 describe('vendored driver hands idle connections out newest first', () => {
-  test.each(['src', 'cjs/src', 'cf/src'])('%s/index.js uses open.pop() for statements and reservations', (dir) => {
-    const source = readFileSync(new URL(`../vendor/postgres/${dir}/index.js`, import.meta.url), 'utf8');
+  test('index.js uses open.pop() for statements and reservations', () => {
+    const source = readFileSync(new URL('../vendor/postgres/src/index.js', import.meta.url), 'utf8');
     expect(source).toContain('return go(open.pop(), query)');
     expect(source).toContain('? claim(open.pop())');
     expect(source).not.toContain('open.shift()');

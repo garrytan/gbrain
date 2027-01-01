@@ -1,7 +1,6 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 import { CRASH_BOUNDARIES, runValidation } from '../../scripts/persistence/validate.ts';
 import { createConnection, createServer, Socket } from 'node:net';
-import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { createServer as createTlsServer } from 'node:tls';
 import { readFileSync } from 'node:fs';
@@ -356,11 +355,10 @@ describe.skipIf(!url)('Postgres cancellation ownership', () => {
     }), 30000);
   }
 
-  const drivers = { esm: postgres, commonjs: createRequire(import.meta.url)('#postgres') as typeof postgres };
-  for (const [name, driver] of Object.entries(drivers)) {
-    test(`${name} releasing a lease during pool shutdown cannot grant its waiter`, async () => {
+  describe('pool and lease lifecycle', () => {
+    test('releasing a lease during pool shutdown cannot grant its waiter', async () => {
       assertSafeE2eDatabaseUrl(url!);
-      const pool = driver(url!, { max: 1, prepare: false });
+      const pool = postgres(url!, { max: 1, prepare: false });
       const lease = await pool.reserve();
       let granted: postgres.ReservedSql | undefined;
       try {
@@ -376,9 +374,9 @@ describe.skipIf(!url)('Postgres cancellation ownership', () => {
       } finally { lease.discard(); granted?.discard(); await pool.end({ timeout: 1 }); }
     }, 30000);
 
-    test(`${name} ending a pool rejects a pending reservation without reconnecting`, async () => {
+    test('ending a pool rejects a pending reservation without reconnecting', async () => {
       assertSafeE2eDatabaseUrl(url!);
-      const pool = driver(url!, { max: 1, prepare: false });
+      const pool = postgres(url!, { max: 1, prepare: false });
       let granted: postgres.ReservedSql | undefined;
       try {
         await pool`SELECT 1`;
@@ -393,9 +391,9 @@ describe.skipIf(!url)('Postgres cancellation ownership', () => {
       } finally { granted?.discard(); await pool.end({ timeout: 1 }); }
     }, 30000);
 
-    test(`${name} unfenced transaction followers resume pipelining after a parameter description`, async () => {
+    test('unfenced transaction followers resume pipelining after a parameter description', async () => {
       assertSafeE2eDatabaseUrl(url!);
-      const pool = driver(url!, { max: 1, prepare: false });
+      const pool = postgres(url!, { max: 1, prepare: false });
       try {
         await pool.begin(async tx => {
           const previous = tx`SELECT pg_sleep(${0.1})`.execute();
@@ -411,10 +409,10 @@ describe.skipIf(!url)('Postgres cancellation ownership', () => {
     }, 30000);
 
     for (const warm of [false, true]) {
-      test(`${name} reservation opens ${warm ? 'after reconnect without another type fetch' : 'with type fetching disabled'}`, async () => {
+      test(`reservation opens ${warm ? 'after reconnect without another type fetch' : 'with type fetching disabled'}`, async () => {
         assertSafeE2eDatabaseUrl(url!);
         const closed = Promise.withResolvers<void>();
-        const pool = driver(url!, { max: 1, prepare: false, fetch_types: warm, onclose: () => closed.resolve() });
+        const pool = postgres(url!, { max: 1, prepare: false, fetch_types: warm, onclose: () => closed.resolve() });
         const observer = postgres(url!, { max: 1, prepare: false });
         const abort = new AbortController();
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -432,9 +430,9 @@ describe.skipIf(!url)('Postgres cancellation ownership', () => {
       }, 30000);
     }
 
-    test(`${name} cancelling a completed cursor settles without a new cancel request`, async () => {
+    test('cancelling a completed cursor settles without a new cancel request', async () => {
       assertSafeE2eDatabaseUrl(url!);
-      const pool = driver(url!, { max: 1, prepare: false });
+      const pool = postgres(url!, { max: 1, prepare: false });
       try {
         const lease = await pool.reserve();
         const query = lease`SELECT generate_series(1, 2) AS n`;
@@ -447,9 +445,9 @@ describe.skipIf(!url)('Postgres cancellation ownership', () => {
       } finally { await pool.end({ timeout: 1 }); }
     }, 30000);
 
-    test(`${name} a saved savepoint handle cannot enter a replacement transaction`, async () => {
+    test('a saved savepoint handle cannot enter a replacement transaction', async () => {
       assertSafeE2eDatabaseUrl(url!);
-      const pool = driver(url!, { max: 1, prepare: false });
+      const pool = postgres(url!, { max: 1, prepare: false });
       const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
       let stale: postgres.TransactionSql | undefined;
       let replacement: Promise<unknown> | undefined;
@@ -465,16 +463,16 @@ describe.skipIf(!url)('Postgres cancellation ownership', () => {
       } finally { release.resolve(); await replacement?.catch(() => {}); await pool.end({ timeout: 1 }); }
     }, 30000);
 
-    test(`${name} an ended pool rejects a new reservation without waiting`, async () => {
+    test('an ended pool rejects a new reservation without waiting', async () => {
       assertSafeE2eDatabaseUrl(url!);
-      const pool = driver(url!, { max: 1, prepare: false });
+      const pool = postgres(url!, { max: 1, prepare: false });
       await pool`SELECT 1`;
       await pool.end();
       await expect(pool.reserve()).rejects.toMatchObject({ code: 'CONNECTION_ENDED' });
     }, 30000);
 
-    test(`${name} transaction ownership survives actual socket backpressure`, () => fixture(async ctx => {
-      const pool = driver(ctx.proxyUrl, { max: 1, prepare: false });
+    test('transaction ownership survives actual socket backpressure', () => fixture(async ctx => {
+      const pool = postgres(ctx.proxyUrl, { max: 1, prepare: false });
       const write = Socket.prototype.write;
       let backpressure = false;
       const writes = spyOn(Socket.prototype, 'write').mockImplementation(function(this: Socket, ...args: unknown[]) {
@@ -496,8 +494,8 @@ describe.skipIf(!url)('Postgres cancellation ownership', () => {
       } finally { ctx.resumeQueries(); writes.mockRestore(); await work?.catch(() => {}); await pool.end({ timeout: 1 }); }
     }), 30000);
 
-    test(`${name} a rejected cold reservation cannot consume the replacement connection`, () => fixture(async ctx => {
-      const pool = driver(ctx.proxyUrl, { max: 1, prepare: false });
+    test('a rejected cold reservation cannot consume the replacement connection', () => fixture(async ctx => {
+      const pool = postgres(ctx.proxyUrl, { max: 1, prepare: false });
       try {
         ctx.failNextStartup();
         await expect(pool.reserve()).rejects.toMatchObject({ code: '28000' });
@@ -511,8 +509,8 @@ describe.skipIf(!url)('Postgres cancellation ownership', () => {
       } finally { await pool.end({ timeout: 1 }); }
     }), 30000);
 
-    test(`${name} a granted reservation excludes a competing transaction continuation`, () => fixture(async ctx => {
-      const pool = driver(ctx.proxyUrl, { max: 1, prepare: false });
+    test('a granted reservation excludes a competing transaction continuation', () => fixture(async ctx => {
+      const pool = postgres(ctx.proxyUrl, { max: 1, prepare: false });
       const release = Promise.withResolvers<void>();
       let lease: postgres.ReservedSql | undefined;
       let competing: Promise<unknown> | undefined;
@@ -536,9 +534,9 @@ describe.skipIf(!url)('Postgres cancellation ownership', () => {
     }), 30000);
 
     for (const timing of ['waiting', 'granted'] as const) {
-      test(`${name} aborting a ${timing} reservation returns the only connection`, async () => {
+      test(`aborting a ${timing} reservation returns the only connection`, async () => {
         assertSafeE2eDatabaseUrl(url!);
-        const pool = driver(url!, { max: 1, prepare: false });
+        const pool = postgres(url!, { max: 1, prepare: false });
         try {
           const held = await pool.reserve();
           const abort = new AbortController();
@@ -554,10 +552,10 @@ describe.skipIf(!url)('Postgres cancellation ownership', () => {
       }, 30000);
     }
 
-    test(`${name} stale reservations cannot query, release or discard a replacement owner`, async () => {
+    test('stale reservations cannot query, release or discard a replacement owner', async () => {
       assertSafeE2eDatabaseUrl(url!);
-      const pool = driver(url!, { max: 1, prepare: false });
-      const observer = driver(url!, { max: 1, prepare: false });
+      const pool = postgres(url!, { max: 1, prepare: false });
+      const observer = postgres(url!, { max: 1, prepare: false });
       let replacement: postgres.ReservedSql | undefined;
       try {
         const original = await pool.reserve();
@@ -579,5 +577,5 @@ describe.skipIf(!url)('Postgres cancellation ownership', () => {
         (await waiting).release();
       } finally { replacement?.release(); await pool.end({ timeout: 1 }); await observer.end(); }
     }, 30000);
-  }
+  });
 });

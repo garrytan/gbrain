@@ -5,7 +5,6 @@
   "imports": {
     "#postgres": {
       "types": "./vendor/postgres/types/index.d.ts",
-      "require": "./vendor/postgres/cjs/src/index.js",
       "default": "./vendor/postgres/src/index.js"
     }
   },

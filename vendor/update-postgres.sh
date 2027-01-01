@@ -20,11 +20,19 @@ fetch() {
 fetch https://registry.npmjs.org/postgres/-/postgres-3.4.9.tgz "$WORK/upstream.tgz" 512 \
   183dea741d31d73f7180523a71d443eb1bb64a9d9608e1287b79ad9f207911ed17aeb2f93def9ee020a726b44c9cbd7362d44366641055bbceb6d2e72832e76b
 mkdir "$WORK/postgres"
-tar -xzf "$WORK/upstream.tgz" --strip-components=1 -C "$WORK/postgres"
+# Keep the ESM distribution and its declarations. Preserve upstream attribution
+# without advertising omitted builds or running upstream's package scripts.
+tar -xzf "$WORK/upstream.tgz" --strip-components=1 -C "$WORK/postgres" \
+  --exclude=package/cjs --exclude=package/cf
+bun --no-env-file -e '
+  const path = process.argv[1]
+  const { scripts, ...pkg } = await Bun.file(path).json()
+  pkg.main = pkg.module
+  pkg.exports = { types: pkg.exports.types, default: pkg.exports.import }
+  pkg.files = ["/src", "/types"]
+  await Bun.write(path, JSON.stringify(pkg, null, 2) + "\n")
+' "$WORK/postgres/package.json"
 patch --no-backup-if-mismatch -d "$WORK/postgres" -p1 < "$ROOT/patches/postgres@3.4.9.patch"
-awk '/^diff --git / { keep = ($3 ~ /^a\/src\//) } keep' "$ROOT/patches/postgres@3.4.9.patch" |
-  sed 's|a/src/|a/cf/src/|g; s|b/src/|b/cf/src/|g' > "$WORK/cf.patch"
-patch --no-backup-if-mismatch -d "$WORK/postgres" -p1 < "$WORK/cf.patch"
 fetch https://raw.githubusercontent.com/porsager/postgres/v3.4.9/UNLICENSE "$WORK/postgres/UNLICENSE" 256 \
   b5065838cbac452dfc855ba6e6e031481ad2c68406f70d21ead9321374653e6c
 if [[ "${1:-}" == '--check' ]]; then
