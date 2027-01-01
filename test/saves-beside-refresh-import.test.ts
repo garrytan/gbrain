@@ -6,6 +6,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -425,16 +426,13 @@ test('a save whose commit was rewritten with other content still stops recovery,
   const refused = await refreshWorktree(f.engine, f.alpha, { resume: true }).then(() => null, error => error as { code: string; suggestion: string });
   expect(refused?.code).toBe('refresh_recovery_required');
   expect(refused?.suggestion).toContain(`merge --no-edit ${holding}`);
-  // Git replaces an ignored file in a merge without a word, so the text names the two lists that show it before the merge.
+  // Git replaces an ignored file in a merge without a word, so the text names the command that shows it before the merge.
   const ignored = 'alpha/notes/rewritten.md', exclude = join(f.root, '.git', 'info', 'exclude');
   mkdirSync(join(f.root, 'alpha/notes'), { recursive: true }); writeFileSync(join(f.root, ignored), 'Typed by hand.');
   mkdirSync(join(f.root, '.git', 'info'), { recursive: true }); writeFileSync(exclude, `${ignored}\n`);
-  for (const list of [['ls-files', '-o', '-i', '--exclude-standard'], ['diff', '--name-only', '--relative', `HEAD...${holding}`]]) {
-    const at = refused!.suggestion.indexOf(list.join(' '));
-    expect(at).toBeGreaterThan(-1);
-    expect(at).toBeLessThan(refused!.suggestion.indexOf(`merge --no-edit ${holding}`));
-    expect(git(f.root, ...list).split('\n')).toContain(ignored);
-  }
+  const list = refused!.suggestion.match(/git -C \S+ diff --name-only HEAD\S+ \| git -C \S+ check-ignore --stdin/)!;
+  expect(list.index).toBeLessThan(refused!.suggestion.indexOf(`merge --no-edit ${holding}`));
+  expect(execFileSync('sh', ['-c', list[0]], { encoding: 'utf8' }).trim()).toBe(ignored);
   rmSync(join(f.root, ignored)); rmSync(exclude);
   git(f.root, 'merge', '-q', '--no-edit', holding);
   rmSync(hook);
