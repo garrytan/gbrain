@@ -6,8 +6,8 @@ use crate::files::{self, Head, OnDisk, Pages, Went};
 use crate::follow::{Commit, File, Followed};
 use crate::log::{self, Log};
 use crate::rows::{Change, Saving};
-use crate::withdrawals::FOLDER;
 use crate::store::{Error, Reader, Result, Snapshot, Store, WriteTables, Writer, hex, json, refuse};
+use crate::withdrawals::FOLDER;
 use redb::Durability;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -554,8 +554,8 @@ impl Inner {
                     return Ok(None);
                 };
                 let it = Arc::make_mut(&mut it.saving);
-                let withdrawn: Vec<String> = it.save.files.iter().map(|f| &f.path).filter(|p| p.starts_with(FOLDER) && !it.private.contains(p)).cloned().collect();
-                it.private.extend(withdrawn);
+                let withdrawn: Vec<String> = it.save.files.iter().map(|f| &f.path).filter(|p| p.starts_with(FOLDER)).cloned().collect();
+                it.beside.extend(withdrawn);
                 it.beside.extend_from_slice(paths);
                 w.only_here()?;
                 Ok(Some(Vec::new()))
