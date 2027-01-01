@@ -3347,6 +3347,7 @@ extract-conversation-facts --background
 jobs --no-index
 sources --min-trust
 claw-test --local
+repos --parents
 skills-loop --description
 code-callees --no-embed
 serve --path
@@ -4271,6 +4272,7 @@ facts --retry-model
 repair --skip
 init --parked-code
 autopilot --repo
+repos --ignore-missing
 setup --port
 book-mirror --timeout-ms
 embed --stale
@@ -4442,6 +4444,7 @@ doctor --params
 custody --fingerprint
 append --force
 capture --revision
+sources --ignore-missing
 setup --link
 init --repo
 skill-resolver --previous
@@ -6213,6 +6216,7 @@ bootstrap --private
 sources --approved
 sources --is-shallow-repository
 jobs --view
+sources --parents
 post-upgrade --instructions-only
 repos --personal
 hook --no-follow-tags

@@ -7,11 +7,11 @@ import { describe, expect, test } from 'bun:test';
 import {
   HELD_BEHIND_IMPORT_BY_PRINCIPAL_SQL, HELD_BEHIND_IMPORT_SQL, WORKTREE_FENCE_LOCKED_SQL, WORKTREE_FENCE_SQL,
 } from '../src/core/engine-sql/persistence-admission.ts';
-import { ACTIVE_REFRESH_STATES_SQL, RELEASED_DEFERRED } from '../src/core/persistence/worktree-refresh-schema.ts';
+import { HOLDING_REFRESH_SQL, RELEASED_DEFERRED } from '../src/core/persistence/worktree-refresh-schema.ts';
 
 describe('persistence admission statements', () => {
-  test('the fence reads the active refresh states, and only the barrier variant locks the refresh', () => {
-    for (const sql of [WORKTREE_FENCE_SQL, WORKTREE_FENCE_LOCKED_SQL]) expect(sql).toContain(`state IN ${ACTIVE_REFRESH_STATES_SQL} LIMIT 1`);
+  test('the fence reads the refreshes that hold writes, and only the barrier variant locks the refresh', () => {
+    for (const sql of [WORKTREE_FENCE_SQL, WORKTREE_FENCE_LOCKED_SQL]) expect(sql).toContain(`${HOLDING_REFRESH_SQL} LIMIT 1`);
     expect([WORKTREE_FENCE_SQL.includes('FOR NO KEY UPDATE'), WORKTREE_FENCE_LOCKED_SQL.includes('FOR NO KEY UPDATE')]).toEqual([false, true]);
     expect(WORKTREE_FENCE_LOCKED_SQL.replace(' FOR NO KEY UPDATE', '')).toBe(WORKTREE_FENCE_SQL);
   });

@@ -102,9 +102,13 @@ async function withKilledRefresh(item: Case, fn: (k: { f: RefreshFixture; target
   });
 }
 
+/** The orphan as a gbrain from before saves ran beside the import left it: `syncing` still holding writes. */
+const leftByOlderGbrain = (f: RefreshFixture, id: string) => f.engine.executeRaw('UPDATE persistence_worktree_refreshes SET released_at=NULL WHERE id=$1::uuid', [id]);
+
 test('#7679: a refresh killed mid-syncing is reported orphaned with its holder, and the next scheduled refresh finishes it, then refreshes', async () => {
   for (const item of cases) await withKilledRefresh(item, async ({ f, target, pid, orphan }) => {
     const resume = ['gbrain', 'sources', 'refresh', f.alpha, '--resume'];
+    await leftByOlderGbrain(f, orphan.id);
     const [status] = await writerRefreshes(f, f.beta);
     expect(status).toMatchObject({ refresh_id: orphan.id, state: 'syncing', liveness: 'orphaned', orphaned: true, auto_recovery: 'next_refresh',
       holder: { pid }, fix: { argv: resume, actor: 'agent' }, next: resume.join(' ') });
@@ -138,6 +142,7 @@ test('#7679: a refresh killed mid-syncing is reported orphaned with its holder, 
 
 test('PR B: a write deferred behind a refresh whose process was killed commits once the next refresh finishes the orphan', async () => {
   for (const item of cases) await withKilledRefresh(item, async ({ f, orphan }) => {
+    await leftByOlderGbrain(f, orphan.id);
     await withEnv({ GBRAIN_REFRESH_BARRIER: '1' }, async () => {
       resetWriteSwitches();
       try {
@@ -292,6 +297,7 @@ test('#7679: a plain refresh that cannot read the checkout HEAD leaves an orphan
 
 test('#9649: owner recovery reclaims an orphaned syncing refresh that made no progress for the refresh sync budget, so writes to its sources are admitted again', async () => {
   for (const item of cases) await withKilledRefresh(item, async ({ f, target, old, orphan }) => {
+    await leftByOlderGbrain(f, orphan.id);
     // A fresh orphan whose members lag is still left to the next refresh (the #7679 contract above), and a write names it with its age.
     expect(await resumeWorktreeRefreshes(f.engine)).toBe(0);
     const refused = await refusedWith(f.put(f.beta, 'notes/while-stuck', page('While stuck', 'refused')), 'worktree_refreshing');
