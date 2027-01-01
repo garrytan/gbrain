@@ -294,12 +294,18 @@ export interface CaptureScope {
   sessionId: string | null;
   /** The source turn's own time when the lane knows it, else check time; null drops the time bound (#7043). */
   anchor: Date | null;
-  /** When the turn was said, for a lane that hears each turn once as it is said. One that reads a whole chat again tells nothing new. */
-  toldAt?: Date | null;
+  /** The turn's own time, when the lane knows it. */
+  turnAt?: Date;
   /** Ignore this page's own conversation-extractor rows: a replacement is about to clear them (#7043), but not those a person confirmed (#13276). */
   replacingPage?: string;
 }
 export interface CaptureMatch { id: number; rule: 'same_entity' | 'named_entity'; }
+
+/**
+ * `fact` as a reading of a figure, unless its lane reads a whole chat again: the date is then that of the reading or of the
+ * chat file, so an old figure would look like the latest. `hook:writeback` hears each turn once, as it is said.
+ */
+export const readingFrom = <T extends Reading>(lane: string | null | undefined, fact: T): T | undefined => isCaptureLane(lane) && lane !== 'hook:writeback' ? undefined : fact;
 
 /** The exact-fingerprint drop rule (one bounded indexed read). */
 export async function findCaptureDuplicate(scope: CaptureScope, candidate: CaptureCandidate): Promise<CaptureMatch | null> {
@@ -370,7 +376,7 @@ export async function applyCaptureDedup<T extends { fact: string; entity_slug?: 
   for (const fact of facts) {
     const candidate: CaptureCandidate = { fact: fact.fact, entitySlug: await resolve(fact.entity_slug), visibility,
       embedding: fact.embedding, embeddingModel: fact.embedding_model, entityInferred: fact.entity_inferred, attributedTo: fact.attributed_to ?? null,
-      reading: fact.valid_from ?? scope.toldAt ? { ...fact, valid_from: fact.valid_from ?? scope.toldAt } : undefined };
+      reading: readingFrom(scope.lane, { ...fact, valid_from: fact.valid_from ?? scope.turnAt }) };
     try {
       const match = await findCaptureDuplicate(scope, candidate);
       if (match) {
@@ -408,7 +414,7 @@ export async function dedupCapturedFacts<T extends { fact: string; entity_slug?:
 ): Promise<{ facts: T[]; dropped: number[]; saidAgain: number[] }> {
   if (!isCaptureLane(ctx.source)) return { facts, dropped: [], saidAgain: [] };
   const result = await applyCaptureDedup({ engine: ctx.engine, sourceId: ctx.sourceId, lane: ctx.source, sessionId: ctx.sessionId,
-    anchor: ctx.turnAt ?? new Date(), toldAt: ctx.source === 'hook:writeback' ? ctx.turnAt : null }, facts, visibility, async entity => {
+    anchor: ctx.turnAt ?? new Date(), turnAt: ctx.turnAt }, facts, visibility, async entity => {
     const resolved = entity ? await resolveEntity(ctx.engine, ctx.sourceId, entity) : null;
     return resolved && resolved.source !== 'fallback_slugify' ? resolved.slug : null;
   });

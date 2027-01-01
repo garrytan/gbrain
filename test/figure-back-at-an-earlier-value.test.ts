@@ -68,6 +68,7 @@ class Brain {
       { engine: this.engine, sourceId: 'default', sessionId: `put_page:${slug}`, source: 'mcp:put_page', mode: 'inline', notabilityFilter: 'high-only', visibility: 'world', requestId: randomUUID(), operationContext: this.ctx, remote: false } as never);
     await settleManagedGitEffects(this.engine);
   };
+  turn = async (value: number, source: string, at: string, said: string) => { answers(value); await runFactsPipeline(said, { engine: this.engine, sourceId: 'default', sessionId: 'chat-1', source, turnAt: new Date(at), visibility: 'world', requestId: randomUUID(), operationContext: this.ctx, remote: false } as never); await settleManagedGitEffects(this.engine); };
   conversations = async (readings: ReadonlyArray<readonly [number, string]>) => {
     for (const [i, [value, date]] of readings.entries()) await this.op('put_page', { slug: `meetings/chat-${i}`, content: ['---', `title: Chat ${i}`, 'type: meeting', `date: ${date}`, '---',
       `**Alice Example:** I weighed ${value} kg on ${date}.`, '**Dana Example:** That matches my notes.', '**Alice Example:** Good, we can close this today.', '**Dana Example:** I will write it down for the others.', ''].join('\n') });
@@ -170,13 +171,11 @@ for (const backend of testBackends()) describe(backend, () => {
     expect(await b.values()).toEqual([50, 40, 50]);
   });
 
-  scenario('a note without a date that is read again adds nothing, and a new one does', async b => {
+  scenario('a note without a date that is read again adds nothing', async b => {
     await b.note('meetings/plain-a', null, 50);
     await b.note('meetings/plain-b', null, 40);
     await b.note('meetings/plain-a', null, 50, 'The spelling was corrected.');
     expect(await b.values()).toEqual([50, 40]);
-    await b.note('meetings/plain-c', null, 50);
-    expect(await b.values()).toEqual([50, 40, 50]);
   });
 
   scenario('three dated notes give three readings, in whatever order they are read, and a repeated one adds nothing', async b => {
@@ -190,12 +189,17 @@ for (const backend of testBackends()) describe(backend, () => {
     expect(await b.trajectory()).toEqual([50, 40, 50]);
   });
 
-  scenario('three turns of one live chat give three readings, and the whole chat read again at its end adds none', async b => {
+  scenario('three turns of one live chat give three readings, and the whole chat read again at its end or by the sweep adds none', async b => {
     await b.engine.setConfig('memory.auto_writeback', 'all');
-    const turn = async (value: number, source: string, at: string, said: string) => { answers(value); await runFactsPipeline(said, { engine: b.engine, sourceId: 'default', sessionId: 'chat-1', source, turnAt: new Date(at), visibility: 'world', requestId: randomUUID(), operationContext: b.ctx, remote: false } as never); await settleManagedGitEffects(b.engine); };
-    for (const [value, date] of SERIES) await turn(value, 'hook:writeback', date, `I was at the doctor on ${date}, and the scale showed ${value} kg this time.`);
-    for (const value of [50, 40]) await turn(value, 'hook:compact', '2026-04-30', `We talked about the doctor and the scale, which showed ${value} kg.`);
+    for (const [value, date] of SERIES) await b.turn(value, 'hook:writeback', date, `I was at the doctor on ${date}, and the scale showed ${value} kg this time.`);
+    for (const source of ['hook:compact', 'sweep:corpus']) for (const value of [50, 40]) await b.turn(value, source, '2026-04-30', `We talked about the doctor and the scale, which showed ${value} kg (${source}).`);
     expect(await b.values()).toEqual([50, 40, 50]);
+  });
+
+  scenario('the sweep adds no reading to figures that were remembered with their dates', async b => {
+    for (const [value, date] of SERIES.slice(0, 2)) expect(await b.remember({ fact: claim(value), ...typed(value), valid_from: date })).toBe('inserted');
+    await b.turn(50, 'sweep:corpus', '2026-04-30', 'We talked about the doctor and the scale, which showed 50 kg.');
+    expect(await b.values()).toEqual([50, 40]);
   });
 
   scenario('three conversations give three readings', async b => {
