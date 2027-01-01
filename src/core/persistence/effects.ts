@@ -331,15 +331,19 @@ async function mirrorPage(engine: BrainEngine, effect: PersistenceEffect, bindin
 
 /**
  * #13743: a Git effect that committed while no branch was checked out waits here until one is. What the way back dropped
- * is then put back into the checkout, each file as the newest waiting effect left it, and committed like any page write.
+ * is then put back into the checkout, each file as the last write of it left it, and committed like any page write.
  */
-async function backOnBranch(engine: BrainEngine, effect: PersistenceEffect, root: string, signal?: AbortSignal): Promise<void> {
+async function backOnBranch(engine: BrainEngine, effect: PersistenceEffect, binding: WorktreeBinding, root: string, signal?: AbortSignal): Promise<void> {
   if (!effect.data.waited) return;
   if (await detachedAt(root, signal)) throw detachedHead(root);
-  for (const [path, commit] of Object.entries(effect.data.waited)) {
-    const [newest] = await engine.executeRaw<{ commit: string }>(`SELECT data->'waited'->>$2 AS commit FROM persistence_effects
-      WHERE worktree_id=$1::uuid AND kind='git' AND state IN ('queued','running') AND data->'waited'->>$2 IS NOT NULL ORDER BY id DESC LIMIT 1`, [effect.worktree_id, path]);
-    await putBackFile(root, path, newest?.commit ?? commit, signal);
+  for (const path of Object.keys(effect.data.waited)) {
+    // A later write that finished already speaks for the file too: after a deletion, or a save that undid this one, nothing comes back.
+    const slug = relative(binding.relative_path, path).split(sep).join('/').replace(/\.md$/i, '').toLowerCase();
+    const [last] = await engine.executeRaw<{ commit: string | null }>(`SELECT data->'waited'->>$2 AS commit FROM persistence_effects
+      WHERE id >= $3 AND worktree_id=$1::uuid AND kind='git' AND (data->'waited'->>$2 IS NOT NULL OR data->>'relative_path'=$2 OR data->'deleted_target'->>'relative_path'=$2
+        OR data->'bundle_files' @> jsonb_build_array(jsonb_build_object('relative_path',$2::text)) OR source_id=$5 AND data->'targets' @> jsonb_build_array(jsonb_build_object('slug',$4::text)))
+      ORDER BY id DESC LIMIT 1`, [effect.worktree_id, path, effect.id, slug, effect.source_id]);
+    if (last?.commit) await putBackFile(root, path, last.commit, signal);
   }
 }
 
@@ -368,7 +372,7 @@ async function singleFileGitTarget(engine: BrainEngine, effect: PersistenceEffec
   let path = join(binding.local_path, effect.data.relative_path);
   if (!isWriteTargetContained(path, sourceRoot)) throw gitTargetEscaped(effect);
   path = nativeFileTarget(binding.local_path, path, 'git_target_unsafe');
-  await backOnBranch(engine, effect, binding.local_path, signal);
+  await backOnBranch(engine, effect, binding, binding.local_path, signal);
   if (persistenceFileHash(path) !== effect.data.expected_hash) { await completeEffect(engine, effect, { git: 'superseded' }); return null; }
   // The file holds exactly the bytes this request published; behind its mirror they also need the mirror's record of rewriting the page.
   if (verdict === 'evidence' && !attempt.gate!.published.has(attempt.target)) {
@@ -465,7 +469,7 @@ async function publishSkillBundleGitEffect(
       { fix: effectStatusFix(effect) });
   }
   attempt.target = effect.data.slug ?? entries[0]!.relative_path;
-  await backOnBranch(engine, effect, root, opts.signal);
+  await backOnBranch(engine, effect, binding, root, opts.signal);
   const matchingPaths: string[] = [];
   const mismatchedPaths: string[] = [];
   const expected = new Map<string, string | null>();
@@ -573,7 +577,7 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     await completeEffect(engine, effect, commits.has(target) ? { ...outcome, commit: commits.get(target) } : outcome);
     return;
   }
-  await backOnBranch(engine, effect, root, opts.signal);
+  await backOnBranch(engine, effect, binding, root, opts.signal);
   // #12022: a page purge that both removed page A's file and rewrote derived target pages B commits page A's removal first,
   // and re-runs it when an operator explicitly retries a parked deleted_target via retry_slugs.
   const dtKey = effect.data.deleted_target ? (effect.data.deleted_target.slug ?? effect.data.deleted_target.relative_path) : undefined;

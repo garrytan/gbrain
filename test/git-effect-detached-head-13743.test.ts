@@ -103,6 +103,29 @@ for (const backend of testBackends()) {
       expect([(await inBrain(b, 2)).includes('Second.'), await inBrain(b, 3)]).toEqual([true, '']);
     }), 120_000);
 
+    test('a later write that is done already: a deleted page and an undone edit stay that way when the earlier backup runs last', () => withPage(async (b, repo) => {
+      const lastOne = (i: number) => effectSql(b.engine, `UPDATE persistence_effects SET next_attempt_at=now()+(CASE WHEN id=(SELECT max(id) FROM persistence_effects WHERE data->>'slug'='${pageSlug(i)}' AND kind='git')
+        THEN interval '0' ELSE interval '1 hour' END) WHERE kind='git' AND state='queued' AND data->>'slug'='${pageSlug(i)}'`);
+      stoppedRebase(repo);
+      const before = readFileSync(file(repo, 1), 'utf8');
+      await save(b, 2, ' Second.');
+      await save(b, 1, ' Edited.');
+      await attempt(b);
+      const removed = await revision(b, 2);
+      await pauseGitEffects(b.engine, () => submitPageMutation(b.ctx('default'), { operation: 'delete_page', params: { slug: pageSlug(2), request_id: randomUUID(), expected_revision: removed!.revision } }));
+      await save(b, 1, ' First.');
+      await waiting(b, repo);
+      expect(readFileSync(file(repo, 1), 'utf8')).toBe(before);
+      git(repo.root, 'rebase', '--abort');
+      await lastOne(1); await lastOne(2);
+      await pass(b.engine);
+      expect(await gitStates(b.engine)).toEqual({ committed: 3, queued: 2 });
+      await attempt(b);
+      await sync(b);
+      expect(await gitStates(b.engine)).toEqual({ committed: 5 });
+      expect([readFileSync(file(repo, 1), 'utf8'), existsSync(file(repo, 2)), onRemote(repo, 2), await inBrain(b, 2)]).toEqual([before, false, null, '']);
+    }), 120_000);
+
     test('an old commit checked out: the page waits, and reaches the remote after the switch back', () => withPage(async (b, repo) => {
       git(repo.root, 'checkout', '-q', 'HEAD~1');
       await save(b, 2, ' Second.');
