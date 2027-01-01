@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { BringOver } from '../../src/commands/engine-bring-over.ts';
 import { A_COPY, runEngineCopy } from '../../src/commands/engine-copy.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { parseMarkdown } from '../../src/core/markdown.ts';
@@ -433,4 +434,41 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
       expect(existsSync(join(to, 'records.redb'))).toBe(false);
     }, 60_000);
   });
+
+  test('goes on and comes up to date although somebody saved, until somebody saves in the copy', async () => {
+    const at = join(home, 'later', 'copy'), cut = join(home, 'cut.sh');
+    const saved = async (words: string) => {
+      await engine.executeRaw("UPDATE content_chunks SET chunk_text = $1 WHERE page_id IN (SELECT id FROM pages WHERE slug IN ('many/20', 'many/21', 'many/290'))", [words]);
+      await engine.executeRaw("UPDATE pages SET compiled_truth = $1, frontmatter = CASE WHEN slug = 'many/21' THEN '{\"visibility\": \"private\"}'::jsonb ELSE frontmatter END WHERE slug IN ('many/20', 'many/21', 'many/290')", [words]);
+      // As the search index of a saved page is made again.
+      await engine.executeRaw("UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug IN ('many/20', 'many/21', 'many/290')");
+    };
+    mkdirSync(join(home, 'later'));
+    expect((await run('copy', at, [], cut)).code).toBe(1);
+    await saved('The ferry leaves at noon.');
+    await engine.executeRaw("UPDATE pages SET deleted_at = now() WHERE slug = 'many/22'");
+    await engine.executeRaw("INSERT INTO pages (source_id, slug, type, title, compiled_truth) VALUES ('default', 'notes/later', 'note', 'Later', 'A tram came.')");
+    const rest = await run('copy', at);
+    expect([rest.code, rest.err]).toEqual([0, expect.stringMatching(/Going on after row [1-9]/)]);
+    expect((await run('compare', at)).code).toBe(0);
+    use(join(home, 'later'), at);
+    expect(await finds('ferry', 'alice', join(home, 'later'))).toEqual(['default/many/20', 'default/many/21', 'default/many/290']);
+    expect(await finds('ferry', 'bob', join(home, 'later'))).toEqual(['default/many/20', 'default/many/290']);
+
+    await saved('The barge leaves at noon.');
+    await engine.executeRaw("UPDATE facts SET visibility = 'private' WHERE fact = 'Somebody sails'");
+    expect((await run('compare', at)).code).toBe(1);
+    const again = await run('copy', at, ['--json']);
+    expect([again.code, JSON.parse(again.out)]).toEqual([0, expect.objectContaining({ ok: true, about: A_COPY })]);
+    expect((await run('compare', at)).code).toBe(0);
+    expect([await finds('ferry', 'alice', join(home, 'later')), await finds('barge', 'bob', join(home, 'later'))]).toEqual([[], ['default/many/20', 'default/many/290']]);
+    expect(() => new BringOver(engine, PROGRAM, at, [], undefined, () => undefined)).toThrow('has a copy from gbrain engine copy');
+
+    expect((await gbrain(join(home, 'later'), ['put', 'notes/mine'], 'A rickshaw.\n')).code).toBe(0);
+    await saved('The canoe leaves at noon.');
+    const used = await run('copy', at);
+    expect([used.code, used.err]).toEqual([1, expect.stringMatching(/something was saved in this copy[^]*new folder/)]);
+    expect([await finds('rickshaw', 'alice', join(home, 'later')), await finds('barge', 'bob', join(home, 'later'))]).toEqual([['default/notes/mine'], ['default/many/20', 'default/many/290']]);
+    stop(join(home, 'later'));
+  }, 300_000);
 });

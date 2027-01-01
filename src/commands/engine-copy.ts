@@ -1,8 +1,8 @@
 /**
  * `gbrain engine copy --to <folder>`: a whole Postgres brain in a new folder of the opt-in Rust engine, and the proof that nothing is missing.
- * `gbrain engine compare --to <folder>`: the proof alone. Postgres is only read, in one read-only transaction, so both see one moment of it.
+ * `gbrain engine compare --to <folder>`: the proof alone. Postgres is only read, in read-only transactions, and each comparison sees one moment of it.
  */
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { atOneMoment, countAgain, nothingSent, numbersOf, readBrain, survey, type Sent, type Survey } from '../core/brain-copy/read-postgres.ts';
 import type { OwnCheckouts } from '../core/brain-copy/own-checkouts.ts';
@@ -14,6 +14,7 @@ import { opError, OperationError } from '../core/ops/contract.ts';
 import { engineProgram } from '../core/rust-next/program.ts';
 import { spawn, spawnSync } from '../core/spawn.ts';
 import { columnOf } from '../cli/rust-next/query.ts';
+import { BringOver } from './engine-bring-over.ts';
 
 export const A_COPY = 'This is a copy, not a moved brain. You can search it, open and change its pages and save facts in it. Nothing you change here reaches the Postgres brain, so keep that one.';
 const NAMED_WITHOUT_FILE = 100;
@@ -28,7 +29,8 @@ const HELP = [
   'It refuses what the copy can\'t hold, and names it. To copy the rest, name those kinds with --leave-out, separated by commas.',
   'It refuses a brain in which pages, folders or members are limited to certain readers. With --limited-as-private each such page is private in the copy, for the brain\'s owner alone, and a member who reads only pages that name him is disabled there.',
   'Each page becomes a file in the copy\'s own Git repositories, one for each source. A private page gets a file too, and no commit has it unless its whole source is for one person.',
-  'If it was stopped, run the same command again and it goes on. If the brain has changed since, start again with an empty folder.',
+  'Everybody can go on saving meanwhile: what comes in is brought over too, and the end is as of the moment the last of it was read.',
+  'If it was stopped, run the same command again and it goes on. Later, the same command brings the copy up to date, as long as nothing was saved in the copy.',
   'compare does the second half alone. A brain that has changed since the copy shows as different.',
   '',
   'The Postgres brain is only read. The engine\'s program is fetched if it isn\'t here yet: gbrain engine install rust-next.',
@@ -122,7 +124,7 @@ async function lastSaid(bin: string, what: string, dir: string, begin: unknown, 
   await allErrors;
   if (code !== 0 || !last) {
     const why = reason(errors);
-    throw opError('config_error', `${bin} ${what} stopped (${signal ?? `exit ${code}`}): ${why.message}`, ['folder_not_empty', 'source_changed'].includes(why.code)
+    throw opError('config_error', `${bin} ${what} stopped (${signal ?? `exit ${code}`}): ${why.message}`, ['folder_not_empty', 'source_changed', 'copy_was_used'].includes(why.code)
       ? 'Run the command again with a new folder. This one was left as it was.' : 'What is copied so far stays. Fix the cause and run the same command again.');
   }
   return last;
@@ -165,7 +167,10 @@ export async function runEngineCopy(command: 'copy' | 'compare', args: string[],
   try {
     const bin = deps.bin ?? await engineProgram(loadConfig());
     engine = await (deps.open ?? openPostgres)();
-    const all = await copyBrain(engine, bin, dir, leaveOut, json ? () => undefined : err, command, limitedAsPrivate);
+    const say = json ? () => undefined : err;
+    // An older gbrain didn't write down as of when its copy is. That one goes on only while nobody has saved.
+    const isOlder = command === 'copy' && !BringOver.isUnderway(dir) && existsSync(dir) && readdirSync(dir).length > 0;
+    const all = command === 'compare' || isOlder ? await copyBrain(engine, bin, dir, leaveOut, say, command, limitedAsPrivate) : await bringOver(new BringOver(engine, bin, dir, leaveOut, undefined, say, limitedAsPrivate, true));
     return report(all, json, out, A_COPY) ? 0 : 1;
   } catch (e) {
     if (!(e instanceof OperationError)) throw e;
@@ -176,6 +181,8 @@ export async function runEngineCopy(command: 'copy' | 'compare', args: string[],
     await engine?.disconnect().catch(() => undefined);
   }
 }
+
+const bringOver = async (rounds: BringOver): Promise<Copied> => await rounds.open() ?? await rounds.end();
 
 /** `again`: how many pages and facts were saved while the rest was copied, and so were sent a second time. */
 export interface Copied { counted: Record<string, number>; seen: Survey; sent: Sent; found: Compared; again?: number }

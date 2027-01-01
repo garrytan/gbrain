@@ -680,8 +680,9 @@ impl Ask<'_> {
         found.map_or(Ok(()), |(_, page)| without_a_file(source, &page))
     }
     fn unsayable(&self, source: &str, given: &str) -> Result<Option<(u64, Page)>> {
-        let given: String = given.trim().nfc().collect();
-        for name in BTreeSet::from([given.to_lowercase(), given]) {
+        let usual: String = given.trim().nfc().collect();
+        // A name that only looks like another one is that page's own: first as he wrote it.
+        for name in [given.to_owned(), usual.to_lowercase(), usual] {
             let found = self.number_of(&name, source, false)?;
             if let Some(found) = found.filter(|f| f.1.path.is_empty()) {
                 return Ok(Some(found));
@@ -809,10 +810,10 @@ impl Ask<'_> {
             if let Some((page, body)) = self.in_store(&source, given)? {
                 return Ok(Some((page, Some(body))));
             }
-            if let Ok(name) = &name
-                && let Some(page) = self.page_called(&source, name)?
-            {
-                return Ok(Some((page, None)));
+            for name in [Some(given), name.as_deref().ok()].into_iter().flatten() {
+                if let Some(page) = self.page_called(&source, name)? {
+                    return Ok(Some((page, None)));
+                }
             }
         }
         name.map(|_| None)

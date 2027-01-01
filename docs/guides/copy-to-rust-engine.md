@@ -5,7 +5,7 @@
 
 `gbrain engine copy` reads a whole Postgres brain, writes it into a new folder of the [opt-in Rust engine](../reference/engines-internals.md#the-rust-next-engine-a-preview),
 and then compares both sides, row by row. It is for trying the new engine on what you really have. Postgres stays your engine, and the
-command changes nothing in it: it reads in one read-only transaction.
+command changes nothing in it: it reads in read-only transactions.
 
 ## Do it
 
@@ -76,11 +76,15 @@ Some things are different in the copy, and the end counts them where there are a
 
 ## If it stops, or the brain changes
 
-Run the same command again. It goes on after the last saved row and compares everything at the end. If somebody saved to the Postgres brain in between, it says so and
-wants an empty folder.
+Run the same command again. It goes on after the last saved row. Everybody can go on saving to the Postgres brain meanwhile: what was saved while the rest was copied
+is brought over and compared too. The copy is as of the moment in which the last of it was read.
 
-`gbrain engine compare --to ~/brain-copy` does the comparison again later. A Postgres brain that has changed since the copy shows as different: there is no
-sync between the two. So does a copy in which you have changed something: the pages you changed are the ones it names. `--json` answers in JSON, for both commands.
+Later, the same command brings the copy up to date with what was saved, changed or deleted in Postgres since. It sends only that, and what it compares is that too.
+There is no sync between the two: it happens when you run the command. It works as long as nothing was saved in the copy. Once you have changed a page or saved a fact there,
+the command says so, leaves the copy as it is, and wants a new folder. A copy that an older gbrain made, and that says `source_changed`, needs a new folder as well.
+
+`gbrain engine compare --to ~/brain-copy` compares all of it again. A Postgres brain that has changed since the copy shows as different. So does a copy in which you have changed
+something: the pages you changed are the ones it names. `--json` answers in JSON, for both commands.
 The result is also in the file `compared` in the copy's folder: a comparison of a big brain takes hours, and there it is whatever happens to the command that shows it.
 
 If the disk gets full, it stops with `disk_full` while 256 MB are still free, because your Postgres brain may be on the same disk. It says how much it needs to go on. Make room and run the same command again, or delete the folder.

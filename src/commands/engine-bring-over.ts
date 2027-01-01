@@ -1,6 +1,7 @@
 /**
  * The copy that `gbrain engine move` makes: everybody goes on saving while all of the brain is copied and compared, and what was saved meanwhile is brought
  * over in rounds that get shorter. Only the last round has to see a closed brain. Each round sees one moment of it, and compares all that it sent.
+ * `gbrain engine copy` makes its copy the same way. Nobody closes the brain for it, so its last round is as of the moment it began.
  */
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -45,6 +46,8 @@ interface Kept {
   /** The comparison of the copy as it is now, whose result may be in the file. */
   comparing?: string;
   again: number;
+  /** It stays a copy: nobody's own repository is in it. */
+  stays?: boolean;
 }
 
 function writeKept(dir: string, kept: Kept, have: Hashes): void {
@@ -66,9 +69,12 @@ export class BringOver {
   private isTold = false;
   private began?: string;
 
-  constructor(private engine: BrainEngine, private bin: string, private dir: string, private leaveOut: readonly string[], private different: Rule | undefined, private say: (line: string) => void, private limitedAsPrivate = false) {
+  constructor(private engine: BrainEngine, private bin: string, private dir: string, private leaveOut: readonly string[], private different: Rule | undefined, private say: (line: string) => void, private limitedAsPrivate = false, private stays = false) {
     const before = readKept(dir);
     if (before) ({ kept: this.kept, have: this.have } = before);
+    if (this.kept && Boolean(this.kept.stays) !== stays) {
+      throw opError('config_error', stays ? `A move of this brain to ${dir} was begun before.` : `The folder ${dir} has a copy from gbrain engine copy, and a brain can't move into that.`, stays ? 'Go on with gbrain engine move, or name a new folder. This one was left as it was.' : 'Run the command again with a new folder. This one was left as it was.');
+    }
   }
 
   /** Copies and compares while everybody goes on saving. Gives what differs, or nothing if only a short round is left. */
@@ -95,7 +101,8 @@ export class BringOver {
   private takeCompared({ sent, found }: { sent: Sent; found: Compared }): Compared {
     Object.assign(this.kept!, { sent, found, counted: true, comparing: undefined });
     this.keep();
-    rmSync(join(this.dir, COMPARED), { force: true });
+    // Whoever made a copy finds the result there, whatever happened to the command that shows it.
+    if (this.stays) renameSync(join(this.dir, COMPARED), join(this.dir, 'compared')); else rmSync(join(this.dir, COMPARED), { force: true });
     return found;
   }
 
@@ -105,7 +112,7 @@ export class BringOver {
       await atOneMoment(tx);
       const seen = await survey(tx, columnOf, this.leaveOut, this.limitedAsPrivate, this.isTold || Boolean(this.kept));
       if (!this.isTold) {
-        if (seen.waiting) this.say(`${seen.waiting} proposals or held saves wait for your decision, and the Rust engine has no place for them. They stay in the old brain. Once it has moved, a file has the text of each.`);
+        if (seen.waiting) this.say(`${seen.waiting} proposals or held saves wait for your decision, and the Rust engine has no place for them. They stay in the ${this.stays ? 'Postgres brain.' : 'old brain. Once it has moved, a file has the text of each.'}`);
         this.isTold = true;
       }
       seen.factsAfter = this.kept?.facts_after ?? seen.highestPage + ROOM_FOR_PAGES;
@@ -115,8 +122,10 @@ export class BringOver {
     }), { readOnly: true });
   }
 
+  private folders(): ReturnType<typeof ownFolders> { return this.stays ? Promise.resolve(new Map()) : ownFolders(this.engine); }
+
   private async files(since: 'closed' | 'open' | 'again'): Promise<OwnCheckouts | undefined> {
-    const folders = await ownFolders(this.engine);
+    const folders = await this.folders();
     for (let n = 1; folders.size; n++) {
       try { return await lookAtCheckouts(this.engine, folders, this.different, this.say, since, this.kept ? this.kept.began : this.began); } catch (e) {
         if (since === 'closed' || n === TRIES || !(e instanceof OperationError) || e.code !== 'source_changed') throw e;
@@ -131,7 +140,7 @@ export class BringOver {
     }
     // Somebody may save while the files are looked at. The hashes from before that say whose place isn't sure.
     this.began ??= (await this.engine.executeRaw<{ now: string }>('SELECT now()::text AS now'))[0]!.now;
-    const before = since !== 'closed' && (await ownFolders(this.engine)).size ? await this.look(hashesOf) : undefined;
+    const before = since !== 'closed' && (await this.folders()).size ? await this.look(hashesOf) : undefined;
     const own = await this.files(since);
     return this.look(async (tx, seen, closed) => {
       seen.own = own;
@@ -208,7 +217,7 @@ export class BringOver {
       }
       if (after && !first.whole) this.say(`Going on after row ${after}.`);
       this.have = this.have ? joinedAt(this.have, now, after) : now;
-      this.kept ??= { brain, facts_after: seen.factsAfter, began: this.began, whole: false, sending: [], loose: false, found: null, counted: false, sent: null, again: 0 };
+      this.kept ??= { brain, facts_after: seen.factsAfter, began: this.began, whole: false, sending: [], loose: false, found: null, counted: false, sent: null, again: 0, ...(this.stays ? { stays: true } : {}) };
       this.keep();
       return first.whole ? null : readBrain(tx, seen, after, nothingSent());
     }, said => { if (said.saved_to) this.say(`Saved to row ${String(said.saved_to)}.`); });

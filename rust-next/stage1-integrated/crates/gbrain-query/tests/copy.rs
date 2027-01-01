@@ -811,6 +811,32 @@ fn a_page_without_a_file_is_read_by_whoever_may_and_not_changed() {
     }
 }
 
+/// Another brain may have names that a file's page never gets here. Each is opened by exactly that name, and isn't taken for one that only looks like it.
+#[test]
+fn a_copied_page_is_opened_by_exactly_the_name_it_has() {
+    let (dir, mut all) = (folder("names"), brain());
+    let names = ["notes/x", "notes/x.md", "notes/trail. ", "notes/caf\u{e9}", "notes/cafe\u{301}"];
+    for (n, slug) in names.iter().enumerate() {
+        let at = all.iter().position(|l| l.get("fact").is_some()).unwrap();
+        all.insert(at, page(20 + n as u64, slug, slug.ends_with(' '), &format!("This is {n}.")));
+    }
+    for l in &mut all {
+        if let Some(id) = l["fact"]["id"].as_u64() {
+            l["fact"]["id"] = (id + 100).into();
+        }
+    }
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let read = |caller: Caller, slug: &str| b.command(caller, serde_json::from_value(json!({})).unwrap(), "get_page", &json!({ "source_id": "s", "slug": slug })).unwrap();
+    for (n, slug) in names.iter().enumerate() {
+        let page = read(Caller::local(), slug);
+        assert_eq!((page["answer"]["slug"].as_str(), page["answer"]["compiled_truth"].as_str().map(str::trim)), (Some(*slug), Some(&*format!("This is {n}."))), "{page}");
+    }
+    let bob = Caller { member: Some("bob".into()), ..Caller::default() };
+    assert_eq!(read(bob, "notes/trail. ")["answer"], Value::Null);
+}
+
 #[test]
 fn a_copy_killed_while_its_files_are_made_ends_whole() {
     let dir = folder("finish");
