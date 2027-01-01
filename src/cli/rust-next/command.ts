@@ -80,10 +80,10 @@ type Format = (name: string, answer: unknown, params: Record<string, unknown>) =
 /** `gbrain forget <id>`. An id of this engine isn't only a number, and names its source by itself. */
 export async function runRustNextForget(config: GBrainConfig, args: string[]): Promise<void> {
   if (args.some(a => /^--(purge|dry-run)(=|$)/.test(a))) throw rustNextRefusal('`gbrain forget --purge`');
-  const usage = 'Usage: gbrain forget <fact-id> [--reason <text>] [--request-id <id>] [--json]';
+  const usage = 'Usage: gbrain forget <fact-id> [--source <id>] [--reason <text>] [--request-id <id>] [--json]';
   let given;
   try {
-    given = parseArgs({ args, allowPositionals: true, options: { reason: { type: 'string' }, 'request-id': { type: 'string' }, json: { type: 'boolean' } } });
+    given = parseArgs({ args, allowPositionals: true, options: { source: { type: 'string' }, 'source-id': { type: 'string' }, reason: { type: 'string' }, 'request-id': { type: 'string' }, json: { type: 'boolean' } } });
   } catch (e) { throw opError('invalid_params', `${(e as Error).message} Nothing was forgotten.`, usage); }
   const { values: { reason, json, 'request-id': request_id }, positionals: [id, ...more] } = given;
   if (id === undefined || more.length > 0) throw opError('invalid_params', 'gbrain forget takes one fact id. Nothing was forgotten.', usage);

@@ -337,6 +337,8 @@ done | '${PROGRAM}' "$@"
     await put(home, 'notes/new', '# New\n\nA new one.\n');
     await put(home, 'notes/nul', '# Nul\n\nWindows can\'t have a file of this name.\n');
     await soon(home, () => git(home, 'ls-files').includes('notes/new.md'));
+    const said = JSON.parse(await done(home, ['remember', 'Alice likes tea', '--entity', 'people/alice-example', '--provenance', 'chat', '--source-id', 'vault', '--json'])) as Row;
+    await done(home, ['forget', String(said.id), '--source', 'vault', '--json']);
     const first = await back(home, '--only-if-same');
     expect([first.code, first.err]).toEqual([1, expect.stringContaining('vault/notes/nul')]);
     expect((await pagesOf(home)).map(p => p.slug)).toContain('notes/new');
