@@ -95,6 +95,7 @@ import * as doctorSourcesImpl from './engine-sql/doctor-sources.ts';
 import { registerManagedFilesystemEngine } from './persistence/filesystem-guard.ts';
 import { capabilitiesForEngineKind, type EngineCapabilities } from './engine-capabilities.ts';
 import { writerStamp } from './persistence/writer-versions.ts';
+import { FOLDER_OF_DOCUMENT } from './types.ts';
 import { assertReservedConfigWrite, BULK_CONFIG_EXCLUDED_WHERE, noteRequestConfigWrite, requestConfigRows, requestConfigValue } from './config-snapshot.ts';
 import { replaceDerivedLinks, replaceDerivedLinksBatch, type DerivedLinkBatchItem, type DerivedLinkOrigin, type DerivedLinkReplacementOptions } from './derived-links.ts';
 import { trackPgliteDatabase, PgliteClosingError, notifyPgliteOpened, snapshotPglitePreOpenLocks, pgliteReconnectState, runPgliteReconnectRetainingLock, markPgliteClosing, registerPgliteClosingMarker, getPgliteClosingWaitCapMs, withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
@@ -3100,8 +3101,8 @@ export class PGLiteEngine implements BrainEngine {
     // id DESC breaks ties: PGLite's clock ticks in milliseconds, so rows written in one millisecond share created_at.
     const { rows } = await this.db.query(
       scoped
-        ? `SELECT id, source_id, source_type, source_ref, pages_updated, summary, created_at FROM ingest_log WHERE source_id = ANY($2::text[]) ORDER BY created_at DESC, id DESC LIMIT $1`
-        : `SELECT id, source_id, source_type, source_ref, pages_updated, summary, created_at FROM ingest_log ORDER BY created_at DESC, id DESC LIMIT $1`,
+        ? `SELECT id, source_id, source_type, source_ref, pages_updated, summary, created_at FROM ingest_log WHERE source_type <> '${FOLDER_OF_DOCUMENT}' AND source_id = ANY($2::text[]) ORDER BY created_at DESC, id DESC LIMIT $1`
+        : `SELECT id, source_id, source_type, source_ref, pages_updated, summary, created_at FROM ingest_log WHERE source_type <> '${FOLDER_OF_DOCUMENT}' ORDER BY created_at DESC, id DESC LIMIT $1`,
       scoped ? [limit, opts?.sourceIds] : [limit]
     );
     // Belt-and-suspenders source_id fallback for any pre-v50 row that

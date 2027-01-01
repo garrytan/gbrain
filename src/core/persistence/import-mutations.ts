@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { BrainEngine } from '../engine.ts';
 import { isImageFilePath, type ImportResult } from '../import-file.ts';
 import { loadConfig } from '../config.ts';
@@ -35,11 +36,12 @@ import { fileMatchesSnapshot } from './page-prepare.ts';
 import { shellQuote } from '../shell-quote.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
 import { materializedSnapshot } from './segmented-apply.ts';
-import { realpathOrResolve } from '../path-confine.ts';
+import { isPathContained, realpathOrResolve } from '../path-confine.ts';
 import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
 import { sameSafetyAssessments } from './reconcile-safety.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
-import { editedSince, folderImportRefusal, otherOriginFile, pageHoldsFile, readErasedPages, readImportBases } from './folder-import-merge.ts';
+import { anotherFolderRefusal, fileBecomesOrigin, fileOfAnotherFolder, noteOfAnotherFolder } from '../import-identity.ts';
+import { editedSince, folderImportRefusal, pageHoldsFile, readErasedPages, readImportBases } from './folder-import-merge.ts';
 import { isCodeFilePath } from '../sync.ts';
 
 /** One file of a managed import batch: its path and the source-relative path its slug is derived from. */
@@ -102,7 +104,7 @@ export async function managedImportWriteThroughRefusal(engine: BrainEngine, sour
 }
 
 export async function importManagedFile(engine: BrainEngine, filePath: string, sourcePath: string,
-  opts: { sourceId?: string; noEmbed?: boolean; activePack?: ImportPack; signal?: AbortSignal; slugRoot?: string; plainDirectorySync?: boolean; folder?: 'keep_edits' | 'files_win' } = {}): Promise<ImportResult> {
+  opts: { sourceId?: string; noEmbed?: boolean; activePack?: ImportPack; signal?: AbortSignal; slugRoot?: string; plainDirectorySync?: boolean; folder?: 'keep_edits' | 'files_win'; keepOtherFolders?: boolean } = {}): Promise<ImportResult> {
   const [settled] = await importManagedFiles(engine, [{ filePath, sourcePath }], opts);
   if (settled!.status === 'rejected') throw settled!.reason;
   return settled!.value;
@@ -120,7 +122,7 @@ const nullBytesInImport = (path: string, content: string) => opError('content_nu
  * there; that file and the rest import after it, as they would one by one.
  */
 export async function importManagedFiles(engine: BrainEngine, files: readonly ManagedImportFile[],
-  opts: { sourceId?: string; noEmbed?: boolean; activePack?: ImportPack; signal?: AbortSignal; slugRoot?: string; plainDirectorySync?: boolean; folder?: 'keep_edits' | 'files_win' } = {}): Promise<PromiseSettledResult<ImportResult>[]> {
+  opts: { sourceId?: string; noEmbed?: boolean; activePack?: ImportPack; signal?: AbortSignal; slugRoot?: string; plainDirectorySync?: boolean; folder?: 'keep_edits' | 'files_win'; keepOtherFolders?: boolean } = {}): Promise<PromiseSettledResult<ImportResult>[]> {
   const caller = currentSubmissionAuthority();
   if (caller && caller.kind !== 'application' || currentVerifiedLocalWriter()?.remote) {
     throw trustedCliRequired('Managed filesystem import requires the trusted local CLI.');
@@ -177,7 +179,7 @@ export async function importManagedFiles(engine: BrainEngine, files: readonly Ma
 
 async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
   planned: Array<{ i: number; slug: string; content?: string; frontmatter_recovery?: ImportResult['frontmatter_recovery']; bodyRef?: ManagedImportBodyRef; sourcePath: string; path: string; inputPath: string; inputHash: string; target: string }>,
-  opts: { noEmbed?: boolean; activePack?: ImportPack; plainDirectorySync?: boolean; folder?: 'keep_edits' | 'files_win' },
+  opts: { noEmbed?: boolean; activePack?: ImportPack; plainDirectorySync?: boolean; folder?: 'keep_edits' | 'files_win'; keepOtherFolders?: boolean },
   fail: (i: number, reason: unknown) => void, done: (i: number, value: ImportResult) => void): Promise<void> {
   const { engine } = ctx;
   const sourceId = binding.source_id;
@@ -187,7 +189,7 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
     principal = await requestPrincipalForContext(ctx);
   } catch (error) { for (const entry of planned) fail(entry.i, error); return; }
   const members = planned.map(entry => ({ ...entry, key: digest({ principal, incarnation: binding.source_incarnation, inputPath: entry.inputPath, sourcePath: entry.sourcePath,
-    path: entry.path, inputHash: entry.inputHash, noEmbed: !!opts.noEmbed, activePack: opts.activePack ?? null, ...(opts.plainDirectorySync ? { plainDirectorySync: true } : {}), ...(opts.folder ? { folder: opts.folder } : {}) }),
+    path: entry.path, inputHash: entry.inputHash, noEmbed: !!opts.noEmbed, activePack: opts.activePack ?? null, ...(opts.plainDirectorySync ? { plainDirectorySync: true } : {}), ...(opts.folder ? { folder: opts.folder } : opts.keepOtherFolders ? { keepOtherFolders: true } : {}) }),
     params: undefined as PendingImport | undefined, stored: undefined as StoredImport | undefined }));
   const readPending = async (keys: string[]) => new Map((await engine.executeRaw<{ fingerprint: string; completed_keys: [StoredImport] }>(
     'SELECT fingerprint,completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=ANY($2::text[])', [IMPORT_OP, keys])).map(row => [row.fingerprint, row.completed_keys[0]]));
@@ -230,9 +232,11 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
         const external = realpathOrResolve(member.target) !== realpathOrResolve(member.inputPath);
         // The file of the brain that this import would replace may hold text that exists nowhere else.
         const assertRead = async () => { if (external && targetHash && targetHash !== member.inputHash && /\.mdx?$/i.test(member.path)) await assertCanonicalFileRead(screening, binding, root, member, snapshot, opts.activePack); };
-        let recorded = true;
+        let recorded = true, lastRead: string | null = null;
         // A file inside the source root is the page's own file and holds what the brain wrote.
-        const fromFolder = opts.folder && external && !isImageFilePath(member.sourcePath) && !isCodeFilePath(member.sourcePath);
+        // An image or a code file has no text to merge: importing it replaces the file of that name in the source root.
+        const overwritesOwnFile = isImageFilePath(member.sourcePath) || isCodeFilePath(member.sourcePath);
+        const fromFolder = opts.folder && external && !overwritesOwnFile;
         if (fromFolder && !snapshot && erased?.has(member.slug)) {
           if (erased.get(member.slug) === member.inputHash) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
           throw folderImportRefusal(member.slug, sourceId, member.inputPath, { erased: true });
@@ -247,15 +251,29 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
           const edited = !base || editedSince(base, (await materializedSnapshot(engine, snapshot))!.page);
           if (base && edited) {
             if (base.input === member.inputHash && targetHash) { await assertRead(); settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
-            const other = opts.folder === 'keep_edits' && base.input !== member.inputHash ? otherOriginFile(snapshot, member.inputPath) : null;
-            if (other) throw folderImportRefusal(member.slug, sourceId, member.inputPath, { other });
           }
           // A file that agrees with a page it has no record for is admitted once, so its next edit is told from the page's.
+          lastRead = base?.input ?? null;
           recorded = base?.input === member.inputHash || base?.input === null && !edited;
           intent.folder = { base, ...(opts.folder === 'files_win' ? { files_win: true as const } : {}) };
         }
         // #5470: an import whose publication would change nothing takes no admission.
-        if (await unchangedManagedImport(screening, binding, intent, snapshot) && recorded) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
+        const unchanged = await unchangedManagedImport(screening, binding, intent, snapshot).catch((error: unknown) => error as Error);
+        const uri = snapshot?.page.source_uri;
+        if (unchanged === true && external && opts.keepOtherFolders !== undefined && snapshot!.page.source_path === member.sourcePath
+          && (uri?.startsWith('file:') ? !opts.keepOtherFolders && fileOfAnotherFolder(snapshot!.page, member.inputPath) : fileBecomesOrigin(uri, true))) {
+          // The text stays the same, and the page belongs to this folder from now on: it had none, or --fresh takes it. Its path doesn't change, so no other page's claim is touched.
+          await engine.refreshPageOrigin(member.slug, { sourceId, sourcePath: member.sourcePath, sourceUri: pathToFileURL(realpathOrResolve(member.inputPath)).href });
+        }
+        if (unchanged === true && recorded) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
+        if (opts.keepOtherFolders && external && unchanged !== true && lastRead !== member.inputHash) {
+          // A page whose own file is in the source root is the brain's: what the brain wrote there is told apart above.
+          const note = noteOfAnotherFolder(snapshot?.page ?? null, member.inputPath);
+          const other = note && !(fromFolder && isPathContained(note, root)) ? note
+            : overwritesOwnFile && !snapshot?.page.source_uri?.startsWith('file:') && targetHash && targetHash !== member.inputHash ? member.target : null;
+          if (other) throw anotherFolderRefusal(member.slug, sourceId, member.inputPath, other);
+        }
+        if (unchanged instanceof Error) throw unchanged;
         await assertRead();
         member.params = { ...intent, ...(members.length > 1 ? { import_batch: batch } : {}), request_id: randomUUID(), source_id: sourceId };
         fresh.push(member);

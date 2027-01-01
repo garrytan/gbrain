@@ -3,9 +3,11 @@
  * slug collisions. Pure reads; the importer applies the decision.
  */
 
-import { existsSync, realpathSync } from 'fs';
+import { closeSync, existsSync, openSync, readSync, realpathSync, statSync } from 'fs';
 import { basename, resolve, sep } from 'path';
+import { fileURLToPath } from 'url';
 import type { BrainEngine } from './engine.ts';
+import { opError } from './ops/contract.ts';
 import type { Page } from './types.ts';
 import { resolveSlugForPath } from './sync.ts';
 import { classifyPreservedSourcePath, sourceFileRemains } from './classic-file-holds.ts';
@@ -122,13 +124,20 @@ async function recordedOrigin(engine: BrainEngine, sourceId: string, page: Page,
 
 const FILE_URI = 'file://';
 
+/** What `gbrain capture` stores as the origin of a note: it says how the note came, and names nothing to keep. */
+const CAPTURED_TEXT = new Set(['cli-positional', 'cli-file', 'stdin']);
+
+/** Whether the file a page is imported from becomes its origin. One that names something (a message id, a web address) stays. */
+export const fileBecomesOrigin = (existingUri: string | null | undefined, captured: boolean) =>
+  !existingUri || existingUri.startsWith('file:') || captured && CAPTURED_TEXT.has(existingUri);
+
 /**
  * The `source_uri` recording where a file import came from, so a later import
- * can bind move inference to it. Non-file provenance (a capture URI, a message
- * id) is never replaced.
+ * can bind move inference to it. `captured`: also for a page that began as a captured note (`gbrain import`, so that a
+ * second folder finds whose note the page holds).
  */
-export function fileOriginUri(existingUri: string | null | undefined, sourceRoot: string | undefined, sourcePath: string | undefined): string | null {
-  if (sourceRoot === undefined || sourcePath === undefined || (existingUri && !existingUri.startsWith(FILE_URI))) return null;
+export function fileOriginUri(existingUri: string | null | undefined, sourceRoot: string | undefined, sourcePath: string | undefined, captured = false): string | null {
+  if (sourceRoot === undefined || sourcePath === undefined || !fileBecomesOrigin(existingUri, captured)) return null;
   const file = pathUnderRoot(sourceRoot, sourcePath);
   return file ? FILE_URI + file : null;
 }
@@ -182,6 +191,71 @@ function realpathOrNull(path: string): string | null {
 export function importRootOf(filePath: string, relativePath: string): string {
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- walks up from the caller's own file path by the depth of its own relative path; every probe is confined under that root
   return resolve(filePath, ...relativePath.split(sep === '/' ? '/' : /[\\/]/).map(() => '..'));
+}
+
+/** Whether two files have the same bytes. One that can't be read counts as different. */
+function sameBytes(a: string, b: string): boolean {
+  const open: number[] = [];
+  try {
+    if (statSync(a).size !== statSync(b).size) return false;
+    for (const path of [a, b]) open.push(openSync(path, 'r'));
+    const [left, right] = [Buffer.alloc(1 << 20), Buffer.alloc(1 << 20)];
+    const fill = (fd: number, into: Buffer) => { let n = 0; for (let read = -1; read !== 0 && n < into.length; n += read) read = readSync(fd, into, n, into.length - n, null); return n; };
+    for (;;) {
+      const n = fill(open[0]!, left);
+      if (fill(open[1]!, right) !== n || !left.subarray(0, n).equals(right.subarray(0, n))) return false;
+      if (n < left.length) return true;
+    }
+  } catch { // silent-read-ok: a file that can't be read counts as different, so nothing is replaced
+    return false;
+  } finally { for (const fd of open) closeSync(fd); }
+}
+
+/** `file` when it still exists and is another file than `input`. One that is gone was moved or deleted. */
+function anotherFile(file: string, input: string): string | null {
+  const [there, here] = [file, input].map(path => statSync(path, { throwIfNoEntry: false }));
+  return !there || there.ino === here?.ino && there.dev === here.dev ? null : file;
+}
+
+/** `file` when it still exists and is another note than `input`. A copy with the same bytes has nothing to lose. */
+export function anotherNote(file: string, input: string): string | null {
+  return anotherFile(file, input) && !sameBytes(file, input) ? file : null;
+}
+
+/**
+ * The file a page was imported from (`source_uri`) when it still exists and `input` is another: a second folder with the
+ * same path in it. An older gbrain stored the path as it is, not encoded as a URL, so it is read both ways.
+ */
+export function fileOfAnotherFolder(page: Pick<Page, 'source_uri' | 'deleted_at'> | null, input: string): string | null {
+  const uri = page?.deleted_at ? null : page?.source_uri;
+  if (!uri?.startsWith(FILE_URI)) return null;
+  const paths = [uri.slice(FILE_URI.length)];
+  try { paths.push(fileURLToPath(uri)); } catch { /* not a URL: the path as it is */ }
+  const file = paths.find(path => existsSync(path));
+  return file ? anotherFile(file, input) : null;
+}
+
+/** `fileOfAnotherFolder` when importing `input` would put another note in its place. */
+export function noteOfAnotherFolder(page: Pick<Page, 'source_uri' | 'deleted_at'> | null, input: string): string | null {
+  const file = fileOfAnotherFolder(page, input);
+  return file && anotherNote(file, input);
+}
+
+/** The refusal of `input`, whose page holds the note of `other`, a file with the same path in another folder. */
+export function anotherFolderRefusal(slug: string, sourceId: string, input: string, other: string) {
+  return opError('slug_conflict', `Import kept page ${slug}: it holds the note of ${other}, and ${input} is another file with the same path. Rename one of the two files (this one: the page belongs to the other), import this folder into a source of its own (--source), or let it win with --fresh.`,
+    `Nothing was imported for this file; the other files of the folder were. Ask the user which it is. Two different notes: rename ${input} (not ${other}: the page would then count as free and be replaced), or give this folder its own source (gbrain sources add <id> --path <folder> --force, then gbrain import <folder> --source <id>). A newer copy of the same notes: import this folder again with --fresh, which replaces what page ${slug} in source ${sourceId} says, or move the old folder away. Do not copy the page's text into ${input}: it belongs to the other note.`,
+    { reason: 'another_folder', why: 'Two folders have a file with this path, and one page can hold only one of them.' });
+}
+
+/** Throws when importing a file of `sourceRoot` would replace the note of another folder. Two spellings inside one folder are `slugCollisionSkip`'s. */
+export function assertKeepsOtherFolder(existing: Pick<Page, 'source_path' | 'source_uri' | 'deleted_at'> | null, slug: string, sourceId: string,
+  sourceRoot: string | undefined, sourcePath: string | undefined): void {
+  const input = sourceRoot !== undefined && sourcePath !== undefined ? pathUnderRoot(sourceRoot, sourcePath) : null;
+  const other = input && noteOfAnotherFolder(existing, input);
+  if (!other) return;
+  const sibling = existing?.source_path ? pathUnderRoot(sourceRoot!, existing.source_path) : null;
+  if (!sibling || canonicalPath(sibling) !== canonicalPath(other)) throw anotherFolderRefusal(slug, sourceId, input, other);
 }
 
 /** The `slug_collision` skip of a file whose slug another live file owns (`collidingSlugOwner`), with a warning naming both; null when none does. */
