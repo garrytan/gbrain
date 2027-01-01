@@ -50,6 +50,7 @@ import { remoteLinkHint } from './page-advisories.ts';
 import { stagedUploadParts, stagedUploadWork, type StagingBodyRef } from './page-upload.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
+import { assertRetirementStampUnchanged } from './derived-retirement-hold.ts';
 import { assertPrivateRequestKept, privateRequestGuarded, readPrivateRequest } from './visibility-request.ts';
 import { assertReadersKeyCanonical } from './readers-request.ts';
 import { admitPolicyFrontmatter } from '../policy/admission.ts';
@@ -195,6 +196,7 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
             return gate ? { tier: gate.tier, origin: { channel: gate.origin?.channel ?? row.operation }, requestId: null } : ownerSourceGateInput(engine, row.source_id, frontmatter);
           },
           stamp: (frontmatter: Record<string, unknown>) => {
+            assertRetirementStampUnchanged(row.slug, frontmatter, snapshot?.page.frontmatter);
             keepStoredProvenance(frontmatter, snapshot?.page.frontmatter);
             stampPageTrustMarker(row, frontmatter, trust, storedTier, snapshot?.page.frontmatter);
             defaultSourceWriterReaders(defaultSourceWriter, frontmatter, snapshot?.page, defaultSourceOwner, ownerRewrite);

@@ -5,7 +5,7 @@
  * database refused leaves both, so the next sync finds the page and its file as they were and tries again.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { firstTextWrite, replaceableFile } from '../facts/file-body-guard.ts';
@@ -13,6 +13,7 @@ import { parseMarkdown, parseMarkdownHead, serializeMarkdown } from '../markdown
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { stableJson } from '../persistence/digest.ts';
+import { replaceFile } from '../replace-file.ts';
 import { OperationError } from '../ops/contract.ts';
 import { isTrustTier } from '../trust/tier.ts';
 import { ATOMS_SCAN_HASH_KEY, HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
@@ -106,7 +107,7 @@ async function planRemoval(source: PageFileSource, relPath: string, slugs: reado
   return () => {
     try {
       if (digest(readFileSync(file)) !== compared) return stays('it changed during the sync')();
-      rmSync(file);
+      replaceFile(file, null, compared);
     } catch (error) {
       const { code } = error as NodeJS.ErrnoException;
       if (code !== 'ENOENT') stays(`it could not be deleted (${code})`)();

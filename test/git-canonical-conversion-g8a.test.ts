@@ -36,6 +36,7 @@ import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
+import { TYPED_LATE, typedDuring } from './helpers/typed-late.ts';
 
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const note = (slug: string, body: string, extra = '') => '---\ntype: concept\ntitle: ' + slug + '\n' + extra + '---\n\n' + body + '\n';
@@ -842,6 +843,19 @@ for (const backend of testBackends()) describe(`[${backend}] G8a: sources canoni
     expect(applied).toContain("Push pending (git_push_unavailable): The conversion's door commits are committed locally");
     expect(applied).toContain(`gbrain git commit-push --push-only --keep-checkout --scan-secrets --path ${brain.root}`);
   }, { databaseUrl, setup: closedRemoteSetup }), 180_000);
+
+  test('what somebody types into a file while the conversion writes or removes it stays', () => managedBrain(async brain => {
+    const { engine, root } = brain;
+    await committedPrivatePage(brain);
+    await databaseOnlyEdit(engine, 'notes/ahead', "The database's newer body.");
+    await databaseOnlyEdit(engine, 'notes/private', 'A private note, edited in the database.');
+    const { preview } = await planGitConversion(engine, 'default'), secret = join(root, 'notes/private.md'), before = readFileSync(secret, 'utf8');
+    const text = await typedDuring(join(root, 'notes/ahead.md'), async () => {
+      expect(await typedDuring(secret, () => applyGitConversion(engine, 'default', preview.preview_hash, PROCESSING).catch(() => null), () => expect(existsSync(secret)).toBe(false))).toBe(before + TYPED_LATE);
+    });
+    expect(text).toContain("The database's newer body.");
+    expect(text.endsWith(TYPED_LATE)).toBe(true);
+  }, { databaseUrl, setup }), 180_000);
 
   test('work that lands after the strict-equivalent pass leaves the source strict and reports incomplete', () => managedBrain(async brain => {
     const { engine, root } = brain;

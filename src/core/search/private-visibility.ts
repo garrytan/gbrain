@@ -754,7 +754,7 @@ export function isPrivatePageForCaller(page: { type?: string | null; frontmatter
 function declaredLineagePrivateSql(p: string): string {
   const privatePage = (slug: string) => `pages declared_origin WHERE declared_origin.source_id = ${p}.source_id
         AND declared_origin.slug = ${slug} AND declared_origin.frontmatter->>'visibility' = 'private'`;
-  return `(CASE WHEN jsonb_typeof(${p}.frontmatter->'derived_from') IN ('array', 'string') THEN EXISTS (
+  return `(CASE WHEN jsonb_typeof(${p}.frontmatter->'derived_from') IN ('array', 'string', 'number') THEN EXISTS (
     SELECT 1 FROM (SELECT ${declaredSlugsSql(p)} AS slugs LIMIT 1) named
     CROSS JOIN LATERAL (SELECT 1 FROM ${privatePage('ANY(named.slugs)')}
       UNION ALL SELECT 1 FROM slug_aliases renamed CROSS JOIN LATERAL (SELECT 1 FROM ${privatePage('renamed.canonical_slug')} LIMIT 1) renamed_to

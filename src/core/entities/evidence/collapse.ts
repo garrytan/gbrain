@@ -42,10 +42,11 @@ import { serializePageToMarkdown } from '../../markdown.ts';
 import { withoutBody } from '../../page-body/page-shape.ts';
 import { importFromFile } from '../../import-file.ts';
 import { OperationError } from '../../ops/contract.ts';
-import { canonicalOf, commitBrainFiles, decisionId, git } from '../identity-decisions.ts';
+import { type BrainFile, canonicalOf, commitBrainFiles, decisionId, git } from '../identity-decisions.ts';
 import { personPageTypes, strictNameFold } from '../duplicates.ts';
+import { COLLAPSE_KEY } from '../resolve.ts';
 
-export const COLLAPSE_KEY = 'dedupe_collapse';
+export { COLLAPSE_KEY };
 export type CollapseClass = 'C7';
 
 export interface CollapsePlan {
@@ -265,10 +266,10 @@ async function writeInGit(engine: BrainEngine, root: string, sourceId: string, s
     const title = (h: Head, fallback: string) => (typeof h.fm.title === 'string' ? h.fm.title : fallback);
     const delta = change({ title: title(goneHead, gone.title), fm: goneHead.fm }, keptHead && { title: title(keptHead, kept!.title), fm: keptHead.fm });
     if (!delta) return [];
-    const files = [{ path: paths.retired, text: editFile(goneText, delta.retired) }];
-    if (keptText !== null && Object.keys(delta.kept).length) files.push({ path: paths.kept!, text: editFile(keptText, delta.kept) });
+    const files = [{ path: paths.retired, text: editFile(goneText, delta.retired), read: goneText }];
+    if (keptText !== null && Object.keys(delta.kept).length) files.push({ path: paths.kept!, text: editFile(keptText, delta.kept), read: keptText });
     if (files.some(f => f.text === null)) { blocked = 'frontmatter_not_editable'; return []; }
-    return files as Array<{ path: string; text: string }>;
+    return files as BrainFile[];
   });
   if (!receipt) return { written: false, ...(blocked ? { blocked } : {}) };
   for (const p of receipt.paths) await importFromFile(engine, join(root, p), p, { sourceId, noEmbed: true });

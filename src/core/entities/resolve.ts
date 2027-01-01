@@ -485,8 +485,11 @@ export function retiredPageSql(p: string): string {
 
 export const MAX_RETIREMENT_HOPS = 5;
 
+/** The record `gbrain dedupe auto --apply` leaves on a page it merged (entities/evidence/collapse.ts). */
+export const COLLAPSE_KEY = 'dedupe_collapse';
+
 /** A frontmatter redirect value as a slug: `[[people/x|X]]`, `people/x.md` and `/people/x` are `people/x`. */
-function redirectSlug(value: string): string | null {
+export function redirectSlug(value: string): string | null {
   const slug = value.trim().replace(/^\[\[/, '').replace(/\]\]$/, '').split('|')[0].trim().replace(/\.md$/i, '').replace(/^\/+/, '');
   return slug || null;
 }
