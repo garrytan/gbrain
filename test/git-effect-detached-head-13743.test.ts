@@ -154,6 +154,21 @@ for (const backend of testBackends()) {
       expect([await gitStates(b.engine), readFileSync(file(repo, 1), 'utf8')]).toEqual([{ committed: 3 }, before]);
     }), 120_000);
 
+    test('an undo by hand after the backup was committed and while its push still fails stays', () => withPage(async (b, repo) => {
+      const before = readFileSync(file(repo, 1), 'utf8');
+      git(repo.root, 'checkout', '-q', '--detach');
+      await save(b, 1, ' Edited.');
+      await waiting(b, repo);
+      git(repo.root, 'switch', '-q', 'main');
+      git(repo.root, 'remote', 'set-url', 'origin', `${repo.remote}-away`);
+      await attempt(b);
+      expect([(await gitStates(b.engine)).committed, git(repo.root, 'show', `HEAD:${pageSlug(1)}.md`).includes('Edited.')]).toEqual([1, true]);
+      git(repo.root, 'revert', '--no-edit', 'HEAD');
+      git(repo.root, 'remote', 'set-url', 'origin', repo.remote);
+      await attempt(b);
+      expect([(await gitStates(b.engine)).queued, readFileSync(file(repo, 1), 'utf8'), onRemote(repo, 1)?.includes('Edited.')]).toEqual([undefined, before, false]);
+    }), 120_000);
+
     test('an old commit checked out: the page waits, and reaches the remote after the switch back', () => withPage(async (b, repo) => {
       git(repo.root, 'checkout', '-q', 'HEAD~1');
       await save(b, 2, ' Second.');

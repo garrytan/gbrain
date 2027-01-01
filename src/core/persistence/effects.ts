@@ -344,7 +344,11 @@ async function backOnBranch(engine: BrainEngine, effect: PersistenceEffect, bind
         OR data->'bundle_files' @> jsonb_build_array(jsonb_build_object('relative_path',$2::text)) OR source_id=$5 AND data->'targets' @> jsonb_build_array(jsonb_build_object('slug',$4::text)))
       ORDER BY id DESC LIMIT 1`, [effect.worktree_id, path, effect.id, slug, effect.source_id]);
     if (last?.commit) await putBackFile(root, path, last.commit, signal);
+    // Once only: a push that fails from here on is tried again with what the branch has then, which may be somebody's undo.
+    await engine.executeRaw(`UPDATE persistence_effects SET data=data #- ARRAY['waited',$2::text] WHERE worktree_id=$1::uuid AND kind='git' AND state<>'committed' AND data->'waited'->>$2 IS NOT NULL`, [effect.worktree_id, path]);
+    delete effect.data.waited[path];
   }
+  delete effect.data.waited;
 }
 
 /** Keeps where a page walk committed while no branch was checked out; the walk runs again once one is. */
