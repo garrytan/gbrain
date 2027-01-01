@@ -60,27 +60,28 @@ export function withDigitsOf<T>(file: unknown, value: T): T {
     while (end < short - start && sameButRounded(old.at(-1 - end), list.at(-1 - end))) end++;
     const stays = (at: number) => at < start || at >= list.length - end;
     const was = old.slice(start, old.length - end), is = list.slice(start, list.length - end);
-    const edited = was.length === 1 && is.length === 1 && stillThat(was[0], is[0]);
+    const edited = was.length === 1 && is.length === 1 && stillThat(was[0], is[0], new Set(objects(old.filter((_, at) => at < start || at >= old.length - end))));
     const came = new Set(edited ? [] : is.filter(item => unsure(item).length).map(looks));
     const moved = new Set([...outer, ...edited ? [] : unsure(was), ...came.size ? unsure(list.filter((item, at) => stays(at) && came.has(looks(item)))) : []]);
     return mapped(list, (item, key) => stays(+key) ? follow(old[+key < start ? +key : +key + shift], item, moved) : edited ? follow(was[0], item, outer) : only(item));
   };
 
   let holders: Array<{ object: Record<string, unknown>; held: Set<number> }> | undefined;
-  /** Whether `item` is `old` after an edit: its numbers are the same, and nothing else in the file with an alike number looks as much like it. */
-  const stillThat = (old: unknown, item: unknown): boolean => {
+  /** Whether `item` is `old` after an edit: its numbers are the same, and nothing else in the file with an alike number looks as much like it. What is in `placed` has its place in the list still, so an `item` whose long numbers are all the old ones is that only when it looks the same, or when the two differed in nothing but such numbers. */
+  const stillThat = (old: unknown, item: unknown, placed?: ReadonlySet<unknown>): boolean => {
     const numbers = unsure(old);
     if (!numbers.length && !unsure(item).length) return true;
     if (!isFields(old) || !isFields(item) || String(numbers) !== String(unsure(item))) return false;
     const exact = new Set(longNumbers(old)), changed = Object.keys(old).filter(key => looks(old[key]) !== looks(item[key])).length;
     if ([...longNumbers(item)].some(digits => String(Number(digits)) !== digits && fits.has(Number(digits)) && !exact.has(digits))) return false;
+    const long = (one: unknown) => String([...longNumbers(one)].map(Number).sort((a, b) => a - b)), others = long(old) === long(item) ? placed : undefined;
     holders ??= [...objects(file)].map(object => ({ object, held: new Set(unsure(object)) })).filter(one => one.held.size);
     return !holders.some(({ object, held }) => {
       if (!numbers.some(number => held.has(number))) return false;
       if (object === old) return false;
       const apart = [...new Set([...Object.keys(object), ...Object.keys(old)])].filter(key => looks(object[key]) !== looks(old[key]));
       const like = (one: Record<string, unknown>) => apart.filter(key => Object.hasOwn(item, key) && Object.hasOwn(one, key) && looks(one[key]) === looks(item[key])).length;
-      return !apart.length || like(object) >= like(old) && (like(object) > 0 || changed > 1);
+      return !apart.length || !(others?.has(object) && looks(object) !== looks(item) && !apart.some(key => unsure(object[key]).length)) && like(object) >= like(old) && (like(object) > 0 || changed > 1);
     });
   };
   return follow(file, value, new Set()) as T;

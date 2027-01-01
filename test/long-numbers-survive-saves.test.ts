@@ -75,6 +75,8 @@ test('when two numbers of the file fit, a changed list keeps the rounded one', (
     ['the same in a list in each', { posts: [{ n: 1, replies: [A] }, { n: 2, replies: [B] }] }, { posts: [{ n: 1, replies: [R] }, { n: 1, replies: [R] }] }, { posts: [{ n: 1, replies: [R] }, { n: 1, replies: [R] }] }],
     ['a third post that changed beside two', { posts: [{ id: A, by: C }, { id: B, by: C }, { id: '42', likes: 1 }] }, { posts: [{ id: R, by: Number(C) }, { id: R, by: Number(C) }, { id: '42', likes: 2 }] }, { posts: [{ id: A, by: C }, { id: B, by: C }, { id: '42', likes: 2 }] }],
     ['new likes of one of two posts', both, { posts: [post(R, 'a', 10), post(R, 'b', 2)] }, { posts: [post(A, 'a', 10), post(B, 'b', 2)] }],
+    ['likes and replies of one of two posts', { posts: [{ id: A, likes: 1, replies: 3 }, { id: B, likes: 2, replies: 4 }] }, { posts: [{ id: R, likes: 10, replies: 5 }, { id: R, likes: 2, replies: 4 }] }, { posts: [{ id: A, likes: 10, replies: 5 }, { id: B, likes: 2, replies: 4 }] }],
+    ['one of two posts that gets as many likes as the other', { posts: [{ id: A, likes: 1, replies: 3 }, { id: B, likes: 2, replies: 4 }] }, { posts: [{ id: R, likes: 2, replies: 3 }, { id: R, likes: 2, replies: 4 }] }, { posts: [{ id: A, likes: 2, replies: 3 }, { id: B, likes: 2, replies: 4 }] }],
     ['new likes of both posts', both, { posts: [post(R, 'a', 10), post(R, 'b', 20)] }, { posts: [post(R, 'a', 10), post(R, 'b', 20)] }],
     ['a new post behind two', both, { posts: [post(R, 'a', 1), post(R, 'b', 2), post('7', 'c', 3)] }, { posts: [post(A, 'a', 1), post(B, 'b', 2), post('7', 'c', 3)] }],
     ['one of two taken out and a new one put behind', { ids: [A, B] }, { ids: [R, C] }, { ids: [R, C] }],
