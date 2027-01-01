@@ -38,6 +38,7 @@ import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { claimMarks } from '../facts-fence.ts';
 import { AUDIT_ROW_SOURCES, isExtractedSource } from '../facts/audit-sources.ts';
+import { movedBetween, type Reading } from '../facts/figure-series.ts';
 import { saysAllOf, type SavedFact } from '../facts/restatement.ts';
 import { RELINK_OPERATION } from '../facts/relink-publish.ts';
 import { factsFenceView, hasRepeatedFactsFenceMarker, parseFactsFenceFor, strikeFactRowInPage } from '../facts-fence.ts';
@@ -95,6 +96,10 @@ export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[
          AND f.superseded_by IS NULL AND COALESCE(f.source, '') <> ALL($2::text[])
     ) d WHERE d.n > 1
     ORDER BY d.source_id, d.visibility, d.fp, d.speaker, d.fenced DESC, d.created_at, d.id`, [sourceIds, [...AUDIT_ROW_SOURCES]]);
+  const readings = rows.some(row => row.claim_value != null) ? await engine.executeRaw<Reading & { source_id: string; entity_slug: string | null; visibility: string }>(`
+    SELECT f.source_id, f.entity_slug, f.visibility, ${STATED_COLUMNS} FROM facts f WHERE f.source_id = ANY($1::text[]) AND f.claim_value IS NOT NULL AND f.expired_at IS NULL`, [sourceIds]) : [];
+  const moved = (kept: SavedFact, row: typeof rows[number]) => row.claim_value != null && movedBetween(kept, row,
+    readings.filter(r => r.source_id === row.source_id && r.entity_slug === row.entity_slug && (r.visibility === row.visibility || r.visibility === 'world')));
   const groups: DuplicateGroup[] = [];
   let key = '';
   let open: Array<{ group: DuplicateGroup; kept: SavedFact }> = [];
@@ -103,7 +108,7 @@ export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[
       row_num: row.row_num === null ? null : Number(row.row_num) };
     const rowKey = JSON.stringify([row.source_id, row.visibility, row.fp, row.speaker]);
     if (rowKey !== key) { key = rowKey; open = []; }
-    const same = open.find(g => foldsInto(g.kept, row));
+    const same = open.find(g => foldsInto(g.kept, row) && !moved(g.kept, row));
     if (!same) {
       groups.push({ source_id: row.source_id, visibility: row.visibility, fingerprint: row.fp, claim: row.fact, class: 'same_entity', kept: dup, retire: [], held: [], segmented: [], repeated_fence: [], fence_unreadable: [] });
       open.push({ group: groups[groups.length - 1]!, kept: row });

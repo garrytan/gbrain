@@ -38,6 +38,7 @@
  */
 
 import { observationDateFrom, resolveObservationDate, type ObservationDate } from '../ai/date-grounding.ts';
+import { sameStatementText } from '../facts-fence.ts';
 import { factEventTime } from './event-time.ts';
 import type { BrainEngine, FactAttribution, FactInsertStatus, NewFact } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -1282,7 +1283,7 @@ async function runPipelineBodyInner(
     // Dedup against DB candidates (correct per Codex Q7: fence rows
     // have no embeddings; FS lock + sync invariant means DB == fence
     // at write time). cosineVerdict: the model's calibrated threshold for explicit lanes; capture lanes never drop by cosine (#5888).
-    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility: factVisibility, attributed_to: f.attributed_to ?? null }, null, undefined, undefined, { dropOnly: true, dedupVetoMode });
+    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility: factVisibility, attributed_to: f.attributed_to ?? null, reading: { ...f, valid_from: factEventTime(f, ctx) } }, null, undefined, undefined, { dropOnly: true, dedupVetoMode });
     let matchedExistingId: number | null = exact?.candidate?.id ?? null;
     if (matchedExistingId === null && resolvedSlug && f.embedding && !f.entity_inferred) {
       const candidates = await ctx.engine.findCandidateDuplicates(
@@ -1292,7 +1293,7 @@ async function runPipelineBodyInner(
         { embedding: f.embedding, embeddingModel: f.embedding_model, k: DEDUP_CANDIDATE_LIMIT, attributedTo: f.attributed_to ?? null, excludeMemberPages: true },
       );
       const threshold = (await readSupersessionThreshold(ctx.engine, f.embedding_model, f.embedding.length)).threshold;
-      const match = matchBackstopCosineCandidate(candidates, f.embedding, f.fact, threshold, { source: ctx.source, sessionId: ctx.sessionId, visibility: factVisibility, dedupVetoMode }, cosineSimilarity);
+      const match = matchBackstopCosineCandidate(f.claim_metric ? candidates.filter(c => !sameStatementText(c.fact, f.fact)) : candidates, f.embedding, f.fact, threshold, { source: ctx.source, sessionId: ctx.sessionId, visibility: factVisibility, dedupVetoMode }, cosineSimilarity);
       if (match.vetoed) dedupVetoedCount++;
       if (match.matchedId !== null) matchedExistingId = match.matchedId;
       else if (match.samePage) { wouldDedupSamePageCount++; warnSamePageShadow(ctx.sessionId, match.samePage.id, match.samePage.score); }

@@ -40,6 +40,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { cutoffTimestampMs } from '../search/date-bounds.ts';
 import { cosineSimilarity } from './classify.ts';
 import { isExtractedSource } from './audit-sources.ts';
+import { withoutEarlierReadings, type Reading } from './figure-series.ts';
 import { restatementOf, rollingEndMs, savedDetails, type SavedFact } from './restatement.ts';
 import { claimMarks, sameStatementText } from '../facts-fence.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
@@ -283,6 +284,8 @@ export interface CaptureCandidate {
   entityInferred?: unknown;
   /** Speaker of the candidate; a fact another known speaker asserted never matches. */
   attributedTo?: FactAttribution | null;
+  /** The figure it states, with its date (figure-series.ts). */
+  reading?: Reading;
 }
 export interface CaptureScope {
   engine: BrainEngine;
@@ -300,7 +303,7 @@ export interface CaptureMatch { id: number; rule: 'same_entity' | 'named_entity'
 export async function findCaptureDuplicate(scope: CaptureScope, candidate: CaptureCandidate): Promise<CaptureMatch | null> {
   const visibilities = candidate.visibility === 'world' ? ['world'] : ['world', 'private'];
   const marks = claimMarks(candidate.fact);
-  const rows = (await scope.engine.executeRaw<{ id: number; fact: string; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string }>(
+  const rows = (await scope.engine.executeRaw<Reading & { id: number; fact: string; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string }>(
     `WITH cand AS MATERIALIZED (
       SELECT *
       FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
@@ -309,7 +312,7 @@ export async function findCaptureDuplicate(scope: CaptureScope, candidate: Captu
         AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%' OR ${ownerHeldSql('facts')})
         AND NOT ${onOwnedMemoryPageSql('facts')}
     )
-    SELECT id,fact,entity_slug,source,source_session,created_at FROM cand facts
+    SELECT id,fact,entity_slug,source,source_session,created_at,valid_from,claim_metric,claim_value,claim_unit,claim_period FROM cand facts
     WHERE ${projectionEligibleSql('facts', 'facts', undefined)}
     ORDER BY created_at DESC, id DESC LIMIT ${CAPTURE_DEDUP_SCAN_LIMIT}`,
     [scope.sourceId, visibilities, candidate.fact, candidate.attributedTo ?? null, scope.replacingPage ?? null]))
@@ -318,9 +321,10 @@ export async function findCaptureDuplicate(scope: CaptureScope, candidate: Captu
   const anchor = scope.anchor;
   const recent = anchor === null ? rows : rows.filter(row => Math.abs(new Date(row.created_at).getTime() - anchor.getTime()) <= CAPTURE_DEDUP_WINDOW_MS
     || conversation !== null && isCaptureLane(row.source) && canonicalConversationKey(row.source_session) === conversation);
-  const same = recent.find(row => (row.entity_slug ?? null) === candidate.entitySlug);
+  const [same] = await withoutEarlierReadings(scope.engine, { sourceId: scope.sourceId, entity: candidate.entitySlug, visibility: candidate.visibility }, candidate.reading,
+    recent.filter(row => (row.entity_slug ?? null) === candidate.entitySlug));
   if (same) return { id: Number(same.id), rule: 'same_entity' };
-  const others = recent.filter(row => row.entity_slug);
+  const others = recent.filter(row => row.entity_slug && row.entity_slug !== candidate.entitySlug);
   if (!others.length) return null;
   const names = await entityNames(scope.engine, scope.sourceId, others.map(row => row.entity_slug!));
   const named = others.find(row => claimNamesEntity(candidate.fact, names.get(row.entity_slug!) ?? []));

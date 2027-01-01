@@ -24,6 +24,7 @@ import { oldKey } from '../entities/name-key.ts';
 import { storedContentOrigin } from '../trust/tier.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
 import { tryParseEmbedding } from '../utils.ts';
+import { withoutEarlierReadings, type Reading } from './figure-series.ts';
 import { carriedDetails, matchCopies, sameWording, type StatedDetails } from './restatement.ts';
 
 export type FactCandidate = FactRow & { source_markdown_slug: string | null; row_num: number | null };
@@ -50,6 +51,8 @@ export interface SingleFactIntent {
   page_slug?: string;
   /** A typed new fact's claim slot (remember): it never supersedes a typed fact in another slot (typed-claim.ts sameClaimSlot). Unset (untyped): not checked. */
   slot?: { claim_metric: string | null; claim_unit: string | null; claim_period: string | null; valid_from: Date | string | null };
+  /** The figure a fact gbrain read by itself states, with its date: an earlier reading is no copy of it once the figure moved (figure-series.ts). `stated` names its own. */
+  reading?: Reading;
   /** What the caller stated beside the text (remember): a copy of the text is a duplicate only when it says that too (restatement.ts). Unset: the text alone decides. */
   stated?: StatedDetails;
 }
@@ -250,7 +253,10 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
   // nobody asked for drops identical text only (#13216).
   const textOnly = copies.length > 0 && opts.dropOnly && (opts.dedupVetoMode ?? await readDedupVetoMode(engine)) === 'on';
   const marks = claimMarks(input.fact);
-  const same = copies.filter(copy => textOnly ? sameStatementText(copy.fact, input.fact) : claimMarks(copy.fact) === marks);
+  const stated = input.stated?.claim && { ...input.stated.claim, valid_from: input.stated.valid_from ?? input.stated.asOf };
+  const same = await runScoped(() => withoutEarlierReadings(engine, { sourceId, entity: input.entity_slug, visibility: input.visibility, page: input.page_slug,
+    seen: factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate === true) }, stated ?? input.reading,
+    copies.filter(copy => textOnly ? sameStatementText(copy.fact, input.fact) : claimMarks(copy.fact) === marks)));
   if (!input.stated && same[0]) return { status: 'duplicate', candidate: same[0] };
   const match = input.stated ? matchCopies(same, input.fact, input.stated) : null;
   if (match) return match.restatement === 'repeat' ? { status: 'duplicate', candidate: match.copy }

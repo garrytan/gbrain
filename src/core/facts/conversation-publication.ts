@@ -829,7 +829,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
         [sourceId, row.entity_slug, row.dimension, (row.valid_from ? new Date(row.valid_from) : new Date()).toISOString()]))[0]?.value_hash : undefined)) as Array<string | undefined>;
     const copies = await pipelined(tx, candidates.map(({ row }, i) => async () =>
       OUTCOME_SOURCES.has(row.source) || (priors[i] !== undefined && priors[i] !== valueHash(row.value!)) ? null
-        : findCaptureDuplicate(scope, { fact: row.fact, entitySlug: row.entity_slug ?? null, visibility: row.visibility ?? 'private', attributedTo: row.attributed_to ?? null })));
+        : findCaptureDuplicate(scope, { fact: row.fact, entitySlug: row.entity_slug ?? null, visibility: row.visibility ?? 'private', attributedTo: row.attributed_to ?? null, reading: row })));
     for (const [i, entry] of candidates.entries()) {
       if (copies[i]) duplicates++;
       else published.push(entry);
