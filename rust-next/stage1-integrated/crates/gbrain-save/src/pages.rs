@@ -49,6 +49,17 @@ fn file_of(shown: &Shown, new: Option<String>) -> File {
     }
 }
 
+fn days_stay() -> Value {
+    notice("timeline_kept", "The new text has no timeline, so the page keeps the one it had, with its dated entries and what stands below them. To take them away, save the page with a heading \"## Timeline\" and only the entries that should stay.")
+}
+fn add_notices(answer: &mut Value, more: Vec<Value>) {
+    if !more.is_empty() {
+        let mut all = answer["notices"].as_array().cloned().unwrap_or_default();
+        all.extend(more);
+        answer["notices"] = all.into();
+    }
+}
+
 impl Ask<'_> {
     pub fn get_page(&self) -> Result<Value> {
         let given = self.need("slug", self.p.slug.as_ref())?;
@@ -522,16 +533,12 @@ impl Ask<'_> {
             let mut plan = self.changed(source, &slug, old.as_ref(), with_days.as_ref().unwrap_or(new), false)?;
             let mut more = Vec::new();
             if with_days.is_some() {
-                more.push(notice("timeline_kept", "The new text has no timeline, so the page keeps the dated entries it had. To take them away, save the page with a heading \"## Timeline\" and only the entries that should stay."));
+                more.push(days_stay());
             }
             if let Some(p) = before {
                 more.push(notice("name_used_before", &format!("This is a new page. {} was called {slug} before, and is only found by its own name from now on.", p.page.slug)));
             }
-            if !more.is_empty() {
-                let mut all = plan.answer["notices"].as_array().cloned().unwrap_or_default();
-                all.extend(more);
-                plan.answer["notices"] = all.into();
-            }
+            add_notices(&mut plan.answer, more);
             Ok(plan)
         })
     }
@@ -544,12 +551,21 @@ impl Ask<'_> {
                 return self.gone(&source, &slug);
             };
             expect(&self.p, Some(&old.seen))?;
+            let mut with_days = None;
             let new = match (&self.p.edits, &self.p.section) {
                 (Some(edits), None) => edited(&old.seen, edits)?,
-                (None, Some(section)) => with_section(&old.seen, section)?,
+                (None, Some(section)) => {
+                    let new = with_section(&old.seen, section)?;
+                    with_days = with_timeline_of(&old.seen, &new)?;
+                    new
+                }
                 _ => return refuse("invalid_params", "edit_page needs either edits or section.", "Pass edits: [{ \"old_text\": \"…\", \"new_text\": \"…\" }], or section: { \"heading\": \"…\", \"mode\": \"append\", \"content\": \"…\" }."),
             };
-            self.changed(source, &slug, Some(&old), &new, false)
+            let mut plan = self.changed(source, &slug, Some(&old), with_days.as_ref().unwrap_or(&new), false)?;
+            if with_days.is_some() {
+                add_notices(&mut plan.answer, vec![days_stay()]);
+            }
+            Ok(plan)
         })
     }
 

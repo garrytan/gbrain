@@ -113,7 +113,10 @@ const ENTITY_CARD_P99_RATIO_CEILING = ENTITY_CARD_MEDIAN_RATIO_CEILING * 2;
 // and left the reference alone. Calibration on CI runners: unchanged 5.14-5.73 (7 jobs) and 6.25 on a machine where it
 // read 0.895 against the reference; with 40% added to the card 6.80-8.89 (13 jobs). A memory-hungry process started on the
 // same runner blurs the two (unchanged 4.0-6.8, 40% added 4.5-9.8).
+// On January 1, 2027 unchanged code also read 6.52 on a slow machine, close to the lowest reading with 40% added. So the
+// ceiling stays, and a reading at most 5% over it is measured once more: only two readings over the ceiling fail.
 const ENTITY_CARD_PLANNING_RATIO_CEILING = 6.5;
+const SECOND_LOOK_REPEAT_MARGIN = 1.05;
 const SECOND_LOOK_BLOCKS = 7;
 const SECOND_LOOK_CARDS = 40;
 const SECOND_LOOK_PLANNING_RUNS = 32;
@@ -140,7 +143,9 @@ const DELTA_CHANGED_FACTS = 100;
 // Paired ratio limit: alternating delta vs the fixed planning query (test/helpers/machine-reference.ts)
 // on the same engine cancels runner CPU, cache, JIT and planning speed.
 const DELTA_PLANNING_PAIRS = 100;
-const DELTA_PLANNING_RATIO_CEILING = 5.5;
+// Twelve CI runs on January 1, 2027 read 5.21-5.65 with no step at any commit (5.53, 5.62 and 5.65 were over the old
+// ceiling of 5.5), so a +40% delta reads 7.3 or more.
+const DELTA_PLANNING_RATIO_CEILING = 6.5;
 // entity p99 ≤ 100× max(getPage p50, 1ms) — see the calibration note above.
 // (100×, not 50×: at the 1ms getPage floor, 50× would cap p99 at 50ms — stricter
 // than the 100ms absolute budget — and tripped on fast runners where a p99 tail
@@ -500,10 +505,15 @@ describe('entity card latency gate', () => {
 
     if (card.p50Ratio > p50Ceiling || card.p99Ratio > p99Ceiling) {
       const secondLook = await measureCardAgainstPlanning();
+      let repeated: ReturnType<typeof measureCardAgainstPlanning> | undefined;
+      const lowest = async (key: 'p50' | 'p99', limit: number) => {
+        const isClose = secondLook[key] > limit && secondLook[key] <= limit * SECOND_LOOK_REPEAT_MARGIN;
+        return isClose ? Math.min(secondLook[key], (await (repeated ??= measureCardAgainstPlanning()))[key]) : secondLook[key];
+      };
       const ceiling = ENTITY_CARD_PLANNING_RATIO_CEILING * BUDGET_MULTIPLIER;
       const first = `the card read p50=${card.p50Ratio.toFixed(3)}x p99=${card.p99Ratio.toFixed(3)}x the machine reference (ceilings ${p50Ceiling}x and ${p99Ceiling}x), and the second look agrees`;
-      if (card.p50Ratio > p50Ceiling) expect(secondLook.p50, first).toBeLessThanOrEqual(ceiling); // gstack-timing-ok: compared with a query timed in the same blocks
-      if (card.p99Ratio > p99Ceiling) expect(secondLook.p99, first).toBeLessThanOrEqual(ceiling * 2); // gstack-timing-ok: compared with a query timed in the same blocks
+      if (card.p50Ratio > p50Ceiling) expect(await lowest('p50', ceiling), first).toBeLessThanOrEqual(ceiling); // gstack-timing-ok: compared with a query timed in the same blocks
+      if (card.p99Ratio > p99Ceiling) expect(await lowest('p99', ceiling * 2), first).toBeLessThanOrEqual(ceiling * 2); // gstack-timing-ok: compared with a query timed in the same blocks
     }
     expect(card.bestSlotP99Ms / pageP50).toBeLessThanOrEqual(RATIO_CEILING);
   }, STEAL_TIMEOUT_MS);
