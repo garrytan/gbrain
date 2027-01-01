@@ -107,8 +107,14 @@ export async function ignoredPaths(root: string, relativePaths: string[]): Promi
 export async function stagedDeletions(root: string, head: HeadTree): Promise<Set<string>> {
   const gone = new Set<string>(), splitter = new NulRecordSplitter();
   if (!head.commit) return gone;
-  const result = await hardenedGitStream(root, ['diff-index', '--cached', '--diff-filter=D', '--name-only', '-z', head.commit, '--'], {
-    timeoutMs: 120_000, maxBytes: 256 * 1024 * 1024, onChunk: chunk => { for (const record of splitter.push(chunk)) gone.add(record.toString('utf8')); } });
+  let change = '';
+  const result = await hardenedGitStream(root, ['diff-index', '--cached', '-z', head.commit, '--'], { timeoutMs: 120_000, maxBytes: 256 * 1024 * 1024, onChunk: chunk => {
+    for (const record of splitter.push(chunk)) {
+      if (!change) { change = record.toString('utf8'); continue; }
+      if (change.endsWith(' D')) gone.add(record.toString('utf8'));
+      change = '';
+    }
+  } });
   // Without an answer Git is asked about every path.
   return result.ok ? gone : new Set(head.blobs.keys());
 }

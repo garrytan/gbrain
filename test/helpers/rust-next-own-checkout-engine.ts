@@ -904,4 +904,27 @@ done | '${PROGRAM}' "$@"
     await returns(home);
     expect((await pagesOf(home)).map(p => p.slug)).toEqual([...pages.map(p => p.slug), 'notes/after'].sort());
   }, 300_000);
+
+  test('sees in the last look at the repository what changed since the first', async () => {
+    const home = await brain();
+    await inOld(home, async engine => {
+      const all = new BringOver(engine, PROGRAM, join(home, 'rust'), ['proposals'], undefined, () => undefined) as unknown as { round: (since: string) => Promise<{ all: Copied }> };
+      const text = (of: string) => engine.transaction(async tx => {
+        await tx.executeRaw('SET LOCAL session_replication_role = replica');
+        await tx.executeRaw("UPDATE pages SET compiled_truth = replace(compiled_truth, $1, $2) WHERE slug = 'notes/plain'", of.split(' > '));
+      });
+      expect(isSame((await all.round('open')).all)).toBe(true);
+      await text('See > Look at');
+      await expect(all.round('closed')).rejects.toThrow(/notes\/plain/);
+      await text('Look at > See');
+      git(home, 'rm', '-q', '--cached', 'notes/plain.md');
+      git(home, 'commit', '-qm', 'Not in Git any more');
+      await expect(all.round('closed')).rejects.toThrow(/commits that this brain hasn't read/);
+      git(home, 'reset', '-q', 'HEAD~1');
+      write(home, 'people/alice-example.md', 'Not finished.\n');
+      await expect(all.round('closed')).rejects.toThrow(/people\/alice-example\.md/);
+      git(home, 'checkout', '--', 'people/alice-example.md');
+      expect(isSame((await all.round('closed')).all)).toBe(true);
+    });
+  }, 300_000);
 });

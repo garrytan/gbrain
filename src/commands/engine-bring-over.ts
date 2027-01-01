@@ -116,12 +116,16 @@ export class BringOver {
     }), { readOnly: true });
   }
 
-  private async files(since: 'closed' | 'open' | 'again', folders: ReadonlyMap<string, string>, rows: Hashes): Promise<OwnCheckouts> {
+  /** What the owner's repositories have, and the rows from before they were looked at: somebody may save meanwhile, and these say whose place isn't sure. */
+  private async files(since: 'closed' | 'open' | 'again'): Promise<{ own: OwnCheckouts; before: Hashes } | undefined> {
+    const folders = await ownFolders(this.engine);
+    if (!folders.size) return;
+    const rows = await this.look(hashesOf);
     const equal = this.looked?.equal ?? new Map<number, string>();
     if (this.looked) for (const id of Object.values(differencesOf(this.looked.rows, rows)).flat()) equal.delete(id);
     this.looked = { rows, equal };
     for (let n = 1; ; n++) {
-      try { return await lookAtCheckouts(this.engine, folders, this.different, this.say, since, this.kept ? this.kept.began : this.began, equal); } catch (e) {
+      try { return { own: await lookAtCheckouts(this.engine, folders, this.different, this.say, since, this.kept ? this.kept.began : this.began, equal), before: rows }; } catch (e) {
         if (since === 'closed' || n === TRIES || !(e instanceof OperationError) || e.code !== 'source_changed') throw e;
       }
     }
@@ -132,10 +136,8 @@ export class BringOver {
       const was = readCompared(join(this.dir, COMPARED));
       if (was.of === this.kept.comparing) this.takeCompared(was);
     }
-    // Somebody may save while the files are looked at. The hashes from before that say whose place isn't sure.
     this.began ??= (await this.engine.executeRaw<{ now: string }>('SELECT now()::text AS now'))[0]!.now;
-    const folders = await ownFolders(this.engine), before = folders.size ? await this.look(hashesOf) : undefined;
-    const own = before && await this.files(since, folders, before);
+    const { own, before } = await this.files(since) ?? {};
     return this.look(async (tx, seen, closed) => {
       seen.own = own;
       const rows = since === 'closed' && before ? before : await hashesOf(tx, seen, closed);
