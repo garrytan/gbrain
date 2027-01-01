@@ -131,36 +131,33 @@ fn dated(file: &str, plain: &str) -> Vec<Range<usize>> {
     }
     let ends = starts.iter().skip(1).map(|s| s.0).chain([file.len()]);
     let mut parts: Vec<Range<usize>> = starts.iter().zip(ends).map(|(s, end)| s.0..end).collect();
-    let text = |at: &Range<usize>| &plain[at.start - from..at.end - from];
-    let says = |text: &str| text.lines().skip(1).any(|l| !trim(l).is_empty() && timeline_heading(l).is_none());
+    let says = |at: &Range<usize>| file[at.clone()].lines().skip(1).any(|l| !trim(l).is_empty() && timeline_heading(l).is_none());
     if is_marked {
-        let is_first_empty = !says(text(&parts[0]));
-        if is_first_empty && days(&plain[begin - from..]).is_empty() {
-            return Vec::new();
-        }
+        let is_first_empty = !says(&parts[0]);
         parts.drain(..usize::from(is_first_empty));
         return parts;
     }
     parts.retain(|at| {
-        let text = text(at);
+        let text = &plain[at.start - from..at.end - from];
         let line = trim(text.lines().next().unwrap_or_default());
         // Somebody's history is one if GBrain reads entries in it, or if it's nothing but dated lines.
         let has_days = || !entries(text).is_empty() || !halves(&format!("x\n\n{text}")).1.is_empty();
         let is_called_so = || timeline_heading(line) == Some("") && line.to_lowercase().ends_with("timeline");
-        timeline_heading(line).is_some() && (is_called_so() && says(text) || has_days())
+        timeline_heading(line).is_some() && (is_called_so() && says(at) || has_days())
     });
     parts
 }
 fn is_heading(line: &str) -> bool {
     line.starts_with("## ") || line.starts_with("# ")
 }
-/// What its dated lines say, one by one.
-fn days(text: &str) -> Vec<String> {
+/// What its dated lines say, one by one. `plain` is the same text without its code, where no line is an entry.
+fn days(text: &str, plain: &str) -> Vec<String> {
     let one = |line: &str| {
         let read = entries(line).pop().map(|e| format!("{} {} {}", e.date, e.source, e.summary));
         read.or_else(|| is_dated(line).then(|| trim(line).to_owned()))
     };
-    text.lines().filter_map(one).collect()
+    let all = text.lines().zip(plain.lines());
+    all.filter_map(|(line, plain)| one(plain).map(|day| one(line).unwrap_or(day))).collect()
 }
 
 /// The new text with the sections of the old one's timeline that it leaves out. With a timeline of its own, also an empty one, it counts as it is.
@@ -173,14 +170,15 @@ pub fn with_timeline_of(old: &str, new: &str) -> Result<Option<String>> {
     if now.lines().any(is_mark) {
         return Ok(None);
     }
-    let keys = |text: &str| -> Vec<String> {
-        let headings = text.lines().map(trim).filter(|l| is_heading(l)).map(name);
-        headings.chain(days(text)).collect()
+    let keys = |text: &str, plain: &str| -> Vec<String> {
+        let headings = plain.lines().map(trim).filter(|l| is_heading(l)).map(name);
+        headings.chain(days(text, plain)).collect()
     };
-    let (had, has) = (keys(&was), keys(&now));
+    let from = body(old);
+    let (had, has) = (keys(&old[from..], &was), keys(&new[body(new)..], &now));
     let count = |all: &[String], key: &String| all.iter().filter(|k| *k == key).count();
     let is_sent = |at: &Range<usize>| {
-        let part = keys(&was[at.start - body(old)..at.end - body(old)]);
+        let part = keys(&old[at.clone()], &was[at.start - from..at.end - from]);
         part.iter().any(|key| count(&has, key) >= count(&had, key))
     };
     let parts: Vec<Range<usize>> = dated(old, &was).into_iter().filter(|at| !is_sent(at)).collect();
@@ -213,13 +211,13 @@ pub fn with_timeline_of(old: &str, new: &str) -> Result<Option<String>> {
     if lines(&kept).all(|(_, l)| trim(l).is_empty() || timeline_heading(l).is_some() || is_mark(l)) {
         return Ok(None);
     }
-    let had = days(&without_code(&kept, true));
+    let had = days(&kept, &without_code(&kept, true));
     let nl = end_of_line(new);
     let marker = if first.start == timeline(old) { "" } else { "<!-- timeline -->\n\n" };
     let kept = format!("{marker}{}\n", kept.trim_end()).replace('\n', nl);
     let above = format!("{}{nl}{nl}", new.trim_end());
     let file = format!("{above}{kept}");
-    let now = days(&without_code(&file[body(&file)..], true));
+    let now = days(&file[body(&file)..], &plain(&file));
     if timeline(&file) > above.len() || body(&file) != body(new) || mark(&file) != mark(new) || had.iter().any(|e| !now.contains(e)) {
         return no_place();
     }
@@ -433,6 +431,7 @@ mod tests {
                 keeps(&format!("{old}\n{moved}"), &format!("y\n\n{below}\n{address}"), &named);
             }
             keeps(&old, "y\n\n## Timeline\n", "");
+            keeps(&format!("x\n\n<!-- timeline -->\n\n## Timeline\n\n{below}"), "y\n", &format!("<!-- timeline -->\n\n{below}"));
         }
         // One of the same name further up is another one.
         let old = format!("x\n\n{moved}\n{named}\n{moved}");
@@ -444,6 +443,7 @@ mod tests {
             keeps(&old, &format!("y\n\n{history}"), &named);
             keeps(&old, "y\n\n## History\n\nBorn in Genoa.\n", &named);
         }
+        keeps(&format!("x\n\n## Timeline\n\n{DAYS}\n# Other\n\nz\n"), "y\n\n# Other\n\nz\n", &named);
         keeps("x\n\n## History\n\nBorn in Genoa.\n\n- 2019: Moved to Milan\n", "y\n", "");
         keeps("x\n\n## History\n\n- 2019: Moved to Milan\n", "y\n", "<!-- timeline -->\n\n## History\n\n- 2019: Moved to Milan\n");
         // A heading in another language, and nothing but one below the mark.
@@ -455,12 +455,17 @@ mod tests {
 
     #[test]
     fn an_entry_with_code_stays() {
-        for days in ["- **2026-02-01** | desk — Ran `bun test` on the lease\n", "- **2026-02-01** | desk — Ran it\n\n```\n- 2026-01-01: in the log\n```\n"] {
+        for days in ["- **2026-02-01** | desk — Ran `bun test` on the lease\n", "- **2026-02-01** | desk — Ran it\n\n```\n- 2026-01-01: in the log\n```\n", "```\n- 2026-01-01: in the log\n```\n"] {
             let named = format!("<!-- timeline -->\n\n## Timeline\n\n{days}");
             for old in [format!("x\n\n{named}"), format!("x\n\n## Timeline\n\n{days}")] {
                 assert_eq!(with_timeline_of(&old, "y\n").unwrap(), Some(format!("y\n\n{named}")));
             }
         }
+        // Another one on the same day, and the same one.
+        let old = "x\n\n<!-- timeline -->\n\n- **2026-02-01** | ci — `v1.0`\n- **2026-01-01** | desk — Signed\n";
+        let latest = |v: &str| format!("y\n\n## Latest\n\n- **2026-02-01** | ci — `{v}`\n");
+        assert_eq!(with_timeline_of(old, &latest("v1.1")).unwrap(), Some(format!("{}\n{}", latest("v1.1"), &old[3..])));
+        assert_eq!(with_timeline_of(old, &latest("v1.0")).unwrap(), None);
     }
 
     #[test]
