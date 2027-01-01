@@ -14,6 +14,7 @@ import type { WriteRequest } from '../src/core/persistence/model.ts';
 import { _resetRefreshBarrierCacheForTests } from '../src/core/persistence/refresh-barrier.ts';
 import { disposePersistenceConsumer, waitForWrite } from '../src/core/persistence/service.ts';
 import { resetWriteSwitches } from '../src/core/persistence/switches.ts';
+import { recordCommit } from '../src/core/git/commit-ledger.ts';
 import { activeWorktreeRefreshes, refreshWorktree, type RefreshBoundary } from '../src/core/persistence/worktree-refresh.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -199,6 +200,8 @@ test('a page saved beside the import is never left without its file: recovery na
     }
     expect(holding).not.toBe('');
     await disposePersistenceConsumer(f.engine);
+    // A rebuild recorded before its branch moved, which then never did, still leaves the save it names on the checkout's line.
+    recordCommit(f.root, { sha: git(f.root, 'commit-tree', `${holding}^{tree}`, '-p', target, '-m', 'rebuild that lost its race').trim(), writer: 'redact_rebuild', supersedes: [holding] });
     for (const reset of [old, target]) {
       git(f.root, 'reset', '-q', '--hard', old);
       if (reset === target) git(f.root, 'merge', '-q', '--ff-only', target);

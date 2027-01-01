@@ -7,6 +7,7 @@
 - The answer to a pending save says first that the save is recorded, that nobody needs to save it again, and that it can still be refused, so its result is worth a look before anyone calls it saved.
 - If someone resets the checkout during the import, `gbrain sources refresh <id> --resume` waits up to 30 seconds for running and queued saves and running Git work before it holds saves for recovery, so no save lands on a checkout that still needs a person. If they don't pause, it changes nothing and answers `refresh_in_progress`.
 - A fact an agent saves while the refresh is importing a change to that person's page is now written to the page when the refresh ends. Until now only `gbrain sync` did that. Reported by @DaCal90.
+- A fact saved again after an import is saved as it was first meant: a default visibility follows the page, and a fact kept on a member's own page tells the caller to save it again instead of promising to do it.
 - If someone resets the checkout after an interrupted refresh, `--abandon` and `--resume` now also notice pages saved during its import. They refuse and name the commit that holds those pages instead of leaving them without their file. Reported by @DaCal90.
 - `gbrain sources writer status --json` and `gbrain doctor` say whether a running refresh still holds writes (`holds_writes`).
 

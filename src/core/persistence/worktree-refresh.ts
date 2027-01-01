@@ -124,16 +124,19 @@ async function savesOnTarget(git: Git, root: string, row: SavedSince): Promise<s
   const location = ledgerLocation(root);
   if (!location) return [];
   const since = new Date(row.created_at).getTime() - SAVE_COMMITS_SLACK_MS, rebuilt = new Set<string>(), saves = new Set<string>();
-  for (const record of readLedger(location.common)) {
-    if (record.e !== 'commit' || !['effect', 'door', 'redact_rebuild'].includes(record.writer) || Date.parse(record.t) < since) continue;
+  // A commit is recorded before its branch moves, so one that lost that race is in the record but was never HEAD.
+  const reflog = await git(['-C', root, 'reflog', 'show', '--format=%H', 'HEAD']);
+  const heads = reflog.code === 0 && reflog.stdout.trim() ? new Set(reflog.stdout.split('\n').filter(Boolean)) : null;
+  let records: ReturnType<typeof readLedger> = [];
+  try { records = readLedger(location.common); }
+  // silent-read-ok: without the record every commit HEAD was at on top of the target counts as a save
+  catch { for (const sha of [...heads ?? []].reverse()) saves.add(sha); }
+  for (const record of records) {
+    if (record.e !== 'commit' || !['effect', 'door', 'redact_rebuild'].includes(record.writer) || Date.parse(record.t) < since || heads && !heads.has(record.sha)) continue;
     saves.add(record.sha);
     if (record.writer === 'redact_rebuild') for (const sha of record.supersedes ?? []) rebuilt.add(sha);
   }
-  if (!saves.size) return [];
-  // A commit is recorded before its branch moves, so one that lost that race is in the record but was never HEAD.
-  const reflog = await git(['-C', root, 'reflog', 'show', '--format=%H', 'HEAD']);
-  const heads = reflog.code === 0 && reflog.stdout.trim() ? new Set(reflog.stdout.split('\n')) : null;
-  const shas = [...saves].filter(sha => !rebuilt.has(sha) && (!heads || heads.has(sha))).slice(-SAVE_COMMITS_MAX);
+  const shas = [...saves].filter(sha => !rebuilt.has(sha)).slice(-SAVE_COMMITS_MAX);
   if (!shas.length) return [];
   const listed = await git(['-C', root, 'rev-list', '--ignore-missing', '--parents', ...shas, '--not', row.target_head, row.old_head]);
   if (listed.code !== 0) return shas.slice(-1);
@@ -164,7 +167,7 @@ async function membersPastStart(engine: BrainEngine, row: SavedSince & Pick<Work
     if (!(await savesOnTarget(git, root, row)).length) return past;
     const saved = members.filter(member => member.saved || past.includes(member.id)).map(member => member.id);
     return saved.length ? saved : members.map(member => member.id);
-  }).catch(() => moved.map(member => member.id));
+  }).catch(() => members.filter(member => member.saved || moved.includes(member)).map(member => member.id));
 }
 /**
  * GST-1457, GST-1472: where the way out moves HEAD so no member's next sync rolls it back. `forward`: the refresh target, or the newest

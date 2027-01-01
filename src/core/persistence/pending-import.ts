@@ -550,7 +550,7 @@ export function pendingImportRefusal(row: { source_id: string; slug: string; ope
     : nonReplayableRemember
       ? { argv: status, consent: [], actor: remote ? 'host_admin' : 'agent', requires_exclusive: false,
         verify: { argv: status }, docs: 'docs/guides/write-refusals.md#pending_import',
-        why: `${PENDING_IMPORT_OWNER.replace('<source>', row.source_id)} This remember is not eligible for automatic replay (no pinned entity or producer-owned); inspect gbrain repair failed-writes --source ${row.source_id} or resubmit with a new request_id after sync imports the file.` }
+        why: `${PENDING_IMPORT_OWNER.replace('<source>', row.source_id)} This remember is not eligible for automatic replay (no pinned entity, kept on a member's own page, or producer-owned); inspect gbrain repair failed-writes --source ${row.source_id} or resubmit with a new request_id after sync imports the file.` }
       : { argv: status, consent: [], actor: remote ? 'host_admin' : 'agent', requires_exclusive: false,
         verify: { argv: status }, docs: 'docs/guides/write-refusals.md#pending_import',
         why: `${PENDING_IMPORT_OWNER.replace('<source>', row.source_id)} Once it has, read the page again and resubmit the intended write with a new request_id.` };
