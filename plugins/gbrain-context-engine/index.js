@@ -30952,7 +30952,13 @@ function validPattern(pattern) {
   }
 }
 async function loadExcludePatterns(engine) {
-  const parsed = parseExcludePatterns(await engine.getConfig(EXCLUDE_PATTERNS_KEY));
+  let raw;
+  try {
+    raw = await engine.getConfig(EXCLUDE_PATTERNS_KEY);
+  } catch (error) {
+    throw new ExcludePatternsUnreadableError("could not be read", error);
+  }
+  const parsed = parseExcludePatterns(raw);
   if ("problem" in parsed)
     throw new ExcludePatternsUnreadableError(parsed.problem);
   return parsed.patterns;
@@ -30984,8 +30990,8 @@ var init_exclude_patterns = __esm(() => {
   init_transcript_discovery();
   ExcludePatternsUnreadableError = class ExcludePatternsUnreadableError extends Error {
     code = EXCLUDE_PATTERNS_UNREADABLE;
-    constructor(problem) {
-      super(`${EXCLUDE_PATTERNS_KEY} ${problem}, so no conversation is read until it is set again. Write it as a list, for example: gbrain config set ${EXCLUDE_PATTERNS_KEY} '["acme-example"]'. To leave nothing out: gbrain config unset ${EXCLUDE_PATTERNS_KEY}`);
+    constructor(problem, cause) {
+      super(cause ? `${EXCLUDE_PATTERNS_KEY} ${problem}, so no conversation is read until it can be: ${cause.message}` : `${EXCLUDE_PATTERNS_KEY} ${problem}, so no conversation is read until it is set again. Write it as a list, for example: gbrain config set ${EXCLUDE_PATTERNS_KEY} '["acme-example"]'. To leave nothing out: gbrain config unset ${EXCLUDE_PATTERNS_KEY}`);
       this.name = "ExcludePatternsUnreadableError";
     }
   };
