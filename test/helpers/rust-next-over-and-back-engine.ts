@@ -450,9 +450,10 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect((await gbrain(home, ['put', 'notes/c'], '# C\n\nSaved.\n')).code).toBe(0);
     Bun.spawnSync([PROGRAM, 'stop', join(home, 'r2')]);
     // A folder that can't be closed is named, and nothing is promised.
-    mkdirSync(join(home, 'r2', 'given-up.json'));
+    chmodSync(join(home, 'r2'), 0o555);
     const open = await back(home, ['--discard', '--json']);
-    expect([open.code, JSON.parse(open.out)], open.err).toEqual([0, expect.objectContaining({ ok: true, still_open: expect.stringContaining('EISDIR') })]);
+    chmodSync(join(home, 'r2'), 0o755);
+    expect([open.code, JSON.parse(open.out)], open.err).toEqual([0, expect.objectContaining({ ok: true, still_open: expect.stringContaining('EACCES') })]);
   }, 300_000);
 
   test('the old brain comes back after gbrain was upgraded, and without the other one only when somebody says so', async () => {

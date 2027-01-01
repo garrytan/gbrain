@@ -52,13 +52,20 @@ async function write(tx: BrainEngine, schema: string, closed: Closed, through?: 
   await tx.executeRaw(`COMMENT ON FUNCTION ${schema}.gbrain_closed() IS ${literal(JSON.stringify(closed))}`);
 }
 
-/** Two commands can be at work on one brain at once. Each goes on only from the state that it read or wrote itself: otherwise one of them would open the brain under the other, and what is saved then would be in no brain that is in use. */
+/** Two commands with a config.json of their own each can be at work on one brain at once. Each goes on only from the state that it read or wrote itself: otherwise one of them would open the brain under the other, and what is saved then would be in no brain that is in use. */
 async function isStill(tx: BrainEngine, was: Closed | null): Promise<boolean> {
   await tx.executeRaw("SELECT pg_advisory_xact_lock(hashtext('gbrain:closed'))");
   const is = await readClosed(tx);
   return is?.state === was?.state && is?.since === was?.since;
 }
 const changed = () => opError('config_error', 'Another gbrain engine move or back changed the state of this brain meanwhile, so this one stopped.', 'Let the other one finish. If there is none, run the command again.');
+
+/** What became of the state `was` meanwhile. Another move since then is somebody else's, and nobody goes on from that. */
+export async function readAgain(engine: BrainEngine, was: Closed | null): Promise<Closed | null> {
+  const is = await readClosed(engine);
+  if (is && is.since !== was?.since) throw changed();
+  return is;
+}
 
 /** Closing and opening wait for whoever is in a table, but not for long: everybody after them would wait too. */
 async function withLocks<T>(engine: BrainEngine, what: (tx: BrainEngine) => Promise<T>): Promise<T> {
@@ -82,7 +89,7 @@ async function withLocks<T>(engine: BrainEngine, what: (tx: BrainEngine) => Prom
 }
 
 /** Goes on from the state `was` to the next one, or refuses. */
-export async function markClosed(engine: BrainEngine, closed: Closed, was: Closed, through?: string): Promise<void> {
+export async function markClosed(engine: BrainEngine, closed: Closed, was: Closed | null, through?: string): Promise<void> {
   const schema = await schemaOf(engine);
   await withLocks(engine, async tx => {
     if (!await isStill(tx, was)) throw changed();

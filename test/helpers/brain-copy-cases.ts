@@ -2,7 +2,7 @@ import { beforeAll, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { runEngineCopy } from '../../src/commands/engine-copy.ts';
 import { countBeside, differencesOf, hashesOf, toSend, type Hashes } from '../../src/core/brain-copy/changes.ts';
-import { closeForMove, letThrough, markClosed, openAgain, openIfStill, readClosed, type Closed } from '../../src/core/brain-copy/closed.ts';
+import { closeForMove, letThrough, markClosed, openAgain, openIfStill, readAgain, readClosed, type Closed } from '../../src/core/brain-copy/closed.ts';
 import { refuseClosedToOwner } from '../../src/core/brain-copy/closed-to-owner.ts';
 import { atOneMoment, countAgain, nothingSent, readBrain, survey, type Sent, type Survey } from '../../src/core/brain-copy/read-postgres.ts';
 import { COPIED, FATES, KEPT_WITH_PAGE, KEPT_WITH_ROW, LEFT_OUT, NOT_NEEDED, REFUSED } from '../../src/core/brain-copy/tables.ts';
@@ -561,6 +561,8 @@ export function brainCopyCases(get: () => BrainEngine): void {
       const second = last = await close();
       await expect(markClosed(engine, moved, first)).rejects.toThrow('Another gbrain engine move');
       expect([await openIfStill(engine, first), await openIfStill(engine, null), await readClosed(engine)]).toEqual([false, false, second]);
+      for (const was of [first, null]) await expect(readAgain(engine, was)).rejects.toThrow('Another gbrain engine move');
+      expect(await readAgain(engine, second)).toEqual(second);
 
       await markClosed(engine, last = { ...second, state: 'moved', of: {} }, second);
       await expect(openAgain(engine, second)).rejects.toThrow('Another gbrain engine move');

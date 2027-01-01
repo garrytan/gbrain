@@ -278,31 +278,37 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
     await over(home);
   }, 600_000);
 
+  /** A move as a process of its own, held once every table is closed and none is in use. Until then it goes on in steps so short that such a moment is found. */
+  async function heldMove(home: string) {
+    const it = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'engine', 'move', '--to', folder(home), '--limited-as-private'], { env: envOf(home), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    const said = Promise.all([new Response(it.stdout).text(), new Response(it.stderr).text()]);
+    await inOld(home, async e => {
+      const until = Date.now() + 120_000, is = async () => (await readClosed(e))?.state;
+      const goesOn = () => expect([it.exitCode, Date.now() < until]).toEqual([null, true]);
+      while (!await is()) { goesOn(); await Bun.sleep(5); }
+      for (;; await Bun.sleep(1)) {
+        goesOn();
+        it.kill('SIGSTOP');
+        const [{ ready }] = await e.executeRaw<Row>(`SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'pages'::regclass AND tgname = 'gbrain_closed')
+          AND NOT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'pages'::regclass AND pid <> pg_backend_pid()) AS ready`) as [Row];
+        if (ready && await is() === 'closing') return;
+        it.kill('SIGCONT');
+      }
+    });
+    return async () => { it.kill('SIGCONT'); const [out, err] = await said; return { code: await it.exited, out, err }; };
+  }
+
   // A PGLite brain is open in one process at a time.
   test.skipIf(!url)('a second start that is refused while the first one has the brain closed leaves no brain that takes saves and is given up', async () => {
     const home = await brain();
-    const first = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'engine', 'move', '--to', folder(home), '--limited-as-private'], { env: envOf(home), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
-    const said = Promise.all([new Response(first.stdout).text(), new Response(first.stderr).text()]);
-    await inOld(home, async e => {
-      const until = Date.now() + 120_000, isClosed = async () => (await readClosed(e))?.state === 'closing';
-      const goesOn = () => expect([first.exitCode, Date.now() < until]).toEqual([null, true]);
-      while (!await isClosed()) { goesOn(); await Bun.sleep(5); }
-      // In steps this short it's held at a moment when every table is closed, none is in use, and the brain isn't marked as moved yet.
-      for (;; await Bun.sleep(1)) {
-        goesOn();
-        first.kill('SIGSTOP');
-        const [{ ready }] = await e.executeRaw<Row>(`SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'pages'::regclass AND tgname = 'gbrain_closed')
-          AND NOT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'pages'::regclass AND pid <> pg_backend_pid()) AS ready`) as [Row];
-        if (ready) break;
-        first.kill('SIGCONT');
-      }
-      expect(await isClosed()).toBe(true);
-    });
-    const second = await move(home);
-    first.kill('SIGCONT');
-    const [out, err] = await said;
+    const goOn = await heldMove(home);
+    for (const args of [['move', '--to', folder(home)], ['back'], ['back', '--discard']]) expect(await gbrain(home, ['engine', ...args])).toMatchObject({ code: 1, err: expect.stringContaining('is running here') });
+    // One with a config.json of its own takes the first one for a move that was stopped.
+    const other = join(root, `h${++homes}`);
+    cpSync(join(home, '.gbrain', 'config.json'), join(other, '.gbrain', 'config.json'));
+    const second = await gbrain(other, ['engine', 'move', '--to', folder(home)]), { code, out, err } = await goOn();
     expect([second.code, second.err]).toEqual([1, expect.stringContaining('--limited-as-private')]);
-    expect([await first.exited, err], out).toEqual([1, expect.stringContaining('Another gbrain engine move')]);
+    expect([code, err], out).toEqual([1, expect.stringContaining('Another gbrain engine move')]);
     expect([await inOld(home, readClosed), configOf(home).moved_from]).toEqual([null, undefined]);
     expect((await gbrain(home, ['put', 'notes/late', '--source', 'desk'], '# Late\n\nSaved afterwards.\n')).code).toBe(0);
     await over(home);
