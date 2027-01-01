@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseGoogleSourceConfig } from '../google/source-config.ts';
-import type { GoogleService, GoogleSourceConfig, GoogleSourceState } from '../google/types.ts';
+import type { GoogleService, GoogleSourceConfig, GoogleSourceState, LaterIds } from '../google/types.ts';
 import { opError } from '../ops/contract.ts';
 
 /** `t:` a thread, `c:` a contact, `e:` an event, each with Google's own id. */
@@ -14,7 +14,7 @@ export interface GoogleSettings {
   /** Codes and passwords in mail aren't saved. */
   redact_credentials?: boolean;
   gmail?: { history: string; since: number; read: number };
-  contacts?: { token: string | null; fields: string; groups?: Record<string, string> };
+  contacts?: { token: string | null; fields: string; groups?: Record<string, string>; /** As `contact_ids` in the other engines. */ ids?: LaterIds };
   /** `since`: how far back it was listed. */
   calendar?: { token: string | null; id: string; since: number; horizon?: number };
   /** Those whose pages have to be compared with a complete list again, because too many would have gone. */
@@ -33,7 +33,7 @@ export const GOOGLE_LIMIT = 'Google takes no more requests for now. The rest is 
 
 /** What a copy of another brain has of how far it had read. */
 export type GoogleSoFar = Partial<Pick<GoogleSourceState, 'gmail_history_id' | 'gmail_backfill_done' | 'gmail_backfill_cutoff_ms' | 'gmail_newest_ms' | 'gmail_pending_thread_ids' | 'calendar_sync_token' | 'calendar_id'
-  | 'calendar_horizon_ms' | 'contacts_sync_token' | 'contacts_person_fields' | 'contact_groups'>> & { gmail_gap_open: boolean; contacts_relisting: boolean; /** As its holds name them. */ failing: string[]; redact: boolean };
+  | 'calendar_horizon_ms' | 'contacts_sync_token' | 'contacts_person_fields' | 'contact_groups' | 'contact_ids'>> & { gmail_gap_open: boolean; contacts_relisting: boolean; /** As its holds name them. */ failing: string[]; redact: boolean };
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 /** By what a page is known that was purged before purges noted its item: its name, or the end of it, which is the hash of the item's id. */
 export function purgedNames(slug: string): string[] {

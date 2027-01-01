@@ -10,6 +10,7 @@
  * explicit `gbrain delete --purge` is not held. No engine-sql imports, so `engine-sql/pages.ts` may import it.
  */
 import type { BrainEngine } from '../engine.ts';
+import { COLLAPSE_KEY } from '../entities/resolve.ts';
 import { OperationError } from '../ops/contract.ts';
 import { maintenanceTransaction } from './attribution.ts';
 import { withTrustKeep } from './context.ts';
@@ -68,12 +69,17 @@ export async function retireDerivedPages(engine: BrainEngine, sourceId: string, 
   }
 }
 
-/** Refuses a remote write that adds or changes a stamp key; carrying the stored value unchanged, or dropping it, passes. */
+/**
+ * Refuses a remote write that adds or changes a stamp key; carrying the stored value unchanged, or dropping it, passes. The
+ * facts of a merged page show on the page it names (mentions/siblings.ts mergedPages), so a remote writer may not
+ * write the merge record either, nor point a page that has one somewhere else.
+ */
 export function assertRetirementStampUnchanged(slug: string, incoming: Record<string, unknown> | undefined, stored: Record<string, unknown> | undefined): void {
-  const changed = RESERVED_RETIREMENT_KEYS.filter(key => incoming && Object.hasOwn(incoming, key)
+  const reserved = [...RESERVED_RETIREMENT_KEYS, COLLAPSE_KEY, ...(stored && Object.hasOwn(stored, COLLAPSE_KEY) ? ['merged_into'] : [])];
+  const changed = reserved.filter(key => incoming && Object.hasOwn(incoming, key)
     && JSON.stringify(incoming[key]) !== JSON.stringify(stored?.[key]));
   if (!changed.length) return;
   throw new OperationError('reserved_frontmatter_key',
-    `A remote write cannot set ${changed.join(', ')} on ${slug}: only a trusted derived writer stamps a retirement, so nothing was written.`,
+    `A remote write cannot set ${changed.join(', ')} on ${slug}: only gbrain itself records a retirement or a merge, so nothing was written.`,
     `Remove ${changed.join(', ')} from the frontmatter (or keep the stored value) and write the page again.`);
 }

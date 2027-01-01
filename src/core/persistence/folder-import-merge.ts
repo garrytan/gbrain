@@ -6,9 +6,7 @@
  * changed stays, timeline entries of both are kept, and a file whose other parts both changed is refused (`file_drift`).
  * Digests only, so a record holds no page text and outlives receipt compaction.
  */
-import { existsSync } from 'node:fs';
 import { sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { BrainEngine } from '../engine.ts';
 import { EMBED_SKIP_KEY } from '../embed-skip.ts';
 import type { ParsedPage } from '../import-file.ts';
@@ -17,7 +15,6 @@ import { comparableFrontmatter, parseMarkdown, type ParsedMarkdown } from '../ma
 import { opError } from '../ops/contract.ts';
 import { extractAndStripManagedFences, MANAGED_FENCES, preserveDbOnlyBodyFences, type ManagedFenceKind } from '../page-state/db-only-fences.ts';
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
-import { realpathOrResolve } from '../path-confine.ts';
 import { compareTrust, isTrustTier } from '../trust/tier.ts';
 import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
 import { digest, sha256 } from './digest.ts';
@@ -189,30 +186,15 @@ export async function readErasedPages(engine: BrainEngine, sourceId: string, inc
   return new Map(rows.filter(row => row.erased).map(row => [row.slug, row.input]));
 }
 
-/**
- * The page's own file when it is another one than `inputPath` and still exists: a second folder with the same path in it.
- * An older gbrain stored the path as it is, not encoded as a URL, so the origin is read both ways.
- */
-export function otherOriginFile(snapshot: PageSnapshot, inputPath: string): string | null {
-  const uri = snapshot.page.source_uri;
-  if (!uri?.startsWith('file://')) return null;
-  const paths = [uri.slice('file://'.length)];
-  try { paths.push(fileURLToPath(uri)); } catch { /* not a URL: the path as it is */ }
-  return paths.includes(realpathOrResolve(inputPath)) ? null : paths.find(path => existsSync(path)) ?? null;
-}
-
-export function folderImportRefusal(slug: string, sourceId: string, inputPath: string, why: { part: string } | { other: string } | { deleted: true } | { erased: true }) {
+export function folderImportRefusal(slug: string, sourceId: string, inputPath: string, why: { part: string } | { deleted: true } | { erased: true }) {
   const [what, next] = 'erased' in why
     ? [`Import left page ${slug} deleted: it was deleted in the brain, and ${inputPath} would write it again. To have the page, bring its copy back (gbrain pages kept ${slug} --source ${sourceId} lists it) and import the folder again, or save the file as the page with gbrain put ${slug} --source-id ${sourceId} < ${inputPath}. To leave it deleted, take the file out of the folder.`,
       `Ask the user whether the page should come back. gbrain pages kept ${slug} --source ${sourceId} lists the copy the nightly cleanup kept, and gbrain pages kept restore <id> brings it back; gbrain put ${slug} --source-id ${sourceId} saves the file's text instead. If it should stay deleted, take the file out of the folder.`]
     : 'deleted' in why
     ? [`Import left page ${slug} deleted: it was deleted in the brain, and ${inputPath} would write it again. To have the page, bring it back with gbrain restore ${slug} --force and import the folder again. To leave it deleted, take the file out of the folder.`,
       `Ask the user whether the page should come back. gbrain restore ${slug} --source-id ${sourceId} --force brings it back as it was; then import the folder again, with --fresh if the file's text should win. If it should stay deleted, take the file out of the folder.`]
-    : 'other' in why
-      ? [`Import kept page ${slug}: it came from ${why.other} and was changed in the brain since, and ${inputPath} is another file with the same path. Rename one of the two files, or import this folder into a source of its own (--source).`,
-        `The two files are different notes that want the same page. Ask the user to rename one of them, or import this folder into a source of its own (gbrain import <folder> --source <id>). Do not copy the page's text into ${inputPath}: that would replace the user's other note.`]
-      : [`Import kept page ${slug}: its ${why.part} was changed in the brain, and ${inputPath} has a different one. Copy the page's version into the file, or import the folder with --fresh to take the file's.`,
-        `Ask the user which version wins. To keep the page, copy what it says into the file (gbrain get ${slug} --source-id ${sourceId}) and import the folder again. To let the files win, import the folder again with --fresh. For every refused file it takes each part both sides changed from the file, a facts, takes or links table as a whole, so rows only the brain has in that table go too. Parts only the brain changed stay, and gbrain history ${slug} lists the replaced version.`];
+      : [`Import kept page ${slug}: its ${why.part} was changed in the brain, and ${inputPath} has a different one. Copy the page's version into the file, or import the folder with --fresh to take the file's. If they are two different notes, rename one of them.`,
+        `Ask the user which version wins, or whether these are two different notes: then rename the file, and copy nothing. To keep the page, copy what it says into the file (gbrain get ${slug} --source-id ${sourceId}) and import the folder again. To let the files win, import the folder again with --fresh. For every refused file it takes each part both sides changed from the file, a facts, takes or links table as a whole, so rows only the brain has in that table go too. Parts only the brain changed stay, and gbrain history ${slug} lists the replaced version.`];
   return opError('file_drift', what, `Nothing was imported for this file; the other files of the folder were. ${next}`,
     { reason: 'folder_import', why: 'Importing the file would replace something that exists only in the brain, and nothing says which of the two is right.' });
 }

@@ -14,6 +14,13 @@ const sha256Hex = (text: string) => createHash('sha256').update(text).digest('he
 const CHAT_PAGE = /^(.+-([0-9a-f]{12})[0-9a-f]{4}-p)[1-9]\d*$/;
 const markOf = (item: Record<string, unknown>) => `${MARK}${sha256Hex(JSON.stringify(item))}`;
 
+/** Whether a page of this item was deleted or purged here. */
+export async function wasHere(engine: BrainEngine, sourceId: string, item: Record<string, unknown>): Promise<boolean> {
+  const [row] = await engine.executeRaw<{ was: boolean }>(`SELECT EXISTS (SELECT 1 FROM page_purges WHERE source_id=$1 AND content_hash=$2)
+    OR EXISTS (SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL AND frontmatter @> $3::text::jsonb) AS was`, [sourceId, markOf(item), JSON.stringify(item)]);
+  return row!.was;
+}
+
 type LivePage = Parameters<typeof isPageOfItem>[0] & { made_at: number };
 const pageSql = `SELECT slug, type, title, frontmatter, EXTRACT(EPOCH FROM created_at)::float8 AS made_at, ${keptPageSql('pages')} AS kept,
   ${onceConnectorTextSql('pages')} AS text FROM pages`;

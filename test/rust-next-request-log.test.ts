@@ -13,8 +13,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RequestLog } from '../src/cli/rust-next/request-log.ts';
 import { runEngineMove } from '../src/commands/engine-move.ts';
+import { markClosed } from '../src/core/brain-copy/closed.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { searchSettings } from '../src/core/rust-next/search-settings.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const ALICE = '203.0.113.7';
@@ -204,6 +206,30 @@ describe('which key it was', () => {
     } finally { writeFileSync(config, was); }
   }, 60_000);
 
+  test('while config.json can\'t be read nobody gets in, and the log calls no key revoked', async () => {
+    const was = readFileSync(config, 'utf8');
+    const server = await serve({ GBRAIN_ADMIN_BOOTSTRAP_TOKEN: OWNER });
+    try {
+      expect((await server.call('token-alice', 'query')).status).toBe(200);
+      writeFileSync(config, `${was},`);
+      expect((await server.call('token-alice', 'query')).status).toBe(401);
+    } finally { writeFileSync(config, was); }
+    expect((await server.call('token-alice', 'query')).status).toBe(200);
+    expect((await (await signIn(server))('/admin/api/requests')).rows.map((row: any) => row.operation)).toEqual(['query', 'query']);
+  }, 60_000);
+
+  test('a wrong retention stops no question and deletes no call, and a wrong search setting is still an error', async () => {
+    const config = (days: unknown, more: object = {}) => ({ engine: 'rust-next', cycle: { purge: { mcp_request_log_retention_days: days } }, ...more }) as never;
+    for (const days of [7, 'forever', '']) {
+      const log = new RequestLog(`${file}-${days}`, () => config(days));
+      log.add({ key: 'alice-laptop', token: '1', operation: 'query', ms: 1 }, { address: ALICE, kind: 'public', app: null }, new Date(Date.now() - 300 * 86_400_000));
+      await log.prune();
+      expect([days, (await log.page({}, 50, 0)).total]).toEqual([days, 1]);
+      expect(searchSettings(config(days)).knobs).toEqual(searchSettings(config(90)).knobs);
+    }
+    expect(() => searchSettings(config(90, { search: { mode: 'no-such-mode' } }))).toThrow('search.mode');
+  });
+
   test('calls in the same millisecond keep their order', async () => {
     const log = new RequestLog(file), at = new Date();
     for (const n of [1, 2, 3]) log.add({ key: 'again', token: `${n}`, operation: 'query', ms: 1 }, { address: `203.0.113.${n}`, kind: 'public', app: null }, at);
@@ -234,6 +260,7 @@ describe('gbrain engine back', () => {
         await engine.setConfig(DAYS, there);
         await engine.setConfig('search.mode', 'balanced');
         writeFileSync(join(folder, 'config.json'), JSON.stringify({ engine: 'rust-next', database_path: join(root, 'gone'), moved_from: { engine: 'pglite', database_path: join(root, 'old') }, ...(here && { cycle: { purge: { mcp_request_log_retention_days: here } } }) }));
+        await markClosed(engine, { state: 'moved', to: join(root, 'gone'), since: new Date().toISOString() });
         const said: string[] = [];
         expect(await withEnv({ GBRAIN_HOME: root }, () => runEngineMove('back', ['--discard'], { open, out: l => said.push(l), err: l => said.push(l) })), said.join('\n')).toBe(0);
         expect([await engine.getConfig(DAYS), await engine.getConfig('search.mode') ?? null]).toEqual([after, null]);
