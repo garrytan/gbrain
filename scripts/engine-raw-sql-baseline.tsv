@@ -503,7 +503,7 @@ src/core/facts/conversation-entity-hints.ts	execute_raw	1
 src/core/facts/conversation-memo.ts	execute_raw	4
 src/core/facts/conversation-page-progress.ts	execute_raw	1	gbrain#11579: how many sections of an unfinished conversation page are saved, one read shared by doctor and the extraction summary (SQL in engine-sql/doctor-derived.ts)
 src/core/facts/conversation-publication.ts	execute_raw	17	#10443: publication narrows the expired copies of a claim it narrows to private, so kept history never shows the claim wider than its replacement (one UPDATE); #11568: the per-page publication counter is read for the generation key and bumped inside each committed publication (one SELECT, one upsert; the conversation facts area converts as a whole)
-src/core/facts/conversation-relink-carry.ts	execute_raw	3
+src/core/facts/conversation-relink-carry.ts	execute_raw	3	#14227 the promoted facts of one conversation and the undone promotes, read in the publication's transaction
 src/core/facts/conversation-relink.ts	execute_raw	6	GBRA-574 F #9674 (opened before this ratchet): +1 the relink --unbacked read of name-tag rows
 src/core/facts/cross-entity-duplicate.ts	execute_raw	3	GST-6237 (#11411): non-blocking cross-entity duplicate lookup for remember (exact fingerprint, stored embedding read, cosine candidates); converts behind typed facts engine methods with single-prepare.ts
 src/core/facts/dead-absorb-retry.ts	execute_raw	2
