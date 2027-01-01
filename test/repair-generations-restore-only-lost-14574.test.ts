@@ -231,6 +231,19 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
     expect([await facts(b, ALICE), await facts(b, BOB)]).toEqual([['Has 14 engineers', OFFICE], [ENGINEERS, YARD]]);
   });
 
+  brain('lost facts still come back by default when only facts remembered afterwards were edited', async b => {
+    await call(b, 'put_page', { slug: ALICE, content: page(row(1, ENGINEERS, ''), row(2, YARD, '')) });
+    await lostToCodeBlock(b, ALICE);
+    await remember(b, ALICE, 'Prefers email');
+    await remember(b, ALICE, 'Based in Austin');
+    await edit(b, ALICE, text => without('Prefers email')(text).replace(/\| 2 \| Based in Austin/, '| 1 | Based in Austin'));
+    expect(await facts(b, ALICE)).toEqual(['Based in Austin']);
+    await edit(b, ALICE, text => text.replace(/(Based in Austin \|[^\n]*\| )world/, '$1private'));
+    const preview = await repair(b, { since: SINCE }, undefined, false);
+    await repair(b, { since: SINCE }, preview.preview_hash, false);
+    expect(await facts(b, ALICE)).toEqual(['Based in Austin', ENGINEERS, YARD]);
+  });
+
   brain('a quoted example that a stray code fence made live is not brought back by default', async b => {
     const example = (close: string) => `# Example\n\nThe table looks like this:\n\n\`\`\`\n${page(row(1, LISBON, '')).replace('# Example\n\n', '')}\`\`\`\n${close}`;
     await call(b, 'put_page', { slug: ALICE, content: example('') });
