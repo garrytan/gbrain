@@ -8,6 +8,7 @@
  * may name these tables.
  */
 import { ownerOnlyTakeSql, ownerOnlyTimelineSql } from '../access/owner-only.ts';
+import { ITEM_IDS, pagesNamingItem } from '../connectors/owner-labels.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { DerivationRef } from '../facts/derivation-inputs.ts';
 import { readFromAnyPageSql, readFromPageAloneSql } from '../facts/gone-page-facts.ts';
@@ -343,6 +344,19 @@ async function putPageVersions(tx: Sql, keptId: number, pageId: number, labels: 
 }
 
 /**
+ * A page that comes back under another name, or beside the one that a sync has made for its item meanwhile, is its owner's
+ * from then on: with the mark of a gap in its history no sync takes it for the item's page, and deletes it as the old one.
+ */
+async function keepFromSyncs(tx: BrainEngine, page: { id: number; source_id: string; slug: string; frontmatter: Record<string, unknown> }, sameName: boolean): Promise<void> {
+  for (const key of ITEM_IDS) {
+    const item = page.frontmatter[key];
+    if (typeof item !== 'string' || sameName && !(await pagesNamingItem(tx, page.source_id, key, item)).some(other => other.live && other.own && other.slug !== page.slug)) continue;
+    await tx.executeRaw('UPDATE pages SET version_history_gap_at = now() WHERE id = $1', [page.id]);
+    return;
+  }
+}
+
+/**
  * Puts the page of a copy back at `slug` as a deleted page, in one transaction: its text, older versions, labels, tags, takes, timeline,
  * raw data, attachments, guest mark and what it was made from. restore_page then opens it as it opens any deleted page.
  * Where something besides its own labels had closed it, it comes back closed to everyone but the owner.
@@ -380,6 +394,7 @@ export async function putKeptPageBack(tx: BrainEngine, keptId: number, slug: str
   if (kept.closed) await raisePageLabelGuard(tx, kept.source_id, slug);
   const back = await tx.readPageSnapshot(slug, { sourceId: kept.source_id, includeDeleted: true });
   if (!back) throw new Error(`The copy ${keptId} did not come back, so nothing was changed.`);
+  await keepFromSyncs(tx, { id: pageId, source_id: kept.source_id, slug, frontmatter: back.page.frontmatter }, slug === kept.slug);
   await tx.executeRaw('UPDATE pages SET content_hash = $2 WHERE id = $1', [pageId, back.page.body_storage === 'segmented' ? await rehashSegments(tx, pageId, back.page, back.tags) : contentHash({ ...back.page, tags: back.tags })]);
   await tx.executeRaw('UPDATE kept_pages SET restored_at = now(), page_id = $2 WHERE id = $1', [keptId, pageId]);
   await tx.executeRaw(`DELETE FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'now_at' AND (data->>'page')::bigint = $2::bigint`, [keptId, pageId]);

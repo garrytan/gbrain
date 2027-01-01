@@ -141,13 +141,14 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
     const asBefore = () => engine.executeRaw("DELETE FROM page_purges WHERE source_id=$1 AND starts_with(content_hash, 'item:')", [id]);
     const files = () => readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter(path => path.endsWith('.md') && !path.startsWith('.git')).map(path => readFileSync(join(dir, path), 'utf8')).join('\n');
     /** Four days after a page was deleted the nightly cleanup takes it, and its owner brings it back from the kept copy. */
-    const keptAndBack = (slug: string) => quietly(async () => {
+    const keptAndBack = (slug: string, { to, meanwhile }: { to?: string; meanwhile?: () => Promise<unknown> } = {}) => quietly(async () => {
       await age(engine, slug, 100, id);
       await runCycle(engine, { brainDir: dir, phases: ['purge'], sourceId: id });
       expect(await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2', [id, slug])).toEqual([]);
       const [copy] = await engine.executeRaw<{ id: number }>('SELECT id FROM kept_pages WHERE source_id=$1 AND slug=$2', [id, slug]);
+      await meanwhile?.();
       const log = spyOn(console, 'log').mockImplementation(() => {});
-      try { await runPages(engine, ['kept', 'restore', String(copy!.id), '--json']); } finally { log.mockRestore(); }
+      try { await runPages(engine, ['kept', 'restore', String(copy!.id), ...(to ? ['--to', to] : []), '--json']); } finally { log.mockRestore(); }
       if (managed) await settleConnectorWrites(engine, id);
     });
     return { id, dir, lines, sync, live, purge, unpurge, letIn, mutate, asBefore, files, edit, keptAndBack };
@@ -333,6 +334,24 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
         expect(after.filter(page => page.slug === own.slug)).toEqual(mine);
         expect(after.filter(page => page.slug !== own.slug).map(page => [page.slug, page.text.includes(text), page.text.includes('Added later.')])).toEqual([[first.slug, true, true]]);
       }
+    }, 240_000);
+
+    test('its page that comes back from its kept copy under another name is its owner\'s, and the changes go to the one it has now', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      await s.edit(first!.slug, text => `${text.trim()}\n\nAdded later.\n`);
+      await s.mutate('delete_page', { slug: first!.slug, expected_revision: (await engine.readPageSnapshot(first!.slug, { sourceId: s.id }))!.revision });
+      const to = `${first!.slug.split('/')[0]}/my-notes`;
+      await s.keptAndBack(first!.slug, { to, meanwhile: () => s.sync(() => item.say('zebracorn two')) });
+      const mine = (await s.live()).filter(page => page.slug === to);
+      expect(mine.map(page => page.text.includes('Added later.'))).toEqual([true]);
+      for (const [text, flags] of [['zebracorn three', {}], ['zebracorn three', { full: true }], ['zebracorn four', {}]] as const) {
+        const after = await s.sync(() => item.say(text), undefined, flags);
+        expect(after.filter(page => page.slug === to)).toEqual(mine);
+        expect(after.filter(page => page.slug !== to).map(page => page.text.includes(text))).toEqual([true]);
+      }
+      if (item.gone) expect(await s.sync(item.gone)).toEqual(mine);
     }, 240_000);
 
     test("somebody's own page of the same kind that was there first stays as it is, and its words go on no page of the sync's", async () => {
@@ -537,6 +556,22 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       for (let i = 0; i < 2; i++) expect(await s.sync(() => item.gone!('Bob Example'))).toEqual(mine);
     }, 240_000);
 
+    test('the page of a contact that comes back at its old name, beside the one the contact has under a new name, stays', async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      await s.edit(first!.slug, text => `${text.trim()}\n\nAdded later.\n`);
+      await s.mutate('delete_page', { slug: first!.slug, expected_revision: (await engine.readPageSnapshot(first!.slug, { sourceId: s.id }))!.revision });
+      await s.keptAndBack(first!.slug, { meanwhile: () => s.sync(() => { item.move(); item.say('zebracorn two'); }) });
+      const mine = (await s.live()).filter(page => page.slug === first!.slug);
+      expect(mine.map(page => page.text.includes('Added later.'))).toEqual([true]);
+      for (const flags of [{}, { full: true }]) {
+        const after = await s.sync(() => item.say('zebracorn three'), undefined, flags);
+        expect(after.filter(page => page.slug === first!.slug)).toEqual(mine);
+        expect(after.filter(page => page.slug !== first!.slug).map(page => page.text.includes('zebracorn three'))).toEqual([true]);
+      }
+    }, 240_000);
+
     test('a page whose first versions are gone may be anybody\'s, so the contact gets another one', async () => {
       const item = items.contacts!();
       const s = await start(item, managed);
@@ -562,7 +597,7 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       expect(await s.sync(item.gone!)).toEqual(mine);
     }, 240_000);
 
-    for (const [how, change] of [['from before gbrain noted who writes one', 'write_origin=NULL, content_author=NULL, content_author_hash=NULL'], ['imported again from its file', `write_origin='{"channel":"import"}'`]] as const) for (const edited of [false, true]) test(`the contact's own page ${how}${edited ? ', which its owner has written on,' : ''} goes on getting changes in its place, and goes with the contact`, async () => {
+    for (const [how, change] of [['from before gbrain noted who writes one', 'write_origin=NULL, content_author=NULL, content_author_hash=NULL'], ['imported again from its file', `write_origin='{"channel":"import"}'`], ['brought in with gbrain import on a brain with managed writes', `write_origin='{"channel":"managed_file_import"}'`]] as const) for (const edited of [false, true]) test(`the contact's own page ${how}${edited ? ', which its owner has written on,' : ''} goes on getting changes in its place, and goes with the contact`, async () => {
       const item = items.contacts!();
       const s = await start(item, managed);
       const [first] = await s.sync(() => item.say('zebracorn one'));

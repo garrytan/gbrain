@@ -158,18 +158,18 @@ const RENDERED_LINE: Partial<Record<ItemId, RegExp>> = {
 /** Whether `markdown`, the file of a page without a row, is as a connector writes the page of a contact. */
 export const isContactRender = (markdown: string, key: 'google_contact_id' | 'apple_contact_id') => RENDERED_LINE[key]!.test(markdown);
 /** Origins that don't say who wrote the text: an import, and what was put on older pages later. */
-const UNRECORDED = ['import', 'managed_sync_import', 'trust_backfill', 'trust_claim', 'trust_relower'];
+const UNRECORDED = ['import', 'managed_file_import', 'managed_sync_import', 'trust_backfill', 'trust_claim', 'trust_relower'];
 
 /**
  * SQL: who put the item's id in the header of page `alias`, by the oldest record of the page that has it: 'own', a connector
  * did; 'text', nobody recorded it, and the text is as the connector writes it; null, somebody else did. What the page says
  * now, its name and its later versions don't tell: anybody can put an id on a page, and a sync may have written over it since.
- * Nor does the oldest record left of a page whose history has gaps.
+ * Nor does the oldest record left of a page whose history has gaps. Where a long text isn't at hand, a recorded connector is enough.
  */
 const madeForSql = (alias: string, key: ItemId) => {
   const line = RENDERED_LINE[key];
   const record = (from: string) => `SELECT ${connectorOriginSql(from)} AS by_connector, COALESCE(${from}.write_origin->>'channel', 'import') IN (${UNRECORDED.map(name => `'${name}'`).join(', ')}) AS unrecorded,
-      ${line ? `COALESCE(${boundedBodyPrefixSql(from)} ~ '${line.source}', false)` : 'NULL::boolean'} AS as_written`;
+      ${line ? `${boundedBodyPrefixSql(from)} ~ '${line.source}'` : 'NULL::boolean'} AS as_written`;
   return `(SELECT CASE WHEN ${alias}.version_history_gap_at IS NOT NULL THEN NULL WHEN first.by_connector AND first.as_written IS NOT FALSE THEN 'own'
     WHEN first.unrecorded AND first.as_written THEN CASE WHEN ${onceConnectorOriginSql(alias)} THEN 'own' ELSE 'text' END END
     FROM (SELECT min(w.id) AS id FROM page_versions w WHERE w.page_id = ${alias}.id AND w.frontmatter->>'${key}' = ${alias}.frontmatter->>'${key}') oldest,

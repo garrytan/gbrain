@@ -248,6 +248,40 @@ describe.skipIf(!PROGRAM)('Google on the rust-next engine', () => {
     expect(await page('people/my-eve', 'names')).not.toContain('eve@example.com');
   }, 60_000);
 
+  test('a page that an earlier version took for the contact\'s is given up, and one of its own is known again without its line', async () => {
+    const at = (file: string) => join(dir, 'google', `taken.${file}`), lines = () => readFileSync(at('items'), 'utf8').split('\n').filter(Boolean);
+    const say = (name: string, mail: string) => { const c = contact(name === 'Dan' ? 'q1' : 'q2', `${name} Example`, mail); people.all = [...people.all.filter(p => p.resourceName !== c.resourceName), c]; people.changed = [c]; };
+    people.all = [contact('q2', 'Dora Example', 'dora@example.com')];
+    await add('taken', 'contacts');
+    await ok(['put', 'people/dan-example', '--source', 'taken'], '---\ntype: person\ntitle: Dan Example\ngoogle_contact_id: people/q1\n---\n\nMy own words.\n');
+    await sync('taken');
+    await over('people/dora-example', 'taken', `${(await page('people/dora-example', 'taken')).trim()}\n\nLikes kettles.\n`);
+    // As an earlier version left it: Google's text below yours, and the line that says it's the contact's.
+    await over('people/dan-example', 'taken', `${(await page('people/dan-example', 'taken')).trim()}\n\nContact: dan@example.com. [Source: Google Contacts]\n`);
+    const mine = await page('people/dan-example', 'taken'), { revision } = JSON.parse(await ok(['get', 'people/dan-example', '--source', 'taken', '--json']));
+    writeFileSync(at('items'), `${JSON.stringify({ k: 'c:people/q1', slug: 'people/dan-example', revision })}\n`, { flag: 'a' });
+    const { made_pages, ...earlier } = JSON.parse(readFileSync(at('json'), 'utf8'));
+    expect(made_pages).toBe(true);
+    writeFileSync(at('json'), JSON.stringify(earlier));
+    say('Dan', 'dan@new.example');
+    expect((await sync('taken')).notes.join(' ')).toContain('people/dan-example');
+    const own = slugs('taken')['c:people/q1']!;
+    expect([await page('people/dan-example', 'taken'), own.startsWith('people/dan-example-'), (await page(own, 'taken')).includes('dan@new.example')]).toEqual([mine, true, true]);
+    // A restored backup brings an older list, or none: her page is hers by its first text.
+    for (const [n, lose] of [() => writeFileSync(at('items'), `${lines().filter(l => !l.includes('people/q2"')).join('\n')}\n`), () => rmSync(at('items'))].entries()) {
+      lose();
+      say('Dora', `dora@${n}.example`);
+      await sync('taken');
+      const text = await page('people/dora-example', 'taken');
+      expect([text.includes(`dora@${n}.example`), text.includes('Likes kettles.')]).toEqual([true, true]);
+      expect((await ok(['list', '--source', 'taken', '--limit', '50'])).split('\n').map(l => l.split('\t')[0]!).filter(Boolean).sort()).toEqual(['people/dan-example', own, 'people/dora-example']);
+    }
+    people.all = [];
+    people.changed = ['q1', 'q2'].map(id => ({ resourceName: `people/${id}`, metadata: { deleted: true } }));
+    expect((await sync('taken')).deleted).toBe(2);
+    expect([await page('people/dan-example', 'taken'), await there(own, 'taken'), await there('people/dora-example', 'taken')]).toEqual([mine, false, false]);
+  }, 120_000);
+
   test('a list that lacks more than 200 contacts deletes none of them', async () => {
     people.all = Array.from({ length: 201 }, (_, i) => contact(`m${i}`, `Person Number ${i}`, `p${i}@example.com`));
     await add('many', 'contacts');
