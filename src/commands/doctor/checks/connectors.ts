@@ -25,10 +25,12 @@ import { doctorVerify } from '../check-fix.ts';
 import { fullSyncArgv, readFailedLedger, toolResultsNote } from '../../../core/connectors/failed-ledger.ts';
 import { getConnectorProvider } from '../../../core/connectors/registry.ts';
 import { connectorProviderNames } from '../../../core/connectors/registry.ts';
-import { loadCredential } from '../../../core/connectors/credentials.ts';
+import { listConnectorAccounts } from '../../../core/connectors/credentials.ts';
 import {
   authErrorAtKey,
   autoSyncKey,
+  connectorRef,
+  connectorRefArgs,
   doctorStaleHoursKey,
   DEFAULT_DOCTOR_STALE_HOURS,
   isTruthy,
@@ -52,24 +54,25 @@ export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check>
   const now = Date.now();
   const sourceId = (await engine.getConfig(sourceIdKey())) || 'default';
 
-  for (const provider of connectorProviderNames()) {
-    const cred = loadCredential(provider);
-    if (!cred) continue;
+  for (const { provider, ref, args, savedAt } of connectorProviderNames().flatMap(provider => listConnectorAccounts(provider).map(saved => {
+    const ref = connectorRef(provider, saved.account);
+    return { ...saved, provider, ref, args: connectorRefArgs(ref).join(' ') };
+  }))) {
     anyCredential = true;
 
-    const failed = Object.values(await readFailedLedger(engine, provider, sourceId));
+    const failed = Object.values(await readFailedLedger(engine, ref, sourceId));
     if (failed.length > 0) {
       const toolResults = toolResultsNote(failed);
       const needsFull = getConnectorProvider(provider)?.routesByOrg ? failed.filter((e) => !e.orgId).length : 0;
       problems.push(
-        `${provider}: ${failed.length} unresolved conversation(s) — archive incomplete; sync retries them automatically ` +
-          `(\`gbrain connectors status ${provider} --json\` lists them)` +
+        `${ref}: ${failed.length} unresolved conversation(s) — archive incomplete; sync retries them automatically ` +
+          `(\`gbrain connectors status ${args} --json\` lists them)` +
           (toolResults ? `; ${toolResults}` : '') +
-          (needsFull ? `; ${needsFull} need one full re-sync: ask the user, then run \`${fullSyncArgv(provider, sourceId).join(' ')}\`` : ''),
+          (needsFull ? `; ${needsFull} need one full re-sync: ask the user, then run \`${fullSyncArgv(ref, sourceId).join(' ')}\`` : ''),
       );
       if (needsFull && !fix) {
         fix = {
-          argv: fullSyncArgv(provider, sourceId),
+          argv: fullSyncArgv(ref, sourceId),
           consent: ['credentials'],
           actor: 'agent',
           why: `${needsFull} ${provider} conversation(s) failed before gbrain recorded which organization they belong to, so only a full re-sync can fetch them.`,
@@ -83,26 +86,26 @@ export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check>
       }
     }
 
-    const authErrorAt = await engine.getConfig(authErrorAtKey(provider));
-    if (authErrorAt && cred.savedAt && authErrorAt > cred.savedAt) {
-      problems.push(`${provider}: re-auth needed — run \`gbrain connectors auth ${provider}\``);
+    const authErrorAt = await engine.getConfig(authErrorAtKey(ref));
+    if (authErrorAt && savedAt && authErrorAt > savedAt) {
+      problems.push(`${ref}: re-auth needed — run \`gbrain connectors auth ${args}\``);
       continue; // a dead credential subsumes staleness
     }
 
-    const listError = await engine.getConfig(listErrorKey(provider, sourceId));
+    const listError = await engine.getConfig(listErrorKey(ref, sourceId));
     if (listError) {
       problems.push(
-        `${provider}: the last sync could not read the whole conversation list (${listError}), so conversations past that point are not archived; ` +
-          `re-run \`gbrain connectors sync ${provider}\`, or use the official export if it persists`,
+        `${ref}: the last sync could not read the whole conversation list (${listError}), so conversations past that point are not archived; ` +
+          `re-run \`gbrain connectors sync ${args}\`, or use the official export if it persists`,
       );
     }
 
     if (isTruthy(await engine.getConfig(autoSyncKey(provider)))) {
-      const lastSyncAt = await readConnectorState(engine, provider, sourceId, 'last_sync_at');
+      const lastSyncAt = await readConnectorState(engine, ref, sourceId, 'last_sync_at');
       const lastMs = lastSyncAt ? Date.parse(lastSyncAt) : NaN;
       if (!Number.isFinite(lastMs) || now - lastMs >= staleHours * 3_600_000) {
         problems.push(
-          `${provider}: sync stalled — auto_sync is on but the last sync was ${lastSyncAt ? `at ${lastSyncAt}` : 'never'} (>${staleHours}h); check the worker/scheduler`,
+          `${ref}: sync stalled — auto_sync is on but the last sync was ${lastSyncAt ? `at ${lastSyncAt}` : 'never'} (>${staleHours}h); check the worker/scheduler`,
         );
       }
     }

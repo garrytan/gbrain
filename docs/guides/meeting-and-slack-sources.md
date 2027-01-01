@@ -37,6 +37,11 @@ Two environment variables override the saved key, in this order:
   is read for that source; an unset variable fails instead of falling back);
 - `GBRAIN_CONNECTOR_FIREFLIES_TOKEN`.
 
+For a second Fireflies account, save its key under a name and give the source
+the same name: `gbrain connectors auth fireflies --account team --token -`, then
+`gbrain sources add team-meetings --kind meetings --account team`. Such a source
+reads only that key.
+
 ### 2. Register the source
 
 ```bash
@@ -46,6 +51,7 @@ gbrain sources add meetings --kind meetings --provider fireflies
 | Flag | Default | What it does |
 |---|---|---|
 | `--provider` | `fireflies` | The meeting-notes provider. |
+| `--account` | none | The name of the saved key to read with, when you have several. Not together with `--token-env`. |
 | `--history-days` | 30 | How far back the first sync reaches. |
 | `--lookback-days` | 3 | Recent meetings re-read on every sync, so late summaries, edits and deletions converge. |
 | `--transcript none\|full` | `none` | `full` also imports the sentence transcript. |

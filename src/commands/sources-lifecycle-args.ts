@@ -27,6 +27,7 @@ import {
   isPublishedWorkSubtype,
 } from '../core/published-works/types.ts';
 import { assertUnambiguousFeedFlags } from '../core/published-works/source-add.ts';
+import { accountFlagValue } from './connectors/account-flag.ts';
 
 export const SOURCE_LIFECYCLE_COMMANDS = ['add', 'remove', 'archive', 'restore', 'purge', 'set-path', 'reclone'] as const;
 export function isSourceLifecycleCommand(value: string): boolean {
@@ -125,8 +126,9 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
     `Give exactly one of --path (a local directory), --url (an https Git remote) or --kind (${CONNECTOR_SOURCE_KINDS.join(', ')}).`);
   // The kinds each kind-specific option applies to.
   const optionKinds: Record<string, readonly string[]> = {
-    ...Object.fromEntries(['account', 'access', 'token-command', 'gbrainio-command', 'private-senders-file', 'services', 'future-days', 'loops-exclude-labels', 'calendar-id',
+    ...Object.fromEntries(['access', 'token-command', 'gbrainio-command', 'private-senders-file', 'services', 'future-days', 'loops-exclude-labels', 'calendar-id',
       'ingest-tiers', 'no-ingest-tiers'].map(key => [key, ['google']])),
+    account: ['google', 'meetings', 'imessage'],
     'contacts-dir': ['google', 'apple-contacts'],
     ...Object.fromEntries(['helper-host', 'helper-port', 'proxy', 'token-file'].map(key => [key, ['apple-contacts']])),
     ...Object.fromEntries(['scope', 'repos', 'app-id', 'app-pem', 'app-install'].map(key => [key, ['github']])),
@@ -211,6 +213,12 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
       ...(values.has('private-senders-file') ? { privateSendersFile: absolute(values.get('private-senders-file')!.trim()) } : {}),
       ...(flags.has('ingest-tiers') || flags.has('no-ingest-tiers') ? { ingestTiers: flags.has('ingest-tiers') } : {}) };
   }
+  /** Which of several saved sign-ins a source reads with. */
+  const savedSignIn = (): { account?: string } => {
+    if (!values.has('account')) return {};
+    if (values.has('token-env')) throw invalid('--account and --token-env conflict.', 'Pass --account to use a saved sign-in, or --token-env to read the key from an environment variable, not both.');
+    return { account: accountFlagValue(values.get('account')) };
+  };
   /** The record mode, directory, visibility and schedule flags the API-backed kinds share. */
   const recordFlags = (pages: string, alwaysPrivate: string) => {
     const record = values.get('record') ?? 'auto';
@@ -233,7 +241,7 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
     const transcript = values.get('transcript') ?? 'none';
     if (transcript !== 'none' && transcript !== 'full') throw invalid('--transcript must be none or full.',
       'Pass --transcript none (summary, action items and attendees; the default) or --transcript full (also the sentence transcript).');
-    opts.meetings = { provider, transcript, ...recordFlags('meeting page', 'meetings the key owner did not attend') };
+    opts.meetings = { provider, transcript, ...savedSignIn(), ...recordFlags('meeting page', 'meetings the key owner did not attend') };
   }
   if (kind === 'slack') {
     const channels = normalizeSlackChannels(values.get('channels'));
@@ -252,7 +260,7 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
     const timezone = values.get('timezone') ?? 'UTC';
     if (!isValidTimeZone(timezone)) throw invalid('--timezone must be an IANA time zone.', 'Pass --timezone as an IANA zone name such as UTC or America/Los_Angeles; a day page starts at midnight there.');
     const interval = number('sync-interval-min');
-    opts.imessage = { historyDays: number('history-days'), lookbackDays: number('lookback-days'), ...(values.has('timezone') ? { timezone } : {}),
+    opts.imessage = { ...savedSignIn(), historyDays: number('history-days'), lookbackDays: number('lookback-days'), ...(values.has('timezone') ? { timezone } : {}),
       ...(interval !== undefined ? { syncIntervalMin: interval } : {}), ...(values.has('token-env') ? { tokenEnv: values.get('token-env') } : {}) };
   }
   if (kind === 'apple-contacts') {

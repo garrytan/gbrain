@@ -92,9 +92,10 @@ export interface IMessageSyncDeps {
 
 interface Summary extends PublishSummary { status: 'synced' | 'partial'; failedFiles: number }
 
-export function imessageAuthRequired(sourceId: string, cfg: Pick<IMessageSourceConfig, 'tokenEnv'>): OperationError {
+export function imessageAuthRequired(sourceId: string, cfg: Pick<IMessageSourceConfig, 'tokenEnv' | 'account'>): OperationError {
   return new OperationError('apple_helper_unauthorized', `iMessage source ${sourceId} has no GBrain Helper token. Nothing was imported.`,
     cfg.tokenEnv ? `Set ${cfg.tokenEnv} to the helper's token in the environment that runs the sync, then run: gbrain sync --source ${sourceId}`
+      : cfg.account ? `Save the helper's token for gbrain as the iMessage sign-in ${cfg.account} (the source's --account), then run: gbrain sync --source ${sourceId}`
       : `Save the helper's token for gbrain (GBRAIN_CONNECTOR_IMESSAGE_TOKEN, or the 0600 file ~/.gbrain/connectors/imessage.json), then run: gbrain sync --source ${sourceId}`,
     'docs/guides/apple-setup.md#apple_helper_unauthorized');
 }
@@ -190,12 +191,12 @@ async function readChatCatalog(engine: BrainEngine, sourceId: string, cfg: IMess
       const port = await helperPort(engine);
       if (port === null) throw helperNotRunning(sourceId, null, `config ${IMESSAGE_HELPER_PORT_KEY} is not set`);
       await takeOverSignIn('imessage');
-      const key = resolveApiToken('imessage', cfg.tokenEnv);
+      const key = resolveApiToken('imessage', cfg.tokenEnv, cfg.account);
       if (!key) throw imessageAuthRequired(sourceId, cfg);
       helper = imessageHelper({ sourceId, port, token: key.token });
     }
     const found = await helper.threads(activeSince, opts.signal);
-    if (own) await connectorSignInWorked('imessage');
+    if (own) await connectorSignInWorked('imessage', cfg.account);
     return { helper, ...found, unreachable: null };
   } catch (error) {
     if (!opts.full || !(error instanceof OperationError) || error.code !== 'apple_helper_not_running') throw error;

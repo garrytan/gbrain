@@ -140,6 +140,8 @@ start-script for you and runs the tick that dispatches the sync (credential-gate
   overrides both (incident escape hatch).
 - `gbrain connectors status` shows provenance + expiry (never the value).
 - `gbrain connectors logout <provider>` deletes a credential.
+- Several sign-ins of one provider: add `--account <name>` to `auth`, `sync`, `status` and `logout`
+  (`gbrain connectors auth chatgpt --account work --cookie -`). Each keeps its own progress; `auto_sync` and `sync --all` cover them all.
 - Cookies expire (days to weeks). When one dies, sync stamps `auth_error_at`,
   the scheduler stops burning slots, and `gbrain doctor` says "re-auth needed" —
   re-run `gbrain connectors auth`.

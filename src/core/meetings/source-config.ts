@@ -23,6 +23,7 @@ export function parseMeetingsSourceConfig(config: Record<string, unknown>, fallb
     lookbackDays: positiveInt(config.m_lookback_days, MEETINGS_DEFAULT_LOOKBACK_DAYS, 60),
     transcript: config.m_transcript === 'full' ? 'full' : 'none',
     ...(typeof config.m_token_env === 'string' && config.m_token_env.trim() ? { tokenEnv: config.m_token_env.trim() } : {}),
+    ...(typeof config.m_account === 'string' && config.m_account.trim() ? { account: config.m_account.trim() } : {}),
     record,
     dir: record === 'git' ? dir : null,
     privateOnly: config.m_visibility === 'private',

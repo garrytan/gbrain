@@ -72,7 +72,7 @@ export const CONNECTOR_LEAF_RULES: { google: Record<string, LeafClass | ElidedLe
   meetings: {
     provider: 'identity', historyDays: 'identity', lookbackDays: 'identity', transcript: 'identity', record: 'identity', dir: 'identity', privateOnly: 'identity',
     // The key's location and the schedule never change what a sweep reads; the account pin covers a swapped key.
-    tokenEnv: 'excluded', syncIntervalMin: 'excluded',
+    tokenEnv: 'excluded', account: 'excluded', syncIntervalMin: 'excluded',
   },
   slack: {
     channels: 'identity', historyDays: 'identity', lookbackDays: 'identity', timezone: 'identity', record: 'identity', dir: 'identity', privateOnly: 'identity', skip: 'identity',
@@ -82,7 +82,7 @@ export const CONNECTOR_LEAF_RULES: { google: Record<string, LeafClass | ElidedLe
   imessage: {
     historyDays: 'identity', lookbackDays: 'identity', timezone: 'identity',
     // Where the helper token lives and the schedule never change what a sweep reads.
-    tokenEnv: 'excluded', syncIntervalMin: 'excluded',
+    tokenEnv: 'excluded', account: 'excluded', syncIntervalMin: 'excluded',
   },
   'apple-contacts': {
     contactsDir: 'identity', record: 'identity', dir: 'identity',

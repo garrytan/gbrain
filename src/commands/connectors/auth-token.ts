@@ -23,13 +23,15 @@ import { assertNever } from '../../core/types.ts';
 import { VERSION } from '../../version.ts';
 import { CREDENTIAL_INACTIVITY_MS, CREDENTIAL_MAX_BYTES } from './auth.ts';
 
-export interface ApiTokenAuthFlags { token?: string; cookie?: string; tryOauth: boolean; force: boolean }
+export interface ApiTokenAuthFlags { account?: string; token?: string; cookie?: string; tryOauth: boolean; force: boolean }
 export interface ApiTokenAuthDeps { fetchImpl?: ConnectorFetch; interactive?: boolean }
 
 const PASTE_WAIT_MS = 300_000;
 
-function stdinArgv(provider: TokenProviderName): string[] {
-  return ['gbrain', 'connectors', 'auth', provider, '--token', '-'];
+const accountArgs = (account?: string): string[] => account && account !== 'default' ? ['--account', account] : [];
+
+function stdinArgv(provider: TokenProviderName, account?: string): string[] {
+  return ['gbrain', 'connectors', 'auth', provider, ...accountArgs(account), '--token', '-'];
 }
 
 /** Who a token belongs to: the id stored as the credential's account, and a label for messages. */
@@ -68,7 +70,7 @@ async function probe(provider: TokenProviderName, token: string, deps: ApiTokenA
 }
 
 export async function runApiTokenAuth(provider: TokenProviderName, flags: ApiTokenAuthFlags, deps: ApiTokenAuthDeps = {}): Promise<void> {
-  const example = `printf '%s' "$KEY" | ${shellQuote(stdinArgv(provider))}`;
+  const example = `printf '%s' "$KEY" | ${shellQuote(stdinArgv(provider, flags.account))}`;
   if (flags.cookie !== undefined || flags.tryOauth) {
     console.error(`${provider} uses an API key, not a cookie or OAuth. Pipe the key on stdin: ${example}`);
     setCliExitVerdict(1);
@@ -93,7 +95,7 @@ export async function runApiTokenAuth(provider: TokenProviderName, flags: ApiTok
       next: 'tell_user_to_run',
       if_yes: example,
       if_no: 'Nothing was saved.',
-      verify: `gbrain connectors status ${provider}`,
+      verify: ['gbrain', 'connectors', 'status', provider, ...accountArgs(flags.account)].join(' '),
     }, { human }));
     setCliExitVerdict(1);
     return;
@@ -104,11 +106,11 @@ export async function runApiTokenAuth(provider: TokenProviderName, flags: ApiTok
   if (!read.ok) { console.error(read.message); setCliExitVerdict(1); return; }
   const token = read.text.trim();
   if (!token) { console.error(`No API key arrived on stdin. ${example}`); setCliExitVerdict(1); return; }
-  if (!await verifyAndSaveApiToken(provider, token, { force: flags.force, ...deps })) setCliExitVerdict(1);
+  if (!await verifyAndSaveApiToken(provider, token, { force: flags.force, account: flags.account, ...deps })) setCliExitVerdict(1);
 }
 
 /** Probes the key, then saves it 0600; a failed probe saves nothing unless `force`. Returns whether it was saved. */
-export async function verifyAndSaveApiToken(provider: TokenProviderName, token: string, opts: ApiTokenAuthDeps & { force: boolean }): Promise<boolean> {
+export async function verifyAndSaveApiToken(provider: TokenProviderName, token: string, opts: ApiTokenAuthDeps & { force: boolean; account?: string }): Promise<boolean> {
   const verdict = await probe(provider, token, opts);
   if (verdict.ok) console.log(`✓ ${provider}: ${PROVIDER_TEXT[provider].what} verified for ${verdict.account.label ?? 'the account'}.`);
   else console.error(`✗ ${provider}: ${verdict.detail}.`);
@@ -117,13 +119,13 @@ export async function verifyAndSaveApiToken(provider: TokenProviderName, token: 
     return false;
   }
   const cred: ConnectorCredential = {
-    provider, strategy: 'api-token', accessToken: token, savedAt: new Date().toISOString(),
+    provider, ...(opts.account ? { account: opts.account } : {}), strategy: 'api-token', accessToken: token, savedAt: new Date().toISOString(),
     ...(verdict.ok ? { accountId: verdict.account.id, ...(verdict.account.label ? { accountLabel: verdict.account.label } : {}) } : {}),
   };
   await commitConnectorCredentialAsync(cred);
-  console.log(`Saved the ${PROVIDER_TEXT[provider].what} to ${signInPath(provider)} (0600).`);
+  console.log(`Saved the ${PROVIDER_TEXT[provider].what} to ${signInPath(provider, opts.account)} (0600).`);
   console.log(['', 'Next steps:',
-    `  ${PROVIDER_TEXT[provider].add}   # add the source (nothing syncs yet)`,
+    `  ${[PROVIDER_TEXT[provider].add, ...accountArgs(opts.account)].join(' ')}   # add the source (nothing syncs yet)`,
     `  gbrain sync --source ${provider === 'slack' ? 'slack' : 'meetings'}   # the first sync; autopilot keeps it fresh after that`,
   ].join('\n'));
   return true;

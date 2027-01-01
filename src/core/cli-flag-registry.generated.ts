@@ -5653,6 +5653,7 @@ identity --grant-types
 book-mirror --context-file
 beliefs --row
 check-update --no-bun-floor-check
+connectors --account
 reindex-code --explain
 repos --stale
 google --access

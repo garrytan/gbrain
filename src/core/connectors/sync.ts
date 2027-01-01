@@ -50,18 +50,21 @@ import {
 import type { ConnectorFetch } from './client.ts';
 import { getConnectorProvider } from './registry.ts';
 import { mayHaveLibrary } from '../engine-sql/libraries.ts';
-import { connectorSignInWorked, resolveCredential, takeOverSignIn } from './credentials.ts';
+import { connectorSignInWorked, resolveCredential, signInAccount, takeOverSignIn } from './credentials.ts';
 import { CONNECTOR_SPOOL_BATCH, CONNECTOR_SPOOL_BYTES, pruneSpool, removeSpool, writeSpool } from './spool.ts';
 import type { ChatHistoryProvider, ConnectorProviderName, ConversationStub, ProbeResult } from './types.ts';
 import { QUARANTINE_ATTEMPTS, TOOL_RESULTS_MISSING, fullSyncArgv, planConnectorFetch, readFailedLedger, recordFailedAttempt, toolResultsNote } from './failed-ledger.ts';
 import {
   authErrorAtKey,
+  connectorRef,
+  connectorRefArgs,
   connectorSourceKey,
   listErrorKey,
   DEFAULT_EMBED_KICKOFF_MIN_PAGES,
   DEFAULT_WINDOW_DAYS,
   readConnectorState,
   writeConnectorState,
+  type ConnectorRef,
 } from './config-keys.ts';
 
 export const CONNECTOR_SYNC_VERSION = 1;
@@ -90,6 +93,8 @@ export type EmbedKickoffOutcome =
 export interface ConnectorSyncResult {
   status: ConnectorSyncStatus;
   provider: ConnectorProviderName;
+  /** The name of the sign-in, when it isn't the default one. */
+  account?: string;
   listed: number;
   fetched: number;
   fetchErrors: number;
@@ -193,6 +198,8 @@ export interface ConnectorSyncDeps {
 
 export interface ConnectorSyncOpts {
   provider: ConnectorProviderName;
+  /** Which of several sign-ins; each has its own progress. */
+  account?: string;
   /** Target source; default 'default'. */
   sourceId?: string;
   /** Ignore the watermark (first backfill / repair). */
@@ -259,9 +266,11 @@ export async function runConnectorSync(
   const windowDays = opts.windowDays ?? DEFAULT_WINDOW_DAYS;
   const log = deps.log ?? (() => {});
   const provider = getConnectorProvider(opts.provider);
+  const account = signInAccount(opts.account), ref = connectorRef(opts.provider, account);
   const base: ConnectorSyncResult = {
     status: 'success',
     provider: opts.provider,
+    ...(ref === opts.provider ? {} : { account }),
     listed: 0,
     fetched: 0,
     fetchErrors: 0,
@@ -280,7 +289,7 @@ export async function runConnectorSync(
   }
 
   if (!opts.dryRun) await takeOverSignIn(opts.provider);
-  const resolved = resolveCredential(opts.provider);
+  const resolved = resolveCredential(opts.provider, account);
   if (!resolved) {
     return { ...base, status: 'auth_required', hint: provider.sessionInstructions() };
   }
@@ -294,19 +303,19 @@ export async function runConnectorSync(
   const probe = await provider.probe(client, opts.signal);
   if (!probe.ok) {
     const term = PROBE_TERMINAL[probe.kind];
-    if (term === 'auth_required' && !opts.dryRun) await stampAuthError(engine, opts.provider, now);
+    if (term === 'auth_required' && !opts.dryRun) await stampAuthError(engine, ref, now);
     if (term) return { ...base, status: term, hint: probe.kind === 'invalid_credential' ? probe.detail : terminalHint(term, provider) };
     // drift / network → surface as forbidden-ish partial with the detail.
     return { ...base, status: 'partial', listError: probe.detail, hint: `probe failed: ${probe.detail}` };
   }
-  if (!opts.dryRun) await connectorSignInWorked(opts.provider);
+  if (!opts.dryRun) await connectorSignInWorked(opts.provider, account);
 
   // Resolve the trailing-window since bound from this source's watermark.
-  const watermark = opts.full ? '' : (await readConnectorState(engine, opts.provider, sourceId, 'watermark_iso')) ?? '';
-  const syncedKey = connectorSourceKey(opts.provider, sourceId, 'synced');
-  const failedKey = connectorSourceKey(opts.provider, sourceId, 'failed');
+  const watermark = opts.full ? '' : (await readConnectorState(engine, ref, sourceId, 'watermark_iso')) ?? '';
+  const syncedKey = connectorSourceKey(ref, sourceId, 'synced');
+  const failedKey = connectorSourceKey(ref, sourceId, 'failed');
   const synced = await readLedger<string>(engine, syncedKey);
-  const failed = await readFailedLedger(engine, opts.provider, sourceId);
+  const failed = await readFailedLedger(engine, ref, sourceId);
   const saveLedgers = async () => {
     await engine.setConfig(syncedKey, JSON.stringify(synced));
     await engine.setConfig(failedKey, JSON.stringify(failed));
@@ -328,7 +337,7 @@ export async function runConnectorSync(
     if (e instanceof ConnectorRunLimitError) base.stopReason = e.reason;
     const term = classifyThrow(e);
     if (term) {
-      if (term === 'auth_required' && !opts.dryRun) await stampAuthError(engine, opts.provider, now);
+      if (term === 'auth_required' && !opts.dryRun) await stampAuthError(engine, ref, now);
       return { ...base, status: term, hint: terminalHint(term, provider) };
     }
     const message = e instanceof Error ? e.message : String(e);
@@ -337,7 +346,7 @@ export async function runConnectorSync(
   }
   base.listed = stubs.length;
   // `last_sync_at` below only says that a sync ran; doctor reads this to tell a complete listing from a failed one.
-  if (!opts.dryRun && (base.listError || !listErrored)) await engine.setConfig(listErrorKey(opts.provider, sourceId), base.listError ?? '');
+  if (!opts.dryRun && (base.listError || !listErrored)) await engine.setConfig(listErrorKey(ref, sourceId), base.listError ?? '');
 
   // A complete --full listing is the provider's whole history: a failed
   // conversation it no longer contains cannot be archived any more.
@@ -347,7 +356,7 @@ export async function runConnectorSync(
   }
 
   if (stubs.length === 0 && !listErrored && Object.keys(failed).length === 0) {
-    if (!opts.dryRun) await writeConnectorState(engine, opts.provider, sourceId, 'last_sync_at', new Date(now()).toISOString());
+    if (!opts.dryRun) await writeConnectorState(engine, ref, sourceId, 'last_sync_at', new Date(now()).toISOString());
     return { ...base, status: 'nothing_new' };
   }
 
@@ -407,7 +416,7 @@ export async function runConnectorSync(
         if (e instanceof ConnectorRunLimitError) { base.stopReason = e.reason; break; }
         const term = classifyThrow(e);
         if (term) {
-          if (term === 'auth_required') await stampAuthError(engine, opts.provider, now);
+          if (term === 'auth_required') await stampAuthError(engine, ref, now);
           // Ingest whatever we already collected this batch before returning.
           if (convs.length) await ingestBatch();
           await saveLedgers();
@@ -519,7 +528,7 @@ export async function runConnectorSync(
 
   // Advance the watermark ONLY on a clean run.
   if (clean && maxUpdatedAt && maxUpdatedAt !== watermark) {
-    await writeConnectorState(engine, opts.provider, sourceId, 'watermark_iso', maxUpdatedAt);
+    await writeConnectorState(engine, ref, sourceId, 'watermark_iso', maxUpdatedAt);
     base.watermarkAdvancedTo = maxUpdatedAt;
     // Synced conversations older than the next run's list window are never
     // listed again, so their entries are dead weight. Failed entries stay
@@ -533,15 +542,15 @@ export async function runConnectorSync(
   await logReceipt(engine, sourceId, base);
 
   // Stamp last_sync_at (success + nothing_new both count as "we ran").
-  await writeConnectorState(engine, opts.provider, sourceId, 'last_sync_at', new Date(now()).toISOString());
+  await writeConnectorState(engine, ref, sourceId, 'last_sync_at', new Date(now()).toISOString());
   // Clear a stale auth_error stamp on a clean run.
-  if (clean) await engine.setConfig(authErrorAtKey(opts.provider), '');
+  if (clean) await engine.setConfig(authErrorAtKey(ref), '');
 
   // Embed kickoff (engine-branched; below-threshold is a no-op).
   base.embedKickoff = await maybeKickoffEmbed(engine, sourceId, importedTotal, opts, deps, log);
 
   base.unresolved = Object.keys(failed).length;
-  base.hint = unresolvedHint(base, opts.provider, sourceId, toolResultsNote(Object.values(failed))) ?? base.hint;
+  base.hint = unresolvedHint(base, ref, sourceId, toolResultsNote(Object.values(failed))) ?? base.hint;
   base.status =
     fetchErrors > 0 || capped || !allBatchesClean || listErrored || aborted || base.stopReason || base.unresolved > 0 || base.pending.length > 0
       ? 'partial'
@@ -582,7 +591,7 @@ async function fetchReadable(engine: BrainEngine, provider: ChatHistoryProvider,
 }
 
 /** What the run left unarchived (failed or still publishing) and the command that shows it. */
-function unresolvedHint(base: ConnectorSyncResult, provider: ConnectorProviderName, sourceId: string, toolResults: string): string | undefined {
+function unresolvedHint(base: ConnectorSyncResult, ref: ConnectorRef, sourceId: string, toolResults: string): string | undefined {
   const parts: string[] = [];
   if (base.listError) {
     parts.push(`The conversation list stopped early (${base.listError}); conversations past that point were not seen. ` +
@@ -593,17 +602,17 @@ function unresolvedHint(base: ConnectorSyncResult, provider: ConnectorProviderNa
       'throttling or down. The next sync resumes from the same place.');
   } else if (base.stopReason) {
     parts.push(`Stopped at the run's ${base.stopReason === 'deadline' ? 'deadline' : 'request limit'} before every ` +
-      `conversation was fetched. Run \`gbrain connectors sync ${provider}\` again (without --full) to continue: conversations ` +
+      `conversation was fetched. Run \`gbrain connectors sync ${connectorRefArgs(ref).join(' ')}\` again (without --full) to continue: conversations ` +
       'already imported are skipped.');
   }
   if (base.unresolved > 0) {
     parts.push(
       `${base.unresolved} conversation(s) not archived yet; sync retries them automatically ` +
-      `(\`gbrain connectors status ${provider} --json\` lists them).` +
+      `(\`gbrain connectors status ${connectorRefArgs(ref).join(' ')} --json\` lists them).` +
       (toolResults ? ` ${toolResults}.` : '') +
       (base.held.length
         ? ` ${base.held.length} recorded before their organization was tracked need one full re-sync, which ` +
-          `re-downloads the whole history: ask the user, then run \`${fullSyncArgv(provider, sourceId).join(' ')}\`.`
+          `re-downloads the whole history: ask the user, then run \`${fullSyncArgv(ref, sourceId).join(' ')}\`.`
         : ''));
   }
   if (base.pending.length) {
@@ -672,8 +681,8 @@ async function readIntConfig(engine: BrainEngine, key: string, fallback: number)
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
-async function stampAuthError(engine: BrainEngine, provider: ConnectorProviderName, now: () => number): Promise<void> {
-  await engine.setConfig(authErrorAtKey(provider), new Date(now()).toISOString());
+async function stampAuthError(engine: BrainEngine, ref: ConnectorRef, now: () => number): Promise<void> {
+  await engine.setConfig(authErrorAtKey(ref), new Date(now()).toISOString());
 }
 
 /** Map a thrown client error to a terminal sync status, or null if non-terminal. */

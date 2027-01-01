@@ -794,9 +794,10 @@ export async function maybeDispatchConnectorSyncs(
   const nowMs = opts.nowMs ?? Date.now();
 
   const { connectorProviderNames } = await import('../core/connectors/registry.ts');
-  const { loadCredential } = await import('../core/connectors/credentials.ts');
+  const { listConnectorAccounts } = await import('../core/connectors/credentials.ts');
   const {
     autoSyncKey,
+    connectorRef,
     authErrorAtKey,
     readConnectorState,
     syncFloorMinKey,
@@ -815,38 +816,36 @@ export async function maybeDispatchConnectorSyncs(
   const sourceId = (await engine.getConfig(sourceIdKey())) || 'default';
   const dispatched: string[] = [];
 
-  for (const provider of connectorProviderNames()) {
-    const cred = loadCredential(provider);
-    if (!cred) continue; // no credential → nothing to sync
+  for (const { provider, ref, account, savedAt } of connectorProviderNames().flatMap(provider => listConnectorAccounts(provider).map(saved => ({ ...saved, provider, ref: connectorRef(provider, saved.account) })))) {
     if (!isTruthy(await engine.getConfig(autoSyncKey(provider)))) continue; // opt-in only
     // A dead cookie stamps auth_error_at; skip until the user re-auths (a fresh
     // credential's savedAt will be newer than the stale error).
-    const authErrorAt = await engine.getConfig(authErrorAtKey(provider));
-    if (authErrorAt && cred.savedAt && authErrorAt > cred.savedAt) continue;
+    const authErrorAt = await engine.getConfig(authErrorAtKey(ref));
+    if (authErrorAt && savedAt && authErrorAt > savedAt) continue;
 
-    const lastSyncAt = await readConnectorState(engine, provider, sourceId, 'last_sync_at');
+    const lastSyncAt = await readConnectorState(engine, ref, sourceId, 'last_sync_at');
     if (!isConnectorSyncStale(lastSyncAt, nowMs, floorMin)) continue;
 
     const job = await queue.add(
       'connector-sync',
-      { provider, sourceId },
+      { provider, sourceId, ...(ref === provider ? {} : { account }) },
       {
         queue: 'default',
-        idempotency_key: `connector-sync:${provider}:${opts.slot}`,
         max_attempts: 2,
         timeout_ms: opts.timeoutMs,
-        maxPending: 1,
+        // Per sign-in: a cap per source would let one that always fails keep the others from ever starting.
+        coalesce_params: true,
       },
     );
     if (job.coalesced) {
-      if (!opts.jsonMode) log(`[dispatch] coalesced connector-sync ${provider} (already in flight)`);
+      if (!opts.jsonMode) log(`[dispatch] coalesced connector-sync ${ref} (already in flight)`);
       continue;
     }
-    dispatched.push(provider);
+    dispatched.push(ref);
     if (opts.jsonMode) {
-      emit(JSON.stringify({ event: 'dispatched', job_id: job.id, mode: 'connector_sync', provider, slot: opts.slot }));
+      emit(JSON.stringify({ event: 'dispatched', job_id: job.id, mode: 'connector_sync', provider, ...(ref === provider ? {} : { account }), slot: opts.slot }));
     } else {
-      log(`[dispatch] job #${job.id} connector-sync ${provider}`);
+      log(`[dispatch] job #${job.id} connector-sync ${ref}`);
     }
   }
   return { dispatched };

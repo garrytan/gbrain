@@ -1,0 +1,179 @@
+/**
+ * Several sign-ins of one chat service (`--account`): each reads its own conversations, keeps its own progress and
+ * its own error, and one that always fails doesn't keep the others from syncing. Made-up keys; no network.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { maybeDispatchConnectorSyncs } from '../src/commands/autopilot-fanout.ts';
+import { runConnectorLogout } from '../src/commands/connectors/auth.ts';
+import { verifyAndSaveApiToken } from '../src/commands/connectors/auth-token.ts';
+import { runConnectorStatus } from '../src/commands/connectors/status.ts';
+import { runConnectorSyncCmd } from '../src/commands/connectors/sync.ts';
+import { connectorsHealthCheck } from '../src/commands/doctor/checks/connectors.ts';
+import { parseSourceLifecycleArgs } from '../src/commands/sources-lifecycle-args.ts';
+import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
+import { authErrorAtKey, autoSyncKey, readConnectorState } from '../src/core/connectors/config-keys.ts';
+import { commitConnectorCredentialAsync, listConnectorAccounts, resolveApiToken } from '../src/core/connectors/credentials.ts';
+import { CHATGPT_BASE_URL } from '../src/core/connectors/providers/chatgpt.ts';
+import { runConnectorSync } from '../src/core/connectors/sync.ts';
+import { imessageSourceConfig } from '../src/core/imessage/source-add.ts';
+import { parseIMessageSourceConfig } from '../src/core/imessage/source-config.ts';
+import { meetingsSourceConfig } from '../src/core/meetings/source-add.ts';
+import { parseMeetingsSourceConfig } from '../src/core/meetings/source-config.ts';
+import { LATEST_VERSION } from '../src/core/migrate.ts';
+import { makeConnectorSyncHandler } from '../src/core/minions/handlers/connector-sync.ts';
+import { MinionQueue } from '../src/core/minions/queue.ts';
+import type { MinionJobContext } from '../src/core/minions/types.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { chatgptHandler, newFixtureState, startFixture, type FixtureState } from './fixtures/connectors/fixture-server.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const T0 = 1_786_000_000;
+const realFetch = globalThis.fetch;
+let engine: PGLiteEngine;
+let home: string;
+
+beforeAll(async () => {
+  engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.initSchema();
+}, 60_000);
+afterAll(async () => { await engine.disconnect(); });
+beforeEach(async () => {
+  _resetCliExitVerdictForTests();
+  await resetPgliteState(engine);
+  await engine.setConfig('version', String(LATEST_VERSION));
+  home = mkdtempSync(join(tmpdir(), 'gbrain-sign-ins-'));
+});
+afterEach(() => {
+  rmSync(home, { recursive: true, force: true });
+  _resetCliExitVerdictForTests();
+  process.exitCode = 0;
+});
+
+const inHome = <T>(run: () => Promise<T>) => withEnv({ GBRAIN_HOME: home, GBRAIN_CONNECTOR_CHATGPT_COOKIE: undefined, GBRAIN_CONNECTOR_CHATGPT_TOKEN: undefined,
+  GBRAIN_CONNECTOR_CLAUDE_COOKIE: undefined, GBRAIN_CONNECTOR_CLAUDE_TOKEN: undefined, GBRAIN_CONNECTOR_FIREFLIES_TOKEN: undefined }, run);
+const save = (account: string | undefined, accessToken: string, provider: 'chatgpt' | 'claude' = 'chatgpt') => commitConnectorCredentialAsync({ provider, ...(account ? { account } : {}),
+  strategy: 'browser-session', accessToken, savedAt: new Date(0).toISOString() });
+const talk = (id: string, minute: number): FixtureState => newFixtureState([{ id, title: id, createTime: T0 + minute * 60, updateTime: T0 + minute * 60, turns: [{ role: 'user', text: `asked ${id}` }, { role: 'assistant', text: `answered ${id}` }] }]);
+const captured = async (run: () => Promise<unknown>): Promise<string> => {
+  const lines: string[] = [], log = spyOn(console, 'log').mockImplementation((...parts) => { lines.push(parts.join(' ')); });
+  try { await run(); } finally { log.mockRestore(); }
+  return lines.join('\n');
+};
+const talks = async () => (await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE slug LIKE 'conversations/%' ORDER BY slug")).map(page => page.slug);
+
+/** A ChatGPT that answers each token with that person's own conversations, and any other with 401. */
+async function withChatgpt<T>(people: Record<string, FixtureState>, run: (deps: { fetchImpl: typeof fetch; sleep: () => Promise<void>; now: () => number }) => Promise<T>): Promise<T> {
+  const handlers = new Map(Object.entries(people).map(([token, state]) => [`Bearer ${token}`, chatgptHandler(state)]));
+  const server = startFixture(req => handlers.get(req.headers.get('authorization') ?? '')?.(req) ?? new Response('{}', { status: 401, headers: { 'content-type': 'application/json' } }));
+  try {
+    return await run({ now: () => (T0 + 100_000) * 1000, sleep: () => Promise.resolve(),
+      fetchImpl: ((url: string, init?: RequestInit) => url.startsWith(CHATGPT_BASE_URL) ? realFetch(server.baseUrl + url.slice(CHATGPT_BASE_URL.length), init) : Promise.reject(new Error('unrouted'))) as typeof fetch });
+  } finally { server.stop(); }
+}
+
+describe('two ChatGPT sign-ins', () => {
+  test('each syncs its own conversations and keeps its own progress', () => inHome(() => withChatgpt({ 'fake-home': talk('home-talk', 500), 'fake-work': talk('work-talk', 5) }, async deps => {
+    await save(undefined, 'fake-home');
+    await save('work', 'fake-work');
+    const first = await runConnectorSync(engine, { provider: 'chatgpt', deps });
+    expect(first).toMatchObject({ status: 'success', fetched: 1 });
+    expect(first.account).toBeUndefined();
+    expect(await readConnectorState(engine, 'chatgpt:work', 'default', 'watermark_iso')).toBeNull();
+    // Its conversation is older than the first one's progress: with shared progress it would be left out as seen.
+    expect(await runConnectorSync(engine, { provider: 'chatgpt', account: 'Work', deps })).toMatchObject({ status: 'success', fetched: 1, account: 'work' });
+    expect(await talks()).toEqual([expect.stringContaining('home'), expect.stringContaining('work')]);
+    const progress = await Promise.all((['chatgpt', 'chatgpt:work'] as const).map(ref => readConnectorState(engine, ref, 'default', 'watermark_iso')));
+    expect(progress[0]! > progress[1]!).toBe(true);
+    expect(await runConnectorSync(engine, { provider: 'chatgpt', account: 'work', deps })).toMatchObject({ fetched: 0 });
+  })));
+
+  test('a rejected one is marked alone, and every message names it', () => inHome(() => withChatgpt({ 'fake-home': talk('home-talk', 1) }, async deps => {
+    await save(undefined, 'fake-home');
+    await save('work', 'fake-expired');
+    expect(await runConnectorSync(engine, { provider: 'chatgpt', account: 'work', deps })).toMatchObject({ status: 'auth_required', account: 'work' });
+    expect(await runConnectorSync(engine, { provider: 'chatgpt', deps })).toMatchObject({ status: 'success' });
+    expect(await engine.getConfig(authErrorAtKey('chatgpt:work'))).toBeTruthy();
+    expect(await engine.getConfig(authErrorAtKey('chatgpt')) || null).toBeNull();
+
+    const { providers } = JSON.parse(await captured(() => runConnectorStatus(engine, ['chatgpt', '--json'])));
+    expect(providers.map((row: Record<string, unknown>) => [row.account, row.credential_present, row.auth_error_at !== null, row.last_sync_at !== null])).toEqual([['default', true, false, true], ['work', true, true, false]]);
+    const text = await captured(() => runConnectorStatus(engine, ['chatgpt']));
+    expect(text).toContain('chatgpt:work  [');
+    expect(text).toContain('gbrain connectors auth chatgpt --account work');
+    const check = await connectorsHealthCheck(engine);
+    expect(check.message).toContain('chatgpt:work: re-auth needed — run `gbrain connectors auth chatgpt --account work`');
+    expect(check.message).not.toContain('chatgpt: re-auth');
+  })));
+
+  test('logging one out leaves the other', () => inHome(async () => {
+    await save(undefined, 'fake-home');
+    await save('work', 'fake-work');
+    expect(await captured(() => runConnectorLogout(['chatgpt', '--account', 'work']))).toBe('Removed chatgpt:work credential.');
+    expect(listConnectorAccounts('chatgpt').map(saved => saved.account)).toEqual(['default']);
+  }));
+
+  test('a name of its own is enough: status and --all need no default sign-in', () => inHome(async () => {
+    await save('work', 'fake-work');
+    const { providers } = JSON.parse(await captured(() => runConnectorStatus(engine, ['chatgpt', '--json'])));
+    expect(providers.map((row: Record<string, unknown>) => row.account)).toEqual(['work']);
+    const errors = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await runConnectorSyncCmd(engine, ['--all']);
+      expect(errors.mock.calls.flat().join('\n')).toContain('Skipped chatgpt: connectors.chatgpt.auto_sync is off');
+    } finally { errors.mockRestore(); }
+  }));
+
+  test('--account needs a usable name, and not with --all', () => inHome(async () => {
+    for (const args of [['chatgpt', '--account'], ['chatgpt', '--account', '--json'], ['chatgpt', '--account', 'a b'], ['--all', '--account', 'work']]) await expect(runConnectorSyncCmd(engine, args)).rejects.toMatchObject({ code: 'invalid_params' });
+  }));
+});
+
+describe('autopilot', () => {
+  const tick = (slot: string) => maybeDispatchConnectorSyncs(engine, new MinionQueue(engine), { slot, timeoutMs: 1000, jsonMode: true, emit: () => {} });
+
+  test('starts one sync per sign-in, and a second tick adds none while they wait', () => inHome(async () => {
+    for (const provider of ['chatgpt', 'claude'] as const) await engine.setConfig(autoSyncKey(provider), 'true');
+    await save(undefined, 'fake-home');
+    await save('work', 'fake-work');
+    await save(undefined, 'fake-claude', 'claude');
+    expect((await tick('1')).dispatched.sort()).toEqual(['chatgpt', 'chatgpt:work', 'claude']);
+    expect((await tick('2')).dispatched).toEqual([]);
+    const jobs = await engine.executeRaw<{ data: Record<string, unknown> }>("SELECT data FROM minion_jobs WHERE name='connector-sync' ORDER BY id");
+    expect(jobs.map(job => [job.data.provider, job.data.account])).toEqual([['chatgpt', undefined], ['chatgpt', 'work'], ['claude', undefined]]);
+  }));
+
+  test('a queued sync uses the sign-in it was queued for', () => inHome(() => withChatgpt({ 'fake-work': talk('work-talk', 1) }, async deps => {
+    await engine.setConfig(autoSyncKey('chatgpt'), 'true');
+    await save('work', 'fake-work');
+    const job = { id: 1, name: 'connector-sync', data: { provider: 'chatgpt', account: 'work', sourceId: 'default' }, signal: new AbortController().signal, updateProgress: async () => {} } as unknown as MinionJobContext;
+    expect(await makeConnectorSyncHandler(engine, deps)(job)).toMatchObject({ status: 'success', account: 'work', fetched: 1 });
+  })));
+});
+
+describe('sources that read with a named sign-in', () => {
+  const add = (...args: string[]) => (parseSourceLifecycleArgs(['add', ...args]).params.options as Record<string, Record<string, unknown>>);
+
+  test('meetings and iMessage keep the name, and it is no part of their progress key', () => {
+    const meetings = add('notes', '--kind', 'meetings', '--account', 'Team').meetings;
+    const config = meetingsSourceConfig(meetings as never, { record: 'database', dir: null }, null, false);
+    expect(config.m_account).toBe('team');
+    expect(parseMeetingsSourceConfig(config, '').account).toBe('team');
+    const imessage = imessageSourceConfig(add('texts', '--kind', 'imessage', '--account', 'mini').imessage as never, null);
+    expect(parseIMessageSourceConfig(imessage).account).toBe('mini');
+    expect(() => add('notes', '--kind', 'meetings', '--account', 'team', '--token-env', 'X')).toThrow('--account and --token-env conflict');
+    expect(() => add('repo', '--kind', 'github', '--account', 'team')).toThrow('--account requires');
+  });
+
+  test('a key saved under a name is read under it only', () => inHome(async () => {
+    const fetchImpl = (async () => new Response(JSON.stringify({ data: { user: { user_id: 'u1', email: 'alice@example.invalid', name: 'Alice Example' } } }), { headers: { 'content-type': 'application/json' } })) as never;
+    const text = await captured(() => verifyAndSaveApiToken('fireflies', 'fake-fireflies', { force: false, account: 'team', fetchImpl }));
+    expect(text).toContain('gbrain sources add meetings --kind meetings --provider fireflies --account team');
+    expect(resolveApiToken('fireflies', undefined, 'team')?.token).toBe('fake-fireflies');
+    expect(resolveApiToken('fireflies')).toBeNull();
+  }));
+});

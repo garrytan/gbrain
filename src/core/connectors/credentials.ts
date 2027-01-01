@@ -321,6 +321,12 @@ export function listConnectorAccounts(provider: CredentialProviderName, gbrainHo
   });
 }
 
+/** The sign-ins a status names: the saved ones, and `default` when it comes from the environment, can't be read here, or is missing and the only one. */
+export function connectorAccountNames(provider: CredentialProviderName): string[] {
+  const saved = listConnectorAccounts(provider).map(found => found.account), { resolved, problem } = signInStatus(provider);
+  return saved.includes(DEFAULT_ACCOUNT) || (saved.length > 0 && !resolved && !problem) ? saved : [DEFAULT_ACCOUNT, ...saved];
+}
+
 function highestGeneration(found: Found, provider: CredentialProviderName, gbrainHome?: string): number {
   return Math.max(found.file?.grantGeneration ?? 0, found.entry?.meta.grant_generation ?? 0, vaultNow(gbrainHome)?.generations[idOf(provider, DEFAULT_ACCOUNT)] ?? 0, readGenerationWatermark(provider, gbrainHome));
 }
@@ -520,9 +526,9 @@ export function resolveApiToken(provider: TokenProviderName | HelperTokenProvide
 }
 
 /** File mode (permission bits) of the file the used sign-in is in, or null when there is none. */
-export function credentialMode(provider: CredentialProviderName): number | null {
+export function credentialMode(provider: CredentialProviderName, account?: string): number | null {
   try {
-    return statSync(signInPath(provider) ?? credentialPath(provider)).mode & 0o777;
+    return statSync(signInPath(provider, account) ?? credentialPath(provider)).mode & 0o777;
   } catch {
     return null;
   }

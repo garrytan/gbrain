@@ -4,10 +4,10 @@
  * Peeled-façade dir (ER-2): each subcommand is its own module so no handler
  * balloons past the module-size ratchet. This file only routes + prints help.
  *
- *   gbrain connectors auth <provider> [--cookie V|--token V] [--no-browser] [--try-oauth] [--force]
- *   gbrain connectors status [provider] [--json]
- *   gbrain connectors sync <provider>|--all [--full] [--dry-run] [--limit N] [--window-days N] [--max-requests N] [--deadline D] [--source id] [--embed] [--background]
- *   gbrain connectors logout <provider>
+ *   gbrain connectors auth <provider> [--account NAME] [--cookie V|--token V] [--no-browser] [--try-oauth] [--force]
+ *   gbrain connectors status [provider] [--account NAME] [--json]
+ *   gbrain connectors sync <provider> [--account NAME]|--all [--full] [--dry-run] [--limit N] [--window-days N] [--max-requests N] [--deadline D] [--source id] [--embed] [--background]
+ *   gbrain connectors logout <provider> [--account NAME]
  *   gbrain connectors providers
  */
 
@@ -40,6 +40,9 @@ function printHelp(): void {
       '                          --embed --background',
       '  logout <provider>     Delete a stored credential.',
       '  providers             List available connector providers.',
+      '',
+      'Several sign-ins of one provider: add --account <name> to auth, status, sync or logout.',
+      'Each has its own progress; auto_sync covers all of a provider\'s sign-ins.',
       '',
       'Runs on the host machine only; credentials live in ~/.gbrain, encrypted once `gbrain custody` is set up.',
       'Distinct from `gbrain connect` (which onboards THIS agent to a remote brain).',

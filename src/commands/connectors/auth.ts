@@ -19,9 +19,12 @@ import { readStdinPayload } from '../../core/stdin-read.ts';
 import { ConnectorClient, probeFailure } from '../../core/connectors/client.ts';
 import { commitConnectorCredentialAsync, deleteCredentialAsync, signInPath } from '../../core/connectors/credentials.ts';
 import { getConnectorProvider, isConnectorProviderName } from '../../core/connectors/registry.ts';
-import { isTokenProviderName, type ChatHistoryProvider, type ConnectorCredential, type ProbeResult } from '../../core/connectors/types.ts';
+import { connectorRef, connectorRefArgs } from '../../core/connectors/config-keys.ts';
+import { accountFlagValue, takeAccountFlag } from './account-flag.ts';
+import { isTokenProviderName, type ChatHistoryProvider, type ConnectorCredential, type ConnectorProviderName, type ProbeResult } from '../../core/connectors/types.ts';
 
 interface AuthFlags {
+  account?: string;
   cookie?: string;
   token?: string;
   tryOauth: boolean;
@@ -36,6 +39,7 @@ function parseFlags(args: string[]): { provider: string; flags: AuthFlags } {
     const a = args[i];
     if (a === '--cookie') flags.cookie = args[++i];
     else if (a === '--token') flags.token = args[++i];
+    else if (a === '--account') flags.account = accountFlagValue(args[++i]);
     else if (a === '--try-oauth') flags.tryOauth = true;
     else if (a === '--no-browser') flags.noBrowser = true;
     else if (a === '--force') flags.force = true;
@@ -67,8 +71,9 @@ async function readStdin(firstByteMs?: number): Promise<string | null> {
  * that takes the cookie on stdin once the user has it. The cookie is a
  * credential: the user copies it; the agent never guesses or reuses one.
  */
-export function headlessCredentialBlock(provider: string, prov: Pick<ChatHistoryProvider, 'sessionInstructions'>, opts: { human?: boolean } = {}): string {
-  const argv = ['gbrain', 'connectors', 'auth', provider, '--cookie', '-'];
+export function headlessCredentialBlock(provider: string, prov: Pick<ChatHistoryProvider, 'sessionInstructions'>, opts: { human?: boolean; account?: string } = {}): string {
+  const named = opts.account ? [provider, '--account', opts.account] : [provider];
+  const argv = ['gbrain', 'connectors', 'auth', ...named, '--cookie', '-'];
   return directiveBlock({
     ask: opts.human
       ? `Copy your ${provider} session cookie from a logged-in browser, then pass it on stdin.`
@@ -80,7 +85,7 @@ export function headlessCredentialBlock(provider: string, prov: Pick<ChatHistory
     next: 'tell_user_to_run',
     if_yes: opts.human ? shellQuote(argv) : `printf '%s' "<cookie>" | ${shellQuote(argv)}`,
     if_no: 'Nothing was saved. The official export works without a cookie: gbrain transcripts ingest <export-file>.',
-    verify: `gbrain connectors status ${provider}`,
+    verify: `gbrain connectors status ${named.join(' ')}`,
   }, { showUser: prov.sessionInstructions(), human: opts.human });
 }
 
@@ -125,15 +130,16 @@ async function probeAndReport(provider: ChatHistoryProvider, cred: ConnectorCred
   return false;
 }
 
-function printFirstRun(provider: string): void {
+function printFirstRun(provider: ConnectorProviderName, account?: string): void {
+  const named = connectorRefArgs(connectorRef(provider, account)).join(' ');
   console.log(
     [
       '',
       'Next steps:',
-      `  gbrain connectors sync ${provider} --dry-run     # preview how many conversations`,
-      `  gbrain connectors sync ${provider} --limit 5      # import a small sample first`,
+      `  gbrain connectors sync ${named} --dry-run     # preview how many conversations`,
+      `  gbrain connectors sync ${named} --limit 5      # import a small sample first`,
       `  gbrain conversation-parser scan conversations/${provider === 'chatgpt' ? 'chatgpt' : 'claude'}/<slug>  # validate one page`,
-      `  gbrain connectors sync ${provider} --full         # import everything`,
+      `  gbrain connectors sync ${named} --full         # import everything`,
       '',
       `To keep it synced automatically (opt-in; polls your account on a schedule):`,
       `  gbrain config set connectors.${provider}.auto_sync true`,
@@ -150,7 +156,7 @@ export async function runConnectorAuth(_engine: BrainEngine, args: string[]): Pr
     return;
   }
   if (!isConnectorProviderName(provider)) {
-    console.error(`Usage: gbrain connectors auth <chatgpt|claude> [--cookie -|--token V] [--try-oauth] [--force], or gbrain connectors auth <fireflies|slack> --token -`);
+    console.error(`Usage: gbrain connectors auth <chatgpt|claude> [--account NAME] [--cookie -|--token V] [--try-oauth] [--force], or gbrain connectors auth <fireflies|slack> [--account NAME] --token -`);
     setCliExitVerdict(1);
     return;
   }
@@ -166,7 +172,7 @@ export async function runConnectorAuth(_engine: BrainEngine, args: string[]): Pr
   } else if (flags.tryOauth && prov.oauth) {
     const ok = await tryOauth(prov, flags);
     if (ok) {
-      printFirstRun(provider);
+      printFirstRun(provider, flags.account);
       return;
     }
     console.error('OAuth did not yield conversation-history access — falling back to the cookie lane.');
@@ -186,7 +192,7 @@ export async function runConnectorAuth(_engine: BrainEngine, args: string[]): Pr
     // Headless (an agent or a pipeline): there is no one to paste a cookie.
     // Only the user can copy it from their browser, so relay the checklist
     // and stop; nothing was saved.
-    process.stdout.write(headlessCredentialBlock(provider, prov, { human: isHumanStdout() }));
+    process.stdout.write(headlessCredentialBlock(provider, prov, { human: isHumanStdout(), account: flags.account }));
     setCliExitVerdict(1);
     return;
   }
@@ -206,6 +212,7 @@ export async function runConnectorAuth(_engine: BrainEngine, args: string[]): Pr
 
   const cred: ConnectorCredential = {
     provider,
+    ...(flags.account ? { account: flags.account } : {}),
     strategy: 'browser-session',
     cookie: cookie || undefined,
     accessToken: token || undefined,
@@ -218,8 +225,8 @@ export async function runConnectorAuth(_engine: BrainEngine, args: string[]): Pr
     return;
   }
   await commitConnectorCredentialAsync(cred);
-  console.log(`Saved ${provider} credential to ${signInPath(provider)} (0600).`);
-  printFirstRun(provider);
+  console.log(`Saved ${connectorRef(provider, flags.account)} credential to ${signInPath(provider, flags.account)} (0600).`);
+  printFirstRun(provider, flags.account);
 }
 
 async function tryOauth(prov: ChatHistoryProvider, flags: AuthFlags): Promise<boolean> {
@@ -238,6 +245,7 @@ async function tryOauth(prov: ChatHistoryProvider, flags: AuthFlags): Promise<bo
     const tokens = await exchangeCode(cfg, code, verifier);
     const cred: ConnectorCredential = {
       provider: prov.name,
+      ...(flags.account ? { account: flags.account } : {}),
       strategy: 'oauth-pkce',
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
@@ -257,13 +265,15 @@ async function tryOauth(prov: ChatHistoryProvider, flags: AuthFlags): Promise<bo
   }
 }
 
-export async function runConnectorLogout(args: string[]): Promise<void> {
+export async function runConnectorLogout(argv: string[]): Promise<void> {
+  const { rest: args, account } = takeAccountFlag(argv);
   const provider = args.find((a) => !a.startsWith('-')) ?? '';
   if (!isConnectorProviderName(provider) && !isTokenProviderName(provider)) {
-    console.error('Usage: gbrain connectors logout <chatgpt|claude|fireflies|slack>');
+    console.error('Usage: gbrain connectors logout <chatgpt|claude|fireflies|slack> [--account NAME]');
     setCliExitVerdict(1);
     return;
   }
-  const removed = await deleteCredentialAsync(provider);
-  console.log(removed ? `Removed ${provider} credential.` : `No ${provider} credential to remove.`);
+  const removed = await deleteCredentialAsync(provider, { account });
+  const named = account && account !== 'default' ? `${provider}:${account}` : provider;
+  console.log(removed ? `Removed ${named} credential.` : `No ${named} credential to remove.`);
 }

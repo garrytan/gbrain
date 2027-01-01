@@ -10,6 +10,7 @@ export interface AddSourceIMessageOpts {
   lookbackDays?: number;
   syncIntervalMin?: number;
   tokenEnv?: string;
+  account?: string;
   timezone?: string;
 }
 
@@ -21,6 +22,7 @@ export function imessageSourceConfig(opts: AddSourceIMessageOpts, federated: boo
     ...(opts.lookbackDays !== undefined ? { i_lookback_days: opts.lookbackDays } : {}),
     ...(opts.timezone && opts.timezone !== 'UTC' ? { i_timezone: opts.timezone } : {}),
     ...(opts.tokenEnv ? { i_token_env: opts.tokenEnv } : {}),
+    ...(opts.account ? { i_account: opts.account } : {}),
     ...(opts.syncIntervalMin !== undefined ? { sync_interval_min: Math.max(SYNC_INTERVAL_MIN_FLOOR, opts.syncIntervalMin) } : {}),
     // Messages join unqualified reads only when the owner asks (--federated), as Slack channels do.
     federated: federated ?? false,

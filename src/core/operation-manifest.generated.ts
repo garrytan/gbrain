@@ -7328,7 +7328,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": false,
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Per-provider chat-connector status: strategies, whether a credential is present and from where (env, file or the encrypted vault; never the value), token expiry, last_sync_at, auth_error_at, auto_sync, and the incremental watermark. Local-only; credentials never cross the wire.",
+    "description": "Chat-connector status, one entry per saved sign-in (`provider` and `account`): strategies, whether a credential is present and from where (env, file or the encrypted vault; never the value), token expiry, last_sync_at, auth_error_at, auto_sync, and the incremental watermark. Local-only; credentials never cross the wire.",
     "scope": "read",
     "localOnly": true,
     "cliOnly": {
@@ -7372,6 +7372,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "required": true,
         "description": "'chatgpt' or 'claude'."
+      },
+      "account": {
+        "type": "string",
+        "description": "Which saved sign-in of that provider, when there are several. Default: the one without a name of its own."
       },
       "full": {
         "type": "boolean",
