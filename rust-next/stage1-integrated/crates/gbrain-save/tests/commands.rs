@@ -1464,6 +1464,61 @@ fn a_forgotten_fact_is_forgotten_in_git_too_if_one_page_with_it_stays_here() {
     assert!(all.contains("~~Paid much~~") && !all.contains("deals/acme-example"), "{all}");
 }
 
+/// The same if `gbrain.yml` names the folder, or says so clearly, only once the fact is forgotten and before Git hears of it.
+#[test]
+fn a_forgotten_fact_is_forgotten_in_git_too_if_a_folder_is_named_meanwhile() {
+    for (was_unclear, is_saved_again, is_first_here) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true), (false, true, true)] {
+        let mut b = Test::new(&format!("named-meanwhile-{was_unclear}-{is_saved_again}-{is_first_here}"));
+        let bob = member("bob", "team");
+        let says = |b: &Test, text: &str| std::fs::write(b.repo("team").join("gbrain.yml"), text).unwrap();
+        b.write("team", "people/dora", "text\n");
+        b.ok(&bob, "put_page", new_page("raw/call", "text\n", "r0"));
+        let say = |b: &Test, fact: &str, on: Value| {
+            let about = json!({ "fact": fact, "provenance": "chat", "share": true, "request_id": format!("{fact} {on}") });
+            b.ok(&bob, "remember", with(&about, on))["id"].clone()
+        };
+        let everywhere = say(&b, "Likes tea", json!({}));
+        say(&b, "Likes tea", json!({ "entity": "people/dora" }));
+        b.commit("team");
+        if was_unclear {
+            says(&b, "storage:\n  db_only: [raw/,\n    media/]\n");
+        }
+        say(&b, "Likes tea", json!({ "entity": "raw/call" }));
+        let here = say(&b, "Hidden words", json!({ "entity": "raw/call" }));
+        let forget = |b: &Test, id: &Value, r: &str| b.ok(&bob, "forget", json!({ "fact_id": id, "request_id": r }));
+        if is_first_here {
+            forget(&b, &here, "f2");
+        }
+        let said = forget(&b, &everywhere, "f1");
+        forget(&b, &here, "f2");
+        if is_saved_again {
+            say(&b, "Newer words", json!({ "entity": "raw/call" }));
+        }
+        says(&b, "storage:\n  db_only:\n    - raw/\n");
+        for made_again in [false, true] {
+            if made_again {
+                b.rebuilt();
+            }
+            b.commit("team");
+            let there = b.git("team", &["ls-tree", "-r", "--name-only", "main"]);
+            assert_eq!(there.matches(".gbrain/withdrawals/").count(), 1, "{there}");
+            assert!(b.in_git("team", "people/dora").unwrap().contains("~~Likes tea~~"));
+            let all = b.git("team", &["log", "-p", "--all"]);
+            assert!(!all.contains("Hidden words") && !all.contains("Newer words"), "{all}");
+            let text = b.text("team", "raw/call").unwrap();
+            assert!(text.contains("~~Likes tea~~") && text.contains("~~Hidden words~~"), "{text}");
+            assert_eq!(text.contains("Newer words"), is_saved_again, "{text}");
+            assert_eq!(forget(&b, &everywhere, "f1")["fact_id"], said["fact_id"]);
+            let told = b.ok(&bob, "get_write_request", json!({ "request_id": "f1" }));
+            // A brain that was made again names no page, so the answer is about the part that stays here, if this save has one.
+            let has_part_here = made_again && is_first_here && !is_saved_again;
+            assert_eq!(told["persistence"]["git_state"], if has_part_here { "private" } else { "committed" }, "{told}");
+            let again = json!({ "fact": "Likes tea", "entity": "raw/call", "provenance": "chat", "share": true, "request_id": format!("again {made_again}") });
+            assert!(b.ask(&bob, "remember", again).unwrap_err().message.starts_with("fact_withdrawn"));
+        }
+    }
+}
+
 #[test]
 fn git_hears_that_a_fact_was_replaced_by_one_that_stays_here() {
     let mut b = Test::new("replaced-beside");
