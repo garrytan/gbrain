@@ -1,0 +1,268 @@
+[
+  {
+    "name": "the Timeline left out whole",
+    "page": "# A\n\nText.\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\nNew text.\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor"
+    ]
+  },
+  {
+    "name": "the Timeline sent back",
+    "page": "# A\n\nText.\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\nNew text.\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "left": []
+  },
+  {
+    "name": "one entry taken out below its own mark",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-05** | call — Chose a vendor\n",
+    "left": []
+  },
+  {
+    "name": "an empty Timeline empties it",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n## Timeline\n",
+    "left": []
+  },
+  {
+    "name": "no Timeline to lose",
+    "page": "# A\n\nText.\n",
+    "sent": "# A\n\nNew text.\n",
+    "left": []
+  },
+  {
+    "name": "no mark, the heading sent back with one entry less",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n## Timeline\n\n- **2026-08-05** | call — Chose a vendor\n",
+    "left": []
+  },
+  {
+    "name": "no mark, the entries moved on with new days",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n## Timeline\n\n- **2026-09-01** | meeting — Opened the shop\n",
+    "left": []
+  },
+  {
+    "name": "only the History came, the Timeline has dated headings",
+    "page": "# A\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n\n<!-- timeline -->\n\n## Timeline\n\n### 2026-08-01 | meeting — Signed the contract\n\nBoth were there.\n",
+    "sent": "# A\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n",
+    "left": [
+      "## Timeline\n\n### 2026-08-01 | meeting — Signed the contract\n\nBoth were there."
+    ]
+  },
+  {
+    "name": "only the History came, the Timeline opens with a sentence",
+    "page": "# A\n\n## History\n\nFounded long ago.\n\n<!-- timeline -->\n\n## Timeline\n\nWhat happened so far.\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n## History\n\nFounded long ago.\n",
+    "left": [
+      "## Timeline\n\nWhat happened so far.\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "only the History came, the Timeline has months",
+    "page": "# A\n\n## History\n\nFounded long ago.\n\n<!-- timeline -->\n\n## Timeline\n\n### August\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n## History\n\nFounded long ago.\n",
+    "left": [
+      "## Timeline\n\n### August\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "the sentence above the entries changed and one came",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\nWhat happened so far.\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n## Timeline\n\nWhat happened until now.\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "left": []
+  },
+  {
+    "name": "one entry copied into the History",
+    "page": "# A\n\n## History\n\nFounded long ago.\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n## History\n\nFounded long ago.\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor"
+    ]
+  },
+  {
+    "name": "a dated History above the Timeline, only the Timeline came",
+    "page": "# A\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "left": [
+      "## History\n\n- **2019-03-04** | archive — Opened the first office"
+    ]
+  },
+  {
+    "name": "a dated History above the Timeline, only the History came",
+    "page": "# A\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "both histories below the mark, only one came",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n",
+    "sent": "# A\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "left": [
+      "## History\n\n- **2019-03-04** | archive — Opened the first office"
+    ]
+  },
+  {
+    "name": "text without a day below the mark",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\nNothing has a date yet.\n",
+    "sent": "# A\n\nNew text.\n",
+    "left": [
+      "## Timeline\n\nNothing has a date yet."
+    ]
+  },
+  {
+    "name": "text without a day beside an entry",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n## Visits\n\nTwice, in spring.\n",
+    "sent": "# A\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "left": [
+      "## Visits\n\nTwice, in spring."
+    ]
+  },
+  {
+    "name": "the only entry below a sentence corrected",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\nWhat happened so far.\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n## Timeline\n\nWhat happened so far.\n\n- **2026-08-02** | meeting — Signed the contract\n",
+    "left": []
+  },
+  {
+    "name": "a code block below the mark",
+    "page": "# A\n\n<!-- timeline -->\n\n```\n$ make release\n```\n",
+    "sent": "# A\n\nNew text.\n",
+    "left": [
+      "```\n$ make release\n```"
+    ]
+  },
+  {
+    "name": "a code block between the mark and the History",
+    "page": "# A\n\n<!-- timeline -->\n\n```\n$ make release\n```\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n",
+    "sent": "# A\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n",
+    "left": [
+      "```\n$ make release\n```"
+    ]
+  },
+  {
+    "name": "a code block that never closes stands above",
+    "page": "# A\n\n```sh\nmake\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n```sh\nmake all\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "left": []
+  },
+  {
+    "name": "a mark in an example is no Timeline",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n```md\n<!-- timeline -->\n\n## Timeline\n\n- **2000-01-01** | demo — Example\n```\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "a heading in an example is no Timeline",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n```md\n## Timeline\n\n- **2026-08-01** | meeting — Example\n```\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "headings that differ in their code",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n## `v1`\n\nFirst.\n\n## `v2`\n\nSecond.\n",
+    "sent": "# A\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n## `v2`\n\nSecond.\n",
+    "left": [
+      "## `v1`\n\nFirst."
+    ]
+  },
+  {
+    "name": "a section whose line starts with code",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- `2026-08-01` built the release\n",
+    "sent": "# A\n\nNew text.\n",
+    "left": [
+      "## Timeline\n\n- `2026-08-01` built the release"
+    ]
+  },
+  {
+    "name": "a rule above the sent Timeline",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n---\n\n## Timeline\n\n- **2026-08-05** | call — Chose a vendor\n",
+    "left": []
+  },
+  {
+    "name": "a rule above an ordinary History",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n---\n\n## History\n\n- **2001-01-01** | book — Founded\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "an entry cites its day",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- Signed the contract [Source: meeting, 2026-08-01]\n",
+    "sent": "# A\n\n## History\n\nFounded long ago.\n",
+    "left": [
+      "## Timeline\n\n- Signed the contract [Source: meeting, 2026-08-01]"
+    ]
+  },
+  {
+    "name": "a log with entries above the mark",
+    "page": "# A\n\n## Log\n\n- **2026-08-01** | meeting — Signed the contract\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n## Timeline\n\n- **2026-08-05** | call — Chose a vendor\n",
+    "left": [
+      "## Log\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "a list of years in the text",
+    "page": "# A\n\n## Jobs\n\nWhere she worked.\n\n- 2019: a bakery\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n## Timeline\n\n- **2026-08-05** | call — Chose a vendor\n",
+    "left": []
+  },
+  {
+    "name": "an empty heading came back",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n",
+    "sent": "# A\n\n## Timeline\n",
+    "left": [
+      "## History\n\n- **2019-03-04** | archive — Opened the first office"
+    ]
+  },
+  {
+    "name": "an empty History empties it",
+    "page": "# A\n\n<!-- timeline -->\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n",
+    "sent": "# A\n\n## History\n",
+    "left": []
+  },
+  {
+    "name": "a table of GBrain below the mark stays out of it",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n<!--- gbrain:takes:begin -->\n| # | claim |\n|---|---|\n| 1 | It rains |\n<!--- gbrain:takes:end -->\n",
+    "sent": "# A\n\nNew text.\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "a section in the wrong case",
+    "page": "# A\n\n<!-- timeline -->\n\n## TIMELINE\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n##  timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "left": []
+  },
+  {
+    "name": "a rule above the History of the page, and a mark further down",
+    "page": "# A\n\n---\n\n## History\n\nFounded long ago.\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n---\n\n## History\n\nFounded long ago.\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "a day written in Chinese moved on",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- 2026年8月1日 | 签了合同\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n",
+    "sent": "# A\n\n## Timeline\n\n- 2026年8月2日 | 签了合同\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n",
+    "left": []
+  },
+  {
+    "name": "the History below a rule without one of its sections",
+    "page": "# A\n\n---\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n\n## Visits\n\nTwice, in spring.\n",
+    "sent": "# A\n\n---\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n",
+    "left": []
+  }
+]

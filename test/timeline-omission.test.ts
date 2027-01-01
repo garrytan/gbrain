@@ -454,18 +454,23 @@ describe('#5969 (D3) concurrency and replay', () => {
   test('put_pages entry whose timeline row arrives between admission and preparation is refused with full ask_user destructive consent', async () => {
     await fixture(async f => {
       await f.put(f.local, withTimeline('Batch draft.', '- **2026-08-11** | markdown — Batch late arrival'), { force: true });
+      // Remove the entry, its text and its row, before admission so admission passes, then restore both before page-prepare runs.
+      const [{ timeline }] = await f.engine.executeRaw<{ timeline: string }>('SELECT timeline FROM pages WHERE source_id=$1 AND slug=$2', [f.sourceId, slug]);
+      const setText = (tx: BrainEngine, text: string) => tx.executeRaw('UPDATE pages SET timeline=$3 WHERE source_id=$1 AND slug=$2', [f.sourceId, slug, text]);
+      await f.engine.transaction(tx => withCoordinatedWrite(tx, [f.sourceId], async () => {
+        await setText(tx, '');
+        await tx.executeRaw(`DELETE FROM timeline_entries WHERE page_id=(SELECT id FROM pages WHERE source_id=$1 AND slug=$2)`, [f.sourceId, slug]);
+      }, TEST_WRITE_ATTRIBUTION));
       const cleanRev = await f.revision();
-      // Remove the projected row before admission so admission passes, then restore it before page-prepare runs.
-      await f.engine.transaction(tx => withCoordinatedWrite(tx, [f.sourceId], () => tx.executeRaw(
-        `DELETE FROM timeline_entries WHERE page_id=(SELECT id FROM pages WHERE source_id=$1 AND slug=$2)`,
-        [f.sourceId, slug]), TEST_WRITE_ATTRIBUTION));
       let addedRev = '';
       installFaultHook(async (point, detail) => {
         if (point !== 'consumer:preparing' || detail.operation !== 'put_page') return;
         installFaultHook(undefined);
-        await f.engine.transaction(tx => withCoordinatedWrite(tx, [f.sourceId], () => tx.executeRaw(
-          `INSERT INTO timeline_entries(page_id,date,source,summary,detail) SELECT id,'2026-08-11','markdown','Batch late arrival','' FROM pages WHERE source_id=$1 AND slug=$2`,
-          [f.sourceId, slug]), TEST_WRITE_ATTRIBUTION));
+        await f.engine.transaction(tx => withCoordinatedWrite(tx, [f.sourceId], async () => {
+          await tx.executeRaw(`SELECT set_config('gbrain.materializing_revision', $1, true)`, [cleanRev]);
+          await setText(tx, timeline);
+          await tx.executeRaw(`INSERT INTO timeline_entries(page_id,date,source,summary,detail) SELECT id,'2026-08-11','markdown','Batch late arrival','' FROM pages WHERE source_id=$1 AND slug=$2`, [f.sourceId, slug]);
+        }, TEST_WRITE_ATTRIBUTION));
         addedRev = (await f.engine.readPageSnapshot(slug, { sourceId: f.sourceId }))!.revision;
       });
       const mcpBatch = await dispatchToolCall(f.engine, 'put_pages',

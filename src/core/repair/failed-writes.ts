@@ -633,13 +633,15 @@ async function replay(ctx: OperationContext, failed: ApprovedWrite): Promise<Rep
   const { params } = prepared;
   try {
     // #5969 (D3): the Timeline section the first admission read from the caller's content, before normalization.
-    const { timeline_section: timelineSection, [SENT_TEXT_INTENT_KEY]: sentText, ...replayed } = params;
+    const { timeline_section: timelineSection, [SENT_TEXT_INTENT_KEY]: sentText, unpinned_write: wasUnpinned, ...replayed } = params;
+    // The revision a repeat names is the repair's, never one the caller read.
+    const unpinned = wasUnpinned === true || typeof live.intent.expected_revision !== 'string';
     if (live.operation === 'remember') {
       const { share_held: shareHeld, visibility, visibility_defaulted: defaulted } = live.intent;
       // A visibility nobody named follows the page again: the import may have made it private. It is never widened.
       await submitRememberMutation(lane, params, undefined, { visibilityDefaulted: defaulted === true && visibility === 'world', ...(typeof shareHeld === 'string' ? { shareHeld } : {}) });
     }
-    else await submitPageMutation(lane, { operation: live.operation, params: replayed, ...(isTimelineSection(timelineSection) ? { timelineSection } : {}), ...(sentText || stored?.authority.remote ? { sentText: (sentText ?? {}) as SentText } : {}) });
+    else await submitPageMutation(lane, { operation: live.operation, params: replayed, ...(isTimelineSection(timelineSection) ? { timelineSection } : {}), ...(unpinned ? { unpinned } : {}), ...(sentText || stored?.authority.remote ? { sentText: (sentText ?? {}) as SentText } : {}) });
   } catch (error) {
     if (error instanceof OperationError && error.code === 'source_changed') {
       return { applied: false, outcome: 'file_database_drift', reason: driftDetail(failed.source_id, failed.slug) };

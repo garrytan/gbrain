@@ -275,6 +275,8 @@ export type PageMutationInput = {
   waitMs?: number;
   managedFileImport?: true;
   timelineSection?: TimelineSection;
+  /** The caller named no revision of its own: one in `params` was filled in for it (a repeat, a background save), so it speaks for no Timeline the caller read. */
+  unpinned?: true;
   databaseOnly?: 'overwrite_restore' | 'detached' | 'private_derived' | 'no_repo_configured' | 'disabled_by_config';
   /** commit_page_upload: `params.body_ref` names the caller's sealed upload session (persistence/page-upload.ts). */
   stagedBody?: true;
@@ -592,7 +594,7 @@ const resendsOwnWrite = (ctx: OperationContext, prior: WriteRequest, digest: str
  * the admission to submit. `put_pages` admits several of these together.
  */
 export async function preparePageAdmission(ctx: OperationContext,
-  input: { operation: string; params: Record<string, unknown>; managedFileImport?: true; batch?: PageBatchMember; timelineSection?: TimelineSection;
+  input: { operation: string; params: Record<string, unknown>; managedFileImport?: true; batch?: PageBatchMember; timelineSection?: TimelineSection; unpinned?: true;
     /** #6712 `repair overwritten-edits` and database-store dedupe collapses: publish to the database only, never rewriting files on disk. */
     databaseOnly?: 'overwrite_restore' | 'detached' | 'private_derived' | 'no_repo_configured' | 'disabled_by_config'; stagedBody?: true;
     /** pages-02: put_page's handler (and put_pages, and commit_page_upload for a new page, when the caller named no source) asks for the unsourced-put fork refusal, applied to a fresh request after the write authority. */
@@ -673,7 +675,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     throw new OperationError('invalid_params', 'defer_embedding is reserved for trusted local imports.',
       'Drop defer_embedding and submit the page without it; deferred embedding is reserved for local CLI imports.');
   }
-  const { page_batch: _forged, timeline_section: _section, [GUEST_NOTE_INTENT_KEY]: _guestNote, [SENT_TEXT_INTENT_KEY]: _sentText, ...params } = screened.params;
+  const { page_batch: _forged, timeline_section: _section, unpinned_write: _unpinned, [GUEST_NOTE_INTENT_KEY]: _guestNote, [SENT_TEXT_INTENT_KEY]: _sentText, ...params } = screened.params;
   const p: Record<string, unknown> = { ...params, ...parseMutationPrecondition(params) };
   if (p.content_origin !== undefined) contentOriginTier(p.content_origin);
   if (p.refuse_lowering !== undefined && typeof p.refuse_lowering !== 'boolean') {
@@ -797,9 +799,10 @@ export async function preparePageAdmission(ctx: OperationContext,
       intent.capture_hash = computeContentHash(normalizeForHash(unquoted));
     }
   }
+  if (input.unpinned) intent.unpinned_write = true;
   // #5969 (D3): read from the text as sent; a replay carries the section its first admission read.
   if ((input.operation === 'capture' || (input.operation === 'put_page' && input.managedFileImport !== true && p.kind === undefined)) && typeof p.content === 'string') {
-    intent.timeline_section = isTimelineSection(input.timelineSection) ? input.timelineSection : timelineSectionOf(p.content, slug, snapshot);
+    intent.timeline_section = isTimelineSection(input.timelineSection) ? input.timelineSection : timelineSectionOf(p.content, slug, snapshot, ctx.remote !== false);
   }
   if (ctx.remote !== false && snapshot && !snapshot.page.deleted_at && (input.operation === 'edit_page' || input.operation === 'append_page')) {
     const unquoted = await unquotePageText(slug);
@@ -820,7 +823,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     await assertLargePageSnapshotAdmission(ctx, slug, sourceId, input.operation === 'capture' ? { ...intent, content: p.content } : intent, snapshot, input.operation === 'capture' ? 'capture' : 'put_page', authority);
   }
   if (typeof intent.content === 'string' && (typeof p.expected_revision !== 'string' || p.expected_revision === snapshot?.revision)) {
-    await assertTimelineNotOmitted(ctx.engine, { intent, remote: ctx.remote !== false, writer: typeof p.expected_revision === 'string' ? 'editing' : 'preserving',
+    await assertTimelineNotOmitted(ctx.engine, { intent, remote: ctx.remote !== false, writer: typeof p.expected_revision === 'string' && !input.unpinned ? 'editing' : 'preserving',
       slug, sourceId, content: intent.content, prior: snapshot, operation: input.operation === 'capture' ? 'capture' : 'put_page' });
   }
   if (guestNote) {
