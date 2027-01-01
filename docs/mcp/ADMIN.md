@@ -595,7 +595,11 @@ Until you set up [encryption](../guides/credential-vault.md#encryption), what yo
 2. Save that line in two places away from the computer that runs GBrain, such as a password manager and a printed page.
 3. Paste it back from one of them and choose **Turn on encryption**.
 
-Nothing is set up before step 3, so you can stop and start again with a new key. GBrain keeps the recovery key nowhere: not in a file, a log, the page's address or the browser's storage. **In a container, open "Where this computer keeps its own key" in step 3** and name a file on a volume, outside `.gbrain`. If that key is lost, only the recovery key opens your credentials, with `gbrain custody machine-key new`.
+Nothing is set up before step 3, so you can stop and start again with a new key. GBrain keeps the recovery key nowhere: not in a file, a log, the page's address or the browser's storage. **In a container, open "Where this computer keeps its own key" in step 3** and name a file that outlives an update, outside `.gbrain`. Best is [a secret file of your host](../guides/credential-vault.md#machine-key-from-the-host), which is on another disk than your data.
+
+**If that key is lost,** the page says that the saved sign-ins can't be opened and where the key file should be. Nothing is deleted. Put the file back, or choose **Use my recovery key** and paste it.
+
+For a program that calls these routes: `POST /admin/api/v1/encryption/confirm` takes `machine_key_path`, and `machine_key_exists: true` when the host has made that file. Then a missing file is refused and never made up. `new-recovery-key` takes the same two fields, so this can be checked before a key is shown.
 
 If the set-up was started with `gbrain custody init`, the page asks only for that recovery key, and names the copy that is still on the computer. The key is shown only on a private address. On a public one you can paste a recovery key you already have.
 
@@ -942,6 +946,30 @@ authority check; external work already admitted may complete. All three actions
 retain request history within the request-log retention window, audit records,
 spending reservations, and settlement.
 
+## Who uses a key, from where
+
+`gbrain serve --http` writes down for every call it lets in which address it came from and what
+the client calls itself (its `User-Agent`, where anybody can write anything). The
+Request Log page shows both when you open a call. Two calls return them, with the
+admin sign-in only:
+
+- `GET /admin/api/requests?agent=<token_name>&page=1`: the calls, newest first. Each has
+  `client_address`, `client_address_kind` (`public`, `tailscale`, `private`,
+  `this_computer` or `not_recorded`) and `client_app`. `&address=<address>` or
+  `&address=not_recorded` keeps only those calls.
+- `GET /admin/api/requests/addresses?agent=<token_name>`: one entry for each address that
+  used the key, newest first, at most 200 (`total_addresses` says how many there are), with
+  `first_seen`, `last_seen`, `calls`, `failed_calls` and the last five `client_apps`.
+
+A call refused with `401` or by a rate limit (`429`) isn't in the log: after you revoke a key,
+the list doesn't show that somebody still tries it. Calls from before this existed say `not_recorded`. Addresses are deleted with the rest of
+the log (below); with retention off they stay.
+
+Behind a proxy, the address is the one the proxy passes on in `X-Forwarded-For`. A proxy on
+the same computer counts by itself; name any other one in `GBRAIN_HTTP_TRUST_PROXY`
+([reverse-proxy trust](../../SECURITY.md#reverse-proxy-trust)). If every call says
+`this_computer`, the proxy does not pass the address on.
+
 ## Request log retention
 
 `gbrain serve --http` writes one `mcp_request_log` row per call, `tools/list`
@@ -963,7 +991,7 @@ next run continues.
 The prune keeps these:
 
 - `surface_change`, `memory_setting_change`, `access_admin` and `saved_key` audit rows,
-  which are never pruned.
+  which are never pruned. Past the window they lose the caller's address and app.
 - Per-client lifetime totals. Pruned rows are counted per token in
   `mcp_request_log_rollup`, so the dashboard's total requests and last-used
   times stay exact.
