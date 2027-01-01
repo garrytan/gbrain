@@ -641,8 +641,8 @@ export async function runFactsBackstop(
     // The extraction outlives the sync that queued it, so it must not inherit that sync's checkout lock.
     const enqueued = outsideSourceFilesystem(() => queue.enqueue(async (signal) => {
       try {
-        // It can wait behind other work: the switch, and who may read the page, are read again when it starts.
-        if (!await isFactsExtractionEnabled(ctx.engine)) return;
+        // It can wait behind other work: the switch, the exclusion list, and who may read the page, are read again when it starts.
+        if (!await isFactsExtractionEnabled(ctx.engine) || await exclusionOfPageWrite(ctx, parsedPage) !== null) return;
         await runInProcessQueuedExtractionWithCoverage(ctx.engine, {
           unmanaged: pendingRes.unmanaged,
           slug: parsedPage.slug,

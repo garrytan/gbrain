@@ -70,7 +70,7 @@ function parseUnder(text: string, patternId: string | null, opts: ConversationSt
   const dated = { page: opts.page, ...(fallbackDate ? { fallbackDate } : {}) };
   const entry = patternId ? BUILTIN_PATTERNS.find(p => p.id === patternId) : undefined;
   // Collapsed block messages read as bold-paren-time; under any other grammar a timed list item is a message's own text.
-  if (entry) return { messages: applyPattern(entry.id === 'bold-paren-time' ? normalizeBlockConversation(text) : text, entry, deriveDateContext(dated)), patternId };
+  if (entry) return { messages: applyPattern(entry.id === 'bold-paren-time' ? normalizeBlockConversation(text, [entry]) : text, entry, deriveDateContext(dated)), patternId };
   const parsed = parseConversation(text, dated);
   return { messages: parsed.messages, patternId: patternId ?? parsed.matched_pattern_id ?? null };
 }

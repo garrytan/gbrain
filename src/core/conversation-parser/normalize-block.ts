@@ -41,7 +41,7 @@ import type { PatternEntry } from './types.ts';
 const BLOCK_HEADER =
   /^\s*-\s+\*\*(.+?)\*\*\s+\((?:[A-Za-z]{2,9}\.?\s+)?(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp][Mm])?\)\s*$/;
 
-const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/;
+const MARGIN_LIST_ITEM = /^(?:[-*+]|\d+[.)])\s/;
 
 /** True when at least one line is a block-format message header. */
 export function looksLikeBlockConversation(body: string): boolean {
@@ -68,7 +68,7 @@ export function marginChat(patterns: readonly PatternEntry[] = BUILTIN_PATTERNS)
       const text = line.trimEnd();
       if (settled || !text) return;
       if (BLOCK_HEADER.test(text)) { headers++; afterHeader = true; return; }
-      if (afterHeader && !LIST_ITEM.test(text)) blockMessages++;
+      if (afterHeader && !MARGIN_LIST_ITEM.test(text)) blockMessages++;
       afterHeader = false;
       if (/^\s/.test(text)) return;
       for (const entry of patterns) {

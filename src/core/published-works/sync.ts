@@ -492,6 +492,7 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
   const nextRecord: WorkRecord = {
     work_key: item.work_key,
     ...(item.own_key ?? existingRecord?.own_key ? { own_key: item.own_key ?? existingRecord?.own_key } : {}),
+    ...(item.shares_link ? { shares_link: true as const } : {}),
     slug: pinned.slug,
     rel_path: pinned.relPath,
     display_url: item.display_url,
@@ -523,7 +524,7 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
     // The page stays as its editor left it; the record keeps what it says about that text.
     const kept = existingRecord ?? { ...nextRecord, text_hash: undefined, prev_text_hash: undefined,
       transcript_status: captionStatusOf(saved!.snapshot.page.frontmatter?.transcript_status) ?? 'unavailable' };
-    state.works[item.work_key] = { ...kept, ...(nextRecord.own_key ? { own_key: nextRecord.own_key } : {}), memberships: nextRecord.memberships, offered: nextRecord.offered, ...(supplied ? { supplied } : {}), ...(captions ? { captions } : {}) };
+    state.works[item.work_key] = { ...kept, ...(nextRecord.own_key ? { own_key: nextRecord.own_key } : {}), ...(nextRecord.shares_link ? { shares_link: true as const } : {}), memberships: nextRecord.memberships, offered: nextRecord.offered, ...(supplied ? { supplied } : {}), ...(captions ? { captions } : {}) };
     // A sync names the page once for each new version; a command about this work always answers for it.
     const nothingNew = !textChanged || kept.text_hash?.endsWith(offered) || (Boolean(opts.feedId) && seen.includes(offered));
     return nothingNew ? 'unchanged' : 'kept_edited';

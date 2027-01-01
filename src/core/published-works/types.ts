@@ -72,6 +72,8 @@ export interface WorkRecord {
   work_key: string;
   /** #13604: the key by the feed item's own id, so that a work stored by its link is known again when other items have that link. */
   own_key?: string;
+  /** Other items of its feed have this link too, or it is the show's home page: the page behind it is not this work. */
+  shares_link?: true;
   slug: string;
   rel_path: string;
   display_url: string;

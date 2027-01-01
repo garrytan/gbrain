@@ -499,7 +499,7 @@ export async function worksRefresh(
       const rec = findWorkRecord(state.works, slugOrKey);
       if (!rec) throw opError('not_found', `Work "${slugOrKey}" was not found in source "${sourceId}".`, `Run gbrain works list --source ${sourceId} to see indexed works.`);
       // No address of its own, or one that other works have too (#13604): the page behind it is not this work.
-      if (rec.work_key.startsWith('feed:') || sharedWorkLinks(state).has(rec.display_url) || cfg.feeds.some((feed) => feed.display_url === rec.display_url)) {
+      if (rec.work_key.startsWith('feed:') || rec.shares_link || sharedWorkLinks(state).has(rec.display_url) || cfg.feeds.some((feed) => feed.display_url === rec.display_url)) {
         if (opts.replaceEdited) {
           rec.replace_edited = true;
           await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, assertLease });

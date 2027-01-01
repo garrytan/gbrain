@@ -778,7 +778,7 @@ async function gatherReflections(
   // is private now, is not its evidence.
   const closed = await closedReflections(engine, rows.map(r => ({ id: Number(r.id), rawSource: r.raw_source })));
   const excludes = await loadTextExclusion(engine);
-  return rows.filter(r => !closed.has(Number(r.id)) && !excludes?.(`${r.title ?? ''}\n${r.compiled_truth ?? ''}`)).map(r => ({
+  return rows.filter(r => !closed.has(Number(r.id)) && !excludes?.(`${r.slug}\n${r.title ?? ''}\n${r.compiled_truth ?? ''}`)).map(r => ({
     slug: r.slug,
     title: r.title ?? r.slug,
     // Both engines hand timestamptz back as Date; wrap so a string-returning

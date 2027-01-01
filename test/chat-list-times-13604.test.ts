@@ -77,6 +77,8 @@ describe('a list item with a time in a chat is not a message header', () => {
       const block = `# DM with Alice\n\n- **Alice Example** (Mon 11:18)\n  Look at this:\n${stray}\n\n- **Bob Example** (Mon 11:20)\n  Thanks.`;
       expect([stray, speakers(block), detected(block)]).toEqual([stray, ['Alice Example', 'Bob Example'], 'bold-paren-time']);
     }
+    const bullets = ['Alice', 'Bob', 'Alice'].map((name, i) => `**Channel:** #c${i}\n\n- **${name} Example** (Mon 09:0${i})\n  - Shipped the parser.\n  - Next: the docs.`).join('\n\n') + '\nSystem: the export ended';
+    expect([speakers(bullets), detected(bullets)]).toEqual([['Alice Example', 'Bob Example', 'Alice Example'], 'bold-paren-time']);
     const channels = ['eng', 'ops', 'sales'].map(name => `**Channel:** #${name}\n**Topic:** ${name} talk\n\n- **Alice Example** (Mon 11:18)\n  Hello ${name}.`).join('\n\n');
     expect([speakers(channels), detected(channels)]).toEqual([['Alice Example', 'Alice Example', 'Alice Example'], 'bold-paren-time']);
   });

@@ -137,6 +137,11 @@ for (const backend of testBackends()) describe(`${backend}: feed items that shar
     await log.sync(2, 1);
     const [first, second] = await log.pages();
     await worksRemove(engine, 'refresh', second!.slug);
+    const show = await follow('refresh-home');
+    await show.sync(1);
+    await show.records(works => { for (const [key, work] of Object.entries(works)) { delete works[key]; delete work.own_key; works[computeWorkKey({ displayUrl: work.display_url })] = { ...work, work_key: computeWorkKey({ displayUrl: work.display_url }) }; } });
+    await show.sync(1);
+    for (const page of await show.pages()) expect((await worksRefresh(engine, 'refresh-home', page.slug, { http: show.http })).status).toBe('updated_on_next_sync');
     expect((await worksRefresh(engine, 'refresh', first!.slug, { http: log.http })).status).toBe('updated_on_next_sync');
   }, 120_000);
 });
