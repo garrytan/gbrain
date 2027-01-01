@@ -129,6 +129,8 @@ export const OPEN_DAY_HOLD_REASON = 'archive_open_day';
 export const OLD_SIZE_MARK_HOLD = 'old_size_mark';
 /** Holds an ordinary run opens while everything held this way costs little (embedding-release.ts). */
 export const AMOUNT_HOLD_REASONS: readonly string[] = ['upgrade_backfill', 'archive_backfill', OLD_SIZE_MARK_HOLD];
+/** The same holds behind a save with paid calls off: no run opens them, and a question about such a page still stands. */
+export const PARKED_AMOUNT_HOLDS: readonly string[] = AMOUNT_HOLD_REASONS.map(reason => `${PAID_CALLS_OFF_HOLD}:${reason}`);
 /** Every hold a run may open without the owner; no other hold ever opens unasked. */
 export const RELEASABLE_HOLD_REASONS: readonly string[] = [...AMOUNT_HOLD_REASONS, OPEN_DAY_HOLD_REASON];
 /** The reason on the `open` row of a page a stale run opened (embedding-release.ts). */
@@ -148,7 +150,7 @@ export const RELEASE_STARTED_PREFIX = 'release_started:';
  * who may use them (`liftPaidCallsOff`). When the page already waited for the owner's yes, the reason names that hold
  * too (paid_calls_off:archive_backfill), and the later write brings it back instead of opening the page.
  */
-export const ANY_SIZE_HOLD_REASONS: readonly string[] = ['archive_backfill', 'archive_open_day', OLD_SIZE_MARK_HOLD, 'call_import', PAID_CALLS_OFF_HOLD, ...AMOUNT_HOLD_REASONS.map(reason => `${PAID_CALLS_OFF_HOLD}:${reason}`)];
+export const ANY_SIZE_HOLD_REASONS: readonly string[] = ['archive_backfill', 'archive_open_day', OLD_SIZE_MARK_HOLD, 'call_import', PAID_CALLS_OFF_HOLD, ...PARKED_AMOUNT_HOLDS];
 
 /**
  * One point read per plan: the archive's frontmatter hold marker (transcript_archive.embedding_hold) and the page's

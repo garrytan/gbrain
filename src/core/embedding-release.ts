@@ -46,7 +46,7 @@ import { HELD_DOCS, approvalAmount, approvalBasis } from './held-embedding-actio
 import { effectiveBytesBlock } from './import-screen.ts';
 import { currentEmbeddingSignature } from './embedding.ts';
 import { PAGE_HOLD_MARKER_SQL } from './engine-sql/page-embedding-budget.ts';
-import { AMOUNT_HOLD_REASONS, OLD_SIZE_MARK_HOLD, OPEN_DAY_HOLD_REASON, RELEASABLE_HOLD_REASONS, RELEASED_REASON } from './page-embedding-budget.ts';
+import { AMOUNT_HOLD_REASONS, OLD_SIZE_MARK_HOLD, OPEN_DAY_HOLD_REASON, PARKED_AMOUNT_HOLDS, RELEASABLE_HOLD_REASONS, RELEASED_REASON } from './page-embedding-budget.ts';
 import { pageBodyBytesSql } from './page-size-policy.ts';
 import { embeddingWriteTarget } from './page-state/projections.ts';
 import { maintenanceAttribution } from './persistence/attribution.ts';
@@ -90,6 +90,8 @@ export interface ReleaseAsk { pages: number; passages: number; est_usd: number |
 
 interface Waiting { id: number; source_id: string; slug: string; marked: boolean; hold: string | null; limited: boolean; aged: boolean; chunks: number; chars: number; asked: boolean; read_at: string }
 
+const waitsForYes = (page: Waiting) => page.hold !== null && (AMOUNT_HOLD_REASONS.includes(page.hold) || PARKED_AMOUNT_HOLDS.includes(page.hold));
+
 const NOTHING: EmbeddingRelease = { pages: 0, passages: 0, est_usd: 0, marks: 0, ask: null };
 
 /** `asked`: the page already waited at `askedAt`. `read_at`: when this list was read, by the database's clock. */
@@ -110,7 +112,7 @@ async function readWaiting(tx: BrainEngine, block: number, column: string, asked
         FROM content_chunks cc WHERE cc.page_id = p.id AND ${chunkGenerationFilter('p', 'cc')}) w
     WHERE p.deleted_at IS NULL AND NOT s.archived
       AND (NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? '${EMBED_SKIP_KEY}') OR ${outdatedSizeMarkSql('p', '$1')})
-    ORDER BY 8, 1`, [block, RELEASABLE_HOLD_REASONS, askedAt]);
+    ORDER BY 8, 1`, [block, [...RELEASABLE_HOLD_REASONS, ...PARKED_AMOUNT_HOLDS], askedAt]);
   return rows.map(row => ({ ...row, chunks: Number(row.chunks), chars: Number(row.chars) }));
 }
 
@@ -225,8 +227,8 @@ export async function releaseWaitingEmbeddings(engine: BrainEngine, opts: { sour
     const amountHeld = waiting.filter(opensByAmount);
     const spent = Number(await tx.getConfig(RELEASED_USD_KEY) ?? 0) || 0;
     const costOf = (pages: readonly Waiting[]) => price(pages.reduce((sum, page) => sum + page.chars, 0));
-    // A standing question is answered by the user, not by what is left of it after he approved one source. It stands while a page it was about waits.
-    const standing = amountHeld.some(page => page.asked && page.chunks > 0) ? question : null;
+    // A standing question is answered by the user, not by what is left of it after he approved one source. It stands while a page it was about waits, also one a save with paid calls off holds for now.
+    const standing = waiting.some(page => page.asked && page.chunks > 0 && waitsForYes(page)) ? question : null;
     const since = standing ? amountHeld.filter(page => !page.asked) : amountHeld;
     const usd = costOf(amountHeld), sinceUsd = costOf(since);
     const allOpen = limit === Infinity || (usd !== null && Math.max(standing?.asked_usd ?? 0, spent + usd) <= limit);
@@ -263,7 +265,7 @@ export async function releaseWaitingEmbeddings(engine: BrainEngine, opts: { sour
     if (ask) {
       const [latest] = kept ? await tx.executeRaw<{ value: string }>('SELECT value FROM config WHERE key = $1 FOR UPDATE', [RELEASE_ASK_KEY]) : [];
       await tx.setConfig(RELEASE_ASK_KEY, JSON.stringify({ ...ask, asked_usd: kept?.asked_usd ?? spent + (usd ?? 0), asked_at: kept?.asked_at ?? waiting[0]!.read_at, told: kept ? readAsk(latest?.value)?.told ?? kept.told : [] }));
-    } else if (askedBefore) await tx.unsetConfig(RELEASE_ASK_KEY);
+    } else if (askedBefore && !standing) await tx.unsetConfig(RELEASE_ASK_KEY);
     await opts.assertOwned?.(tx);
     return { pages: opened.length, passages: opened.reduce((sum, page) => sum + page.chunks, 0), est_usd: price(opened.reduce((sum, page) => sum + page.chars, 0)) ?? 0, marks: cleared.size, ask };
   });
@@ -308,7 +310,7 @@ async function servesOnePerson(engine: BrainEngine): Promise<boolean> {
 /** What still waits of the question asked at `askedAt`: the owner may have approved some of it since the last stale run. Null when nothing does. */
 async function readAmountHeld(engine: BrainEngine, askedAt: string | null): Promise<ReleaseAsk | null> {
   const column = quoteIdentifier((await embeddingWriteTarget(engine)).column.name);
-  const held = (await readWaiting(engine, await effectiveBytesBlock(engine), column, askedAt)).filter(page => page.hold !== null && AMOUNT_HOLD_REASONS.includes(page.hold) && page.chunks > 0 && (page.asked || !askedAt));
+  const held = (await readWaiting(engine, await effectiveBytesBlock(engine), column, askedAt)).filter(page => waitsForYes(page) && page.chunks > 0 && (page.asked || !askedAt));
   if (!held.length) return null;
   const { price } = await unaskedLimit(engine);
   return { pages: held.length, passages: held.reduce((sum, page) => sum + page.chunks, 0), est_usd: price(held.reduce((sum, page) => sum + page.chars, 0)) };

@@ -417,6 +417,33 @@ describe('what the owner set stays', () => {
     expect(await engine.getConfig(RELEASE_ASK_KEY)).toBeNull();
   });
 
+  for (const between of ['runs', 'an agent asks']) onEach(`a page he left waiting stays unsent after a save with paid calls off and one by someone else, when ${between} in between`, async engine => {
+    await costly(engine);
+    for (let i = 0; i < 4; i++) await seed(engine, `chats/work-${i}`, 10, { hold: 'archive_backfill', sourceId: 'work' });
+    const id = await seed(engine, 'chats/private', 3, { hold: 'archive_backfill', sourceId: 'home' });
+    await stale(engine);
+    await engine.executeRaw("UPDATE page_embedding_budget b SET state = 'open', reason = NULL FROM pages p WHERE p.id = b.page_id AND p.source_id = 'work'");
+    await stale(engine);
+    const before = sent.length;
+    await holdPaidCallsOffPage(engine, [id]);
+    if (between === 'runs') { await stale(engine); await stale(engine); }
+    else expect((await takeReleaseAskNotice(engine, 'agent-parked', Date.now() + 6 * 86_400_000))!.why).toContain('1 saved page(s) with 3 passages');
+    expect(await engine.getConfig(RELEASE_ASK_KEY)).not.toBeNull();
+    expect((await planPageEmbedding(engine, { id, compiled_truth: 'Notes.', timeline: '' } as never, [{ chunk_index: 0, chunk_text: 'Notes.' }], { liftPaidCallsOff: true })).kind).toBe('held');
+    await stale(engine);
+    await stale(engine);
+    expect(sent.length).toBe(before);
+    expect(await waiting(engine)).toEqual(['chats/private']);
+    await holdPaidCallsOffPage(engine, [id]);
+    await engine.setConfig('sync.cost_gate_min_usd', '100000');
+    await stale(engine);
+    expect(await waiting(engine)).toEqual(['chats/private']);
+    await planPageEmbedding(engine, { id, compiled_truth: 'Notes.', timeline: '' } as never, [{ chunk_index: 0, chunk_text: 'Notes.' }], { liftPaidCallsOff: true });
+    await stale(engine);
+    expect(await waiting(engine)).toEqual([]);
+    expect(await engine.getConfig(RELEASE_ASK_KEY)).toBeNull();
+  });
+
   for (const [end, notice] of [['approved', 'the run looks first'], ['deleted', 'the run looks first'], ['approved', 'an agent looks first']] as const) onEach(`a question is over once every page it was about is ${end} (${notice}): a cheap day saved since starts by itself, a costly one is asked about anew`, async engine => {
     await costly(engine);
     for (let i = 0; i < 4; i++) await seed(engine, `chats/old-${i}`, 10, { hold: 'archive_backfill' });
