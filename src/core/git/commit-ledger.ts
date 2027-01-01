@@ -35,7 +35,7 @@ const LOCK_WAIT_MS = 2_000;
 /**
  * GST-2988: a `redact_rebuild` record names the commit a publish redaction rebuilt (`supersedes`, one sha); `verified` says
  * its own diff is unchanged, so a page-write exemption carries over; `held` marks the one local commit holding the files
- * that publish held back.
+ * that publish held back, and supersedes the earlier ones it replaced.
  */
 export interface LedgerCommit { sha: string; writer: LedgerWriter; ref?: string | null; request_id?: string | null; worktree_id?: string | null; supersedes?: string[]; adopted?: string[]; verified?: true; held?: true }
 export interface LedgerIntent { writer: LedgerWriter; head_before: string | null; message: string }

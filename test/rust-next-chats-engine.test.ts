@@ -253,6 +253,24 @@ describe.skipIf(!PROGRAM)('chats on the rust-next engine', () => {
     forget(id(28));
   }, 120_000);
 
+  test('a restore in the place of the brain goes on with its chats as they are now', async () => {
+    chat(id(41), [['2026-11-15T08:00:00.000Z', 'user', 'The ferry leaves at nine.']]);
+    const stays = of(await old(), '2026-11-15');
+    await ok(['engine', 'backup']);
+    chat(id(42), [['2026-11-16T08:00:00.000Z', 'user', 'The ferry leaves at ten.']]);
+    chat(id(43), [['2026-11-17T08:00:00.000Z', 'user', 'The ferry leaves at noon.']]);
+    const made = await old(), [purged, later] = [of(made, '2026-11-16'), of(made, '2026-11-17')];
+    await drop(purged, '--purge');
+    await ok(['transcripts', 'archive', 'off']);
+    await ok(['engine', 'restore', dir, '--from', `${dir}-backups`, '--replace']);
+    expect((await archive('status')).enabled).toBe(false);
+    await ok(['transcripts', 'archive', 'on']);
+    const again = await old();
+    expect([day(again, stays), day(again, purged), await there(purged)]).toEqual([['unchanged'], ['deleted'], false]);
+    expect(await page(later)).toContain('at noon');
+    for (const n of [41, 42, 43]) forget(id(n));
+  }, 120_000);
+
   test('a note below a turn is no lost turn, so the addresses of a chat that has lost one later stay readable', async () => {
     const login = `Bram${'whistle8'}@harbour.example`;
     const first: Turn = ['2026-11-27T08:00:00.000Z', 'user', 'How is the harbour?'];

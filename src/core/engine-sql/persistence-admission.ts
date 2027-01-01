@@ -30,12 +30,12 @@ export const WORKTREE_SHARE_SQL = 'SELECT state,owner_epoch::text AS owner_epoch
  */
 export const WORKTREE_FENCE_SQL = `SELECT
       (SELECT row_to_json(f) FROM (SELECT id,state,source_ids FROM persistence_worktree_refreshes
-        WHERE worktree_id=$3::uuid AND state IN ('draining','fenced','merged','syncing','recovery_required') LIMIT 1) f) AS refresh,
+        WHERE worktree_id=$3::uuid AND state IN ('draining','fenced','merged','syncing','recovery_required') AND (state<>'syncing' OR released_at IS NULL) LIMIT 1) f) AS refresh,
       EXISTS (SELECT 1 FROM persistence_source_bindings WHERE source_id=$1
         AND source_incarnation=$2::uuid AND worktree_id=$3::uuid AND topology_generation=$4) AS bound`;
 export const WORKTREE_FENCE_LOCKED_SQL = `SELECT
       (SELECT row_to_json(f) FROM (SELECT id,state,source_ids FROM persistence_worktree_refreshes
-        WHERE worktree_id=$3::uuid AND state IN ('draining','fenced','merged','syncing','recovery_required') LIMIT 1 FOR NO KEY UPDATE) f) AS refresh,
+        WHERE worktree_id=$3::uuid AND state IN ('draining','fenced','merged','syncing','recovery_required') AND (state<>'syncing' OR released_at IS NULL) LIMIT 1 FOR NO KEY UPDATE) f) AS refresh,
       EXISTS (SELECT 1 FROM persistence_source_bindings WHERE source_id=$1
         AND source_incarnation=$2::uuid AND worktree_id=$3::uuid AND topology_generation=$4) AS bound`;
 
@@ -79,7 +79,7 @@ export async function readRefreshHoldingSource(exec: AdmissionRead, sourceId: st
   const [row] = await exec.executeRaw<{ id: string; state: string }>(`SELECT f.id::text AS id, f.state
       FROM persistence_source_bindings b JOIN persistence_worktree_refreshes f ON f.worktree_id=b.worktree_id
      WHERE b.source_id=$1 AND f.state IN ('draining','fenced','merged','syncing','recovery_required')
-       AND (f.state<>'syncing' OR EXISTS (SELECT 1 FROM sources s WHERE s.id=ANY(f.source_ids) AND s.last_commit IS DISTINCT FROM f.target_head))
+       AND (f.state<>'syncing' OR (f.released_at IS NULL AND EXISTS (SELECT 1 FROM sources s WHERE s.id=ANY(f.source_ids) AND s.last_commit IS DISTINCT FROM f.target_head)))
      LIMIT 1`, [sourceId]);
   return row ?? null;
 }
