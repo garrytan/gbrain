@@ -217,6 +217,8 @@ export interface PreparedPagePurge {
   retention: boolean;
   /** Somebody ordered this purge, so it keeps no copy. Without it the page is copied for the owner before it's erased (kept-pages.ts). */
   ordered?: true;
+  /** GBrain itself lets go of this page, which is no older than minutes: a copy of an older page with its name stays. */
+  ofThisPage?: true;
   /** #13009: page id to lock FOR UPDATE and re-verify before an automatic retention purge of an unprefixed phantom tombstone. */
   automaticPhantomPageId?: number;
   /** GST-2201: a sync-made tombstone purged database-only beside its committed file: the file's return imports it, so no deletion marker. */
@@ -302,7 +304,7 @@ export async function preparePagePurge(engine: BrainEngine, row: WriteRequest, s
   crossDerivedKeys.sort((a, b) => a.sourceId.localeCompare(b.sourceId) || a.slug.localeCompare(b.slug));
   const linked = ledger ? await linkStreamSlugs(engine, row.source_id, snapshot.page.id) : [];
   const derivedSlugs = [...new Set([...derived, ...linked])].filter(s => s !== snapshot.page.slug).sort();
-  return { needles, sweep, slugIndex: slugIndex?.state ?? 'missing', retention, ...(retention && row.intent?.by_order !== true ? {} : { ordered: true as const }), ...(automaticPhantomPageId !== undefined ? { automaticPhantomPageId } : {}), derivedSlugs, ...(crossDerivedKeys.length ? { crossDerivedKeys } : {}), ...(derivedClaims.truncated ? { derivedNeedlesTruncated: true } : {}) };
+  return { needles, sweep, slugIndex: slugIndex?.state ?? 'missing', retention, ...(retention && !row.intent?.by_order ? {} : { ordered: true as const }), ...(row.intent?.by_order === 'of_these_pages' ? { ofThisPage: true as const } : {}), ...(automaticPhantomPageId !== undefined ? { automaticPhantomPageId } : {}), derivedSlugs, ...(crossDerivedKeys.length ? { crossDerivedKeys } : {}), ...(derivedClaims.truncated ? { derivedNeedlesTruncated: true } : {}) };
 }
 
 /** The in-transaction journal lookups a statement timeout ends as `purge_lookup_timeout` (also the purge's fault-point seams). */
@@ -450,6 +452,8 @@ export interface PurgedPageSweep {
   derivedNeedlesTruncated?: boolean;
   /** The erased page was just copied for the owner, so its copies and stored files stay, or a replay drops the copies itself. Otherwise every copy of it goes. */
   keepCopy?: boolean;
+  /** Of copies, only those of this page go, and none of an older one with its name. */
+  ofThisPage?: boolean;
   /** Facts the purge a restore repeats left open to everyone. */
   sharedFacts?: readonly number[];
   /** That purge found the page not open to everyone. */
@@ -548,7 +552,7 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
   let dropped = files, keys: Pick<PurgeMirrorIntent, 'copies' | 'cut'> = {};
   if (has('kept_pages')) {
     if (!input.keepCopy) {
-      const copies = await dropKeptPages(tx, sourceId, { slugs: [slug], pageIds: [pageId] });
+      const copies = await dropKeptPages(tx, sourceId, { slugs: input.ofThisPage ? [] : [slug], pageIds: [pageId] });
       keys = { ...(copies.dropped.length ? { copies: copies.dropped } : {}), ...(copies.cut.length ? { cut: copies.cut } : {}) };
       removed.kept_pages = copies.copies;
       removed.kept_page_rows = copies.rows + await redactKeptClaims(tx, sourceId, input.derivedTombstonedClaims ?? []);
@@ -704,7 +708,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     derivedFactIds: derivedScrub.tombstonedFactIds,
     derivedTombstonedClaims: derivedScrub.tombstonedClaims,
     derivedTombstonedHashes: derivedScrub.tombstonedHashes,
-    derivedNeedlesTruncated, keepCopy,
+    derivedNeedlesTruncated, keepCopy, ofThisPage: prepared.ofThisPage,
     // #6511 [R2]: the preparation sweep's targets, plus the tail past its ceiling and the rows pending at scan time, re-tested here.
     // #12835: retention expiry redacts the page's own slug-indexed requests (matching unmanaged redactExpiredPageJournal) without a cross-page claim scan.
     census: async () => {

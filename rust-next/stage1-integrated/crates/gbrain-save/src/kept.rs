@@ -33,8 +33,16 @@ pub fn with_tables_of(old: &str, new: &str, owns: bool) -> Result<(String, Vec<V
     Ok((new, said))
 }
 
-/// The timeline with its mark and heading, if it has an entry: below the mark all up to a table, and below a heading up to the next one.
+/// The timeline with its mark and heading, if it has an entry.
 pub(crate) fn dated(file: &str) -> Option<Range<usize>> {
+    dated_parts(file).into_iter().next()
+}
+fn is_named(line: &str, name: &str) -> bool {
+    line.to_lowercase().split_whitespace().eq(["##", name])
+}
+/// What of the page is its timeline, in parts that have an entry: below the mark all up to a table. Without a mark it's the section `## Timeline` and every
+/// `## History` after it, or that one alone. One before `## Timeline` belongs to the page's own text.
+fn dated_parts(file: &str) -> Vec<Range<usize>> {
     let (from, marked) = (body(file), timeline(file));
     let seen = without_code(&file[from..], true);
     let all: Vec<(usize, &str)> = lines(&seen).map(|(at, line)| (from + at, line)).collect();
@@ -43,15 +51,21 @@ pub(crate) fn dated(file: &str) -> Option<Range<usize>> {
         let is_table = |i: usize| below.get(i).is_some_and(|l| l.1.starts_with("<!--- gbrain:"));
         let is_over = |i: usize| {
             let l = below[i].1;
+            // Right below the mark's rule stands the heading that it belongs to.
             let heads = l.starts_with("# ") || l.starts_with("## ");
-            is_table(i) || heads && (is_table(i + 1) || start != marked && timeline_heading(l).is_none())
+            is_table(i) || heads && (is_table(i + 1) || start != marked)
         };
         let end = (0..below.len()).find(|i| is_over(*i)).map_or(file.len(), |i| below[i].0);
         (!entries(&seen[start - from..end - from]).is_empty()).then_some(start..end)
     };
-    let named = all.iter().filter(|l| timeline_heading(l.1).is_some_and(|rest| trim(rest).is_empty()));
-    let mark = Some(marked).filter(|at| *at < file.len());
-    mark.into_iter().chain(named.map(|l| l.0)).find_map(part)
+    if let Some(all) = Some(marked).filter(|at| *at < file.len()).and_then(part) {
+        return vec![all];
+    }
+    let named = |name: &'static str| all.iter().filter(move |l| is_named(l.1, name)).map(|l| l.0);
+    let first = named("timeline").next().unwrap_or(0);
+    let mut starts: Vec<usize> = named("timeline").chain(named("history").filter(|at| *at > first)).collect();
+    starts.sort_unstable();
+    starts.into_iter().filter_map(part).collect()
 }
 
 /// The entries of the old text that the new one doesn't have.
@@ -63,7 +77,7 @@ fn left_out(old: &str, new: &str) -> Vec<TimelineEntry> {
 }
 
 /// A whole new text without a timeline gets the old one, and whoever leaves entries out is told. The mark or `## Timeline` says itself what stays, and so
-/// does `## History` with entries if the page had its timeline there: otherwise it can be about anything.
+/// does `## History` with entries about the page's own section of that name: otherwise it can be about anything.
 pub fn with_timeline_of(old: &str, new: &str) -> Result<(String, Option<Value>)> {
     let (old, sent) = (as_the_store(old), as_the_store(new));
     let gone = left_out(&old, &sent);
@@ -71,11 +85,18 @@ pub fn with_timeline_of(old: &str, new: &str) -> Result<(String, Option<Value>)>
         return Ok((new.into(), None));
     }
     let seen = without_code(&sent[body(&sent)..], true);
-    let is_named = |text: &str| lines(text).any(|l| l.1.to_lowercase().split_whitespace().eq(["##", "timeline"]));
-    let was_history = |had: &Range<usize>| had.start < timeline(&old) && !is_named(&old[had.clone()]);
-    let says_itself = |had: &Range<usize>| timeline(&sent) < sent.len() || is_named(&seen) || was_history(had) && dated(&sent).is_some();
-    if let Some(had) = dated(&old).filter(|had| !says_itself(had)) {
-        let (nl, was) = (end_of_line(new), old[had].trim_end());
+    let says_itself = timeline(&sent) < sent.len() || lines(&seen).any(|l| is_named(l.1, "timeline"));
+    let has_history = dated(&sent).is_some();
+    let is_missing = |had: &Range<usize>| {
+        let was = &old[had.clone()];
+        let is_history = had.start < timeline(&old) && lines(was).next().is_some_and(|l| is_named(l.1, "history"));
+        !(is_history && has_history) && !left_out(&format!("\n{was}"), &sent).is_empty()
+    };
+    let had = dated_parts(&old).into_iter().filter(|had| !says_itself && is_missing(had));
+    let had: Vec<&str> = had.map(|had| old[had].trim_end()).collect();
+    if !had.is_empty() {
+        let nl = end_of_line(new);
+        let was = had.join(&format!("{nl}{nl}"));
         let file = format!("{}{nl}{nl}{was}{nl}", new.trim_end());
         // Fields that somebody left open would take it in.
         if body(&file) != body(new) || mark(&file) != mark(new) || !left_out(&format!("\n{was}"), &file).is_empty() {

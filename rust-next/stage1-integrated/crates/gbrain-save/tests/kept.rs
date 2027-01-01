@@ -334,6 +334,25 @@ fn all_below_the_mark_stays_and_dates_of_a_page_s_own_history_are_no_timeline() 
         left.sort();
         assert!(left.iter().all(|d| text.contains(d)) && all.iter().all(|d| left.contains(&d.as_str())), "{name}: {all:?}");
     }
+    // Without the mark, a history before the timeline is the page's own text. It's there once, however often the page is saved.
+    let timeline = "\n## Timeline\n\n- **2026-02-02** | desk — Signed\n";
+    for (name, was, sent) in [
+        ("beside", format!("{HARBOR}{history}{timeline}"), format!("{SHED}{history}")),
+        ("between", format!("{HARBOR}{history}\n## Notes\n\nA line.\n{timeline}"), format!("{SHED}{history}\n## Notes\n\nA line.\n")),
+        ("after", format!("{HARBOR}{timeline}{history}"), SHED.to_string()),
+        ("far", format!("{HARBOR}{timeline}\n## Notes\n\nA line.\n{history}"), format!("{SHED}\n## Notes\n\nA line.\n")),
+        ("half", format!("{HARBOR}{timeline}{history}"), format!("{SHED}{history}")),
+    ] {
+        let b = Test::new(&format!("kept-beside-{name}"));
+        b.write("team", "people/alice", &was);
+        for n in 0..3 {
+            let sent = sent.replace("the shed", &format!("the shed {n}"));
+            let told = b.ok(&local(), "put_page", save("team", &sent, &format!("again-{n}")));
+            let text = b.text("team", "people/alice").unwrap();
+            assert_eq!(codes(&told), ["timeline_kept"], "{name}: {text}");
+            assert_eq!(["Signed", "Founded", "## History", "## Timeline"].map(|t| text.matches(t).count()), [1; 4], "{name}: {text}");
+        }
+    }
     // What a heading without the mark doesn't bring along is named.
     let b = Test::new("kept-below-none");
     b.write("team", "people/alice", &format!("{HARBOR}\n{second}"));

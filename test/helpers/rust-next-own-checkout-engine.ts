@@ -17,6 +17,7 @@ import { isSame, type Copied } from '../../src/commands/engine-copy.ts';
 import { lookAtCheckouts, ownFolders } from '../../src/core/brain-copy/own-checkouts.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
+import { purgeDeletedPagesCoordinated } from '../../src/core/persistence/purge-deleted.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 
@@ -417,14 +418,19 @@ done | '${PROGRAM}' "$@"
     });
   }, 200_000);
 
-  for (const before of ['nothing', 'a page that was deleted']) test(`comes back a second time when a page of the first try has another name by now, and ${before} had its name before the move`, async () => {
+  for (const before of ['nothing', 'a page that was deleted', 'one that was erased, of which a copy stays']) test(`comes back a second time when a page of the first try has another name by now, and ${before} had its name before the move`, async () => {
     const home = await brain();
     if (before !== 'nothing') {
       await put(home, 'notes/new', '# New\n\nThe one before.\n');
       await done(home, ['delete', 'notes/new', '--force', '--source', 'vault']);
       git(home, 'clean', '-fdq', 'notes/new.md');
     }
-    await moves(home);
+    const kept = () => inOld(home, e => e.executeRaw<Row>('SELECT slug, data->>\'compiled_truth\' AS text FROM kept_pages k JOIN kept_page_rows r ON r.kept_id = k.id AND r.tbl = \'pages\''));
+    if (before.includes('copy')) await inOld(home, e => purgeDeletedPagesCoordinated(e, 0, { allowBulkPurge: true }));
+    const copies = await kept();
+    expect(copies.length).toBe(before.includes('copy') ? 1 : 0);
+    const { code: went, err: why } = await gbrain(home, ['engine', 'move', '--to', join(home, 'rust'), '--leave-out', 'proposals,kept-pages']);
+    expect([went, why]).toEqual([0, expect.any(String)]);
     await put(home, 'notes/new', '# New\n\nA new one.\n');
     await put(home, 'notes/nul', '# Nul\n\nWindows can\'t have a file of this name.\n');
     await soon(home, () => git(home, 'ls-files').includes('notes/new.md'));
@@ -442,6 +448,7 @@ done | '${PROGRAM}' "$@"
     const now = (await pagesOf(home)).filter(p => /new|called/.test(p.slug));
     expect(now).toEqual([{ slug: 'notes/called-otherwise', text: '# New\n\nA new one.', path: 'notes/called-otherwise.md', private: null }]);
     expect(await inOld(home, e => e.executeRaw<Row>("SELECT slug FROM page_purges UNION ALL SELECT slug FROM pages WHERE slug = 'notes/new' AND deleted_at IS NULL"))).toEqual([]);
+    expect(await kept()).toEqual(copies);
   }, 300_000);
 
   test('reads and saves pages whose fields only a repair makes readable', async () => {

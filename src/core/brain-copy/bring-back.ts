@@ -195,7 +195,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     } else if (isCopied(old.id) && isAnother(old) && !old.deleted && !pageOf.has(nameOf(old))) await save('delete_page', old, { force: true });
   }
   // Its text can be under another name there by now. A purge that somebody orders would keep it out from then on.
-  if (ofEarlierTry.size) await purgeDeletedPagesCoordinated(engine, 0, { only: p => ofEarlierTry.has(nameOf({ source: p.source_id, slug: p.slug })), allowBulkPurge: true, byOrder: true });
+  if (ofEarlierTry.size) await purgeDeletedPagesCoordinated(engine, 0, { only: p => ofEarlierTry.has(nameOf({ source: p.source_id, slug: p.slug })), allowBulkPurge: true, byOrder: 'of_these_pages' });
 
   // An earlier try put a new page where one of its name was deleted before the move. That page has another name there by now, so the deleted one is deleted again.
   const deletedBefore = new Map<string, number>();
