@@ -5,7 +5,15 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { maybeDispatchConnectorSyncs } from '../src/commands/autopilot-fanout.ts';
+import { runConnectorLogout } from '../src/commands/connectors/auth.ts';
+import { runConnectorSyncCmd } from '../src/commands/connectors/sync.ts';
 import { executeCreds } from '../src/commands/creds.ts';
+import { connectorsHealthCheck } from '../src/commands/doctor/checks/connectors.ts';
+import { runImessageAttachment } from '../src/commands/imessage-attachment.ts';
+import { readAppleContactsToken } from '../src/core/apple/contacts-client.ts';
+import { readWriteToken } from '../src/core/apple/contacts-write-client.ts';
+import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import * as store from '../src/core/connectors/credentials.ts';
 import type { ConnectorCredential, CredentialProviderName } from '../src/core/connectors/types.ts';
@@ -282,6 +290,80 @@ describe('what is not a sign-in or belongs to somebody else', () => {
       expect(existsSync(plain(m, 'fireflies'))).toBe(false);
     });
     for (const provider of ['chatgpt', 'slack', 'fireflies']) expect((await vault.get(`${provider}:default`))?.secret).toEqual({ token: `fake-owner-key-${provider}` });
+  });
+
+  test('a key the owner saved without signing in is used, and signing out or in leaves it, with encryption off and on', async () => {
+    for (const on of [false, true]) {
+      const m = machine();
+      if (on) await confirmed(m);
+      const vault = new FileVaultBackend(vaultFile(m));
+      for (const provider of ['slack', 'fireflies', 'imessage']) await vault.put({ id: `${provider}:default`, provider, kind: 'api_key', client_ref: 'byo', secret: { token: `fake-owner-key-${provider}` }, meta: { connected_at: at } });
+      await inEnv(m, async () => {
+        for (const provider of ['slack', 'fireflies', 'imessage'] as const) {
+          expect(store.resolveApiToken(provider)).toMatchObject({ token: `fake-owner-key-${provider}` });
+          expect(await store.deleteCredentialAsync(provider)).toBe(false);
+        }
+        const said = spyOn(console, 'log').mockImplementation(() => {});
+        await runConnectorLogout(['slack']);
+        expect(said.mock.calls.flat().join('\n')).toContain('gbrain creds remove slack:default');
+        said.mockRestore();
+        if (on) await expect(store.commitConnectorCredentialAsync(SLACK)).rejects.toThrow('gbrain creds remove slack:default');
+        else { await store.commitConnectorCredentialAsync(SLACK); expect(store.resolveApiToken('slack')?.token).toBe(SLACK.accessToken!); }
+      });
+      for (const provider of ['slack', 'fireflies', 'imessage']) expect((await vault.get(`${provider}:default`))?.secret).toEqual({ token: `fake-owner-key-${provider}` });
+    }
+  });
+
+  test('a setting that names the iMessage file gets its token after the file is gone', async () => {
+    const m = await takenOver(IMESSAGE), file = plain(m, 'imessage');
+    await inEnv(m, async () => {
+      expect(readAppleContactsToken('contacts', file)).toBe(IMESSAGE.accessToken!);
+      expect(store.resolveApiToken('imessage')?.source).toBe('vault');
+      expect(await store.connectorSignInWorked('imessage')).toBe(true);
+      expect(existsSync(file)).toBe(false);
+      expect(readAppleContactsToken('contacts', file)).toBe(IMESSAGE.accessToken!);
+      expect(readWriteToken(file)).toBe(IMESSAGE.accessToken!);
+      expect(() => readAppleContactsToken('contacts', join(folder(m), 'contacts.json'))).toThrow('does not exist');
+    });
+  });
+
+  test('reading an attachment removes the readable token, also over another machine\'s helper', async () => {
+    const answer = { data: { trust: 'external_untrusted', thread_id: '+15550100', message_id: 'GUID-1', attachment_id: 'ATT-1', name: 'ticket.png', mime_type: 'image/png', type: 'public.png', bytes: 10, sha256: 'a'.repeat(64), method: 'vision',
+      page_count: 1, pages: [{ page: 1, method: 'vision', text: 'GATE 14', text_status: 'ok', truncated: false }] }, meta: {} };
+    let status = 401;
+    const helper = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response(JSON.stringify(status === 200 ? answer : { code: 'unauthorized', detail: 'no', retryable: false }), { status }) });
+    const said = spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const m = machine();
+      writePlain(m, IMESSAGE);
+      await confirmed(m);
+      const read = () => inEnv(m, () => runImessageAttachment({} as never, ['text', '--thread', '+15550100', '--message', 'GUID-1', '--attachment', 'ATT-1', '--helper-host', '127.0.0.1', '--helper-port', String(helper.port)]));
+      await expect(read()).rejects.toMatchObject({ code: 'apple_helper_unauthorized' });
+      expect(existsSync(plain(m, 'imessage'))).toBe(true);
+      status = 200;
+      await read();
+      expect(existsSync(plain(m, 'imessage'))).toBe(false);
+    } finally { helper.stop(true); said.mockRestore(); _resetCliExitVerdictForTests(); process.exitCode = 0; }
+  });
+
+  test('sign-ins that do not open are named by doctor, sync --all and the scheduled sync, not called missing', async () => {
+    const m = machine();
+    await confirmed(m);
+    await inEnv(m, () => store.commitConnectorCredentialAsync(CHATGPT));
+    rmSync(m.keys, { recursive: true });
+    const settings = { 'connectors.chatgpt.auto_sync': 'true' } as Record<string, string>;
+    const brain = { getConfig: async (key: string) => settings[key] ?? null, executeRaw: async () => [] } as never;
+    const errors = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await inEnv(m, async () => {
+        expect(await connectorsHealthCheck(brain)).toMatchObject({ status: 'warn', message: expect.stringContaining('gbrain custody doctor') });
+        await runConnectorSyncCmd(brain, ['--all']);
+        expect(errors.mock.calls.flat().join('\n')).toContain('gbrain custody doctor');
+        const lines: string[] = [];
+        expect(await maybeDispatchConnectorSyncs(brain, {} as never, { slot: '1', timeoutMs: 1, jsonMode: false, log: line => { lines.push(line); } })).toEqual({ dispatched: [] });
+        expect(lines.join('\n')).toContain('gbrain custody doctor');
+      });
+    } finally { errors.mockRestore(); _resetCliExitVerdictForTests(); process.exitCode = 0; }
   });
 
   test('a sign-in replaced while it was being removed stays', async () => {

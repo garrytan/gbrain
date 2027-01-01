@@ -25,7 +25,7 @@ import { doctorVerify } from '../check-fix.ts';
 import { fullSyncArgv, readFailedLedger, toolResultsNote } from '../../../core/connectors/failed-ledger.ts';
 import { getConnectorProvider } from '../../../core/connectors/registry.ts';
 import { connectorProviderNames } from '../../../core/connectors/registry.ts';
-import { listConnectorAccounts } from '../../../core/connectors/credentials.ts';
+import { listConnectorAccounts, SIGN_INS_LOCKED, signInStatus } from '../../../core/connectors/credentials.ts';
 import {
   authErrorAtKey,
   autoSyncKey,
@@ -50,6 +50,7 @@ export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check>
 
   const problems: string[] = [];
   let anyCredential = false;
+  const locked = connectorProviderNames().some(provider => listConnectorAccounts(provider).length === 0 && signInStatus(provider).problem);
   let fix: Action | undefined;
   const now = Date.now();
   const sourceId = (await engine.getConfig(sourceIdKey())) || 'default';
@@ -122,7 +123,8 @@ export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check>
     // ingest_log read is best-effort
   }
 
-  if (!anyCredential) {
+  if (locked) problems.unshift(SIGN_INS_LOCKED);
+  if (!anyCredential && !locked) {
     return { name, status: 'ok', message: 'No chat connectors configured (optional).' };
   }
   if (problems.length === 0) {

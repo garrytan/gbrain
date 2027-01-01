@@ -19,7 +19,7 @@ import { backgroundRequestKey, getCliOptions, cliOptsToProgressOptions } from '.
 import { isFailedConnectorSync, runConnectorSync } from '../../core/connectors/sync.ts';
 import type { ConnectorSyncResult } from '../../core/connectors/sync.ts';
 import { connectorProviderNames, isConnectorProviderName } from '../../core/connectors/registry.ts';
-import { listConnectorAccounts } from '../../core/connectors/credentials.ts';
+import { listConnectorAccounts, SIGN_INS_LOCKED, signInStatus } from '../../core/connectors/credentials.ts';
 import { autoSyncKey, connectorRef, isTruthy, sourceIdKey } from '../../core/connectors/config-keys.ts';
 import { MAX_CONNECTOR_REQUESTS_PER_RUN } from '../../core/connectors/client.ts';
 import { parseDurationSeconds } from '../../core/sync-concurrency.ts';
@@ -114,7 +114,7 @@ export async function runConnectorSyncCmd(engine: BrainEngine, argv: string[], d
     // Only providers with a saved sign-in are worth syncing.
     const credentialed = connectorProviderNames().filter((p) => listConnectorAccounts(p).length > 0);
     if (credentialed.length === 0) {
-      console.error('No connector credentials found. Run `gbrain connectors auth <provider>` first.');
+      console.error(connectorProviderNames().some(p => signInStatus(p).problem) ? `Nothing was synced: ${SIGN_INS_LOCKED}.` : 'No connector credentials found. Run `gbrain connectors auth <provider>` first.');
       setCliExitVerdict(1);
       return;
     }

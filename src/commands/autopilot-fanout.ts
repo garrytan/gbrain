@@ -37,6 +37,7 @@
 
 import { readSwitch } from '../core/config-switches.ts';
 import { existsSync } from 'fs';
+import type { ConnectorProviderName } from '../core/connectors/types.ts';
 import type { BrainEngine, SourceRow } from '../core/engine.ts';
 import type { MinionQueue } from '../core/minions/queue.ts';
 import { SOURCE_FRESHNESS_PHASES, MAINTENANCE_PHASES, LAST_GLOBAL_AT_KEY } from '../core/cycle.ts';
@@ -794,7 +795,7 @@ export async function maybeDispatchConnectorSyncs(
   const nowMs = opts.nowMs ?? Date.now();
 
   const { connectorProviderNames } = await import('../core/connectors/registry.ts');
-  const { listConnectorAccounts } = await import('../core/connectors/credentials.ts');
+  const { listConnectorAccounts, SIGN_INS_LOCKED, signInStatus } = await import('../core/connectors/credentials.ts');
   const {
     autoSyncKey,
     connectorRef,
@@ -816,8 +817,19 @@ export async function maybeDispatchConnectorSyncs(
   const sourceId = (await engine.getConfig(sourceIdKey())) || 'default';
   const dispatched: string[] = [];
 
-  for (const { provider, ref, account, savedAt } of connectorProviderNames().flatMap(provider => listConnectorAccounts(provider).map(saved => ({ ...saved, provider, ref: connectorRef(provider, saved.account) })))) {
+  const saved: Array<{ provider: ConnectorProviderName; account: string; savedAt: string }> = [];
+  for (const provider of connectorProviderNames()) {
     if (!isTruthy(await engine.getConfig(autoSyncKey(provider)))) continue; // opt-in only
+    const accounts = listConnectorAccounts(provider);
+    saved.push(...accounts.map(({ account, savedAt }) => ({ provider, account, savedAt })));
+    if (accounts.length > 0 || !signInStatus(provider).problem) continue;
+    // None saved: nothing to sync. One that can't be read is said.
+    if (opts.jsonMode) emit(JSON.stringify({ event: 'connector_sync_skipped', provider, reason: 'sign_ins_locked' }));
+    else log(`[dispatch] skipped connector-sync ${provider}: ${SIGN_INS_LOCKED}`);
+  }
+
+  for (const { provider, account, savedAt } of saved) {
+    const ref = connectorRef(provider, account);
     // A dead cookie stamps auth_error_at; skip until the user re-auths (a fresh
     // credential's savedAt will be newer than the stale error).
     const authErrorAt = await engine.getConfig(authErrorAtKey(ref));

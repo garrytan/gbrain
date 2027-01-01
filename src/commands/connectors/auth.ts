@@ -17,7 +17,7 @@ import { directiveBlock } from '../../core/agent-markers.ts';
 import { isHumanStdout, isInteractive } from '../../core/interaction.ts';
 import { readStdinPayload } from '../../core/stdin-read.ts';
 import { ConnectorClient, probeFailure } from '../../core/connectors/client.ts';
-import { commitConnectorCredentialAsync, deleteCredentialAsync, signInPath } from '../../core/connectors/credentials.ts';
+import { commitConnectorCredentialAsync, deleteCredentialAsync, loadCredential, signInPath } from '../../core/connectors/credentials.ts';
 import { getConnectorProvider, isConnectorProviderName } from '../../core/connectors/registry.ts';
 import { connectorRef, connectorRefArgs } from '../../core/connectors/config-keys.ts';
 import { accountFlagValue, accountGivenTwice, takeAccountFlag } from './account-flag.ts';
@@ -277,6 +277,8 @@ export async function runConnectorLogout(argv: string[]): Promise<void> {
     return;
   }
   const removed = await deleteCredentialAsync(provider, { account });
-  const named = account && account !== 'default' ? `${provider}:${account}` : provider;
-  console.log(removed ? `Removed ${named} credential.` : `No ${named} credential to remove.`);
+  const named = account && account !== 'default' ? `${provider}:${account}` : provider, id = `${provider}:${account ?? 'default'}`;
+  const own = loadCredential(provider, undefined, account);
+  console.log(removed ? `Removed ${named} credential.` : own ? `No ${named} sign-in to remove.` : `No ${named} credential to remove.`);
+  if (own) console.log(`${id} is a key you saved yourself. It stays, and GBrain still uses it for ${provider}. To remove it, run gbrain creds remove ${id}.`);
 }

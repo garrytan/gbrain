@@ -672,7 +672,7 @@ export class ConnectionsService {
         ...(verified ? { lastVerifiedAt: nowIso } : {}),
       };
       const saved = await commitConnectorCredentialAsync(cred, {
-        gbrainHome: this.gbrainHome,
+        gbrainHome: this.gbrainHome, ownKeyToo: true,
         ...(expectedGen !== undefined ? { expectedGeneration: expectedGen } : {}),
       });
       return {
@@ -1402,7 +1402,7 @@ export class ConnectionsService {
       const existing = loadCredential(prov, this.gbrainHome, parsed.account);
       collectConnectorSecrets(existing, secretsOut);
       fileDeleted = await deleteCredentialAsync(prov, {
-        gbrainHome: this.gbrainHome, account: parsed.account,
+        gbrainHome: this.gbrainHome, account: parsed.account, ownKeyToo: true,
         ...(expectedGen !== undefined ? { expectedGeneration: expectedGen } : {}),
       });
     } else {

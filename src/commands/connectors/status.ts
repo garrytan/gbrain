@@ -11,7 +11,7 @@
 import type { BrainEngine } from '../../core/engine.ts';
 import { setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import { connectorProviders, getConnectorProvider } from '../../core/connectors/registry.ts';
-import { connectorAccountNames, credentialMode, signInStatus } from '../../core/connectors/credentials.ts';
+import { connectorAccountNames, credentialMode, SIGN_INS_LOCKED, signInStatus } from '../../core/connectors/credentials.ts';
 import { isTokenProviderName } from '../../core/connectors/types.ts';
 import {
   authErrorAtKey,
@@ -25,7 +25,6 @@ import {
 import { takeAccountFlag } from './account-flag.ts';
 import { fullSyncArgv, readFailedLedger, toolResultsNote } from '../../core/connectors/failed-ledger.ts';
 
-const LOCKED = 'the saved sign-ins are encrypted and do not open here (run gbrain custody doctor)';
 
 export async function runConnectorStatus(engine: BrainEngine, argv: string[]): Promise<void> {
   const { rest: args, account } = takeAccountFlag(argv);
@@ -39,7 +38,7 @@ export async function runConnectorStatus(engine: BrainEngine, argv: string[]): P
     if (json) console.log(JSON.stringify({ providers: rows }, null, 2));
     else for (const row of rows) {
       const named = `${only}${row.account === 'default' ? '' : `:${row.account}`}`, args = `${only}${row.account === 'default' ? '' : ` --account ${row.account}`}`;
-      console.log(row.credential_present ? `${named}  credential: ${row.credential_source}` : row.credential_problem ? `${named}  ${LOCKED}` : `${named}  no credential (gbrain connectors auth ${args} --token -)`);
+      console.log(row.credential_present ? `${named}  credential: ${row.credential_source}` : row.credential_problem ? `${named}  ${SIGN_INS_LOCKED}` : `${named}  no credential (gbrain connectors auth ${args} --token -)`);
     }
     if (rows.some(row => !row.credential_present)) setCliExitVerdict(1);
     return;
@@ -94,7 +93,7 @@ export async function runConnectorStatus(engine: BrainEngine, argv: string[]): P
 
   for (const r of rows) {
     const ref = connectorRef(r.provider, r.account);
-    const cred = r.credential_present ? `credential: ${r.credential_source}` : r.credential_problem ? LOCKED : 'no credential';
+    const cred = r.credential_present ? `credential: ${r.credential_source}` : r.credential_problem ? SIGN_INS_LOCKED : 'no credential';
     const auth = r.auth_error_at ? `  ⚠ auth error at ${r.auth_error_at} (re-auth: gbrain connectors auth ${connectorRefArgs(ref).join(' ')})` : '';
     console.log(
       `${ref}  [${r.spec_target_status}]  ${cred}  auto_sync=${r.auto_sync}\n` +

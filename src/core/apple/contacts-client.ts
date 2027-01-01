@@ -4,7 +4,7 @@
  * config), directly or through a `socks5h://` proxy (net/socks5-http.ts), with `Authorization: Bearer <token>`.
  *
  * The token is read only from the 0600 JSON file the source config names (`{"accessToken": "..."}`, the shape of
- * ~/.gbrain/connectors/imessage.json): never from the environment, a flag or a URL, and it never appears in an error, a
+ * ~/.gbrain/connectors/imessage.json; when it is that file and encryption took it over, from the encrypted store): never from the environment, a flag or a URL, and it never appears in an error, a
  * log line or any output. A token file that is a symlink, not a regular file, or readable or writable by group or
  * others is refused before it is read.
  *
@@ -21,6 +21,7 @@ import { isAbsolute } from 'node:path';
 import { OperationError } from '../ops/contract.ts';
 import { socks5HttpGet } from '../net/socks5-http.ts';
 import { parseSocksProxy } from '../apple-contacts/source-config.ts';
+import { tokenOfTakenOverFile } from '../connectors/credentials.ts';
 import { directFetch, HelperNotOursError } from './direct-fetch.ts';
 import { readBounded } from './helper-client.ts';
 import type { AppleContact, AppleContactChange, AppleContactsPage, AppleContactsSourceConfig, AppleLabeledValue } from '../apple-contacts/types.ts';
@@ -55,6 +56,8 @@ export function readAppleContactsToken(sourceId: string, tokenFile: string): str
   const fix = `Write the helper's read:contacts token as {"accessToken":"..."} to the file the source names, owned by the user that runs gbrain, with chmod 600, then run: gbrain sync --source ${sourceId}`;
   const refuse = (why: string) => appleContactsError('apple_contacts_token_file', `Apple Contacts source ${sourceId}: ${why} Nothing was imported.`, fix);
   if (!tokenFile || !isAbsolute(tokenFile)) throw refuse('its config names no absolute token file path (ac_token_file).');
+  const taken = tokenOfTakenOverFile(tokenFile);
+  if (taken) return taken;
   let stat;
   try { stat = lstatSync(tokenFile); } catch { throw refuse(`the token file ${tokenFile} does not exist or cannot be read.`); }
   if (stat.isSymbolicLink() || !stat.isFile()) throw refuse(`the token file ${tokenFile} is not a regular file.`);
