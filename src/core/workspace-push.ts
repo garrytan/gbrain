@@ -957,11 +957,11 @@ function pushScannedCommit(root: string, target: string, branch: string, log: (l
   let held = askSync(upstreamHeld(upstream.trackingRef, 'origin'), ask);
   const heads = tryGit(root, [...pushSsrfFlags(), 'ls-remote', '--heads', 'origin', `refs/heads/${branch}`], { timeoutMs: 120_000, auth: true });
   if (heads === null) return { status: 'push_failed', reason: `could not read origin's ${branch}; nothing pushed` };
-  // A branch that was merged and then deleted took nothing out: origin's default branch has all of it.
-  if (!heads && held.length && tryGit(root, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']) !== upstream.trackingRef
-    && tryGit(root, [...pushSsrfFlags(), 'fetch', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--no-tags', 'origin', 'HEAD'], { timeoutMs: 120_000, auth: true }) !== null) {
-    held = held.filter(commit => tryGit(root, ['merge-base', '--is-ancestor', commit, 'FETCH_HEAD']) === null);
-  }
+  // What origin's default branch has needs no second scan on a new branch, and a branch that was merged there and then deleted took nothing out.
+  const main = !heads && tryGit(root, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']) !== upstream.trackingRef
+    && tryGit(root, [...pushSsrfFlags(), 'fetch', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--no-tags', 'origin', 'HEAD'], { timeoutMs: 120_000, auth: true }) !== null
+    ? tryGit(root, ['rev-parse', '--verify', '--quiet', 'FETCH_HEAD^{commit}']) : null;
+  if (main) held = held.filter(commit => tryGit(root, ['merge-base', '--is-ancestor', commit, main]) === null);
   const fetched = !heads || tryGit(root, [...pushSsrfFlags(), '-c', 'core.logAllRefUpdates=true', 'fetch', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--no-tags', 'origin',
     `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { timeoutMs: 120_000, auth: true }) !== null;
   if (!fetched) return { status: 'push_failed', reason: `could not fetch origin's ${branch}; nothing pushed` };
@@ -970,7 +970,7 @@ function pushScannedCommit(root: string, target: string, branch: string, log: (l
   if (base && tryGit(root, ['merge-base', '--is-ancestor', base, target]) === null) {
     return { status: 'push_failed', reason: `local ${branch} does not contain origin/${branch}; nothing pushed (rerun to pull first)` };
   }
-  const refusal = stagedScanPublishRefusal(root, base, target, { timeoutMs: scanTimeoutMs, progress: log, retryArgv: ['gbrain', 'sources', 'push', '--path', root] });
+  const refusal = stagedScanPublishRefusal(root, base || main && tryGit(root, ['merge-base', main, target]) || '', target, { timeoutMs: scanTimeoutMs, progress: log, retryArgv: ['gbrain', 'sources', 'push', '--path', root] });
   if (refusal) {
     log(`PUSH BLOCKED: ${refusal.code}: ${refusal.message}`);
     return { status: 'blocked_history', code: refusal.code, reason: `${refusal.code}: ${refusal.message}`, suggestion: refusal.suggestion,
@@ -1068,8 +1068,11 @@ function pushTarget(root: string, here: string | null, named?: string): string |
     const own = publishedBranch(root);
     return typeof own !== 'string' && own.free && here && detectExecutionEnvironment() === 'cloud-sandbox' ? here : own;
   }
-  if (here && named !== here && tryGit(root, ['show-ref', '--verify', '--quiet', `refs/heads/${named}`]) !== null
-    && tryGit(root, [...pushSsrfFlags(), 'ls-remote', 'origin', `refs/heads/${named}`], { timeoutMs: 120_000, auth: true }) === '') {
+  if (here && named !== here && tryGit(root, ['show-ref', '--verify', '--quiet', `refs/heads/${named}`]) !== null) {
+    const said = tryGit(root, [...pushSsrfFlags(), 'ls-remote', 'origin', `refs/heads/${named}`], { timeoutMs: 120_000, auth: true });
+    if (said) return named;
+    if (said === null) return { reason: `branch ${here} is checked out, not ${named}, and origin did not answer whether it has ${named}, so nothing was committed or pushed`,
+      suggestion: `Try again once origin can be reached: gbrain sources push --path ${shellQuote(root)} --branch ${shellQuote(named)}` };
     return { code: 'push_branch_unpublished', reason: `branch ${here} is checked out, not ${named}, and origin does not have ${named} yet, so nothing was committed or pushed`,
       suggestion: `To publish ${named}, check it out first: git -C ${shellQuote(root)} switch ${shellQuote(named)}. To publish the work in the folder now: gbrain sources push --path ${shellQuote(root)} --branch ${shellQuote(here)}` };
   }
@@ -1088,13 +1091,13 @@ export const settledByItself = (entry: PushStatusEntry): boolean => !entry.ok &&
 /** Records the upstream as `git push -u` does, so that the next push knows that this branch is published: where there is none, and where the user named the branch although it followed another. Returns how to take that back. */
 function recordPublished(root: string, branch: string, named: boolean): (() => void) | undefined {
   const keys = [`branch.${branch}.remote`, `branch.${branch}.merge`] as const, before = keys.map(key => tryGit(root, ['config', '--get', key]));
-  if (before[0] !== null && !(named && before[0] === 'origin' && upstreamOnOrigin(root, branch) !== branch)) return;
+  if (before[0] !== null && before[0] !== '.' && !(named && before[0] === 'origin' && upstreamOnOrigin(root, branch) !== branch)) return;
   ['origin', `refs/heads/${branch}`].forEach((value, i) => tryGit(root, ['config', keys[i]!, value]));
   return () => before.forEach((value, i) => tryGit(root, value === null ? ['config', '--unset', keys[i]!] : ['config', keys[i]!, value]));
 }
 
 /** Not `--short`: that answers `heads/<branch>` when a tag has the same name. */
-const checkedOutBranch = (root: string): string | null => tryGit(root, ['symbolic-ref', '--quiet', 'HEAD'])?.replace(/^refs\/heads\//, '') || null;
+export const checkedOutBranch = (root: string): string | null => tryGit(root, ['symbolic-ref', '--quiet', 'HEAD'])?.replace(/^refs\/heads\//, '') || null;
 
 const upstreamOnOrigin = (root: string, branch: string): string | undefined =>
   tryGit(root, ['config', '--get', `branch.${branch}.remote`]) === 'origin' ? tryGit(root, ['config', '--get', `branch.${branch}.merge`])?.replace(/^refs\/heads\//, '') : undefined;
@@ -1204,6 +1207,12 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
       const { free: _free, ...refusal } = branch;
       log(`PUSH BLOCKED: ${refusal.code ? `${refusal.code}: ` : ''}${refusal.reason}`);
       return finish({ ok: false, status: 'error', ...refusal, repoRoot: root });
+    }
+    // Asking origin takes a while. `git add -A` would mark the conflicts of a merge that stopped meanwhile as resolved.
+    const started = await unfinishedGitOperation(root);
+    if (started) {
+      log(`PUSH BLOCKED: ${started.reason}`);
+      return finish({ ok: false, status: 'error', ...started, repoRoot: root, branch });
     }
     const switched = () => checkedOutBranch(root) !== here;
 
@@ -1367,7 +1376,7 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
     // 6. pull AFTER commit [CX2-7] — a dirty tree is impossible here short of
     // a mid-run writer, and divergenceSafePull handles that as skipped_dirty.
     try {
-      const pull = switched() ? { status: 'skipped_dirty' as const, detail: '' } : divergenceSafePull(root, branch, { strategy: opts.pullStrategy });
+      const pull = switched() ? { status: 'skipped_dirty' as const, detail: '' } : divergenceSafePull(root, branch, { strategy: opts.pullStrategy, on: here ?? undefined });
       if (pull.status === 'conflict_aborted') {
         return finish({
           ok: false, status: 'pull_conflict', repoRoot: root, branch, committed,

@@ -409,6 +409,21 @@ describe('a cloud session, whose folder is gone when it ends', () => {
     expect(branches()).toEqual(['main']);
   }, T);
 
+  test('what main has already, such as its allow-list, does not stop a new branch', () => {
+    process.env.CLAUDE_CODE_REMOTE = 'true';
+    const seed = join(root, 'seed');
+    writeFileSync(join(seed, '.gbrain-scan-allow'), 'docs/example.md:1:generic\n');
+    git(seed, 'add', '.');
+    git(seed, 'commit', '-qm', 'allow');
+    git(seed, 'push', '-q', origin, 'main');
+    git(ws, 'pull', '-q');
+    git(ws, 'switch', '-q', '-c', 'claude/notes');
+    work('A note.');
+    const r = push();
+    expect(r.status, r.out).toBe(0);
+    expect(onOrigin('claude/notes')).toContain('A note.');
+  }, T);
+
   test('after a push that failed nothing says that the work is pushed, and after one to main nothing says that main lacks it', async () => {
     process.env.CLAUDE_CODE_REMOTE = 'true';
     await attach();
@@ -426,6 +441,9 @@ describe('a cloud session, whose folder is gone when it ends', () => {
     rmSync(refuse);
     expect(push().status).toBe(0);
     expect(await hook('session-start')).toContain('pushed to the branch claude/notes, not to main');
+    git(ws, 'commit', '-q', '--allow-empty', '-m', 'not pushed yet');
+    expect(await hook('session-start')).not.toContain('is pushed to');
+    git(ws, 'reset', '-q', '--soft', 'HEAD~1');
     expect(push('--branch', 'main').status).toBe(0);
     expect(onOrigin('main')).toContain('A note.');
     expect(await hook('session-start')).not.toContain('is pushed to');
@@ -563,6 +581,53 @@ describe('when origin cannot be reached', () => {
     const r = push();
     expect(r.status, r.out).toBe(0);
     expect(onOrigin('notes')).toContain('Second.');
+  }, T);
+});
+
+describe('something else happens in the folder while origin is asked', () => {
+  /** Runs `during` inside the nth call that reads from origin. */
+  const atCall = (nth: number, during: string) => {
+    const script = join(root, 'upload-pack.sh'), count = join(root, 'calls');
+    writeFileSync(script, `#!/bin/sh\necho x >> '${count}'\nif [ $(wc -l < '${count}') -eq ${nth} ]; then (unset GIT_DIR GIT_PROTOCOL; cd '${ws}' && ${during}) >/dev/null 2>&1; fi\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
+    git(ws, 'config', 'remote.origin.uploadpack', script);
+  };
+  const draft = () => {
+    git(ws, 'switch', '-q', '-c', 'notes');
+    work('Half a draft.');
+    git(ws, 'commit', '-qam', 'draft');
+    git(ws, 'push', '-q', '-u', 'origin', 'notes');
+  };
+
+  for (const [name, command, nth] of [['push', 'push', 2], ['pull', 'pull', 1]] as const) test(`a ${name} for one branch does not move another one that is checked out meanwhile`, () => {
+    draft();
+    atCall(nth, 'git switch -q main');
+    cli(['sources', command, '--path', ws]);
+    expect(git(ws, 'symbolic-ref', '--short', 'HEAD')).toBe('main');
+    expect(git(ws, 'rev-parse', 'main')).toBe(tip);
+  }, T);
+
+  test('a merge that stops on a conflict stays open, and nothing of it is pushed', () => {
+    draft();
+    git(ws, 'switch', '-q', 'main');
+    work('Something else.');
+    git(ws, 'commit', '-qam', 'else');
+    git(ws, 'switch', '-q', 'notes');
+    atCall(1, 'git -c user.name=E -c user.email=e@example.invalid merge main');
+    expect(push().status).toBe(1);
+    expect(existsSync(join(ws, '.git', 'MERGE_HEAD'))).toBe(true);
+    expect(onOrigin('notes')).not.toContain('<<<<<<<');
+  }, T);
+
+  test('the command for a draft that is not checked out publishes nothing when origin does not answer', () => {
+    git(ws, 'switch', '-q', '-c', 'try');
+    work('Half a draft.');
+    git(ws, 'commit', '-qam', 'draft');
+    git(ws, 'switch', '-q', 'main');
+    work('For main.');
+    atCall(0, 'true');
+    writeFileSync(join(root, 'upload-pack.sh'), `#!/bin/sh\n[ -e '${root}/once' ] || { touch '${root}/once'; exit 1; }\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
+    const r = push('--branch', 'try');
+    expect([r.status, branches()]).toEqual([1, ['main']]);
   }, T);
 });
 
