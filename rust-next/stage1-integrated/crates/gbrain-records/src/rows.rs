@@ -325,6 +325,9 @@ pub struct Saving {
     /// more.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frees: Vec<(String, String)>,
+    /// The save that the files in `private` and `beside` were part of until now. It goes on without them, and no other save changes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub apart_from: String,
     /// Facts of a copied brain that no file has. Without them, nothing here says that they end with this save.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loose: Option<Loose>,
