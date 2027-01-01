@@ -7,7 +7,7 @@
  */
 import { spawn } from '../spawn.ts';
 import { syncDue } from './onepassword-state.ts';
-import { credentialsPath } from './vault.ts';
+import { credentialsPath, FileVaultBackend } from './vault.ts';
 
 const LOOK_EVERY_MS = 60_000;
 /** Two reads and a few key checks. Far beyond that the command hangs. */
@@ -25,11 +25,13 @@ export async function ownCommand(): Promise<{ cmd: string; args: string[] } | nu
 }
 
 export function startOnePasswordSchedule({ log, everyMs = LOOK_EVERY_MS }: { log: (line: string) => void; everyMs?: number }): { stop(): void } {
-  let child: ReturnType<typeof spawn> | null = null, busy = false, stopped = false;
+  let child: ReturnType<typeof spawn> | null = null, busy = false, stopped = false, resumed = false;
   const look = async (): Promise<void> => {
-    if (busy || stopped || !onePasswordSyncDue()) return;
+    if (busy || stopped) return;
     busy = true;
     try {
+      if (!resumed) { resumed = true; try { await (await import('./onepassword.ts')).resume(new FileVaultBackend()); } catch { /* unreadable saved keys have messages of their own */ } }
+      if (!onePasswordSyncDue()) return;
       const own = await ownCommand();
       if (!own || stopped) return;
       child = spawn(own.cmd, [...own.args, ...SYNC_ARGS], { stdio: 'ignore', env: process.env });

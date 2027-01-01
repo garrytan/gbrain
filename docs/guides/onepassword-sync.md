@@ -59,7 +59,7 @@ The tag is your permission: GBrain calls that service with the key from then on,
 
 A key in the environment (such as `OPENAI_API_KEY`) or in `config.json` still goes first.
 
-**What never comes in,** whatever its tag: cards, logins, notes, and 1Password's own service account tokens.
+**What never comes in,** whatever its tag: cards, logins, notes, 1Password's own service account tokens, and the [recovery key](credential-custody.md) of GBrain's encrypted credentials or a backup of them. An item without a GBrain tag is never opened. GBrain sees only what 1Password's list shows, such as its name.
 
 ## What GBrain does with a change
 
@@ -105,11 +105,15 @@ GBrain forgets the token and stops looking. Every key stays, in GBrain and in 1P
 
 To change the vault, disconnect and connect again. To change only the token, connect again with the new one.
 
+After a disconnect, connecting starts afresh: every tagged item comes in at the next sync, also a key that you had removed in GBrain. `preview` shows which.
+
 ## Who can change what GBrain uses
 
 **Everyone who may edit that vault can change which key GBrain uses.** Someone could put in a key of their own account and then see there what GBrain sends. Keep the vault to people you trust with your brain. They can't replace a key you set by hand, your Google sign-in, or anything that didn't come from the vault.
 
 Somebody who takes the token can read that one vault, until you delete the service account.
+
+**If the recovery key of your encrypted credentials and a backup of them are in that vault, whoever can read the vault can also open the encrypted keys.** That goes for the token too.
 
 ## Limits of 1Password
 

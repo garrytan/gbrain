@@ -13,7 +13,7 @@
  *
  * Everything returned, written to the state file or thrown has names only, never a value or the token.
  */
-import { rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { ALL_SAVED_KEY_PROVIDERS, isProviderKeyId } from '../ai/saved-provider-keys.ts';
 import { CredentialError, isCredentialError } from './errors.ts';
 import { checkKey, type KeyCheck } from './key-check.ts';
@@ -44,7 +44,7 @@ export interface OnePasswordDeps {
 
 type State = 'new' | 'changed' | 'unchanged' | 'removed' | 'conflict' | 'skipped' | 'waiting';
 type Reason =
-  | 'tag_without_name' | 'tag_unreadable' | 'tag_typo' | 'tag_reserved' | 'tag_several' | 'wrong_type' | 'service_account_token' | 'value_empty' | 'value_unusable' | 'refused'
+  | 'tag_without_name' | 'tag_unreadable' | 'tag_typo' | 'tag_reserved' | 'tag_several' | 'wrong_type' | 'service_account_token' | 'recovery_key' | 'value_empty' | 'value_unusable' | 'refused'
   | 'provider_unreachable' | 'not_given' | 'set_by_hand' | 'two_items' | 'removed_here' | 'item_gone' | 'tag_gone' | 'tag_changed' | 'not_tried' | 'unclear';
 export interface OnePasswordRow {
   item_id: string;
@@ -106,6 +106,12 @@ export function claimOf(tags: readonly string[]): Claim | null {
 /** The built-in field a key is in, for the only two types that come in. */
 const VALUE_FIELD: Readonly<Record<string, string>> = { ApiCredentials: 'credential', Password: 'password' };
 const SERVICE_ACCOUNT_TOKEN = /ops_[A-Za-z0-9+/=_-]{20,}/;
+/** How a backup of the encrypted credentials begins (custody/envelope.ts), and a whole `gbrain backup` (backup/archive.ts). */
+const BACKUP_STARTS = ['age-encryption.org/v1', 'GBRAIN-BACKUP-1'];
+/** As they are, or as the Base64 text that a field can hold. */
+const BACKUP_MARKS = BACKUP_STARTS.flatMap(start => [start, Buffer.from(start).toString('base64').replace(/=+$/, '')]);
+/** A recovery key of `gbrain custody`, or a backup that it opens. Together they open every saved key, so neither is ever a key to use. */
+const opensTheVault = (text: string): boolean => /AGE-SECRET-KEY-PQ-1[A-Z0-9]/i.test(text) || BACKUP_MARKS.some(mark => text.includes(mark));
 
 // ── What a sync would do ─────────────────────────────────────────────────────
 
@@ -157,6 +163,7 @@ type Read = { value: string; kind: 'api_key' | 'bearer'; check: KeyCheck | 'same
 
 function valueOf(item: OnePasswordItem, fields: ReadonlyArray<{ id: string; value: string }>, token: string): { value: string; kind: 'api_key' | 'bearer' } | { skip: Reason } {
   if (fields.some(field => SERVICE_ACCOUNT_TOKEN.test(field.value) || field.value.includes(token))) return { skip: 'service_account_token' };
+  if (fields.some(field => opensTheVault(field.value))) return { skip: 'recovery_key' };
   const value = fields.find(field => field.id === VALUE_FIELD[item.category])?.value.trim() ?? '';
   if (value === '') return { skip: 'value_empty' };
   try { validateSecretValue(value, 'env', 'value'); } catch { return { skip: 'value_unusable' }; } // silent-read-ok: reported as the reason the item is skipped
@@ -177,6 +184,7 @@ function explain(reason: Reason, { id, written, near, kept }: { id: string | nul
     tag_several: 'It has more than one gbrain/ tag. One item gives one key: keep one of them, and make another item for the other.',
     wrong_type: 'Only an API Credential or a Password comes in. Make an API Credential with this key and put the tag on that.',
     service_account_token: 'It holds a 1Password service account token. Those never come in.',
+    recovery_key: 'It holds the recovery key of GBrain\'s encrypted credentials, or a backup of them. Those never come in, whatever the tag.',
     value_empty: 'The field for the key is empty.',
     value_unusable: 'The key has a line break or another invisible character in it. Paste it again.',
     refused: `${service} doesn't accept this key. Check it in 1Password, or make a new one at ${service}.`,
@@ -331,18 +339,20 @@ function applyPlan(entries: Readonly<Record<string, CredentialEntry>>, connected
     const read = reads.get(item.id) ?? { skip: 'not_given', again: true } as const;
     const mark = { changed: item.updated_at, read_at: at };
     if ('skip' in read) {
-      seen[item.id] = { ...mark, skip: read.skip, ...(read.again ? { again: true } : {}) };
+      seen[item.id] = { ...mark, skip: read.skip, ...(read.again ? { again: true } : {}), ...(mine ? { id: id! } : {}) }; // with the name of the key it gave before, so that one removed here stays out
       row(skippedOr(read.skip), read.skip, !!mine);
       continue;
     }
     seen[item.id] = { ...mark, id: id! };
     const note = read.check === 'not_tried' || read.check === 'unclear' ? read.check : null;
     if (mine?.secret.token === read.value && mine.kind === read.kind) { row('unchanged', null); continue; }
-    const { use_first_at, last_verified_at: _verified, ...before } = mine?.meta ?? { connected_at: at };
     // What the owner last decided about the key with this name goes for the next one too, also when one item takes over from another in this sync.
     const previous = mine ? undefined : [...Object.values(entries), ...set.values()].filter(e => e.meta.onepassword_removed?.id === id)
       .sort((a, b) => b.meta.onepassword_removed!.removed_at.localeCompare(a.meta.onepassword_removed!.removed_at))[0];
     const stopped = !!previous?.meta.use_declined_at;
+    // The same item again, such as after its tag was taken off and put back: everything the owner set about the key goes on.
+    const back = previous?.meta.onepassword?.item_id === item.id ? previous.meta : null;
+    const { use_first_at, last_verified_at: _verified, onepassword_removed: _gone, ...before } = mine?.meta ?? back ?? { connected_at: at } as CredentialEntry['meta'];
     const { provider, account } = splitCredentialId(id!);
     set.set(id!, {
       id: id!, provider, kind: read.kind, client_ref: 'byo', secret: { token: read.value },
@@ -418,6 +428,11 @@ export async function sync(deps: OnePasswordDeps, options: SyncOptions = {}): Pr
       throw caught;
     }
   } finally { release(); }
+}
+
+/** Makes a sync due when the note of the last one is missing, such as after only credentials.json was restored. */
+export async function resume(vault: FileVaultBackend, now = Date.now()): Promise<void> {
+  if (!existsSync(statePath(vault.path)) && connectionIn(await vault.all())?.vault.started_at) writeState(vault.path, { ...BLANK, next_at: iso(now) });
 }
 
 /** Forgets the token and stops the sync. Every key stays, here and in 1Password. */

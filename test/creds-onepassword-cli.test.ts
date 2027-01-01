@@ -239,6 +239,12 @@ describe('the schedule', () => {
       expect(lines).toEqual([]);
     });
   });
+  test('only credentials.json was restored: the sync goes on', async () => {
+    fake.add('OpenAI key', 'gbrain/openai', K1); await connect();
+    await scheduled(program('exit 0'), async () => { rmSync(statePath(vault.path)); await Bun.sleep(80); expect(calls()).toEqual([]); }); // not started by the owner yet
+    await connect(); await run(['sync']); rmSync(statePath(vault.path));
+    await scheduled(program('exit 0'), async () => { await until(() => calls().length > 0); });
+  });
   test('a failed one says where to look', async () => {
     await scheduled(program('exit 1'), async lines => {
       writeState(vault.path, state);

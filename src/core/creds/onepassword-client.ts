@@ -52,6 +52,8 @@ function load(): Library {
 }
 
 const iso = (at: Date | string): string => new Date(at).toISOString();
+/** An item's fields, and its notes as one more: they are looked through for what must never come in. */
+export const fieldsOf = ({ fields, notes }: { fields: readonly OnePasswordField[]; notes: string }): OnePasswordField[] => [...fields.map(({ id, value }) => ({ id, value })), { id: 'notes', value: notes ?? '' }];
 
 export const connectOnePassword: OnePasswordConnect = async token => {
   /** A call that hangs ends as "can't be reached". The library has no way to stop one. */
@@ -70,7 +72,7 @@ export const connectOnePassword: OnePasswordConnect = async token => {
       for (let from = 0; from < itemIds.length; from += MOST_AT_ONCE) {
         const answer = await call(() => client.items.getAll(vaultId, itemIds.slice(from, from + MOST_AT_ONCE)));
         for (const { content } of answer.individualResponses) {
-          if (content) got.set(content.id, { updated_at: iso(content.updatedAt), fields: content.fields.map(f => ({ id: f.id, value: f.value })) });
+          if (content) got.set(content.id, { updated_at: iso(content.updatedAt), fields: fieldsOf(content) });
         }
       }
       return got;
