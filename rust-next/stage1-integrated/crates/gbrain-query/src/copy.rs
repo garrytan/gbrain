@@ -28,10 +28,9 @@ use std::path::{Path, PathBuf};
 
 /// What the copy is of. While there is no brain yet, it says that one was begun.
 pub(crate) const COPY_OF: &str = "copy.json";
-/// It's there once all that was saved here is back in the other brain.
+/// It's there once all that was saved here is back in the other brain. With `given_up` in it, that one goes on without what was saved here:
+/// `gbrain engine back --discard` writes it so, in the one file that the programs before this one look for too.
 pub(crate) const MOVED_BACK: &str = "moved-back.json";
-/// `gbrain engine back --discard` writes this one.
-const GIVEN_UP: &str = "given-up.json";
 /// How much is in memory before it goes to the disk.
 const BATCH_BYTES: usize = 48 << 20;
 const BATCH_PAGES: usize = 2000;
@@ -245,20 +244,34 @@ pub(crate) fn copy_of(dir: &Path) -> Result<Option<Begin>> {
 fn is_whole(dir: &Path) -> Result<bool> {
     Store::is_whole(dir, CACHE_BYTES)
 }
+/// Whether somebody went back without what was saved in this folder.
+pub(crate) fn is_given_up(dir: &Path) -> bool {
+    says(dir, "given_up")
+}
+/// Everything is in the other brain. A file that can't be read doesn't say so.
+pub(crate) fn has_moved_back(dir: &Path) -> bool {
+    said(dir).is_some_and(|v| v.as_object().is_some_and(|v| v.is_empty()))
+}
+pub(crate) fn says(dir: &Path, what: &str) -> bool {
+    said(dir).is_some_and(|v| v[what] == true)
+}
+fn said(dir: &Path) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(dir.join(MOVED_BACK)).ok()?).ok()
+}
 /// Whether there is something to open, if it's a copy. That it's whole shows when it's opened.
 pub fn is_ready(dir: &Path) -> Result<()> {
     if !dir.join(COPY_OF).exists() {
         return Ok(());
     }
+    if is_given_up(dir) {
+        return Err(Error::Refused(format!(
+            "given_up: somebody went back to the old brain without what was saved here. That one is in use now, and nothing is saved here any more. To open this one all the same, delete {MOVED_BACK} in its folder"
+        )));
+    }
     if dir.join(MOVED_BACK).exists() {
         return Err(Error::Refused(
             "moved_back: this brain was moved back to the one it was copied from, with all that was saved here. That one is in use now, and nothing is saved here any more".into(),
         ));
-    }
-    if dir.join(GIVEN_UP).exists() {
-        return Err(Error::Refused(format!(
-            "given_up: somebody went back to the old brain without what was saved here. That one is in use now, and nothing is saved here any more. To open this one all the same, delete {GIVEN_UP} in its folder"
-        )));
     }
     if !dir.join(RECORDS).exists() {
         return Err(Error::Refused(format!(
