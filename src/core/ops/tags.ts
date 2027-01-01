@@ -11,6 +11,7 @@ import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { fenceTranscriptText, quotesStored, unquoteTranscriptText } from '../search/transcript-quote.ts';
 import { loadOperatorMeetings } from '../search/operator-meetings.ts';
 import { enforceClientSlugFence, readPolicyOpts } from './context.ts';
+import { noticeMissingPage } from './missing-page.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { MERGE_PRECONDITION_PARAMS, WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 
@@ -88,6 +89,7 @@ const get_tags: Operation = {
       excludePrivate: policy.excludePrivate,
       liveOnly: true,
     });
+    await noticeMissingPage(ctx, tags, p.slug as string, policy);
     if (!appliesRemoteReadPolicy(ctx.remote) || tags.length === 0) return tags;
     // #8384: a remote reader gets a quoted page's tags quoted, as get_page and fetch return them.
     const pages = await ctx.engine.executeRaw<{ id: number | string; source_id: string; slug: string; type: string | null; trust_tier: string | null }>(

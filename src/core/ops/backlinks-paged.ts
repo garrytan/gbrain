@@ -10,6 +10,7 @@
  * continues it exactly.
  */
 
+import { noticeMissingPage } from './missing-page.ts';
 import { opError, type OperationContext } from './contract.ts';
 import { invalidParam } from './op-fix.ts';
 import type { Link, PageReadPolicy } from '../types.ts';
@@ -124,7 +125,10 @@ export async function readBacklinkPage(ctx: OperationContext, p: Record<string, 
   const coverage = await readMentionCoverage(ctx.engine, resolved?.sources ?? await scopeSources(ctx, policy));
   const notice = mentionCoverageNotice(coverage);
   if (notice) ctx.emitNotice?.(notice);
-  if (!resolved) return { rows: [], total: 0, truncated: false, cursor: null, coverage };
+  if (!resolved) {
+    await noticeMissingPage(ctx, [], String(p.slug), policy);
+    return { rows: [], total: 0, truncated: false, cursor: null, coverage };
+  }
   if (type) await assertKnownType(ctx, resolved.scope, type);
   // F1: a record type's continuation rows carry the same record metadata as the record view (membership unchanged).
   const recordMetadata = type !== undefined && canonicalRecordTypes((await readEntityReferencesConfig(ctx.engine)).recordTypes, resolved.scope.pack)

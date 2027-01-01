@@ -23,6 +23,7 @@ import type { Action } from '../agent-output.ts';
 import { chainStoredEdge, presentEdgeContext, resolveChainAnchors, runRelationalChain, validateChainHops, type ChainEvidenceEdge, type ChainPlan } from '../search/relational-chain.ts';
 import { storedEdge, worldLinkContexts } from '../eligibility/fence-overlay.ts';
 import { invalidParam, paramUse, readFix } from './op-fix.ts';
+import { noticeMissingPage } from './missing-page.ts';
 import {
   assertExplicitSourceLive,
   enforceClientSlugFence,
@@ -422,7 +423,10 @@ async function readLinkEdges(
     if (filtering) hidden = await countHidden(listing.afterId, nextId);
   }
   reportTemporal(ctx, opName, p, temporal, hidden);
-  if (kept.length === 0 && hidden === 0 && listing.afterId === undefined && !fromType) await hintScopedLinkMiss(ctx, p, requested, policy, direction);
+  if (kept.length === 0 && hidden === 0 && listing.afterId === undefined) {
+    if (!fromType) await hintScopedLinkMiss(ctx, p, requested, policy, direction);
+    await noticeMissingPage(ctx, kept, slug, policy);
+  }
   return { links, pageStatus, nextCursor: reportLinkPage(ctx, opName, p, listing, { returned: links.length, nextId }) };
 }
 
@@ -739,6 +743,7 @@ const traverse_graph: Operation = {
     // output at TRAVERSE_PATH_ROW_CAP edge rows, dropping the deepest edges.
     // The stderr note stays; a per-call notice (GBRA-200 stamps it) tells MCP callers, so the GraphPath[] wire shape stays unchanged.
     const rows = await worldLinkContexts(ctx.engine, ctx.remote, paths, storedEdge);
+    await noticeMissingPage(ctx, rows, slug, readScope);
     const most = await listingBytes(ctx);
     const shown = most === null ? rows : rows.slice(0, howManyFit(rows, most - LISTING_AROUND_BYTES));
     if (shown.length < rows.length) {
