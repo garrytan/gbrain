@@ -8,7 +8,7 @@ src/commands/backlinks.ts	text_rewrite	1	to move: step 6 (notes changed by the n
 src/commands/bootstrap.ts	text_rewrite	1	to move: step 4 (another tool's settings, skills, hooks or instruction file)
 src/commands/cloud-push.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
 src/commands/doctor/alert.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
-src/commands/engine-move.ts	text_rewrite	1	own state: when the move to the Rust engine was first tried, which only gbrain writes
+src/commands/engine-move.ts	text_rewrite	2	own state: when the move to the Rust engine was first tried, which only gbrain writes
 src/commands/files.ts	text_rewrite	1	own state: the upload marker mirrorFiles writes
 src/commands/frontmatter-install-hook.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
 src/commands/hook.ts	text_rewrite	2	own state: gbrain writes this file and no one edits it
@@ -90,4 +90,3 @@ src/core/usage-ledger/spool.ts	text_rewrite	1	own state: gbrain writes this file
 src/core/write-through.ts	text_rewrite	2	engine: the entry point for notes on a classic brain; step 5 compares its bytes
 src/relay-session/worker-uds.ts	text_rewrite	1	own state: a key gbrain makes for itself
 src/core/spend-hook/move-caps.ts	text_rewrite	3	to move: step 4 (a settings file the user edits); every replaced version of spend-limits.json is kept as .before-gbrain-N, and the example program is written where there is none or over an unchanged copy of an earlier shipped version (known by its SHA-256)
-src/commands/engine-move.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
