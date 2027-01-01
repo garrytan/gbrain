@@ -49,7 +49,7 @@ import { pathAllowlisted, ruleAllowEntry, SCAN_ALLOW_FILENAME } from '../secret-
 import { markerOf } from '../secret-store/store.ts';
 import { addSpoolOccurrences, restoredMatcher, spoolOnce, type SpoolOccurrence } from '../secret-store/spool.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
-import { heldCommits, ledgerLocation, recordCommit, REDACTED_MOVE } from './commit-ledger.ts';
+import { heldCommits, ledgerLocation, recordCommit } from './commit-ledger.ts';
 import { acquireCommitLock, assertNoOperationInProgress, PUBLISH_LOCK_NAME } from './commit-push.ts';
 import { MESSAGE_PATH, rangeSecretRefusal, scanRange, type RangeScan } from './range-secret-scan.ts';
 
@@ -579,7 +579,7 @@ function rebuild(p: Plan, sealer: Sealer, deadline: number): RedactOutcome {
     const next = map.get(c.sha)!;
     if (next !== c.sha && !p.dropped.has(c.sha)) recordCommit(p.root, { sha: next, writer: 'redact_rebuild', ref: branchRef, supersedes: [c.sha], ...(verified.has(next) ? { verified: true as const } : {}) });
   }
-  if (heldCommit) recordCommit(p.root, { sha: heldCommit, writer: 'redact_rebuild', ref: branchRef, held: true });
+  if (heldCommit) recordCommit(p.root, { sha: heldCommit, writer: 'redact_rebuild', ref: branchRef, held: true, supersedes: [...p.dropped] });
 
   const check = scanRange(p.root, p.base, tip, Math.max(deadline - Date.now(), 1), undefined, { allowlist: p.allowlist, restored: p.allowed });
   if (check.timed_out) throw new OverBudget();
@@ -656,7 +656,7 @@ function moveBranch(p: Plan, newHead: string, blobMap: ReadonlyMap<string, strin
     }
     if (existsSync(scratch)) writeSync(fd, readFileSync(scratch));
     closeSync(fd);
-    const update = run(p.root, ['update-ref', '-m', `${REDACTED_MOVE} by store markers before publish`, p.branch, newHead, p.head], deadline, { allowFail: true });
+    const update = run(p.root, ['update-ref', '-m', 'gbrain redact-unpushed: secrets replaced by store markers before publish', p.branch, newHead, p.head], deadline, { allowFail: true });
     if (update.status !== 0) throw new Race();
     if (existsSync(scratch)) renameSync(lock, index); else unlinkSync(lock);
     moved = true;

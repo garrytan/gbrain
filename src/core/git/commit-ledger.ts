@@ -29,15 +29,13 @@ export const LEDGER_FILE = 'commit-ledger.jsonl';
 export const LEDGER_ROTATED_FILE = 'commit-ledger.1.jsonl';
 export const LEDGER_LOCK_FILE = 'commit-ledger.lock';
 export const LEDGER_ROTATE_BYTES = 4 * 1024 * 1024;
-/** How the reflog entry starts of a move that replaced unpushed commits with their redacted copies. */
-export const REDACTED_MOVE = 'gbrain redact-unpushed: secrets replaced';
 const LINE_MAX_BYTES = 1023;
 const LOCK_WAIT_MS = 2_000;
 
 /**
  * GST-2988: a `redact_rebuild` record names the commit a publish redaction rebuilt (`supersedes`, one sha); `verified` says
  * its own diff is unchanged, so a page-write exemption carries over; `held` marks the one local commit holding the files
- * that publish held back.
+ * that publish held back, and supersedes the earlier ones it replaced.
  */
 export interface LedgerCommit { sha: string; writer: LedgerWriter; ref?: string | null; request_id?: string | null; worktree_id?: string | null; supersedes?: string[]; adopted?: string[]; verified?: true; held?: true }
 export interface LedgerIntent { writer: LedgerWriter; head_before: string | null; message: string }

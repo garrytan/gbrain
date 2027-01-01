@@ -50,7 +50,7 @@ import { redactUrlsInText } from '../url-redact.ts';
 import { classifyPgAccessError } from '../pg-access-classify.ts';
 import { classifyOriginUniqueViolation } from './origin-guard.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
-import { ledgerLocation, readLedger, REDACTED_MOVE } from '../git/commit-ledger.ts';
+import { ledgerLocation, readLedger } from '../git/commit-ledger.ts';
 import { adoptSameContent, blockedFiles, FAST_FORWARD, localOnlyAt } from '../git/fast-forward.ts';
 import { upstreamBeforeFetch, upstreamRewrite } from '../git/upstream-history.ts';
 import { upstreamInDatabase } from '../sync-upstream-rewrite.ts';
@@ -121,26 +121,22 @@ const SAVE_COMMITS_MAX = 5_000, SAVE_COMMITS_SLACK_MS = 60 * 60_000;
  * them lacks files the database has, as it would for a member that synced past the start. One git cannot place counts.
  */
 async function savesOnTarget(git: Git, root: string, row: SavedSince): Promise<string[]> {
-  const location = ledgerLocation(root);
-  if (!location) return [];
-  const since = new Date(row.created_at).getTime() - SAVE_COMMITS_SLACK_MS, replaced = new Set<string>(), saves = new Set<string>();
-  const list = async (from: string[], not: string[]) => {
-    const out = await git(['-C', root, 'rev-list', '--ignore-missing', ...from, '--not', ...not]);
+  const unknown = (what: string) => opError('git_unavailable', `${what}, so whether pages were saved on top of this refresh's target is unknown. Nothing changed.`,
+    `Check that git works in the checkout (git -C ${q(root)} status) and that this user can read its gbrain/commit-ledger.jsonl under the git directory, then retry.`,
+    { fix: readFix('Git prints why it cannot read this checkout; read-only.', { argv: ['git', '-C', root, 'status'] }) });
+  const read = async (args: string[]) => {
+    const out = await git(['-C', root, ...args]);
+    if (out.timedOut) throw unknown(`git ${args[0]} did not finish within its bound or could not start`);
     return out.code === 0 ? out.stdout.split('\n').filter(Boolean) : null;
   };
+  const location = ledgerLocation(root);
+  if (!location) throw unknown('git could not name the checkout\'s git directory');
+  let records: ReturnType<typeof readLedger>;
+  try { records = readLedger(location.common); } catch (error) { throw unknown(`gbrain's record of its own commits could not be read (${error instanceof Error ? error.message : String(error)})`); }
+  const since = new Date(row.created_at).getTime() - SAVE_COMMITS_SLACK_MS, replaced = new Set<string>(), saves = new Set<string>();
   // A commit is recorded before its branch moves, so one that lost that race is in the record but HEAD never held it.
-  const reflog = await git(['-C', root, 'reflog', 'show', `--max-count=${SAVE_COMMITS_MAX}`, '--format=%H %gs', 'HEAD']);
-  const moves = reflog.code === 0 ? reflog.stdout.split('\n').filter(Boolean).map(line => ({ head: line.split(' ', 1)[0]!, why: line.slice(line.indexOf(' ') + 1) })) : [];
-  const held = moves.length ? await list([...new Set(moves.map(move => move.head))], [row.target_head, row.old_head]) : null;
-  const line = held && new Set(held);
-  for (const [index, move] of moves.entries()) {
-    const before = moves[index + 1]?.head;
-    if (before && move.why.startsWith(REDACTED_MOVE)) for (const sha of await list([before], [move.head]) ?? []) replaced.add(sha);
-  }
-  let records: ReturnType<typeof readLedger> = [];
-  try { records = readLedger(location.common); }
-  // silent-read-ok: without the record every commit HEAD held on top of the target counts as a save
-  catch { for (const sha of [...line ?? []].reverse()) saves.add(sha); }
+  const heads = [...new Set(await read(['reflog', 'show', `--max-count=${SAVE_COMMITS_MAX}`, '--format=%H', 'HEAD']) ?? [])];
+  const held = heads.length ? await read(['rev-list', '--ignore-missing', ...heads, '--not', row.target_head, row.old_head]) : null, line = held && new Set(held);
   for (const record of records) {
     if (record.e !== 'commit' || !['effect', 'door', 'redact_rebuild'].includes(record.writer) || Date.parse(record.t) < since || line && !line.has(record.sha)) continue;
     saves.add(record.sha);
@@ -225,8 +221,9 @@ async function ancestry(git: Git, root: string, ancestor: string, descendant: st
  * commit to HEAD and soft-delete what HEAD lacks. A member already off old_head's line before the refresh (rewritten history) is the state
  * an uninterrupted refresh completes on, so it does not hold the row. GBRA-2454: a page saved on top of the target and not in HEAD holds it too.
  */
-async function memberOutsideHead(engine: BrainEngine, git: Git, root: string, row: SavedSince & Pick<WorktreeRefreshRow, 'source_ids'>, head: string): Promise<boolean> {
-  for (const save of await savesOnTarget(git, root, row)) if (await ancestry(git, root, save, head) !== true) return true;
+async function memberOutsideHead(engine: BrainEngine, git: Git, root: string, row: SavedSince & Pick<WorktreeRefreshRow, 'source_ids' | 'state'>, head: string): Promise<boolean> {
+  // A `fenced` refresh has held every save since before its merge, so none is on top of its target.
+  for (const save of row.state === 'fenced' ? [] : await savesOnTarget(git, root, row)) if (await ancestry(git, root, save, head) !== true) return true;
   for (const member of await engine.executeRaw<{ last_commit: string | null }>('SELECT last_commit FROM sources WHERE id = ANY($1::text[])', [row.source_ids])) {
     if (!member.last_commit || member.last_commit === head || await ancestry(git, root, member.last_commit, head) === true) continue;
     if (await ancestry(git, root, row.old_head, member.last_commit) !== false) return true;

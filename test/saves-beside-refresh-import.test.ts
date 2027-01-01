@@ -6,7 +6,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { _setRefreshFenceWaitForTests } from '../src/core/persistence/admission-retry.ts';
@@ -251,6 +251,12 @@ test('a page saved beside the import is never left without its file: recovery na
   await f.engine.executeRaw("UPDATE persistence_worktree_refreshes SET updated_at=now()-interval '1 hour' WHERE worktree_id=$1::uuid AND state='syncing'", [f.worktreeId]);
   await resumeWorktreeRefreshes(f.engine);
   expect((await f.refreshRows()).map(row => row.state)).toEqual(['syncing']);
+  const ledger = join(f.root, '.git', 'gbrain', 'commit-ledger.jsonl');
+  renameSync(ledger, `${ledger}.aside`); mkdirSync(ledger);
+  await expect(refreshWorktree(f.engine, f.alpha, { resume: true })).rejects.toMatchObject({ code: 'git_unavailable' });
+  await expect(refreshWorktree(f.engine, f.alpha, { abandon: true })).rejects.toMatchObject({ code: 'refresh_in_progress' });
+  expect((await f.refreshRows()).map(row => row.state)).toEqual(['syncing']);
+  rmdirSync(ledger); renameSync(`${ledger}.aside`, ledger);
   for (const reset of [target, old, target]) {
     git(f.root, 'reset', '-q', '--hard', old);
     if (reset === target) git(f.root, 'merge', '-q', '--ff-only', target);
@@ -321,6 +327,7 @@ test('saves a publish redaction rebuilt stop no recovery, and recovery never nam
   expect(refused?.suggestion).toContain(`merge --ff-only --no-overwrite-ignore ${head}`);
   for (const sha of replaced) expect(refused?.suggestion).not.toContain(sha);
   git(f.root, 'merge', '-q', '--ff-only', head);
+  rmSync(join(f.root, '.git', 'logs', 'HEAD'));
   expect((await refreshWorktree(f.engine, f.alpha, { resume: true })).status).toBe('completed');
   for (const name of ['one', 'two']) expect(text(f, `notes/redacted-${name}.md`)).toContain(`Saved beside the import: ${name}.`);
 }))), 180_000);
