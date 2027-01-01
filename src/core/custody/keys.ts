@@ -72,6 +72,16 @@ export async function openMachineKey(expected: { id: string; path: string }): Pr
   return { ...parsed, id: expected.id };
 }
 
+/** The machine key in a file that is there already, such as one of the host's secret files. */
+export async function readMachineKeyFile(path: string): Promise<OpenKey> {
+  const read = readPrivateKeyFile(path), parsed = Buffer.isBuffer(read) ? await parseKey(read) : null;
+  if (parsed) return { ...parsed, id: machineKeyIdOf(parsed.recipient) };
+  const problem = Buffer.isBuffer(read) ? 'not_a_key' : read.problem;
+  throw custodyError('custody_destination_exists', `A file already exists where the machine key would go, and gbrain can't use it as one${problem === 'unsafe_permissions' ? ', because other users can read it' : ''}.`, {
+    reason: problem, next: problem === 'unsafe_permissions' ? 'If it is the machine key, run chmod 600 on it and try again. Otherwise name another path.' : 'A machine key is one line that starts with AGE-SECRET-KEY-PQ-1, and nothing else. Put that there, or name a path where no file is.', detail: { path },
+  });
+}
+
 /**
  * What a killed command left where its new key goes: this very key, an empty file, or one that starts like a key and is not
  * whole. Null for anything else, which gbrain did not write. Never follows a link.
@@ -85,8 +95,10 @@ export async function keyLeftAt(key: { id: string; path: string }): Promise<'who
   return text.startsWith(start) || start.startsWith(text) ? 'cut_off' : null;
 }
 
-/** Creates `path` 0600, never over an existing file, and syncs it and its folder. It gets its name when it is complete, where the disk allows that. It is never deleted again: when the command fails, its record names the file. */
+/** Writes nothing when this very key is there already. Otherwise creates `path` 0600, never over an existing file, and syncs it and its folder. It gets its name when it is complete, where the disk allows that. It is never deleted again: when the command fails, its record names the file. */
 export function writeKeyFile(path: string, identity: string): void {
+  const there = readPrivateKeyFile(path);
+  if (Buffer.isBuffer(there) && there.toString('latin1').trim().toUpperCase() === identity) return;
   const folder = dirname(path);
   const created = existsSync(folder) ? undefined : mkdirSync(folder, { recursive: true, mode: 0o700 });
   if (created) holdFolder(folder);

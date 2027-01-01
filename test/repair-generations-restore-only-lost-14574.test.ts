@@ -185,6 +185,32 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
     expect([await facts(b, BOB), await facts(b, CARA)]).toEqual([[LISBON, LISBON, RENT], [RENT]]);
   });
 
+  const ENGINEERS = 'Has 12 engineers', YARD = 'Runs the yard';
+  const answers: Array<[string, (text: string) => string, string[]]> = [
+    ['corrected, out of the code block', () => page(row(1, 'Has 14 engineers', ''), row(2, YARD, '')), ['Has 14 engineers', YARD]],
+    ['left out, out of the code block', () => page(row(2, YARD, '')), [YARD]],
+    ['corrected in the code block', text => text.replace(ENGINEERS, 'Has 14 engineers'), [YARD]],
+    ['left out in the code block', without(ENGINEERS), [YARD]],
+    ['struck out in the code block', text => text.replace(ENGINEERS, `~~${ENGINEERS}~~`), [YARD]],
+    ['ended in the code block', text => text.replace(row(1, ENGINEERS, ''), row(1, ENGINEERS, '').replace('|  | chat', '| 2026-12-01 | chat')), [YARD]],
+    ['made private in the code block', text => text.replace(row(1, ENGINEERS, ''), row(1, ENGINEERS, '').replace('world', 'private')), [YARD]],
+  ];
+  for (const [name, change, after] of answers) brain(`a lost fact that its owner has since ${name} is listed as unsure and doesn't come back by default`, async b => {
+    for (const slug of [ALICE, BOB]) { await call(b, 'put_page', { slug, content: page(row(1, ENGINEERS, ''), row(2, YARD, '')) }); await lostToCodeBlock(b, slug); }
+    await edit(b, ALICE, change);
+    const preview = await repair(b, { since: SINCE }, undefined, false);
+    expect(preview.listing!.filter(line => line.class === 'ambiguous')).toEqual([{ item: `default:page:${ALICE}`, class: 'ambiguous', detail: expect.stringMatching(/^"Has 12 engineers": ended .* the page has changed since/) }]);
+    expect(preview.residuals).toMatchObject({ ambiguous: 1 });
+    expect((await retirements(b)).message).toContain('1 of them are fact or take row(s) that somebody may have removed on purpose');
+    await repair(b, { since: SINCE }, preview.preview_hash, false);
+    expect([await facts(b, ALICE), await facts(b, BOB)]).toEqual([after, [ENGINEERS, YARD]]);
+    const again = await repair(b, { since: SINCE }, undefined, false);
+    expect(again.listing!.map(line => line.class)).toEqual(['ambiguous']);
+    const asked = await repair(b, { since: SINCE });
+    expect((await repair(b, { since: SINCE }, asked.preview_hash)).outcomes).toEqual({ restored: 1 });
+    expect(await facts(b, ALICE)).toEqual([ENGINEERS, ...after].sort());
+  });
+
   brain('a quoted example that a stray code fence made live is not brought back by default', async b => {
     const example = (close: string) => `# Example\n\nThe table looks like this:\n\n\`\`\`\n${page(row(1, LISBON, '')).replace('# Example\n\n', '')}\`\`\`\n${close}`;
     await call(b, 'put_page', { slug: ALICE, content: example('') });
