@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants, lstatSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { basename, extname, resolve } from 'node:path';
+import { basename, extname, join, resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { importFromContent, type ImportResult } from '../core/import-file.ts';
+import { anotherFolderRefusal, anotherNote } from '../core/import-identity.ts';
 import { opError, type OperationContext } from '../core/ops/contract.ts';
 import { DOCUMENT_IMPORT_AUTHOR, verifiedContentAuthor } from '../core/persistence/content-author-schema.ts';
 import { reservedSkillPathRefusal } from '../core/persistence/import-prepare.ts';
@@ -127,8 +128,21 @@ export interface AdmitConvertedDocumentOptions {
   readonly noEmbed?: boolean;
   readonly slug?: string;
   readonly isDirectoryImport?: boolean;
+  /** A note that holds the document of another folder is refused, not replaced. */
+  readonly keepOtherFolders?: boolean;
   readonly limitOverrides?: Partial<ConversionBudgetLimits>;
   readonly logger?: OperationContext['logger'];
+}
+
+/**
+ * A folder import names a document by its path inside the folder, so a folder that moved keeps its notes, and two folders
+ * can hold different documents under one name. The import log says which folder the note's document came from.
+ */
+async function documentOfAnotherFolder(engine: BrainEngine, sourceId: string, slug: string, filePath: string, relativePath: string): Promise<string | null> {
+  const [last] = await engine.executeRaw<{ folder: string }>(
+    `SELECT source_ref AS folder FROM ingest_log WHERE source_id = $1 AND source_type = 'directory'
+       AND pages_updated @> jsonb_build_array($2::text) ORDER BY id DESC LIMIT 1`, [sourceId, slug]);
+  return last ? anotherNote(join(last.folder, relativePath), filePath) : null;
 }
 
 export async function admitConvertedDocumentFile(
@@ -200,6 +214,10 @@ export async function admitConvertedDocumentFile(
     ) {
       return { slug: targetSlug, status: 'skipped', chunks: 0, error: 'unchanged' };
     }
+
+    const other = opts.keepOtherFolders && opts.isDirectoryImport && existingOriginalSha !== serialized.originalSha256
+      ? await documentOfAnotherFolder(engine, sid, targetSlug, filePath, normalizedRel) : null;
+    if (other) throw anotherFolderRefusal(targetSlug, sid, resolve(filePath), other);
 
     // The page's author is this importer only while its text is still what the last import wrote.
     const author = observedRevision === null ? null : await verifiedContentAuthor(engine, existing.id, observedRevision);

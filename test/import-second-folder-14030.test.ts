@@ -1,0 +1,118 @@
+/**
+ * #14030: two folders often hold different notes under one name (`budget.csv`, `people/ann.md` in two projects). Importing
+ * the second never replaces what the brain has from the first: that file is refused by name and the rest is imported.
+ * A folder that moved, and a copy with the same bytes, go on as before.
+ */
+import { describe, expect, test } from 'bun:test';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { runImport } from '../src/commands/import.ts';
+import { managedBrain, type ManagedBrain } from './helpers/managed-brain.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+interface Kind { file: string; slug: string; body(text: string): string | Buffer; flags?: string[] }
+const KINDS: Record<string, Kind> = {
+  note: { file: 'people/ann.md', slug: 'people/ann', body: text => `# Ann\n\n${text} runs sales.\n` },
+  document: { file: 'figures/budget.csv', slug: 'figures/budget-csv', body: text => `item,price\n${text},12\n`, flags: ['--convert-documents'] },
+};
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+function folders({ engine, root }: ManagedBrain, flags: string[] = []) {
+  const at = (...path: string[]) => join(root, '..', ...path);
+  return { at,
+    put: (path: string, body: string | Buffer) => { mkdirSync(dirname(at(path)), { recursive: true }); writeFileSync(at(path), body); },
+    run: async (path: string, ...more: string[]) => {
+      const { imported, errors, failures } = await runImport(engine, [at(path), '--no-embed', '--allow-noncanonical-root', ...flags, ...more], { sourceId: 'default' });
+      return { imported, errors, refused: failures.map(failure => failure.error) };
+    },
+    text: async (slug: string) => (await engine.getPage(slug, { sourceId: 'default' }))?.compiled_truth ?? '' };
+}
+
+for (const backend of testBackends()) for (const managed of [true, false]) describe(`a second folder with the same names (${backend}, ${managed ? 'managed' : 'classic'} brain)`, () => {
+  const brain = (name: string, run: (b: ManagedBrain) => Promise<void>) => test(name, () => managedBrain(async b => {
+    if (!managed) await b.engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await run(b);
+  }, backend === 'postgres' ? { databaseUrl: process.env.DATABASE_URL } : {}), 240_000);
+
+  for (const [kind, { file, slug, body, flags }] of Object.entries(KINDS)) {
+    brain(`${kind}: the first one is kept, the rest of the second folder is imported, and --fresh takes the second`, async b => {
+      const f = folders(b, flags);
+      f.put(`alpha/${file}`, body('Alpha')); f.put(`beta/${file}`, body('Beta')); f.put('beta/other.md', '# Other\n\nText.\n');
+      expect(await f.run('alpha')).toEqual({ imported: 1, errors: 0, refused: [] });
+      for (const imported of [1, 0]) {
+        const second = await f.run('beta');
+        expect({ imported: second.imported, errors: second.errors }).toEqual({ imported, errors: 1 });
+        for (const path of [`alpha/${file}`, `beta/${file}`]) expect(second.refused[0]).toContain(f.at(path));
+      }
+      expect(await f.text(slug)).toContain('Alpha');
+      f.put(`alpha/${file}`, body('Alpha 2'));
+      expect(await f.run('alpha')).toEqual({ imported: 1, errors: 0, refused: [] });
+      expect(await f.text(slug)).toContain('Alpha 2');
+      expect(await f.run('beta', '--fresh')).toMatchObject({ imported: 1, errors: 0 });
+      expect(await f.text(slug)).toContain('Beta');
+      expect((await f.run('alpha')).errors).toBe(1);
+      expect(await f.text(slug)).toContain('Beta');
+    });
+
+    brain(`${kind}: a moved folder goes on, and a copy with the same bytes changes nothing`, async b => {
+      const f = folders(b, flags);
+      f.put(`alpha/${file}`, body('Alpha')); f.put(`copy/${file}`, body('Alpha'));
+      await f.run('alpha');
+      expect(await f.run('copy')).toEqual({ imported: 0, errors: 0, refused: [] });
+      // The first folder is ahead of the brain: the copy still says what the page says.
+      f.put(`alpha/${file}`, body('Alpha 2'));
+      expect(await f.run('copy')).toEqual({ imported: 0, errors: 0, refused: [] });
+      // That copy did not take the page over.
+      expect(await f.run('alpha')).toEqual({ imported: 1, errors: 0, refused: [] });
+      renameSync(f.at('alpha'), f.at('moved'));
+      f.put(`moved/${file}`, body('Alpha 3'));
+      expect(await f.run('moved')).toEqual({ imported: 1, errors: 0, refused: [] });
+      expect(await f.text(slug)).toContain('Alpha 3');
+    });
+  }
+
+  brain('a single file, code and an image are kept as well', async b => {
+    const f = folders(b);
+    f.put('alpha/a b/plan.md', '# Plan\n\nAlpha plan.\n'); f.put('beta/plan.md', '# Plan\n\nBeta plan.\n');
+    f.put('alpha/shot.png', PNG); f.put('beta/shot.png', Buffer.concat([PNG, Buffer.from('x')]));
+    await f.run('alpha/a b/plan.md');
+    expect((await f.run('beta/plan.md')).refused[0]).toContain(f.at('alpha/a b/plan.md'));
+    expect(await f.text('plan')).toContain('Alpha plan.');
+    await withEnv({ GBRAIN_EMBEDDING_MULTIMODAL: 'true' }, async () => {
+      await f.run('alpha/shot.png');
+      expect((await f.run('beta/shot.png')).refused[0]).toContain(f.at('alpha/shot.png'));
+    });
+    const code = async (folder: string, text: string) => {
+      f.put(`${folder}/src/tool.ts`, text);
+      const { imported, failures } = await runImport(b.engine, [f.at(folder), '--no-embed', '--allow-noncanonical-root'], { sourceId: 'default', strategy: 'code' });
+      return { imported, refused: failures.map(failure => failure.error) };
+    };
+    expect(await code('alpha', 'export const name = "alpha";\n')).toEqual({ imported: 1, refused: [] });
+    expect((await code('beta', 'export const name = "beta";\n')).refused[0]).toContain(f.at('alpha/src/tool.ts'));
+    expect(await f.text('src-tool-ts')).toContain('alpha');
+  });
+
+  brain('a document of an import that was stopped is kept too', async b => {
+    const f = folders(b, ['--convert-documents']), stop = new AbortController();
+    f.put('alpha/budget.csv', 'item,price\nAlpha,12\n'); f.put('beta/budget.csv', 'item,price\nBeta,90\n');
+    await expect(runImport(b.engine, [f.at('alpha'), '--no-embed', '--convert-documents', '--allow-noncanonical-root'],
+      { sourceId: 'default', signal: stop.signal, onFileResult: async () => { stop.abort(); return undefined; } })).rejects.toThrow('interrupted');
+    expect((await f.run('beta')).errors).toBe(1);
+    expect(await f.text('budget-csv')).toContain('Alpha');
+  });
+
+  brain('the folder of the source itself is never a second folder', async b => {
+    const f = folders(b);
+    const own = managed ? 'content' : 'own';
+    f.put('alpha/plan.md', '# Plan\n\nAlpha plan.\n');
+    await f.run('alpha');
+    if (managed) writeFileSync(join(b.root, 'plan.md'), readFileSync(join(b.root, 'plan.md'), 'utf8').replace('Alpha plan.', 'Changed here.'));
+    else {
+      f.put('own/plan.md', '# Plan\n\nChanged here.\n');
+      await b.engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [f.at('own')]);
+    }
+    expect(await f.run(own)).toMatchObject({ imported: 1, errors: 0 });
+    expect(await f.text('plan')).toContain('Changed here.');
+  });
+});
