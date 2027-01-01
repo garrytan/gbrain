@@ -683,10 +683,13 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     await moves(home);
     await put(home, 'notes/new', '# New\n\nA new one.\n');
     await soon(home, () => isPushed('notes/new.md'), 90);
+    // The old brain doesn't take this name.
+    await put(home, 'notes/nul', '# Nul\n\nIt stays there.\n');
     await done(home, ['transcripts', 'archive', 'off']);
     // Somebody has the same config.json in a second place.
     mkdirSync(join(other, '.gbrain'), { recursive: true });
     cpSync(join(home, '.gbrain', 'config.json'), join(other, '.gbrain', 'config.json'));
+    await done(other, ['config', 'set', 'search.reranker.top_n_in', '7']);
 
     const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_SOURCE: _c, ...rest } = process.env as Record<string, string>;
     const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'engine', 'back'], { env: { ...rest, HOME: home, GBRAIN_HOME: home, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1', GBRAIN_RUST_NEXT_BIN: PROGRAM }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
@@ -695,7 +698,9 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     await p.exited;
     const closed = () => inOld(home, async e => (await e.executeRaw("SELECT 1 FROM pg_proc WHERE proname = 'gbrain_closed'")).length);
     expect([configOf(home).engine, await closed()]).toEqual(['rust-next', 1]);
-    await returns(home);
+    const again = await back(home);
+    expect([again.code, again.out + again.err]).toEqual([0, expect.stringContaining('notes/nul: ')]);
+    expect(again.out).toContain('except for the 1 things named above');
     expect([configOf(home).engine, await closed()]).toEqual([url ? 'postgres' : 'pglite', 0]);
     expect(await get(home, 'notes/new')).toContain('A new one.');
     const isOn = async () => JSON.parse(await done(home, ['transcripts', 'archive', 'status', '--json'])).enabled as boolean;
@@ -703,7 +708,13 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     await put(home, 'notes/after', '# After\n\nIt takes saves again.\n');
 
     await done(home, ['transcripts', 'archive', 'on']);
-    await returns(other);
+    const asItWas = join(other, 'config.json');
+    cpSync(join(other, '.gbrain', 'config.json'), asItWas);
+    const second = await back(other);
+    expect([second.code, second.out + second.err]).toEqual([0, expect.stringContaining('gbrain config set search.reranker.top_n_in 7')]);
+    expect([configOf(other).engine, await isOn()]).toEqual([configOf(home).engine, true]);
+    cpSync(asItWas, join(other, '.gbrain', 'config.json'));
+    await done(other, ['engine', 'back', '--discard']);
     expect([configOf(other).engine, await isOn()]).toEqual([configOf(home).engine, true]);
   }, 300_000);
 

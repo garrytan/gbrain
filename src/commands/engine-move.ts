@@ -4,7 +4,7 @@
  *
  * Every step can be done twice, so a command that was stopped is simply run again.
  */
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { engineProgram } from '../core/rust-next/program.ts';
@@ -217,14 +217,19 @@ async function settingsIn(engine: BrainEngine): Promise<Record<string, string>> 
   for (const key of SEARCH_SETTINGS) said.set(key, await engine.getConfig(key));
   return searchSettingsOf(key => said.get(key));
 }
-/** Those that were changed on the Rust engine go into the old brain's table, and config.json says again what it said before. */
-async function returnSettings(engine: BrainEngine, file: Moved): Promise<void> {
-  const now = givenSettings(file), before: Record<string, unknown> = { ...file.moved_from?.settings, ...await settingsIn(engine) };
-  for (const key of SEARCH_SETTINGS) {
-    if (now[key] !== undefined && String(now[key]) !== String(before[key])) await engine.setConfig(key, String(now[key]));
-    else if (now[key] === undefined && before[key] !== undefined && !('problem' in readSetting(key, String(before[key])))) await engine.unsetConfig(key);
-  }
+/** Those that were changed on the Rust engine: what each was before, and is now. */
+async function changedSettings(engine: BrainEngine, file: Moved): Promise<Array<{ key: string; was?: string; now?: string }>> {
+  const given = givenSettings(file), before: Record<string, unknown> = { ...file.moved_from?.settings, ...await settingsIn(engine) };
+  const text = (value: unknown) => value === undefined ? undefined : String(value);
+  return SEARCH_SETTINGS.map(key => ({ key, was: text(before[key]), now: text(given[key]) })).filter(({ key, was, now }) => now !== was && (now !== undefined || !('problem' in readSetting(key, was!))));
 }
+/** They go into the old brain's table, and config.json says again what it said before. */
+async function returnSettings(engine: BrainEngine, file: Moved): Promise<void> {
+  for (const { key, now } of await changedSettings(engine, file)) await (now === undefined ? engine.unsetConfig(key) : engine.setConfig(key, now));
+}
+/** In the Rust engine's folder: what the old brain didn't take, for whoever runs `engine back` again. */
+const HELD = 'held-back.json';
+const heldBefore = (dir: string) => existsSync(join(dir, HELD)) ? JSON.parse(readFileSync(join(dir, HELD), 'utf8')) as Array<{ name: string; how: string }> : [];
 
 /** The program as somebody to talk to: one line there, one line back. It holds the brain until `end`. */
 interface Talk { first: Record<string, unknown>; ask: (line: unknown) => Promise<Record<string, unknown>>; end: () => Promise<void> }
@@ -295,8 +300,8 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       await keepRemoteHad(engine);
       // That folder may be damaged, and he goes back without it all the same.
       let unknown = false;
-      for (const bring of [returnChats, returnGoogleChoices]) try { await bring(engine, dir); } catch (e) { if (!(e instanceof OperationError)) throw e; unknown = true; }
-      if (isRustNext(file)) await returnSettings(engine, file);
+      if (closed) for (const bring of [returnChats, returnGoogleChoices]) try { await bring(engine, dir); } catch (e) { if (!(e instanceof OperationError)) throw e; unknown = true; }
+      if (closed && isRustNext(file)) await returnSettings(engine, file);
       if (isRustNext(file)) saveConfig(old);
       // While config.json never named that folder, no agent has it open, and the same move goes on there.
       const open = isRustNext(file) || !BringOver.isUnderway(dir) ? await giveUp(dir) : null;
@@ -315,8 +320,17 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       const undone = await bring(engine, old, closed, session, onlyIfSame, json, say, out);
       if (typeof undone === 'number') return undone;
       counts = undone;
+      writeFileSync(join(dir, HELD), JSON.stringify(counts.held ?? []), { mode: 0o600 });
       await session.ask({ done: {} });
-    } else if (closed) await letThrough(engine, { ...closed, state: 'returning' });
+    } else {
+      if (closed) await letThrough(engine, { ...closed, state: 'returning' });
+      const held = heldBefore(dir);
+      if (held.length) {
+        say(`${held.length} things aren't in this brain as they were on the Rust engine. ${dir} still has them:`);
+        for (const { name, how } of held) say(`  ${name}: ${how}`);
+        counts = { held };
+      }
+    }
     // It opens last. So one that takes saves has all of this, and what was chosen there since stays as it is.
     if (closed) {
       await returnChatRecords(engine, dir);
@@ -326,7 +340,10 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       if (isRustNext(file)) await returnSettings(engine, file);
       await openAgain(engine);
     }
-    return done({ brought_back: counts }, [Array.isArray(counts.held) ? `What was saved on the Rust engine is in this brain, except for the ${counts.held.length} things named above, and it is in use again.` : 'Everything that was saved on the Rust engine is in this brain, and it is in use again.', RESTART, 'gbrain embed --stale makes the changed pages findable by meaning.']);
+    // Somebody who has the same brain in another config.json opened it before.
+    const differ = !closed && isRustNext(file) ? await changedSettings(engine, file) : [];
+    for (const { key, was, now } of differ) say(`${key} is ${was ?? 'not set'} in this brain, and was ${now ?? 'not set'} in this config.json on the Rust engine. To have that here too: gbrain config ${now === undefined ? `unset ${key}` : `set ${key} ${now}`}`);
+    return done({ brought_back: counts, ...(differ.length ? { settings_differ: differ } : {}) }, [Array.isArray(counts.held) ? `What was saved on the Rust engine is in this brain, except for the ${counts.held.length} things named above, and it is in use again.` : 'Everything that was saved on the Rust engine is in this brain, and it is in use again.', RESTART, 'gbrain embed --stale makes the changed pages findable by meaning.']);
   } finally {
     await session?.end();
     await engine.disconnect().catch(() => undefined);

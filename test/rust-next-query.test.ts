@@ -783,4 +783,10 @@ test('a brain that somebody went back from says what opens one again, while conf
     expect(err).toContain('the brain that is in use there');
     rmSync(join(left, name));
   }
+  // One that was open before somebody wrote the brain in use there, and left this line in it.
+  writeFileSync(join(left, 'moved-back.json'), '{}');
+  config({ engine: 'postgres', database_url: 'postgresql://localhost/none', database_path: left });
+  const open = `import { ask } from './src/cli/rust-next/client.ts'; await ask({ dir: ${JSON.stringify(left)}, bin: ${JSON.stringify(join(left, 'engine'))} }, { op: 'status' }).catch(e => console.log(e.suggestion));`;
+  const p = Bun.spawn(['bun', '--no-env-file', '-e', open], { env: env(), stdout: 'pipe', stderr: 'inherit' });
+  expect(await new Response(p.stdout).text()).toStartWith('Restart this gbrain serve');
 }, 30_000);

@@ -6,6 +6,7 @@ import { existsSync, openSync, readFileSync, closeSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
 import { isAbsolute, join } from 'node:path';
 import { loadConfigFileOnly, type GBrainConfig } from '../../core/config.ts';
+import { isRustNext } from '../../core/rust-next/kind.ts';
 import { opError } from '../../core/ops/contract.ts';
 import { configuredEngine, engineProgram, laterEngine } from '../../core/rust-next/program.ts';
 import { parseSemver, semverGt } from '../../core/semver.ts';
@@ -80,7 +81,8 @@ function lastError(log: string): { code?: string; message?: string } | null {
 
 /** A restart helps only whoever began before config.json named the other brain. */
 function whatNow(dir: string, left: string): string {
-  if (loadConfigFileOnly()?.database_path !== dir) return 'Restart this gbrain serve, or the agent that has it open. Then it uses the brain that config.json names, and you can save this again.';
+  const now = loadConfigFileOnly();
+  if (!isRustNext(now) || now?.database_path !== dir) return 'Restart this gbrain serve, or the agent that has it open. Then it uses the brain that config.json names, and you can save this again.';
   return left === GIVEN_UP
     ? `config.json still names it. Write the brain that is in use there, or delete ${join(dir, GIVEN_UP)} to open this one again. What was saved in the other brain since isn't in it.`
     : 'config.json still names this brain. If gbrain engine back stopped before its end, run it again: it finishes, and nothing saved is lost. Then restart every gbrain serve and agent, and save this again. If it ended, this config.json is an older copy: write the brain that is in use there. Don\'t run it again if that brain was moved again since, because it would be brought back.';
