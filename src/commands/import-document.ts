@@ -5,7 +5,6 @@ import { gitLsFiles } from '../core/git-visible-files.ts';
 import type { ImportResult } from '../core/import-file.ts';
 import {
   admitConvertedDocumentFile,
-  folderOfDocument,
   isConvertibleDocumentPath,
 } from './import-admission.ts';
 import { createSymlinkAncestorGuard, gitIgnoresDir } from './import-reserved-paths.ts';
@@ -144,17 +143,14 @@ export function mergeConvertibleDocuments(
   return [...merged].sort();
 }
 
-export async function maybeImportConvertibleDocument(
+export function maybeImportConvertibleDocument(
   engine: BrainEngine,
   filePath: string,
   importRelPath: string,
-  opts: { sourceId?: string; noEmbed?: boolean; slug?: string; isDirectoryImport?: boolean; keepOtherFolders?: boolean },
-): Promise<ImportResult | null> {
+  opts: { sourceId?: string; noEmbed?: boolean; slug?: string; isDirectoryImport?: boolean; folder?: string; keepOtherFolders?: boolean },
+): Promise<ImportResult> | null {
   if (!isConvertibleDocumentPath(filePath)) return null;
-  const result = await admitConvertedDocumentFile(engine, filePath, importRelPath, opts);
-  // A managed import that timed out was published later, and no import log names its folder yet.
-  const unlogged = result.status === 'skipped' && opts.isDirectoryImport && await folderOfDocument(engine, opts.sourceId ?? 'default', result.slug) === null;
-  return unlogged ? { ...result, unlogged } : result;
+  return admitConvertedDocumentFile(engine, filePath, importRelPath, opts);
 }
 
 export function batchContainsConvertibleDocument(batch: readonly string[]): boolean {

@@ -46,6 +46,7 @@ for (const backend of testBackends()) for (const managed of [true, false]) descr
         const second = await f.run('beta');
         expect({ imported: second.imported, errors: second.errors }).toEqual({ imported, errors: 1 });
         for (const path of [`alpha/${file}`, `beta/${file}`]) expect(second.refused[0]).toContain(f.at(path));
+        expect(second.refused[0]).toContain('Rename this file');
       }
       expect(await f.text(slug)).toContain('Alpha');
       f.put(`alpha/${file}`, body('Alpha 2'));
@@ -55,6 +56,10 @@ for (const backend of testBackends()) for (const managed of [true, false]) descr
       expect(await f.text(slug)).toContain('Beta');
       expect((await f.run('alpha')).errors).toBe(1);
       expect(await f.text(slug)).toContain('Beta');
+      // The way back for a note that an earlier import replaced.
+      expect(await f.run('alpha', '--fresh')).toMatchObject({ imported: 1, errors: 0 });
+      expect((await f.run('beta')).errors).toBe(1);
+      expect(await f.text(slug)).toContain('Alpha 2');
     });
 
     brain(`${kind}: a moved folder goes on, and a copy with the same bytes changes nothing`, async b => {
@@ -146,6 +151,25 @@ for (const backend of testBackends()) for (const managed of [true, false]) descr
       }
     });
   });
+
+  for (const [first, second] of [['own/clients/acme', 'own/clients/globex'], ['own', 'own/archive'], ['alpha', 'own/clients/globex'], ['own/clients/acme', 'beta']] as const) {
+    brain(`a folder inside the source's own one replaces no note either: ${first}, then ${second}`, async b => {
+      const f = folders(b), inside = (path: string) => managed ? path.replace(/^own/, 'content') : path;
+      if (!managed) { f.put('own/readme.txt', ''); await b.engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [f.at('own')]); }
+      f.put(`${inside(first)}/people/ann.md`, '# Ann\n\nFirst runs sales.\n');
+      expect(await f.run(inside(first))).toEqual({ imported: 1, errors: 0, refused: [] });
+      f.put(`${inside(second)}/people/ann.md`, '# Ann\n\nSecond runs sales.\n');
+      const again = await f.run(inside(second));
+      // A managed brain names a file inside its folder by its place there, so both notes have a page of their own.
+      const slug = (folder: string) => managed ? `${folder.replace(/^own\/?|^alpha$|^beta$/, '')}/people/ann`.replace(/^\//, '') : 'people/ann';
+      expect(await f.text(slug(first))).toContain('First');
+      if (managed) { expect(again.errors).toBe(0); expect(await f.text(slug(second))).toContain('Second'); return; }
+      expect(again).toMatchObject({ imported: 0, errors: 1 });
+      expect(again.refused[0]).toContain(f.at(second, 'people/ann.md'));
+      expect(await f.run(second, '--fresh')).toMatchObject({ imported: 1, errors: 0 });
+      expect(await f.text('people/ann')).toContain('Second');
+    });
+  }
 
   brain('the folder of the source itself is never a second folder', async b => {
     const f = folders(b);

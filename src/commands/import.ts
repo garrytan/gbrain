@@ -730,7 +730,6 @@ export async function runImport(
   const resealed = { pages: 0, pendingChunks: 0, pendingChars: 0 };
   const importedSlugs: string[] = [];
   const unchangedSlugs: string[] = [];
-  const unloggedSlugs: string[] = [];
   const throughLostConnection = lostConnectionImport();
   const errorCounts: Record<string, number> = {};
   const errorSamples: Record<string, string> = {};
@@ -768,10 +767,12 @@ export async function runImport(
   // never plans against the empty tables it started with (O-CEO-17).
   // #13720: importing a folder again keeps what the brain added to its pages; --fresh lets the files win where both changed.
   const folder = singleFile || opts.managedBookmark ? undefined : fresh ? 'files_win' as const : 'keep_edits' as const;
-  // #14030: a second folder with the same file names never replaces the notes of the first. A file in the source's own folder is the page's own.
+  // #14030: a second folder with the same file names never replaces the notes of the first. Only an import of the source's own folder
+  // itself brings the pages' own files: one of a folder inside it names them by their path in that folder.
   const keepOtherFolders = !fresh && !opts.managedBookmark;
   const ownRoots = keepOtherFolders && !managedImport && !company ? await listConfiguredRoots(engine, sourceId ?? 'default', false) : [];
-  const keepOthers = keepOtherFolders && (ownRoots.length === 0 || configuredRootImportError(dir, ownRoots) !== null);
+  const namedFrom = realpathOrResolve(opts.slugRoot ?? importRoot);
+  const keepOthers = keepOtherFolders && !ownRoots.some(root => realpathOrResolve(root) === namedFrom);
   const analyzeEvery = await importAnalyzeEveryPages(engine);
 
   async function processFile(eng: BrainEngine, filePath: string, settled?: PromiseSettledResult<ImportResult>) {
@@ -792,7 +793,7 @@ export async function runImport(
       // multimodal is enabled. The walker (collectMarkdownFiles) only picks
       // up images when GBRAIN_EMBEDDING_MULTIMODAL=true so this branch is
       // unreachable when the gate is off; defense-in-depth check anyway.
-      const importOnce = async () => company ? await importCompanyBrainFile(eng, filePath, sourceId!) : (await maybeImportConvertibleDocument(eng, filePath, importRelPath, { noEmbed, sourceId, keepOtherFolders, ...(!singleFile ? { isDirectoryImport: true } : {}), ...(singleFile && explicitSlug ? { slug: explicitSlug } : {}) })) ?? (managedImport
+      const importOnce = async () => company ? await importCompanyBrainFile(eng, filePath, sourceId!) : (await maybeImportConvertibleDocument(eng, filePath, importRelPath, { noEmbed, sourceId, keepOtherFolders, ...(!singleFile ? { isDirectoryImport: true, folder: opts.slugRoot ?? importRoot } : {}), ...(singleFile && explicitSlug ? { slug: explicitSlug } : {}) })) ?? (managedImport
         ? await importManagedFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync, folder, keepOtherFolders })
         : isImageFilePath(relativePath) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? await importImageFile(eng, filePath, importRelPath, { noEmbed, sourceId, keepOtherFolders: keepOthers })
@@ -841,7 +842,6 @@ export async function runImport(
           // 'unchanged' or no-error skip: content_hash matched a prior
           // successful import, so this file IS done for checkpoint purposes.
           if (result.slug) unchangedSlugs.push(result.slug);
-          if ('unlogged' in result && result.unlogged) unloggedSlugs.push(result.slug);
           completed.add(relativePath);
           succeededPaths.push(importRelPath); // #3839
         }
@@ -1018,16 +1018,6 @@ export async function runImport(
     throw new ImportAbortError('interrupted', 1, { imported, skipped, errors, chunksCreated, failures, total: files.length });
   }
   if (errors > 0 || workerFailed) preserveCompletedPaths();
-  const logImport = () => settledWrite(engine, eng => eng.logIngest({
-    source_type: 'directory',
-    source_ref: dir,
-    source_id: sourceId ?? 'default',
-    pages_updated: [...importedSlugs, ...unloggedSlugs],
-    summary: `Imported ${imported} pages, ${skipped} skipped, ${chunksCreated} chunks`,
-  }));
-  // The log says which folder a document's note came from (#14030), so a run that stops early records what it wrote.
-  if ((workerFailed || signal?.aborted) && imported > 0) await logImport().catch((e: unknown) =>
-    console.error(`  Warning: the import log has no row for this run (${e instanceof Error ? e.message : String(e)}).`));
   if (workerFailed) throw workerError;
   throwIfInterrupted();
 
@@ -1080,8 +1070,14 @@ export async function runImport(
   // the pages actually landed in, not the unresolved CLI arg (see #3838:
   // pre-fix this field always read 'default' regardless of where
   // resolveSourceWithTier actually routed the run).
-  if (shouldLogIngest({ imported, errors, chunksCreated }, logNoop) || unloggedSlugs.length) {
-    await logImport();
+  if (shouldLogIngest({ imported, errors, chunksCreated }, logNoop)) {
+    await settledWrite(engine, eng => eng.logIngest({
+      source_type: 'directory',
+      source_ref: dir,
+      source_id: sourceId ?? 'default',
+      pages_updated: importedSlugs,
+      summary: `Imported ${imported} pages, ${skipped} skipped, ${chunksCreated} chunks`,
+    }));
   }
 
   throwIfInterrupted();

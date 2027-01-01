@@ -8687,8 +8687,7 @@
           "skip_reason?: \"purged_content\" | \"readers_noncanonical\" | \"content_rejected\" | \"file_too_large\" | \"frontmatter_slug_conflict\" | \"invalid_fence\" | \"invalid_frontmatter\" | \"parser_regression\" | \"rename_held\" | \"slug_too_long\" | \"tag_too_long\" | \"visibility_noncanonical\" | \"write_gate_rejected\" | \"malformed_path\" | \"slug_collision\" | undefined",
           "slug: string",
           "status: \"error\" | \"imported\" | \"skipped\"",
-          "type_warning?: { kind: \"alias_of\" | \"undeclared\"; type: string; canonical?: string; directory?: string; } | undefined",
-          "unlogged?: true | undefined"
+          "type_warning?: { kind: \"alias_of\" | \"undeclared\"; type: string; canonical?: string; directory?: string; } | undefined"
         ],
         "name": "ImportResult"
       },

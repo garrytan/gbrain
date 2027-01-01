@@ -5,6 +5,7 @@ import { basename, extname, join, resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { importFromContent, type ImportResult } from '../core/import-file.ts';
 import { anotherFolderRefusal, anotherNote } from '../core/import-identity.ts';
+import { settledWrite } from '../core/settled-transaction.ts';
 import { opError, type OperationContext } from '../core/ops/contract.ts';
 import { DOCUMENT_IMPORT_AUTHOR, verifiedContentAuthor } from '../core/persistence/content-author-schema.ts';
 import { reservedSkillPathRefusal } from '../core/persistence/import-prepare.ts';
@@ -128,6 +129,8 @@ export interface AdmitConvertedDocumentOptions {
   readonly noEmbed?: boolean;
   readonly slug?: string;
   readonly isDirectoryImport?: boolean;
+  /** The imported folder, which a document's path is relative to. */
+  readonly folder?: string;
   /** A note that holds the document of another folder is refused, not replaced. */
   readonly keepOtherFolders?: boolean;
   readonly limitOverrides?: Partial<ConversionBudgetLimits>;
@@ -138,12 +141,16 @@ export interface AdmitConvertedDocumentOptions {
  * A folder import names a document by its path inside the folder, so a folder that moved keeps its notes, and two folders
  * can hold different documents under one name. The import log says which folder the note's document came from.
  */
-export async function folderOfDocument(engine: BrainEngine, sourceId: string, slug: string): Promise<string | null> {
+async function folderOfDocument(engine: BrainEngine, sourceId: string, slug: string): Promise<string | null> {
   const [last] = await engine.executeRaw<{ folder: string }>(
     `SELECT source_ref AS folder FROM ingest_log WHERE source_id = $1 AND source_type = 'directory'
        AND pages_updated @> jsonb_build_array($2::text) ORDER BY id DESC LIMIT 1`, [sourceId, slug]);
   return last?.folder ?? null;
 }
+
+/** Written before the note is, so that an import somebody stops, or a crash, leaves no note whose folder is unknown. */
+const recordFolder = (engine: BrainEngine, sourceId: string, slug: string, folder: string) => settledWrite(engine, eng => eng.logIngest({
+  source_type: 'directory', source_ref: folder, source_id: sourceId, pages_updated: [slug], summary: `Document ${slug}` }));
 
 export async function admitConvertedDocumentFile(
   engine: BrainEngine,
@@ -198,6 +205,7 @@ export async function admitConvertedDocumentFile(
     existingOriginId !== null &&
     existingOriginId === expectedOriginId;
 
+  const folder = opts.isDirectoryImport && opts.folder ? { here: opts.folder, last: await folderOfDocument(engine, sid, targetSlug) } : null;
   if (existing && !existing.deleted_at) {
     if (!ownedBySameDocument) {
       throw opError(
@@ -212,12 +220,12 @@ export async function admitConvertedDocumentFile(
       existingOriginalSha === serialized.originalSha256 &&
       existing.content_hash === serialized.serializedSha256
     ) {
+      if (folder && folder.last === null) await recordFolder(engine, sid, targetSlug, folder.here);
       return { slug: targetSlug, status: 'skipped', chunks: 0, error: 'unchanged' };
     }
 
-    const folder = opts.keepOtherFolders && opts.isDirectoryImport && existingOriginalSha !== serialized.originalSha256
-      ? await folderOfDocument(engine, sid, targetSlug) : null;
-    const other = folder && anotherNote(join(folder, normalizedRel), filePath);
+    const other = opts.keepOtherFolders && folder?.last && existingOriginalSha !== serialized.originalSha256
+      ? anotherNote(join(folder.last, normalizedRel), filePath) : null;
     if (other) throw anotherFolderRefusal(targetSlug, sid, resolve(filePath), other);
 
     // The page's author is this importer only while its text is still what the last import wrote.
@@ -239,6 +247,9 @@ export async function admitConvertedDocumentFile(
   }
   // A deleted note of this document is replaced at the revision read here, as a live one is.
   const expectedRevision = ownedBySameDocument ? observedRevision ?? undefined : undefined;
+
+  // A copy with the same bytes leaves the note to the folder it came from.
+  if (folder && (folder.last === null || folder.last !== folder.here && existingOriginalSha !== serialized.originalSha256)) await recordFolder(engine, sid, targetSlug, folder.here);
 
   const managed = await managedPersistenceEnabled(engine);
   if (managed) {
