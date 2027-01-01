@@ -707,14 +707,14 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
       if (wallNow() >= deadline) {
         steps.push({ name: 'embed', scope: 'global', status: 'skipped', reason: 'budget_exhausted' });
       } else {
-        const budget = Number.isFinite(deadline)
-          ? anyAbortSignal([...(opts.signal ? [opts.signal] : []), AbortSignal.timeout(Math.max(1, deadline - wallNow()))]) : null;
+        // A request that arrives stops upkeep too, and what the step has paid for by then is saved all the same.
+        const budget = (await import('../embed-cost-cap.ts')).embedRunTimeLimit(deadline - wallNow(), opts.signal, true);
         try {
-          const result = await runEmbedStep(engine, now, budget?.signal ?? opts.signal);
+          const result = await runEmbedStep(engine, now, budget.signal);
           steps.push(result.step);
           embed = result.embed;
         } finally {
-          budget?.dispose();
+          budget.dispose();
         }
       }
     }

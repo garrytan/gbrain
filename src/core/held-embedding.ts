@@ -159,10 +159,11 @@ export async function budgetLimitedFinding(engine: BrainEngine, signature: strin
 }
 
 /** What an ordinary run will embed besides the holds: pages that wait only behind an old size mark. */
-async function oldSizeMarks(engine: BrainEngine, sourceId: string | undefined, say: (line: string) => void): Promise<ReleaseAsk | null> {
+async function oldSizeMarks(engine: BrainEngine, sourceId: string | undefined, say: (line: string) => void): ReturnType<typeof import('./embedding-release.ts')['readOutdatedMarks']> {
   const { readOutdatedMarks } = await import('./embedding-release.ts');
   const marks = await readOutdatedMarks(engine, sourceId);
-  if (marks) say(`[embed] ${marks.pages} page(s) with ${marks.passages} passage(s) wait only behind an old size mark. Ordinary embed runs take it off and embed them, for about ${marks.est_usd === null ? 'an unknown amount' : `$${marks.est_usd.toFixed(2)}`} in all.`);
+  if (marks) say(`[embed] ${marks.pages} page(s) with ${marks.passages} passage(s) wait only behind an old size mark. Embedding them costs about ${marks.est_usd === null ? 'an unknown amount' : `$${marks.est_usd.toFixed(2)}`} in all. Ordinary embed runs take the mark off${marks.ask_above_usd === undefined ? ' and embed them.'
+    : `; they embed the pages while everything that waits costs no more than your $${marks.ask_above_usd.toFixed(2)} (sync.cost_gate_min_usd), and otherwise hold them for your approval.`}`);
   return marks;
 }
 
@@ -172,7 +173,7 @@ type HeldListing = {
   sources?: BudgetLimitedReportSource[];
   oversized_facts?: OversizedFact[];
   /** Pages behind an old size mark: no hold, and an ordinary run embeds them. */
-  old_size_marks?: ReleaseAsk;
+  old_size_marks?: ReleaseAsk & { ask_above_usd?: number };
 };
 const emptyListing = (dryRun: boolean): HeldListing => ({ embedded: 0, skipped: 0, would_embed: 0, total_chunks: 0, pages_processed: 0, failures: 0, failure_samples: [], dryRun, chunkless_pages_healed: 0,
   ...(dryRun ? { held: 0, capped: 0, pages: [], sources: [] } : {}) });

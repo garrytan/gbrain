@@ -46,7 +46,7 @@ import { PAGE_MAX_BYTES } from './page-size-policy.ts';
 import { estimatePageEmbedUsd } from './page-embedding-budget.ts';
 import { PAGE_HOLD_MARKER_SQL } from './engine-sql/page-embedding-budget.ts';
 import { currentEmbeddingSignature } from './embedding.ts';
-import { clearOutdatedSizeMarks, queueUnmarkedPages, releaseForStaleRun, takeReleaseAskNotice } from './embedding-release.ts';
+import { clearOutdatedSizeMarks, holdBeforeRewrite, queueUnmarkedPages, releaseForStaleRun, takeReleaseAskNotice } from './embedding-release.ts';
 import { budgetLimitedReport } from './held-embedding.ts';
 import type { PageType } from './types.ts';
 import { materializedSnapshot } from './persistence/segmented-apply.ts';
@@ -120,6 +120,7 @@ async function reindexPage(engine: BrainEngine, page: Candidate, managed: boolea
   const fm = { ...((snapshot.page.frontmatter ?? {}) as Record<string, unknown>) };
   if ((fm[EMBED_SKIP_KEY] as { reason?: unknown } | undefined)?.reason !== 'oversized') return true;
   if (!overBlock) {
+    await holdBeforeRewrite(engine, page.id);
     delete fm[EMBED_SKIP_KEY];
     if ((fm[CONTENT_FLAG_KEY] as { reason?: unknown } | undefined)?.reason === 'oversized') delete fm[CONTENT_FLAG_KEY];
   }

@@ -15,7 +15,8 @@ import { assertEmbedNotStalled } from '../../embed-stall.ts';
 export function makeEmbedCatchUpHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
     rethrowIfAborted(job.signal, 'embed-catch-up aborted');
-    const { runEmbedCore } = await import('../../../commands/embed.ts');
+    const [{ runEmbedCore }, { embedJobTimeLimit }] = await Promise.all([import('../../../commands/embed.ts'), import('../../embed-cost-cap.ts')]);
+    const limit = embedJobTimeLimit(job.deadlineAtMs, job.signal);
     const data = (job.data ?? {}) as {
       sourceId?: string;
       batchSize?: number;
@@ -32,8 +33,8 @@ export function makeEmbedCatchUpHandler(engine: BrainEngine): MinionHandler {
       // widening through; absent = grandfather clause stays (unchanged).
       includeNullSignature: !!data.includeNullSignature,
       waiting: 'leave',
-      signal: job.signal,
-    });
+      signal: limit.signal,
+    }).finally(limit.dispose);
     rethrowIfAborted(job.signal, 'embed-catch-up aborted');
     // #4599 (X6): stall abort → failed job (throw), same as the embed handler.
     assertEmbedNotStalled(catchUpResult);

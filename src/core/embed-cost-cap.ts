@@ -13,6 +13,7 @@ import { withoutCaps, type CapSource } from './consent.ts';
 import { BudgetExhausted, BudgetTracker, type PricingOverrides } from './budget/budget-tracker.ts';
 import { getCurrentBudgetTracker, withBudgetTracker } from './ai/gateway.ts';
 import { shellQuote } from './shell-quote.ts';
+import { anyAbortSignal } from './abort-signals.ts';
 
 /** Abort reason set by `embedCostCap` on exhaustion so install paths distinguish a cost-cap stop from operator/watchdog cancellation. */
 export const COST_CAP_ABORT_REASON = Symbol.for('gbrain.costCapAbort');
@@ -28,6 +29,22 @@ export const RUN_TIME_ABORT_REASON = Symbol.for('gbrain.embedRunTimeAbort');
 export function stoppedByOwnLimit(signal?: AbortSignal | null): boolean {
   return isCostCapAbort(signal) || Boolean(signal?.aborted && signal.reason === RUN_TIME_ABORT_REASON);
 }
+
+/** A caller's own time limit for an embed run: after `ms` the run stops and keeps what it paid for. With `keepOnAbort` it does so too when `signal` stops it. */
+export function embedRunTimeLimit(ms: number, signal?: AbortSignal, keepOnAbort = false): { signal: AbortSignal; dispose: () => void } {
+  const controller = new AbortController(), stop = () => controller.abort(RUN_TIME_ABORT_REASON);
+  const timer = Number.isFinite(ms) ? setTimeout(stop, Math.min(2 ** 31 - 1, Math.max(1, ms))) : undefined;
+  if (keepOnAbort && signal?.aborted) stop();
+  else if (keepOnAbort) signal?.addEventListener('abort', stop, { once: true });
+  const either = anyAbortSignal(signal && !keepOnAbort ? [signal, controller.signal] : [controller.signal]);
+  return { signal: either.signal, dispose: () => { clearTimeout(timer); signal?.removeEventListener?.('abort', stop); either.dispose(); } };
+}
+
+/** The same for a job, which its worker stops at `deadlineAtMs`: the run ends up to a minute earlier, so what it paid for is saved while the job still holds its claim. */
+export const embedJobTimeLimit = (deadlineAtMs: number | null | undefined, signal?: AbortSignal): { signal: AbortSignal; dispose: () => void } => {
+  const left = deadlineAtMs == null ? Infinity : deadlineAtMs - Date.now();
+  return embedRunTimeLimit(left - Math.min(60_000, left / 10), signal);
+};
 
 export interface EmbedCostCap {
   readonly signal: AbortSignal;

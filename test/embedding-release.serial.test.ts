@@ -14,6 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { LATEST_VERSION } from '../src/core/migrate.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
@@ -23,7 +24,11 @@ import { makeEmbedHandler } from '../src/core/minions/handlers/embed.ts';
 import { runJobsSubmit } from '../src/commands/jobs/submit.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { makeEmbedBackfillHandler } from '../src/core/minions/handlers/embed-backfill.ts';
+import { GLOBAL_MAINTENANCE_PROGRESS_KEY, makeAutopilotGlobalMaintenanceHandler } from '../src/core/minions/handlers/autopilot-global-maintenance.ts';
 import { makeEmbedCatchUpHandler } from '../src/core/minions/handlers/embed-catch-up.ts';
+import { runIdleUpkeep } from '../src/core/maintenance/idle.ts';
+import { MAINTENANCE_LAST_RUN_KEY } from '../src/core/maintenance/run.ts';
+import type { CycleReport } from '../src/core/cycle.ts';
 import { holdPageEmbedding, holdPaidCallsOffPage } from '../src/core/page-embedding-budget.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 import { embedStaleForSource } from '../src/core/embed-stale.ts';
@@ -34,6 +39,7 @@ import { planEmbedBackfill } from '../src/core/embed-consent.ts';
 import { RUN_TIME_ABORT_REASON } from '../src/core/embed-cost-cap.ts';
 import { currentEmbeddingSignature } from '../src/core/embedding.ts';
 import { heldEmbedArgv } from '../src/core/held-embedding.ts';
+import { acquireWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { SYNC_IMPORT_PROVENANCE_OP } from '../src/core/persistence/sync-holds.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { RELEASED_USD_KEY, RELEASE_ASK_KEY, RELEASE_PORTION_CHUNKS, releaseWaitingEmbeddings, takeReleaseAskNotice } from '../src/core/embedding-release.ts';
@@ -52,10 +58,12 @@ import { AIConfigError } from '../src/core/ai/errors.ts';
 import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { conversationPage } from './helpers/conversation-page.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { withManagedFixtureWrite } from './helpers/managed-e2e-fixture-write.ts';
 import { requestFixture } from './helpers/persistence-request-fixture.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { waitFor } from './helpers/wait-for.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const MODEL = 'openai:text-embedding-3-large';
@@ -244,6 +252,54 @@ describe('a page longer than one run', () => {
     expect(answered).toBe(passages + 1);
   });
 
+  onEach('keeps them too in the upkeep of a quiet server, in autopilot and in a catch-up job, whose time ends inside the page', async engine => {
+    await seed(engine, 'chats/long', 1_600, { frontmatter: MARK });
+    await releaseWaitingEmbeddings(engine);
+    await engine.setConfig('version', String(LATEST_VERSION));
+    const dims = (await readContentChunksEmbeddingDim(engine)).dims!;
+    const vectors = async () => Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM content_chunks WHERE embedding IS NOT NULL'))[0]!.n);
+    /** The provider answers `requests` requests; the next one is open when the run stops, and `whenOpen` runs then. */
+    const kept = async (run: () => Promise<unknown>, requests = 2, whenOpen?: () => void) => {
+      const before = await vectors();
+      let answered = 0;
+      __setEmbedTransportForTests((async ({ values, abortSignal }: { values: string[]; abortSignal?: AbortSignal }) => {
+        if (--requests < 0) await new Promise<void>((_, reject) => {
+          if (abortSignal!.aborted) return reject(abortSignal!.reason);
+          abortSignal!.addEventListener('abort', () => reject(abortSignal!.reason), { once: true });
+          if (requests === -1) setTimeout(() => whenOpen?.(), 50);
+        });
+        answered += values.length;
+        return { embeddings: values.map(() => new Array(dims).fill(0.001)), usage: { tokens: values.length * 4 } };
+      }) as never);
+      await run();
+      expect(answered).toBeGreaterThan(0);
+      expect(await vectors() - before).toBe(answered);
+    };
+    const upkeep = (signal: AbortSignal, budgetMs: number) => runIdleUpkeep(engine, { runner: 'serve', signal, budgetMs, providers: { embedding: true, decideConflict: false, fenceRepairModel: false, contentRepairModel: false },
+      cycle: async () => ({ status: 'ok', phases: [] }) as unknown as CycleReport });
+    const job = (name: string, data: Record<string, unknown>, ms: number) => {
+      const controller = new AbortController(), timer = setTimeout(() => controller.abort(new Error('timeout')), ms);
+      return { context: { id: 1, name, data, attempts_made: 0, idempotency_key: null, signal: controller.signal, deadlineAtMs: Date.now() + ms, shutdownSignal: new AbortController().signal,
+        updateProgress: async () => {}, updateTokens: async () => {}, log: async () => {}, isActive: async () => true, readInbox: async () => [] } as never, done: () => clearTimeout(timer) };
+    };
+    try {
+      await withEnv({ GBRAIN_EMBED_CONCURRENCY: '1' }, async () => {
+        await kept(() => upkeep(new AbortController().signal, 3_000));
+        await engine.unsetConfig(MAINTENANCE_LAST_RUN_KEY);
+        const request = new AbortController();
+        await kept(() => upkeep(request.signal, 60_000), 1, () => request.abort());
+        const night = job('autopilot-global-maintenance', { phases: ['embed'] }, 6_000);
+        await kept(() => makeAutopilotGlobalMaintenanceHandler(engine)(night.context));
+        night.done();
+        const catchUp = job('embed-catch-up', {}, 6_000);
+        await kept(() => makeEmbedCatchUpHandler(engine)(catchUp.context));
+        catchUp.done();
+      });
+    } finally {
+      for (const key of [MAINTENANCE_LAST_RUN_KEY, 'maintenance.embed_spend', 'autopilot.last_global_at', GLOBAL_MAINTENANCE_PROGRESS_KEY]) await engine.unsetConfig(key);
+    }
+  });
+
   test('keeps them too when the time ends while the next request waits for its turn under a cost cap', async () => {
     const tracker = new BudgetTracker({ maxCostUsd: 0.001, label: 'embed' });
     const hold = { modelId: MODEL, estimatedInputTokens: 5_000, maxOutputTokens: 0, kind: 'embed' as const, label: 'gateway.embed' };
@@ -291,6 +347,11 @@ describe('what the owner set stays', () => {
     const said: string[] = [];
     expect(await heldEmbedArgv(engine, ['--held', '--dry-run'], null, line => said.push(line))).toMatchObject({ held: 0, old_size_marks: { pages: 1, passages: 20 } });
     expect(said.join('\n')).toContain('1 page(s) with 20 passage(s) wait only behind an old size mark');
+    expect(said.join('\n')).toContain('take the mark off and embed them.');
+    said.length = 0;
+    await engine.setConfig('sync.cost_gate_min_usd', '0');
+    await heldEmbedArgv(engine, ['--held', '--dry-run'], null, line => said.push(line));
+    expect(said.join('\n')).toContain('no more than your $0.00 (sync.cost_gate_min_usd), and otherwise hold them for your approval');
   });
 
   for (const how of ['the stale run', 'reindex --oversized'] as const) {
@@ -356,6 +417,48 @@ describe('what the owner set stays', () => {
     await stale(engine);
     expect((await live()).length).toBe(4);
     expect((await takeReleaseAskNotice(engine, `${notice}-${end}`, Date.now() + 3 * day))!.why).toContain('4 saved page(s) with 40 passages');
+  });
+
+  onEach('after a no to one source, later pages are judged by themselves: a cheap one starts, a costly source is asked about, the refused one stays', async engine => {
+    await costly(engine);
+    for (let i = 0; i < 4; i++) await seed(engine, `chats/work-${i}`, 10, { hold: 'archive_backfill', sourceId: 'work' });
+    await seed(engine, 'chats/journal', 3, { hold: 'archive_backfill', sourceId: 'home' });
+    await stale(engine);
+    const day = 86_400_000, look = (agent: string, days: number) => takeReleaseAskNotice(engine, agent, Date.now() + days * day);
+    expect((await look('agent-no', 1))!.why).toContain('5 saved page(s) with 43 passages');
+    await engine.executeRaw("UPDATE page_embedding_budget b SET state = 'open', reason = NULL FROM pages p WHERE p.id = b.page_id AND p.source_id = 'work'");
+    await stale(engine);
+    await seed(engine, 'chats/later-day', 1, { hold: 'archive_backfill' });
+    await stale(engine);
+    await stale(engine);
+    expect(await waiting(engine)).toEqual(['chats/journal']);
+    expect(await look('agent-no', 2)).toBeNull();
+
+    for (let i = 0; i < 4; i++) await seed(engine, `chats/new-${i}`, 10, { hold: 'archive_backfill', sourceId: 'new' });
+    await stale(engine);
+    await stale(engine);
+    expect((await waiting(engine)).length).toBe(5);
+    expect((await look('agent-no', 3))!.why).toContain('5 saved page(s) with 43 passages');
+    await stale(engine);
+    expect(await look('agent-no', 4)).toBeNull();
+  });
+
+  onEach('agents that look at the same moment are each told once and share one count', async engine => {
+    await costly(engine);
+    for (let i = 0; i < 4; i++) await seed(engine, `chats/held-${i}`, 10, { hold: 'archive_backfill' });
+    await stale(engine);
+    let counts = 0;
+    const counted = new Proxy(engine, { get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (prop === 'executeRaw') return (sql: string, params?: unknown[]) => { if (sql.startsWith('WITH waiting AS')) counts++; return target.executeRaw(sql, params); };
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    const agents = Array.from({ length: 12 }, (_, i) => `same-moment-${i}`), day = 86_400_000;
+    const look = (days: number) => Promise.all(agents.map(agent => takeReleaseAskNotice(counted, agent, Date.now() + days * day)));
+    expect((await look(1)).filter(Boolean).length).toBe(12);
+    expect(counts).toBe(1);
+    expect((await look(2)).filter(Boolean).length).toBe(0);
+    expect(JSON.parse((await engine.getConfig(RELEASE_ASK_KEY))!).told.sort()).toEqual([...agents].sort());
   });
 
   onEach('a page held again for the same reason still belongs to the question about it', async engine => {
@@ -722,6 +825,75 @@ describe('a brain that writes files', () => {
         expect(read.sort()).toEqual(slugs);
         expect(await engine.executeRaw("SELECT p.slug FROM pages p JOIN page_extraction_state s ON s.page_id = p.id AND s.pipeline = 'facts_backstop' WHERE s.outcome = 'covered_populated' ORDER BY 1")).toEqual(slugs.map(slug => ({ slug })));
       } finally { __setChatTransportForTests(null); }
+    }, databaseUrl ? { databaseUrl } : {}), 240_000);
+
+    for (const how of ['the stale run', 'reindex --oversized'] as const) test(`an accepted edit and a fact extraction under way survive ${how} (${databaseUrl ? 'postgres' : 'pglite'})`, () => managedBrain(async ({ engine, ctx }) => {
+      await configure(engine);
+      const dims = (await readContentChunksEmbeddingDim(engine)).dims!;
+      configureGateway({ chat_model: 'anthropic:claude-sonnet-4-6', embedding_model: MODEL, embedding_dimensions: dims, env: { ANTHROPIC_API_KEY: 'sk-ant-test', OPENAI_API_KEY: 'sk-test-fake' } });
+      const writer = { ...ctx, config: { engine: engine.kind } } as typeof ctx;
+      const content = (slug: string) => `---\ntype: note\ntitle: Saved\n---\n\n${'Alice Example leads platform reliability at Acme Example. '.repeat(20)}\n\nSeen in ${slug}.\n`;
+      const marked = async () => (await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE frontmatter ? 'embed_skip' ORDER BY 1")).map(page => page.slug);
+      await engine.setConfig('facts.extraction_enabled', 'true');
+      await engine.setConfig('content_sanity.bytes_block', '500');
+      for (const slug of ['notes/edited', 'notes/read']) await submitPageMutation(writer, { operation: 'put_page', params: { slug, request_id: crypto.randomUUID(), content: content(slug) } });
+      await settleManagedGitEffects(engine);
+      await waitFor(async () => {
+        await runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 });
+        return !(await engine.executeRaw("SELECT 1 FROM persistence_effects WHERE state IN ('queued', 'running')")).length;
+      }, { timeoutMs: 20_000, label: 'the effects of both saves' });
+      await engine.unsetConfig('content_sanity.bytes_block');
+
+      let during: string[] = [], edit: unknown, refused: unknown = null;
+      // A model is reading one page, and an edit of the other is accepted while the folder is busy. The run comes now.
+      __setChatTransportForTests((async () => {
+        const lock = (await acquireWorktree((await getWorktreeBinding(engine, 'default'))!))!;
+        try {
+          edit = await submitPageMutation({ ...writer, writeWaitMs: 200 } as typeof ctx, { operation: 'put_page', params: { slug: 'notes/edited', request_id: crypto.randomUUID(),
+            expected_revision: (await engine.readPageSnapshot('notes/edited', { sourceId: 'default' }))!.revision, content: `${content('notes/edited')}\nA line the user added.\n` } }).catch(error => error);
+          if (how === 'the stale run') await stale(engine); else await runOversizedBackfill(engine);
+          during = await marked();
+        } finally { await lock.release(); }
+        return { text: JSON.stringify({ facts: [{ fact: 'Alice Example leads platform reliability.', kind: 'fact', entity: null, confidence: 0.9, notability: 'high' }] }), blocks: [], stopReason: 'end',
+          usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic' };
+      }) as never);
+      try {
+        const [job] = await engine.executeRaw<{ id: number; data: Record<string, unknown> }>("SELECT id, data FROM minion_jobs WHERE name = 'facts-absorb' AND data->>'slug' = 'notes/read'");
+        const signal = new AbortController().signal;
+        await makeFactsAbsorbHandler(engine)({ id: Number(job!.id), name: 'facts-absorb', data: job!.data, attempts_made: 0, idempotency_key: null, signal, deadlineAtMs: null, shutdownSignal: signal,
+          updateProgress: async () => {}, updateTokens: async () => {}, log: async () => {}, isActive: async () => true, readInbox: async () => [] } as never);
+      } catch (error) { refused = error; } finally { __setChatTransportForTests(null); }
+      await waitFor(async () => !(await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE state IN ('queued', 'running', 'recovering')")).length, { timeoutMs: 20_000, label: 'the accepted edit' });
+      expect(edit).toMatchObject({ code: 'write_pending' });
+      expect({ during, refused, saved: (await engine.readPageSnapshot('notes/edited', { sourceId: 'default' }))!.page.compiled_truth!.includes('A line the user added.') })
+        .toEqual({ during: ['notes/edited', 'notes/read'], refused: null, saved: true });
+      await settleManagedGitEffects(engine);
+      await stale(engine);
+      expect(await marked()).toEqual([]);
+      expect(await waiting(engine)).toEqual([]);
+    }, databaseUrl ? { databaseUrl } : {}), 240_000);
+
+    test(`reindex --oversized stopped while its write waits leaves the page on hold when the owner set an amount (${databaseUrl ? 'postgres' : 'pglite'})`, () => managedBrain(async ({ engine, ctx }) => {
+      await configure(engine);
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: 'notes/long', request_id: crypto.randomUUID(), content: `---\ntype: note\ntitle: Long\n---\n\n${'alice-example met acme-example. '.repeat(60)}\n` } });
+      await settleManagedGitEffects(engine);
+      await stale(engine);
+      await withManagedFixtureWrite(engine, ['default'], async tx => {
+        await tx.executeRaw("UPDATE pages SET frontmatter = frontmatter || $1::text::jsonb WHERE slug = 'notes/long'", [JSON.stringify(MARK)]);
+        await tx.executeRaw("DELETE FROM content_chunks WHERE page_id = (SELECT id FROM pages WHERE slug = 'notes/long')");
+        await tx.executeRaw("UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = 'notes/long'");
+      });
+      await engine.setConfig('sync.cost_gate_min_usd', '0');
+      const lock = (await acquireWorktree((await getWorktreeBinding(engine, 'default'))!))!;
+      try { expect((await withEnv({ GBRAIN_WRITE_WAIT_MS: '300' }, () => runOversizedBackfill(engine))).failed.length).toBe(1); } finally { await lock.release(); }
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: 'notes/other', request_id: crypto.randomUUID(), content: '---\ntype: note\ntitle: Other\n---\n\nAnother note.\n' } });
+      await waitFor(async () => (await engine.executeRaw("SELECT 1 FROM pages p WHERE slug = 'notes/long' AND NOT frontmatter ? 'embed_skip' AND EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id)")).length > 0, { timeoutMs: 20_000, label: 'the waiting rewrite' });
+      await settleManagedGitEffects(engine);
+      sent = [];
+      await stale(engine);
+      await stale(engine);
+      expect(sent.filter(text => text.includes('alice-example met'))).toEqual([]);
+      expect(await engine.executeRaw("SELECT b.state, b.reason FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id WHERE p.slug = 'notes/long'")).toEqual([{ state: 'held', reason: 'old_size_mark' }]);
     }, databaseUrl ? { databaseUrl } : {}), 240_000);
 
     for (const how of ['the stale run', 'reindex --oversized'] as const) {

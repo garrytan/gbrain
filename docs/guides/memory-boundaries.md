@@ -448,7 +448,9 @@ If they cost more, or the model has no price, they keep waiting. Your agent is
 told once, with the amount and the number of pages
 (`embedding_waits_for_approval`). From then on they wait for your answer: when
 you approve one source, the others stay held even if they are cheap by
-themselves, until you approve them or raise the amount. These never open by themselves: a page you
+themselves, until you approve them or raise the amount. Pages held after that
+question are judged by themselves: they open within the amount, and once they
+alone cost more, your agent asks again about everything that waits. These never open by themselves: a page you
 marked `embed_skip`, a page at its cap, an imported call (`call_import`), a page
 from a client in `mcp.paid_calls_off`, and a junk hold.
 
