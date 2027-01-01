@@ -227,6 +227,10 @@
       },
       {
         "category": "ops",
+        "name": "onepassword_sync"
+      },
+      {
+        "category": "ops",
         "name": "mount_path_boundary"
       },
       {
