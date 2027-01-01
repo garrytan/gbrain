@@ -53,9 +53,9 @@ function valueAt(page: unknown, path: string): { has: boolean; value?: unknown }
 /** Whether a decided text holds every line of the file's text, in its order: lines were added and nothing the file says is lost. */
 function addsToText(decision: ReconcileDecision, own: unknown): boolean {
   if (decision.action !== 'set_value' || !['/timeline', '/compiled_truth'].includes(decision.path) || typeof own !== 'string' || typeof decision.value !== 'string') return false;
-  const told = own.split('\n').map(line => line.trimEnd()).filter(Boolean);
+  const told = own.trimEnd().split('\n');
   let at = 0;
-  for (const line of decision.value.split('\n')) if (at < told.length && line.trimEnd() === told[at]) at++;
+  for (const line of decision.value.split('\n')) if (at < told.length && line === told[at]) at++;
   return at === told.length;
 }
 
