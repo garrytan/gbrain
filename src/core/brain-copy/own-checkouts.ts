@@ -23,7 +23,7 @@ import { PAGE_REMOVAL_OPERATIONS } from '../persistence/terminal-constants.ts';
 import { gitDurabilityPolicy } from '../persistence/git-durability-policy.ts';
 import { compareInlineExportFile, readBlobs, readHeadTree, type TreeBlob } from '../persistence/git-gap.ts';
 import { sourceMirrorReadOnly } from '../persistence/mirror-read-only.ts';
-import { getWorktreeBinding } from '../persistence/ownership.ts';
+import { claimWorktree, getWorktreeBinding } from '../persistence/ownership.ts';
 import { readGitHoldListing, recordSyncImportProvenances } from '../persistence/sync-holds.ts';
 import { foldersOnDisk, loadStorageConfig, slugFolder } from '../storage-config.ts';
 import { parseSourceConfig } from '../sources-load.ts';
@@ -87,6 +87,14 @@ export async function ownFolders(engine: BrainEngine): Promise<Map<string, strin
     throw opError('config_error', `The setting sync.repo_path names ${shared}, which is the folder of no source, so it isn't clear whose files are there.`, `If they are the default source's, run ${shellQuote(['gbrain', 'sources', 'set-path', 'default', shared])}. If nobody uses them any more, run gbrain config unset sync.repo_path. Nothing was changed.`);
   }
   return own;
+}
+
+/** A Google source that was only ever synced has no entry for its folder yet, as the first save makes that, and without one it would count as a folder of the owner's. */
+export async function claimGoogles(engine: BrainEngine, ids: readonly string[]): Promise<void> {
+  for (const id of ids) {
+    const [at] = await engine.executeRaw<{ path: string | null }>('SELECT local_path AS path FROM sources WHERE id = $1', [id]);
+    if (at?.path && existsSync(at.path) && !existsSync(join(at.path, '.git')) && !await getWorktreeBinding(engine, id)) await claimWorktree(engine, id, at.path, undefined, undefined, { automatic: true });
+  }
 }
 
 async function remoteHad(engine: BrainEngine, source: string, root: string): Promise<string[]> {

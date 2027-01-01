@@ -55,6 +55,7 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     await ok(['config', 'set', 'google.gmail.redact_credentials', 'true']);
     await ok(['sources', 'add', 'mail', '--kind', 'google', '--account', ME, '--access', 'env', '--token-env', 'FAKE_TOKEN', '--history-days', '60']);
     await ok(['sources', 'add', 'tiers', '--kind', 'google', '--account', ME, '--access', 'env', '--token-env', 'FAKE_TOKEN', '--services', 'gmail', '--ingest-tiers']);
+    await ok(['sync', '--source', 'tiers', '--no-embed']);
     await ok(['sync', '--source', 'mail', '--no-embed']);
     for (const title of [...TITLES, 'Bob Example', 'Carol Example', 'Dora Example', 'Fay Example', 'Gus Example', 'Tea', 'Lunch']) slugs[title] = await slugOf(title);
     await over(slugs.Noted!, `${(await page(slugs.Noted!)).trim()}\n\nMy note from before the move.\n`);
@@ -73,7 +74,9 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     // Purges from before they noted the item have only the text's hash.
     const old = new PGLiteEngine();
     await old.connect({ engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') });
-    try { expect(await old.executeRaw("DELETE FROM page_purges WHERE content_hash LIKE 'item:%' AND slug = ANY($1::text[]) RETURNING 1", [[slugs['Purged long ago'], slugs['Dora Example']]])).not.toEqual([]); } finally { await old.disconnect(); }
+    try { expect(await old.executeRaw("DELETE FROM page_purges WHERE content_hash LIKE 'item:%' AND slug = ANY($1::text[]) RETURNING 1", [[slugs['Purged long ago'], slugs['Dora Example']]])).not.toEqual([]);
+      // A source from before the brain had one writer for each folder, and only synced since: no writer is entered for its folder.
+      expect(await old.executeRaw("DELETE FROM persistence_source_bindings WHERE source_id = 'tiers' RETURNING 1")).toHaveLength(1); } finally { await old.disconnect(); }
     const moved = await ok(['engine', 'move', '--to', dir, '--leave-out', 'tasks']);
     expect(moved).toContain('gbrain sources add mail --kind google');
     expect(moved).toContain(REFUSED);
