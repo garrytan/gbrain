@@ -200,13 +200,13 @@ export function madeFor(key: ItemId, first: { channel: string | null; header: st
   return asWritten && RENDERED_KEYS[key]?.every(name => first.header.includes(name)) && UNRECORDED.includes(first.channel ?? 'import') ? onceConnector ? 'own' : 'text' : null;
 }
 
-/** `dir`: where the source puts its contacts, for a page that names one. */
-type NamingRow = { slug: string; title: string; item: string | null; made_for: 'own' | 'text' | null; kept: boolean; dir: string | null };
+/** `dir`: where the source puts its contacts, for a page that names one. `title`: null on the Rust engine, where a contact's page keeps its address when Google renames the contact. */
+type NamingRow = { slug: string; title: string | null; item: string | null; made_for: 'own' | 'text' | null; kept: boolean; dir: string | null };
 const contactsDirSql = (alias: string, key?: string) => key === 'google_contact_id' || key === 'apple_contact_id'
   ? `COALESCE((SELECT contacts_in.config->>'${key === 'google_contact_id' ? 'g_contacts_dir' : 'ac_contacts_dir'}' FROM sources contacts_in WHERE contacts_in.id = ${alias}.source_id), '${key === 'google_contact_id' ? DEFAULT_CONTACTS_DIR : APPLE_CONTACTS_DEFAULT_DIR}')` : 'NULL::text';
 /** Whether the page is where a sync puts a contact who is called that. */
-const isAtItsName = ({ slug, title, dir }: NamingRow) => dir !== null && [title, title.split('@')[0]!].some(displayName =>
-  personSlugFromContact({ resourceName: '', displayName, emails: [], phones: [], organization: null, title: null, groups: [], deleted: false }, false, dir) === slug);
+const isAtItsName = ({ slug, title, dir }: NamingRow) => dir !== null && (title === null ? slug.startsWith(`${dir}/`) : [title, title.split('@')[0]!].some(displayName =>
+  personSlugFromContact({ resourceName: '', displayName, emails: [], phones: [], organization: null, title: null, groups: [], deleted: false }, false, dir) === slug));
 /**
  * The pages among `pages` that a connector made for the item they name, whoever wrote on them or renamed them since. `pages`
  * are all that name it, deleted ones too. One that only its text speaks for counts where the sync puts the contact, and while
