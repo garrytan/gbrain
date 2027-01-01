@@ -185,12 +185,12 @@ function messageLines(m: SlackMessage, users: Readonly<Record<string, SlackUser>
   return [`**${speaker}** (${anchorTime(m.ts)}): ${text}`, ...lines.slice(0, -1), `${lines.at(-1)}${edited}`, ...quoted];
 }
 
-/** What a page calls its conversation: in the title, and before the name in its first line, where a word or a # keeps a name from looking like a speaker's time. */
-function chatNames(channel: SlackChannelInfo): { title: string; label: string } {
+/** What a page calls its conversation: in the title and in its first line, where people's names must not read like a message. */
+function chatNames(channel: SlackChannelInfo): { title: string; line: string } {
   const name = channel.name.replace(/\s+/g, ' ').trim();
-  if (channel.kind === 'dm') return { title: `Slack DM with ${name}`, label: '**Direct message:** with ' };
-  if (channel.kind === 'group_dm') return { title: `Slack group DM with ${name}`, label: '**Group message:** with ' };
-  return { title: `#${name}`, label: '**Channel:** #' };
+  if (channel.kind === 'dm') return { title: `Slack DM with ${name}`, line: `**Direct message:** with ${speakerName(name)}` };
+  if (channel.kind === 'group_dm') return { title: `Slack group DM with ${name}`, line: `**Group message:** with ${speakerName(name)}` };
+  return { title: `#${name}`, line: `**Channel:** #${inline(name)}` };
 }
 
 export function renderSlackDay(input: SlackDayInput): string {
@@ -225,7 +225,7 @@ export function renderSlackDay(input: SlackDayInput): string {
     ...(isPrivate ? { visibility: 'private' } : {}),
   };
   const lines = [`# ${inline(names.title)} ${day}`, '',
-    `${names.label}${inline(channel.name)} (${channel.id}) · **Day:** ${day} (${input.timezone}) · **Messages:** ${count}`, '', ...body];
+    `${names.line} (${channel.id}) · **Day:** ${day} (${input.timezone}) · **Messages:** ${count}`, '', ...body];
   const page = `---\n${dumpFrontmatterYaml(frontmatter, { lineWidth: 1000 })}---\n\n${lines.join('\n')}\n`;
   const bytes = Buffer.byteLength(page, 'utf8');
   if (bytes > MAX_SLACK_PAGE_BYTES) throw new SlackPageTooLargeError(bytes);

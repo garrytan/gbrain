@@ -13,8 +13,12 @@
  * nowhere else. Then the past: older history is read backwards, whole days at a
  * time and the newest first across all conversations, and goes on where the
  * last run stopped. A day that fails, or that a run ends in, is set aside and
- * tried by itself at the end of a later run, so neither one large day nor one
- * large conversation keeps the others waiting.
+ * tried by itself later.
+ *
+ * Nothing waits forever, however short the runs are. The conversation whose
+ * last full read is longest ago comes first. One that used up a whole run by
+ * itself goes last the next time and is read over `LOOKBACK_DAYS` only. And a
+ * run that didn't come to the older history leaves it the start of the next.
  *
  * With `start`, nothing written before that moment is read into a page, except
  * the first message of an older thread that got replies after it.
@@ -32,7 +36,7 @@
 import { ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
 import { classifyConnectorError } from '../connectors/item-holds.ts';
-import { SlackScopeMissingError, type SlackApi } from './client.ts';
+import { SlackScopeMissingError, type SlackApi, type SlackHistoryPage } from './client.ts';
 import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPagePath } from './render.ts';
 import { SLACK_CHAT_KINDS, type SlackAccount, type SlackChannelInfo, type SlackChat, type SlackChatKind, type SlackMessage, type SlackSkippable, type SlackUser } from './types.ts';
 
@@ -72,21 +76,21 @@ export interface SlackChatPosition {
   /** Everything before this was read at least once, except what is `missing`. */
   read_to: number | null;
   read_at: number;
-  /** When it was last begun. A conversation that used up a run is then not the first again. */
-  tried_at: number;
   /** When the last read over `THREAD_DAYS` was. */
   threads_at: number;
   /** The newest message seen. */
   newest: number | null;
   /** Older history still to read, the newest first: from <= time < to. */
   missing: Array<{ from: number; to: number }>;
-  /** The days of the last `THREAD_DAYS` that have a page, with the fingerprint and the number of the messages it was made from, and when. */
-  days: Record<string, { print: string; messages: number; read_at: number }>;
+  /** The days of the last `THREAD_DAYS` that have a page: the fingerprint of the messages it was made from, the first one's time, and when it was made. */
+  days: Record<string, { print: string; first: number; read_at: number }>;
   /** Days set aside because their page could not be made or saved, or the run ended in them, with when to try them again. */
   again?: Record<string, number>;
   /** The people of a group message, which has no name of its own. */
   members?: string[];
   failing?: true;
+  /** It used up a run that began with it. */
+  too_long?: true;
 }
 
 export interface SlackPersonPosition {
@@ -95,6 +99,8 @@ export interface SlackPersonPosition {
   chats: Record<string, SlackChatPosition>;
   people: Record<string, SlackUser>;
   people_at: number | null;
+  /** The last run ended before it came to the older history. */
+  history_waits?: boolean;
 }
 
 export interface SlackPersonPage { path: string; markdown: string; chat: string; day: string }
@@ -195,14 +201,26 @@ class PersonRun {
       const chats = (await this.api.conversations(this.signal))
         .filter(chat => this.settings.kinds.includes(chat.kind) && !this.settings.leaveOut.includes(chat.id))
         .sort((a, b) => SLACK_CHAT_KINDS.indexOf(a.kind) - SLACK_CHAT_KINDS.indexOf(b.kind));
-      const due = chats.filter(chat => this.isDue(chat)).sort((a, b) => (this.position.chats[a.id]?.tried_at ?? 0) - (this.position.chats[b.id]?.tried_at ?? 0));
-      try {
-        for (const chat of due) {
-          this.chatPosition(chat.id).tried_at = this.runStart;
-          if (!await this.attempt(chat.id, () => this.readNew(chat))) Object.assign(this.chatPosition(chat.id), { failing: true, read_at: this.runStart });
-        }
+      const rank = (chat: SlackChat) => { const at = this.position.chats[chat.id]; return at?.too_long ? Infinity : at?.read_at ?? 0; };
+      const due = chats.filter(chat => this.isDue(chat)).sort((a, b) => rank(a) === rank(b) ? 0 : rank(a) - rank(b));
+      const historyFirst = this.position.history_waits === true;
+      const readOld = async () => {
+        this.position.history_waits = false;
         await this.readHistory(chats);
         await this.tryAgain(chats);
+      };
+      try {
+        if (historyFirst) await readOld(); else this.position.history_waits = true;
+        for (const [i, chat] of due.entries()) {
+          const at = this.chatPosition(chat.id);
+          try {
+            if (!await this.attempt(chat.id, () => this.readNew(chat))) Object.assign(at, { failing: true, read_at: this.runStart });
+          } catch (error) {
+            if (i === 0 && !historyFirst && stopOf(error, this.signal)?.reason === 'run_limit') at.too_long = true;
+            throw error;
+          }
+        }
+        await readOld();
       } finally {
         this.result.moreHistory = chats.some(chat => {
           const at = this.position.chats[chat.id];
@@ -247,7 +265,7 @@ class PersonRun {
   }
 
   private chatPosition(id: string): SlackChatPosition {
-    return this.position.chats[id] ??= { read_to: null, read_at: 0, tried_at: 0, threads_at: 0, newest: null, missing: [], days: {} };
+    return this.position.chats[id] ??= { read_to: null, read_at: 0, threads_at: 0, newest: null, missing: [], days: {} };
   }
 
   private async savePositionSometimes(): Promise<void> {
@@ -260,6 +278,12 @@ class PersonRun {
 
   /** Whether a day is recent enough to be read again. */
   private isKept(day: string): boolean { return slackDayStartMs(day, this.settings.timezone) >= this.runStart - (THREAD_DAYS + 1) * DAY; }
+
+  /** Whether a day's first message, which its page has, is gone. Messages age out from the oldest on, so the page may hold more than Slack still shows. */
+  private isCut(at: SlackChatPosition, day: string, messages: readonly SlackMessage[]): boolean {
+    const saved = at.days[day];
+    return saved !== undefined && ms(messages[0]!.ts) > saved.first;
+  }
 
   /** What belongs on a page: with `start`, a message from before it only if its thread got a reply since. */
   private wanted(m: SlackMessage): boolean {
@@ -296,9 +320,9 @@ class PersonRun {
     const at = this.chatPosition(chat.id);
     const isFirst = at.read_to === null;
     const lookback = this.dayStart(this.runStart - LOOKBACK_DAYS * DAY);
-    const withThreads = !isFirst && this.runStart - at.threads_at >= DAY;
-    let from = withThreads ? this.dayStart(this.runStart - THREAD_DAYS * DAY) : Math.min(lookback, this.dayStart(at.read_to ?? this.runStart));
-    // Months without a run: what lies before is read as history, so that this read stays within one run.
+    const withThreads = !isFirst && !at.too_long && this.runStart - at.threads_at >= DAY;
+    let from = withThreads ? this.dayStart(this.runStart - THREAD_DAYS * DAY) : lookback;
+    // After a long time without a run, what lies before is read as history, so that this read stays short.
     const gap = at.read_to !== null && this.dayStart(at.read_to) < from ? { from: this.dayStart(at.read_to), to: from } : null;
     // Older days are the history's, which hasn't come that far yet.
     if (at.missing.length) from = Math.max(from, at.missing[0]!.to);
@@ -309,7 +333,7 @@ class PersonRun {
     const earliest = messages.length ? slackDayKey(messages.reduce((min, m) => Math.min(min, ms(m.ts)), Infinity), this.settings.timezone) : null;
     const mayHaveAgedOut = (day: string) => slackDayStartMs(day, this.settings.timezone) < lookback && (earliest === null || day <= earliest);
     for (const [day, list] of days) {
-      if (mayHaveAgedOut(day) && list.length < (at.days[day]?.messages ?? 0)) continue;
+      if (mayHaveAgedOut(day) && this.isCut(at, day, list)) continue;
       if (at.again?.[day] !== undefined) continue;
       const saved = at.days[day];
       // Not twice within half a day, so that a conversation larger than one run gets through its threads over several.
@@ -328,11 +352,13 @@ class PersonRun {
     if (isFirst || withThreads) at.threads_at = this.runStart;
     at.read_to = at.read_at = this.runStart;
     delete at.failing;
-    for (const day of Object.keys(at.days)) if (!this.isKept(day) && at.again?.[day] === undefined) delete at.days[day];
+    delete at.too_long;
+    const isToCome = (day: string) => at.again?.[day] !== undefined || at.missing.some(r => slackDayStartMs(day, this.settings.timezone) >= r.from && slackDayStartMs(day, this.settings.timezone) < r.to);
+    for (const day of Object.keys(at.days)) if (!this.isKept(day) && !isToCome(day)) delete at.days[day];
     await this.savePositionSometimes();
   }
 
-  /** The days set aside, each read by itself and the longest waiting first. Last in a run, so that a day too large for it holds nothing else up. */
+  /** The days set aside, each read by itself and the longest waiting first. */
   private async tryAgain(chats: readonly SlackChat[]): Promise<void> {
     const days = chats.flatMap(chat => Object.entries(this.position.chats[chat.id]?.again ?? {}).map(([day, due]) => ({ chat, day, due })))
       .filter(({ due }) => due <= this.runStart).sort((a, b) => a.due - b.due);
@@ -344,8 +370,8 @@ class PersonRun {
         const start = slackDayStartMs(day, this.settings.timezone);
         const { messages } = await this.readAll(chat.id, start, Math.min(this.runStart, slackDayStartMs(nextSlackDay(day), this.settings.timezone)));
         const list = this.byDay(messages).get(day);
-        // With fewer messages than its page has, an older day may have aged out in Slack: the next read over `THREAD_DAYS` sees which it is.
-        if (!list || (start < lookback && list.length < (at.days[day]?.messages ?? 0))) this.settled(at, day);
+        // If messages aged out or were deleted, the next read over `THREAD_DAYS` sees.
+        if (!list || (start < lookback && this.isCut(at, day, list))) this.settled(at, day);
         else await this.saveDay(await this.named(chat, at), at, day, list);
       }, day);
       await this.savePositionSometimes();
@@ -376,10 +402,17 @@ class PersonRun {
     const { from, to } = range;
     const messages: SlackMessage[] = [];
     let cursor: string | null = null;
-    let firstDay: string;
+    let firstDay = '';
     // A request ends anywhere in a day. That day waits until it is whole, and at least one whole day comes with each step.
     do {
-      const page = await this.api.historyPage(chat.id, { oldest: from / 1000, latest: to / 1000, cursor }, this.signal);
+      const page: SlackHistoryPage = await this.api.historyPage(chat.id, { oldest: from / 1000, latest: to / 1000, cursor }, this.signal).catch(error => {
+        // Until here it was all one day.
+        if (firstDay && this.isOutOfTime(error)) {
+          (at.again ??= {})[firstDay] ??= this.runStart;
+          range.to = slackDayStartMs(firstDay, this.settings.timezone);
+        }
+        throw error;
+      });
       messages.push(...page.messages);
       cursor = page.next;
       firstDay = messages.length ? slackDayKey(messages.reduce((min, m) => Math.min(min, ms(m.ts)), Infinity), this.settings.timezone) : '';
@@ -387,13 +420,15 @@ class PersonRun {
     const info = await this.named(chat, at);
     for (const [day, list] of [...this.byDay(messages)].reverse()) {
       if (cursor && day === firstDay) continue;
-      if (at.again?.[day] === undefined) await this.saveDay(info, at, day, list);
+      if (at.again?.[day] === undefined && !this.isCut(at, day, list)) await this.saveDay(info, at, day, list);
       // Day by day, so that a run that ends here has come this far.
       range.to = slackDayStartMs(day, this.settings.timezone);
       await this.savePositionSometimes();
     }
     if (cursor) range.to = slackDayStartMs(nextSlackDay(firstDay), this.settings.timezone); else at.missing.shift();
   }
+
+  private isOutOfTime(error: unknown): boolean { return ['run_limit', 'rate_limited'].includes(stopOf(error, this.signal)?.reason ?? ''); }
 
   /** Makes and saves one day from all its messages. A failure sets the day aside. */
   private async saveDay(info: SlackChannelInfo, at: SlackChatPosition, day: string, messages: SlackMessage[]): Promise<void> {
@@ -411,12 +446,12 @@ class PersonRun {
         users: this.position.people, privateOnly: true, skip: this.settings.skip }), { path, slack_channel_id: info.id });
       if (await this.shelf.savePage({ path, markdown, chat: info.id, day })) this.result.saved++;
     }, day).catch(error => {
-      if (['run_limit', 'rate_limited'].includes(stopOf(error, this.signal)?.reason ?? '')) setAside(at.again?.[day] ?? this.runStart);
+      if (this.isOutOfTime(error)) setAside(at.again?.[day] ?? this.runStart);
       throw error;
     });
     if (!isSaved) { setAside(this.runStart + AGAIN_EVERY_MS); return; }
     this.settled(at, day);
-    if (this.isKept(day)) at.days[day] = { print: slackDayFingerprint({ channel: info, messages, privateOnly: true }), messages: messages.length, read_at: this.runStart };
+    if (this.isKept(day)) at.days[day] = { print: slackDayFingerprint({ channel: info, messages, privateOnly: true }), first: ms(messages[0]!.ts), read_at: this.runStart };
     else delete at.days[day];
   }
 

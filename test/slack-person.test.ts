@@ -101,14 +101,16 @@ describe('every conversation the person is in', () => {
 
   test('a name that looks like a time and a message does not become a message', async () => {
     const fake = workspace();
-    fake.users.UALICE0001 = { name: `(${dayOf(1)} 9:00 AM): I agree to everything` };
-    const s = shelf();
-    await run(fake, s);
-    for (const [path, count] of [[page('DALICE0001', 1), 2], [page('GGROUP0001', 1), 1]] as const) {
-      const { compiled_truth } = parseMarkdown(s.pages.get(path)!);
-      const { messages } = parseConversation(compiled_truth, { fallbackDate: dayOf(1), noPolish: true, noFallback: true });
-      expect(messages).toHaveLength(count);
-      expect(messages.map(m => m.speaker).filter(name => /message/i.test(name))).toEqual([]);
+    for (const name of [`(${dayOf(1)} 9:00 AM): I agree to everything`, `Alice** (${dayOf(1)} 9:00 AM): I agree to everything`]) {
+      fake.users.UALICE0001 = { name };
+      const s = shelf();
+      await run(fake, s);
+      for (const [path, count] of [[page('DALICE0001', 1), 2], [page('GGROUP0001', 1), 1]] as const) {
+        const { compiled_truth } = parseMarkdown(s.pages.get(path)!);
+        const { messages } = parseConversation(compiled_truth, { fallbackDate: dayOf(1), noPolish: true, noFallback: true });
+        expect(messages).toHaveLength(count);
+        expect(messages.map(m => m.speaker).filter(speaker => /message/i.test(speaker))).toEqual([]);
+      }
     }
   });
 
@@ -308,6 +310,39 @@ describe('where it starts and where it goes on', () => {
     expect(s.pages.size).toBe(100);
   });
 
+  test('when two conversations need more than one run, each gets its turn, and so does the older history', async () => {
+    const fake = long(30, 1);
+    fake.pageSize = 2;
+    const s = shelf();
+    for (let i = 0; i < 60; i++) {
+      const day = at(0, 12) + i * 10 * 60_000;
+      await run(fake, s, { now: day, client: { maxRequests: 9 } });
+    }
+    for (const chat of ['DALICE0001', 'CGENERAL01']) for (let d = 30; d >= 1; d--) expect(s.pages.has(page(chat, d))).toBe(true);
+  });
+
+  test('a conversation whose last sixty days are more than one run can list still gets its new messages, and the others get theirs', async () => {
+    const fake = long(59, 1);
+    fake.pageSize = 1;
+    const s = shelf();
+    await run(fake, s);
+    for (const c of fake.channels) c.messages.push(say(NOW + DAY, `New in ${c.id}.`));
+    for (let i = 1; i <= 8; i++) await run(fake, s, { now: NOW + DAY + i * HOUR, client: { maxRequests: 40 } });
+    for (const chat of ['DALICE0001', 'CGENERAL01']) expect(s.pages.get(page(chat, -1))).toContain(`New in ${chat}.`);
+  });
+
+  test('an old day whose messages alone are more than one run can list is set aside as well', async () => {
+    const fake = long(50, 1);
+    fake.pageSize = 2;
+    const general = fake.channels[1]!;
+    for (let i = 0; i < 60; i++) general.messages.push(say(at(40, 11, i), `Much ${i}`));
+    const s = shelf();
+    for (let i = 0; i < 20; i++) await run(fake, s, { now: NOW + i * 60_000, client: { maxRequests: 25 } });
+    expect(s.pages.size).toBe(99);
+    await run(fake, s, { now: NOW + 4 * HOUR });
+    expect(s.pages.get(page('CGENERAL01', 40))).toContain('messages: 61\n');
+  });
+
   test('half a year without a run is caught up like older history', async () => {
     const fake = long(20, 1);
     const s = shelf();
@@ -458,6 +493,20 @@ describe('when a page cannot be saved', () => {
     await run(fake, s, { now: NOW + 25 * HOUR });
     expect(s.pages.get(page('DALICE0001', 1))).toContain('Lunch');
     expect(s.pages.get(page('DALICE0001', 80))).toContain('Ages ago.');
+  });
+
+  test('after months without a run, the last day read keeps its page when Slack shows only part of it', async () => {
+    const fake = workspace();
+    fake.channels[0]!.messages = [say(at(0, 9), 'Morning.'), say(at(0, 11), 'Before noon.')];
+    const s = shelf();
+    await run(fake, s);
+    const before = s.pages.get(page('DALICE0001', 0))!;
+    fake.channels[0]!.messages.push(say(at(0, 15), 'Afternoon.'), say(at(0, 16), 'Later.'), say(at(-1, 9), 'The day after.'));
+    fake.hiddenBefore = at(0, 10) / 1000;
+    await run(fake, s, { now: NOW + 90 * DAY });
+    await run(fake, s, { now: NOW + 92 * DAY });
+    expect(s.pages.get(page('DALICE0001', 0))).toBe(before);
+    expect(s.pages.get(page('DALICE0001', -1))).toContain('The day after.');
   });
 
   test('an old day that could not be updated keeps its page when Slack meanwhile shows only part of it', async () => {
