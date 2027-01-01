@@ -46,9 +46,7 @@ export { estimateTokens, estimateEmbedTokens } from './token-estimate.ts';
 // uses a bundler-synthesized path.
 // @ts-ignore — type: 'file' import attribute is valid Bun syntax, not in lib.d.ts
 import TREE_SITTER_WASM from '../../assets/wasm/tree-sitter.wasm' with { type: 'file' };
-// 36 grammars total. Every grammar ships in the compiled binary — Bun's
-// --compile bundles each referenced asset. Layer 5 extends the 6 baseline
-// languages to all 36 tree-sitter-wasms ship.
+// Each built-in grammar has a file import here and an entry in LANGUAGE_MANIFEST.
 // @ts-ignore
 import G_BASH from '../../assets/wasm/grammars/tree-sitter-bash.wasm' with { type: 'file' };
 // @ts-ignore
@@ -234,18 +232,8 @@ export interface CodeChunkOptions {
 /**
  * v0.20.0 Cathedral II Layer 4 (B1) — LanguageEntry manifest.
  *
- * Before Cathedral II, languages were hardcoded in two places: GRAMMAR_PATHS
- * (Bun asset imports) and DISPLAY_LANG (display names). The plan's B1 tier
- * wants one manifest that supports (a) embedded grammars that ship with
- * `bun --compile` today, (b) lazy-loaded grammars resolved from
- * node_modules/tree-sitter-wasms at runtime for source-installs, and (c)
- * user-registered grammars so downstream consumers can extend coverage
- * without forking the chunker.
- *
- * v0.20.0 ships the 29 embedded grammars we already had. The lazy-loader
- * + registerLanguage hook are in place as forward-compat — a v0.20.x
- * follow-up (or user) can register additional grammars without touching
- * the chunker core.
+ * Built-in languages use the same vendored files in source installs and
+ * compiled binaries. Extensions can supply their own grammar via registerLanguage.
  *
  * Structure:
  *   - `embeddedPath` → Bun asset path, takes priority when present.
@@ -296,15 +284,8 @@ const LANGUAGE_MANIFEST: Record<SupportedCodeLanguage, LanguageEntry> = {
 };
 
 /**
- * Extension registry for lazy-registered languages (beyond the 29
- * embedded core). Keyed on SupportedCodeLanguage string; registrations
- * here take priority over LANGUAGE_MANIFEST on conflict so hot-fix
- * overrides during a session work without a restart.
- *
- * This is the extension point Layer 9 (Magika) uses to wire extensionless
- * language detection, and the v0.20.x+ follow-up point for full
- * tree-sitter-wasms (~165 langs) coverage. Not exposed in the MCP
- * surface — purely a developer-facing hook.
+ * Runtime registrations take priority over the built-in manifest so a
+ * caller can override a grammar for the current process.
  */
 const dynamicLanguages: Map<string, LanguageEntry> = new Map();
 
@@ -1595,10 +1576,6 @@ async function loadLanguage(language: SupportedCodeLanguage): Promise<any> {
     throw new Error(`No grammar entry for language: ${language}`);
   }
   const P = await getParser();
-  // Resolve grammar source: embedded path wins if set (zero-cost path for
-  // the 29 core grammars that ship in every bun --compile binary). Lazy
-  // loader fallback for registered-at-runtime languages (tree-sitter-wasms
-  // npm resolution, user extensions via registerLanguage).
   let grammarSource: string | Uint8Array;
   if (entry.embeddedPath) {
     grammarSource = entry.embeddedPath;
