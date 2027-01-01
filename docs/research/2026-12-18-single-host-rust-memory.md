@@ -84,7 +84,7 @@ These are proposed targets, not measured results. Reversing the decision require
 
 ## Reproducer
 
-- **Reproducible today from public [#12087](https://github.com/garrytan/gbrain/pull/12087) at [`501927be95`](https://github.com/garrytan/gbrain/commit/501927be9581c31da7146457cb4c4a14206adfd6) (requires Rust `1.99+`):**
+- **Run these commands in a checkout of the prototype from [#12087](https://github.com/garrytan/gbrain/pull/12087) at [`501927be95`](https://github.com/garrytan/gbrain/commit/501927be9581c31da7146457cb4c4a14206adfd6) (requires Rust `1.99+`).**
   ```bash
   cargo test --manifest-path rust-next/Cargo.toml --workspace --locked
   cargo build --manifest-path rust-next/Cargo.toml --release --workspace --locked

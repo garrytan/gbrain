@@ -27,13 +27,13 @@ GBrain v2 converges on a single storage architecture across every deployment mod
 
 ## Three distinct Rust tracks
 
-GBrain's history has one retired Rust engine, a concluded research decision about a PostgreSQL accelerator, and one active Rust workspace. They are not the same project:
+GBrain has retired its first Rust engine, shelved the PostgreSQL accelerator and continued work on a native engine.
 
 | Track | Location | Status | Purpose |
 |---|---|---|---|
 | **First Rust engine (Node-API addon)** | Tag [`archive/legacy-rust-engine`](https://github.com/garrytan/gbrain/tree/archive/legacy-rust-engine/rust) | **Retired December 2026** | Experimental `napi-rs` addon loaded by Bun behind `engine: 'rust'` and shadow mode, off by default. v0.60.881.0 is the last release that carries it. [Export a brain made on it](../guides/recover-old-rust-brain.md). |
 | **PostgreSQL Rust accelerator** | Shelved ([research note](../research/2026-12-15-agent-native-rust-design.md)) | **Permanently shelved** | Evaluated layering a rebuildable Rust search sidecar beside PostgreSQL. Shelved because native PostgreSQL 16 + `pgvector` and SQL lexical tuning beat a sidecar on operational complexity versus end-to-end benefit. |
-| **Native Rust engine (v2 foundation)** | [`rust-next/`](../../rust-next/README.md) | **Active development** | Clean-room, pure-Rust foundation for GBrain v2's single native engine across `local`, `server`, and `hosted` — proving the embeddable library and single local executable (owner-controlled directory, no database server, JS runtime, or API key) first. |
+| **Native Rust engine** | [`rust-next/stage1-integrated/`](../../rust-next/stage1-integrated/) | **Opt-in preview** | Releases ship `gbrain-engine` for Mac and Linux. [How to try it and go back](../guides/rust-engine.md). |
 
 ### Why the PostgreSQL Rust accelerator was shelved
 
@@ -45,12 +45,7 @@ We evaluated adding a rebuildable Rust search accelerator alongside PostgreSQL (
 
 ### What the `rust-next/` effort is building
 
-[`rust-next/`](../../rust-next/README.md) is an isolated Cargo workspace building the clean-room native Rust foundation for GBrain v2:
-
-1. **Embeddable Rust library:** Applications can open a brain in-process with single transactional authority, fail-closed access control, and disposable rebuildable indexes without starting a database server or bundling a JavaScript runtime.
-2. **Single native executable:** A self-contained CLI and local stdio MCP server operating over an owner-controlled directory, with zero Bun, Node.js, database server, or API key dependencies — expanding to `server` and `hosted` topologies only after concurrency, backup/restore, and replication/HA prerequisites are independently proven.
-
-Keeping `rust-next/` isolated from `src/` ensures that current v1 PostgreSQL, PGLite, and CLI users are completely unaffected while the v2 engine is built and verified.
+The [integrated engine](../../rust-next/stage1-integrated/) runs as a local program over an owner-controlled directory. The GBrain CLI [starts it for brains that opt in](../reference/engines-internals.md#the-rust-next-engine-a-preview). PostgreSQL and PGLite remain supported.
 
 ### Search features that stay out of the rewrite
 
@@ -99,7 +94,9 @@ GBrain will no longer manage spending caps. **Don't port them, and don't extend 
 
 ## Milestone status (verified 2026-12-17)
 
-| Milestone | Pull request | Live status | What it delivers |
+These changes built the [former `gbrain-next` prototype](https://github.com/garrytan/gbrain/tree/ce54d34d45af310826ab239c662d770efe951274/rust-next). Its workspace has been removed. The release build uses `stage1-integrated/`.
+
+| Milestone | Pull request | Status then | What it delivered |
 |---|---|---|---|
 | **Foundation** | [garrytan/gbrain#11988](https://github.com/garrytan/gbrain/pull/11988) | **Merged** | Isolated `rust-next/` workspace, zero-IO domain types (`gbrain-next-domain`), fail-closed access control, linear-time secret redaction, canonical error mapping, and initial standalone CLI/MCP harness (`gbrain-next-standalone`). |
 | **Persistent storage + crash simulator** | [garrytan/gbrain#12040](https://github.com/garrytan/gbrain/pull/12040) | **Merged** | Pure-Rust ACID embedded store on `redb 5.0.1` (`gbrain-next-storage`) with split metadata and LZ4-compressed section bodies, exclusive locking, Unix `0700`/`0600` hygiene, durability probes, and reopen checks, plus a deterministic seeded crash simulator (`gbrain-next-sim`). |
@@ -150,23 +147,22 @@ Retiring PostgreSQL and PGLite does **not** eliminate core database engineering 
 
 ## Safety and quality guarantees
 
-The `rust-next/` workspace enforces strict compile-time and runtime checks across every crate:
+The [engine workspace](../../rust-next/stage1-integrated/Cargo.toml) forbids unsafe Rust. [CI](../../.github/workflows/rust-next.yml) runs Clippy and release tests on Linux and macOS, including file and directory durability checks.
 
-- **Zero unsafe Rust:** Workspace-wide `unsafe_code = "forbid"` in [`rust-next/Cargo.toml`](../../rust-next/Cargo.toml) (enforced via `#![forbid(unsafe_code)]`), alongside `clippy::all` and `clippy::pedantic` with `-D warnings`.
-- **Deterministic crash simulation:** `gbrain-next-sim` runs seeded fault-injection scenarios (dropped unsynced writes, torn writes, subset persistence, page-cache `EIO` failures, mandatory negative controls) plus Linux `SIGKILL` recovery tests across five write boundaries.
-- **Fail-closed privacy and isolation:** Compile-time `compile_fail` doctests reject swapped IDs, forged access tokens, or mixing local and remote scopes, and panics are isolated via `catch_unwind` with handle poisoning rather than aborting host processes.
+To run the engine checks locally with the pinned toolchain, start at the repository root.
+
+```bash
+cd rust-next/stage1-integrated
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --release --locked
+```
+
+See [how to build `gbrain-engine`](../reference/engines-internals.md#the-rust-next-engine-a-preview) and [the separate Swarmboard project](../../rust-next/swarmboard/README.md).
 
 ## Reproducible benchmarks vs. production caveats
 
 Local crate benchmarks and synthetic harnesses measure bounded scenarios; they are **not** production parity guarantees. Real-world latency, memory usage, and binary size depend on hardware, operating system, corpus size, concurrency, and query shape.
 
-- **Reproduce `rust-next/` build, lints, tests, and simulator locally** (requires Rust `1.99+`; see [`rust-next/README.md`](../../rust-next/README.md) for current standalone commands):
-  ```bash
-  cargo fmt --manifest-path rust-next/Cargo.toml --all -- --check
-  cargo clippy --manifest-path rust-next/Cargo.toml --workspace --all-targets --locked -- -D warnings
-  cargo test --manifest-path rust-next/Cargo.toml --workspace --locked
-  cargo build --manifest-path rust-next/Cargo.toml --release --workspace --locked
-  ```
 - **Reproduce PostgreSQL 16 synthetic search-outcome baselines:** Run the isolated Docker PostgreSQL 16 harness in [`scripts/bench/search-outcome-baseline.ts`](../../scripts/bench/search-outcome-baseline.ts) (added in [#12012](https://github.com/garrytan/gbrain/pull/12012)) with `bun scripts/bench/search-outcome-baseline.ts --manage-docker` (requires Docker; see script header for corpus-size and output flags).
 - **Inspect published retrieval and scaling benchmarks:** Full tables, build pins, confidence intervals, cost caveats, and where simpler setups still beat GBrain live in [docs/proof.md](../proof.md) and [garrytan/gbrain-evals](https://github.com/garrytan/gbrain-evals/tree/main/docs/benchmarks).
 
@@ -180,7 +176,7 @@ Storage engines and privacy boundaries are core, security-sensitive areas. Befor
 ## Related documents
 
 - [README.md](../../README.md) — overview, quickstart, and supported engines
-- [rust-next/README.md](../../rust-next/README.md) — GBrain v2 native Rust workspace architecture and local quickstart
+- [rust-next/README.md](../../rust-next/README.md) — Cargo workspaces for the opt-in engine and Swarmboard
 - [docs/guides/recover-old-rust-brain.md](../guides/recover-old-rust-brain.md) — export a brain made on the retired first Rust engine
 - [docs/ENGINES.md](../ENGINES.md) — current v1 PGLite and PostgreSQL + `pgvector` configuration, migration, and transitional status
 - [docs/architecture/system-of-record.md](./system-of-record.md) — current v1 Markdown/DB contract and GBrain v2 single transactional authority target
