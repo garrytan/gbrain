@@ -100,6 +100,14 @@ describe('what goes', () => {
     expect(of(await sync())).toEqual([['skipped', 'never_sent']]);
     expect(writes()).toEqual([]);
   });
+  test('never: an entry that holds more than a key, such as a whole sign-in or a token that is renewed', async () => {
+    for (const [id, more] of [['chat:default', { sign_in: { session: 'made-up session' } }], ['mail:default', { refresh_token: 'made-up refresh' }], ['news:default', { expiry: '2027-02-01T00:00:00.000Z' }]] as const) {
+      await vault.put({ id, provider: id.split(':')[0]!, kind: 'bearer', client_ref: 'byo', secret: { token: K2, ...more }, meta: { account: 'default', mutating: false, offline_capable: false, connected_at: '2027-01-01T00:00:00.000Z' } } as never);
+    }
+    expect(noted(await op.sendList(deps)).keys.map(k => k.id)).toEqual(['weather:default']);
+    for (const id of ['chat:default', 'mail:default', 'news:default']) expect(await failure(() => pick(id))).toBe('creds_input_invalid');
+    expect(writes()).toEqual([]);
+  });
   test('never: the recovery key of the encrypted credentials, or a backup of them', async () => {
     const { identity, recipient } = await newRecoveryKey(), backup = (await sealRaw(Buffer.from('made-up content'), [recipient])).toString('base64');
     await set(identity, 'safe:default'); await set(backup, 'safe:work');

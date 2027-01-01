@@ -430,8 +430,8 @@ function applyPlan(entries: Readonly<Record<string, CredentialEntry>>, connected
 
 /** A website login, as the Credentials page saves it, or a token GBrain made for itself. */
 const notAKey = (entry: CredentialEntry): boolean => entry.meta.saved_as === 'login' || entry.meta.saved_as === 'gbrain' || (!entry.meta.saved_as && entry.provider.startsWith('login-'));
-/** Whether a saved key may ever go to 1Password. */
-const sendable = (entry: CredentialEntry): boolean => (entry.kind === 'api_key' || entry.kind === 'bearer') && !!entry.secret.token && !entry.secret.expiry && !entry.meta.service_login && !notAKey(entry)
+/** Whether a saved key may ever go to 1Password. An entry with anything beside its key, such as a whole sign-in, never does. */
+const sendable = (entry: CredentialEntry): boolean => (entry.kind === 'api_key' || entry.kind === 'bearer') && !!entry.secret.token && Object.keys(entry.secret).every(field => field === 'token') && !entry.meta.service_login && !notAKey(entry)
   && !reserved(entry.provider) && PROVIDER_SLUG_RE.test(entry.provider) && ACCOUNT.test(splitCredentialId(entry.id).account) && !SERVICE_ACCOUNT_TOKEN.test(entry.secret.token) && !opensTheVault(entry.secret.token);
 const titleOf = (id: string, entry: CredentialEntry | undefined): string => {
   const { provider, account } = splitCredentialId(id);
