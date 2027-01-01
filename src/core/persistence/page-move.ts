@@ -38,6 +38,7 @@ import { sealPageTextProjection } from '../page-state/text-seal.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { carryPrivate, markPagePrivate } from '../repair/origin-carry.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
+import { slugLineageSql } from '../search/declared-origins.ts';
 import { isNeverFiledDerivedPage } from '../storage-config.ts';
 import { pageOriginalsReadable } from '../secret-store/store.ts';
 import { resolveSlugForPath } from '../sync.ts';
@@ -175,7 +176,7 @@ function targetPath(slug: string, old: OldFile | null): string {
 }
 
 /** Is page `p` limited to some readers: by its own label, by the label of a page it was made from, or by a rule of its source, also one still being applied? */
-const RULED_SQL = "(p.frontmatter ? 'readable_by' OR gbrain_access_origin_restricted(p.id::int, p.source_id, p.type, p.frontmatter) OR p.folder_rule_ids IS NOT NULL OR gbrain_access_folder_rules(p.source_id, p.slug) IS NOT NULL OR gbrain_access_pending_covers(p.source_id, p.slug))";
+const RULED_SQL = `(p.frontmatter ? 'readable_by' OR gbrain_access_origin_restricted(p.id::int, p.source_id, p.type, ${slugLineageSql('p')}) OR p.folder_rule_ids IS NOT NULL OR gbrain_access_folder_rules(p.source_id, p.slug) IS NOT NULL OR gbrain_access_pending_covers(p.source_id, p.slug))`;
 
 /** The pages this one says it was made from. */
 function originsOf(frontmatter: Record<string, unknown> | null | undefined): string[] {

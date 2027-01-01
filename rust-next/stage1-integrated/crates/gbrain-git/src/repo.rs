@@ -1219,6 +1219,10 @@ impl Repo {
         }
         Ok(saves)
     }
+    /// The saves that `to` has and `since` doesn't. All that `to` has, if Git doesn't know `since` any more.
+    pub fn saves_since(&self, since: &str, to: &str) -> Result<Vec<InGit>> {
+        self.saves_in(&format!("{since}..{to}")).or_else(|_| self.saves_in(to))
+    }
     /// Who made what came after `since`, and up to which commit, in order. One entry for as many commits in a row as somebody made.
     pub fn runs(&self, since: &str, to: &str) -> Result<Vec<(String, By)>> {
         if !self.is_part_of(since, to) {

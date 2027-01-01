@@ -325,6 +325,9 @@ pub(crate) fn took(all: &mut AllWaiting, lsn: u64, at: u64, s: Saving) {
     for (path, by) in &s.frees {
         free(all, &s.source, path, by);
     }
+    if let Some(w) = all.values_mut().find(|w| !s.apart_from.is_empty() && w.saving.source == s.source && w.saving.save.id == s.apart_from) {
+        leave_out(Arc::make_mut(&mut w.saving), false, &|p| s.private.contains(p) || s.beside.contains(p));
+    }
     if was_in > 0 {
         all.retain(|_, w| !w.saving.save.files.is_empty());
     }
