@@ -331,6 +331,25 @@ describe('where it starts and where it goes on', () => {
     for (const chat of ['DALICE0001', 'CGENERAL01']) expect(s.pages.get(page(chat, -1))).toContain(`New in ${chat}.`);
   });
 
+  test('large conversations side by side with busy ones all get their new messages, run after run', async () => {
+    const fake = long(59, 1);
+    fake.pageSize = 1;
+    const [dm, general] = fake.channels as [FakeSlack['channels'][number], FakeSlack['channels'][number]];
+    const quick = Array.from({ length: 6 }, (_, i) => ({ id: `CQUICK000${i}`, name: `quick-${i}`, messages: [say(at(1, 9), 'x')] }));
+    for (const channels of [[dm, general], [dm, general, ...quick]]) {
+      fake.channels = channels;
+      const s = shelf();
+      await run(fake, s);
+      for (let i = 0; i < 40; i++) {
+        const now = NOW + DAY + i * HOUR / 2;
+        if (i % 20 === 0) for (const c of channels) c.messages.push(say(now, `${c.id} at ${i}.`));
+        await run(fake, s, { now: now + 60_000, client: { maxRequests: 15 } });
+        if (i % 20 === 19) for (const c of channels) expect([...s.pages].filter(([path]) => path.includes(c.id)).map(([, text]) => text).join()).toContain(`${c.id} at ${i - 19}.`);
+      }
+      for (const c of channels) c.messages = c.messages.filter(m => Number(m.ts) * 1000 < NOW);
+    }
+  });
+
   test('an old day whose messages alone are more than one run can list is set aside as well', async () => {
     const fake = long(50, 1);
     fake.pageSize = 2;
