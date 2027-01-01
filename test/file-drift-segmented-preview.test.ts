@@ -15,6 +15,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { materializedSnapshot } from '../src/core/persistence/segmented-apply.ts';
+import { runReconcilePreview } from '../src/core/persistence/reconcile.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { createReadOnlyEngine } from '../src/core/read-only-engine.ts';
 import { resolveRepairScope, type RepairPlanOptions } from '../src/core/repair/core.ts';
@@ -97,6 +98,37 @@ for (const backend of testBackends()) {
       expect(after.tags).toEqual(['database-only']); expect(text).toContain('database-only\n');
       expect(await engine.executeRaw('SELECT body_storage FROM pages WHERE slug=$1', [SLUG])).toEqual([{ body_storage: 'segmented' }]);
       git(root, 'add', '-A');
+    }), 240_000);
+
+  test(`a preview says which Timeline entries of the page the file lacks, and a decision can keep them [${backend}]`,
+    brain(`${page({})}- **2026-02-03** | The agent noted a delivery.\n- **2026-02-05** | And a return.\n`, async ({ engine, file }) => {
+      mkdirSync(configDir(), { recursive: true }); writeFileSync(join(configDir(), 'config.json'), JSON.stringify({ engine: engine.kind }));
+      await registerLocalWriter(engine, 'cli');
+      writeFileSync(file, page({ text: edited }));
+      const gone = { count: 2, earliest: '2026-02-03', latest: '2026-02-05' };
+      const plan = await repair(engine, engine, { slugs: [SLUG], prefer: 'file' });
+      expect(plan.listing![0]!.detail).toContain('removes 2 Timeline entries that the file lacks (dated 2026-02-03 to 2026-02-05)');
+      const reconcile = (params: Record<string, unknown>) => registerLocalWriter(engine, 'cli').then(writer =>
+        withVerifiedLocalRegistration(engine, writer, () => runReconcilePreview(engine, { source_id: 'default', slug: SLUG, ...params })));
+      const open = await reconcile({});
+      const decide = (timeline: Record<string, unknown>) => reconcile({ from: open.preview, decisions: [{ path: '/compiled_truth', action: 'take_file' }, { path: '/timeline', ...timeline }] });
+      expect(open.timeline_entries_removed).toMatchObject({ ...gone, when: 'the file is taken for /timeline' });
+      expect((await decide({ action: 'take_file' })).timeline_entries_removed).toMatchObject({ ...gone, when: 'this preview is applied' });
+      const both = await decide({ action: 'set_value', value: open.preview.preimages.database.page.timeline });
+      expect(both.timeline_entries_removed).toBeUndefined();
+      const shorter = String(open.preview.preimages.database.page.timeline).replace('- 2026-01-01: First event.', '');
+      await expect(decide({ action: 'set_value', value: shorter })).rejects.toThrow('would overwrite an uncommitted edit');
+      await expect(decide({ action: 'take_database' })).rejects.toThrow('would overwrite an uncommitted edit');
+      const resolved = join(configDir(), 'both.json'), errors = spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        writeFileSync(resolved, JSON.stringify(both.preview));
+        await runReconcileCli(['default', SLUG, '--brain', 'host', '--apply', resolved, '--request-id', randomUUID()], engine);
+        expect(printed(errors)).toBe('');
+      } finally { errors.mockRestore(); }
+      const after = await body(engine), text = readFileSync(file, 'utf8');
+      expect(after.page.compiled_truth.trim()).toBe(edited.join('\n\n'));
+      for (const copy of [after.page.timeline, text]) for (const kept of ['First event.', 'The agent noted a delivery.', 'And a return.']) expect(copy).toContain(kept);
+      expect(await engine.executeRaw('SELECT count(*)::int AS n FROM timeline_entries t JOIN pages p ON p.id=t.page_id WHERE p.slug=$1', [SLUG])).toEqual([{ n: 3 }]);
     }), 240_000);
 
   for (const prefer of ['file', 'database'] as const)
