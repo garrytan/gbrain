@@ -937,7 +937,7 @@ describe('GST-4957 Pass 2 review hardening regressions', () => {
       // 3. Plain-directory first sync carries firstSync=true and emits overlap warning, while 2nd sync stays quiet
       const plainDir = makeNotesDir(parent, 'plain-first-warn');
       writeFileSync(join(plainDir, 'people', 'alice-example.md'), personDoc('Alice Example', 'Initial January text for 3-source and deferred append checks.', 'visibility: world\n'));
-      await runImport(engine, [plainDir, '--no-embed']);
+      await runImport(engine, [plainDir, '--no-embed', '--fresh']);
       await runManagedSourceLifecycle(engine, managedSourceAddInput({ id: 'copy-a', localPath: plainDir, federated: true, force: true }));
       const firstSyncRes = await performSync(engine, { sourceId: 'copy-a', noPull: true, noEmbed: true });
       expect(firstSyncRes.status).toBe('synced');
