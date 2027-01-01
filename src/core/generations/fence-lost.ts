@@ -98,7 +98,8 @@ function lostRowOf(kind: FenceGenerationKind, slug: string, retiredAt: string, r
 const cellsOf = (fact: ParsedFact): string => renderFactsTable([{ ...fact, rowNum: 0 }], { plainNumbers: true });
 
 /** Why each of `rows` ended that a save with the facts table in a code block retired: what the row said outside code, in the newest version since the page was last deleted that has it there, against the page now. */
-async function whyInCode(db: BrainEngine, sourceId: string, slug: string, rows: readonly LostRow[], retired: readonly RetiredRow[]): Promise<LostWhy[]> {
+async function whyInCode(db: BrainEngine, generation: GenerationRow, slug: string, rows: readonly LostRow[]): Promise<LostWhy[]> {
+  const sourceId = generation.source_id;
   const keys = rows.map(row => fenceRefKey({ row_num: row.row_num, fact: row.claim, visibility: row.fact!.visibility }));
   const before = new Map<string, string>();
   for (const version of await db.getVersions(slug, { sourceId, limit: 50 })) {
@@ -114,8 +115,11 @@ async function whyInCode(db: BrainEngine, sourceId: string, slug: string, rows: 
   const now = page && new Set([page.compiled_truth, page.timeline ?? ''].flatMap(text => text.split(FACTS_FENCE_BEGIN).slice(1))
     .flatMap(part => part.includes(FACTS_FENCE_END) ? parseFactsFenceFor(`${FACTS_FENCE_BEGIN}${part.slice(0, part.indexOf(FACTS_FENCE_END))}${FACTS_FENCE_END}`, { slug }).facts : []).map(cellsOf));
   // A table that reads again and has, or had until a later edit, one of the lost facts was written since, so the copy left in the code block no longer speaks for the others. `remember` also starts a table, with its own fact alone.
+  // A page can have lost facts in more than one save, and the new table may have any of them. That an earlier loss was made good before this one says nothing here.
+  const losses = await db.executeRaw<{ id: number }>("SELECT id FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state IN ('live', 'superseded')", [sourceId, FACT_FENCE_KIND, generation.owner_key]);
+  const retired = await retiredRows(db, FACT_FENCE_KIND, losses.map(row => Number(row.id)));
   const live = page ? scanCanonicalFences({ compiled_truth: page.compiled_truth, timeline: page.timeline ?? '', slug }).facts : [];
-  const rewritten = retired.some(row => row.again) || live.some(fact => retired.some(row => claimOf(row) === fact.claim));
+  const rewritten = retired.some(row => row.again && Number(row.generation_id) >= Number(generation.id)) || live.some(fact => retired.some(row => claimOf(row) === fact.claim));
   return keys.map(key => !before.has(key) ? 'unproven' : !now || !rewritten && now.has(before.get(key)!) ? 'in_code' : 'changed');
 }
 
@@ -156,7 +160,7 @@ export async function scanLostFenceGenerations(db: BrainEngine, kind: FenceGener
       rows.push({ ...lostRowOf(kind, slug, generation.created_at, row), ...(row.struck ? { struck: Number(row.struck) } : {}) });
     }
     const unread = kind === FACT_FENCE_KIND && !!generation.fence && Object.values(generation.fence).every(block => block === null);
-    const whys = unread && rows.length ? await whyInCode(db, generation.source_id, slug, rows, retired) : [];
+    const whys = unread && rows.length ? await whyInCode(db, generation, slug, rows) : [];
     if (rows.length || reworded) out.push({ ...generation, id: Number(generation.id), generation: Number(generation.generation), prev_id: generation.prev_id === null ? null : Number(generation.prev_id),
       prev_generation: generation.prev_generation === null ? null : Number(generation.prev_generation), slug, rows: rows.map((row, i) => ({ ...row, why: whys[i] ?? 'edited' })), reworded });
   }

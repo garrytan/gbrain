@@ -152,7 +152,7 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
 
   /** A save of the page with its facts table inside a code block. Where that save holds the facts, they end here as gbrain before #14750 ended them. */
   async function lostToCodeBlock(b: Brain, slug: string) {
-    await edit(b, slug, text => `${text.replace('## Facts', '```\ngate 4512\n\n## Facts')}\n\`\`\`\n`);
+    await edit(b, slug, text => `${text.slice(0, text.lastIndexOf('## Facts'))}\`\`\`\ngate 4512\n\n${text.slice(text.lastIndexOf('## Facts'))}\n\`\`\`\n`);
     await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
       const { retireIds } = await projectFactFenceGeneration(tx, { sourceId: 'default', slug, read: { state: 'parsed', blocks: { body: null, timeline: null } }, incoming: '[]', rows: [], writer: 'projection' });
       await tx.executeRaw('UPDATE facts SET expired_at=now(), row_num=NULL WHERE id=ANY($1::bigint[])', [retireIds]);
@@ -213,6 +213,22 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
     const asked = await repair(b, { since: SINCE });
     expect((await repair(b, { since: SINCE }, asked.preview_hash)).outcomes).toEqual({ restored: 1 });
     expect(await facts(b, ALICE)).toEqual([ENGINEERS, ...after].sort());
+  });
+
+  brain('facts that a page lost in two saves stay away when its new table has one of them, and a second loss after a restore comes back', async b => {
+    const OFFICE = 'Moved to the north office';
+    for (const slug of [ALICE, BOB]) { await call(b, 'put_page', { slug, content: page(row(1, ENGINEERS, ''), row(2, YARD, '')) }); await lostToCodeBlock(b, slug); }
+    const first = await repair(b, { since: SINCE, key: `page:${BOB}` }, undefined, false);
+    await repair(b, { since: SINCE, key: `page:${BOB}` }, first.preview_hash, false);
+    expect(await facts(b, BOB)).toEqual([ENGINEERS, YARD]);
+    await lostToCodeBlock(b, BOB);
+    await remember(b, ALICE, OFFICE);
+    await lostToCodeBlock(b, ALICE);
+    await edit(b, ALICE, below(row(1, 'Has 14 engineers', ''), row(2, OFFICE, '')));
+    const preview = await repair(b, { since: SINCE }, undefined, false);
+    expect(preview.listing!.filter(line => line.item.includes('alice')).map(line => line.class)).toEqual(['ambiguous']);
+    await repair(b, { since: SINCE }, preview.preview_hash, false);
+    expect([await facts(b, ALICE), await facts(b, BOB)]).toEqual([['Has 14 engineers', OFFICE], [ENGINEERS, YARD]]);
   });
 
   brain('a quoted example that a stray code fence made live is not brought back by default', async b => {
