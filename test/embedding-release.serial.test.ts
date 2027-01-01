@@ -851,8 +851,17 @@ describe('a brain that writes files', () => {
         try {
           edit = await submitPageMutation({ ...writer, writeWaitMs: 200 } as typeof ctx, { operation: 'put_page', params: { slug: 'notes/edited', request_id: crypto.randomUUID(),
             expected_revision: (await engine.readPageSnapshot('notes/edited', { sourceId: 'default' }))!.revision, content: `${content('notes/edited')}\nA line the user added.\n` } }).catch(error => error);
-          if (how === 'the stale run') await stale(engine); else await runOversizedBackfill(engine);
-          during = await marked();
+          // Once as it waits for the folder, once as a write put behind an import.
+          for (const state of ['queued', 'deferred']) {
+            if (state === 'deferred') await engine.transaction(async tx => {
+              await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol', '2', true), set_config('gbrain.refresh_barrier', '1', true)");
+              expect(await tx.executeRaw("UPDATE persistence_requests SET state = 'running', execution_token = gen_random_uuid(), claim_expires_at = now() + interval '1 minute' WHERE slug = 'notes/edited' AND state = 'queued' RETURNING id")).toHaveLength(1);
+              await tx.executeRaw("UPDATE persistence_requests SET state = 'deferred', deferred_import_from = 'an-earlier-commit', execution_token = NULL, claim_expires_at = NULL WHERE slug = 'notes/edited' AND state = 'running'");
+            });
+            if (how === 'the stale run') await stale(engine); else await runOversizedBackfill(engine);
+            during = await marked();
+            if (during.length < 2) break;
+          }
         } finally { await lock.release(); }
         return { text: JSON.stringify({ facts: [{ fact: 'Alice Example leads platform reliability.', kind: 'fact', entity: null, confidence: 0.9, notability: 'high' }] }), blocks: [], stopReason: 'end',
           usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic' };
@@ -863,7 +872,7 @@ describe('a brain that writes files', () => {
         await makeFactsAbsorbHandler(engine)({ id: Number(job!.id), name: 'facts-absorb', data: job!.data, attempts_made: 0, idempotency_key: null, signal, deadlineAtMs: null, shutdownSignal: signal,
           updateProgress: async () => {}, updateTokens: async () => {}, log: async () => {}, isActive: async () => true, readInbox: async () => [] } as never);
       } catch (error) { refused = error; } finally { __setChatTransportForTests(null); }
-      await waitFor(async () => !(await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE state IN ('queued', 'running', 'recovering')")).length, { timeoutMs: 20_000, label: 'the accepted edit' });
+      await waitFor(async () => !(await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE state IN ('queued', 'deferred', 'running', 'recovering')")).length, { timeoutMs: 20_000, label: 'the accepted edit' });
       expect(edit).toMatchObject({ code: 'write_pending' });
       expect({ during, refused, saved: (await engine.readPageSnapshot('notes/edited', { sourceId: 'default' }))!.page.compiled_truth!.includes('A line the user added.') })
         .toEqual({ during: ['notes/edited', 'notes/read'], refused: null, saved: true });

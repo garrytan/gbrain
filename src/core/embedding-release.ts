@@ -162,7 +162,7 @@ export async function clearOutdatedSizeMarks(tx: BrainEngine, pages: ReadonlyArr
         p.revision_principal_kind AS writer_kind, p.revision_principal_id AS writer_id,
         EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id = p.revision_write_request_id AND e.kind = 'git' AND e.state IN ('queued', 'running')) AS publishing,
         EXISTS (SELECT 1 FROM persistence_effects e WHERE ${own} AND (e.state = 'running' OR e.id::text <> ALL($4::text[])))
-          OR EXISTS (SELECT 1 FROM persistence_requests r WHERE r.source_id = p.source_id AND r.slug = p.slug AND r.state IN ('queued', 'running', 'recovering'))
+          OR EXISTS (SELECT 1 FROM persistence_requests r WHERE r.source_id = p.source_id AND r.slug = p.slug AND (r.state IN ('queued', 'deferred', 'running', 'recovering') OR r.recovery IS NOT NULL))
           OR EXISTS (SELECT 1 FROM page_extraction_state x WHERE x.page_id = p.id AND x.in_flight_attempt_id IS NOT NULL AND x.in_flight_lease_expires_at > now()) AS busy, p.body_generation,
         EXISTS (SELECT 1 FROM op_checkpoints o WHERE o.op = $3 AND o.fingerprint = p.source_id || ':' || s.incarnation::text || ':' || p.id::text AND o.completed_keys->0->>'revision' = p.knowledge_revision::text) AS recorded,
         ((p.text_projection_revision = p.knowledge_revision) IS TRUE AND EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id)) AS sealed
