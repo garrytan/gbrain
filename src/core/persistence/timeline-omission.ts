@@ -6,7 +6,9 @@
  * recognizer needs a dated bullet, so the two are indistinguishable later.
  *
  *   - `omitted`: no timeline sentinel and no `## Timeline` / `## History`
- *     heading outside code. A remote caller is refused when stored rows it saw
+ *     section outside code that is empty or holds a dated entry, or only ones
+ *     the stored page keeps in its text beside its Timeline (#13759, #13658:
+ *     an ordinary History section is not the Timeline). A remote caller is refused when stored rows it saw
  *     would be deleted, unless it passes `drop_timeline: true`; a local
  *     preserving writer (no expected_revision) keeps them.
  *   - `emptied`: the section is there with no entries: a deliberate delete for
@@ -19,7 +21,10 @@
  * shared projection policy.
  */
 import type { BrainEngine } from '../engine.ts';
-import { findTimelineSplitIndex, frontmatterBodyOffset, parseMarkdown } from '../markdown.ts';
+import { frontmatterBodyOffset, parseMarkdown, timelineSentinelKind } from '../markdown.ts';
+import { findLineOutsideFencedCode, stepCodeFence } from '../fence-scan.ts';
+import { isDatedTimelineLine } from '../timeline-citations.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import type { Action } from '../agent-output.ts';
@@ -85,7 +90,7 @@ function timelineOmissionRefusalCopy(
     suggestion: op === 'capture'
       ? 'Read the page with get_page include_content:true, keep its Timeline section in your content and resubmit with a new request_id. Only after explicit user confirmation to remove every dated entry, resubmit the same content via put_page with drop_timeline: true; to remove only some, send the section without those bullets.'
       : 'Read the page with get_page include_content:true, keep its Timeline section in your content and resubmit with a new request_id. Only after explicit user confirmation to remove every dated entry, resubmit the same content with drop_timeline: true; to remove only some, send the section without those bullets.',
-    why: `${op} content replaces the whole page, and a body without a Timeline section would delete dated entries other writers added (add_timeline_entry, imports); a remote write must say so explicitly.`,
+    why: `${op} content replaces the whole page, and a body without a Timeline section would delete dated entries other writers added (add_timeline_entry, imports); a remote write must say so explicitly. A History section in ordinary words, a heading inside a code example and a section the page already keeps beside its Timeline are not that Timeline section.`,
     docs: DOCS,
     fix: {
       mcp: { tool: 'get_page', arguments: { slug, source_id: sourceId, include_content: true } },
@@ -99,19 +104,61 @@ function timelineOmissionRefusalCopy(
   };
 }
 
-function hasTimelineHeading(lines: string[]): boolean {
-  let fenced = false;
+type SectionKind = 'timeline' | 'history';
+interface SectionCounts { markers: number; dated: Record<SectionKind, number>; empty: Record<SectionKind, number> }
+
+/**
+ * The Timeline markers and the headed sections that could be a Timeline: outside code, and empty or with a dated entry.
+ * Code fences pair as CommonMark pairs them, at any indent, so a heading an example may still hold does not count: a
+ * refusal can be answered, deleted entries are gone from the page.
+ */
+function countSections(lines: string[]): SectionCounts {
+  const counts: SectionCounts = { markers: 0, dated: { timeline: 0, history: 0 }, empty: { timeline: 0, history: 0 } };
+  let fence: string | null = null;
+  let section: { kind: SectionKind; text: boolean; dated: boolean } | null = null;
+  const close = () => {
+    if (section?.dated) counts.dated[section.kind]++;
+    else if (section && !section.text) counts.empty[section.kind]++;
+    section = null;
+  };
   for (const line of lines) {
-    if (/^\s*(`{3,}|~{3,})/.test(line)) { fenced = !fenced; continue; }
-    if (!fenced && TIMELINE_HEADING.test(line.trim())) return true;
+    const trimmed = line.trim();
+    if (timelineSentinelKind(trimmed) === 'marker') counts.markers++;
+    const step = stepCodeFence(line.trimStart(), fence);
+    fence = step.open;
+    if (step.isFenceLine || fence !== null) {
+      if (section) section.text = true;
+      continue;
+    }
+    if (/^ {0,3}#{1,2}\s/.test(line)) {
+      close();
+      const kind = TIMELINE_HEADING.exec(trimmed)?.[1]?.toLowerCase() as SectionKind | undefined;
+      if (kind) section = { kind, text: false, dated: false };
+    } else if (section && isDatedTimelineLine(line)) {
+      section.dated = true;
+    } else if (section && trimmed && trimmed !== '---' && !/^<!--.*-->$/.test(trimmed)) {
+      section.text = true;
+    }
   }
-  return false;
+  close();
+  return counts;
 }
 
-/** What the caller's raw content says about its Timeline section. */
-export function timelineSectionOf(content: string, slug: string): TimelineSection {
+/** The stored page's own text, when its Timeline is kept apart from it; undefined when no section in the text can be told from the Timeline. */
+function textBesideTimeline(prior: PageSnapshot | null | undefined): string | undefined {
+  if (!prior || prior.page.deleted_at || isSegmentedPage(prior.page) || !prior.page.timeline?.trim()) return undefined;
+  return prior.page.compiled_truth;
+}
+
+/** What the caller's raw content says about its Timeline section; `prior` is the page it replaces. */
+export function timelineSectionOf(content: string, slug: string, prior?: PageSnapshot | null): TimelineSection {
   const lines = content.slice(frontmatterBodyOffset(content)).split('\n');
-  if (findTimelineSplitIndex(lines) === -1 && !hasTimelineHeading(lines)) return 'omitted';
+  const sent = countSections(lines);
+  const kept = countSections((textBesideTimeline(prior) ?? '').split('\n'));
+  const marked = sent.markers > kept.markers && findLineOutsideFencedCode(lines, i => timelineSentinelKind(lines[i]!.trim()) === 'marker') !== -1;
+  const headed = (['timeline', 'history'] as const).some(kind =>
+    sent.dated[kind] > kept.dated[kind] || sent.empty[kind] > kept.empty[kind] + kept.dated[kind]);
+  if (!marked && !headed) return 'omitted';
   return bodyHasTimelineEntries(parseMarkdown(content, slug), slug) ? 'present' : 'emptied';
 }
 

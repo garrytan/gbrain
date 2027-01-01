@@ -1,0 +1,173 @@
+/**
+ * #13759, #13658: a rewrite that leaves the page's Timeline out while its text still holds something that looks like one:
+ * an ordinary `## History` section, a `## Timeline` example in a code block, a dated history the page keeps beside its
+ * Timeline. A remote caller is refused (`timeline_rows_would_be_removed`) and a local writer without a revision keeps the
+ * entries. An empty section, one with entries and `drop_timeline` still delete. Runs on PGLite and, with DATABASE_URL, Postgres.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { OperationContext } from '../src/core/operations.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { timelineSectionOf } from '../src/core/persistence/timeline-omission.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import type { PageSnapshot } from '../src/core/page-state/types.ts';
+
+const backends = testBackends();
+const engines: BrainEngine[] = [];
+const dataDir = mkdtempSync(join(tmpdir(), 'gbrain-timeline-headings-'));
+let closePostgres: (() => Promise<void>) | undefined;
+const logger = { info() {}, warn() {}, error() {} };
+
+beforeAll(async () => {
+  configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: {} });
+  if (backends.includes('pglite')) {
+    const engine = new PGLiteEngine();
+    await engine.connect({}); await engine.initSchema(); engines.push(engine);
+  }
+  if (backends.includes('postgres')) {
+    const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+    engines.push(pg.engine); closePostgres = pg.close;
+  }
+}, 120_000);
+afterAll(async () => {
+  for (const engine of engines) { await disposePersistenceConsumer(engine); if (engine.kind === 'pglite') await engine.disconnect(); }
+  await closePostgres?.(); resetGateway(); rmSync(dataDir, { recursive: true, force: true });
+});
+
+const slug = 'companies/widget-co';
+const head = '---\ntype: note\ntitle: Widget Co\n---\n';
+const ENTRIES = '- **2026-08-01** | notes — Launch review\n- **2026-08-03** | notes — Pilot signed';
+const ALL = ['2026-08-01 Launch review', '2026-08-03 Pilot signed'];
+const TIMELINE = `\n\n<!-- timeline -->\n\n${ENTRIES}\n`;
+const example = (outer: string, inner: string) =>
+  `How a page is written:\n\n${outer}text\nA note holds:\n\n${inner}markdown\n## Timeline\n\n- **2020-01-01** | example — An example\n${inner}\n${outer}\n\nThat is all.`;
+
+/** Page text that holds something like a Timeline and is none. */
+const TEXTS: Record<string, string> = {
+  'a prose History section': '## History\n\nStarted as a side project and became a product.\n\n## Products\n\nOne.',
+  'a prose section with a longer heading': '## History of the company\n\nStarted small.',
+  'a prose Timeline section': '## Timeline\n\nWe plan to launch next spring.',
+  'a History section with years': '## History\n\n- 2019: Founded\n- 2021: First customer',
+  'a History section with dated entries': '## History\n\n- **2019-03-01** | notes — Founded',
+  'an example in a nested code block': example('````', '```'),
+  'an example in a code block that closes early': example('```', '```'),
+  'an example in an indented code block': '- How a page is written:\n\n    ```markdown\n    ## Timeline\n\n    - **2020-01-01** | example — An example\n    ```',
+};
+
+interface Page { local: OperationContext; remote: OperationContext; rows(): Promise<string[]>; put(ctx: OperationContext, content: string, extra?: Record<string, unknown>): Promise<string> }
+
+/** One page holding `first`; `put` answers the refusal's code, or 'saved'. */
+async function onPage(first: string, run: (page: Page) => Promise<void>) {
+  for (const engine of engines) {
+    const dir = mkdtempSync(join(dataDir, 'case-')), root = join(dir, 'brain'); mkdirSync(root);
+    const sourceId = `headings-${randomUUID().slice(0, 8)}`;
+    const local = { engine, sourceId, remote: false, config: { engine: engine.kind, embedding_disabled: true }, dryRun: false, logger } as unknown as OperationContext;
+    const page: Page = {
+      local, remote: { ...local, remote: true } as OperationContext,
+      rows: async () => (await engine.executeRaw<{ d: string }>(`SELECT t.date::text || ' ' || t.summary AS d FROM timeline_entries t JOIN pages p ON p.id=t.page_id
+        WHERE p.source_id=$1 AND p.slug=$2 AND t.date >= '2026-01-01' ORDER BY t.date, t.summary`, [sourceId, slug])).map(r => r.d),
+      put: async (ctx, content, extra = {}) => {
+        const revision = ctx.remote ? { expected_revision: (await engine.readPageSnapshot(slug, { sourceId }))!.revision } : { force: true };
+        try { await submitPageMutation(ctx, { operation: 'put_page', params: { slug, content, request_id: randomUUID(), ...revision, ...extra } }); return 'saved'; }
+        catch (error) { if (error instanceof OperationError) return error.code; throw error; }
+      },
+    };
+    try {
+      await withEnv({ GBRAIN_HOME: join(dir, 'home') }, async () => {
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceId, root]);
+        await claimWorktree(engine, sourceId, root);
+        expect(await page.put(local, first)).toBe('saved');
+        expect(await page.rows()).toEqual(ALL);
+        await run(page);
+      });
+    } finally { await disposePersistenceConsumer(engine); }
+  }
+}
+
+describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
+  for (const [label, text] of Object.entries(TEXTS)) {
+    test(`${label} in the page is no Timeline: remote is refused, local keeps the entries`, () =>
+      onPage(`${head}Widgets.\n\n${text}${TIMELINE}`, async page => {
+        expect(await page.put(page.remote, `${head}Better widgets.\n\n${text}\n`)).toBe('timeline_rows_would_be_removed');
+        expect(await page.rows()).toEqual(ALL);
+        expect(await page.put(page.local, `${head}Better widgets.\n\n${text}\n`)).toBe('saved');
+        expect(await page.rows()).toEqual(ALL);
+      }), 60_000);
+  }
+
+  for (const label of ['a prose History section', 'a prose Timeline section', 'an example in a nested code block']) {
+    test(`${label} that comes with the rewrite is no Timeline either`, () =>
+      onPage(`${head}Widgets.${TIMELINE}`, async page => {
+        expect(await page.put(page.remote, `${head}Better widgets.\n\n${TEXTS[label]}\n`)).toBe('timeline_rows_would_be_removed');
+        expect(await page.rows()).toEqual(ALL);
+      }), 60_000);
+  }
+
+  const history = TEXTS['a prose History section'];
+  for (const [label, rest, left] of [
+    ['an empty Timeline section', '\n\n## Timeline\n', []],
+    ['an empty History section', '\n\n## History\n', []],
+    ['a Timeline section with one entry fewer', `\n\n## Timeline\n\n${ENTRIES.split('\n')[0]}\n`, [ALL[0]]],
+    ['the same Timeline', TIMELINE, ALL],
+  ] as const) {
+    test(`${label} is what the caller says it is`, () => onPage(`${head}Widgets.\n\n${history}${TIMELINE}`, async page => {
+      expect(await page.put(page.remote, `${head}Better widgets.\n\n${label.includes('History') ? '' : history}${rest}`)).toBe('saved');
+      expect(await page.rows()).toEqual([...left]);
+    }), 60_000);
+  }
+
+  test('drop_timeline deletes them', () => onPage(`${head}Widgets.\n\n${history}${TIMELINE}`, async page => {
+    expect(await page.put(page.remote, `${head}Better widgets.\n\n${history}\n`, { drop_timeline: true })).toBe('saved');
+    expect(await page.rows()).toEqual([]);
+  }), 60_000);
+
+  test('capture, put_pages and a staged upload are refused the same way', () => onPage(`${head}Widgets.\n\n${history}${TIMELINE}`, async page => {
+    const { engine, sourceId } = page.remote;
+    const content = `${head}Better widgets.\n\n${history}\n`, sha = createHash('sha256').update(content).digest('hex');
+    const expected_revision = (await engine.readPageSnapshot(slug, { sourceId }))!.revision;
+    const call = async (op: string, params: Record<string, unknown>) => (await dispatchToolCall(engine, op, params, { remote: true, sourceId })).content.map(c => c.text).join('');
+    const refused = { capture: await call('capture', { slug, content, expected_revision, request_id: randomUUID() }),
+      put_pages: await call('put_pages', { pages: [{ slug, content, expected_revision }], request_id: randomUUID() }), commit_page_upload: '' };
+    const begun = await call('begin_page_upload', { slug, mode: 'replace', total_bytes: Buffer.byteLength(content), sha256: sha, expected_revision, request_id: randomUUID() });
+    const upload_id = (JSON.parse(begun) as { upload_id: string }).upload_id;
+    await call('upload_page_part', { upload_id, part: 0, text: content, part_sha256: sha });
+    refused.commit_page_upload = await call('commit_page_upload', { upload_id, wait_ms: 25_000 });
+    for (const [op, text] of Object.entries(refused)) expect({ op, refused: text.includes('timeline_rows_would_be_removed'), text }).toMatchObject({ op, refused: true });
+    expect(await page.rows()).toEqual(ALL);
+  }), 60_000);
+});
+
+describe('which section of a rewrite is the Timeline', () => {
+  const stored = (compiled_truth: string, timeline = ENTRIES, more = {}) => ({ page: { compiled_truth, timeline, ...more } }) as unknown as PageSnapshot;
+  const dated = `## History\n\n${ENTRIES}`;
+  for (const [label, content, prior, section] of [
+    ['a dated history with no page behind it', `Text.\n\n${dated}`, null, 'present'],
+    ['a dated history the page keeps beside its Timeline', `Text.\n\n${dated}`, stored(dated), 'omitted'],
+    ['that history changed', `Text.\n\n${dated.replace('Pilot', 'Trial')}`, stored(dated), 'omitted'],
+    ['that history and a Timeline', `Text.\n\n${dated}\n\n## Timeline\n\n${ENTRIES}`, stored(dated), 'present'],
+    ['a dated section that is the only Timeline the page has', `Text.\n\n${dated}`, stored(dated, ''), 'present'],
+    ['a dated history in place of a deleted page', `Text.\n\n${dated}`, stored(dated, ENTRIES, { deleted_at: new Date() }), 'present'],
+    ['an empty heading the page keeps above its Timeline', 'Text.\n\n## Timeline\n', stored('Text.\n\n## Timeline\n'), 'omitted'],
+    ['that heading with entries under it', `Text.\n\n## Timeline\n\n${ENTRIES}`, stored('Text.\n\n## Timeline\n'), 'present'],
+    ['entries between prose', `Text.\n\n## Timeline\n\nWhat happened:\n\n${ENTRIES}`, null, 'present'],
+    ['entries under smaller headings', `Text.\n\n## Timeline\n\n### August\n\n${ENTRIES}`, null, 'present'],
+    ['only a comment in the section', 'Text.\n\n## Timeline\n\n<!-- none yet -->\n', null, 'emptied'],
+    ['a rule before an empty heading', 'Text.\n\n---\n\n## Timeline\n', null, 'emptied'],
+    ['Windows line ends', 'Text.\r\n\r\n## Timeline\r\n', null, 'emptied'],
+    ['a marker in a code example', 'Text.\n\n```\n<!-- timeline -->\n```\n', null, 'omitted'],
+  ] as const) {
+    test(`${label}: ${section}`, () => expect(timelineSectionOf(`${head}${content}`, slug, prior)).toBe(section));
+  }
+});
