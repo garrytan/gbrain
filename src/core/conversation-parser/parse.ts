@@ -28,7 +28,7 @@ import {
   BUILTIN_PATTERNS,
   cleanSpeaker,
 } from './builtins.ts';
-import { blockNormalizer, normalizeBlockConversation } from './normalize-block.ts';
+import { blockNormalizer, marginChat, normalizeBlockConversation } from './normalize-block.ts';
 import { SCAN_LINE_BUFFER_BYTES } from '../page-body/limits.ts';
 import type {
   DateContext,
@@ -763,9 +763,9 @@ export function pickHeadPattern(head: string): string | null {
 
 /**
  * parseConversation's pattern choice over a body fed in pieces (a segmented page's occurrences, in order), holding
- * counters instead of the body: the same block-format collapse (when any block header appears), head pass over the first
- * SCORING_HEAD_LINES non-blank lines, full-body re-score, acceptance floor and structure gate, over the built-in
- * patterns. `finish()` returns the pattern id parseConversation(body).matched_pattern_id would, or null. A line over
+ * counters instead of the body: the same block-format collapse (a block header in a body that is not a chat already), head
+ * pass over the first SCORING_HEAD_LINES non-blank lines, full-body re-score, acceptance floor and structure gate, over
+ * the built-in patterns. `finish()` returns the pattern id parseConversation(body).matched_pattern_id would, or null. A line over
  * SCAN_LINE_BUFFER_BYTES characters is scored by its first that many characters (every pattern anchors at the line's
  * start) and the rest is never held (a block message's body is held up to that many characters), so the detector retains
  * at most that much text between pieces.
@@ -774,10 +774,12 @@ export function createPatternDetector(): { push(text: string): void; finish(): s
   const raw = scoringTrack();
   const block = scoringTrack();
   const normalizer = blockNormalizer(line => block.line(line), { maxBodyChars: SCAN_LINE_BUFFER_BYTES });
+  const chat = marginChat();
   let partial = '';
   let oversized: string | null = null;
   const line = (text: string) => {
     const scored = text.length > SCAN_LINE_BUFFER_BYTES ? text.slice(0, SCAN_LINE_BUFFER_BYTES) : text;
+    chat.line(scored);
     normalizer.line(scored);
     raw.line(scored.endsWith('\r') ? scored.slice(0, -1) : scored);
   };
@@ -801,7 +803,7 @@ export function createPatternDetector(): { push(text: string): void; finish(): s
       partial = '';
       oversized = null;
       normalizer.end();
-      return (normalizer.headers > 0 ? block : raw).finish();
+      return (normalizer.headers > 0 && !chat.found ? block : raw).finish();
     },
   };
 }
@@ -894,12 +896,6 @@ export function parseConversation(
     return { messages: [], phase: 'no_match' };
   }
 
-  // Pre-pass: collapse block-format chat exports (header + indented body, e.g.
-  // the Slack collector's `- **Name** (Mon 11:18)\n  body…`) into the canonical
-  // single-line shape the built-in patterns recognize. Strict no-op when no
-  // block header is present, so already-canonical content is untouched.
-  body = normalizeBlockConversation(body);
-
   const dateCtx = deriveDateContext(opts);
 
   // Assemble candidate pool: built-ins (minus disabled) + user patterns.
@@ -911,6 +907,12 @@ export function parseConversation(
   if (candidates.length === 0) {
     return { messages: [], phase: 'no_match' };
   }
+
+  // Pre-pass: collapse block-format chat exports (header + indented body, e.g.
+  // the Slack collector's `- **Name** (Mon 11:18)\n  body…`) into the canonical
+  // single-line shape the built-in patterns recognize. Strict no-op when no
+  // block header is present or the body already is a chat, so canonical content is untouched.
+  body = normalizeBlockConversation(body, candidates);
 
   let scored = headScores(body, candidates);
 

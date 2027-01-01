@@ -11,6 +11,7 @@ import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { clearOwedFactsSql, listOwedFactsSql, recordOwedFactsSql, type OwedRetirement } from '../engine-sql/facts-owed.ts';
 import type { FactsBackstopResult } from './backstop.ts';
+import { EXCLUDE_PATTERNS_UNREADABLE } from '../cycle/exclude-patterns.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 
@@ -57,8 +58,9 @@ export async function openOwedFacts(engine: BrainEngine, run: FactsOwingRun): Pr
   };
 }
 
-/** Whether a page's offer was taken or decided. A full or closing queue and a switch turned off meanwhile leave the page owed. */
-export const offerTaken = ({ skipped }: FactsBackstopResult): boolean => skipped !== 'queue_overflow' && skipped !== 'extraction_disabled';
+/** Whether a page's offer was taken or decided. A full or closing queue, a switch turned off meanwhile and an exclusion list nobody can read leave the page owed. */
+export const offerTaken = ({ skipped }: FactsBackstopResult): boolean =>
+  skipped !== 'queue_overflow' && skipped !== 'extraction_disabled' && skipped !== `eligibility_failed:${EXCLUDE_PATTERNS_UNREADABLE}`;
 
 /** Offers what earlier runs of this source left owed, next to the pages `offered` by the run that ends here. */
 export async function settleOwedFacts(engine: BrainEngine, run: FactsOwingRun & { offered: readonly string[]; session: (slug: string) => { sessionId: string; sourceSlug?: string } }): Promise<void> {
