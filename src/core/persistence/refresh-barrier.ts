@@ -23,21 +23,21 @@ import { type AuthorityEngine } from './authority.ts';
 const GIT_ENV = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never', LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' };
 const DIFF_TIMEOUT_MS = 30_000;
 const CACHED_REFRESHES = 32;
-/** The paths each refresh changed, per checkout root: one diff serves the whole drain behind it. */
+/** The paths between two commits, per checkout root: one diff serves the whole drain behind a refresh. */
 const changed = new Map<string, Promise<RefreshPaths | null>>();
 /** GST-1623: with `core.ignorecase` true the checkout names one file in any case, so paths are compared case-folded. */
 interface RefreshPaths { paths: ReadonlySet<string>; fold: boolean }
 
 /** Paths (repository-relative, forward slashes) refresh `refreshId` changed; empty for an aborted refresh; null when unreadable. */
 async function refreshChangedPaths(engine: SqlEngine, refreshId: string, root: string): Promise<RefreshPaths | null> {
-  const key = `${refreshId}\0${root}`;
+  const [refresh] = await engine.executeRaw<{ state: string; old_head: string; target_head: string; released: boolean }>(
+    'SELECT state,old_head,target_head,released_at IS NOT NULL AS released FROM persistence_worktree_refreshes WHERE id=$1::uuid', [refreshId]);
+  if (!refresh?.released) return null;
+  if (refresh.state === 'aborted' || refresh.old_head === refresh.target_head) return { paths: new Set<string>(), fold: false };
+  const key = `${refresh.old_head}\0${refresh.target_head}\0${root}`;
   const held = changed.get(key);
   if (held) return held;
   const read = (async () => {
-    const [refresh] = await engine.executeRaw<{ state: string; old_head: string; target_head: string; released: boolean }>(
-      'SELECT state,old_head,target_head,released_at IS NOT NULL AS released FROM persistence_worktree_refreshes WHERE id=$1::uuid', [refreshId]);
-    if (!refresh?.released) return null;
-    if (refresh.state === 'aborted' || refresh.old_head === refresh.target_head) return { paths: new Set<string>(), fold: false };
     const [diff, config] = await Promise.all([execFileBounded('git', ['-C', root, '-c', 'core.quotepath=false', 'diff', '--name-only', '-z', '--no-renames', '--relative',
       refresh.old_head, refresh.target_head], { timeout: DIFF_TIMEOUT_MS, maxBuffer: 64 * 1024 ** 2, env: gitChildEnv(GIT_ENV) }),
     execFileBounded('git', ['-C', root, 'config', '--bool', 'core.ignorecase'], { timeout: DIFF_TIMEOUT_MS, env: gitChildEnv(GIT_ENV) })]);
@@ -77,9 +77,10 @@ async function laterWriteRefusal(engine: SqlEngine, row: WriteRequest): Promise<
 /**
  * Null when a claimed deferred write may publish `files` (its own page file and its companions'); otherwise the terminal
  * refusal to record. A row that was never deferred is not checked. GST-1623: a write held for an import is checked too, for a
- * later write to its page that committed first.
+ * later write to its page that committed first. `importing`: the database does not have the refresh's change yet, so reading the
+ * page again only helps once it has.
  */
-export async function deferredReplayRefusal(engine: AuthorityEngine, row: WriteRequest, files: ReadonlyArray<{ path: string; root: string }>): Promise<DeferredRefusal | null> {
+export async function deferredReplayRefusal(engine: AuthorityEngine, row: WriteRequest, files: ReadonlyArray<{ path: string; root: string }>, importing = false): Promise<DeferredRefusal | null> {
   const refreshId = row.deferred_refresh_id;
   if (!refreshId && row.deferred_import_from == null) return null;
   const later = await laterWriteRefusal(engine, row);
@@ -97,9 +98,11 @@ export async function deferredReplayRefusal(engine: AuthorityEngine, row: WriteR
     if (changes === null || changes.paths.has(changes.fold ? target.toLowerCase() : target)) touched.push(target);
   }
   if (!touched.length) return null;
+  const again = importing ? `The refresh is still importing it, and until then reading the page returns the old content: wait until gbrain sync status --source ${row.source_id} reports synced, then read the page again and submit the change with a new request_id.`
+    : 'Read the page again and submit the change with a new request_id.';
   return { state: 'conflict', failure: { code: 'revision_conflict', message: unreadable
-    ? `Request ${row.request_id} waited behind refresh ${refreshId}, and what that refresh changed could not be read, so nothing was applied. Read the page again and submit the change with a new request_id.`
-    : `Refresh ${refreshId} changed ${touched.join(', ')} after request ${row.request_id} was accepted, so nothing was applied and no newer content was overwritten. Read the page again and submit the change with a new request_id.` } };
+    ? `Request ${row.request_id} waited behind refresh ${refreshId}, and what that refresh changed could not be read, so nothing was applied. ${again}`
+    : `Refresh ${refreshId} changed ${touched.join(', ')} after request ${row.request_id} was accepted, so nothing was applied and no newer content was overwritten. ${again}` } };
 }
 
 export const REFRESH_BARRIER_MAX_WAIT_KEY = 'persistence.refresh_barrier_max_wait_ms';

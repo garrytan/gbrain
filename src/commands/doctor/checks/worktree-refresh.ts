@@ -79,7 +79,7 @@ function classifyRefresh(row: ActiveWorktreeRefresh, slowThresholdMs: number): C
     const slow = row.age_ms >= slowThresholdMs;
     const fix = writerStatusAction(
       source,
-      `Refresh ${row.refresh_id} (${row.state}) is actively held by a live process (${describeHolder(row.holder)}); wait for it to finish and retry writes after it clears. Do not run refresh recovery while the holder is live.`,
+      `Refresh ${row.refresh_id} (${row.state}) is actively held by a live process (${describeHolder(row.holder)}); ${row.holds_writes ? 'wait for it to finish and retry writes after it clears' : 'it imports what it brought in, and saves go through meanwhile'}. Do not run refresh recovery while the holder is live.`,
       'agent',
     );
     return {
@@ -148,6 +148,7 @@ export async function checkWorktreeRefreshStuck(engine: BrainEngine): Promise<Ch
       id: item.row.refresh_id,
       refresh_id: item.row.refresh_id,
       state: item.row.state,
+      holds_writes: item.row.holds_writes,
       source_ids: item.row.source_ids,
       classification: item.classification,
       liveness: item.row.liveness,
@@ -180,7 +181,7 @@ export async function checkWorktreeRefreshStuck(engine: BrainEngine): Promise<Ch
       readiness_state: 'ok',
       details: { refreshes, slow_threshold_ms: slowThresholdMs },
       fix: primary.fix,
-      message: `${sorted.length} worktree refresh(es) currently active; writes wait or are refused until completion: ${sorted.map(summarizeItem).join(' | ')}.`,
+      message: `${sorted.length} worktree refresh(es) currently active; ${sorted.some(item => item.row.holds_writes) ? 'writes wait or are refused until the merge is done' : 'writes go through while it imports'}: ${sorted.map(summarizeItem).join(' | ')}.`,
     };
   } catch (error) {
     rethrowCapabilityRefusal(error);
