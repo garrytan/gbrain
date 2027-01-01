@@ -359,7 +359,13 @@ fn all_below_the_mark_stays_and_dates_of_a_page_s_own_history_are_no_timeline() 
     let told = b.ok(&local(), "put_page", save("team", SHED, "again"));
     let text = b.text("team", "people/alice").unwrap();
     assert!(text.contains("Signed") && !text.contains("First meeting"), "{text}");
-    assert_eq!(codes(&told), ["timeline_rows_removed"]);
+    assert_eq!(codes(&told), ["timeline_kept", "timeline_rows_removed"]);
+    // Nothing has to stand above it.
+    let b = Test::new("kept-from-the-first-line");
+    b.write("team", "people/alice", history.trim_start());
+    let told = b.ok(&local(), "put_page", save("team", SHED, "again"));
+    let text = b.text("team", "people/alice").unwrap();
+    assert!(codes(&told) == ["timeline_kept"] && text.contains("Founded"), "{text}");
 }
 
 #[test]
@@ -377,6 +383,12 @@ fn a_timeline_never_ends_up_among_the_fields_nor_open_to_everybody() {
         assert_eq!(b.code(&olga, "put_page", save("team", &text, n)), code, "{n}");
         assert_eq!(b.text("team", "people/alice"), was, "{n}");
     }
+    // Also when another dated line of the page is gone with the old text.
+    let dated = format!("{HARBOR}\n## History\n\n- **2020-05-05** | desk — Founded\n{timeline}").replacen("---\n", "---\nvisibility: private\n", 1);
+    b.write("team", "people/bob", &dated);
+    let both = with(&save("team", &open, "both"), json!({ "slug": "people/bob" }));
+    assert_eq!(b.code(&olga, "put_page", both), "visibility_not_applied");
+    assert_eq!(b.text("team", "people/bob"), Some(dated));
     // `## History` without an entry is about something else.
     let told = b.ok(&olga, "put_page", save("team", &format!("{SHED}\n## History\n\nFounded long ago.\n"), "history"));
     assert_eq!(codes(&told), ["timeline_kept", "visibility_kept"]);

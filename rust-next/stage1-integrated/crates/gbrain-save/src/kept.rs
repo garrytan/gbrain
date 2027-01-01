@@ -61,8 +61,8 @@ fn dated_parts(file: &str) -> Vec<Range<usize>> {
         return vec![all];
     }
     let named = |name: &'static str| all.iter().filter(move |l| is_named(l.1, name)).map(|l| l.0);
-    let first = named("timeline").next().unwrap_or(0);
-    let mut starts: Vec<usize> = named("timeline").chain(named("history").filter(|at| *at > first)).collect();
+    let first = named("timeline").next();
+    let mut starts: Vec<usize> = named("timeline").chain(named("history").filter(|at| first.is_none_or(|first| *at > first))).collect();
     starts.sort_unstable();
     starts.into_iter().filter_map(part).collect()
 }
@@ -77,11 +77,11 @@ fn left_out(old: &str, new: &str) -> Vec<TimelineEntry> {
 
 /// A whole new text without a timeline gets the old one, and whoever leaves entries out is told. The mark or `## Timeline` says itself what stays, and so
 /// does `## History` with entries about the page's own section of that name: otherwise it can be about anything.
-pub fn with_timeline_of(old: &str, new: &str) -> Result<(String, Option<Value>)> {
+pub fn with_timeline_of(old: &str, new: &str) -> Result<(String, Vec<Value>)> {
     let (old, sent) = (as_the_store(old), as_the_store(new));
     let gone = left_out(&old, &sent);
     if gone.is_empty() {
-        return Ok((new.into(), None));
+        return Ok((new.into(), Vec::new()));
     }
     let seen = without_code(&sent[body(&sent)..], true);
     let says_itself = timeline(&sent) < sent.len() || lines(&seen).any(|l| is_named(l.1, "timeline"));
@@ -106,13 +106,12 @@ pub fn with_timeline_of(old: &str, new: &str) -> Result<(String, Option<Value>)>
             );
         }
         let lost = left_out(&old, &as_the_store(&file));
-        if !lost.is_empty() {
-            return Ok((file, Some(removed(&lost))));
-        }
         let said = "The new text has no timeline, so the page keeps the one it had. To take entries away, save the page with the heading ## Timeline and those that stay.";
-        return Ok((file, Some(notice("timeline_kept", said))));
+        let mut told = vec![notice("timeline_kept", said)];
+        told.extend((!lost.is_empty()).then(|| removed(&lost)));
+        return Ok((file, told));
     }
-    Ok((new.into(), Some(removed(&gone))))
+    Ok((new.into(), vec![removed(&gone)]))
 }
 fn removed(gone: &[TimelineEntry]) -> Value {
     let days: Vec<&str> = gone.iter().take(5).map(|e| &*e.date).collect();

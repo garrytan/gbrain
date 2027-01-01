@@ -20,6 +20,7 @@ import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { purgeDeletedPagesCoordinated } from '../../src/core/persistence/purge-deleted.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { withEnv } from './with-env.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 const url = process.env.GBRAIN_TEST_COPY_DATABASE_URL;
@@ -426,7 +427,7 @@ done | '${PROGRAM}' "$@"
       git(home, 'clean', '-fdq', 'notes/new.md');
     }
     const kept = () => inOld(home, e => e.executeRaw<Row>('SELECT slug, data->>\'compiled_truth\' AS text FROM kept_pages k JOIN kept_page_rows r ON r.kept_id = k.id AND r.tbl = \'pages\''));
-    if (before.includes('copy')) await inOld(home, e => purgeDeletedPagesCoordinated(e, 0, { allowBulkPurge: true }));
+    if (before.includes('copy')) await withEnv({ GBRAIN_HOME: home }, () => inOld(home, e => purgeDeletedPagesCoordinated(e, 0, { allowBulkPurge: true })));
     const copies = await kept();
     expect(copies.length).toBe(before.includes('copy') ? 1 : 0);
     const { code: went, err: why } = await gbrain(home, ['engine', 'move', '--to', join(home, 'rust'), '--leave-out', 'proposals,kept-pages']);
