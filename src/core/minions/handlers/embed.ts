@@ -8,6 +8,7 @@ import { EmbedAllRefused, embedAllContinueArgs, embedAllLeftMessage } from '../.
 import { embedAllJobAskedAt } from '../../engine-sql/embed-all-run.ts';
 import { rethrowIfAborted } from '../../abort-check.ts';
 import { assertEmbedNotStalled } from '../../embed-stall.ts';
+import { embedJobTimeLimit, embedJobTimeLimitError } from '../../embed-cost-cap.ts';
 import type { PaceKeyOverrides } from '../../pace-mode.ts';
 
 export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
@@ -21,6 +22,7 @@ export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
     // readable via `gbrain jobs get <id>`). Stderr from the worker daemon
     // only emits coarse job-start / job-done lines; per-page detail lives
     // in the DB. Per Codex review #20.
+    const limit = embedJobTimeLimit(everyPage ? null : job.deadlineAtMs, job.signal);
     const embedResult = await runEmbedCore(engine, {
       slug: typeof job.data.slug === 'string' ? job.data.slug : undefined,
       slugs: Array.isArray(job.data.slugs) ? (job.data.slugs as string[]) : undefined,
@@ -61,17 +63,19 @@ export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
             paceFromBackground: true,
           }
         : {}),
-      signal: job.signal,
+      waiting: 'leave',
+      signal: limit.signal,
       onProgress: (done, total, embedded) => {
         // Fire-and-forget: progress updates are best-effort and must not
         // block the worker loop.
         job.updateProgress({ done, total, embedded, phase: 'embed.pages' }).catch(() => {});
       },
-    }).catch((e: unknown) => { throw e instanceof EmbedAllRefused ? new UnrecoverableError(e.message) : e; });
+    }).catch((e: unknown) => { throw e instanceof EmbedAllRefused ? new UnrecoverableError(e.message) : e; }).finally(limit.dispose);
     rethrowIfAborted(job.signal, 'embed aborted');
     // #4599 (X6): a stall-watchdog abort is an error RESULT from core; the
     // handler layer converts it to a FAILED JOB (throw) — never process.exit.
     assertEmbedNotStalled(embedResult);
+    if (limit.signal.aborted) throw embedJobTimeLimitError('embed', embedResult.embedded);
     // #13396: a job that met another run was not paid for, so the queue may try it again. One that left pages behind fails for
     // good: whatever refused those pages would be paid again by every automatic retry. The next --all goes on with them.
     if (everyPage && embedResult.lock_skipped) throw new Error(embedResult.failure_samples[0]);

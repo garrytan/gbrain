@@ -8,6 +8,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { holdPageEmbedding, planPageEmbedding } from '../src/core/page-embedding-budget.ts';
+import { PAGE_HOLD_MARKER_SQL, readPageEmbeddingBudget } from '../src/core/engine-sql/page-embedding-budget.ts';
 import { RESERVATION_WINDOW_SQL, RESERVED_AT_SQL } from '../src/core/page-spend.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -64,6 +65,12 @@ describe('statements per embedded page in planPageEmbedding', () => {
     expect(await planPageEmbedding(engine, p, stale, { approvedCapUsd: 1 })).toEqual({ kind: 'unmetered' });
     expect(await planPageEmbedding(engine, p, stale)).toEqual({ kind: 'unmetered' });
   });
+});
+
+test('the budget read takes the hold marker the queue of waiting pages reads', async () => {
+  let sql = '';
+  await readPageEmbeddingBudget({ executeRaw: async (text: string) => { sql = text; return []; } } as never, 1);
+  expect(sql).toStartWith(`SELECT ${PAGE_HOLD_MARKER_SQL} AS marker,`);
 });
 
 describe('the ledger grant statement writes out page-spend.ts\'s reservation text', () => {

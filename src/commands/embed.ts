@@ -38,8 +38,9 @@ import { contentDriftSweepLine, runContentDriftSweep, type ContentDriftSweepStat
 import { loadConfig, type GBrainConfig } from '../core/config.ts';
 import { slog, serr } from '../core/console-prefix.ts';
 import { embedBudgetStopVerdict, embedCatchUpCommand, embedTimeBudgetMs, noteEmbedBudgetStop } from '../core/embed-budget-stop.ts';
-import { embedCostCap, embedCostStopVerdict, embedSpendShown, noteEmbedCostStop, showEmbedSpend } from '../core/embed-cost-cap.ts';
+import { RUN_TIME_ABORT_REASON, embedCostCap, embedCostStopVerdict, embedSpendShown, noteEmbedCostStop, showEmbedSpend } from '../core/embed-cost-cap.ts';
 import type { Authorization } from '../core/consent.ts';
+import { releaseForStaleRun } from '../core/embedding-release.ts';
 import { loadPricingOverrides } from '../core/budget/budget-tracker.ts';
 import { filterOutEmbedSkipped, isEmbedSkipped } from '../core/embed-skip.ts';
 import { runSlidingPool } from '../core/worker-pool.ts';
@@ -276,6 +277,8 @@ export interface EmbedOpts {
   startOnlyIf?: () => Promise<boolean>;
   /** `stale`: when the run's time budget began, if an earlier part of the run already used some of it. */
   startedAt?: number;
+  /** `stale`: what waits (embedding-release.ts) is opened and embedded in this run, unless the user agreed to a price for what is queued now: then it opens for the next run (`next_run`, once its last text part is done), or not at all (`leave`: a migration that must finish, and a queued job, whose retry would be that next run). */
+  waiting?: 'next_run' | 'leave';
   /** `stale`: the caller rebuilds the incomplete image pages next, so they count neither as blocked nor as failed here. */
   imagesFollow?: boolean;
   /**
@@ -739,7 +742,7 @@ export async function runEmbedCore(engine: BrainEngine, opts: EmbedOpts): Promis
           paceMaxConcurrency,
           quiet: opts.quiet,
           includeNullSignature: opts.includeNullSignature,
-          assertOwned: opts.assertOwned, startOnlyIf: opts.startOnlyIf, startedAt: opts.startedAt, imagesFollow: opts.imagesFollow,
+          assertOwned: opts.assertOwned, startOnlyIf: opts.startOnlyIf, startedAt: opts.startedAt, imagesFollow: opts.imagesFollow, waiting: opts.waiting,
           allAsk: opts.allAsk,
         }, drainSignal));
         if (opts.stale && !isAborted(drainSignal) && result.reason !== 'wrong_width' && result.reason !== 'ask_first') await embedTakesForStaleDrain(engine, {
@@ -1011,7 +1014,7 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
     opts = { slugs: slugsAfter(args, slugsIdx), dryRun, sourceId, batchSize, priority, catchUp, ...(approvedPageCapUsd !== undefined && { approvedPageCapUsd }) };
   } else if (all || stale) {
     // E-2: CLI-only single-flight for stale runs (the minion path locks itself).
-    opts = { all, stale, dryRun, sourceId, batchSize, priority, catchUp, ...(pace && { pace }), ...(stale && { singleFlight: true }), ...(all && { allAsk: { askedAt: consent?.plan?.asked_at, startOver, continueRun, onRun: startedAt => { allRun = startedAt; } } }), ...(includeNullSignature && { includeNullSignature: true }), startOnlyIf: consent?.startOnlyIf };
+    opts = { all, stale, dryRun, sourceId, batchSize, priority, catchUp, ...(pace && { pace }), ...(stale && { singleFlight: true }), ...(all && { allAsk: { askedAt: consent?.plan?.asked_at, startOver, continueRun, onRun: startedAt => { allRun = startedAt; } } }), ...(includeNullSignature && { includeNullSignature: true }), startOnlyIf: consent?.startOnlyIf, ...(authorization && authorization.via !== 'tokenmax' && { waiting: 'next_run' as const }) };
   } else {
     opts = { slug: pageTarget(), dryRun, sourceId, batchSize, priority, catchUp };
   }
@@ -1333,7 +1336,7 @@ async function embedAll(
     /** #3391: lift the NULL-signature grandfather clause (see EmbedOpts). */
     includeNullSignature?: boolean;
     assertOwned?: (tx?: BrainEngine) => Promise<void>;
-    startOnlyIf?: EmbedOpts['startOnlyIf']; startedAt?: number; imagesFollow?: boolean;
+    startOnlyIf?: EmbedOpts['startOnlyIf']; startedAt?: number; imagesFollow?: boolean; waiting?: EmbedOpts['waiting'];
     allAsk?: EmbedAllAsk;
   },
   signal?: AbortSignal,
@@ -1361,7 +1364,19 @@ async function embedAll(
     // D7: thread sourceId so `gbrain embed --stale --source X` actually scopes.
     // v0.41.18.0 (A13): thread batchSize/priority/catchUp into the stale path.
     // #1737: thread the external abort signal so the cycle embed phase bails.
-    return await embedAllStale(engine, sourceId, dryRun, result, onProgress, staleOpts, signature, signal);
+    const startedAt = staleOpts?.startedAt ?? Date.now(), budgetMs = embedTimeBudgetMs(staleOpts?.catchUp), archived = { reported: 0 };
+    let before = { done: 0, total: 0 };
+    for (;;) {
+      const base = before, failures = result.failures - archived.reported;
+      await embedAllStale(engine, sourceId, dryRun, result, onProgress && ((done, total, embedded) => {
+        before = { done: base.done + done, total: base.total + total };
+        onProgress(before.done, before.total, embedded);
+      }), { ...staleOpts, startedAt, archived }, signature, signal);
+      if (dryRun || isAborted(signal) || result.reason || staleOpts?.waiting === 'leave' || (staleOpts?.waiting && staleOpts.imagesFollow)) return;
+      const release = await releaseForStaleRun(engine, { sourceId, assertOwned: staleOpts?.assertOwned });
+      const failed = result.failures - archived.reported > failures;
+      if (!release.pages || staleOpts?.waiting || failed || isAborted(signal) || (budgetMs !== null && Date.now() >= startedAt + budgetMs)) return;
+    }
   }
 
   // --all path: pacer (no-op when off). E-1: lower the worker count to the
@@ -1732,6 +1747,8 @@ async function embedAllStale(
     includeNullSignature?: boolean;
     assertOwned?: (tx?: BrainEngine) => Promise<void>;
     startOnlyIf?: EmbedOpts['startOnlyIf']; startedAt?: number; imagesFollow?: boolean;
+    /** Archived work already counted as failed by an earlier pass of the same run. */
+    archived?: { reported: number };
   },
   signature?: string,
   externalSignal?: AbortSignal,
@@ -1750,13 +1767,13 @@ async function embedAllStale(
   if (isAborted(externalSignal)) return;
   const includeNullSig = !!staleOpts?.includeNullSignature;
   const noteBudgetStop = () => noteEmbedBudgetStop(engine, result, { sourceId, signature, includeNullSignature: includeNullSig, skip: dryRun || BUDGET_MS === null || isAborted(externalSignal) });
-  let reportedArchived = 0;
+  const archived = staleOpts?.archived ?? { reported: 0 };
   const reportArchived = async () => {
     if (dryRun) return;
     const blocked = await countArchivedEmbeddingWork(engine, { sourceId, signature, includeNullSignature: includeNullSig });
-    if (blocked <= reportedArchived) return;
-    result.failures += blocked - reportedArchived;
-    reportedArchived = blocked;
+    if (blocked <= archived.reported) return;
+    result.failures += blocked - archived.reported;
+    archived.reported = blocked;
     result.failure_samples.push(`${blocked} archived page(s) have blocked embedding work; active pages can progress, but this run is incomplete. Use gbrain sources restore <id> deliberately before retrying archived work.`);
   };
   await reportArchived();
@@ -1974,7 +1991,7 @@ async function embedAllStale(
   // instead of each getting a fresh 30 minutes.
   const budgetStart = overallStartedAt;
   let budgetTimer = BUDGET_MS != null
-    ? setTimeout(() => budgetController.abort(), Math.max(0, budgetStart + BUDGET_MS - Date.now()))
+    ? setTimeout(() => budgetController.abort(RUN_TIME_ABORT_REASON), Math.max(0, budgetStart + BUDGET_MS - Date.now()))
     : undefined;
   // E-4 (paced-backfill): the budget measures WORK, not waiting. After each
   // batch, re-arm the timer to fire at start + BUDGET + total-paced-sleep, so a
@@ -1986,7 +2003,7 @@ async function embedAllStale(
     const slept = pacer.snapshot().totalSleptMs;
     if (budgetTimer) clearTimeout(budgetTimer);
     const fireInMs = budgetStart + BUDGET_MS + slept - Date.now();
-    budgetTimer = setTimeout(() => budgetController.abort(), Math.max(0, fireInMs));
+    budgetTimer = setTimeout(() => budgetController.abort(RUN_TIME_ABORT_REASON), Math.max(0, fireInMs));
   };
   const budgetSignal = budgetController.signal;
   // #1737: the effective signal fires when EITHER the internal wall-clock

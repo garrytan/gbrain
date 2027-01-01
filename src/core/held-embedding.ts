@@ -28,6 +28,7 @@
  * amount it prints; `--slugs ... --yes` never releases a hold.
  */
 import type { BrainEngine } from './engine.ts';
+import type { ReleaseAsk } from './embedding-release.ts';
 import { cliRenderContext, renderAction, type Action, type RenderContext, type RenderedAction } from './agent-output.ts';
 import { parseConsentFlags, unreadableCapError, withoutCaps } from './consent.ts';
 import { opError } from './ops/contract.ts';
@@ -39,7 +40,7 @@ import { readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX, type Ov
 import { resolveMaxChunkTokens } from './embedding-input-limit.ts';
 import { effectiveEmbeddingRatePerMTok } from './budget/reservation-cost.ts';
 import { loadPricingOverrides } from './budget/budget-tracker.ts';
-import { estimatePageEmbedUsd, listBudgetLimitedPages } from './page-embedding-budget.ts';
+import { RELEASABLE_HOLD_REASONS, listBudgetLimitedPages } from './page-embedding-budget.ts';
 import {
   approvalAmount, approvalBasis, budgetLimitedPhrase, heldApproveAction, heldPreviewCommand, renderedCommand,
   type ApprovalBasis, type BudgetLimitedCounts,
@@ -114,12 +115,15 @@ export async function budgetLimitedReport(engine: BrainEngine, opts: { sourceId?
     preview_command: heldPreviewCommand(undefined, ctx),
     by_source: actions.map(({ source, amount, action }) => ({ ...source, ...amount, fix: renderAction(action, ctx) })),
   };
-  return { report, line: `${budgetLimitedPhrase(b)} ${nextSteps(actions, ctx, basis.free)}`, fix: actions[0]!.action };
+  const unasked = RELEASABLE_HOLD_REASONS.reduce((sum, reason) => sum + (b.held_reasons[reason] ?? 0), 0);
+  const opens = unasked ? ` ${unasked} of them, held by the upgrade or the conversation archive, open by themselves in an ordinary embed run while all of it costs little ($5, or sync.cost_gate_min_usd when set); the rest needs the user's yes.` : '';
+  return { report, line: `${budgetLimitedPhrase(b)}${opens} ${nextSteps(actions, ctx, basis.free)}`, fix: actions[0]!.action };
 }
 
 /** `gbrain embed --stale`: attach `budget_limited` to the result and print the line (stderr under --json, nothing when quiet). */
 export async function noteBudgetLimited(engine: BrainEngine, args: readonly string[], result: object, quiet: boolean): Promise<void> {
   const at = args.indexOf('--source');
+  if (args.includes('--dry-run')) await oldSizeMarks(engine, at >= 0 ? args[at + 1] : undefined, line => { if (!quiet) (args.includes('--json') ? process.stderr.write(`${line}\n`) : console.log(line)); });
   const { currentEmbeddingSignature } = await import('./embedding.ts');
   const found = await budgetLimitedReport(engine, { ...(at >= 0 && args[at + 1] ? { sourceId: args[at + 1] } : {}), signature: currentEmbeddingSignature() });
   if (!found) return;
@@ -143,15 +147,24 @@ export async function budgetLimitedField(engine: BrainEngine, sourceId: string, 
 export async function budgetLimitedFinding(engine: BrainEngine, signature: string | null): Promise<{ message: string; fix: Action; details: Record<string, unknown> } | null> {
   const found = await budgetLimitedReport(engine, { signature });
   if (!found) return null;
-  // #7174: a hold nobody decided on stays put by design, so its age is what tells the operator it is waiting on them.
+  // #7174: a hold that costs too much to open unasked (embedding-release.ts) stays put, so its age is what tells the operator it is waiting on them.
   const [age] = await engine.executeRaw<{ stale: number; oldest: Date | string | null }>(
     `SELECT count(*) FILTER (WHERE b.updated_at < now() - interval '1 day')::int AS stale, min(b.updated_at) AS oldest
        FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id
       WHERE ${budgetRowAppliesFilter('b', 'p')} AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')`);
   const stale = Number(age?.stale ?? 0);
   const oldest = age?.oldest ? new Date(age.oldest).toISOString() : null;
-  const waited = stale ? ` ${stale} of them have waited more than a day (oldest unchanged since ${oldest}); nothing embeds them until the user approves or declines.` : '';
+  const waited = stale ? ` ${stale} of them have waited more than a day (oldest unchanged since ${oldest}).` : '';
   return { message: `${found.line}${waited}`, fix: found.fix, details: { ...found.report, waiting_over_day: stale, oldest_updated_at: oldest } };
+}
+
+/** What an ordinary run will embed besides the holds: pages that wait only behind an old size mark. */
+async function oldSizeMarks(engine: BrainEngine, sourceId: string | undefined, say: (line: string) => void): ReturnType<typeof import('./embedding-release.ts')['readOutdatedMarks']> {
+  const { readOutdatedMarks } = await import('./embedding-release.ts');
+  const marks = await readOutdatedMarks(engine, sourceId);
+  if (marks) say(`[embed] ${marks.pages} page(s) with ${marks.passages} passage(s) wait only behind an old size mark. Embedding them costs about ${marks.est_usd === null ? 'an unknown amount' : `$${marks.est_usd.toFixed(2)}`} in all. Ordinary embed runs take the mark off${marks.ask_above_usd === undefined ? ' and embed them.'
+    : `; they embed the pages while everything that waits costs no more than your $${marks.ask_above_usd.toFixed(2)} (sync.cost_gate_min_usd), and otherwise hold them for your approval.`}`);
+  return marks;
 }
 
 type HeldListing = {
@@ -159,6 +172,8 @@ type HeldListing = {
   held?: number; capped?: number; pages?: Array<{ slug: string; source_id: string; state: string; reason: string | null; pending_chunks: number; spent_usd: number; est_usd: number }>;
   sources?: BudgetLimitedReportSource[];
   oversized_facts?: OversizedFact[];
+  /** Pages behind an old size mark: no hold, and an ordinary run embeds them. */
+  old_size_marks?: ReleaseAsk & { ask_above_usd?: number };
 };
 const emptyListing = (dryRun: boolean): HeldListing => ({ embedded: 0, skipped: 0, would_embed: 0, total_chunks: 0, pages_processed: 0, failures: 0, failure_samples: [], dryRun, chunkless_pages_healed: 0,
   ...(dryRun ? { held: 0, capped: 0, pages: [], sources: [] } : {}) });
@@ -197,14 +212,16 @@ export async function heldEmbedArgv(engine: BrainEngine, args: readonly string[]
   const sourceId = at >= 0 ? args[at + 1] : undefined;
   const dryRun = args.includes('--dry-run');
   const oversized = await oversizedFacts(engine, sourceId, say);
-  const withFacts = (listing: HeldListing): HeldListing => oversized.length ? { ...listing, oversized_facts: oversized } : listing;
+  const marks = dryRun ? await oldSizeMarks(engine, sourceId, say) : null;
+  const withFacts = (listing: HeldListing): HeldListing => ({ ...listing, ...(oversized.length ? { oversized_facts: oversized } : {}), ...(marks ? { old_size_marks: marks } : {}) });
   const limited = await listBudgetLimitedPages(engine, { ...(sourceId ? { sourceId } : {}), limit: null });
   if (limited.length === 0) {
     say('[embed] No large pages are held or capped by embed.max_usd_per_page.');
     return withFacts(emptyListing(dryRun));
   }
+  const basis = await approvalBasis();
   const pages = limited.map(row => ({ slug: row.slug, source_id: row.source_id, state: row.state, reason: row.reason, pending_chunks: row.pending_chunks,
-    spent_usd: row.spent_usd, est_usd: estimatePageEmbedUsd(row.pending_chars, signature) }));
+    spent_usd: row.spent_usd, est_usd: approvalAmount(row.pending_chars, basis).est_usd }));
   for (const row of pages) {
     say(`[embed] ${row.slug} (${row.source_id}): ${row.state}${row.reason ? ` (${row.reason})` : ''}, ${row.pending_chunks} chunk(s) without a vector, `
       + `spent $${row.spent_usd.toFixed(2)}, about $${row.est_usd.toFixed(2)} to finish`);
@@ -226,7 +243,7 @@ export async function heldEmbedArgv(engine: BrainEngine, args: readonly string[]
   let rest = args.filter((a, i) => a !== '--held' && a !== '--source' && args[i - 1] !== '--source');
   const { maxUsd, unreadableCap } = parseConsentFlags(args);
   if (approvedUsd !== undefined && maxUsd === null && !unreadableCap) {
-    const approval = approvalAmount(limited.reduce((sum, row) => sum + row.pending_chars, 0), await approvalBasis());
+    const approval = approvalAmount(limited.reduce((sum, row) => sum + row.pending_chars, 0), basis);
     const usd = approvedUsd === 'auto' ? approval.max_usd : approvedUsd;
     say(`[embed] Approved without an amount: releasing ${limited.length} page(s) for about $${approval.est_usd.toFixed(2)}. Each page keeps a limit of its own.`);
     rest = [...withoutCaps(rest), '--max-usd', String(usd)];
