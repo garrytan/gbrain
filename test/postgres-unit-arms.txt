@@ -97,6 +97,7 @@ test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
 test/carbon-en-us-sql-collation.test.ts
+test/chat-list-times-13604.test.ts
 test/checkout-rebind-gst4330.test.ts
 test/chronicle-backfill-max-usd.test.ts
 test/chronicle-pre-upgrade-renames.test.ts
@@ -538,6 +539,7 @@ test/entity-dedupe-person-confirm.test.ts
 test/entity-duplicates-finder.test.ts
 test/entity-markdown-file-names-13278.test.ts
 test/eval-log-tables-parity.test.ts
+test/exclude-patterns-every-step-13603.test.ts
 test/export-restore-only-in-place.test.ts
 test/export-skipped-names-11919.test.ts
 test/extract-all-stamp-intersection.serial.test.ts
@@ -1245,6 +1247,7 @@ test/publish-redact-unpushed-gst2988.test.ts
 test/published-works-gates.test.ts
 test/published-works-keep-text-13360.test.ts
 test/published-works-late-captions-13360.test.ts
+test/published-works-shared-links-13604.test.ts
 test/published-works-speakers-and-text-13206.test.ts
 test/purge-age-coordinated.test.ts
 test/purge-closed-source-cli.test.ts

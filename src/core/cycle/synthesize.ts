@@ -111,6 +111,7 @@ import { OperationError } from '../ops/contract.ts';
 import { isRetryableConnError } from '../retry-matcher.ts';
 import { backoffUntil, recordUnreliableTriage, responseDiagnostic, triageBackoffDetails, TRIAGE_UNRELIABLE_BACKOFF, VerdictCacheWrites, type TriageDiagnostic, type VerdictCacheFailure } from './triage-backoff.ts';
 import { resolveGroundingDecide } from './grounding-decide.ts';
+import { loadExcludePatterns } from './exclude-patterns.ts';
 import { pastedTextRule } from '../transcripts/pasted-turns.ts';
 import { passesTriageGate, rescueConfigOf, DEFAULT_RESCUE_FLOOR, DEFAULT_RESCUE_MIN_SEGMENTS, DEFAULT_RESCUE_CONTENT_TYPES, DEFAULT_RESCUE_CONFIG, type RescueConfig, type RescueVerdictLike } from './triage-rescue.ts';
 
@@ -1659,7 +1660,7 @@ export async function loadSynthConfig(engine: BrainEngine): Promise<SynthConfig>
   // Explicit enabled=false still wins for pausing synthesis without removing corpus config.
   const enabled = enabledSetting ?? (!!corpusDir || await conversationPagesOptedIn(engine));
   const meetingTranscriptsDir = await engine.getConfig('dream.synthesize.meeting_transcripts_dir');
-  const excludeStr = await engine.getConfig('dream.synthesize.exclude_patterns');
+  const excludePatterns = await loadExcludePatterns(engine);
   // v0.28: resolveModel() unifies CLI flag > new key > deprecated key > models.default > env > fallback
   const { resolveModel, resolveAlias } = await import('../model-config.ts');
   const model = await resolveModel(engine, {
@@ -1740,14 +1741,6 @@ export async function loadSynthConfig(engine: BrainEngine): Promise<SynthConfig>
   if (modeRaw === 'agentic') synthMode = 'agentic';
   else if (modeRaw && modeRaw !== 'oneshot') {
     process.stderr.write(`[dream] dream.synthesize.mode "${modeRaw}" is not 'oneshot' | 'agentic'; using 'oneshot'.\n`);
-  }
-
-  let excludePatterns: string[] = [];
-  if (excludeStr) {
-    try {
-      const parsed = JSON.parse(excludeStr);
-      if (Array.isArray(parsed)) excludePatterns = parsed.filter(p => typeof p === 'string');
-    } catch { /* unreadable: no exclusions */ }
   }
 
   // D1: max_prompt_tokens floored at MIN_PROMPT_TOKENS; null → use model lookup.

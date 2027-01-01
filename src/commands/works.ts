@@ -266,6 +266,7 @@ async function runWorksRefresh(engine: BrainEngine, args: string[]): Promise<voi
   const res = await worksRefresh(engine, sourceId, target, { env: process.env }, { replaceEdited: p.flags.has('replace-edited') });
   if (p.flags.has('json')) { console.log(JSON.stringify(res, null, 2)); return; }
   if (res.status === 'kept_edited') console.log(`Kept ${res.slug}: somebody edited it. ${keptEditedAdvice(sourceId, res.slug)}`);
+  else if (res.status === 'updated_on_next_sync') console.log(`${res.slug} has no address of its own; gbrain sync --source ${sourceId} brings the feed's newest version.`);
   else if (res.status === 'replaced_on_next_sync') console.log(`${res.slug} has no address of its own; the next gbrain sync --source ${sourceId} replaces its edited text with the feed's.`);
   else console.log(`Refreshed ${res.slug} (${res.status}).`);
 }

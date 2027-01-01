@@ -104,7 +104,7 @@ import { catalogueError } from '../core/error-catalogue.ts';
 import { StructuredAgentError } from '../core/errors.ts';
 import { writeReceipt } from '../core/extract/receipt-writer.ts';
 import { upsertExtractRollup, classifyRunStop } from '../core/extract/rollup-writer.ts';
-import { ALLOWED_TYPES, ALLOWED_TYPE_ALIASES, isConversationFactsEligiblePage, pageTypesForAllowed, requireParseableConversationFlag, type AllowedType } from '../core/facts/conversation-types.ts';
+import { ALLOWED_TYPES, ALLOWED_TYPE_ALIASES, CONVERSATION_FACTS_TYPES_KEY, configuredConversationTypes, isConversationFactsEligiblePage, pageTypesForAllowed, requireParseableConversationFlag, type AllowedType } from '../core/facts/conversation-types.ts';
 import { TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE } from '../core/facts/audit-sources.ts';
 import { dateFilter } from '../core/date-filter.ts';
 import { resolveDefaultVisibility, tightenToStoredPage, type FactVisibility } from '../core/facts/visibility.ts';
@@ -114,7 +114,7 @@ import { rethrowIfAborted } from '../core/abort-check.ts';
 import { nonExtractableAuditFact, outcomeSessionCovers, regularPageVersionToken, terminalAuditFact, type DeclinedWindow } from '../core/facts/conversation-window-extract.ts';
 export { segmentObservationDate } from '../core/facts/conversation-window-extract.ts';
 import { processSegmentedConversationPage } from '../core/facts/conversation-incremental.ts';
-import { countDryRunWholePageWindows, filterCronExcludedPages, mergeNoiseResultCounts, parseIncludeCronFlag, printNoiseSummaryLines, resolveConversationNoisePolicy, shouldReopenNoiseOutcome, skipCronPageByPolicy, type ConversationNoisePolicy } from '../core/facts/conversation-noise-policy.ts';
+import { countDryRunWholePageWindows, filterCronExcludedPages, leftOutByPattern, mergeNoiseResultCounts, parseIncludeCronFlag, printNoiseSummaryLines, resolveConversationNoisePolicy, shouldReopenNoiseOutcome, skipCronPageByPolicy, type ConversationNoisePolicy } from '../core/facts/conversation-noise-policy.ts';
 import { AGENT_NOISE_SCRUBBER_RULES_VERSION } from '../core/transcripts/agent-noise-scrubber.ts';
 import { BUILTIN_PATTERNS } from '../core/conversation-parser/builtins.ts';
 import { isSegmentedPage } from '../core/page-body/page-shape.ts';
@@ -385,29 +385,11 @@ async function skippedForSize(state: ExtractCoreState, snapshot: ConversationPag
 // Types config resolver (Eng-v2 A2 — unified single source of truth).
 // ---------------------------------------------------------------------------
 
-const TYPES_CONFIG_KEY = 'cycle.conversation_facts_backfill.types';
 async function resolveTypesFromConfig(
   engine: BrainEngine,
   explicit?: AllowedType[],
 ): Promise<AllowedType[]> {
-  if (explicit && explicit.length > 0) return explicit;
-  const raw = await engine.getConfig(TYPES_CONFIG_KEY);
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        const filtered = parsed
-          .filter((t): t is string => typeof t === 'string')
-          .filter((t): t is AllowedType => (ALLOWED_TYPES as readonly string[]).includes(t));
-        if (filtered.length > 0) return filtered;
-      }
-    } catch {
-      // fall through to default
-    }
-  }
-  // Default: full allowlist when no config and no explicit override.
-  // Mirrors cycle.conversation_facts_backfill.types default.
-  return [...ALLOWED_TYPES];
+  return explicit?.length ? explicit : configuredConversationTypes(await engine.getConfig(CONVERSATION_FACTS_TYPES_KEY));
 }
 
 // ---------------------------------------------------------------------------
@@ -777,7 +759,7 @@ async function processLockedPage(state: ExtractCoreState, opts: ExtractConversat
     // A checkpoint without a matching durable v2 outcome cannot prove
     // which page snapshot it describes. Clear it and replay safely;
     // delete-orphans-first makes that replay deterministic.
-    if (skipCronPageByPolicy(currentPage, state.noisePolicy, state.result)) return { newEndIso: null };
+    if (skipCronPageByPolicy(currentPage, state.noisePolicy, state.result) || await leftOutByPattern(engine, currentPage, state.noisePolicy, state.result)) return { newEndIso: null };
     state.cpMap.delete(cpMapKey(sourceId, currentPage.slug));
     if (segmented) {
       const { newestEnd } = await processSegmentedConversationPage(state, currentPage, { gapMinutes: pageSegmentGapMinutes(currentPage) ?? null, sinceIso: opts.sinceIso, retryFailed: opts.force, grammar: opts.grammar });
@@ -785,6 +767,7 @@ async function processLockedPage(state: ExtractCoreState, opts: ExtractConversat
       return { newEndIso: newestEnd };
     }
     const snapshot = await preparePageSnapshot(engine, currentPage, { allowSidecar: !state.disableSidecarRead });
+    if (await leftOutByPattern(engine, snapshot.body, state.noisePolicy, state.result)) return { newEndIso: null };
     const gate = await retryGate(state, currentPage, snapshot.versionToken, observed, hasRawTranscriptSidecar(currentPage));
     if (gate.corrupt) refuseCorruptReceipt(state, currentPage.slug, !!(opts.retryPaused && opts.slug && opts.explicitRetrySource !== false));
     const paused = gate.prior?.kind === 'extraction_retry_paused';
@@ -1264,6 +1247,7 @@ export async function runExtractConversationFactsCore(
           // Checkpoints are an intra-page cursor; fresh durable outcomes are
           // the page-level selection authority and survive checkpoint GC.
           claimable = await filterClaimable(state, claimable);
+          for (const page of state.noisePolicy.excludes ? claimable : []) if (await leftOutByPattern(engine, page, state.noisePolicy, result)) claimable = claimable.filter(other => other !== page);
 
           // Apply --limit after durable filtering. The limit caps pages that
           // need work, not already-completed pages scanned to find that work.
