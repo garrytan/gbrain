@@ -50,7 +50,7 @@ import { redactUrlsInText } from '../url-redact.ts';
 import { classifyPgAccessError } from '../pg-access-classify.ts';
 import { classifyOriginUniqueViolation } from './origin-guard.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
-import { ledgerLocation, readLedger } from '../git/commit-ledger.ts';
+import { ledgerLocation, readLedger, REDACTED_MOVE } from '../git/commit-ledger.ts';
 import { adoptSameContent, blockedFiles, FAST_FORWARD, localOnlyAt } from '../git/fast-forward.ts';
 import { upstreamBeforeFetch, upstreamRewrite } from '../git/upstream-history.ts';
 import { upstreamInDatabase } from '../sync-upstream-rewrite.ts';
@@ -123,20 +123,30 @@ const SAVE_COMMITS_MAX = 5_000, SAVE_COMMITS_SLACK_MS = 60 * 60_000;
 async function savesOnTarget(git: Git, root: string, row: SavedSince): Promise<string[]> {
   const location = ledgerLocation(root);
   if (!location) return [];
-  const since = new Date(row.created_at).getTime() - SAVE_COMMITS_SLACK_MS, rebuilt = new Set<string>(), saves = new Set<string>();
-  // A commit is recorded before its branch moves, so one that lost that race is in the record but was never HEAD.
-  const reflog = await git(['-C', root, 'reflog', 'show', '--format=%H', 'HEAD']);
-  const heads = reflog.code === 0 && reflog.stdout.trim() ? new Set(reflog.stdout.split('\n').filter(Boolean)) : null;
+  const since = new Date(row.created_at).getTime() - SAVE_COMMITS_SLACK_MS, replaced = new Set<string>(), saves = new Set<string>();
+  const list = async (from: string[], not: string[]) => {
+    const out = await git(['-C', root, 'rev-list', '--ignore-missing', ...from, '--not', ...not]);
+    return out.code === 0 ? out.stdout.split('\n').filter(Boolean) : null;
+  };
+  // A commit is recorded before its branch moves, so one that lost that race is in the record but HEAD never held it.
+  const reflog = await git(['-C', root, 'reflog', 'show', `--max-count=${SAVE_COMMITS_MAX}`, '--format=%H %gs', 'HEAD']);
+  const moves = reflog.code === 0 ? reflog.stdout.split('\n').filter(Boolean).map(line => ({ head: line.split(' ', 1)[0]!, why: line.slice(line.indexOf(' ') + 1) })) : [];
+  const held = moves.length ? await list([...new Set(moves.map(move => move.head))], [row.target_head, row.old_head]) : null;
+  const line = held && new Set(held);
+  for (const [index, move] of moves.entries()) {
+    const before = moves[index + 1]?.head;
+    if (before && move.why.startsWith(REDACTED_MOVE)) for (const sha of await list([before], [move.head]) ?? []) replaced.add(sha);
+  }
   let records: ReturnType<typeof readLedger> = [];
   try { records = readLedger(location.common); }
-  // silent-read-ok: without the record every commit HEAD was at on top of the target counts as a save
-  catch { for (const sha of [...heads ?? []].reverse()) saves.add(sha); }
+  // silent-read-ok: without the record every commit HEAD held on top of the target counts as a save
+  catch { for (const sha of [...line ?? []].reverse()) saves.add(sha); }
   for (const record of records) {
-    if (record.e !== 'commit' || !['effect', 'door', 'redact_rebuild'].includes(record.writer) || Date.parse(record.t) < since || heads && !heads.has(record.sha)) continue;
+    if (record.e !== 'commit' || !['effect', 'door', 'redact_rebuild'].includes(record.writer) || Date.parse(record.t) < since || line && !line.has(record.sha)) continue;
     saves.add(record.sha);
-    if (record.writer === 'redact_rebuild') for (const sha of record.supersedes ?? []) rebuilt.add(sha);
+    if (record.writer === 'redact_rebuild') for (const sha of record.supersedes ?? []) replaced.add(sha);
   }
-  const shas = [...saves].filter(sha => !rebuilt.has(sha)).slice(-SAVE_COMMITS_MAX);
+  const shas = [...saves].filter(sha => !replaced.has(sha)).slice(-SAVE_COMMITS_MAX);
   if (!shas.length) return [];
   const listed = await git(['-C', root, 'rev-list', '--ignore-missing', '--parents', ...shas, '--not', row.target_head, row.old_head]);
   if (listed.code !== 0) return shas.slice(-1);

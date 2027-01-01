@@ -16,6 +16,7 @@ import { _resetRefreshBarrierCacheForTests } from '../src/core/persistence/refre
 import { disposePersistenceConsumer, waitForWrite } from '../src/core/persistence/service.ts';
 import { resetWriteSwitches } from '../src/core/persistence/switches.ts';
 import { recordCommit } from '../src/core/git/commit-ledger.ts';
+import { redactUnpushed, spoolSealer } from '../src/core/git/redact-unpushed.ts';
 import { activeWorktreeRefreshes, resumeWorktreeRefreshes, refreshWorktree, type RefreshBoundary } from '../src/core/persistence/worktree-refresh.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
@@ -290,4 +291,60 @@ test('a save the remote already has stops no recovery, and the next refresh brin
   expect((await refreshWorktree(f.engine, f.alpha, { resume: true })).status).toBe('completed');
   await refreshWorktree(f.engine, f.alpha);
   expect(text(f, 'notes/pushed.md')).toContain('Saved and pushed.');
+})), 180_000);
+
+test('saves a publish redaction rebuilt stop no recovery, and recovery never names the commits it replaced', () => withEnv({ GBRAIN_SECRETS_ON_PUSH: 'refuse' }, () => each('1', f => interrupted(f, false, async ({ target, committed }) => {
+  const secret = (name: string, seed: string) => {
+    writeFileSync(join(f.root, name), `Deploy token ghp_${seed.repeat(9)}\n`);
+    git(f.root, 'add', name); git(f.root, 'commit', '-qm', `add ${name}`);
+  };
+  const redact = () => expect(redactUnpushed(f.root, { base: target, sealer: spoolSealer(f.root, null) })).toMatchObject({ redacted: true, held: [{ path: 'legacy.txt' }] });
+  secret('first.txt', 'Zt4q');
+  writeFileSync(join(f.root, 'legacy.txt'), Buffer.from(`caf\u00e9 ghp_${'Zt4q'.repeat(9)}\n`, 'latin1'));
+  git(f.root, 'add', 'legacy.txt'); git(f.root, 'commit', '-qm', 'add legacy.txt');
+  const replaced: string[] = [];
+  for (const name of ['one', 'two']) {
+    expect(await save(f, { slug: `notes/redacted-${name}`, content: page(name, `Saved beside the import: ${name}.`), wait_ms: 20_000 })).toMatchObject({ isError: false });
+    replaced.push(await committed(`alpha/notes/redacted-${name}.md`));
+  }
+  await disposePersistenceConsumer(f.engine);
+  replaced.push(f.head());
+  redact();
+  replaced.push(f.head());
+  secret('second.txt', 'Wm7k');
+  replaced.push(f.head());
+  redact();
+  const head = f.head();
+  git(f.root, 'reset', '-q', '--hard', target);
+  const refused = await refreshWorktree(f.engine, f.alpha, { resume: true }).then(() => null, error => error as { code: string; suggestion: string });
+  expect(refused?.code).toBe('refresh_recovery_required');
+  expect(refused?.suggestion).toContain(`merge --ff-only --no-overwrite-ignore ${head}`);
+  for (const sha of replaced) expect(refused?.suggestion).not.toContain(sha);
+  git(f.root, 'merge', '-q', '--ff-only', head);
+  expect((await refreshWorktree(f.engine, f.alpha, { resume: true })).status).toBe('completed');
+  for (const name of ['one', 'two']) expect(text(f, `notes/redacted-${name}.md`)).toContain(`Saved beside the import: ${name}.`);
+}))), 180_000);
+
+test('a healthy checkout finishes by itself after a publish redaction rebuilt its saves', () => withEnv({ GBRAIN_SECRETS_ON_PUSH: 'refuse' }, () => each('0', f => interrupted(f, false, async ({ target, committed }) => {
+  writeFileSync(join(f.root, 'first.txt'), `Deploy token ghp_${'Zt4q'.repeat(9)}\n`);
+  git(f.root, 'add', 'first.txt'); git(f.root, 'commit', '-qm', 'add first.txt');
+  for (const name of ['one', 'two']) {
+    expect(await save(f, { slug: `notes/redacted-${name}`, content: page(name, `Saved beside the import: ${name}.`), wait_ms: 20_000 })).toMatchObject({ isError: false });
+    await committed(`alpha/notes/redacted-${name}.md`);
+  }
+  await disposePersistenceConsumer(f.engine);
+  expect(redactUnpushed(f.root, { base: target, sealer: spoolSealer(f.root, null) })).toMatchObject({ redacted: true, held: [] });
+  expect((await refreshWorktree(f.engine, f.alpha, { resume: true })).status).toBe('completed');
+}))), 180_000);
+
+test('a save committed by moving the branch alone is kept too', () => each('1', f => interrupted(f, false, async ({ target }) => {
+  const sha = git(f.root, 'commit-tree', `${target}^{tree}`, '-p', target, '-m', 'save').trim();
+  recordCommit(f.root, { sha, writer: 'effect' });
+  git(f.root, 'update-ref', git(f.root, 'symbolic-ref', 'HEAD').trim(), sha, target);
+  git(f.root, 'reset', '-q', '--hard', target);
+  const refused = await refreshWorktree(f.engine, f.alpha, { resume: true }).then(() => null, error => error as { code: string; suggestion: string });
+  expect(refused?.code).toBe('refresh_recovery_required');
+  expect(refused?.suggestion).toContain(`merge --ff-only --no-overwrite-ignore ${sha}`);
+  git(f.root, 'merge', '-q', '--ff-only', sha);
+  expect((await refreshWorktree(f.engine, f.alpha, { resume: true })).status).toBe('completed');
 })), 180_000);

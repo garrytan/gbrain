@@ -29,6 +29,8 @@ export const LEDGER_FILE = 'commit-ledger.jsonl';
 export const LEDGER_ROTATED_FILE = 'commit-ledger.1.jsonl';
 export const LEDGER_LOCK_FILE = 'commit-ledger.lock';
 export const LEDGER_ROTATE_BYTES = 4 * 1024 * 1024;
+/** How the reflog entry starts of a move that replaced unpushed commits with their redacted copies. */
+export const REDACTED_MOVE = 'gbrain redact-unpushed: secrets replaced';
 const LINE_MAX_BYTES = 1023;
 const LOCK_WAIT_MS = 2_000;
 

@@ -49,7 +49,7 @@ import { pathAllowlisted, ruleAllowEntry, SCAN_ALLOW_FILENAME } from '../secret-
 import { markerOf } from '../secret-store/store.ts';
 import { addSpoolOccurrences, restoredMatcher, spoolOnce, type SpoolOccurrence } from '../secret-store/spool.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
-import { heldCommits, ledgerLocation, recordCommit } from './commit-ledger.ts';
+import { heldCommits, ledgerLocation, recordCommit, REDACTED_MOVE } from './commit-ledger.ts';
 import { acquireCommitLock, assertNoOperationInProgress, PUBLISH_LOCK_NAME } from './commit-push.ts';
 import { MESSAGE_PATH, rangeSecretRefusal, scanRange, type RangeScan } from './range-secret-scan.ts';
 
@@ -656,7 +656,7 @@ function moveBranch(p: Plan, newHead: string, blobMap: ReadonlyMap<string, strin
     }
     if (existsSync(scratch)) writeSync(fd, readFileSync(scratch));
     closeSync(fd);
-    const update = run(p.root, ['update-ref', '-m', 'gbrain redact-unpushed: secrets replaced by store markers before publish', p.branch, newHead, p.head], deadline, { allowFail: true });
+    const update = run(p.root, ['update-ref', '-m', `${REDACTED_MOVE} by store markers before publish`, p.branch, newHead, p.head], deadline, { allowFail: true });
     if (update.status !== 0) throw new Race();
     if (existsSync(scratch)) renameSync(lock, index); else unlinkSync(lock);
     moved = true;
