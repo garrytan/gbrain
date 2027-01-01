@@ -16,7 +16,7 @@ import { bringBack, type Difference, type There } from '../core/brain-copy/bring
 import { bringAccess } from '../core/brain-copy/bring-access.ts';
 import { writeRows } from '../core/brain-copy/bring-close.ts';
 import { namedBy, refuseClosedToOwner } from '../core/brain-copy/closed-to-owner.ts';
-import { closeForMove, finishSaves, letThrough, markClosed, openAgain, readClosed, type Closed } from '../core/brain-copy/closed.ts';
+import { closeForMove, finishSaves, letThrough, markClosed, openAgain, openIfStill, readClosed, type Closed } from '../core/brain-copy/closed.ts';
 import { Committed, keepRemoteHad, ownFolders, type ReadTo, type Rule } from '../core/brain-copy/own-checkouts.ts';
 import { atOneMoment, numbersOf, readAccess, searchSettingsOf, survey, type Access } from '../core/brain-copy/read-postgres.ts';
 import { aboutLimited, limitedIn } from '../core/brain-copy/limited.ts';
@@ -140,7 +140,7 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
     if (closed?.state === 'returning') throw opError('config_error', 'This brain is on its way back from the Rust engine.', 'Run gbrain engine back again first.');
     if (closed?.state !== 'moved') {
       // One that was closed when the command was stopped has another copy to wait for. It takes saves again also if it's refused now.
-      if (closed) await openAgain(engine);
+      if (closed) await openAgain(engine, closed);
       const limited = await lookAtLimits(engine, leaveOut);
       if (limited && !limitedAsPrivate) {
         throw Object.assign(opError('invalid_params', `${aboutLimited(limited).join('\n')}\nNothing was moved, because that is for you to decide.`, 'To move the brain so, run the same command with --limited-as-private.'), { limited });
@@ -163,11 +163,13 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
         const all = await rounds.end();
         if (isSame(all)) waiting = await writeWaiting(engine);
         same = report(all, json, out, 'Comparison done.', { ...about, ...(waiting ? { waiting } : {}) });
-        if (same) await markClosed(engine, closed = { ...closed, state: 'moved', of: all.seen.from });
-      } finally {
-        if (closed.state !== 'moved') await openAgain(engine);
+        if (same) await markClosed(engine, { ...closed, state: 'moved', of: all.seen.from }, closed);
+      } catch (e) {
+        await openIfStill(engine, closed);
+        throw e;
       }
       if (!same) {
+        await openAgain(engine, closed);
         say('The brain wasn\'t moved. It takes saves again, as before.');
         return 1;
       }
@@ -284,10 +286,10 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
     return 0;
   };
   try {
-    const closed = await readClosed(engine);
+    let closed = await readClosed(engine);
     if (!closed && !isRustNext(file)) throw opError('config_error', 'This brain wasn\'t moved, and it takes saves.', 'There is nothing to bring back.');
     if (closed?.state === 'closing') {
-      await openAgain(engine);
+      await openAgain(engine, closed);
       return done({ opened: true }, ['The move had only begun. This brain takes saves again, as before.']);
     }
     const dir = closed?.to ?? file.database_path!;
@@ -295,7 +297,7 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       const isMixed = closed?.state === 'returning';
       if (isMixed && existsSync(dir)) throw opError('config_error', 'gbrain engine back had begun before, so the old brain has part of what was saved on the Rust engine, and pages that were purged there are gone from it.', `Run gbrain engine back again to finish it: ${dir} has everything. If that folder can't be read any more, give it another name first.`);
       const inUse = (await ownFolders(engine)).size > 0;
-      await openAgain(engine);
+      await openAgain(engine, closed);
       await keepRemoteHad(engine);
       // That folder may be damaged, and he goes back without it all the same.
       let unknown = false;
@@ -319,11 +321,12 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       const undone = await bring(engine, old, closed, session, onlyIfSame, json, say, out);
       if (typeof undone === 'number') return undone;
       counts = undone;
+      closed = { ...closed, state: 'returning' };
       await session.ask({ done: {} });
     }
     await returnChatRecords(engine, dir);
     await keepRemoteHad(engine);
-    await openAgain(engine);
+    await openAgain(engine, closed);
     await returnChats(engine, dir);
     await returnGoogleChoices(engine, dir);
     if (isRustNext(file)) await returnSettings(engine, file);
@@ -394,7 +397,7 @@ async function tellGoogles(engine: BrainEngine, dir: string, session: Talk, ther
 
 /** How much is back, or the exit code if gbrain can't go back to that brain. */
 async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, session: Talk, onlyIfSame: boolean, json: boolean, say: (line: string) => void, out: (line: string) => void): Promise<number | Record<string, unknown>> {
-  await letThrough(engine, { ...closed, state: 'returning' });
+  await letThrough(engine, { ...closed, state: 'returning' }, closed);
   // gbrain may have been upgraded since the move.
   if (Number(await engine.getConfig('version')) < LATEST_VERSION) await engine.initSchema();
   if (closed.state === 'returning') await finishSaves(engine, config);

@@ -17,7 +17,7 @@ import { runEngineCopy } from '../../src/commands/engine-copy.ts';
 import { ask, rustNextConfig } from '../../src/cli/rust-next/client.ts';
 import { folderAccessFor } from '../../src/core/access/caller.ts';
 import { identityFor } from '../../src/core/access/principals.ts';
-import { closeForMove, readClosed } from '../../src/core/brain-copy/closed.ts';
+import { closeForMove, markClosed, readClosed } from '../../src/core/brain-copy/closed.ts';
 import { FATES } from '../../src/core/brain-copy/tables.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { RESTAMP_ALL_SQL } from '../../src/core/engine-sql/access-policy.ts';
@@ -46,9 +46,12 @@ async function inOld<T>(home: string, what: (engine: BrainEngine) => Promise<T>)
   try { return await withEngineScope(engine, () => what(engine)); } finally { await engine.disconnect(); }
 }
 const sql = (home: string, text: string, params: unknown[] = []) => inOld(home, e => e.executeRaw<Row>(text, params));
-async function gbrain(home: string, args: string[], stdin = '', killAfter?: number) {
+function envOf(home: string) {
   const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_RUST_NEXT_BIN: _c, GBRAIN_SOURCE: _d, ...rest } = process.env as Record<string, string>;
-  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', ...args], { env: { ...rest, GBRAIN_HOME: home, GBRAIN_SEARCH_ARMS: 'keyword' }, stdin: new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
+  return { ...rest, GBRAIN_HOME: home, GBRAIN_SEARCH_ARMS: 'keyword' };
+}
+async function gbrain(home: string, args: string[], stdin = '', killAfter?: number) {
+  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', ...args], { env: envOf(home), stdin: new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
   const kill = killAfter === undefined ? undefined : setTimeout(() => p.kill('SIGKILL'), killAfter);
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   clearTimeout(kill);
@@ -274,6 +277,59 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
     expect((await gbrain(home, ['access', 'owner', 'reads-restricted', 'on'])).code).toBe(0);
     await over(home);
   }, 600_000);
+
+  // A PGLite brain is open in one process at a time.
+  test.skipIf(!url)('a second start that is refused while the first one has the brain closed leaves no brain that takes saves and is given up', async () => {
+    const home = await brain();
+    const first = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'engine', 'move', '--to', folder(home), '--limited-as-private'], { env: envOf(home), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    const said = Promise.all([new Response(first.stdout).text(), new Response(first.stderr).text()]);
+    await inOld(home, async e => {
+      const until = Date.now() + 120_000, isClosed = async () => (await readClosed(e))?.state === 'closing';
+      const goesOn = () => expect([first.exitCode, Date.now() < until]).toEqual([null, true]);
+      while (!await isClosed()) { goesOn(); await Bun.sleep(5); }
+      // In steps this short it's held at a moment when every table is closed, none is in use, and the brain isn't marked as moved yet.
+      for (;; await Bun.sleep(1)) {
+        goesOn();
+        first.kill('SIGSTOP');
+        const [{ ready }] = await e.executeRaw<Row>(`SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'pages'::regclass AND tgname = 'gbrain_closed')
+          AND NOT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'pages'::regclass AND pid <> pg_backend_pid()) AS ready`) as [Row];
+        if (ready) break;
+        first.kill('SIGCONT');
+      }
+      expect(await isClosed()).toBe(true);
+    });
+    const second = await move(home);
+    first.kill('SIGCONT');
+    const [out, err] = await said;
+    expect([second.code, second.err]).toEqual([1, expect.stringContaining('--limited-as-private')]);
+    expect([await first.exited, err], out).toEqual([1, expect.stringContaining('Another gbrain engine move')]);
+    expect([await inOld(home, readClosed), configOf(home).moved_from]).toEqual([null, undefined]);
+    expect((await gbrain(home, ['put', 'notes/late', '--source', 'desk'], '# Late\n\nSaved afterwards.\n')).code).toBe(0);
+    await over(home);
+    await returns(home);
+    expect(await sql(home, "SELECT compiled_truth AS text FROM pages WHERE slug = 'notes/late'")).toEqual([{ text: expect.stringContaining('Saved afterwards.') }]);
+  }, 600_000);
+
+  test.skipIf(!url)('whoever waited for another command sees what it did, also where a database keeps each transaction at one moment', async () => {
+    const home = await brain(), name = new URL(url!).pathname.slice(1);
+    await sql(home, `ALTER DATABASE "${name}" SET default_transaction_isolation = 'repeatable read'`);
+    try {
+      await inOld(home, e => inOld(home, async other => {
+        expect(await e.executeRaw("SELECT current_setting('default_transaction_isolation') AS is")).toEqual([{ is: 'repeatable read' }]);
+        const was = await closeForMove(e, folder(home), configOf(home) as never);
+        let marks: Promise<unknown>;
+        await other.transaction(async tx => {
+          await tx.executeRaw("SELECT pg_advisory_xact_lock(hashtext('gbrain:closed'))");
+          marks = markClosed(e, { ...was, state: 'moved', of: {} }, was).then(() => 'moved', error => String(error.message));
+          for (let waiting = 0; !waiting; await Bun.sleep(20)) waiting = (await tx.executeRaw("SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")).length;
+          await tx.executeRaw('DROP FUNCTION gbrain_closed() CASCADE');
+        });
+        expect([await marks!, await readClosed(e)]).toEqual([expect.stringContaining('Another gbrain engine move'), null]);
+      }));
+    } finally {
+      await sql(home, `ALTER DATABASE "${name}" RESET default_transaction_isolation`);
+    }
+  }, 300_000);
 
   test('what is saved there comes back with its readers, and nobody reads more than before', async () => {
     const home = await brain(), reads = await readsInOld(home), was = await limits(home), facts = await factsOf(home);

@@ -2,6 +2,7 @@ import { beforeAll, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { runEngineCopy } from '../../src/commands/engine-copy.ts';
 import { countBeside, differencesOf, hashesOf, toSend, type Hashes } from '../../src/core/brain-copy/changes.ts';
+import { closeForMove, letThrough, markClosed, openAgain, openIfStill, readClosed, type Closed } from '../../src/core/brain-copy/closed.ts';
 import { refuseClosedToOwner } from '../../src/core/brain-copy/closed-to-owner.ts';
 import { atOneMoment, countAgain, nothingSent, readBrain, survey, type Sent, type Survey } from '../../src/core/brain-copy/read-postgres.ts';
 import { COPIED, FATES, KEPT_WITH_PAGE, KEPT_WITH_ROW, LEFT_OUT, NOT_NEEDED, REFUSED } from '../../src/core/brain-copy/tables.ts';
@@ -474,6 +475,10 @@ export function brainCopyCases(get: () => BrainEngine): void {
       expect(await said()).toMatchObject({ limits: [overStdio, { agent: 'the key narrow', reads: ['den', 'work'] }] });
       await run('UPDATE access_tokens SET revoked_at = now() WHERE id = $1::uuid', [hers]);
       expect((await said('source-limits')).closed).toEqual(['den']);
+      await run("UPDATE sources SET archived = true WHERE id = 'den'");
+      expect((await said('source-limits')).suggestion).toMatch(/^Archived, so the commands below don't find it: den\. Run gbrain sources restore <id> first/);
+      await run("UPDATE sources SET archived = false WHERE id = 'den'");
+      expect((await said('source-limits')).suggestion).not.toContain('rchived');
 
       for (const fields of [{ private_to: 'owner' }, { private_to: 'alice' }, {}]) { await config(fields); expect(await said('source-limits')).toEqual({}); }
       await run("INSERT INTO access_member_sources (member_id, source_id) VALUES ('bob', 'den')");
@@ -536,6 +541,35 @@ export function brainCopyCases(get: () => BrainEngine): void {
     } finally {
       await run('DELETE FROM pages WHERE id = $1', [id]);
     }
+  });
+
+  test('only the command that closed the brain goes on from there, and another one opens nothing that it didn\'t see', async () => {
+    const engine = get(), close = () => closeForMove(engine, '/nowhere/r', { engine: engine.kind });
+    const save = () => engine.executeRaw("UPDATE pages SET title = title WHERE slug = 'no/such'").then(() => 'saved', e => String(e.message).split(':')[0]);
+    let last: Closed | null = null;
+    try {
+      const first = last = await close();
+      await expect(close()).rejects.toThrow('Another gbrain engine move');
+      expect([await readClosed(engine), await save()]).toEqual([first, 'brain_moved']);
+      // A second start takes the first one for a move that was stopped.
+      await openAgain(engine, first);
+      last = null;
+      const moved: Closed = { ...first, state: 'moved', of: {} };
+      await expect(markClosed(engine, moved, first)).rejects.toThrow('Another gbrain engine move');
+      expect([await readClosed(engine), await save()]).toEqual([null, 'saved']);
+      await Bun.sleep(5);
+      const second = last = await close();
+      await expect(markClosed(engine, moved, first)).rejects.toThrow('Another gbrain engine move');
+      expect([await openIfStill(engine, first), await openIfStill(engine, null), await readClosed(engine)]).toEqual([false, false, second]);
+
+      await markClosed(engine, last = { ...second, state: 'moved', of: {} }, second);
+      await expect(openAgain(engine, second)).rejects.toThrow('Another gbrain engine move');
+      await expect(letThrough(engine, { ...last, state: 'returning' }, second)).rejects.toThrow('Another gbrain engine move');
+      expect([await readClosed(engine), await save()]).toEqual([last, 'brain_moved']);
+    } finally {
+      await openAgain(engine, last);
+    }
+    expect([await readClosed(engine), await save()]).toEqual([null, 'saved']);
   });
 
   test('can\'t write to the brain it reads', async () => {

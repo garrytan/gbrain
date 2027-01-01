@@ -64,6 +64,8 @@ You have to be among the readers of each such page yourself. If you aren't, a pr
 - add yourself to a page: `gbrain repair visibility --source <id> --slug <page> --readers <its readers>,<you>`, or to the rule of its folder with `gbrain access rule add`,
 - let your agents read all of them at once: `gbrain access owner reads-restricted on`.
 
+These commands don't find an archived source. If such a page is in one, the message says so: run `gbrain sources restore <id>` first, and `gbrain sources archive <id>` when you are done.
+
 What was made from such a page follows it. Another member's own memory (`memory/members/<name>`) stays closed to you, so keep a brain with that on its engine for now. An older version of a page whose list left you out doesn't stop the move: it's kept beside the page, where nobody is shown it, and is there again after `gbrain engine back`.
 
 On the Rust engine:
@@ -153,7 +155,7 @@ The new folder belongs to a brain that went back, so nothing opens it any more. 
 
 ## If it stops
 
-Run the same command again: both go on where they were, and doing one twice changes nothing. To undo a move that stopped halfway, run `gbrain engine back`. It opens the old brain, which has everything.
+Run the same command again: both go on where they were, and doing one twice changes nothing. Run only one at a time. If two meet, one of them stops and says so, and nothing that was saved is lost. To undo a move that stopped halfway, run `gbrain engine back`. It opens the old brain, which has everything.
 
 Exit code 0 means done. 1 means not done, and the brain you had is the one in use. `--json` answers in JSON.
 

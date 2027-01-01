@@ -25,11 +25,11 @@ interface Closed { name: string; slug: string; deleted?: boolean }
 
 /** What an agent of the owner reads: one of his keys, or one that speaks over stdio and so has no list. */
 interface Agent { name: string; reads: ReadonlySet<string> }
-interface Around { /** Another member's own, or a scope's, and no agent of the owner reads them. */ closed: string[]; /** They read only some of what is there. */ narrow: Agent[]; }
+interface Around { archived: string[]; /** Another member's own, or a scope's, and no agent of the owner reads them. */ closed: string[]; /** They read only some of what is there. */ narrow: Agent[]; }
 
 /** The Rust engine has no list of sources for a key: whoever is named as the owner reads them all. This is what that would change. */
 async function agentsOf(tx: BrainEngine, owner: string): Promise<Around> {
-  const sources = await tx.executeRaw<{ id: string; config: unknown; bound: string[] }>(`SELECT x.id, x.config, ARRAY(SELECT member_id FROM access_member_sources m WHERE m.source_id = x.id) AS bound FROM sources x
+  const sources = await tx.executeRaw<{ id: string; config: unknown; archived: boolean; bound: string[] }>(`SELECT x.id, x.config, x.archived IS TRUE AS archived, ARRAY(SELECT member_id FROM access_member_sources m WHERE m.source_id = x.id) AS bound FROM sources x
     WHERE EXISTS (SELECT 1 FROM pages p WHERE p.source_id = x.id) OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = x.id AND (f.expired_at IS NULL OR ${ENDED_FACT_SQL})) ORDER BY x.id`);
   const everybodys = (x: { id: string; config: unknown }) => x.id === 'default' || isSourceFederated(x.config);
   const isOthers = ({ config, bound }: { config: unknown; bound: string[] }) => {
@@ -44,7 +44,7 @@ async function agentsOf(tx: BrainEngine, owner: string): Promise<Around> {
   for (const t of tokens) agents.push({ name: `the key ${String(t.name ?? t.id)}`, reads: new Set(await credentialReadSources(tx, grantFromTokenRow(t as never), owner)) });
   for (const c of clients) agents.push({ name: `the app ${String(c.client_name ?? c.client_id)}`, reads: new Set(await credentialReadSources(tx, grantFromClient(grantFromRow(c)), owner)) });
   const closed = sources.filter(x => !everybodys(x) && isOthers(x) && !agents.some(a => a.reads.has(x.id))).map(x => x.id);
-  return { closed, narrow: agents.map(a => ({ name: a.name, reads: new Set(sources.map(x => x.id).filter(id => a.reads.has(id))) })).filter(a => a.reads.size < sources.length) };
+  return { archived: sources.filter(x => x.archived).map(x => x.id), closed, narrow: agents.map(a => ({ name: a.name, reads: new Set(sources.map(x => x.id).filter(id => a.reads.has(id))) })).filter(a => a.reads.size < sources.length) };
 }
 
 /** Refuses a brain with pages, facts or sources that none of its owner's agents reads, and names them. One that reads only some of the sources needs his word, as the kind `source-limits` in `leaveOut`. Gives back what says so of an older version `v`, or null if the brain names no owner: then nobody gets a private page by his name. */
@@ -66,7 +66,7 @@ export async function refuseClosedToOwner(tx: BrainEngine, leaveOut: readonly st
   const named = new Set(pages.map(p => p.name));
   const facts = (await tx.executeRaw<Closed>(`SELECT DISTINCT f.source_id || '/' || slug AS name, slug FROM (SELECT f.*, COALESCE(f.source_markdown_slug, f.entity_slug, '') AS slug FROM facts f
     WHERE (f.expired_at IS NULL OR ${ENDED_FACT_SQL}) AND (${may.fact}) IS NOT TRUE) f ORDER BY 1`)).filter(f => !named.has(f.name));
-  const { closed: sources, narrow } = await agentsOf(tx, owner);
+  const { archived, closed: sources, narrow } = await agentsOf(tx, owner);
   if (!pages.length && !facts.length && !sources.length) {
     if (!narrow.length || leaveOut.includes(SOURCE_LIMITS)) return `((${may.version}) IS NOT TRUE)`;
     const lines = narrow.map(a => `  ${a.name} reads only ${a.reads.size ? some([...a.reads]) : 'sources without a page'}`);
@@ -76,7 +76,7 @@ export async function refuseClosedToOwner(tx: BrainEngine, leaveOut: readonly st
     ].join('\n'), `If that is fine, run the command again with --leave-out ${[...new Set([...leaveOut, SOURCE_LIMITS])].join(',')}. Otherwise keep the brain on its engine.`),
     { source_limits: narrow.map(a => ({ agent: a.name, reads: [...a.reads] })) });
   }
-  const all = [...pages, ...facts];
+  const all = [...pages, ...facts], asleep = archived.filter(id => sources.includes(id) || all.some(p => p.name.startsWith(`${id}/`)));
   throw Object.assign(opError('invalid_params', [
     `The brain stays where it is, because the agents of ${owner}, its owner, don't read everything in it. On the Rust engine they would, so decide about these first:`,
     ...(pages.length ? [`  ${pages.length === 1 ? '1 page' : `${pages.length} pages`}: ${some(pages.map(p => `${p.name}${p.deleted ? ' (deleted)' : ''}`))}`] : []),
@@ -84,6 +84,7 @@ export async function refuseClosedToOwner(tx: BrainEngine, leaveOut: readonly st
     ...(sources.length ? [`  sources of somebody else: ${some(sources)}`] : []),
     ...([pages, facts, sources].some(l => l.length > 20) ? ['  --json names them all.'] : []),
   ].join('\n'), [
+    ...(asleep.length ? [`Archived, so the commands below don't find it: ${some(asleep)}. Run gbrain sources restore <id> first, and gbrain sources archive <id> when you are done.`] : []),
     ...(all.length ? [
       `To read a page too, add ${owner} to its readers with gbrain repair visibility --source <id> --slug <page> --readers <its readers>,${owner}, or to the rule of its folder with gbrain access rule add.`,
       'For all pages at once: gbrain access owner reads-restricted on. What was made from a page follows it.',

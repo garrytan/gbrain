@@ -7,5 +7,6 @@
 - If one of the owner's keys or agents reads only some of the sources today, they name it and go on with `--leave-out source-limits`, because a key on the Rust engine has no list of sources.
 - An older version of a page whose readers left the owner out is kept beside its page and comes back with `gbrain engine back`.
 - A move that was stopped while the brain was closed for saves opens it again before it checks, so a brain that is refused takes saves.
+- If two `gbrain engine move` or `engine back` commands meet on one brain, one of them stops and says so, and no save is lost. Each now goes on only from the state that it saw.
 
 Undo: revert the commit. It changes no stored data.
