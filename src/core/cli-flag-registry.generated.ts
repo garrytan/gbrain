@@ -5030,6 +5030,7 @@ edge-proposals --fuzzy
 repos --reset-default
 bootstrap --install
 relay --require-enforced-approvals
+custody --vault
 repair --allow-without-owner
 household --owner
 autopilot --once
@@ -7908,6 +7909,7 @@ retrieval-upgrade --all
 sweep --source
 protocol --from-index
 sync --project
+custody --vault-is-empty
 upgrade --expand
 config --recommended
 doctor --content-root
