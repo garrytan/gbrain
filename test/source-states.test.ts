@@ -5,7 +5,7 @@
  * Protects: "working" is only said of a source whose last sync ended well a short time ago, and the text of a recorded
  * error, which can name a path, an address or a token, never goes out.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -109,6 +109,13 @@ for (const kind of testBackends()) {
       expect(sources.get('saved-here')).toMatchObject({ kind: 'database', state: 'unknown', expected_every_seconds: null });
       expect(sources.has('gone')).toBe(false);
       expect(JSON.stringify([...sources.values()])).not.toMatch(/xoxb|home\/alice-example|example\.com\/|db\.example/);
+
+      const asked = spyOn(engine, 'executeRaw');
+      try {
+        await list();
+        expect(asked).toHaveBeenCalledTimes(4);
+        expect(asked.mock.calls.map(([sql]) => sql).join()).not.toMatch(/\bpages\b/);
+      } finally { asked.mockRestore(); }
 
       await job('mail-part', 'completed', 1, { result: { status: 'up_to_date' } });
       expect((await list()).get('mail-part')).toMatchObject({ state: 'working', last_error: null });

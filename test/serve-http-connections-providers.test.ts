@@ -2,7 +2,7 @@
  * The `providers` list, the on/off switch and the save, test and removal answers of /admin/api/v1/connections: the owner
  * always sees which key is in use. Made-up keys; no provider is called.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -94,6 +94,19 @@ describe('GET /admin/api/v1/connections providers', () => {
       expect(rows.imessage).toMatchObject({ can_test: false });
       expect(Object.keys((await list('?provider=voyage')).rows)).toEqual(['voyage']);
       expect(Object.keys((await list('?store=connector')).rows).sort()).toEqual(['chatgpt', 'claude', 'fireflies', 'imessage', 'slack']);
+    });
+  });
+
+  test('asks the brain two questions, however many providers and sources there are', async () => {
+    await withEnv(clean({ OPENAI_API_KEY: OTHER, ANTHROPIC_API_KEY: OTHER }), async () => {
+      start();
+      await reconfigureGatewayWithEngine(engine);
+      const asked = spyOn(engine.db, 'query');
+      try {
+        const { rows } = await list();
+        expect(rows.openai!.spending_limits).not.toEqual([]);
+        expect(asked.mock.calls.map(([sql]) => sql.match(/FROM (\w+)/)?.[1]).sort()).toEqual(['config', 'sources']);
+      } finally { asked.mockRestore(); }
     });
   });
 
