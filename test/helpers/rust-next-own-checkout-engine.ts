@@ -1024,6 +1024,28 @@ done | '${PROGRAM}' "$@"
     expect((await pagesOf(home)).map(p => p.slug)).toEqual([...pages.map(p => p.slug), 'notes/after'].sort());
   }, 300_000);
 
+  test('what its owner committed and agents saved again since is no reason to ask for a sync', async () => {
+    const home = await brain();
+    for (const name of ['again', 'gone', 'left']) await put(home, `notes/${name}`, `# ${name}\n\nThe first text.\n`);
+    const round = (since: 'open' | 'closed') => inOld(home, async engine => {
+      const all = new BringOver(engine, PROGRAM, join(home, 'rust'), ['proposals'], undefined, () => undefined) as unknown as { round: (since: string) => Promise<{ all: Copied }> };
+      expect(isSame((await all.round(since)).all)).toBe(true);
+    });
+    commit(home, 'notes/again.md', 'notes/gone.md', 'notes/left.md');
+    await round('open');
+    await put(home, 'notes/again', '# again\n\nThe second text.\n');
+    await done(home, ['delete', 'notes/gone', '--force', '--source', 'vault']);
+    await round('closed');
+    write(home, 'notes/left.md', '# left\n\nBy hand.\n');
+    commit(home, 'notes/left.md');
+    await expect(round('closed')).rejects.toThrow(/commits that this brain hasn't read/);
+    await sync(home);
+    await moves(home);
+    expect([await get(home, 'notes/again'), await get(home, 'notes/left')]).toEqual([expect.stringContaining('The second text.'), expect.stringContaining('By hand.')]);
+    expect(git(home, 'show', 'HEAD:notes/again.md')).toContain('The second text.');
+    expect(git(home, 'ls-files')).not.toContain('notes/gone.md');
+  }, 300_000);
+
   test('sees in the last look at the repository what changed since the first', async () => {
     const home = await brain();
     await inOld(home, async engine => {

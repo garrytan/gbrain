@@ -349,7 +349,9 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
       else uncommitted.push(p.path!);
     }
     const deleted = gone.filter(path => !isOnItsWay(path) && !checkout.gone?.includes(path));
-    if (last !== commit && !await isKnown(engine, source, root, last, tree.blobs, taken, isOnItsWay)) {
+    // What this brain saved since into the file that was there, or deleted with its page, is newer than any commit of it.
+    const isNewer = new Set([...unsettled.filter(p => settled.has(p.slug)).map(p => p.path), ...checkout.gone ?? []]);
+    if (last !== commit && !await isKnown(engine, source, root, last, tree.blobs, taken, path => isNewer.has(path) || isOnItsWay(path))) {
       problems.push({ what: `${source}: ${last ? 'its repository has commits that this brain hasn\'t read yet, or lost some that it had read.' : 'this brain never read its repository.'}`, names: [], todo: `Run gbrain sync --source ${source} first.` });
       continue;
     }
