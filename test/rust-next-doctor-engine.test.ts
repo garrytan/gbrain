@@ -218,6 +218,37 @@ describe.skipIf(!PROGRAM)('backups on the rust-next engine', () => {
     expect(await one.ok('auth', 'list')).toContain('No keys yet');
   }, 60_000);
 
+  test('a repository that can\'t be read costs its commits alone, and the backup, the list, doctor and the restore name it', async () => {
+    const team = join(one.at, 'team'), unplugged = join(one.at, 'unplugged'), [whole] = (await one.ok('engine', 'backup', '--json').then(JSON.parse)).backup.name.split(' ');
+    renameSync(team, unplugged);
+    const made = await one.gbrain('engine', 'backup');
+    expect([made.code, made.out, made.err]).toEqual([1, expect.stringContaining(`is in ${kept}`), expect.stringContaining('The commits of team aren\'t in the backup, so a restore brings back its pages and facts')]);
+    expect(made.err).toContain(`(the backup ${whole} has them, and stays until a newer one does)`);
+    expect((await one.ok('engine', 'backup', '--list')).split('\n')[0]).toEndWith('without the commits of team');
+    const [status, message] = await one.says();
+    expect([status, message]).toEqual(['warn', expect.stringContaining('The commits of team aren\'t in the backup')]);
+
+    const again = join(one.at, 'again');
+    const said = await one.ok('engine', 'restore', again, '--from', kept);
+    expect(said).toContain('The repository of team couldn\'t be made again');
+    expect(said).toContain(`The backup ${whole} has its commits (--at ${whole}).`);
+    const before = readFileSync(one.file, 'utf8');
+    try {
+      writeFileSync(one.file, JSON.stringify({ ...one.config(), database_path: again }));
+      const page = JSON.parse(await one.ok('get', 'kettle', '--source', 'team', '--json'));
+      expect([page.compiled_truth, page.notices]).toEqual([expect.stringContaining('quagswick'), [expect.objectContaining({ code: 'no_repository' })]]);
+      expect((await one.gbrain('put', 'kettle', '--source', 'team', '--force', '--file', join(one.at, 'diary.md'))).code).not.toBe(0);
+      await one.ok('sources', 'add', 'team', '--path', unplugged);
+      expect(JSON.parse(await one.ok('get', 'kettle', '--source', 'team', '--json')).notices).toBeUndefined();
+    } finally {
+      await one.run([PROGRAM, 'stop', again]);
+      writeFileSync(one.file, before);
+      renameSync(unplugged, team);
+    }
+    await one.ok('engine', 'backup');
+    expect((await one.says())[0]).toBe('ok');
+  }, 90_000);
+
   test('one setting turns it off and one names another folder, which has to be there', async () => {
     const other = join(one.at, 'disk', 'brain');
     expect((await one.gbrain('config', 'set', 'backup.folder', other)).all).toContain("can't be made");

@@ -123,6 +123,27 @@ describe.skipIf(!PROGRAM)('autopilot on the rust-next engine', () => {
     writeFileSync(config, was);
   }, 120_000);
 
+  test('a due sync with 1Password is run, by the timer and by serve', async () => {
+    const due = join(home, '.gbrain', 'onepassword-sync.json');
+    const write = () => writeFileSync(due, JSON.stringify({ version: 1, rows: [], failures: 0, error: null, last_attempt_at: null, last_success_at: null, next_at: '2026-01-01T00:00:00.000Z' }));
+    const it = timer();
+    await it.says('sync: done');
+    expect(it.out()).not.toContain('1password:');
+    write();
+    // Nothing is connected here, so the sync says that and ends its own schedule.
+    await it.says('1password: failed');
+    expect(existsSync(due)).toBe(false);
+    await it.stop();
+
+    write();
+    const serve = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve'], { env, stdin: 'pipe', stdout: 'ignore', stderr: 'ignore' });
+    timers.push(serve);
+    for (const until = Date.now() + 90_000; existsSync(due) && Date.now() < until;) await Bun.sleep(200);
+    expect(existsSync(due)).toBe(false);
+    serve.kill('SIGTERM');
+    await serve.exited;
+  }, 180_000);
+
   test('the installer names the brain it is for, and what isn\'t there is refused', async () => {
     const plan = await ok(['autopilot', '--install', '--dry-run', '--target', 'linux-cron']);
     expect(plan).toContain(dir);

@@ -450,10 +450,8 @@ src/commands/serve-health.ts#readSelfExits	catch_empty	1
 src/commands/serve-health.ts#readServeTransport	capability_refusal_swallowed	1
 src/commands/serve-health.ts#readServeTransport	promise_catch_empty	1
 src/commands/serve-health.ts#recordServeTransport	catch_empty	1
-src/commands/serve-http-access.ts#audit	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/serve-http-admin-api.ts#mountAdminCalibrationApi<anon@1>	capability_refusal_swallowed	1
 src/commands/serve-http-admin-api.ts#mountAdminCalibrationApi<anon@3>	capability_refusal_swallowed	1
-src/commands/serve-http-admin-api.ts#mountAdminKeyApi<anon@1>	capability_refusal_swallowed	1
 src/commands/serve-http-api-keys.ts#mountAdminApiKeys<anon@1>	capability_refusal_swallowed	1
 src/commands/serve-http-clients.ts#mountAdminClients<anon@1>	capability_refusal_swallowed	1
 src/commands/serve-http-mcp.ts#mountMcp>handleMcpPost	promise_catch_empty	1
@@ -461,8 +459,6 @@ src/commands/serve-http-metrics.ts#probeLiveness	capability_refusal_swallowed	1
 src/commands/serve-http-registration.ts#mountAdminRegistration<anon@1>	capability_refusal_swallowed	1
 src/commands/serve-http-webhooks.ts#githubKindCoversRepo	catch_empty	1
 src/commands/serve-http-webhooks.ts#handleGitHubItemEvent	capability_refusal_swallowed	2
-src/commands/serve-http-webhooks.ts#handleIngest	capability_refusal_swallowed	3	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
-src/commands/serve-http-webhooks.ts#handleIngest	catch_empty	1
 src/commands/serve-http-webhooks.ts#mountGitHubWebhook<anon@1>	capability_refusal_swallowed	1
 src/commands/serve-http.ts#logServeHttpStartup	catch_empty	2
 src/commands/serve.ts#formatBootTimeout	catch_empty	1
@@ -1816,7 +1812,6 @@ src/core/storage-manifest/adopt.ts#applyFinalize	capability_refusal_swallowed	1
 src/core/storage-manifest/adopt.ts#indexShelfCommits	promise_catch_empty	1
 src/core/storage/s3.ts#S3Storage.getContentHash	catch_empty	1
 src/core/storage/s3.ts#S3Storage.uploadFile	promise_catch_empty	1
-src/core/surface-audit.ts#writeSurfaceChangeAudit	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/sweep.ts#bankSegmentLinks	catch_empty	2
 src/core/sweep.ts#corpusHasPendingFiles	promise_catch_empty	1
 src/core/sweep.ts#runMaintenanceSweep	capability_refusal_swallowed	2
