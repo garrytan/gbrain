@@ -42,14 +42,15 @@ describe('a command that rewrites a note', () => {
 });
 
 describe('rewriteFileSync', () => {
-  test('keeps a symlink and the rights of the file, and refuses a file that is not writable', () => {
+  test('keeps a symlink and the rights of the file, refuses a file that is not writable, and creates one that is gone', () => {
     const dir = mkdtempSync(join(root, 'write-')), file = join(dir, 'ann.md'), link = join(dir, 'link.md');
     writeFileSync(file, 'Old.\n'); chmodSync(file, 0o640); symlinkSync(file, link);
     rewriteFileSync(link, 'New.\n');
     expect([readFileSync(file, 'utf8'), lstatSync(link).isSymbolicLink(), statSync(file).mode & 0o777]).toEqual(['New.\n', true, 0o640]);
     chmodSync(file, 0o440);
     if (process.getuid?.() !== 0) expect(() => rewriteFileSync(file, 'Newer.\n')).toThrow('EACCES');
-    expect(() => rewriteFileSync(join(dir, 'gone.md'), 'New.\n')).toThrow('ENOENT');
+    rewriteFileSync(join(dir, 'gone.md'), 'New.\n');
+    expect(readFileSync(join(dir, 'gone.md'), 'utf8')).toBe('New.\n');
   });
 
   test('changes what a write in place changed: the other name of a hard link, a file in a folder that takes no new one, a file of a managed checkout', () => {
