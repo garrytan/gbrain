@@ -275,6 +275,30 @@ describe('a key its owner withdraws', () => {
     expect(back.meta.use_declined_at).toBeTruthy();
     expect((await status()).removed_copies).toEqual([]);
   });
+  test.each([
+    ['deleted', (item: never) => fake.drop(item)],
+    ['without its tag', (item: never) => fake.edit(item, { tags: [] })],
+    ['with another tag', (item: never) => fake.edit(item, { tags: ['gbrain/weather'] })],
+  ] as const)('a switched-off key whose item is %s while another item takes its place, in one sync: the new one stays off too', async (_what, leave) => {
+    const item = fake.add('OpenAI key', 'gbrain/openai', K1);
+    await connected(); await sync();
+    const { use_allowed_at: _allowed, ...meta } = (await vault.get('openai:default'))!.meta;
+    await vault.put({ ...(await vault.get('openai:default'))!, meta: { ...meta, use_declined_at: '2027-01-02T10:30:00.000Z' } });
+    passes(HOUR); leave(item as never); const next = fake.add('New OpenAI key', 'gbrain/openai', K2); await sync();
+    const now = (await vault.get('openai:default'))!;
+    expect(now).toMatchObject({ secret: { token: K2 }, meta: { onepassword: { item_id: next.id } } });
+    expect(now.meta.use_allowed_at).toBeUndefined();
+    expect(now.meta.use_declined_at).toBeTruthy();
+
+    // Switched on again by the owner: that is the last word, also for the key after this one.
+    const { use_declined_at: _declined, ...on } = now.meta;
+    await vault.put({ ...now, meta: { ...on, use_allowed_at: new Date(fake.now).toISOString() } });
+    passes(HOUR); fake.drop(next); fake.add('Third OpenAI key', 'gbrain/openai', K3); await sync();
+    const last = (await vault.get('openai:default'))!;
+    expect(last.secret.token).toBe(K3);
+    expect(last.meta.use_allowed_at).toBeTruthy();
+    expect(last.meta.use_declined_at).toBeUndefined();
+  });
   test('the tag names another key now: that one comes in, and the old name is out of use', async () => {
     const item = fake.add('Key', 'gbrain/openai', K1);
     await connected(); await sync(); passes(HOUR);
@@ -336,6 +360,17 @@ describe('a key that somebody set by hand', () => {
     expect(await key('openai:default')).toBe(K3);
     fake.drop(first); passes(HOUR); await sync(); passes(HOUR); await sync();
     expect(await key('openai:default')).toBe(K2);
+  });
+  test.each([['gbrain/opnai'], ['gbrain']])('the item of a key gets the unusable tag "%s" and another item has the good one: the key stays until the owner says which', async tag => {
+    const first = fake.add('First', 'gbrain/openai', K1);
+    await connected(); await sync(); passes(HOUR);
+    fake.edit(first, { tags: [tag] }); fake.add('Second', 'gbrain/openai', K2);
+    const rows = await sync();
+    expect([row(rows, 'First')!.state, row(rows, 'Second')!.reason]).toEqual(['skipped', 'two_items']);
+    expect(await key('openai:default')).toBe(K1);
+    passes(HOUR); fake.edit(first, { tags: [] }); await sync();
+    expect(await key('openai:default')).toBe(K2);
+    expect((await status()).removed_copies).toHaveLength(1);
   });
   test('two new items with one tag', async () => {
     fake.add('First', 'gbrain/openai', K1); fake.add('Second', 'gbrain/openai', K2);
@@ -486,6 +521,13 @@ describe('by itself', () => {
     expect(await failure(() => sync())).toBe('onepassword_not_connected');
     expect(Object.keys(await vault.all())).toEqual([]);
     expect(existsSync(statePath(vault.path))).toBe(false);
+  });
+  test('a sync that another one overtook changes nothing and leaves the other one\'s report', async () => {
+    fake.add('OpenAI key', 'gbrain/openai', K1); await connected();
+    vault.leaseRefresh = async () => () => {}; // after two minutes another sync may start
+    const slow = { ...deps, check: async (): Promise<KeyCheck> => { await sync(); return 'accepted'; } };
+    expect(await failure(() => op.sync(slow))).toBe('vault_generation_changed');
+    expect(await status()).toMatchObject({ last_error: null, last_success_at: new Date(fake.now).toISOString(), counts: { new: 1 } });
   });
   test('set by hand while a sync is reading: the hand wins', async () => {
     fake.add('OpenAI key', 'gbrain/openai', K1); await connected();

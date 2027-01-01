@@ -123,6 +123,14 @@ function planOf(entries: Readonly<Record<string, CredentialEntry>>, { vault_id, 
     const claim = claims.get(item.id);
     if (claim && 'id' in claim && VALUE_FIELD[item.category]) claimants.set(claim.id, [...claimants.get(claim.id) ?? [], item.id]);
   }
+  const withdrawn = Object.values(entries).filter(entry => isCopyOf(entry, vault_id)).flatMap((entry): Plan['withdrawn'] => {
+    const item = items.find(i => i.id === entry.meta.onepassword!.item_id);
+    if (!item) return [{ entry, title: entry.meta.label ?? null, because: 'item_gone' }];
+    const claim = claims.get(item.id);
+    if (!claim) return [{ entry, title: item.title, because: 'tag_gone' }];
+    return 'id' in claim && claim.id !== entry.id ? [{ entry, title: item.title, because: 'tag_changed' }] : []; // a tag nobody can read isn't a withdrawal
+  });
+  const leaving = new Set(withdrawn.map(({ entry }) => entry.id));
   const steps = items.flatMap((item): Step[] => {
     const claim = claims.get(item.id);
     if (!claim) return [];
@@ -133,19 +141,12 @@ function planOf(entries: Readonly<Record<string, CredentialEntry>>, { vault_id, 
     const held = entries[id], rivals = claimants.get(id)!;
     if (held && !isCopyOf(held, vault_id)) return [{ item, id, do: 'conflict', reason: 'set_by_hand' }];
     const holder = held?.meta.onepassword!.item_id;
-    if (rivals.length > 1 && holder !== item.id) return [{ item, id, do: 'conflict', reason: 'two_items' }];
+    if (holder !== item.id && (rivals.length > 1 || (held && !leaving.has(id)))) return [{ item, id, do: 'conflict', reason: 'two_items' }];
     const last = Object.hasOwn(seen, item.id) ? seen[item.id]! : undefined, same = last?.changed === item.updated_at;
     if (same && !held && last!.id === id) return [{ item, id, do: 'conflict', reason: 'removed_here' }];
     const settled = same && !last!.again && Date.parse(last!.read_at) - Date.parse(last!.changed) >= SETTLED_MS;
     if (settled && last!.skip) return [{ item, id, do: 'skip', reason: last!.skip as Reason }];
     return [{ item, id, do: settled && holder === item.id ? 'same' : 'read' }];
-  });
-  const withdrawn = Object.values(entries).filter(entry => isCopyOf(entry, vault_id)).flatMap((entry): Plan['withdrawn'] => {
-    const item = items.find(i => i.id === entry.meta.onepassword!.item_id);
-    if (!item) return [{ entry, title: entry.meta.label ?? null, because: 'item_gone' }];
-    const claim = claims.get(item.id);
-    if (!claim) return [{ entry, title: item.title, because: 'tag_gone' }];
-    return 'id' in claim && claim.id !== entry.id ? [{ entry, title: item.title, because: 'tag_changed' }] : []; // a tag nobody can read isn't a withdrawal
   });
   return { steps, withdrawn };
 }
@@ -181,7 +182,7 @@ function explain(reason: Reason, { id, written, near, kept }: { id: string | nul
     provider_unreachable: `${service} can't be reached to try this key. GBrain tries again at the next sync.`,
     not_given: '1Password didn\'t hand this item over just now. GBrain tries again at the next sync.',
     set_by_hand: `GBrain already has a ${id} that didn't come from this vault, and leaves it alone. To use the one in 1Password, remove it: gbrain creds remove ${id}`,
-    two_items: `Another item has the same tag. Give one of them its own, such as gbrain/${splitCredentialId(id ?? '').provider}/work.`,
+    two_items: `Another item already stands for this key. Give one of them a tag of its own, such as gbrain/${splitCredentialId(id ?? '').provider}/work, or take the tag off the other.`,
     removed_here: 'You removed this key in GBrain, so it stays out. To bring it in again, change something in the item in 1Password.',
     item_gone: 'The item is gone from the vault.',
     tag_gone: 'The item no longer has a tag for GBrain.',
@@ -336,7 +337,10 @@ function applyPlan(entries: Readonly<Record<string, CredentialEntry>>, connected
     const note = read.check === 'not_tried' || read.check === 'unclear' ? read.check : null;
     if (mine?.secret.token === read.value && mine.kind === read.kind) { row('unchanged', null); continue; }
     const { use_first_at, last_verified_at: _verified, ...before } = mine?.meta ?? { connected_at: at };
-    const stopped = !mine && Object.values(entries).some(e => e.meta.onepassword_removed?.id === id && e.meta.use_declined_at);
+    // What the owner last decided about the key with this name goes for the next one too, also when one item takes over from another in this sync.
+    const previous = mine ? undefined : [...Object.values(entries), ...set.values()].filter(e => e.meta.onepassword_removed?.id === id)
+      .sort((a, b) => b.meta.onepassword_removed!.removed_at.localeCompare(a.meta.onepassword_removed!.removed_at))[0];
+    const stopped = !!previous?.meta.use_declined_at;
     const { provider, account } = splitCredentialId(id!);
     set.set(id!, {
       id: id!, provider, kind: read.kind, client_ref: 'byo', secret: { token: read.value },
@@ -405,7 +409,7 @@ export async function sync(deps: OnePasswordDeps, options: SyncOptions = {}): Pr
     } catch (caught) {
       const error = isCredentialError(caught) ? caught : new CredentialError('creds_internal');
       if (error.code === 'onepassword_not_connected') rmSync(statePath(vault.path), { force: true }); // or the schedule would try each minute
-      else {
+      else if (error.code !== 'vault_generation_changed') { // whoever changed the connection meanwhile has written how it stands
         const now = clock(), failures = state.failures + 1;
         writeState(vault.path, { ...state, last_attempt_at: iso(now), failures, error: errorOf(error, now), next_at: goesOn ? iso(now + Math.min(SYNC_EVERY_MS * 2 ** (failures - 1), LONGEST_WAIT_MS)) : null });
       }
