@@ -5,7 +5,7 @@ import { Dialog } from './Dialog';
 
 export interface Notice { code: string; message: string }
 export interface EncryptionState {
-  state: 'off' | 'unconfirmed' | 'on' | 'unavailable'; keys_encrypted?: boolean; recovery_id?: string; recovery_key_files?: string[]; machine_key_folder?: string; message?: string;
+  state: 'off' | 'unconfirmed' | 'on' | 'locked' | 'unavailable'; keys_encrypted?: boolean; recovery_id?: string; recovery_key_files?: string[]; machine_key_folder?: string; message?: string;
 }
 
 const message = (cause: unknown) => cause instanceof Error && cause.message ? cause.message : 'That did not work.';
@@ -28,10 +28,10 @@ export function Encryption({ now, canShow, csrf, onDone }: { now: EncryptionStat
   if (now.state === 'unavailable') return <p role="alert" style={{ color: 'var(--error)', marginBottom: 16 }}>{now.message}</p>;
   if (now.state === 'on' && now.keys_encrypted !== false) return null;
   return <div className="card" style={{ marginBottom: 20 }}>
-    <p style={{ marginBottom: 12 }}>{now.state === 'on'
+    <p role={now.state === 'locked' ? 'alert' : undefined} style={{ marginBottom: 12, overflowWrap: 'anywhere' }}>{now.state === 'locked' ? now.message : now.state === 'on'
       ? 'What you save here is kept as plain text on the computer that runs GBrain, because encryption was switched off there.'
       : 'What you save here is kept as plain text on the computer that runs GBrain until you set up encryption. It takes about two minutes.'}</p>
-    <button type="button" className="btn btn-primary" disabled={busy} onClick={() => now.state === 'on' ? void encryptNow() : setOpen(true)}>{now.state === 'on' ? busy ? 'Encrypting…' : 'Encrypt it now' : 'Set up encryption'}</button>
+    <button type="button" className="btn btn-primary" disabled={busy} onClick={() => now.state === 'on' ? void encryptNow() : setOpen(true)}>{now.state === 'on' ? busy ? 'Encrypting…' : 'Encrypt it now' : now.state === 'locked' ? 'Use my recovery key' : 'Set up encryption'}</button>
     {error && <p role="alert" style={{ color: 'var(--error)', marginTop: 12 }}>{error}</p>}
     {open && <SetUp now={now} canShow={canShow} csrf={csrf} onClose={() => setOpen(false)} onDone={text => { setOpen(false); onDone(text); }} />}
   </div>;
@@ -39,7 +39,7 @@ export function Encryption({ now, canShow, csrf, onDone }: { now: EncryptionStat
 
 /** The recovery key is only ever in this component's state, and gone when the window closes. Nothing is set up before it is pasted back. */
 function SetUp({ now, canShow, csrf, onClose, onDone }: { now: EncryptionState; canShow: boolean; csrf: string; onClose: () => void; onDone: (text: string) => void }) {
-  const [step, setStep] = useState<'start' | 'save' | 'paste'>(now.state === 'unconfirmed' ? 'paste' : 'start');
+  const [step, setStep] = useState<'start' | 'save' | 'paste'>(now.state === 'unconfirmed' || now.state === 'locked' ? 'paste' : 'start');
   const [made, setMade] = useState<{ recovery_id: string; recovery_key: string }>();
   const [typed, setTyped] = useState('');
   const [place, setPlace] = useState('');
@@ -61,7 +61,7 @@ function SetUp({ now, canShow, csrf, onClose, onDone }: { now: EncryptionState; 
       const done = await api.confirmRecoveryKey({ recovery_key: typed.trim(), ...(made ? { recovery_id: made.recovery_id } : {}), ...(place.trim() ? { machine_key_path: place.trim() } : {}) }, csrf) as { confirmed: boolean; encryption: EncryptionState; notices: Notice[] };
       if (done.confirmed) {
         setTyped(''); setMade(undefined);
-        onDone(`${done.encryption.keys_encrypted ? 'Encryption is on. What you save here is encrypted from now on.' : 'Your recovery key is confirmed.'}${stillToDo(done.notices)}`);
+        onDone(`${now.state === 'locked' ? '' : done.encryption.keys_encrypted ? 'Encryption is on. What you save here is encrypted from now on.' : 'Your recovery key is confirmed.'}${stillToDo(done.notices)}`);
         return;
       }
       setError(stillToDo(done.notices).trim());
@@ -69,7 +69,7 @@ function SetUp({ now, canShow, csrf, onClose, onDone }: { now: EncryptionState; 
     setBusy(false);
   };
 
-  return <Dialog title="Set up encryption" titleId="encryption-title" onClose={onClose} busy={busy}>
+  return <Dialog title={now.state === 'locked' ? 'Use my recovery key' : 'Set up encryption'} titleId="encryption-title" onClose={onClose} busy={busy}>
     {step === 'start' && <>
       <p style={{ marginBottom: 12 }}>You get a <strong>recovery key</strong>, one long line. With it and a backup, you get everything back if this computer is lost. GBrain doesn’t keep it and can’t show it again.</p>
       <p style={{ marginBottom: 16 }}>Have two places ready that are not on the computer that runs GBrain. A password manager and a printed page work well.</p>
@@ -88,9 +88,9 @@ function SetUp({ now, canShow, csrf, onClose, onDone }: { now: EncryptionState; 
       {files.length > 0 && <p style={{ marginBottom: 16 }}>A copy of it is still on the computer that runs GBrain, at <code style={{ overflowWrap: 'anywhere' }}>{files.join(', ')}</code>. Save it in two other places first, then delete that file.</p>}
       <label htmlFor="recovery-key">Recovery key</label>
       <input id="recovery-key" type="password" data-autofocus autoComplete="off" autoCapitalize="none" spellCheck={false} value={typed} disabled={busy} onChange={event => setTyped(event.target.value)} style={{ marginBottom: 16 }} />
-      {now.state === 'off' && <details style={{ marginBottom: 16 }}>
+      {(now.state === 'off' || now.state === 'locked') && <details style={{ marginBottom: 16 }}>
         <summary>Where this computer keeps its own key</summary>
-        <p className="grant-help">GBrain opens your credentials with a second key that stays on the computer that runs it, in <code style={{ overflowWrap: 'anywhere' }}>{now.machine_key_folder}</code>. That folder has to survive a restart or a new install. If only some folders do, name a new file in one of them, outside <code>.gbrain</code>.</p>
+        <p className="grant-help">GBrain opens your credentials with a second key that stays on the computer that runs it, in <code style={{ overflowWrap: 'anywhere' }}>{now.machine_key_folder}</code>. That folder has to survive a restart or a new install. If only some folders do, name a file in one of them, outside <code>.gbrain</code>. A key that your host put there already, as a secret file, is used as it is.</p>
         <label htmlFor="machine-key">File for that key (optional)</label>
         <input id="machine-key" value={place} disabled={busy} autoCapitalize="none" spellCheck={false} placeholder={`${now.machine_key_folder}/…`} onChange={event => setPlace(event.target.value)} />
       </details>}
@@ -101,7 +101,7 @@ function SetUp({ now, canShow, csrf, onClose, onDone }: { now: EncryptionState; 
         <button type="button" className="btn btn-primary" data-autofocus disabled={busy || !canShow} onClick={() => void make()}>{busy ? 'Making it…' : 'Show my recovery key'}</button></>}
       {step === 'save' && <button type="button" className="btn btn-primary" onClick={() => { setError(''); setCopied(false); setStep('paste'); }}>I saved it in two places</button>}
       {step === 'paste' && <>{now.state === 'off' && <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => { setError(''); setTyped(''); setStep(made ? 'save' : 'start'); }}>Back</button>}
-        <button type="button" className="btn btn-primary" disabled={busy || !typed.trim()} onClick={event => void confirm(event)}>{busy ? 'Turning it on…' : 'Turn on encryption'}</button></>}
+        <button type="button" className="btn btn-primary" disabled={busy || !typed.trim()} onClick={event => void confirm(event)}>{busy ? now.state === 'locked' ? 'Opening…' : 'Turning it on…' : now.state === 'locked' ? 'Open my saved sign-ins' : 'Turn on encryption'}</button></>}
     </div>
   </Dialog>;
 }
