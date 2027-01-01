@@ -185,6 +185,13 @@ describe('names in any script', () => {
     expect(links('Interview', 'With the team of Пример Cloud Services.')).toEqual(['[[default:companies/primer-cloud]]']);
     expect(links('With Ann Example.')).toEqual(['[[default:people/ann]]']);
   });
+  test('a sign beside a name changes nothing: a trademark, an emoji, a footnote number', () => {
+    for (const sign of ['™', '℠', '®', ' \u{1F399}\uFE0F', ' \u{1F3A7}', ' 1\uFE0F\u20E3'.slice(2), '²', ' ①']) {
+      expect(isOwner(`Ann Example${sign}`, 'Ann Example'), sign).toBe(true);
+      expect(isOwner('Ann Example', `Ann Example${sign}`), sign).toBe(true);
+      expect(links(`Talking to Ann Example${sign} today`), sign).toEqual(['[[default:people/ann]]']);
+    }
+  });
   test('a part of a name or of a longer word is no link', () => {
     expect(links('Which cloud services to pick', 'A talk about cloud services.')).toEqual([]);
     expect(links('With Joann Examples', 'Марианна Примероване')).toEqual([]);
