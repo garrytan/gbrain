@@ -171,7 +171,7 @@ export async function runEngineBackup(command: 'backup' | 'restore', args: strin
     const said: { repositories_not_in_it?: NotInIt[] } = await (command === 'backup' ? backup : restore)(o, say);
     if (o.json) await writeJsonDocument(JSON.stringify(said));
     else if (o.list) {
-      const { backups, damaged } = said as { backups: Array<{ name: string; bytes: number; was_at: string; without_the_commits_of?: string[] }>; damaged: string[] };
+      const { backups, damaged } = said as { backups: Array<{ name: string; bytes: number; was_at: string; without_the_commits_of?: string[] | null }>; damaged: string[] };
       for (const b of backups) say(`${b.name}  ${size(b.bytes).padStart(8)}  ${b.was_at}${b.without_the_commits_of?.length ? `  without the commits of ${b.without_the_commits_of.join(', ')}` : ''}`);
       for (const name of damaged) say(`${name}  can't be read`);
       if (!backups.length && !damaged.length) say('No backups yet: gbrain engine backup makes one.');

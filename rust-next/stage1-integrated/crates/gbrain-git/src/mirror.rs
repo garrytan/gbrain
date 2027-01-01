@@ -185,7 +185,9 @@ impl Mirror {
         let mut c = git(&to);
         // By its folder, so nothing goes over the network, and any commit can be asked for.
         c.args(["-c", "protocol.version=2", "-c", "protocol.file.allow=always"]);
-        c.args(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-auto-gc", "--update-shallow"]).arg(&b.at).args(wanted);
+        c.args(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-auto-gc", "--update-shallow"]);
+        // What an earlier clone left out is taken in once the repository has it.
+        c.args(to.join("shallow").exists().then_some("--depth=2147483647")).arg(&b.at).args(wanted);
         output(&mut c, b"").map(drop)
     }
     /// Removes what only backups need that aren't among these, and what a fetch that was cut short has left. Nobody else may use the folder meanwhile.

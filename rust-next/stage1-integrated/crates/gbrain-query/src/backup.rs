@@ -613,7 +613,7 @@ fn give(mirrors: &[Mirror], r: &Repository, to: &Path) -> Result<std::result::Re
     for history in [true, false] {
         for m in mirrors {
             match m.give(&r.branch, &r.also, to, history) {
-                Ok(()) => return Ok(Ok(why.filter(|_| !history))),
+                Ok(()) => return Ok(Ok(why.filter(|_| to.join(".git/shallow").exists()))),
                 Err(e @ gbrain_git::Error::Io(_)) => return Err(e.into()),
                 Err(e) => {
                     let e = Error::from(e);

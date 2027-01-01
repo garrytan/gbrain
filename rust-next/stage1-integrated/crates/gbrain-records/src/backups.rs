@@ -370,13 +370,13 @@ impl Folder {
         self.remove(&oldest)?;
         Ok(Some(oldest))
     }
-    /// Removes the oldest until there are only so many, or all that are left are `needed`.
+    /// Removes all but the newest so many, and the `needed` ones before them.
     pub fn keep(&mut self, most: usize, needed: &BTreeSet<String>) -> Result<Vec<String>> {
-        let mut gone = Vec::new();
-        while self.ours().count() > most.max(1)
-            && let Some(oldest) = self.remove_oldest(needed)?
-        {
-            gone.push(oldest);
+        let ours: Vec<_> = self.ours().map(|k| k.name.clone()).collect();
+        let older = ours.len().saturating_sub(most.max(1));
+        let gone: Vec<_> = ours.into_iter().take(older).filter(|n| !needed.contains(n)).collect();
+        for name in &gone {
+            self.remove(name)?;
         }
         let oldest = self.ours().next().map(|k| k.name.clone());
         let damaged: Vec<_> = self.backups.damaged.iter().filter(|n| Some(*n) < oldest.as_ref()).cloned().collect();

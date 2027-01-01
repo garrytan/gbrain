@@ -930,7 +930,7 @@ fn the_last_backup_with_a_repository_stays_until_a_later_one_has_it() {
         let made = backup();
         assert_eq!(made["repositories_not_in_it"][0]["last_in"], json!(last), "{made}");
     }
-    assert_eq!((names().len(), names().last()), (7, Some(&last)));
+    assert_eq!((names().len(), names().last()), (8, Some(&last)));
     assert!(aside(1).exists() && aside(2).exists());
     std::fs::rename(d.join("unplugged"), d.join("shop")).unwrap();
     backup();
@@ -986,6 +986,34 @@ fn a_repository_takes_no_others_place() {
     for (source, slug, text) in [("one", "first", "In the first."), ("two", "second", "In the second.")] {
         let page = done(ask(d, "olga", source, "get_page", &json!({ "slug": slug, "source_id": source, "include_content": true })));
         assert!(page["content"].as_str().unwrap().contains(text), "{page}");
+    }
+}
+
+/// A clone without its history is backed up as it is, and its history once it has it. An older backup that has more than a later one keeps it.
+#[test]
+fn a_backup_has_the_history_that_the_clone_has() {
+    let d = folder("shallow");
+    let d = &d.0;
+    with_history(d, "origin");
+    let url = format!("file://{}", d.join("origin").display());
+    let clone = |more: &[&str]| drop(git_in(d, &[&["clone", "-q"], more, &[&url, "team"]].concat()));
+    clone(&["--depth=1"]);
+    brain(d, &[("team", "team")]);
+    let backup = || said(d, &["backup", "brain", "--to", "kept"])["backup"]["name"].as_str().unwrap().to_owned();
+    let first = backup();
+    git_in(&d.join("team"), &["fetch", "-q", "--unshallow"]);
+    let whole = backup();
+    damage(&d.join("kept/git"));
+    lose(d, &["team"]);
+    clone(&["--depth=1"]);
+    let last = backup();
+    lose(d, &["brain", "team", "origin"]);
+    for (at, commits) in [(first, None), (whole, Some(3)), (last, Some(1))] {
+        let back = said(d, &["restore", "brain", "--from", "kept", "--at", &at]);
+        let is_short = back["repositories"][0]["without_history"].is_string();
+        let count: usize = git_in(&d.join("brain/files/team"), &["rev-list", "--count", "main"]).trim().parse().unwrap();
+        assert!(commits.is_none_or(|n| count == n || is_short), "{at}: {count} {back}");
+        lose(d, &["brain"]);
     }
 }
 
