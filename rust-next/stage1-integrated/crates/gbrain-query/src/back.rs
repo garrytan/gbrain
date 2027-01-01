@@ -1,17 +1,20 @@
 //! The way back from a copy to the brain it came from: all that isn't as it was copied. For the brain's owner alone.
 
 use crate::brain::Brain;
-use crate::copy::{MOVED_BACK, bad, copy_of, keep, tell};
+use crate::copy::{MOVED_BACK, bad, copy_of, is_given_up, keep, tell};
 use crate::records::Records;
 use gbrain_records::load::{Now, is_copied};
 use gbrain_records::rows::{Body, Fact, Page, Version};
-use gbrain_records::store::{Called, Error, Reader, Result, Tables};
+use gbrain_records::store::{Called, Error, Reader, Result, Store, Tables};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::path::Path;
+use std::time::Duration;
 
+/// A program of release 0.60.897.0 looks whether its brain was left, and only then waits for it, for 0.2 seconds. Whoever leaves a brain keeps it longer than that.
+const LAST_LOOK: Duration = Duration::from_secs(2);
 /// Enough for one answer.
 const BYTES_AT_ONCE: usize = 16 << 20;
 
@@ -274,7 +277,7 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
     };
     let brain = match Brain::open(dir) {
         // Also when another one of these had it until now.
-        Err(_) if dir.join(MOVED_BACK).exists() => {
+        Err(_) if dir.join(MOVED_BACK).exists() && !is_given_up(dir) => {
             return tell(out, &json!({ "of": was.from, "moved_back": true }));
         }
         brain => brain?,
@@ -302,9 +305,26 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             Wish::Held {} => tell(out, &held(&brain))?,
             Wish::Done {} => {
                 keep(dir, MOVED_BACK, b"{}")?;
-                return tell(out, &json!({ "moved_back": true }));
+                let told = tell(out, &json!({ "moved_back": true }));
+                std::thread::sleep(LAST_LOOK);
+                return told;
             }
         }
     }
+    Ok(())
+}
+
+/// Returns once nobody has this brain open and nobody will: a file in its folder says already that it was left. `stop` asks whoever answers to stop.
+pub fn leave(dir: &Path, mut stop: impl FnMut() -> Result<()>) -> Result<()> {
+    let held = loop {
+        // Until one that was still opening the brain answers, and can be stopped too.
+        stop()?;
+        match Store::hold(dir) {
+            Err(Error::Refused(_)) => {}
+            held => break held?,
+        }
+    };
+    std::thread::sleep(LAST_LOOK);
+    drop(held);
     Ok(())
 }

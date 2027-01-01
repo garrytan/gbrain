@@ -10,7 +10,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { engineProgram } from '../core/rust-next/program.ts';
 import { archiveState } from '../cli/rust-next/archive.ts';
 import { returnChats, takeChats } from '../cli/rust-next/chosen-chats.ts';
-import { stopEngine } from '../cli/rust-next/client.ts';
+import { LEFT, stopEngine } from '../cli/rust-next/client.ts';
 import { columnOf } from '../cli/rust-next/query.ts';
 import { bringBack, type Difference, type There } from '../core/brain-copy/bring-back.ts';
 import { bringAccess } from '../core/brain-copy/bring-access.ts';
@@ -300,11 +300,12 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       await keepRemoteHad(engine);
       // That folder may be damaged, and he goes back without it all the same.
       let unknown = false;
-      if (closed) for (const bring of [returnChats, returnGoogleChoices]) try { await bring(engine, dir); } catch (e) { if (!(e instanceof OperationError)) throw e; unknown = true; }
-      if (closed && isRustNext(file)) await returnSettings(engine, file);
+      const isFirst = !existsSync(join(dir, LEFT));
+      if (isFirst) for (const bring of [returnChats, returnGoogleChoices]) try { await bring(engine, dir); } catch (e) { if (!(e instanceof OperationError)) throw e; unknown = true; }
+      if (isFirst && isRustNext(file)) await returnSettings(engine, file);
       if (isRustNext(file)) saveConfig(old);
       // While config.json never named that folder, no agent has it open, and the same move goes on there.
-      const open = isRustNext(file) || !BringOver.isUnderway(dir) ? await giveUp(dir) : null;
+      const open = isRustNext(file) || !BringOver.isUnderway(dir) ? await giveUp(dir, file) : null;
       return done({ discarded: dir, ...(isMixed ? { partly_brought_back: true } : {}), ...(open ? { still_open: open } : {}) }, [isMixed
         ? 'This brain is in use again. gbrain engine back had begun before, so it has some of what was saved on the Rust engine, and nobody checked which.'
         : `This brain is in use again, without what was saved on the Rust engine. That is still in ${dir}.`,
@@ -351,11 +352,16 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
 }
 
 /** An agent that wasn't restarted still has that brain open, and would go on saving where nobody looks any more. Now it's told so. If that can't be done, this says why. */
-async function giveUp(dir: string): Promise<string | null> {
+async function giveUp(dir: string, file: Moved): Promise<string | null> {
   if (!existsSync(dir)) return null;
   try {
-    writeFileSync(join(dir, 'given-up.json'), '{}');
-    await stopEngine(dir);
+    // From another config.json, everything may have been brought back before.
+    if (!existsSync(join(dir, LEFT))) writeFileSync(join(dir, LEFT), JSON.stringify({ given_up: true }));
+    // An engine that looked for that file just before may still be opening the brain. Without the program to wait for it, whoever answers is stopped.
+    const bin = await engineProgram(file).catch((e: unknown) => { if (!(e instanceof OperationError)) throw e; return null; });
+    const { status, stderr } = bin ? spawnSync(bin, ['leave', dir], { encoding: 'utf8' }) : { status: null, stderr: '' };
+    if (status === IN_USE) throw new Error(reason(stderr).message);
+    if (status !== 0) await stopEngine(dir);
     return null;
   } catch (e) {
     return `${dir} can't be closed for saves: ${(e as Error).message}. What an agent saves there before you restart it isn't in the brain that is in use. Restart every gbrain serve and every agent that has it open now.`;

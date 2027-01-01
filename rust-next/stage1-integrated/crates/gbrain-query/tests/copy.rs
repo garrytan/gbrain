@@ -2955,7 +2955,7 @@ fn a_copy_that_went_back_holds_still_and_opens_for_nobody_afterwards() {
     assert_eq!(said[0]["moved_back"], true);
 }
 
-/// A program that starts while `back` has the brain waits a moment for it. If it got the brain after that, it would confirm saves that the other brain never gets.
+/// A program that starts while somebody has the brain waits a moment for it. If it got the brain after that, it would confirm saves that the other brain never gets.
 #[test]
 fn whoever_waited_for_a_copy_that_went_back_is_told_so_too() {
     let dir = copied("back-waited");
@@ -2987,7 +2987,62 @@ fn whoever_waited_for_a_copy_that_went_back_is_told_so_too() {
         .map(|w| w.join().unwrap().expect("a brain that went back was opened"))
         .collect();
     assert!(told.iter().all(|w| w.contains("moved_back") || w.contains("brain_in_use")), "{told:?}");
-    assert!(told.iter().any(|w| w.contains("moved_back")), "{told:?}");
+
+    // And one that waited when the file wasn't there yet, and gets the brain after that.
+    let dir = copied("back-waited-before");
+    let held = gbrain_records::store::Store::hold(&dir.0).unwrap();
+    let at = dir.0.clone();
+    let waits = std::thread::spawn(move || Brain::open(&at).err().map(|e| e.to_string()));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    std::fs::write(dir.0.join("moved-back.json"), "{}").unwrap();
+    drop(held);
+    let why = waits.join().unwrap().expect("a brain that went back was opened");
+    assert!(why.contains("moved_back"), "{why}");
+}
+
+/// Release 0.60.897.0 asks whether its brain was left, waits for it after that, and opens it without asking again.
+#[test]
+fn an_older_program_that_waited_does_not_get_a_brain_that_was_left() {
+    let older = |dir: &std::path::Path| {
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || {
+            let (mut got_it, until) = (false, std::time::Instant::now() + std::time::Duration::from_secs(4));
+            while std::time::Instant::now() < until {
+                let was_left = dir.join("moved-back.json").exists();
+                got_it |= !was_left && gbrain_records::store::Store::hold(&dir).is_ok();
+            }
+            got_it
+        })
+    };
+    let dir = copied("back-older");
+    let mut back = Command::new(PROGRAM).arg("back").arg(&dir.0).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut said = BufReader::new(back.stdout.take().unwrap()).lines();
+    assert!(said.next().unwrap().unwrap().contains("\"moved_back\":false"));
+    let waiting: Vec<_> = (0..8).map(|_| older(&dir.0)).collect();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    writeln!(back.stdin.take().unwrap(), "{}", json!({ "done": {} })).unwrap();
+    assert!(said.next().unwrap().unwrap().contains("\"moved_back\":true"));
+    assert!(waiting.into_iter().all(|w| !w.join().unwrap()), "an older program opened a brain that went back");
+    assert!(back.wait().unwrap().success());
+
+    // Without what was saved here: one that looked before the file was there is still opening the brain, and others wait for it.
+    let dir = copied("given-up-older");
+    let opening = gbrain_records::store::Store::hold(&dir.0).unwrap();
+    let waiting: Vec<_> = (0..8).map(|_| older(&dir.0)).collect();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::fs::write(dir.0.join("moved-back.json"), json!({ "given_up": true }).to_string()).unwrap();
+    let leave = Command::new(PROGRAM).arg("leave").arg(&dir.0).stdout(Stdio::null()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let gone = std::time::Instant::now();
+    drop(opening);
+    assert!(leave.wait_with_output().unwrap().status.success());
+    assert!(gone.elapsed() >= std::time::Duration::from_secs(1), "nobody kept it until the last one had looked");
+    assert!(waiting.into_iter().all(|w| !w.join().unwrap()), "an older program opened a brain that was given up");
+    let why = Brain::open(&dir.0).err().unwrap().to_string();
+    assert!(why.contains("given_up"), "{why}");
+    // It isn't one that has everything from here.
+    let (said, why, ok) = run("back", &dir.0, &[]);
+    assert!(!ok && said.is_empty() && why.contains("given_up"), "{said:?} {why}");
 }
 
 /// The lines that bring a copy of `was` up to date with `is`, with the pages and facts of `again` once more.
