@@ -185,11 +185,23 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   await closeFacts(engine, reading, mine);
 
   // What is gone first, so that every name is free for the page that has it now.
+  const ofEarlierTry = new Set(all.filter(p => !isCopied(p.id) && !pageOf.has(nameOf(p))).map(nameOf));
   for (const old of all) {
-    if (isCopied(old.id) ? light.get(old.id)!.gone : !pageOf.has(nameOf(old))) {
+    if (ofEarlierTry.has(nameOf(old)) && !isCopied(old.id)) {
+      if (!old.deleted) await save('delete_page', old, { force: true });
+    } else if (isCopied(old.id) && light.get(old.id)!.gone) {
       await save('delete_page', old, { purge: true, force: true });
-      if (isCopied(old.id)) brought.purged++;
+      brought.purged++;
     } else if (isCopied(old.id) && isAnother(old) && !old.deleted && !pageOf.has(nameOf(old))) await save('delete_page', old, { force: true });
+  }
+  // Its text can be under another name there by now. A purge that somebody orders would keep it out from then on.
+  if (ofEarlierTry.size) await purgeDeletedPagesCoordinated(engine, 0, { only: p => ofEarlierTry.has(nameOf({ source: p.source_id, slug: p.slug })), allowBulkPurge: true, byOrder: 'of_these_pages' });
+
+  // An earlier try put a new page where one of its name was deleted before the move. That page has another name there by now, so the deleted one is deleted again.
+  const deletedBefore = new Map<string, number>();
+  for await (const [number, source, slug, isDeleted] of there.pages()) if (isDeleted && isCopied(number) && !light.has(number)) deletedBefore.set(nameOf({ source, slug }), number);
+  for (const p of await reading(tx => pagesNamed(tx, [...deletedBefore.keys()].map(name => ({ source: name.slice(0, name.indexOf('/')), slug: name.slice(name.indexOf('/') + 1) }))))) {
+    if (!p.deleted && !p.hidden && deletedBefore.get(nameOf(p)) === p.id) await save('delete_page', p, { force: true });
   }
 
   // What somebody forgot there is forgotten here first, so that no page saved below and nobody afterwards says it again.

@@ -222,6 +222,40 @@ fn only_a_table_takes_facts_away() {
     assert_eq!(known(&b, "team").0, ["four"]);
 }
 
+const LINKS: &str = "## Links\n\n<!--- gbrain:links:begin -->\n| to | type | source | valid_from | valid_until | context |\n|---|---|---|---|---|---|\n| companies/acme-example | works_at | manual |  |  |  |\n<!--- gbrain:links:end -->\n";
+
+#[test]
+fn a_page_keeps_its_links_when_a_new_text_says_nothing_about_them() {
+    for (name, source, who, below) in [
+        ("marked", "team", member("olga", "team"), "\n<!-- timeline -->\n\n## Timeline\n\n- **2026-02-02** | desk — Signed\n"),
+        ("headed", "team", local(), "\n## Timeline\n\n- **2026-02-02** | desk — Signed\n"),
+        ("own", "bob", member("bob", "bob"), ""),
+    ] {
+        for end in ["\n", "\r\n"] {
+            let b = Test::new(&format!("kept-links-{name}-{}", end.len()));
+            b.write(source, "people/alice", &format!("{HARBOR}\n{LINKS}{below}").replace('\n', end));
+            let told = b.ok(&who, "put_page", save(source, SHED, "again"));
+            assert!(codes(&told).contains(&"links_kept"), "{name}: {told}");
+            let text = b.text(source, "people/alice").unwrap();
+            assert!(text.contains("the shed") && text.contains("Signed") == !below.is_empty(), "{text}");
+            assert_eq!(text.matches("| companies/acme-example | works_at |").count(), 1, "{text}");
+            // The links stay above the timeline, where they were.
+            assert!(text.find("gbrain:links:end") < text.find("<!-- timeline -->").or(Some(text.len())), "{text}");
+            assert_eq!(b.ok(&who, "put_page", save(source, SHED, "third"))["noop"], true, "{text}");
+            // What the new text says about them counts.
+            let none = format!("{SHED}\n<!--- gbrain:links:begin -->\n<!--- gbrain:links:end -->\n");
+            assert!(!codes(&b.ok(&who, "put_page", save(source, &none, "none"))).contains(&"links_kept"), "{name}");
+            assert!(!b.text(source, "people/alice").unwrap().contains("acme"), "{name}");
+        }
+    }
+    let b = Test::new("kept-links-opened");
+    let olga = member("olga", "team");
+    b.write("team", "people/alice", &marked(&format!("{HARBOR}\n{LINKS}"), "private"));
+    let was = b.text("team", "people/alice");
+    assert_eq!(b.code(&olga, "put_page", save("team", &marked(SHED, "world"), "open")), "visibility_not_applied");
+    assert_eq!(b.text("team", "people/alice"), was);
+}
+
 #[test]
 fn nobody_learns_of_a_hidden_row_from_what_is_kept() {
     let bob = member("bob", "team");

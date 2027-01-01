@@ -168,6 +168,20 @@ fn held(brain: &Brain) -> Result<Value> {
     }
     Ok(json!({ "held": all }))
 }
+/// The files of every source that saves wait to commit, `held`: also those that wait for somebody's word.
+fn waiting(files: &gbrain_sources::Brain, held: bool) -> BTreeMap<String, BTreeSet<String>> {
+    let mut waiting: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    files.engine().look(|all| {
+        for w in all.values().filter(|w| held || w.held.is_none()) {
+            // What a folder keeps out of Git doesn't wait for it.
+            let stays = |path: &String| w.saving.private.contains(path) || !held && w.saving.beside.contains(path);
+            let open = (w.saving.save.files.iter()).filter(|f| !stays(&f.path));
+            let its = waiting.entry(w.saving.source.clone()).or_default();
+            its.extend(open.map(|f| f.path.clone()));
+        }
+    });
+    waiting
+}
 /// What was forgotten here, each with a print of the words and never the words, after the first `from` of them.
 /// The commit that every source was read up to, and the files up to there that aren't read, with why.
 fn in_git(brain: &Brain) -> Result<Value> {
@@ -176,14 +190,7 @@ fn in_git(brain: &Brain) -> Result<Value> {
     };
     let (read, mut all) = (brain.records.now()?, serde_json::Map::new());
     // Before the commits, so that a save which goes to Git in between is in one of the two.
-    let mut waiting: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    files.engine().look(|all| {
-        for w in all.values() {
-            let open = (w.saving.save.files.iter()).filter(|f| !w.saving.private.contains(&f.path));
-            let its = waiting.entry(w.saving.source.clone()).or_default();
-            its.extend(open.map(|f| f.path.clone()));
-        }
-    });
+    let mut waiting = waiting(files, true);
     for source in files.sources() {
         let Some(commit) = files.followed(&source)? else {
             continue;
@@ -267,8 +274,12 @@ enum Wish {
         source: String,
         hashes: Vec<String>,
     },
-    /// The other brain has it all now, so nobody may save here any more.
-    Done {},
+    /// The other brain has it all now, so nobody may save here any more. Unless a save waits where somebody committed meanwhile: what becomes of it is open until that is
+    /// read, and the other brain has to ask for all of it again. The `last` time it stays as it is.
+    Done {
+        #[serde(default)]
+        last: bool,
+    },
 }
 
 /// Whoever leaves a brain keeps it until that is certain. If nobody has it although it isn't, that one was killed, and an older program may have saved here since.
@@ -292,9 +303,10 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             "not_a_copy: the brain in this folder isn't a copy of another one".into(),
         ));
     };
+    // Someone may commit meanwhile. The other brain reads that from Git afterwards, so nothing here may change between two answers.
     let brain = loop {
         was_it_left(dir)?;
-        match Brain::open(dir) {
+        match Brain::open_still(dir) {
             // Another one of these had it until now, and may be at its end.
             Err(_) if says(dir, LEAVING) => {}
             Err(_) if has_moved_back(dir) => return tell(out, &json!({ "of": was.from, "moved_back": true })),
@@ -304,7 +316,7 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
     if let Records::Followed(files) = &brain.records {
         // What a save waits for shows now, and not between two answers.
         for source in files.sources() {
-            files.round(&source).ok();
+            while files.round(&source).is_ok_and(|went| went) {}
         }
     }
     let access = who_reads(&brain)?;
@@ -322,11 +334,26 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             Wish::AreForgotten { claims } => tell(out, &are_forgotten(&brain, &claims)?)?,
             Wish::Purged { source, hashes } => tell(out, &json!({ "purged": brain.were_purged(&source, &hashes)? }))?,
             Wish::Held {} => tell(out, &held(&brain)?)?,
-            Wish::Done {} => {
+            Wish::Done { last } => {
+                let mut left = BTreeMap::new();
+                if let Records::Followed(files) = &brain.records {
+                    left = waiting(files, false);
+                    left.retain(|_, files| !files.is_empty());
+                    let behind = |source: &str| files.is_behind(source).unwrap_or(true);
+                    if !last && left.keys().any(|source| behind(source)) {
+                        return tell(out, &json!({ "again": true }));
+                    }
+                    // Git can have been busy at the start, and nobody commits for this brain later.
+                    for source in left.keys().filter(|source| !behind(source)) {
+                        while files.round(source).is_ok_and(|went| went) {}
+                    }
+                    left = waiting(files, false);
+                    left.retain(|_, files| !files.is_empty());
+                }
                 keep(dir, MOVED_BACK, json!({ LEAVING: true }).to_string().as_bytes())?;
                 std::thread::sleep(LAST_LOOK);
                 keep(dir, MOVED_BACK, b"{}")?;
-                return tell(out, &json!({ "moved_back": true }));
+                return tell(out, &if left.is_empty() { json!({ "moved_back": true }) } else { json!({ "moved_back": true, "waiting": left }) });
             }
         }
     }

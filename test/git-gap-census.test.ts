@@ -95,6 +95,13 @@ for (const backend of testBackends()) describe(`git-gap census (git-canonical G1
     expect(compareInlineExportFile(Buffer.from(text.replace('validate: false\n', '')), 'cmp/page.md', snapshot)).toEqual({ state: 'equal' });
   });
 
+  test('a file that sync reads by quoting a value compares like any other', async () => {
+    await engine.putPage('cmp/reply', { type: 'note', title: 'Re: lunch', compiled_truth: 'We meet at noon.', timeline: '' });
+    const snapshot = await snapshotOf('cmp/reply'), file = (title: string) => Buffer.from(`---\ntitle: ${title}\ntype: note\n---\nWe meet at noon.\n`);
+    expect(compareInlineExportFile(file('Re: lunch'), 'cmp/reply.md', snapshot)).toEqual({ state: 'equal' });
+    expect(compareInlineExportFile(file('Re: dinner'), 'cmp/reply.md', snapshot)).toEqual({ state: 'differs', paths: ['/title'] });
+  });
+
   test('a forgotten fact renders withdrawn, and a file still showing it active differs', async () => {
     await engine.putPage('forget/inline', { type: 'note', title: 'Inline', compiled_truth: renderFactsTable([fact('Forgotten synthetic claim')]), timeline: '' });
     const before = await rendered('forget/inline');

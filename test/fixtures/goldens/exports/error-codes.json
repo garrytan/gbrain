@@ -101,6 +101,7 @@
     "bootstrap_empty",
     "bootstrap_pending_review",
     "brain_missing",
+    "brain_moved",
     "bridge_ownership_conflict",
     "broker_args_refused",
     "broker_precondition_unmet",
