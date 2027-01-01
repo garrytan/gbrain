@@ -233,8 +233,10 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
   // drains wanted markers, between the wall-clock cycles. Stopped before the engine closes.
   const { startResidentNotifier } = await import('../core/notifier/resident.ts');
   const notifier = startResidentNotifier(engine, { resident: 'autopilot', log: line => console.log(line) });
+  const onePassword = (await import('../core/creds/onepassword-schedule.ts')).startOnePasswordSchedule({ log: line => console.log(line) });
   const closeEngine = async () => {
     shutdownAbort.abort(new OwnerShutdown('autopilot shutdown'));
+    onePassword.stop();
     await notifier?.stop().catch(() => undefined);
     if (state.inflightInlineCycle) {
       // ponytail: 2s cap keeps us inside process-cleanup's 3s deadline; a
