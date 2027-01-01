@@ -474,7 +474,7 @@ describe.skipIf(!PROGRAM)('a move of an ordinary brain gets to its end', () => {
     await inOld(home, async e => {
       await e.setConfig('transcripts.archive.enabled', 'true');
       await e.updateSourceConfig('mail', { g_services: 'contacts' });
-      await markClosed(e, { ...was!, state: 'returning' });
+      await markClosed(e, { ...was!, state: 'returning' }, null);
       for (const { sql } of closes) await e.executeRaw(sql);
     });
     expect((await back(home)).code).toBe(0);

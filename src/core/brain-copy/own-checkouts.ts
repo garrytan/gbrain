@@ -29,7 +29,7 @@ import { foldersOnDisk, loadStorageConfig, slugFolder } from '../storage-config.
 import { parseSourceConfig } from '../sources-load.ts';
 import { syncContentDirectory } from '../sync-applicability.ts';
 import { branchUpstream, gitRead, hasCommit, isAncestor, UPSTREAM_BASELINE_KEY, upstreamInDatabase } from '../sync-upstream-rewrite.ts';
-import { isMarkdownFilePath, slugifyPath } from '../sync.ts';
+import { isMarkdownFilePath, isNestedSkipMetafile, isSyncMetafile, slugifyPath } from '../sync.ts';
 import { scannerSlugRootMode, scannerSourcePath } from '../write-through.ts';
 import { isPrivateSource } from '../access/private-source.ts';
 import { VERSION } from '../../version.ts';
@@ -215,7 +215,8 @@ async function isKnown(engine: BrainEngine, source: string, root: string, last: 
   for (const path of new Set([...then.keys(), ...now.keys()])) {
     const blob = now.get(path), page = taken.get(path);
     if (!isMarkdownFilePath(path) || then.get(path)?.oid === blob?.oid || page?.state === 'equal' || isOnItsWay(path)) continue;
-    if (!blob && !page) continue;
+    // No sync makes a page of README.md or AGENTS.md beside the notes, so none has to read it first.
+    if (!page && (!blob || isSyncMetafile(path) && !isNestedSkipMetafile(path))) continue;
     // Where this brain commits, a fact that somebody forgets gets a file at once.
     if (isWithdrawalFile(path)) { forgotten.push(path); continue; }
     if (!blob || page?.state !== 'declared_database_only') return false;

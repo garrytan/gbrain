@@ -17,7 +17,7 @@
  */
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test';
-import { closeForMove, openAgain } from '../src/core/brain-copy/closed.ts';
+import { closeForMove, openAgain, readClosed } from '../src/core/brain-copy/closed.ts';
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'fs';
 import { execSync } from 'child_process';
 import { tmpdir } from 'os';
@@ -115,7 +115,7 @@ describe('serve-sync-runner delegated jobs', () => {
       const started = startDelegatedSync(engine, { sourceId: 'default', noPull: true, timeoutSeconds: 30 }, 'token-moving');
       const terminal = await waitForTerminal(started.jobId!);
       expect(terminal).toMatchObject({ state: 'error', jobErrorEnvelope: { error: 'brain_moved', message: expect.stringContaining('This was not saved.'), suggestion: expect.stringContaining('wait until it is done') } });
-    } finally { await openAgain(engine); }
+    } finally { await openAgain(engine, await readClosed(engine)); }
   });
 
   test('activation after the legacy preflight still cannot grant CLI authority', async () => {
