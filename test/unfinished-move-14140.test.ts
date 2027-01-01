@@ -5,7 +5,7 @@
  * required filter and a real kill. The managed half runs on PGLite, and on Postgres with GBRAIN_TEST_ALLOW_DATABASE_URL=1.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -62,6 +62,7 @@ function inChild(script: string) {
 for command in $(cat ${JSON.stringify(join(dir, 'full'))} 2>/dev/null); do
   case " $* " in *" $command "*) trap '' XFSZ; ulimit -f 100;; esac
 done
+[ -e ${JSON.stringify(join(dir, 'unheard'))} ] && case " $* " in *" merge "*) exec >/dev/null 2>&1;; esac
 exec ${JSON.stringify(Bun.which('git')!)} "$@"
 `, { mode: 0o755 });
   return spawnSync(process.execPath, [join(dir, 'pull.ts')], { encoding: 'utf8',
@@ -195,6 +196,45 @@ describe('an update that stopped part-way', () => {
     }
     unlock();
     expect(pullInChild('shared').status).toBe(0);
+    expectWhole();
+  }, 60_000);
+
+  /**
+   * gbrain alone is killed; its Git waits with one file left to write until `go()`, and `over()` is when it has ended.
+   * Without `completes` it writes to the pipe gbrain no longer reads, and can die of that before it moves the branch.
+   */
+  const outlived = async (completes: boolean) => {
+    if (completes) writeFileSync(join(dir, 'unheard'), '');
+    const marker = join(dir, 'go'), pidFile = join(dir, 'merge.pid');
+    store(`echo $PPID > ${JSON.stringify(pidFile)}; kill -9 $(ps -o ppid= -p $PPID); while [ ! -e ${JSON.stringify(marker)} ]; do sleep 0.05; done; cat`);
+    expect(pullInChild('shared').signal).toBe('SIGKILL');
+    store('cat');
+    const pid = Number(readFileSync(pidFile, 'utf8'));
+    const runs = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    expect(runs()).toBe(true);
+    return { go: () => writeFileSync(marker, ''), over: async () => { while (runs() || existsSync(join(reader, '.git', 'index.lock'))) await Bun.sleep(20); } };
+  };
+
+  for (const how of ['pull', 'commit'] as const) for (const completes of [true, false]) test(`a Git that ${completes ? 'completes' : 'goes on with'} the update after gbrain was killed: a second ${how} takes no file away, and everything arrives`, async () => {
+    const git = await outlived(completes);
+    try {
+      const held = contents(incoming);
+      expect(held['new/today.md']).toBe(incoming['new/today.md']);
+      put(reader, 'other.md', 'My edit.\n');
+      const said = how === 'pull' ? pullInChild('shared').stderr : commitInChild('other.md');
+      expect(said).toContain('index');
+      expect(contents(incoming)).toEqual({ ...held, 'other.md': 'My edit.\n' });
+      put(reader, 'other.md', files['other.md']);
+    } finally { git.go(); await git.over(); }
+    if (completes) expectWhole();
+    expect(pullInChild('shared').status).toBe(0);
+    expectWhole();
+  }, 60_000);
+
+  for (const how of ['sync', 'shared'] as const) for (const completes of [true, false]) test(`a Git that ends ${completes ? '' : 'early '}while the next pull waits for it, ${how}: everything is there`, async () => {
+    const git = await outlived(completes);
+    const soon = spawn('bash', ['-c', `sleep 1.2; touch ${JSON.stringify(join(dir, 'go'))}`]);
+    try { expect(pullInChild(how).status).toBe(0); } finally { soon.kill(); git.go(); await git.over(); }
     expectWhole();
   }, 60_000);
 

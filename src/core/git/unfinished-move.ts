@@ -121,7 +121,6 @@ const dropNote = (root: string) => rmSync(absGitPath(root, NOTE), { force: true 
 
 /** Put these files back as HEAD has them; those Git could not write (the disk is still full, the filter still fails) are returned. */
 function putBack(top: string, files: Leftover[]): string[] {
-  if (files.length) assertIndexFree(top, 'putting files back');
   for (const file of files) {
     if (!file.read || !sameCopy(file.read, statHere(top, file.path))) continue; // written since it was read: not Git's leftover
     replaceFile(join(top, file.path), null, file.sha);
@@ -151,6 +150,8 @@ const unsureOf = (files: Leftover[], left: string[]) => files.filter(file => fil
 
 /** Undo `move`, which did not finish. Returns the files that are still not back, or null when Git can't say what changed here. Files that a commit changed since are not its leftovers. */
 function undo(root: string, top: string, move: Move, mine: (path: string) => boolean = () => false): { put: number; left: string[]; unsure: string[] } | null {
+  // A Git that outlived its gbrain still writes, and holds the index lock until its last file: wait for it, then look.
+  assertIndexFree(top, 'putting files back');
   const at = head(top), changed = changedHere(top, move.from, move.to);
   if (!changed) return null;
   const since = at === move.from ? null : git(top, ['log', '-m', '-z', '--format=', '--name-only', '--no-renames', `${move.from}..${at}`]);
@@ -161,6 +162,7 @@ function undo(root: string, top: string, move: Move, mine: (path: string) => boo
       const arriving = versionOf(held, top, move.to, file.arriving ?? file.path);
       return arriving?.length === held.length ? 'sure' : (arriving ?? versionOf(held, top, move.from, file.path)) !== null && 'unsure';
     });
+  if (gits.length && existsSync(absGitPath(top, 'index.lock'))) return undo(root, top, move, mine); // what was read may not hold any more
   const left = gits.length ? putBack(top, gits) : [];
   if (!left.length) dropNote(root);
   return { put: gits.length - left.length, left, unsure: unsureOf(gits, left) };
