@@ -1650,12 +1650,11 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
  * outside the lock, then (under the commit lock) fast-forward, or merge
  * diverged history in memory and fast-forward to the merge. Never pushes.
  * `requireClean` keeps the unattended cron's conservative "any local edit →
- * skip" rule. `on`: the local branch the commits are for; another one that is checked out by the time they are here stays as it is (#13529).
+ * skip" rule.
  */
-export function pullShared(repo: string, opts: { requireClean?: boolean; lockWaitMs?: number; fetchTimeoutMs?: number; remoteBranch?: string; on?: string } = {}): PullResult {
+export function pullShared(repo: string, opts: { requireClean?: boolean; lockWaitMs?: number; fetchTimeoutMs?: number; remoteBranch?: string } = {}): PullResult {
   const root = checkoutRoot(repo);
   assertManagedFilesystemWrite(root);
-  const out = () => git(root, ['symbolic-ref', '--quiet', 'HEAD']).stdout.trim(), on = opts.on ? `refs/heads/${opts.on}` : out();
   const ctx = withBranch(resolveCtx(root), opts.remoteBranch);
   // Files that an update which stopped part-way left behind are no edits in progress.
   const edits = () => {
@@ -1678,7 +1677,6 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
   try {
     assertNoOperationInProgress(root);
     if (opts.requireClean && edits()) return { status: 'skipped_dirty' };
-    if (out() !== on) return { status: 'lagging', reason: `another branch than ${on.replace(/^refs\/heads\//, '')} was checked out meanwhile` };
     const head = gitOk(root, ['rev-parse', 'HEAD'], 'rev-parse HEAD');
     if (head === remoteTip || isAncestor(root, remoteTip, head)) return { status: head === remoteTip ? 'up_to_date' : 'ahead' };
     let target = remoteTip;
