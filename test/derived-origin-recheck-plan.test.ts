@@ -9,7 +9,7 @@
  * source_slug, an atom whose source_slug a rename (slug_aliases, slug_rename_history) moved to the origin, a concept
  * through its provenance atom, a life-chronicle event's own derived_from and an event whose event.depth page derives
  * from the origin (including a slug that reads as a number, and a dated slug such as `2026-11`, which is never cast
- * as one), and never an event that fails closed on a removed event.depth page or a page already private.
+ * as one; a wikilink or Markdown link in derived_from), and never an event that fails closed on a removed event.depth page or a page already private.
  * Regression it catches: a dependents statement that lists the references of every page of the source, so the purge's
  * transaction grows with the brain. No wall-clock thresholds.
  */
@@ -39,7 +39,7 @@ function pagesVisited(node: PlanNode): number {
 }
 
 /** Every page a removal of `o/origin` (and `o/second`, removed with it) opens, then the pages it must never return. */
-const OPENED = ['o/digest-md', 'o/digest-array', 'o/digest-array-md', 'o/atom', 'o/atom-aliased', 'o/atom-moved', 'o/concept', 'o/event', 'o/depth', 'o/event-via-depth', 'o/twelve', 'o/dated'];
+const OPENED = ['o/digest-md', 'o/digest-array', 'o/digest-array-md', 'o/atom', 'o/atom-aliased', 'o/atom-moved', 'o/concept', 'o/event', 'o/depth', 'o/event-via-depth', 'o/twelve', 'o/dated', 'o/digest-link', 'o/digest-md-link'];
 const KEPT = ['o/own', 'o/closed', 'o/plain'];
 const PAGES: Record<string, string[]> = {
   'o/origin': ['type: note', 'visibility: private'],
@@ -57,6 +57,8 @@ const PAGES: Record<string, string[]> = {
   'o/event-via-depth': ['type: event', 'captured_via: life-chronicle:auto', 'visibility: world', 'event:', '  depth: o/depth'],
   'o/twelve': ['type: note', 'derived_from: [12]'],
   'o/dated': ['type: note', "derived_from: ['2026-11']"],
+  'o/digest-link': ['type: note', 'derived_from: [[o/origin|The origin]]'],
+  'o/digest-md-link': ['type: note', 'derived_from: "[The origin](../o/origin.md)"'],
   'o/own': ['type: note', 'visibility: private', 'derived_from: [o/origin]'],
   'o/closed': ['type: event', 'captured_via: life-chronicle:auto', 'visibility: world', 'event:', '  depth: o/origin'],
   'o/plain': ['type: note'],
