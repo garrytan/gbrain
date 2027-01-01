@@ -11,6 +11,7 @@ import { withEnv } from './helpers/with-env.ts';
 import { checkBatchRetryHealth } from '../src/commands/doctor.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { BATCH_RETRY_FEATURE_NAME } from '../src/core/audit/batch-retry-audit.ts';
+import { isoWeekFilename } from '../src/core/audit-week-file.ts';
 
 // Minimal stub engine — checkBatchRetryHealth doesn't use it (the audit
 // read is via filesystem). Cast suppresses BrainEngine's many required
@@ -28,7 +29,7 @@ afterEach(() => {
 });
 
 function writeEvent(now: Date, event: Record<string, unknown>) {
-  const filename = `${BATCH_RETRY_FEATURE_NAME}-${now.getUTCFullYear()}-W${String(getIsoWeek(now)).padStart(2, '0')}.jsonl`;
+  const filename = isoWeekFilename(BATCH_RETRY_FEATURE_NAME, now);
   const filePath = path.join(tmpDir, filename);
   fs.appendFileSync(filePath, JSON.stringify({ ts: now.toISOString(), ...event }) + '\n');
 }
@@ -131,7 +132,7 @@ describe('checkBatchRetryHealth — codex H-9 corruption tolerance', () => {
     await withEnv({ GBRAIN_AUDIT_DIR: tmpDir }, async () => {
       const now = new Date();
       writeEvent(now, { site: 'extract.links_inc', batch_size: 100, attempt: 1, outcome: 'success', delay_ms: 1000, error_message_summary: 'a' });
-      const filename = `${BATCH_RETRY_FEATURE_NAME}-${now.getUTCFullYear()}-W${String(getIsoWeek(now)).padStart(2, '0')}.jsonl`;
+      const filename = isoWeekFilename(BATCH_RETRY_FEATURE_NAME, now);
       const filePath = path.join(tmpDir, filename);
       fs.appendFileSync(filePath, '{not json}\nstill not\n');
       const check = await checkBatchRetryHealth(stubEngine);
@@ -142,15 +143,3 @@ describe('checkBatchRetryHealth — codex H-9 corruption tolerance', () => {
     });
   });
 });
-
-function getIsoWeek(d: Date): number {
-  const target = new Date(d.valueOf());
-  const dayNumber = (d.getUTCDay() + 6) % 7;
-  target.setUTCDate(target.getUTCDate() - dayNumber + 3);
-  const firstThursday = target.valueOf();
-  target.setUTCMonth(0, 1);
-  if (target.getUTCDay() !== 4) {
-    target.setUTCMonth(0, 1 + ((4 - target.getUTCDay()) + 7) % 7);
-  }
-  return 1 + Math.ceil((firstThursday - target.valueOf()) / 604800000);
-}
