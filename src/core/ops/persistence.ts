@@ -158,9 +158,10 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
   const mismatch = !remoteRead ? (await import('../persistence/publication-failure.ts')).ownerBuildMismatch(row.error_detail, (await import('../../version.ts')).VERSION) : null;
   // Only a trusted local reader sees a stored withdrawal's detail; a remote reader gets the receipt without it.
   const withdrawn = !remoteRead ? (await import('../facts/withdrawal.ts')).withdrawnFromDetail(row.error_detail) : undefined;
+  const replay = row.operation === 'remember' && row.error_code === 'source_changed' ? await (await import('../repair/failed-writes.ts')).savedByReplay(ctx.engine, row) : null;
   const diagnostic = isWriteErrorCode(row.error_code) ? writeFailureDiagnostic(row.error_code, row.error_message) : null;
   // #6650: the classification the receipt's own columns support, with the structured next step (verify is read-only).
-  const terminal = isTerminalOrRecovering(row) ? (await import('../persistence/terminal-classify.ts')).classifyTerminal({ request_id: row.request_id, source_id: row.source_id,
+  const terminal = !replay && isTerminalOrRecovering(row) ? (await import('../persistence/terminal-classify.ts')).classifyTerminal({ request_id: row.request_id, source_id: row.source_id,
     slug: row.slug, operation: row.operation, state: row.state, error_code: row.error_code, error_detail: row.error_detail ?? null, recovery: row.recovery,
     blocked_reason: row.blocked_reason, compacted: row.compacted, publication_started: row.publication_started, error_message: row.error_message,
     intent_kind: typeof row.intent?.kind === 'string' ? row.intent.kind : null, build: (row as { admitter_version?: string | null }).admitter_version ?? null,
@@ -200,6 +201,8 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
       ...(terminal.human_reason ? { human_reason: terminal.human_reason } : {}), escalate: terminal.escalate, historical: terminal.historical,
       fix: revisionFix ?? renderAction(terminal.action, render) } } : {}),
     ...(revisionHint ? { suggestion: revisionHint.suggestion, fix: revisionHint.fix } : {}),
+    ...(replay ? { saved_by: { request_id: replay.request_id, slug: replay.slug },
+      suggestion: `gbrain saved this fact on ${replay.slug} once the page's file was imported, as request ${replay.request_id}. Do not save it again.` } : {}),
     ...(withdrawn ? { withdrawn } : {}),
     ...(checkpoint ? { detail: checkpoint.detail, suggestion: checkpoint.suggestion, docs: checkpoint.docs } : {}),
     effects: (await publicEffectsForRequest(ctx.engine, row.id)).map(effect => {
