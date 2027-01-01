@@ -4,9 +4,11 @@
  * A folder that moved, and a copy with the same bytes, go on as before.
  */
 import { describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { runImport } from '../src/commands/import.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { managedBrain, type ManagedBrain } from './helpers/managed-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -100,6 +102,49 @@ for (const backend of testBackends()) for (const managed of [true, false]) descr
       { sourceId: 'default', signal: stop.signal, onFileResult: async () => { stop.abort(); return undefined; } })).rejects.toThrow('interrupted');
     expect((await f.run('beta')).errors).toBe(1);
     expect(await f.text('budget-csv')).toContain('Alpha');
+  });
+
+  brain('a document whose import no log names is claimed by the next run of its folder', async b => {
+    const f = folders(b, ['--convert-documents']);
+    f.put('alpha/budget.csv', 'item,price\nAlpha,12\n'); f.put('beta/budget.csv', 'item,price\nBeta,90\n');
+    await f.run('alpha');
+    await b.engine.executeRaw('DELETE FROM ingest_log');
+    expect(await f.run('alpha')).toEqual({ imported: 0, errors: 0, refused: [] });
+    expect((await f.run('beta')).errors).toBe(1);
+    expect(await f.text('budget-csv')).toContain('Alpha');
+  });
+
+  if (managed) brain('a note edited in the brain is not told to go into the file of another folder', async b => {
+    const f = folders(b);
+    f.put('alpha/people/ann.md', '# Ann\n\nAlpha runs sales.\n'); f.put('beta/people/ann.md', '# Ann\n\nBeta runs sales.\n');
+    await f.run('alpha');
+    const page = (await b.engine.readPageSnapshot('people/ann', { sourceId: 'default' }))!;
+    await submitPageMutation({ engine: b.engine, sourceId: 'default', remote: false, dryRun: false, config: { engine: b.engine.kind, embedding_disabled: true } as never, logger: console },
+      { operation: 'put_page', params: { slug: 'people/ann', content: '# Ann\n\nAlpha runs sales since May.\n', expected_revision: page.revision, request_id: randomUUID() } });
+    const second = await f.run('beta');
+    expect(second.refused[0]).toContain(f.at('alpha/people/ann.md'));
+    expect(second.refused[0]).not.toContain("Copy the page's version");
+    expect(await f.text('people/ann')).toContain('since May');
+  });
+
+  if (managed) brain('an image and a code file of the source itself are not overwritten by another folder', async b => {
+    const f = folders(b), other = Buffer.concat([PNG, Buffer.from('x')]);
+    const ts = { source: 'export const name = "brain";\n', beta: 'export const name = "beta";\n' };
+    f.put('content/shot.png', PNG); f.put('content/src/tool.ts', ts.source);
+    f.put('beta/shot.png', other); f.put('beta/src/tool.ts', ts.beta);
+    const run = async (folder: string, strategy?: 'code') => {
+      const { failures } = await runImport(b.engine, [f.at(folder), '--no-embed', '--allow-noncanonical-root'], { sourceId: 'default', ...(strategy ? { strategy } : {}) });
+      return failures.map(failure => failure.error).join();
+    };
+    await withEnv({ GBRAIN_EMBEDDING_MULTIMODAL: 'true' }, async () => {
+      for (const synced of [false, true]) {
+        if (synced) { expect(await run('content')).toBe(''); expect(await run('content', 'code')).toBe(''); }
+        expect(await run('beta')).toContain(join(b.root, 'shot.png'));
+        expect(await run('beta', 'code')).toContain(join(b.root, 'src/tool.ts'));
+        expect(readFileSync(join(b.root, 'shot.png')).equals(PNG)).toBe(true);
+        expect(readFileSync(join(b.root, 'src/tool.ts'), 'utf8')).toBe(ts.source);
+      }
+    });
   });
 
   brain('the folder of the source itself is never a second folder', async b => {

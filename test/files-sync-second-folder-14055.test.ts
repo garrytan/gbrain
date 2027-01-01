@@ -74,9 +74,20 @@ for (const backend of testBackends()) describe(`files sync of a second folder ($
     expect(await sync('moved')).toMatchObject({ exit: 0, last: '1 uploaded, 0 skipped (unchanged)' });
   });
 
+  test('a copy with the same bytes does not take the file away from the first folder', async () => {
+    await sync('alpha');
+    put('copy', 'alpha signs');
+    expect(await sync('copy')).toMatchObject({ exit: 0, last: '0 uploaded, 1 skipped (unchanged)' });
+    put('alpha', 'alpha signs twice');
+    expect(await sync('alpha')).toMatchObject({ exit: 0, last: '1 uploaded, 0 skipped (unchanged)' });
+    put('copy', 'the copy signs');
+    expect((await sync('copy')).exit).toBe(1);
+    expect(stored()).toBe('alpha signs twice');
+  });
+
   test('a file an older gbrain stored is kept as well, and its own folder takes it over once the bytes agree', async () => {
     await sync('alpha');
-    await engine.executeRaw("UPDATE files SET metadata = metadata - 'sync_folder' - 'sync_hash'");
+    await engine.executeRaw("UPDATE files SET metadata = metadata - 'sync_folders' - 'sync_hash'");
     expect((await sync('beta')).conflicts[0]).toContain('nothing says it came from this folder');
     expect(stored()).toBe('alpha signs');
     expect((await sync('alpha')).exit).toBe(0);

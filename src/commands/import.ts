@@ -730,6 +730,7 @@ export async function runImport(
   const resealed = { pages: 0, pendingChunks: 0, pendingChars: 0 };
   const importedSlugs: string[] = [];
   const unchangedSlugs: string[] = [];
+  const unloggedSlugs: string[] = [];
   const throughLostConnection = lostConnectionImport();
   const errorCounts: Record<string, number> = {};
   const errorSamples: Record<string, string> = {};
@@ -840,6 +841,7 @@ export async function runImport(
           // 'unchanged' or no-error skip: content_hash matched a prior
           // successful import, so this file IS done for checkpoint purposes.
           if (result.slug) unchangedSlugs.push(result.slug);
+          if ('unlogged' in result && result.unlogged) unloggedSlugs.push(result.slug);
           completed.add(relativePath);
           succeededPaths.push(importRelPath); // #3839
         }
@@ -1020,7 +1022,7 @@ export async function runImport(
     source_type: 'directory',
     source_ref: dir,
     source_id: sourceId ?? 'default',
-    pages_updated: importedSlugs,
+    pages_updated: [...importedSlugs, ...unloggedSlugs],
     summary: `Imported ${imported} pages, ${skipped} skipped, ${chunksCreated} chunks`,
   }));
   // The log says which folder a document's note came from (#14030), so a run that stops early records what it wrote.
@@ -1078,7 +1080,7 @@ export async function runImport(
   // the pages actually landed in, not the unresolved CLI arg (see #3838:
   // pre-fix this field always read 'default' regardless of where
   // resolveSourceWithTier actually routed the run).
-  if (shouldLogIngest({ imported, errors, chunksCreated }, logNoop)) {
+  if (shouldLogIngest({ imported, errors, chunksCreated }, logNoop) || unloggedSlugs.length) {
     await logImport();
   }
 

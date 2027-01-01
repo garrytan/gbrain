@@ -759,7 +759,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
     const conflict = await uploadAndRecordGuarded(engine, storage, {
       filePath, storagePath, pageSlug, filename, mimeType, sizeBytes: stat.size, hash, contentHash: hash,
       sourceId, targetPageId, exclusive: ownership.kind === 'free', claimRollback,
-      metadata: { storage: storageConfig.backend, sync_folder: syncFolder, sync_hash: hash },
+      metadata: { storage: storageConfig.backend, sync_folders: [syncFolder], sync_hash: hash },
       keepObjectOnDbError: true,
     });
     if (conflict) {

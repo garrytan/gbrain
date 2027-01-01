@@ -616,6 +616,7 @@ test/file-upload-guard-gaps-13149.test.ts
 test/file-upload-rename-protection-12988.test.ts
 test/files-mirror-redirect-restore-12499.test.ts
 test/files-redirect-keeps-mdx-notes.test.ts
+test/files-sync-second-folder-14055.test.ts
 test/find-orphans-private-rule-13166.test.ts
 test/first-line-indentation-11933.test.ts
 test/first-session-suggestion.test.ts

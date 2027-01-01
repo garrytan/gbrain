@@ -199,7 +199,9 @@ function sameBytes(a: string, b: string): boolean {
       if (fill(open[1]!, right) !== n || !left.subarray(0, n).equals(right.subarray(0, n))) return false;
       if (n < left.length) return true;
     }
-  } catch { return false; } finally { for (const fd of open) closeSync(fd); }
+  } catch { // silent-read-ok: a file that can't be read counts as different, so nothing is replaced
+    return false;
+  } finally { for (const fd of open) closeSync(fd); }
 }
 
 /** `file` when it still exists and is another file than `input`. One that is gone was moved or deleted. */

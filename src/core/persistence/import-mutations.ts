@@ -188,7 +188,7 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
     principal = await requestPrincipalForContext(ctx);
   } catch (error) { for (const entry of planned) fail(entry.i, error); return; }
   const members = planned.map(entry => ({ ...entry, key: digest({ principal, incarnation: binding.source_incarnation, inputPath: entry.inputPath, sourcePath: entry.sourcePath,
-    path: entry.path, inputHash: entry.inputHash, noEmbed: !!opts.noEmbed, activePack: opts.activePack ?? null, ...(opts.plainDirectorySync ? { plainDirectorySync: true } : {}), ...(opts.folder ? { folder: opts.folder } : {}) }),
+    path: entry.path, inputHash: entry.inputHash, noEmbed: !!opts.noEmbed, activePack: opts.activePack ?? null, ...(opts.plainDirectorySync ? { plainDirectorySync: true } : {}), ...(opts.folder ? { folder: opts.folder } : opts.keepOtherFolders ? { keepOtherFolders: true } : {}) }),
     params: undefined as PendingImport | undefined, stored: undefined as StoredImport | undefined }));
   const readPending = async (keys: string[]) => new Map((await engine.executeRaw<{ fingerprint: string; completed_keys: [StoredImport] }>(
     'SELECT fingerprint,completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=ANY($2::text[])', [IMPORT_OP, keys])).map(row => [row.fingerprint, row.completed_keys[0]]));
@@ -233,7 +233,9 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
         const assertRead = async () => { if (external && targetHash && targetHash !== member.inputHash && /\.mdx?$/i.test(member.path)) await assertCanonicalFileRead(screening, binding, root, member, snapshot, opts.activePack); };
         let recorded = true, lastRead: string | null = null;
         // A file inside the source root is the page's own file and holds what the brain wrote.
-        const fromFolder = opts.folder && external && !isImageFilePath(member.sourcePath) && !isCodeFilePath(member.sourcePath);
+        // An image or a code file has no text to merge: importing it replaces the file of that name in the source root.
+        const overwritesOwnFile = isImageFilePath(member.sourcePath) || isCodeFilePath(member.sourcePath);
+        const fromFolder = opts.folder && external && !overwritesOwnFile;
         if (fromFolder && !snapshot && erased?.has(member.slug)) {
           if (erased.get(member.slug) === member.inputHash) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
           throw folderImportRefusal(member.slug, sourceId, member.inputPath, { erased: true });
@@ -255,11 +257,16 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
           intent.folder = { base, ...(opts.folder === 'files_win' ? { files_win: true as const } : {}) };
         }
         // #5470: an import whose publication would change nothing takes no admission.
-        const unchanged = await unchangedManagedImport(screening, binding, intent, snapshot);
-        if (unchanged && recorded) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
-        // A page whose own file is in the source root is the brain's: what the brain wrote there is told apart above.
-        const other = opts.keepOtherFolders && external && !unchanged && lastRead !== member.inputHash ? noteOfAnotherFolder(snapshot?.page ?? null, member.inputPath) : null;
-        if (other && !(fromFolder && isPathContained(other, root))) throw anotherFolderRefusal(member.slug, sourceId, member.inputPath, other);
+        const unchanged = await unchangedManagedImport(screening, binding, intent, snapshot).catch((error: unknown) => error as Error);
+        if (unchanged === true && recorded) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
+        if (opts.keepOtherFolders && external && unchanged !== true && lastRead !== member.inputHash) {
+          // A page whose own file is in the source root is the brain's: what the brain wrote there is told apart above.
+          const note = noteOfAnotherFolder(snapshot?.page ?? null, member.inputPath);
+          const other = note && !(fromFolder && isPathContained(note, root)) ? note
+            : overwritesOwnFile && !snapshot?.page.source_uri?.startsWith('file:') && targetHash && targetHash !== member.inputHash ? member.target : null;
+          if (other) throw anotherFolderRefusal(member.slug, sourceId, member.inputPath, other);
+        }
+        if (unchanged instanceof Error) throw unchanged;
         await assertRead();
         member.params = { ...intent, ...(members.length > 1 ? { import_batch: batch } : {}), request_id: randomUUID(), source_id: sourceId };
         fresh.push(member);
