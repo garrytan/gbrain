@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sealRaw } from '../src/core/custody/envelope.ts';
+import { newRecoveryKey } from '../src/core/custody/keys.ts';
 import * as op from '../src/core/creds/onepassword.ts';
 import { onePasswordWriteFailure, overLibrary, WriteRefused } from '../src/core/creds/onepassword-client.ts';
 import { statePath } from '../src/core/creds/onepassword-state.ts';
@@ -97,6 +99,19 @@ describe('what goes', () => {
     await set(K2, ID, { meta: { account: 'default', connected_at: '2027-01-01T00:00:00.000Z', saved_as: 'login' } });
     expect(of(await sync())).toEqual([['skipped', 'never_sent']]);
     expect(writes()).toEqual([]);
+  });
+  test('never: the recovery key of the encrypted credentials, or a backup of them', async () => {
+    const { identity, recipient } = await newRecoveryKey(), backup = (await sealRaw(Buffer.from('made-up content'), [recipient])).toString('base64');
+    await set(identity, 'safe:default'); await set(backup, 'safe:work');
+    const list = noted(await op.sendList(deps));
+    expect(list.keys.map(k => k.id)).toEqual(['weather:default']);
+    for (const id of ['safe:default', 'safe:work']) expect(await failure(() => pick(id))).toBe('creds_input_invalid');
+    await set(K1); await pick(ID); await set(identity);
+    expect(of(await sync())).toEqual([['skipped', 'never_sent']]);
+    await set(K1); await sync(); expect(writes()).toHaveLength(1); passes(HOUR);
+    await set(backup); expect(of(await sync())).toEqual([['skipped', 'never_sent']]);
+    expect(writes()).toHaveLength(1);
+    expect(JSON.stringify([fake.items, said, readFileSync(statePath(vault.path), 'utf8')])).not.toContain(identity.slice(20));
   });
   test('a picked key that becomes a service account token stays here', async () => {
     const item = await sent(), secret = `ops_${'anotherServiceAccount'.repeat(2)}`;

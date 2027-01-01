@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sealRaw } from '../src/core/custody/envelope.ts';
+import { newRecoveryKey } from '../src/core/custody/keys.ts';
 import { CredentialError } from '../src/core/creds/errors.ts';
+import { fieldsOf } from '../src/core/creds/onepassword-client.ts';
 import * as op from '../src/core/creds/onepassword.ts';
 import { statePath, syncDue } from '../src/core/creds/onepassword-state.ts';
 import type { KeyCheck } from '../src/core/creds/key-check.ts';
@@ -122,6 +125,39 @@ describe('what never comes in', () => {
     await connected();
     expect((await sync()).map(r => [r.state, r.reason])).toEqual(Array(3).fill(['skipped', 'service_account_token']) as never);
     expect(Object.keys(await keys())).toEqual([]);
+  });
+
+  test('the recovery key of the encrypted credentials, or a backup of them, wherever it is in the item and whatever its tag', async () => {
+    const { identity, recipient } = await newRecoveryKey(), backup = await sealRaw(Buffer.from('made-up content'), [recipient]);
+    const archive = Buffer.from('GBRAIN-BACKUP-1\nmade-up content');
+    const values: Record<string, string> = { A: identity, B: ` ${identity.toLowerCase()}\n`, C: backup.toString('latin1'), D: backup.toString('base64'), E: archive.toString('latin1'), F: archive.toString('base64') };
+    for (const [title, value] of Object.entries(values)) fake.add(title, `gbrain/test-${title}`, value);
+    fake.add('G', 'gbrain/test-g', K1).fields.push({ id: 'some other field', value: `Recovery key: ${identity}` });
+    fake.add('H', 'gbrain/test-h', K1, 'Password').fields.push({ id: 'notes', value: `Keep this safe\n${identity}` });
+    fake.add(`I ${identity}`, 'gbrain/test-i', identity);
+    await connected();
+    const rows = await sync();
+    expect(rows.map(r => [r.state, r.reason])).toEqual(Array(9).fill(['skipped', 'recovery_key']) as never);
+    expect(row(rows, 'A')!.message).toContain('recovery key');
+    expect(Object.keys(await keys())).toEqual([]);
+    for (const text of [said, readFileSync(statePath(vault.path), 'utf8'), readFileSync(vault.path, 'utf8')]) expect(text).not.toContain(identity.slice(20));
+  });
+  test('a key in use whose item gets the recovery key instead: the key before it stays', async () => {
+    const item = fake.add('OpenAI key', 'gbrain/openai', K1);
+    await connected(); await sync(); passes(HOUR);
+    fake.edit(item, { value: (await newRecoveryKey()).identity });
+    expect(await sync()).toMatchObject([{ state: 'skipped', reason: 'recovery_key' }]);
+    expect(await key('openai:default')).toBe(K1);
+  });
+  test('an item without a tag is never opened, in no call', async () => {
+    fake.add('Recovery key', [], (await newRecoveryKey()).identity); fake.add('Backup', ['work'], K2);
+    const tagged = fake.add('OpenAI key', 'gbrain/openai', K1);
+    await connected(); await op.test(deps); await op.preview(deps); await sync(); passes(HOUR);
+    fake.edit(tagged, { value: K3 }); await sync(); await op.preview(deps);
+    expect(fake.calls.filter(call => call.startsWith('fields'))).toEqual(Array(2).fill(`fields ${tagged.id}`));
+  });
+  test('an item\'s notes are looked through as well', () => {
+    expect(fieldsOf({ fields: [{ id: 'credential', value: K1 }], notes: 'some notes' })).toEqual([{ id: 'credential', value: K1 }, { id: 'notes', value: 'some notes' }]);
   });
 
   test('GBrain\'s own names, and a value nobody can use', async () => {
@@ -262,6 +298,21 @@ describe('a key its owner withdraws', () => {
     expect(gone).toMatchObject({ in_use_instead: 'OPENAI_API_KEY', stands_still: [] });
     expect(gone.message).toContain('OPENAI_API_KEY instead');
   });
+  test('tagged again: what the owner set about it is still there', async () => {
+    const item = fake.add('GitHub key', 'gbrain/github', K1); fake.add('Other', 'gbrain/weather', K2);
+    await connected(); await sync(); passes(HOUR);
+    const source = { source_id: 'repo-src', allowed_at: '2027-01-01T00:00:00.000Z' };
+    await vault.changeMeta('github:default', meta => ({ ...meta, title: 'Team account', username: 'alice-example', github_sources: [source] }) as never);
+    fake.edit(item, { tags: [] }); await sync(); passes(HOUR);
+    fake.edit(item, { tags: ['gbrain/github'], value: K3 }); await sync();
+    const back = (await vault.get('github:default'))!;
+    expect(back).toMatchObject({ secret: { token: K3 }, meta: { title: 'Team account', username: 'alice-example', github_sources: [source], onepassword: { item_id: item.id } } });
+    expect(back.meta.onepassword_removed).toBeUndefined();
+    // Another item is another key: it gets none of that.
+    fake.edit(item, { tags: [] }); await sync(); passes(HOUR);
+    fake.add('New GitHub key', 'gbrain/github', K1); await sync();
+    expect((await vault.get('github:default'))!.meta).not.toHaveProperty('github_sources');
+  });
   test('tagged again: it comes back as a synced key, with the owner\'s "don\'t use it"', async () => {
     const item = fake.add('OpenAI key', 'gbrain/openai', K1); fake.add('Other', 'gbrain/weather', K3);
     await connected(); await sync();
@@ -349,6 +400,17 @@ describe('a key that somebody set by hand', () => {
     expect(await key('openai:default')).toBeNull();
     passes(HOUR); fake.edit(item, {}); await sync();
     expect(await key('openai:default')).toBe(K1);
+  });
+  for (const answer of ['refused', 'unreachable'] as const) test(`a copy removed in GBrain while its item's new key waits (${answer}): it stays out until the item changes`, async () => {
+    const item = fake.add('OpenAI key', 'gbrain/openai', K1);
+    await connected(); await sync(); passes(HOUR);
+    fake.edit(item, { value: K2 }); answers[K2] = answer; await sync();
+    expect(await key('openai:default')).toBe(K1);
+    await vault.delete('openai:default'); answers = {};
+    for (let i = 0; i < 2; i++) { passes(HOUR); expect(await sync()).toMatchObject([{ state: 'conflict', reason: 'removed_here' }]); }
+    expect(await key('openai:default')).toBeNull();
+    fake.edit(item, { value: K3 }); await sync();
+    expect(await key('openai:default')).toBe(K3);
   });
   test('two items with one tag: neither comes in, and the one already in stays the one', async () => {
     const first = fake.add('First', 'gbrain/openai', K1);

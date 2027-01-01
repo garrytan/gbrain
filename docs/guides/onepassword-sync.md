@@ -59,7 +59,7 @@ The tag is your permission: GBrain calls that service with the key from then on,
 
 A key in the environment (such as `OPENAI_API_KEY`) or in `config.json` still goes first.
 
-**What never comes in,** whatever its tag: cards, logins, notes, and 1Password's own service account tokens.
+**What never comes in,** whatever its tag: cards, logins, notes, 1Password's own service account tokens, and the [recovery key](credential-custody.md) of GBrain's encrypted credentials or a backup of them. An item without a GBrain tag is never opened. GBrain sees only what 1Password's list shows, such as its name.
 
 ## What GBrain does with a change
 
@@ -104,7 +104,7 @@ The service account needs "Read & write" access to the vault. With a token that 
 | **You delete or archive its item, or take the tag off** | GBrain stops using the key and keeps it for 30 days. The pick ends |
 | **You change it in GBrain and delete its item** | Nothing. You choose with `keep`, as above |
 
-These never go to 1Password: website logins, sign-ins such as Google's, keys that run out by themselves, the payment browser's key, and 1Password's own tokens.
+These never go to 1Password: website logins, sign-ins such as Google's, keys that run out by themselves, the payment browser's key, 1Password's own tokens, and the recovery key or a backup of GBrain's encrypted credentials.
 
 To stop it: `gbrain creds 1password send --stop openai:default`. The key stays on both sides.
 
@@ -136,11 +136,15 @@ GBrain forgets the token and stops looking. Every key stays, in GBrain and in 1P
 
 To change the vault, disconnect and connect again. To change only the token, connect again with the new one.
 
+After a disconnect, connecting starts afresh: every tagged item comes in at the next sync, also a key that you had removed in GBrain. `preview` shows which.
+
 ## Who can change what GBrain uses
 
 **Everyone who may edit that vault can change which key GBrain uses.** Someone could put in a key of their own account and then see there what GBrain sends. Keep the vault to people you trust with your brain. They can't replace a key you set by hand, your Google sign-in, or anything that didn't come from the vault.
 
 Everyone who can open that vault can read the keys you send there. Somebody who takes the token can read that one vault, and change it if the token may write, until you delete the service account.
+
+**If the recovery key of your encrypted credentials and a backup of them are in that vault, whoever can read the vault can also open the encrypted keys.** That goes for the token too.
 
 ## Limits of 1Password
 

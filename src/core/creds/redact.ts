@@ -27,6 +27,7 @@ const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 const SECRET_SHAPES: readonly RegExp[] = [
   /\bops_[A-Za-z0-9_+/=-]{8,}/g,
+  /AGE-SECRET-KEY-[A-Z0-9-]{8,}/gi,
   /\bsk-[A-Za-z0-9_-]{8,}\b/g,
   /\bgh[pousr]_[A-Za-z0-9_]{8,}\b/g,
   /\bxox[baprs]-[A-Za-z0-9-]{8,}\b/g,
