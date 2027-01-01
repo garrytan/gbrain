@@ -1849,6 +1849,53 @@ fn a_held_save_that_replaces_a_fact_leaves_the_old_one_as_it_was_on_both_pages()
     }
 }
 
+/// Other saves have changed the page that stays here by the time Git's half has to wait.
+#[test]
+fn a_held_save_is_taken_back_on_a_page_that_others_have_changed_since() {
+    let (dora, raw, none) = (json!({ "entity": "people/dora" }), json!({ "entity": "raw/call" }), json!({}));
+    // The fact that was there, where the new one goes, what comes after it, and what counts in the end.
+    let all = [
+        ("replaced-again", true, &raw, vec![("Opens in July", &dora, true)], vec!["Opens in May", "Plays chess"]),
+        ("replaced-again-first", false, &raw, vec![("Opens in July", &dora, true)], vec!["Opens in May"]),
+        ("replaced-three-times", true, &raw, vec![("Opens in July", &dora, true), ("Opens in August", &raw, true)], vec!["Opens in May", "Plays chess"]),
+        ("first-fact", false, &raw, vec![("Runs", &raw, false)], vec!["Opens in May", "Runs"]),
+        ("new-page", false, &none, vec![("Runs", &none, false), ("Swims", &none, false)], vec!["Opens in May", "Runs", "Swims"]),
+    ];
+    for (name, has_other, new_on, later, left) in all {
+        let mut b = Test::new(&format!("held-changed-since-{name}"));
+        let bob = member("bob", "team");
+        std::fs::write(b.repo("team").join("gbrain.yml"), "storage:\n  db_only:\n    - raw/\n    - memory/\n").unwrap();
+        b.write("team", "people/dora", "text\n");
+        b.ok(&bob, "put_page", new_page("raw/call", "text\n", "r0"));
+        let say = |fact: &str, on: &Value, old: Option<&Value>| {
+            let about = json!({ "fact": fact, "provenance": "chat", "share": true, "request_id": fact, "replaces": old });
+            b.ok(&bob, "remember", with(&about, on.clone()))["id"].clone()
+        };
+        if has_other {
+            say("Plays chess", &raw, None);
+        }
+        let may = say("Opens in May", &dora, None);
+        b.commit("team");
+        let there = b.in_git("team", "people/dora").unwrap();
+        let mut last = say("Opens in June", new_on, Some(&may));
+        for (fact, on, replaces) in later {
+            let id = say(fact, on, replaces.then_some(&last));
+            last = id;
+        }
+        b.by_hand("team", "people/dora", &there.replace("| chat |", "| call |"));
+        for made_again in [false, true] {
+            if made_again {
+                b.rebuilt();
+            }
+            b.commit("team");
+            assert_eq!(facts_now(&b, &bob).into_iter().map(|f| f.0).collect::<Vec<_>>(), left, "{name} {made_again}");
+        }
+        b.ok(&bob, "cancel_write_request", json!({ "request_id": "Opens in June" }));
+        b.commit("team");
+        assert_eq!(facts_now(&b, &bob).into_iter().map(|f| f.0).collect::<Vec<_>>(), left, "{name} given up");
+    }
+}
+
 /// A forgotten fact isn't brought back.
 #[test]
 fn a_held_forget_stays_done_on_the_page_that_is_here() {

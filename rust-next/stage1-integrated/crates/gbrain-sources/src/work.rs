@@ -58,7 +58,8 @@ pub(crate) fn moved_id(what: &str, at: &str, to: &str, whose: &[&str]) -> String
     let whose = short(&hash(whose.join("\0").as_bytes()));
     format!("{what}-{}-{}-{whose}", short(to), short(at))
 }
-/// `now` as if the lines that `was` and `new` differ in had never been changed. Nothing if they aren't there once, as they were written.
+/// `now` as if the lines that `was` and `new` differ in had never been changed. Nothing if they aren't there once, as they were written. The first fact on
+/// a page comes with its table, which others are in by now: then only its row goes.
 fn without_change(now: &[u8], was: &[u8], new: &[u8]) -> Option<Vec<u8>> {
     let lines = |text| <[u8]>::split_inclusive(text, |c| *c == b'\n').collect::<Vec<_>>();
     let (now, was, new) = (lines(now), lines(was), lines(new));
@@ -68,9 +69,17 @@ fn without_change(now: &[u8], was: &[u8], new: &[u8]) -> Option<Vec<u8>> {
     if new.is_empty() {
         return None;
     }
-    let mut there = now.windows(new.len()).enumerate().filter(|(_, some)| *some == new).map(|(at, _)| at);
-    let at = there.next().filter(|_| there.next().is_none())?;
-    Some([&now[..at], was, &now[at + new.len()..]].concat().concat())
+    let only = |lines: &[&[u8]]| {
+        let mut there = now.windows(lines.len()).enumerate().filter(|(_, some)| *some == lines).map(|(at, _)| at);
+        there.next().filter(|_| there.next().is_none())
+    };
+    if let Some(at) = only(new) {
+        return Some([&now[..at], was, &now[at + new.len()..]].concat().concat());
+    }
+    let mut rows = new.iter().filter(|l| l.strip_prefix(b"| ").is_some_and(|l| l.starts_with(b"1 |")));
+    let row = rows.next().filter(|_| was.is_empty() && rows.next().is_none())?;
+    let at = only(&[*row])?;
+    Some([&now[..at], &now[at + 1..]].concat().concat())
 }
 /// What it says, line by line, without what only marks it.
 fn lines(text: &[u8]) -> BTreeSet<&[u8]> {
@@ -976,6 +985,21 @@ impl Inner {
     /// aren't both there, or both gone. The half keeps what it says. A page that says something else there by now stays as it is, and what was forgotten
     /// stays forgotten.
     fn take_back(&self, s: &Source, id: &str) -> Result<()> {
+        self.take_back_one(s, id)?;
+        // This one can have changed what another that waits already had written there. Now that one's lines are as it wrote them, the newest first.
+        let others: Vec<String> = self.engine.look(|all| {
+            let all: Vec<_> = all.iter().filter(|(_, w)| w.saving.source == s.place.source).collect();
+            let with = |id: &str, end: &str| all.iter().find(|(_, w)| w.saving.save.id.strip_suffix(end) == Some(id)).map(|(_, w)| &w.saving.save.files);
+            let Some(ours) = with(id, ":private") else { return Vec::new() };
+            let is_there_too = |id: &str| with(id, ":private").is_some_and(|files| files.iter().any(|f| ours.iter().any(|o| o.path == f.path)));
+            let mut waits: Vec<_> = all.iter().filter(|(_, w)| w.held.is_some()).map(|(at, w)| (*at, &w.saving.save.id)).collect();
+            waits.retain(|(_, other)| *other != id && is_there_too(other) && with(other, ":back").is_none());
+            waits.sort();
+            waits.into_iter().rev().map(|(_, id)| id.clone()).collect()
+        });
+        others.iter().try_for_each(|id| self.take_back_one(s, id))
+    }
+    fn take_back_one(&self, s: &Source, id: &str) -> Result<()> {
         let source = &s.place.source;
         let half = self.engine.look(|all| {
             let of = |id: &str| all.values().find(|w| w.saving.save.id == id && w.saving.source == *source).map(|w| w.saving.clone());
@@ -999,7 +1023,7 @@ impl Inner {
             let bytes = if text == new.0 {
                 was
             } else {
-                let Some(b) = was.and_then(|was| without_change(&text, &was, &new.0)) else { continue };
+                let Some(b) = without_change(&text, &was.unwrap_or_default(), &new.0) else { continue };
                 Some(b)
             };
             if bytes.as_ref().is_some_and(|b| matches!(self.pages.says_private(b), Ok(Some(true)))) {
