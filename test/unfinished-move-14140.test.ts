@@ -204,6 +204,56 @@ describe('a checkout an older version left half-updated', () => {
   }, 60_000);
 });
 
+describe('files that Git does not have', () => {
+  const change = (path: string, text: string | null) => put(writer, path, text);
+  const publish = (message: string) => { git(writer, 'add', '-A'); git(writer, 'commit', '-qm', message); git(writer, 'push', '-q', 'origin', 'main'); };
+
+  test('a note written into a folder that takes the place of a note stays', async () => {
+    change('gone.md/inside.md', 'A new note.\n'); publish('a folder now');
+    git(reader, 'fetch', '-q', 'origin');
+    put(reader, 'a.md', incoming['a.md']); put(reader, 'gone.md', null);
+    put(reader, 'gone.md/inside.md', 'A new'); put(reader, 'gone.md/mine.md', 'My own note.\n');
+    await sync();
+    expect(read('gone.md/mine.md')).toBe('My own note.\n');
+  }, 60_000);
+
+  test('the same after a move that was killed, and a folder that holds nothing else gives the note its place back', async () => {
+    change('gone.md/inside.md', 'A new note.\n'); publish('a folder now');
+    store(`kill -9 $(ps -o ppid= -p $PPID) $PPID; cat`);
+    expect(pullInChild('sync').signal).toBe('SIGKILL');
+    rmSync(join(reader, '.git', 'index.lock'), { force: true });
+    expect(read('gone.md/inside.md')).toBe('A new note.\n');
+    store('grep -v v2');
+    expect(await sync()).not.toBe('pulled');
+    expect(read('gone.md')).toBe('Goes away.\n');
+    store(`kill -9 $(ps -o ppid= -p $PPID) $PPID; cat`);
+    expect(pullInChild('sync').signal).toBe('SIGKILL');
+    rmSync(join(reader, '.git', 'index.lock'), { force: true });
+    put(reader, 'gone.md/mine.md', 'My own note.\n');
+    store('cat');
+    await sync();
+    expect(read('gone.md/mine.md')).toBe('My own note.\n');
+  }, 60_000);
+
+  test('a file written where a folder was stays', async () => {
+    change('notes/deep.md', 'Deep.\n'); publish('a folder');
+    expect(await sync()).toBe('pulled');
+    change('notes/deep.md', null); change('a.md', 'Newest text.\n'); publish('no folder');
+    git(reader, 'fetch', '-q', 'origin');
+    put(reader, 'a.md', 'Newest text.\n'); rmSync(at('notes'), { recursive: true }); put(reader, 'notes', 'My own note.\n');
+    await sync();
+    expect(read('notes')).toBe('My own note.\n');
+  }, 60_000);
+
+  test('with nothing to pull, a note brought back from an older version stays', async () => {
+    expect(await sync()).toBe('pulled');
+    git(reader, 'rm', '-q', 'a.md'); git(reader, 'commit', '-qm', 'remove a');
+    put(reader, 'a.md', incoming['a.md']);
+    await sync();
+    expect(read('a.md')).toBe(incoming['a.md']);
+  }, 60_000);
+});
+
 const url = process.env.DATABASE_URL;
 const engines: Array<[string, () => Promise<BrainEngine>]> = [['PGLite', async () => { const e = new PGLiteEngine(); await e.connect({}); return e as BrainEngine; }]];
 if (url && process.env.GBRAIN_TEST_ALLOW_DATABASE_URL === '1') engines.push(['Postgres', async () => { const e = new PostgresEngine(); await e.connect({ database_url: url }); return e as unknown as BrainEngine; }]);

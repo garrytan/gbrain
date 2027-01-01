@@ -5,10 +5,10 @@
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { rewriteFileSync } from '../src/core/atomic-write.ts';
+import { atomicWriteFileSync, rewriteFileSync } from '../src/core/atomic-write.ts';
 import { commitBrainFiles } from '../src/core/entities/identity-decisions.ts';
 
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
@@ -51,6 +51,22 @@ describe('rewriteFileSync', () => {
     if (process.getuid?.() !== 0) expect(() => rewriteFileSync(file, 'Newer.\n')).toThrow('EACCES');
     expect(() => rewriteFileSync(join(dir, 'gone.md'), 'New.\n')).toThrow('ENOENT');
   });
+
+  test('changes what a write in place changed: the other name of a hard link, a file in a folder that takes no new one, a file of a managed checkout', () => {
+    const dir = mkdtempSync(join(root, 'place-')), file = join(dir, 'ann.md'), other = join(dir, 'other.md');
+    writeFileSync(file, 'Old.\n'); linkSync(file, other);
+    rewriteFileSync(file, 'New.\n');
+    expect(readFileSync(other, 'utf8')).toBe('New.\n');
+    rmSync(other); chmodSync(dir, 0o555);
+    rewriteFileSync(file, 'Newer.\n');
+    chmodSync(dir, 0o755);
+    expect(readFileSync(file, 'utf8')).toBe('Newer.\n');
+    execFileSync('git', ['init', '-q', dir]);
+    writeFileSync(join(dir, '.git', 'gbrain-managed.json'), '{}');
+    expect(() => atomicWriteFileSync(file, 'Newest.\n')).toThrow();
+    rewriteFileSync(file, 'Newest.\n');
+    expect(readFileSync(file, 'utf8')).toBe('Newest.\n');
+  });
 });
 
 test('a decision that cannot write its second note takes the first one back', async () => {
@@ -63,4 +79,7 @@ test('a decision that cannot write its second note takes the first one back', as
   await expect(commitBrainFiles(dir, [{ path: 'new.md', text: 'New.\n', create: true }, { path: 'ann.md', text: 'Changed.\n' }, { path: 'ben.md', text: 'Changed.\n' }], 'merge')).rejects.toThrow('EACCES');
   expect(readdirSync(dir).filter(name => name !== '.git')).toEqual(['ann.md', 'ben.md']);
   expect([readFileSync(join(dir, 'ann.md'), 'utf8'), readFileSync(join(dir, 'ben.md'), 'utf8')]).toEqual(['Ann.\n', 'Ben.\n']);
+  await expect(commitBrainFiles(dir, [{ path: 'new.md', text: 'New.\n', create: true }, { path: 'ann.md', text: null }, { path: 'ben.md', text: 'Changed.\n' }], 'undo')).rejects.toThrow('EACCES');
+  expect(readdirSync(dir).filter(name => name !== '.git')).toEqual(['ann.md', 'ben.md']);
+  expect(readFileSync(join(dir, 'ann.md'), 'utf8')).toBe('Ann.\n');
 });

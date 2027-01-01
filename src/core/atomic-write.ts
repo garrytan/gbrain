@@ -24,6 +24,7 @@ import {
   constants,
   existsSync,
   fchmodSync,
+  fchownSync,
   fsyncSync,
   fstatSync,
   linkSync,
@@ -36,6 +37,7 @@ import {
   renameSync,
   statSync,
   unlinkSync,
+  writeFileSync,
   writeSync,
 } from 'fs';
 import { createHash, randomUUID } from 'crypto';
@@ -130,6 +132,10 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
   assertManagedFilesystemWrite(filePath);
   assertNotLossyRewrite(filePath, content);
   if (opts?.stagingPath) validateAtomicStagingPath(filePath, opts.stagingPath);
+  replaceFile(filePath, content, opts);
+}
+
+function replaceFile(filePath: string, content: string | Uint8Array, opts?: AtomicWriteOpts & { owner?: { uid: number; gid: number } }): void {
   const tmpPath = opts?.stagingPath ?? atomicStagingPath(filePath);
   const buf = typeof content === 'string' ? Buffer.from(content, 'utf-8') : Buffer.from(content);
   let created: ReturnType<typeof fstatSync> | undefined;
@@ -149,8 +155,9 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
   try {
     const fd = openSync(tmpPath, 'wx', finalMode ?? 0o644);
     try {
-      if (finalMode !== null) fchmodSync(fd, finalMode);
       created = fstatSync(fd);
+      if (opts?.owner && (created.uid !== opts.owner.uid || created.gid !== opts.owner.gid)) fchownSync(fd, opts.owner.uid, opts.owner.gid);
+      if (finalMode !== null) fchmodSync(fd, finalMode);
       // Loop until every byte lands: writeSync may legally return a short
       // count under disk pressure/quotas, and a silent short write that
       // truncates AFTER valid frontmatter would pass a frontmatter-only
@@ -193,13 +200,22 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
 }
 
 /**
- * Replace the text of a file that exists, all of it or nothing: a full disk or a kill leaves the old text (#13521). As with
- * a write in place, a symlink stays and the file it names changes, and a file this process may not write is refused.
+ * Replace the text of a file that exists, all of it or nothing: a full disk or a kill leaves the old text (#13521). For the
+ * caller it is a write in place: a symlink stays and the file it names changes, the owner and mode stay, and a file this
+ * process may not write is refused. Where a new file can't take its place (another hard link, a folder this process may not
+ * write in, an owner or mode it may not set), it is written in place.
  */
 export function rewriteFileSync(path: string, content: string | Uint8Array): void {
   const file = realpathSync(path);
   closeSync(openSync(file, constants.O_WRONLY));
-  atomicWriteFileSync(file, content);
+  assertNotLossyRewrite(file, content);
+  const was = statSync(file);
+  if (was.nlink <= 1) {
+    try { return replaceFile(file, content, { owner: was }); } catch (err) {
+      if (!['EACCES', 'EROFS', 'EINVAL'].includes((err as NodeJS.ErrnoException).code ?? '') && !isHardlinkUnsupportedCode((err as NodeJS.ErrnoException).code)) throw err;
+    }
+  }
+  writeFileSync(file, content);
 }
 
 export function isHardlinkUnsupportedCode(code: string | undefined): boolean {

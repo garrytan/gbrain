@@ -7,12 +7,14 @@
  * So gbrain notes in the Git folder which incoming files were the person's own before a move starts, and puts every other
  * one back when the move did not finish, at once or, after a kill, before the next move. For a checkout that an older
  * gbrain or a plain `git pull` left behind, the content alone decides, more strictly. A file is put back only when all it
- * says is in Git: it is missing, or it is an incoming version or a cut-off beginning of one. Callers hold the commit lock.
+ * says is in Git: it is missing and nothing stands in its place, or it is an incoming version or a cut-off beginning of
+ * one. Git itself writes only where nothing is, never with `-f`. Callers hold the commit lock.
  */
-import { lstatSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { gitChildEnv } from '../git-env.ts';
 import { GIT_ENV } from '../git-transport.ts';
+import { noLazyFetchEnv } from '../hardened-git.ts';
 import { opError } from '../ops/contract.ts';
 import { execFileSync } from '../spawn.ts';
 import { git } from './git-run.ts';
@@ -23,46 +25,74 @@ const NOTE = 'gbrain-unfinished-move.json';
 /** A move from commit `from` to `to`; `own`: incoming files that already differed from `from` when it started. */
 interface Move { from: string; to: string; own: string[] }
 interface Changed { path: string; added: boolean; missing: boolean }
+/** A file gbrain may put back, and the stat of the copy it read (null: there was none). */
+interface Leftover extends Changed { read: Stat | null }
+type Stat = NonNullable<ReturnType<typeof statHere>>;
 
 const lines = (out: string) => out.split('\0').filter(Boolean);
 const head = (top: string) => git(top, ['rev-parse', 'HEAD']).stdout.trim();
 const topOf = (root: string) => git(root, ['rev-parse', '--show-toplevel']).stdout.replace(/\r?\n$/, '') || root;
-const there = (top: string, path: string) => lstatSync(join(top, path), { throwIfNoEntry: false }) !== undefined;
+const statHere = (top: string, path: string) => { try { return lstatSync(join(top, path), { throwIfNoEntry: false, bigint: true }) ?? null; } catch { return null; } }; // silent-read-ok: a file stands where a folder of the path would be
+const there = (top: string, path: string) => statHere(top, path) !== null;
+const sameCopy = (a: Stat | null, b: Stat | null) => a === null || b === null ? a === b : a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+
+/** Nothing stands at `path`, and no file stands where one of its folders would be. */
+function free(top: string, path: string): boolean {
+  if (there(top, path)) return false;
+  for (let dir = dirname(path); dir !== '.'; dir = dirname(dir)) { const at = statHere(top, dir); if (at) return at.isDirectory(); }
+  return true;
+}
 
 /** The files that differ between two commits and whose copy here is not the one `from` holds. */
 function changedHere(top: string, from: string, to: string): Changed[] {
   const diff = lines(git(top, ['diff-tree', '-r', '-z', '--name-status', '--no-renames', from, to]).stdout);
   const state = new Map(lines(git(top, ['status', '--porcelain', '-z', '--no-renames', '-uno']).stdout).map(entry => [entry.slice(3), entry.slice(0, 2)]));
-  const changed: Changed[] = [];
+  const gone = new Map<string, string>(), changed: Changed[] = [];
+  for (let i = 0; i + 1 < diff.length; i += 2) if (diff[i] === 'D') gone.set(diff[i + 1]!.toLowerCase(), diff[i + 1]!);
   for (let i = 0; i + 1 < diff.length; i += 2) {
     const path = diff[i + 1]!, added = diff[i] === 'A', here = state.get(path);
+    // On a disk that ignores case, `Notes.md` of a rename is the file `notes.md` that is here already.
+    const old = added && here === undefined ? gone.get(path.toLowerCase()) : undefined;
+    if (old !== undefined && sameCopy(statHere(top, old), statHere(top, path))) continue;
     if (added ? here !== undefined || there(top, path) : here !== undefined) changed.push({ path, added, missing: here === ' D' });
   }
   return changed;
 }
 
-/** The bytes a checkout of `commit` writes for `path` (line endings and filters applied; as stored when its filter fails), or null. */
-function bytesAt(top: string, commit: string, path: string): Buffer | null {
-  for (const how of [['--filters'], ['blob']]) {
+/** What `commit` holds for `path`: as Git stores it, then as a checkout writes it (line endings and filters). Nothing is fetched. */
+function* versions(top: string, commit: string, path: string): Generator<Buffer> {
+  for (const how of ['blob', '--filters']) {
     try {
-      return execFileSync('git', ['-C', top, 'cat-file', ...how, `${commit}:${path}`], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 60_000, maxBuffer: Infinity, env: gitChildEnv({ ...GIT_ENV }) }) as Buffer;
-    } catch { // silent-read-ok: no such file in that commit, or its filter fails; the file is then told by what Git stores, or left alone
+      yield execFileSync('git', ['-C', top, 'cat-file', how, `${commit}:${path}`], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 60_000, maxBuffer: Infinity, env: gitChildEnv({ ...GIT_ENV, ...noLazyFetchEnv() }) }) as Buffer;
+    } catch { // silent-read-ok: not in that commit, not on this disk, or its filter fails; a file nothing vouches for is left alone
     }
   }
+}
+
+/** The version of `path` in `commit` that `file` is, or is the cut-off beginning of. */
+function versionOf(file: Buffer, top: string, commit: string, path: string): Buffer | null {
+  for (const whole of versions(top, commit, path)) if (file.length <= whole.length && whole.subarray(0, file.length).equals(file)) return whole;
   return null;
 }
 
-function bytesHere(top: string, path: string): Buffer | null {
-  try { return lstatSync(join(top, path)).isSymbolicLink() ? Buffer.from(readlinkSync(join(top, path))) : readFileSync(join(top, path)); } catch { return null; }
+function bytesHere(top: string, path: string, at: Stat): Buffer | null {
+  try { return at.isSymbolicLink() ? Buffer.from(readlinkSync(join(top, path))) : at.isFile() ? readFileSync(join(top, path)) : null; } catch { return null; } // silent-read-ok: a file that cannot be read is left alone
 }
 
-const beginningOf = (file: Buffer, whole: Buffer | null) => whole !== null && file.length <= whole.length && whole.subarray(0, file.length).equals(file);
+/** Of `files`, those that are missing or whose whole content Git has, as `inGit` judges the bytes here. */
+function leftovers(top: string, files: Changed[], inGit: (held: Buffer, file: Changed) => boolean): Leftover[] {
+  return files.flatMap((file): Leftover[] => {
+    if (file.missing) return [{ ...file, read: null }];
+    const read = statHere(top, file.path), held = read && bytesHere(top, file.path, read);
+    return held && inGit(held, file) ? [{ ...file, read }] : [];
+  });
+}
 
 function readNote(root: string): Move | null {
   try {
     const note = JSON.parse(readFileSync(absGitPath(root, NOTE), 'utf8')) as Move;
     return typeof note.from === 'string' && typeof note.to === 'string' && Array.isArray(note.own) ? note : null;
-  } catch { return null; }
+  } catch { return null; } // silent-read-ok: no note, or a damaged one: the content alone decides
 }
 
 function writeNote(root: string, move: Move): void {
@@ -73,22 +103,32 @@ function writeNote(root: string, move: Move): void {
 const dropNote = (root: string) => rmSync(absGitPath(root, NOTE), { force: true });
 
 /** Put these files back as HEAD has them; those Git could not write (the disk is still full, the filter still fails) are returned. */
-function putBack(top: string, files: Changed[]): string[] {
-  for (const file of files) if (file.added) rmSync(join(top, file.path), { force: true });
-  const write = (paths: string[]) => withIndexRetry(top, ['checkout-index', '-f', '-u', '-z', '--stdin'], 'putting files back', undefined, paths.map(path => `${path}\0`).join('')).code === 0;
-  const kept = files.filter(file => !file.added).map(file => file.path);
-  return !kept.length || write(kept) ? [] : kept.filter(path => !write([path]));
+function putBack(top: string, files: Leftover[]): string[] {
+  for (const file of files) {
+    if (!file.read || !sameCopy(file.read, statHere(top, file.path))) continue; // written since it was read: not Git's leftover
+    rmSync(join(top, file.path), { force: true });
+    for (let dir = dirname(file.path); file.added && dir !== '.'; dir = dirname(dir)) try { rmdirSync(join(top, dir)); } catch { break; }
+  }
+  const write = (paths: string[]) => withIndexRetry(top, ['checkout-index', '-q', '-u', '-z', '--stdin'], 'putting files back', undefined, paths.map(path => `${path}\0`).join('')).code === 0;
+  const kept = files.filter(file => !file.added && free(top, file.path)).map(file => file.path);
+  if (!kept.length || write(kept)) return [];
+  const at = head(top);
+  return kept.filter(path => {
+    const read = statHere(top, path), held = read && bytesHere(top, path, read);
+    if (held) { // written by the attempt that failed, whole or cut short, or by somebody since
+      const whole = versionOf(held, top, at, path);
+      if (!whole || whole.length === held.length) return false;
+      rmSync(join(top, path), { force: true });
+    }
+    return !write([path]);
+  });
 }
 
 /** Undo `move`, which did not finish. Returns the files that are still not back. */
 function undo(root: string, top: string, move: Move): { put: number; left: string[] } {
   const own = new Set(move.own);
-  const gits = changedHere(top, move.from, move.to).filter(file => {
-    if (own.has(file.path)) return false;
-    if (file.missing) return true;
-    const held = bytesHere(top, file.path);
-    return held !== null && (beginningOf(held, bytesAt(top, move.to, file.path)) || beginningOf(held, bytesAt(top, move.from, file.path)));
-  });
+  const gits = leftovers(top, changedHere(top, move.from, move.to).filter(file => !own.has(file.path)),
+    (held, file) => versionOf(held, top, move.to, file.path) !== null || versionOf(held, top, move.from, file.path) !== null);
   const left = gits.length ? putBack(top, gits) : [];
   if (!left.length) dropNote(root);
   return { put: gits.length - left.length, left };
@@ -108,22 +148,20 @@ export function undoUnfinishedMove(root: string, target?: string, opts: { alone?
     dropNote(root);
   }
   const to = target && git(top, ['rev-parse', '--verify', '--quiet', `${target}^{commit}`]).stdout.trim();
-  if (!to || to === at) return [];
+  if (!to || to === at || git(top, ['merge-base', '--is-ancestor', at, to]).code !== 0) return [];
   const changed = changedHere(top, at, to);
   if (!changed.some(file => !file.missing)) return [];
-  const leftOver = (file: Changed) => {
-    if (file.missing) return true;
-    const held = bytesHere(top, file.path), arriving = bytesAt(top, to, file.path);
-    if (held === null || arriving === null || !beginningOf(held, arriving)) return false;
+  const left = leftovers(top, changed, (held, file) => {
+    const arriving = versionOf(held, top, to, file.path);
     // A note that is also the beginning of the version here may be one the person shortened.
-    return file.added || held.length === arriving.length || !beginningOf(held, bytesAt(top, at, file.path));
-  };
-  if (!changed.every(leftOver)) return [];
+    return arriving !== null && (file.added || held.length === arriving.length || versionOf(held, top, at, file.path) === null);
+  });
+  if (left.length !== changed.length) return [];
   if (opts.alone) {
     const known = new Set(changed.map(file => file.path));
     if (lines(git(top, ['status', '--porcelain', '-z', '--no-renames', '-uall']).stdout).some(entry => !known.has(entry.slice(3)))) return [];
   }
-  return putBack(top, changed);
+  return putBack(top, left);
 }
 
 const cutShort = (top: string, paths: string[]) => {
@@ -135,6 +173,12 @@ const cutShort = (top: string, paths: string[]) => {
 /** Before a commit: put back what a stopped move left, so its cut-off files are never published as the person's edits. */
 export function assertNoneCutShort(root: string, paths: string[]): void {
   const left = undoUnfinishedMove(root).filter(path => paths.some(named => named === '' || named === '.' || path === named || path.startsWith(`${named}/`)));
+  if (left.length) throw cutShort(topOf(root), left);
+}
+
+/** Put back what an earlier move to `target` left, or refuse: nothing that reads the checkout may take a file that is still cut short for an edit. */
+export function clearUnfinished(root: string, target: string): void {
+  const left = undoUnfinishedMove(root, target);
   if (left.length) throw cutShort(topOf(root), left);
 }
 

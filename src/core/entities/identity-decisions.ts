@@ -298,7 +298,7 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
           const abs = join(root, f.path);
           before.set(abs, existsSync(abs) ? readFileSync(abs, 'utf8') : null);
           if (f.text === null) { rmSync(abs, { force: true }); continue; }
-          if (before.get(abs) !== null) { rewriteFileSync(abs, f.text); continue; }
+          if (before.get(abs) !== null && !f.create) { rewriteFileSync(abs, f.text); continue; }
           try { writeFileSync(abs, f.text, { flag: 'wx' }); } catch (e) {
             if ((e as NodeJS.ErrnoException).code === 'EEXIST') before.delete(abs); // another program's file, not ours to take back
             throw e;
@@ -314,7 +314,9 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
           || e.code === 'publish_secret_found' || e.code === 'publish_scan_unreadable' || e.code === 'git_hook_refused' || e.code === 'upstream_rewritten')) {
           return { outcome: 'committed_not_pushed', commit: null, paths: files.map(f => f.path), note: `Committed locally; nothing was pushed. ${e.code}: ${e.message}` };
         }
-        if (!landed) for (const [abs, text] of before) if (text === null) rmSync(abs, { force: true }); else rewriteFileSync(abs, text);
+        if (!landed) for (const [abs, text] of before) {
+          try { if (text === null) rmSync(abs, { force: true }); else if (existsSync(abs)) rewriteFileSync(abs, text); else writeFileSync(abs, text); } catch { /* the others are still taken back, and the first failure is the one to report */ }
+        }
         throw e;
       }
     } finally {

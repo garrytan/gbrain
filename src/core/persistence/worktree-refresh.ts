@@ -52,7 +52,7 @@ import { classifyOriginUniqueViolation } from './origin-guard.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
 import { ledgerLocation, readLedger } from '../git/commit-ledger.ts';
 import { adoptSameContent, blockedFiles, FAST_FORWARD, localOnlyAt } from '../git/fast-forward.ts';
-import { startMove, undoUnfinishedMove, type Unfinished } from '../git/unfinished-move.ts';
+import { clearUnfinished, startMove, type Unfinished } from '../git/unfinished-move.ts';
 import { upstreamBeforeFetch, upstreamRewrite } from '../git/upstream-history.ts';
 import { upstreamInDatabase } from '../sync-upstream-rewrite.ts';
 import { gitDurabilityPolicy, isOwnGitCheckoutRoot } from './git-durability-policy.ts';
@@ -582,7 +582,7 @@ async function precheck(engine: BrainEngine, git: Git, sourceId: string, fetchTi
   let dirt = await dirtyOverlap(git, root, oldHead, targetHead);
   if (dirt.overlap.length) {
     const lock = await (await import('../git/commit-push.ts')).acquireCommitLockAsync(root);
-    try { undoUnfinishedMove(root, targetHead); } finally { await lock.release(); }
+    try { clearUnfinished(root, targetHead); } finally { await lock.release(); }
     dirt = await dirtyOverlap(git, root, oldHead, targetHead);
   }
   if (dirt.overlap.length) throw dirtyRefusal(sourceId, dirt.overlap);
@@ -1145,8 +1145,9 @@ async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, pl
         // GST-1623: the merge runs only when this marked the row; a row recovery moved off `fenced` meanwhile is not merged over.
         const marked = await engine.transaction(async tx => {
           await tx.executeRaw("SELECT set_config('synchronous_commit','on',true)");
-          return tx.executeRaw(`UPDATE persistence_worktree_refreshes SET outcome=outcome||jsonb_build_object('merge_started',true,'merge_started_at',$2::bigint),updated_at=now() WHERE id=$1::uuid AND state='fenced' RETURNING id`, [row.id, Date.now()]);
-        });
+          return tx.executeRaw<{ id: string }>(`UPDATE persistence_worktree_refreshes SET outcome=outcome||jsonb_build_object('merge_started',true,'merge_started_at',$2::bigint),updated_at=now() WHERE id=$1::uuid AND state='fenced' RETURNING id`, [row.id, Date.now()]);
+        }).catch(error => { settle(); throw error; });
+        if (!marked.length) settle();
         if (!marked.length) throw refusal('refresh_source_changed', 'The refresh record was moved by recovery before the merge; nothing was merged.', `gbrain sources refresh ${sourceId} --resume`, row.id);
         const move = () => git(['-C', plan.root, ...FAST_FORWARD, '--no-edit', '--quiet', row.target_head], 120_000);
         let merge: Awaited<ReturnType<typeof move>>, after: string | null, unfinished: Unfinished | null = null;
