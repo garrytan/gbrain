@@ -943,11 +943,12 @@ describe('a brain that writes files', () => {
             expected_revision: (await engine.readPageSnapshot('notes/edited', { sourceId: 'default' }))!.revision, content: `${content('notes/edited')}\nA line the user added.\n` } }).catch(error => error);
           // Once as it waits for the folder, once as a write put behind an import.
           for (const state of ['queued', 'deferred']) {
-            if (state === 'deferred') await engine.transaction(async tx => {
+            // The writer claims the edit now and then and lets it go again, because the folder is busy.
+            if (state === 'deferred') await waitFor(() => engine.transaction(async tx => {
               await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol', '2', true), set_config('gbrain.refresh_barrier', '1', true)");
-              expect(await tx.executeRaw("UPDATE persistence_requests SET state = 'running', execution_token = gen_random_uuid(), claim_expires_at = now() + interval '1 minute' WHERE slug = 'notes/edited' AND state = 'queued' RETURNING id")).toHaveLength(1);
-              await tx.executeRaw("UPDATE persistence_requests SET state = 'deferred', deferred_import_from = 'an-earlier-commit', execution_token = NULL, claim_expires_at = NULL WHERE slug = 'notes/edited' AND state = 'running'");
-            });
+              if (!(await tx.executeRaw("UPDATE persistence_requests SET state = 'running', execution_token = gen_random_uuid(), claim_expires_at = now() + interval '1 minute' WHERE slug = 'notes/edited' AND state = 'queued' RETURNING id")).length) return false;
+              return (await tx.executeRaw("UPDATE persistence_requests SET state = 'deferred', deferred_import_from = 'an-earlier-commit', execution_token = NULL, claim_expires_at = NULL WHERE slug = 'notes/edited' AND state = 'running' RETURNING id")).length === 1;
+            }), { timeoutMs: 20_000, label: 'the edit to be put behind an import' });
             if (how === 'the stale run') await stale(engine); else await runOversizedBackfill(engine);
             during.push(await marked());
           }
