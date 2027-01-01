@@ -125,7 +125,9 @@ const TIMELINE_DECISIONS: Record<ProjectionWriter, Record<TimelineRowState, Time
  * body with no section at all keeps them for a local preserving writer
  * (rendered back like a marked row) and, with `drop_timeline`, deletes them.
  */
-export interface TimelineWritePolicy { section: 'present' | 'emptied' | 'omitted'; drop: boolean; preserveOmitted: boolean }
+export interface TimelineWritePolicy { section: 'present' | 'emptied' | 'omitted'; drop: boolean; preserveOmitted: boolean;
+  /** Keys of entries the prior page has only in its text, beside its Timeline: they follow the text, not the policy. */
+  textOnly?: ReadonlySet<string> }
 
 export function timelineRowAction(writer: ProjectionWriter, state: TimelineRowState, policy?: TimelineWritePolicy): TimelineRowAction {
   const action = TIMELINE_DECISIONS[writer][state];
@@ -516,7 +518,7 @@ async function classifyTimeline(engine: BrainEngine, rows: StoredTimelineRow[], 
     const state: TimelineRowState = exactIncoming.has(exactTimelineKey(row)) ? 'in_body' : timeline.has(key) ? 'drifted'
       : prior?.marked(i, key) ? 'removed_marked' : prior?.entry(i, key) ? 'removed'
       : incoming.superseded.has(key) || prior?.superseded(i, key) ? (hasExtractorDetail(row) ? 'superseded' : 'superseded_annotated') : 'database_only';
-    return { ...row, key, state, action: timelineRowAction(writer, state, policy), listed: !(state === 'drifted' && shared.has(key)) && !!prior?.listed?.(row) };
+    return { ...row, key, state, action: timelineRowAction(writer, state, policy?.textOnly?.has(key) ? undefined : policy), listed: !(state === 'drifted' && shared.has(key)) && !!prior?.listed?.(row) };
   }), exactIncoming);
   return { timeline, exactIncoming, pinned };
 }
@@ -524,6 +526,12 @@ async function classifyTimeline(engine: BrainEngine, rows: StoredTimelineRow[], 
 /** True when the body carries at least one timeline entry the coordinator would project. */
 export function bodyHasTimelineEntries(body: CanonicalBody, slug: string): boolean {
   return canonicalTimeline(body, slug).size > 0;
+}
+
+/** The keys of the entries this body has only in its text. */
+export function timelineKeysOnlyInText(body: CanonicalBody, slug: string): ReadonlySet<string> {
+  const apart = canonicalTimeline({ compiled_truth: '', timeline: body.timeline }, slug);
+  return new Set([...canonicalTimeline({ compiled_truth: body.compiled_truth, timeline: '' }, slug).keys()].filter(key => !apart.has(key)));
 }
 
 /** Dates of the timeline rows a write removed (or would remove): the rows it saw in the prior body and dropped. */
@@ -540,7 +548,7 @@ export async function timelineRowsToRemove(engine: BrainEngine, body: CanonicalB
   writer: ProjectionWriter, policy?: TimelineWritePolicy): Promise<TimelineRowsRemoved | null> {
   const rows = await storedTimeline(engine, prior.page.id);
   const { pinned } = await classifyTimeline(engine, rows, body, (await priorView(engine, prior.page, slug, rows)).rows, slug, writer, policy);
-  return removedSummary(pinned.filter(row => row.action === 'delete' && (row.state === 'removed' || row.state === 'removed_marked')).map(row => row.date));
+  return removedSummary(pinned.filter(row => row.action === 'delete' && (row.state === 'removed' || row.state === 'removed_marked') && !policy?.textOnly?.has(row.key)).map(row => row.date));
 }
 
 const collapse = (text: string) => sanitizeForJsonb(text).replace(/\s+/g, ' ').trim();

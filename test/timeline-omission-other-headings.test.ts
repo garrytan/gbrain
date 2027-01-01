@@ -204,6 +204,43 @@ describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
     expect((await page.local.engine.getPage(slug, { sourceId: page.local.sourceId }))!.timeline).toContain('Call held');
   }), 60_000);
 
+  for (const [what, under] of [
+    ['a code block', '  ```\n  bun run launch\n  ```'],
+    ['a code block with a dated line', '  ~~~md\n  - 2026-08-02: An example\n  ~~~'],
+    ['a code block that never closes', '  ```\n  bun run launch'],
+    ['more words and a smaller list', '  It went well.\n\n  - alice-example spoke'],
+  ] as const) {
+    test(`a Timeline of plain dated bullets with ${what} under an entry stays the Timeline, save after save`, () => {
+      const content = `${head}Widgets.\n\n## Timeline\n\n- 2026-08-01: Launch review\n${under}\n- 2026-08-03: Pilot signed\n`;
+      return onPage(`${head}Widgets.${TIMELINE}`, async page => {
+        const stored = async () => { const { compiled_truth, timeline } = (await page.local.engine.getPage(slug, { sourceId: page.local.sourceId }))!; return { compiled_truth, timeline }; };
+        expect(await page.put(page.local, content)).toBe('saved');
+        const first = await stored();
+        expect(first.timeline).toContain('Pilot signed');
+        expect(first.compiled_truth.trim()).toBe('Widgets.');
+        for (const ctx of [page.remote, page.local, page.remote]) {
+          await page.put(ctx, content);
+          expect(await stored()).toEqual(first);
+        }
+      });
+    }, 60_000);
+  }
+
+  for (const caller of ['remote', 'local'] as const) {
+    test(`a page whose Timeline is a History of plain dated bullets takes a corrected one from a ${caller} save`, () => onPage(`${head}Widgets.${TIMELINE}`, async page => {
+      const own = (...entries: string[]) => `${head}Widgets.\n\n## History\n\n${entries.join('\n')}\n`;
+      const [launch, pilot] = ['- 2026-08-01 - Launch review [Source: notes, 2026-08-01]', '- 2026-08-03 - Pilot signed [Source: notes, 2026-08-03]'];
+      expect(await page.put(page.local, `${head}Widgets.\n`, { drop_timeline: true })).toBe('saved');
+      expect(await page.put(page.local, own(launch, pilot))).toBe('saved');
+      for (const entries of [[launch, pilot.replace('- 2026-08-03', '- 2026-08-04')], [launch]]) {
+        expect(await page.put(page[caller], own(...entries))).toBe('saved');
+        const { compiled_truth, timeline } = (await page.local.engine.getPage(slug, { sourceId: page.local.sourceId }))!;
+        expect(compiled_truth.trim()).toBe('Widgets.');
+        expect(timeline.split('\n').filter(line => line.startsWith('- '))).toEqual(entries);
+      }
+    }), 60_000);
+  }
+
   test('a new History section of plain dated bullets joins the Timeline in a local save, which keeps the entries', () =>
     onPage(`${head}Widgets.${TIMELINE}`, async page => {
       const plain = `## History\n\n- 2026-08-05: Call held`;
@@ -221,6 +258,70 @@ describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
     expect(await page.put(page.local, grown)).toBe('saved');
     expect(await page.rows()).toEqual(expect.arrayContaining(ALL));
   }), 60_000);
+
+  const founding = '- **2019-03-01** | notes — Founded', selling = '- **2020-05-01** | sales — First order';
+  for (const [label, kept, sent] of [
+    ['renamed', `## History\n\n${founding}`, `## Timeline of the company\n\n${founding}`],
+    ['split in two', `## History\n\n${founding}\n${selling}`, `## History\n\n${founding}\n\n## History of sales\n\n${selling}`],
+  ] as const) {
+    test(`a dated History the page keeps in its text is no Timeline when it is ${label}`, () => onPage(`${head}Widgets.\n\n${kept}${TIMELINE}`, async page => {
+      expect(await page.put(page.remote, `${head}Widgets.\n\n${sent}\n`)).toBe('timeline_rows_would_be_removed');
+      expect(await page.put(page.local, `${head}Widgets.\n\n${sent}\n`)).toBe('saved');
+      expect(await page.rows()).toEqual(expect.arrayContaining(ALL));
+    }), 60_000);
+  }
+
+  for (const caller of ['remote', 'local'] as const) for (const [label, entries, left] of [
+    ['one entry fewer', [ENTRIES.split('\n')[0]!], [ALL[0]!]],
+    ['one date corrected', [ENTRIES.replace('2026-08-03', '2026-08-04')], [ALL[0]!, '2026-08-04 Pilot signed']],
+    ['a new entry', [ENTRIES, '- **2026-08-05** | notes — Call held'], [...ALL, '2026-08-05 Call held']],
+  ] as const) {
+    test(`the Timeline in place of a sentence under its heading, with ${label}, is the Timeline in a ${caller} save`, () =>
+      onPage(`${head}Widgets.\n\n${TEXTS['a prose Timeline section']}${TIMELINE}`, async page => {
+        expect(await page.put(page[caller], `${head}Widgets.\n\n## Timeline\n\n${entries.join('\n')}\n`)).toBe('saved');
+        expect(await page.rows()).toEqual([...left]);
+        expect((await page.local.engine.getPage(slug, { sourceId: page.local.sourceId }))!.compiled_truth.trim()).toBe('Widgets.');
+      }), 60_000);
+  }
+
+  for (const [label, section] of Object.entries({ 'a prose History': history, 'a prose Timeline': TEXTS['a prose Timeline section'] })) {
+    test(`a dated line in the text of a page with ${label} and no Timeline is changed as it was`, () => onPage(`${head}Widgets.${TIMELINE}`, async page => {
+      const dated = (date: string) => `${head}Widgets.\n\n${section}\n\n## Numbers\n\nRevenue is 3M. [Source: Board deck, ${date}]\n\n- **${date}** | Call with alice-example\n`;
+      expect(await page.put(page.local, dated('2026-05-01'), { drop_timeline: true })).toBe('saved');
+      expect(await page.put(page.remote, dated('2026-06-01'))).toBe('saved');
+      expect((await page.rows()).every(row => row.startsWith('2026-06-01'))).toBe(true);
+    }), 60_000);
+  }
+
+  test('a date corrected in the text by a local save without a revision does not come back in the Timeline', () =>
+    onPage(`${head}Widgets.\n\n## History\n\n${founding}${TIMELINE}`, async page => {
+      expect(await page.put(page.local, `${head}Widgets.\n\n## History\n\n${founding.replace('03-01', '04-01')}\n`, { expected_revision: undefined, force: true })).toBe('saved');
+      const stored = (await page.local.engine.getPage(slug, { sourceId: page.local.sourceId }))!;
+      expect(`${stored.compiled_truth}\n${stored.timeline}`).not.toContain('2019-03-01');
+      expect(await page.rows()).toEqual(expect.arrayContaining(ALL));
+    }), 60_000);
+
+  for (const added of ['- 2021-05-01: First customer', '- 2021: First customer', '- **2021-05-01** | notes — First customer']) {
+    test(`a second History section (${added}) leaves the first one in the text, and the next rewrite is refused`, () =>
+      onPage(`${head}Widgets.\n\n## History\n\n${founding}${TIMELINE}`, async page => {
+        const text = `## History\n\n${founding}\n\n## History of sales\n\n${added}`;
+        const keep = { expected_revision: undefined, force: true };
+        expect(await page.put(page.local, `${head}Widgets.\n\n${text}\n`, keep)).toBe('saved');
+        expect((await page.local.engine.getPage(slug, { sourceId: page.local.sourceId }))!.compiled_truth).toContain(founding);
+        expect(await page.put(page.remote, `${head}Better widgets.\n\n${text}\n`)).toBe('timeline_rows_would_be_removed');
+        expect(await page.rows()).toEqual(expect.arrayContaining(ALL));
+      }), 60_000);
+  }
+
+  for (const entry of ['- **2026-08-05** | notes — Call held', '- 2026-08-05: Call held']) for (const before of ['', `\n\n${history}`]) {
+    test(`a Timeline with one new entry (${entry})${before && ' below a prose History'} keeps the entries an earlier local save kept`, () =>
+      onPage(`${head}Widgets.${before}${TIMELINE}`, async page => {
+        const keep = { expected_revision: undefined, force: true };
+        expect(await page.put(page.local, `${head}Better widgets.${before}\n`, keep)).toBe('saved');
+        expect(await page.put(page.local, `${head}Better widgets.${before}\n\n## Timeline\n\n${entry}\n`, keep)).toBe('saved');
+        expect(await page.rows()).toEqual(expect.arrayContaining(ALL));
+      }), 60_000);
+  }
 
   test('drop_timeline deletes them', () => onPage(`${head}Widgets.\n\n${history}${TIMELINE}`, async page => {
     expect(await page.put(page.remote, `${head}Better widgets.\n\n${history}\n`, { drop_timeline: true })).toBe('saved');
@@ -266,6 +367,8 @@ describe('which section of a rewrite is the Timeline', () => {
     ['a prose history the page keeps, now with a dated entry', `Text.\n\n${grown}`, stored(prose), 'omitted'],
     ['that heading with nothing under it', 'Text.\n\n## History\n', stored(prose), 'emptied'],
     ['that prose history and a dated one', `Text.\n\n${prose}\n\n${dated}`, stored(prose), 'present'],
+    ['a Timeline of plain dated bullets', 'Text.\n\n## Timeline\n\n- 2026-08-05: Call held\n', null, 'present'],
+    ['plain dated bullets under a marker', 'Text.\n\n<!-- timeline -->\n\n- 2026-08-05: Call held\n', null, 'present'],
     ['a marker in a code example', 'Text.\n\n```\n<!-- timeline -->\n```\n', null, 'omitted'],
   ] as const) {
     test(`${label}: ${section}`, () => expect(timelineSectionOf(`${head}${content}`, slug, prior)).toBe(section));
