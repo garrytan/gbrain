@@ -176,12 +176,13 @@ describe('every conversation the person is in', () => {
 describe('edits, deletions and late replies', () => {
   test('an edit changes its day, a deleted message leaves it, and an emptied day goes', async () => {
     const fake = workspace();
+    for (const c of fake.channels) c.messages.unshift(say(at(20, 9), 'Before.'));
     const s = shelf();
     await run(fake, s);
     const dm = fake.channels[0]!.messages;
-    dm[1] = { ...dm[1]!, text: 'Yes, at one.', edited: { ts: slackTs(NOW) } };
-    dm.shift();
-    fake.channels[2]!.messages = [];
+    dm[2] = { ...dm[2]!, text: 'Yes, at one.', edited: { ts: slackTs(NOW) } };
+    dm.splice(1, 1);
+    fake.channels[2]!.messages.pop();
     expect(await run(fake, s, { now: NOW + HOUR })).toMatchObject({ saved: 1, removed: 1 });
     expect(s.pages.get(page('DALICE0001', 1))).toContain('Yes, at one. _(edited)_');
     expect(s.pages.get(page('DALICE0001', 1))).not.toContain('Lunch');
@@ -652,6 +653,34 @@ describe('when a page cannot be saved', () => {
     fake.channels[0]!.messages = [{ ...messages[0]!, subtype: 'tombstone', text: 'This message was deleted.' }, messages[2]!];
     for (const days of [1, 2]) await run(fake, s, { now: NOW + days * DAY });
     for (const day of [31, 30]) expect(s.pages.get(page('CGENERAL01', day))).toBe(before.get(page('CGENERAL01', day))!);
+  });
+
+  test('a workspace that deletes its messages after a few days leaves every page whole', async () => {
+    for (const age of [2, 3, 7, 8, 30]) {
+      const fake = workspace();
+      const dm = fake.channels[0]!;
+      fake.channels = [dm];
+      const all = Array.from({ length: 40 }, (_, d) => [1, 9, 22].map(hour => say(at(-d, hour), `Day ${d} at ${hour}.`))).flat();
+      const s = shelf();
+      for (let now = NOW; now < NOW + 41 * DAY; now += 5 * HOUR) {
+        dm.messages = all.filter(m => Number(m.ts) * 1000 < now && Number(m.ts) * 1000 >= now - age * DAY);
+        await run(fake, s, { now });
+      }
+      expect([age, s.pages.size, [...s.pages.values()].filter(text => parseMarkdown(text).frontmatter.messages !== 3).length]).toEqual([age, 40, 0]);
+    }
+  });
+
+  test('a new conversation goes on after its very first message was taken back', async () => {
+    const fake = workspace();
+    const dm = fake.channels[0]!;
+    fake.channels = [dm];
+    dm.messages = [say(at(0, 9), 'Oops.')];
+    const s = shelf();
+    await run(fake, s);
+    dm.messages = [say(at(0, 13), 'What I meant.')];
+    await run(fake, s, { now: at(0, 14) });
+    expect(s.pages.get(page('DALICE0001', 0))).toContain('What I meant.');
+    expect(s.pages.get(page('DALICE0001', 0))).not.toContain('Oops.');
   });
 
   test('a day finished only months after its first part keeps all of it when Slack soon shows less', async () => {

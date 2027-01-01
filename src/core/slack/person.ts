@@ -26,8 +26,8 @@
  * when a complete read of its day came back without messages. A revoked token,
  * a workspace or a conversation the person left, and the days a free workspace
  * hides all leave the pages as they are. So do messages a workspace deletes by
- * age: past `LOOKBACK_DAYS`, a message that is gone counts as deleted only
- * while Slack still shows an older one in the same conversation.
+ * age: after a day, a message that is gone counts as deleted only while Slack
+ * still shows an older one in the same conversation.
  *
  * Every page is private, and a shelf that others could read is refused before
  * the first request.
@@ -342,13 +342,13 @@ class PersonRun {
 
   private startOf(day: string): number { return slackDayStartMs(day, this.settings.timezone); }
 
-  /** Whether a day's first message, which its page has, is gone. Messages age out from the oldest on, so the page may hold more than Slack still shows. */
+  /** Whether a day's first message, which its page has, is gone and may have aged out, which takes a day at least. The page then holds more than Slack still shows. */
   private isCut(at: SlackChatPosition, day: string, messages: readonly SlackMessage[]): boolean {
     const saved = at.days[day];
-    return saved !== undefined && firstShown(messages) > saved.first;
+    return saved !== undefined && firstShown(messages) > saved.first && this.runStart - saved.first >= DAY;
   }
 
-  /** Whether Slack still shows something before `start`. If so, what is missing after it was deleted and didn't age out. */
+  /** Whether Slack still shows something before `start`. Messages age out from the oldest on, so what is missing after it was deleted. */
   private async showsBefore(chat: string, start: number): Promise<boolean> {
     return firstShown((await this.api.historyPage(chat, { oldest: 0, latest: start / 1000 }, this.signal)).messages) < start;
   }
@@ -375,9 +375,7 @@ class PersonRun {
    * A request ends anywhere in a day, so that day waits for the next step. True when nothing of the span is left.
    */
   private async step(chat: SlackChat, at: SlackChatPosition, span: SlackSpan): Promise<boolean> {
-    const lookback = this.dayStart(this.runStart - LOOKBACK_DAYS * DAY);
     const messages: SlackMessage[] = [];
-    let limited = false;
     let cursor: string | null = null;
     let earliest = '';
     do {
@@ -387,7 +385,6 @@ class PersonRun {
         throw error;
       });
       messages.push(...page.messages);
-      limited ||= page.limited;
       cursor = page.next;
       earliest = messages.length ? slackDayKey(messages.reduce((min, m) => Math.min(min, ms(m.ts)), Infinity), this.settings.timezone) : '';
     } while (cursor && !messages.some(m => slackDayKey(ms(m.ts), this.settings.timezone) !== earliest));
@@ -404,10 +401,13 @@ class PersonRun {
       const start = this.startOf(day);
       if (start < end) continue;
       const list = days.get(day);
-      // Messages age out from the oldest on. So an older day, or any day while Slack holds back older ones, counts as emptied only if Slack still shows something before it.
+      if (this.isCut(at, day, list ?? []) && !await isDeletion(start)) {
+        span.to = start;
+        continue;
+      }
       if (!list) {
-        if ((start >= lookback && !limited) || await isDeletion(start)) await this.attempt(chat.id, () => this.removeDay(chat.id, at, day), day);
-      } else if (at.again?.[day] === undefined && !(start < lookback && this.isCut(at, day, list) && !await isDeletion(start))) {
+        await this.attempt(chat.id, () => this.removeDay(chat.id, at, day), day);
+      } else if (at.again?.[day] === undefined) {
         const { threads = Infinity } = span;
         const isThreadActive = list.some(m => ms(m.latest_reply) >= threads);
         if (isThreadActive || at.days[day]?.print !== this.print(info, list)) {
@@ -435,7 +435,6 @@ class PersonRun {
   private async tryAgain(chats: readonly SlackChat[]): Promise<void> {
     const days = chats.flatMap(chat => Object.entries(this.position.chats[chat.id]?.again ?? {}).map(([day, due]) => ({ chat, day, due })))
       .filter(({ due }) => due <= this.runStart).sort((a, b) => a.due - b.due);
-    const lookback = this.dayStart(this.runStart - LOOKBACK_DAYS * DAY);
     for (const { chat, day } of days) {
       const at = this.position.chats[chat.id]!;
       at.again![day] = this.runStart + AGAIN_EVERY_MS;
@@ -451,7 +450,7 @@ class PersonRun {
         } while (cursor);
         const list = this.byDay(messages).get(day);
         // An emptied day is left to the next read over `THREAD_DAYS`.
-        if (!list || (start < lookback && this.isCut(at, day, list) && !await this.showsBefore(chat.id, start))) this.settled(at, day);
+        if (!list || (this.isCut(at, day, list) && !await this.showsBefore(chat.id, start))) this.settled(at, day);
         else await this.saveDay(await this.named(chat, at), at, day, list);
       }, day);
       await this.savePositionSometimes();

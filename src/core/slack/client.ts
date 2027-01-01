@@ -99,8 +99,7 @@ function slackChat(raw: Record<string, unknown>): SlackChat {
   return { id, kind, name: str(raw.name) ?? id, with: str(raw.user), isArchived: raw.is_archived === true };
 }
 
-/** One page of a conversation's history. `limited`: Slack holds back older messages (a free workspace after 90 days). */
-export interface SlackHistoryPage { messages: SlackMessage[]; next: string | null; limited: boolean }
+export interface SlackHistoryPage { messages: SlackMessage[]; next: string | null }
 
 export interface SlackClientOpts {
   token: string;
@@ -228,11 +227,11 @@ export function slackApi(opts: SlackClientOpts): SlackApi {
       }
     },
     async historyPage(channel, { oldest, latest, cursor }, signal) {
-      const body = await get<{ messages?: SlackMessage[]; is_limited?: unknown }>('conversations.history',
+      const body = await get<{ messages?: SlackMessage[] }>('conversations.history',
         { channel, oldest: oldest.toFixed(6), latest: latest.toFixed(6), inclusive: 'true', limit: String(messagesPerRequest), ...(cursor ? { cursor } : {}) }, signal);
       if (!Array.isArray(body.messages)) throw new SlackShapeDriftError('conversations.history.messages');
       for (const m of body.messages) if (!str(m?.ts)) throw new SlackShapeDriftError('conversations.history.messages[].ts');
-      return { messages: body.messages.filter(m => Number(m.ts) >= oldest && Number(m.ts) < latest), next: body.response_metadata?.next_cursor || null, limited: body.is_limited === true };
+      return { messages: body.messages.filter(m => Number(m.ts) >= oldest && Number(m.ts) < latest), next: body.response_metadata?.next_cursor || null };
     },
   };
 }
