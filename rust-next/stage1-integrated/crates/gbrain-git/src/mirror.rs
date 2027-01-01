@@ -106,7 +106,9 @@ pub fn has(root: &Path, commit: &str) -> bool {
 pub fn how_to_fill(root: &Path) -> Option<String> {
     let said = text(&run(git(root).args(["config", "--name-only", "--get-regexp", r"^remote\..*\.partialclonefilter$"]), b"").ok()?.1);
     let remote = said.lines().next()?.strip_prefix("remote.")?.strip_suffix(".partialclonefilter")?.to_owned();
-    Some(format!("git -C {} fetch --refetch --no-filter {}", quoted(&root.to_string_lossy()), quoted(&remote)))
+    let (at, remote, filter) = (quoted(&root.to_string_lossy()), quoted(&remote), quoted(&format!("remote.{remote}.partialclonefilter")));
+    // `--no-filter` is for that fetch alone. With the setting, the next one leaves something out again.
+    Some(format!("git -C {at} fetch --refetch --no-filter {remote} && git -C {at} config --unset-all {filter}"))
 }
 fn quoted(word: &str) -> String {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._-+@".contains(c);
