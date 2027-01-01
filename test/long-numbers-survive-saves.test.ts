@@ -93,6 +93,8 @@ test('when two numbers of the file fit, a changed list keeps the rounded one', (
     ['a copied post whose 22-digit number is whole in the file', { posts: [{ id: A, tx: '1111111111111111111111' }, { id: B, tx: '2222222222222222222222' }] }, { posts: [{ id: R, tx: 2222222222222222222222 }, { id: R, tx: 2222222222222222222222 }] }, { posts: [{ id: R, tx: '2222222222222222222222' }, { id: R, tx: '2222222222222222222222' }] }],
     ['a field beside a changed list', { featured: A, ids: [B] }, { featured: R, ids: [R, 42] }, { featured: A, ids: [B, 42] }],
     ['another number in the same field', { post_id: A }, { post_id: 5 }, { post_id: 5 }],
+    ['a 1 beside a code padded with zeros', { material: '000000000000000001', stock: 5, lines: [{ qty: 2 }] }, { material: '000000000000000001', stock: 1, priority: 1, lines: [{ qty: 2 }, { qty: 1 }] }, { material: '000000000000000001', stock: 1, priority: 1, lines: [{ qty: 2 }, { qty: 1 }] }],
+    ['a rounded number that the file has rounded too', { post_id: String(R), ids: [String(R), 7] }, { post_id: R, ids: [R, 7] }, { post_id: String(R), ids: [String(R), 7] }],
   ] as const) expect(withDigitsOf(file, page) as unknown, name).toEqual(saved);
 });
 

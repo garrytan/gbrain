@@ -465,8 +465,9 @@ export const longNumbersRepair: RepairHandler = {
     if (fine.length) ledger.record({ ...line, pages: fine });
     let commits = 0, already = 0, pagesDone = 0;
     const done: number[] = [];
+    const inFiles = (some: NumbersPage[], onlyAsk = false) => writeNumbers(engine, files, some.filter(page => page.changes.some(change => change.file)).map(page => ({ ...page, changes: page.changes.filter(change => change.file), source_path: live.get(page.id)!.source_path })), onlyAsk);
     const putFiles = async (some: NumbersPage[]) => {
-      const { left: refused, committed } = await writeNumbers(engine, files, some.filter(page => page.changes.some(change => change.file)).map(page => ({ ...page, changes: page.changes.filter(change => change.file), source_path: live.get(page.id)!.source_path })));
+      const { left: refused, committed } = await inFiles(some);
       for (const page of some) if (refused.has(page.id)) leave(page, refused.get(page.id)!);
       if (committed) commits++;
       return some.filter(page => !refused.has(page.id));
@@ -486,7 +487,12 @@ export const longNumbersRepair: RepairHandler = {
       return right;
     };
     // Between the two steps the file has the right digits and the row the rounded ones, which a sync takes as the same page.
-    if (mode === 'restore') await putFiles(await putRows(fine)); else await putRows(await putFiles(fine));
+    // Taking back writes the row first. A page whose file has an edit that isn't committed keeps both, so that the next run can take both back.
+    if (mode === 'restore') {
+      const { left: refused } = await inFiles(fine, true), ready = fine.filter(page => refused.get(page.id) !== 'uncommitted_edits');
+      for (const page of fine) if (!ready.includes(page)) leave(page, 'uncommitted_edits');
+      await putFiles(await putRows(ready));
+    } else await putRows(await putFiles(fine));
     if (fine.length) ledger.record({ ...line, done });
     return { applied: pagesDone > 0 || commits > 0, outcome: mode === 'restore' ? 'taken_back' : 'put_back', detail: { pages: pagesDone, already, commits, ...(kept.length ? { left, examples: kept } : {}) } };
   },

@@ -135,7 +135,7 @@ function replaceFile(path: string, bytes: Buffer): void {
  * page's file was left as it is; a page without an answer has the right digits in its file. A person's uncommitted edit is
  * never committed or overwritten, and an edit an interrupted run left behind is taken up again.
  */
-export async function writeNumbers(engine: BrainEngine, files: SourceFiles, pages: ReadonlyArray<PageFile & { changes: NumberChange[] }>): Promise<{ left: Map<number, string>; committed: number }> {
+export async function writeNumbers(engine: BrainEngine, files: SourceFiles, pages: ReadonlyArray<PageFile & { changes: NumberChange[] }>, onlyAsk = false): Promise<{ left: Map<number, string>; committed: number }> {
   const left = new Map<number, string>();
   if (!pages.length) return { left, committed: 0 };
   if (files.closed || !files.root) return { left: new Map(pages.map(page => [page.id, files.closed ?? 'no_file'])), committed: 0 };
@@ -162,6 +162,7 @@ export async function writeNumbers(engine: BrainEngine, files: SourceFiles, page
       const head = heads.has(rel) ? blobs.get(heads.get(rel)!.oid)! : null, next = editNumbers(head ?? bytes, page.changes);
       if (staged.has(rel) && !(head && next?.equals(head)) || head && !head.equals(bytes) && !next?.equals(bytes)) { left.set(page.id, 'uncommitted_edits'); continue; }
       if (!next) { left.set(page.id, 'file_says_otherwise'); continue; }
+      if (onlyAsk) continue;
       if (!next.equals(bytes)) { written.push({ path, before: bytes }); replaceFile(path, next); }
       if (head && !next.equals(head)) commit.push({ path, planned: createHash('sha256').update(next).digest('hex') });
     }

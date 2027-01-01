@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -70,6 +70,16 @@ test('a file that cannot be copied is named in the report and stays, and the oth
   expect(warnings[0]).toContain('blocked/c.txt');
   expect(said).toContain('Copied 1 stored file(s)');
   expect([text(folder, 'people', 'città.pdf'), text(old, 'blocked', 'c.txt')]).toEqual(['the only original', 'c']);
+}, 180_000);
+
+test('an old folder that is a link is not copied, and the report names it and the setting', () => {
+  const disk = join(home, 'disk', 'files');
+  mkdirSync(dirname(disk), { recursive: true });
+  renameSync(old, disk);
+  symlinkSync(disk, old);
+  const { warnings } = postUpgrade(LOCAL);
+  expect(warnings).toEqual([expect.stringMatching(/is a link to .*files, and gbrain doesn't copy stored files through a link\..* set storage\.localPath to it/)]);
+  expect([existsSync(folder), text(disk, 'people', 'città.pdf')]).toEqual([false, 'the only original']);
 }, 180_000);
 
 test('an empty or missing old folder is nothing to speak of', () => {

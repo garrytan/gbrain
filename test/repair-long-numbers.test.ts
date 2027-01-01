@@ -284,6 +284,20 @@ for (const backend of testBackends()) {
       expect(await rows()).toEqual({ 'posts/ours': rounded(THREAD), 'posts/own': ID });
     });
 
+    test('taking back leaves a page whose file has an uncommitted edit whole, and takes it back after the commit', async () => {
+      await brain({ 'posts/open.md': page(`post_id: ${rounded(ID)}`, `See ${ID}.`), 'posts/fine.md': page(`post_id: ${rounded(THREAD)}`, `See ${THREAD}.`) }, { config: '{"canonical": "git"}' });
+      expect(await apply()).toMatchObject({ repaired: 2, remaining: {} });
+      const file = join(checkout, 'posts/open.md'), mine = `${readFileSync(file, 'utf8')}Mine.\n`;
+      writeFileSync(file, mine);
+      expect(await apply({ driftClass: 'restore' })).toMatchObject({ complete: true, repaired: 1, remaining: { uncommitted_edits: 1 } });
+      expect(await rows()).toEqual({ 'posts/fine': rounded(THREAD), 'posts/open': ID });
+      expect(readFileSync(file, 'utf8')).toBe(mine);
+      git(checkout, 'commit', '-qam', 'mine');
+      expect(await apply({ driftClass: 'restore' })).toMatchObject({ complete: true, repaired: 1, remaining: {} });
+      expect(await rows()).toEqual({ 'posts/fine': rounded(THREAD), 'posts/open': rounded(ID) });
+      expect(readFileSync(file, 'utf8')).toBe(mine.replace(`post_id: ${ID}`, `post_id: ${rounded(ID)}`));
+    });
+
     test('two pages of one file, from before a file could have only one, are written one after the other', async () => {
       await brain({ 'posts/a.md': page(`post_id: ${rounded(ID)}`, `See ${ID}.`), 'posts/b.md': page(`post_id: ${rounded(ID)}`, `See ${ID}.`) }, { config: '{"canonical": "git"}' });
       const [index] = await engine.executeRaw<{ def: string }>("SELECT pg_get_indexdef('pages_live_origin_key'::regclass) AS def");

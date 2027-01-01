@@ -35,7 +35,8 @@ export function valueOf(number: string): string {
  * gets its digits only where it is certain that nothing else took its place.
  */
 export function withDigitsOf<T>(file: unknown, value: T): T {
-  const fits = Map.groupBy(new Set(longNumbers(file)), Number);
+  // A code padded with zeros is no number that was rounded: a 1 elsewhere on the page is a 1.
+  const fits = Map.groupBy([...new Set(longNumbers(file))].filter(digits => !/^-?0/.test(digits)), Number);
   const only = (item: unknown): unknown => {
     if (typeof item === 'object' && item !== null) return mapped(item, only);
     const [digits, another] = fits.get(Number(item)) ?? [];
