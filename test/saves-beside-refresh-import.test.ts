@@ -15,8 +15,16 @@ import type { WriteRequest } from '../src/core/persistence/model.ts';
 import { _resetRefreshBarrierCacheForTests } from '../src/core/persistence/refresh-barrier.ts';
 import { disposePersistenceConsumer, waitForWrite } from '../src/core/persistence/service.ts';
 import { resetWriteSwitches } from '../src/core/persistence/switches.ts';
+import { linkMember } from '../src/core/access/actor.ts';
+import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { recordCommit } from '../src/core/git/commit-ledger.ts';
 import { redactUnpushed, spoolSealer } from '../src/core/git/redact-unpushed.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import type { AuthInfo } from '../src/core/ops/contract.ts';
+import { resumeCorrect, runCorrect } from '../src/core/rules/correct.ts';
+import { readRule } from '../src/core/rules/record.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { activeWorktreeRefreshes, resumeWorktreeRefreshes, refreshWorktree, type RefreshBoundary } from '../src/core/persistence/worktree-refresh.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
@@ -355,3 +363,105 @@ test('a save committed by moving the branch alone is kept too', () => each('1', 
   git(f.root, 'merge', '-q', '--ff-only', sha);
   expect((await refreshWorktree(f.engine, f.alpha, { resume: true })).status).toBe('completed');
 })), 180_000);
+
+for (const how of ['a rebase', 'an amended message'] as const) {
+  test(`a save whose commit got a new id by ${how} holds no recovery, and the next save goes through`, () => each('0', f => interrupted(f, false, async ({ hook, committed }) => {
+    expect(await save(f, { slug: 'notes/moved', content: page('Moved', 'Saved beside the import.'), wait_ms: 20_000 })).toMatchObject({ isError: false });
+    const first = await committed('alpha/notes/moved.md');
+    await disposePersistenceConsumer(f.engine);
+    rmSync(hook);
+    if (how === 'a rebase') {
+      f.push('beta/two.md', page('Beta two', 'Pushed meanwhile.'));
+      git(f.root, 'pull', '-q', '--rebase', 'origin', 'main');
+    } else git(f.root, 'commit', '-q', '--amend', '-m', 'the same save, said differently');
+    expect(f.head()).not.toBe(first);
+    await f.engine.executeRaw("UPDATE persistence_worktree_refreshes SET updated_at=now()-interval '1 hour' WHERE worktree_id=$1::uuid AND state='syncing'", [f.worktreeId]);
+    await resumeWorktreeRefreshes(f.engine);
+    expect((await f.refreshRows()).map(row => row.state)).toEqual(['completed']);
+    expect(await save(f, { slug: 'notes/next', content: page('Next', 'Saved afterwards.'), wait_ms: 20_000 })).toMatchObject({ isError: false });
+    await committed('alpha/notes/next.md');
+    await performManagedSync(f.engine, { sourceId: f.alpha, noPull: true, noEmbed: true });
+    expect(text(f, 'notes/moved.md')).toContain('Saved beside the import.');
+    expect((await f.engine.getPage('notes/moved', { sourceId: f.alpha }))?.compiled_truth).toContain('Saved beside the import.');
+    expect((await f.engine.getPage('two', { sourceId: f.alpha }))?.compiled_truth).toContain('Interrupted before its import.');
+  })), 180_000);
+}
+
+test('a save whose commit was rewritten with other content still stops recovery, which names a merge that works', () => each('1', f => interrupted(f, false, async ({ hook, committed }) => {
+  expect(await save(f, { slug: 'notes/rewritten', content: page('Rewritten', 'Saved beside the import.'), wait_ms: 20_000 })).toMatchObject({ isError: false });
+  const holding = await committed('alpha/notes/rewritten.md');
+  await disposePersistenceConsumer(f.engine);
+  git(f.root, 'rm', '-q', '--cached', 'alpha/notes/rewritten.md'); rmSync(join(f.root, 'alpha/notes/rewritten.md'));
+  writeFileSync(join(f.root, 'alpha', 'other.md'), page('Other', 'Took the place of the save.'));
+  git(f.root, 'add', 'alpha/other.md'); git(f.root, 'commit', '-q', '--amend', '-m', 'without the save');
+  const refused = await refreshWorktree(f.engine, f.alpha, { resume: true }).then(() => null, error => error as { code: string; suggestion: string });
+  expect(refused?.code).toBe('refresh_recovery_required');
+  expect(refused?.suggestion).toContain(`merge --no-edit ${holding}`);
+  git(f.root, 'merge', '-q', '--no-edit', holding);
+  rmSync(hook);
+  expect((await refreshWorktree(f.engine, f.alpha, { resume: true })).status).toBe('completed');
+  expect(text(f, 'notes/rewritten.md')).toContain('Saved beside the import.');
+})), 180_000);
+
+test('memory_write refused during the import saves its facts once when the same call is repeated after it', () => each('0', async f => {
+  const member = 'alice-example', actor = `U0${randomUUID().slice(0, 8)}`, own = `memory/members/${member}.md`;
+  if (!(await f.engine.executeRaw('SELECT 1 FROM access_members WHERE id=$1', [member])).length) await addMember(f.engine, member);
+  await linkMember(f.engine, member, 'qm', actor);
+  const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(f.engine), transaction: fn => f.engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+  const client = await provider.registerClientManual(`qm-${randomUUID().slice(0, 8)}`, ['client_credentials'], 'read write', [], f.alpha);
+  await bindCredential(f.engine, { kind: 'client', id: client.clientId }, { attestActor: 'qm' });
+  const token = (await provider.exchangeClientCredentials(client.clientId, client.clientSecret ?? '')).access_token;
+  const write = async (key: string, ...facts: string[]) => {
+    const out = await dispatchToolCall(f.engine, 'memory_write', { facts: facts.map(fact => ({ fact, provenance: 'test' })), idempotency_key: key },
+      { remote: true, transport: 'http', auth: await provider.verifyAccessToken(token) as unknown as AuthInfo, sourceId: f.alpha, takesHoldersAllowList: ['world'], actor: { header: actor }, writeWaitMs: 30_000 });
+    return { isError: out.isError === true, text: out.content.map(part => part.text).join('\n'), result: out.structuredContent as Record<string, any> };
+  };
+  const times = async (fact: string) => [(await f.engine.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND fact=$2 AND expired_at IS NULL', [f.alpha, fact])).length, text(f, own).split(fact).length - 1];
+  expect(await write('first', 'Alice starts at nine')).toMatchObject({ isError: false });
+  git(f.root, 'add', '-A'); git(f.root, 'commit', '-qm', 'saved'); git(f.root, 'push', '-q', 'origin', 'HEAD:main');
+  git(f.upstream, 'pull', '-q', '--ff-only', 'origin', 'main');
+  f.push(`alpha/${own}`, `${text(f, own).trimEnd()}\n\nAdded on another computer.\n`);
+  const facts = ['Alice cannot eat peanuts', 'Alice likes the window seat'];
+  const during: Array<Awaited<ReturnType<typeof write>>> = [];
+  expect((await refreshing(f, { syncing: async () => { for (let i = 0; i < 2; i++) during.push(await write('k1', ...facts)); } })).status).toBe('completed');
+  for (const refused of during) {
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('pending_import');
+    expect(refused.text).toContain('repeat this call with the same idempotency_key k1');
+    expect(refused.text).not.toContain('new request_id');
+  }
+  for (const fact of facts) expect(await times(fact)).toEqual([0, 0]);
+  const other = await write('k1', 'Alice cannot eat walnuts');
+  expect(other.isError).toBe(true);
+  expect(other.text).toContain('idempotency_conflict');
+  const saved = await write('k1', ...facts);
+  expect(saved).toMatchObject({ isError: false, result: { status: 'committed' } });
+  expect(saved.result.fact_ids).toHaveLength(2);
+  expect((await write('k1', ...facts)).result).toEqual(saved.result);
+  for (const fact of facts) expect(await times(fact)).toEqual([1, 1]);
+  expect(text(f, own)).toContain('Added on another computer.');
+}), 180_000);
+
+test('a correction made during the import puts its rule in force once the import has saved its fact', () => each('0', async f => {
+  const person = (line: string) => `---\ntitle: Dora Example\ntype: person\n---\nDora is a person.${line}\n`, entity = 'people/dora-example';
+  f.push(`alpha/${entity}.md`, person(''));
+  await refreshing(f, {});
+  const wrong = await save(f, { fact: 'Dora sits in room 12', entity, provenance: 'test', wait_ms: 20_000 }, 'remember');
+  expect(wrong).toMatchObject({ isError: false });
+  git(f.root, 'add', '-A'); git(f.root, 'commit', '-qm', 'saved'); git(f.root, 'push', '-q', 'origin', 'HEAD:main');
+  git(f.upstream, 'pull', '-q', '--ff-only', 'origin', 'main');
+  f.push(`alpha/${entity}.md`, text(f, `${entity}.md`).replace('Dora is a person.', 'Dora is a person. Upstream wrote this line.'));
+  let receipt!: Record<string, any>;
+  await refreshing(f, { syncing: async () => {
+    receipt = await runCorrect(f.ctx(f.alpha), { rule: 'Never send visitors to room 12.', fact_id: String(wrong.body.id), corrected_fact: 'Dora sits in room 40', entity });
+  } });
+  expect(receipt.state).toBe('partial');
+  const done = await resumeCorrect(f.ctx(f.alpha), String(receipt.receipt_id)) as Record<string, any>;
+  expect(done.state).toBe('committed');
+  const rules = await f.engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND slug LIKE 'rules/%'", [f.alpha]);
+  expect(rules).toHaveLength(1);
+  expect(readRule({ ...(await f.engine.getPage(rules[0]!.slug, { sourceId: f.alpha }))!, source_id: f.alpha })?.status).toBe('active');
+  const live = await f.engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL', [f.alpha]);
+  expect(live.map(row => row.fact)).toEqual(['Dora sits in room 40']);
+  expect(text(f, `${entity}.md`)).toContain('Upstream wrote this line.');
+}), 180_000);

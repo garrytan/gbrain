@@ -453,7 +453,9 @@ async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean,
         }
       } else if (step === 'fact') {
         const entity = r.fact.action === 'replace' ? r.fact.entity : null;
-        const own = tried ? await getWriteRequest(engine as never, submittedBy, parseWriteRequestId(requestId)!) : null;
+        let own = tried ? await getWriteRequest(engine as never, submittedBy, parseWriteRequestId(requestId)!) : null;
+        // GBRA-2454: a fact refused while its page awaited import is saved by the run that imports it, under a request of its own.
+        if (own && ENDED_UNCOMMITTED.has(own.state)) own = await (await import('../repair/failed-writes.ts')).savedByReplay(engine, own) ?? own;
         if (own?.state === 'committed' && !writesFact(own, r.fact, r.source_id, entity)) {
           throw new OperationError('rule_transition', 'Another write already used this correction\'s fact request, so the fact was left as it is.', `Run gbrain rules show ${ruleIdOf(r.rule.slug)}.`);
         }
