@@ -16,6 +16,7 @@ import { bindSource, createGitCoalescingFixture, effectSql, git, gitStates, hard
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { checkParkedEffects } from '../src/commands/doctor/checks/parked-effects.ts';
+import { effectSeams } from '../src/core/persistence/effect-git.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -124,6 +125,33 @@ for (const backend of testBackends()) {
       await sync(b);
       expect(await gitStates(b.engine)).toEqual({ committed: 5 });
       expect([readFileSync(file(repo, 1), 'utf8'), existsSync(file(repo, 2)), onRemote(repo, 2), await inBrain(b, 2)]).toEqual([before, false, null, '']);
+    }), 120_000);
+
+    test('an old commit is checked out while the backup runs: the page waits, and reaches the remote after the switch back', () => withPage(async (b, repo) => {
+      await save(b, 2, ' New.');
+      effectSeams.beforeUpdateRef = () => { effectSeams.beforeUpdateRef = undefined; git(repo.root, 'checkout', '-q', '--detach', 'HEAD~1'); };
+      try { await waiting(b, repo); } finally { effectSeams.beforeUpdateRef = undefined; }
+      git(repo.root, 'switch', '-q', 'main');
+      await attempt(b);
+      await attempt(b);
+      expect([await errors(b), onRemote(repo, 2)?.includes('New.'), readFileSync(file(repo, 2), 'utf8').includes('New.')]).toEqual([[], true, true]);
+    }), 120_000);
+
+    test('a later write that is done already and was undone by hand since stays undone', () => withPage(async (b, repo) => {
+      const before = readFileSync(file(repo, 1), 'utf8');
+      git(repo.root, 'checkout', '-q', '--detach');
+      await save(b, 1, ' Edited.');
+      await attempt(b);
+      await save(b, 1, ' Edited twice.');
+      await waiting(b, repo);
+      git(repo.root, 'switch', '-q', 'main');
+      await effectSql(b.engine, "UPDATE persistence_effects SET next_attempt_at=now()+(CASE WHEN id=(SELECT max(id) FROM persistence_effects WHERE kind='git') THEN interval '0' ELSE interval '1 hour' END) WHERE kind='git' AND state='queued'");
+      await pass(b.engine);
+      expect([await gitStates(b.engine), onRemote(repo, 1)?.includes('Edited twice.')]).toEqual([{ committed: 2, queued: 1 }, true]);
+      writeFileSync(file(repo, 1), before);
+      git(repo.root, 'commit', '-qam', 'by hand');
+      await attempt(b);
+      expect([await gitStates(b.engine), readFileSync(file(repo, 1), 'utf8')]).toEqual([{ committed: 3 }, before]);
     }), 120_000);
 
     test('an old commit checked out: the page waits, and reaches the remote after the switch back', () => withPage(async (b, repo) => {

@@ -84,6 +84,17 @@ for (const backend of testBackends()) {
       expect(pushed(repo)).toEqual([1, 2].map(i => `${pageSlug(i)}.md`));
     }), 120_000);
 
+    test.skipIf(!provable)('of more than 100 pages parked on the lock, all go', () => withQueued(async (b, repo) => {
+      await pauseGitEffects(b.engine, async () => { for (let i = 3; i <= 104; i++) await putPage(b.ctx('default'), i); });
+      await effectSql(b.engine, `UPDATE persistence_effects SET state='failed',error_code='targets_parked',data=data||jsonb_build_object('parked',jsonb_build_array(jsonb_build_object('target',data->>'slug','error_code','git_unavailable'))) WHERE kind='git'`);
+      leave(repo.root, 'HEAD.lock');
+      await pauseGitEffects(b.engine, () => putPage(b.ctx('default'), 2));
+      await attempt(b);
+      expect((await errors(b)).filter(code => code === 'targets_parked')).toEqual([]);
+      await attempt(b);
+      expect(pushed(repo).length).toBe(104);
+    }), 180_000);
+
     test.skipIf(!provable)('a lock that a live process holds, or one in a repository with linked worktrees, stays and is named', () => withQueued(async (b, repo) => {
       const lock = leave(repo.root, 'HEAD.lock'), holder = spawn('sh', ['-c', `exec 9<'${lock}'; exec sleep 120`], { stdio: 'ignore' });
       try {

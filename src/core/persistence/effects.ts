@@ -337,9 +337,9 @@ async function backOnBranch(engine: BrainEngine, effect: PersistenceEffect, bind
   if (!effect.data.waited) return;
   if (await detachedAt(root, signal)) throw detachedHead(root);
   for (const path of Object.keys(effect.data.waited)) {
-    // A later write that finished already speaks for the file too: after a deletion, or a save that undid this one, nothing comes back.
-    const slug = relative(binding.relative_path, path).split(sep).join('/').replace(/\.md$/i, '').toLowerCase();
-    const [last] = await engine.executeRaw<{ commit: string | null }>(`SELECT data->'waited'->>$2 AS commit FROM persistence_effects
+    // The last write of the file decides. Once its backup is done, nothing comes back: not what it deleted or undid, and not what somebody changed since.
+    const slug = effect.data.relative_path === path && effect.data.slug || relative(binding.relative_path, path).split(sep).join('/').replace(/\.md$/i, '').toLowerCase();
+    const [last] = await engine.executeRaw<{ commit: string | null }>(`SELECT CASE WHEN state <> 'committed' THEN data->'waited'->>$2 END AS commit FROM persistence_effects
       WHERE id >= $3 AND worktree_id=$1::uuid AND kind='git' AND (data->'waited'->>$2 IS NOT NULL OR data->>'relative_path'=$2 OR data->'deleted_target'->>'relative_path'=$2
         OR data->'bundle_files' @> jsonb_build_array(jsonb_build_object('relative_path',$2::text)) OR source_id=$5 AND data->'targets' @> jsonb_build_array(jsonb_build_object('slug',$4::text)))
       ORDER BY id DESC LIMIT 1`, [effect.worktree_id, path, effect.id, slug, effect.source_id]);

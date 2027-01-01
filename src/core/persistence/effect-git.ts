@@ -751,6 +751,8 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
       results.set(c.requested, result);
       if (sha && result === outcome) landed.set(c.requested, sha);
     }
+    // Somebody may have checked out a commit without a branch while the status, the add or a hook ran.
+    if (sha) detached ??= await detachedCommit(session);
   });
   if (detached) for (const [path, outcome] of results) if (!(outcome instanceof OperationError)) results.set(path, { ...outcome, detached: landed.get(path) ?? detached });
   return results;
