@@ -34,7 +34,8 @@ const mayTakeOverSql = () => `(f.visibility = 'private' OR ${privatePagesFilterF
 /**
  * Passes each fact whose one note is gone to a live note of the source that states it too: first the page the fact is filed on,
  * then the most trusted, then the newest. What the user confirmed stays by itself (#13276), and what is filed on or about the
- * leaving page goes with that page. When no note may take the fact (`mayTakeOverSql`), it goes with its note too. Returns the ids.
+ * leaving page goes with that page. A fact read from a page of another source, or from one that is gone
+ * already, doesn't pass: that source may be closed (access/closed-lineage.ts), and the fact's context may hold its words. When no note may take the fact (`mayTakeOverSql`), it goes with its note too. Returns the ids.
  * Run it in the transaction that changes the pages, after the change: every writer locks a page before its facts.
  */
 export async function handOverRestatedFacts(exec: Raw, which: HandOver): Promise<number[]> {
@@ -53,7 +54,7 @@ export async function handOverRestatedFacts(exec: Raw, which: HandOver): Promise
           AND ${purge ? 'TRUE' : 'p.deleted_at IS NULL'} AND NOT p.slug = ANY($3::text[]) AND ${mayTakeOverSql()}
         ORDER BY (p.deleted_at IS NULL) DESC, (p.slug = COALESCE(f.source_markdown_slug, '')) DESC, ${trustRankSql('p.trust_tier')} DESC, p.id DESC LIMIT 1) n
       WHERE f.id IN (${ids}) AND ($2::text IS NULL OR f.source_id = $2) AND f.expired_at IS NULL AND NOT ${ownerHeldSql('f')}
-        AND o.input_id ~ '^[0-9]{1,18}$' AND (old.id IS NULL OR old.deleted_at IS NOT NULL OR old.slug = ANY($3::text[]))
+        AND o.input_id ~ '^[0-9]{1,18}$' AND old.source_id = f.source_id AND (old.deleted_at IS NOT NULL OR old.slug = ANY($3::text[]))
         AND f.entity_slug IS DISTINCT FROM old.slug AND (f.source_markdown_slug IS DISTINCT FROM old.slug OR ${conversationRowSql('f')})
         AND (SELECT count(*) FROM derivation_inputs x WHERE x.derived_table = 'facts' AND x.derived_id = f.id::text AND x.input_table = 'pages') = 1
       ORDER BY f.id FOR UPDATE OF f`, [...params, leaving]);

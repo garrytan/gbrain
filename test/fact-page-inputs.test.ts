@@ -214,6 +214,15 @@ describe('facts and the pages they were derived from', () => {
       await engine.transaction(tx => addClosingMark(tx.executeRaw.bind(tx), closed, 'run-1', '{"state":"partial"}'));
       try {
         expect(await reads(twice)).toEqual({ kind: engine.kind, reads: true });
+        for (const path of ['deletePage', 'purge'] as const) {
+          const origin = `notes/${path.toLowerCase()}`;
+          const left = await factFrom(engine, open, await putPage(engine, closed, origin), 'world');
+          if (path === 'purge') await engine.executeRaw('DELETE FROM pages WHERE source_id = $1 AND slug = $2', [closed, origin]);
+          else await engine.softDeletePage(origin, { sourceId: closed });
+          await maintenanceTransaction(engine, tx => recordRestatement(tx, left.id, [{ table: 'pages', id: june }], open, { fact: left.text, visibility: 'world' }));
+          expect({ path, ...await reads(left) }).toEqual({ path, kind: engine.kind, reads: false });
+          await maintenanceTransaction(engine, tx => tx.executeRaw('DELETE FROM facts WHERE id = $1', [left.id]));
+        }
         const madeFromClosed = await stated(await putPage(engine, closed, ORIGIN));
         expect(await reads(madeFromClosed)).toEqual({ kind: engine.kind, reads: false });
       } finally {
