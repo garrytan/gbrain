@@ -3,6 +3,7 @@ import type { BrainEngine } from '../engine.ts';
 import { isQuarantined } from '../quarantine.ts';
 import type { ParsedPage } from '../import-file.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
+import { bareTimelineSectionLine } from '../markdown.ts';
 import { storedBodyChunks } from './read-quote-guard.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, onlySupersededMarkerSql, parseFactsFence } from '../facts-fence.ts';
@@ -521,9 +522,9 @@ async function classifyTimeline(engine: BrainEngine, rows: StoredTimelineRow[], 
   return { timeline, exactIncoming, pinned };
 }
 
-/** True when the body carries at least one timeline entry the coordinator would project. */
+/** True when the body carries at least one timeline entry the coordinator would project, or its Timeline a plain dated bullet (`- 2024-05-01: …`). */
 export function bodyHasTimelineEntries(body: CanonicalBody, slug: string): boolean {
-  return canonicalTimeline(body, slug).size > 0;
+  return canonicalTimeline(body, slug).size > 0 || body.timeline.split('\n').some(line => bareTimelineSectionLine(line, 0) === 'bullet');
 }
 
 /** Dates of the timeline rows a write removed (or would remove): the rows it saw in the prior body and dropped. */

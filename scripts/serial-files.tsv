@@ -35,6 +35,7 @@ test/agent-journey-recovery.serial.test.ts	global-state	global-state: real gbrai
 test/agent-journey-recovery-elsewhere.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll (withBrain in test/helpers/agent-journey-tier2.ts)
 test/agent-journey-surfaces.serial.test.ts	global-state	global-state: binds local servers/ports; real gbrain serve children that each lock an on-disk PGLite brain
 test/agent-journey-tier2-json.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll (seedTimelineFinding in test/helpers/agent-journey-tier2.ts); ~60 real CLI subprocesses on one PGLite brain
+test/agent-journey-tier2-json-part2.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll (seedTimelineFinding in test/helpers/agent-journey-tier2.ts); ~60 real CLI subprocesses on one PGLite brain
 test/agent-journey-tier2.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll (seedTimelineFinding in test/helpers/agent-journey-tier2.ts); live gbrain serve over MCP stdio
 test/agent-journey-tier2-plan.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll (seedTimelineFinding in test/helpers/agent-journey-tier2.ts); ~60 real CLI subprocesses sharing one PGLite lock
 test/agent-journey-upgrade.serial.test.ts	global-state	global-state: binds local servers/ports
@@ -45,6 +46,7 @@ test/agent-journey-missing-brain.serial.test.ts	global-state	global-state: R3: c
 test/agent-journey-silent-stdin.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll (split from test/agent-journey.serial.test.ts; helpers in test/helpers/agent-journey-h1a.ts)
 test/agent-journey.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll
 test/agent-operator-gate-fixes.serial.test.ts	global-state	global-state: binds local servers/ports
+test/agent-operator-gate-fixes-repair.serial.test.ts	global-state	global-state: spawns real gbrain CLI children and a stdio serve on one on-disk PGLite brain in a temp home; the cases damage, refuse and repair that one brain in order
 test/agent-recovery-consent-journeys.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME)
 test/ai/gateway-ledger-records.serial.test.ts	global-state	global-state: process-wide test seams __setChatTransportForTests, __setEmbedTransportForTests, __setRerankTransportForTests; configureGateway changes the process-wide AI gateway
 test/ai/gateway-model-sources.serial.test.ts	global-state	global-state: configureGateway changes the process-wide AI gateway; patches process stdout/stderr/console
@@ -197,6 +199,7 @@ test/embed-partial-failure-3037.serial.test.ts	R2	R2: mock.module(../src/core/em
 test/embed-quarantine.serial.test.ts	R2	R2: mock.module(../src/core/embedding.ts) replaces modules for every file in the process
 test/embed-run-breaker-12514.serial.test.ts	global-state	global-state: process-wide test seams __setEmbedTransportForTests and _setRateLimitFloorsForTests; configureGateway changes the process-wide AI gateway
 test/sync-sigint-through-serve-12712.serial.test.ts	global-state	global-state: emits SIGINT to the process-wide listeners, stubs process.exit and the stdio writers, and binds a local IPC socket
+test/embedding-release.serial.test.ts	global-state	global-state: configureGateway and __setEmbedTransportForTests change the process-wide AI gateway
 test/embed-stale-chunkless-pages.serial.test.ts	global-state	global-state: process-wide test seams __setEmbedTransportForTests; configureGateway changes the process-wide AI gateway
 test/embed-stale-dry-run-restamp-5289.serial.test.ts	global-state	global-state: process-wide test seams __setEmbedTransportForTests; configureGateway changes the process-wide AI gateway
 test/embed-stale-progress-5968.serial.test.ts	R1	R1: mutates process.env (GBRAIN_MAX_CHUNK_TOKENS)
@@ -328,6 +331,7 @@ test/migrate-embeddings-recovery-cli.serial.test.ts	global-state	global-state: R
 test/migrate-engine-completeness.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, DATABASE_URL, GBRAIN_DATABASE_URL)
 test/migrate-engine-copied-facts.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect; replaces PGLiteEngine.prototype.getRawData and reads the process-wide CLI exit verdict (currentExitCode); withEnv scopes GBRAIN_HOME, DATABASE_URL and GBRAIN_DATABASE_URL
 test/migrate-engine-copied-facts-part2.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect; replaces PGLiteEngine.prototype.getRawData and reads the process-wide CLI exit verdict (currentExitCode); withEnv scopes GBRAIN_HOME, DATABASE_URL and GBRAIN_DATABASE_URL
+test/migrate-engine-copied-facts-part3.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect; replaces PGLiteEngine.prototype.getRawData and reads the process-wide CLI exit verdict (currentExitCode); withEnv scopes GBRAIN_HOME, DATABASE_URL and GBRAIN_DATABASE_URL
 test/migrate-engine-image-vectors-6871.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect; R6: reads the process-wide CLI exit verdict (currentExitCode); withEnv scopes GBRAIN_HOME, DATABASE_URL and GBRAIN_DATABASE_URL
 test/migrate-engine-page-copy-failure.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, DATABASE_URL, GBRAIN_DATABASE_URL)
 test/migrate-engine-pagination.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, DATABASE_URL, GBRAIN_DATABASE_URL)
@@ -381,6 +385,7 @@ test/pglite-in-memory-create-retry.serial.test.ts	R2	R2: mock.module(@electric-s
 test/pglite-reconnect.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect
 test/pglite-repair-command.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect; patches process stdout/stderr/console
 test/pglite-repair-keeps-rows-14037.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect; patches console
+test/pglite-repair-keeps-rows-14037-part2.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect; patches console
 test/pglite-snapshot-schema-version.serial.test.ts	R1	R1: mutates process.env (GBRAIN_PGLITE_SNAPSHOT)
 test/pglite-snapshot-timezone.serial.test.ts	R1	R1: mutates process.env (GBRAIN_PGLITE_SNAPSHOT)
 test/pglite-wal-repair.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect; patches process stdout/stderr/console
@@ -566,6 +571,7 @@ test/user-file-rewrites.serial.test.ts	global-state	global-state: replaces fs.op
 test/whoknows-abstention.serial.test.ts	global-state	global-state: mutates module-level AI gateway via resetGateway and sets OPENAI_BASE_URL/OPENAI_API_KEY via withEnv while pointing embeddings at a local loopback stub server
 test/loops-unread-count-13281.serial.test.ts	global-state	global-state: process-wide test seam __setChatTransportForTests; configureGateway changes the process-wide AI gateway
 test/repair-mark-folder-13387.serial.test.ts	global-state	global-state: process.chdir for a relative --path and a console.log spy around gbrain pglite-repair, both restored in finally; opens many on-disk PGLite brains
+test/repair-mark-folder-13387-part2.serial.test.ts	global-state	global-state: process.chdir for a relative --path and a console.log spy around gbrain pglite-repair, both restored in finally; opens many on-disk PGLite brains
 test/embeddings-paid-once-12110.serial.test.ts	global-state	global-state: configureGateway changes the process-wide AI gateway, which points at a local loopback embedding server; setSystemTime moves the process clock
 test/sync-no-embed-14120.serial.test.ts	global-state	global-state: process-wide test seams __setEmbedTransportForTests; configureGateway changes the process-wide AI gateway; spyOn console and process stdout/stderr
 test/whoknows-clear-matches.serial.test.ts	global-state	global-state: configures the module-level AI gateway and replaces its embedding and rerank transports, and sets GBRAIN_SOURCE via withEnv

@@ -9,11 +9,11 @@
  * held behind a marker nothing removes, with no chunks, so not even keyword
  * search found it, and doctor said nothing was held.
  *
- * Now: the failed rewrite puts the budget row back, the chunk safety net
- * (`embed --stale`, the cycle's embed phase) chunks the page for keyword
- * search with no vector and no provider call, `embed --held` lists no hold on
- * a marked page, and doctor `oversized_pages` counts the marked pages with and
- * without chunks.
+ * Now: the failed rewrite leaves the page and its budget row as they were, and
+ * the next stale run (`embed --stale`, the cycle's embed phase) chunks the
+ * page, takes the outdated mark off in place and embeds it. `embed --held`
+ * lists no hold on a marked page, and doctor `oversized_pages` counts the
+ * marked pages with and without chunks.
  *
  * Serial: installs the process-global embedding transport seam.
  */
@@ -110,7 +110,7 @@ describe('a size-skipped page whose backfill rewrite fails', () => {
     git(root, '-c', 'user.name=E', '-c', 'user.email=e@e.invalid', 'commit', '-qm', 'seed');
   } }), 240_000);
 
-  test('the chunk safety net makes it keyword-searchable with no vector; doctor counts it; embed --held lists no hold on a marked page', () => inHome(async () => {
+  test('doctor counts it; embed --held lists no hold on a marked page; the next stale run makes it searchable by word and by meaning', () => inHome(async () => {
     const pageId = await seedFencedSizeSkipped('chats/fenced-example', 1_500_000);
     await holdPageEmbedding(engine, pageId, BACKFILL_HOLD_REASON);
     expect(await keywordHits()).toEqual([]);
@@ -125,10 +125,11 @@ describe('a size-skipped page whose backfill rewrite fails', () => {
     expect(await keywordHits()).toEqual(['chats/fenced-example']);
     const after = await chunkState(pageId);
     expect(after!.chunks).toBeGreaterThan(100);
-    expect(after!.vectors).toBe(0);
-    expect(providerCalls).toBe(0);
+    expect(after!.vectors).toBe(after!.chunks);
+    expect(providerCalls).toBeGreaterThan(0);
+    expect((await engine.getPage('chats/fenced-example'))!.frontmatter).not.toHaveProperty(EMBED_SKIP_KEY);
 
     const healed = (await buildChecks(engine, [])).find(c => c.name === 'oversized_pages');
-    expect(healed).toMatchObject({ status: 'warn', details: { marked: 1, chunkless: 0 } });
+    expect(healed?.status).toBe('ok');
   }), 120_000);
 });

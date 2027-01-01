@@ -1,5 +1,6 @@
 import { normalizeSlug } from '../utils.ts';
 import { emitReplacedNotice } from './git-push-holds.ts';
+import { emitKeptFilesNotice } from '../kept-files.ts';
 import { randomUUID } from 'node:crypto';
 import { pageQuarantinedNotice } from '../quarantine.ts';
 import { indexRestoredNotice } from './git-door.ts';
@@ -390,7 +391,7 @@ export async function awaitPageMutation(
   if (admitted.prior) return finishSettled(settled, true);
   const response = await finishSettled(settled, admitted.replayedAtAdmit);
   emitFenceNotice(ctx, response, admitted.row.slug);
-  if (!admitted.isInternalPut) await emitReplacedNotice(ctx, admitted.row.source_id);
+  if (!admitted.isInternalPut) { await emitReplacedNotice(ctx, admitted.row.source_id); await emitKeptFilesNotice(ctx, admitted.row.source_id); }
   if (!admitted.isInternalPut) {
     await extractIncrementalF6ForMutation(ctx, settled, {
       wireWaitMs: admitted.wireWaitMs,
@@ -740,7 +741,6 @@ export async function preparePageAdmission(ctx: OperationContext,
       slug = defaultSlug(normalizeForHash(rawCaptureContent), new Date(), type);
       if (ctx.auth?.boundSlugPrefixes?.length) slug = `${normalizeSlugPrefix(ctx.auth.boundSlugPrefixes[0]).replace(/\/$/, '')}/${slug}`;
     }
-    intent.timeline_section = isTimelineSection(input.timelineSection) ? input.timelineSection : timelineSectionOf(rawCaptureContent, slug);
     intent.content = mergeCaptureFrontmatter(rawCaptureContent, { type, capturedVia: ctx.remote === false ? 'capture-cli' : 'capture-mcp',
       ...Object.fromEntries(['who','what','where','kind','depth'].filter(key => typeof p[key] === 'string').map(key => [key, p[key]])) });
     delete intent.kind;
@@ -783,10 +783,6 @@ export async function preparePageAdmission(ctx: OperationContext,
     Object.assign(p, unquoted);
     Object.assign(intent, unquoted);
   }
-  // #5969 (D3): read before normalization; a replay carries the section its first admission read.
-  if (input.operation === 'put_page' && input.managedFileImport !== true && p.kind === undefined && typeof p.content === 'string') {
-    intent.timeline_section = isTimelineSection(input.timelineSection) ? input.timelineSection : timelineSectionOf(p.content, slug);
-  }
   if (input.operation === 'put_page') await normalizeSubagentPageInput(ctx, intent);
   const typeWarning = input.operation === 'put_page' && input.managedFileImport !== true
     ? await undeclaredPageTypeWarning(ctx, { ...intent, slug }, sourceId) : null;
@@ -796,11 +792,14 @@ export async function preparePageAdmission(ctx: OperationContext,
       const unquotedType = await validateCaptureContent(ctx, unquoted, p.type);
       (await import('./page-visibility.ts')).assertSubmittedReaders(ctx.remote, slug, unquoted);
       p.content = unquoted;
-      intent.timeline_section = isTimelineSection(input.timelineSection) ? input.timelineSection : timelineSectionOf(unquoted, slug);
       intent.content = mergeCaptureFrontmatter(unquoted, { type: unquotedType, capturedVia: 'capture-mcp',
         ...Object.fromEntries(['who','what','where','kind','depth'].filter(key => typeof p[key] === 'string').map(key => [key, p[key]])) });
       intent.capture_hash = computeContentHash(normalizeForHash(unquoted));
     }
+  }
+  // #5969 (D3): read from the text as sent; a replay carries the section its first admission read.
+  if ((input.operation === 'capture' || (input.operation === 'put_page' && input.managedFileImport !== true && p.kind === undefined)) && typeof p.content === 'string') {
+    intent.timeline_section = isTimelineSection(input.timelineSection) ? input.timelineSection : timelineSectionOf(p.content, slug, snapshot);
   }
   if (ctx.remote !== false && snapshot && !snapshot.page.deleted_at && (input.operation === 'edit_page' || input.operation === 'append_page')) {
     const unquoted = await unquotePageText(slug);

@@ -23,8 +23,9 @@ import { execFileBounded } from './bounded-child-exec.ts';
 import { gitChildEnv } from './git-env.ts';
 import { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, GIT_ENV, GIT_ENV_AUTH, durableSsrfFlags } from './git-transport.ts';
 export { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, buildGitEnv, GIT_ENV, GIT_ENV_AUTH, durableSsrfFlags } from './git-transport.ts';
+import { inTurns } from './replace-file.ts';
 import { pullShared, acquireCommitLockAsync } from './git/commit-push.ts';
-import { adoptSameContent, blockedFiles, blockedNextStep, blockedReason, FAST_FORWARD, sparseRefusal, type BlockedFiles } from './git/fast-forward.ts';
+import { adoptSameContent, blockedFiles, blockedNextStep, blockedReason, FAST_FORWARD, holdMovedPages, sparseRefusal, type BlockedFiles } from './git/fast-forward.ts';
 
 export type RemoteUrlErrorCode =
   | 'invalid_url'
@@ -234,12 +235,16 @@ export async function pullRepo(repoPath: string, opts: { timeoutMs?: number; sig
       signal: opts.signal,
     });
     const kept = sparseRefusal(repoPath, '@{upstream}');
-    let merge = kept ? { error: new Error('git pull refused'), stdout: '', stderr: kept } : await move();
-    const undo = merge.error && !kept && !opts.signal?.aborted ? adoptSameContent(repoPath, merge.stderr, '@{upstream}') : null;
-    if (undo) {
-      merge = await move();
-      if (merge.error) undo();
-    }
+    const done = kept ? null : await inTurns(holdMovedPages(repoPath, '@{upstream}'));
+    let merge: Awaited<ReturnType<typeof move>>;
+    try {
+      merge = kept ? { error: new Error('git pull refused'), stdout: '', stderr: kept } : await move();
+      const undo = merge.error && !kept && !opts.signal?.aborted ? adoptSameContent(repoPath, merge.stderr, '@{upstream}') : null;
+      if (undo) {
+        merge = await move();
+        if (merge.error) undo();
+      }
+    } finally { if (done) await inTurns(done()); }
     if (merge.error) {
       const blocked = blockedFiles(repoPath, merge.stderr, '@{upstream}');
       if (!blocked) fail(merge.stderr.trim() || merge.error.message, merge.error);

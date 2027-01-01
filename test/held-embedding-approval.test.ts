@@ -61,16 +61,17 @@ describe('a provider that bills nothing (ollama)', () => {
   }, 120_000);
   afterEach(() => brain.cleanup());
 
-  test('embed --stale reports budget_limited and names the approval, never as a failure', async () => {
+  test('embed --stale reports budget_limited and names the approval of a hold that stays, never as a failure', async () => {
+    await withBrain(brain, engine => engine.executeRaw("UPDATE page_embedding_budget SET reason = 'call_import'"));
     const run = await gbrain(brain, ['embed', '--stale', '--json']);
     expect(run.exitCode, run.stderr).toBe(0);
     const doc = json(run.stdout);
     expect(doc.failures).toBe(0);
-    expect(doc.budget_limited).toMatchObject({ held: 2, capped: 0, held_reasons: { upgrade_backfill: 2 }, pending_chunks: 5 });
+    expect(doc.budget_limited).toMatchObject({ held: 2, capped: 0, held_reasons: { call_import: 2 }, pending_chunks: 5 });
     expect(doc.budget_limited.by_source.map((s: { source_id: string }) => s.source_id)).toEqual(['default', 'alpha']);
     expect(doc.budget_limited.fix.argv.slice(0, 7)).toEqual(['gbrain', ...argvOf(approve('default', '0.01'))]);
     expect(doc.budget_limited.fix).toMatchObject({ consent: [], next: 'ask_user' });
-    expect(run.stderr).toContain('2 large page(s) have chunks waiting for embedding approval (2 held: upgrade_backfill); those chunks are keyword-only until approved.');
+    expect(run.stderr).toContain('2 large page(s) have chunks waiting for embedding approval (2 held: call_import); those chunks are keyword-only until approved.');
     expect(run.stderr).toContain(approve('alpha', '0.01'));
     expect((await budgetRows(brain)).map(r => [r.slug, r.state, r.embedded])).toEqual([['archive/day-a', 'held', 0], ['archive/day-b', 'held', 0]]);
   }, 120_000);
@@ -191,6 +192,8 @@ describe('a paid provider on dense text (one token per character)', () => {
 
   test('--held asks with the listing\'s estimate, and --yes finishes the page', async () => {
     const { est_usd, max_usd } = (await partial(brain)).details!.by_source[0]!;
+    const listed = json((await gbrain(brain, ['embed', '--held', '--dry-run', '--json'])).stdout);
+    expect(listed.pages.map((page: { est_usd: number }) => page.est_usd)).toEqual([listed.sources[0].est_usd]);
     const asked = await gbrain(brain, ['embed', '--held', '--source', 'default', '--json']);
     expect(asked.exitCode, asked.stderr).toBe(3);
     expect(json(asked.stdout).est_usd).toBeCloseTo(est_usd, 9);

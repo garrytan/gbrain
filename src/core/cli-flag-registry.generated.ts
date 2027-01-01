@@ -68,6 +68,7 @@ creds --prefer-postgres
 config --issuer-url
 doctor --index-audit
 maintain --privacy-url
+custody --import
 onboard --dated-since
 engine --older-than
 init --no-git
@@ -354,6 +355,7 @@ doctor --accept-pending
 doctor --no-federate
 doctor --retire
 capture --session
+custody --from-env
 trust --expand-transcripts
 takes --kind
 doctor --save
@@ -812,6 +814,7 @@ recall --url
 hook --no-verify
 code-def --probe
 core --source
+custody --private-senders-file
 sync --sources
 profile --preview
 doctor --repair-unknown-markers
@@ -1075,6 +1078,7 @@ relay --taint
 household --harness
 connect --help
 import --embedding-dimensions
+custody --cached
 retrieval-upgrade --stale
 sources --heads
 book-mirror --asof
@@ -1456,6 +1460,7 @@ whoknows --json
 repos --usage
 apply-migrations --break-lock
 skillpack --since
+engine --manifest
 doctor --confidence
 extract-conversation-facts --class
 sources --no-cron
@@ -1575,6 +1580,7 @@ serve --tools-json
 works --youtube-playlist
 serve --source-guard
 @sync --brain
+doctor --token-file
 eval --no-trajectory
 doctor --no-cron
 migrate --explain
@@ -1608,6 +1614,7 @@ serve --oauth-request
 ledger --verb
 bootstrap --source
 reinit-pglite --no-sync
+custody --port
 profile --date
 git --full-history
 sync --full
@@ -2622,6 +2629,7 @@ relay --opencode-v2-username
 doctor --auto-fix
 backup --no-source-files
 doctor --require-protected
+engine --push-only
 google --json
 publish --border
 hook --sdk-url
@@ -2640,6 +2648,7 @@ diag --recurs
 edge-proposals --include
 capture --path
 maintain --stat
+custody --via
 capture --terms-url
 doctor --max-rss
 connect --db-url
@@ -2667,6 +2676,7 @@ repos --http
 upgrade --expected-epoch
 embeddings --only
 files --progress-json
+google --discard
 decide --dataset
 sync --token
 embed --progress-interval
@@ -3470,6 +3480,7 @@ lint --brain
 dedupe --off
 creds --provider
 skills-loop --revoke-source
+engine --confirm-relocated-root
 auth --before
 doctor --reauth
 doctor --user
@@ -3699,6 +3710,7 @@ forget --request-id
 protocol --format
 setup --gbrain-skill-resolver
 works --remove-pages
+engine --admin-intent
 sync --remediation-plan
 migrate --purge
 schema --force
@@ -3770,6 +3782,7 @@ doctor --select
 reindex-search-vector --help
 maintain --json
 access --owner
+custody --account
 edge-proposals --model
 extract-conversation-facts --apply
 book-mirror --about
@@ -4589,6 +4602,7 @@ dedupe --json
 migrate --prune-orphans
 lint --scopes
 google --import
+engine --scan-secrets
 relay --isolation
 lint --ff-only
 repos --recurse-submodules
@@ -4616,6 +4630,7 @@ maintain --no-instructions
 retrieval-upgrade --room
 setup --query
 auth --grant-types
+creds --stop
 repos --path-format
 init --entity
 doctor --self-transfer
@@ -4856,6 +4871,7 @@ relay --version
 takes --batch-size
 doctor --grep
 transcripts --source
+engine --wait
 waiting --source
 capture --term
 config --gbrain-bin
@@ -5034,6 +5050,7 @@ edge-proposals --fuzzy
 repos --reset-default
 bootstrap --install
 relay --require-enforced-approvals
+custody --vault
 repair --allow-without-owner
 household --owner
 autopilot --once
@@ -5450,6 +5467,7 @@ calibration --http
 quarantine --scopes
 relay --socket
 auth --background
+engine --self-transfer
 init --label-lowerings
 transcripts --harness
 maintain --agent
@@ -5695,6 +5713,7 @@ edge-proposals --recent
 recall --subject
 doctor --min-n
 init --holds
+custody --client-json
 library --credential-ref
 library --max-requests
 waiting --status
@@ -5882,6 +5901,7 @@ sync --since
 eval --modes
 access --refresh-operations
 maintain --get
+custody --token-command
 profile --mcp-only
 policy --source
 compile-context --include-rules
@@ -6055,6 +6075,7 @@ git --allow-outside-source-root
 think --model
 quarantine --progress-json
 sources --private-facts
+doctor --discard
 jobs --slug
 agent --http
 init --embedding-model
@@ -6221,6 +6242,7 @@ setup --sources
 recall --experiment
 doctor --no-embed-cache
 protocol --url
+engine --expected-epoch
 people --json
 jobs --terms-url
 bootstrap --private
@@ -6578,6 +6600,7 @@ episodes --policy
 maintain --pull
 jobs --no-embed
 correct --reject
+custody --access
 bench --baseline
 doctor --no-autopilot-install
 skillopt --all
@@ -7216,6 +7239,7 @@ bootstrap --expect-remote
 serve --advertise
 access --qm
 @library --brain
+git --filters
 doctor --reset-checkpoint
 serve --id
 upgrade --yes
@@ -7566,6 +7590,7 @@ policy --id
 google --http
 pages --keep
 relay --target-id
+custody --paste
 eval --from-db
 sources --token-env
 book-mirror --subject
@@ -7616,6 +7641,7 @@ upgrade --exit-code
 trust --json
 graph-query --request-id
 graph-query --mcp-only
+engine --expected-state
 protocol --experiment
 sync --timings
 doctor --target
@@ -7754,6 +7780,7 @@ household --title
 doctor --src-subpath
 eval --threshold
 skillopt --target-models
+custody --scopes
 reinit-pglite --oauth-client-secret
 jobs --version
 repos --allowed-operations
@@ -7911,6 +7938,7 @@ retrieval-upgrade --all
 sweep --source
 protocol --from-index
 sync --project
+custody --vault-is-empty
 upgrade --expand
 config --recommended
 doctor --content-root
@@ -7969,6 +7997,7 @@ engine --install
 eval --include-holdout
 repos --delegated-slug-prefixes
 autopilot --migrate-only
+custody --kind
 post-upgrade --check
 book-mirror --no-confirm
 sources --expect
@@ -8393,6 +8422,7 @@ book-mirror --scopes
 facts --since
 @waiting --source
 doctor --url
+custody --reauth
 ledger --counterparty
 setup --owner-card
 config --background
@@ -8712,6 +8742,7 @@ propose --brain
 bootstrap --scan-timeout
 repos --audit
 bench --limit
+creds --from
 init --conflicts
 policy --amount
 setup --by
@@ -9022,6 +9053,7 @@ migrate --oversized
 jobs --expect-upstream
 migrate --pace
 eval --slot-b-model
+custody --gbrainio-command
 secrets --restore
 jobs --staged
 skillpack --refresh
@@ -9068,6 +9100,7 @@ correct --request-id
 capture --explain
 calibration --limit
 embeddings --db-url
+creds --token-file
 brainstorm --max-ideas-per-judge-call
 doctor --raw-only
 identity --yes
@@ -9080,6 +9113,7 @@ pglite-repair --help
 mcp --install
 doctor --member
 creds --source
+custody --personal
 schema --schema-pack
 skillpack --note
 auth --operation

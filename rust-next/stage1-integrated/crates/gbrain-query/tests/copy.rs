@@ -2132,6 +2132,88 @@ fn a_page_of_a_copy_stays_where_it_is_while_git_would_not_take_it() {
     assert!(again["refused"]["code"] != "writer_busy", "{again}");
 }
 
+/// A round locks files too, among them those of a save that waits while its folder is kept out of Git by now. Here they're so many that the page's are among them.
+#[test]
+fn a_page_of_a_copy_moves_while_a_save_of_very_many_files_waits_there() {
+    let dir = folder("move-many");
+    let (_, why, ok) = run("copy", &dir.0, &brain_with("s"));
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let Records::Followed(files) = &b.records else { panic!("no files") };
+    let repo = dir.0.join("files/t");
+    let commit = || {
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "by hand"]);
+    };
+    std::fs::create_dir_all(repo.join("raw")).unwrap();
+    for n in 0..400 {
+        let head = "| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|";
+        let rows = format!("<!--- gbrain:facts:begin -->\n{head}\n| 1 | Likes kettles | fact | 1.0 | world | high | 2026-01-01 |  | chat |  |\n<!--- gbrain:facts:end -->");
+        std::fs::write(repo.join(format!("raw/call-{n}.md")), format!("# Call {n}\n\n## Facts\n\n{rows}\n")).unwrap();
+    }
+    commit();
+    files.round("t").unwrap();
+    let ask = |name: &str, ask: Value| b.command(Caller::local(), serde_json::from_value(json!({})).unwrap(), name, &ask).unwrap();
+    let said = ask("remember", json!({ "fact": "Likes kettles", "provenance": "chat", "share": true, "source_id": "t", "request_id": "r1" }));
+    files.round("t").unwrap();
+    // Nothing goes to Git before it's clear which folder is meant.
+    let name = |text: &str| {
+        std::fs::write(repo.join("gbrain.yml"), text).unwrap();
+        commit();
+    };
+    name("storage:\n  db_only: 5\n");
+    let seen = goes(&b, "s", "t", false, &json!({ "preview": true }));
+    let said = ask("forget", json!({ "fact_id": said["answer"]["id"], "request_id": "f1" }));
+    assert_eq!(said["refused"], Value::Null, "{said}");
+    assert!(!files.round("t").unwrap());
+    name("storage:\n  db_only:\n    - raw/\n");
+    let (done, is_done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let went = goes(&b, "s", "t", false, &json!({ "expected_revision": seen["answer"]["was"]["revision"], "request_id": "move" }));
+        done.send(went["answer"]["status"].clone()).unwrap();
+    });
+    assert_eq!(is_done.recv_timeout(std::time::Duration::from_secs(60)), Ok(json!("moved")));
+}
+
+/// The fact is on a page that is kept out of Git, and that page is as it was before the save while the other half waits.
+#[test]
+fn both_halves_of_a_save_that_was_set_aside_go_back() {
+    let dir = folder("back-halves");
+    let (_, why, ok) = run("copy", &dir.0, &brain_with("s"));
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let Records::Followed(files) = &b.records else { panic!("no files") };
+    let repo = dir.0.join("files/t");
+    let by_hand = |path: &str, text: &str| {
+        std::fs::create_dir_all(repo.join(path).parent().unwrap()).unwrap();
+        std::fs::write(repo.join(path), text).unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "by hand"]);
+    };
+    by_hand("gbrain.yml", "storage:\n  db_only:\n    - raw/\n");
+    by_hand("people/erin-example.md", "# Erin\n");
+    files.round("t").unwrap();
+    let remember = |fact: &str, entity: &str, more: Value| {
+        let mut ask = json!({ "fact": fact, "entity": entity, "provenance": "chat", "share": true, "source_id": "t", "request_id": fact });
+        ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let said = b.command(Caller::local(), serde_json::from_value(json!({})).unwrap(), "remember", &ask).unwrap();
+        assert_eq!(said["refused"], Value::Null, "{said}");
+        said["answer"]["id"].clone()
+    };
+    b.command(Caller::local(), serde_json::from_value(json!({})).unwrap(), "put_page", &json!({ "slug": "raw/erin", "content": "# Call\n", "source_id": "t", "request_id": "call" })).unwrap();
+    let blue = remember("Her door is blue", "people/erin-example", json!({}));
+    files.round("t").unwrap();
+    remember("Her door is green", "raw/erin", json!({ "replaces": blue }));
+    let text = std::fs::read_to_string(repo.join("people/erin-example.md")).unwrap();
+    assert!(text.contains("door is blue"), "{text}");
+    by_hand("people/erin-example.md", &text.replace("| chat |", "| a letter |"));
+    drop(b);
+    let (said, why, ok) = run("back", &dir.0, &[json!({ "held": {} })]);
+    assert!(ok, "{why}");
+    let held: Vec<_> = said[1]["held"].as_array().unwrap().iter().map(|h| (h["path"].as_str().unwrap(), h["text"].to_string().contains("door is green"))).collect();
+    assert_eq!(held, [("people/erin-example.md", false), ("raw/erin.md", true)]);
+}
+
 /// A page that is marked private waits beside the other source's repository for as long as others read that one.
 #[test]
 fn a_page_of_a_copy_that_has_moved_is_not_back_where_it_was_much_later() {
@@ -2955,7 +3037,7 @@ fn a_copy_that_went_back_holds_still_and_opens_for_nobody_afterwards() {
     assert_eq!(said[0]["moved_back"], true);
 }
 
-/// A program that starts while `back` has the brain waits a moment for it. If it got the brain after that, it would confirm saves that the other brain never gets.
+/// A program that starts while somebody has the brain waits a moment for it. If it got the brain after that, it would confirm saves that the other brain never gets.
 #[test]
 fn whoever_waited_for_a_copy_that_went_back_is_told_so_too() {
     let dir = copied("back-waited");
@@ -2987,7 +3069,103 @@ fn whoever_waited_for_a_copy_that_went_back_is_told_so_too() {
         .map(|w| w.join().unwrap().expect("a brain that went back was opened"))
         .collect();
     assert!(told.iter().all(|w| w.contains("moved_back") || w.contains("brain_in_use")), "{told:?}");
-    assert!(told.iter().any(|w| w.contains("moved_back")), "{told:?}");
+
+    // And one that waited when the file wasn't there yet, and gets the brain after that.
+    let dir = copied("back-waited-before");
+    let held = gbrain_records::store::Store::hold(&dir.0).unwrap();
+    let at = dir.0.clone();
+    let waits = std::thread::spawn(move || Brain::open(&at).err().map(|e| e.to_string()));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    std::fs::write(dir.0.join("moved-back.json"), "{}").unwrap();
+    drop(held);
+    let why = waits.join().unwrap().expect("a brain that went back was opened");
+    assert!(why.contains("moved_back"), "{why}");
+}
+
+/// Release 0.60.897.0 asks whether its brain was left, waits for it after that, and opens it without asking again.
+#[test]
+fn an_older_program_that_waited_does_not_get_a_brain_that_was_left() {
+    let older = |dir: &std::path::Path| {
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || {
+            let (mut got_it, until) = (false, std::time::Instant::now() + std::time::Duration::from_secs(4));
+            while std::time::Instant::now() < until {
+                let was_left = dir.join("moved-back.json").exists();
+                got_it |= !was_left && gbrain_records::store::Store::hold(&dir).is_ok();
+            }
+            got_it
+        })
+    };
+    let dir = copied("back-older");
+    let mut back = Command::new(PROGRAM).arg("back").arg(&dir.0).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut said = BufReader::new(back.stdout.take().unwrap()).lines();
+    assert!(said.next().unwrap().unwrap().contains("\"moved_back\":false"));
+    let waiting: Vec<_> = (0..8).map(|_| older(&dir.0)).collect();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    writeln!(back.stdin.take().unwrap(), "{}", json!({ "done": {} })).unwrap();
+    assert!(said.next().unwrap().unwrap().contains("\"moved_back\":true"));
+    assert!(waiting.into_iter().all(|w| !w.join().unwrap()), "an older program opened a brain that went back");
+    assert!(back.wait().unwrap().success());
+
+    // Killed before that was certain, it hasn't left: an older program may have got the brain, and what was saved there isn't back.
+    let dir = copied("back-killed");
+    let mut back = Command::new(PROGRAM).arg("back").arg(&dir.0).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    writeln!(back.stdin.take().unwrap(), "{}", json!({ "done": {} })).unwrap();
+    while !dir.0.join("moved-back.json").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    back.kill().unwrap();
+    back.wait().unwrap();
+    assert!(Brain::open(&dir.0).is_err());
+    let (said, why, ok) = run("back", &dir.0, &[json!({ "done": {} })]);
+    assert!(ok && said[0]["moved_back"] == false && said[1]["moved_back"] == true, "{said:?} {why}");
+    let (said, why, ok) = run("back", &dir.0, &[]);
+    assert!(ok && said[0]["moved_back"] == true, "{said:?} {why}");
+
+    // While another one is at its end, this waits for that. And a file that can't be read doesn't say that everything is back.
+    let dir = copied("back-leaving");
+    let held = gbrain_records::store::Store::hold(&dir.0).unwrap();
+    std::fs::write(dir.0.join("moved-back.json"), json!({ "leaving": true }).to_string()).unwrap();
+    let at = dir.0.clone();
+    let second = std::thread::spawn(move || run("back", &at, &[]));
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    assert!(!second.is_finished(), "it said that everything was back before that was certain");
+    std::fs::write(dir.0.join("moved-back.json"), "{}").unwrap();
+    drop(held);
+    let (said, why, ok) = second.join().unwrap();
+    assert!(ok && said[0]["moved_back"] == true, "{said:?} {why}");
+    std::fs::write(dir.0.join("moved-back.json"), "").unwrap();
+    let (said, _, ok) = run("back", &dir.0, &[]);
+    assert!(!ok && said.is_empty(), "{said:?}");
+
+    // Without what was saved here: one that looked before the file was there is still opening the brain, and others wait for it.
+    let dir = copied("given-up-older");
+    let opening = gbrain_records::store::Store::hold(&dir.0).unwrap();
+    let waiting: Vec<_> = (0..8).map(|_| older(&dir.0)).collect();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::fs::write(dir.0.join("moved-back.json"), json!({ "given_up": true }).to_string()).unwrap();
+    let leave = Command::new(PROGRAM).arg("leave").arg(&dir.0).stdout(Stdio::null()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let gone = std::time::Instant::now();
+    drop(opening);
+    assert!(leave.wait_with_output().unwrap().status.success());
+    assert!(gone.elapsed() >= std::time::Duration::from_secs(1), "nobody kept it until the last one had looked");
+    assert!(waiting.into_iter().all(|w| !w.join().unwrap()), "an older program opened a brain that was given up");
+    let why = Brain::open(&dir.0).err().unwrap().to_string();
+    assert!(why.contains("given_up"), "{why}");
+    // Who finds it free says so itself, also when a way back was killed at its end. One that has ended stays one.
+    for (said, says) in [(None, "given_up"), (Some(json!({ "leaving": true })), "given_up"), (Some(json!({})), "moved_back")] {
+        let dir = copied(&format!("left-{}", said.as_ref().map_or(0, |s| s.to_string().len())));
+        if let Some(said) = said {
+            std::fs::write(dir.0.join("moved-back.json"), said.to_string()).unwrap();
+        }
+        assert!(Command::new(PROGRAM).arg("leave").arg(&dir.0).stdout(Stdio::null()).status().unwrap().success());
+        let why = Brain::open(&dir.0).err().unwrap().to_string();
+        assert!(why.contains(says), "{says}: {why}");
+    }
+    // It isn't one that has everything from here.
+    let (said, why, ok) = run("back", &dir.0, &[]);
+    assert!(!ok && said.is_empty() && why.contains("given_up"), "{said:?} {why}");
 }
 
 /// The lines that bring a copy of `was` up to date with `is`, with the pages and facts of `again` once more.

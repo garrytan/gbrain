@@ -8,7 +8,7 @@ import type { Recipe } from './types.ts';
 import { resolveRecipe } from './model-resolver.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { degenerateEmbeddingReason, EmbeddingZeroNormError, isEmbeddingZeroNormError, sendableEmbeddingInputs } from './embedding-guard.ts';
-import { AIServiceError } from './errors.ts';
+import { AIServiceError, AITransientError } from './errors.ts';
 import { isAIInvocationPolicyError } from './invocation-guard.ts';
 import { BudgetExhausted, type BudgetAdmission, type BudgetEstimate, type BudgetReservation, type BudgetTracker } from '../budget/budget-tracker.ts';
 
@@ -320,7 +320,9 @@ export async function withAdmittedEmbedBatch<T>(
   runHalf: (slice: string[]) => Promise<T[]>,
   runAdmitted: (reservation: BudgetReservation | undefined) => Promise<T[]>,
 ): Promise<T[]> {
-  const admission = await admitEmbedReservation(tracker, hold, { allowSplit: texts.length > 1, signal });
+  // The run's own limits abort with a bare symbol. An error of this call can carry the vectors its earlier batches paid for.
+  const admission = await admitEmbedReservation(tracker, hold, { allowSplit: texts.length > 1, signal })
+    .catch((error: unknown) => { throw typeof error === 'symbol' ? new AITransientError('The run stopped while this request waited for its turn', error) : error; });
   if (admission.kind !== 'split') return runAdmitted(admission.reservation);
   return splitEmbedHalf(texts, runHalf);
 }

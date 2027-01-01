@@ -73,6 +73,8 @@ for (const backend of testBackends()) describe(`pages an embed run leaves out ($
     refused = null;
     writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: backend, embedding_model: FROM, embedding_dimensions: DIMS, openai_api_key: 'sk-test-fake' }));
     await engine.setConfig('embedding_model', FROM);
+    // Ask above $0: the archive holds stay held in ordinary runs too (embedding-release.ts).
+    await engine.setConfig('sync.cost_gate_min_usd', '0');
     await engine.setConfig('embedding_dimensions', String(DIMS));
     resetGateway();
     configureGateway({ embedding_model: FROM, embedding_dimensions: DIMS, env: { OPENAI_API_KEY: 'sk-test-fake' } });
@@ -84,7 +86,7 @@ for (const backend of testBackends()) describe(`pages an embed run leaves out ($
 
   async function page(slug: string, chunks: number, opts: { embedSkip?: boolean; chars?: number } = {}): Promise<number> {
     await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: `text of ${slug}`,
-      ...(opts.embedSkip ? { frontmatter: { embed_skip: { reason: 'oversized' } } } : {}) });
+      ...(opts.embedSkip ? { frontmatter: { embed_skip: { reason: 'owner' } } } : {}) });
     await installFixtureChunks(engine, slug, Array.from({ length: chunks }, (_, i) => ({
       chunk_index: i, chunk_text: `text of ${slug} ${i} `.padEnd(opts.chars ?? 40, 'x'), chunk_source: 'compiled_truth' as const, token_count: 10 })));
     return (await engine.getPage(slug))!.id;
@@ -111,6 +113,16 @@ for (const backend of testBackends()) describe(`pages an embed run leaves out ($
     expect((await readMigrationState(engine)).state).toBeNull();
     expect((await migrate()).status).toBe('skipped_no_work');
     expect((await engine.executeRaw<{ state: string }>('SELECT state FROM page_embedding_budget')).map(r => r.state)).toEqual(['held', 'held']);
+  }, 120_000);
+
+  test('migrate embeddings completes and leaves the held pages held when an ordinary run would open them', async () => {
+    await engine.unsetConfig('sync.cost_gate_min_usd');
+    await page('notes/alice-example', 1);
+    await embedStale();
+    await heldPage('conversations/day-1', 2);
+    expect(await migrate()).toMatchObject({ status: 'completed', remaining: 0, budget_limited: { held: 1, pending_chunks: 2 } });
+    await embedStale();
+    expect(sent.filter(text => text.includes('conversations/'))).toHaveLength(2);
   }, 120_000);
 
   test('a migration still stays open for a note the provider refused', async () => {
