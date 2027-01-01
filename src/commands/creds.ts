@@ -463,7 +463,7 @@ async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number>
       );
     }
     if (existing?.secret.sign_in) {
-      throw new CredentialError('creds_input_invalid', ` (${id} is the sign-in that GBrain syncs with; to replace it, run gbrain connectors auth ${parsed.provider})`);
+      throw new CredentialError('creds_input_invalid', ` (${id} is the sign-in that GBrain syncs with; to replace it, run gbrain connectors auth ${parsed.provider}${parsed.account === 'default' ? '' : ` --account ${parsed.account}`})`);
     }
     if (existing !== null && !parsed.replace) {
       throw new CredentialError('creds_already_exists', ` (${id})`, undefined, setTarget(parsed));

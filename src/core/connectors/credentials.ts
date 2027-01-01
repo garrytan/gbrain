@@ -233,7 +233,7 @@ export function readableCopies(provider: CredentialProviderName, gbrainHome?: st
 }
 
 /** Why a readable copy is still there. `waiting`: its encrypted copy hasn't worked yet. */
-export type ReadableWhy = 'waiting' | 'not_taken_over' | 'other_key' | 'older' | 'not_a_sign_in' | 'extra_copy';
+export type ReadableWhy = 'waiting' | 'not_taken_over' | 'other_key' | 'service_login' | 'older' | 'not_a_sign_in' | 'extra_copy';
 export interface ReadableSignIn { provider: CredentialProviderName; files: string[]; why: ReadableWhy }
 
 /** The sign-ins with a readable copy, and why each one stays. Meaningful once the vault is encrypted. */
@@ -244,7 +244,7 @@ export function readableSignIns(gbrainHome?: string): ReadableSignIn[] {
     const { file, entry, from } = find(provider, DEFAULT_ACCOUNT, gbrainHome);
     const why: ReadableWhy = !file ? existsSync(credentialPath(provider, gbrainHome)) ? 'not_a_sign_in' : 'extra_copy'
       : from === 'vault' ? entry!.meta.replaces_file === digestOf(file) ? 'waiting' : 'older'
-        : entry && !entry.secret.sign_in ? 'other_key' : 'not_taken_over';
+        : entry?.meta.service_login ? 'service_login' : entry && !entry.secret.sign_in ? 'other_key' : 'not_taken_over';
     return [{ provider, files, why }];
   });
 }
@@ -414,6 +414,7 @@ export async function commitConnectorCredentialAsync(
       assertHeld();
       if (opts?.expectedGeneration !== undefined && !isDeepStrictEqual(current, found.entry)) throw new CredentialError('vault_generation_changed', ` for ${id}`);
       if (current && !current.secret.sign_in && !(opts?.ownKeyToo && found.from === 'vault' && isDeepStrictEqual(current, found.entry))) {
+        if (current.meta.service_login) throw new CredentialError('creds_input_invalid', ` (${id} is the login of the connected service ${provider}, which this sign-in would delete; save the sign-in under another account name)`);
         throw new CredentialError('creds_input_invalid', ` (${id} is another key, which a new sign-in would delete; remove it first with gbrain creds remove ${id}, or save this sign-in under another account name)`);
       }
       generation = Math.max(highest, inVault) + 1;
@@ -530,8 +531,14 @@ export const SIGN_INS_LOCKED = 'the saved sign-ins do not open here (run gbrain 
 
 /** The token of a service's readable file, for a setting that still names that file after the encrypted store took it over. */
 export function tokenOfTakenOverFile(path: string): string | null {
-  const provider = SIGN_IN_PROVIDERS.find(name => resolve(path) === resolve(credentialPath(name)));
-  return provider && !existsSync(path) ? savedSignIn(provider)?.cred.accessToken ?? null : null;
+  const provider = ofFile(path), saved = provider ? savedSignIn(provider) : null;
+  return saved?.source === 'vault' ? saved.cred.accessToken ?? null : null;
+}
+const ofFile = (path: string): CredentialProviderName | undefined => SIGN_IN_PROVIDERS.find(name => resolve(path) === resolve(credentialPath(name)));
+/** Call after the service accepted a token from `tokenOfTakenOverFile`, as with `connectorSignInWorked`. */
+export async function takenOverFileWorked(path: string): Promise<void> {
+  const provider = ofFile(path);
+  if (provider) await connectorSignInWorked(provider);
 }
 
 /** Where an API token came from: a source's `--token-env` variable, the provider env override, the readable file or the vault. */

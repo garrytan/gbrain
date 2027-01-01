@@ -3,6 +3,7 @@
  * nobody signs in again, and `gbrain creds decrypt` gives an older gbrain its files back. Made-up keys, throwaway homes.
  */
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { maybeDispatchConnectorSyncs } from '../src/commands/autopilot-fanout.ts';
@@ -15,6 +16,7 @@ import { readAppleContactsToken } from '../src/core/apple/contacts-client.ts';
 import { readWriteToken } from '../src/core/apple/contacts-write-client.ts';
 import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
+import { tendSignIns } from '../src/core/connectors/sign-in-custody.ts';
 import * as store from '../src/core/connectors/credentials.ts';
 import type { ConnectorCredential, CredentialProviderName } from '../src/core/connectors/types.ts';
 import { __resetMountedBrainForTests } from '../src/core/brain-registry.ts';
@@ -283,7 +285,7 @@ describe('what is not a sign-in or belongs to somebody else', () => {
     await key('fireflies');
     await inEnv(m, async () => {
       expect(store.resolveApiToken('slack')).toBeNull();
-      for (const cred of [CHATGPT, SLACK, FIREFLIES]) await expect(store.commitConnectorCredentialAsync(cred)).rejects.toThrow(`gbrain creds remove ${cred.provider}:default`);
+      for (const cred of [CHATGPT, SLACK, FIREFLIES]) await expect(store.commitConnectorCredentialAsync(cred)).rejects.toThrow(cred === SLACK ? 'slack:default is the login of the connected service slack' : `gbrain creds remove ${cred.provider}:default`);
       expect(await store.deleteCredentialAsync('chatgpt')).toBe(false);
       expect(await store.deleteCredentialAsync('slack')).toBe(false);
       expect(await store.deleteCredentialAsync('fireflies')).toBe(true);
@@ -324,6 +326,49 @@ describe('what is not a sign-in or belongs to somebody else', () => {
       expect(readAppleContactsToken('contacts', file)).toBe(IMESSAGE.accessToken!);
       expect(readWriteToken(file)).toBe(IMESSAGE.accessToken!);
       expect(() => readAppleContactsToken('contacts', join(folder(m), 'contacts.json'))).toThrow('does not exist');
+    });
+  });
+
+  test('an Apple Contacts sync that the helper accepted counts as the first use of the encrypted token', async () => {
+    const m = await takenOver(IMESSAGE), file = plain(m, 'imessage');
+    await inEnv(m, async () => {
+      expect(readAppleContactsToken('contacts', file)).toBe(IMESSAGE.accessToken!);
+      await store.takenOverFileWorked(join(folder(m), 'contacts.json'));
+      expect(existsSync(file)).toBe(true);
+      await store.takenOverFileWorked(file);
+      expect(existsSync(file)).toBe(false);
+      expect(readAppleContactsToken('contacts', file)).toBe(IMESSAGE.accessToken!);
+    });
+  });
+
+  test('the login of a connected service with the same name is never offered for removal', async () => {
+    const m = machine();
+    await confirmed(m);
+    const vault = new FileVaultBackend(vaultFile(m));
+    await vault.put({ id: 'slack:default', provider: 'slack', kind: 'bearer', client_ref: 'byo', secret: { token: 'fake-service-login-1' }, meta: { connected_at: at, service_login: { service_url: 'https://mcp.slack.example/mcp' } } });
+    writePlain(m, SLACK);
+    await inEnv(m, async () => {
+      const [notice] = await tendSignIns(vaultFile(m));
+      expect(notice!.message).toContain('gbrain services login slack --account <name>');
+      expect(notice!.message).not.toContain('gbrain creds remove');
+      expect(store.resolveApiToken('slack')?.token).toBe(SLACK.accessToken!);
+      const refused = await store.commitConnectorCredentialAsync(SLACK).catch(error => error as Error);
+      expect(String(refused)).toContain('login of the connected service slack');
+      expect(String(refused)).not.toContain('gbrain creds remove');
+    });
+    expect((await vault.get('slack:default'))?.secret).toEqual({ token: 'fake-service-login-1' });
+  });
+
+  test('a vault that Git would commit is named as the reason that a sign-in stays readable', async () => {
+    const m = machine();
+    await confirmed(m);
+    await inEnv(m, () => new FileVaultBackend(vaultFile(m)).put({ id: 'exa:default', provider: 'exa', kind: 'api_key', client_ref: 'byo', secret: { token: 'fake-exa' }, meta: { connected_at: at } }));
+    writePlain(m, SLACK);
+    for (const args of [['init', '-q'], ['add', '-f', 'credentials.json']]) expect(spawnSync('git', ['-C', m.gbrain, ...args]).status).toBe(0);
+    await inEnv(m, async () => {
+      const [notice] = await tendSignIns(vaultFile(m));
+      expect(notice!.message).toContain('git rm --cached');
+      expect(notice!.message).not.toContain('Run gbrain creds encrypt');
     });
   });
 

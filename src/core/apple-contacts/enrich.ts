@@ -31,6 +31,7 @@ import { USER_SAID_ORIGIN_MARKER } from '../trust/tier.ts';
 import { APPLE_CONTACT_ID_KEY, type AppleContactsSourceConfig } from './types.ts';
 import { exactPersonMatches } from './identity-match.ts';
 import { personFactSource, safePersonFields } from './person-facts.ts';
+import { takenOverFileWorked } from '../connectors/credentials.ts';
 import { readWriteToken, sendContactsBatch, WRITE_CONFIG_KEY, type ContactsWriteChange, type ContactsWriteReply } from '../apple/contacts-write-client.ts';
 
 export const ENRICH_CONFIG_KEY = 'apple_contacts.enrich';
@@ -193,11 +194,12 @@ export async function runAppleContactsEnrichment(engine: BrainEngine, sourceId: 
     if (write !== 'on') record.note = WRITE_CONFIG_KEY + ' is ' + (write || 'off') + ', so nothing was sent';
     else {
       try {
-        const token = readWriteToken(String(await engine.getConfig(WRITE_TOKEN_FILE_CONFIG_KEY).catch(() => null) ?? '').trim());
+        const tokenFile = String(await engine.getConfig(WRITE_TOKEN_FILE_CONFIG_KEY).catch(() => null) ?? '').trim(), token = readWriteToken(tokenFile);
         const reply: ContactsWriteReply = await (deps.send ?? sendContactsBatch)({ sourceId, cfg, auth: { kind: 'enrich', token }, batch: batch!, countryCode,
           changes: proposals.map(p => p.change) });
         const result = new Map(reply.results.map(r => [r.key, r]));
         record.sent = true;
+        await takenOverFileWorked(tokenFile);
         record.note = reply.stopped;
         record.changes = proposals.map(p => row(p, result.get(p.change.key)?.status ?? 'not_reached', result.get(p.change.key)?.reason ?? null));
       } catch (error) {

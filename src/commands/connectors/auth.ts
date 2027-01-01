@@ -89,7 +89,7 @@ export function headlessCredentialBlock(provider: string, prov: Pick<ChatHistory
     if_yes: opts.human ? shellQuote(argv) : `printf '%s' "<cookie>" | ${shellQuote(argv)}`,
     if_no: 'Nothing was saved. The official export works without a cookie: gbrain transcripts ingest <export-file>.',
     verify: `gbrain connectors status ${named.join(' ')}`,
-  }, { showUser: prov.sessionInstructions(), human: opts.human });
+  }, { showUser: prov.sessionInstructions(opts.account), human: opts.human });
 }
 
 function makeProbeClient(provider: ChatHistoryProvider, cred: ConnectorCredential): ConnectorClient {
@@ -200,7 +200,7 @@ export async function runConnectorAuth(_engine: BrainEngine, args: string[]): Pr
     return;
   }
   if (!cookie && !token) {
-    console.error(prov.sessionInstructions());
+    console.error(prov.sessionInstructions(flags.account));
     console.error('\nPaste the credential now (Cookie header, or `token:<accessToken>`), then Ctrl-D:');
     const pasted = await readStdin(PASTE_WAIT_MS);
     if (pasted === null) { setCliExitVerdict(1); return; }

@@ -5978,6 +5978,7 @@ friction --no-redact
 onboard --http
 jobs --skill-loading
 eval --decide-calibration
+post-upgrade --account
 profile --dated-since
 maintain --remotes
 resolvers --source
@@ -7757,6 +7758,7 @@ code-def --limit
 doctor --reranker
 relay --once
 quarantine --version
+upgrade --account
 onboard --prefer
 maintain --retry-failed
 maintain --src-subpath

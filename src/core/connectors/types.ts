@@ -178,7 +178,7 @@ export interface ChatHistoryProvider {
    */
   hidesToolResults?(conversation: Record<string, unknown>): boolean;
   /** Paste-in credential-capture instructions for the browser-session lane. */
-  sessionInstructions(): string;
+  sessionInstructions(account?: string): string;
 }
 
 /** OAuth 2.0 Authorization-Code + PKCE config (chatgpt only, forward-compat). */

@@ -17,6 +17,7 @@ import { parseSourceLifecycleArgs } from '../src/commands/sources-lifecycle-args
 import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import { authErrorAtKey, autoSyncKey, readConnectorState } from '../src/core/connectors/config-keys.ts';
 import { commitConnectorCredentialAsync, listConnectorAccounts, resolveApiToken } from '../src/core/connectors/credentials.ts';
+import { getConnectorProvider } from '../src/core/connectors/registry.ts';
 import { CHATGPT_BASE_URL } from '../src/core/connectors/providers/chatgpt.ts';
 import { removeSpool, writeSpool } from '../src/core/connectors/spool.ts';
 import { runConnectorSync } from '../src/core/connectors/sync.ts';
@@ -77,6 +78,16 @@ async function withChatgpt<T>(people: Record<string, FixtureState>, run: (deps: 
 }
 
 describe('two ChatGPT sign-ins', () => {
+  test('the steps for a new cookie name the sign-in that needs it', () => inHome(() => withChatgpt({ 'fake-home': talk('home-talk', 1) }, async deps => {
+    await save(undefined, 'fake-home');
+    await save('work', 'expired');
+    for (const account of ['work', 'missing']) {
+      expect(await runConnectorSync(engine, { provider: 'chatgpt', account, deps })).toMatchObject({ status: 'auth_required', hint: expect.stringContaining(`gbrain connectors auth chatgpt --account ${account} --cookie -`) });
+    }
+    expect(getConnectorProvider('claude')!.sessionInstructions('work')).toContain('gbrain connectors auth claude --account work --cookie -');
+    expect(getConnectorProvider('claude')!.sessionInstructions()).toContain('gbrain connectors auth claude --cookie -');
+  })));
+
   test('each syncs its own conversations and keeps its own progress', () => inHome(() => withChatgpt({ 'fake-home': talk('home-talk', 500), 'fake-work': talk('work-talk', 5) }, async deps => {
     await save(undefined, 'fake-home');
     await save('work', 'fake-work');

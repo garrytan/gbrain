@@ -108,10 +108,11 @@ Out of the box `credentials.json` is a readable file that only your account can 
 
 Without encryption, each is a readable file in `~/.gbrain/connectors/`. Once encryption is on, GBrain saves them in the encrypted file, as `slack:default` for example. It moves the ones you already had by itself: when you turn encryption on, after an update and when the server starts. You don't sign in again.
 
-- **The readable file goes only after the encrypted sign-in has worked.** GBrain writes it encrypted, reads it back and compares it, and then tries it with the service. Until that has worked, both exist and GBrain uses the same sign-in from either. For iMessage the next sync or attachment read is the try.
+- **The readable file goes only after the encrypted sign-in has worked.** GBrain writes it encrypted, reads it back and compares it, and then tries it with the service. Until that has worked, both exist and GBrain uses the same sign-in from either. For iMessage the next sync, attachment read or Apple Contacts sync with that token is the try.
 - **What is still readable is named** by `gbrain custody doctor` and on the dashboard, with the reason. GBrain never deletes a file it can't read as a sign-in, a copy you made yourself, or an old file that was put back later.
 - **A key you saved yourself under the same name stays.** If you ran `gbrain creds set slack`, for example, GBrain reads Slack with that key. Signing in refuses and names it, and `gbrain connectors logout slack` leaves it and says so. `gbrain creds remove slack:default` removes it, and on the dashboard you can replace or remove it.
 - **A setting that names the old file keeps working.** An Apple Contacts source whose token file is `~/.gbrain/connectors/imessage.json` gets the token from the encrypted file.
+- **A connected service with the same name keeps its login.** If `gbrain services login slack --account default` saved one, the Slack sign-in stays readable, and `gbrain custody doctor` says how to give the service's login another name.
 - **If you went back to an older GBrain without `gbrain creds decrypt`,** it shows these services as not connected. Nothing is lost: they are there again with the newer version, or run `decrypt` with the newer one first.
 
 **Not covered: what another program keeps for itself.** GBrain can't encrypt the sign-in of a program it reads from, such as the Signal app, the browser or the AWS command line, because that program has to read it. Keys in `config.json` and in environment variables stay readable too.

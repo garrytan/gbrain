@@ -164,7 +164,7 @@ const PROBE_TERMINAL: Partial<Record<Exclude<ProbeResult, { ok: true }>['kind'],
 };
 
 /** What the user does about a run that ended on a terminal status. */
-function terminalHint(term: TerminalStatus, provider: ChatHistoryProvider): string {
+function terminalHint(term: TerminalStatus, provider: ChatHistoryProvider, account?: string): string {
   if (term === 'rate_limited') {
     return 'The provider is rate limiting this account; the sync stopped instead of retrying. Wait before the next ' +
       'sync (an automatic schedule picks up where this run stopped).';
@@ -173,7 +173,7 @@ function terminalHint(term: TerminalStatus, provider: ChatHistoryProvider): stri
     return 'The provider blocked this request (bot/challenge). Use the cookie-capture lane or ' +
       'the official export + `gbrain transcripts ingest`.';
   }
-  return provider.sessionInstructions();
+  return provider.sessionInstructions(account);
 }
 
 export interface ConnectorSyncDeps {
@@ -291,7 +291,7 @@ export async function runConnectorSync(
   if (!opts.dryRun) await takeOverSignIn(opts.provider);
   const resolved = resolveCredential(opts.provider, account);
   if (!resolved) {
-    return { ...base, status: 'auth_required', hint: provider.sessionInstructions() };
+    return { ...base, status: 'auth_required', hint: provider.sessionInstructions(account) };
   }
 
   // Batches are removed inline; this clears what an interrupted sync left behind.
@@ -304,7 +304,7 @@ export async function runConnectorSync(
   if (!probe.ok) {
     const term = PROBE_TERMINAL[probe.kind];
     if (term === 'auth_required' && !opts.dryRun) await stampAuthError(engine, ref, now);
-    if (term) return { ...base, status: term, hint: probe.kind === 'invalid_credential' ? probe.detail : terminalHint(term, provider) };
+    if (term) return { ...base, status: term, hint: probe.kind === 'invalid_credential' ? probe.detail : terminalHint(term, provider, account) };
     // drift / network → surface as forbidden-ish partial with the detail.
     return { ...base, status: 'partial', listError: probe.detail, hint: `probe failed: ${probe.detail}` };
   }
@@ -338,7 +338,7 @@ export async function runConnectorSync(
     const term = classifyThrow(e);
     if (term) {
       if (term === 'auth_required' && !opts.dryRun) await stampAuthError(engine, ref, now);
-      return { ...base, status: term, hint: terminalHint(term, provider) };
+      return { ...base, status: term, hint: terminalHint(term, provider, account) };
     }
     const message = e instanceof Error ? e.message : String(e);
     log(`[connector] list error: ${message}`);
@@ -420,7 +420,7 @@ export async function runConnectorSync(
           // Ingest whatever we already collected this batch before returning.
           if (convs.length) await ingestBatch();
           await saveLedgers();
-          return { ...base, status: term, listed: stubs.length, fetched, fetchErrors, spoolPaths, hint: terminalHint(term, provider) };
+          return { ...base, status: term, listed: stubs.length, fetched, fetchErrors, spoolPaths, hint: terminalHint(term, provider, account) };
         }
         fetchErrors++;
         const attempts = recordFailure(stub, (e as { code?: unknown } | null)?.code === TOOL_RESULTS_MISSING ? TOOL_RESULTS_MISSING : null);
