@@ -35,7 +35,7 @@ export function backupSettings(config: GBrainConfig, dir: string): BackupSetting
   return { daily: read('backup.daily', given?.daily) !== false, folder: folder ?? `${dir}-backups`, chosen: folder !== undefined };
 }
 
-/** A source whose commits a backup lacks. `last_in`: the newest one that has them. `is_over`: it's archived and its folder is gone, so that is no trouble. */
+/** A source whose commits a backup lacks. `last_in`: the newest one that has them. `is_over`: it's archived, its folder is gone and `last_in` has them, so that is no trouble. */
 export interface NotInIt { source: string; why: string; last_in?: string | null; is_over?: boolean }
 export const notInIt = ({ source, why, last_in }: NotInIt) => `The commits of ${source} aren't in the backup, so a restore brings back its pages and facts, but neither its history nor its other files: ${why}${last_in ? ` (the backup ${last_in} has them, and stays until a newer one does)` : ''}`;
 

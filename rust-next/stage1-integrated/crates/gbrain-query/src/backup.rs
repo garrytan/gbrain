@@ -78,7 +78,7 @@ struct Without {
     last_in: Option<String>,
     /// As in `Taken`, if its repository was there: a restore uses it if it still is.
     at: Option<(usize, String)>,
-    /// It's archived and its folder is gone, so nobody waits for a backup that has them.
+    /// It's archived, its folder is gone and `last_in` has them, so nobody waits for a later one.
     #[serde(default)]
     is_over: bool,
 }
@@ -169,6 +169,7 @@ impl Brain {
         drop(moment);
         for w in &mut about.without {
             w.last_in = last_in(folder, &w.source)?;
+            w.is_over &= w.last_in.is_some();
         }
         Ok((run.done(serde_json::to_value(&about)?)?, about.without))
     }

@@ -255,7 +255,12 @@ describe.skipIf(!PROGRAM)('backups on the rust-next engine', () => {
       const over = await one.gbrain('engine', 'backup');
       expect([over.code, over.err]).toEqual([0, expect.stringContaining('The commits of team aren\'t in the backup')]);
       expect((await one.says())[0]).toBe('ok');
+      // Where no backup has its commits, that is worth a warning.
+      await one.ok('config', 'set', 'backup.folder', `${unplugged}-backups`);
+      expect((await one.gbrain('engine', 'backup')).code).toBe(1);
+      expect(await one.says()).toEqual(['warn', expect.stringContaining('The commits of team aren\'t in the backup')]);
     } finally {
+      await one.gbrain('config', 'unset', 'backup.folder');
       renameSync(unplugged, team);
       await one.ok('sources', 'restore', 'team');
     }
