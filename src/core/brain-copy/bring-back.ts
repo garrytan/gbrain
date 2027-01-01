@@ -197,6 +197,13 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   // Its text can be under another name there by now. A purge that somebody orders would keep it out from then on.
   if (ofEarlierTry.size) await purgeDeletedPagesCoordinated(engine, 0, { only: p => ofEarlierTry.has(nameOf({ source: p.source_id, slug: p.slug })), allowBulkPurge: true, byOrder: true });
 
+  // An earlier try put a new page where one of its name was deleted before the move. That page has another name there by now, so the deleted one is deleted again.
+  const deletedBefore = new Map<string, number>();
+  for await (const [number, source, slug, isDeleted] of there.pages()) if (isDeleted && isCopied(number) && !light.has(number)) deletedBefore.set(nameOf({ source, slug }), number);
+  for (const p of await reading(tx => pagesNamed(tx, [...deletedBefore.keys()].map(name => ({ source: name.slice(0, name.indexOf('/')), slug: name.slice(name.indexOf('/') + 1) }))))) {
+    if (!p.deleted && !p.hidden && deletedBefore.get(nameOf(p)) === p.id) await save('delete_page', p, { force: true });
+  }
+
   // What somebody forgot there is forgotten here first, so that no page saved below and nobody afterwards says it again.
   const withdrawn = new Map<string, FiledWithdrawal[]>();
   for await (const { source, ...w } of there.withdrawals()) withdrawn.set(source, [...withdrawn.get(source) ?? [], w]);

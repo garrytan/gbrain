@@ -331,8 +331,13 @@ done | '${PROGRAM}' "$@"
     expect([await get(home, 'notes/late'), await get(home, 'notes/there')]).toEqual([expect.stringContaining('Committed meanwhile.'), expect.stringContaining('Saved on the Rust engine.')]);
   }, 200_000);
 
-  test('comes back a second time when a page of the first try has another name by now', async () => {
+  for (const before of ['nothing', 'a page that was deleted']) test(`comes back a second time when a page of the first try has another name by now, and ${before} had its name before the move`, async () => {
     const home = await brain();
+    if (before !== 'nothing') {
+      await put(home, 'notes/new', '# New\n\nThe one before.\n');
+      await done(home, ['delete', 'notes/new', '--force', '--source', 'vault']);
+      git(home, 'clean', '-fdq', 'notes/new.md');
+    }
     await moves(home);
     await put(home, 'notes/new', '# New\n\nA new one.\n');
     await put(home, 'notes/nul', '# Nul\n\nWindows can\'t have a file of this name.\n');
@@ -350,7 +355,7 @@ done | '${PROGRAM}' "$@"
     expect([code, err]).toEqual([0, expect.not.stringContaining('called-otherwise')]);
     const now = (await pagesOf(home)).filter(p => /new|called/.test(p.slug));
     expect(now).toEqual([{ slug: 'notes/called-otherwise', text: '# New\n\nA new one.', path: 'notes/called-otherwise.md', private: null }]);
-    expect((await inOld(home, e => e.executeRaw<Row>("SELECT slug FROM page_purges UNION ALL SELECT slug FROM pages WHERE slug = 'notes/new'")))).toEqual([]);
+    expect(await inOld(home, e => e.executeRaw<Row>("SELECT slug FROM page_purges UNION ALL SELECT slug FROM pages WHERE slug = 'notes/new' AND deleted_at IS NULL"))).toEqual([]);
   }, 300_000);
 
   test('reads and saves pages whose fields only a repair makes readable', async () => {

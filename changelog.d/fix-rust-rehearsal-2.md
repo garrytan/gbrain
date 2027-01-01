@@ -4,3 +4,4 @@
 - **Notes whose first lines couldn't be read get another try** when the engine starts. Before, `title: @home tasks` stayed "not read" after an upgrade that can read it, until somebody changed the file. Reported by @DaCal90.
 - **`gbrain forget <id> --source <id>`**, as the guides write it, is no longer refused as an unknown option.
 - **A PGLite brain that is being moved answers `brain_moved`** through a running `gbrain serve` too, instead of `internal_error` and the advice to restart it. Reported by @DaCal90.
+- **`gbrain engine back` ends when a page of an earlier, stopped try was renamed meanwhile and its old name belonged to a page deleted before the move.** Before, every further try stopped with "it is deleted there" and the brain stayed on the Rust engine. Reported by @DaCal90.
