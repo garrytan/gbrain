@@ -1,11 +1,12 @@
 //! What gbrain keeps in files of its own beside the store, when a brain is made again in the place of one that is there. The backup has them as they were
 //! then. What gbrain knows of the chats, and what the owner chose for them and for Google, is as in the brain that is there.
 
-use crate::brain::Brain;
+use crate::brain::{Brain, SOURCES, listed};
 use gbrain_records::access::Caller;
 use gbrain_records::disk::{open_private, sync_dir};
 use gbrain_records::store::Result;
 use gbrain_save::commands::Key;
+use gbrain_sources::Place;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -21,17 +22,26 @@ const CHATS: &str = "chats.json";
 /// `src/core/rust-next/google-settings.ts`: a file for each source.
 const GOOGLE: &str = "google";
 
-/// `there`: the folder of the brain that is there, and `old` that brain if it can be read. `at`: the new one's folder, with everything that the backup has.
-pub fn go_on(there: &Path, old: Option<&Brain>, at: &Path) -> Result<()> {
+/// `there`: the folder of the brain that is there, and `old` that brain if it can be read. `is_same`: the backup is of this brain, as far as that can be told.
+/// `at`: the new one's folder, with everything that the backup has.
+pub fn go_on(there: &Path, old: Option<&Brain>, is_same: bool, at: &Path) -> Result<()> {
     for name in json_files(&there.join(RECORDS))? {
         if let Some(text) = read(&there.join(RECORDS).join(&name))? {
             write(&at.join(RECORDS), &name, &text)?;
         }
     }
+    // Another brain's sources can have the same names and other readers.
+    if !is_same {
+        return Ok(());
+    }
     // How far each has read stays as in the backup, so what is missing since is read again.
     choose(there, at, CHATS, &["off", "source", "timezone"])?;
-    for name in json_files(&at.join(GOOGLE))? {
-        choose(&there.join(GOOGLE), &at.join(GOOGLE), &name.to_string_lossy(), &["config", "redact_credentials"])?;
+    let sources: Vec<Place> = read(&at.join(SOURCES))?.map_or(Ok(Vec::new()), |text| listed(SOURCES, &text))?;
+    for name in json_files(&there.join(GOOGLE))? {
+        let name = name.to_string_lossy();
+        if sources.iter().any(|s| format!("{}.json", s.source) == name) {
+            choose(&there.join(GOOGLE), &at.join(GOOGLE), &name, &["config", "redact_credentials"])?;
+        }
     }
     if let (Some(old), Some(now)) = (old, read(&there.join(NAMES))?) {
         let mut all = read(&at.join(NAMES))?.unwrap_or_default();
@@ -57,6 +67,7 @@ fn was_deleted(old: &Brain, source: &str, slug: &str) -> Result<bool> {
         Ok((said["refused"]["code"] != "page_not_found").then_some(said))
     };
     let Some(first) = page(slug)? else { return Ok(true) };
+    let slug = slug.rsplit_once("-p").filter(|s| s.1.parse::<u32>().is_ok()).map_or(slug, |s| s.0);
     let about = first["answer"]["content"].as_str().unwrap_or_default().strip_prefix("---\n").and_then(|t| t.split_once("\n---")).map_or("", |t| t.0);
     let parts = about.lines().find_map(|l| l.trim().strip_prefix("parts:")?.trim().parse::<u32>().ok()).unwrap_or(1);
     for part in 2..=parts {

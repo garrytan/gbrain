@@ -142,8 +142,7 @@ impl Mirror {
     pub fn size(&self) -> Result<u64> {
         self.folders().map(|f| size_of(&f)).sum()
     }
-    /// Begins anew if something in it is damaged, and says what. What was there goes to `aside`, for the backups that need it, unless that has it already;
-    /// without `aside` it goes away.
+    /// Begins anew if something in it is damaged, and says what. What was there goes to `aside`, for the backups that need it, and without that it goes away.
     pub fn renew(&self, aside: Option<&Self>) -> Result<Option<String>> {
         let mut said = None;
         for format in ["sha1", "sha256"] {
@@ -152,7 +151,7 @@ impl Mirror {
                 continue;
             }
             let Some(why) = damage(&at)? else { continue };
-            match aside.map(|a| a.folder(format)).filter(|a| !a.exists()) {
+            match aside.map(|a| a.folder(format)) {
                 Some(aside) => std::fs::rename(&at, aside)?,
                 None => std::fs::remove_dir_all(&at)?,
             }

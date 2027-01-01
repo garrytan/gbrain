@@ -7,7 +7,7 @@ use gbrain_git::mirror::{Branch, Mirror, checkout_of, has, how_to_fill, size_of}
 use gbrain_records::LOGS;
 use gbrain_records::access::Caller;
 use gbrain_records::backup::{Forgotten, Gone, Living, put_back};
-use gbrain_records::backups::{Backups, Folder, Kept, Made, Of, Room, Run, is_no_room};
+use gbrain_records::backups::{Backups, Folder, Kept, Made, Of, Room, Run, is_name, is_no_room};
 use gbrain_records::beside::{NAME as NOT_IN_GIT, RESTORED_AS};
 use gbrain_records::disk::{Io, open_private, sync_dir};
 use gbrain_records::load::row_num;
@@ -30,7 +30,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// How many there are, unless the disk has no room for so many.
 pub const KEEP: usize = 7;
 const GIT: &str = "git";
-/// Begins the name of what `GIT` was when a part of it was found damaged. The rest is the name of the newest backup that may need it.
+/// Begins the name of what `GIT` was when a part of it was found damaged. Then comes the name of the newest backup that may need it, and a number.
 const DAMAGED: &str = "damaged-";
 const SEARCH: &str = "search";
 /// Repositories that are made again are in this folder of the brain, as those of a copy are.
@@ -95,13 +95,13 @@ impl Brain {
         let mut folder = Folder::open(&to, &Of { brain: store.id(), line: line_of(&dir)? }, room, Arc::new(Io::default()))?;
         let mirror = Mirror::new(&to.join(GIT));
         let mut removed = Vec::new();
-        let newest = folder.backups().all.last().map(|k| Mirror::new(&to.join(format!("{DAMAGED}{}", k.name))));
-        let damaged = mirror.renew(newest.as_ref())?;
+        let sources: Vec<_> = self.places().into_iter().map(|p| p.source).collect();
+        let damaged = mirror.renew(folder.backups().all.last().map(|k| aside(&to, &k.name)).as_ref())?;
         sync_dir(&to)?;
         let (made, without) = loop {
             self.tidy(&folder, &mirror)?;
             match self.write_backup(&dir, &folder, &mirror, engine) {
-                Err(e) if is_no_room(&e) => match folder.remove_oldest(&needed(&folder)?)? {
+                Err(e) if is_no_room(&e) => match folder.remove_oldest(&needed(&folder, &sources)?)? {
                     Some(name) => removed.push(name),
                     None => {
                         self.tidy(&folder, &mirror)?;
@@ -114,7 +114,7 @@ impl Brain {
         };
         // It's there. What can't be removed is tried again with the next one.
         folder.took(&made)?;
-        let needed = needed(&folder)?;
+        let needed = needed(&folder, &sources)?;
         removed.extend(folder.keep(keep, &needed)?);
         self.tidy(&folder, &mirror)?;
         let mut said = json!({ "backed_up": to, "backup": made, "removed": removed, "kept": folder.backups().all.len() });
@@ -128,9 +128,9 @@ impl Brain {
     }
     fn tidy(&self, folder: &Folder, mirror: &Mirror) -> Result<()> {
         let names: BTreeSet<_> = folder.backups().all.iter().map(|k| k.name.clone()).collect();
-        for (at, until) in damaged(folder.dir())? {
-            if names.first().is_none_or(|oldest| *oldest > until) {
-                std::fs::remove_dir_all(at)?;
+        for d in damaged(folder.dir())? {
+            if names.first().is_none_or(|oldest| *oldest > d.until) {
+                std::fs::remove_dir_all(d.at)?;
             }
         }
         Ok(mirror.keep(&names, |more| folder.has_room(more).is_ok())?)
@@ -164,11 +164,7 @@ impl Brain {
         }
         drop(moment);
         for w in &mut about.without {
-            for k in folder.ours() {
-                if about_of(k)?.sources.iter().any(|s| s.source == w.source) {
-                    w.last_in = Some(k.name.clone());
-                }
-            }
+            w.last_in = last_in(folder, &w.source)?;
         }
         Ok((run.done(serde_json::to_value(&about)?)?, about.without))
     }
@@ -233,6 +229,9 @@ fn commits(place: &Place, followed: Option<String>, folder: &Folder, mirror: &Mi
         about.repositories.len() - 1
     };
     let r = &mut about.repositories[repository];
+    if followed.is_some() && r.branch.commit.is_none() {
+        return refuse(format!("the newest commit of the branch {} in {} can't be read", place.branch, top.display()));
+    }
     // Of another repository that was put here nothing is known. `restore` says so then, as a start does.
     let also = followed.filter(|c| r.branch.commit.as_ref() != Some(c) && !r.also.contains(c) && has(&place.root, c));
     let is_new = also.is_some();
@@ -256,20 +255,43 @@ fn commits(place: &Place, followed: Option<String>, folder: &Folder, mirror: &Mi
 fn about_of(k: &Kept) -> Result<About> {
     Ok(serde_json::from_value(k.about().clone())?)
 }
-/// The older backups that have commits which the newest lacks.
-fn needed(folder: &Folder) -> Result<BTreeSet<String>> {
-    let newest = folder.ours().last().map(about_of).transpose()?;
-    Ok(newest.into_iter().flat_map(|a| a.without).filter_map(|w| w.last_in).collect())
+/// The newest backup that has the commits of this source.
+fn last_in(folder: &Folder, source: &str) -> Result<Option<String>> {
+    let mut last = None;
+    for k in folder.ours() {
+        if about_of(k)?.sources.iter().any(|s| s.source == source) {
+            last = Some(k.name.clone());
+        }
+    }
+    Ok(last)
 }
-/// Each folder with commits of which a part is damaged, and the name of the newest backup that may need it. The newest first.
-fn damaged(to: &Path) -> Result<Vec<(PathBuf, String)>> {
+/// For each of these sources the last backup that has its commits. One that is just being made may lack them.
+fn needed(folder: &Folder, sources: &[String]) -> Result<BTreeSet<String>> {
+    sources.iter().filter_map(|s| last_in(folder, s).transpose()).collect()
+}
+/// Where the commits go if a part of them is damaged. What is there already can have some that these lack, and the other way round.
+fn aside(to: &Path, name: &str) -> Mirror {
+    let all = damaged(to).unwrap_or_default();
+    let number = all.iter().filter(|d| d.until == name).map(|d| d.number + 1).max().unwrap_or(1);
+    Mirror::new(&to.join(format!("{DAMAGED}{name}_{number}")))
+}
+struct Damaged {
+    at: PathBuf,
+    /// The name of the newest backup that may need it.
+    until: String,
+    number: u32,
+}
+/// The newest first. A folder that only begins like one of them is somebody else's.
+fn damaged(to: &Path) -> Result<Vec<Damaged>> {
     let mut all = Vec::new();
     for f in std::fs::read_dir(to)? {
         let at = f?.path();
-        let until = at.file_stem().and_then(|n| n.to_str()?.strip_prefix(DAMAGED)).map(str::to_owned);
-        all.extend(until.map(|until| (at, until)));
+        let Some((until, number)) = at.file_stem().and_then(|n| n.to_str()?.strip_prefix(DAMAGED)?.rsplit_once('_')) else { continue };
+        if let (Ok(number), true) = (number.parse(), is_name(until)) {
+            all.push(Damaged { until: until.into(), number, at });
+        }
     }
-    all.sort_by(|a, b| b.1.cmp(&a.1));
+    all.sort_by(|a, b| (&b.until, b.number).cmp(&(&a.until, a.number)));
     Ok(all)
 }
 
@@ -424,7 +446,8 @@ fn put_in(from: &Path, name: Option<&str>, dir: &Path, old: Option<Result<Brain>
     brain.flush()?;
     drop(brain);
     if let Some(old) = &old {
-        crate::since::go_on(dir, old.as_ref().ok(), at)?;
+        // One that can't be read doesn't say which brain it was.
+        crate::since::go_on(dir, old.as_ref().ok(), old.is_ok() || about.was_at == dir, at)?;
     }
     let mut said = json!({ "restored": dir, "from": kept.name, "made_at": kept.at(), "repositories": repositories });
     if let Some(old) = old {
@@ -521,9 +544,15 @@ fn places(about: &About, from: &Path, dir: &Path, living: Option<&Path>) -> Resu
     let mut places: Vec<Place> = listed(SOURCES, &std::fs::read(dir.join(SOURCES))?)?;
     let from = from.canonicalize()?;
     let mut mirrors = vec![Mirror::new(&from.join(GIT))];
-    mirrors.extend(damaged(&from)?.into_iter().map(|(at, _)| Mirror::new(&at.with_extension(""))));
+    mirrors.extend(damaged(&from)?.into_iter().map(|d| Mirror::new(&d.at.with_extension(""))));
     // Two brains in one repository would each commit what the other doesn't know of.
     let is_free = !about.was_at.join("records.redb").exists() || living.is_some_and(|l| l == about.was_at);
+    // Repositories have the names of sources that used to be in them, so one can be in the place where another would go.
+    let owns: Vec<_> = about.repositories.iter().filter_map(|r| r.branch.at.strip_prefix(&about.was_at).ok()).collect();
+    let free = |source: &str| {
+        let names = std::iter::once(source.to_owned()).chain((2..).map(|n| format!("{source}-{n}")));
+        names.map(|n| Path::new(FILES).join(n)).find(|at| !dir.join(at).exists() && !owns.contains(&at.as_path())).expect("some number is free")
+    };
     let mut roots = Vec::new();
     for (n, r) in about.repositories.iter().enumerate() {
         let own = r.branch.at.strip_prefix(&about.was_at).ok();
@@ -537,7 +566,7 @@ fn places(about: &About, from: &Path, dir: &Path, living: Option<&Path>) -> Resu
             }
             Ok((own.map_or(at, Path::to_path_buf), "as_it_was", None))
         } else if let Some(first) = about.sources.iter().find(|s| s.repository == n) {
-            let root = Path::new(FILES).join(&first.source);
+            let root = free(&first.source);
             give(&mirrors, r, &dir.join(&root))?.map(|damage| (root, "from_the_backup", damage))
         } else {
             Err(None)
@@ -553,6 +582,8 @@ fn places(about: &About, from: &Path, dir: &Path, living: Option<&Path>) -> Resu
                 // A folder without a file has none in Git.
                 std::fs::create_dir_all(dir.join(&p.root))?;
                 said.push(json!({ "source": p.source, "is": how, "path": p.root }));
+                // Another source in the same repository can need less of it.
+                let damage = damage.as_ref().or(without.map(|w| &w.why)).filter(|_| *how != "as_it_was");
                 if let (Some(why), Some(said)) = (damage, said.last_mut()) {
                     said["without_history"] = json!(why);
                 }
@@ -563,7 +594,7 @@ fn places(about: &About, from: &Path, dir: &Path, living: Option<&Path>) -> Resu
         };
         // Whoever has the folder now goes on alone. This brain looks for its own under this name.
         if !is_free {
-            p.root = Path::new(FILES).join(&p.source);
+            p.root = free(&p.source);
         }
         let is_there = Branch::of(&dir.join(&p.root), &p.branch).is_ok_and(|b| b.commit.is_some());
         said.push(json!({ "source": p.source, "is": if is_there { "as_it_was" } else { "not_in_the_backup" }, "path": p.root, "why": why.or_else(|| without.map(|w| w.why.clone())), "last_in": without.and_then(|w| w.last_in.as_ref()) }));

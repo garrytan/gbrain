@@ -920,18 +920,72 @@ fn the_last_backup_with_a_repository_stays_until_a_later_one_has_it() {
     backup();
     let last = backup()["backup"]["name"].as_str().unwrap().to_owned();
     std::fs::rename(d.join("shop"), d.join("unplugged")).unwrap();
-    // Found damaged, it's kept beside the new one for that backup alone.
+    // Found damaged, it's kept beside the new one for that backup alone. One that was there already has something else, and another's folder is nobody's.
+    let aside = |n: u32| d.join("kept").join(format!("damaged-{last}_{n}"));
+    run("cp", d, &["-r", "kept/git", aside(1).to_str().unwrap()]);
+    std::fs::create_dir(d.join("kept/damaged-0.old")).unwrap();
     damage(&d.join("kept/git"));
     for _ in 0..9 {
         let made = backup();
         assert_eq!(made["repositories_not_in_it"][0]["last_in"], json!(last), "{made}");
     }
     assert_eq!((names().len(), names().last()), (7, Some(&last)));
-    assert!(d.join("kept").join(format!("damaged-{last}")).exists());
+    assert!(aside(1).exists() && aside(2).exists());
     std::fs::rename(d.join("unplugged"), d.join("shop")).unwrap();
     backup();
     assert!(names().len() == 7 && !names().contains(&last), "{:?}", names());
-    assert!(!d.join("kept").join(format!("damaged-{last}")).exists());
+    assert!(!aside(1).exists() && !aside(2).exists() && d.join("kept/damaged-0.old").exists());
+
+    // Its newest commit can't be read any more, so nothing says what it had.
+    let last = names()[0].clone();
+    let tip = git_in(&d.join("shop"), &["rev-parse", "main"]);
+    std::fs::remove_file(d.join("shop/.git/objects").join(&tip[..2]).join(tip[2..].trim())).unwrap();
+    let made = backup();
+    assert_eq!((&made["repositories_not_in_it"][0]["source"], &made["repositories_not_in_it"][0]["last_in"]), (&json!("shop"), &json!(last)), "{made}");
+}
+
+/// A folder in the brain can have the name of a source that is in another repository since.
+#[test]
+fn a_repository_takes_no_others_place() {
+    let d = folder("places");
+    let d = &d.0;
+    repository(d, "notes");
+    for (name, text) in [("a/first.md", "In the first.\n"), ("b/second.md", "In the second.\n")] {
+        std::fs::create_dir_all(d.join("notes").join(name).parent().unwrap()).unwrap();
+        std::fs::write(d.join("notes").join(name), text).unwrap();
+    }
+    let notes = &d.join("notes");
+    git_in(notes, &["add", "."]);
+    git_in(notes, &["commit", "-qm", "all"]);
+    brain(d, &[("one", "notes/a"), ("two", "notes/b")]);
+    let sync = |all: &[&str]| {
+        let _running = serve(d);
+        all.iter().for_each(|s| drop(send(d, &json!({ "op": "sync", "source": s, "pull": false }))));
+    };
+    sync(&["one", "two"]);
+    said(d, &["backup", "brain", "--to", "kept"]);
+    lose(d, &["brain", "notes"]);
+    let back = said(d, &["restore", "brain", "--from", "kept"]);
+    let is = |back: &Value, n: usize| (back["repositories"][n]["is"].clone(), back["repositories"][n]["path"].clone());
+    assert_eq!([is(&back, 0), is(&back, 1)], [(json!("from_the_backup"), json!("files/one/a/")), (json!("from_the_backup"), json!("files/one/b/"))], "{back}");
+
+    run("git", d, &["clone", "-q", "brain/files/one", "new"]);
+    let list = d.join("brain/sources.json");
+    let mut places: Vec<Value> = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+    places[0]["root"] = json!(d.join("new/a"));
+    places.reverse();
+    std::fs::write(&list, json!(places).to_string()).unwrap();
+    sync(&["one", "two"]);
+    let made = said(d, &["backup", "brain", "--to", "later"]);
+    assert!(made["repositories_not_in_it"].is_null(), "{made}");
+    lose(d, &["new"]);
+    let back = said(d, &["restore", "brain", "--from", "later", "--replace"]);
+    assert_eq!([is(&back, 0), is(&back, 1)], [(json!("as_it_was"), json!("files/one/b/")), (json!("from_the_backup"), json!("files/one-2/a/"))], "{back}");
+    let _running = serve(d);
+    for (source, slug, text) in [("one", "first", "In the first."), ("two", "second", "In the second.")] {
+        let page = done(ask(d, "olga", source, "get_page", &json!({ "slug": slug, "source_id": source, "include_content": true })));
+        assert!(page["content"].as_str().unwrap().contains(text), "{page}");
+    }
 }
 
 /// A commit that Git finds odd is as whole as it was.
@@ -962,7 +1016,8 @@ fn files_beside_the_store_go_on_from_the_living_brain() {
     let d = folder("files");
     let d = &d.0;
     repository(d, "team");
-    brain(d, &[("team", "team")]);
+    repository(d, "news");
+    brain(d, &[("team", "team"), ("news", "news")]);
     let write = |name: &str, text: &str| {
         let at = d.join("brain").join(name);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -978,7 +1033,7 @@ fn files_beside_the_store_go_on_from_the_living_brain() {
     write("chats.redacted/old.json", r#"{"seen":1}"#);
     write("chats.names", "team one\n");
     write("chats.json", r#"{"off":false,"timezone":"UTC","reached":"2026-11-10","last":{"saved":1}}"#);
-    write("google/mail.json", r#"{"config":{"g_account":"a@example.com"},"gmail":{"history":"5"},"waiting":[]}"#);
+    write("google/team.json", r#"{"config":{"g_account":"a@example.com"},"gmail":{"history":"5"},"waiting":[]}"#);
     said(d, &["backup", "brain", "--to", "kept"]);
 
     for (slug, parts) in [("two", 1), ("three", 1), ("four", 2), ("four-p2", 2), ("five", 2), ("five-p2", 2)] {
@@ -988,17 +1043,21 @@ fn files_beside_the_store_go_on_from_the_living_brain() {
     purge("five-p2");
     write("chats.redacted/one.json", r#"{"seen":2}"#);
     write("chats.redacted/two.json", r#"{"seen":1}"#);
-    write("chats.names", "team one\nteam two\nteam three\nteam four\nteam five\nnowhere six\n");
+    write("chats.names", "team one\nteam two\nteam three\nteam four\nteam five\nteam four-p2\n");
     write("chats.json", r#"{"off":true,"source":"talks","timezone":"UTC","reached":"2026-11-20","last":{"saved":9}}"#);
-    write("google/mail.json", r#"{"config":{"g_account":"a@example.com","g_history_days":30},"redact_credentials":true,"gmail":{"history":"9"},"waiting":[1]}"#);
+    write("google/news.json", r#"{"config":{"g_account":"b@example.com"},"gmail":{"history":"7"}}"#);
+    write("google/since.json", "{}");
+    write("google/team.json", r#"{"config":{"g_account":"a@example.com","g_history_days":30},"redact_credentials":true,"gmail":{"history":"9"},"waiting":[1]}"#);
     drop(running);
     said(d, &["restore", "brain", "--from", "kept", "--replace"]);
     assert_eq!(["one", "old", "two"].map(|n| read(&format!("chats.redacted/{n}.json"))), [r#"{"seen":2}"#, r#"{"seen":1}"#, r#"{"seen":1}"#]);
     // The others are in neither the backup nor Git, so they are saved again.
     assert_eq!(read("chats.names"), "team one\nteam three\nteam five\n");
     assert_eq!(json_of("chats.json"), json!({ "off": true, "source": "talks", "timezone": "UTC", "reached": "2026-11-10", "last": { "saved": 1 } }));
-    assert_eq!(json_of("google/mail.json"), json!({ "config": { "g_account": "a@example.com", "g_history_days": 30 }, "redact_credentials": true, "gmail": { "history": "5" }, "waiting": [] }));
-    for name in ["chats.redacted/one.json", "chats.names", "chats.json", "google/mail.json"] {
+    assert_eq!(json_of("google/team.json"), json!({ "config": { "g_account": "a@example.com", "g_history_days": 30 }, "redact_credentials": true, "gmail": { "history": "5" }, "waiting": [] }));
+    // What was linked since reads everything again, and a source that the backup doesn't have stays away.
+    assert_eq!((json_of("google/news.json"), d.join("brain/google/since.json").exists()), (json!({ "config": { "g_account": "b@example.com" } }), false));
+    for name in ["chats.redacted/one.json", "chats.names", "chats.json", "google/team.json", "google/news.json"] {
         assert_eq!(std::fs::metadata(d.join("brain").join(name)).unwrap().permissions().mode() & 0o077, 0, "{name}");
     }
 
@@ -1010,6 +1069,15 @@ fn files_beside_the_store_go_on_from_the_living_brain() {
     let back = said(d, &["restore", "brain", "--from", "kept", "--replace"]);
     assert!(back["not_known_what_was_forgotten_since"].is_string(), "{back}");
     assert_eq!((read("chats.redacted/one.json"), read("chats.json"), read("chats.names")), (r#"{"seen":3}"#.into(), "half a fi".into(), "team one\n".into()));
+
+    // In another place one that can't be opened is perhaps another brain, whose sources have other readers.
+    std::fs::create_dir_all(d.join("other/chats.redacted")).unwrap();
+    for (name, text) in [("records.redb", "torn"), ("not-in-git", "torn"), ("chats.json", r#"{"source":"team"}"#), ("chats.redacted/three.json", "{}")] {
+        std::fs::write(d.join("other").join(name), text).unwrap();
+    }
+    said(d, &["restore", "other", "--from", "kept", "--replace"]);
+    assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(d.join("other/chats.json")).unwrap()).unwrap()["source"], Value::Null);
+    assert!(d.join("other/chats.redacted/three.json").exists());
 }
 
 /// A restore in the place of a brain that lives: everything of the backup is there again, but for what was forgotten since, and nothing is lost.

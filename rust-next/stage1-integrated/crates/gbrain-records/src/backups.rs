@@ -5,7 +5,7 @@
 //! | `<time>.backup` | one backup: what it is of, and the hash and place of each of its pieces. Its last 32 bytes are the SHA-256 of all before them |
 //! | `<time>.pieces` | the pieces that no backup before it had |
 //! | `git/` | the commits of the brain's repositories, for all backups together |
-//! | `damaged-<time>/` | the same as it was when a part of it was found damaged, for the backups up to that one |
+//! | `damaged-<time>_<n>/` | the same as it was when a part of it was found damaged, for the backups up to that one |
 //! | `README.txt` | what this folder is |
 //! | `lock` | held by whoever writes here |
 //!
@@ -163,6 +163,11 @@ impl Kept {
 /// Seconds since 1970 as the name of a file, in the order of time.
 fn name_of(at: u64) -> String {
     crate::date_and_time(at).replace(':', "-")
+}
+/// Whether a backup can have this name.
+pub fn is_name(name: &str) -> bool {
+    let of_an_hour = name_of(0);
+    name.len() == of_an_hour.len() && name.bytes().zip(of_an_hour.bytes()).all(|(a, b)| if b.is_ascii_digit() { a.is_ascii_digit() } else { a == b })
 }
 /// The names of the files here that end so, without the end.
 fn names(dir: &Path, end: &str) -> Result<BTreeSet<String>> {
