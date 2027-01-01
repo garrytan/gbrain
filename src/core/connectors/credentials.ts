@@ -201,7 +201,7 @@ function stoppedWrites(provider: CredentialProviderName, gbrainHome?: string): s
   const folder = connectorsDir(gbrainHome), target = credentialPath(provider, gbrainHome);
   return filesIn(folder).filter(name => /\.tmp\.[0-9a-f-]{36}$/.test(name)).map(name => join(folder, name)).filter(path => {
     try { validateAtomicStagingPath(target, path); return true; } catch { /* silent-read-ok: not named after this path, so its first line tells */ }
-    try { return new RegExp(`^\\{\\s*"provider": "${provider}"`).test(readFileSync(path, 'utf8')); } catch { return false; } // silent-read-ok: it went away meanwhile
+    try { return readFileSync(path, 'utf8').replace(/^\{\s*/, '').startsWith(`"provider": "${provider}"`); } catch { return false; } // silent-read-ok: it went away meanwhile
   });
 }
 function filesIn(folder: string): string[] {
