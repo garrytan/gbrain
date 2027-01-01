@@ -464,6 +464,14 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
     expect([await finds('ferry', 'alice', join(home, 'later')), await finds('barge', 'bob', join(home, 'later'))]).toEqual([[], ['default/many/20', 'default/many/290']]);
     expect(() => new BringOver(engine, PROGRAM, at, [], undefined, () => undefined)).toThrow('has a copy from gbrain engine copy');
 
+    const [own] = await engine.executeRaw<{ id: string }>('SELECT brain_id::text AS id FROM persistence_brain');
+    await engine.executeRaw("UPDATE persistence_brain SET brain_id = gen_random_uuid()");
+    await saved('The gondola leaves at noon.');
+    const other = await run('copy', at);
+    expect([other.code, other.err]).toEqual([1, expect.stringMatching(/is of another brain[^]*new folder/)]);
+    expect(await finds('barge', 'bob', join(home, 'later'))).toEqual(['default/many/20', 'default/many/290']);
+    await engine.executeRaw('UPDATE persistence_brain SET brain_id = $1', [own!.id]);
+
     expect((await gbrain(join(home, 'later'), ['put', 'notes/mine'], 'A rickshaw.\n')).code).toBe(0);
     await saved('The canoe leaves at noon.');
     const used = await run('copy', at);

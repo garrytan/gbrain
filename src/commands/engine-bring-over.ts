@@ -62,6 +62,9 @@ function readKept(dir: string): { kept: Kept; have: Hashes } | null {
   return { kept: JSON.parse(all.toString('utf8', 0, at)) as Kept, have: { ids: new Float64Array(numbers(at, half)), hashes: new BigUint64Array(numbers(half, all.length)) } };
 }
 
+const NEW_FOLDER = 'Run the command again with a new folder. This one was left as it was.';
+const brainOf = (seen: Survey) => [seen.from.brain, seen.from.database];
+
 export class BringOver {
   private kept: Kept | null = null;
   private have: Hashes | null = null;
@@ -73,7 +76,7 @@ export class BringOver {
     const before = readKept(dir);
     if (before) ({ kept: this.kept, have: this.have } = before);
     if (this.kept && Boolean(this.kept.stays) !== stays) {
-      throw opError('config_error', stays ? `A move of this brain to ${dir} was begun before.` : `The folder ${dir} has a copy from gbrain engine copy, and a brain can't move into that.`, stays ? 'Go on with gbrain engine move, or name a new folder. This one was left as it was.' : 'Run the command again with a new folder. This one was left as it was.');
+      throw opError('config_error', stays ? `A move of this brain to ${dir} was begun before.` : `The folder ${dir} has a copy from gbrain engine copy, and a brain can't move into that.`, stays ? 'Go on with gbrain engine move, or name a new folder. This one was left as it was.' : NEW_FOLDER);
     }
   }
 
@@ -111,6 +114,9 @@ export class BringOver {
     return this.engine.transaction(tx => withEngineScope(tx, async () => {
       await atOneMoment(tx);
       const seen = await survey(tx, columnOf, this.leaveOut, this.limitedAsPrivate, this.isTold || Boolean(this.kept));
+      if (this.kept && JSON.stringify(this.kept.brain) !== JSON.stringify(brainOf(seen))) {
+        throw opError('config_error', `The copy in ${this.dir} is of another brain.`, NEW_FOLDER);
+      }
       if (!this.isTold) {
         if (seen.waiting) this.say(`${seen.waiting} proposals or held saves wait for your decision, and the Rust engine has no place for them. They stay in the ${this.stays ? 'Postgres brain.' : 'old brain. Once it has moved, a file has the text of each.'}`);
         this.isTold = true;
@@ -211,13 +217,11 @@ export class BringOver {
 
   private async copy(tx: BrainEngine, seen: Survey, begin: unknown, now: Hashes): Promise<void> {
     await converse(this.bin, 'copy', this.dir, begin, first => {
-      const after = first.whole ? Infinity : Number(first.after ?? 0), brain = [seen.from.brain, seen.from.database];
-      if (this.kept ? JSON.stringify(this.kept.brain) !== JSON.stringify(brain) : after > 0) {
-        throw opError('config_error', this.kept ? `The copy in ${this.dir} is of another brain.` : `There is a copy in ${this.dir} already, and nothing says as of when.`, 'Run the command again with a new folder. This one was left as it was.');
-      }
+      const after = first.whole ? Infinity : Number(first.after ?? 0);
+      if (!this.kept && after > 0) throw opError('config_error', `There is a copy in ${this.dir} already, and nothing says as of when.`, NEW_FOLDER);
       if (after && !first.whole) this.say(`Going on after row ${after}.`);
       this.have = this.have ? joinedAt(this.have, now, after) : now;
-      this.kept ??= { brain, facts_after: seen.factsAfter, began: this.began, whole: false, sending: [], loose: false, found: null, counted: false, sent: null, again: 0, ...(this.stays ? { stays: true } : {}) };
+      this.kept ??= { brain: brainOf(seen), facts_after: seen.factsAfter, began: this.began, whole: false, sending: [], loose: false, found: null, counted: false, sent: null, again: 0, ...(this.stays ? { stays: true } : {}) };
       this.keep();
       return first.whole ? null : readBrain(tx, seen, after, nothingSent());
     }, said => { if (said.saved_to) this.say(`Saved to row ${String(said.saved_to)}.`); });
