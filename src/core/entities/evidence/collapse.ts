@@ -44,8 +44,9 @@ import { importFromFile } from '../../import-file.ts';
 import { OperationError } from '../../ops/contract.ts';
 import { type BrainFile, canonicalOf, commitBrainFiles, decisionId, git } from '../identity-decisions.ts';
 import { personPageTypes, strictNameFold } from '../duplicates.ts';
+import { COLLAPSE_KEY } from '../resolve.ts';
 
-export const COLLAPSE_KEY = 'dedupe_collapse';
+export { COLLAPSE_KEY };
 export type CollapseClass = 'C7';
 
 export interface CollapsePlan {

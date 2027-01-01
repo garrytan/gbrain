@@ -7270,6 +7270,7 @@
           "kinds?: FactKind[] | undefined",
           "limit?: number | undefined",
           "offset?: number | undefined",
+          "profileRows?: \"facet\" | \"own_facet\" | \"preference\" | undefined",
           "sessionId?: string | undefined",
           "unconsolidatedOnly?: boolean | undefined",
           "visibility?: FactVisibility[] | undefined"

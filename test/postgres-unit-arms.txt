@@ -1233,6 +1233,7 @@ test/private-notes-stay-private.serial.test.ts
 test/private-page-facts-stay-out-of-git.test.ts
 test/private-page-second-copy.test.ts
 test/private-source-commits.test.ts
+test/profile-facts-stay-readable.test.ts
 test/projection-rebuild-progress-9192.test.ts
 test/promoted-person-keeps-facts.test.ts
 test/promoted-takes-kept.test.ts
