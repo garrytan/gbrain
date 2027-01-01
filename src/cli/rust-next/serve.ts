@@ -5,17 +5,21 @@
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
+import express from 'express';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfigFileOnly, type GBrainConfig } from '../../core/config.ts';
 import { opError, OperationError } from '../../core/ops/contract.ts';
+import { requestCaller, resolveTrustProxy } from '../../core/request-caller.ts';
 import { startOnePasswordSchedule } from '../../core/creds/onepassword-schedule.ts';
 import { redirectStdoutLoggingToStderr } from '../../core/console-prefix.ts';
 import { parseStdioMemberFlag } from '../../core/stdio-member-flag.ts';
+import { logProtocolCalls } from '../../mcp/request-log.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs } from '../../mcp/stdio-lifecycle.ts';
 import { VERSION } from '../../version.ts';
-import { httpTokens } from './auth.ts';
+import { httpTokens, tokenId } from './auth.ts';
+import { keepRequestLog, mountOwner, type Call } from './request-log.ts';
 import { hold, rustNextConfig, START_MS, stillStarting, type RustNextConfig } from './client.ts';
 import { aboutBackups } from '../../core/rust-next/backup-settings.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
@@ -173,12 +177,14 @@ function current(config: GBrainConfig): GBrainConfig {
   return now ? { ...config, search: now.search, context: now.context } : config;
 }
 
-function server(started: GBrainConfig, caller: Caller, key: Key, { transport, header, pinned, keyed }: { transport: Transport; header?: string; pinned?: string; keyed?: string }): Server {
+function server(started: GBrainConfig, caller: Caller, key: Key, { transport, header, pinned, keyed, log }: { transport: Transport; header?: string; pinned?: string; keyed?: string; log?: (call: Omit<Call, 'key' | 'token'>) => void }): Server {
   const mcp = new Server({ name: 'gbrain', version: VERSION }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
   const who = JSON.stringify([caller, key]);
-  mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...TOOLS, ...commandTools(key)] }));
+  mcp.setRequestHandler(ListToolsRequestSchema, async () => { log?.({ operation: 'tools/list', ms: 0 }); return { tools: [...TOOLS, ...commandTools(key)] }; });
   mcp.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     running++;
+    const began = Date.now();
+    let failed: string | undefined;
     try {
       const isSearch = TOOLS.some(t => t.name === params.name);
       if (!isSearch && !isCommand(params.name)) throw rustNextRefusal(`the tool ${params.name}`);
@@ -217,8 +223,9 @@ function server(started: GBrainConfig, caller: Caller, key: Key, { transport, he
     } catch (e) {
       if (!(e instanceof OperationError)) process.stderr.write(`[gbrain serve] ${params.name} failed: ${(e as Error).message}\n`);
       const error = e instanceof OperationError ? e : opError('internal_error', `${params.name} failed.`, 'Try again. The server log says why it failed.');
+      failed = error.message.slice(0, 1000);
       return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify(error.toJSON()) }] };
-    } finally { running--; }
+    } finally { running--; log?.({ operation: params.name.slice(0, 200), ms: Date.now() - began, error: failed }); }
   });
   return mcp;
 }
@@ -229,22 +236,31 @@ const sha256 = (s: string) => createHash('sha256').update(s).digest();
 const tokens = (config: GBrainConfig | null) => httpTokens(config).map(({ sha256: hash, member, ...key }) => ({ hash: Buffer.from(hash, 'hex'), caller: member === null ? {} : { member }, key: key as Key }));
 
 async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
-  if (tokens(config).length === 0) throw opError('config_error', '`gbrain serve --http` has no key that opens it.', 'Make one for each agent: gbrain auth create <name>.');
-  const http = createServer(async (req, res) => {
+  if (tokens(config).length === 0) throw opError('config_error', '`gbrain serve --http` has no key that opens it.', 'Make one for each agent: gbrain auth create, and a name.');
+  const log = keepRequestLog();
+  const app = express().disable('x-powered-by').set('trust proxy', resolveTrustProxy(process.env.GBRAIN_HTTP_TRUST_PROXY));
+  await mountOwner(app, port, log.reads);
+  app.use(async (req, res) => {
     try {
       // For whoever watches the server. It says nothing about the brain.
       if (req.url === '/health' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ status: 'ok', version: VERSION, engine: 'rust-next' })); return; }
       // Read for every request: a token that was taken out of config.json opens nothing from then on.
-      const known = tokens(loadConfigFileOnly());
+      const file = loadConfigFileOnly(), known = tokens(file);
       const bearer = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
       const hash = bearer ? sha256(bearer) : null;
       const token = hash ? known.find(t => timingSafeEqual(t.hash, hash)) : undefined;
+      const from = requestCaller(req.ip, req.headers['user-agent']);
+      // While config.json can't be read nobody gets in, and no key was taken away.
+      if (!token && hash && file) log.addRefused(tokenId(hash.toString('hex')), from);
       if (!token) { res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' }).end('{"error":"invalid_token"}'); return; }
       if (req.url?.split('?')[0] !== '/mcp') { res.writeHead(404).end(); return; }
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
-      const mcp = server(config, token.caller, token.key, { transport: 'http', header: FOR_OTHERS_HEADERS.find(name => name in req.headers), keyed: token.hash.toString('hex') });
+      const hex = token.hash.toString('hex'), key = token.key.name ?? `no-name-${hex.slice(0, 8)}`;
+      const add = (call: Omit<Call, 'key' | 'token'>) => log.add({ key, token: tokenId(hex), ...call }, from);
+      const mcp = server(config, token.caller, token.key, { log: add, transport: 'http', header: FOR_OTHERS_HEADERS.find(name => name in req.headers), keyed: hex });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on('close', () => { void transport.close(); void mcp.close(); });
+      logProtocolCalls(transport as unknown as Parameters<typeof logProtocolCalls>[0], add);
       await mcp.connect(transport as unknown as Parameters<typeof mcp.connect>[0]);
       await transport.handleRequest(req, res);
     } catch (e) {
@@ -252,6 +268,7 @@ async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
       if (!res.headersSent) res.writeHead(500).end();
     }
   });
+  const http = createServer(app);
   await new Promise<void>((resolve, reject) => { http.once('error', reject); http.listen(port, '127.0.0.1', resolve); });
   process.stderr.write(`[gbrain serve] rust-next engine, http://127.0.0.1:${port}/mcp\n`);
 }
