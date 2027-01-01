@@ -961,6 +961,10 @@ admin sign-in only:
   used the key, newest first, at most 200 (`total_addresses` says how many there are), with
   `first_seen`, `last_seen`, `calls`, `failed_calls` and the last five `client_apps`.
 
+The log knows a key by its name. Keys with the same name, also one you made again under the name of
+a revoked one, share one list; `first_seen` and `last_seen` say which addresses are older. Give
+each key a name of its own.
+
 The Rust engine has no dashboard yet and answers the same two calls, from a log of its own
 ([how](../reference/engines-internals.md#the-rust-next-engine-a-preview)).
 
