@@ -174,6 +174,16 @@ export function rebaseManagedConfig(config: GBrainConfig, originalRoot: string, 
 const UNFINISHED_RECOVERY = 'This archive would not restore (restore_recovery_required): this brain holds a file change that was interrupted and never finished. '
   + 'Run gbrain repair stuck-recovery to see what it waits for (if that lists nothing, gbrain sources writer status does), finish it, then make a new backup.';
 
+/** Puts back what an update of these folders that stopped left cut short or missing (#14140), and says which folders still hold such files: the backup has the text only as it is there. */
+async function stillCutShort(folders: Array<string | null>): Promise<string[]> {
+  const { putBackBeforeEdits } = await import('../git-remote.ts'), said: string[] = [];
+  for (const folder of new Set(folders)) {
+    if (!folder || !existsSync(folder)) continue;
+    try { await putBackBeforeEdits(folder); } catch (error) { said.push(`Incomplete in this backup: ${(error as Error).message}`); }
+  }
+  return said;
+}
+
 /** What a restore would refuse this archive for. A warning only: the archive still holds every page. A schema from before the recovery columns has nothing to finish. */
 async function restoreBlockers(engine: PGLiteEngine): Promise<string[]> {
   const pending = await hasUnfinishedRecovery(engine).catch((error: unknown) => {
@@ -230,6 +240,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
       const rel = row.local_path ? relativeBackupPath(root, row.local_path) : null;
       return { ...row, managed_relative_path: rel && managedPaths.some(p => rel === p || rel.startsWith(p + '/')) ? rel : null };
     });
+    const cutShort = options.skipSources === 'all' ? [] : await stillCutShort([await engine.getConfig('sync.repo_path'), ...sources.filter(source => !options.skipSources?.includes(source.id)).map(source => source.local_path)]);
     const excludedPaths: string[] = [];
     const originals = [...new Set(managedPaths.flatMap(path => walkFiles(root, path, excludedPaths)))].sort();
     const inventoryBefore = originals.map(path => ({ path, ...hashFile(confinedPath(root, path)) }));
@@ -245,7 +256,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
     const storage = state.config.storage as { backend?: string; localPath?: string } | undefined;
     const notCopied = options.skipSources !== 'all' && storage?.backend === 'local' && !storage.localPath ? await bringOverOldFolder() : [];
     const outside = collectOutsideFiles({ root, work, sources, managedPaths, config: state.config, syncRepoPath: await engine.getConfig('sync.repo_path'), used: [{ path: 'database.tar', size: dump.size }, ...inventoryBefore], skip: options.skipSources, onSize: options.onSize });
-    outside.omitted.push(...notCopied.map(file => `Local attachment storage: ${file} (this file of the old folder in /tmp is not in this backup).`));
+    outside.omitted.push(...cutShort, ...notCopied.map(file => `Local attachment storage: ${file} (this file of the old folder in /tmp is not in this backup).`));
     const schemaPacks = collectSchemaPacks(join(root, '.gbrain')), secretStore = await secretStoreLeftOut(engine, join(root, '.gbrain'));
     const savedKeys = savedKeysIn(root); // one read of a file that is only ever replaced whole
     const manifest = await publishWithOutside(outside, work, state.config, async outside => {

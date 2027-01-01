@@ -1,4 +1,12 @@
+---
+important: data-loss
+---
+**Commands that change your notes, and backups, no longer take a note that a stopped update cut short for your own text.**
+
 ### Fixed
+- **After an update that was killed**, `gbrain lint --fix`, `gbrain check-backlinks fix`, `gbrain frontmatter validate --fix`, `gbrain frontmatter generate --fix`, `gbrain sync --working-tree` and `gbrain backup create` put the cut-off notes back first. Before, they changed, imported or saved the cut-off text. `gbrain sources refresh` does the same when your folder also has commits that aren't pushed yet. A backup names a folder whose files can't be put back yet.
+- **A feed that was held because its author's name didn't match** is tried again once the name on your own page matches.
+- **People whose page has their name in two scripts** (Thai beside Latin, a Hawaiian ʻokina): published works are linked to that person's page.
 - **Chats without times whose answer is a timed plan with text under each item.** GBrain read the items of the plan as the speakers and left out what you had written. A chat between You and ChatGPT, or User and Assistant, keeps its messages now. A page that was set aside is read again with `gbrain extract-conversation-facts --slug <page> --force`.
 - **Doctor names an exclusion list that can't be read** as the reason why saved pages wait for their facts, and the atoms backlog no longer counts pages that the list leaves out.
 

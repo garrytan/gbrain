@@ -793,6 +793,8 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
   const strict = context.source.config?.canonical === 'git';
   const mode: SyncSelection['mode'] = !strict && (detached || (opts.workingTree ?? configuredWorking)) ? 'working' : 'committed';
   const selection = passSelection(patterns, opts, context, mode);
+  // #14140: a file that an update of the checkout left cut short or missing isn't the person's edit.
+  if (mode === 'working') await (await import('../git-remote.ts')).putBackUnfinished(context.gitRoot, () => true, opts.signal);
   const configured = !remote && !opts.exclude?.length && !opts.includeHidden?.length && opts.srcSubpath === undefined
     && (opts.strategy === undefined || opts.strategy === ((context.source.config?.strategy as string | undefined) ?? 'markdown'))
     && (strict || detached || opts.workingTree === undefined || opts.workingTree === configuredWorking);

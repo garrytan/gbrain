@@ -465,6 +465,15 @@ async function isAncestor(git: Git, root: string, ancestor: string, descendant: 
   return (await git(['-C', root, 'merge-base', '--is-ancestor', ancestor, descendant])).code === 0;
 }
 
+/** The same once what a stopped update left in the way is put back (#14140). */
+async function overlapOnceCleared(git: Git, root: string, from: string, to: string): ReturnType<typeof dirtyOverlap> {
+  const dirt = await dirtyOverlap(git, root, from, to);
+  if (!dirt.overlap.length || !hasUnfinishedMove(root)) return dirt;
+  const lock = await (await import('../git/commit-push.ts')).acquireCommitLockAsync(root);
+  try { clearUnfinished(root); } finally { await lock.release(); }
+  return dirtyOverlap(git, root, from, to);
+}
+
 /** Uncommitted paths split into those the incoming diff touches and the rest; an ignored file counts only where an added file with other content comes in. */
 async function dirtyOverlap(git: Git, root: string, from: string, to: string): Promise<{ overlap: string[]; preserved: string[]; incoming: number }> {
   const status = await git(['-C', root, 'status', '--porcelain=v1', '-z', '--untracked-files=normal']);
@@ -654,7 +663,7 @@ async function precheck(engine: BrainEngine, git: Git, sourceId: string, fetchTi
     const rewrite = await upstreamRewrite(read, before!, { root, branch, remote, mergeRef: merge || `refs/heads/${branch}` }, targetHead, oldHead);
     if (rewrite) throw await divergedRefusal(git, root, sourceId, upstreamRef, oldHead, targetHead, rewrite.reason, undefined, rewrite.ways ?? null);
     const base = (await read(['merge-base', oldHead, targetHead], 1)).stdout.trim() || oldHead;
-    const incoming = await dirtyOverlap(git, root, base, targetHead);
+    const incoming = await overlapOnceCleared(git, root, base, targetHead);
     if (incoming.overlap.length) throw dirtyRefusal(sourceId, incoming.overlap);
     if (publishDiverged === 'default' && !(await gitDurabilityPolicy(binding, root)).durable) throw await divergedRefusal(git, root, sourceId, upstreamRef, oldHead, targetHead,
       'Git durability is not on for this worktree, so nothing leaves it through Git on its own.',
@@ -666,12 +675,7 @@ async function precheck(engine: BrainEngine, git: Git, sourceId: string, fetchTi
     const plan = await precheck(engine, git, sourceId, fetchTimeoutMs, false, run).catch(async error => { notePublished(error, published); throw error instanceof OperationError && error.code === 'refresh_diverged' && await revParse(git, root, 'HEAD') !== oldHead ? retryInTick(error) : error; });
     return { ...plan, published: { ...published, sha: pushed.sha ?? plan.targetHead } };
   }
-  let dirt = await dirtyOverlap(git, root, oldHead, targetHead);
-  if (dirt.overlap.length && hasUnfinishedMove(root)) {
-    const lock = await (await import('../git/commit-push.ts')).acquireCommitLockAsync(root);
-    try { clearUnfinished(root); } finally { await lock.release(); }
-    dirt = await dirtyOverlap(git, root, oldHead, targetHead);
-  }
+  const dirt = await overlapOnceCleared(git, root, oldHead, targetHead);
   if (dirt.overlap.length) throw dirtyRefusal(sourceId, dirt.overlap);
   return { binding, root, members, upstreamRef, oldHead, targetHead, ...dirt };
 }

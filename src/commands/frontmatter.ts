@@ -462,6 +462,10 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
         }
       }
     }
+    if (flags.fix && flags.yes && !flags.dryRun) {
+      const { putBackBeforeEdits } = await import('../core/git-remote.ts');
+      for (const { resolved } of roots) await putBackBeforeEdits(resolved);
+    }
     const backupRunId = makeFrontmatterBackupRunId();
     scanned = seen.size;
 
@@ -774,6 +778,7 @@ async function runGenerate(args: string[]): Promise<void> {
 
   const rootPath = resolve(targetPath);
   if (doFix) assertNotOwnedRoot(rootPath, 'frontmatter generate --fix refuses');
+  if (doFix && !dryRun) await (await import('../core/git-remote.ts')).putBackBeforeEdits(rootPath);
   const isDir = statSync(rootPath).isDirectory();
   if (!isDir && !isMarkdownFilePath(rootPath)) {
     console.error(`error: frontmatter generation supports only .md and .mdx files: ${targetPath}`);
