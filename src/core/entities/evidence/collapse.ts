@@ -29,6 +29,7 @@ import type { GBrainConfig } from '../../config.ts';
 import type { IdentityMemberRef } from '../../engine-sql/identity-decisions.ts';
 import { isGitWorkTree, sourcePolicyRoot } from '../../access/policy-git.ts';
 import { checkoutRoot } from '../../git/commit-push.ts';
+import { literalPathspecs } from '../../git-env.ts';
 import { isHostAbsolutePath } from '../../path-confine.ts';
 import { readOnlyCheckout } from '../../persistence/mirror-read-only.ts';
 import { getWorktreeBinding } from '../../persistence/ownership.ts';
@@ -256,7 +257,7 @@ async function writeInGit(engine: BrainEngine, root: string, sourceId: string, s
   let blocked: CollapseSkip | undefined;
   const receipt = await commitBrainFiles(root, [], message, async () => {
     if (guard && !(await guard())) return [];
-    if ((await git(root, ['status', '--porcelain', '-z', '--', paths.retired, ...(paths.kept ? [paths.kept] : [])])).length) { blocked = 'uncommitted_changes'; return []; }
+    if ((await git(root, ['status', '--porcelain', '-z', '--', ...literalPathspecs([paths.retired, ...(paths.kept ? [paths.kept] : [])])])).length) { blocked = 'uncommitted_changes'; return []; }
     const read = (p: string) => (existsSync(join(root, p)) ? readFileSync(join(root, p), 'utf8') : null);
     const goneText = read(paths.retired);
     const keptText = paths.kept ? read(paths.kept) : null;

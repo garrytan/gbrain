@@ -2,17 +2,20 @@
  * A file called `a [final].md` is a pattern to Git: it also matches `a f.md`. Every place that asks Git about one page's
  * file, and every command a person is told to run, means that file alone.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { execFileSync } from 'node:child_process';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runFrontmatter } from '../src/commands/frontmatter.ts';
 import { classicFileHoldFix } from '../src/core/classic-file-holds.ts';
+import { renderCommitPushHelper } from '../src/core/commit-push-helper.ts';
 import { gitPathState } from '../src/core/facts/fence-write.ts';
 import { shownPathspecs } from '../src/core/git-env.ts';
 import { inSyncableTree } from '../src/core/persistence/detached-pages.ts';
 import { fileCommitEvidence, fileCommitEvidenceBatch } from '../src/core/repair/file-drift-compare.ts';
-import { skillPathRestore } from '../src/core/repair/ghost-pages.ts';
+import { missingFileRoute } from '../src/core/persistence/reconcile-state.ts';
+import { ghostKeptDetail, skillPathRestore, WORKTREE_ONLY_CODE } from '../src/core/repair/ghost-pages.ts';
 
 const NAMED = 'notes/a [final].md', SIBLING = 'notes/a f.md';
 let root = '';
@@ -55,16 +58,47 @@ describe('a file name in square brackets means that file alone', () => {
 
   test('the commands that restore one file leave the sibling\'s uncommitted edit alone', () => {
     const fix = classicFileHoldFix({ source_id: 'default', path: NAMED, code: 'absent_from_worktree', meta: { reason: 'deleted_locally' } } as never);
+    const between = (text: string, before: string, after: string) => { const at = text.indexOf(before); expect(at).toBeGreaterThan(-1); return text.slice(at, text.indexOf(after, at)); };
+    const inRoot = (command: string) => execFileSync('bash', ['-c', command], { cwd: root });
     const printed = /\((git -C <checkout> restore -- [^)]*\).*?'?)\) and the next sync/.exec(fix.user_message!)![1]!;
     for (const run of [
       () => execFileSync('git', fix.argv!.slice(1).map(arg => arg === '<checkout>' ? root : arg)),
       () => execFileSync('bash', ['-c', printed.replace('<checkout>', root)]),
       () => execFileSync('bash', ['-c', skillPathRestore(root, { path: NAMED } as never)]),
+      () => inRoot(between(ghostKeptDetail(WORKTREE_ONLY_CODE, { path: NAMED, slug: 'notes/a-final' } as never, root), 'git -C ', ' and sync the source')),
+      () => inRoot(between(missingFileRoute('default', 'notes/a-final', NAMED, 'in_head'), 'git checkout HEAD', ') and sync')),
+      () => inRoot(between(missingFileRoute('default', 'notes/a-final', NAMED, 'unknown' as never), 'git checkout HEAD', ') or commit')),
     ]) {
       write(SIBLING, 'sibling, not committed\n'); rmSync(join(root, NAMED));
       run();
       expect([read(NAMED), read(SIBLING)]).toEqual(['named\n', 'sibling, not committed\n']);
     }
+  });
+
+  test('the command that stages a repaired file stages no sibling', async () => {
+    const unquoted = '---\ntitle: a: b\n---\nbody\n';
+    write(NAMED, unquoted); git(['add', '-A']);
+    write(NAMED, '---\ntitle: "a: b"\n---\nbody\n'); write(SIBLING, 'sibling, not staged\n');
+    const said: string[] = [], exit = process.exitCode;
+    const log = spyOn(console, 'log').mockImplementation((...args: unknown[]) => { said.push(args.join(' ')); });
+    try { await runFrontmatter(['validate', '--staged'], { cwd: root }); } finally { log.mockRestore(); process.exitCode = exit ?? 0; }
+    const command = /(git add .+)$/m.exec(said.join('\n'))![1]!;
+    execFileSync('bash', ['-c', command], { cwd: root });
+    expect(git(['diff', '--name-only', '-z']).split('\0').filter(Boolean)).toEqual([SIBLING]);
+    expect(git(['diff', '--cached', '--name-only', '-z']).split('\0').filter(Boolean)).toEqual([NAMED]);
+  });
+
+  test('the commit helper a brain carries commits the named file and says so', () => {
+    const origin = mkdtempSync(join(tmpdir(), 'gbrain-bracket-origin-')), helper = join(origin, 'helper.sh');
+    try {
+      execFileSync('git', ['init', '-q', '--bare', join(origin, 'o.git')]);
+      git(['remote', 'add', 'origin', join(origin, 'o.git')]); git(['push', '-q', 'origin', 'HEAD']);
+      writeFileSync(helper, renderCommitPushHelper());
+      write(NAMED, 'named, newer\n'); write(SIBLING, 'sibling, not committed\n');
+      const run = spawnSync('bash', [helper, 'the named file', NAMED], { cwd: root, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: origin, GIT_AUTHOR_NAME: 'Example', GIT_AUTHOR_EMAIL: 'example@example.invalid', GIT_COMMITTER_NAME: 'Example', GIT_COMMITTER_EMAIL: 'example@example.invalid' } });
+      expect([run.status, run.stderr.includes('commit_paths_skipped')]).toEqual([4, false]);
+      expect(git(['show', '--name-only', '--format=', '-z', 'HEAD']).split('\0').filter(Boolean)).toEqual([NAMED]);
+    } finally { rmSync(origin, { recursive: true, force: true }); }
   });
 
   test('an ordinary name is shown as it is', () => {

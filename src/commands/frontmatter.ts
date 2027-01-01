@@ -48,7 +48,7 @@ import {
   type AuditFix,
 } from '../core/brain-writer.ts';
 import { collectGitVisibleFiles } from '../core/git-visible-files.ts';
-import { GIT_PATHSPEC_ENV_VARS, literalPathspecs } from '../core/git-env.ts';
+import { GIT_PATHSPEC_ENV_VARS, literalPathspecs, shownPathspecs } from '../core/git-env.ts';
 import { isMarkdownFilePath, pruneDir, slugifyPath } from '../core/sync.ts';
 import { isPathContained, relativeEscapesRoot } from '../core/path-confine.ts';
 import { assertNotOwnedRoot } from '../core/owned-folder/paths.ts';
@@ -104,6 +104,9 @@ async function connectEngineForAudit(): Promise<BrainEngine> {
   await engine.connect(engineConfig);
   return engine;
 }
+
+/** File names as a shell and Git both read them: that file alone. */
+const shownFiles = (paths: string[]): string => shownPathspecs(paths).map(shellQuote).join(' ');
 
 function printHelp() {
   console.log(`gbrain frontmatter — frontmatter validation, audit, auto-repair, and generation
@@ -416,7 +419,7 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
     for (const file of staged.files) {
       scanned++;
       if (file.content === null) {
-        results.push({ path: file.rel, errors: [], failed: true, note: `No staged version of ${file.rel}. Stage it first: git add ${file.rel}` });
+        results.push({ path: file.rel, errors: [], failed: true, note: `No staged version of ${file.rel}. Stage it first: git add ${shownFiles([file.rel])}` });
         continue;
       }
       const check = checkContent(file.content, file.rel, flags.importable);
@@ -601,8 +604,8 @@ function printValidateReport(results: FileValidation[], ctx: {
     }
     if (flags.staged && r.failed && !r.note) {
       say(r.working_copy_ok
-        ? `  the staged version of ${r.path} is broken; the working copy passes. Review it and git add ${r.path}`
-        : `  the staged version of ${r.path} is broken; fix the file (gbrain frontmatter validate ${r.path} --fix), then git add ${r.path}`);
+        ? `  the staged version of ${r.path} is broken; the working copy passes. Review it and git add ${shownFiles([r.path])}`
+        : `  the staged version of ${r.path} is broken; fix the file (gbrain frontmatter validate ${shellQuote(r.path)} --fix), then git add ${shownFiles([r.path])}`);
     }
   }
   if (flags.fix && !flags.dryRun && !flags.yes && ctx.filesFixed > 0) {
@@ -612,7 +615,7 @@ function printValidateReport(results: FileValidation[], ctx: {
     say(`\nWrote centralized backups for ${ctx.filesFixed} file(s) under ~/.gbrain/backups/frontmatter/.`);
   }
   if (ctx.fixedInGit.length > 0) {
-    say(`Review the changes, then restage them: git add -- ${ctx.fixedInGit.map(p => shellQuote(p)).join(' ')}`);
+    say(`Review the changes, then restage them: git add -- ${shownFiles(ctx.fixedInGit)}`);
   }
 }
 

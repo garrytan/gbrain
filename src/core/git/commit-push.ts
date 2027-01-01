@@ -29,7 +29,7 @@ import { tmpdir } from 'node:os';
 import { DEFAULT_SCAN_TIMEOUT_MS, rangeSecretRefusal, scanRange } from './range-secret-scan.ts';
 import { loadWorkspaceAllowlist } from '../secret-scan-allowlist.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { literalPathspecs } from '../git-env.ts';
+import { literalPathspecs, shownPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
 import { blockedFiles, blockedReason, behindTarget, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
 import { absGitPath, indexEntries, restoreIndex, restoreRemoved, sleeper, withIndexRetry } from './index-restore.ts';
@@ -411,7 +411,7 @@ function skippedPathsError(root: string, skipped: SkippedPath[], result: CommitP
   if (removals.length && removals.length === skipped.length) {
     const quoted = removals.map(p => shellQuote([p])).join(' ');
     return opError('commit_paths_skipped', 'git did not commit ' + skipped.length + ' named path(s) in ' + root + ': ' + list + '. They are staged for removal from Git (git rm --cached) while the files stay on disk, and commit-push does not commit that removal. ' + rest,
-      'To stop tracking them and keep the files, run gbrain git commit-push --untrack -m <msg> -- ' + quoted + '; to keep them tracked, git -C ' + shellQuote([root]) + ' restore --staged -- ' + quoted + '.',
+      'To stop tracking them and keep the files, run gbrain git commit-push --untrack -m <msg> -- ' + quoted + '; to keep them tracked, git -C ' + shellQuote([root]) + ' restore --staged -- ' + shellQuote(shownPathspecs(removals)) + '.',
       { docs: 'docs/guides/shared-checkout-git.md#untrack', detail,
         why: 'Something took these files out of the index while leaving them on disk; committing would either publish that removal or quietly add back what someone removed, and only the user knows which was meant.',
         fix: { ask_user: true, consent: [], actor: 'user', requires_exclusive: false,
@@ -447,7 +447,7 @@ function skippedPathsError(root: string, skipped: SkippedPath[], result: CommitP
       fix: flagged.length
         ? { ...chain(clears)!, ask_user: true,
           user_message: `Git is set to ignore edits to ${flagged.slice(0, 10).map(s => s.path).join(', ')} (${flagNote}), so they were not committed. Clear those flags and commit the edits?`,
-          verify: { argv: ['git', '-C', root, 'ls-files', '-v', '--', ...flagged.map(s => s.path)] } }
+          verify: { argv: ['git', '-C', root, 'ls-files', '-v', '--', ...shownPathspecs(flagged.map(s => s.path))] } }
         : { consent: [], actor: 'user', requires_exclusive: false,
           why: 'Git cannot commit a file that belongs to another repository, so only moving it or committing it there settles it.',
           user_message: `Git did not commit ${skipped.slice(0, 10).map(s => s.path).join(', ')} in ${root} (a file inside a nested Git repository is the usual cause). Where should they be committed?` } });

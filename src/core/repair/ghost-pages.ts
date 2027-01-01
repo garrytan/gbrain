@@ -40,7 +40,7 @@
  * `gbrain restore <slug> --force` undoes one page.
  */
 import { shellQuote } from '../agent-output.ts';
-import { shownPathspecs } from '../git-env.ts';
+import { quotedPathspec, shownPathspecs } from '../git-env.ts';
 import { existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -398,7 +398,7 @@ export function ghostKeptDetail(code: GhostKeptCode, ghost: GhostPage, root?: st
   if (code === NEVER_COMMITTED_CODE) return `file ${ghost.path} is gone and no commit ever held it, so page ${ghost.slug} holds the only copy of its content; not soft-deleted. `
     + `Write the file from the page with ${recreateFile(ghost)}, then commit it and sync the source, or keep the page as it is`;
   if (code === WORKTREE_ONLY_CODE) return `file ${ghost.path} is deleted in the working tree only: HEAD still holds it; not soft-deleted. `
-    + `Restore it with git -C '${root ?? '<source root>'}' checkout HEAD -- '${ghost.path}' and sync the source; if the removal is intended, commit the deletion, sync, then preview again`;
+    + `Restore it with git -C '${root ?? '<source root>'}' checkout HEAD -- ${quotedPathspec(ghost.path)} and sync the source; if the removal is intended, commit the deletion, sync, then preview again`;
   return `Git could not say which commit deleted ${ghost.path} (the source is not a Git checkout, its history is shallow, or the history read failed), so page ${ghost.slug} may hold the only copy of its content; not soft-deleted. `
     + `Write the file from the page with ${recreateFile(ghost)}; in a shallow clone, fetch the full history (git fetch --unshallow) and preview again; `
     + `in a folder that is not a Git checkout, delete the page by hand (gbrain delete ${ghost.slug}) if its removal is intended`;

@@ -36,7 +36,7 @@ import { join } from 'node:path';
 import { writePageFile } from '../replace-file.ts';
 import type { BrainEngine } from '../engine.ts';
 import { execFileSync } from '../spawn.ts';
-import { gitChildEnv } from '../git-env.ts';
+import { gitChildEnv, literalPathspecs } from '../git-env.ts';
 import { gbrainPath } from '../config.ts';
 import { createFrontmatterBackup, makeFrontmatterBackupRunId } from '../brain-writer.ts';
 import { factValues, parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../facts-fence.ts';
@@ -185,7 +185,7 @@ async function restoreFile(engine: BrainEngine, file: ClonedFile, runId: string)
   const changed = await identityChange(engine, file);
   if (changed) return { applied: false, outcome: 'preview_changed', reason: changed, detail: { path: file.path } };
   if (!await urlCloneReadOnly(engine, file.source_id)) return { applied: false, outcome: 'refused', reason: 'not_url_clone', detail: { path: file.path } };
-  if (git(file.root, ['diff', '--cached', '--name-only', '--relative', '-z', 'HEAD', '--', file.path])) {
+  if (git(file.root, ['diff', '--cached', '--name-only', '--relative', '-z', 'HEAD', '--', ...literalPathspecs([file.path])])) {
     return { applied: false, outcome: 'preview_changed', reason: `${file.path} has a staged change since the preview, which gbrain never makes`, detail: { path: file.path } };
   }
   const abs = join(file.root, file.path);

@@ -69,7 +69,7 @@ _branch="$(git symbolic-ref --quiet --short HEAD)" || { echo "detached HEAD: che
 _unindexed() {
   local p
   for p in "$@"; do
-    if [ -e "$p" ] && [ ! -d "$p" ] && ! git ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then printf '%s\\n' "$p"; fi
+    if [ -e "$p" ] && [ ! -d "$p" ] && ! git ls-files --error-unmatch -- ":(literal)$p" >/dev/null 2>&1; then printf '%s\\n' "$p"; fi
   done
   return 0
 }
@@ -83,10 +83,10 @@ _unstaged() {
         else case "$e" in [sS]*) continue ;; esac; disk=""; fi
         [ "$disk" = "$(git rev-parse -q --verify "HEAD:./$p" || true)" ] || printf '%s\\n' "$p" ;;
     esac
-  done < <(git ls-files -v -z -- "$@")
+  done < <(git ls-files -v -z -- "\${@/#/:(literal)}")
   while IFS= read -r -d '' e; do
     case "$e" in ?\\ *) ;; *) printf '%s\\n' "\${e#???}" ;; esac
-  done < <(git status --porcelain -z --untracked-files=all --no-renames -- "$@")
+  done < <(git status --porcelain -z --untracked-files=all --no-renames -- "\${@/#/:(literal)}")
   _unindexed "$@"
   for p in "$@"; do
     [ -d "$p" ] || continue
