@@ -7,6 +7,8 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { OWNER_FALLBACK_NOTE } from '../src/core/facts/conversation-owner-guard.ts';
+import { inheritRelinkedEntities } from '../src/core/facts/conversation-relink-carry.ts';
 import type { ExtractedFact } from '../src/core/facts/extract.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { operationsByName } from '../src/core/operations.ts';
@@ -87,6 +89,14 @@ for (const backend of testBackends()) describe(backend, () => {
     await engine.setConfig('facts.default_visibility', 'world');
     await read(1, [fact("User's sister lives in Porto now.", "User's sister")]);
     expect((await live(1)).map(f => f.entity_slug === DANA)).toEqual([false]);
+  });
+
+  test("the owner's own fact that mentions the person stays with the owner; a claim the promote moved follows it", async () => {
+    await start();
+    await move();
+    const owner = 'people/alice-example', own = (text: string) => ({ fact: text, entity_slug: owner, context: `from the chat; ${OWNER_FALLBACK_NOTE}`, attributed_to: 'user' as const, visibility: 'private' });
+    const rows = await inheritRelinkedEntities(engine, SRC, page(0), [own("User has a shellfish allergy that User's sister does not have."), own(CHATS[0]!)], { activeScope: { kind: 'all' } });
+    expect(rows.map(r => r.entity_slug)).toEqual([owner, DANA]);
   });
 
   test('a promote of some facts only moves no others, until the name is promoted onto the page again', async () => {

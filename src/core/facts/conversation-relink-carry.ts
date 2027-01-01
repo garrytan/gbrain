@@ -157,6 +157,8 @@ export async function inheritRelinkedEntities<T extends { fact: string; entity_s
     const named = !!row.entity_slug && !row.entity_slug.includes('/');
     if (same && !named) return same;
     if (!entityLinkable(row.attributed_to)) return undefined;
+    // It is on the owner's page already, and what the owner says about themselves may mention the person too.
+    if (!same && row.context?.includes(OWNER_FALLBACK_NOTE)) return undefined;
     const names = candidatesOfFact(sourceId, { fact: row.fact, entity_slug: named ? row.entity_slug : null });
     const people = same ? (names.includes(promotedFrom(same.context) ?? '') ? [same] : []) : names.flatMap(id => promoted.get(id) ?? []);
     return people.length === 1 && !(people[0]!.hidden && row.visibility === 'world') ? people[0] : undefined;
