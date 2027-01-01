@@ -1,3 +1,5 @@
+import { replaceFile } from './replace-file.ts';
+import { sha256 } from './persistence/digest.ts';
 import { bodyWriteChunkVersion } from './search/safe-chunks.ts';
 import { assertInlineBody } from './page-body/page-shape.ts';
 /**
@@ -46,7 +48,7 @@ import { assertInlineBody } from './page-body/page-shape.ts';
  * eventual-consistency contract as the facts fence lane.
  */
 
-import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, unlinkSync, readdirSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import type { BrainEngine } from './engine.ts';
 import { sanitizeForJsonb } from './batch-rows.ts';
@@ -389,7 +391,7 @@ export async function writeTimelineEntryThrough(
         try {
           assertSourceFilesystemActive();
           writeFileSync(tmpPath, afterText, 'utf8');
-          renameSync(tmpPath, filePath);
+          replaceFile(filePath, tmpPath, sha256(beforeText));
         } catch (writeErr) {
           try {
             if (existsSync(tmpPath)) unlinkSync(tmpPath);

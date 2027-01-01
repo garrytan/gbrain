@@ -10,7 +10,10 @@
  * that fails restores every file it touched.
  */
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
+import { sha256 } from '../persistence/digest.ts';
+import { atOnce, holdFiles, replaceFile, writePageFile } from '../replace-file.ts';
+import { hashFile } from '../persistence/large-file.ts';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { acquireCommitLock, assertNoOperationInProgress, commitPaths } from '../git/commit-push.ts';
 import { ledgerLocation, readLedger } from '../git/commit-ledger.ts';
@@ -161,11 +164,19 @@ function readme(input: OwnedBatchInput): string {
   ].join('\n');
 }
 
-/** Restores each touched path to HEAD (or removes it when HEAD has none) after a failed or partial commit. */
-function restore(root: string, paths: string[]): void {
-  for (const p of paths) {
-    if (headBlob(root, p)) git(root, ['checkout', 'HEAD', '--', p]);
-    else { git(root, ['rm', '-q', '--cached', '--ignore-unmatch', '--', p]); rmSync(join(root, p), { force: true }); }
+/** Restores each touched path to HEAD (or removes it when HEAD has none) after a failed or partial commit. `touched` has the hash of what this batch wrote there. */
+function restore(root: string, touched: ReadonlyMap<string, string | null>): void {
+  const done = atOnce(holdFiles([...touched.keys()].map(p => join(root, p)), path => touched.get(relative(root, path).split(sep).join('/')) ?? null));
+  try {
+    for (const p of touched.keys()) {
+      if (headBlob(root, p)) git(root, ['checkout', 'HEAD', '--', p]);
+      else { git(root, ['rm', '-q', '--cached', '--ignore-unmatch', '--', p]); rmSync(join(root, p), { force: true }); }
+    }
+  } finally {
+    atOnce(done(path => {
+      const written = git(root, ['cat-file', '--filters', `HEAD:${relative(root, path).split(sep).join('/')}`]);
+      return written.code === 0 ? sha256(written.stdout) : null;
+    }));
   }
 }
 
@@ -176,7 +187,7 @@ export function commitOwnedBatch(input: OwnedBatchInput, state: OwnedFolderState
   if (!input.writes.size && !input.removes.length) return result;
   assertNoOperationInProgress(root);
   const lock = acquireCommitLock(root, input.lockWaitMs ?? 30_000);
-  const touched: string[] = [];
+  const touched = new Map<string, string | null>();
   let at = `${rel}/`;
   try {
     if (symlinkOnPath(root, rel)) throw ownedConflict(`${rel}/`, 'is reached through a symlink', sourceId);
@@ -193,9 +204,10 @@ export function commitOwnedBatch(input: OwnedBatchInput, state: OwnedFolderState
     } else {
       if (holdsFiles(folder)) throw ownedConflict(`${rel}/`, 'holds files and no OWNER.json', sourceId);
       mkdirSync(folder, { recursive: true, mode: 0o700 });
-      atomicWriteFileSync(ownerPath, `${JSON.stringify(owner, null, 2)}\n`, { mode: 0o600 });
-      atomicWriteFileSync(join(folder, README_FILE), readme(input), { mode: 0o600 });
-      touched.push(`${rel}/${OWNER_FILE}`, `${rel}/${README_FILE}`);
+      for (const [path, text] of [[ownerPath, `${JSON.stringify(owner, null, 2)}\n`], [join(folder, README_FILE), readme(input)]] as const) {
+        atomicWriteFileSync(path, text, { mode: 0o600 });
+        touched.set(`${rel}/${relative(folder, path)}`, sha256(text));
+      }
       result.firstWrite = true;
     }
     const recorded = state?.files ?? {};
@@ -225,7 +237,7 @@ export function commitOwnedBatch(input: OwnedBatchInput, state: OwnedFolderState
         const path = `${rel}/${p}`;
         if (!symlinkOnPath(root, path) && blobOf(root, path) === blob && indexBlob(root, path) === blob && headBlob(root, path) === blob) { result.written[p] = blob; continue; }
       }
-      const why = ours(p);
+      const seen = hashFile(join(folder, p)), why = ours(p);
       if (why) { result.held[p] = { code: 'owned_folder_conflict', detail: `${rel}/${p} ${why}` }; continue; }
       const findings = refuse ? scanText(content) : [];
       if (findings.length) {
@@ -234,31 +246,31 @@ export function commitOwnedBatch(input: OwnedBatchInput, state: OwnedFolderState
       }
       const path = join(folder, p);
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      atomicWriteFileSync(path, content, { mode: 0o600 });
-      touched.push(`${rel}/${p}`);
+      writePageFile(path, content, seen, { mode: 0o600 });
+      touched.set(`${rel}/${p}`, sha256(content));
     }
     for (const p of input.removes) {
       at = `${rel}/${p}`;
       // A removal committed by a run that stopped before its record was saved: gone from the worktree, the index and HEAD.
       if (recorded[p] && !existsSync(join(folder, p)) && !indexBlob(root, at) && !headBlob(root, at)) { result.removed.push(p); continue; }
-      const why = ours(p);
+      const seen = hashFile(join(folder, p)), why = ours(p);
       if (why) { result.held[p] = { code: 'owned_folder_conflict', detail: `${rel}/${p} ${why}` }; continue; }
       if (!recorded[p]) continue;
-      rmSync(join(folder, p), { force: true });
-      touched.push(`${rel}/${p}`);
+      replaceFile(join(folder, p), null, seen);
+      touched.set(`${rel}/${p}`, null);
     }
-    if (!touched.length) return result;
+    if (!touched.size) return result;
     let commit: ReturnType<typeof commitPaths>;
     try {
-      commit = commitPaths(root, touched, input.message, { roots: [''], lockPath: lock.lockPath, markHeld: false, owned: true });
+      commit = commitPaths(root, [...touched.keys()], input.message, { roots: [''], lockPath: lock.lockPath, markHeld: false, owned: true });
     } catch (error) {
       restore(root, touched);
       throw error;
     }
     const skipped = new Set(commit.skipped.map(s => s.path));
-    if (skipped.size) restore(root, [...skipped]);
+    if (skipped.size) restore(root, new Map([...touched].filter(([path]) => skipped.has(path))));
     result.sha = commit.sha;
-    for (const path of touched) {
+    for (const path of touched.keys()) {
       const p = relative(rel, path).split('\\').join('/');
       if (skipped.has(path)) { result.held[p] = { code: 'owned_folder_conflict', detail: `git left ${path} out of the commit` }; continue; }
       if (input.removes.includes(p)) result.removed.push(p);

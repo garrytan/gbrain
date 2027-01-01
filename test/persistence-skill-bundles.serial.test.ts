@@ -27,6 +27,7 @@ import { SHARED_SKILLS_PERSISTENCE_SCHEMA_STATEMENTS } from '../src/core/shared-
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { makeGitFixture } from './helpers/git-fixture.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { TYPED_LATE, typedDuring } from './helpers/typed-late.ts';
 
 const backends = testBackends();
 const home = mkdtempSync(join(tmpdir(), 'gbrain-skill-persistence-'));
@@ -129,6 +130,17 @@ describe('typed skill bundle persistence', () => {
       const replay = await admitWrite(f.engine, p.admission);
       expect(replay.id).toBe(row.id); expect(replay.outcome).toEqual(done.outcome); expect(replay.compacted).toBe(true);
       await expect(admitWrite(f.engine, { ...p.admission, callerIntent: { changed: true } })).rejects.toMatchObject({ code: 'idempotency_conflict' });
+    }
+  });
+
+  test('what somebody types into a file of the skill while the save replaces or removes it stays', async () => {
+    for (const f of fixtures) {
+      const p = await prepare(f, 'typed');
+      const row = await claim(f, p.admission);
+      expect(await typedDuring(p.files[0].path, async () => {
+        expect(await typedDuring(p.files[2].path, async () => expect((await publishMutation(f.engine, row, p.prepared, hostId)).state).toBe('committed'), () => expect(existsSync(p.files[2].path)).toBe(false))).toBe(`obsolete${TYPED_LATE}`);
+      })).toBe(`new instructions${TYPED_LATE}`);
+      expect(statSync(p.files[0].path).mode & 0o777).toBe(0o640);
     }
   });
 

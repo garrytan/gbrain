@@ -11,8 +11,10 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 
+import { replaceFile } from '../replace-file.ts';
+import { sha256 } from '../persistence/digest.ts';
 import type { BrainEngine } from '../engine.ts';
 import { withPageLock } from '../page-lock.ts';
 import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesystemLock } from '../minions/source-filesystem.ts';
@@ -413,7 +415,7 @@ export async function forgetFactInFence(
             }) : await readStoredBody(tx, row.source_id, slug, true)) return false;
           if (!existsSync(filePath) || readFileSync(filePath, 'utf-8') !== body) throw new WithdrawalFileChanged();
           assertSourceFilesystemActive();
-          renameSync(tmpPath, filePath);
+          replaceFile(filePath, tmpPath, sha256(body));
           return true;
         }).catch(err => {
           if (err instanceof WithdrawalFileChanged) return false;
@@ -425,7 +427,7 @@ export async function forgetFactInFence(
         }
         return { ok: true, path: 'fence', reason, ...(mirrorWarning ? { warning: mirrorWarning } : {}) };
       }
-      renameSync(tmpPath, filePath);
+      replaceFile(filePath, tmpPath, sha256(body));
 
       // #4696: mirror the rewritten file into the DB body, or the reconcile
       // (which reads pages.compiled_truth) resurrects the claim before the
