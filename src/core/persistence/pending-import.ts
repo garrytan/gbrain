@@ -12,8 +12,8 @@
  * The refusal stays `source_changed` / `file_database_drift` (every reader of
  * drift keeps working) and carries reason `pending_import`, which the
  * coordinator records as the receipt's `error_detail.origin`. A refused
- * `remember` gets one replay attempt from the first managed sync that
- * imports the file (`replayImportedRemembers`, repair/failed-writes.ts); any other write
+ * `remember` gets one replay attempt from the first managed sync or refresh
+ * that imports the file (`replayImportedRemembers`, repair/failed-writes.ts); any other write
  * is resubmitted by its caller after that sync.
  */
 import { spawn } from '../spawn.ts';

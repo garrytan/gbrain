@@ -113,23 +113,57 @@ function refusal(name: CatalogueName, cause: string, fix: string, refreshId?: st
 /** #8617: refusals a tick retries once from a fresh precheck: HEAD moved, or work reached the worktree after the drain check. */
 const RETRY_IN_TICK = Symbol('retry_in_tick');
 const retryInTick = (error: OperationError) => Object.assign(error, { [RETRY_IN_TICK]: true });
+type SavedSince = Pick<WorktreeRefreshRow, 'old_head' | 'target_head' | 'created_at'>;
+/** The save commits one check looks at, newest first, and how far before the refresh's start they may be dated (two hosts' clocks). */
+const SAVE_COMMITS_MAX = 5_000, SAVE_COMMITS_SLACK_MS = 60 * 60_000;
+/**
+ * GBRA-2454: the newest commits gbrain made for saves on top of the refresh's target. Saves run beside the import, so a checkout moved off
+ * them lacks files the database has, as it would for a member that synced past the start. One git cannot place counts.
+ */
+async function savesOnTarget(git: Git, root: string, row: SavedSince): Promise<string[]> {
+  const location = ledgerLocation(root);
+  if (!location) return [];
+  const since = new Date(row.created_at).getTime() - SAVE_COMMITS_SLACK_MS, rebuilt = new Set<string>(), saves = new Set<string>();
+  for (const record of readLedger(location.common)) {
+    if (record.e !== 'commit' || !['effect', 'door', 'redact_rebuild'].includes(record.writer) || Date.parse(record.t) < since) continue;
+    saves.add(record.sha);
+    if (record.writer === 'redact_rebuild') for (const sha of record.supersedes ?? []) rebuilt.add(sha);
+  }
+  if (!saves.size) return [];
+  // A commit is recorded before its branch moves, so one that lost that race is in the record but was never HEAD.
+  const reflog = await git(['-C', root, 'reflog', 'show', '--format=%H', 'HEAD']);
+  const heads = reflog.code === 0 && reflog.stdout.trim() ? new Set(reflog.stdout.split('\n')) : null;
+  const shas = [...saves].filter(sha => !rebuilt.has(sha) && (!heads || heads.has(sha))).slice(-SAVE_COMMITS_MAX);
+  if (!shas.length) return [];
+  const listed = await git(['-C', root, 'rev-list', '--ignore-missing', '--parents', ...shas, '--not', row.target_head, row.old_head]);
+  if (listed.code !== 0) return shas.slice(-1);
+  const lines = listed.stdout.split('\n').filter(Boolean).map(line => line.split(' '));
+  const parents = new Set(lines.flatMap(([, ...rest]) => rest));
+  const tips: string[] = [];
+  for (const [sha] of lines) if (!parents.has(sha!) && await ancestry(git, root, row.target_head, sha!) !== false) tips.push(sha!);
+  return tips;
+}
 /**
  * GST-1457: members whose database is past the refresh's start commit: a last_commit that is set (null means never synced) and neither
  * old_head nor an ancestor of it, or (GST-1465) a managed-sync import or delete admitted after the refresh began, which a sliced pass leaves
  * behind with last_commit still at old_head. With HEAD back at old_head, lifting the fence would leave those pages ahead of git or let the
- * member's next sync soft-delete what it added, so --abandon refuses them. A commit git cannot place (GST-1472: any answer but exit 0 or 1
+ * member's next sync soft-delete what it added, so --abandon refuses them. GBRA-2454: so does a page saved on top of the target (savesOnTarget). A commit git cannot place (GST-1472: any answer but exit 0 or 1
  * of merge-base --is-ancestor) counts as past.
  */
-async function membersPastStart(engine: BrainEngine, row: Pick<WorktreeRefreshRow, 'source_ids' | 'old_head' | 'barrier_sequence'>, root: string): Promise<string[]> {
-  const members = await engine.executeRaw<{ id: string; last_commit: string | null; imported: boolean }>(`SELECT s.id,s.last_commit,
+async function membersPastStart(engine: BrainEngine, row: SavedSince & Pick<WorktreeRefreshRow, 'source_ids' | 'barrier_sequence'>, root: string): Promise<string[]> {
+  const members = await engine.executeRaw<{ id: string; last_commit: string | null; imported: boolean; saved: boolean }>(`SELECT s.id,s.last_commit,
     EXISTS (SELECT 1 FROM persistence_requests r WHERE r.source_id=s.id AND $2::bigint IS NOT NULL AND r.sequence > $2::bigint
-      AND r.intent->>'kind' IN ('managed_sync_import','managed_sync_delete') AND r.state NOT IN ('failed','conflict','cancelled')) AS imported
+      AND r.intent->>'kind' IN ('managed_sync_import','managed_sync_delete') AND r.state NOT IN ('failed','conflict','cancelled')) AS imported,
+    EXISTS (SELECT 1 FROM persistence_requests r WHERE r.source_id=s.id AND $2::bigint IS NOT NULL AND r.sequence > $2::bigint
+      AND COALESCE(r.intent->>'kind','') NOT LIKE 'managed_sync_%' AND r.state='committed') AS saved
     FROM sources s WHERE s.id = ANY($1::text[]) ORDER BY s.id`, [row.source_ids, row.barrier_sequence == null ? null : String(row.barrier_sequence)]);
   const moved = members.filter(member => member.imported || (member.last_commit !== null && member.last_commit !== row.old_head));
   return withGit(async git => {
     const past: string[] = [];
     for (const member of moved) if (member.imported || await ancestry(git, root, member.last_commit!, row.old_head) !== true) past.push(member.id);
-    return past;
+    if (!(await savesOnTarget(git, root, row)).length) return past;
+    const saved = members.filter(member => member.saved || past.includes(member.id)).map(member => member.id);
+    return saved.length ? saved : members.map(member => member.id);
   }).catch(() => moved.map(member => member.id));
 }
 /**
@@ -140,12 +174,12 @@ async function membersPastStart(engine: BrainEngine, row: Pick<WorktreeRefreshRo
  * old_head's line before the refresh (rewritten history) is the state an uninterrupted refresh completes on, so it names nothing.
  */
 type WayOut = { kind: 'forward'; head: string } | { kind: 'diverged'; tips: string[] } | { kind: 'unplaced'; members: Array<{ source_id: string; commit: string }> };
-async function keepPagesWayOut(engine: BrainEngine, row: Pick<WorktreeRefreshRow, 'source_ids' | 'old_head' | 'target_head'>, root: string): Promise<WayOut> {
+async function keepPagesWayOut(engine: BrainEngine, row: SavedSince & Pick<WorktreeRefreshRow, 'source_ids'>, root: string): Promise<WayOut> {
   const members = (await engine.executeRaw<{ id: string; last_commit: string | null }>('SELECT id,last_commit FROM sources WHERE id = ANY($1::text[]) ORDER BY id', [row.source_ids]))
     .filter((member): member is { id: string; last_commit: string } => !!member.last_commit);
   const unplaced = (commits: string[]): WayOut => ({ kind: 'unplaced', members: members.filter(member => commits.includes(member.last_commit)).map(member => ({ source_id: member.id, commit: member.last_commit })) });
   return withGit(async git => {
-    const line = [row.target_head], lost: string[] = [];
+    const line = [row.target_head, ...await savesOnTarget(git, root, row)], lost: string[] = [];
     for (const { last_commit: commit } of members) {
       if (line.includes(commit)) continue;
       const contained = await ancestry(git, root, commit, row.target_head);
@@ -176,9 +210,10 @@ async function ancestry(git: Git, root: string, ancestor: string, descendant: st
  * GST-1457: a member that synced on this refresh's line (its last_commit descends from old_head) to a commit HEAD does not contain (ahead
  * of HEAD or on a sibling line), or whose commit git cannot place; finishing the refresh there would let that member's next sync diff its
  * commit to HEAD and soft-delete what HEAD lacks. A member already off old_head's line before the refresh (rewritten history) is the state
- * an uninterrupted refresh completes on, so it does not hold the row.
+ * an uninterrupted refresh completes on, so it does not hold the row. GBRA-2454: a page saved on top of the target and not in HEAD holds it too.
  */
-async function memberOutsideHead(engine: BrainEngine, git: Git, root: string, row: Pick<WorktreeRefreshRow, 'source_ids' | 'old_head'>, head: string): Promise<boolean> {
+async function memberOutsideHead(engine: BrainEngine, git: Git, root: string, row: SavedSince & Pick<WorktreeRefreshRow, 'source_ids'>, head: string): Promise<boolean> {
+  for (const save of await savesOnTarget(git, root, row)) if (await ancestry(git, root, save, head) !== true) return true;
   for (const member of await engine.executeRaw<{ last_commit: string | null }>('SELECT last_commit FROM sources WHERE id = ANY($1::text[])', [row.source_ids])) {
     if (!member.last_commit || member.last_commit === head || await ancestry(git, root, member.last_commit, head) === true) continue;
     if (await ancestry(git, root, row.old_head, member.last_commit) !== false) return true;
@@ -866,11 +901,13 @@ export async function refreshWorktree(engine: BrainEngine, sourceId: string, opt
     const owed = opts.dryRun || NO_OWED_SYNC_AFTER.has(failure.code) ? NO_OWED_SYNC
       : await syncAfterUnfinishedRefresh(engine, sourceId, opts, new Set(), run).catch(owedSyncFailed(sourceId));
     if (owed.synced.length) failure.message += ` ${owedSyncNote(owed)}`;
+    await replayRefusedFacts(engine, owed.synced);
     throw failure;
   }
   if (opts.dryRun) return result;
   const done = new Set([...result.synced, ...(result.sync_blocked ?? [])].map(member => member.source_id));
   const owed = await syncAfterUnfinishedRefresh(engine, sourceId, opts, done, run).catch(owedSyncFailed(sourceId));
+  await replayRefusedFacts(engine, [...result.synced, ...owed.synced]);
   if (!owed.synced.length) return result;
   const blocked = [...(result.sync_blocked ?? []), ...owed.blocked];
   const next = [result.next, ...owed.resume].filter(Boolean).join(' ; ');
@@ -916,6 +953,12 @@ async function syncAfterUnfinishedRefresh(engine: BrainEngine, sourceId: string,
     if (commit !== head) owed.resume.push(resume);
   }
   return owed;
+}
+/** GBRA-2454: a `remember` saved beside the import of a change to its page is refused and kept (`pending_import`); the run that imported the page saves it, as `gbrain sync` does, once the refresh has let go of its locks. */
+async function replayRefusedFacts(engine: BrainEngine, synced: RefreshMemberSync[]): Promise<void> {
+  if (!synced.length) return;
+  const { replayRemembersAfterImport } = await import('../repair/failed-writes.ts');
+  for (const member of synced) await replayRemembersAfterImport(engine, member.source_id, '[refresh]');
 }
 type OwedSync = { synced: RefreshMemberSync[]; blocked: RefreshSyncBlocked[]; resume: string[] };
 const NO_OWED_SYNC: OwedSync = { synced: [], blocked: [], resume: [] };
@@ -1552,7 +1595,7 @@ export async function refreshLiveness(worktreeId: string, holderHostId: string |
 }
 
 /** #7679: the holder of an active refresh, whether it is orphaned, and the step that moves it on (`fix` names `--resume` whenever no process will). */
-export async function refreshHolderReport(engine: BrainEngine, row: Pick<WorktreeRefreshRow, 'id' | 'worktree_id' | 'state' | 'source_ids' | 'outcome' | 'old_head' | 'target_head'> & { owner_host_id: string | null }):
+export async function refreshHolderReport(engine: BrainEngine, row: Pick<WorktreeRefreshRow, 'id' | 'created_at' | 'worktree_id' | 'state' | 'source_ids' | 'outcome' | 'old_head' | 'target_head'> & { owner_host_id: string | null }):
   Promise<{ holder: RefreshHolder | null; liveness: RefreshLiveness; orphaned: boolean | null; auto_recovery: 'next_refresh' | 'none' | 'unknown'; fix: Action | null }> {
   const holder = holderOf(row);
   const holderHost = holder?.host_id ?? row.owner_host_id;

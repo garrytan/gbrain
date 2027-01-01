@@ -46,6 +46,7 @@ import { OperationError } from '../ops/contract.ts';
 import { isTimelineSection } from '../persistence/timeline-omission.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import type { BrainEngine } from '../engine.ts';
+import { serr } from '../console-prefix.ts';
 import { digest } from '../persistence/digest.ts';
 import { isTerminal, principalKey, type WriteAuthority, type WriteRequest } from '../persistence/model.ts';
 import { authorizeStoredRequest } from '../persistence/authority.ts';
@@ -683,4 +684,25 @@ export async function replayImportedRemembers(ctx: OperationContext, sourceId: s
     else report.skipped++;
   }
   return report;
+}
+
+/**
+ * #6693: after a managed sync or a checkout refresh (any outcome: a partial run can still import the file), replay the caller
+ * remembers refused while their page's file awaited import or was held, whose page this run brought back in line with its
+ * file. Best effort: a failure is one stderr line and never fails the run. Returns null when nothing was examined.
+ */
+export async function replayRemembersAfterImport(engine: BrainEngine, sourceId: string, label: '[sync]' | '[refresh]'): Promise<ImportReplayReport | null> {
+  try {
+    const { tryLoadConfig } = await import('../../cli/safe-config.ts');
+    const logger = { info: () => {}, warn: (m: string) => serr(m), error: (m: string) => serr(m) };
+    const report = await replayImportedRemembers({ engine, config: tryLoadConfig() ?? { engine: engine.kind }, logger, remote: false, dryRun: false, sourceId } as OperationContext, sourceId);
+    if (!report.examined) return null;
+    serr(`${label} replayed ${report.replayed} of ${report.examined} remember(s) refused while their page's file awaited import`
+      + `${report.waiting ? `; ${report.waiting} still waiting` : ''}${report.skipped ? `; ${report.skipped} not replayable (gbrain repair failed-writes --source ${sourceId} lists them)` : ''}`
+      + `${report.remaining ? `; ${report.remaining} left for the next sync` : ''}.`);
+    return report;
+  } catch (error) {
+    serr(`${label} could not replay remembers refused while their page's file awaited import: ${error instanceof Error ? error.message : String(error)} (gbrain repair failed-writes --source ${sourceId} replays them).`);
+    return null;
+  }
 }

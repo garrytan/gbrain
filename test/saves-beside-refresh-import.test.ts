@@ -5,7 +5,7 @@
  * be verified holds saves again. On PGLite and Postgres, from a remote caller.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { _setRefreshFenceWaitForTests } from '../src/core/persistence/admission-retry.ts';
@@ -157,9 +157,61 @@ test('an interrupted refresh lets saves through and finishes; one whose checkout
   await expect(refreshWorktree(f.engine, f.alpha, { resume: true })).rejects.toMatchObject({ code: 'refresh_recovery_required' });
   const held = await save(f, { slug: 'notes/recovery', content: page('Recovery', 'Waits for a verified checkout.') });
   expect(held).toMatchObject({ isError: false, body: { status: 'pending' } });
-  expect(held.body.message).toContain('until someone finishes the interrupted refresh');
+  expect(held.body.message).toContain('says whether that needs someone');
   expect((await requestRow(f, held.body.request_id)).state).toBe('deferred');
   git(f.root, 'reset', '-q', '--hard', old);
   expect((await refreshWorktree(f.engine, f.alpha, { abandon: true })).status).toBe('abandoned');
   expect((await settle(f, await requestRow(f, held.body.request_id))).state).toBe('committed');
+}), 180_000);
+
+for (const barrier of ['1', '0'] as const) {
+  test(`a fact saved while the refresh imports a change to its page is on the page when the refresh ends (refresh_barrier ${barrier})`, () => each(barrier, async f => {
+    const person = (line: string) => `---\ntitle: Alice Example\ntype: person\n---\nAlice is a person.${line}\n`;
+    f.push('alpha/people/alice-example.md', person(''));
+    await refreshing(f, {});
+    f.push('alpha/people/alice-example.md', person(' Upstream wrote this line.'));
+    let answer!: Awaited<ReturnType<typeof save>>;
+    const result = await refreshing(f, { syncing: async () => {
+      answer = await save(f, { fact: 'alice-example prefers the early train', entity: 'people/alice-example', provenance: 'test' }, 'remember');
+    } });
+    expect(result.status).toBe('completed');
+    if (barrier === '0') expect(answer).toMatchObject({ isError: true, body: { detail: 'pending_import' } });
+    else expect((await settle(f, await requestRow(f, answer.body.request_id))).state).toBe('committed');
+    expect(text(f, 'people/alice-example.md')).toContain('alice-example prefers the early train');
+    expect(text(f, 'people/alice-example.md')).toContain('Upstream wrote this line.');
+  }), 180_000);
+}
+
+test('a page saved beside the import is never left without its file: recovery names the commit that holds it', () => each('1', async f => {
+  const durability = (value: string | null) => f.engine.executeRaw('UPDATE persistence_host_bindings SET git_durability=$2 WHERE local_path=$1', [f.root, value]);
+  const hook = join(f.remote, 'hooks', 'pre-receive');
+  await durability('enabled');
+  try {
+    const old = f.head(), target = f.push('alpha/two.md', page('Upstream', 'Interrupted before its import.'));
+    await expect(refreshWorktree(f.engine, f.alpha, { hooks: { boundary: point => { if (point === 'syncing') throw new Error('interrupted'); } } })).rejects.toThrow('interrupted');
+    writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const saved = await save(f, { slug: 'notes/kept', content: page('Kept', 'Saved beside the import.'), wait_ms: 20_000 });
+    expect(saved).toMatchObject({ isError: false });
+    let holding = '';
+    for (let i = 0; i < 100 && !holding; i++) {
+      holding = git(f.root, 'log', '--format=%H', '-1', '--', 'alpha/notes/kept.md').trim();
+      if (!holding) await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    expect(holding).not.toBe('');
+    await disposePersistenceConsumer(f.engine);
+    for (const reset of [old, target]) {
+      git(f.root, 'reset', '-q', '--hard', old);
+      if (reset === target) git(f.root, 'merge', '-q', '--ff-only', target);
+      for (const step of [{ resume: true }, { abandon: true }] as const) {
+        const refused = await refreshWorktree(f.engine, f.alpha, step).then(() => null, error => error as { code: string; suggestion: string });
+        expect(refused?.code).toBe('refresh_recovery_required');
+        expect(refused?.suggestion).toContain(`merge --ff-only --no-overwrite-ignore ${holding}`);
+      }
+    }
+    git(f.root, 'merge', '-q', '--ff-only', holding);
+    rmSync(hook);
+    expect((await refreshWorktree(f.engine, f.alpha, { resume: true })).status).toBe('completed');
+    expect(text(f, 'notes/kept.md')).toContain('Saved beside the import.');
+    expect(text(f, 'two.md')).toContain('Interrupted before its import.');
+  } finally { rmSync(hook, { force: true }); await durability(null); }
 }), 180_000);
