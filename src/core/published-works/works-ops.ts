@@ -65,6 +65,7 @@ import {
   readDurableSuppressions,
   reconcileWorkLinks,
   savePublishedWorksState,
+  sharedWorkLinks,
   stageOrPublishWorkItem,
   writeDurableSuppressions,
 } from './sync.ts';
@@ -497,10 +498,13 @@ export async function worksRefresh(
       const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
       const rec = findWorkRecord(state.works, slugOrKey);
       if (!rec) throw opError('not_found', `Work "${slugOrKey}" was not found in source "${sourceId}".`, `Run gbrain works list --source ${sourceId} to see indexed works.`);
-      if (opts.replaceEdited && cfg.feeds.some((feed) => rec.memberships.includes(feed.feed_id) && feed.display_url === rec.display_url)) {
-        rec.replace_edited = true;
-        await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, assertLease });
-        return { source_id: sourceId, status: 'replaced_on_next_sync' as const, slug: rec.slug, work_key: rec.work_key };
+      // No address of its own, or one that other works have too (#13604): the page behind it is not this work.
+      if (rec.work_key.startsWith('feed:') || rec.shares_link || sharedWorkLinks(state).has(rec.display_url) || cfg.feeds.some((feed) => feed.display_url === rec.display_url)) {
+        if (opts.replaceEdited) {
+          rec.replace_edited = true;
+          await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, assertLease });
+        }
+        return { source_id: sourceId, status: opts.replaceEdited ? 'replaced_on_next_sync' as const : 'updated_on_next_sync' as const, slug: rec.slug, work_key: rec.work_key };
       }
       const apiKey = resolveYouTubeApiKey(cfg.tokenEnv, deps.env);
       const budget = createRunBudget(deps);
@@ -635,6 +639,7 @@ export async function worksConfirmRole(
           source_channel: candidate.source_channel ?? null,
           feed_id: candidate.feed_id,
           public_verified: true,
+          has_explicit_url: !candidate.work_key.startsWith('feed:'),
         };
         const outcome = await stageOrPublishWorkItem({
           ctx,

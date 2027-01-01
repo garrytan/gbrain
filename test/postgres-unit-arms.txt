@@ -97,6 +97,7 @@ test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
 test/carbon-en-us-sql-collation.test.ts
+test/chat-list-times-13604.test.ts
 test/checkout-rebind-gst4330.test.ts
 test/chronicle-backfill-max-usd.test.ts
 test/chronicle-pre-upgrade-renames.test.ts
@@ -540,6 +541,7 @@ test/entity-dedupe-person-confirm.test.ts
 test/entity-duplicates-finder.test.ts
 test/entity-markdown-file-names-13278.test.ts
 test/eval-log-tables-parity.test.ts
+test/exclude-patterns-every-step-13603.test.ts
 test/export-restore-only-in-place.test.ts
 test/export-skipped-names-11919.test.ts
 test/extract-all-stamp-intersection.serial.test.ts
@@ -612,6 +614,7 @@ test/fenced-embed-reuse-6961.test.ts
 test/file-bytes-stay-11623.test.ts
 test/file-drift-ghost-retire-and-delete-holds-11057.test.ts
 test/file-drift-normalisation-gst2568.test.ts
+test/file-drift-segmented-preview.test.ts
 test/file-drift-soft-delete-hold-release-gbra133.test.ts
 test/file-upload-follows-rename.test.ts
 test/file-upload-guard-gaps-13149.test.ts
@@ -1248,6 +1251,7 @@ test/publish-redact-unpushed-gst2988.test.ts
 test/published-works-gates.test.ts
 test/published-works-keep-text-13360.test.ts
 test/published-works-late-captions-13360.test.ts
+test/published-works-shared-links-13604.test.ts
 test/published-works-speakers-and-text-13206.test.ts
 test/purge-age-coordinated.test.ts
 test/purge-closed-source-cli.test.ts
@@ -1651,6 +1655,7 @@ test/think-remote-model.test.ts
 test/think-save-managed.test.ts
 test/think-take-private-input.test.ts
 test/timeline-chunk-reuse.test.ts
+test/timeline-cut-by-file.test.ts
 test/timeline-date-parity.test.ts
 test/timeline-long-text-before-dash-13877.test.ts
 test/timeline-omission-other-headings.test.ts

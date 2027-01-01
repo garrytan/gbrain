@@ -185,7 +185,9 @@ Every imported session (connectors, `gbrain transcripts ingest` of a Hermes
 synthesize phase reads those pages from the database, in the cycle's source
 (`gbrain dream --source <id>`), beside any `dream.synthesize.session_corpus_dir`
 files. `--date` / `--from` / `--to` filter on the page's `date` frontmatter;
-`dream.synthesize.min_chars` and `exclude_patterns` apply as for corpus files;
+`dream.synthesize.min_chars` and `exclude_patterns` apply as for corpus files
+(`exclude_patterns` also keeps a matching page from automatic facts, atoms and
+the life chronicle);
 a page is judged and synthesized again only after its text changes.
 
 | Setting | Effect |

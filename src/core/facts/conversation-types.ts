@@ -39,6 +39,34 @@ export const ALLOWED_TYPES = Object.freeze([
 
 export type AllowedType = (typeof ALLOWED_TYPES)[number];
 
+export const CONVERSATION_FACTS_TYPES_KEY = 'cycle.conversation_facts_backfill.types';
+
+/** The names in `cycle.conversation_facts_backfill.types`: a JSON array, a JSON string, or names with commas between them (#13603). */
+function typeNames(raw: string): string[] {
+  let text = raw.trim();
+  if (/^[["]/.test(text)) {
+    try {
+      const value: unknown = JSON.parse(text);
+      if (Array.isArray(value)) return value.map(name => typeof name === 'string' ? name.trim() : JSON.stringify(name)).filter(Boolean);
+      if (typeof value === 'string') text = value;
+    } catch { /* silent-read-ok: not JSON, so the text itself is the name, and no type has such a name */ }
+  }
+  return text.split(',').map(name => name.trim()).filter(Boolean);
+}
+
+/** The page types the conversation facts steps may read: all when the setting is empty, otherwise only the listed ones it knows. */
+export function configuredConversationTypes(raw: string | null | undefined): AllowedType[] {
+  const names = typeNames(raw ?? '');
+  return names.length === 0 ? [...ALLOWED_TYPES] : ALLOWED_TYPES.filter(type => names.includes(type));
+}
+
+/** Why `gbrain config set` refuses this list of page types, or null. */
+export function conversationTypesRefusal(raw: string): string | null {
+  const unknown = typeNames(raw).find(name => !(ALLOWED_TYPES as readonly string[]).includes(name));
+  return unknown === undefined ? null
+    : `${CONVERSATION_FACTS_TYPES_KEY} takes only ${ALLOWED_TYPES.join(', ')} (got "${unknown.slice(0, 80)}"). Nothing was written. Write for example: gbrain config set ${CONVERSATION_FACTS_TYPES_KEY} meeting,slack`;
+}
+
 /**
  * Granular collector page-types that alias into each canonical conversation
  * bucket. The v2 type-consolidation pack retypes these to the canonical names

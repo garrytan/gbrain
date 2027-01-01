@@ -37,6 +37,7 @@
  * commit 13 wires it.
  */
 
+import { EXCLUDE_PATTERNS_UNREADABLE } from '../cycle/exclude-patterns.ts';
 import { observationDateFrom, resolveObservationDate, type ObservationDate } from '../ai/date-grounding.ts';
 import { factEventTime } from './event-time.ts';
 import type { BrainEngine, FactAttribution, FactInsertStatus, NewFact } from '../engine.ts';
@@ -396,6 +397,13 @@ async function surfaceExtractionFailure(
   );
 }
 
+/** #13603: why a page write stays away from the facts model; a segmented page is read whole, not only its lead. */
+async function exclusionOfPageWrite(ctx: FactsBackstopCtx, parsedPage: ParsedPageInput): Promise<string | null> {
+  const { textExclusionReason, pageExclusionReason } = await import('../cycle/exclude-patterns.ts');
+  const stored = parsedPage.segmentedPageId === undefined ? null : await ctx.engine.getPage(parsedPage.slug, { sourceId: ctx.sourceId });
+  return stored ? pageExclusionReason(ctx.engine, stored) : textExclusionReason(ctx.engine, parsedPage.compiled_truth);
+}
+
 /**
  * Run the facts pipeline for one page write. See module docstring for
  * the full lifecycle and mode semantics.
@@ -422,6 +430,15 @@ export async function runFactsBackstop(
   const eligible = isFactsBackstopEligible(parsedPage.slug, parsedPage);
   if (!eligible.ok) {
     const skipped = `eligibility_failed:${eligible.reason}` as const;
+    return mode === 'queue'
+      ? { mode: 'queue', enqueued: false, queueDepth: 0, skipped }
+      : { mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped };
+  }
+  const excluded = await exclusionOfPageWrite(ctx, parsedPage);
+  // A list nobody can read: the page waits in a durable job until it is repaired (facts-absorb defers it).
+  const waits = mode === 'queue' && excluded === EXCLUDE_PATTERNS_UNREADABLE;
+  if (excluded !== null && !waits) {
+    const skipped = `eligibility_failed:${excluded}` as const;
     return mode === 'queue'
       ? { mode: 'queue', enqueued: false, queueDepth: 0, skipped }
       : { mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped };
@@ -480,7 +497,7 @@ export async function runFactsBackstop(
     const { isShortLivedCliProcess } = await import('./cli-process-mode.ts');
     const shortLived = isShortLivedCliProcess();
     const { factsJobWillRun, signalFactsJobQueued } = await import('./drain-signal.ts');
-    if (shortLived || (ctx.durable && factsJobWillRun(ctx.engine))) {
+    if (shortLived || waits || (ctx.durable && factsJobWillRun(ctx.engine))) {
       try {
         const { MinionQueue } = await import('../minions/queue.ts');
         const { createHash } = await import('node:crypto');
@@ -571,6 +588,7 @@ export async function runFactsBackstop(
         );
       }
     }
+    if (waits) return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: `eligibility_failed:${EXCLUDE_PATTERNS_UNREADABLE}` };
     const { resolveDefaultVisibility } = await import('./visibility.ts');
     const { isSegmentedPage } = await import('../page-body/page-shape.ts');
     const {
@@ -623,8 +641,8 @@ export async function runFactsBackstop(
     // The extraction outlives the sync that queued it, so it must not inherit that sync's checkout lock.
     const enqueued = outsideSourceFilesystem(() => queue.enqueue(async (signal) => {
       try {
-        // It can wait behind other work: the switch, and who may read the page, are read again when it starts.
-        if (!await isFactsExtractionEnabled(ctx.engine)) return;
+        // It can wait behind other work: the switch, the exclusion list, and who may read the page, are read again when it starts.
+        if (!await isFactsExtractionEnabled(ctx.engine) || await exclusionOfPageWrite(ctx, parsedPage) !== null) return;
         await runInProcessQueuedExtractionWithCoverage(ctx.engine, {
           unmanaged: pendingRes.unmanaged,
           slug: parsedPage.slug,

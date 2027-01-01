@@ -97,6 +97,7 @@ Transcripts stored before gbrain kept the names are not changed by an ordinary s
 
 - **Solo feeds (`--ownership solo`):** Feed-level author metadata is checked against your `--owner-slug` page's title and aliases. Mismatches hold the feed (`feed_author_mismatch`) instead of miscrediting third-party content as `first_party`.
 - **Shared multi-host channels (`--ownership shared`):** Passing or guest mentions in titles/descriptions never auto-stamp `first_party` or `hosted_by`. First-party attribution requires an owner-curated playlist, unambiguous structured role metadata (`<podcast:person role="host">`), or explicit confirmation via `gbrain works confirm-role <slug> --source my-works --role host`. Unstructured `--match-host` matches queue in `gbrain works status --candidates`.
+- **Items that share a link:** When a feed gives several items one link (the show's home page in every episode, or one page with an anchor per entry), each item is told apart by its own id and gets its own page. Such a page has no address of its own, so `gbrain works refresh` leaves it to the feed's next sync.
 - **Pre-existing manual pages:** Matching URLs in another source default to `--on-existing skip` (surfaced as adoption candidates in `gbrain works status`). Use `--on-existing alias` or `gbrain works adopt <source>:<slug>` to link without overwriting manual notes.
 
 ## Privacy, Secret Isolation & Retraction
