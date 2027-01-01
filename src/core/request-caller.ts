@@ -12,6 +12,8 @@ import { isIP } from 'node:net';
 export type ClientAddressKind = 'public' | 'tailscale' | 'private' | 'this_computer';
 export interface RequestCaller { address: string | null; kind: ClientAddressKind | null; app: string | null }
 
+/** The columns of `mcp_request_log` it is kept in, since v369. */
+export const CALLER_COLUMNS = ['client_address', 'client_address_kind', 'client_app'] as const;
 const MAX_APP_CHARS = 200;
 const current = new AsyncLocalStorage<RequestCaller>();
 

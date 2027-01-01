@@ -27,7 +27,8 @@
  */
 import type { BrainEngine } from './engine.ts';
 import { AUDIT_LOG_OPERATIONS } from './mcp-usage.ts';
-import { isUndefinedColumnError } from './utils.ts';
+import { CALLER_COLUMNS } from './request-caller.ts';
+import { isMissingSchemaObject } from './utils.ts';
 
 export const MCP_LOG_RETENTION_KEY = 'cycle.purge.mcp_request_log_retention_days';
 export const MCP_LOG_LAST_PRUNE_KEY = 'cycle.purge.mcp_request_log_last_prune';
@@ -139,7 +140,9 @@ export async function pruneMcpRequestLog(engine: BrainEngine, days: number, opts
     const batchNewest = n > 0 && row?.newest ? iso(row.newest) : null;
     if (batchNewest !== null && (newest === null || batchNewest > newest)) newest = batchNewest;
     if (n < batchSize) {
-      await engine.executeRaw(CLEAR_AUDIT_CALLERS_SQL, [cutoffIso, audit]).catch((error: unknown) => { if (!isUndefinedColumnError(error, 'client_a')) throw error; });
+      try { await engine.executeRaw(CLEAR_AUDIT_CALLERS_SQL, [cutoffIso, audit]); } catch (error) { // capability-refusal-ok: rethrown, like all but a database from before v369
+        if (!isMissingSchemaObject(error, 'column', CALLER_COLUMNS)) throw error;
+      }
       return { deleted, capped: false, skipped: null, pruned_through: newest };
     }
     if (opts.budgetMs !== undefined && Date.now() - started >= opts.budgetMs) break;
