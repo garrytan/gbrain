@@ -1598,8 +1598,9 @@ a model has no pricing, or the gateway is unavailable.
 
 Multi-source: when --source-id is omitted, the command iterates ALL
 sources from gbrain sources list. Per-source budget cap defaults to
---max-cost-usd; the brain-wide cap when running via the autopilot cycle
-phase is cycle.conversation_facts_backfill.max_total_cost_usd.
+--max-cost-usd (with --background it covers all sources together); the
+brain-wide cap when running via the autopilot cycle phase is
+cycle.conversation_facts_backfill.max_total_cost_usd.
 Default USD caps are not enforced for unpriced chat models (a warning is emitted).
 Explicit caps remain fail-closed; register a missing price with gbrain pricing set <model> --input <usd-per-1M> --output <usd-per-1M>.
 

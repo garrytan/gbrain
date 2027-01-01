@@ -89,7 +89,8 @@ export async function runSkillOptCommand(engine: BrainEngine | null, args: strin
 
   let parsed: ParsedFlags;
   try {
-    parsed = parseFlags(args);
+    const oneRun = !['--bootstrap-from-skill', '--bootstrap-from-routing', '--all', '--target-models', '--resume'].some(flag => args.includes(flag));
+    parsed = parseFlags(oneRun ? args.filter(a => a !== '--background' && a !== '--follow') : args);
   } catch (err) {
     process.stderr.write(`gbrain skillopt: ${err instanceof Error ? err.message : String(err)}\n\n`);
     process.stderr.write(SKILLOPT_HELP_TEXT);
@@ -275,6 +276,7 @@ export async function runSkillOptCommand(engine: BrainEngine | null, args: strin
     } else {
       try {
         const { MinionQueue } = await import('../core/minions/queue.ts');
+        const { backgroundRequestKey } = await import('../core/cli-options.ts');
         const queue = new MinionQueue(engine);
         const jobData = buildSkillOptJobData({
           skillsDir,
@@ -303,7 +305,7 @@ export async function runSkillOptCommand(engine: BrainEngine | null, args: strin
         });
         const job = await queue.add('skillopt', jobData, {
           queue: 'default',
-          idempotency_key: `cli:skillopt:${parsed.skillName}`,
+          idempotency_key: await backgroundRequestKey(engine, `cli:skillopt:${parsed.skillName}`, jobData),
           max_attempts: 1,
         }, { allowProtectedSubmit: true });
         process.stdout.write(`job_id=${job.id}\n`);
