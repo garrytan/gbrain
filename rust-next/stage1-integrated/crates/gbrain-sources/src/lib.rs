@@ -1099,10 +1099,9 @@ impl Inner {
             let there = || at.map(|at| s.repo.read_all(at, std::slice::from_ref(&p.path))).transpose();
             Ok(waits || kept.contains(&p.path) || folders.has(&p.path) && there()?.is_none_or(|all| all[0].is_none()))
         };
-        let words = r.facts_withdrawn_by(w)?;
         let in_git = |path: &String| -> Result<bool> {
             let there = self.claims_in_git(s, &it.source, at, std::slice::from_ref(path))?;
-            Ok(words.iter().any(|(_, f)| there.contains(&f.text)))
+            Ok(there.iter().any(|c| w.is_of(c)))
         };
         let is_here = |p: &Page| it.save.files.iter().any(|f| f.path == p.path) && !kept.contains(&p.path);
         let about = r
@@ -1114,7 +1113,7 @@ impl Inner {
         }
         let is_open = w.visibility != "private";
         let (mut is_known, mut is_only_here) = (false, false);
-        for (_, f) in &words {
+        for (_, f) in r.facts_withdrawn_by(w)? {
             let Some(page) = r.get::<Page>(f.page, 0)? else {
                 continue;
             };
@@ -1128,8 +1127,14 @@ impl Inner {
                         .claims_in_git(s, &it.source, at, &[page.path])?
                         .contains(&f.text);
         }
-        // With a page that stays here, Git has to have the words. It hasn't if a page gets another name there.
-        Ok(secret || !(is_known || is_open && !is_only_here && kept.is_empty()))
+        // The store doesn't know a fact any more that was forgotten before this. With a page that stays here, Git has to have the words, or get them with
+        // this save. It doesn't if a page gets another name there.
+        let mut is_told = kept.is_empty();
+        for f in it.save.files.iter().filter(|f| !f.path.starts_with(FOLDER)) {
+            let says = || (f.bytes.as_ref()).is_some_and(|b| self.claims(&it.source, &f.path, &b.0).iter().any(|c| w.is_of(c)));
+            is_told = is_told || !kept.contains(&f.path) && says() || in_git(&f.path)?;
+        }
+        Ok(secret || !(is_known || is_open && !is_only_here && is_told))
     }
     /// Everything that Git's versions of these files claim.
     fn claims_in_git(

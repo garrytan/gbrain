@@ -1595,25 +1595,31 @@ fn facts_now(b: &Test, who: &Who) -> Vec<(String, String)> {
 /// Git has `raw/call` with a fact from before its folder was named in `gbrain.yml`, and another brain on this repository reads it there.
 #[test]
 fn another_brain_hears_that_a_fact_is_forgotten_that_git_has_from_before_its_folder_was_kept_out() {
-    for is_named_meanwhile in [false, true] {
-        let mut b = Test::new(&format!("older-in-git-forgotten-{is_named_meanwhile}"));
+    // When the folder is named: before the facts are forgotten, also if it wasn't for a while, or only then.
+    for when in ["before", "again", "after"] {
+        let mut b = Test::new(&format!("older-in-git-forgotten-{when}"));
         let bob = member("bob", "team");
-        let name = |b: &Test| std::fs::write(b.repo("team").join("gbrain.yml"), "storage:\n  db_only:\n    - raw/\n").unwrap();
+        let name = |b: &Test| std::fs::write(b.repo("team").join("gbrain.yml"), "storage:\n  db_only:\n    - raw/\n    - memory/\n").unwrap();
         b.ok(&bob, "put_page", new_page("raw/call", "text\n", "r0"));
-        let say = |b: &Test, fact: &str| {
-            let about = json!({ "fact": fact, "entity": "raw/call", "provenance": "chat", "share": true, "request_id": fact });
+        let say = |b: &Test, fact: &str, on: &str| {
+            let about = json!({ "fact": fact, "entity": on, "provenance": "chat", "share": true, "request_id": fact });
             b.ok(&bob, "remember", about)["id"].clone()
         };
-        let (tea, _) = (say(&b, "Likes tea"), say(&b, "Plays chess"));
+        let (tea, _) = (say(&b, "Likes tea", "raw/call"), say(&b, "Plays chess", "raw/call"));
         b.commit("team");
         let there = b.in_git("team", "raw/call").unwrap();
-        name(&b);
-        let hidden = say(&b, "Hidden words");
-        b.commit("team");
-        if is_named_meanwhile {
+        if when != "after" {
+            name(&b);
+        }
+        let hidden = say(&b, "Hidden words", "raw/call");
+        let of_nobody = say(&b, "Hidden words of nobody", "");
+        if when != "after" {
+            b.commit("team");
+        }
+        if when == "again" {
             std::fs::write(b.repo("team").join("gbrain.yml"), "storage:\n  db_only: []\n").unwrap();
         }
-        for (id, r) in [(&tea, "f1"), (&hidden, "f2")] {
+        for (id, r) in [(&tea, "f1"), (&hidden, "f2"), (&of_nobody, "f3")] {
             b.ok(&bob, "forget", json!({ "fact_id": id, "request_id": r }));
         }
         name(&b);
@@ -1623,9 +1629,9 @@ fn another_brain_hears_that_a_fact_is_forgotten_that_git_has_from_before_its_fol
             }
             b.commit("team");
             let files = b.git("team", &["ls-tree", "-r", "--name-only", "main"]);
-            assert_eq!(files.matches(".gbrain/withdrawals/").count(), 1, "{files}");
+            assert_eq!(files.matches(".gbrain/withdrawals/").count(), 1, "{when}: {files}");
             assert_eq!(b.in_git("team", "raw/call").unwrap(), there);
-            assert!(!b.git("team", &["log", "-p", "--all"]).contains("Hidden words"));
+            assert!(!b.git("team", &["log", "-p", "--all"]).contains("Hidden words"), "{when}");
             let text = b.text("team", "raw/call").unwrap();
             assert!(text.contains("~~Likes tea~~") && text.contains("~~Hidden words~~"), "{text}");
         }
