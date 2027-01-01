@@ -366,9 +366,9 @@ for (const backend of testBackends()) {
         expect(writerFailObs.observed).toBe(true);
         expect(writerFailObs.degraded).toBe(true);
 
-        let releaseHang!: () => void;
+        const hang = Promise.withResolvers<[]>();
         const hangingEngine = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
-          listFactsSince: () => new Promise((resolve) => { releaseHang = () => resolve([]); }),
+          listFactsSince: () => hang.promise,
         }) as BrainEngine;
         const timeoutObs = await observeCorrectionShadow(hangingEngine, {
           sourceId,
@@ -377,7 +377,7 @@ for (const backend of testBackends()) {
           budgetMs: 10,
           heartbeatWriter: async () => {},
         });
-        releaseHang();
+        hang.resolve([]);
         expect(timeoutObs.degraded).toBe(true);
         expect(timeoutObs.reason).toBe('shadow_deadline_exceeded');
         expect(Buffer.compare(Buffer.from(JSON.stringify(timeoutObs.wire), 'utf8'), SILENT_WIRE_BYTES)).toBe(0);

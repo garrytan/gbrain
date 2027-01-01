@@ -6,6 +6,7 @@
  * database. A first name or a relationship is listed as such and never becomes a page on its own (promote then needs a
  * slug and a name). Assistant product names are flagged, not hidden, since a real person can share one.
  */
+import { createHash } from 'node:crypto';
 import { slugify } from '../entities/resolve.ts';
 import { unbackedEntityKey } from '../entities/resolve-on-save.ts';
 
@@ -104,3 +105,12 @@ export function isAssistantName(key: string): boolean {
   const base = key.split('/').pop() ?? key;
   return ASSISTANT_NAMES.has(base) || base.split('-').some(w => ASSISTANT_NAMES.has(w) && base.split('-').length <= 2);
 }
+
+/** The stable, name-free id of a candidate: 16 hex of sha256 over the source and its key. */
+export function candidateId(sourceId: string, key: string): string {
+  return createHash('sha256').update(`people-candidate-v1\u0000${sourceId}\u0000${key}`).digest('hex').slice(0, 16);
+}
+
+/** The candidates a fact counts for: its name key's, or those of the names its claim mentions. */
+export const candidatesOfFact = (sourceId: string, row: { fact: string; entity_slug?: string | null }): string[] =>
+  (row.entity_slug ? [relationshipOfKey(row.entity_slug)?.key ?? row.entity_slug] : nameMentions(row.fact).map(m => m.key)).map(key => candidateId(sourceId, key));

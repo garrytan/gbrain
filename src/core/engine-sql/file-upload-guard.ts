@@ -22,6 +22,8 @@ export interface FileUploadOwnerRow {
   filename: string;
   content_hash: string;
   storage_lane: string | null;
+  /** The folders in which `gbrain files sync` found these bytes (name and a hash of the path), the last one first; null when it did not store them. */
+  sync_folders?: string[] | null;
   owner_page_slug: string | null;
   owner_page_deleted_at: unknown;
   slug_page_id: number | null;
@@ -56,6 +58,7 @@ const FILE_UPLOAD_OWNER_SQL = `SELECT
   f.filename,
   f.content_hash,
   f.metadata->>'storage' AS storage_lane,
+  CASE WHEN f.metadata->>'sync_hash' = regexp_replace(f.content_hash, '^sha256:', '') THEN f.metadata->'sync_folders' END AS sync_folders,
   p.slug AS owner_page_slug,
   p.deleted_at AS owner_page_deleted_at,
   slug_p.id AS slug_page_id,
@@ -302,6 +305,30 @@ export async function inspectFileUploadOwnership(exec: RawExec, target: FileUplo
     return { kind: 'conflict', row, error: keptCopyFileError(target) };
   }
   return owner;
+}
+
+/**
+ * #14055: `files sync` stores a file under its path inside the synced folder, so the same path in two folders is one stored
+ * object. Other bytes are replaced only by a folder that held the stored ones, or with `replace` (--yes). A row that names no
+ * folder (an upload, or a sync by an older gbrain) gets one from the first sync that finds the same bytes.
+ */
+export async function inspectSyncedFile(exec: RawExec, target: FileUploadTarget & { hash: string }, sync: { syncFolder: string; replace: boolean }): Promise<FileUploadOwnership> {
+  const ownership = await inspectFileUploadOwnership(exec, target);
+  if (ownership.kind !== 'owned' || sync.replace || normalizeFileHash(ownership.row.content_hash) === target.hash) return ownership;
+  const from = ownership.row.sync_folders ?? [];
+  if (from.includes(sync.syncFolder)) return ownership;
+  return { kind: 'conflict', row: ownership.row, error: opError('invalid_params',
+    `the file stored under this name is a different one${from.length ? `, synced from another folder (${from[0]})` : ', and nothing says it came from this folder'}, so it was kept and this one was not uploaded. `
+      + 'To keep both, rename this file or put it into a subfolder. To replace the stored one, for example after moving or editing this folder, run the sync again with --yes.',
+    'Ask the user which file to keep. A replaced file cannot be brought back from storage.') };
+}
+
+/** The folder holds the stored bytes, so a later edit there is an edit of this file. */
+export async function recordSyncFolder(exec: RawExec, row: FileUploadOwnerRow, file: { storagePath: string; syncFolder: string; hash: string }): Promise<void> {
+  const folders = row.sync_folders ?? [];
+  if (folders.includes(file.syncFolder)) return;
+  await exec.executeRaw(`UPDATE files SET metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || jsonb_build_object('sync_folders', $2::text::jsonb, 'sync_hash', $3::text)
+    WHERE storage_path = $1 AND content_hash = $4`, [file.storagePath, JSON.stringify([file.syncFolder, ...folders].slice(0, 20)), file.hash, row.content_hash]);
 }
 
 export async function claimUnboundFileOwner(
