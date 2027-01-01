@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 376196,
-    "stdoutSha256": "13fdec5d64421c4d31f5806de3392849e7b75f8539d703c835fa6106723abb14",
+    "stdoutBytes": 376217,
+    "stdoutSha256": "d9a127e6a2963349271b1399846cb162b37f0b80ba2175a84068d90fdbbc01d4",
     "toolNames": [
       "remember",
       "entity",
@@ -8021,7 +8021,7 @@
         "scope": "read"
       },
       {
-        "description": "Per-provider chat-connector status: strategies, whether a credential is present and from where (env/file — never the value), token expiry, last_sync_at, auth_error_at, auto_sync, and the incremental watermark. Local-only; credentials never cross the wire.",
+        "description": "Per-provider chat-connector status: strategies, whether a credential is present and from where (env, file or the encrypted vault; never the value), token expiry, last_sync_at, auth_error_at, auto_sync, and the incremental watermark. Local-only; credentials never cross the wire.",
         "idempotent": true,
         "local_only": true,
         "mutating": false,
