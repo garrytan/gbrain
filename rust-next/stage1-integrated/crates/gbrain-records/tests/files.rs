@@ -253,6 +253,7 @@ fn saving(id: &str, files: &[(&str, Option<&str>)]) -> Saving {
         restores: false,
         after: String::new(),
         frees: Vec::new(),
+        apart_from: String::new(),
         answer: Value::Null,
     }
 }

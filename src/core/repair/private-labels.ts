@@ -61,6 +61,7 @@ import { requestPrincipalForContext } from '../persistence/page-mutations.ts';
 import { digest } from '../persistence/digest.ts';
 import { modeRequiresSynopsis } from '../embedding-context.ts';
 import { chunkGenerationFilter } from '../search/safe-chunks.ts';
+import { declaredSlugsSql, namesLinkSql } from '../search/declared-origins.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { PRIVACY_ALIASES, privacyAliasSql, privacyPartSql, privateSnapshotFilterFragment, readHonorAliases } from '../search/private-visibility.ts';
@@ -236,7 +237,8 @@ export async function planRestore(engine: BrainEngine, scope: RepairScope, selec
  * the index's whole pending list, so a scan per slug and shape cost more than the full read it replaced on a brain with
  * recent writes). A slug that reads as a JSON number or boolean is also matched as that scalar, since `->>` and
  * jsonb_array_elements_text read one as its text; a number with an exponent over three digits is matched as text only,
- * since the jsonpath cast of one (`1e999999`) overflows numeric and would fail the whole lookup.
+ * since the jsonpath cast of one (`1e999999`) overflows numeric and would fail the whole lookup. A `derived_from` link can
+ * write a slug in many ways, so every page of the source with one is a candidate, found through idx_pages_linked_origin.
  */
 function namingSql(from: string, depthOnly = false): string {
   const test = depthOnly ? `'@.event.depth == ' || f.v`
@@ -246,7 +248,8 @@ function namingSql(from: string, depthOnly = false): string {
         FROM (SELECT DISTINCT source_id, slug, (dense_rank() OVER (PARTITION BY source_id ORDER BY slug) - 1) / 100 AS part FROM ${from} r) n
         CROSS JOIN LATERAL (SELECT to_jsonb(n.slug)::text AS v UNION ALL SELECT n.slug WHERE n.slug ~ '^(-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]{1,3})?|true|false)$') f
         GROUP BY n.source_id, n.part) q
-      JOIN LATERAL (SELECT p.id, p.source_id, p.slug, p.frontmatter FROM pages p WHERE p.frontmatter @? q.path AND p.source_id = q.source_id OFFSET 0) p ON true`;
+      JOIN LATERAL (SELECT p.id, p.source_id, p.slug, p.frontmatter FROM pages p WHERE p.frontmatter @? q.path AND p.source_id = q.source_id OFFSET 0) p ON true${depthOnly ? '' : `
+    UNION SELECT p.id, p.source_id, p.slug, true FROM pages p WHERE p.frontmatter ? 'derived_from' AND ${namesLinkSql('p')} AND p.source_id IN (SELECT source_id FROM ${from})`}`;
 }
 
 /**
@@ -290,9 +293,7 @@ export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
           AND renamed.alias_slug = p.frontmatter->'event'->>'depth' AND renamed.notes = 'rename'
         UNION ALL SELECT 'depth', moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = p.source_id
           AND moved.old_slug = p.frontmatter->'event'->>'depth'
-        UNION ALL SELECT 'declared', named_as.slug FROM (SELECT regexp_replace(entry.slug, '\\.md$', '') AS slug FROM jsonb_array_elements_text(
-          CASE jsonb_typeof(p.frontmatter->'derived_from') WHEN 'array' THEN p.frontmatter->'derived_from'
-            WHEN 'string' THEN jsonb_build_array(p.frontmatter->'derived_from') ELSE '[]'::jsonb END) AS entry(slug)) declared
+        UNION ALL SELECT 'declared', named_as.slug FROM unnest(${declaredSlugsSql('p')}) AS declared(slug)
           CROSS JOIN LATERAL (SELECT declared.slug
             UNION ALL SELECT renamed.canonical_slug FROM slug_aliases renamed WHERE renamed.source_id = p.source_id
               AND renamed.alias_slug = declared.slug AND renamed.notes = 'rename'
