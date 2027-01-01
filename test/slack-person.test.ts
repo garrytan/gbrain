@@ -658,7 +658,7 @@ describe('when a page cannot be saved', () => {
   test('replies to a deleted first message stay when it and then the next message age out', async () => {
     const gone = say(at(5, 9), 'This message was deleted.', { subtype: 'tombstone', replies: [say(at(5, 10), 'Notes.')] });
     const next = say(at(5, 14), 'Next.', { replies: [say(at(5, 15), 'More.')] });
-    for (const [first, then] of [[[gone], []], [[gone, next], [next]], [[gone, next], [gone, { ...next, subtype: 'tombstone' }]], [[gone, next], []]]) {
+    for (const [first, then] of [[[gone], []], [[gone, next], [next]], [[gone, next], [{ ...next, subtype: 'tombstone' }]], [[gone, next], []]]) {
       const fake = workspace();
       fake.channels = [{ id: 'CGENERAL01', name: 'general', messages: first! }];
       const s = shelf();
@@ -669,6 +669,39 @@ describe('when a page cannot be saved', () => {
       for (const days of [1, 2]) await run(fake, s, { now: NOW + days * DAY });
       expect(s.pages.get(page('CGENERAL01', 5))).toBe(before);
     }
+  });
+
+  test('a page keeps the replies that age out of a thread whose first message was deleted', async () => {
+    const thread = (hour: number, ...replies: FakeSlackMessage[]) => say(at(6, hour), 'This message was deleted.', { subtype: 'tombstone', replies });
+    const late = say(at(2, 10), 'Later.');
+    const afternoon = say(at(6, 14), 'Afternoon.');
+    for (const [first, then] of [
+      [[thread(9, say(at(6, 10), 'Early.'), late)], [thread(9, late)]],
+      [[thread(9, say(at(6, 10), 'Early.'), late), afternoon], [thread(9, late), afternoon]],
+      [[thread(9, late), thread(11, say(at(6, 12), 'Early.'))], [thread(9, late)]],
+    ]) {
+      const fake = workspace();
+      fake.channels = [{ id: 'CGENERAL01', name: 'general', messages: first! }];
+      const s = shelf();
+      await run(fake, s);
+      const before = s.pages.get(page('CGENERAL01', 6))!;
+      expect(before).toContain('Early.');
+      fake.channels[0]!.messages = then!;
+      for (const days of [1, 2]) await run(fake, s, { now: NOW + days * DAY });
+      expect(s.pages.get(page('CGENERAL01', 6))).toBe(before);
+    }
+  });
+
+  test('the first day of a channel goes on after a message below a deleted one was deleted too', async () => {
+    const fake = workspace();
+    const gone = say(at(0, 1), 'This message was deleted.', { subtype: 'tombstone', replies: [say(at(0, 2), 'Notes.')] });
+    fake.channels = [{ id: 'CGENERAL01', name: 'general', messages: [gone, say(at(0, 11), 'Oops.')] }];
+    const s = shelf();
+    await run(fake, s);
+    fake.channels[0]!.messages = [gone, say(at(0, 13), 'What I meant.')];
+    await run(fake, s, { now: at(0, 2) + DAY + HOUR });
+    expect(s.pages.get(page('CGENERAL01', 0))).toContain('What I meant.');
+    expect(s.pages.get(page('CGENERAL01', 0))).not.toContain('Oops.');
   });
 
   test('the first day of a channel goes on after its first message was deleted, because Slack still shows who joined', async () => {
