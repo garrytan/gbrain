@@ -395,7 +395,10 @@ CREATE TABLE IF NOT EXISTS mcp_request_log (
   status        TEXT NOT NULL DEFAULT 'success',
   params        JSONB,
   error_message TEXT,
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  client_address      TEXT,
+  client_address_kind TEXT,
+  client_app          TEXT
 );
 
 CREATE TABLE IF NOT EXISTS oauth_clients (

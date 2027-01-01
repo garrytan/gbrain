@@ -8,14 +8,14 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { registerBackgroundWorkDrainer } from '../core/background-work.ts';
-import { executeRawJsonb, type SqlValue } from '../core/sql-query.ts';
+import { logMcpRequest, type McpRequestLogRow } from '../core/engine-sql/telemetry.ts';
 
 const MAX_IN_FLIGHT = 64;
 const inFlight = new Set<Promise<void>>();
 
-/** Starts one mcp_request_log insert (`sql` and params as executeRawJsonb takes them). Await it: it waits only past MAX_IN_FLIGHT. */
-export async function writeRequestLog(engine: Pick<BrainEngine, 'executeRaw'>, sql: string, scalars: SqlValue[], jsonb: unknown[]): Promise<void> {
-  const write: Promise<void> = executeRawJsonb(engine, sql, scalars, jsonb).then(() => {}, () => {}).finally(() => { inFlight.delete(write); });
+/** Starts one mcp_request_log insert. Await it: it waits only past MAX_IN_FLIGHT. */
+export async function writeRequestLog(engine: Pick<BrainEngine, 'executeRaw'>, row: McpRequestLogRow): Promise<void> {
+  const write: Promise<void> = logMcpRequest(engine, row).then(() => {}, () => {}).finally(() => { inFlight.delete(write); });
   inFlight.add(write);
   if (inFlight.size > MAX_IN_FLIGHT) await write;
 }

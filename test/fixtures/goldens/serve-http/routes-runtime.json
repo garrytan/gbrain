@@ -6,6 +6,13 @@
       "default": [
         {
           "handlers": [
+            "<anonymous>"
+          ],
+          "method": "use",
+          "path": null
+        },
+        {
+          "handlers": [
             "cookieParser"
           ],
           "method": "use",
@@ -511,6 +518,14 @@
           ],
           "method": "get",
           "path": "/admin/api/requests"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/api/requests/addresses"
         },
         {
           "handlers": [
@@ -1486,6 +1501,13 @@
       "enableDcr": [
         {
           "handlers": [
+            "<anonymous>"
+          ],
+          "method": "use",
+          "path": null
+        },
+        {
+          "handlers": [
             "cookieParser"
           ],
           "method": "use",
@@ -2035,6 +2057,14 @@
           ],
           "method": "get",
           "path": "/admin/api/requests"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/api/requests/addresses"
         },
         {
           "handlers": [

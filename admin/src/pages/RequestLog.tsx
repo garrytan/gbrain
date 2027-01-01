@@ -11,6 +11,8 @@ interface LogEntry {
   params: Record<string, unknown> | null;
   error_message: string | null;
   created_at: string;
+  client_address?: string | null;
+  client_app?: string | null;
 }
 
 interface RequestLogData {
@@ -171,6 +173,8 @@ export function RequestLogPage() {
                           <span className="mono">{r.operation}</span>
                           <span style={{ color: 'var(--text-muted)' }}>Latency</span>
                           <span>{r.latency_ms}ms</span>
+                          <span style={{ color: 'var(--text-muted)' }}>From</span>
+                          <span className="mono">{r.client_address ?? 'not recorded'}{r.client_app ? ` · ${r.client_app}` : ''}</span>
                           {r.params && (
                             <>
                               <span style={{ color: 'var(--text-muted)' }}>Params</span>
