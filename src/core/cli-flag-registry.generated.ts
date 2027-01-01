@@ -1359,6 +1359,7 @@ frontmatter --name-only
 doctor --explain
 auth --disable
 relay --require-route
+sync --no-ext-diff
 files --keep-storage
 @compile-context --source
 doctor --strategy
@@ -2077,6 +2078,7 @@ autopilot --max-rss
 diag --no-pull
 diag --yes
 apple-contacts --group
+sync --no-patch
 profile --format
 doctor --force-retry
 git --verify
@@ -5941,6 +5943,7 @@ setup --no-hooks
 brainstorm --resume
 relay --repo-handle
 apply-migrations --concurrency
+sync --no-show-signature
 reindex-code --embedding-model
 check-resolvable --fix
 post-upgrade --skills-index-only
@@ -8645,6 +8648,7 @@ whoknows --source
 decide --embedding-dimensions
 forget --reason
 diag --query
+sync --no-textconv
 connect --replace
 git --git-path
 bootstrap --token
