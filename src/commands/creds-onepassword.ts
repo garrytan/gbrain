@@ -69,6 +69,7 @@ function read(verb: string, args: readonly string[]): { flags: Map<string, strin
 const line = (row: OnePasswordRow): string => `  ${row.state.padEnd(9)}  ${(row.id ?? '-').padEnd(20)}  "${row.title}"${row.message ? `\n             ${row.message}` : ''}\n`;
 const list = (rows: readonly OnePasswordRow[], none: string): string => rows.length === 0 ? `  ${none}\n` : rows.map(line).join('');
 const NO_TAGS = 'No item has a tag for GBrain yet. Add the tag gbrain/openai (or another service) to one in 1Password.';
+const untaggedText = (n: number): string => n === 0 ? '' : `${n === 1 ? '1 item has' : `${n} items have`} no tag for GBrain, so ${n === 1 ? 'it stays' : 'they stay'} out, unopened.\n`;
 const withdrawnText = ({ withdrawn }: OnePasswordStatus): string => withdrawn.length === 0 ? '' : `\nKeys that are gone in 1Password:\n${withdrawn.map(gone => `  ${gone.message}\n`).join('')}`;
 
 function statusText(now: OnePasswordStatus): string {
@@ -122,8 +123,8 @@ export async function runOnePassword(args: string[], rt: OnePasswordCliRuntime, 
       const done = await connect(deps, token, flags.get('--vault'));
       let next: Awaited<ReturnType<typeof preview>> | null = null, problem: string | null = null;
       try { next = await preview(deps); } catch (error) { problem = error instanceof CredentialError ? `${error.problem} ${error.fix}` : 'The list couldn\'t be read just now.'; } // silent-read-ok: the connection is saved; the answer says that the list is missing
-      return say({ status: 'connected', ...done, encryption, items: next?.items ?? null, counts: next?.counts ?? null, preview_problem: problem },
-        `Connected to the 1Password vault "${done.vault.name}". No key has come in yet. ${problem ?? `A sync would do this:\n${list(next!.items, NO_TAGS)}`}\nStart it with: gbrain creds 1password sync\n`);
+      return say({ status: 'connected', ...done, encryption, items: next?.items ?? null, counts: next?.counts ?? null, untagged: next?.untagged ?? null, preview_problem: problem },
+        `Connected to the 1Password vault "${done.vault.name}". No key has come in yet. ${problem ?? `A sync would do this:\n${list(next!.items, NO_TAGS)}${untaggedText(next!.untagged)}`}\nStart it with: gbrain creds 1password sync\n`);
     }
     if (verb === 'test') {
       const works = await test(deps);
@@ -131,7 +132,7 @@ export async function runOnePassword(args: string[], rt: OnePasswordCliRuntime, 
     }
     if (verb === 'preview') {
       const seen = await preview(deps), encryption = await encryptionOf(rt.vault);
-      return say({ status: 'preview', ...seen, encryption }, `${encryption.message}\n\nA sync with the vault "${seen.vault.name}" would do this:\n${list(seen.items, NO_TAGS)}`);
+      return say({ status: 'preview', ...seen, encryption }, `${encryption.message}\n\nA sync with the vault "${seen.vault.name}" would do this:\n${list(seen.items, NO_TAGS)}${untaggedText(seen.untagged)}`);
     }
     if (verb === 'sync') {
       const rows = await sync(deps, { vaultIsEmpty: flags.has('--vault-is-empty'), scheduled: flags.has('--scheduled') });
