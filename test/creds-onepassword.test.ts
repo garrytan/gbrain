@@ -159,7 +159,7 @@ describe('a mistyped tag', () => {
     expect(Object.keys(await keys())).toEqual([]);
   });
   test('the full form insists on a name close to a known one', async () => {
-    fake.add('Key', 'gbrain/opnai/default', K1); await connected(); await sync();
+    fake.add('Typed out', 'gbrain/opnai/default', K1); await connected(); await sync();
     expect(await key('opnai:default')).toBe(K1);
   });
   test('"gbrainstorm" and other tags are nobody\'s business', async () => {
