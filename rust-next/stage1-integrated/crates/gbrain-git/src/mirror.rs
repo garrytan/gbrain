@@ -181,13 +181,17 @@ impl Mirror {
         if all.is_empty() {
             return Ok(());
         }
-        let wanted = (0..).zip(all).map(|(n, c): (usize, _)| format!("+{c}:{KEPT}/{name}/{n}"));
+        let wanted = (0..).zip(&all).map(|(n, c): (usize, _)| format!("+{c}:{KEPT}/{name}/{n}"));
         let mut c = git(&to);
         // By its folder, so nothing goes over the network, and any commit can be asked for.
         c.args(["-c", "protocol.version=2", "-c", "protocol.file.allow=always"]);
         c.args(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-auto-gc", "--update-shallow"]);
-        // What an earlier clone left out is taken in once the repository has it. One that is shallow itself would take it from the others again.
-        let is_whole = || Ok::<_, Error>(output(git(&b.at).args(["rev-parse", "--is-shallow-repository"]), b"")?.trim_ascii() == b"false");
+        // What an earlier clone left out is taken in once the repository has it. A branch that is cut off itself would take it from the others again.
+        let is_whole = || {
+            let Ok(cut) = std::fs::read_to_string(b.at.join(line(git(&b.at).args(["rev-parse", "--git-path", "shallow"]))?)) else { return Ok::<_, Error>(true) };
+            let first = text(&output(git(&b.at).args(["rev-list", "--max-parents=0"]).args(&all), b"")?);
+            Ok(!first.lines().any(|f| cut.lines().any(|c| c == f)))
+        };
         let all_of_it = to.join("shallow").exists() && is_whole()?;
         c.args(all_of_it.then_some("--depth=2147483647")).arg(&b.at).args(wanted);
         output(&mut c, b"").map(drop)

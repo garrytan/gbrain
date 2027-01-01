@@ -1031,6 +1031,28 @@ fn a_backup_has_the_history_that_the_clone_has() {
     }
 }
 
+/// Two sources are clones of one repository: one is cut off, and the other has all of its branch and only the end of another one.
+#[test]
+fn a_whole_branch_is_backed_up_whole_beside_one_that_is_cut_off() {
+    let d = folder("beside");
+    let d = &d.0;
+    with_history(d, "origin");
+    let (at, url) = (&d.join("origin"), format!("file://{}", d.join("origin").display()));
+    git_in(d, &["clone", "-q", "--depth=1", &url, "early"]);
+    git_in(at, &["commit", "-q", "--allow-empty", "-m", "Later"]);
+    git_in(d, &["clone", "-q", "--single-branch", &url, "team"]);
+    git_in(at, &["switch", "-q", "--orphan", "side"]);
+    for n in ["One", "Two"] {
+        git_in(at, &["commit", "-q", "--allow-empty", "-m", n]);
+    }
+    git_in(&d.join("team"), &["fetch", "-q", "--depth=1", "origin", "side:side"]);
+    brain(d, &[("early", "early"), ("team", "team")]);
+    said(d, &["backup", "brain", "--to", "kept"]);
+    lose(d, &["brain", "team", "early", "origin"]);
+    said(d, &["restore", "brain", "--from", "kept"]);
+    assert_eq!(git_in(&d.join("brain/files/team"), &["rev-list", "--count", "main"]).trim(), "4");
+}
+
 /// A commit that Git finds odd is as whole as it was.
 #[test]
 fn an_odd_commit_is_no_damaged_one() {
