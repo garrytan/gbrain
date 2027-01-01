@@ -55,6 +55,32 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect((await engine.readPageSnapshot(PAGE, { sourceId: 'default' }))!.page.compiled_truth).toContain('goes on');
   });
 
+  it('an older version that comes back keeps who wrote it, and why it was replaced stays with its owner when the next one stays in the copy', async at => {
+    const { engine } = at, save = async (text: string, reason: string, ...labels: string[]) => at.call('put_page', { slug: PAGE, content: note(text, ...labels), reason,
+      expected_revision: (await engine.readPageSnapshot(PAGE, { sourceId: 'default' }))?.revision });
+    await save('The first draft.', 'It starts.');
+    await save('For me alone.', 'Words for me alone.', 'visibility: private');
+    await save('The plan.', 'For everybody again.', 'visibility: world');
+    const versions = async () => engine.executeRaw<{ text: string | null; tier: string; origin: unknown }>('SELECT compiled_truth AS text, trust_tier AS tier, write_origin AS origin FROM page_versions WHERE page_id = $1 ORDER BY id', [await at.id(PAGE)]);
+    expect(await versions()).toHaveLength(2);
+    const member = await at.member('get_versions', { slug: PAGE });
+    expect([member.includes('"title":"Plan"'), member.includes('for me alone')]).toEqual([true, false]);
+    await at.remove(PAGE);
+    await at.night();
+    const [copy] = await at.copies(PAGE);
+    // The page as a sync wrote it, its private version as one of a long page, and the first one as from before gbrain noted who writes one.
+    await at.raw(() => engine.executeRaw(`UPDATE kept_page_rows SET data = data || '{"trust_tier":"external_untrusted","write_origin":{"channel":"connector:google"}}' WHERE kept_id = $1 AND tbl = 'pages'`, [copy!.id]));
+    await at.raw(() => engine.executeRaw(`UPDATE kept_page_rows SET data = data || CASE WHEN data->'frontmatter'->>'visibility' = 'private' THEN '{"body_storage":"segmented","compiled_truth":null,"timeline":null}'::jsonb
+      ELSE '{"trust_tier":null,"write_origin":null}'::jsonb END WHERE kept_id = $1 AND tbl = 'page_versions'`, [copy!.id]));
+    await at.cli('kept', 'restore', String(copy!.id));
+    const [oldest] = await versions();
+    expect(oldest!.text).toContain('The first draft.');
+    expect([oldest!.tier, oldest!.origin]).toEqual(['unknown', null]);
+    expect(await at.member('get_page', { slug: PAGE })).toContain('The plan.');
+    for (const ask of [{ slug: PAGE }, { slug: PAGE, include_body: true }]) expect(await at.member('get_versions', ask)).not.toContain('for me alone');
+    expect(JSON.stringify(await at.call('get_versions', { slug: PAGE }))).toContain('for me alone');
+  });
+
   it('only the owner on the brain host hears about the copies', async at => {
     await fill(at);
     await at.remove(PAGE);

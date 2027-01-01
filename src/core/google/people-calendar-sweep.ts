@@ -345,16 +345,14 @@ async function storedSlug(deps: GoogleSyncDeps, slug: string | null): Promise<st
  */
 async function contactOwner(deps: GoogleSyncDeps, relPath: string, contactId: string): Promise<string | null> {
   const left = () => ownerOfLeftPage(deps.engine, deps.sourceId, relPath, 'google_contact_id', contactId);
-  if (deps.managed) {
-    const page = await deps.managed.page(relPath.replace(/\.md$/, ''));
-    if (!page) return left();
-    return typeof page.frontmatter.google_contact_id === 'string' ? page.frontmatter.google_contact_id : 'hand-authored';
-  }
+  const page = deps.managed ? await deps.managed.page(relPath.replace(/\.md$/, '')) : await deps.engine.getPage(slugifyPath(relPath), { sourceId: deps.sourceId });
+  if (page) return typeof page.frontmatter.google_contact_id === 'string' ? page.frontmatter.google_contact_id : 'hand-authored';
+  if (deps.managed) return left();
   const filePath = join(deps.cfg.dir, relPath);
   if (!existsSync(filePath)) return left();
   const text = readFileSync(filePath, 'utf-8'), m = text.match(/^google_contact_id:\s*(["']?)([^"'\s]+)\1\s*$/m);
   if (!m) return 'hand-authored';
-  return m[2] !== contactId || isContactRender(text, 'google_contact_id') || await deps.engine.getPage(slugifyPath(relPath), { sourceId: deps.sourceId }) ? m[2]! : `a page of somebody's own`;
+  return m[2] !== contactId || isContactRender(text, 'google_contact_id') ? m[2]! : `a page of somebody's own`;
 }
 
 /**

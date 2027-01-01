@@ -150,13 +150,13 @@ const isContact = (item: Frontmatter) => item.google_contact_id != null || item.
 export const onceConnectorTextSql = (alias: string) => `(${connectorTextSql(alias)} OR EXISTS (SELECT 1 FROM page_versions once_of WHERE once_of.page_id = ${alias}.id AND ${connectorOriginSql('once_of')}))`;
 type ItemId = (typeof ITEM_IDS)[number];
 /** What a connector writes on every page of such an item. Mail and meetings need none: the names of their pages always ended in the hash of the id. */
-const RENDERED_LINE: Partial<Record<ItemId, string>> = {
-  google_contact_id: 'Contact: [^\\n]*\\. \\[Source: Google Contacts\\]',
-  apple_contact_id: 'Contact: [^\\n]*\\. \\[Source: Apple Contacts\\]',
-  event_id: '(^|\\n)\\d{4}-\\d{2}-\\d{2}( \\d{2}:\\d{2})? \u2192 ',
+const RENDERED_LINE: Partial<Record<ItemId, RegExp>> = {
+  google_contact_id: /Contact: [^\n]*\. \[Source: Google Contacts\]/,
+  apple_contact_id: /Contact: [^\n]*\. \[Source: Apple Contacts\]/,
+  event_id: /(^|\n)\d{4}-\d{2}-\d{2}( \d{2}:\d{2})? \u2192 /,
 };
 /** Whether `markdown`, the file of a page without a row, is as a connector writes the page of a contact. */
-export const isContactRender = (markdown: string, key: 'google_contact_id' | 'apple_contact_id') => new RegExp(RENDERED_LINE[key]!).test(markdown);
+export const isContactRender = (markdown: string, key: 'google_contact_id' | 'apple_contact_id') => RENDERED_LINE[key]!.test(markdown);
 /** Origins that don't say who wrote the text: an import, and what was put on older pages later. */
 const UNRECORDED = ['import', 'managed_sync_import', 'trust_backfill', 'trust_claim', 'trust_relower'];
 
@@ -164,21 +164,24 @@ const UNRECORDED = ['import', 'managed_sync_import', 'trust_backfill', 'trust_cl
  * SQL: who put the item's id in the header of page `alias`, by the oldest record of the page that has it: 'own', a connector
  * did; 'text', nobody recorded it, and the text is as the connector writes it; null, somebody else did. What the page says
  * now, its name and its later versions don't tell: anybody can put an id on a page, and a sync may have written over it since.
+ * Nor does the oldest record left of a page whose history has gaps.
  */
 const madeForSql = (alias: string, key: ItemId) => {
   const line = RENDERED_LINE[key];
-  const record = (from: string, id: string) => `SELECT ${id} AS id, ${connectorOriginSql(from)} AS by_connector, COALESCE(${from}.write_origin->>'channel', 'import') IN (${UNRECORDED.map(name => `'${name}'`).join(', ')}) AS unrecorded,
-      ${line ? `COALESCE(${boundedBodyPrefixSql(from)} ~ '${line}', false)` : 'NULL::boolean'} AS as_written`;
-  return `(SELECT CASE WHEN first.by_connector AND first.as_written IS NOT FALSE THEN 'own'
+  const record = (from: string) => `SELECT ${connectorOriginSql(from)} AS by_connector, COALESCE(${from}.write_origin->>'channel', 'import') IN (${UNRECORDED.map(name => `'${name}'`).join(', ')}) AS unrecorded,
+      ${line ? `COALESCE(${boundedBodyPrefixSql(from)} ~ '${line.source}', false)` : 'NULL::boolean'} AS as_written`;
+  return `(SELECT CASE WHEN ${alias}.version_history_gap_at IS NOT NULL THEN NULL WHEN first.by_connector AND first.as_written IS NOT FALSE THEN 'own'
     WHEN first.unrecorded AND first.as_written THEN CASE WHEN ${onceConnectorOriginSql(alias)} THEN 'own' ELSE 'text' END END
-    FROM (${record('v', 'v.id')} FROM (SELECT *, NULL::text AS truth_lead FROM page_versions) v WHERE v.page_id = ${alias}.id AND v.frontmatter->>'${key}' = ${alias}.frontmatter->>'${key}'
-      UNION ALL ${record('p', 'NULL')} FROM pages p WHERE p.id = ${alias}.id ORDER BY id NULLS LAST LIMIT 1) first)`;
+    FROM (SELECT min(w.id) AS id FROM page_versions w WHERE w.page_id = ${alias}.id AND w.frontmatter->>'${key}' = ${alias}.frontmatter->>'${key}') oldest,
+      LATERAL (${record('v')} FROM (SELECT *, NULL::text AS truth_lead FROM page_versions) v WHERE v.id = oldest.id
+        UNION ALL ${record('p')} FROM pages p WHERE p.id = ${alias}.id AND oldest.id IS NULL) first)`;
 };
 const onceConnectorOriginSql = (alias: string) => `(${connectorOriginSql(alias)} OR EXISTS (SELECT 1 FROM page_versions once_of WHERE once_of.page_id = ${alias}.id AND ${connectorOriginSql('once_of')}))`;
 
-/** The same of a page that the Rust engine has. `first`: what wrote its oldest record with the id, and the lines of that one that have a text of `RENDERED_TEXTS`. */
-export function madeFor(key: ItemId, first: { channel: string | null; lines: string[] }, onceConnector: boolean): NamingRow['made_for'] {
-  const line = RENDERED_LINE[key], asWritten = line === undefined ? null : first.lines.some(text => new RegExp(line).test(text));
+/** The same of a page that the Rust engine has. `gapAt`: its history has gaps. `first`: what wrote its oldest record with the id, and the lines of that one that have a text of `RENDERED_TEXTS`. */
+export function madeFor(key: ItemId, first: { channel: string | null; lines: string[] }, onceConnector: boolean, gapAt: string | null | undefined): NamingRow['made_for'] {
+  if (gapAt) return null;
+  const line = RENDERED_LINE[key], asWritten = line === undefined ? null : first.lines.some(text => line.test(text));
   if (first.channel?.startsWith(CONNECTOR_AUTHOR_PREFIX) && !first.channel.includes('receipts')) return asWritten === false ? null : 'own';
   return asWritten && UNRECORDED.includes(first.channel ?? 'import') ? onceConnector ? 'own' : 'text' : null;
 }
@@ -204,7 +207,7 @@ export interface NamingPage { slug: string; source_path: string | null; item: st
 export async function pagesNamingItem(engine: BrainEngine, sourceId: string, key: ItemId, id?: string): Promise<NamingPage[]> {
   const rows = await engine.executeRaw<Omit<NamingPage, 'own'> & NamingRow & { id: number; moved_to: number | null; item: string }>(
     `SELECT id, (SELECT (o.completed_keys->0->>'to')::bigint FROM op_checkpoints o WHERE o.op = '${PAGE_MOVED_ON_OP}' AND o.fingerprint = pages.id::text AND (o.completed_keys->0->>'deleted_at')::timestamptz = pages.deleted_at) AS moved_to, slug, source_path, frontmatter->>'${key}' AS item, deleted_at IS NULL AS live, type, frontmatter, ${madeForSql('pages', key)} AS made_for, ${key === 'google_contact_id' ? keptPageSql('pages') : 'false'} AS kept
-      FROM pages WHERE source_id = $1 AND ${id === undefined ? `frontmatter->>'${key}' IS NOT NULL` : `frontmatter @> jsonb_build_object('${key}', $2::text)`} ORDER BY id`, id === undefined ? [sourceId] : [sourceId, id]);
+      FROM pages WHERE source_id = $1 AND ${id === undefined ? `frontmatter ? '${key}' AND frontmatter->>'${key}' IS NOT NULL` : `frontmatter @> jsonb_build_object('${key}', $2::text)`} ORDER BY id`, id === undefined ? [sourceId] : [sourceId, id]);
   // What is left at an earlier name has given its versions to the page they moved to, so that one tells who made both.
   const now = new Map(rows.map(row => [Number(row.id), row]));
   const pageOf = (row: (typeof rows)[number]) => row.moved_to === null ? undefined : now.get(Number(row.moved_to));
@@ -238,10 +241,10 @@ export function isPageOfItem(page: ItemPage, item: Frontmatter, contactsDir?: st
 /** The pages whose limits a render at `slug` keeps, and which of them are surely the item's. */
 async function pagesOfItem(engine: BrainEngine, sourceId: string, render: Frontmatter, slug: string) {
   const ids = await itemKeys(engine, sourceId, render);
-  const contact = (['google_contact_id', 'apple_contact_id'] as const).find(key => typeof render[key] === 'string');
+  const id = ITEM_IDS.find(key => typeof render[key] === 'string');
   const found = await engine.executeRaw<StoredPage>(
     `SELECT slug, type, title, frontmatter, deleted_at IS NULL AS live, EXTRACT(EPOCH FROM deleted_at)::float8 AS hidden_at, ${connectorTextSql('pages')} AS text, ${keptPageSql('pages')} AS kept, COALESCE(ingested_via NOT IN ('put_page', 'capture-cli'), false) AS outside,
-      COALESCE(revision_principal_kind = 'local_cli', true) AS local, ${contact ? `frontmatter->>'${contact}' AS item, ${madeForSql('pages', contact)}` : 'NULL AS item, NULL'} AS made_for FROM pages WHERE source_id=$1 AND (slug=$2${ids.map((_, i) => ` OR frontmatter @> $${i + 3}::text::jsonb`).join('')}) ORDER BY slug=$2 DESC, slug`,
+      COALESCE(revision_principal_kind = 'local_cli', true) AS local, ${id ? `frontmatter->>'${id}' AS item, ${madeForSql('pages', id)}` : 'NULL AS item, NULL'} AS made_for FROM pages WHERE source_id=$1 AND (slug=$2${ids.map((_, i) => ` OR frontmatter @> $${i + 3}::text::jsonb`).join('')}) ORDER BY slug=$2 DESC, slug`,
     [sourceId, slug, ...ids]);
   // The Gmail sweep removes every email page that names the thread, so what each of them says counts.
   const ofThread = (page: StoredPage) => page.type === 'email' && typeof render.thread_id === 'string';
@@ -256,14 +259,14 @@ async function pagesOfItem(engine: BrainEngine, sourceId: string, render: Frontm
   const live = found.filter(page => page.live && known(page) && (page.slug === slug || sure(page) || named(page)));
   // While the item has no sure page, all that may be left of one counts, also a person page with the contact's id: its owner may have given it another name.
   const pages = live.some(sure) ? live : found.filter(page => known(page) || page.slug !== slug && isContact(render) && page.type === 'person');
-  const own = contact && madeForItem(found.filter(page => page.item === render[contact]));
+  const own = id && madeForItem(found.filter(page => page.item === render[id]));
   return { pages, sure, known, own };
 }
 
 /** The pages a render at `slug` takes over from while no live page is there: those the item leaves at other addresses, or for an item that comes back the one that was hidden last. */
 export const pagesLeftFor = async (engine: BrainEngine, sourceId: string, render: Frontmatter, slug: string): Promise<string[]> => {
   const { pages, known, own } = await pagesOfItem(engine, sourceId, render, slug);
-  // Somebody's own page about a contact keeps what it holds.
+  // Somebody's own page about an item keeps what it holds.
   const items = own ? [...own] : pages.filter(known);
   const live = items.filter(page => page.live);
   return (live.length ? live : items.sort((a, b) => b.hidden_at! - a.hidden_at!).slice(0, 1)).map(page => page.slug);

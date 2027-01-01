@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import type { SyncResult } from '../src/commands/sync.ts';
 import { runAppleContactsSync } from '../src/core/apple-contacts/apple-contacts-source.ts';
 import { parseAppleContactsSourceConfig } from '../src/core/apple-contacts/source-config.ts';
+import { madeFor } from '../src/core/connectors/owner-labels.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { runMeetingsSync } from '../src/core/meetings/meetings-source.ts';
@@ -147,4 +148,10 @@ for (const backend of testBackends()) describe(`somebody's own pages [${backend}
       expect(await s.sync(s.at.gone)).toEqual([]);
     });
   });
+});
+
+test('the page of a contact that came to the Rust engine with a gap in its history may be anybody\'s', () => {
+  const lines = ['Contact: bob@example.com. [Source: Google Contacts]'], at = '2026-12-01T00:00:00Z';
+  for (const [channel, once, made] of [['connector:google', true, 'own'], [null, true, 'own'], [null, false, 'text'], ['put_page', true, null]] as const)
+    expect([null, at].map(gap => madeFor('google_contact_id', { channel, lines }, once, gap))).toEqual([made, null]);
 });

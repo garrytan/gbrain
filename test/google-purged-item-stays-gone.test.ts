@@ -335,6 +335,20 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       }
     }, 240_000);
 
+    test("somebody's own page of the same kind that was there first stays as it is, and its words go on no page of the sync's", async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const [[key, value]] = Object.entries(item.id) as [[string, string]];
+      const slug = { gmail: 'emails/my-own', calendar: 'calendar/my-own', contacts: 'people/my-own' }[name]!;
+      await s.mutate('put_page', { slug, content: `---\ntitle: My own\ntype: ${name === 'contacts' ? 'person' : name === 'gmail' ? 'email' : 'meeting'}\n${key}: ${value}\n---\n\nMy own words.\n` });
+      const mine = await s.live();
+      for (const text of ['zebracorn one', 'zebracorn two']) {
+        const after = await s.sync(() => item.say(text));
+        expect(after.filter(page => page.slug === slug)).toEqual(mine);
+        expect(after.filter(page => page.slug !== slug).map(page => [page.text.includes(text), page.text.includes('My own words.')])).toEqual([[true, false]]);
+      }
+    }, 240_000);
+
     test("somebody's own page of the same kind that names it stays as it is when it changes or gets another name", async () => {
       const item = make();
       const s = await start(item, managed);
@@ -423,7 +437,7 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       expect(after.map(page => [page.slug, page.text.includes('zebracorn two')])).toEqual([['people/bob-sample', false], [contact.slug, true]].sort());
     }, 240_000);
 
-    for (const header of ['title: Bob Sample\ntype: person', 'title: Bob\ntype: note']) for (const purged of [false, true]) test(`a ${purged ? 'purged ' : ''}contact that gets the name of somebody's own page leaves that page as it is (${header.replace('\n', ', ')})`, async () => {
+    for (const header of ['title: Bob Sample\ntype: person', 'title: Bob\ntype: note']) for (const purged of [false, true]) test(`a ${purged ? 'purged ' : ''}contact that gets the name of somebody's own page leaves that page as it is (${header.split('\n').join(', ')})`, async () => {
       const item = items.contacts!();
       const s = await start(item, managed);
       const [first] = await s.sync(() => item.say('zebracorn one'));
@@ -512,6 +526,28 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       await s.mutate('put_page', { slug: 'people/bob-sample', content: `---\ntitle: Bob Sample\ntype: person\ngoogle_contact_id: ${CONTACT}\n---\n\nMy own words.\n` });
       const mine = await s.live();
       for (let i = 0; i < 2; i++) expect(await s.sync(item.gone!)).toEqual(mine);
+    }, 240_000);
+
+    test("a page that has the contact's id in its text and not in its header is somebody's own", async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      await s.mutate('put_page', { slug: 'people/bob-example', content: `---\ntitle: Bob Example\ntype: note\n---\n\nMy own words, and what a header can have:\n\ngoogle_contact_id: ${CONTACT}\n` });
+      const mine = await s.live();
+      for (const change of [() => item.say('zebracorn one'), () => item.say('zebracorn two')]) expect((await s.sync(change)).filter(page => page.slug === 'people/bob-example')).toEqual(mine);
+      for (let i = 0; i < 2; i++) expect(await s.sync(() => item.gone!('Bob Example'))).toEqual(mine);
+    }, 240_000);
+
+    test('a page whose first versions are gone may be anybody\'s, so the contact gets another one', async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      await engine.executeRaw('UPDATE pages SET version_history_gap_at=now() WHERE source_id=$1', [s.id]);
+      const slugs = (await s.sync(() => item.say('zebracorn two'))).map(page => page.slug);
+      expect(slugs).toHaveLength(2);
+      const after = await s.sync(() => item.say('zebracorn three'));
+      expect(after.map(page => [page.slug, page.text.includes('zebracorn three')])).toEqual(slugs.map(slug => [slug, slug !== first!.slug]));
+      expect(after).toContainEqual(first!);
+      expect(await s.sync(item.gone!)).toEqual([first!]);
     }, 240_000);
 
     test('a contact whose only page is one that somebody wrote gets a page of its own, which goes with it', async () => {

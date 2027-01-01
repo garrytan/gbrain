@@ -331,10 +331,16 @@ const oldFileUri = async (tx: Sql, keptId: number, sameName: boolean): Promise<s
 /**
  * Puts the page's older versions back in their order, closed where the page comes back closed. A sync tells by the oldest one
  * who made the page. One of a long page stays in the copy: the parts of its text that the page no longer has aren't put back.
+ * So the history has a gap, as after a prune (version-prune.ts): nobody can check who may read why the version before it was replaced.
  */
-const putPageVersions = (tx: Sql, keptId: number, pageId: number, labels: Record<string, unknown>) => putRows(tx, keptId, 'page_versions', { page_id: pageId }, { omit: ['id'], order: `(k.data->>'id')::bigint`,
-  where: `k.data->>'body_storage' IS DISTINCT FROM 'segmented'`,
-  data: `k.data || $2::text::jsonb || jsonb_build_object('frontmatter', COALESCE(k.data->'frontmatter', '{}'::jsonb) || '${JSON.stringify(labels)}'::jsonb)` });
+async function putPageVersions(tx: Sql, keptId: number, pageId: number, labels: Record<string, unknown>): Promise<void> {
+  await putRows(tx, keptId, 'page_versions', { page_id: pageId }, { omit: ['id'], order: `(k.data->>'id')::bigint`,
+    where: `k.data->>'body_storage' IS DISTINCT FROM 'segmented'`,
+    data: `k.data || $2::text::jsonb || jsonb_build_object('frontmatter', COALESCE(k.data->'frontmatter', '{}'::jsonb) || '${JSON.stringify(labels)}'::jsonb,
+      'trust_tier', COALESCE(k.data->>'trust_tier', 'unknown'), 'successor_pruned', (k.data->>'successor_pruned')::boolean IS TRUE OR COALESCE((SELECT n.data->>'body_storage' = 'segmented' FROM kept_page_rows n
+        WHERE n.kept_id = k.kept_id AND n.tbl = 'page_versions' AND (n.data->>'id')::bigint > (k.data->>'id')::bigint ORDER BY (n.data->>'id')::bigint LIMIT 1), false))` });
+  await tx.executeRaw(`UPDATE pages SET version_history_gap_at = now() WHERE id = $2 AND EXISTS (SELECT 1 FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'page_versions' AND data->>'body_storage' = 'segmented')`, [keptId, pageId]);
+}
 
 /**
  * Puts the page of a copy back at `slug` as a deleted page, in one transaction: its text, older versions, labels, tags, takes, timeline,

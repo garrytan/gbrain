@@ -7,6 +7,7 @@ important: data-loss
 - **Your page stays.** A page of your own that has the id of a contact, calendar event or meeting in its header could be taken for the one the sync had made. The next change at the service was then written on it, or it was deleted, file and all, when the item changed its name or was deleted there. No message said so. Now the oldest saved version of a page tells who made it. If GBrain isn't sure that a sync did, it leaves the page alone and gives the item a page beside it. This holds for Google, Apple Contacts and Meetings, on PGLite, PostgreSQL and the Rust engine.
 - **Notes in a GitHub folder stay.** A sync of a GitHub source deleted every page below `gh/` that it hadn't made itself, such as `gh/acme-example/app/my-notes.md`. It only deletes pages of issues, pull requests and repositories now.
 - **Your lines stay after `gbrain pages kept restore`.** The page came back without its older versions, so the next sync took your lines for the service's text and dropped them. The older versions come back now, except those of a page over 1 MiB.
+- **Your notes about a mail thread stay on your page.** If your own page with the type `email` had the thread's id, its notes were copied onto the thread's page too.
 - **On the Rust engine a contact comes in once its name is free.** It stayed out for good after you deleted or renamed your own page of the same name.
 
 ### Since when
@@ -23,6 +24,7 @@ important: data-loss
 ### Good to know
 - A contact, event or meeting can have two pages now, yours and its own. Nothing merges them.
 - A page of yours that an earlier version wrote on keeps that text until you revert it. It gets nothing new, and the item gets its own page with its next change.
+- GBrain can't tell who made the page of a contact or event once older versions of it are gone, after `gbrain pages prune-history` or several commits between two syncs. Such a page stays as it is, and the item gets another one, once.
 - If you renamed the page of a meeting or a mail thread before 0.60.139.0, it may count as yours. It stays, and a new one comes beside it.
 
 Contributed by @DaCal90

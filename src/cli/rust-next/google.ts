@@ -210,6 +210,7 @@ async function pagesOf(gbrain: GBrainConfig, config: RustNextConfig, dir: string
         if (!(e instanceof OperationError) || classifyItemFailure(e).scope === 'run') throw e;
       }
       page ??= await get(slug);
+      if (!ours && page && isFree(page, slug)) page = null;
       const { last: ofOld, deleted } = ours?.old ? await ofOldBrain(slug) : { last: null, deleted: undefined };
       if (!page && ours?.gone && deleted !== undefined && !await werePurged(k, slug)) {
         // As it was first: the engine keeps its tables when the new text comes.
@@ -504,7 +505,7 @@ async function movedHere(config: RustNextConfig, source: string): Promise<{ sett
   // that was deleted last. One of somebody's own that names an item isn't the item's.
   pages.sort((a, b) => order(a) < order(b) ? -1 : 1);
   for (const [kind, key] of Object.entries(ID_KEY)) {
-    const rows = pages.flatMap(p => typeof p.fields[key] === 'string' ? [{ p, slug: p.slug, item: p.fields[key], made_for: madeFor(key, p.first[key]!, p.was_service), kept: kind === 'c' && keptPages.has(keptContactPage(p.slug, p.fields[key])) }] : []);
+    const rows = pages.flatMap(p => typeof p.fields[key] === 'string' ? [{ p, slug: p.slug, item: p.fields[key], made_for: madeFor(key, p.first[key]!, p.was_service, p.was?.version_history_gap_at), kept: kind === 'c' && keptPages.has(keptContactPage(p.slug, p.fields[key])) }] : []);
     const own = madeForItem(rows);
     for (const row of rows) {
       const { p, item: id } = row, date = p.fields[kind === 'e' ? 'start' : 'date'];
