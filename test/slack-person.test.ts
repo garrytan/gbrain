@@ -725,6 +725,37 @@ describe('when a page cannot be saved', () => {
     }
   });
 
+  test('a run that ends at the question whether a message aged out doesn\'t hold up what comes after', async () => {
+    const fake = workspace();
+    const dm = fake.channels[0]!;
+    fake.channels = [dm];
+    dm.messages = [say(at(3, 9), 'First.'), say(at(2, 9), 'Oops.'), say(at(2, 10), 'Second.')];
+    const s = shelf();
+    await run(fake, s);
+    dm.messages.splice(1, 1);
+    for (let i = 1; i <= 4; i++) await run(fake, s, { now: NOW + i * HOUR, client: { maxRequests: 3 } });
+    dm.messages.push(say(NOW + 5 * HOUR, 'What is new.'));
+    for (let i = 6; i <= 8; i++) await run(fake, s, { now: NOW + i * HOUR, client: { maxRequests: 3 } });
+    expect([...s.pages.values()].join()).toContain('What is new.');
+  });
+
+  test('one large day doesn\'t hold up the other conversations when every run is cancelled', async () => {
+    const fake = workspace();
+    const [dm, , , general] = fake.channels;
+    fake.channels = [dm!, general!];
+    dm!.messages = Array.from({ length: 30 }, (_, i) => say(at(0, 9, i), `Thread ${i}.`, { replies: [say(at(0, 10, i), 'Reply.')] }));
+    const s = shelf();
+    for (let i = 0; i < 4; i++) {
+      const stop = new AbortController();
+      const answer = slackFetch(fake);
+      let calls = 0;
+      const fetchImpl: typeof answer = (url, init) => { if (++calls > 20) stop.abort(); stop.signal.throwIfAborted(); return answer(url, init); };
+      const { stopped } = await run(fake, s, { now: NOW + i * HOUR, signal: stop.signal, client: { fetchImpl } });
+      if (i === 0) expect(stopped?.reason).toBe('cancelled');
+    }
+    expect([...s.pages.keys()].some(path => path.includes('CGENERAL01'))).toBe(true);
+  });
+
   test('the first day of a channel goes on after a message below a deleted one was deleted too', async () => {
     const fake = workspace();
     const gone = say(at(0, 1), 'This message was deleted.', { subtype: 'tombstone', replies: [say(at(0, 2), 'Notes.')] });

@@ -405,21 +405,12 @@ class PersonRun {
       const start = this.startOf(day);
       if (start < end) continue;
       const list = days.get(day);
-      if (await this.isAged(chat.id, at.days[day]?.first, firstAt(list ?? []))) {
-        span.to = start;
-        continue;
-      }
-      if (!list) {
-        await this.attempt(chat.id, () => this.removeDay(chat.id, at, day), day);
-      } else if (at.again?.[day] === undefined) {
-        const { threads = Infinity } = span;
-        const isThreadActive = list.some(m => ms(m.latest_reply) >= threads);
-        if (isThreadActive || at.days[day]?.print !== this.print(info, list)) {
-          await this.saveDay(info, at, day, list).catch(error => {
-            if (this.isOutOfTime(error)) this.setAside(at, day, span);
-            throw error;
-          });
-        }
+      // One set aside is read by itself.
+      if (!list || at.again?.[day] === undefined) {
+        await this.follow(info, at, day, list, span.threads).catch(error => {
+          if (this.isOutOfTime(error)) this.setAside(at, day, span);
+          throw error;
+        });
       }
       span.to = start;
     }
@@ -427,7 +418,14 @@ class PersonRun {
     return span.to <= span.from;
   }
 
-  private isOutOfTime(error: unknown): boolean { return ['run_limit', 'rate_limited'].includes(stopOf(error, this.signal)?.reason ?? ''); }
+  /** Brings a day's page to what the history shows of it now. */
+  private async follow(info: SlackChannelInfo, at: SlackChatPosition, day: string, list: SlackMessage[] | undefined, threads = Infinity): Promise<void> {
+    if (await this.isAged(info.id, at.days[day]?.first, firstAt(list ?? []))) return;
+    if (!list) await this.attempt(info.id, () => this.removeDay(info.id, at, day), day);
+    else if (at.days[day]?.print !== this.print(info, list) || list.some(m => ms(m.latest_reply) >= threads)) await this.saveDay(info, at, day, list);
+  }
+
+  private isOutOfTime(error: unknown): boolean { return ['run_limit', 'rate_limited', 'cancelled'].includes(stopOf(error, this.signal)?.reason ?? ''); }
 
   /** Leaves a day the run ended in for later, so that the next run goes on behind it. */
   private setAside(at: SlackChatPosition, day: string, span: SlackSpan): void {
