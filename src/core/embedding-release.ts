@@ -348,11 +348,11 @@ async function servesOnePerson(engine: BrainEngine): Promise<boolean> {
   return !await engine.getConfig('access.owner_member') && !await engine.getConfig(STDIO_MEMBER_KEY) && !(await readServesPolicy(engine)).several;
 }
 
-/** What still waits for a yes now: the owner may have approved some of it since the last stale run. Null when nothing does. */
-async function readAmountHeld(engine: BrainEngine): Promise<(ReleaseAsk & { asked_at: string }) | null> {
+/** What still waits for a yes now: the owner may have approved some of it since the last stale run. Null when nothing does that was asked about at `askedAt`. */
+async function readAmountHeld(engine: BrainEngine, askedAt: string | null): Promise<(ReleaseAsk & { asked_at: string }) | null> {
   const column = quoteIdentifier((await embeddingWriteTarget(engine)).column.name);
-  const held = (await readWaiting(engine, await effectiveBytesBlock(engine), column)).filter(page => page.hold !== null && AMOUNT_HOLD_REASONS.includes(page.hold) && page.chunks > 0);
-  if (!held.length) return null;
+  const held = (await readWaiting(engine, await effectiveBytesBlock(engine), column, askedAt)).filter(page => page.hold !== null && AMOUNT_HOLD_REASONS.includes(page.hold) && page.chunks > 0);
+  if (!held.length || (askedAt && !held.some(page => page.asked))) return null;
   const { price } = await unaskedLimit(engine);
   return { pages: held.length, passages: held.reduce((sum, page) => sum + page.chunks, 0), est_usd: price(held.reduce((sum, page) => sum + page.chars, 0)), asked_at: held[0]!.read_at };
 }
@@ -364,7 +364,7 @@ export async function takeReleaseAskNotice(engine: BrainEngine, agent: string, n
   looked.set(engine, seen.set(agent, now));
   const ask = readAsk(await engine.getConfig(RELEASE_ASK_KEY));
   if (!ask || ask.told.includes(agent) || (noOwner && !await servesOnePerson(engine))) return null;
-  const waits = await readAmountHeld(engine);
+  const waits = await readAmountHeld(engine, ask.asked_at);
   if (!waits) {
     await engine.unsetConfig(RELEASE_ASK_KEY);
     return null;
