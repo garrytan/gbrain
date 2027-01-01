@@ -769,10 +769,10 @@ export async function runImport(
   const folder = singleFile || opts.managedBookmark ? undefined : fresh ? 'files_win' as const : 'keep_edits' as const;
   // #14030: a second folder with the same file names never replaces the notes of the first. Only an import of the source's own folder
   // itself brings the pages' own files: one of a folder inside it names them by their path in that folder.
-  const keepOtherFolders = !fresh && !opts.managedBookmark;
+  const keepOtherFolders = opts.managedBookmark ? undefined : !fresh;
   const ownRoots = keepOtherFolders && !managedImport && !company ? await listConfiguredRoots(engine, sourceId ?? 'default', false) : [];
   const namedFrom = realpathOrResolve(opts.slugRoot ?? importRoot);
-  const keepOthers = keepOtherFolders && !ownRoots.some(root => realpathOrResolve(root) === namedFrom);
+  const keepOthers = ownRoots.some(root => realpathOrResolve(root) === namedFrom) ? undefined : keepOtherFolders;
   const analyzeEvery = await importAnalyzeEveryPages(engine);
 
   async function processFile(eng: BrainEngine, filePath: string, settled?: PromiseSettledResult<ImportResult>) {

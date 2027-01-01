@@ -8,10 +8,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { runImport } from '../src/commands/import.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { managedBrain, type ManagedBrain } from './helpers/managed-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
+
+const { capture } = operationsByName as Record<'capture', (typeof operationsByName)[string]>;
 
 interface Kind { file: string; slug: string; body(text: string): string | Buffer; flags?: string[] }
 const KINDS: Record<string, Kind> = {
@@ -170,6 +173,49 @@ for (const backend of testBackends()) for (const managed of [true, false]) descr
       expect(await f.text('people/ann')).toContain('Second');
     });
   }
+
+  for (const [kind, { file, slug, body, flags }] of Object.entries(KINDS)) brain(`${kind}: --fresh hands every name to the new folder, also those whose file was the same`, async b => {
+    const f = folders(b, flags);
+    f.put(`old/${file}`, body('Shared')); f.put(`new/${file}`, body('Shared'));
+    await f.run('old');
+    expect(await f.run('new', '--fresh')).toMatchObject({ errors: 0 });
+    f.put(`new/${file}`, body('Later'));
+    expect(await f.run('new')).toMatchObject({ imported: 1, errors: 0 });
+    expect(await f.text(slug)).toContain('Later');
+    f.put(`old/${file}`, body('Older'));
+    expect(await f.run('old')).toMatchObject({ imported: 0, errors: 1 });
+  });
+
+  brain('a page that began as a captured note is kept from the second folder too, in an import that is stopped as well', async b => {
+    const f = folders(b), stop = new AbortController();
+    await capture.handler(b.ctx, { source_uri: 'cli-positional', slug: 'bob', content: '# Bob\n\nMet Bob at the fair.\n' });
+    f.put('alpha/bob.md', '# Bob\n\nAlpha: Bob runs sales.\n'); f.put('beta/bob.md', '# Bob\n\nBeta: Bob is a lawyer.\n');
+    await expect(runImport(b.engine, [f.at('alpha'), '--no-embed', '--fresh', '--allow-noncanonical-root'],
+      { sourceId: 'default', signal: stop.signal, onFileResult: async () => { stop.abort(); return undefined; } })).rejects.toThrow('interrupted');
+    expect(await f.text('bob')).toContain('Alpha');
+    for (const _ of [1, 2]) {
+      const second = await f.run('beta');
+      expect(second).toMatchObject({ imported: 0, errors: 1 });
+      expect(second.refused[0]).toContain(f.at('alpha/bob.md'));
+    }
+    f.put('alpha/bob.md', '# Bob\n\nAlpha: Bob runs sales since May.\n');
+    expect(await f.run('alpha')).toMatchObject({ errors: 0 });
+    expect(await f.text('bob')).toContain('since May');
+    renameSync(f.at('alpha'), f.at('moved'));
+    f.put('moved/bob.md', '# Bob\n\nAlpha: Bob runs marketing.\n');
+    expect(await f.run('moved')).toMatchObject({ errors: 0 });
+    expect(await f.text('bob')).toContain('marketing');
+    expect((await f.run('beta')).refused[0]).toContain(f.at('moved/bob.md'));
+  });
+
+  brain('the import history lists the imports, not each document', async b => {
+    const f = folders(b, ['--convert-documents']);
+    f.put('alpha/one.md', '# One\n\nText.\n'); await f.run('alpha');
+    for (let i = 0; i < 4; i++) f.put(`beta/table-${i}.csv`, `item,price\nrow ${i},12\n`);
+    await f.run('beta');
+    expect((await b.engine.getIngestLog()).map(row => row.source_ref)).toEqual([f.at('beta'), f.at('alpha')]);
+    expect((await b.engine.getIngestLog({ sourceIds: ['default'] })).map(row => row.source_ref)).toEqual([f.at('beta'), f.at('alpha')]);
+  });
 
   brain('the folder of the source itself is never a second folder', async b => {
     const f = folders(b);

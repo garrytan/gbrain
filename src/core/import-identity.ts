@@ -264,7 +264,7 @@ export function slugCollisionSkip(existing: Pick<Page, 'source_path' | 'deleted_
  * A repo-relative path joined to its (absolute, normalized) import root, or
  * null when it would escape the root.
  */
-function pathUnderRoot(root: string, relativePath: string): string | null {
+export function pathUnderRoot(root: string, relativePath: string): string | null {
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the joined path is checked to stay inside `root` on the next line before any filesystem probe, and it is only ever used for existsSync/realpath, never read or written
   const full = resolve(root, relativePath);
   return full.startsWith(root.endsWith(sep) ? root : root + sep) ? full : null;

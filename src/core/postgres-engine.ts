@@ -326,6 +326,7 @@ export function cancelSettleMs(): number {
 import type { RawQuery, SqlExecutor } from './engine-sql/executor.ts';
 import { scopedRead, unscopedExecutor } from './engine-sql/brands.ts';
 import { writerStamp } from './persistence/writer-versions.ts';
+import { FOLDER_OF_PAGE } from './types.ts';
 import { wellFormedJson } from './text-safe.ts';
 import { ENGINE_ROOT } from './engine-root.ts';
 import { insertEvalCandidate } from './feedback/store.ts';
@@ -3312,11 +3313,11 @@ export class PostgresEngine implements BrainEngine {
     // Source-scope for remote / federated callers; unscoped only for trusted
     // local callers (same posture as searchKeyword's sourceIds filter).
     const scope = opts?.sourceIds && opts.sourceIds.length > 0
-      ? sql`WHERE source_id = ANY(${opts.sourceIds}::text[])`
+      ? sql`AND source_id = ANY(${opts.sourceIds}::text[])`
       : sql``;
     // id DESC breaks ties: PGLite's clock ticks in milliseconds, so rows written in one millisecond share created_at.
     const rows = await sql`
-      SELECT id, source_id, source_type, source_ref, pages_updated, summary, created_at FROM ingest_log ${scope} ORDER BY created_at DESC, id DESC LIMIT ${limit}
+      SELECT id, source_id, source_type, source_ref, pages_updated, summary, created_at FROM ingest_log WHERE source_type <> ${FOLDER_OF_PAGE} ${scope} ORDER BY created_at DESC, id DESC LIMIT ${limit}
     `;
     // Belt-and-suspenders source_id fallback for any pre-v50 row.
     return (rows as unknown as IngestLogEntry[]).map(r => ({

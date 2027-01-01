@@ -61,7 +61,8 @@ import { maintenanceAttribution, maintenanceTransaction, ownerSourceGateInput, t
 import { assertImportBase } from '../page-state/import-guard.ts';
 import { keepLeftOutLabels } from '../persistence/label-edit.ts';
 import { stabilizeSafetyAssessments } from '../persistence/reconcile-safety.ts';
-import { assertKeepsOtherFolder, slugCollisionSkip, decideImportIdentity, fileOriginUri, importRootOf } from '../import-identity.ts';
+import { claimPageForFolder } from '../import-folder-log.ts';
+import { slugCollisionSkip, decideImportIdentity, fileOriginUri, importRootOf } from '../import-identity.ts';
 import { classifyStoredType } from '../schema-pack/type-usage.ts';
 import { addPageTags } from '../page-state/tags.ts';
 import { computeEffectiveDate, fallbackCreatedAt } from '../effective-date.ts';
@@ -461,7 +462,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     return opts.coordinated ? opts.coordinated.prepare({ slug, observedRevision: opts.coordinated.snapshot?.revision ?? null, noop: true, result: skipped, type: parsed.type, frontmatter: parsed.frontmatter,
       validate: async () => {}, apply: async () => {} }) : skipped;
   }
-  if (opts.keepOtherFolders) try { assertKeepsOtherFolder(existing, slug, sourceId, sourceRoot, relativePath); } catch (error) { await abort(); throw error; }
+  if (opts.keepOtherFolders !== undefined) try { await claimPageForFolder(engine, existing, slug, sourceId, sourceRoot, relativePath, opts.keepOtherFolders); } catch (error) { await abort(); throw error; }
   const identity = opts.coordinated?.moved || opts.content ? { kind: 'none' as const }
     : await decideImportIdentity(engine, { sourceId, slug, hash, frontmatterId: null, sourcePath: relativePath, sourceRoot, body: { title: parsed.title, compiled_truth: '', timeline: '' } });
   if (identity.kind === 'shared_hash') process.stderr.write(`[import] WARNING: ${relativePath} shares content_hash with ${identity.dupSlug} in source ${sourceId}. Indexing both.\n`);
