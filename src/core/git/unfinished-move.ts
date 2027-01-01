@@ -286,7 +286,8 @@ export function startMove(root: string, target: string): () => Unfinished | null
   }
   return () => {
     if (head(top) !== from) { dropNote(root); return null; }
-    const undone = undo(root, top, move);
+    let undone: ReturnType<typeof undo>;
+    try { undone = undo(root, top, move); } catch (error) { return { message: `${(error as Error).message} The next update puts back what this one had written.` }; }
     if (!undone) return { message: `Git stopped while it wrote the incoming files, and now it can't say which. Run git status in ${top} and fix what it complains about; the next update then puts the files back.` };
     const { put, left: still } = undone;
     if (!put && !still.length) return null;
