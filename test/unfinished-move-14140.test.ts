@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { acquireCommitLock, commitAndPush, pullShared } from '../src/core/git/commit-push.ts';
+import { moveKeepingLocalFiles } from '../src/core/git/fast-forward.ts';
 import { pullRepo, putBackUnfinished } from '../src/core/git-remote.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { refreshWorktree } from '../src/core/persistence/worktree-refresh.ts';
@@ -574,6 +575,20 @@ console.log(JSON.stringify(await workspacePush({ dir: ${JSON.stringify(reader)},
 console.log(JSON.stringify(await commitAndPush({ repo: ${JSON.stringify(reader)}, cwd: ${JSON.stringify(reader)}, paths: [], pushOnly: true })));`);
     expect(JSON.parse(pushed.stdout)).toMatchObject({ checkout: 'lagging' });
     expect(remote('mine.md')).toBe('My own note.');
+  }, 60_000);
+
+  for (const how of ['at once', 'after a kill']) test(`a move back to an older commit that stopped: the notes are put back ${how}`, async () => {
+    const older = head();
+    expect(await sync()).toBe('pulled');
+    if (how === 'at once') {
+      store('grep -v v1');
+      expect(moveKeepingLocalFiles(reader, older, () => { const ran = spawnSync('git', ['-C', reader, 'checkout', '-q', '-B', 'main', older], { encoding: 'utf8' }); return { code: ran.status ?? 1, stdout: ran.stdout, stderr: ran.stderr }; }).unfinished?.message).toContain('put back');
+      store('cat');
+    } else {
+      noteOfKilled(reader, older); put(reader, 'a.md', files['a.md']); put(reader, 'long.md', LONG.slice(0, 1_000)); put(reader, 'new/today.md', null);
+      await putBackUnfinished(reader, () => true);
+    }
+    expectWhole();
   }, 60_000);
 
   /** What somebody else's Git does in `reader` right after gbrain's `git status`. */
