@@ -35,6 +35,8 @@
  */
 import { createHash } from 'node:crypto';
 import { closeSync, copyFileSync, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync, appendFileSync, mkdirSync } from 'node:fs';
+import { sha256 } from '../persistence/digest.ts';
+import { replaceFile } from '../replace-file.ts';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { spawnSync } from '../spawn.ts';
@@ -579,7 +581,7 @@ function rebuild(p: Plan, sealer: Sealer, deadline: number): RedactOutcome {
     const next = map.get(c.sha)!;
     if (next !== c.sha && !p.dropped.has(c.sha)) recordCommit(p.root, { sha: next, writer: 'redact_rebuild', ref: branchRef, supersedes: [c.sha], ...(verified.has(next) ? { verified: true as const } : {}) });
   }
-  if (heldCommit) recordCommit(p.root, { sha: heldCommit, writer: 'redact_rebuild', ref: branchRef, held: true });
+  if (heldCommit) recordCommit(p.root, { sha: heldCommit, writer: 'redact_rebuild', ref: branchRef, held: true, supersedes: [...p.dropped] });
 
   const check = scanRange(p.root, p.base, tip, Math.max(deadline - Date.now(), 1), undefined, { allowlist: p.allowlist, restored: p.allowed });
   if (check.timed_out) throw new OverBudget();
@@ -683,7 +685,7 @@ function moveBranch(p: Plan, newHead: string, blobMap: ReadonlyMap<string, strin
     if (!next) continue;
     const tmp = `${file}.gbrain-redact-${process.pid}`;
     writeFileSync(tmp, next, { mode });
-    renameSync(tmp, file);
+    replaceFile(file, tmp, sha256(bytes));
   }
   run(p.root, ['update-index', '-q', '--refresh'], Math.max(deadline, Date.now() + AFTER_MOVE_MS), { allowFail: true });
 }

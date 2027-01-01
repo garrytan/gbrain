@@ -39,8 +39,9 @@
  * step. An apply refuses while an unfinished managed sync cursor still names
  * a selected file.
  */
+import { writePageFileDirect } from '../replace-file.ts';
 import { execFileSync } from '../spawn.ts';
-import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { purgedSlug } from '../page-state/rename-alias.ts';
 import { hasExactPageAccessRestriction, isTombstoneRenameTarget, tombstoneAccessRuleMessage } from '../persistence/sync-rename-tombstone.ts';
@@ -689,7 +690,7 @@ async function applyRepair(ctx: OperationContext, repair: ApprovedRepair, select
   let backup: string | undefined;
   if (repair.before !== repair.after) {
     backup = createFrontmatterBackup(target, { sourcePath: root, runId: makeFrontmatterBackupRunId() });
-    writeFileSync(target, bound.content);
+    writePageFileDirect(target, bound.content, repair.before);
   }
   if (repair.rename_from) {
     const from = repair.rename_from;

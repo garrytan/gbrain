@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { atomicWriteFileSync } from '../../core/atomic-write.ts';
 import { autopilotLockPath, autopilotPauseReason } from '../../core/autopilot-paths.ts';
 import { loadConfigFileOnly, type GBrainConfig } from '../../core/config.ts';
+import { onePasswordSyncDue, resumeOnePassword, SYNC_ARGS } from '../../core/creds/onepassword-schedule.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { registerSignalOwner } from '../../core/process-cleanup.ts';
 import { isDue } from '../../core/rust-next/backup-settings.ts';
@@ -28,6 +29,8 @@ const STEPS: Step[] = [
   { name: 'backup', args: ['engine', 'backup'], everyMs: 6 * HOUR, when: (dir, config) => isDue(config, dir) },
   // Once it's turned on or was run by hand.
   { name: 'chats', args: ['transcripts', 'archive', 'run'], everyMs: HOUR, when: dir => savesByItself(archiveState(dir)) },
+  // Once `gbrain creds 1password sync` was run. The sync keeps its own hour, and waits longer after a failure.
+  { name: '1password', args: [...SYNC_ARGS], everyMs: 0, when: onePasswordSyncDue },
 ];
 export interface Went { at: string; ok: boolean; seconds: number; /** What it said when it failed. */ said?: string }
 const file = (dir: string) => join(dir, 'autopilot.json');
@@ -42,8 +45,9 @@ const HELP = `Usage: gbrain autopilot [--interval <seconds>]
        gbrain autopilot --status [--json] | pause [--reason <text>] | resume
 
 Keeps the brain up to date: every five minutes, or every --interval seconds, it runs \`gbrain sync\`, which takes in what is new in your
-folders and at Google and has it embedded. Once an hour it saves your chats, when \`gbrain transcripts archive on\` was run. Once a day it
-backs up the whole brain and keeps the last seven (\`gbrain engine backup --help\`).
+folders and at Google and has it embedded. Once an hour it saves your chats, when \`gbrain transcripts archive on\` was run, and brings in
+keys that changed in 1Password, when it is connected. Once a day it backs up the whole brain and keeps the last seven
+(\`gbrain engine backup --help\`).
 --install starts it with the machine. While it runs, the engine stays open, so questions don't wait for it. That takes about 0.2 GB of
 memory with 50,000 pages, and 2 to 3 GB with a million.
 
@@ -92,6 +96,7 @@ export async function runRustNextAutopilot(config: GBrainConfig, args: string[])
     return { went, line: went.ok ? `${name}: done in ${went.seconds} s` : `${name}: failed (${code})${went.said === before?.said ? ', as before' : `\n${went.said}`}` };
   };
 
+  await resumeOnePassword();
   // Otherwise the engine would open the brain anew each round, and so would whoever asks between two.
   const kept = keeper(rustNextConfig(config));
   say(`starting, a round every ${every / 1000} s`);

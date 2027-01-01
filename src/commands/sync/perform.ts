@@ -40,6 +40,7 @@ import { SyncInterrupted } from '../../core/persistence/sync-stop-class.ts';
 import { isConfirmedCallerAbort } from '../../core/persistence/sync-lanes.ts';
 import { withReadDeadline } from '../../core/read-deadline.ts';
 import { withRequestSignal } from '../../core/request-signal.ts';
+import { keptFilesNoticeIn, sweepKeptFiles } from '../../core/kept-files.ts';
 import { readSyncAdmission } from '../../core/persistence/sync-admission.ts';
 import { extractIncrementalF6ForSync, isF6IncrementalEnabled, withF6SyncCommittedTracker, type ExpectedPageRevision } from '../../core/facts/f6-incremental.ts';
 import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
@@ -52,6 +53,7 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
   const inheritedSignal = currentSourceFilesystemSignal();
   const baseSignal = opts.signal && inheritedSignal ? AbortSignal.any([opts.signal, inheritedSignal]) : opts.signal ?? inheritedSignal;
   const deadlineExceeded = () => opts.deadlineAtMs !== undefined && Date.now() >= opts.deadlineAtMs;
+  if (!opts.dryRun) await sweepKeptFiles(engine, opts.repoPath);
   const since = opts.dryRun ? null : await syncStartedAt(engine, baseSignal);
   const trackF6 = !fromLockRecursion && !opts.dryRun && isF6IncrementalEnabled();
   let result: SyncResult;
@@ -122,6 +124,8 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
         if (!stopped()) serr(`[f6-incremental] post-sync skipped (${sourceId}): ${err instanceof Error ? err.message : String(err)}`);
       }
     }
+    const late = opts.dryRun || fromLockRecursion ? null : await keptFilesNoticeIn(engine, sourceId);
+    if (late) result = { ...result, reason_notices: [...(result.reason_notices ?? []), late] };
     if (stopped()) return result;
     if (since && result.status !== 'up_to_date' && result.status !== 'dry_run') {
       const kept = await runTail(() => deletedLinesNotice(engine, sourceId, since));
@@ -359,7 +363,7 @@ async function performManagedBranch(engine: BrainEngine, outer: SyncOpts, slice?
     const ghostScan = countSyncGhosts(engine, sourceId);
     await recordUpstreamObservation(engine, sourceId, opts.repoPath);
     if (['synced', 'first_sync', 'up_to_date'].includes(result.status) && !skips.has('settled_failures')) await clearSettledFailures(engine, sourceId);
-    const replayed = await replayImportedRemembers(engine, sourceId);
+    const replayed = await (await import('../../core/repair/failed-writes.ts')).replayRemembersAfterImport(engine, sourceId, '[sync]');
     if (replayed) result = { ...result, replayedRemembers: replayed };
     const ghosts = reportSyncGhosts(await ghostScan);
     if (ghosts) result = { ...result, ghostPages: ghosts };
@@ -432,7 +436,8 @@ export async function performOwnerSlice(engine: BrainEngine, opts: SyncOpts, sli
   const result = await performManagedBranch(engine, { ...opts, deadlineAtMs }, slice);
   if (opts.dryRun || opts.signal?.aborted || result.status === 'partial' || Date.now() >= deadlineAtMs || await classifyOnly(engine)) return result;
   await withReadDeadline(deadlineAtMs, async () => syncIdentityDecisions(engine, sourceId, serr, slice.syncedAt ? await updatedSince(engine, sourceId, slice.syncedAt, []) : 'all'), opts.signal);
-  return result;
+  const kept = await keptFilesNoticeIn(engine, sourceId);
+  return kept ? { ...result, reason_notices: [...(result.reason_notices ?? []), kept] } : result;
 }
 
 /** #6712 PR 1: the one-line notice of a kept opt-out, naming the command that settles what it skipped. */
@@ -442,28 +447,6 @@ function printInheritedOptions(result: SyncResult): void {
   const flags = { noEmbed: '--no-embed', noExtract: '--no-extract', noSchemaPack: '--no-schema-pack' } as const;
   const settle = [...(kept.includes('noEmbed') ? ['gbrain embed --stale'] : []), ...(kept.includes('noExtract') ? ['gbrain extract --stale'] : [])];
   serr(`[sync] kept the unfinished run's ${kept.map(key => flags[key]).join(' ')} for the pages it imports${settle.length ? `; ${settle.join(' and ')} settle${settle.length === 1 ? 's' : ''} them afterwards` : ''}.`);
-}
-
-/**
- * #6693: after a managed sync (any outcome: a partial run can still import the file), replay the caller remembers refused while
- * their page's file awaited import or was held, whose page this run brought back in line with its file. Best effort: a failure
- * is one stderr line and never fails the sync. Returns null when nothing was examined.
- */
-async function replayImportedRemembers(engine: BrainEngine, sourceId: string): Promise<SyncResult['replayedRemembers'] | null> {
-  try {
-    const { tryLoadConfig } = await import('../../cli/safe-config.ts');
-    const { replayImportedRemembers: replay } = await import('../../core/repair/failed-writes.ts');
-    const logger = { info: () => {}, warn: (m: string) => serr(m), error: (m: string) => serr(m) };
-    const report = await replay({ engine, config: tryLoadConfig() ?? { engine: engine.kind }, logger, remote: false, dryRun: false, sourceId } as OperationContext, sourceId);
-    if (!report.examined) return null;
-    serr(`[sync] replayed ${report.replayed} of ${report.examined} remember(s) refused while their page's file awaited import`
-      + `${report.waiting ? `; ${report.waiting} still waiting` : ''}${report.skipped ? `; ${report.skipped} not replayable (gbrain repair failed-writes --source ${sourceId} lists them)` : ''}`
-      + `${report.remaining ? `; ${report.remaining} left for the next sync` : ''}.`);
-    return report;
-  } catch (error) {
-    serr(`[sync] could not replay remembers refused while their page's file awaited import: ${error instanceof Error ? error.message : String(error)} (gbrain repair failed-writes --source ${sourceId} replays them).`);
-    return null;
-  }
 }
 
 /** #6712 PR 2 (L4): the source's ghost pages (live pages whose file is gone), counted and named, never deleted by sync. */

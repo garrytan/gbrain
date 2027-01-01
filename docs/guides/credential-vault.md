@@ -18,6 +18,7 @@ GBrain keeps outbound provider credentials in one provider-agnostic vault at `~/
 | `gbrain creds use <openai\|anthropic\|gemini\|voyage\|exa\|github> on\|off [--yes] [--json]` | Let GBrain call that provider with its saved key, or stop it and keep the key |
 | `gbrain creds use github on\|off --source <id> [--expect <code> --yes] [--json]` | Let one GitHub source read with the saved GitHub key, after showing its repositories, or stop it |
 | `gbrain creds encrypt \| decrypt [--json]` | [Encrypt the vault file](#encryption), or write it back as an older GBrain reads it |
+| `gbrain creds 1password connect \| preview \| sync \| status \| test \| restore \| disconnect` | [Take keys from one 1Password vault](onepassword-sync.md) and follow every change |
 | `gbrain creds remove <id> [--json]` | Remove a credential (records a generation tombstone so stale refreshes cannot write back) |
 | `gbrain creds export --out <file> [--ids a,b] [--passphrase-env VAR] [--json]` | Write a passphrase-encrypted transfer bundle (`0600`) |
 | `gbrain creds import <file> [--passphrase-env VAR] [--json]` | Import an encrypted transfer bundle with fresh grant generations |
@@ -109,7 +110,9 @@ Out of the box `credentials.json` is a readable file that only your account can 
 
 1. Make a key: `gbrain custody machine-key make --out /dev/shm/gbrain-machine-key`. It prints no key and changes nothing else.
 2. Give that one line to your host as a secret file, for example `/etc/secrets/gbrain-machine-key`, and delete the first file. Hosts usually add a secret file with the next deploy.
-3. Check that the file is there. Then set up encryption and name that path as the machine key: on the dashboard, or with `gbrain custody init --machine-key /etc/secrets/gbrain-machine-key`. If encryption is on already, use `gbrain custody machine-key new --machine-key /etc/secrets/gbrain-machine-key`.
+3. Check that the file is there. Then set up encryption and name that path as the machine key: on the dashboard, or with `gbrain custody init --machine-key /etc/secrets/gbrain-machine-key`. If encryption is on already, run `gbrain custody machine-key new --machine-key /etc/secrets/gbrain-machine-key` instead.
+
+**Moving to it later needs no recovery key,** as long as the machine key in use works and the new file is there. Everything is encrypted again for the new key, and the saved keys also get a new key of their own. So a copy of the disk from before the move, with the old key in it, opens what was saved until then but nothing later. The store keeps the file's earlier keys, encrypted, so you can still put back an older copy of `credentials.json`. The recovery key stays the same. GBrain leaves the old key file where it is and names it; delete it when your saved sign-ins work. Make a new `gbrain custody backup` after the move.
 
 GBrain uses a key file that is there already and never writes over it. On a disk that is mounted read-only, it may belong to root, be a link and be readable by others. Anywhere else it has to be a private file (0600) of the user that runs GBrain. **On a new server,** copy the data disk and put the same secret file in place. Without the secret file, `gbrain custody machine-key new` opens everything with the recovery key alone.
 

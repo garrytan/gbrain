@@ -25,6 +25,7 @@ import { contentHash } from '../src/core/utils.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { TYPED_LATE, typedDuring } from './helpers/typed-late.ts';
 
 const ID = '1234567890123456789', OTHER = '1234567890123456701', THREAD = '2234567890123456789', LUCKY = '1334567890123456800';
 const rounded = (digits: string) => String(Number(digits));
@@ -406,6 +407,21 @@ for (const backend of testBackends()) {
       expect(result).toBeDefined();
       await repair({ apply: true, expect: preview.preview_hash });
       expect(await rows()).toEqual({ 'posts/a': ID });
+    });
+
+    test('what somebody types into a file while the repair writes it, or takes it back after Git refused, stays', async () => {
+      const text = page(`post_id: ${rounded(ID)}`, `See ${ID}.`), file = join(checkout, 'posts/a.md');
+      await brain({ 'posts/a.md': text }, { config: '{"canonical": "git"}' });
+      const preview = await repair(), hook = join(checkout, '.git/hooks/pre-commit');
+      writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      expect(await inHome(() => typedDuring(file, () => repair({ apply: true, expect: preview.preview_hash }).catch(() => null)))).toBe(text + TYPED_LATE);
+      rmSync(hook);
+      git(checkout, 'commit', '-qam', 'mine');
+      await sync();
+      await round();
+      const again = await repair();
+      expect(await inHome(() => typedDuring(file, () => repair({ apply: true, expect: again.preview_hash })))).toBe(text.replace(`post_id: ${rounded(ID)}`, `post_id: ${ID}`) + TYPED_LATE + TYPED_LATE);
+      expect(git(checkout, 'show', 'HEAD:posts/a.md')).toContain(`post_id: ${ID}`);
     });
 
     test('a whole run is taken back, but for a number that somebody changed since', async () => {

@@ -510,12 +510,14 @@ async function printDelegatedResult(wire: WireSyncResult, options: DelegatedSync
   const { getCliOptions } = await import('../core/cli-options.ts');
   const resume = syncResumeCommand(ctx.args.filter(a => a !== '--json'), getCliOptions().brain);
   for (const line of formatDrainSummary(result, resume, ctx.sourceId)) human.write(line + '\n');
-  if (ctx.json) {
+  const { printTailNotice, syncTailJsonFields } = await import('./sync/run.ts');
+  if (!ctx.json) printTailNotice(result);
+  else {
     // The single-source envelope the in-process `--json` path emits (#4888: stdout carries that one document).
     const { buildSingleSyncJsonEnvelope } = await import('../core/sync-embed-backfill.ts');
     const { writeStdoutFinal } = await import('../core/cli-force-exit.ts');
     await writeStdoutFinal(JSON.stringify({ ...buildSingleSyncJsonEnvelope(ctx.sourceId, result),
-      ...(result.managedWrite ? { managed_write: result.managedWrite } : {}), ...drainJsonFields(result, resume, ctx.sourceId) }) + '\n');
+      ...(result.managedWrite ? { managed_write: result.managedWrite } : {}), ...drainJsonFields(result, resume, ctx.sourceId), ...syncTailJsonFields(result) }) + '\n');
   }
   // Mirror runSync's verdict rule (#3068): a pull_failed partial will not
   // self-heal — exit non-zero so cron sees the wedge. #5984: a blocked drain too.

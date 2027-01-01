@@ -75,6 +75,10 @@ impl Host<'_> {
     pub fn sources(&self) -> Vec<String> {
         self.brain.sources()
     }
+    /// Whether its repository can't be read now. Its pages are read as the store has them, and nothing can be saved there.
+    pub fn is_gone(&self, source: &str) -> bool {
+        self.brain.is_gone(source)
+    }
     /// The file of the page with this name, or where a new one goes.
     pub fn path(&self, source: &str, slug: &str) -> Result<String> {
         Ok(self.brain.path(source, slug)?)
@@ -89,6 +93,9 @@ impl Host<'_> {
     /// Whether it isn't deleted, but in another source.
     pub fn went_elsewhere(&self, source: &str, path: &str) -> Result<bool> {
         Ok(self.brain.went_elsewhere(source, path)?)
+    }
+    pub fn text_in_git(&self, source: &str, path: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self.brain.text_in_git(source, path)?)
     }
     /// Whether Git gets nothing of this file, so that no other one there may name it.
     pub fn stays_here(&self, source: &str, path: &str) -> Result<bool> {

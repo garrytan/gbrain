@@ -29,14 +29,23 @@ export type Moved = 'moved' | 'exists' | 'refused';
 const HERE = process.platform === 'darwin' ? -2 : -100;
 const EEXIST = 17;
 const NEW = process.platform === 'darwin' ? 4 : 1;
+const SWAP = 2;
+const LOCK_NOW = 2 | 4, BUSY = process.platform === 'darwin' ? 35 : 11;
 const renames = (): Call | null => process.platform === 'darwin' ? systemCall('renameatx_np', ['i32', 'ptr', 'i32', 'ptr', 'i32']) : systemCall('syscall', ['i64', 'i32', 'ptr', 'i32', 'ptr', 'i32'], 'i64');
 let plain = false;
 /** A disk or system whose renames always replace, as on NFS. */
 export function __setPlainRenamesForTest(on: boolean): void { plain = on; }
-function rename(folder: number, from: string, to: string): Moved {
+function rename(folder: number, from: string, to: string, how: number): Moved {
   if (plain) return 'refused';
-  const call = renames(), done = process.platform === 'darwin' ? call?.(folder, from, folder, to, NEW) : call?.(process.arch === 'x64' ? 316 : 276, folder, from, folder, to, NEW);
+  const call = renames(), done = process.platform === 'darwin' ? call?.(folder, from, folder, to, how) : call?.(process.arch === 'x64' ? 316 : 276, folder, from, folder, to, how);
   return !done ? 'refused' : done.result === 0 ? 'moved' : done.errno === EEXIST ? 'exists' : 'refused';
 }
 /** Moves something to a name that must be free, in one step. `refused` when the disk or the system can't. The names are in an open folder, or paths. */
-export const moveToFree = (from: string, to: string, folder = HERE): Moved => rename(folder, from, to);
+export const moveToFree = (from: string, to: string, folder = HERE): Moved => rename(folder, from, to, NEW);
+/** Two files change places in one step: each path always has a file, and neither is lost. False when the disk or the system can't, or one is gone. */
+export const exchange = (one: string, other: string): boolean => rename(HERE, one, other, SWAP) === 'moved';
+/** An advisory lock on an open file, without waiting. False only when somebody else has it. */
+export function lockFile(fd: number): boolean {
+  const done = systemCall('flock', ['i32', 'i32'])?.(fd, LOCK_NOW);
+  return !done || done.result === 0 || done.errno !== BUSY;
+}

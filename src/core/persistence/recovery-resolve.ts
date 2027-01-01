@@ -844,16 +844,17 @@ Promise<ResolutionResult & { replayed: boolean }> {
             const record = staged[index];
             // The worktree lock does not stop an editor, so the file is read again right before it is replaced.
             const unchanged = () => assertPreviewed(record, index);
+            const seen = hashFile(record.path);
+            unchanged();
             if (record.staging?.before) {
               // A prior over the single-string ceiling: recovery's own restoration renames the verified staged copy back.
               cleanupRecoveryStaging(record, { keepBefore: true });
-              if (hashFile(record.path) !== record.beforeHash) restoreBeforeStage(record, undefined, unchanged);
+              if (seen !== record.beforeHash) restoreBeforeStage(record, seen, undefined, unchanged);
               continue;
             }
             cleanupRecoveryStaging(record);
             const content = priorBytes(record);
-            if (content === null) unchanged();
-            publishPersistenceFile({ path: record.path, root: record.root, content }, record.staging?.restoration?.path, unchanged, record.mode);
+            publishPersistenceFile({ path: record.path, root: record.root, content }, seen, record.staging?.restoration?.path, unchanged, record.mode);
           }
         });
         await faultPoint('stuck_recovery:written', { requestId: item.request_id, sourceId: item.source_id });
@@ -984,7 +985,9 @@ Promise<ResolutionResult & { replayed: boolean }> {
       await withFilesystemPublication([record.root], async () => {
         cleanupRecoveryStaging(record);
         if (edited && diskHash(diskView(record.path).view) === edited) copyPrivateFile(join(started.backup_dir, '0.disk'), record.path, edited, () => changedAgain(item, started.backup_dir, command));
-        publishPersistenceFile({ path: record.path, root: record.root, content: Buffer.from(after, 'base64') }, record.staging?.publication?.path, () => assertPreviewed(record));
+        const seen = hashFile(record.path);
+        assertPreviewed(record);
+        publishPersistenceFile({ path: record.path, root: record.root, content: Buffer.from(after, 'base64') }, seen, record.staging?.publication?.path, () => assertPreviewed(record));
         if (record.mode !== null && existsSync(record.path)) chmodSync(record.path, record.mode);
       });
       await faultPoint('stuck_recovery:written', { requestId: item.request_id, sourceId: item.source_id });

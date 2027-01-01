@@ -346,6 +346,10 @@ pub(crate) struct Plan {
     pub answer: Value,
 }
 
+/// The id of what a save changed on pages that Git doesn't get, if it changed others too.
+pub(crate) fn half_of(id: &str) -> String {
+    format!("{id}:private")
+}
 pub(crate) fn notice(code: &str, why: &str) -> Value {
     json!({ "code": code, "kind": "info", "why": why, "contract_version": 1 })
 }
@@ -708,6 +712,9 @@ impl Ask<'_> {
         let Some((number, page)) = self.no_file_at(source, given)? else {
             return Ok(None);
         };
+        self.as_stored(source, number, page)
+    }
+    fn as_stored(&self, source: &str, number: u64, page: Page) -> Result<Option<(Shown, Body)>> {
         let now = self.host.store().snapshot()?;
         let Some(body) = now.read_body(&self.who.caller, number)? else {
             return Ok(None);
@@ -765,6 +772,9 @@ impl Ask<'_> {
             };
             if page.path.is_empty() {
                 return without_a_file(source, &page);
+            }
+            if self.host.is_gone(source) {
+                return Ok(self.as_stored(source, number, page)?.map(|s| s.0));
             }
             let path = self.host.path(source, &page.slug)?;
             let newest = self.host.file(source, &path)?;
@@ -1052,9 +1062,9 @@ impl Ask<'_> {
         .into();
         // The page that the answer names can have stayed here while Git gets the others. A brain that was made again names none.
         let half = match known.state {
-            State::Waiting(_) | State::InGit { .. } | State::Over => {
-                self.host.known(&format!("{}:private", known.id))?
-            }
+            State::Waiting(_) | State::InGit { .. } => self.host.known(&half_of(&known.id))?,
+            // Given up, this page is as it was too.
+            State::Over if self.host.known(&format!("{}:back", known.id))?.is_none() => self.host.known(&half_of(&known.id))?,
             _ => None,
         };
         let page = out["page"].as_str();
