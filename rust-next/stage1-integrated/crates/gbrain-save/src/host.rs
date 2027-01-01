@@ -75,6 +75,10 @@ impl Host<'_> {
     pub fn sources(&self) -> Vec<String> {
         self.brain.sources()
     }
+    /// Whether its repository can't be read now. Its pages are read as the store has them, and nothing can be saved there.
+    pub fn is_gone(&self, source: &str) -> bool {
+        self.brain.is_gone(source)
+    }
     /// The file of the page with this name, or where a new one goes.
     pub fn path(&self, source: &str, slug: &str) -> Result<String> {
         Ok(self.brain.path(source, slug)?)
