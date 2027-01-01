@@ -655,6 +655,35 @@ describe('when a page cannot be saved', () => {
     for (const day of [31, 30]) expect(s.pages.get(page('CGENERAL01', day))).toBe(before.get(page('CGENERAL01', day))!);
   });
 
+  test('replies to a deleted first message stay when it and then the next message age out', async () => {
+    const gone = say(at(5, 9), 'This message was deleted.', { subtype: 'tombstone', replies: [say(at(5, 10), 'Notes.')] });
+    const next = say(at(5, 14), 'Next.', { replies: [say(at(5, 15), 'More.')] });
+    for (const [first, then] of [[[gone], []], [[gone, next], [next]], [[gone, next], [gone, { ...next, subtype: 'tombstone' }]], [[gone, next], []]]) {
+      const fake = workspace();
+      fake.channels = [{ id: 'CGENERAL01', name: 'general', messages: first! }];
+      const s = shelf();
+      await run(fake, s);
+      const before = s.pages.get(page('CGENERAL01', 5))!;
+      expect(before).toContain('Notes.');
+      fake.channels[0]!.messages = then!;
+      for (const days of [1, 2]) await run(fake, s, { now: NOW + days * DAY });
+      expect(s.pages.get(page('CGENERAL01', 5))).toBe(before);
+    }
+  });
+
+  test('the first day of a channel goes on after its first message was deleted, because Slack still shows who joined', async () => {
+    const fake = workspace();
+    const second = say(at(0, 11), 'Second.');
+    fake.channels = [{ id: 'CGENERAL01', name: 'general', messages: [say(at(0, 9), 'joined', { subtype: 'channel_join' }), say(at(0, 10), 'First.'), second] }];
+    const s = shelf();
+    await run(fake, s);
+    fake.channels[0]!.messages.splice(1, 1);
+    second.replies = [say(NOW + DAY, 'An answer.')];
+    await run(fake, s, { now: NOW + 2 * DAY });
+    expect(s.pages.get(page('CGENERAL01', 0))).toContain('An answer.');
+    expect(s.pages.get(page('CGENERAL01', 0))).not.toContain('First.');
+  });
+
   test('a workspace that deletes its messages after a few days leaves every page whole', async () => {
     for (const age of [2, 3, 7, 8, 30]) {
       const fake = workspace();
@@ -668,6 +697,20 @@ describe('when a page cannot be saved', () => {
       }
       expect([age, s.pages.size, [...s.pages.values()].filter(text => parseMarkdown(text).frontmatter.messages !== 3).length]).toEqual([age, 40, 0]);
     }
+  });
+
+  test('however many days aged out, one request settles them', async () => {
+    const fake = workspace();
+    const dm = fake.channels[0]!;
+    fake.channels = [dm];
+    dm.messages = Array.from({ length: 40 }, (_, d) => say(at(d, 9), `Day ${d}.`));
+    const s = shelf();
+    await run(fake, s);
+    dm.messages = dm.messages.filter(m => Number(m.ts) * 1000 >= at(5, 0));
+    fake.calls.length = 0;
+    await run(fake, s, { now: NOW + 2 * DAY });
+    expect(asked(fake, 'conversations.history')).toHaveLength(2);
+    expect(s.pages.size).toBe(40);
   });
 
   test('a new conversation goes on after its very first message was taken back', async () => {
