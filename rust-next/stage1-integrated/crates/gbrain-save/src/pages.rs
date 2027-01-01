@@ -2,7 +2,7 @@
 
 use crate::commands::{Ask, Plan, Shown, expect, hash, name_taken, normal, notice, tags_of_row};
 use crate::facts::{as_shown, as_the_store, saved_by_others, timeline};
-use crate::kept::with_tables_of;
+use crate::kept::{with_tables_of, with_timeline_of};
 use crate::page::{
     Mark, body, edited, is_open, mark, names_its_readers, revision, with_mark, with_section,
     with_trust_of,
@@ -316,6 +316,27 @@ impl Ask<'_> {
         Ok(found)
     }
 
+    /// Whether only the page's owner reads it, and everybody would with this text. What it was made from closes a page without a mark, as long as it says so.
+    fn opens(&self, source: &str, old: &Shown, new: &str) -> Result<bool> {
+        let mark = mark(new);
+        if mark == Mark::Private || self.is_whole_private(source) {
+            return Ok(false);
+        }
+        if old.is_private() {
+            return Ok(mark == Mark::World);
+        }
+        let now = self.host.store().snapshot()?;
+        let now = now.unchecked();
+        if !now.is_closed_with_another(old.number)? {
+            return Ok(false);
+        }
+        let file = format!("{}.md", old.page.slug);
+        Ok(match Files.read(source, &file, new.as_bytes()) {
+            Ok(Some(t)) => !now.is_closed(old.number, &t.content.page)?,
+            _ => true,
+        })
+    }
+
     /// The finished save of a page's new text.
     /// The files for this new text of a page. It says who wrote it, unless he only added an entry: that has its own line with whom it's from.
     pub(crate) fn changed(&self, source: String, slug: &str, old: Option<&Shown>, new: &str, is_entry: bool) -> Result<Plan> {
@@ -338,11 +359,7 @@ impl Ask<'_> {
         )?;
         let new = &*new;
         // Whoever left a table out may not know that its rows would be open too, and nobody takes a commit back.
-        if was_private
-            && !notices.is_empty()
-            && mark(new) == Mark::World
-            && !self.is_whole_private(&source)
-        {
+        if !notices.is_empty() && old.map_or(Ok(false), |o| self.opens(&source, o, new))? {
             return refuse(
                 "visibility_not_applied",
                 "The page is private, and it has a facts or takes table that the new text leaves out. Everybody could read those rows, and they would be in Git. Nothing was saved.",
@@ -486,15 +503,33 @@ impl Ask<'_> {
         self.save(|| {
             let source = self.target()?;
             let old = self.to_change(&source, &slug)?;
+            let mut with_days = None;
             if let Some(old) = &old {
                 self.is_whole(&old.seen, new)?;
+                if !self.p.allow_empty || !text_below(new).trim().is_empty() {
+                    with_days = with_timeline_of(&old.seen, new)?;
+                }
+                // As for a table that was left out.
+                if with_days.is_some() && self.opens(&source, old, new)? {
+                    return refuse(
+                        "visibility_not_applied",
+                        "The page is private, and it has dated entries in its timeline that the new text leaves out. Everybody could read them, and they would be in Git. Nothing was saved.",
+                        "Send the timeline with the entries that everybody may read, or only its heading \"## Timeline\". get_page gives them with include_content: true.",
+                    );
+                }
             }
             let before = if old.is_none() { self.page_called(&source, &slug)? } else { None };
-            let mut plan = self.changed(source, &slug, old.as_ref(), new, false)?;
+            let mut plan = self.changed(source, &slug, old.as_ref(), with_days.as_ref().unwrap_or(new), false)?;
+            let mut more = Vec::new();
+            if with_days.is_some() {
+                more.push(notice("timeline_kept", "The new text has no timeline, so the page keeps the dated entries it had. To take them away, save the page with a heading \"## Timeline\" and only the entries that should stay."));
+            }
             if let Some(p) = before {
-                let said = format!("This is a new page. {} was called {slug} before, and is only found by its own name from now on.", p.page.slug);
+                more.push(notice("name_used_before", &format!("This is a new page. {} was called {slug} before, and is only found by its own name from now on.", p.page.slug)));
+            }
+            if !more.is_empty() {
                 let mut all = plan.answer["notices"].as_array().cloned().unwrap_or_default();
-                all.push(notice("name_used_before", &said));
+                all.extend(more);
                 plan.answer["notices"] = all.into();
             }
             Ok(plan)
