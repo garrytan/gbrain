@@ -241,15 +241,15 @@ describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
     }), 60_000);
   }
 
-  test('a new History section of plain dated bullets joins the Timeline in a local save, which keeps the entries', () =>
+  test('a new History section of plain dated bullets is text, and a local save keeps the entries beside it', () =>
     onPage(`${head}Widgets.${TIMELINE}`, async page => {
       const plain = `## History\n\n- 2026-08-05: Call held`;
       expect(await page.put(page.remote, `${head}Better widgets.\n\n${plain}\n`)).toBe('timeline_rows_would_be_removed');
       expect(await page.put(page.local, `${head}Better widgets.\n\n${plain}\n`)).toBe('saved');
       expect(await page.rows()).toEqual(expect.arrayContaining(ALL));
       const stored = (await page.local.engine.getPage(slug, { sourceId: page.local.sourceId }))!;
-      expect(stored.compiled_truth).not.toContain('Call held');
-      for (const entry of ['Call held', 'Launch review', 'Pilot signed']) expect(stored.timeline).toContain(entry);
+      expect(stored.compiled_truth).toContain(plain);
+      for (const entry of ['Launch review', 'Pilot signed']) expect(stored.timeline).toContain(entry);
     }), 60_000);
 
   test('a prose History that gains a dated entry is still no Timeline', () => onPage(`${head}Widgets.\n\n${history}${TIMELINE}`, async page => {
@@ -313,6 +313,21 @@ describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
       }), 60_000);
   }
 
+  const sales = '## History of sales\n\n- 2021-05-01: First customer', moved = founding.replace('03-01', '04-01');
+  for (const [label, before, after] of [
+    ['a date in its own History corrected', `## History\n\n${founding}`, `## History\n\n${moved}\n\n${sales}`],
+    ['its own History below the new one', `## History\n\n${founding}`, `${sales}\n\n## History\n\n${founding}`],
+    ['its own History in two pieces, one corrected', `## History\n\n${founding}\n${selling}`, `## History\n\n${moved}\n\n## History of orders\n\n${selling}\n\n${sales}`],
+    ['its own History renamed to a Timeline and corrected', `## History\n\n${founding}\n${selling}`, `## Timeline of the company\n\n${moved}\n${selling}`],
+  ] as const) {
+    test(`a local save that brings a new History, with ${label}, keeps the text and the entries`, () => onPage(`${head}Widgets.\n\n${before}${TIMELINE}`, async page => {
+      expect(await page.put(page.local, `${head}Widgets.\n\n${after}\n`, { expected_revision: undefined, force: true })).toBe('saved');
+      expect((await page.local.engine.getPage(slug, { sourceId: page.local.sourceId }))!.compiled_truth).toContain(after);
+      expect(await page.put(page.remote, `${head}Better widgets.\n\n${after}\n`)).toBe('timeline_rows_would_be_removed');
+      expect(await page.rows()).toEqual(expect.arrayContaining(ALL));
+    }), 60_000);
+  }
+
   for (const entry of ['- **2026-08-05** | notes — Call held', '- 2026-08-05: Call held']) for (const before of ['', `\n\n${history}`]) {
     test(`a Timeline with one new entry (${entry})${before && ' below a prose History'} keeps the entries an earlier local save kept`, () =>
       onPage(`${head}Widgets.${before}${TIMELINE}`, async page => {
@@ -367,6 +382,14 @@ describe('which section of a rewrite is the Timeline', () => {
     ['a prose history the page keeps, now with a dated entry', `Text.\n\n${grown}`, stored(prose), 'omitted'],
     ['that heading with nothing under it', 'Text.\n\n## History\n', stored(prose), 'emptied'],
     ['that prose history and a dated one', `Text.\n\n${prose}\n\n${dated}`, stored(prose), 'present'],
+    ['cited bullets of the Timeline, one taken out', 'Text.\n\n## Timeline\n\n- Launch review held. [Source: notes, 2026-08-01]',
+      stored('Text.', '## Timeline\n\n- Launch review held. [Source: notes, 2026-08-01]\n- Pilot signed. [Source: notes, 2026-08-03]'), 'present'],
+    ['a dated heading, corrected, in place of a sentence', 'Text.\n\n## Timeline\n\n### 2026-08-02 — Launch review\n\nIt went well.',
+      stored('Text.\n\n## Timeline\n\nWe plan to launch.', '### 2026-08-01 — Launch review\n\nIt went well.'), 'present'],
+    ['a corrected History that is the Timeline, in place of prose', 'Text.\n\n## History\n\n- **2026-08-02** | notes — Launch review',
+      stored('Text.\n\n## History of the company\n\nStarted small.', '## History\n\n- **2026-08-01** | notes — Launch review'), 'present'],
+    ['an entry that also stood in the text', 'Text.\n\n## Timeline\n\n- **2026-08-01** | notes — Launch review', stored('Text.\n\n- **2026-08-01** | notes — Launch review'), 'present'],
+    ['a new Timeline of plans', 'Text.\n\n## Timeline\n\nWe plan to launch next spring. [Source: notes, 2026-08-01]', stored('Text.'), 'omitted'],
     ['a Timeline of plain dated bullets', 'Text.\n\n## Timeline\n\n- 2026-08-05: Call held\n', null, 'present'],
     ['plain dated bullets under a marker', 'Text.\n\n<!-- timeline -->\n\n- 2026-08-05: Call held\n', null, 'present'],
     ['a marker in a code example', 'Text.\n\n```\n<!-- timeline -->\n```\n', null, 'omitted'],
