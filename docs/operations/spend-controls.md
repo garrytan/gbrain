@@ -182,6 +182,7 @@ For a listed client:
   extracted from it, and its embedding is held, also for later sweeps, until you
   approve it with `gbrain embed --held --source <id> --max-usd <usd>`, or until someone who may use
   paid calls saves the page over MCP. Your own edit to the file on disk doesn't end the wait.
+  A page that already waited for your yes goes back to waiting for it after that save.
 - A fact it saves makes no paid call then; upkeep embeds it later with all other
   facts (a few tokens), and `maintenance.embed false` stops that.
 - `synthesize`, agent jobs, sync and import jobs, `run_skillopt` and automatic
@@ -333,9 +334,13 @@ shows the estimate.
 | `0` | Each of these runs that costs something asks |
 | `off` | None of them asks. "Yes, and don't ask again" at the question saves this |
 
-It covers `gbrain sync`, `gbrain embed --stale` and `features --auto-fix`. A run without a price asks unless the setting is
+It covers `gbrain sync`, `gbrain embed --stale` and `features --auto-fix`. `gbrain embed --stale` leaves out pages that
+[stopped waiting by themselves](../guides/memory-boundaries.md#holds-that-open), long pages with an old size mark included. A run without a price asks unless the setting is
 `off`. After you change the embedding model, the estimate includes everything that has to be embedded again. If a run finds
 more text than it first counted, it checks the amount again before it sends anything.
+
+Pages that an earlier GBrain or the conversation archive held for approval open by themselves when all of them together
+cost no more than $5, or than this setting if you set it ([which holds open](../guides/memory-boundaries.md#holds-that-open)).
 
 These always ask: `embed --all`, `embed --held`, embedding that goes to a queue (`jobs submit embed`, `embed --background`),
 `doctor --remediate`, `onboard --auto`, and anything that deletes or rewrites data.
