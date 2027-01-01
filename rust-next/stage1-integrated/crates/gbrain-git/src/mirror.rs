@@ -90,9 +90,43 @@ impl Branch {
     }
 }
 
+/// Whether the branch has a newest commit that can't be read.
+pub fn has_lost_its_tip(root: &Path, branch: &str) -> Result<bool> {
+    let name = format!("refs/heads/{branch}");
+    let is = |what: &str| Ok::<_, Error>(run(git(root).args(["rev-parse", "--verify", "--quiet", what]), b"")?.0);
+    Ok(is(&name)? && !is(&format!("{name}^{{commit}}"))?)
+}
 /// Whether the repository of this folder has the commit.
 pub fn has(root: &Path, commit: &str) -> bool {
     run(git(root).args(["cat-file", "-e", &format!("{commit}^{{commit}}")]), b"").is_ok_and(|r| r.0)
+}
+
+/// How to get what a clone with a filter lacks, or `None` for one that has none. `git clone --filter` leaves out the older files until somebody asks for
+/// them, so nothing can be made again from it alone.
+pub fn how_to_fill(root: &Path) -> Option<String> {
+    let said = text(&run(git(root).args(["config", "--name-only", "--get-regexp", r"^remote\..*\.partialclonefilter$"]), b"").ok()?.1);
+    let remote = said.lines().next()?.strip_prefix("remote.")?.strip_suffix(".partialclonefilter")?.to_owned();
+    Some(format!("git -C {} fetch --refetch --no-filter {}", quoted(&root.to_string_lossy()), quoted(&remote)))
+}
+fn quoted(word: &str) -> String {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._-+@".contains(c);
+    if word.chars().all(is_plain) { word.into() } else { format!("'{}'", word.replace('\'', r"'\''")) }
+}
+
+/// What is wrong with a repository's objects and names, if something is. It reads all of them.
+fn damage(at: &Path) -> Result<Option<String>> {
+    let (ok, out, why) = run(git(at).args(["fsck", "--full", "--no-dangling", "--no-progress"]), b"")?;
+    if ok {
+        return Ok(None);
+    }
+    // Old tools have made commits that Git finds odd: `error in commit <hash>: missingEmail: …`. Those are as whole as they were.
+    let is_only_odd = |l: &str| l.starts_with("error in ") && l.split(": ").nth(1).is_some_and(|id| id.chars().all(|c| c.is_ascii_alphanumeric()));
+    let out = text(&out);
+    let mut all = why.lines().chain(out.lines()).filter(|l| !l.starts_with("notice: ") && !l.starts_with("warning"));
+    let Some(first) = all.next() else {
+        return Ok(Some("git fsck didn't say what".into()));
+    };
+    Ok(std::iter::once(first).chain(all).find(|l| !is_only_odd(l)).map(str::to_owned))
 }
 
 /// In the folder `at`. A repository has one kind of hash, so there is one more for the newer kind if somebody uses it.
@@ -114,6 +148,23 @@ impl Mirror {
     pub fn size(&self) -> Result<u64> {
         self.folders().map(|f| size_of(&f)).sum()
     }
+    /// Begins anew if something in it is damaged, and says what. What was there goes to `aside`, for the backups that need it, and without that it goes away.
+    pub fn renew(&self, aside: Option<&Self>) -> Result<Option<String>> {
+        let mut said = None;
+        for format in ["sha1", "sha256"] {
+            let at = self.folder(format);
+            if !at.join("HEAD").exists() {
+                continue;
+            }
+            let Some(why) = damage(&at)? else { continue };
+            match aside.map(|a| a.folder(format)) {
+                Some(aside) => std::fs::rename(&at, aside)?,
+                None => std::fs::remove_dir_all(&at)?,
+            }
+            said.get_or_insert(why);
+        }
+        Ok(said)
+    }
     /// Whether it has all that `b` needs, and these commits.
     pub fn has(&self, b: &Branch, also: &[String]) -> bool {
         let at = self.folder(&b.format);
@@ -130,12 +181,29 @@ impl Mirror {
         if all.is_empty() {
             return Ok(());
         }
-        let wanted = (0..).zip(all).map(|(n, c): (usize, _)| format!("+{c}:{KEPT}/{name}/{n}"));
-        let mut c = git(&to);
-        // By its folder, so nothing goes over the network, and any commit can be asked for.
-        c.args(["-c", "protocol.version=2", "-c", "protocol.file.allow=always"]);
-        c.args(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-auto-gc", "--update-shallow"]).arg(&b.at).args(wanted);
-        output(&mut c, b"").map(drop)
+        // What an earlier clone left out is taken in once the repository has it. A branch that is cut off itself would take it from the others again.
+        let cut = match std::fs::read_to_string(b.at.join(line(git(&b.at).args(["rev-parse", "--git-path", "shallow"]))?)) {
+            Ok(cut) if to.join("shallow").exists() => cut,
+            _ => String::new(),
+        };
+        let (mut whole, mut cut_off) = (Vec::new(), Vec::new());
+        for (n, commit) in all.iter().enumerate() {
+            let first = if cut.is_empty() { String::new() } else { text(&output(git(&b.at).args(["rev-list", "--max-parents=0", commit]), b"")?) };
+            let to = if first.lines().any(|f| cut.lines().any(|c| c == f)) { &mut cut_off } else { &mut whole };
+            to.push(format!("+{commit}:{KEPT}/{name}/{n}"));
+        }
+        for (wanted, is_whole) in [(cut_off, false), (whole, true)] {
+            if wanted.is_empty() {
+                continue;
+            }
+            let mut c = git(&to);
+            // By its folder, so nothing goes over the network, and any commit can be asked for.
+            c.args(["-c", "protocol.version=2", "-c", "protocol.file.allow=always"]);
+            c.args(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-auto-gc", "--update-shallow"]);
+            c.args((is_whole && to.join("shallow").exists()).then_some("--depth=2147483647")).arg(&b.at).args(wanted);
+            output(&mut c, b"")?;
+        }
+        Ok(())
     }
     /// Removes what only backups need that aren't among these, and what a fetch that was cut short has left. Nobody else may use the folder meanwhile.
     /// `has_room` is asked before it's packed anew, which takes as much room again for a while.
@@ -155,8 +223,8 @@ impl Mirror {
         }
         Ok(())
     }
-    /// Makes the repository again in a folder that isn't there, with a checkout of the branch.
-    pub fn give(&self, b: &Branch, also: &[String], to: &Path) -> Result<()> {
+    /// Makes the repository again in a folder that isn't there, with a checkout of the branch. Without `history` it has only the newest commits.
+    pub fn give(&self, b: &Branch, also: &[String], to: &Path, history: bool) -> Result<()> {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(to)?;
         output(git(to).args(["init", "-q", "-b", &b.name, &format!("--object-format={}", b.format), "."]), b"")?;
         for (name, url) in &b.remotes {
@@ -173,7 +241,8 @@ impl Mirror {
         }
         let mut c = git(to);
         c.args(["-c", "protocol.version=2", "-c", "protocol.file.allow=always"]);
-        c.args(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-auto-gc", "--update-shallow"]).arg(self.folder(&b.format)).args(all);
+        c.args(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-auto-gc", "--update-shallow"]);
+        c.args((!history).then_some("--depth=1")).arg(self.folder(&b.format)).args(all);
         output(&mut c, b"")?;
         let refs: String = b.known.iter().map(|(at, c)| format!("create {at} {c}\n")).collect();
         output(git(to).args(["update-ref", "--stdin"]), refs.as_bytes())?;

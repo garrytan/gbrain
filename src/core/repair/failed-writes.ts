@@ -27,6 +27,7 @@
  *     read;
  *   - `unpinned_target`: a `remember` whose original target was inferred as
  *     unattributed; replaying would infer again and could pick another page;
+ *     or one kept on a member's own page, which that member's own call saves;
  *   - `file_database_drift` (W4.11): its last replay was refused
  *     `source_changed` because the page's file and database differ, and the
  *     page has not been written since; the listing names the reconcile
@@ -46,6 +47,7 @@ import { OperationError } from '../ops/contract.ts';
 import { isTimelineSection } from '../persistence/timeline-omission.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import type { BrainEngine } from '../engine.ts';
+import { serr } from '../console-prefix.ts';
 import { digest } from '../persistence/digest.ts';
 import { isTerminal, principalKey, type WriteAuthority, type WriteRequest } from '../persistence/model.ts';
 import { authorizeStoredRequest } from '../persistence/authority.ts';
@@ -60,7 +62,7 @@ import { factsAbsorbWriteKey, factsRetryDeadCommand } from '../facts/dead-absorb
 import { readFactsBackstopJobPage } from '../persistence/effect-facts.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { resolveEntityForSave } from '../entities/name-key.ts';
-import { CALLER_REPLAYABLE_OPERATIONS, dispositionOf, DRIFT_REFUSAL_SQL, GUARD_REFUSAL_SQL, PAGE_REMOVAL_OPERATIONS, supersessionOrderSql, supersessionSql } from '../persistence/terminal-classify.ts';
+import { CALLER_REPLAYABLE_OPERATIONS, dispositionOf, DRIFT_REFUSAL_SQL, GUARD_REFUSAL_SQL, PAGE_REMOVAL_OPERATIONS, rememberReplayable, supersessionOrderSql, supersessionSql } from '../persistence/terminal-classify.ts';
 import { isStatementTimeout } from '../persistence/bounded-reads.ts';
 import { readRequestIndexStates } from '../persistence/checkpoint-validation.ts';
 import { PERSISTENCE_REQUEST_REPLAY_ID_INDEX, PERSISTENCE_REQUEST_SLUG_SEQUENCE_INDEX } from '../persistence/schema.ts';
@@ -69,7 +71,7 @@ import { StatementDeadlineError, withStatementDeadline } from '../statement-dead
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
 
 const REPLAYABLE = [...CALLER_REPLAYABLE_OPERATIONS];
-const REMEMBER_PREPARED_KEYS = ['entity_slug', 'fence', 'valid_from', 'valid_until', 'entity_inferred', 'entity_warning', 'visibility_defaulted'];
+const REMEMBER_PREPARED_KEYS = ['entity_slug', 'fence', 'valid_from', 'valid_until', 'entity_inferred', 'entity_warning', 'visibility_defaulted', 'share_held'];
 const REMOTE_PREPARED_KEYS = ['source_kind', 'source_uri', 'ingested_via'];
 const PAGE_REMOVALS = PAGE_REMOVAL_OPERATIONS;
 const GUARD_REFUSAL = GUARD_REFUSAL_SQL('r');
@@ -220,7 +222,7 @@ Promise<{ lost: { source_id: string; operation: string; reason: 'source_changed'
     engine.executeRaw<Lost>(
       `SELECT r.id::text, r.request_id::text, r.source_id, r.slug, r.operation, r.digest, r.sequence::text,
         CASE WHEN r.state='conflict' THEN 'source_changed' ELSE 'writer_guard' END AS reason,
-        (r.operation='remember' AND jsonb_typeof(r.intent->'entity_slug') IS DISTINCT FROM 'string') AS unpinned,
+        (r.operation='remember' AND (jsonb_typeof(r.intent->'entity_slug') IS DISTINCT FROM 'string' OR r.intent->>'member_page' IS NOT DISTINCT FROM 'true')) AS unpinned,
         (r.operation='put_page' AND jsonb_typeof(r.intent->'expected_revision')='string' AND r.intent->>'expected_revision' IS DISTINCT FROM
           (SELECT p.knowledge_revision::text FROM pages p WHERE p.source_id=r.source_id AND p.slug=r.slug AND p.deleted_at IS NULL)) AS stale_revision
       FROM persistence_requests r
@@ -273,7 +275,7 @@ Promise<{ lost: { source_id: string; operation: string; reason: 'source_changed'
     pending = next;
   }
   // #6527: the two classes the preview keeps out of its replay set that SQL decides (as `disposition` does): a remember
-  // whose subject was inferred (entity_slug absent or not a string) and a put_page whose page moved past the revision
+  // whose subject was inferred (entity_slug absent or not a string) or that is kept on a member's own page (`rememberReplayable`), and a put_page whose page moved past the revision
   // the caller read. The rest (duplicate, still-drifted file) need per-row or filesystem reads; the preview decides.
   const unpinned = new Set<string>(), stale = new Set<string>();
   const replayable = lost.filter(row => {
@@ -316,6 +318,13 @@ async function replayAttempt(engine: BrainEngine, failedId: string): Promise<{ i
     const [prior] = await engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE request_id=$1::uuid', [id]);
     if (!prior || prior.state === 'committed' || !isTerminal(prior)) return { id, prior: prior ?? null };
   }
+}
+
+/** The committed request that saved a refused `remember` after the import it waited for, or null. */
+export async function savedByReplay(engine: BrainEngine, row: WriteRequest): Promise<WriteRequest | null> {
+  if (row.operation !== 'remember' || row.error_code !== 'source_changed' || !rememberReplayable(row.intent)) return null;
+  const { prior } = await replayAttempt(engine, row.id);
+  return prior?.state === 'committed' ? prior : null;
 }
 
 /**
@@ -431,8 +440,9 @@ async function dispositions(engine: BrainEngine, writes: FailedWrite[]): Promise
     else if (found === 'superseded') verdicts.set(write.id, { class: 'superseded', detail: `a later ${row!.operation} of this page is ${row!.state}` });
     else if (write.operation === 'put_page' && typeof read === 'string' && read !== await pageRevision(engine, write.source_id, write.slug)) {
       verdicts.set(write.id, { class: 'superseded', detail: 'the page changed after the revision the caller read' });
-    } else if (write.operation === 'remember' && typeof write.intent.entity_slug !== 'string') {
-      verdicts.set(write.id, { class: 'unpinned_target', detail: 'the fact was saved unattributed; replaying would infer its subject again' });
+    } else if (write.operation === 'remember' && !rememberReplayable(write.intent)) {
+      verdicts.set(write.id, { class: 'unpinned_target', detail: typeof write.intent.entity_slug === 'string'
+        ? 'the fact is kept on a member\'s own page; that member saves it again with a new request_id' : 'the fact was saved unattributed; replaying would infer its subject again' });
     } else verdicts.set(write.id, { class: 'replay' });
   }
   return verdicts;
@@ -619,7 +629,11 @@ async function replay(ctx: OperationContext, failed: ApprovedWrite): Promise<Rep
   try {
     // #5969 (D3): the Timeline section the first admission read from the caller's content, before normalization.
     const { timeline_section: timelineSection, [SENT_TEXT_INTENT_KEY]: sentText, ...replayed } = params;
-    if (live.operation === 'remember') await submitRememberMutation(lane, params);
+    if (live.operation === 'remember') {
+      const { share_held: shareHeld, visibility, visibility_defaulted: defaulted } = live.intent;
+      // A visibility nobody named follows the page again: the import may have made it private. It is never widened.
+      await submitRememberMutation(lane, params, undefined, { visibilityDefaulted: defaulted === true && visibility === 'world', ...(typeof shareHeld === 'string' ? { shareHeld } : {}) });
+    }
     else await submitPageMutation(lane, { operation: live.operation, params: replayed, ...(isTimelineSection(timelineSection) ? { timelineSection } : {}), ...(sentText || stored?.authority.remote ? { sentText: (sentText ?? {}) as SentText } : {}) });
   } catch (error) {
     if (error instanceof OperationError && error.code === 'source_changed') {
@@ -683,4 +697,25 @@ export async function replayImportedRemembers(ctx: OperationContext, sourceId: s
     else report.skipped++;
   }
   return report;
+}
+
+/**
+ * #6693: after a managed sync or a checkout refresh (any outcome: a partial run can still import the file), replay the caller
+ * remembers refused while their page's file awaited import or was held, whose page this run brought back in line with its
+ * file. Best effort: a failure is one stderr line and never fails the run. Returns null when nothing was examined.
+ */
+export async function replayRemembersAfterImport(engine: BrainEngine, sourceId: string, label: '[sync]' | '[refresh]'): Promise<ImportReplayReport | null> {
+  try {
+    const { tryLoadConfig } = await import('../../cli/safe-config.ts');
+    const logger = { info: () => {}, warn: (m: string) => serr(m), error: (m: string) => serr(m) };
+    const report = await replayImportedRemembers({ engine, config: tryLoadConfig() ?? { engine: engine.kind }, logger, remote: false, dryRun: false, sourceId } as OperationContext, sourceId);
+    if (!report.examined) return null;
+    serr(`${label} replayed ${report.replayed} of ${report.examined} remember(s) refused while their page's file awaited import`
+      + `${report.waiting ? `; ${report.waiting} still waiting` : ''}${report.skipped ? `; ${report.skipped} not replayable (gbrain repair failed-writes --source ${sourceId} lists them)` : ''}`
+      + `${report.remaining ? `; ${report.remaining} left for the next sync` : ''}.`);
+    return report;
+  } catch (error) {
+    serr(`${label} could not replay remembers refused while their page's file awaited import: ${error instanceof Error ? error.message : String(error)} (gbrain repair failed-writes --source ${sourceId} replays them).`);
+    return null;
+  }
 }
