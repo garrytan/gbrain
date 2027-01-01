@@ -198,7 +198,9 @@ for (const backend of testBackends()) describe(`what you told gbrain about yours
     await tell(engine, 'Wears shoe size 3', { facet: 'size.shoe', entity: 'people/tommy-example' });
     await tell(engine, 'Allergic to penicillin', { facet: 'allergy', entity: 'people/tommy-example' });
     await tell(engine, 'Eats vegetarian', { facet: 'diet' });
-    expect(claims(await block(engine))).toEqual(['Eats vegetarian', 'Wears shoe size 10']);
+    const mine = await block(engine);
+    expect([claims(mine), mine.other_pages]).toEqual([['Eats vegetarian', 'Wears shoe size 10'], ['people/tommy-example']]);
+    expect((await run(engine, 'context_pack', { profile: true })).text).toContain('the profile facts on people/tommy-example, which has the owner');
 
     await person(engine, 'notes/alice', 'Alice E', { email: EMAIL, aliases: ['Alice Example'] });
     await tell(engine, 'Allergic to sesame', { facet: 'allergy', entity: 'notes/alice' });
@@ -209,6 +211,27 @@ for (const backend of testBackends()) describe(`what you told gbrain about yours
     expect(claims(await block(engine))).toEqual([]);
     await engine.softDeletePage('people/tommy-example', { sourceId: 'default' });
     expect(claims(await block(engine))).toEqual(['Allergic to sesame', 'Wears shoe size 10']);
+  }, 120_000);
+
+  test("the owner's pages are one person however each writes the name", async () => {
+    await person(engine, OWNER, 'Alice Example', { email: EMAIL });
+    await addMember(engine, 'alice', { email: EMAIL });
+    await setOwner(engine, 'alice');
+    await tell(engine, 'Allergic to sesame', { facet: 'allergy' });
+    await person(engine, 'contacts/alice', 'Alice Example', { email: EMAIL });
+    for (const [first, second] of [['Example Alice', 'Alice Example'], ['Example, Alice', 'Alice Example'], ['Dr. Alice Example', 'Alice Example'], ['Alice B. Example', 'Alice Example'], ['山田花子', '山田 花子']] as const) {
+      await person(engine, OWNER, first, { email: EMAIL });
+      await person(engine, 'contacts/alice', second, { email: EMAIL });
+      __resetPrivateVisibilityCacheForTests();
+      const profile = await block(engine);
+      expect([first, profile.entity?.slug, claims(profile), profile.other_pages]).toEqual([first, MEMBER, ['Allergic to sesame'], undefined]);
+    }
+    await person(engine, OWNER, 'Ali Example', { email: EMAIL });
+    const left = await block(engine);
+    expect([claims(left), left.other_pages]).toEqual([[], [OWNER]]);
+    await person(engine, OWNER, 'Ali Example', { email: EMAIL, aliases: ['Alice Example'] });
+    const named = await block(engine);
+    expect([claims(named), named.other_pages]).toEqual([['Allergic to sesame'], undefined]);
   }, 120_000);
 
   test("a new size takes the place of the one saved on another of the owner's pages, and every other size and facet stays", async () => {
@@ -230,6 +253,16 @@ for (const backend of testBackends()) describe(`what you told gbrain about yours
     const profile = await block(engine);
     expect(profile.entity?.slug).toBe(MEMBER);
     expect(claims(profile)).toEqual(['Allergic to mustard', 'Allergic to sesame', 'Wears shirt size M', 'Wears shoe size 11', 'Wears shoe size 44']);
+  }, 120_000);
+
+  test("a size without a date counts from when it was saved, next to one with a date on another of the owner's pages", async () => {
+    await tell(engine, 'Wears shoe size 10', { facet: 'size.shoe', valid_from: '2026-11-02' });
+    await person(engine, OWNER, 'Alice Example', { email: EMAIL });
+    await addMember(engine, 'alice', { email: EMAIL });
+    await setOwner(engine, 'alice');
+    __resetPrivateVisibilityCacheForTests();
+    await tell(engine, 'Wears shoe size 11', { facet: 'size.shoe' });
+    expect(claims(await block(engine))).toEqual(['Wears shoe size 11']);
   }, 120_000);
 
   const FIRST = 'people/alice-example', SECOND = 'people/alice-e', CELLO = 'Alice plays the cello', WALNUTS = 'Alice is allergic to walnuts';

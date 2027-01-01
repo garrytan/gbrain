@@ -63,20 +63,23 @@ export interface ProfileSelf {
    * caller's own profile alone. Pages in a guest source and other members' own pages are left out.
    */
   pages?: Array<{ slug: string; source_id: string }>;
+  /** Pages with the owner's email that names tell apart from the owner: a child's, or the owner's own under another name. A read names those that hold profile facts. */
+  otherPages?: Array<{ slug: string; source_id: string }>;
 }
 
 /**
  * Of the pages with the owner's email, those of the owner. A family address is on a child's page too, and the child's allergy
  * is not the owner's. So a page counts only when its title or an alias is also the name of the owner page, the owner's member
- * id or display name, or a name of another page that counts; `alice` and `Alice Example` are one name, `Tommy Example` is
- * another. With none of these to go by, the pages count when all of them share one name.
+ * id or display name, or a name of another page that counts; `alice`, `Alice Example` and `Example, Dr. Alice` are one name,
+ * `Tommy Example` is another. With none of these to go by, the pages count when all of them share one name.
  */
 async function pagesNamedAsOwner(engine: OperationContext['engine'], id: OwnerIdentity): Promise<OwnerIdentity['pages']> {
   if (!id.pages.length) return [];
   const [{ normalizeAlias, normalizeAliasList }, { titleName }, { getMember }] = await Promise.all([
     import('../search/alias-normalize.ts'), import('../mentions/aliases.ts'), import('../access/members.ts')]);
-  const words = (name: string | null | undefined) => normalizeAlias(name ?? '').split(/[\s._-]+/).filter(Boolean);
-  const sameName = (a: string[], b: string[]) => a[0] === b[0] && (a.length <= b.length ? a.every(w => b.includes(w)) : b.every(w => a.includes(w)));
+  const words = (name: string | null | undefined) => normalizeAlias(name ?? '').split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+  // One word is a first name; more words are the same name in any order. Some scripts write one name with and without a space.
+  const sameName = (a: string[], b: string[]): boolean => a.length > b.length ? sameName(b, a) : a.length === 1 && b.length > 1 ? a[0] === b[0] || a[0] === b.join('') : a.every(w => b.includes(w));
   const rows = await engine.executeRaw<{ slug: string; source_id: string; title: string | null; aliases: unknown }>(
     `SELECT slug, source_id, title, frontmatter->'aliases' AS aliases FROM pages
       WHERE deleted_at IS NULL AND (source_id, slug) IN (SELECT * FROM unnest($1::text[], $2::text[])) ORDER BY id`, [id.pages.map(p => p.source_id), id.pages.map(p => p.slug)]);
@@ -113,10 +116,13 @@ export async function profileSelf(ctx: OperationContext, asOwner = false): Promi
   const owner = async (): Promise<ProfileSelf> => {
     const id = await ownerIdentity(ctx.engine);
     const homes = [RESERVED_OWNER_SLUG, ...(id.member ? [memberPageSlug(id.member)] : [])].filter(s => s !== id.entity.slug);
-    const others = (await pagesNamedAsOwner(ctx.engine, id)).filter(p => (p.slug !== id.entity.slug || p.source_id !== id.entity.source_id) && !p.slug.startsWith(MEMBER_PAGE_PREFIX));
+    const key = (p: { slug: string; source_id: string }) => JSON.stringify([p.source_id, p.slug]);
+    const named = new Set((await pagesNamedAsOwner(ctx.engine, id)).map(key));
+    const others = id.pages.filter(p => key(p) !== key(id.entity as { slug: string; source_id: string }) && !p.slug.startsWith(MEMBER_PAGE_PREFIX));
     const { isGuestSource } = await import('../guests/note.ts');
     const guest = await Promise.all(others.map(p => isGuestSource(ctx.engine, p.source_id)));
-    return { slug: id.entity.slug, basis: id.entity.basis, kind: 'owner', source_id: id.entity.source_id, homes, pages: others.filter((_, i) => !guest[i]) };
+    const open = others.filter((_, i) => !guest[i]);
+    return { slug: id.entity.slug, basis: id.entity.basis, kind: 'owner', source_id: id.entity.source_id, homes, pages: open.filter(p => named.has(key(p))), otherPages: open.filter(p => !named.has(key(p))) };
   };
   if (asOwner || !appliesRemoteReadPolicy(ctx.remote)) return owner();
   if (ownerSpeaksForItself(ctx)) return owner();

@@ -43,6 +43,8 @@ export interface ProfileBlock {
   withheld: number;
   /** Set when part of the profile could not be read (more than PROFILE_SCAN_CAP profile facts or preferences, or a failed read), so rows may be missing. */
   partial?: true;
+  /** Pages with the owner's email under another name that hold profile facts, which aren't shown: a child's page, or the owner's own. */
+  other_pages?: string[];
 }
 
 const PAGE = 100;
@@ -65,7 +67,7 @@ const order = (a: ProfileFact, b: ProfileFact): number =>
 
 /**
  * A save ends an older size on its own page alone, so a size on another of the person's pages gives way here to a newer one
- * of the same item, unit and period. Rows of one page stay as they are, and every other facet holds several statements.
+ * of the same item, unit and period. A size without a date counts from when it was saved. Rows of one page stay as they are, and every other facet holds several statements.
  */
 function currentSizes(rows: FactRow[]): FactRow[] {
   const item = (r: FactRow) => {
@@ -73,7 +75,7 @@ function currentSizes(rows: FactRow[]): FactRow[] {
     return facet && facetKind(facet) === 'size' ? JSON.stringify([facet, r.claim_unit ?? null, r.claim_period ?? null]) : null;
   };
   const newest = new Map<string, FactRow>();
-  const age = (a: FactRow, b: FactRow) => iso(a.valid_from).localeCompare(iso(b.valid_from)) || Number(a.id) - Number(b.id);
+  const age = (a: FactRow, b: FactRow) => iso(a.valid_from ?? a.created_at).localeCompare(iso(b.valid_from ?? b.created_at)) || Number(a.id) - Number(b.id);
   for (const r of rows) {
     const k = item(r), best = k ? newest.get(k) : undefined;
     if (k && (!best || age(best, r) < 0)) newest.set(k, r);
@@ -126,6 +128,11 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
       }
     }
   }
+  const otherPages: string[] = [];
+  for (const p of (self.otherPages ?? []).filter(p => !remoteRead || readable.includes(p.source_id))) {
+    const held = await ctx.engine.listFactsByEntity(p.source_id, p.slug, { activeOnly: true, limit: 1, profileRows: 'own_facet', visibility, excludePrivate, excludeAuditRows: true, eligibility });
+    if (held.length) otherPages.push(p.slug);
+  }
   const key = (r: FactRow) => `${r.source_id}:${r.id}`;
   const unique = currentSizes([...new Map(rows.map(r => [key(r), r])).values()]);
   const seen = new Set(rows.map(key));
@@ -152,6 +159,7 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
     preferences: items.filter(i => i.facet === null),
     ...(partial ? { partial: true as const } : {}),
     ...(privateHidden ? { private_hidden: privateHidden } : {}),
+    ...(otherPages.length ? { other_pages: otherPages } : {}),
   };
 }
 
@@ -164,6 +172,7 @@ export async function contextPackProfile(ctx: OperationContext, sources: string[
 
 type Line = { kind: 'constraints' | 'facets' | 'preferences' | 'relationships' | 'notice'; item: ProfileFact | ProfileRelationship | null; line: string };
 const PROFILE_PARTIAL_LINE = '- [notice] This profile may be incomplete: some of it could not be read (too many facts on the page, or a failed read).';
+export const otherPagesText = (slugs: readonly string[]) => `Not shown: the profile facts on ${slugs.slice(0, 3).join(', ')}${slugs.length > 3 ? ` and ${slugs.length - 3} more` : ''}, which ${slugs.length === 1 ? 'has' : 'have'} the owner's email and another name. If it is the owner's own page, an allergy can be missing here until the owner's name is added to that page's aliases.`;
 const privateHiddenLine = (n: number) => `- [notice] ${n} private profile fact${n === 1 ? ' is' : 's are'} hidden from this credential (allergies are private by default): it is not bound to the brain owner, so a missing allergy or constraint here does not mean none. The owner binds it with gbrain access owner set <member>.`;
 
 /**
@@ -187,7 +196,8 @@ export async function packProfile(read: ProfileRead, budget: number | null): Pro
   const header = estimateTokens('\n\n' + PROFILE_HEADER + '\n');
   const kept: Line[] = [];
   let used = 0;
-  for (const line of [read.private_hidden ? privateHiddenLine(read.private_hidden) : null, read.partial ? PROFILE_PARTIAL_LINE : null]) {
+  for (const line of [read.private_hidden ? privateHiddenLine(read.private_hidden) : null, read.partial ? PROFILE_PARTIAL_LINE : null,
+    read.other_pages ? `- [notice] ${neutralizeForPrompt(otherPagesText(read.other_pages)).text}` : null]) {
     if (!line) continue;
     const next = used + cost(line) + (kept.length ? 0 : header);
     if (budget === null || next <= budget) { kept.push({ kind: 'notice', item: null, line }); used = next; }
@@ -202,7 +212,7 @@ export async function packProfile(read: ProfileRead, budget: number | null): Pro
   const block: ProfileBlock = {
     entity: read.entity, facets: facts('facets'), constraints: facts('constraints'), preferences: facts('preferences'),
     relationships: kept.filter(k => k.kind === 'relationships').map(k => k.item as ProfileRelationship),
-    withheld: candidates.length - kept.filter(k => k.kind !== 'notice').length + (read.private_hidden ?? 0), ...(read.partial ? { partial: true } : {}),
+    withheld: candidates.length - kept.filter(k => k.kind !== 'notice').length + (read.private_hidden ?? 0), ...(read.partial ? { partial: true } : {}), ...(read.other_pages ? { other_pages: read.other_pages } : {}),
   };
   return { block, text: kept.length ? [PROFILE_HEADER, ...kept.map(k => k.line)].join('\n') : '', used };
 }
