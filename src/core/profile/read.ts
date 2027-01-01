@@ -91,12 +91,13 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
   for (const profileRows of ['facet', 'preference'] as const) {
     let scanned = 0;
     for (const { src, slugs, own } of targets) for (const slug of slugs) {
-      if (profileRows === 'preference' && !(own && homeSlugs.has(slug))) continue;
+      const home = own && homeSlugs.has(slug);
+      if (profileRows === 'preference' && !home) continue;
       const reads: Array<[FactRow[], FactRow['visibility'][] | undefined]> = [[rows, visibility], ...(hideOwnerPrivate ? [[hidden, ['private']] as [FactRow[], FactRow['visibility'][]]] : [])];
       for (const [into, only] of reads) {
         for (let offset = 0; ; offset += PAGE) {
           if (scanned >= PROFILE_SCAN_CAP) { partial = true; break; }
-          const page = await ctx.engine.listFactsByEntity(src, slug, { activeOnly: true, limit: PAGE, offset, profileRows: profileRows === 'facet' && !own ? 'own_facet' : profileRows, visibility: only, excludePrivate, excludeAuditRows: true, eligibility });
+          const page = await ctx.engine.listFactsByEntity(src, slug, { activeOnly: true, limit: PAGE, offset, profileRows: profileRows === 'facet' && !home ? 'own_facet' : profileRows, visibility: only, excludePrivate, excludeAuditRows: true, eligibility });
           scanned += page.length;
           into.push(...page);
           if (page.length < PAGE) break;

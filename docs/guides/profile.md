@@ -50,7 +50,7 @@ them.
 - The brain owner's profile is the owner's entity, the one `gbrain identity` names. The trusted local CLI and a
   credential bound to the owner (`gbrain access owner set`) read and write it. The read also covers `memory/owner`,
   the owner member's page and every other person page with your email, so facts saved before you named an owner, matched
-  a person page or added a second page about yourself stay in the profile. From such another page it takes only facts
+  a person page or added a second page about yourself stay in the profile. From such another page, or one merged into yours, it takes only facts
   that `remember` saved with a facet or that you wrote yourself, never ones another writer put in the page's text, and
   it reads none in a guest source.
 - A member credential's profile is its own member page, `memory/members/<member>`. A member never writes a profile
