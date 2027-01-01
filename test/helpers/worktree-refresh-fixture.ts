@@ -28,6 +28,10 @@ export function commitFile(root: string, path: string, content: string, message 
   return git(root, 'rev-parse', 'HEAD');
 }
 
+/** From the refresh's `syncing` boundary: it holds writes until it completes, as one that an older process runs does. */
+export const holdUntilCompleted = (engine: BrainEngine) =>
+  engine.executeRaw("UPDATE persistence_worktree_refreshes SET released_at=NULL WHERE state='syncing'");
+
 export interface RefreshFixture {
   engine: BrainEngine; dir: string; home: string; remote: string; upstream: string; root: string;
   alpha: string; beta: string; worktreeId: string; head: () => string;

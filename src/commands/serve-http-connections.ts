@@ -35,6 +35,7 @@ import { mountAdminServices } from './serve-http-services.ts';
 import { getOrCreateAdminCsrfForSession } from './serve-http-admin-csrf.ts';
 import { FileVaultBackend } from '../core/creds/vault.ts';
 import { mountKeyFiles } from './serve-http-key-files.ts';
+import { mountOnePassword } from './serve-http-onepassword.ts';
 import { mountPayments } from './serve-http-payments.ts';
 import { logSavedKeyAction, mayShowKeys, mountShowSavedKey, type SavedKeyAction } from './serve-http-key-view.ts';
 import { editOwnerDetails } from './serve-http-owner-details.ts';
@@ -447,6 +448,7 @@ export function mountAdminConnections(
           show_saved_key: true,
           edit_details: true,
           key_files: service.vault instanceof FileVaultBackend,
+          onepassword: service.vault instanceof FileVaultBackend,
           cas_expected_generation: true,
           rfc9457_errors: true,
           oauth_client_file: true,
@@ -594,6 +596,12 @@ export function mountAdminConnections(
 
   mountKeyFiles(app, {
     requireAdmin, connectionsLimit, guardMutation, vault: service.vault, engine: ctx.engine, issuerUrl, env: depsOverride.env ?? process.env, target: depsOverride.backupTarget,
+    csrf: req => csrfForSession(sessionFromReq(req)), sessionOf: sessionFromReq, setSecurityHeaders, sendProblem, log,
+    readBody: (req, correlationId, maxBytes) => readBoundedJsonBody(req, correlationId, { allowEmpty: true, maxBytes }),
+  });
+
+  mountOnePassword(app, {
+    requireAdmin, connectionsLimit, guardMutation, vault: service.vault, engine: ctx.engine, env: depsOverride.env ?? process.env, run: depsOverride.runOnePassword,
     csrf: req => csrfForSession(sessionFromReq(req)), sessionOf: sessionFromReq, setSecurityHeaders, sendProblem, log,
     readBody: (req, correlationId, maxBytes) => readBoundedJsonBody(req, correlationId, { allowEmpty: true, maxBytes }),
   });
