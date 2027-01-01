@@ -23,6 +23,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { slackFetch, slackTestToken, slackTs, type FakeSlack } from './helpers/slack-fixture.ts';
 import { testBackends, type TestBackend } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { TYPED_LATE, typedDuring } from './helpers/typed-late.ts';
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -215,6 +216,13 @@ function registerSuite(backend: TestBackend) {
       expect(existsSync(s.file) && readFileSync(s.file, 'utf8')).toBe(edited);
       expect(said).toContain(`its file ${s.path} has text that is neither in the brain nor in Git`);
       expect(await s.page()).toBeUndefined();
+    }, 180_000);
+
+    test("slack, managed writes off: what somebody types into a day's file while the sync deletes it stays", async () => {
+      const provider = slack();
+      const s = await start(provider, false), before = readFileSync(s.file, 'utf8');
+      provider.gone!();
+      expect(await withEnv({ GBRAIN_HOME: home }, () => typedDuring(s.file, () => s.sync(NOW + HOUR), () => expect(existsSync(s.file)).toBe(false)))).toBe(before + TYPED_LATE);
     }, 180_000);
 
     test('slack, managed writes off: the file of a day that is gone at Slack leaves the checkout', async () => {
