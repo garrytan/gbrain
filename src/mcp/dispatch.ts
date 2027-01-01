@@ -618,7 +618,10 @@ function deferredPendingReceipt(parsed: unknown): WriteReceipt | null {
 export function deferredWriteResult(e: unknown, notices: Notice[], opts: DispatchOpts): ToolResult | null {
   if (opts.pendingAsError || !(e instanceof OperationError) || (e.code !== 'write_pending' && e.writeError !== 'write_pending') || !e.writeRequest?.deferred) return null;
   const receipt = publicWriteReceipt(e.writeRequest);
-  return toolResultWithNotices({ status: 'pending', message: `${SAVE_IS_SAFE} It waits while its source takes in new commits. If one of them changes the same page, it ends as a conflict and nothing is overwritten.`,
+  const waits = receipt.deferred?.refresh_state === 'recovery_required'
+    ? 'It waits until someone finishes the interrupted refresh of its source; gbrain sources writer status --source <source> --json names the step.'
+    : 'It waits while its source takes in new commits. If one of them changes the same page, it ends as a conflict and nothing is overwritten.';
+  return toolResultWithNotices({ status: 'pending', message: `${SAVE_IS_SAFE} ${waits}`,
     request_id: receipt.request_id, receipt, deferred: e.writeRequest.deferred,
     next: { tool: 'get_write_request', arguments: { request_id: receipt.request_id }, cli: `gbrain write-request ${receipt.request_id}`, retry_after_ms: receipt.retry_after_ms } },
   admitNotices(notices, opts), dispatchRenderContext(opts));

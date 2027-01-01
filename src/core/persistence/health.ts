@@ -85,7 +85,7 @@ export function writeHealth(row: { state: WriteRequestState; created_at: Date | 
 const WAITING_PAGE_WRITES: ReadonlySet<string> = new Set(['put_page', 'edit_page', 'append_page', 'capture', 'add_timeline_entry']);
 
 /** What a pending save means for its caller, unless its owner needs a look. */
-export const SAVE_IS_SAFE = 'The save is recorded and gbrain writes it by itself: do not save it again, and do not keep asking.';
+export const SAVE_IS_SAFE = 'The save is recorded and waits its turn: do not save it again. It is not on the page yet and can still be refused, for example when the page changed meanwhile, so check its result before you report it as saved.';
 
 export function pendingWriteHint(receipt: WriteReceipt, operation?: string): string {
   const identity = `Use the same operation with the same arguments and request_id ${receipt.request_id}. Do not submit a new request_id for this write.`;

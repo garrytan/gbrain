@@ -110,6 +110,7 @@ test('a save that waited for the merge commits before the import, and its answer
   expect(result.status).toBe('completed');
   expect(text(f, 'notes/waited.md')).toContain('Saved while the checkout moved.');
   expect(answer).toContain('do not save it again');
+  expect(answer).toContain('check its result before you report it as saved');
 }), 180_000);
 
 test('saves to a page the merge changed never overwrite it, before its import either', () => each('1', async f => {
@@ -156,6 +157,7 @@ test('an interrupted refresh lets saves through and finishes; one whose checkout
   await expect(refreshWorktree(f.engine, f.alpha, { resume: true })).rejects.toMatchObject({ code: 'refresh_recovery_required' });
   const held = await save(f, { slug: 'notes/recovery', content: page('Recovery', 'Waits for a verified checkout.') });
   expect(held).toMatchObject({ isError: false, body: { status: 'pending' } });
+  expect(held.body.message).toContain('until someone finishes the interrupted refresh');
   expect((await requestRow(f, held.body.request_id)).state).toBe('deferred');
   git(f.root, 'reset', '-q', '--hard', old);
   expect((await refreshWorktree(f.engine, f.alpha, { abandon: true })).status).toBe('abandoned');

@@ -4,7 +4,7 @@
 - `gbrain sources refresh` held every save to the source, and to every other source in the same checkout, until all new files were imported, which could take minutes. Saves now wait only while the refresh finishes queued writes and moves the checkout forward. They then go through beside the import, as they do beside a plain `gbrain sync`.
 - With `persistence.refresh_barrier` off, saves are refused `worktree_refreshing` only during that first part, and the time they are told to retry after is how long that part usually takes, not the whole refresh. Reported by @DaCal90.
 - A save that waited behind a refresh, and whose file the new commits changed, ends `revision_conflict` right away instead of after the import. Nothing is overwritten.
-- The answer to a pending save says first that the save is recorded, that gbrain writes it by itself, and that nobody needs to save it again or keep asking.
+- The answer to a pending save says first that the save is recorded, that nobody needs to save it again, and that it can still be refused, so its result is worth a look before anyone calls it saved.
 - If someone resets the checkout during the import, `gbrain sources refresh <id> --resume` waits up to 30 seconds for running and queued saves and running Git work before it holds saves for recovery, so no save lands on a checkout that still needs a person. If they don't pause, it changes nothing and answers `refresh_in_progress`.
 - `gbrain sources writer status --json` and `gbrain doctor` say whether a running refresh still holds writes (`holds_writes`).
 
