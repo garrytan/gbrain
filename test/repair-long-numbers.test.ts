@@ -207,8 +207,10 @@ for (const backend of testBackends()) {
         'posts/beside.md': at(`ids: ["${ID}", ${rounded(near)}]`, `See ${ID}.`),
         'posts/posts.md': at(`posts: [{id: ${rounded(ID)}, n: 1}, {id: ${rounded(near)}, n: 2}]\nurl: https://example.com/status/${ID}`),
         'posts/same.md': at(two, `See ${ID}.`),
+        'posts/zeros.md': at(`ids: [${rounded(ID)}]`),
+        'posts/swapped.md': at(`posts: [{id: ${rounded(near)}, done: false}, {id: ${rounded(ID)}, done: true}]`),
         'posts/thread.md': at(`root: ${rounded(ID)}\nids: [${rounded(ID)}, 5]`, `See ${ID}.`),
-      }, { before: [{ 'posts/went.md': at(`ids: [${ID}]`) }, { 'posts/went.md': at(`ids: [${ID}, ${near}]`), 'posts/same.md': at(`ids: [${ID}, ${near}]`, `See ${ID}.`) }] });
+      }, { before: [{ 'posts/went.md': at(`ids: [${ID}]`), 'posts/zeros.md': at(`ids: [${ID}]`), 'posts/swapped.md': at(`posts: [{id: ${ID}, done: true}, {id: ${near}, done: false}]`) }, { 'posts/zeros.md': at(`ids: [${ID}, "${rounded(ID)}"]`), 'posts/went.md': at(`ids: [${ID}, ${near}]`), 'posts/same.md': at(`ids: [${ID}, ${near}]`, `See ${ID}.`) }] });
       await managed(false);
       await engine.executeRaw(`UPDATE pages SET frontmatter = jsonb_set(frontmatter, '{ids,0}', to_jsonb($2::text)) WHERE source_id = $1 AND slug = 'posts/beside'`, [source, ID]);
       await managed(true);
@@ -216,6 +218,7 @@ for (const backend of testBackends()) {
       expect(Object.fromEntries(list(preview).map(line => [`${line[1]} ${line[2]}`, `${line[5]} ${line[4]}`.trim()]))).toEqual({
         'posts/went ids.0': `places_disagree ${ID} or ${near}`, 'posts/text ids.0': `several_fit ${ID}`, 'posts/text ids.1': `several_fit ${ID}`, 'posts/beside ids.1': `several_fit ${ID}`,
         'posts/posts posts.0.id': `several_fit ${ID}`, 'posts/posts posts.1.id': `several_fit ${ID}`, 'posts/same ids.0': `put_back ${ID}`, 'posts/same ids.1': `put_back ${near}`,
+        'posts/zeros ids.0': `places_disagree ${ID} or ${rounded(ID)}`, 'posts/swapped posts.0.id': `several_fit ${ID} or ${near}`, 'posts/swapped posts.1.id': `several_fit ${ID} or ${near}`,
         'posts/thread root': `put_back ${ID}`, 'posts/thread ids.0': `put_back ${ID}`,
       });
       await repair({ apply: true, expect: preview.preview_hash });

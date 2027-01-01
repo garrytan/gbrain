@@ -5540,7 +5540,7 @@ else stays as it is too and is listed:
 | `put_back` | The whole number was found; `--apply` writes it. |
 | `other_page` | Only another page of the same source holds a matching number. Look at those with `--class other-page`, which has its own preview and hash. |
 | `places_disagree` | Two places name two different numbers, or an older list with other items had a number that fits as well and the page's file doesn't say which one stayed. |
-| `several_fit` | The same rounded number stands more than once in a list, and a name, address or text holds a whole one. It doesn't say which of them it means. |
+| `several_fit` | The same rounded number stands more than once in a list, and a name, address or text holds a whole one. It doesn't say which of them it means. Or an older list with other items held several numbers that fit. |
 | `right_as_its_name` | The page's name has the same digits, so the stored number is probably right. |
 | `too_short` | The page's file has the rounded number too, and the number is so short that a neighbor of it, such as the one before in a series, would look the same. |
 | `nothing_found` | No place holds the whole number. The service it came from, or an original export, may. |

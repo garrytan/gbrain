@@ -24,6 +24,7 @@ import { segmentedContentHash } from '../persistence/page-prepare.ts';
 import { clearApprovedSet, loadApprovedSet, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { parseDataFrontmatter } from '../data-frontmatter.ts';
 import type { BrainEngine } from '../engine.ts';
+import { alikeText } from '../exact-json.ts';
 import { NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE } from '../facts/audit-sources.ts';
 import { regularPageVersionToken } from '../facts/conversation-window-extract.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -77,13 +78,14 @@ const note = (found: Found, place: Place, digits: Iterable<string>) => {
   const unclear = found.repeated && !['file', 'version', 'commit'].includes(place);
   for (const one of digits) if (roundsTo(one, found.stored)) { if (unclear) found.unclear.add(one); else found.places.set(place, (found.places.get(place) ?? new Set()).add(one)); }
 };
-const rounded = (value: unknown) => JSON.stringify([...leaves(value)].map(leaf => [leaf.path, isId(leaf.value) ? String(Number(leaf.value)) : leaf.value]));
 /** What an older or other copy of the frontmatter has at the same place. A place in a list counts only where the lists are the same but for rounding. */
 function noteSameField(page: ScannedPage, place: Place, data: unknown): void {
   for (const found of page.numbers) {
     const said = valueAt(data, found.path), lists = found.path.map((_, n) => found.path.slice(0, n)).filter(path => Array.isArray(valueAt(page.frontmatter, path)));
-    if (!lists.every(path => rounded(valueAt(data, path)) === rounded(valueAt(page.frontmatter, path)))) {
-      for (const { value } of leaves(valueAt(data, lists[0]!))) if (isId(value) && roundsTo(bare(value), found.stored)) found.others.add(bare(value));
+    if (!lists.every(path => alikeText(valueAt(data, path)) === alikeText(valueAt(page.frontmatter, path)))) {
+      const fit = [...leaves(valueAt(data, lists[0]!))].filter(({ value }) => isId(value) && Math.abs(Number(value)) === Math.abs(Number(found.stored))).map(({ value }) => bare(value));
+      // Beside a whole number, one that ends in zeros may be whole as well; alone it is the same damage.
+      if (fit.some(digits => roundsTo(digits, found.stored))) for (const digits of fit) found.others.add(digits);
     } else if ((typeof said === 'string' || typeof said === 'number') && isId(said)) note(found, place, [bare(said)]);
   }
 }
@@ -135,7 +137,7 @@ function judge(page: ScannedPage, found: Found, files: SourceFiles): Verdict {
   if (found.named) return left('right_as_its_name');
   if (all.size > 1 || all.size && !same.length && found.written) return left('places_disagree');
   if (all.size && !found.places.has('file') && Math.abs(Number(found.stored)) < SHORT) return left('too_short');
-  if (!all.size && found.unclear.size) return left('several_fit');
+  if (!all.size && (found.unclear.size || found.others.size > 1)) return left('several_fit');
   const other = found.places.get('other-page');
   if (!all.size && !(other?.size === 1 && !found.written && Math.abs(Number(found.stored)) >= SHORT)) return left('nothing_found');
   const to = `${String(found.stored).startsWith('-') ? '-' : ''}${[...all.size ? all : other!][0]}`;
