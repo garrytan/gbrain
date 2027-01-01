@@ -5965,6 +5965,15 @@ More: [docs/guides/write-refusals.md#purge_replay_required](../../docs/guides/wr
 
 More: [docs/guides/memory-boundaries.md#purge](../../docs/guides/memory-boundaries.md#purge)
 
+<a id="push_branch_unpublished"></a>
+### push_branch_unpublished
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain sources push, or the push a session hook starts, found a branch checked out that origin doesn't have, or that follows another branch or none and was never published itself; nothing was committed or pushed. | Nobody asked to publish that branch, and its work on another branch of origin would reach everyone who pulls it. | Ask the user where the work belongs. gbrain sources push --path <folder> --branch <branch> publishes it once; later pushes then go to that branch by themselves. | user | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/shared-checkout-git.md#push_branch_unpublished](../../docs/guides/shared-checkout-git.md#push_branch_unpublished)
+
 <a id="push_credential_refused"></a>
 ### push_credential_refused
 

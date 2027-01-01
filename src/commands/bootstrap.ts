@@ -1549,7 +1549,7 @@ async function runHooks(
         if (cloudCarrier) {
           console.log(
             'cloud sandbox: hooks written to the COMMITTED .claude/settings.json (fail-open, PATH-resolved) — ' +
-              'commit + push it so the next session starts with hooks live; hooks written mid-session activate on the NEXT session (startup snapshot).',
+              'commit it and get it onto the default branch (a cloud session pushes to its own branch, so merge that): a session that starts without this file has no hooks, and nothing it writes is pushed by itself. Hooks written mid-session activate on the NEXT session (startup snapshot).',
           );
         }
         for (const note of r.notes) console.error(note);

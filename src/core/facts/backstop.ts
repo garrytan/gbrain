@@ -39,6 +39,7 @@
 
 import { EXCLUDE_PATTERNS_UNREADABLE } from '../cycle/exclude-patterns.ts';
 import { observationDateFrom, resolveObservationDate, type ObservationDate } from '../ai/date-grounding.ts';
+import { sameStatementText } from '../facts-fence.ts';
 import { factEventTime } from './event-time.ts';
 import type { BrainEngine, FactAttribution, FactInsertStatus, NewFact } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -55,7 +56,7 @@ import type { GBrainConfig } from '../config.ts';
 import { isAvailable } from '../ai/gateway.ts';
 import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
 import { decideSingleFact } from './single-prepare.ts';
-import { cosineVerdict, dedupCapturedFacts, isCaptureLane, withCaptureDrops, wouldDedupSamePage } from './capture-dedup.ts';
+import { cosineVerdict, dedupCapturedFacts, isCaptureLane, readingFrom, withCaptureDrops, wouldDedupSamePage } from './capture-dedup.ts';
 import { warnSamePageShadow } from './same-page-shadow.ts';
 import { readDedupVetoMode, type DedupVetoMode } from './idf-veto.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
@@ -64,6 +65,7 @@ import { assertAmbientCaptureAdmissible, type FactsBackstopSource } from './capt
 import { appendContextNote, type InferredVia } from './subject-infer.ts';
 import { inferenceNote, inferMissingSubjects } from './subject-infer-write.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { recordRestatement } from './derivation-inputs.ts';
 import type { FactNotabilityFilter } from './notability-filter.ts';
 import { intentContentOrigin } from '../trust/channel.ts';
 import { readTaintInputs, derivedWriteTrust, recordTaintEdges } from '../trust/taint.ts';
@@ -937,7 +939,11 @@ async function derivedFactWriter(ctx: FactsBackstopCtx, input: PipelineInput, de
       const result = await tx.insertFact(newFact, { source_id: ctx.sourceId }); // gbrain-allow-direct-insert: the facts backstop's DB-only fallbacks (unparented / thin-client facts, stub-guard or unresolvable targets, a declined fence lane)
       counts.fact_ids.push(result.id);
       if (result.status === 'inserted') counts.inserted += 1;
-      else if ((result.status as FactInsertStatus) === 'duplicate') { counts.duplicate += 1; return null; }
+      else if ((result.status as FactInsertStatus) === 'duplicate') {
+        counts.duplicate += 1;
+        await recordRestatement(tx, result.id, derivation.inputs, ctx.sourceId, newFact);
+        return null;
+      }
       else counts.superseded += 1;
       await recordTaintEdges(tx, { table: 'facts', id: result.id, sourceId: ctx.sourceId }, derivation.inputs);
       return result.id;
@@ -1300,7 +1306,7 @@ async function runPipelineBodyInner(
     // Dedup against DB candidates (correct per Codex Q7: fence rows
     // have no embeddings; FS lock + sync invariant means DB == fence
     // at write time). cosineVerdict: the model's calibrated threshold for explicit lanes; capture lanes never drop by cosine (#5888).
-    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility: factVisibility, attributed_to: f.attributed_to ?? null }, null, undefined, undefined, { dropOnly: true, dedupVetoMode });
+    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility: factVisibility, attributed_to: f.attributed_to ?? null, reading: readingFrom(ctx.source, { ...f, valid_from: factEventTime(f, ctx) }) }, null, undefined, undefined, { dropOnly: true, dedupVetoMode });
     let matchedExistingId: number | null = exact?.candidate?.id ?? null;
     if (matchedExistingId === null && resolvedSlug && f.embedding && !f.entity_inferred) {
       const candidates = await ctx.engine.findCandidateDuplicates(
@@ -1310,16 +1316,18 @@ async function runPipelineBodyInner(
         { embedding: f.embedding, embeddingModel: f.embedding_model, k: DEDUP_CANDIDATE_LIMIT, attributedTo: f.attributed_to ?? null, excludeMemberPages: true },
       );
       const threshold = (await readSupersessionThreshold(ctx.engine, f.embedding_model, f.embedding.length)).threshold;
-      const match = matchBackstopCosineCandidate(candidates, f.embedding, f.fact, threshold, { source: ctx.source, sessionId: ctx.sessionId, visibility: factVisibility, dedupVetoMode }, cosineSimilarity);
+      const match = matchBackstopCosineCandidate(f.claim_metric ? candidates.filter(c => !sameStatementText(c.fact, f.fact)) : candidates, f.embedding, f.fact, threshold, { source: ctx.source, sessionId: ctx.sessionId, visibility: factVisibility, dedupVetoMode }, cosineSimilarity);
       if (match.vetoed) dedupVetoedCount++;
       if (match.matchedId !== null) matchedExistingId = match.matchedId;
       else if (match.samePage) { wouldDedupSamePageCount++; warnSamePageShadow(ctx.sessionId, match.samePage.id, match.samePage.score); }
     }
+    const restated = matchedExistingId;
     if (matchedExistingId === null) matchedExistingId = await findBackstopOriginalDuplicate(ctx.engine, ctx.sourceId, f, resolvedSlug, originalSubject, factVisibility, ctx.source, originalDedup, () => { dedupVetoedCount++; });
 
     if (matchedExistingId !== null) {
       counts.duplicate += 1;
       counts.fact_ids.push(matchedExistingId);
+      if (restated !== null && originPages.length) await maintenanceTransaction(ctx.engine, tx => recordRestatement(tx, restated, derivation.inputs, ctx.sourceId, { fact: f.fact, visibility: factVisibility }), derivation.trust);
       if (f.attributed_to === 'user') await confirm([matchedExistingId]);
       continue;
     }
@@ -1392,6 +1400,7 @@ async function runPipelineBodyInner(
       confidence: f.confidence,
       embedding: f.embedding ?? null,
       embedding_model: f.embedding_model ?? null, attributed_to: f.attributed_to ?? null,
+      claim_metric: f.claim_metric, claim_value: f.claim_value, claim_unit: f.claim_unit, claim_period: f.claim_period,
       // #4206: caller event-time fallback + provenance context. #4819: a
       // DB-only row has no fence to name the page it came from, so the page
       // path's slug fills context when the caller passed no sourceSlug.

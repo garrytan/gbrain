@@ -90,3 +90,4 @@ src/core/usage-ledger/spool.ts	text_rewrite	1	own state: gbrain writes this file
 src/core/write-through.ts	text_rewrite	2	engine: the entry point for notes on a classic brain; step 5 compares its bytes
 src/relay-session/worker-uds.ts	text_rewrite	1	own state: a key gbrain makes for itself
 src/core/spend-hook/move-caps.ts	text_rewrite	3	to move: step 4 (a settings file the user edits); every replaced version of spend-limits.json is kept as .before-gbrain-N, and the example program is written where there is none or over an unchanged copy of an earlier shipped version (known by its SHA-256)
+src/commands/engine-move.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
