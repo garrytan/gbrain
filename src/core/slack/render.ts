@@ -185,11 +185,11 @@ function messageLines(m: SlackMessage, users: Readonly<Record<string, SlackUser>
   return [`**${speaker}** (${anchorTime(m.ts)}): ${text}`, ...lines.slice(0, -1), `${lines.at(-1)}${edited}`, ...quoted];
 }
 
-/** What a page calls its conversation: in the title, and before the id in its first line. */
+/** What a page calls its conversation: in the title, and before the name in its first line, where a word or a # keeps a name from looking like a speaker's time. */
 function chatNames(channel: SlackChannelInfo): { title: string; label: string } {
   const name = channel.name.replace(/\s+/g, ' ').trim();
-  if (channel.kind === 'dm') return { title: `Slack DM with ${name}`, label: '**Direct message:** ' };
-  if (channel.kind === 'group_dm') return { title: `Slack group DM with ${name}`, label: '**Group message:** ' };
+  if (channel.kind === 'dm') return { title: `Slack DM with ${name}`, label: '**Direct message:** with ' };
+  if (channel.kind === 'group_dm') return { title: `Slack group DM with ${name}`, label: '**Group message:** with ' };
   return { title: `#${name}`, label: '**Channel:** #' };
 }
 
