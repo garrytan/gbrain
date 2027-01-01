@@ -1,0 +1,385 @@
+/**
+ * Slack read as the person, against a made-up workspace and a shelf in memory: every kind of conversation, threads,
+ * edits and deletions, names, files, what the owner leaves out, a start without history, a long history that goes on
+ * where it stopped, Slack's limits in the middle of a run, a revoked token, a workspace and a conversation he left,
+ * another person's token, and a shelf others could read.
+ */
+import { describe, expect, test } from 'bun:test';
+import { slackApi, type SlackClientOpts } from '../src/core/slack/client.ts';
+import { readSlackAsPerson, type SlackPersonPosition, type SlackPersonSettings, type SlackShelf } from '../src/core/slack/person.ts';
+import { SLACK_CHAT_KINDS } from '../src/core/slack/types.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
+import { parseConversation } from '../src/core/conversation-parser/parse.ts';
+import { parseMarkdown } from '../src/core/markdown.ts';
+import { slackFetch, slackTs, type FakeSlack, type FakeSlackMessage } from './helpers/slack-fixture.ts';
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const NOW = Date.parse('2026-06-15T12:00:00Z');
+const at = (daysAgo: number, hour: number, minute = 0) => Date.parse(`${dayOf(daysAgo)}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00Z`);
+const dayOf = (daysAgo: number) => new Date(NOW - daysAgo * DAY).toISOString().slice(0, 10);
+const TOKEN = ['xoxp', 'synthetic', 'person'].join('-');
+const say = (when: number, text: string, more: Partial<FakeSlackMessage> = {}): FakeSlackMessage => ({ ts: slackTs(when), user: 'UALICE0001', text, ...more });
+const page = (chat: string, daysAgo: number) => `slack/${chat}/${dayOf(daysAgo)}.md`;
+
+function workspace(over: Partial<FakeSlack> = {}): FakeSlack {
+  return { teamId: 'TACME00001', person: 'UOWNER0001', calls: [],
+    users: { UOWNER0001: { name: 'Olive Example' }, UALICE0001: { name: 'Alice Example' }, UBOB000001: { name: 'Bob Example' } },
+    channels: [
+      { id: 'DALICE0001', name: '', with: 'UALICE0001', messages: [say(at(1, 9), 'Lunch on Friday?'), say(at(1, 9, 5), 'Yes, at noon.', { user: 'UOWNER0001' })] },
+      { id: 'GGROUP0001', name: 'mpdm-olive--alice--bob-1', isPrivate: true, members: ['UOWNER0001', 'UBOB000001', 'UALICE0001'], messages: [say(at(1, 10), 'The three of us.')] },
+      { id: 'CPRIVATE01', name: 'leadership', isPrivate: true, messages: [say(at(1, 11), 'Private planning note.')] },
+      { id: 'CGENERAL01', name: 'general', messages: [say(at(2, 9), 'Morning, <@UBOB000001>.', { replies: [say(at(2, 10), 'Hello.', { user: 'UBOB000001' })] })] },
+      { id: 'CNOTMINE01', name: 'random', member: false, messages: [say(at(1, 9), 'He is not in here.')] },
+    ], ...over };
+}
+
+function shelf(over: Partial<SlackShelf> = {}) {
+  const pages = new Map<string, string>();
+  let position: string | null = null;
+  const log: string[] = [];
+  const s = {
+    pages, log,
+    position: async () => position === null ? null : JSON.parse(position) as SlackPersonPosition,
+    assertOwnerOnly: async () => {},
+    savePosition: async (p: SlackPersonPosition) => { position = JSON.stringify(p); log.push('position'); },
+    savePage: async ({ path, markdown }: { path: string; markdown: string }) => {
+      if (pages.get(path) === markdown) return false;
+      pages.set(path, markdown);
+      log.push(path);
+      return true;
+    },
+    removePage: async (path: string) => { pages.delete(path); log.push(`removed ${path}`); },
+    ...over,
+  };
+  return s;
+}
+
+const SETTINGS: SlackPersonSettings = { timezone: 'UTC', start: null, kinds: SLACK_CHAT_KINDS, leaveOut: [], skip: ['channel_join'] };
+const client = (fake: FakeSlack, now: number, more: Partial<SlackClientOpts> = {}) => slackApi({ token: TOKEN, userAgent: 'gbrain-test', fetchImpl: slackFetch(fake), sleep: async () => {}, minDelayMs: 0, messagesPerRequest: 999, now: () => now, ...more });
+const run = (fake: FakeSlack, s: SlackShelf, over: { now?: number; settings?: Partial<SlackPersonSettings>; client?: Partial<SlackClientOpts>; signal?: AbortSignal } = {}) =>
+  readSlackAsPerson(client(fake, over.now ?? NOW, over.client), s, { ...SETTINGS, ...over.settings }, { now: () => over.now ?? NOW, ...(over.signal ? { signal: over.signal } : {}) });
+const asked = (fake: FakeSlack, method: string) => fake.calls.filter(c => c.startsWith(method));
+
+describe('every conversation the person is in', () => {
+  test('makes one private page per conversation and day, with names, and asks nothing about other channels', async () => {
+    const fake = workspace();
+    const s = shelf();
+    const result = await run(fake, s);
+    expect(result).toMatchObject({ saved: 4, removed: 0, read: 4, moreHistory: false, problems: [], stopped: null });
+    expect([...s.pages.keys()].sort()).toEqual([page('CGENERAL01', 2), page('CPRIVATE01', 1), page('DALICE0001', 1), page('GGROUP0001', 1)].sort());
+    for (const text of s.pages.values()) expect(parseMarkdown(text).frontmatter.visibility).toBe('private');
+    const dm = parseMarkdown(s.pages.get(page('DALICE0001', 1))!);
+    expect(dm.title).toBe(`Slack DM with Alice Example ${dayOf(1)}`);
+    expect(dm.frontmatter).toMatchObject({ slack_chat_kind: 'dm', slack_channel_id: 'DALICE0001', slack_team_id: 'TACME00001', messages: 2 });
+    expect(parseConversation(dm.compiled_truth, { fallbackDate: dayOf(1), noPolish: true, noFallback: true }).messages.map(m => [m.speaker, m.text]))
+      .toEqual([['Alice Example', 'Lunch on Friday?'], ['Olive Example', 'Yes, at noon.']]);
+    expect(s.pages.get(page('GGROUP0001', 1))).toContain('**Group message:** Alice Example, Bob Example (GGROUP0001)');
+    expect(s.pages.get(page('CPRIVATE01', 1))).toContain('**Channel:** #leadership (CPRIVATE01)');
+    expect(s.pages.get(page('CGENERAL01', 2))).toContain(`**Bob Example** (${dayOf(2)} 10:00 AM): ↳ Hello.`);
+    expect(fake.calls.filter(c => c.includes('CNOTMINE01'))).toEqual([]);
+  });
+
+  test('a second run with nothing new saves nothing and reads no thread', async () => {
+    const fake = workspace();
+    const s = shelf();
+    await run(fake, s);
+    fake.calls.length = 0;
+    expect(await run(fake, s, { now: NOW + HOUR })).toMatchObject({ saved: 0, removed: 0, read: 4, stopped: null });
+    expect(asked(fake, 'conversations.replies')).toEqual([]);
+    expect(asked(fake, 'users.')).toEqual(['users.conversations']);
+  });
+
+  test('a file is named with its link on Slack; any other link is left out', async () => {
+    const fake = workspace();
+    fake.channels[0]!.messages.push(say(at(1, 12), 'Here.', { files: [{ name: 'plan.pdf', permalink: 'https://acme-example.slack.com/files/U1/F1/plan.pdf' },
+      { name: 'evil.pdf', permalink: 'https://slack.com.example.invalid/x' }, { name: 'gone', mode: 'tombstone' }] }));
+    const s = shelf();
+    await run(fake, s);
+    expect(s.pages.get(page('DALICE0001', 1))).toContain('[file: plan.pdf](https://acme-example.slack.com/files/U1/F1/plan.pdf) [file: evil.pdf] [file deleted]');
+  });
+
+  test('someone from another workspace gets a name, and someone Slack hides keeps the id', async () => {
+    const fake = workspace({ elsewhere: { UGUEST0001: { name: 'Gina Example' } } });
+    fake.channels[3]!.messages.push(say(at(1, 9), 'Hi from outside.', { user: 'UGUEST0001' }), say(at(1, 10), 'And me.', { user: 'UHIDDEN001' }));
+    const s = shelf();
+    await run(fake, s);
+    expect(s.pages.get(page('CGENERAL01', 1))).toContain('**Gina Example**');
+    expect(s.pages.get(page('CGENERAL01', 1))).toContain('**UHIDDEN001**');
+  });
+
+  test('a listing and a history over several pages are read to the end', async () => {
+    const fake = workspace({ pageSize: 1 });
+    const s = shelf();
+    await run(fake, s);
+    expect(s.pages.size).toBe(4);
+    expect(s.pages.get(page('DALICE0001', 1))).toContain('messages: 2\n');
+  });
+
+  test('a conversation or a kind the owner leaves out is never asked about, its older history included', async () => {
+    const fake = workspace({ pageSize: 1 });
+    for (const c of fake.channels) c.messages.push(say(at(40, 9), 'Old.'), say(at(41, 9), 'Older.'));
+    const s = shelf();
+    await run(fake, s, { client: { maxRequests: 12 } });
+    const before = new Map(s.pages);
+    fake.calls.length = 0;
+    await run(fake, s, { now: NOW + HOUR, settings: { leaveOut: ['DALICE0001'], kinds: ['dm', 'group_dm', 'channel'] } });
+    expect(fake.calls.filter(c => c.includes('DALICE0001') || c.includes('CPRIVATE01'))).toEqual([]);
+    for (const [path, text] of before) expect(s.pages.get(path)).toBe(text);
+  });
+
+  test('a quiet conversation is looked at every three hours, an active one every run', async () => {
+    const fake = workspace();
+    fake.channels[2]!.messages = [say(at(40, 9), 'Long ago.')];
+    const s = shelf();
+    await run(fake, s);
+    fake.calls.length = 0;
+    await run(fake, s, { now: NOW + HOUR });
+    expect(asked(fake, 'conversations.history:CPRIVATE01')).toEqual([]);
+    expect(asked(fake, 'conversations.history:DALICE0001')).toHaveLength(1);
+    fake.channels[2]!.messages.push(say(NOW + 2 * HOUR, 'Awake again.'));
+    await run(fake, s, { now: NOW + 3 * HOUR });
+    expect(s.pages.get(page('CPRIVATE01', 0))).toContain('Awake again.');
+  });
+});
+
+describe('edits, deletions and late replies', () => {
+  test('an edit changes its day, a deleted message leaves it, and an emptied day goes', async () => {
+    const fake = workspace();
+    const s = shelf();
+    await run(fake, s);
+    const dm = fake.channels[0]!.messages;
+    dm[1] = { ...dm[1]!, text: 'Yes, at one.', edited: { ts: slackTs(NOW) } };
+    dm.shift();
+    fake.channels[2]!.messages = [];
+    expect(await run(fake, s, { now: NOW + HOUR })).toMatchObject({ saved: 1, removed: 1 });
+    expect(s.pages.get(page('DALICE0001', 1))).toContain('Yes, at one. _(edited)_');
+    expect(s.pages.get(page('DALICE0001', 1))).not.toContain('Lunch');
+    expect(s.pages.has(page('CPRIVATE01', 1))).toBe(false);
+  });
+
+  test('a day that a free workspace hides stays', async () => {
+    const fake = workspace();
+    const s = shelf();
+    await run(fake, s);
+    fake.hiddenBefore = NOW / 1000;
+    expect(await run(fake, s, { now: NOW + HOUR })).toMatchObject({ removed: 0 });
+    expect(s.pages.size).toBe(4);
+  });
+
+  test('once a day a reply to a thread of weeks ago and an edited reply arrive', async () => {
+    const fake = workspace();
+    const old = say(at(30, 9), 'Shall we renew?');
+    fake.channels[3]!.messages.push(old);
+    const s = shelf();
+    await run(fake, s);
+    old.replies = [say(NOW + HOUR, 'Yes, renewed today.', { user: 'UBOB000001' })];
+    await run(fake, s, { now: NOW + 2 * HOUR });
+    expect(s.pages.get(page('CGENERAL01', 30))).not.toContain('renewed');
+    await run(fake, s, { now: NOW + 25 * HOUR });
+    expect(s.pages.get(page('CGENERAL01', 30))).toContain('↳ Yes, renewed today.');
+    old.replies[0]!.text = 'Yes, renewed for two years.';
+    await run(fake, s, { now: NOW + 50 * HOUR });
+    expect(s.pages.get(page('CGENERAL01', 30))).toContain('renewed for two years');
+  });
+
+  test('after weeks without a run nothing in between is missing', async () => {
+    const fake = workspace();
+    const s = shelf();
+    await run(fake, s);
+    fake.channels[0]!.messages.push(say(NOW + 2 * DAY, 'While the computer was off.'));
+    await run(fake, s, { now: NOW + 90 * DAY });
+    expect(s.pages.get(page('DALICE0001', -2))).toContain('While the computer was off.');
+  });
+});
+
+describe('where it starts and where it goes on', () => {
+  const long = (days: number, perDay = 3) => {
+    const fake = workspace({ pageSize: 4 });
+    fake.channels = [fake.channels[0]!, fake.channels[3]!];
+    for (const c of fake.channels) {
+      c.messages = [];
+      for (let d = days; d >= 1; d--) for (let i = 0; i < perDay; i++) c.messages.push(say(at(d, 9, i), `${c.id} ${d}.${i}`));
+    }
+    return fake;
+  };
+
+  test('a long history goes on where each run stopped, in whole days, until all of it is there', async () => {
+    const fake = long(100);
+    const s = shelf();
+    let runs = 0;
+    for (let more = true; more; runs++) {
+      const result = await run(fake, s, { now: NOW + runs * 60_000, client: { maxRequests: 20 } });
+      expect(result.stopped?.reason ?? 'run_limit').toBe('run_limit');
+      more = result.moreHistory;
+      for (const text of s.pages.values()) expect(text).toContain('messages: 3\n');
+      expect(runs).toBeLessThan(60);
+    }
+    expect(runs).toBeGreaterThan(5);
+    expect(s.pages.size).toBe(200);
+    const saves = s.log.filter(l => l !== 'position');
+    expect(new Set(saves).size).toBe(saves.length);
+    expect(s.pages.get(page('DALICE0001', 100))).toContain('DALICE0001 100.0');
+  });
+
+  test('a run that ends within a step of older history has come day by day', async () => {
+    const fake = long(30, 1);
+    fake.pageSize = 999;
+    for (const c of fake.channels) for (const m of c.messages) m.replies = [say(Number(m.ts) * 1000 + 60_000, 'Reply.')];
+    const s = shelf();
+    const seen: number[] = [];
+    for (let i = 0; i < 12; i++) { await run(fake, s, { now: NOW + i * 60_000, client: { maxRequests: 12 } }); seen.push(s.pages.size); }
+    expect(s.pages.size).toBe(60);
+    expect(seen[1]).toBeGreaterThan(seen[0]!);
+  });
+
+  test('a start without history loads nothing older, and a late reply brings the first message of its thread along', async () => {
+    const fake = workspace();
+    const start = at(1, 9, 3);
+    const s = shelf();
+    fake.channels[3]!.messages[0]!.replies!.push(say(at(0, 8), 'One more thing.', { user: 'UBOB000001' }));
+    expect(await run(fake, s, { settings: { start } })).toMatchObject({ moreHistory: false });
+    const dm = s.pages.get(page('DALICE0001', 1))!;
+    expect(dm).toContain('Yes, at noon.');
+    expect(dm).not.toContain('Lunch');
+    const thread = s.pages.get(page('CGENERAL01', 2))!;
+    expect(thread).toContain('Morning, @Bob Example.');
+    expect(thread).toContain('One more thing.');
+    expect(thread).not.toContain('Hello.');
+  });
+
+  test('a start in the past loads down to it', async () => {
+    const fake = long(40);
+    const s = shelf();
+    await run(fake, s, { settings: { start: at(20, 0) } });
+    expect(s.pages.size).toBe(40);
+    expect(s.pages.has(page('DALICE0001', 20))).toBe(true);
+    expect(s.pages.has(page('DALICE0001', 21))).toBe(false);
+  });
+
+  test('the day is the one of the chosen time zone', async () => {
+    const fake = workspace();
+    fake.channels = [{ id: 'DALICE0001', name: '', with: 'UALICE0001', messages: [say(at(1, 3), 'Late evening in California.')] }];
+    const s = shelf();
+    await run(fake, s, { settings: { timezone: 'America/Los_Angeles' } });
+    expect([...s.pages.keys()]).toEqual([page('DALICE0001', 2)]);
+  });
+});
+
+describe('when Slack says no', () => {
+  test('a limit in the middle is waited out, and a long one ends the run with its time; the next run finishes', async () => {
+    const waits: number[] = [];
+    const short = shelf();
+    expect(await run(workspace({ limitAfter: { calls: 5, retryAfter: 30 } }), short, { client: { sleep: async wait => { waits.push(wait); } } })).toMatchObject({ saved: 4, stopped: null });
+    expect(waits).toContain(30_000);
+
+    const fake = workspace({ limitAfter: { calls: 6, retryAfter: 600 } });
+    const s = shelf();
+    const first = await run(fake, s);
+    expect(first.stopped).toMatchObject({ reason: 'rate_limited', retryAt: NOW + 600_000 });
+    expect(s.pages.size).toBeGreaterThan(0);
+    expect(s.pages.size).toBeLessThan(4);
+    expect(s.log.at(-1)).toBe('position');
+    expect(await run(fake, s, { now: NOW + 600_000 })).toMatchObject({ stopped: null, moreHistory: false });
+    expect(s.pages.size).toBe(4);
+  });
+
+  test('a token revoked in the middle, and a workspace he left, stop the reading and take nothing away', async () => {
+    const fake = workspace();
+    const s = shelf();
+    await run(fake, s);
+    const before = new Map(s.pages);
+    for (const c of fake.channels) c.messages = [];
+    fake.refuse = (_method, channel) => channel ? 'token_revoked' : undefined;
+    const revoked = await run(fake, s, { now: NOW + HOUR });
+    expect(revoked).toMatchObject({ removed: 0, stopped: { reason: 'signed_out' } });
+    expect(JSON.stringify(revoked)).not.toContain('xox');
+    fake.refuse = () => 'account_inactive';
+    expect(await run(fake, s, { now: NOW + 2 * HOUR })).toMatchObject({ read: 0, removed: 0, stopped: { reason: 'signed_out' } });
+    expect(s.pages).toEqual(before);
+  });
+
+  test('a conversation he left is not read again, and its pages stay', async () => {
+    const fake = workspace();
+    const s = shelf();
+    await run(fake, s);
+    fake.channels[2]!.member = false;
+    fake.channels[2]!.messages = [];
+    fake.calls.length = 0;
+    expect(await run(fake, s, { now: NOW + 30 * HOUR })).toMatchObject({ removed: 0, problems: [], stopped: null });
+    expect(fake.calls.filter(c => c.includes('CPRIVATE01'))).toEqual([]);
+    expect(s.pages.has(page('CPRIVATE01', 1))).toBe(true);
+  });
+
+  test('one conversation Slack refuses does not hold up the others; a missing permission is named', async () => {
+    const fake = workspace({ refuse: (_method, channel) => channel === 'DALICE0001' ? 'access_denied' : undefined });
+    const s = shelf();
+    expect(await run(fake, s)).toMatchObject({ saved: 3, stopped: null, problems: [{ chat: 'DALICE0001' }] });
+    fake.refuse = undefined;
+    await run(fake, s, { now: NOW + 3 * HOUR });
+    expect(s.pages.has(page('DALICE0001', 1))).toBe(true);
+    const missing = await run(workspace({ missingScope: ['users.conversations'] }), shelf());
+    expect(missing.stopped).toMatchObject({ reason: 'permission_missing' });
+    expect(missing.stopped!.message).toContain('users:read');
+  });
+
+  test('a cancelled run keeps its position', async () => {
+    const stop = new AbortController();
+    const s = shelf();
+    const savePage = s.savePage;
+    s.savePage = async p => { stop.abort(); return savePage(p); };
+    expect((await run(workspace(), s, { signal: stop.signal })).stopped).toMatchObject({ reason: 'cancelled' });
+    expect(await s.position()).not.toBeNull();
+  });
+});
+
+describe('only the owner, only his own', () => {
+  test('nothing is asked of Slack when others could read the pages', async () => {
+    const fake = workspace();
+    const s = shelf({ assertOwnerOnly: async () => { throw new Error('others can read this source'); } });
+    await expect(run(fake, s)).rejects.toThrow('others can read');
+    expect(fake.calls).toEqual([]);
+  });
+
+  test('another person, another workspace and a bot are refused before anything is read', async () => {
+    const s = shelf();
+    await run(workspace(), s, { client: { maxRequests: 1 } });
+    for (const [other, code] of [[workspace({ person: 'UOTHER0001' }), 'connector_account_changed'], [workspace({ teamId: 'TOTHER0001' }), 'connector_account_changed'], [workspace({ person: undefined }), 'connector_bot_token']] as const) {
+      await expect(run(other, s)).rejects.toMatchObject({ code });
+      expect(other.calls).toEqual(['auth.test']);
+    }
+    expect(s.pages.size).toBe(0);
+  });
+});
+
+describe('when a page cannot be saved', () => {
+  test('that day is tried again and the rest goes on, also for a day in the older history', async () => {
+    const fake = workspace();
+    fake.channels[0]!.messages.push(say(at(80, 9), 'Ages ago.'));
+    const s = shelf();
+    const savePage = s.savePage;
+    let isBroken = true;
+    s.savePage = async p => {
+      if (isBroken && p.path.includes('DALICE')) throw new OperationError('request_too_large', 'too large');
+      return savePage(p);
+    };
+    const first = await run(fake, s);
+    expect(first.stopped).toBeNull();
+    expect(first.problems.map(p => p.day).sort()).toEqual([dayOf(80), dayOf(1)].sort());
+    expect(s.pages.size).toBe(3);
+    isBroken = false;
+    await run(fake, s, { now: NOW + 25 * HOUR });
+    expect(s.pages.get(page('DALICE0001', 1))).toContain('Lunch');
+    expect(s.pages.get(page('DALICE0001', 80))).toContain('Ages ago.');
+  });
+
+  test('a database that is away ends the run with its error, and five unexplained failures in a row end it too', async () => {
+    const away = shelf({ savePage: async () => { throw new OperationError('owner_unavailable', 'the database is away'); } });
+    await expect(run(workspace(), away)).rejects.toMatchObject({ code: 'owner_unavailable' });
+    const fake = workspace();
+    fake.channels = Array.from({ length: 9 }, (_, i) => ({ id: `CMANY0000${i}`, name: `c${i}`, messages: [say(at(1, 9), 'x')] }));
+    const broken = await run(fake, shelf({ savePage: async () => { throw new Error('something odd'); } }));
+    expect(broken.stopped).toMatchObject({ reason: 'failing' });
+    expect(broken.problems).toHaveLength(5);
+  });
+});
