@@ -713,12 +713,18 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     await done(home, ['transcripts', 'archive', 'on']);
     const asItWas = join(other, 'config.json');
     cpSync(join(other, '.gbrain', 'config.json'), asItWas);
+    // What its owner said over there stays on this machine, and nobody pushes for a brain that was given up.
+    await soon(home, () => isPushed('notes/after.md'));
+    write(home, 'notes/stays.md', '# Stays\n\nIt stays on this machine.\n');
+    commit(home, 'notes/stays.md');
+    const sources = join(folder, 'sources.json');
+    writeFileSync(sources, JSON.stringify((JSON.parse(readFileSync(sources, 'utf8')) as Row[]).map(s => ({ ...s, push: 'never' }))));
     const second = await back(other);
     expect([second.code, second.out + second.err]).toEqual([0, expect.stringContaining('gbrain config set search.reranker.top_n_in 7')]);
     expect([configOf(other).engine, await isOn()]).toEqual([configOf(home).engine, true]);
     cpSync(asItWas, join(other, '.gbrain', 'config.json'));
     await done(other, ['engine', 'back', '--discard']);
-    expect([configOf(other).engine, await isOn()]).toEqual([configOf(home).engine, true]);
+    expect([configOf(other).engine, await isOn(), isPushed('notes/stays.md')]).toEqual([configOf(home).engine, true, false]);
   }, 300_000);
 
   test('takes along what is saved, committed, moved and left unfinished in the repository while it is copied', async () => {

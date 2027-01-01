@@ -248,8 +248,15 @@ fn is_whole(dir: &Path) -> Result<bool> {
 pub(crate) fn is_given_up(dir: &Path) -> bool {
     says(dir, "given_up")
 }
+/// Everything is in the other brain. A file that can't be read doesn't say so.
+pub(crate) fn has_moved_back(dir: &Path) -> bool {
+    said(dir).is_some_and(|v| v.as_object().is_some_and(|v| v.is_empty()))
+}
 pub(crate) fn says(dir: &Path, what: &str) -> bool {
-    std::fs::read(dir.join(MOVED_BACK)).is_ok_and(|said| serde_json::from_slice::<Value>(&said).is_ok_and(|v| v[what] == true))
+    said(dir).is_some_and(|v| v[what] == true)
+}
+fn said(dir: &Path) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(dir.join(MOVED_BACK)).ok()?).ok()
 }
 /// Whether there is something to open, if it's a copy. That it's whole shows when it's opened.
 pub fn is_ready(dir: &Path) -> Result<()> {

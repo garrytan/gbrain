@@ -1,7 +1,7 @@
 //! The way back from a copy to the brain it came from: all that isn't as it was copied. For the brain's owner alone.
 
 use crate::brain::Brain;
-use crate::copy::{MOVED_BACK, bad, copy_of, is_given_up, keep, says, tell};
+use crate::copy::{MOVED_BACK, bad, copy_of, has_moved_back, keep, says, tell};
 use crate::records::Records;
 use gbrain_records::load::{Now, is_copied};
 use gbrain_records::rows::{Body, Fact, Page, Version};
@@ -290,13 +290,14 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             "not_a_copy: the brain in this folder isn't a copy of another one".into(),
         ));
     };
-    was_it_left(dir)?;
-    let brain = match Brain::open(dir) {
-        // Also when another one of these had it until now.
-        Err(_) if dir.join(MOVED_BACK).exists() && !is_given_up(dir) => {
-            return tell(out, &json!({ "of": was.from, "moved_back": true }));
+    let brain = loop {
+        was_it_left(dir)?;
+        match Brain::open(dir) {
+            // Another one of these had it until now, and may be at its end.
+            Err(_) if says(dir, LEAVING) => {}
+            Err(_) if has_moved_back(dir) => return tell(out, &json!({ "of": was.from, "moved_back": true })),
+            brain => break brain?,
         }
-        brain => brain?,
     };
     if let Records::Followed(files) = &brain.records {
         // What a save waits for shows now, and not between two answers.

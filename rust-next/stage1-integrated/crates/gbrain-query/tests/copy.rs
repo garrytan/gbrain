@@ -3040,6 +3040,22 @@ fn an_older_program_that_waited_does_not_get_a_brain_that_was_left() {
     let (said, why, ok) = run("back", &dir.0, &[]);
     assert!(ok && said[0]["moved_back"] == true, "{said:?} {why}");
 
+    // While another one is at its end, this waits for that. And a file that can't be read doesn't say that everything is back.
+    let dir = copied("back-leaving");
+    let held = gbrain_records::store::Store::hold(&dir.0).unwrap();
+    std::fs::write(dir.0.join("moved-back.json"), json!({ "leaving": true }).to_string()).unwrap();
+    let at = dir.0.clone();
+    let second = std::thread::spawn(move || run("back", &at, &[]));
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    assert!(!second.is_finished(), "it said that everything was back before that was certain");
+    std::fs::write(dir.0.join("moved-back.json"), "{}").unwrap();
+    drop(held);
+    let (said, why, ok) = second.join().unwrap();
+    assert!(ok && said[0]["moved_back"] == true, "{said:?} {why}");
+    std::fs::write(dir.0.join("moved-back.json"), "").unwrap();
+    let (said, _, ok) = run("back", &dir.0, &[]);
+    assert!(!ok && said.is_empty(), "{said:?}");
+
     // Without what was saved here: one that looked before the file was there is still opening the brain, and others wait for it.
     let dir = copied("given-up-older");
     let opening = gbrain_records::store::Store::hold(&dir.0).unwrap();
