@@ -234,7 +234,7 @@ const sha256 = (s: string) => createHash('sha256').update(s).digest();
 const tokens = (config: GBrainConfig | null) => httpTokens(config).map(({ sha256: hash, member, ...key }) => ({ hash: Buffer.from(hash, 'hex'), caller: member === null ? {} : { member }, key: key as Key }));
 
 async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
-  if (tokens(config).length === 0) throw opError('config_error', '`gbrain serve --http` has no key that opens it.', 'Make one for each agent: gbrain auth create <name>.');
+  if (tokens(config).length === 0) throw opError('config_error', '`gbrain serve --http` has no key that opens it.', 'Make one for each agent: gbrain auth create, and a name.');
   const log = keepRequestLog();
   const app = express().disable('x-powered-by').set('trust proxy', resolveTrustProxy(process.env.GBRAIN_HTTP_TRUST_PROXY));
   await mountOwner(app, port, log.reads);
