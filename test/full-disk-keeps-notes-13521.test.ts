@@ -55,6 +55,20 @@ describe('rewriteFileSync', () => {
     expect(readFileSync(join(dir, 'gone.md'), 'utf8')).toBe('New.\n');
   });
 
+  test('a file that fails half-way becomes the whole copy, which only its owner can read', () => {
+    const dir = mkdtempSync(join(root, 'half-')), file = join(dir, 'ann.md');
+    writeFileSync(file, 'Old text.\n'); chmodSync(file, 0o640);
+    const script = join(dir, 'half.test.ts');
+    writeFileSync(script, `import { mock, test } from 'bun:test';
+import * as fs from 'fs';
+mock.module('fs', () => ({ ...fs, ftruncateSync() { throw new Error('ENOSPC: no space left on device'); } }));
+test('half', async () => { (await import(${JSON.stringify(join(import.meta.dir, '..', 'src', 'core', 'atomic-write.ts'))})).rewriteFileSync(${JSON.stringify(file)}, 'New.\\n'); });`);
+    const ran = spawnSync(process.execPath, ['test', script], { cwd: dir, encoding: 'utf8', env: { ...process.env, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined } });
+    expect(ran.status, ran.stderr).toBe(0);
+    expect([readFileSync(file, 'utf8'), statSync(file).mode & 0o777, readdirSync(dir).sort()]).toEqual(['New.\n', 0o600, ['ann.md', 'half.test.ts']]);
+    expect(ran.stderr).toContain('only its owner can open it now');
+  }, 60_000);
+
   test('changes what a write in place changed: the other name of a hard link, a file in a folder that takes no new one, a file of a managed checkout', () => {
     const dir = mkdtempSync(join(root, 'place-')), file = join(dir, 'ann.md'), other = join(dir, 'other.md');
     writeFileSync(file, 'Old.\n'); linkSync(file, other);

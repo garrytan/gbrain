@@ -20,7 +20,6 @@
  */
 
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
@@ -201,7 +200,7 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
 /**
  * Replace the text of a file in place, without leaving it cut short (#13521). A whole copy of the new text is on the disk
  * beside it first, so a full disk shows there and the old text stays; when the file itself can't take the text after all,
- * the copy becomes the file. In place, because the file's age dates a page without a date of its own, and a new file would
+ * the copy becomes the file, for its owner alone. In place, because the file's age dates a page without a date of its own, and a new file would
  * also lose its tags, its owner and its other names. Where the folder takes no copy, it is written without one.
  */
 export function rewriteFileSync(path: string, content: string | Uint8Array): void {
@@ -222,8 +221,9 @@ export function rewriteFileSync(path: string, content: string | Uint8Array): voi
       fsyncSync(fd);
     } catch (error) {
       if (!copied) throw error;
-      try { chmodSync(copy, fstatSync(fd).mode & 0o7777); } catch { /* silent-read-ok: a disk without rights; the whole text matters more */ }
-      return renameSync(copy, file);
+      renameSync(copy, file);
+      if (process.platform !== 'win32' && fstatSync(fd).mode & 0o077) process.stderr.write(`[gbrain] ${file} could not be written over (${(error as Error).message}), so a new file has its place. All its text is there, but only its owner can open it now: give others their access back if they need it.\n`);
+      return;
     }
     if (copied) rmSync(copy, { force: true });
   } finally { closeSync(fd); }
