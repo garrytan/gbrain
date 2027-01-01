@@ -24,7 +24,8 @@
  *     path's hold is cleared.
  * Every write carries the location-only receipt (actor fence-repair).
  */
-import { copyFileSync, existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { rewriteFileSync } from '../atomic-write.ts';
 import { isAbsolute, join } from 'node:path';
 import { execFileSync } from '../spawn.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -273,10 +274,10 @@ export async function writeFenceRepair(ctx: OperationContext, src: FenceSource, 
     if (sha256(readFileSync(abs)) !== target.before) return { ok: false, reason: 'changed_since_read', message: `${target.path} changed after the repair read it, so nothing was written.` };
     const receipt: FenceRepairReceipt = { ...parts, before_sha256: target.before, after_sha256: sha256(Buffer.from(fileContent!, 'utf8')) };
     const backup = createFrontmatterBackup(abs, { sourcePath: root, backupRoot: gbrainPath('backups', 'fences', makeFrontmatterBackupRunId()) });
-    writeFileSync(abs, fileContent!);
+    rewriteFileSync(abs, fileContent!);
     const imported = await importFromFile(engine, abs, target.sourcePath ?? target.path!, { sourceId: src.id, noEmbed: !opts.embed });
     if (imported.status === 'error' || imported.refusal) {
-      copyFileSync(backup, abs);
+      rewriteFileSync(abs, readFileSync(backup));
       return { ok: false, reason: 'still_invalid', message: `The repaired ${target.path} did not import (${imported.refusal?.code ?? 'error'}), so the file was restored from its backup.` };
     }
     if (target.hold) await clearGitHold(engine, { sourceId: src.id, incarnation: src.incarnation, path: target.path!, observedAt: new Date().toISOString() });

@@ -26,10 +26,11 @@ import { withEngineScope } from '../engine-scope.ts';
 import { listEntityIdentities } from '../entity-identity.ts';
 import { DEFAULT_SOURCE_ID } from '../sync-failure-ledger.ts';
 import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
-import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { dump, JSON_SCHEMA } from 'js-yaml';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
+import { rewriteFileSync } from '../atomic-write.ts';
 import type { BrainEngine } from '../engine.ts';
 import { decisionOrder } from '../engine-sql/identity-decisions.ts';
 import type { ApplyIdentityDecisionsResult, IdentityDecision, IdentityDecisionsRead, IdentityMemberRef, IdentityRename, IdentityVerdict, PendingIdentityMember } from '../engine-sql/identity-decisions.ts';
@@ -292,14 +293,17 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
           'Run the command again: it picks the next free name.');
       }
       for (const dir of new Set(files.map(f => dirname(f.path)))) mkdirSync(join(root, dir), { recursive: true });
-      for (const f of files) {
-        const abs = join(root, f.path);
-        before.set(abs, existsSync(abs) ? readFileSync(abs, 'utf8') : null);
-        if (f.text === null) { rmSync(abs, { force: true }); continue; }
-        const fd = openSync(abs, constants.O_WRONLY | constants.O_CREAT | (f.create ? constants.O_EXCL : constants.O_TRUNC) | constants.O_NOFOLLOW, 0o644);
-        try { writeSync(fd, f.text); } finally { closeSync(fd); }
-      }
       try {
+        for (const f of files) {
+          const abs = join(root, f.path);
+          before.set(abs, existsSync(abs) ? readFileSync(abs, 'utf8') : null);
+          if (f.text === null) { rmSync(abs, { force: true }); continue; }
+          if (before.get(abs) !== null) { rewriteFileSync(abs, f.text); continue; }
+          try { writeFileSync(abs, f.text, { flag: 'wx' }); } catch (e) {
+            if ((e as NodeJS.ErrnoException).code === 'EEXIST') before.delete(abs); // another program's file, not ours to take back
+            throw e;
+          }
+        }
         const r = commitAndPush({ repo: root, cwd: root, paths: [...before.keys()], message });
         return { outcome: r.outcome, commit: r.committed ?? r.sha, paths: files.map(f => f.path),
           ...(r.outcome === 'committed_local' ? { note: 'Committed locally; this checkout has no remote or is managed, so nothing was pushed.' } : {}) };
@@ -310,7 +314,7 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
           || e.code === 'publish_secret_found' || e.code === 'publish_scan_unreadable' || e.code === 'git_hook_refused' || e.code === 'upstream_rewritten')) {
           return { outcome: 'committed_not_pushed', commit: null, paths: files.map(f => f.path), note: `Committed locally; nothing was pushed. ${e.code}: ${e.message}` };
         }
-        if (!landed) for (const [abs, text] of before) if (text === null) rmSync(abs, { force: true }); else writeFileSync(abs, text);
+        if (!landed) for (const [abs, text] of before) if (text === null) rmSync(abs, { force: true }); else rewriteFileSync(abs, text);
         throw e;
       }
     } finally {

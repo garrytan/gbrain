@@ -31,6 +31,7 @@ import { loadWorkspaceAllowlist } from '../secret-scan-allowlist.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
+import { assertNoneCutShort, undoUnfinishedMove } from './unfinished-move.ts';
 import { blockedFiles, blockedReason, behindTarget, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
 import { absGitPath, indexEntries, restoreIndex, restoreRemoved, sleeper, withIndexRetry } from './index-restore.ts';
 export type { SkippedPath } from './skipped-paths.ts';
@@ -541,6 +542,7 @@ function stagePaths(root: string, rel: string[], before: string[], flagged: stri
  */
 export function commitPaths(root: string, rel: string[], message: string, scope: CommitScope): { sha: string | null; skipped: SkippedPath[] } {
   if (!scope.owned) assertNotOwnedPaths(rel, 'Refusing to commit');
+  assertNoneCutShort(root, rel);
   admitPaths(root, rel, scope.roots, scope.bases);
   const dirtyBefore = directoryStatus(root, rel);
   const before = indexEntries(root, rel), flagged = flaggedEntries(root, rel), sparseOut: SkippedPath[] = [];
@@ -1355,7 +1357,7 @@ function advanceLocked(root: string, target: string, expectedHead: string): Move
   const blocked = blockedFiles(root, r.stderr, target);
   if (blocked) return { checkout: 'lagging', reason: blockedReason(blocked), blocked_files: blocked, behind: behindTarget(root, target) };
   throw opError('git_unavailable', `git could not fast-forward ${root} to ${target.slice(0, 12)}.`,
-    `${r.stderr.trim().slice(0, 300) || `exit ${r.code}`}. Nothing in the working tree changed; run gbrain git commit-push --pull once git works in this checkout.`, { detail: target });
+    `${r.stderr.trim().slice(0, 300) || `exit ${r.code}`}. ${r.unfinished?.message ?? 'Nothing in the working tree changed.'} Run gbrain git commit-push --pull once git works in this checkout.`, { detail: target });
 }
 
 function advanceWithLock(root: string, target: string, expectedHead: string, onlyWhenClean: boolean, lockWaitMs?: number): Moved {
@@ -1645,7 +1647,16 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
   const root = checkoutRoot(repo);
   assertManagedFilesystemWrite(root);
   const ctx = withBranch(resolveCtx(root), opts.remoteBranch);
-  if (opts.requireClean && git(root, ['status', '--porcelain']).stdout.trim()) return { status: 'skipped_dirty' };
+  // Files that an update which stopped part-way left behind are no edits in progress.
+  const edits = () => {
+    if (!git(root, ['status', '--porcelain']).stdout.trim()) return false;
+    const left = new Set(undoUnfinishedMove(root, ctx.trackingRef, { alone: true }).map(path => ` D ${path}`));
+    return git(root, ['status', '--porcelain', '-z', '--no-renames']).stdout.split('\0').some(entry => entry && !left.has(entry));
+  };
+  if (opts.requireClean && git(root, ['status', '--porcelain']).stdout.trim()) {
+    const lock = acquireCommitLock(root, opts.lockWaitMs);
+    try { if (edits()) return { status: 'skipped_dirty' }; } finally { lock.release(); }
+  }
   assertNoOperationInProgress(root);
   const held = heldBy(ctx);
   const fetched = remoteGit(root, 'fetch', [...fetchFlags(root), '--', ctx.remote, `+${ctx.mergeRef}:${ctx.trackingRef}`], opts.fetchTimeoutMs ?? 300_000);
@@ -1656,7 +1667,7 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
   const lock = acquireCommitLock(root, opts.lockWaitMs);
   try {
     assertNoOperationInProgress(root);
-    if (opts.requireClean && git(root, ['status', '--porcelain']).stdout.trim()) return { status: 'skipped_dirty' };
+    if (opts.requireClean && edits()) return { status: 'skipped_dirty' };
     const head = gitOk(root, ['rev-parse', 'HEAD'], 'rev-parse HEAD');
     if (head === remoteTip || isAncestor(root, remoteTip, head)) return { status: head === remoteTip ? 'up_to_date' : 'ahead' };
     let target = remoteTip;

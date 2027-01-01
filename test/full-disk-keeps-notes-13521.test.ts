@@ -1,0 +1,66 @@
+/**
+ * #13521: commands that rewrite a note in place emptied the file first, so a full disk left it cut short. Each of them now
+ * writes the whole new text beside the note and swaps it in. Seams: none; the real CLI under a real limit on the size of a
+ * file it can write, which fails a write as a full disk does.
+ */
+import { afterAll, describe, expect, test } from 'bun:test';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { rewriteFileSync } from '../src/core/atomic-write.ts';
+import { commitBrainFiles } from '../src/core/entities/identity-decisions.ts';
+
+const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
+const root = mkdtempSync(join(tmpdir(), 'gbrain-full-disk-'));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+const LIMIT_KIB = 100;
+const sized = (head: string, bytes: number) => head + 'A line about the garden.\n'.repeat(bytes / 25 + 1).slice(0, bytes - head.length - 1) + '\n';
+
+/** The commands, each with a note it changes. `frontmatter` first saves a copy, which has to fit: only the longer new text does not. */
+const COMMANDS: Record<string, { args: string[]; note: string }> = {
+  'lint --fix': { args: ['lint', 'notes', '--fix'], note: sized('---\ntitle: Ann\ntype: note\n---\n\nOf course! Here is the page.\n\n', 2 * LIMIT_KIB * 1024) },
+  'frontmatter generate --fix': { args: ['frontmatter', 'generate', 'notes', '--fix', '--include-catch-all'], note: sized('# Ann\n\n', LIMIT_KIB * 1024 - 10) },
+};
+
+describe('a command that rewrites a note', () => {
+  for (const [name, { args, note }] of Object.entries(COMMANDS)) test(`${name} on a full disk leaves the note as it was`, () => {
+    const dir = mkdtempSync(join(root, 'case-'));
+    mkdirSync(join(dir, 'notes'));
+    const file = join(dir, 'notes', 'ann.md');
+    writeFileSync(file, note);
+    const run = (limit: string) => spawnSync('bash', ['-c', `${limit} exec "$0" "$@"`, process.execPath, CLI, ...args],
+      { cwd: dir, encoding: 'utf8', env: { ...process.env, HOME: dir, GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined } });
+    const full = run(`trap '' XFSZ; ulimit -f ${LIMIT_KIB};`);
+    expect(`${full.stdout}${full.stderr}`).toContain('EFBIG');
+    expect(readFileSync(file, 'utf8') === note).toBe(true);
+    expect(readdirSync(join(dir, 'notes'))).toEqual(['ann.md']);
+    run('');
+    expect(readFileSync(file, 'utf8') === note).toBe(false);
+    expect(readFileSync(file, 'utf8').endsWith(note.slice(-1_000))).toBe(true);
+  }, 120_000);
+});
+
+describe('rewriteFileSync', () => {
+  test('keeps a symlink and the rights of the file, and refuses a file that is not writable', () => {
+    const dir = mkdtempSync(join(root, 'write-')), file = join(dir, 'ann.md'), link = join(dir, 'link.md');
+    writeFileSync(file, 'Old.\n'); chmodSync(file, 0o640); symlinkSync(file, link);
+    rewriteFileSync(link, 'New.\n');
+    expect([readFileSync(file, 'utf8'), lstatSync(link).isSymbolicLink(), statSync(file).mode & 0o777]).toEqual(['New.\n', true, 0o640]);
+    chmodSync(file, 0o440);
+    if (process.getuid?.() !== 0) expect(() => rewriteFileSync(file, 'Newer.\n')).toThrow('EACCES');
+    expect(() => rewriteFileSync(join(dir, 'gone.md'), 'New.\n')).toThrow('ENOENT');
+  });
+});
+
+test('a decision that cannot write its second note takes the first one back', async () => {
+  if (process.getuid?.() === 0) return;
+  const dir = mkdtempSync(join(root, 'decision-')), git = (...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args]);
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(dir, 'ann.md'), 'Ann.\n'); writeFileSync(join(dir, 'ben.md'), 'Ben.\n');
+  git('add', '.'); git('commit', '-qm', 'notes');
+  chmodSync(join(dir, 'ben.md'), 0o444);
+  await expect(commitBrainFiles(dir, [{ path: 'new.md', text: 'New.\n', create: true }, { path: 'ann.md', text: 'Changed.\n' }, { path: 'ben.md', text: 'Changed.\n' }], 'merge')).rejects.toThrow('EACCES');
+  expect(readdirSync(dir).filter(name => name !== '.git')).toEqual(['ann.md', 'ben.md']);
+  expect([readFileSync(join(dir, 'ann.md'), 'utf8'), readFileSync(join(dir, 'ben.md'), 'utf8')]).toEqual(['Ann.\n', 'Ben.\n']);
+});

@@ -40,7 +40,8 @@
  * a selected file.
  */
 import { execFileSync } from '../spawn.ts';
-import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { rewriteFileSync } from '../atomic-write.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { purgedSlug } from '../page-state/rename-alias.ts';
 import { hasExactPageAccessRestriction, isTombstoneRenameTarget, tombstoneAccessRuleMessage } from '../persistence/sync-rename-tombstone.ts';
@@ -689,7 +690,7 @@ async function applyRepair(ctx: OperationContext, repair: ApprovedRepair, select
   let backup: string | undefined;
   if (repair.before !== repair.after) {
     backup = createFrontmatterBackup(target, { sourcePath: root, runId: makeFrontmatterBackupRunId() });
-    writeFileSync(target, bound.content);
+    rewriteFileSync(target, bound.content);
   }
   if (repair.rename_from) {
     const from = repair.rename_from;

@@ -18,6 +18,7 @@
  */
 import { spawnSync } from '../spawn.ts';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rewriteFileSync } from '../atomic-write.ts';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { serr } from '../console-prefix.ts';
@@ -242,7 +243,7 @@ export async function commitPolicyFile(root: string, relPath: string, edit: (cur
       const current = existsSync(file) ? readFileSync(file, 'utf8') : null;
       mkdirSync(join(root, POLICY_DIR), { recursive: true });
       const next = edit(current);
-      writeFileSync(file, next);
+      if (current === null) writeFileSync(file, next); else rewriteFileSync(file, next);
       try {
         const r = commitAndPush({ repo: root, cwd: root, paths: [file], message });
         return { outcome: r.outcome, commit: r.committed ?? r.sha, path: relPath,
@@ -264,7 +265,7 @@ export async function commitPolicyFile(root: string, relPath: string, edit: (cur
             note: `Committed locally; nothing was pushed. ${e.code}: ${e.message} Fix: ${e.suggestion}` };
         }
         if (gitShow(root, 'HEAD', relPath) !== next) {
-          if (current === null) rmSync(file, { force: true }); else writeFileSync(file, current);
+          if (current === null) rmSync(file, { force: true }); else rewriteFileSync(file, current);
         }
         throw e;
       }

@@ -32,6 +32,7 @@ import {
   openSync,
   readFileSync,
   readSync,
+  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -189,6 +190,16 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
     }
     throw err;
   }
+}
+
+/**
+ * Replace the text of a file that exists, all of it or nothing: a full disk or a kill leaves the old text (#13521). As with
+ * a write in place, a symlink stays and the file it names changes, and a file this process may not write is refused.
+ */
+export function rewriteFileSync(path: string, content: string | Uint8Array): void {
+  const file = realpathSync(path);
+  closeSync(openSync(file, constants.O_WRONLY));
+  atomicWriteFileSync(file, content);
 }
 
 export function isHardlinkUnsupportedCode(code: string | undefined): boolean {

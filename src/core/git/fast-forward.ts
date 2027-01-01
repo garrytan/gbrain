@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
 import { git, type GitRun } from './git-run.ts';
 import { withIndexRetry } from './index-restore.ts';
+import { startMove, type Unfinished } from './unfinished-move.ts';
 
 /** Fast-forward to a commit, or refuse. */
 export const FAST_FORWARD = ['merge', '--ff-only', '--no-overwrite-ignore'] as const;
@@ -109,16 +110,25 @@ export function sparseRefusal(root: string, target: string): string | null {
   return local.length ? `These local files would be overwritten:\n${local.map(p => `\t${p}\n`).join('')}` : null;
 }
 
-/** Run a move to `target`; when only files with the incoming content block it, run it once more over them. */
-export function moveKeepingLocalFiles(root: string, target: string, move: () => GitRun): GitRun {
+/**
+ * Run a move to `target`; when only files with the incoming content block it, run it once more over them. A move that
+ * stops part-way leaves the checkout as it was, and `unfinished` says so.
+ */
+export function moveKeepingLocalFiles(root: string, target: string, move: () => GitRun): GitRun & { unfinished?: Unfinished } {
   const kept = sparseRefusal(root, target);
   if (kept) return { code: 1, stdout: '', stderr: kept };
-  const first = move();
-  const undo = first.code === 0 ? null : adoptSameContent(root, first.stderr, target);
-  if (!undo) return first;
-  const second = move();
-  if (second.code !== 0) undo();
-  return second;
+  const settle = startMove(root, target);
+  let moved: GitRun | undefined;
+  let unfinished: Unfinished | null = null;
+  try {
+    moved = move();
+    const undo = moved.code === 0 ? null : adoptSameContent(root, moved.stderr, target);
+    if (undo) {
+      moved = move();
+      if (moved.code !== 0) undo();
+    }
+  } finally { unfinished = settle(); }
+  return unfinished ? { ...moved, unfinished } : moved;
 }
 
 /** What stands on this machine where `path` would be written: the path itself, or a file or link in place of one of its folders. */

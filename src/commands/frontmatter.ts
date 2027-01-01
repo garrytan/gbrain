@@ -20,7 +20,8 @@ import { assertManagedFilesystemWrite, managedFilesystemRootFor } from '../core/
  * validate. Pass an explicit path to validate a non-source-registered tree.
  */
 
-import { readFileSync, writeFileSync, existsSync, lstatSync, readdirSync } from 'fs';
+import { readFileSync, existsSync, lstatSync, readdirSync } from 'fs';
+import { rewriteFileSync } from '../core/atomic-write.ts';
 import { execFileSync } from '../core/spawn.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { join, relative, resolve, basename, dirname, isAbsolute, posix } from 'path';
@@ -488,7 +489,7 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
           if (result.fixesApplied.length > 0 && !flags.dryRun && flags.yes) {
             assertManagedFilesystemWrite(file);
             result.backupPath = createFrontmatterBackup(file, { sourcePath: resolved, runId: backupRunId });
-            writeFileSync(file, repaired.content, 'utf8');
+            rewriteFileSync(file, repaired.content);
             if (inGit) fixedInGit.push(relative(brainRoot, file));
           }
           const after = result.fixesApplied.length > 0 ? checkContent(repaired.content, slugPath, flags.importable) : check;
@@ -767,7 +768,7 @@ async function runGenerate(args: string[]): Promise<void> {
 
   const { inferFrontmatter, serializeFrontmatter } = await import('../core/frontmatter-inference.ts');
   const { resolve, relative, join, basename } = await import('path');
-  const { readFileSync, writeFileSync, statSync, lstatSync } = await import('fs');
+  const { readFileSync, statSync, lstatSync } = await import('fs');
 
   const rootPath = resolve(targetPath);
   if (doFix) assertNotOwnedRoot(rootPath, 'frontmatter generate --fix refuses');
@@ -850,7 +851,7 @@ async function runGenerate(args: string[]): Promise<void> {
       // Safety: write a centralized backup first.
       createFrontmatterBackup(absPath, { sourcePath: brainRoot, runId: backupRunId });
       assertManagedFilesystemWrite(absPath);
-      writeFileSync(absPath, newContent, 'utf-8');
+      rewriteFileSync(absPath, newContent);
       written++;
     }
   }
