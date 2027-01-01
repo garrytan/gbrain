@@ -16,7 +16,7 @@ import type { Operation } from './contract.ts';
 import { hostOnlyError, invalidParam } from './op-fix.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { connectorProviders } from '../connectors/registry.ts';
-import { credentialMode, resolveCredential } from '../connectors/credentials.ts';
+import { credentialMode, signInStatus } from '../connectors/credentials.ts';
 import {
   authErrorAtKey,
   autoSyncKey,
@@ -33,7 +33,7 @@ const connectors_status: Operation = {
   outputRedaction: 'no_stored_text',
   description:
     'Per-provider chat-connector status: strategies, whether a credential is ' +
-    'present and from where (env/file — never the value), token expiry, ' +
+    'present and from where (env, file or the encrypted vault; never the value), token expiry, ' +
     'last_sync_at, auth_error_at, auto_sync, and the incremental watermark. ' +
     'Local-only; credentials never cross the wire.',
   scope: 'read',
@@ -55,12 +55,12 @@ const connectors_status: Operation = {
     const out = [];
     const sourceId = (await ctx.engine.getConfig(sourceIdKey())) || 'default';
     for (const prov of providers) {
-      const resolved = resolveCredential(prov.name);
+      const { resolved, problem } = signInStatus(prov.name);
       out.push({
         provider: prov.name,
         strategies: prov.strategies,
         spec_target: { id: prov.specTarget.id, status: prov.specTarget.status, verified_at: prov.specTarget.verifiedAt },
-        credential: resolved ? { present: true, source: resolved.source, expires_at: resolved.cred.expiresAt ?? null } : { present: false },
+        credential: resolved ? { present: true, source: resolved.source, expires_at: resolved.cred.expiresAt ?? null } : { present: false, ...(problem ? { problem } : {}) },
         credential_file_mode: credentialMode(prov.name), // 0o600 expected; null if absent
         auto_sync: isTruthy(await ctx.engine.getConfig(autoSyncKey(prov.name))),
         source_id: sourceId,

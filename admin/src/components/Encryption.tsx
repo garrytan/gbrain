@@ -5,14 +5,14 @@ import { Dialog } from './Dialog';
 
 export interface Notice { code: string; message: string }
 export interface EncryptionState {
-  state: 'off' | 'unconfirmed' | 'on' | 'unavailable'; keys_encrypted?: boolean; recovery_id?: string; recovery_key_files?: string[]; machine_key_folder?: string; message?: string;
+  state: 'off' | 'unconfirmed' | 'on' | 'unavailable'; keys_encrypted?: boolean; readable_sign_ins?: string[]; recovery_id?: string; recovery_key_files?: string[]; machine_key_folder?: string; message?: string;
 }
 
 const message = (cause: unknown) => cause instanceof Error && cause.message ? cause.message : 'That did not work.';
 /** What the owner still has to do. That the keys are encrypted is said by the page itself. */
 export const stillToDo = (notices: Notice[]) => notices.filter(notice => notice.code !== 'custody_saved_keys_encrypted').map(notice => ` ${notice.message}`).join('');
 
-/** Says while saved keys are plain text, and leads the owner to encryption. */
+/** Says what is still kept as plain text, and leads the owner to encryption. */
 export function Encryption({ now, canShow, csrf, onDone }: { now: EncryptionState; canShow: boolean; csrf: string; onDone: (text: string) => void }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -26,7 +26,15 @@ export function Encryption({ now, canShow, csrf, onDone }: { now: EncryptionStat
     setBusy(false);
   };
   if (now.state === 'unavailable') return <p role="alert" style={{ color: 'var(--error)', marginBottom: 16 }}>{now.message}</p>;
-  if (now.state === 'on' && now.keys_encrypted !== false) return null;
+  const readable = now.readable_sign_ins ?? [];
+  if (now.state === 'on' && now.keys_encrypted !== false) return <div className={readable.length > 0 ? 'card' : undefined} style={{ marginBottom: 20 }}>
+    {readable.length > 0 && <>
+      <ul style={{ margin: '0 0 12px', paddingLeft: 18 }}>{readable.map(text => <li key={text} style={{ overflowWrap: 'anywhere', marginBottom: 6 }}>{text}</li>)}</ul>
+      <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void encryptNow()}>{busy ? 'Encrypting…' : 'Try again now'}</button>
+      {error && <p role="alert" style={{ color: 'var(--error)', marginTop: 12 }}>{error}</p>}
+    </>}
+    <p className="grant-help" style={{ margin: readable.length > 0 ? '12px 0 0' : 0 }}>Encryption is on. It doesn’t cover the sign-ins that other programs keep for themselves, such as Signal on a linked computer.</p>
+  </div>;
   return <div className="card" style={{ marginBottom: 20 }}>
     <p style={{ marginBottom: 12 }}>{now.state === 'on'
       ? 'What you save here is kept as plain text on the computer that runs GBrain, because encryption was switched off there.'

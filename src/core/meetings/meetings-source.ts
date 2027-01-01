@@ -34,7 +34,7 @@ import { connectorAccountChanged } from '../persistence/connector-errors.ts';
 import { sameConnectorAccount, type ConnectorAccount } from '../persistence/connector-state.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { connectorAccountPinKey, connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
-import { resolveApiToken } from '../connectors/credentials.ts';
+import { connectorSignInWorked, resolveApiToken, takeOverSignIn } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError } from '../connectors/client.ts';
 import {
@@ -126,6 +126,7 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
   const runId = randomUUID();
   let provider = deps.provider;
   if (!provider) {
+    await takeOverSignIn(cfg.provider);
     const key = resolveApiToken(cfg.provider, cfg.tokenEnv);
     if (!key) throw meetingsAuthRequired(sourceId, cfg);
     provider = meetingProvider(cfg.provider, { token: key.token, userAgent: `gbrain/${VERSION} (+https://github.com/garrytan/gbrain)`, now });
@@ -136,6 +137,7 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     if (e instanceof ConnectorRateLimitedError && e.retryAt) await recordRateLimit(engine, sourceId, e.retryAt);
     throw translate(sourceId, cfg, e);
   }
+  if (!deps.provider) await connectorSignInWorked(cfg.provider);
   const resolved = meetingsConnectorAccount(cfg, account);
 
   const [source] = await engine.executeRaw<{ incarnation: string; local_path: string | null; config: Record<string, unknown> }>(

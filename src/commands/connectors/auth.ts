@@ -17,7 +17,7 @@ import { directiveBlock } from '../../core/agent-markers.ts';
 import { isHumanStdout, isInteractive } from '../../core/interaction.ts';
 import { readStdinPayload } from '../../core/stdin-read.ts';
 import { ConnectorClient, probeFailure } from '../../core/connectors/client.ts';
-import { deleteCredential, saveCredential } from '../../core/connectors/credentials.ts';
+import { commitConnectorCredentialAsync, deleteCredentialAsync, signInPath } from '../../core/connectors/credentials.ts';
 import { getConnectorProvider, isConnectorProviderName } from '../../core/connectors/registry.ts';
 import { isTokenProviderName, type ChatHistoryProvider, type ConnectorCredential, type ProbeResult } from '../../core/connectors/types.ts';
 
@@ -217,8 +217,8 @@ export async function runConnectorAuth(_engine: BrainEngine, args: string[]): Pr
     setCliExitVerdict(1);
     return;
   }
-  saveCredential(cred);
-  console.log(`Saved ${provider} credential to ~/.gbrain/connectors/${provider}.json (0600).`);
+  await commitConnectorCredentialAsync(cred);
+  console.log(`Saved ${provider} credential to ${signInPath(provider)} (0600).`);
   printFirstRun(provider);
 }
 
@@ -246,7 +246,7 @@ async function tryOauth(prov: ChatHistoryProvider, flags: AuthFlags): Promise<bo
     };
     const ok = await probeAndReport(prov, cred);
     if (ok) {
-      saveCredential(cred);
+      await commitConnectorCredentialAsync(cred);
       console.log(`Saved ${prov.name} OAuth credential (0600).`);
       return true;
     }
@@ -264,6 +264,6 @@ export async function runConnectorLogout(args: string[]): Promise<void> {
     setCliExitVerdict(1);
     return;
   }
-  const removed = deleteCredential(provider);
+  const removed = await deleteCredentialAsync(provider);
   console.log(removed ? `Removed ${provider} credential.` : `No ${provider} credential to remove.`);
 }

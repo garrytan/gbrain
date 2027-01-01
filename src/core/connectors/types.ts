@@ -53,6 +53,8 @@ export type AuthStrategyKind = 'oauth-pkce' | 'browser-session' | 'export-file';
  */
 export interface ConnectorCredential {
   provider: CredentialProviderName;
+  /** Which of several sign-ins to this service it is. Absent: the only or first one, `default`. */
+  account?: string;
   strategy: 'oauth-pkce' | 'browser-session' | 'api-token';
   /** Bearer token (session accessToken or oauth access_token). Short-lived. */
   accessToken?: string;
@@ -66,6 +68,8 @@ export interface ConnectorCredential {
   accountId?: string;
   /** API-token lane: the account the probe reached when the token was saved (an email or workspace name), for status. */
   accountLabel?: string;
+  /** API-token lane: whether the key is an app's or a person's own. Absent: not known. */
+  accountKind?: 'bot' | 'user';
   /** ISO 8601 write time. Compared against auth_error_at by the dispatch gate. */
   savedAt: string;
   /** Whether this saved credential passed a live probe or was stored unverified. */
@@ -83,7 +87,7 @@ export interface ConnectorCredential {
 /** Where a resolved credential came from — surfaced by `connectors status`. */
 export interface ResolvedCredential {
   cred: ConnectorCredential;
-  source: 'env' | 'file';
+  source: 'env' | 'file' | 'vault';
 }
 
 /** A conversation as seen in a provider's LIST endpoint (newest-first). */

@@ -50,7 +50,7 @@ import {
 import type { ConnectorFetch } from './client.ts';
 import { getConnectorProvider } from './registry.ts';
 import { mayHaveLibrary } from '../engine-sql/libraries.ts';
-import { resolveCredential } from './credentials.ts';
+import { connectorSignInWorked, resolveCredential, takeOverSignIn } from './credentials.ts';
 import { CONNECTOR_SPOOL_BATCH, CONNECTOR_SPOOL_BYTES, pruneSpool, removeSpool, writeSpool } from './spool.ts';
 import type { ChatHistoryProvider, ConnectorProviderName, ConversationStub, ProbeResult } from './types.ts';
 import { QUARANTINE_ATTEMPTS, TOOL_RESULTS_MISSING, fullSyncArgv, planConnectorFetch, readFailedLedger, recordFailedAttempt, toolResultsNote } from './failed-ledger.ts';
@@ -279,6 +279,7 @@ export async function runConnectorSync(
     return { ...base, status: 'not_supported', hint: `no live connector for '${opts.provider}'` };
   }
 
+  if (!opts.dryRun) await takeOverSignIn(opts.provider);
   const resolved = resolveCredential(opts.provider);
   if (!resolved) {
     return { ...base, status: 'auth_required', hint: provider.sessionInstructions() };
@@ -298,6 +299,7 @@ export async function runConnectorSync(
     // drift / network → surface as forbidden-ish partial with the detail.
     return { ...base, status: 'partial', listError: probe.detail, hint: `probe failed: ${probe.detail}` };
   }
+  if (!opts.dryRun) await connectorSignInWorked(opts.provider);
 
   // Resolve the trailing-window since bound from this source's watermark.
   const watermark = opts.full ? '' : (await readConnectorState(engine, opts.provider, sourceId, 'watermark_iso')) ?? '';

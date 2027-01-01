@@ -15,7 +15,7 @@ import { directiveBlock } from '../../core/agent-markers.ts';
 import { isHumanStdout, isInteractive } from '../../core/interaction.ts';
 import { readStdinPayload } from '../../core/stdin-read.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, type ConnectorFetch } from '../../core/connectors/client.ts';
-import { credentialPath, saveCredential } from '../../core/connectors/credentials.ts';
+import { commitConnectorCredentialAsync, signInPath } from '../../core/connectors/credentials.ts';
 import type { ConnectorCredential, TokenProviderName } from '../../core/connectors/types.ts';
 import { meetingProvider } from '../../core/meetings/providers/index.ts';
 import { slackApi } from '../../core/slack/client.ts';
@@ -120,8 +120,8 @@ export async function verifyAndSaveApiToken(provider: TokenProviderName, token: 
     provider, strategy: 'api-token', accessToken: token, savedAt: new Date().toISOString(),
     ...(verdict.ok ? { accountId: verdict.account.id, ...(verdict.account.label ? { accountLabel: verdict.account.label } : {}) } : {}),
   };
-  saveCredential(cred);
-  console.log(`Saved the ${PROVIDER_TEXT[provider].what} to ${credentialPath(provider)} (0600).`);
+  await commitConnectorCredentialAsync(cred);
+  console.log(`Saved the ${PROVIDER_TEXT[provider].what} to ${signInPath(provider)} (0600).`);
   console.log(['', 'Next steps:',
     `  ${PROVIDER_TEXT[provider].add}   # add the source (nothing syncs yet)`,
     `  gbrain sync --source ${provider === 'slack' ? 'slack' : 'meetings'}   # the first sync; autopilot keeps it fresh after that`,

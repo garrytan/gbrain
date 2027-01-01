@@ -4,7 +4,7 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
-import { resolveApiToken } from '../core/connectors/credentials.ts';
+import { connectorSignInWorked, resolveApiToken, takeOverSignIn } from '../core/connectors/credentials.ts';
 import { parseHelperHost, parseHelperPort, parseSocksProxy } from '../core/apple-contacts/source-config.ts';
 import { ATTACHMENT_NOTICE, ATTACHMENT_TRUST, attachmentHelper, type AttachmentHelperOpts, type AttachmentProblem, type RemoteHelper } from '../core/apple/attachment-client.ts';
 import { IMESSAGE_HELPER_PORT_KEY } from '../core/imessage/types.ts';
@@ -84,8 +84,10 @@ export async function runImessageAttachment(engine: BrainEngine, args: string[],
   const helper = () => attachmentHelper({ port: Number.isSafeInteger(port) && port >= 1024 && port <= 65535 ? port : null, remote,
     token: resolveApiToken('imessage', flags.get('--token-env'))?.token ?? null, ...seams });
 
+  await takeOverSignIn('imessage');
   if (sub === 'list') {
     const found = await helper().list({ threadId, messageId });
+    if (!('problem' in found) && !remote) await connectorSignInWorked('imessage');
     if ('problem' in found) {
       setCliExitVerdict(1);
       console.log(json ? JSON.stringify({ status: 'error', thread_id: threadId, message_id: messageId, attachments: [], error: found.problem }) : explain(found.problem));

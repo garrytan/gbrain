@@ -1,0 +1,297 @@
+/**
+ * The saved sign-ins of Slack, ChatGPT, Claude, Fireflies and iMessage once encryption is on: no readable copy stays,
+ * nobody signs in again, and `gbrain creds decrypt` gives an older gbrain its files back. Made-up keys, throwaway homes.
+ */
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { executeCreds } from '../src/commands/creds.ts';
+import { FileVaultBackend } from '../src/core/creds/vault.ts';
+import * as store from '../src/core/connectors/credentials.ts';
+import type { ConnectorCredential, CredentialProviderName } from '../src/core/connectors/types.ts';
+import { __resetMountedBrainForTests } from '../src/core/brain-registry.ts';
+import { cleanMachines, machine, piped, type Machine } from './helpers/custody-home.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const at = '2026-01-01T00:00:00.000Z';
+const SIGN_INS: ConnectorCredential[] = [
+  { provider: 'slack', strategy: 'api-token', accessToken: 'fake-slack-bot-000000000000', accountId: 'T0123', accountLabel: 'Widget "Co"', savedAt: at, grantGeneration: 3 },
+  { provider: 'fireflies', strategy: 'api-token', accessToken: 'fake-fireflies-111111111111', savedAt: at, label: 'meetings', verificationStatus: 'verified', lastVerifiedAt: at },
+  { provider: 'imessage', strategy: 'api-token', accessToken: 'fake-imessage-222222222222', savedAt: at },
+  { provider: 'chatgpt', strategy: 'browser-session', cookie: 'session=fake-chatgpt-333333333333; other=1', accessToken: 'fake-chatgpt-token-444444444444', expiresAt: 1_900_000_000_000, savedAt: at, grantGeneration: 1 },
+  { provider: 'claude', strategy: 'oauth-pkce', accessToken: 'fake-claude-555555555555', refreshToken: 'fake-claude-refresh-666666666666', savedAt: at, grantGeneration: 9 },
+];
+const SECRETS = SIGN_INS.flatMap(s => [s.accessToken, s.refreshToken, s.cookie].filter((v): v is string => v !== undefined));
+
+beforeEach(__resetMountedBrainForTests);
+afterEach(() => { mock.restore(); cleanMachines(); });
+
+const folder = (m: Machine) => join(m.gbrain, 'connectors');
+const plain = (m: Machine, p: string) => join(folder(m), `${p}.json`);
+/** As an older gbrain wrote it. */
+function writePlain(m: Machine, cred: ConnectorCredential): void {
+  mkdirSync(folder(m), { recursive: true, mode: 0o700 });
+  writeFileSync(plain(m, cred.provider), JSON.stringify(cred, null, 2) + '\n', { mode: 0o600 });
+}
+async function confirmed(m: Machine): Promise<void> {
+  const { key, keyFile } = await m.init();
+  rmSync(keyFile);
+  expect((await m.run(['recovery', 'confirm', '--recovery-key-stdin'], piped(key))).json).toMatchObject({ ok: true, confirmed: true });
+}
+/** Every file under the gbrain folder that holds one of the secrets in the clear. */
+const readable = (m: Machine, secrets = SECRETS): string[] => readdirSync(m.gbrain, { recursive: true, encoding: 'utf8' })
+  .filter(name => { const path = join(m.gbrain, name); return statSync(path).isFile() && secrets.some(value => readFileSync(path).includes(value)); }).sort();
+const inEnv = <T>(m: Machine, run: () => T | Promise<T>) => withEnv({ ...m.env, GBRAIN_BRAIN_ID: undefined }, async () => run());
+
+const load = (m: Machine, p: CredentialProviderName) => inEnv(m, () => store.loadCredential(p));
+const why = (m: Machine) => inEnv(m, () => Object.fromEntries(store.readableSignIns().map(left => [left.provider, left.why])));
+const vaultFile = (m: Machine) => join(m.gbrain, 'credentials.json');
+/** What each service answers. Without it nothing in this file reaches a network. */
+function services(answer: (host: string) => Response): string[] {
+  const asked: string[] = [];
+  spyOn(globalThis, 'fetch').mockImplementation((async (input: string | URL | Request) => {
+    const host = new URL(input instanceof Request ? input.url : String(input)).host;
+    asked.push(host);
+    return answer(host);
+  }) as never);
+  return asked;
+}
+const down = () => new Response('no', { status: 503 });
+const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+const accepting = (host: string): Response => host.includes('slack') ? json({ ok: true, team_id: 'T0123', user_id: 'U0456', team: 'Widget Co' })
+  : host.includes('fireflies') ? json({ data: { user: { user_id: 'u1', email: 'alice@example.com', name: 'Alice' } } })
+    : host.includes('chatgpt') ? json({ accessToken: 'fake-chatgpt-token-444444444444', expires: '2030-01-01T00:00:00.000Z', items: [], total: 0 })
+      : json([{ uuid: 'org-1', name: 'Org', capabilities: ['chat'] }]);
+/** All of a sign-in except its generation, which goes up when it is saved again. */
+const secretPart = ({ grantGeneration: _, ...rest }: ConnectorCredential) => rest;
+const refusing = () => new Response('{"ok":false,"error":"invalid_auth"}', { status: 401, headers: { 'content-type': 'application/json' } });
+async function creds(m: Machine, ...args: string[]): Promise<{ exit: number; out: string }> {
+  let out = '';
+  const exit = await withEnv(m.env, () => executeCreds(args, { vault: new FileVaultBackend(vaultFile(m)), stdout: text => { out += text; }, stderr: text => { out += text; } }));
+  for (const value of SECRETS) expect(out).not.toContain(value);
+  return { exit, out };
+}
+/** A machine with encryption on and the sign-ins taken over, whose readable files wait for a first use. */
+async function takenOver(...cred: ConnectorCredential[]): Promise<Machine> {
+  const m = machine();
+  for (const one of cred) writePlain(m, one);
+  services(refusing);
+  await confirmed(m);
+  return m;
+}
+const [SLACK, FIREFLIES, IMESSAGE, CHATGPT] = SIGN_INS as [ConnectorCredential, ConnectorCredential, ConnectorCredential, ConnectorCredential, ConnectorCredential];
+
+describe('with encryption on', () => {
+  test('a new sign-in is saved encrypted and is the one that is used', async () => {
+    const m = machine();
+    await confirmed(m);
+    await inEnv(m, async () => {
+      for (const cred of SIGN_INS) await store.commitConnectorCredentialAsync(cred);
+      expect(readable(m)).toEqual([]);
+      for (const cred of SIGN_INS) expect(store.loadCredential(cred.provider as CredentialProviderName)).toMatchObject({ ...cred, grantGeneration: expect.any(Number) });
+      await store.commitConnectorCredentialAsync({ ...SLACK, accessToken: 'fake-slack-bot-777777777777' });
+      expect(store.loadCredential('slack')).toMatchObject({ accessToken: 'fake-slack-bot-777777777777', grantGeneration: 2 });
+      expect(store.resolveApiToken('slack')).toMatchObject({ token: 'fake-slack-bot-777777777777', source: 'vault' });
+    });
+  });
+
+  test('confirming the recovery key encrypts the earlier sign-ins, tries each once, and then no readable copy is left', async () => {
+    const m = machine();
+    for (const cred of SIGN_INS) writePlain(m, cred);
+    const stopped = join(folder(m), `slack.json.tmp.${crypto.randomUUID()}`);
+    writeFileSync(stopped, readFileSync(plain(m, 'slack')));
+    const asked = services(accepting);
+    await confirmed(m);
+    expect(new Set(asked.map(host => SIGN_INS.find(s => host.includes(s.provider))?.provider))).toEqual(new Set(['slack', 'fireflies', 'chatgpt', 'claude']));
+    for (const cred of SIGN_INS) expect(await load(m, cred.provider)).toEqual(cred);
+    // Only the Mac of its source can try the iMessage one, so its next sync does.
+    expect(readable(m)).toEqual(['connectors/imessage.json']);
+    expect(await why(m)).toEqual({ imessage: 'waiting' });
+    await inEnv(m, async () => {
+      expect(store.resolveApiToken('imessage')).toMatchObject({ token: IMESSAGE.accessToken!, source: 'vault' });
+      expect(await store.connectorSignInWorked('imessage')).toBe(true);
+    });
+    expect(readable(m)).toEqual([]);
+    expect(await load(m, 'imessage')).toEqual(IMESSAGE);
+  });
+
+  test('a sign-in that the service refuses or that could not be tried keeps its readable file, and doctor and encrypt name it', async () => {
+    const m = await takenOver(SLACK, CHATGPT);
+    expect(await why(m)).toEqual({ chatgpt: 'waiting', slack: 'waiting' });
+    for (const cred of [SLACK, CHATGPT]) { expect(existsSync(plain(m, cred.provider))).toBe(true); expect(await load(m, cred.provider)).toEqual(cred); }
+    expect((await m.run(['doctor'])).json.findings.filter((f: { code: string }) => f.code === 'custody_sign_in_readable')).toHaveLength(2);
+    services(down);
+    expect((await creds(m, 'encrypt')).out).toContain('A readable copy of the Slack sign-in is still on this computer.');
+    expect(existsSync(plain(m, 'slack'))).toBe(true);
+    services(accepting);
+    expect((await creds(m, 'encrypt')).out).not.toContain('readable copy');
+    expect(readable(m)).toEqual([]);
+  });
+
+  test('only a sign-in that was really read from the vault proves it', async () => {
+    const m = await takenOver(SLACK);
+    await withEnv({ ...m.env, GBRAIN_CONNECTOR_SLACK_TOKEN: 'fake-from-the-environment', OWN_SLACK: 'fake-own-variable' }, async () => {
+      expect(store.resolveApiToken('slack')?.source).toBe('env');
+      expect(await store.connectorSignInWorked('slack')).toBe(false);
+      expect(store.resolveApiToken('slack', 'OWN_SLACK')?.source).toBe('token_env');
+      expect(await store.connectorSignInWorked('slack')).toBe(false);
+    });
+    expect(existsSync(plain(m, 'slack'))).toBe(true);
+  });
+
+  test('a sign-in that an older gbrain wrote later is used at once and taken over, and an old file that was put back is not', async () => {
+    const m = await takenOver(SLACK);
+    const later = { ...SLACK, accessToken: 'fake-slack-bot-888888888888', savedAt: '2026-06-01T00:00:00.000Z', grantGeneration: 4 };
+    writePlain(m, later);
+    expect(await load(m, 'slack')).toEqual(later);
+    services(accepting);
+    await creds(m, 'encrypt');
+    expect(existsSync(plain(m, 'slack'))).toBe(false);
+    expect(await load(m, 'slack')).toEqual(later);
+    writePlain(m, SLACK);
+    await creds(m, 'encrypt');
+    expect(await load(m, 'slack')).toEqual(later);
+    expect(await why(m)).toEqual({ slack: 'older' });
+    expect(existsSync(plain(m, 'slack'))).toBe(true);
+  });
+
+  test('another key under the same name is never written over, and the readable file stays in use', async () => {
+    const m = machine();
+    writePlain(m, SLACK);
+    services(accepting);
+    await new FileVaultBackend(vaultFile(m)).put({ id: 'slack:default', provider: 'slack', kind: 'bearer', client_ref: 'byo', secret: { token: 'fake-owner-saved-key-99' }, meta: { connected_at: at } });
+    await confirmed(m);
+    expect(await load(m, 'slack')).toEqual(SLACK);
+    expect((await new FileVaultBackend(vaultFile(m)).get('slack:default'))?.secret).toEqual({ token: 'fake-owner-saved-key-99' });
+    expect(await why(m)).toEqual({ slack: 'other_key' });
+  });
+
+  test('a damaged readable file and a copy somebody made are named and never deleted', async () => {
+    const m = machine();
+    mkdirSync(folder(m), { recursive: true });
+    writeFileSync(plain(m, 'slack'), '{"provider":"slack","accessTo');
+    writeFileSync(`${plain(m, 'fireflies')}.bak`, JSON.stringify(FIREFLIES));
+    await confirmed(m);
+    expect(await why(m)).toEqual({ fireflies: 'extra_copy', slack: 'not_a_sign_in' });
+    expect(readdirSync(folder(m)).filter(name => /^(?:slack|fireflies)\.json/.test(name) && !name.endsWith('.lock')).sort()).toEqual(['fireflies.json.bak', 'slack.json']);
+  });
+
+  test('a file written by hand with only a token is used and taken over', async () => {
+    const m = machine();
+    mkdirSync(folder(m), { recursive: true });
+    writeFileSync(plain(m, 'imessage'), '{"accessToken":"fake-imessage-222222222222"}');
+    expect(await load(m, 'imessage')).toMatchObject({ provider: 'imessage', accessToken: IMESSAGE.accessToken });
+    await confirmed(m);
+    await inEnv(m, async () => { store.resolveApiToken('imessage'); expect(await store.connectorSignInWorked('imessage')).toBe(true); });
+    expect(readable(m)).toEqual([]);
+    expect(await load(m, 'imessage')).toMatchObject({ accessToken: IMESSAGE.accessToken });
+  });
+
+  test('a crash between encrypting and removing leaves both copies, and the next use finishes', async () => {
+    const m = machine();
+    writePlain(m, SLACK);
+    services(refusing);
+    await confirmed(m);
+    const both = [readFileSync(plain(m, 'slack'), 'utf8'), readFileSync(vaultFile(m), 'utf8')];
+    await inEnv(m, async () => { for (let i = 0; i < 3; i++) await store.takeOverSignIn('slack'); });
+    expect([readFileSync(plain(m, 'slack'), 'utf8'), readFileSync(vaultFile(m), 'utf8')]).toEqual(both);
+    await inEnv(m, async () => { store.resolveApiToken('slack'); expect(await store.connectorSignInWorked('slack')).toBe(true); });
+    expect(await load(m, 'slack')).toEqual(SLACK);
+  });
+
+  test('two processes that take over at once lose nothing', async () => {
+    const m = machine();
+    for (const cred of SIGN_INS) writePlain(m, cred);
+    services(refusing);
+    await confirmed(m);
+    await creds(m, 'decrypt');
+    const script = `import { executeCreds } from ${JSON.stringify(join(import.meta.dir, '../src/commands/creds.ts'))};
+      globalThis.fetch = async () => new Response('{"ok":false,"error":"invalid_auth"}', { status: 401 });
+      process.exit(await executeCreds(['encrypt'], {}));`;
+    const runs = await Promise.all([0, 1, 2].map(() => Bun.spawn([process.execPath, '-e', script], { env: { PATH: process.env.PATH, HOME: m.home, GBRAIN_HOME: m.home, XDG_CONFIG_HOME: m.env.XDG_CONFIG_HOME! }, stdout: 'ignore', stderr: 'ignore' }).exited));
+    expect(runs).toEqual([0, 0, 0]);
+    for (const cred of SIGN_INS) expect(await inEnv(m, () => store.savedSignIn(cred.provider))).toMatchObject({ cred: secretPart(cred), source: 'vault' });
+  }, 60_000);
+
+  test('a vault that does not open here refuses by name, and nothing is changed', async () => {
+    const m = machine();
+    await confirmed(m);
+    await inEnv(m, () => store.commitConnectorCredentialAsync(SLACK));
+    rmSync(m.keys, { recursive: true });
+    const before = readFileSync(vaultFile(m), 'utf8');
+    await inEnv(m, async () => {
+      expect(() => store.resolveApiToken('slack')).toThrow("GBrain can't open them");
+      expect(store.signInStatus('slack')).toEqual({ resolved: null, problem: 'vault_key_unavailable' });
+      expect(store.loadCredential('slack')).toBeNull();
+      await expect(store.commitConnectorCredentialAsync(SLACK)).rejects.toThrow("GBrain can't open them");
+      await expect(store.deleteCredentialAsync('slack')).rejects.toThrow("GBrain can't open them");
+      expect(() => store.saveCredential(SLACK)).toThrow();
+    });
+    expect(readFileSync(vaultFile(m), 'utf8')).toBe(before);
+    expect(existsSync(plain(m, 'slack'))).toBe(false);
+  });
+
+  test('logging out removes the encrypted and the readable copy, and a sign-in saved later gets a higher generation', async () => {
+    const m = await takenOver(SLACK);
+    await inEnv(m, async () => {
+      expect(await store.deleteCredentialAsync('slack')).toBe(true);
+      expect(store.loadCredential('slack')).toBeNull();
+      expect(readable(m)).toEqual([]);
+      expect(await store.deleteCredentialAsync('slack')).toBe(false);
+      expect((await store.commitConnectorCredentialAsync(SLACK)).grantGeneration).toBeGreaterThan(SLACK.grantGeneration!);
+    });
+  });
+});
+
+describe('several accounts of one service', () => {
+  test('each has its own sign-in, and removing one leaves the others', async () => {
+    const m = machine();
+    await confirmed(m);
+    await inEnv(m, async () => {
+      await store.commitConnectorCredentialAsync(SLACK);
+      await store.commitConnectorCredentialAsync({ ...SLACK, account: 'T0123-U0456', accessToken: 'fake-slack-own-aaaaaaaaaaaa', accountKind: 'user' });
+      expect(store.resolveApiToken('slack', undefined, 't0123-u0456')).toMatchObject({ token: 'fake-slack-own-aaaaaaaaaaaa', source: 'vault', accountKind: 'user' });
+      expect(store.resolveApiToken('slack')?.token).toBe(SLACK.accessToken!);
+      expect(store.resolveApiToken('slack', undefined, 'nobody')).toBeNull();
+      expect(store.listConnectorAccounts('slack').map(one => one.account).sort()).toEqual(['default', 't0123-u0456']);
+      await expect(store.commitConnectorCredentialAsync({ ...SLACK, account: 'no spaces' })).rejects.toThrow('an account name has');
+      expect(await store.deleteCredentialAsync('slack', { account: 't0123-u0456' })).toBe(true);
+      expect(store.listConnectorAccounts('slack').map(one => one.account)).toEqual(['default']);
+    });
+    expect(readable(m, [...SECRETS, 'fake-slack-own-aaaaaaaaaaaa'])).toEqual([]);
+  });
+});
+
+describe('going back to an older gbrain', () => {
+  test('creds decrypt writes each file as the older one reads it, and encrypting again takes them over', async () => {
+    const m = machine();
+    for (const cred of SIGN_INS) writePlain(m, cred);
+    services(accepting);
+    await confirmed(m);
+    await inEnv(m, async () => { store.resolveApiToken('imessage'); await store.connectorSignInWorked('imessage'); await store.commitConnectorCredentialAsync({ ...SLACK, account: 'work', accessToken: 'fake-slack-work-bbbbbbbb' }); });
+    expect(readable(m)).toEqual([]);
+    const { out } = await creds(m, 'decrypt');
+    expect(out).toContain('An older GBrain can use these sign-ins again: ChatGPT, Claude, Fireflies, Slack, iMessage.');
+    expect(out).toContain('They stay saved for when you come back: slack:work.');
+    for (const cred of SIGN_INS) {
+      expect(JSON.parse(readFileSync(plain(m, cred.provider), 'utf8'))).toEqual(cred);
+      expect(statSync(plain(m, cred.provider)).mode & 0o777).toBe(0o600);
+    }
+    expect(Object.keys(JSON.parse(readFileSync(vaultFile(m), 'utf8')).credentials)).toEqual(['slack:work']);
+    await inEnv(m, async () => { for (const cred of SIGN_INS) await store.takeOverSignIn(cred.provider); });
+    expect(readable(m).length).toBe(5); // it stays readable until its owner encrypts it again
+    await creds(m, 'encrypt');
+    expect(readable(m)).toEqual(['connectors/imessage.json']);
+    for (const cred of SIGN_INS) expect(await load(m, cred.provider)).toMatchObject(secretPart(cred));
+  });
+});
+
+test('without encryption everything stays in the readable files', async () => {
+  const m = machine();
+  await inEnv(m, async () => {
+    for (const cred of SIGN_INS) await store.commitConnectorCredentialAsync(cred);
+    for (const cred of SIGN_INS) { await store.takeOverSignIn(cred.provider); expect(store.resolveCredential(cred.provider)?.source).toBe('file'); }
+  });
+  expect(readable(m)).toEqual(SIGN_INS.map(cred => `connectors/${cred.provider}.json`).sort());
+  expect(existsSync(vaultFile(m))).toBe(false);
+});

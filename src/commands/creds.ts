@@ -44,6 +44,8 @@ import {
   splitCredentialId,
   validateSecretValue,
 } from '../core/creds/redact.ts';
+import { deleteCredentialAsync } from '../core/connectors/credentials.ts';
+import { returnSignIns, tendSignIns } from '../core/connectors/sign-in-custody.ts';
 import { backUpStoredKey } from '../core/creds/vault-custody.ts';
 import {
   FileVaultBackend,
@@ -452,6 +454,9 @@ async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number>
         ` (${id} is an ${existing.kind} grant; creds set cannot overwrite OAuth grants — use its provider connect or creds remove flow)`,
       );
     }
+    if (existing?.secret.sign_in) {
+      throw new CredentialError('creds_input_invalid', ` (${id} is the sign-in that GBrain syncs with; to replace it, run gbrain connectors auth ${parsed.provider})`);
+    }
     if (existing !== null && !parsed.replace) {
       throw new CredentialError('creds_already_exists', ` (${id})`, undefined, setTarget(parsed));
     }
@@ -789,6 +794,8 @@ async function runEncryption(sub: 'encrypt' | 'decrypt', args: string[], rt: Res
     if (!(rt.vault instanceof FileVaultBackend)) throw new CredentialError('creds_internal', ' (this vault has its own encryption)');
     const { path } = rt.vault;
     const status = sub === 'encrypt' ? await rt.vault.encrypt('asked') : await rt.vault.decrypt();
+    const sign_ins_readable = sub === 'encrypt' ? (await tendSignIns(path)).map(notice => notice.message) : [];
+    const back = sub === 'decrypt' ? await returnSignIns(path) : { returned: [], kept: [] };
     const key_backup = await backUpStoredKey(path);
     const text = {
       encrypted: `The saved keys in ${path} are encrypted. GBrain opens them by itself on this computer. An older GBrain refuses the file; run \`gbrain creds decrypt\` before you go back to one. Copies made before now can still be read.`,
@@ -801,7 +808,11 @@ async function runEncryption(sub: 'encrypt' | 'decrypt', args: string[], rt: Res
     const advice = key_backup === 'exported' ? ' The only backup of the key that opens them is on this computer. Make one with `gbrain custody backup --out <file>`, and keep it away from this computer.'
       : key_backup === 'failed' ? ' The backup of the key that opens them failed. Run `gbrain custody backup --to-storage` to see why.'
       : key_backup === 'no_storage' ? ' No backup holds the key that opens them yet. Make one with `gbrain custody backup --out <file>`, and keep it away from this computer.' : '';
-    rt.stdout(json ? JSON.stringify({ ok: true, status, key_backup }, null, 2) + '\n' : `${text}${advice}\n`);
+    rt.stdout(json ? JSON.stringify({ ok: true, status, key_backup, ...(sign_ins_readable.length ? { sign_ins_readable } : {}), ...(back.returned.length ? { sign_ins_returned: back.returned } : {}), ...(back.kept.length ? { sign_ins_kept: back.kept } : {}) }, null, 2) + '\n' : [
+      `${text}${advice}`, ...sign_ins_readable,
+      ...(back.returned.length ? [`An older GBrain can use these sign-ins again: ${back.returned.join(', ')}.`] : []),
+      ...(back.kept.length ? [`An older GBrain doesn't know these sign-ins. They stay saved for when you come back: ${back.kept.join(', ')}.`] : []),
+    ].join('\n') + '\n');
     return 0;
   } catch (err) {
     return handleUnexpectedCredsError(err, { command: `creds ${sub}`, json, secrets: [], rt });
@@ -816,7 +827,8 @@ async function runRemove(args: string[]): Promise<void> {
     process.exit(2);
   }
   const vault = openVault();
-  const deleted = await vault.delete(id);
+  const signIn = (await vault.get(id))?.secret.sign_in;
+  const deleted = signIn ? await deleteCredentialAsync(signIn.provider, { account: id.slice(signIn.provider.length + 1) }) : await vault.delete(id);
   if (json) {
     process.stdout.write(JSON.stringify({ ok: deleted, status: deleted ? 'removed' : 'not_found' }, null, 2) + '\n');
   } else {

@@ -11,7 +11,7 @@
 import type { BrainEngine } from '../../core/engine.ts';
 import { setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import { connectorProviders, getConnectorProvider } from '../../core/connectors/registry.ts';
-import { credentialMode, resolveApiToken, resolveCredential } from '../../core/connectors/credentials.ts';
+import { credentialMode, signInStatus } from '../../core/connectors/credentials.ts';
 import { isTokenProviderName } from '../../core/connectors/types.ts';
 import {
   authErrorAtKey,
@@ -22,14 +22,16 @@ import {
 } from '../../core/connectors/config-keys.ts';
 import { fullSyncArgv, readFailedLedger, toolResultsNote } from '../../core/connectors/failed-ledger.ts';
 
+const LOCKED = 'the saved sign-ins are encrypted and do not open here (run gbrain custody doctor)';
+
 export async function runConnectorStatus(engine: BrainEngine, args: string[]): Promise<void> {
   const json = args.includes('--json');
   const only = args.find((a) => !a.startsWith('-'));
   if (only && isTokenProviderName(only)) {
-    const key = resolveApiToken(only);
-    const row = { provider: only, credential_present: !!key, credential_source: key?.source ?? null, credential_file_mode: credentialMode(only) };
+    const { resolved, problem } = signInStatus(only), key = resolved?.cred.accessToken ? resolved : null;
+    const row = { provider: only, credential_present: !!key, credential_source: key?.source ?? null, credential_file_mode: credentialMode(only), ...(problem ? { credential_problem: problem } : {}) };
     if (json) console.log(JSON.stringify({ providers: [row] }, null, 2));
-    else console.log(key ? `${only}  credential: ${key.source}` : `${only}  no credential (gbrain connectors auth ${only} --token -)`);
+    else console.log(key ? `${only}  credential: ${key.source}` : problem ? `${only}  ${LOCKED}` : `${only}  no credential (gbrain connectors auth ${only} --token -)`);
     if (!key) setCliExitVerdict(1);
     return;
   }
@@ -46,7 +48,7 @@ export async function runConnectorStatus(engine: BrainEngine, args: string[]): P
   const sourceId = (await engine.getConfig(sourceIdKey())) || 'default';
   for (const prov of providers) {
     if (!prov) continue;
-    const resolved = resolveCredential(prov.name);
+    const { resolved, problem } = signInStatus(prov.name);
     const ledger = await readFailedLedger(engine, prov.name, sourceId);
     const unresolved = Object.entries(ledger).map(([id, e]) => ({
       id,
@@ -63,6 +65,7 @@ export async function runConnectorStatus(engine: BrainEngine, args: string[]): P
       credential_present: !!resolved,
       credential_source: resolved?.source ?? null,
       credential_file_mode: credentialMode(prov.name),
+      ...(problem ? { credential_problem: problem } : {}),
       token_expires_at: resolved?.cred.expiresAt ?? null,
       auto_sync: isTruthy(await engine.getConfig(autoSyncKey(prov.name))),
       source_id: sourceId,
@@ -80,7 +83,7 @@ export async function runConnectorStatus(engine: BrainEngine, args: string[]): P
   }
 
   for (const r of rows) {
-    const cred = r.credential_present ? `credential: ${r.credential_source}` : 'no credential';
+    const cred = r.credential_present ? `credential: ${r.credential_source}` : r.credential_problem ? LOCKED : 'no credential';
     const auth = r.auth_error_at ? `  ⚠ auth error at ${r.auth_error_at} (re-auth)` : '';
     console.log(
       `${r.provider}  [${r.spec_target_status}]  ${cred}  auto_sync=${r.auto_sync}\n` +
