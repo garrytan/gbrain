@@ -2,6 +2,7 @@
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { Notice } from './agent-output.ts';
 import type { BrainEngine } from './engine.ts';
+import { isManagedFilesystemPath } from './persistence/filesystem-guard.ts';
 import { askUnfinished, keptFiles, placeOf, sweepReplacedFiles, type KeptFile, type Leave } from './replace-file.ts';
 
 const DOCS = 'docs/guides/repair.md#text-kept-while-a-file-was-replaced';
@@ -47,12 +48,12 @@ export const lateTextWaitsFor = (engine: BrainEngine): void => askUnfinished(eng
 export const lateTextWaitsNoMore = (engine: BrainEngine): void => askUnfinished(engine, null);
 /**
  * `sweepReplacedFiles` with the same rule. All brains of this home hold their files in one folder, and only a page's own brain knows
- * whether a save of it is unfinished. So a file outside this brain's sources is left to the others for a day.
+ * whether a save of it is unfinished. So a file in a managed folder that isn't this brain's is left to the others for a day.
  */
 export const sweepKeptFiles = (engine: BrainEngine, repoPath?: string): Promise<void> => sweepReplacedFiles(async (): Promise<Leave> => {
   const names = await unfinishedIn(engine), roots = [...await engine.listSourceLocalPaths(), await engine.getConfig('sync.repo_path'), repoPath];
   const pages = roots.filter((root): root is string => !!root && isAbsolute(root)).map(root => placeOf(join(root, 'page')));
-  return (path, at) => names.has(path) || Date.now() - at < ANOTHER_BRAINS_MS && !pages.some(page => isInside(page, path));
+  return (path, at) => names.has(path) || Date.now() - at < ANOTHER_BRAINS_MS && !pages.some(page => isInside(page, path)) && isManagedFilesystemPath(path);
 });
 
 /** What a sync or a caller on another machine hears: only about the source it works in, and never where a file is. */

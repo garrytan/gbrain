@@ -6,7 +6,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { SyncOpts } from '../src/commands/sync.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { lateTextEntry } from '../src/commands/doctor/checks/late-text.ts';
@@ -111,6 +111,17 @@ for (const [kind, brain, url] of CASES) {
     }), 120_000);
   });
 }
+
+test('a sync also brings back late text of a folder that no brain has yet', () => classic(undefined, async ({ root, sync }) => {
+  const path = join(process.env.GBRAIN_HOME!, 'not-added', 'plan.md');
+  mkdirSync(dirname(path)); writeFileSync(path, note('First.'));
+  const fd = openSync(path, 'a');
+  writePageFile(path, note('Second.'), sha256(note('First.')));
+  writeSync(fd, 'Typed by a person.\n'); closeSync(fd);
+  await Bun.sleep(100);
+  await sync(false);
+  expect([readFileSync(path, 'utf8'), existsSync(join(root, 'notes/plan.md'))]).toEqual([`${note('Second.')}Typed by a person.\n`, true]);
+}), 120_000);
 
 test('a sync hears of kept text in its own source only and never where it is; gbrain doctor names it to the owner here', () => classic(undefined, async ({ engine, root }) => {
   const other = join(process.env.GBRAIN_HOME!, 'other'), notes: unknown[] = [];
