@@ -4,6 +4,7 @@
  */
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { namedBy, refuseClosedToOwner } from '../core/brain-copy/closed-to-owner.ts';
 import { atOneMoment, countAgain, nothingSent, numbersOf, readBrain, survey, type Sent, type Survey } from '../core/brain-copy/read-postgres.ts';
 import type { OwnCheckouts } from '../core/brain-copy/own-checkouts.ts';
 import { loadConfig, toEngineConfig } from '../core/config.ts';
@@ -27,6 +28,7 @@ const HELP = [
   'copy reads this Postgres brain and writes all of it into a new folder of the opt-in Rust engine. Then it compares both, row by row.',
   'It refuses what the copy can\'t hold, and names it. To copy the rest, name those kinds with --leave-out, separated by commas.',
   'It refuses a brain in which pages, folders or members are limited to certain readers. With --limited-as-private each such page is private in the copy, for the brain\'s owner alone, and a member who reads only pages that name him is disabled there.',
+  'It refuses a brain in which the owner isn\'t among the readers of a page, and names such pages and what he can do.',
   'Each page becomes a file in the copy\'s own Git repositories, one for each source. A private page gets a file too, and no commit has it unless its whole source is for one person.',
   'If it was stopped, run the same command again and it goes on. If the brain has changed since, start again with an empty folder.',
   'compare does the second half alone. A brain that has changed since the copy shows as different.',
@@ -169,7 +171,7 @@ export async function runEngineCopy(command: 'copy' | 'compare', args: string[],
     return report(all, json, out, A_COPY) ? 0 : 1;
   } catch (e) {
     if (!(e instanceof OperationError)) throw e;
-    if (json) out(JSON.stringify({ ok: false, about: A_COPY, error: e.toJSON() }));
+    if (json) out(JSON.stringify({ ok: false, about: A_COPY, ...namedBy(e), error: e.toJSON() }));
     else { err(e.message); if (e.suggestion) err(e.suggestion); }
     return 1;
   } finally {
@@ -180,7 +182,7 @@ export async function runEngineCopy(command: 'copy' | 'compare', args: string[],
 /** `again`: how many pages and facts were saved while the rest was copied, and so were sent a second time. */
 export interface Copied { counted: Record<string, number>; seen: Survey; sent: Sent; found: Compared; again?: number }
 const countsOf = ({ counted, sent, found }: Copied) => {
-  const beside: Record<string, number> = { entries: sent.hidden_entries, takes: sent.hidden_takes, links: sent.hidden_links };
+  const beside: Record<string, number> = { entries: sent.hidden_entries, takes: sent.hidden_takes, links: sent.hidden_links, versions: sent.hidden_versions };
   return Object.entries(counted).map(([kind, there]) => ({ kind, postgres: there, copy: (found.here[kind] ?? 0) + (beside[kind] ?? 0) }));
 };
 export const isSame = (all: Copied) => all.found.private_marks.count === 0 && all.found.differences.count === 0 && countsOf(all).every(c => c.postgres === c.copy);
@@ -188,7 +190,8 @@ export const isSame = (all: Copied) => all.found.private_marks.count === 0 && al
 export async function copyBrain(engine: BrainEngine, bin: string, dir: string, leaveOut: readonly string[], say: (line: string) => void, command: 'copy' | 'compare' = 'copy', limitedAsPrivate = false): Promise<Copied> {
   return engine.transaction(tx => withEngineScope(tx, async () => {
     await atOneMoment(tx);
-    const seen = await survey(tx, columnOf, leaveOut, limitedAsPrivate), begin = { from: seen.from, columns: seen.columns };
+    const closedVersion = await refuseClosedToOwner(tx, leaveOut);
+    const seen = { ...await survey(tx, columnOf, leaveOut, limitedAsPrivate), closedVersion }, begin = { from: seen.from, columns: seen.columns };
     if (command === 'copy') {
       await converse(bin, 'copy', dir, begin, first => {
         if (first.whole) { say('This copy is complete already.'); return null; }
@@ -242,6 +245,7 @@ export function report(all: Copied, json: boolean, out: (line: string) => void, 
   if (sent.hidden_pages || sent.hidden_facts) out(`${sent.hidden_pages} pages and ${sent.hidden_facts} facts that Postgres shows nobody, not even the owner, such as one made from something purged since: they are kept, and no search in the copy finds them.`);
   if (sent.hidden_entries || sent.hidden_takes) out(`${sent.hidden_entries} timeline entries and ${sent.hidden_takes} takes that Postgres shows only the owner or nobody, such as one from a private page or one that somebody holds, are kept beside their page for the owner.`);
   if (sent.hidden_links) out(`${sent.hidden_links} links that only a private or closed row of an open page states are kept beside that page for the owner.`);
+  if (sent.hidden_versions) out(`${sent.hidden_versions} older versions whose list of readers leaves the owner out are kept beside their page, and nobody is shown them.`);
   if (sent.hidden_passages) out(`${sent.hidden_passages} passages that search in Postgres shows only in part, only to the owner or to nobody: what it hides is kept beside the page for the owner, and no search in the copy finds it.`);
   if (sent.missing_version_texts) out(`${sent.missing_version_texts} older versions have no text in Postgres any more, so they have none here.`);
   if (sent.zero_embeddings) out(`${sent.zero_embeddings} embeddings are all zeros, which finds nothing, and were left out.`);
