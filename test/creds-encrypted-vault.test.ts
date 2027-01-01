@@ -671,18 +671,36 @@ describe('the keys that open it', () => {
     expect(await everything(b)).toEqual(before);
   });
 
-  for (const [name, damage] of [
-    ['the stored key is missing', (m: Machine) => rmSync(join(m.gbrain, 'creds', 'saved-keys.yaml.age'))],
-    ['credentials.json has changed bytes', (m: Machine) => { const sealed = JSON.parse(raw(m)); const field = Object.keys(sealed).find(key => typeof sealed[key] === 'string' && sealed[key].length > 200)!; sealed[field] = `${sealed[field].slice(0, 60)}${sealed[field][60] === 'A' ? 'B' : 'A'}${sealed[field].slice(61)}`; writeFileSync(file(m), JSON.stringify(sealed)); }],
-  ] as const) test(`when ${name}, a move needs the recovery key and then goes through with a notice`, async () => {
-    const m = withOldFile(), key = await confirmed(m), host = await hostFile(m);
+  const changeBytes = (m: Machine) => { const sealed = JSON.parse(raw(m)), at = sealed.body[60]; writeFileSync(file(m), JSON.stringify({ ...sealed, body: `${sealed.body.slice(0, 60)}${at === 'A' ? 'B' : 'A'}${sealed.body.slice(61)}` })); };
+  for (const [name, damage, renewed] of [
+    ['the stored key is missing', (m: Machine) => rmSync(join(m.gbrain, 'creds', 'saved-keys.yaml.age')), false],
+    ['credentials.json has changed bytes', changeBytes, true],
+    ['a field of credentials.json is gone', (m: Machine) => { const { locked_key: _gone, ...rest } = JSON.parse(raw(m)); writeFileSync(file(m), JSON.stringify(rest)); }, true],
+    ['credentials.json is cut short', (m: Machine) => writeFileSync(file(m), raw(m).slice(0, 200)), true],
+  ] as const) test(`when ${name}, a move needs the recovery key, says to keep the old key file, and closes later saves to an old copy`, async () => {
+    const m = withOldFile(), key = await confirmed(m), before = await everything(m), host = await hostFile(m), intact = raw(m);
+    const stolen = (await readCredential(custodyDirs(host.before), 'saved-keys', { version: null, previous: false }, null)).value;
     damage(m);
-    const sealed = raw(m), move = ['machine-key', 'new', '--machine-key', host.path];
+    const sealed = raw(m), state = JSON.stringify(m.state()), move = ['machine-key', 'new', '--machine-key', host.path];
     expect((await m.run(move, { person: false })).exit).not.toBe(0);
-    expect([raw(m), m.state().machine_key.path]).toEqual([sealed, host.old.path]);
+    expect([raw(m), JSON.stringify(m.state())]).toEqual([sealed, state]);
     const done = await m.run([...move, '--recovery-key-stdin'], piped(key));
-    expect([done.exit, m.state().machine_key.path]).toEqual([0, host.path]);
-    expect(done.json.notices.map((notice: { code: string }) => notice.code)).toContain('custody_saved_keys_not_renewed');
+    expect([done.exit, m.state().machine_key.path, raw(m)]).toEqual([0, host.path, sealed]);
+    const notices: Array<{ code: string; message: string }> = done.json.notices;
+    expect(notices.some(notice => notice.code === 'custody_saved_keys_not_renewed')).toBe(!renewed);
+    expect(notices.find(notice => notice.code === 'custody_old_machine_key_file')!.message).toContain('Keep it: credentials.json can still need it.');
+    if (!renewed) return expect(await everything(m)).toEqual(before); // with the old key file
+    for (const oldKeyFile of ['there', 'gone']) {
+      writeFileSync(file(m), intact);
+      if (oldKeyFile === 'gone') rmSync(host.old.path);
+      await vault(m).put(before.entries[1]!); // a save renews it too, without gbrain creds encrypt
+      expect(await everything(m)).toEqual(before);
+      expect(() => seals.openWithKey(parseSealedVault(raw(m))!, stolen)).toThrow();
+    }
+    writeFileSync(file(m), intact);
+    expect((await creds(m, 'encrypt')).exit).toBe(0);
+    expect(await everything(m)).toEqual(before);
+    expect(() => seals.openWithKey(parseSealedVault(raw(m))!, stolen)).toThrow();
   });
 
   test('a running process sees the key again as soon as the machine key is back', async () => {

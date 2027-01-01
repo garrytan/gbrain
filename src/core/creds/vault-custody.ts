@@ -65,15 +65,17 @@ export async function openSealed(vaultPath: string, file: SealedVaultFile): Prom
 /**
  * For a save into an encrypted file: the machine key to lock it with. The store can have a new machine key, or be a new
  * one that was started over, while this file couldn't be changed. Then the file's key is stored there too and locked with
- * the machine key in use now. A problem in the store doesn't stop the save; doctor names it.
+ * the machine key in use now. A file with an earlier key, after a stopped renewal or put back from a copy, gets the
+ * current one, because an old copy of the disk can open the earlier one. A problem in the store doesn't stop the save; doctor names it.
  */
 export async function sealInUse(vaultPath: string, seal: VaultSeal, assertHeld: () => void): Promise<VaultSeal> {
   try {
     const { custodyDirs, readState } = await custody();
     const { credentials, machine_key } = readState(custodyDirs(dirname(vaultPath)));
-    if (credentials.some(entry => entry.id === SAVED_KEYS_ID) && machine_key.id === seal.machine_key.id && machine_key.path === seal.machine_key.path) return seal;
+    const entry = credentials.find(item => item.id === SAVED_KEYS_ID);
+    if (entry?.previous.length === 0 && machine_key.id === seal.machine_key.id && machine_key.path === seal.machine_key.path) return seal;
     const now = await ensureStoredKey(vaultPath, seal.key, assertHeld);
-    return now.key.equals(seal.key) ? now : seal;
+    return now.key.equals(seal.key) || await renewedFrom(vaultPath, vaultKeyId(seal.key)) ? now : seal;
   } catch { return seal; } // silent-read-ok: savedKeysProblem says so
 }
 
@@ -192,14 +194,21 @@ export async function backUpStoredKey(vaultPath: string, target?: () => Promise<
 }
 
 export type EncryptResult = 'encrypted' | 'already_encrypted' | 'nothing_saved' | 'left_unencrypted';
-/** `asked`: the owner ran the command. `first`: after setup, unless the owner wants the file readable. `repair`: only the keys of an encrypted file. `renew`: that, and then a new key for the file. */
-export type EncryptWhen = 'asked' | 'first' | 'repair' | 'renew';
+/** `asked`: the owner ran the command. `first`: after setup, unless the owner wants the file readable. `repair`: only the keys of an encrypted file. `renew`: that, and then a new key for the file. `renew_stored`: only the new key, for a file that doesn't open; an intact copy of it still opens later. */
+export type EncryptWhen = 'asked' | 'first' | 'repair' | 'renew' | 'renew_stored';
 
 /**
  * Encrypts the file, or repairs the keys of one that is encrypted already. Call only under the vault lock. The old file
  * stays until its encrypted copy was written beside it, read back and compared, and one rename puts that in its place.
  */
 export async function encryptVaultFile(vaultPath: string, when: EncryptWhen, assertHeld: () => void): Promise<EncryptResult> {
+  if (when === 'renew_stored') {
+    const opens = await (async () => { const sealed = parseSealedVault(readFile(vaultPath)); return sealed !== null && await openSealed(vaultPath, sealed) !== null; })().catch(() => false); // silent-read-ok: one that doesn't open is what this is for
+    if (opens) throw unavailable('the file opens, so its own key has to be renewed with it');
+    if (!await storedKey(vaultPath)) throw unavailable('its key is not in the store of encrypted credentials');
+    await storeKey(vaultPath, newVaultKey(), true, assertHeld);
+    return 'left_unencrypted';
+  }
   const raw = readFile(vaultPath), blank = raw.trim() === '';
   const file = parseSealedVault(raw);
   if (file) {
@@ -215,8 +224,9 @@ export async function encryptVaultFile(vaultPath: string, when: EncryptWhen, ass
     return 'already_encrypted';
   }
   if (when === 'renew') {
+    if (mayBeEncrypted(vaultPath)) throw new CredentialError('creds_internal', ' (credentials.json is damaged)');
     // A file that is encrypted later would otherwise get the stored key again.
-    if (!mayBeEncrypted(vaultPath) && await storedKey(vaultPath)) await storeKey(vaultPath, newVaultKey(), true, assertHeld);
+    if (await storedKey(vaultPath)) await storeKey(vaultPath, newVaultKey(), true, assertHeld);
     return 'left_unencrypted';
   }
   if (when === 'repair' || when === 'first' && existsSync(readableMark(vaultPath))) return 'left_unencrypted';

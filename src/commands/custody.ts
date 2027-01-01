@@ -339,16 +339,18 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     // First, so that a copy made before the move never opens what is saved after it.
     if (moves) { checkDestination(machineKeyPath!, 'machine_key', rules); if (given) requireRecoveryKey(readState(dirs), given.key); }
     const kept: Notice[] = [];
-    if (moves) try { await new FileVaultBackend(credentialsPath()).encrypt('renew'); } catch (error) {
+    const vault = new FileVaultBackend(credentialsPath());
+    // With the recovery key, damage doesn't stop it: the owner can need the move just because of that.
+    if (moves) try { await vault.encrypt('renew').catch(error => { if (!given) throw error; return vault.encrypt('renew_stored'); }); } catch (error) {
       if (!given) throw error;
-      // The owner can need the move just because something here is damaged.
-      kept.push({ code: 'custody_saved_keys_not_renewed', message: `credentials.json did not get a new key of its own (${error instanceof CredentialError ? error.code : 'storage error'}), so a copy made before this move can open what is saved in it later. Run gbrain creds encrypt and repair what it names.` });
+      kept.push({ code: 'custody_saved_keys_not_renewed', message: `credentials.json did not get a new key of its own (${error instanceof CredentialError ? error.code : 'storage error'}), so a copy made before this move can open what is saved in it later. Run gbrain creds encrypt and repair what it names. Then move to another new machine key, which ends that.` });
     }
     const done = await replaceMachineKey(dirs, { given, machineKeyPath, rules });
     recordUse('machine_key_new', []);
     if (missing) kept.push({ code: 'custody_machine_key_made', message: `There was no file at ${shellPath(machineKeyPath)}, so gbrain made this key itself. If your host puts its own key file there later, the credentials do not open with that one.` });
-    if (moves && old.path !== done.machine_key.path) kept.push({ code: 'custody_old_machine_key_file', message: `The old key file is still at ${shellPath(old.path)}. ${done.damaged.length ? 'Keep it for the damaged versions.' : 'Delete it when your saved sign-ins work and no backup that you need opens with it alone.'}`, detail: { path: old.path } });
-    const notices = [...kept, ...await tendSavedKeys(run.target, 'repair')];
+    const repaired = await tendSavedKeys(run.target, 'repair'), closed = await savedKeysProblem(credentialsPath()) !== null;
+    if (moves && old.path !== done.machine_key.path) kept.push({ code: 'custody_old_machine_key_file', message: `The old key file is still at ${shellPath(old.path)}. ${done.damaged.length || closed ? `Keep it: ${closed ? 'credentials.json' : 'a damaged version'} can still need it. Run gbrain custody doctor, which says what is missing.` : 'Delete it when your saved sign-ins work and no backup that you need opens with it alone.'}`, detail: { path: old.path } });
+    const notices = [...kept, ...repaired];
     return { result: { ok: true, ...done, notices }, text: [...say(notices), `${done.machine_key.id === done.previous_id ? 'Machine key' : 'New machine key'} ${done.machine_key.id} at ${done.machine_key.path}. ${done.resealed} stored versions are sealed to it.`, ...(done.damaged.length ? [`Damaged and left as they are: ${done.damaged.join(', ')}. Keep the old key file for them.`] : []), 'If the old machine key leaked, run gbrain custody recovery rotate too, and replace the secrets themselves. Old copies of the files still open with the old key.'] };
   },
 
