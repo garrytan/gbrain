@@ -179,11 +179,14 @@ describe('the request log of gbrain serve --http on the rust-next engine', () =>
     writeFileSync(join(folder, 'config.json'), was);
     expect(existsSync(join(brain, 'request-log.sqlite'))).toBe(false);
   }, 60_000);
+});
+
+describe('gbrain engine back', () => {
+  let engine: PGLiteEngine;
+  beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); }, 60_000);
+  afterAll(() => engine.disconnect());
 
   test('a brain that goes back keeps how long its own log is kept, unless that was changed on the Rust engine', async () => {
-    const engine = new PGLiteEngine();
-    await engine.connect({});
-    await engine.initSchema();
     const was = readFileSync(join(folder, 'config.json'), 'utf8');
     const open = async () => Object.assign(Object.create(engine), { disconnect: async () => {} }) as BrainEngine;
     try {
@@ -195,6 +198,6 @@ describe('the request log of gbrain serve --http on the rust-next engine', () =>
         expect(await withEnv({ GBRAIN_HOME: root }, () => runEngineMove('back', ['--discard'], { open, out: l => said.push(l), err: l => said.push(l) })), said.join('\n')).toBe(0);
         expect([await engine.getConfig(DAYS), await engine.getConfig('search.mode') ?? null]).toEqual([after, null]);
       }
-    } finally { writeFileSync(join(folder, 'config.json'), was); await engine.disconnect(); }
+    } finally { writeFileSync(join(folder, 'config.json'), was); }
   }, 60_000);
 });
