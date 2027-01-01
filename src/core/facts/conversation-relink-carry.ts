@@ -66,17 +66,22 @@ const PRIVATE_PAGE = "COALESCE(lower(p.frontmatter->>'visibility') = 'private', 
  */
 async function promotedPeople(db: BrainEngine, sourceId: string, slug: string): Promise<Map<string, PriorLink>> {
   const people = new Map<string, PriorLink>();
-  const rows = await db.executeRaw<{ fact: string; entity_slug: string | null; context: string | null; nameless: boolean; live: boolean; hidden: boolean }>(
-    `SELECT f.fact, f.entity_slug, f.context, (f.entity_slug IS NULL OR ${unbackedEntitySql('f')}) AS nameless, p.id IS NOT NULL AS live, ${PRIVATE_PAGE} AS hidden
+  const live = `f.source_id = $1 AND f.source_markdown_slug = $2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NULL`;
+  const promoted = await db.executeRaw<{ entity_slug: string | null; context: string; live: boolean; hidden: boolean }>(
+    `SELECT f.entity_slug, f.context, p.id IS NOT NULL AS live, ${PRIVATE_PAGE} AS hidden
       FROM facts f LEFT JOIN pages p ON p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL
-      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NULL`, [sourceId, slug]);
+      WHERE ${live} AND f.context LIKE '%${PROMOTE_NOTE} %'`, [sourceId, slug]);
+  if (!promoted.length) return people;
   const split = new Set<string>();
-  for (const row of rows) {
+  for (const row of promoted) {
     const candidate = promotedFrom(row.context);
-    if (!candidate) { if (row.nameless) for (const id of candidatesOfFact(sourceId, row)) split.add(id); continue; }
+    if (!candidate) continue;
     if (!row.entity_slug || !row.live || (people.get(candidate)?.entity_slug ?? row.entity_slug) !== row.entity_slug) split.add(candidate);
-    else people.set(candidate, { entity_slug: row.entity_slug, context: row.context!, carried: true, hidden: row.hidden });
+    else people.set(candidate, { entity_slug: row.entity_slug, context: row.context, carried: true, hidden: row.hidden });
   }
+  const nameless = await db.executeRaw<{ fact: string; entity_slug: string | null }>(
+    `SELECT f.fact, f.entity_slug FROM facts f WHERE ${live} AND COALESCE(f.context, '') NOT LIKE '%${PROMOTE_NOTE} %' AND (f.entity_slug IS NULL OR ${unbackedEntitySql('f')})`, [sourceId, slug]);
+  for (const row of nameless) for (const id of candidatesOfFact(sourceId, row)) split.add(id);
   for (const id of split) people.delete(id);
   if (!people.size) return people;
   const { peopleVerdicts } = await import('../people/candidates.ts');
