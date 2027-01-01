@@ -516,7 +516,7 @@ test('a memory_write repeated during the import takes no time from the facts the
   expect(text(f, `${entity}.md`)).toContain('Dora moved to room 40');
 }), 180_000);
 
-for (const finish of ['resumed after it', 'resumed during it and after it', 'resumed during it without reaching the queue and after it', 'approved after it'] as const) test(`a correction made during the import, ${finish}, puts its rule in force once the import has saved its fact`, () => each('0', async f => {
+for (const finish of ['resumed after it', 'resumed during it and after it', 'resumed during it without reaching the queue and after it', 'approved after it'] as const) test(`a correction made while its page waits for its import, ${finish}, puts its rule in force once the import has saved its fact`, () => each('0', async f => {
   const person = (line: string) => `---\ntitle: Dora Example\ntype: person\n---\nDora is a person.${line}\n`, entity = 'people/dora-example';
   f.push(`alpha/${entity}.md`, person(''));
   await refreshing(f, {});
@@ -526,14 +526,17 @@ for (const finish of ['resumed after it', 'resumed during it and after it', 'res
   git(f.upstream, 'pull', '-q', '--ff-only', 'origin', 'main');
   f.push(`alpha/${entity}.md`, text(f, `${entity}.md`).replace('Dora is a person.', 'Dora is a person. Upstream wrote this line.'));
   let receipt!: Record<string, any>;
-  await refreshing(f, { syncing: async () => {
+  git(f.root, 'pull', '-q', '--ff-only', 'origin', 'main');
+  {
     receipt = await runCorrect(f.ctx(f.alpha), { rule: 'Never send visitors to room 12.', fact_id: String(wrong.body.id), corrected_fact: 'Dora sits in room 40', entity });
     if (finish === 'resumed during it and after it') for (let i = 0; i < 2; i++) expect(await resumeCorrect(f.ctx(f.alpha), String(receipt.receipt_id))).toMatchObject({ state: 'partial' });
     if (finish === 'resumed during it without reaching the queue and after it') {
       expect(await resumeCorrect(f.ctx(f.alpha), String(receipt.receipt_id))).toMatchObject({ state: 'partial' });
       expect(await f.engine.executeRaw('UPDATE persistence_requests SET request_id=gen_random_uuid() WHERE request_id=$1::uuid RETURNING id', [parseWriteRequestId(`${receipt.receipt_id}.fact.2`)])).toHaveLength(1);
     }
-  } });
+  }
+  await performManagedSync(f.engine, { sourceId: f.alpha, noPull: true, noEmbed: true });
+  await replayImportedRemembers(f.ctx(f.alpha), f.alpha);
   expect(receipt.state).toBe('partial');
   const rules = await f.engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND slug LIKE 'rules/%'", [f.alpha]);
   expect(rules).toHaveLength(1);
@@ -557,4 +560,59 @@ for (const finish of ['resumed after it', 'resumed during it and after it', 'res
   const live = await f.engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL', [f.alpha]);
   expect(live.map(row => row.fact)).toEqual(['Dora sits in room 40']);
   expect(text(f, `${entity}.md`)).toContain('Upstream wrote this line.');
+}), 180_000);
+
+/** A fact saved on a page to which the next refresh brings a change. */
+async function factBeforeImport(f: RefreshFixture, entity: string, name: string) {
+  f.push(`alpha/${entity}.md`, `---\ntitle: ${name}\ntype: person\n---\n${name} is a person.\n`);
+  await refreshing(f, {});
+  const wrong = await save(f, { fact: `${name} sits in room 12`, entity, provenance: 'test', wait_ms: 20_000 }, 'remember');
+  expect(wrong).toMatchObject({ isError: false });
+  git(f.root, 'add', '-A'); git(f.root, 'commit', '-qm', 'saved'); git(f.root, 'push', '-q', 'origin', 'HEAD:main');
+  git(f.upstream, 'pull', '-q', '--ff-only', 'origin', 'main');
+  f.push(`alpha/${entity}.md`, text(f, `${entity}.md`).replace('is a person.', 'is a person. Upstream wrote this line.'));
+  return { id: String(wrong.body.id), live: async () => (await f.engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY id', [f.alpha])).map(row => row.fact) };
+}
+
+for (const barrier of ['0', '1'] as const) test(`of two corrections of one fact during the import, sent again as told, the newer one is current at the end (refresh_barrier ${barrier})`, () => each(barrier, async f => {
+  const entity = 'people/erin-example', name = 'Erin Example', { id, live } = await factBeforeImport(f, entity, name);
+  const correct = (room: number, extra: Record<string, unknown> = {}) => save(f, { fact: `${name} sits in room ${room}`, entity, provenance: 'test', replaces: id, wait_ms: 20_000, ...extra }, 'remember');
+  const refused: Array<Awaited<ReturnType<typeof save>>> = [];
+  let beside!: Awaited<ReturnType<typeof save>>;
+  await refreshing(f, { syncing: async () => {
+    for (const room of [40, 41]) refused.push(await correct(room, { wait_ms: 0 }));
+    beside = await save(f, { fact: 'The office opens at nine', provenance: 'test', wait_ms: 20_000 }, 'remember');
+  } });
+  for (const { isError, body } of refused) {
+    expect(isError).toBe(true);
+    expect(body).toMatchObject({ code: 'worktree_refreshing', retryable: true });
+    expect(JSON.stringify(body)).toContain('This write was not saved');
+    expect(JSON.stringify(body)).toMatch(/retry_after_ms[^0-9]{1,4}\d+/);
+    expect(JSON.stringify(body).toLowerCase()).not.toContain('do not save it again');
+  }
+  expect(beside.isError).toBe(false);
+  expect(await live()).toContain(`${name} sits in room 12`);
+  expect(await correct(40, { request_id: refused[0]!.body.request_id })).toMatchObject({ isError: false });
+  const second = await correct(41, { request_id: refused[1]!.body.request_id });
+  expect(second.isError).toBe(true);
+  const current = (await f.engine.executeRaw<{ id: string }>('SELECT id::text FROM facts WHERE source_id=$1 AND fact=$2 AND expired_at IS NULL', [f.alpha, `${name} sits in room 40`]))[0]!.id;
+  expect(JSON.stringify(second.body)).toContain(`#${current}`);
+  expect(await correct(41, { replaces: current })).toMatchObject({ isError: false });
+  expect((await live()).filter(fact => fact.startsWith(name))).toEqual([`${name} sits in room 41`]);
+  expect(text(f, `${entity}.md`)).toContain('Upstream wrote this line.');
+}), 180_000);
+
+test('a correction with a rule made during a refresh saves nothing until the refresh ends, then resume puts both in force', () => each('0', async f => {
+  const entity = 'people/finn-example', name = 'Finn Example', { id, live } = await factBeforeImport(f, entity, name);
+  let receipt!: Record<string, any>;
+  await refreshing(f, { syncing: async () => {
+    receipt = await runCorrect(f.ctx(f.alpha), { rule: 'Never send visitors to room 12.', fact_id: id, corrected_fact: `${name} sits in room 40`, entity });
+    expect(await resumeCorrect(f.ctx(f.alpha), String(receipt.receipt_id))).toMatchObject({ state: 'partial' });
+  } });
+  expect(receipt).toMatchObject({ state: 'partial', error: { code: 'worktree_refreshing' } });
+  expect(await live()).toEqual([`${name} sits in room 12`]);
+  expect(await resumeCorrect(f.ctx(f.alpha), String(receipt.receipt_id))).toMatchObject({ state: 'committed' });
+  expect(await live()).toEqual([`${name} sits in room 40`]);
+  const [rule] = await f.engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND slug LIKE 'rules/%'", [f.alpha]);
+  expect(readRule({ ...(await f.engine.getPage(rule!.slug, { sourceId: f.alpha }))!, source_id: f.alpha })?.status).toBe('active');
 }), 180_000);
