@@ -143,7 +143,7 @@ export async function runReconcilePreview(engine: BrainEngine, params: Record<st
   const prepared = await prepareReconcileResult(engine, state, decisions, { screening: true });
   const openTimeline = prepared.conflicts.some(c => c.path === '/timeline');
   const removed = prepared.conflicts.length && !openTimeline ? null
-    : await timelineRowsToRemove(engine, openTimeline ? { ...prepared.result, compiled_truth: state.file.compiled_truth, timeline: state.file.timeline } : prepared.result, state.snapshot, slug, 'editing');
+    : await timelineRowsToRemove(engine, openTimeline ? state.file : prepared.result, state.snapshot, slug, 'editing');
   const reviewRequired = classification?.verdict === 'review_required';
   const preview: ReconcileArtifact = { format_version: autoDecisions.length ? 2 : 1, preview_id: from?.preview_id ?? randomUUID(), preconditions: state.pins,
     preimages: JSON.parse(stableJson({ file_base64: state.raw.toString('base64'), database: state.snapshot, stored_page: state.storedPage })),
