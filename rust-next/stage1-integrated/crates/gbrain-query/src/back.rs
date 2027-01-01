@@ -144,24 +144,25 @@ fn pages(brain: &Brain, after: u64, most: usize) -> Result<Value> {
     Ok(json!({ "pages": all, "next": (seen >= most).then_some(last) }))
 }
 /// What saves say that nobody reads, because Git has another text of the same file. Whoever made them hasn't settled that.
-fn held(brain: &Brain) -> Value {
+fn held(brain: &Brain) -> Result<Value> {
     let Records::Followed(files) = &brain.records else {
-        return json!({ "held": [] });
+        return Ok(json!({ "held": [] }));
     };
     let mut all = Vec::new();
     for source in files.sources() {
-        for file in files
-            .held(&source)
-            .into_iter()
-            .filter_map(|k| k.save)
-            .flat_map(|s| s.files)
-        {
+        let mut waits = files.held(&source);
+        for id in waits.iter().map(|k| k.id.clone()).collect::<Vec<_>>() {
+            // The half that stays here was taken back with it.
+            if files.known(&format!("{id}:back"))?.is_some() {
+                waits.extend(files.known(&format!("{id}:private"))?);
+            }
+        }
+        for file in waits.into_iter().filter_map(|k| k.save).flat_map(|s| s.files) {
             all.push(json!({ "source": source, "path": file.path, "text": file.bytes }));
         }
     }
-    json!({ "held": all })
+    Ok(json!({ "held": all }))
 }
-/// What was forgotten here, each with a print of the words and never the words, after the first `from` of them.
 /// The files of every source that saves wait to commit, `held`: also those that wait for somebody's word.
 fn waiting(files: &gbrain_sources::Brain, held: bool) -> BTreeMap<String, BTreeSet<String>> {
     let mut waiting: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -176,6 +177,7 @@ fn waiting(files: &gbrain_sources::Brain, held: bool) -> BTreeMap<String, BTreeS
     });
     waiting
 }
+/// What was forgotten here, each with a print of the words and never the words, after the first `from` of them.
 /// The commit that every source was read up to, and the files up to there that aren't read, with why.
 fn in_git(brain: &Brain) -> Result<Value> {
     let Records::Followed(files) = &brain.records else {
@@ -311,7 +313,7 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             Wish::Withdrawals { after, most } => tell(out, &withdrawals(&brain, after, most)?)?,
             Wish::AreForgotten { claims } => tell(out, &are_forgotten(&brain, &claims)?)?,
             Wish::Purged { source, hashes } => tell(out, &json!({ "purged": brain.were_purged(&source, &hashes)? }))?,
-            Wish::Held {} => tell(out, &held(&brain))?,
+            Wish::Held {} => tell(out, &held(&brain)?)?,
             Wish::Done { last } => {
                 let mut left = BTreeMap::new();
                 if let Records::Followed(files) = &brain.records {

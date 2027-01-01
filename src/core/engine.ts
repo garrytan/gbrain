@@ -798,6 +798,11 @@ export interface FactListOpts {
   /** Restrict to specific kinds. Default: all kinds. */
   kinds?: FactKind[];
   /**
+   * listFactsByEntity: only the rows a profile read uses, `facet` those with a `profile.<facet>` metric, `preference` the preferences
+   * without a metric, and `own_facet` the facets that `remember` or the owner saved, not ones another writer put in a page's text.
+   */
+  profileRows?: 'facet' | 'own_facet' | 'preference';
+  /**
    * Visibility filter. When undefined, returns all. When set, only matches
    * are returned. Remote (untrusted) callers must supply ['world'].
    */
