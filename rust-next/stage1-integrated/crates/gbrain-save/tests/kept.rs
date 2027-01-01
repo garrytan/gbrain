@@ -345,6 +345,11 @@ fn a_new_text_below_the_title_keeps_a_timeline_that_has_only_a_heading() {
     let text = b.text("team", "people/alice").unwrap();
     assert!(codes(&told).contains(&"timeline_kept"), "{told}");
     assert!(text.ends_with(&format!("# Alice\n\nNew.\n\n<!-- timeline -->\n\n{days}")), "{text}");
+    // The one right above the timeline, on a page with only a heading again.
+    b.write("team", "people/alice", &marked(&format!("# Alice\n\nNew.\n\n# Contract\n\nOld.\n\n{days}"), "world"));
+    let told = edit("Contract", "Newer.", "r3");
+    let text = b.text("team", "people/alice").unwrap();
+    assert!(codes(&told).contains(&"timeline_kept") && text.ends_with(&format!("# Contract\n\nNewer.\n\n<!-- timeline -->\n\n{days}")), "{text}");
     // He takes them away under their own heading.
     let told = edit("Timeline", "", "r2");
     let text = b.text("team", "people/alice").unwrap();
