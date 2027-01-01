@@ -37,7 +37,8 @@ export async function recordTimelineCut(tx: Raw, pageId: number, before: number)
       completed_keys = CASE WHEN ${cutSql(beforeSql('op_checkpoints'), beforeSql('EXCLUDED'))} THEN op_checkpoints.completed_keys #- '{0,told}' ELSE EXCLUDED.completed_keys END`, [pageId, before]);
 }
 
-export interface TimelineCut { source_id: string; slug: string; before: number; now: number; version_id: number; revision: string; /** gbrain never writes this source's files, so the command mends the page only. */ mirror: boolean; /** Stored in segments, which `revert` refuses. */ large: boolean }
+export interface TimelineCut { source_id: string; slug: string; before: number; now: number; version_id: number; revision: string; /** Only putting the file back mends it: a read-only mirror, where a page changed by `revert` no longer follows its file, or a page stored in segments, which `revert` refuses. */ by_file: boolean }
+type CutRow = Omit<TimelineCut, 'by_file'> & { large: boolean };
 
 const CUTS = (where: string) => `SELECT o.fingerprint, p.source_id, p.slug, ${beforeSql('o')} AS before, e.n::int AS now, v.id AS version_id, p.knowledge_revision::text AS revision,
     (v.body_storage = 'segmented' OR p.body_storage = 'segmented') AS large
@@ -45,15 +46,15 @@ const CUTS = (where: string) => `SELECT o.fingerprint, p.source_id, p.slug, ${be
   CROSS JOIN LATERAL (SELECT ${entriesSql('p.id')} AS n) e
   WHERE o.op = '${TIMELINE_CUT_OP}' AND p.deleted_at IS NULL AND ${cutSql(beforeSql('o'), 'e.n')} AND ${where}`;
 
-async function asCuts(engine: BrainEngine, rows: readonly TimelineCut[]): Promise<TimelineCut[]> {
+async function asCuts(engine: BrainEngine, rows: readonly CutRow[]): Promise<TimelineCut[]> {
   const mirrors = new Map<string, boolean>();
   for (const { source_id } of rows) if (!mirrors.has(source_id)) mirrors.set(source_id, await sourceMirrorReadOnly(engine, source_id));
-  return rows.map(row => ({ source_id: row.source_id, slug: row.slug, before: Number(row.before), now: Number(row.now), version_id: Number(row.version_id), revision: row.revision, mirror: mirrors.get(row.source_id)!, large: !!row.large }));
+  return rows.map(row => ({ source_id: row.source_id, slug: row.slug, before: Number(row.before), now: Number(row.now), version_id: Number(row.version_id), revision: row.revision, by_file: !!row.large || mirrors.get(row.source_id)! }));
 }
 
 /** Pages whose Timeline a file cut short in the last 30 days and is still that short, those of `sourceIds` when given. */
 export async function listTimelineCuts(engine: BrainEngine, sourceIds: readonly string[] | null = null): Promise<TimelineCut[]> {
-  return asCuts(engine, await engine.executeRaw<TimelineCut>(`${CUTS(`o.updated_at > now() - interval '${TIMELINE_CUT_DAYS} days' AND ($1::text[] IS NULL OR p.source_id = ANY($1::text[]))`)} ORDER BY p.source_id, p.slug`, [sourceIds && [...sourceIds]]));
+  return asCuts(engine, await engine.executeRaw<CutRow>(`${CUTS(`o.updated_at > now() - interval '${TIMELINE_CUT_DAYS} days' AND ($1::text[] IS NULL OR p.source_id = ANY($1::text[]))`)} ORDER BY p.source_id, p.slug`, [sourceIds && [...sourceIds]]));
 }
 
 /** `gbrain revert` of a page to the version before a write, refused once the page changes again. */
@@ -65,20 +66,19 @@ const SHOWN = 5;
 
 /** The sentence both the sync and the doctor say. */
 export function timelineCutText(cuts: readonly TimelineCut[]): string {
-  const one = cuts.length === 1, small = cuts.filter(cut => !cut.large), large = cuts.filter(cut => cut.large), mirrors = [...new Set(small.filter(cut => cut.mirror).map(cut => cut.source_id))];
+  const one = cuts.length === 1, mended = cuts.filter(cut => !cut.by_file), byFile = cuts.filter(cut => cut.by_file);
   const names = (list: readonly TimelineCut[], say: (cut: TimelineCut) => string, between: string) => list.slice(0, SHOWN).map(say).join(between);
   return `${one ? 'A file' : `${cuts.length} files`} came in without most of ${one ? 'its' : 'their'} Timeline: ${names(cuts, cut => `${cut.slug} (${cut.before - cut.now} of ${cut.before} entries gone)`, ', ')}`
     + `${cuts.length > SHOWN ? ` and ${cuts.length - SHOWN} more` : ''}. The ${one ? 'page is' : 'pages are'} now as the ${one ? 'file says' : 'files say'}, and the text from before is kept in ${one ? 'its' : 'their'} history.`
-    + `${small.length ? ` If that wasn't on purpose, this brings back the whole page as it was${mirrors.length ? '' : ', in the file too'}: ${names(small, command, ' ; ')}` : ''}`
-    + `${mirrors.length ? ` . GBrain never writes the files of ${mirrors.join(', ')} (a read-only mirror), so there the file stays short: restore it in the repository it comes from.` : ''}`
-    + `${large.length ? `${small.length && !mirrors.length ? ' .' : ''} ${small.length ? '' : 'If that wasn\'t on purpose: '}GBrain can't yet bring back a page as large as ${names(large, cut => cut.slug, ', ')} by command: put the file from before back, from the repository's history or a backup, and sync.` : ''}`;
+    + `${byFile.length ? ` If that wasn't on purpose, put the file of ${names(byFile, cut => cut.slug, ', ')} from before back, from its repository's history or a backup, and sync: the page follows. That is the way for a read-only mirror, whose files GBrain never writes, and for a page over 1 MiB.` : ''}`
+    + `${mended.length ? ` If ${byFile.length ? 'the others weren\'t' : 'that wasn\'t'} on purpose, this brings back the whole page as it was, in the file too: ${names(mended, command, ' ; ')}` : ''}`;
 }
 
-/** The command for the first page that has one; a page stored in segments has none yet. */
+/** The command for the first page that has one; none for a page that only its file mends. */
 export function timelineCutFix(cuts: readonly TimelineCut[]): Action {
-  const cut = cuts.find(item => !item.large);
+  const cut = cuts.find(item => !item.by_file);
   if (!cut) return { argv: ['gbrain', 'history', cuts[0]!.slug, '--source-id', cuts[0]!.source_id], consent: [], actor: 'agent', requires_exclusive: false,
-    why: `Lists the versions of ${cuts[0]!.slug} with their dates, read-only, to find the file from before in the repository's history or a backup. GBrain can't yet revert a page this large.` };
+    why: `Lists the versions of ${cuts[0]!.slug} with their dates, read-only, to find the file from before in the repository's history or a backup. With that file back, a sync brings the page back.` };
   return { argv: revertArgv(cut.slug, cut.source_id, cut.version_id, cut.revision), consent: ['destructive'], actor: 'user', requires_exclusive: false,
     why: `Puts ${cut.slug} back to its text from before the file came in, with all ${cut.before} Timeline entries. Text written into the file since then goes into the page's history.` };
 }
@@ -86,7 +86,7 @@ export function timelineCutFix(cuts: readonly TimelineCut[]): Action {
 /** What a sync says once about each page of the source whose file came in without most of its Timeline. */
 export async function timelineCutNotice(engine: BrainEngine, sourceId: string): Promise<Notice | null> {
   try {
-    const cuts = await asCuts(engine, await engine.executeRaw<TimelineCut>(`WITH c AS MATERIALIZED (${CUTS(`o.completed_keys->0->'told' IS NULL AND p.source_id = $1`)}),
+    const cuts = await asCuts(engine, await engine.executeRaw<CutRow>(`WITH c AS MATERIALIZED (${CUTS(`o.completed_keys->0->'told' IS NULL AND p.source_id = $1`)}),
       told AS (UPDATE op_checkpoints o SET completed_keys = jsonb_set(o.completed_keys, '{0,told}', 'true') FROM c WHERE o.op = '${TIMELINE_CUT_OP}' AND o.fingerprint = c.fingerprint)
       SELECT * FROM c ORDER BY slug`, [sourceId]));
     return cuts.length ? { code: 'timeline_cut_by_file', kind: 'info', why: timelineCutText(cuts), fix: timelineCutFix(cuts) } : null;

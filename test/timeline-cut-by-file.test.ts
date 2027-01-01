@@ -91,18 +91,20 @@ for (const backend of testBackends()) {
       }), 180_000);
     }
 
-    test('a read-only mirror: the command brings the page back, and the notice says the file stays short', () => brain(40, true, async (engine, root, change) => {
+    test('a read-only mirror: the notice says to put the file back, and the page follows its file again', () => brain(40, true, async (engine, _root, change) => {
       await engine.executeRaw(`UPDATE sources SET config = config || '{"mirror_read_only": true}'::jsonb WHERE id = 'default'`);
       const [notice] = told(await change(page(6), 'a cut file'));
       const found = await doctor(engine);
       for (const text of [notice!.why, found.message]) {
-        expect(text).not.toContain('in the file too');
-        expect(text).toContain('the file stays short: restore it in the repository it comes from');
+        expect(text).not.toContain('gbrain revert');
+        expect(text).toContain(`put the file of ${SLUG} from before back`);
       }
-      await runRevert(engine, notice!.fix!.argv!);
-      await sync(engine, root);
+      expect(notice!.fix!.argv!.slice(0, 2)).toEqual(['gbrain', 'history']);
+      await change(page(40), 'the file from before');
       expect(await rows(engine)).toBe(40);
-      expect(readFileSync(file(root), 'utf8')).not.toContain('Meeting 39 with the team.');
+      await change(page(41), 'the next edit');
+      expect(await rows(engine)).toBe(41);
+      expect((await doctor(engine)).status).toBe('ok');
     }), 180_000);
 
     test('ordinary edits say nothing: a third of the entries removed, nine of twelve removed, every date corrected', () => brain(30, true, async (engine, _root, change) => {
@@ -143,7 +145,7 @@ for (const backend of testBackends()) {
       for (const text of [notice!.why, found.message]) {
         expect(text).toContain(`${SLUG} (34 of 40 entries gone)`);
         expect(text).not.toContain('gbrain revert');
-        expect(text).toContain('put the file from before back');
+        expect(text).toContain(`put the file of ${SLUG} from before back`);
       }
       expect([notice!.fix!.argv!.slice(0, 2), (found.fix as { argv: string[] }).argv.slice(0, 2)]).toEqual([['gbrain', 'history'], ['gbrain', 'history']]);
       await change(page(40, 2024, big), 'the file from before');

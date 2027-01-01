@@ -518,10 +518,9 @@ The command is an ordinary `gbrain revert`. It puts back the whole text from
 before the file came in, in the page's file too, so what was written into the
 file since then goes into the page's history. It is refused once the page has
 changed again; `gbrain doctor` then prints it with the new revision. In a
-read-only mirror it brings back the page only, and the notice says so: GBrain
-never writes those files, so restore the file in the repository it comes from.
-A page over 1 MiB can't be reverted by command yet; there the notice says to put
-the file from before back, from the repository's history or a backup, and sync.
+read-only mirror, whose files GBrain never writes, and for a page over 1 MiB there
+is no such command. There the notice says to put the file from before back, from
+its repository's history or a backup, and to sync: the page follows its file.
 
 A `gbrain put` that takes entries off a page answers with the same command, under
 `timeline_rows_removed.bring_back`.
