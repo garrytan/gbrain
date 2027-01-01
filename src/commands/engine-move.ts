@@ -341,7 +341,7 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       // One that had that folder until now may have brought back a part, or all.
       closed = await readClosed(engine);
       isMixed ||= closed?.state === 'returning';
-      const isFirst = closed !== null || wasUnfinished;
+      const isFirst = closed !== null || (wasUnfinished && saysLeft(dir, 'unfinished'));
       const wasBack = !isFirst && existsSync(join(dir, LEFT)) && !saysLeft(dir, 'given_up');
       await openAgain(engine);
       await keepRemoteHad(engine);
