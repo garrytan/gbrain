@@ -20,6 +20,8 @@ export interface FakeSlack {
   rateLimited?: boolean;
   /** Messages per history page, to exercise the cursor. */
   pageSize?: number;
+  /** People per users.list page. */
+  peoplePerPage?: number;
   /** Web API methods that refuse with missing_scope (a token without that method's scope). */
   missingScope?: string[];
   /** The person whose token it is. Without it, the token is a bot's. */
@@ -66,8 +68,11 @@ export function slackFetch(fake: FakeSlack) {
       return user ? json({ ok: true, user: { id, profile: { display_name: user.name } } }) : json({ ok: false, error: 'user_not_found' });
     }
     if (method === 'users.list') {
-      return json({ ok: true, members: Object.entries(fake.users).map(([id, u]) => ({ id, name: u.name.toLowerCase(), deleted: !!u.deleted, is_bot: !!u.bot,
-        profile: { display_name: u.name, real_name: u.name } })), response_metadata: { next_cursor: '' } });
+      const start = Number(p.get('cursor') || 0);
+      const size = fake.peoplePerPage ?? 200;
+      const all = Object.entries(fake.users);
+      return json({ ok: true, members: all.slice(start, start + size).map(([id, u]) => ({ id, name: u.name.toLowerCase(), deleted: !!u.deleted, is_bot: !!u.bot,
+        profile: { display_name: u.name, real_name: u.name } })), response_metadata: { next_cursor: start + size < all.length ? String(start + size) : '' } });
     }
     const channel = fake.channels.find(c => c.id === p.get('channel'));
     if (!channel || (channel.isPrivate && channel.member === false)) return json({ ok: false, error: 'channel_not_found' });

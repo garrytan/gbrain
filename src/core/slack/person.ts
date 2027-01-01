@@ -20,7 +20,9 @@
  * Nothing is ever removed because Slack stopped answering: a page goes only
  * when a complete read of its day came back without messages. A revoked token,
  * a workspace or a conversation the person left, and the days a free workspace
- * hides all leave the pages as they are.
+ * hides all leave the pages as they are. So do messages a workspace deletes by
+ * age: past `LOOKBACK_DAYS`, a message that is gone counts as deleted only
+ * while Slack still shows an older one in the same conversation.
  *
  * Every page is private, and a shelf that others could read is refused before
  * the first request.
@@ -46,6 +48,8 @@ const FAILURES_IN_A_ROW = 5;
 const PEOPLE_MAX_AGE_MS = 7 * DAY;
 /** More unknown people than this are looked up with the workspace's list instead of one by one. */
 const PEOPLE_ONE_BY_ONE = 30;
+/** So much of that list is read at most (5,000 people). In a larger workspace the others are looked up one by one, so a run always gets further. */
+const PEOPLE_LIST_PAGES = 25;
 const SAVE_POSITION_EVERY_MS = 30_000;
 
 export interface SlackPersonSettings {
@@ -70,8 +74,8 @@ export interface SlackChatPosition {
   newest: number | null;
   /** Older history is still missing before this moment. Null: nothing is missing. */
   back: number | null;
-  /** The days of the last `THREAD_DAYS` that have a page, with the fingerprint of what it was made from. */
-  days: Record<string, string>;
+  /** The days of the last `THREAD_DAYS` that have a page, with the fingerprint and the number of the messages it was made from. */
+  days: Record<string, { print: string; messages: number }>;
   /** Days whose page could not be made or saved: tried again once a day. */
   again?: string[];
   /** The people of a group message, which has no name of its own. */
@@ -287,17 +291,20 @@ class PersonRun {
     this.result.read++;
     const info = await this.named(chat, at);
     const days = this.byDay(messages);
+    const earliest = messages.length ? slackDayKey(messages.reduce((min, m) => Math.min(min, ms(m.ts)), Infinity), this.settings.timezone) : null;
+    const mayHaveAgedOut = (day: string) => slackDayStartMs(day, this.settings.timezone) < lookback && (earliest === null || day <= earliest);
     for (const [day, list] of days) {
+      if (mayHaveAgedOut(day) && list.length < (at.days[day]?.messages ?? 0)) continue;
       const isThreadActive = withThreads && list.some(m => ms(m.latest_reply) >= lookback);
       const print = slackDayFingerprint({ channel: info, messages: list, privateOnly: true });
-      if (at.days[day] !== print || isThreadActive) await this.saveDay(info, at, day, list, print);
+      if (at.days[day]?.print !== print || isThreadActive || at.again?.includes(day)) await this.saveDay(info, at, day, list, print);
     }
     for (const day of Object.keys(at.days)) {
-      if (limited || days.has(day) || slackDayStartMs(day, this.settings.timezone) < from) continue;
+      if (limited || days.has(day) || mayHaveAgedOut(day) || slackDayStartMs(day, this.settings.timezone) < from) continue;
       await this.attempt(chat.id, () => this.removeDay(chat.id, at, day), day);
     }
     if (withThreads) await this.tryAgain(info, at, from);
-    const newest = Math.max(0, ...messages.map(m => ms(m.ts)));
+    const newest = messages.reduce((max, m) => Math.max(max, ms(m.ts)), 0);
     if (newest > (at.newest ?? 0)) at.newest = newest;
     if (isFirst && (this.settings.start === null || this.settings.start < from)) at.back = from;
     if (isFirst || withThreads) at.threads_at = this.runStart;
@@ -314,10 +321,9 @@ class PersonRun {
       const start = slackDayStartMs(day, this.settings.timezone);
       if (start >= from) continue;
       await this.attempt(info.id, async () => {
-        const { messages, limited } = await this.readAll(info.id, start, slackDayStartMs(nextSlackDay(day), this.settings.timezone));
+        const { messages } = await this.readAll(info.id, start, slackDayStartMs(nextSlackDay(day), this.settings.timezone));
         const list = this.byDay(messages).get(day);
         if (list) await this.saveDay(info, at, day, list, null);
-        else if (at.days[day] !== undefined && !limited) await this.removeDay(info.id, at, day);
         else this.settled(at, day);
       }, day);
     }
@@ -384,7 +390,7 @@ class PersonRun {
     }, day);
     if (!isSaved) { at.again = [...new Set([...at.again ?? [], day])].sort(); return; }
     this.settled(at, day);
-    if (print !== null) at.days[day] = print;
+    if (print !== null) at.days[day] = { print, messages: messages.length };
   }
 
   private async removeDay(chat: string, at: SlackChatPosition, day: string): Promise<void> {
@@ -416,7 +422,7 @@ class PersonRun {
     const unknown = () => [...new Set(ids)].filter(id => /^[UW][A-Z0-9]+$/.test(id) && !people[id]);
     if (unknown().length === 0 && !isOld) return;
     if (!this.listing && (isOld || unknown().length > PEOPLE_ONE_BY_ONE)) {
-      this.listing = await this.api.usersList(this.signal);
+      this.listing = await this.api.usersList(this.signal, PEOPLE_LIST_PAGES);
       this.position.people_at = this.runStart;
       for (const id of Object.keys(people)) {
         const now = this.listing.get(id);

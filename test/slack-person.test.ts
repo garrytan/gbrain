@@ -108,6 +108,15 @@ describe('every conversation the person is in', () => {
     expect(s.pages.get(page('CGENERAL01', 1))).toContain('**UHIDDEN001**');
   });
 
+  test('in a very large workspace the list of people is read only so far, and the others are asked for one by one', async () => {
+    const fake = workspace({ peoplePerPage: 1 });
+    fake.users = { ...Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`UOTHER${i}`, { name: `Other ${i}` }])), ...fake.users };
+    const s = shelf();
+    await run(fake, s);
+    expect(asked(fake, 'users.list')).toHaveLength(25);
+    expect(s.pages.get(page('DALICE0001', 1))).toContain('**Alice Example**');
+  });
+
   test('a listing and a history over several pages are read to the end', async () => {
     const fake = workspace({ pageSize: 1 });
     const s = shelf();
@@ -165,6 +174,26 @@ describe('edits, deletions and late replies', () => {
     fake.hiddenBefore = NOW / 1000;
     expect(await run(fake, s, { now: NOW + HOUR })).toMatchObject({ removed: 0 });
     expect(s.pages.size).toBe(4);
+  });
+
+  test('messages a workspace deletes by age stay, and a message deleted from between older ones goes', async () => {
+    const fake = workspace();
+    const general = fake.channels[3]!;
+    general.messages = [say(at(31, 9), 'First.'), say(at(30, 9), 'Early on the edge.'), say(at(30, 15), 'Late on the edge.'), say(at(20, 9), 'Taken back.'), say(at(20, 10), 'Kept.'), say(at(19, 9), 'Alone and taken back.'), say(at(2, 9), 'Lately.')];
+    fake.channels[2]!.messages = [say(at(29, 9), 'The only one.')];
+    const s = shelf();
+    await run(fake, s);
+    const before = new Map(s.pages);
+    const gone = (...texts: string[]) => { for (const c of fake.channels) c.messages = c.messages.filter(m => !texts.includes(m.text)); };
+    gone('First.', 'Early on the edge.', 'The only one.', 'Taken back.', 'Alone and taken back.');
+    expect(await run(fake, s, { now: NOW + DAY })).toMatchObject({ saved: 1, removed: 1 });
+    for (const path of [page('CGENERAL01', 31), page('CGENERAL01', 30), page('CPRIVATE01', 29)]) expect(s.pages.get(path)).toBe(before.get(path)!);
+    expect(s.pages.get(page('CGENERAL01', 20))).not.toContain('Taken back.');
+    expect(s.pages.has(page('CGENERAL01', 19))).toBe(false);
+    general.messages[0]!.replies = [say(NOW + DAY + HOUR, 'A late reply.')];
+    general.messages.unshift(say(at(30, 9), 'Early on the edge.'));
+    await run(fake, s, { now: NOW + 2 * DAY + HOUR });
+    expect(s.pages.get(page('CGENERAL01', 30))).toContain('A late reply.');
   });
 
   test('once a day a reply to a thread of weeks ago and an edited reply arrive', async () => {
