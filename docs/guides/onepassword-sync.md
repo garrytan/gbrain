@@ -104,7 +104,7 @@ The service account needs "Read & write" access to the vault. With a token that 
 | **You delete or archive its item, or take the tag off** | GBrain stops using the key and keeps it for 30 days. The pick ends |
 | **You change it in GBrain and delete its item** | Nothing. You choose with `keep`, as above |
 
-These never go to 1Password: sign-ins such as Google's, keys that run out by themselves, the payment browser's key, and 1Password's own tokens.
+These never go to 1Password: website logins, sign-ins such as Google's, keys that run out by themselves, the payment browser's key, and 1Password's own tokens.
 
 To stop it: `gbrain creds 1password send --stop openai:default`. The key stays on both sides.
 

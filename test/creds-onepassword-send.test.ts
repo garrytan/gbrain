@@ -88,6 +88,16 @@ describe('what goes', () => {
     for (const id of ['other:default', 'short:default', 'aside:payments', 'google:alice@example.com', 'site:default', op.CONNECTION_ID, 'nothing:here', '__proto__']) expect(await failure(() => pick(id))).toBe('creds_input_invalid');
     expect((await status()).send.keys).toEqual([]);
   });
+  test('never: a website login or a token GBrain made, also when it was picked before it was marked as one', async () => {
+    await set(K1, 'login-example:default'); await set(K1, 'github-site:default', { meta: { account: 'default', connected_at: '2027-01-01T00:00:00.000Z', saved_as: 'login' } });
+    await set(K2, 'helper:default', { meta: { account: 'default', connected_at: '2027-01-01T00:00:00.000Z', saved_as: 'gbrain' } });
+    expect((await op.sendList(deps)).keys.map(k => k.id)).toEqual(['weather:default']);
+    for (const id of ['login-example:default', 'github-site:default', 'helper:default']) expect(await failure(() => pick(id))).toBe('creds_input_invalid');
+    await set(K1); await pick(ID);
+    await set(K2, ID, { meta: { account: 'default', connected_at: '2027-01-01T00:00:00.000Z', saved_as: 'login' } });
+    expect(of(await sync())).toEqual([['skipped', 'never_sent']]);
+    expect(writes()).toEqual([]);
+  });
   test('a picked key that becomes a service account token stays here', async () => {
     const item = await sent(), secret = `ops_${'anotherServiceAccount'.repeat(2)}`;
     await set(secret);
@@ -111,6 +121,19 @@ describe('what goes', () => {
     await set(K2);
     expect(of(await sync())).toEqual([['conflict', 'set_by_hand']]);
     expect([await key(), item.fields[0]!.value, writes()]).toEqual([K2, K1, []]);
+  });
+  test('stopping it while a sync runs: what hasn\'t gone yet doesn\'t go, and the pick stays taken back', async () => {
+    await set(K1); await set(K2, 'exa:default'); await pick('exa:default', ID);
+    deps.connect = async token => {
+      const client = await fake.connect(token);
+      return { ...client, create: async (vaultId, item) => { await op.pick(deps, ['exa:default', ID], false); await set('fake-key-private-44444', item.key === K1 ? 'exa:default' : ID); return client.create(vaultId, item); } };
+    };
+    await sync();
+    expect(writes()).toHaveLength(1);
+    expect(JSON.stringify(fake.items)).not.toContain('fake-key-private-44444');
+    deps.connect = fake.connect; passes(HOUR); await sync();
+    expect(writes()).toHaveLength(1);
+    expect((await status()).send.keys).toEqual([]);
   });
   test('the first sync comes before the first pick', async () => {
     await op.disconnect(deps); await op.connect(deps, TOKEN); await set(K1);
@@ -170,6 +193,15 @@ describe('a change', () => {
     expect([now.meta.use_allowed_at, !!now.meta.use_declined_at]).toEqual([undefined, true]); // switched off stays switched off
     expect(Object.values(await vault.all()).find(entry => entry.meta.onepassword_removed)).toMatchObject({ secret: { token: K2 }, meta: { onepassword_removed: { id: ID, because: 'replaced' } } });
     expect((await status()).withdrawn).toEqual([]);
+    expect(writes()).toEqual([]);
+  });
+  test('1Password counts, but the key is set here again in that moment: nothing is written, and the owner is asked again', async () => {
+    const item = await sent(); await set(K2); fake.edit(item, { value: K3 }); await sync();
+    deps.check = async () => { await set('fake-key-four-44444444'); return 'accepted'; };
+    expect(of(await sync({ keep: { id: ID, from: '1password' } }))).toEqual([['waiting', 'to_compare']]);
+    passes(HOUR);
+    expect(of(await sync())).toEqual([['conflict', 'differ']]);
+    expect([await key(), item.fields[0]!.value]).toEqual(['fake-key-four-44444444', K3]);
     expect(writes()).toEqual([]);
   });
   test('here, while its tag there can\'t be read: nothing is written until the tag is right', async () => {

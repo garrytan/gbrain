@@ -34,7 +34,7 @@ import { join } from 'node:path';
 import { gbrainPath, loadConfig, toEngineConfig } from '../core/config.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { CredentialError, isCredentialError } from '../core/creds/errors.ts';
-import { CONNECTION_ID as ONEPASSWORD_CONNECTION_ID } from '../core/creds/onepassword.ts';
+import { compareNext, CONNECTION_ID as ONEPASSWORD_CONNECTION_ID, ONEPASSWORD_PROVIDER } from '../core/creds/onepassword.ts';
 import { exportBundle, importBundle, type EncryptedBundle } from '../core/creds/export.ts';
 import {
   ENV_VAR_NAME_RE,
@@ -824,7 +824,7 @@ async function runRemove(args: string[]): Promise<void> {
     process.exit(2);
   }
   const vault = openVault();
-  const synced = (await vault.get(id))?.meta.onepassword !== undefined && !id.startsWith('onepassword:');
+  const synced = (await vault.get(id))?.meta.onepassword !== undefined && !id.startsWith(`${ONEPASSWORD_PROVIDER}:`);
   const deleted = await vault.delete(id);
   if (json) {
     process.stdout.write(JSON.stringify({ ok: deleted, status: deleted ? 'removed' : 'not_found' }, null, 2) + '\n');
@@ -847,7 +847,7 @@ async function runExport(args: string[]): Promise<void> {
 
   const vault = openVault();
   const metas = await vault.list();
-  const chosen = metas.filter((m) => m.provider !== 'onepassword' && (!onlyIds || onlyIds.includes(m.id)));
+  const chosen = metas.filter((m) => m.provider !== ONEPASSWORD_PROVIDER && (!onlyIds || onlyIds.includes(m.id)));
   if (metas.some(m => m.id === ONEPASSWORD_CONNECTION_ID)) process.stderr.write('The 1Password connection stays on this computer. Keys that came from it are in the export. On the other one, connect again: gbrain creds 1password connect --stdin\n');
   if (chosen.length === 0) {
     console.error(onlyIds ? `No matching credentials for --ids ${onlyIds.join(',')}.` : 'Vault is empty; nothing to export.');
@@ -1017,6 +1017,7 @@ async function runImport(args: string[]): Promise<void> {
   // Each grant gets a fresh generation on this vault, committed together with
   // its resolved issuing client (bundle or destination) so multi-client imports
   // never prune a destination issuer validated during preflight.
+  if (vault instanceof FileVaultBackend) await compareNext(vault, payload.credentials.map(e => e.id));
   for (const e of payload.credentials) {
     delete e.meta.use_allowed_at;
     delete e.meta.github_sources; // the yes was for the other computer's sources

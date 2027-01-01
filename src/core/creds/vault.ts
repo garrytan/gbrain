@@ -123,7 +123,7 @@ export interface CredentialMetaFields {
   service_login?: ServiceLogin;
   /** The 1Password item whose key this is (creds/onepassword.ts). The sync changes and removes no entry without it, and a key that is set here loses it. */
   onepassword?: { vault_id: string; item_id: string };
-  /** `onepassword:default` only: the connected vault, and what the sync last saw of each marked item. */
+  /** `onepassword-sync:default` only: the connected vault, and what the sync last saw of each marked item. */
   onepassword_vault?: OnePasswordConnection;
   /** A copy whose item was deleted or lost its tag: not in use, and kept for a while so that it can be restored. */
   onepassword_removed?: { id: string; removed_at: string; because: OnePasswordGone };

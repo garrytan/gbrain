@@ -10,6 +10,7 @@ import { executeCreds, type CredsRuntimeDeps } from '../src/commands/creds.ts';
 import type { Check } from '../src/commands/doctor.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { onePasswordEntry } from '../src/commands/doctor/checks/onepassword-sync.ts';
+import { importBundle } from '../src/core/creds/export.ts';
 import { checkKey, type KeyCheck } from '../src/core/creds/key-check.ts';
 import { onePasswordFailure } from '../src/core/creds/onepassword-client.ts';
 import { onePasswordSyncDue, startOnePasswordSchedule, SYNC_ARGS } from '../src/core/creds/onepassword-schedule.ts';
@@ -99,6 +100,40 @@ describe('gbrain creds 1password', () => {
     expect(await creds('export', '--out', bundle, '--passphrase-env', 'CREDS_PASS')).toBe(0);
     expect(await creds('import', bundle, '--passphrase-env', 'CREDS_PASS')).toBe(0);
     expect((await vault.get('openai:default'))!.meta.onepassword).toBeUndefined();
+  });
+
+  test('an older bundle over a key that also goes to 1Password: the owner is asked, and the newer one there stays', async () => {
+    await vault.put({ id: 'openai:default', provider: 'openai', kind: 'api_key', client_ref: 'byo', secret: { token: K1 }, meta: { account: 'default', connected_at: '2027-01-01T00:00:00.000Z' } });
+    await connect(); await run(['sync']); await run(['send', 'openai:default']);
+    const bundle = join(home, 'bundle.json');
+    const creds = (...args: string[]) => withEnv({ GBRAIN_HOME: home, HOME: home, CREDS_PASS: 'a long made-up passphrase' }, () => executeCreds(args, { vault, env: {}, stdinIsTTY: true, now: () => new Date(fake.now), logDir: join(home, 'logs'), stdout: part => { said += part; }, stderr: part => { said += part; } }));
+    expect(await creds('export', '--out', bundle, '--passphrase-env', 'CREDS_PASS')).toBe(0);
+    fake.now += 3_600_000; fake.edit(fake.items[0]!, { value: K2 }); await run(['sync']);
+    expect((await vault.get('openai:default'))!.secret.token).toBe(K2);
+    expect(await creds('import', bundle, '--passphrase-env', 'CREDS_PASS')).toBe(0);
+    fake.now += 3_600_000;
+    expect((await run(['sync', '--json'])).json.items).toMatchObject([{ id: 'openai:default', state: 'conflict', reason: 'differ' }]);
+    expect(fake.items[0]!.fields[0]!.value).toBe(K2);
+  });
+
+  test('keys somebody saved as "onepassword" for scripts of their own stay theirs: kept by connect, and in an export', async () => {
+    const own = async (args: string[], stdin = '') => withEnv({ GBRAIN_HOME: home, HOME: home, BUNDLE_PASSPHRASE: 'correct-horse-battery-test' }, () => executeCreds(args, { vault, env: { BUNDLE_PASSPHRASE: 'correct-horse-battery-test' }, stdinIsTTY: false, readStdin: async () => ({ ok: true, text: stdin, raw: Buffer.from(stdin) }), stdout: part => { said += part; }, stderr: part => { said += part; } }));
+    expect(await own(['set', 'onepassword', '--stdin'], K1)).toBe(0);
+    expect(await own(['set', 'onepassword', '--account', 'work', '--stdin'], K2)).toBe(0);
+    const before = await vault.all();
+    fake.add('Exa', 'gbrain/exa', 'fake-key-three-3333333');
+    expect((await connect()).code).toBe(0);
+    expect((await run(['sync', '--json'])).code).toBe(0);
+    expect(await vault.all()).toMatchObject(before);
+
+    const bundle = join(home, 'keys.bundle');
+    await own(['export', '--out', bundle, '--passphrase-env', 'BUNDLE_PASSPHRASE']);
+    const { credentials } = importBundle(JSON.parse(readFileSync(bundle, 'utf8')), 'correct-horse-battery-test');
+    expect(credentials.map(entry => entry.id).sort()).toEqual(['exa:default', 'onepassword:default', 'onepassword:work']);
+    expect(JSON.stringify(credentials)).not.toContain(TOKEN);
+
+    expect((await run(['disconnect', '--json'])).code).toBe(0);
+    expect(await vault.all()).toMatchObject(before);
   });
 
   test('the same in words, with what to do next', async () => {
