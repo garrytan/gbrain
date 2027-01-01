@@ -35,6 +35,7 @@ import { readFix } from '../ops/op-fix.ts';
 import { recordUpstreamObservation } from '../sync-upstream.ts';
 import { checkpointRetryCommand } from './checkpoint-validation.ts';
 import { persistenceHome, hostIdFor, existingHostIdFor } from './identity.ts';
+import { clearBranchLocks } from './effect-git.ts';
 import { acquireNativeLock, tryAcquireNativeLock, type NativeLockHandle } from './native-lock.ts';
 import { getWorktreeBinding, managedPersistenceEnabled, WORKTREE_BINDING_SQL, type WorktreeBinding } from './ownership.ts';
 import { isPhysicalRootMetadata } from './physical-root-record.ts';
@@ -1102,7 +1103,7 @@ class FenceLockTimeout extends Error {}
 async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, plan: Plan, row: WorktreeRefreshRow, hooks?: RefreshHooks): Promise<WorktreeRefreshRow> {
   let fenced: WorktreeRefreshRow;
   try {
-    fenced = await withTopologyLocks(engine, sourceId, async bindings => {
+    fenced = await withTopologyLocks(engine, sourceId, async (bindings, writerLocks) => {
       await engine.transaction(async tx => {
         await tx.executeRaw("SELECT set_config('synchronous_commit','on',true),set_config('lock_timeout','5s',true)");
         const sources = await lockTopologyRows(tx, sourceId, bindings, row.id);
@@ -1135,6 +1136,12 @@ async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, pl
         }
         const dirt = await dirtyOverlap(git, plan.root, row.old_head, row.target_head);
         if (dirt.overlap.length) await abort(engine, current, ['fenced'], dirtyRefusal(sourceId, dirt.overlap));
+        // #14114: the merge writes the files first and moves the branch last, so a branch lock is met before it.
+        await clearBranchLocks(plan.root, writerLocks.get(row.worktree_id)!).catch(error => {
+          if (!(error instanceof OperationError)) throw error;
+          return abort(engine, current, ['fenced'], opError(error.code === 'git_index_locked' ? 'git_index_locked' : 'git_index_stale', `${error.message} Nothing moved.`, error.detail ? `If no git command is running in that checkout, remove ${error.detail}, then retry gbrain sources refresh ${sourceId}.`
+            : `Retry gbrain sources refresh ${sourceId} once the other git exits.`, { detail: error.detail, fix: error.fix, retryable: error.code === 'git_index_locked' }));
+        });
         // GST-1623: the merge runs only when this marked the row; a row recovery moved off `fenced` meanwhile is not merged over.
         const marked = await engine.transaction(async tx => {
           await tx.executeRaw("SELECT set_config('synchronous_commit','on',true)");

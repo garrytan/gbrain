@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { execFileBounded } from '../brain-repo-durability.ts';
 import { gitDurabilityPolicy } from './git-durability-policy.ts';
@@ -42,6 +42,13 @@ export const gitFailure = (message: string, cause: string) => opError('git_unava
 const rootGone = (relativePath: string) => opError('git_target_unsafe', 'The canonical Git root disappeared.',
   `The canonical checkout was moved or deleted while ${relativePath} was being committed, so nothing was committed for it; the page write itself is committed. Inspect the owner and tell the user: Git effects resume only once the checkout is back, and how to restore it is their decision.`,
   { fix: effectStatusFix });
+
+/**
+ * #13743: a commit made while no branch is checked out (a rebase stopped on a conflict, a bisect, an old commit) is on no
+ * branch: going back drops it and takes its file out of the checkout. The backup waits for a branch and never parks.
+ */
+const detachedHead = (root: string) => opError('git_detached_head', `${root} is on a detached HEAD, so there is no branch to commit this page write to.`,
+  'The page write itself is saved; its Git backup runs by itself once a branch is checked out. On the brain host, finish or abort the rebase or bisect in progress, or run git switch <branch>.', { fix: effectStatusFix });
 
 /** #6665: Git for Windows' cached directory listing can still show a delete-pending file; a removal is probed and committed without it. */
 const NO_FSCACHE = ['-c', 'core.fscache=false'];
@@ -108,10 +115,10 @@ async function stepTimeoutMs(session: GitSession): Promise<number> {
   catch { return GIT_STEP_TIMEOUT_MS; }
 }
 
-const staleLockFix = (root: string, lock: string, why: string): Action => ({
+const staleLockFix = (root: string, lock: string, kind: string, why: string): Action => ({
   ask_user: true, actor: 'user', consent: [], requires_exclusive: false,
   why: `gbrain did not remove the lock because it could not prove the lock is abandoned: ${why}.`,
-  user_message: `A Git index lock (${lock}) has blocked the canonical checkout ${root} for over 10 minutes, so Git backups of new page writes are parked. gbrain did not remove it because ${why}. Please check that no git command is running in that checkout; if none is, remove ${lock}, then run the retry command that gbrain sources writer status lists for each parked effect.`,
+  user_message: `A Git ${kind} (${lock}) has blocked the canonical checkout ${root} for over 10 minutes, so Git backups of new page writes are parked. gbrain did not remove it because ${why}. Please check that no git command is running in that checkout; if none is, remove ${lock}, then run the retry command that gbrain sources writer status lists for each parked effect.`,
   verify: { argv: ['gbrain', 'sources', 'writer', 'status', '--json'] },
 });
 
@@ -119,53 +126,85 @@ const staleLockFix = (root: string, lock: string, why: string): Action => ({
  * #6932: while this session's caller holds the checkout's writer lock, reclaims `lock` once it is proven abandoned
  * (index-lock-reclaim.ts). True when it was reclaimed; otherwise why it stays.
  */
-export function reclaimAbandonedIndexLock(session: GitSession, lock: string): true | string {
+export function reclaimAbandonedIndexLock(session: GitSession, lock: string, gitDirs?: string[]): true | string {
   if (!session.owner || session.owner.writerLock.released) return 'this caller does not hold the checkout\'s writer lock';
-  const verdict = proveIndexLockAbandoned(lock, session.root, INDEX_LOCK_GRACE_MS);
+  const verdict = proveIndexLockAbandoned(lock, session.root, INDEX_LOCK_GRACE_MS, undefined, gitDirs);
   const receipt = verdict.abandoned ? reclaimIndexLock(lock, session.root, verdict) : null;
   if (receipt) { session.owner.onReclaim?.(receipt); return true; }
   return verdict.abandoned ? 'the lock changed while it was being reclaimed' : verdict.reason;
 }
 
 /**
- * Git refused because another process holds this checkout's index lock. Only the checkout's own index lock
- * (`git rev-parse --git-path index.lock`, so linked worktrees resolve) qualifies; a ref or remote lock with
- * the same wording does not. #6932: while the canonical writer holds its writer lock, a lock it proves
- * abandoned (index-lock-reclaim.ts) is reclaimed and the step runs again ('reclaimed'). Otherwise the lock
- * stays: a fresh one is contention; one older than the grace, or dated in the future, is `git_index_stale`,
- * which counts toward parking, names the lock and says why it was not reclaimed.
+ * The locks that stop every commit in this checkout: on its index, on HEAD and on the branch HEAD names. A commit killed
+ * while it moves the branch leaves the last two as well, and `git status` shows nothing wrong then (#14114).
  */
-async function indexLockError(session: GitSession, stderr: string, mayReclaim: boolean): Promise<OperationError | 'reclaimed' | null> {
-  const refused = LOCK_REFUSAL.exec(stderr)?.[1];
-  if (!refused) return null;
-  const located = await run(session, ['rev-parse', '--git-path', 'index.lock']);
-  if (located.error) return null;
-  const lock = resolvePath(session.root, located.stdout.replace(/\n$/, ''));
-  if (canonical(resolvePath(session.root, refused)) !== canonical(lock)) return null;
+async function checkoutLocks(session: GitSession): Promise<{ index: string; branch: string[]; gitDirs: string[]; linked: boolean } | null> {
+  const ref = await run(session, ['symbolic-ref', '--quiet', 'HEAD']), name = ref.error ? [] : [`${ref.stdout.replace(/\n$/, '')}.lock`];
+  const paths = await Promise.all([['--git-path', 'index.lock'], ['--git-dir'], ['--git-common-dir'], ['--git-path', 'worktrees'], ['--git-path', 'HEAD.lock'], ...name.map(lock => ['--git-path', lock])]
+    .map(async args => { const located = await run(session, ['rev-parse', ...args]); return located.error ? null : resolvePath(session.root, located.stdout.replace(/\n$/, '')); }));
+  if (paths.includes(null)) return null;
+  const [index, gitDir, commonDir, worktrees, ...branch] = paths as string[];
+  return { index: index!, branch, gitDirs: [gitDir!, commonDir!], linked: existsSync(worktrees!) && readdirSync(worktrees!).length > 0 };
+}
+
+/**
+ * The error for one of {@link checkoutLocks} that is there, or 'reclaimed'. A branch lock in a repository with linked
+ * worktrees stays: a git that runs in another one may hold it and is not looked for. A fresh branch lock that stays is
+ * null unless `always`: it is gone in a moment, and the step fails and cleans up as for any other refusal.
+ */
+function heldLockError(session: GitSession, lock: string, locks: { index: string; gitDirs: string[]; linked: boolean }, mayReclaim: boolean, always = false): OperationError | 'reclaimed' | null {
+  const kind = lock === locks.index ? 'index lock' : 'branch lock';
   let age: number;
   try { age = Date.now() - statSync(lock).mtimeMs; } catch { return null; }
   let why = 'this caller does not hold the checkout\'s writer lock';
   if (mayReclaim) {
-    const reclaimed = reclaimAbandonedIndexLock(session, lock);
+    const reclaimed = kind === 'branch lock' && locks.linked ? 'the repository has linked worktrees, and a git running in another one may hold it' : reclaimAbandonedIndexLock(session, lock, locks.gitDirs);
     if (reclaimed === true) return 'reclaimed';
     why = reclaimed;
   }
   if (age >= 0 && age < INDEX_LOCK_GRACE_MS) {
-    return new OperationError('git_index_locked', 'Another Git process holds the canonical checkout index lock.', 'The effect is retried shortly.');
+    if (kind === 'branch lock' && !always) return null;
+    return new OperationError('git_index_locked', `Another Git process holds the canonical checkout ${kind}.`, 'The effect is retried shortly.');
   }
-  return opError('git_index_stale', `A Git index lock older than 10 minutes blocks the canonical checkout: ${lock}.`,
+  return opError('git_index_stale', `A Git ${kind} older than 10 minutes blocks the canonical checkout: ${lock}.`,
     `gbrain did not remove it because ${why}. If no git command is running in that checkout, remove ${lock}, then retry the effect with gbrain sources writer retry-effects <source> --request-id <id>.`,
-    { detail: lock, fix: staleLockFix(session.root, lock, why) });
+    { detail: lock, fix: staleLockFix(session.root, lock, kind, why) });
+}
+
+/** #14114: clears abandoned branch locks, or throws for one that stays. `git merge --ff-only` writes the files before it meets them, so a refresh asks first. */
+export async function clearBranchLocks(root: string, writerLock: NativeLockHandle): Promise<void> {
+  await withSession(root, undefined, { writerLock }, false, async session => {
+    const locks = await checkoutLocks(session);
+    for (const lock of locks?.branch ?? []) {
+      const held = heldLockError(session, lock, locks!, true, true);
+      if (held instanceof OperationError) throw held;
+    }
+  });
+}
+
+/**
+ * Git refused because another process holds one of {@link checkoutLocks}; a lock of another branch or a remote with
+ * the same wording does not qualify. #6932: while the canonical writer holds its writer lock, a lock it proves
+ * abandoned (index-lock-reclaim.ts) is reclaimed and the step runs again ('reclaimed'). Otherwise the lock
+ * stays: a fresh one is contention; one older than the grace, or dated in the future, is `git_index_stale`,
+ * which counts toward parking, names the lock and says why it was not reclaimed.
+ */
+async function lockError(session: GitSession, stderr: string, mayReclaim: boolean): Promise<OperationError | 'reclaimed' | null> {
+  const refused = LOCK_REFUSAL.exec(stderr)?.[1];
+  if (!refused) return null;
+  const locks = await checkoutLocks(session), named = canonical(resolvePath(session.root, refused));
+  const lock = locks && [locks.index, ...locks.branch].find(path => canonical(path) === named);
+  return lock ? heldLockError(session, lock, locks, mayReclaim) : null;
 }
 
 export async function git(session: GitSession, args: string[]): Promise<{ stdout: string; stderr: string; code: number }> {
-  for (let reclaimed = false; ; reclaimed = true) {
+  for (let reclaimed = 0; ; reclaimed++) {
     const { error, stdout, stderr } = await run(session, args);
     if (error && (error.killed || typeof error.code !== 'number')) throw gitFailure('Git execution did not finish within its bounded attempt.',
       `A git command in the canonical checkout did not finish within ${Math.round(session.timeoutMs / 1000)} seconds or could not start.`);
     const code = error?.code as number ?? 0;
     if (code === 0) return { stdout, stderr, code };
-    const locked = await indexLockError(session, stderr, !reclaimed);
+    const locked = await lockError(session, stderr, reclaimed < 3);
     if (locked === 'reclaimed') continue;
     if (locked) throw locked;
     return { stdout, stderr, code };
@@ -473,6 +512,7 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
   commits?: Map<string, string>, headPins?: ReadonlyMap<string, GitHeadPin | 'conflict'>, atomic = false): Promise<Map<string, GitOutcome | OperationError>> {
   const results = new Map<string, GitOutcome | OperationError>();
   await withSession(root, signal, owner, true, async session => {
+    if ((await git(session, ['symbolic-ref', '--quiet', 'HEAD'])).code === 1) throw detachedHead(root);
     // One ls-files, one status, one add and one diff for the group; targets
     // that are neither tracked nor present take the per-target path, which
     // owns the absent-target and native-spelling refusals.
@@ -970,6 +1010,7 @@ export async function pushGitRoot(root: string, signal?: AbortSignal, scanBudget
   let fromBackground: PushRedaction | undefined;
   const result = await withSession(root, signal, undefined, false, async session => {
     const branch = await git(session, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    if (branch.code === 1) throw detachedHead(root);
     if (branch.code !== 0) return { push: 'skipped', reason: 'no_tracking_remote' } as const;
     const remote = await git(session, ['config', '--get', `branch.${branch.stdout.trim()}.remote`]);
     const merge = await git(session, ['config', '--get', `branch.${branch.stdout.trim()}.merge`]);

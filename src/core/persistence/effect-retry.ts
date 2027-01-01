@@ -204,8 +204,8 @@ export async function retryParkedEffects(engine: BrainEngine, sourceId: string, 
   });
 }
 
-/** Park codes an abandoned index lock produces; a reclaim removes their cause. */
-const INDEX_LOCK_PARK_CODES = ['git_index_stale', 'git_index_locked'];
+/** Park codes an abandoned lock produces; a reclaim removes their cause. Versions before #14114 parked on a branch lock as git_unavailable. */
+const INDEX_LOCK_PARK_CODES = ['git_index_stale', 'git_index_locked', 'git_unavailable'];
 
 /**
  * #6932: after the canonical writer reclaims an abandoned index lock in a worktree, each request there whose
