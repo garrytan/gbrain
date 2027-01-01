@@ -114,7 +114,7 @@ export async function keepRemoteHad(engine: BrainEngine): Promise<void> {
 const staysOut = (root: string) => [...new Set((loadStorageConfig(root)?.db_only ?? []).flatMap(dir => [dir, slugFolder(dir) ?? dir, ...foldersOnDisk(root, dir)]))];
 
 /** Looks at the folders and their branches alone, which takes no time. */
-async function repositories(engine: BrainEngine, folders: ReadonlyMap<string, string>, problems: Problem[], readTo: Map<string, string | null>): Promise<Checkout[]> {
+async function repositories(engine: BrainEngine, folders: ReadonlyMap<string, string>, problems: Problem[]): Promise<Checkout[]> {
   const all: Checkout[] = [], seen: Array<{ source: string; root: string; repository: string }> = [];
   for (const [source, path] of folders) {
     const problem = (what: string, todo: string) => { problems.push({ what: `${source}: ${what}`, names: [], todo }); };
@@ -126,10 +126,9 @@ async function repositories(engine: BrainEngine, folders: ReadonlyMap<string, st
     const branch = /^refs\/heads\/(.+)$/.exec(git(root, ['symbolic-ref', '--quiet', 'HEAD']) ?? '')?.[1], commit = git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
     if (!branch || !commit) { problem(commit ? `${root} isn't on a branch.` : `the branch of ${root} has no commit yet.`, !commit ? 'Commit its files first.' : `Go to the branch that has your notes: git -C ${shellQuote([root])} switch <branch>.`); continue; }
     if (await sourceMirrorReadOnly(engine, source)) { problem('its repository is only read here, never written.', 'The Rust engine can\'t do that yet. Move the brain where the notes are written.'); continue; }
-    const [row] = await engine.executeRaw<{ config: unknown; last: string | null }>('SELECT config, last_commit AS last FROM sources WHERE id = $1', [source]);
+    const [row] = await engine.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id = $1', [source]);
     if (parseSourceConfig(row?.config).kind === 'google') { problem('its mail, contacts and calendar are in a repository of yours.', 'The Rust engine can\'t go on with that yet.'); continue; }
     if (parseSourceConfig(row?.config).canonical === 'git') { problem('Git is what counts for it, not the brain (canonical: git).', 'Such a source can\'t be moved yet.'); continue; }
-    readTo.set(source, row?.last ?? null);
     const repository = realpathSync(join(root, git(root, ['rev-parse', '--git-common-dir']) ?? '.git'));
     const other = seen.find(o => o.repository === repository || within(root, o.root) || within(o.root, root));
     if (other) { problem(`${root} and the folder of ${other.source}, ${other.root}, are in each other or in one repository.`, 'The Rust engine needs a repository for each source.'); continue; }
@@ -249,14 +248,15 @@ async function areEqual<T extends { path: string; page: GitGapPage }>(engine: Br
  * Rust engine gets such files to commit, if each says exactly what its page does.
  */
 export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<string, string>, rule: Rule | undefined, say: (line: string) => void, since: 'closed' | 'open' | 'again' = 'closed', begun?: string): Promise<OwnCheckouts> {
-  const problems: Problem[] = [], readTo = new Map<string, string | null>(), trees = new Map<string, ReadonlyMap<string, TreeBlob>>();
-  const found: OwnCheckouts = { checkouts: await repositories(engine, folders, problems, readTo), pages: new Map(), notPages: [], neverInGit: [], stillInGit: [], different: [], blobAt: (source, path) => trees.get(source)?.get(path) };
+  const problems: Problem[] = [], trees = new Map<string, ReadonlyMap<string, TreeBlob>>();
+  const found: OwnCheckouts = { checkouts: await repositories(engine, folders, problems), pages: new Map(), notPages: [], neverInGit: [], stillInGit: [], different: [], blobAt: (source, path) => trees.get(source)?.get(path) };
   const inTheWay = problems.length;
   for (const checkout of found.checkouts) {
     const { source, root } = checkout;
     // Looking at the sources before this one can take minutes, and whatever saves here commits all the time.
+    const last = (await engine.executeRaw<{ last: string | null }>('SELECT last_commit AS last FROM sources WHERE id = $1', [source]))[0]?.last ?? null;
     if (since !== 'closed') checkout.commit = git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) ?? checkout.commit;
-    const { commit } = checkout, last = readTo.get(source) ?? null;
+    const { commit } = checkout;
     const tree = await readHeadTree(root, commit);
     if (!tree) throw opError('storage_error', `Git couldn't list the files of ${commit} in ${root}.`, `Run git -C ${shellQuote([root])} fsck. Nothing was changed.`);
     trees.set(source, tree.blobs);

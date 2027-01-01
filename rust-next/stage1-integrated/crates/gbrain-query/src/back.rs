@@ -162,6 +162,18 @@ fn held(brain: &Brain) -> Value {
     json!({ "held": all })
 }
 /// What was forgotten here, each with a print of the words and never the words, after the first `from` of them.
+/// The files of every source that saves wait to commit, `held`: also those that wait for somebody's word.
+fn waiting(files: &gbrain_sources::Brain, held: bool) -> BTreeMap<String, BTreeSet<String>> {
+    let mut waiting: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    files.engine().look(|all| {
+        for w in all.values().filter(|w| held || w.held.is_none()) {
+            let open = (w.saving.save.files.iter()).filter(|f| !w.saving.private.contains(&f.path));
+            let its = waiting.entry(w.saving.source.clone()).or_default();
+            its.extend(open.map(|f| f.path.clone()));
+        }
+    });
+    waiting
+}
 /// The commit that every source was read up to, and the files up to there that aren't read, with why.
 fn in_git(brain: &Brain) -> Result<Value> {
     let Records::Followed(files) = &brain.records else {
@@ -169,14 +181,7 @@ fn in_git(brain: &Brain) -> Result<Value> {
     };
     let (read, mut all) = (brain.records.now()?, serde_json::Map::new());
     // Before the commits, so that a save which goes to Git in between is in one of the two.
-    let mut waiting: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    files.engine().look(|all| {
-        for w in all.values() {
-            let open = (w.saving.save.files.iter()).filter(|f| !w.saving.private.contains(&f.path));
-            let its = waiting.entry(w.saving.source.clone()).or_default();
-            its.extend(open.map(|f| f.path.clone()));
-        }
-    });
+    let mut waiting = waiting(files, true);
     for source in files.sources() {
         let Some(commit) = files.followed(&source)? else {
             continue;
@@ -283,7 +288,7 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
     if let Records::Followed(files) = &brain.records {
         // What a save waits for shows now, and not between two answers.
         for source in files.sources() {
-            files.round(&source).ok();
+            while files.round(&source).is_ok_and(|went| went) {}
         }
     }
     let access = who_reads(&brain)?;
@@ -302,8 +307,16 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             Wish::Purged { source, hashes } => tell(out, &json!({ "purged": brain.were_purged(&source, &hashes)? }))?,
             Wish::Held {} => tell(out, &held(&brain))?,
             Wish::Done {} => {
+                // Git can have been busy at the start, and nobody commits for this brain later.
+                let mut left = BTreeMap::new();
+                if let Records::Followed(files) = &brain.records {
+                    for source in files.sources() {
+                        while files.round(&source).is_ok_and(|went| went) {}
+                    }
+                    left = waiting(files, false);
+                }
                 keep(dir, MOVED_BACK, b"{}")?;
-                return tell(out, &json!({ "moved_back": true }));
+                return tell(out, &json!({ "moved_back": true, "waiting": left }));
             }
         }
     }

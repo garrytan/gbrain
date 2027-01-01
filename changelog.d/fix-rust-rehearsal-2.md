@@ -5,3 +5,5 @@
 - **`gbrain forget <id> --source <id>`**, as the guides write it, is no longer refused as an unknown option.
 - **A PGLite brain that is being moved answers `brain_moved`** through a running `gbrain serve` too, instead of `internal_error` and the advice to restart it. Reported by @DaCal90.
 - **`gbrain engine back` ends when a page of an earlier, stopped try was renamed meanwhile and its old name belonged to a page deleted before the move.** Before, every further try stopped with "it is deleted there" and the brain stayed on the Rust engine. Reported by @DaCal90.
+- **`gbrain engine back` commits what had to wait because Git was busy.** With the notes in your own repository, the last changes and deletions stayed out of it when somebody held its index as the command started. It tries once more at the end, and names the files that still aren't committed. Reported by @DaCal90.
+- **`gbrain engine move` no longer asks for a commit or a sync of what gbrain itself is about to commit**, when several agents save in a repository where it commits, nor for a sync that ran while it looked at another repository. Reported by @DaCal90.

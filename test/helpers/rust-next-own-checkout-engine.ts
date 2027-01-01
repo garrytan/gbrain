@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { BringOver } from '../../src/commands/engine-bring-over.ts';
 import { isSame, type Copied } from '../../src/commands/engine-copy.ts';
+import { lookAtCheckouts, ownFolders } from '../../src/core/brain-copy/own-checkouts.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
@@ -256,9 +257,9 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     await done(home, ['sources', 'writer', 'git-durability', 'vault', '--enable', '--admin-intent', 'writer_git_durability', '--expected-state', state]);
     await put(home, 'notes/early', '# Early\n\nIt is committed.\n');
     await soon(home, () => ['notes/early.md', 'notes/secret.md'].every(path => git(home, 'ls-files').includes(path)));
-    // The next saves wait for their commit, as they do in a brain with much to do.
+    // The next saves wait for their commit, as they do in a brain with much to do. One has let other saves go first.
     await inOld(home, async e => {
-      await e.executeRaw("CREATE FUNCTION later() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.kind = 'git' THEN NEW.next_attempt_at = now() + interval '25 seconds'; END IF; RETURN NEW; END $$");
+      await e.executeRaw("CREATE FUNCTION later() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.kind = 'git' THEN NEW.next_attempt_at = now() + interval '25 seconds'; IF NEW.data->>'slug' = 'notes/late' THEN NEW.error_code = 'publication_pending'; END IF; END IF; RETURN NEW; END $$");
       await e.executeRaw('CREATE TRIGGER later BEFORE INSERT ON persistence_effects FOR EACH ROW EXECUTE FUNCTION later()');
     });
     await put(home, 'notes/late', '# Late\n\nIt waits for its commit.\n');
@@ -329,6 +330,62 @@ done | '${PROGRAM}' "$@"
     expect(git(home, 'log', '-1', '--format=%s').trim()).toBe('By hand');
     await sync(home);
     expect([await get(home, 'notes/late'), await get(home, 'notes/there')]).toEqual([expect.stringContaining('Committed meanwhile.'), expect.stringContaining('Saved on the Rust engine.')]);
+  }, 200_000);
+
+  test('commits on the way back what had to wait because Git was busy, and names what it couldn\'t', async () => {
+    for (const stays of [false, true]) {
+      const home = await brain(), lock = join(notes(home), '.git', 'index.lock');
+      await moves(home);
+      writeFileSync(lock, '');
+      await put(home, 'notes/plain', `# Plain\n\nChanged while Git was busy: ${stays}.\n`);
+      await put(home, `notes/new-${stays}`, '# New\n\nMade while Git was busy.\n');
+      if (!stays) await done(home, ['delete', 'notes/goes', '--force', '--source', 'vault']);
+      const slow = join(home, `frees-${stays}`);
+      writeFileSync(slow, `#!/bin/bash
+[ "$1" = back ] || exec '${PROGRAM}' "$@"
+while IFS= read -r line; do
+  [[ "$line" == '{"${stays ? 'never' : 'changed'}"'* ]] && rm -f '${lock}'
+  printf '%s\\n' "$line"
+done | '${PROGRAM}' "$@"
+`, { mode: 0o755 });
+      const { code, err } = await gbrain(home, ['engine', 'back'], '', undefined, slow);
+      rmSync(lock, { force: true });
+      expect([code, err]).toEqual([0, expect.stringContaining(`the pages in this brain have it: notes/new-${stays}.md${stays ? ', notes/plain.md' : ''}.`)]);
+      // This brain writes the file of a new page itself, and its owner commits it, as always here.
+      expect(readFileSync(join(notes(home), `notes/new-${stays}.md`), 'utf8')).toContain('Made while Git was busy.');
+      expect(await get(home, 'notes/plain')).toContain(`Git was busy: ${stays}`);
+      if (stays) continue;
+      expect([git(home, 'show', 'HEAD:notes/plain.md'), git(home, 'ls-files', 'notes/goes.md'), git(home, 'status', '--short', '-uno')]).toEqual([expect.stringContaining('Git was busy: false'), '', '']);
+      commit(home, 'notes/new-false.md');
+      await sync(home);
+      expect(await get(home, 'notes/plain')).toContain('Git was busy: false');
+    }
+  }, 300_000);
+
+  test('a file that is no page, committed and read while another repository is looked at, is no reason to ask for a sync', async () => {
+    const home = await brain(), archive = join(home, 'archive');
+    mkdirSync(archive);
+    writeFileSync(join(archive, 'old.md'), '# Old\n\nFrom before.\n');
+    for (const args of [['init', '-q', '-b', 'main'], ['add', '-A'], ['commit', '-qm', 'First']]) expect(Bun.spawnSync(['git', '-c', 'user.name=alice', '-c', 'user.email=alice@example.com', '-C', archive, ...args]).exitCode).toBe(0);
+    await done(home, ['sources', 'add', 'archive', '--path', archive]);
+    await done(home, ['sync', '--source', 'archive']);
+    await inOld(home, async e => {
+      const read: Promise<unknown>[] = [], looked: string[] = [];
+      const found = await lookAtCheckouts(e, await ownFolders(e), undefined, line => {
+        looked.push(/^Holding the pages of (\w+)/.exec(line)?.[1] ?? line);
+        if (looked.at(-1) !== 'archive') return;
+        write(home, 'README.md', '# About it\n');
+        commit(home, 'README.md');
+        const head = git(home, 'rev-parse', 'HEAD').trim();
+        // What a sync of it notes, which only its own publication may.
+        read.push(e.transaction(async tx => {
+          await tx.executeRaw('SET LOCAL session_replication_role = replica');
+          await tx.executeRaw("UPDATE sources SET last_commit = $1 WHERE id = 'vault'", [head]);
+        }));
+      }, 'open');
+      await Promise.all(read);
+      expect([looked, found.checkouts.map(c => c.source)]).toEqual([['archive', 'vault'], ['archive', 'vault']]);
+    });
   }, 200_000);
 
   for (const before of ['nothing', 'a page that was deleted']) test(`comes back a second time when a page of the first try has another name by now, and ${before} had its name before the move`, async () => {
