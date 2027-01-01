@@ -34,7 +34,7 @@ function statement(seen: Survey, policy: ReadEligibility, seed: bigint): string 
     // chunk-visibility-ok: no text is read, only which version of the row is there
     `SELECT cc.page_id, ${hash('chunk', 'cc')} FROM content_chunks cc`,
     `SELECT m.page_id, ${hash('piece', 'm', flag('x.ctid'), flag('x.xmin'))} FROM page_body_manifest m LEFT JOIN page_segment_texts x ON (x.source_id, x.sha256) = (m.source_id, m.sha256)`,
-    `SELECT v.page_id, ${hash('version', 'v', flag(openVersion()))} FROM page_versions v`,
+    `SELECT v.page_id, ${hash('version', 'v', flag(openVersion()), flag(seen.closedVersion ?? 'false'))} FROM page_versions v`,
     `SELECT l.from_page_id, ${hash('link', 'l', flag(openLinkSql('l')))} FROM links l`,
     // Its words are for the owner alone while the page that it goes to is hidden.
     `SELECT l.from_page_id, ${hash('to a hidden page', 'l')} FROM unseen JOIN links l ON l.to_page_id = unseen.id`,
@@ -68,8 +68,8 @@ function statement(seen: Survey, policy: ReadEligibility, seed: bigint): string 
     FROM (SELECT unit, bit_xor(h) AS h FROM (${parts.join('\n UNION ALL ')}) every GROUP BY unit) units GROUP BY unit / ${AT_ONCE} ORDER BY unit / ${AT_ONCE}`;
 }
 
-/** How many entries, takes and links the copy keeps beside a page that is open or closed only with another, because Postgres shows them only to the owner or to nobody. */
-export async function countBeside(tx: BrainEngine, closed: readonly string[]): Promise<{ entries: number; takes: number; links: number }> {
+/** How many entries, takes and links the copy keeps beside a page that is open or closed only with another, because Postgres shows them only to the owner or to nobody, and how many older versions. */
+export async function countBeside(tx: BrainEngine, seen: Survey, closed: readonly string[]): Promise<{ entries: number; takes: number; links: number; versions: number }> {
   const policy = await resolveReadEligibility({ engine: tx });
   type Row = { kind: 'entries' | 'takes' | 'links'; page: number | null; n: string };
   // Those of a page that isn't open have its number: they count if it's closed only with another.
@@ -83,7 +83,8 @@ export async function countBeside(tx: BrainEngine, closed: readonly string[]): P
   ].join(' UNION ALL '), [closed]);
   const madeFrom = await madeFromOthers(tx, [...new Set(rows.flatMap(r => (r.page === null ? [] : [Number(r.page)])))]);
   const count = (kind: Row['kind']) => rows.filter(r => r.kind === kind && (r.page === null || madeFrom.has(Number(r.page)))).reduce((sum, r) => sum + Number(r.n), 0);
-  return { entries: count('entries'), takes: count('takes'), links: count('links') };
+  const [older] = seen.closedVersion ? await tx.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM page_versions v WHERE ${seen.closedVersion}`) : [];
+  return { entries: count('entries'), takes: count('takes'), links: count('links'), versions: Number(older?.n ?? 0) };
 }
 
 /** The hashes of all that is there. `closed` are the sources that only the brain's owner reads. */

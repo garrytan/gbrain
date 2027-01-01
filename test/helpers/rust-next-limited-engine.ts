@@ -17,6 +17,7 @@ import { runEngineCopy } from '../../src/commands/engine-copy.ts';
 import { ask, rustNextConfig } from '../../src/cli/rust-next/client.ts';
 import { folderAccessFor } from '../../src/core/access/caller.ts';
 import { identityFor } from '../../src/core/access/principals.ts';
+import { closeForMove, markClosed, readClosed } from '../../src/core/brain-copy/closed.ts';
 import { FATES } from '../../src/core/brain-copy/tables.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { RESTAMP_ALL_SQL } from '../../src/core/engine-sql/access-policy.ts';
@@ -45,9 +46,12 @@ async function inOld<T>(home: string, what: (engine: BrainEngine) => Promise<T>)
   try { return await withEngineScope(engine, () => what(engine)); } finally { await engine.disconnect(); }
 }
 const sql = (home: string, text: string, params: unknown[] = []) => inOld(home, e => e.executeRaw<Row>(text, params));
-async function gbrain(home: string, args: string[], stdin = '', killAfter?: number) {
+function envOf(home: string) {
   const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_RUST_NEXT_BIN: _c, GBRAIN_SOURCE: _d, ...rest } = process.env as Record<string, string>;
-  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', ...args], { env: { ...rest, GBRAIN_HOME: home, GBRAIN_SEARCH_ARMS: 'keyword' }, stdin: new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
+  return { ...rest, GBRAIN_HOME: home, GBRAIN_SEARCH_ARMS: 'keyword' };
+}
+async function gbrain(home: string, args: string[], stdin = '', killAfter?: number) {
+  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', ...args], { env: envOf(home), stdin: new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
   const kill = killAfter === undefined ? undefined : setTimeout(() => p.kill('SIGKILL'), killAfter);
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   clearTimeout(kill);
@@ -60,27 +64,27 @@ const over = async (home: string) => { const { code, out, err } = await move(hom
 const back = (home: string, killAfter?: number) => gbrain(home, ['engine', 'back'], '', killAfter);
 const returns = async (home: string) => { const { code, out, err } = await back(home); expect([code, err], out).toEqual([0, expect.any(String)]); return out + err; };
 
-/** A page for each way of being limited. What it says has its slug in it, so that a search for the slug's word finds it. */
+/** A page for each way of being limited. Alice owns the brain and is among the readers of each, or it wouldn't move. What it says has its slug in it, so that a search for the slug's word finds it. */
 const PAGES: Array<[slug: string, type: string, fields: Row]> = [
   ['notes/open', 'note', {}],
-  ['notes/for-bob', 'note', { readable_by: ['member:bob'], score: 1.5 }],
-  ['notes/for-dana', 'note', { readable_by: ['member:dana-example'] }],
+  ['notes/for-bob', 'note', { readable_by: ['member:bob', 'member:alice'], score: 1.5 }],
+  ['notes/for-dana', 'note', { readable_by: ['member:dana-example', 'member:alice'] }],
   ['notes/for-team', 'note', { readable_by: ['group:team'] }],
-  ['notes/for-nobody', 'note', { readable_by: [] }],
+  ['notes/for-nobody', 'note', { readable_by: ['member:alice'] }],
   ['notes/goes-to-shelf', 'note', { readable_by: ['group:team'] }],
-  ['notes/for-erin', 'note', { readable_by: ['member:erin-example', 'member:dana-example'] }],
-  ['notes/world-for-bob', 'note', { visibility: 'world', readable_by: ['member:bob'] }],
-  ['notes/secret-for-bob', 'note', { visibility: 'private', readable_by: ['member:bob'] }],
+  ['notes/for-erin', 'note', { readable_by: ['member:erin-example', 'member:dana-example', 'member:alice'] }],
+  ['notes/world-for-bob', 'note', { visibility: 'world', readable_by: ['member:bob', 'member:alice'] }],
+  ['notes/secret-for-bob', 'note', { visibility: 'private', readable_by: ['member:bob', 'member:alice'] }],
   ['notes/secret', 'note', { visibility: 'private' }],
   ['board/minutes', 'note', {}],
-  ['board/for-dana', 'note', { readable_by: ['member:dana-example'] }],
+  ['board/for-dana', 'note', { readable_by: ['member:dana-example', 'member:alice'] }],
   ['board/inner/plan', 'note', {}],
-  ['board/unchanged', 'note', { readable_by: ['member:bob'] }],
+  ['board/unchanged', 'note', { readable_by: ['member:bob', 'member:alice'] }],
   ['partners/deal', 'note', {}],
   ['page/ruled', 'note', {}],
   ['atoms/from-board', 'atom', { source_slug: 'board/minutes' }],
   ['notes/retold', 'note', { derived_from: ['notes/for-bob'] }],
-  ['notes/goes', 'note', { readable_by: ['member:bob'] }],
+  ['notes/goes', 'note', { readable_by: ['member:bob', 'member:alice'] }],
   ['notes/from-goes', 'note', { derived_from: ['notes/goes'] }],
   ['board/idea', 'concept', {}],
 ];
@@ -98,7 +102,7 @@ const FENCED = `
 <!--- gbrain:facts:end -->
 `;
 const WITH_FACTS = ['notes/for-nobody', 'notes/for-dana', 'board/minutes', 'notes/open'];
-const RULES: Array<[id: string, prefix: string, readers: string[]]> = [['board', 'board/', ['member:bob', 'member:dana-example']], ['inner', 'board/inner/', ['member:dana-example']], ['partners', 'partners/', ['group:team']], ['one', 'page/ruled', ['member:bob', 'member:erin-example']]];
+const RULES: Array<[id: string, prefix: string, readers: string[]]> = [['board', 'board/', ['member:bob', 'member:dana-example', 'member:alice']], ['inner', 'board/inner/', ['member:dana-example', 'member:alice']], ['partners', 'partners/', ['group:team']], ['one', 'page/ruled', ['member:bob', 'member:erin-example', 'member:alice']]];
 const wordOf = (slug: string) => `zz${slug.replace(/[^a-z]/g, '')}`;
 const textOf = (slug: string) => `# About ${slug}\n\nIt says ${wordOf(slug)}. See [[notes/open]].\n${WITH_FACTS.includes(slug) ? FENCED : ''}`;
 
@@ -108,7 +112,7 @@ async function fill(e: BrainEngine): Promise<void> {
   await run("INSERT INTO access_members (id, display_name) VALUES ('alice', 'Alice'), ('bob', 'Bob'), ('dana-example', NULL), ('erin-example', NULL), ('frank-example', NULL), ('gina-example', NULL)");
   await run("UPDATE access_members SET labelled_only = true WHERE id = 'erin-example'");
   await run("INSERT INTO access_groups (id) VALUES ('team')");
-  await run("INSERT INTO access_group_members (group_id, member_id) VALUES ('team', 'bob'), ('team', 'frank-example'), ('team', 'gina-example')");
+  await run("INSERT INTO access_group_members (group_id, member_id) VALUES ('team', 'alice'), ('team', 'bob'), ('team', 'frank-example'), ('team', 'gina-example')");
   await run("INSERT INTO sources (id, name, config) VALUES ('desk', 'desk', '{\"federated\": true}'), ('shelf', 'shelf', '{\"federated\": true}')");
   await run("INSERT INTO access_member_sources (member_id, source_id) SELECT m, s FROM unnest(ARRAY['bob', 'dana-example', 'erin-example', 'frank-example']) m, unnest(ARRAY['desk', 'shelf']) s UNION ALL SELECT 'gina-example', 'shelf'");
   await run("INSERT INTO access_policy_state (source_id) VALUES ('desk')");
@@ -248,6 +252,91 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
     expect(await readsInOld(home)).toEqual(reads);
   }, 600_000);
 
+  test('doesn\'t go over while its owner isn\'t among the readers of a page, whatever the flag says', async () => {
+    const home = await brain(async e => {
+      await e.executeRaw("UPDATE pages SET frontmatter = '{\"readable_by\": [\"member:bob\"]}' WHERE slug = 'notes/for-bob'");
+      await e.executeRaw("UPDATE access_rules SET readable_by = ARRAY['member:dana-example'] WHERE rule_id = 'inner'");
+      await e.executeRaw(RESTAMP_ALL_SQL, ['desk']);
+    });
+    const closed = ['desk/board/inner/plan', 'desk/notes/for-bob', 'desk/notes/retold'], before = await everything(home);
+    for (const flag of [[], ['--limited-as-private']]) {
+      // As one that an earlier move closed for saves before it was stopped. What is refused now takes saves again.
+      await inOld(home, e => closeForMove(e, folder(home), configOf(home) as never));
+      const { code, err } = await move(home, ...flag);
+      expect([code, err]).toEqual([1, expect.stringContaining('3 pages: ')]);
+      expect(await inOld(home, readClosed)).toBeNull();
+      for (const part of [...closed, 'gbrain access owner reads-restricted on']) expect(err).toContain(part);
+      expect((JSON.parse((await move(home, ...flag, '--json')).out).closed_to_owner as string[]).sort()).toEqual(closed);
+    }
+    expect([existsSync(folder(home)), configOf(home).moved_from, await everything(home)]).toEqual([false, undefined, before]);
+    // The way that the message names first.
+    const repair = ['repair', 'visibility', '--source', 'desk', '--slug', 'notes/for-bob', '--readers', 'bob,alice'];
+    const preview_hash = /--expect (\S+)/.exec((await gbrain(home, repair)).out)?.[1];
+    expect(await gbrain(home, [...repair, '--apply', '--expect', String(preview_hash)])).toMatchObject({ code: 0 });
+    expect(JSON.parse((await move(home, '--limited-as-private', '--json')).out).closed_to_owner).toEqual(['desk/board/inner/plan']);
+    expect((await gbrain(home, ['access', 'owner', 'reads-restricted', 'on'])).code).toBe(0);
+    await over(home);
+  }, 600_000);
+
+  /** A move as a process of its own, held once every table is closed and none is in use. Until then it goes on in steps so short that such a moment is found. */
+  async function heldMove(home: string) {
+    const it = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'engine', 'move', '--to', folder(home), '--limited-as-private'], { env: envOf(home), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    const said = Promise.all([new Response(it.stdout).text(), new Response(it.stderr).text()]);
+    await inOld(home, async e => {
+      const until = Date.now() + 120_000, is = async () => (await readClosed(e))?.state;
+      const goesOn = () => expect([it.exitCode, Date.now() < until]).toEqual([null, true]);
+      while (!await is()) { goesOn(); await Bun.sleep(5); }
+      for (;; await Bun.sleep(1)) {
+        goesOn();
+        it.kill('SIGSTOP');
+        const [{ ready }] = await e.executeRaw<Row>(`SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'pages'::regclass AND tgname = 'gbrain_closed')
+          AND NOT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'pages'::regclass AND pid <> pg_backend_pid()) AS ready`) as [Row];
+        if (ready && await is() === 'closing') return;
+        it.kill('SIGCONT');
+      }
+    });
+    return async () => { it.kill('SIGCONT'); const [out, err] = await said; return { code: await it.exited, out, err }; };
+  }
+
+  // A PGLite brain is open in one process at a time.
+  test.skipIf(!url)('a second start that is refused while the first one has the brain closed leaves no brain that takes saves and is given up', async () => {
+    const home = await brain();
+    const goOn = await heldMove(home);
+    for (const args of [['move', '--to', folder(home)], ['back'], ['back', '--discard']]) expect(await gbrain(home, ['engine', ...args])).toMatchObject({ code: 1, err: expect.stringContaining('is running here') });
+    // One with a config.json of its own takes the first one for a move that was stopped.
+    const other = join(root, `h${++homes}`);
+    cpSync(join(home, '.gbrain', 'config.json'), join(other, '.gbrain', 'config.json'));
+    const second = await gbrain(other, ['engine', 'move', '--to', folder(home)]), { code, out, err } = await goOn();
+    expect([second.code, second.err]).toEqual([1, expect.stringContaining('--limited-as-private')]);
+    expect([code, err], out).toEqual([1, expect.stringContaining('Another gbrain engine move')]);
+    expect([await inOld(home, readClosed), configOf(home).moved_from]).toEqual([null, undefined]);
+    expect((await gbrain(home, ['put', 'notes/late', '--source', 'desk'], '# Late\n\nSaved afterwards.\n')).code).toBe(0);
+    await over(home);
+    await returns(home);
+    expect(await sql(home, "SELECT compiled_truth AS text FROM pages WHERE slug = 'notes/late'")).toEqual([{ text: expect.stringContaining('Saved afterwards.') }]);
+  }, 600_000);
+
+  test.skipIf(!url)('whoever waited for another command sees what it did, also where a database keeps each transaction at one moment', async () => {
+    const home = await brain(), name = new URL(url!).pathname.slice(1);
+    await sql(home, `ALTER DATABASE "${name}" SET default_transaction_isolation = 'repeatable read'`);
+    try {
+      await inOld(home, e => inOld(home, async other => {
+        expect(await e.executeRaw("SELECT current_setting('default_transaction_isolation') AS is")).toEqual([{ is: 'repeatable read' }]);
+        const was = await closeForMove(e, folder(home), configOf(home) as never);
+        let marks: Promise<unknown>;
+        await other.transaction(async tx => {
+          await tx.executeRaw("SELECT pg_advisory_xact_lock(hashtext('gbrain:closed'))");
+          marks = markClosed(e, { ...was, state: 'moved', of: {} }, was).then(() => 'moved', error => String(error.message));
+          for (let waiting = 0; !waiting; await Bun.sleep(20)) waiting = (await tx.executeRaw("SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")).length;
+          await tx.executeRaw('DROP FUNCTION gbrain_closed() CASCADE');
+        });
+        expect([await marks!, await readClosed(e)]).toEqual([expect.stringContaining('Another gbrain engine move'), null]);
+      }));
+    } finally {
+      await sql(home, `ALTER DATABASE "${name}" RESET default_transaction_isolation`);
+    }
+  }, 300_000);
+
   test('what is saved there comes back with its readers, and nobody reads more than before', async () => {
     const home = await brain(), reads = await readsInOld(home), was = await limits(home), facts = await factsOf(home);
     await over(home);
@@ -289,7 +378,7 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
     const change = async (slug: string, fields: string) => edit(slug, () => plain(slug, fields));
     await change('notes/for-bob', 'visibility: world\n');
     await change('notes/for-team', 'visibility: private\nreadable_by: ["member:dana-example"]\n');
-    await change('notes/for-erin', 'visibility: private\nreadable_by: ["member:erin-example"]\n');
+    await change('notes/for-erin', 'visibility: private\nreadable_by: ["member:erin-example", "member:alice"]\n');
     await change('notes/world-for-bob', '');
     await change('board/idea', 'readable_by: []\n');
     await change('board/for-dana', 'visibility: private\n');
@@ -315,12 +404,12 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
     expect(said).toContain('shelf/notes/goes-to-shelf: only certain readers read it before. It has another place');
     expect(said).toContain('desk/page/ruled: this page is new in a folder with a rule, and is private too');
     const now = new Map((await sql(home, "SELECT source_id || '/' || slug AS name, frontmatter->'readable_by' AS list, frontmatter->>'visibility' AS visibility, deleted_at IS NOT NULL AS deleted FROM pages")).map(p => [p.name as string, [p.list, p.visibility, p.deleted]]));
-    const [bobs, danas, teams] = [['member:bob'], ['member:dana-example'], ['group:team']];
+    const [bobs, danas, teams] = [['member:bob', 'member:alice'], ['member:dana-example', 'member:alice'], ['group:team']];
     expect(Object.fromEntries(['desk/notes/for-bob', 'desk/notes/for-team', 'desk/notes/for-erin', 'desk/notes/world-for-bob', 'desk/board/for-dana', 'desk/board/minutes', 'desk/board/idea', 'desk/notes/for-dana', 'desk/page/ruled', 'desk/board/inner/plan', 'desk/board/unchanged', 'desk/notes/named-there', 'shelf/partners/deal', 'shelf/notes/secret-for-bob', 'shelf/notes/goes-to-shelf'].map(n => [n, now.get(n)]))).toEqual({
       'desk/notes/for-bob': [bobs, null, false],
       // Somebody else was let in there. This brain doesn't take that from a save, and the readers from before were taken off.
       'desk/notes/for-team': [teams, 'private', false],
-      'desk/notes/for-erin': [['member:erin-example'], null, false],
+      'desk/notes/for-erin': [['member:erin-example', 'member:alice'], null, false],
       'desk/notes/world-for-bob': [bobs, 'world', false],
       'desk/board/for-dana': [danas, null, false],
       'desk/board/minutes': [null, null, false],
@@ -330,7 +419,7 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
       'desk/page/ruled': [null, 'private', false],
       'desk/board/inner/plan': [null, null, true],
       'desk/board/unchanged': [bobs, null, false],
-      'desk/notes/named-there': [bobs, 'private', false],
+      'desk/notes/named-there': [['member:bob'], 'private', false],
       'shelf/partners/deal': [null, 'private', false],
       'shelf/notes/secret-for-bob': [bobs, 'private', false],
       // Gina is on the team and reads the shelf, but could never read the desk.
@@ -387,9 +476,9 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
       await expect(round(false)).rejects.toMatchObject({ suggestion: expect.stringContaining('--limited-as-private') });
       for (const [change, open] of [
         [null, ['board/idea', 'board/inner/plan', 'board/minutes', 'notes/open', 'page/ruled']],
-        ["UPDATE access_rules SET readable_by = ARRAY['member:bob'], revision = 2", ['board/idea', 'board/inner/plan', 'board/minutes', 'notes/open', 'page/ruled']],
-        ["UPDATE pages SET frontmatter = '{\"readable_by\": [\"member:bob\"]}' WHERE slug = 'page/ruled'", ['board/idea', 'board/inner/plan', 'board/minutes', 'notes/open']],
-        ["INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ('desk', 'board', 'board/', ARRAY['member:bob'], 1)", ['notes/open']],
+        ["UPDATE access_rules SET readable_by = ARRAY['member:bob', 'member:alice'], revision = 2", ['board/idea', 'board/inner/plan', 'board/minutes', 'notes/open', 'page/ruled']],
+        ["UPDATE pages SET frontmatter = '{\"readable_by\": [\"member:bob\", \"member:alice\"]}' WHERE slug = 'page/ruled'", ['board/idea', 'board/inner/plan', 'board/minutes', 'notes/open']],
+        ["INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ('desk', 'board', 'board/', ARRAY['member:bob', 'member:alice'], 1)", ['notes/open']],
         ["UPDATE access_members SET labelled_only = true WHERE id = 'erin-example'", ['notes/open']],
         ["DELETE FROM access_rules WHERE rule_id = 'partners'", ['notes/open', 'partners/deal']],
         ["UPDATE pages SET frontmatter = '{}' WHERE slug = 'page/ruled'", ['notes/open', 'page/ruled', 'partners/deal']],
@@ -401,6 +490,9 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
         expect([change, await compared()]).toEqual([change, { ok: true, private_marks: 0, differences: 0, error: undefined }]);
         expect([change, openThere()]).toEqual([change, open.map(s => `${s}.md`)]);
       }
+      await run("UPDATE pages SET frontmatter = '{\"readable_by\": [\"member:bob\"]}' WHERE slug = 'page/ruled'");
+      await run(RESTAMP_ALL_SQL, ['desk']);
+      await expect(round(true)).rejects.toMatchObject({ closed_to_owner: ['desk/page/ruled'] });
     });
   }, 600_000);
 });
