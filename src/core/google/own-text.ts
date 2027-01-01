@@ -133,8 +133,10 @@ async function ownTextOf(engine: BrainEngine, page: Page, render: Rendered, conn
 export async function hasOwnText(engine: BrainEngine, from: Page, to: Page): Promise<boolean> {
   const kind = CONNECTOR_SOURCE_KINDS.find(kind => connectorItemKeys(kind).some(keys => keys.every(key => from.frontmatter?.[key] != null))) ?? 'google';
   const own = split(withOwnTextSection('', await ownTextOf(engine, from, to as Rendered, kind))).section;
-  const there = new Set(to.compiled_truth.split('\n').map(line => line.trim()));
-  return own.split('\n').every(line => !line.trim() || there.has(line.trim()));
+  // No connector writes a timeline, so all of it is somebody's. What its tables hold is compared as rows.
+  const dated = split(from.timeline ?? '').provider;
+  const there = new Set(`${to.compiled_truth}\n${to.timeline ?? ''}`.split('\n').map(line => line.trim()));
+  return `${own}\n${dated}`.split('\n').every(line => !line.trim() || there.has(line.trim()));
 }
 
 /** `body` with `own` in one section at its end. */

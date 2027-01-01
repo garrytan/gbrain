@@ -106,7 +106,7 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       try { return await withEnv({ GBRAIN_HOME: home, CONNECTOR_TEST_TOKEN: 'synthetic' }, work); } finally { console.error = error; process.stderr.write = write; }
     };
     const ctx = { engine, sourceId: id, config: { engine: engine.kind }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never;
-    const live = async () => (await engine.executeRaw<{ slug: string; text: string }>("SELECT slug, title || ' ' || compiled_truth || ' ' || frontmatter::text AS text FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug", [id]));
+    const live = async () => (await engine.executeRaw<{ slug: string; text: string }>("SELECT slug, title || ' ' || compiled_truth || ' ' || COALESCE(timeline, '') || ' ' || frontmatter::text AS text FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug", [id]));
     /** Changes the item, syncs and answers the live pages. The run itself is clean either way. */
     const sync = (change: () => void, settled = () => settleConnectorWrites(engine, id), flags: { full?: boolean; resetCheckpoint?: boolean } = {}) => quietly(async () => {
       change();
@@ -403,7 +403,7 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       expect(await s.live()).toEqual(between);
     }, 240_000);
 
-    test('its page that its owner deletes and restores while it gets another name keeps what was written on it', async () => {
+    for (const [where, mark] of [['in its text', ''], ['below its dated entries', '<!-- timeline -->\n\n']]) test(`its page that its owner deletes and restores while it gets another name keeps what was written on it, also ${where} since then`, async () => {
       const item = make();
       const s = await start(item, managed);
       const [first] = await s.sync(() => item.say('zebracorn one'));
@@ -412,7 +412,7 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       await s.mutate('delete_page', { slug: first!.slug, expected_revision: await revision() });
       await s.sync(() => { item.move(); item.say('zebracorn two'); });
       await s.mutate('restore_page', { slug: first!.slug, expected_revision: await revision() });
-      await s.edit(first!.slug, text => `${text.trim()}\n\nAnd since it is back.\n`);
+      await s.edit(first!.slug, text => `${text.trim()}\n\n${mark}And since it is back.\n`);
       for (const flags of [{}, { full: true }]) {
         const after = await s.sync(() => item.say('zebracorn three'), undefined, flags);
         expect(['zebracorn three', 'Added later.', 'And since it is back.'].filter(text => !after.some(page => page.text.includes(text)))).toEqual([]);
