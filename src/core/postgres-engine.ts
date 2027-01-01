@@ -177,7 +177,7 @@ import { applyChunkEmbeddingIndexPolicy, dropZombieIndexes, supportsHnswIterativ
 import { invalidateBitsPlan, resolveBitsDims } from './search/vector-bits-index.ts';
 import { invalidateVectorBoundedFallback, resolveVectorCascadeState, searchIndexWalk, searchVectorPool, readVectorPool, remainingVectorBudget, indexWalkMaxScanTuples, type VectorPoolAttempt, POOL_MAX_SCAN_TUPLES } from './search/vector-pool.ts';
 import { FILTER_SAMPLE_SQL, FILTER_SAMPLE_TIMEOUT_MS, filteredWalkRunsFirst, filterSampleLoader, searchFilteredWalk, type FilterSampleRow } from './search/filtered-walk.ts';
-import { BITS_WALK_OVERFETCH, BRAIN_CHUNK_ESTIMATE_SQL, BRAIN_CHUNK_ESTIMATE_TIMEOUT_MS, brainChunkEstimateLoader, buildVectorSearchStatement, PAGE_SOURCE_STATS_SQL, SCOPE_CHUNKS_SQL, SCOPE_CHUNKS_TOTAL_SQL, VECTOR_EXTENSION_VERSION_SQL, vectorScopeLoader, type PageSourceStats, type ScopeChunkCount, type VectorSearchStatement } from './search/vector-statement.ts';
+import { BRAIN_CHUNK_ESTIMATE_SQL, BRAIN_CHUNK_ESTIMATE_TIMEOUT_MS, brainChunkEstimateLoader, buildVectorSearchStatement, PAGE_SOURCE_STATS_SQL, SCOPE_CHUNKS_SQL, SCOPE_CHUNKS_TOTAL_SQL, VECTOR_EXTENSION_VERSION_SQL, vectorScopeLoader, type PageSourceStats, type ScopeChunkCount, type VectorSearchStatement } from './search/vector-statement.ts';
 import { VECTOR_SETTING_DEFAULTS, vectorAttemptFlags, vectorScanSettings } from './search/vector-settings.ts';
 import { halfvecStatementForms, invalidateHalfvecCatalogCache, resolveInitialHalfvecStage1, resolvePostgresHalfvecStage1, type HalfvecStage1Plan } from './search/vector-halfvec-index.ts';
 import { stripCanonicalChunkEmbeddingIndexIfHalfvecOnly } from './vector-halfvec-lifecycle.ts';
@@ -224,11 +224,11 @@ import { refuseAborted, refuseRawWrites, refuseWrites } from './engine-sql/abort
 import { validateSlug, contentHash, isBlankBody, rowToPage, rowToStalePage, rowToChunk, rowToSearchResult, parseEmbedding, tryParseEmbedding, isUndefinedTableError, warnOncePerProcess } from './utils.ts';
 import { resolveBoostMap, resolveHardExcludes } from './search/source-boost.ts';
 import { buildSourceFactorCase, buildHardExcludeClause, buildVisibilityClause, buildBestPerPagePoolCte, buildOrFallbackWebsearchQuery, boundWebsearchQuery, collapseWebsearchDashRuns, sentenceWebsearchQuery, keywordPhraseFactorSql } from './search/sql-ranking.ts';
-import { commonOrTokens, narrowedOrFallbackText, readOrTokenShares } from './search/keyword-or-narrow.ts';
+import { anyWordRows, commonOrTokens, narrowedOrFallbackText, readOrTokenShares, severalWordsTexts, untrackedWordsText } from './search/keyword-or-narrow.ts';
 import { keywordArmRows } from './search/keyword-identifier-probe.ts';
 import { RARE_TERM_CHUNK_CAP, buildRareTermPagesQuery, rankOrFallbackByRarity, rareTermScopeOf, rareTermsToRead, type RareTermPages } from './search/keyword-or-rarity.ts';
 import { keywordPageJoinSql, keywordCandidatesSql, keywordChunksQuerySql, KEYWORD_RANK_CANDIDATES, KEYWORD_BACKGROUND_SETTINGS, KEYWORD_RANKED_ROWS_CTE, KEYWORD_STATEMENT_SETTINGS, wordsHeldSql } from './search/keyword-chunk-match.ts';
-import { adoptChunkFtsPoolSeed, computeChunkFtsAttemptDeadline, invalidateChunkFtsReadiness, makeBoundedChunkFtsExecutor, maybeInvalidateChunkFtsForRawSql, peekChunkFtsDialect, peekChunkFtsRouting, peekChunkFtsRoutingKey, remainingChunkFtsTimeout, resolveChunkFtsDialect, resolveChunkFtsRouting } from './postgres-engine/chunk-fts-readiness.ts';
+import { adoptChunkFtsPoolSeed, computeChunkFtsAttemptDeadline, invalidateChunkFtsReadiness, makeBoundedChunkFtsExecutor, maybeInvalidateChunkFtsForRawSql, peekChunkFtsDialect, peekChunkFtsRouting, peekChunkFtsRoutingKey, lastChunkEstimate, remainingChunkFtsTimeout, resolveChunkFtsDialect, resolveChunkFtsRouting } from './postgres-engine/chunk-fts-readiness.ts';
 import { answerWithinLimit, LEADING_MIN_CHUNKS, PARTIAL_CANDIDATES, PARTIAL_TIMEOUT_MS, partialTimeout, ranOutOfTime, warnSearchStepCutShort } from './postgres-engine/answer-within-limit.ts';
 import { buildChunkFtsKeywordChunksQuery, buildChunkFtsKeywordQuery, buildLeadingKeywordQuery, leadingMatchesReachCap } from './search/chunk-fts-statement.ts';
 import { privatePagesFilterFragment, privateSnapshotFilterFragment, privateLinkOriginFilterFragment, privateTimelineEventFilterFragment, privateFactFilterForReader, privatePagesFilterForCaller } from './search/private-visibility.ts';
@@ -1687,7 +1687,7 @@ export class PostgresEngine implements BrainEngine {
     const runScoped = <T>(cb: (tx: ReturnType<typeof postgres>) => Promise<T>, settings?: Readonly<Record<string, string>>) =>
       this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, cb, { alwaysTransaction: true, jitOff: true, settings });
     const scopeKey = this.rlsScopeBindingEnabled ? (opts?.sourceIds?.length ? opts.sourceIds.join(',') : (opts?.sourceId || '*')) : '';
-    const runKeyword = (queryText: string, relaxed = false, rankText = queryText, after?: (tx: ReturnType<typeof postgres>, useCf: boolean) => Promise<void>, fewMatches = false) => {
+    const runKeyword = (queryText: string, relaxed = false, rankText = queryText, after?: (tx: ReturnType<typeof postgres>, useCf: boolean) => Promise<void>, fewMatches = false, severalWords = false) => {
       let routingKey = peekChunkFtsRoutingKey(this, undefined, scopeKey);
       const startedAt = Date.now();
       const bound = params.map((v, i) => i === 0 ? collapseWebsearchDashRuns(queryText) : i === rankIdx && !opts?.rankQuery ? collapseWebsearchDashRuns(rankText) : v) as Parameters<ReturnType<typeof postgres>['unsafe']>[1];
@@ -1717,7 +1717,8 @@ export class PostgresEngine implements BrainEngine {
         const sql = routing.active && routing.indexMode ? buildLeadingKeywordQuery({ ...cfBase, indexMode: routing.indexMode, candidateCap: routing.candidateCap, maxSourceFactor }) : null;
         if (!sql) return null;
         return runScoped(async tx => {
-          if (!retry && leadingMatchesReachCap((await tx.unsafe<Record<string, unknown>[]>(`EXPLAIN (FORMAT JSON) ${sql}`, bound))[0]?.['QUERY PLAN'], routing.candidateCap)) return null;
+          // The planner adds up every group of a several-words text, far above what it matches.
+          if (!retry && !severalWords && leadingMatchesReachCap((await tx.unsafe<Record<string, unknown>[]>(`EXPLAIN (FORMAT JSON) ${sql}`, bound))[0]?.['QUERY PLAN'], routing.candidateCap)) return null;
           const answer = await tx.unsafe<Record<string, unknown>[]>(sql, bound), settled = answer[0]?.settled === true;
           lastCap = routing.candidateCap; lastUseCf = true;
           if (settled && after) await after(tx, true);
@@ -1747,13 +1748,24 @@ export class PostgresEngine implements BrainEngine {
         const narrowed = dated ? null : narrowedOrFallbackText(shares), common = commonOrTokens(dated ? [] : shares, RARE_TERM_CHUNK_CAP);
         const rareTerms = this._pageTransaction ? null : rareTermsToRead(query, offset, common, dated);
         let rarityRows: RareTermPages[] | undefined = outOfTime ? [] : undefined; const runRareProbe = (tx: ReturnType<typeof postgres>, terms: string[], useCf: boolean) => { const q = buildRareTermPagesQuery(ftsLang, terms, RARE_TERM_CHUNK_CAP, rareScope, useCf, shares.length === 0); return tx.unsafe<RareTermPages[]>(q.sql, q.params as Parameters<typeof tx.unsafe>[1]); };
-        const rows = await runKeyword(narrowed ?? orQuery, true, orQuery, rareTerms ? async (tx, useCf) => {
+        const large = offset === 0 && Number(shares[0]?.rows) >= this.leadingMinChunks, several = large ? severalWordsTexts(shares) : [];
+        const rareSettings = { statement_timeout: baseTimeout, enable_seqscan: 'off', ...KEYWORD_STATEMENT_SETTINGS };
+        // Both reads can come from disk on a large brain, so there the rare words are read beside the text, not after it.
+        // silent-read-ok: best-effort rarity ordering, as readRare below
+        const beside = large && rareTerms?.length && !outOfTime ? runScoped(tx => runRareProbe(tx, rareTerms, lastUseCf), rareSettings).catch(() => []) : null;
+        const readRare = rareTerms && !beside ? async (tx: ReturnType<typeof postgres>, useCf: boolean) => {
           // silent-read-ok: best-effort rarity ordering; rankOrFallbackByRarity falls back to relaxed rows on failure
-          rarityRows = rareTerms.length ? await runRareProbe(tx, rareTerms, useCf).catch(() => []) : [];
-        } : undefined);
-        if (narrowed || Number(rows[0]?.bounded_rows) >= lastCap) opts?.onKeywordIncomplete?.('candidate_budget');
+          rarityRows ??= rareTerms.length ? await runRareProbe(tx, rareTerms, useCf).catch(() => []) : [];
+        } : undefined;
+        let lastText = '';
+        const { rows, narrowed: rareOnly, matched } = await anyWordRows<Record<string, unknown>>({
+          several, untracked: large && !dated ? untrackedWordsText(shares) : null, any: narrowed ?? orQuery, limit,
+          run: text => { lastText = text; return runKeyword(text, true, orQuery, readRare, false, several.includes(text)); }, stopped: () => outOfTime,
+        });
+        if (beside && !outOfTime) rarityRows = await beside;
+        if (rareOnly || narrowed && lastText === narrowed || matched >= lastCap) opts?.onKeywordIncomplete?.('candidate_budget');
         return rankOrFallbackByRarity<Record<string, unknown>>({ query, rows, limit, offset, shares, runRare: q => runKeyword(q, true, orQuery, undefined, true),
-          readTermPages: terms => rarityRows !== undefined || outOfTime ? Promise.resolve(rarityRows ?? []) : runScoped(tx => runRareProbe(tx, terms.filter(t => !common.has(t)), lastUseCf), { statement_timeout: baseTimeout, enable_seqscan: 'off', ...KEYWORD_STATEMENT_SETTINGS }) });
+          readTermPages: terms => rarityRows !== undefined || outOfTime ? Promise.resolve(rarityRows ?? []) : runScoped(tx => runRareProbe(tx, terms.filter(t => !common.has(t)), lastUseCf), rareSettings) });
       } });
   }
 
@@ -1775,7 +1787,14 @@ export class PostgresEngine implements BrainEngine {
       (read, settings) => this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => read(scopedRead(this.engineSqlOn(tx))), { alwaysTransaction: true, jitOff: true, settings }),
       query,
       opts,
-      { statementTimeout, statementSettings: KEYWORD_STATEMENT_SETTINGS, relaxedPrefersIndex: true, staleProbe: false, partialTimeout: partialTimeout(statementTimeout), chunkManifest: exec => chunkManifestReads(this, exec) },
+      { statementTimeout, statementSettings: KEYWORD_STATEMENT_SETTINGS, relaxedPrefersIndex: true, staleProbe: false, partialTimeout: partialTimeout(statementTimeout), chunkManifest: exec => chunkManifestReads(this, exec),
+        wordShares: async text => {
+          // A brain the keyword arm has already found small is spared the read.
+          const known = lastChunkEstimate(this, this.rlsScopeBindingEnabled ? (opts?.sourceIds?.length ? opts.sourceIds.join(',') : (opts?.sourceId || '*')) : '');
+          if (known !== undefined && known < this.leadingMinChunks) return [];
+          const shares = await readOrTokenShares((sql, p) => this.executeRaw(sql, p, { jitOff: true }), text, getFtsLanguage());
+          return Number(shares[0]?.rows) >= this.leadingMinChunks ? shares : [];
+        } },
     );
   }
 
@@ -2049,7 +2068,7 @@ export class PostgresEngine implements BrainEngine {
       const bound = [...stmt.params];
       bound[stmt.innerLimitIdx] = exact ? null : innerLimit;
       return run(tx, (scopeScan && stmt.scopeScanSql) || (walk && (stmt.indexWalkSql ?? stmt.filteredWalkSql)) || (exact ? stmt.exactSql : stmt.sql), bound as Parameters<typeof tx.unsafe>[1]);
-    }, { alwaysTransaction: true, jitOff: true, settings: () => vectorScanSettings(iterative, innerLimit, maxScanTuples, deadline, opts?.hnswIterativeScan, bitsWalk ? BITS_WALK_OVERFETCH : walk ? (filteredWalk ? 1 : shape.indexWalkOverfetch) : undefined, materialOff, joined, shape.datedScan && !walk && !exact, bitsWalk) });
+    }, { alwaysTransaction: true, jitOff: true, settings: () => vectorScanSettings(iterative, innerLimit, maxScanTuples, deadline, opts?.hnswIterativeScan, walk ? (filteredWalk && !bitsWalk ? 1 : shape.indexWalkOverfetch) : undefined, materialOff, joined, shape.datedScan && !walk && !exact, bitsWalk) });
   }
 
   async getEmbeddingsByChunkIds(ids: number[], column: string = 'embedding'): Promise<Map<number, Float32Array>> {

@@ -291,6 +291,12 @@ export function hasFilteredWalkShape(opts?: SearchOpts): opts is SearchOpts {
  * the true nearest chunks as after a walk of the full index, and its nearer half more.
  */
 export const BITS_WALK_OVERFETCH = 6;
+/**
+ * The same for a search over most of the brain, whose own walk of the full index orders INDEX_WALK_OVERFETCH rows per
+ * slot. Over about two million public web passages both find 94 % to 95 % of the true nearest 10, 20 and 50; with nothing in memory
+ * the full index takes 2.1 s and the bits, with their whole vectors scored, 0.6 s.
+ */
+export const BITS_OPEN_WALK_OVERFETCH = 4;
 
 /**
  * How far that walk may read past its window for a filter that drops most rows. pgvector stops at either number, and
@@ -585,10 +591,11 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
   // Joined, every chunk inside the dates carried its text and page through the sort, in one process.
   const datedScan = filteredWalk && !!(opts?.afterDate || opts?.beforeDate) && input.filterShare! < FILTERED_WALK_MIN_SHARE
     && input.filterShare! * (input.brainChunks ?? 0) <= SCOPE_SCAN_MAX_CHUNKS;
-  // An unfiltered walk reads few enough blocks of the full index that scoring the bits' candidates one by one costs as much.
-  const bitsDims = relaxed && dialect === 'postgres' && (filteredWalk || indexWalkOverfetch(share) >= 2 * INDEX_WALK_OVERFETCH) && resolvedCol.name === 'embedding' && resolvedCol.type === 'vector'
+  const bitsDims = relaxed && dialect === 'postgres' && (filteredWalk || walk) && resolvedCol.name === 'embedding' && resolvedCol.type === 'vector'
     && opts?.hnswIterativeScan !== 'off' && input.bitsDims === input.embedding.length ? input.bitsDims : undefined;
-  const overfetch = bitsDims ? BITS_WALK_OVERFETCH : filteredWalk ? Math.ceil(FILTERED_WALK_MAX_ROWS / innerLimit) : indexWalkOverfetch(share);
+  // Few rows fall outside a search over most of the brain, so fewer are ordered and only the nearest are looked up.
+  const openBitsWalk = !!bitsDims && !filteredWalk && indexWalkOverfetch(share) < 2 * INDEX_WALK_OVERFETCH;
+  const overfetch = openBitsWalk ? BITS_OPEN_WALK_OVERFETCH : bitsDims ? BITS_WALK_OVERFETCH : filteredWalk ? Math.ceil(FILTERED_WALK_MAX_ROWS / innerLimit) : indexWalkOverfetch(share);
   const preMigration = modelParam ? `(${modelParam}::text IS NULL AND NOT EXISTS(SELECT 1 FROM config WHERE key='embedding_migration.state'))` : '';
   const hashCurrent = `(cc.embedded_text_hash=md5(cc.chunk_text) OR cc.embedded_text_hash IS NULL)`;
   const guardedGeneration = modelParam ? `AND ((cc.model=${modelParam} AND ${hashCurrent})
@@ -650,7 +657,7 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
   // Postgres computes the distance of every row the scan returns, to a vector stored outside the row. Tested inside the
   // scan, the pages the filter drops never get that far; `walk_hits` applies every filter again, with the visibility rules.
   // The sign-bit walk tests the visibility rules there too, so each row it scores is one the caller may see.
-  const annFilters = bitsDims ? [...chunkFilters, `AND (SELECT true FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.id = cc.page_id
+  const annFilters = openBitsWalk ? chunkFilters : bitsDims ? [...chunkFilters, `AND (SELECT true FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.id = cc.page_id
             ${pageFilters.join('\n            ')}
             ${hardExcludeClause}
             ${visibilityClause})`] : filteredWalk ? [...chunkFilters, `AND (SELECT true FROM pages p WHERE p.id = cc.page_id
@@ -674,7 +681,7 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
           ann.id AS walk_chunk_id,
           ann.distance AS walk_distance,
           p.*
-        FROM ann
+        FROM ${openBitsWalk ? '(SELECT * FROM ann ORDER BY distance, id) ann' : 'ann'}
         -- Key probes behind OFFSET 0 fences: one page and source lookup per
         -- streamed ANN row, then sort surviving (distance, id) hits to
         -- innerLimit so relaxed_order and equal-distance ties keep exact

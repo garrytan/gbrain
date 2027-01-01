@@ -65,13 +65,15 @@ export function makeExtractConversationFactsHandler(engine: BrainEngine): Minion
     cap ??= await conversationFactsCostCap(engine, DEFAULT_MAX_COST_USD, false, await loadPricingOverrides(engine));
     const sources: Array<{ source_id: string } & Awaited<ReturnType<typeof run>>> = [];
     const { conversationFactsSources } = await import('../../cycle/conversation-facts-backfill.ts');
-    const { sources: readable, excluded } = await conversationFactsSources(engine);
+    // Pages the job names are read wherever they are, as the same command does in the foreground.
+    const named = job.data.slug != null || job.data.slugs != null;
+    const { sources: readable, excluded } = await conversationFactsSources(engine, named ? [] : undefined);
     const notOwned: string[] = [];
     let spent = 0;
     for (const { id } of readable) {
       if (cap !== undefined && spent >= cap) break;
       const result = await run(id, cap === undefined ? undefined : cap - spent).catch((error: unknown) => {
-        if (error instanceof OperationError && error.code === 'owner_unavailable') return null;
+        if (!named && error instanceof OperationError && error.code === 'owner_unavailable') return null;
         throw error;
       });
       if (!result) { notOwned.push(id); continue; }

@@ -662,6 +662,9 @@ export async function computeConversationFactsBacklogCheck(
     const excludeCron = noiseCfg.mode === 'on' && noiseCfg.extractCronJobs.kind !== 'all';
     const allowCronJobs = noiseCfg.extractCronJobs.kind === 'allowlist' ? [...noiseCfg.extractCronJobs.jobs] : [];
     const pauses = new Set(await activeConversationPauses(engine));
+    // The sources the recommended job reads, so it can clear what is counted here.
+    const { conversationFactsSources } = await import('../../../core/cycle/conversation-facts-backfill.ts');
+    const sourceIds = (await conversationFactsSources(engine)).sources.map(source => source.id);
     const rows = await engine.executeRaw<{
       backlog: string | number;
       paused: string | number;
@@ -688,6 +691,7 @@ export async function computeConversationFactsBacklogCheck(
             p.content_hash || '-' ||
             COALESCE(TO_CHAR(p.effective_date AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'none')
          WHERE ${conversationFactsEligibleSql('p', '$1', strict)}
+           AND p.source_id = ANY($5::text[])
            AND p.deleted_at IS NULL
            AND ${cronExcludedPageSql('p', '$2', '$3')}
            AND COALESCE(BTRIM(p.frontmatter->>'raw_transcript'), '') = ''
@@ -700,7 +704,7 @@ export async function computeConversationFactsBacklogCheck(
          COALESCE(SUM(completed) FILTER (WHERE NOT paused), 0) AS completed,
          COALESCE(SUM(CASE WHEN completed = 0 AND NOT paused THEN non_extractable ELSE 0 END), 0) AS non_extractable
        FROM outcomes`,
-      [concreteTypes, excludeCron, allowCronJobs, [...pauses]],
+      [concreteTypes, excludeCron, allowCronJobs, [...pauses], sourceIds],
     );
 
     let backlog = Number(rows[0]?.backlog ?? 0);
@@ -718,13 +722,14 @@ export async function computeConversationFactsBacklogCheck(
       `SELECT DISTINCT source_id
          FROM pages
         WHERE ${conversationFactsEligibleSql('pages', '$1', strict)}
+          AND source_id = ANY($2::text[])
           AND deleted_at IS NULL
           AND (
             COALESCE(BTRIM(frontmatter->>'raw_transcript'), '') <> ''
             OR content_hash IS NULL
           )
         ORDER BY source_id`,
-      [concreteTypes],
+      [concreteTypes, sourceIds],
     );
     for (const { source_id: sourceId } of verifierSources) {
       for (const type of concreteTypes) {

@@ -547,7 +547,7 @@ for (const backend of testBackends()) {
       });
       const job = (data: Record<string, unknown>) => makeExtractConversationFactsHandler(engine)({ data: { overrideDisabled: true, workers: 1, ...data }, signal: new AbortController().signal } as unknown as MinionJobContext);
       expect(await job({})).toMatchObject({ sources: [{ source_id: 'second' }], sources_skipped_not_owner: ['default'] });
-      expect(await job({ sourceId: 'default' }).then(() => null, (e: Error & { code?: string }) => e.code)).toBe('owner_unavailable');
+      for (const named of [{ sourceId: 'default' }, { slug: other }]) expect(await job(named).then(() => null, (e: Error & { code?: string }) => e.code)).toBe('owner_unavailable');
     }, { databaseUrl });
   }, 120_000);
 

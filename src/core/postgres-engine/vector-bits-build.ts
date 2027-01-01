@@ -121,9 +121,9 @@ export async function readBitsIndexStatus(engine: BrainEngine): Promise<BitsInde
 
 export function bitsStatusLine(s: BitsIndexStatus): string {
   const off = s.enabled ? '' : ` It is off (${VECTOR_BITS_INDEX_KEY} false), so searches don't use it and nothing builds it.`;
-  if (s.index === 'ready') return `The fast search index ${BITS_CHUNK_INDEX_NAME} is ready for searches limited by ${s.serves_date_and_type ? 'date, type or source' : 'source; those limited by date or type need no index on a brain this small'}: ${Math.ceil(s.bytes / 1048576)} MB, ${s.dims} dimensions, ${s.scans} index walks so far${s.last_scan ? `, the last at ${s.last_scan}` : ''}.${off}`;
-  if (s.index === 'building') return `The fast search index is being built (${s.progress!.phase}${s.progress!.percent === null ? '' : `, ${s.progress!.percent}%`}; about ${s.estimated_minutes} min in all). Until then, searches limited by date, type or source use the old index.${off}`;
-  if (s.state === 'failed_exhausted') return `The fast search index failed to build three times and isn't tried again. Searches limited by date, type or source use the old index. Try once more: gbrain embeddings bits build.${off}`;
+  if (s.index === 'ready') return `The fast search index ${BITS_CHUNK_INDEX_NAME} is ready: ${s.serves_date_and_type ? 'every vector search uses it' : 'vector searches use it, but those limited by date or type need no index on a brain this small'}. ${Math.ceil(s.bytes / 1048576)} MB, ${s.dims} dimensions, ${s.scans} index walks so far${s.last_scan ? `, the last at ${s.last_scan}` : ''}.${off}`;
+  if (s.index === 'building') return `The fast search index is being built (${s.progress!.phase}${s.progress!.percent === null ? '' : `, ${s.progress!.percent}%`}; about ${s.estimated_minutes} min in all). Until then, searches use the old index.${off}`;
+  if (s.state === 'failed_exhausted') return `The fast search index failed to build three times and isn't tried again. Searches use the old index. Try once more: gbrain embeddings bits build.${off}`;
   return `The fast search index is ${s.index === 'invalid' ? 'broken and will be built again' : 'not there'}; it would take about ${Math.ceil(s.estimated_bytes / 1048576)} MB and ${s.estimated_minutes} min.${off}`;
 }
 
@@ -247,7 +247,7 @@ export async function startBitsIndexBuild(engine: BrainEngine, log: (line: strin
 export const BITS_QUIET_REASONS: ReadonlySet<string> = new Set(['not_postgres', 'opted_out', 'dims_unsupported', 'extension_unsupported', 'below_size_threshold', 'cache_capacity_unknown']);
 
 export function bitsBuildNotice(bytes: number, minutes: number, verb: 'is building' | 'will build'): string {
-  return `[gbrain] GBrain ${verb} a small index for this large brain; it makes searches limited by date, type or source faster: about ${Math.ceil(bytes / 1048576)} MB of disk, about ${minutes} min, in the background. `
+  return `[gbrain] GBrain ${verb} a small index for this large brain; it makes searches by meaning faster: about ${Math.ceil(bytes / 1048576)} MB of disk, about ${minutes} min, in the background. `
     + `Searches and saves go on meanwhile. Progress: gbrain embeddings bits status. Stop it: gbrain config set ${VECTOR_BITS_INDEX_KEY} false`;
 }
 

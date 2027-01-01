@@ -45,7 +45,7 @@ import { prepareSemanticCache, resolveCacheSearchMode, semanticCacheSkipped, ser
 import { buildPostFusionOpts, joinVectorSide, resolveEarlyModality, resolveModalityAndQueries, runLexicalAndRelational, startVectorSide } from './hybrid/arms.ts';
 import { searchVectorFallback, searchWithoutEmbeddings } from './hybrid/keyword-only.ts';
 import { factEmbeddingDisabled } from '../embedding-disabled.ts';
-import { capSessionPool, collapsePool, expandStructuralNeighbors, finalizeHybridResults, fuseArms, rerankAndPin, sizeReturnPool } from './hybrid/rank.ts';
+import { capSessionPool, collapsePool, expandStructuralNeighbors, finalizeHybridResults, fuseArms, rerankAndPin, sizeReturnPool, startRareLexRead } from './hybrid/rank.ts';
 import { type StageTimer, UNTIMED } from './stage-timings.ts';
 import { needsEngineScope, withEngineScope } from '../engine-scope.ts';
 
@@ -1167,6 +1167,7 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
     return timer.stage('post_fusion', () => searchWithoutEmbeddings(req, lexical, relationalList, postFusionOpts, providerProbe, temporalBase));
   }
 
+  const rareLexRead = startRareLexRead(req, lexical.keywordResults);
   const { effectiveModality, vectorArms, queryEmbedding, imageQueryEmbedding, unifiedDone } = await joinVectorSide(req, vectorSide);
   vecGuard.rethrowFatal();
   if (queryEmbedding) opts?.onQueryEmbedding?.(queryEmbedding);
@@ -1199,7 +1200,7 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
 
   const { rerankPinned, relationalRerankPin, rerankGate, identityLookups } = await timer.stage('rerank', () => rerankAndPin(req, deduped, relationalList, effectiveModality, {
     exactLookupOpts: lexical.exactLookupOpts, multimodal: effectiveModality !== 'text' || unifiedDone, subqueryCandidates,
-    strictKeywordCount, strictKeywordPageKeys, relaxedKeywordCandidates, queryEmbedding, embeddingColumn: unifiedDone ? 'embedding_multimodal' : resolvedCol.name,
+    strictKeywordCount, strictKeywordPageKeys, relaxedKeywordCandidates, rareLexRead, queryEmbedding, embeddingColumn: unifiedDone ? 'embedding_multimodal' : resolvedCol.name,
   }));
   opts?.explainTarget?.observe('reranked', rerankPinned);
   const { returnPool, adaptiveDecision, autocutDecision, relationalSlotDecision } = await timer.stage('post_fusion', () => sizeReturnPool(req, {

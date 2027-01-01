@@ -122,7 +122,14 @@ for (const backend of testBackends()) {
         const before = calls;
         expect(await facts(job({ workers: 1 }))).toMatchObject({ sources_excluded: ['second'] });
         expect(calls).toBe(before);
-        expect(await facts(job({ workers: 1, sourceId: 'second' }))).toMatchObject({ pages_processed: 1 });
+        for (let i = 0; i < 12; i++) await conversation(`talks/left-out-${i}`, 'second');
+        expect((await computeConversationFactsBacklogCheck(engine)).status).toBe('ok');
+        await engine.setConfig('cycle.conversation_facts_backfill.exclude_sources', '[]');
+        expect((await computeConversationFactsBacklogCheck(engine)).status).toBe('warn');
+        await engine.setConfig('cycle.conversation_facts_backfill.exclude_sources', '["second"]');
+        expect(await facts(job({ workers: 1, slug: 'talks/b' }))).toMatchObject({ pages_processed: 1 });
+        expect(await facts(job({ workers: 1, slugs: ['talks/left-out-0', 'talks/left-out-1'] }))).toMatchObject({ pages_processed: 2 });
+        expect(await facts(job({ workers: 1, sourceId: 'second' }))).toMatchObject({ pages_processed: 10 });
       } finally {
         await engine.unsetConfig('cycle.conversation_facts_backfill.exclude_sources');
       }
