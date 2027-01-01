@@ -448,9 +448,10 @@ export function peekChunkFtsRouting(
   return evaluateRouting(cached.catalog, cached.hasProjectionRows, fileConfig, liveUse, liveState, liveCap);
 }
 
-/** How many chunks the last readiness probe of this engine estimated, however old it is; 0 before the first one. */
-export function lastChunkEstimate(engine: object, scopeKey = ''): number {
-  return Number(getOwnReadiness(engine, scopeKey)?.catalog.chunk_estimate ?? 0);
+/** How many chunks the last readiness probe of this engine estimated, however old it is; undefined before the first one and while the table was never analyzed. */
+export function lastChunkEstimate(engine: object, scopeKey = ''): number | undefined {
+  const estimate = Number(getOwnReadiness(engine, scopeKey)?.catalog.chunk_estimate ?? 0);
+  return estimate > 0 ? estimate : undefined;
 }
 
 /**

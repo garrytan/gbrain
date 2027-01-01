@@ -1789,8 +1789,9 @@ export class PostgresEngine implements BrainEngine {
       opts,
       { statementTimeout, statementSettings: KEYWORD_STATEMENT_SETTINGS, relaxedPrefersIndex: true, staleProbe: false, partialTimeout: partialTimeout(statementTimeout), chunkManifest: exec => chunkManifestReads(this, exec),
         wordShares: async text => {
-          // The keyword arm has just asked for the size, so a small brain is spared the read.
-          if (lastChunkEstimate(this, this.rlsScopeBindingEnabled ? (opts?.sourceIds?.length ? opts.sourceIds.join(',') : (opts?.sourceId || '*')) : '') < this.leadingMinChunks) return [];
+          // A brain the keyword arm has already found small is spared the read.
+          const known = lastChunkEstimate(this, this.rlsScopeBindingEnabled ? (opts?.sourceIds?.length ? opts.sourceIds.join(',') : (opts?.sourceId || '*')) : '');
+          if (known !== undefined && known < this.leadingMinChunks) return [];
           const shares = await readOrTokenShares((sql, p) => this.executeRaw(sql, p, { jitOff: true }), text, getFtsLanguage());
           return Number(shares[0]?.rows) >= this.leadingMinChunks ? shares : [];
         } },
