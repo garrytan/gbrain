@@ -3,12 +3,12 @@
  * nobody signs in again, and `gbrain creds decrypt` gives an older gbrain its files back. Made-up keys, throwaway homes.
  */
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { maybeDispatchConnectorSyncs } from '../src/commands/autopilot-fanout.ts';
 import { runConnectorLogout } from '../src/commands/connectors/auth.ts';
 import { runConnectorSyncCmd } from '../src/commands/connectors/sync.ts';
-import { executeCreds } from '../src/commands/creds.ts';
+import { executeCreds, runCreds } from '../src/commands/creds.ts';
 import { connectorsHealthCheck } from '../src/commands/doctor/checks/connectors.ts';
 import { runImessageAttachment } from '../src/commands/imessage-attachment.ts';
 import { readAppleContactsToken } from '../src/core/apple/contacts-client.ts';
@@ -371,6 +371,37 @@ describe('what is not a sign-in or belongs to somebody else', () => {
         await expect(store.commitConnectorCredentialAsync(SLACK)).rejects.toMatchObject({ code: 'vault_key_unavailable' });
         await expect(store.deleteCredentialAsync('slack')).rejects.toMatchObject({ code: 'vault_key_unavailable' });
       });
+    }
+  });
+
+  test('a key file or custody folder that cannot be read counts as encrypted, so no readable sign-in is written', async () => {
+    const m = machine();
+    writePlain(m, SLACK);
+    const before = readFileSync(plain(m, 'slack'), 'utf8');
+    const refuses = () => inEnv(m, () => expect(store.commitConnectorCredentialAsync({ ...SLACK, accessToken: 'fake-slack-bot-777777777777' })).rejects.toMatchObject({ code: 'vault_key_unavailable' }));
+    mkdirSync(vaultFile(m));
+    await refuses();
+    rmSync(vaultFile(m), { recursive: true });
+    writeFileSync(vaultFile(m), '{"version":1,"clients":[],"cred');
+    symlinkSync(m.custody, m.custody);
+    await refuses();
+    expect(readFileSync(plain(m, 'slack'), 'utf8')).toBe(before);
+  });
+
+  test('creds remove also takes the readable copy of a key of the owner that holds the same secret, and no other file', async () => {
+    for (const same of [true, false]) {
+      const m = machine();
+      await confirmed(m);
+      await inEnv(m, () => new FileVaultBackend(vaultFile(m)).put({ id: 'slack:default', provider: 'slack', secret: { token: same ? SLACK.accessToken! : 'fake-slack-own-999999999999' }, meta: { connected_at: at, onepassword: { vault_id: 'v', item_id: 'i' } } } as never));
+      writePlain(m, SLACK);
+      await inEnv(m, async () => {
+        await store.takeOverSignIn('slack');
+        expect(store.readableSignIns().map(left => left.why)).toEqual([same ? 'waiting' : 'other_key']);
+        const said = spyOn(process.stdout, 'write').mockImplementation(() => true);
+        try { await runCreds(['remove', 'slack:default']); } finally { said.mockRestore(); }
+        expect(store.resolveApiToken('slack')?.token).toBe(same ? undefined : SLACK.accessToken);
+      });
+      expect(existsSync(plain(m, 'slack'))).toBe(!same);
     }
   });
 

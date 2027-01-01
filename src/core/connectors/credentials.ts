@@ -169,16 +169,17 @@ function find(provider: CredentialProviderName, account: string, gbrainHome?: st
 }
 interface VaultNow { credentials: Record<string, CredentialEntry>; generations: Record<string, number> }
 const NO_VAULT: VaultNow = { credentials: {}, generations: {} };
-const custodyUsed = (gbrainHome?: string): boolean => existsSync(join(dirname(connectorsDir(gbrainHome)), 'custody', 'state.json'));
-/** Whether the vault is damaged or closed to this account although encryption was never on. Signing in and out then change the readable file, and the damaged one stays as it is. */
+/** Whether encryption was ever turned on here. A folder this account can't look into counts as yes. */
+function custodyUsed(gbrainHome?: string): boolean {
+  try { return statSync(join(dirname(connectorsDir(gbrainHome)), 'custody', 'state.json')) !== undefined; } catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT'; }
+}
+/** Whether the vault was read and is damaged, although encryption was never on. Signing in and out then change the readable file, and the damaged one stays as it is. One that can't be read may be encrypted. */
 function damagedUnencrypted(gbrainHome?: string): boolean {
   if (custodyUsed(gbrainHome) || vaultNow(gbrainHome) !== null) return false;
-  try {
-    const raw = readFileSync(vaultPath(gbrainHome), 'utf8');
-    if (/"(?:key_id|locked_key|machine_key)"/.test(raw)) return false;
-    JSON.parse(raw);
-    return false;
-  } catch { return true; } // silent-read-ok: creds status and doctor name the damaged file
+  let raw: string;
+  try { raw = readFileSync(vaultPath(gbrainHome), 'utf8'); } catch { return false; } // silent-read-ok: creds status names the file and what is wrong with it
+  if (/"(?:key_id|locked_key|machine_key)"/.test(raw)) return false;
+  try { JSON.parse(raw); return false; } catch { return true; } // silent-read-ok: creds status and doctor name the damaged file
 }
 /** The vault as it can be read at once. Null: it is encrypted or damaged and doesn't open here. The sign-in to a remote brain under that name holds no vault. */
 function vaultNow(gbrainHome?: string): VaultNow | null {
@@ -191,7 +192,7 @@ function vaultNow(gbrainHome?: string): VaultNow | null {
   } catch { return null; } // silent-read-ok: null makes whoever needs the sign-in refuse by name
 }
 function requireOpen(found: Found): void {
-  if (found.locked) throw new CredentialError('vault_key_unavailable', ' (a saved sign-in can be in credentials.json, and gbrain creds status says whether that file is damaged)');
+  if (found.locked) throw new CredentialError('vault_key_unavailable', ' (a saved sign-in can be in credentials.json, and gbrain creds status says whether that file is damaged or unreadable)');
 }
 
 /** The digest of each sign-in this process last read from the vault, so only one that was really used from there proves it. */

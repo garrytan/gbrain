@@ -46,7 +46,7 @@ import {
   splitCredentialId,
   validateSecretValue,
 } from '../core/creds/redact.ts';
-import { deleteCredentialAsync } from '../core/connectors/credentials.ts';
+import { deleteCredentialAsync, readableSignIns } from '../core/connectors/credentials.ts';
 import { returnSignIns, tendSignIns } from '../core/connectors/sign-in-custody.ts';
 import { backUpStoredKey } from '../core/creds/vault-custody.ts';
 import {
@@ -838,7 +838,10 @@ async function runRemove(args: string[]): Promise<void> {
   const vault = openVault();
   const entry = await vault.get(id), signIn = entry?.secret.sign_in;
   const synced = entry?.meta.onepassword !== undefined && !id.startsWith(`${ONEPASSWORD_PROVIDER}:`);
-  const deleted = signIn ? await deleteCredentialAsync(signIn.provider, { account: id.slice(signIn.provider.length + 1) }) : await vault.delete(id);
+  // A key of the owner's own that a readable sign-in was taken over into: without that file, or the same key would be used from there.
+  const copied = signIn || !entry ? undefined : readableSignIns().find(left => left.why === 'waiting' && id === `${left.provider}:default`);
+  const deleted = signIn ? await deleteCredentialAsync(signIn.provider, { account: id.slice(signIn.provider.length + 1) })
+    : copied ? await deleteCredentialAsync(copied.provider, { ownKeyToo: true }) : await vault.delete(id);
   if (json) {
     process.stdout.write(JSON.stringify({ ok: deleted, status: deleted ? 'removed' : 'not_found' }, null, 2) + '\n');
   } else {
