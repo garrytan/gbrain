@@ -11,7 +11,7 @@ import type { BrainEngine } from './engine.ts';
 import { EMBED_SKIP_KEY } from './embed-skip.ts';
 import { outdatedSizeMarkSql, readReleaseAsk } from './embedding-release.ts';
 import { effectiveBytesBlock } from './import-screen.ts';
-import { RELEASABLE_HOLD_REASONS } from './page-embedding-budget.ts';
+import { AMOUNT_HOLD_REASONS, RELEASABLE_HOLD_REASONS } from './page-embedding-budget.ts';
 import { budgetRowAppliesFilter } from './page-size-policy.ts';
 import { embeddingWriteTarget } from './page-state/projections.ts';
 import { QUARANTINE_FILTER_FRAGMENT } from './quarantine.ts';
@@ -31,6 +31,7 @@ const WHY: Record<string, string> = {
   capped: 'the page reached its spend cap (embed.max_usd_per_page)',
   'held:call_import': 'an imported call waits for your approval',
   'held:paid_calls_off': 'saved by a client in mcp.paid_calls_off',
+  ...Object.fromEntries(AMOUNT_HOLD_REASONS.map(reason => [`held:paid_calls_off:${reason}`, 'saved by a client in mcp.paid_calls_off while it waited for your approval'])),
   rebuild_pending: 'the page changed and its passages are not rebuilt yet',
   not_reached: 'no embed run has reached them, or the provider refused them',
 };

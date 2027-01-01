@@ -182,6 +182,7 @@ For a listed client:
   extracted from it, and its embedding is held, also for later sweeps, until you
   approve it with `gbrain embed --held --source <id> --max-usd <usd>`, or until someone who may use
   paid calls saves the page over MCP. Your own edit to the file on disk doesn't end the wait.
+  A page that already waited for your yes goes back to waiting for it after that save.
 - A fact it saves makes no paid call then; upkeep embeds it later with all other
   facts (a few tokens), and `maintenance.embed false` stops that.
 - `synthesize`, agent jobs, sync and import jobs, `run_skillopt` and automatic

@@ -38,6 +38,7 @@ export function makeEmbedCatchUpHandler(engine: BrainEngine): MinionHandler {
     rethrowIfAborted(job.signal, 'embed-catch-up aborted');
     // #4599 (X6): stall abort → failed job (throw), same as the embed handler.
     assertEmbedNotStalled(catchUpResult);
+    if (limit.signal.aborted) throw new Error(`embed-catch-up stopped at its time limit: ${catchUpResult.embedded} passage(s) were embedded and saved, and the next embed run goes on with the rest.`);
     return catchUpResult;
   };
 }

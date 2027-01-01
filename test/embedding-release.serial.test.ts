@@ -29,7 +29,7 @@ import { makeEmbedCatchUpHandler } from '../src/core/minions/handlers/embed-catc
 import { runIdleUpkeep } from '../src/core/maintenance/idle.ts';
 import { MAINTENANCE_LAST_RUN_KEY } from '../src/core/maintenance/run.ts';
 import type { CycleReport } from '../src/core/cycle.ts';
-import { holdPageEmbedding, holdPaidCallsOffPage } from '../src/core/page-embedding-budget.ts';
+import { holdPageEmbedding, holdPaidCallsOffPage, planPageEmbedding } from '../src/core/page-embedding-budget.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 import { embedStaleForSource } from '../src/core/embed-stale.ts';
 import { runEmbedCore } from '../src/commands/embed.ts';
@@ -307,7 +307,7 @@ describe('a page longer than one run', () => {
         await kept(() => makeAutopilotGlobalMaintenanceHandler(engine)(night.context));
         night.done();
         const catchUp = job('embed-catch-up', {}, 6_000);
-        await kept(() => makeEmbedCatchUpHandler(engine)(catchUp.context));
+        await kept(() => expect(makeEmbedCatchUpHandler(engine)(catchUp.context)).rejects.toThrow(/time limit: [1-9]\d* passage\(s\) were embedded and saved/));
         catchUp.done();
       });
     } finally {
@@ -689,7 +689,44 @@ describe('what the owner set stays', () => {
     await engine.executeRaw("UPDATE pages SET updated_at = now() - interval '3 days'");
     await stale(engine);
     expect(sent).toEqual([]);
-    expect(await engine.executeRaw('SELECT DISTINCT state, reason FROM page_embedding_budget')).toEqual([{ state: 'held', reason: 'paid_calls_off' }]);
+    expect(await engine.executeRaw('SELECT b.state, b.reason FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id ORDER BY p.slug')).toEqual(
+      ['paid_calls_off:archive_backfill', 'paid_calls_off', 'paid_calls_off:archive_backfill', 'paid_calls_off:upgrade_backfill'].map(reason => ({ state: 'held', reason })));
+  });
+
+  onEach('a page that waits for the yes still waits for it after a save with paid calls off and a save by someone else', async engine => {
+    await engine.setConfig('sync.cost_gate_min_usd', '0');
+    const held = ['archive_backfill', 'upgrade_backfill', 'old_size_mark'];
+    const ids: number[] = [];
+    for (const hold of held) ids.push(await seed(engine, `chats/${hold}`, 2, { large: true, hold }));
+    ids.push(await seed(engine, 'chats/small', 2, { hold: 'archive_backfill' }));
+    ids.push(await seed(engine, 'chats/without-row', 2, { frontmatter: { transcript_archive: { embedding_hold: 'archive_backfill' } } }));
+    await engine.executeRaw("UPDATE page_embedding_budget SET updated_at = now() - interval '3 days'");
+    const rows = () => engine.executeRaw("SELECT p.slug, b.state, b.reason, b.updated_at < now() - interval '2 days' AS kept_time FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id WHERE p.slug <> 'chats/without-row' ORDER BY p.slug");
+    const before = await rows();
+    const plan = async (id: number, opts: Record<string, unknown>) => {
+      const [page] = await engine.executeRaw<{ id: number; compiled_truth: string; timeline: string }>('SELECT id, compiled_truth, timeline FROM pages WHERE id = $1', [id]);
+      return planPageEmbedding(engine, page as never, [{ chunk_index: 0, chunk_text: 'alice-example' }], opts);
+    };
+    await holdPaidCallsOffPage(engine, ids);
+    await holdPaidCallsOffPage(engine, ids);
+    await stale(engine);
+    for (const id of ids) expect((await plan(id, {})).kind).toBe('held');
+    for (const id of ids) expect((await plan(id, { liftPaidCallsOff: true })).kind).toBe('held');
+    expect(await rows()).toEqual(before);
+    await stale(engine);
+    expect(sent).toEqual([]);
+    expect((await waiting(engine)).length).toBe(ids.length);
+    await engine.unsetConfig('sync.cost_gate_min_usd');
+    await stale(engine);
+    expect(await waiting(engine)).toEqual([]);
+  });
+
+  onEach('a page nobody held opens again with a save by someone whose paid calls are on', async engine => {
+    const id = await seed(engine, 'notes/plain', 2);
+    await holdPaidCallsOffPage(engine, [id]);
+    expect((await planPageEmbedding(engine, { id, compiled_truth: 'Notes.', timeline: '' } as never, [{ chunk_index: 0, chunk_text: 'Notes.' }], { liftPaidCallsOff: true })).kind).toBe('unmetered');
+    await stale(engine);
+    expect(await waiting(engine)).toEqual([]);
   });
 
   onEach('a hold placed while the portion is being opened stays', async engine => {
