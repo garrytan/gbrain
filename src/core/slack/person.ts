@@ -9,7 +9,7 @@
  * newest first in steps of whole days. Each round reads a conversation's last
  * `LOOKBACK_DAYS`, and every day that changed is made again from scratch, so
  * edits, deletions and replies arrive. Once a day the round goes back
- * `THREAD_DAYS`, which finds replies to older threads and, by reading every
+ * `THREAD_DAYS` from the last time, which finds replies to older threads and, by reading every
  * recently active thread again, edited replies, which Slack reports nowhere
  * else. Older history is a span of its own, read after what is new.
  *
@@ -157,6 +157,17 @@ function stopOf(error: unknown, signal?: AbortSignal): SlackStop | null {
   if (error instanceof ConnectorRunLimitError) return { reason: 'run_limit', message };
   return error instanceof StopRun ? error.stop : null;
 }
+
+/** The same days in as few spans as they need, the newest first. */
+function joined(spans: readonly SlackSpan[]): SlackSpan[] {
+  const out: SlackSpan[] = [];
+  for (const span of [...spans].sort((a, b) => b.to - a.to)) {
+    const last = out.at(-1);
+    if (last && span.to >= last.from) last.from = Math.min(last.from, span.from); else out.push({ ...span });
+  }
+  return out;
+}
+
 class StopRun extends Error { constructor(readonly stop: SlackStop) { super(stop.message); } }
 
 export interface SlackPersonOpts { now?: () => number; signal?: AbortSignal }
@@ -244,20 +255,20 @@ class PersonRun {
     const now = this.runStart;
     const isFirst = at.read_to === null;
     const withThreads = !isFirst && now - at.threads_at >= DAY;
-    const from = this.dayStart(now - (withThreads ? THREAD_DAYS : LOOKBACK_DAYS) * DAY);
-    // Midnight before 1970 began is below 0, which is no time for Slack.
-    const last = Math.max(0, this.dayStart(at.read_to ?? this.settings.start ?? 0));
-    if (last < from) {
-      if (isFirst) at.older = [{ from: last, to: from }];
-      // After a long time without a run, what lies between is read as older history.
-      else at.older.unshift({ from: last, to: from });
+    // A late reply shows only at the first message of its thread, so a look at threads goes back `THREAD_DAYS` from the last one.
+    const from = this.dayStart(withThreads ? Math.max(at.threads_at, now - 2 * DAY) - THREAD_DAYS * DAY : now - LOOKBACK_DAYS * DAY);
+    if (isFirst || withThreads) {
+      // Midnight before 1970 began is below 0, which is no time for Slack.
+      const last = Math.max(0, this.dayStart(isFirst ? this.settings.start ?? 0 : at.threads_at - THREAD_DAYS * DAY));
+      // After a longer time without a run, the days further back are read as older history.
+      if (last < from) at.older = joined([{ from: last, to: from }, ...at.older]);
+      at.threads_at = now;
     }
+    const next = at.older[0];
     // Days the older history hasn't come to yet are left to it.
-    at.recent = { from: Math.max(from, at.older[0]?.to ?? from), to: now, threads: withThreads };
-    if (isFirst || withThreads) at.threads_at = now;
+    at.recent = { from: next && next.from <= from ? Math.max(from, next.to) : from, to: now, threads: withThreads };
     at.read_to = now;
-    // Two days more than are read again, because a day can have 25 hours.
-    const kept = now - (THREAD_DAYS + 2) * DAY;
+    const kept = this.dayStart(at.threads_at - THREAD_DAYS * DAY);
     for (const day of Object.keys(at.days)) {
       const start = this.startOf(day);
       if (start < kept && at.again?.[day] === undefined && !at.older.some(span => start >= span.from && start < span.to)) delete at.days[day];
@@ -387,9 +398,9 @@ class PersonRun {
       const start = this.startOf(day);
       if (start < end) continue;
       const list = days.get(day);
-      // Messages age out from the oldest on. So an older day counts as emptied only if Slack still shows something before it.
+      // Messages age out from the oldest on. So an older day, or any day while Slack holds back older ones, counts as emptied only if Slack still shows something before it.
       if (!list) {
-        if (!limited && (start >= lookback || (earliest && day > earliest))) await this.attempt(chat.id, () => this.removeDay(chat.id, at, day), day);
+        if ((start >= lookback && !limited) || (earliest && day > earliest)) await this.attempt(chat.id, () => this.removeDay(chat.id, at, day), day);
       } else if (at.again?.[day] === undefined && !(start < lookback && day <= earliest && this.isCut(at, day, list))) {
         const isThreadActive = span.threads && list.some(m => ms(m.latest_reply) >= lookback);
         if (isThreadActive || at.days[day]?.print !== this.print(info, list)) {

@@ -227,6 +227,32 @@ describe('edits, deletions and late replies', () => {
     expect(s.pages.get(page('CGENERAL01', 30))).toContain('renewed for two years');
   });
 
+  test('a reply written while the computer was off arrives, however old its thread has become meanwhile', async () => {
+    for (const [age, off] of [[2, 50], [2, 90], [45, 21], [59, 5], [59, 400]] as const) {
+      const fake = workspace();
+      const question = say(at(age, 9), 'Which supplier do we take?');
+      fake.channels = [{ id: 'CGENERAL01', name: 'general', messages: [say(at(70, 9), 'Before.'), question, say(at(1, 9), 'Lately.')] }];
+      const s = shelf();
+      await run(fake, s);
+      question.replies = [say(NOW + HOUR, 'The first one.', { user: 'UBOB000001' })];
+      for (const days of [off, off + 1]) await run(fake, s, { now: NOW + days * DAY });
+      expect([age, off, s.pages.get(page('CGENERAL01', age))?.includes('The first one.')]).toEqual([age, off, true]);
+    }
+  });
+
+  test('on a free workspace too, a day whose only message was deleted goes while Slack still shows an older one', async () => {
+    const fake = workspace({ hiddenBefore: at(90, 12) / 1000 });
+    const dm = fake.channels[0]!;
+    dm.messages = [say(at(3, 9), 'Hello.'), say(at(1, 9), 'Taken back.')];
+    const s = shelf();
+    await run(fake, s);
+    expect(s.pages.has(page('DALICE0001', 1))).toBe(true);
+    dm.messages.pop();
+    await run(fake, s, { now: NOW + HOUR });
+    expect(s.pages.has(page('DALICE0001', 1))).toBe(false);
+    expect(s.pages.has(page('DALICE0001', 3))).toBe(true);
+  });
+
   test('after weeks without a run nothing in between is missing', async () => {
     const fake = workspace();
     const s = shelf();
