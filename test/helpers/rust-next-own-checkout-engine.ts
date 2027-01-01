@@ -697,18 +697,23 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     await done(other, ['config', 'set', 'search.reranker.top_n_in', '7']);
 
     const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_SOURCE: _c, ...rest } = process.env as Record<string, string>;
-    const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'engine', 'back'], { env: { ...rest, HOME: home, GBRAIN_HOME: home, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1', GBRAIN_RUST_NEXT_BIN: PROGRAM }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
-    while (p.exitCode === null && !existsSync(join(folder, 'moved-back.json'))) await Bun.sleep(1);
-    p.kill('SIGKILL');
-    await p.exited;
+    const killedOnce = async (is: () => boolean) => {
+      const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'engine', 'back'], { env: { ...rest, HOME: home, GBRAIN_HOME: home, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1', GBRAIN_RUST_NEXT_BIN: PROGRAM }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
+      while (p.exitCode === null && !is()) await Bun.sleep(1);
+      p.kill('SIGKILL');
+      await p.exited;
+    };
+    await killedOnce(() => existsSync(join(folder, 'moved-back.json')));
     const closed = () => inOld(home, async e => (await e.executeRaw("SELECT 1 FROM pg_proc WHERE proname = 'gbrain_closed'")).length);
     expect([configOf(home).engine, await closed()]).toEqual(['rust-next', 1]);
     // The remote doesn't answer for a while. That keeps nobody from the brain.
     const answers = join(home, 'answers'), slow = join(home, 'slow');
     writeFileSync(slow, `#!/bin/sh\nwhile [ ! -e '${answers}' ]; do sleep 0.1; done\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
     git(home, 'config', 'remote.origin.uploadpack', slow);
+    // Killed once more, while it pushes.
+    await killedOnce(() => configOf(home).engine !== 'rust-next');
+    expect(configOf(home).engine).not.toBe('rust-next');
     const running = back(home);
-    await soon(home, () => configOf(home).engine !== 'rust-next', 60);
     if (url) expect(await get(home, 'notes/new')).toContain('A new one.');
     expect(await Promise.race([running, Bun.sleep(500)])).toBeUndefined();
     // What somebody writes to config.json meanwhile stays.
@@ -755,7 +760,8 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     expect([gone.code, gone.out + gone.err]).toEqual([0, expect.stringContaining('gbrain config set search.reranker.top_n_in 7')]);
     expect((await gbrain(home, ['config', 'get', 'search.reranker.top_n_in'])).out).not.toContain('7');
 
-    // Moved again, it's the one that the older copy doesn't name.
+    // Moved again, it's the one that the older copy doesn't name. The new branch has no upstream.
+    git(home, 'switch', '-qc', 'year-2027');
     await done(home, ['sync', '--source', 'vault', '--no-embed']);
     await done(home, ['engine', 'move', '--to', join(home, 'rust2'), '--leave-out', 'proposals']);
     await put(home, 'notes/second', '# Second\n\nSaved since the second move.\n');
@@ -765,6 +771,9 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
       expect([older.code, older.out + older.err]).toEqual([1, expect.stringContaining(`was moved to ${join(home, 'rust2')}`)]);
     }
     expect(await get(home, 'notes/second')).toContain('Saved since the second move.');
+    const last = JSON.parse((await back(home, '--json')).out) as Row;
+    expect([last.ok, last.not_pushed]).toEqual([true, [{ sources: ['vault'], why: 'no_upstream' }]]);
+    expect((await back(home)).err).toContain('There is nothing to bring back');
   }, 300_000);
 
   test('takes along what is saved, committed, moved and left unfinished in the repository while it is copied', async () => {

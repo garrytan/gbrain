@@ -172,6 +172,10 @@ impl Mirror {
         let at = self.folder(&b.format);
         b.all(also).iter().all(|c| at.join("HEAD").exists() && has(&at, c))
     }
+    /// Whether it has this commit of whatever repository.
+    pub fn has_commit(&self, commit: &str) -> bool {
+        self.folders().any(|at| has(&at, commit))
+    }
     /// Takes in what `b` needs, and these commits too, under a name of its own.
     pub fn take(&self, b: &Branch, also: &[String], name: &str) -> Result<()> {
         let to = self.folder(&b.format);

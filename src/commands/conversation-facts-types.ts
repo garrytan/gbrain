@@ -175,6 +175,8 @@ export interface ExtractConversationFactsResult extends RetryCounts {
   grammar_previews?: GrammarPreview[];
   /** GST-5464 (B1): OpenClaw cron day pages skipped non-durably by facts.extract_cron_jobs policy. */
   pages_skipped_cron_policy?: number;
+  /** #13603: pages that match `dream.synthesize.exclude_patterns`, skipped non-durably. */
+  pages_skipped_excluded?: number;
   /** GST-5464: windows skipped before LLM extraction because every turn projected to agent noise. */
   windows_noise_skipped?: number;
   windows_would_noise_skip?: number; shadow_stripped_bytes?: number;

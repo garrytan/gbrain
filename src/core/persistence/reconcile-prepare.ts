@@ -145,7 +145,8 @@ function preservePrivateFacts(incoming: string, stored: string, section: string,
   if (merged && rowCounter) for (const f of merged.merged) if (f.rowNum > rowCounter.max) rowCounter.max = f.rowNum;
   return merged ? replaceOrInsertFactsFence(incoming, renderFactsTable(merged.merged)) : incoming;
 }
-export async function prepareReconcileResult(engine: BrainEngine, state: ReconcileState, decisions: ReconcileDecision[]) {
+/** `screening`: for a preview or a check before admission. A page stored in segments is not staged, so nothing is written and `ready` cannot be applied. */
+export async function prepareReconcileResult(engine: BrainEngine, state: ReconcileState, decisions: ReconcileDecision[], opts: { screening?: boolean } = {}) {
   const merged = mergeReconcile(state.file, reconcileCanonical(state.snapshot.page, state.snapshot.tags), decisions);
   if (merged.conflicts.length) return { ...merged, ready: undefined };
   const result = merged.result;
@@ -181,7 +182,7 @@ export async function prepareReconcileResult(engine: BrainEngine, state: Reconci
     filename: basename(state.path).replace(/\.mdx?$/i, ''), noEmbed: true, remote: false, preserveGateMarkers: true, allowEmptyOverwrite: true,
     overrideTier: (await ownerSourceGateInput(engine, state.pins.source_id, result.frontmatter)).tier,
     prepareFrontmatter: page => stabilizeSafetyAssessments(page.frontmatter, state.snapshot.page.frontmatter, state.pins.assessment_at),
-    prepare: async prepared => { ready = prepared; return prepared.result; }, holdNoncanonicalPrivate: true,
+    prepare: async prepared => { ready = prepared; return prepared.result; }, screening: opts.screening, holdNoncanonicalPrivate: true,
   });
   if (imported.refusal?.code === 'visibility_noncanonical') throw privateRequestRefusal(state.pins, result.frontmatter);
   if (imported.refusal?.code === 'readers_noncanonical') throw readersNoncanonicalRefusal(state.pins, misspelledReaderKeys(content, result.frontmatter));

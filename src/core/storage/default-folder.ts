@@ -2,7 +2,7 @@
  * Where `storage: { backend: 'local' }` without a `localPath` keeps files: the `storage` folder inside this gbrain's
  * own folder. Older versions used one shared folder under /tmp, which the operating system empties (#13751).
  */
-import { existsSync, linkSync, lstatSync, mkdirSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { configDir } from '../config.ts';
 import { StorageAlreadyExistsError } from '../storage.ts';
@@ -63,8 +63,8 @@ class BothFolders extends LocalStorage {
   }
 }
 
-/** Copies what only the old folder has to the new one, as a hard link where both are on one disk. The answer names what stayed behind. */
-export async function bringOverOldFolder(old = OLD_FOLDER): Promise<string[]> {
+/** Copies what only the old folder has to the new one, as a hard link where both are on one disk. The answer names what stayed behind; `copied` gets the rest. */
+export async function bringOverOldFolder(old = OLD_FOLDER, copied: string[] = []): Promise<string[]> {
   const from = oldFolder(old);
   if (!from) return [];
   const folder = defaultStorageFolder();
@@ -81,6 +81,7 @@ export async function bringOverOldFolder(old = OLD_FOLDER): Promise<string[]> {
         } catch {
           await target.uploadFile(key, join(from, key), undefined, undefined, { exclusive: true });
         }
+        copied.push(key);
       } catch (e) {
         if (!(e instanceof StorageAlreadyExistsError) && existsSync(join(from, key))) failed.push(`${key} (${(e as Error).message})`);
       }
@@ -89,6 +90,23 @@ export async function bringOverOldFolder(old = OLD_FOLDER): Promise<string[]> {
     failed.push((e as Error).message);
   }
   return failed;
+}
+
+/** The same right after an upgrade, so that the files don't wait in /tmp for the first command that writes one. Says what it did; the answer is the warning about files that stayed behind. */
+export async function bringOverAtUpgrade(storage: unknown, old = OLD_FOLDER): Promise<string[]> {
+  const { backend, localPath } = (storage ?? {}) as { backend?: string; localPath?: string };
+  if (backend !== 'local' || localPath) return [];
+  if (lstatSync(old, { throwIfNoEntry: false })?.isSymbolicLink() && existsSync(old) && oldFolder(realpathSync(old))) {
+    const warning = `${old} is a link to ${realpathSync(old)}, and gbrain doesn't copy stored files through a link. If that folder holds files an older version stored, keep it and set storage.localPath to it in ${join(configDir(), 'config.json')}. \`gbrain files verify\` then finds them.`;
+    console.warn(`\n${warning}`);
+    return [warning];
+  }
+  const copied: string[] = [], failed = await bringOverOldFolder(old, copied);
+  if (copied.length) console.log(`  Copied ${copied.length} stored file(s) from ${old}, which a restart can empty, to ${defaultStorageFolder()}. The old folder is unchanged.`);
+  if (!failed.length) return [];
+  const warning = `${failed.length} stored file(s) could not be copied from ${old}, which a restart can empty, to ${defaultStorageFolder()}. Fix the cause, then run \`gbrain files verify\`, which tries again. First: ${failed[0]}`;
+  console.warn(`\n${warning}`);
+  return [warning];
 }
 
 /** Opens the default folder. The old folder stays, and an older gbrain may still write to it, so every writable open copies what is only there. */
