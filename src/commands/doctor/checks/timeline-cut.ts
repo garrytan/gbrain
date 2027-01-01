@@ -26,4 +26,8 @@ async function runTimelineCut(ctx: DoctorContext): Promise<Check[]> {
   }
 }
 
-export const timelineCutEntry: DoctorEntry = { name: NAME, emits: [NAME], run: runTimelineCut };
+export const timelineCutEntry: DoctorEntry = {
+  name: 'timeline_cut_by_file',
+  emits: ['timeline_cut_by_file'],
+  run: runTimelineCut,
+};

@@ -4045,6 +4045,19 @@
         {
           "category": "brain",
           "details": {
+            "count": 0,
+            "docs": "docs/guides/live-sync.md#a-file-that-lost-most-of-its-timeline",
+            "pages": []
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "No file that came in over the last 30 days took most of the Timeline off its page.",
+          "name": "timeline_cut_by_file",
+          "priority": "hygiene",
+          "status": "ok"
+        },
+        {
+          "category": "brain",
+          "details": {
             "by_source": [],
             "count": 0,
             "docs": "docs/guides/repair.md#slug-spelling",
