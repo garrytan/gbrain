@@ -705,6 +705,7 @@
     "purge_replay_incomplete",
     "purge_replay_required",
     "purged_content",
+    "push_branch_unpublished",
     "push_credential_refused",
     "push_unconfirmed",
     "question_not_found",

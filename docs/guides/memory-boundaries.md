@@ -626,6 +626,10 @@ A folder you import again leaves the page deleted, also after the cleanup: an un
 is skipped, and a changed one is refused by name. Bring the copy back first, or save the
 file as the page with `gbrain put <slug> < <file>`; the next import follows it again.
 
+A fact that another note or conversation states too stays when you delete or purge a page: it now
+counts as read from that one, with the same readers. To remove a fact wherever it is stated, use
+`gbrain forget <id> --purge`.
+
 The facts and links written in its text come back with it. **Links from other pages, facts
 that aren't in its text and the older versions of a page over 1 MiB don't come back by themselves yet,** and neither do
 takes and timeline entries that others couldn't see. The command counts what stayed behind;

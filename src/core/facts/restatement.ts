@@ -14,7 +14,7 @@
 import type { FactRow } from '../engine.ts';
 import { claimMarks, normalizeClaimWhitespace } from '../facts-fence.ts';
 import { parseDurationShorthandMs } from './ttl-parse.ts';
-import { claimBucket, hasCadence, normalizeMetricLabel, storedClaim, type TypedClaim } from './typed-claim.ts';
+import { claimBucket, hasCadence, metricKey, periodKey, storedClaim, type TypedClaim } from './typed-claim.ts';
 
 /** What a fact says beside its text. Undefined: not stated. `valid_until` null: it never ends. */
 export interface FactDetails { valid_from?: Date; valid_until?: Date | null; claim?: TypedClaim }
@@ -54,8 +54,6 @@ export function statedDetails(p: Record<string, unknown>, asOf?: Date | null): S
     ...(claim ? { claim } : {}), ...(duration !== null ? { endToleranceMs: Math.min(duration / 10, DAY_MS) } : {}), asOf };
 }
 
-const metricKey = (label: string) => normalizeMetricLabel(normalizeMetricLabel(label));
-const periodKey = (period: string) => period.trim().toLowerCase();
 const sameMetric = (a: TypedClaim, b: TypedClaim) => metricKey(a.claim_metric) === metricKey(b.claim_metric);
 
 function compareClaims(saved: TypedClaim | null, stated: TypedClaim | undefined): Restatement {

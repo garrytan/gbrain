@@ -82,6 +82,10 @@ export function normalizeMetricLabel(raw: string | undefined | null): string | u
   return trimmed.replace(/\s+/g, '_').replace(/[^\p{L}\p{M}\p{N}_]/gu, '') || trimmed;
 }
 
+/** The one key of a metric label, however it is written; a label normalized once may normalize further. */
+export const metricKey = (label: string) => normalizeMetricLabel(normalizeMetricLabel(label));
+export const periodKey = (period: string) => period.trim().toLowerCase();
+
 export const CLAIM_PARAM_KEYS = ['claim_metric', 'claim_value', 'claim_unit', 'claim_period'] as const;
 export type ClaimParamKey = typeof CLAIM_PARAM_KEYS[number];
 

@@ -9,6 +9,7 @@ import { SYNC_DELETE_TOMBSTONE_OP } from './persistence/sync-delete-tombstones.t
 import { FACTS_OWED_OP } from './engine-sql/facts-owed.ts';
 import { PHANTOM_REDIRECT_TOMBSTONE_OP } from './engine-sql/phantom-residue.ts';
 import { PAGE_MOVED_ON_OP } from './persistence/moved-on.ts';
+import { TIMELINE_CUT_DAYS, TIMELINE_CUT_OP } from './persistence/timeline-cut.ts';
 import { TRUST_SCAN_CHECKPOINT } from './engine-sql/trust-scan.ts';
 import { OWNER_ENTITY_RECORD_OP } from './identity/owner-entity-record.ts';
 import { rowIdOfText } from './engine-sql/text-row-id.ts';
@@ -546,6 +547,7 @@ export async function purgeStaleCheckpoints(
              SELECT p.deleted_at FROM pages p WHERE p.id=${rowIdOfText('op_checkpoints.fingerprint')})=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz,false))
            AND NOT (op='${PAGE_MOVED_ON_OP}' AND COALESCE((
              SELECT p.deleted_at FROM pages p WHERE p.id=${rowIdOfText('op_checkpoints.fingerprint')})=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz,false))
+           AND NOT (op='${TIMELINE_CUT_OP}' AND updated_at > now() - interval '${TIMELINE_CUT_DAYS} days')
            AND op<>'purge-deleted-park'
            AND op<>'derived-origin-park'
            AND op<>'owed-page-purge'

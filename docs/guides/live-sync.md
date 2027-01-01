@@ -503,6 +503,28 @@ names the existing slug), and the same id with different content indexes both
 pages (`shared_id`). There is no `rename_page` operation; a write-side rename
 would need the moved file as evidence, which is what the sync route provides.
 
+### A file that lost most of its Timeline
+
+A file counts as it is, also when it comes back without most of its `## Timeline`,
+for example because an agent read only the start of a long page and wrote that
+back. When a file takes at least ten entries off its page and leaves fewer than
+half of them, the sync says so once (`timeline_cut_by_file`): which page, how many
+entries went, and the command that brings the page back. `gbrain doctor` names the
+page under `timeline_cut_by_file` for 30 days, as long as its Timeline is still
+that short. Smaller edits and corrected dates say nothing. This covers managed
+sources, Git checkouts and plain folders; not files over 24 MiB.
+
+The command is an ordinary `gbrain revert`. It puts back the whole text from
+before the file came in, in the page's file too, so what was written into the
+file since then goes into the page's history. It is refused once the page has
+changed again; `gbrain doctor` then prints it with the new revision. In a
+read-only mirror, whose files GBrain never writes, and for a page over 1 MiB there
+is no such command. There the notice says to put the file from before back, from
+its repository's history or a backup, and to sync: the page follows its file.
+
+A `gbrain put` that takes entries off a page answers with the same command, under
+`timeline_rows_removed.bring_back`.
+
 ### Sync is Idempotent — and Resumable
 
 Concurrent runs are safe. Two syncs on the same commit no-op because content

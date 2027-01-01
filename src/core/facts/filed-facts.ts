@@ -25,7 +25,7 @@ export async function filedFacts(engine: BrainEngine, sourceId: string, slug: st
   return (await engine.executeRaw<Omit<FiledFact, 'tier'> & { confirmed: boolean; now_tier: string; highest_tier: string | null }>(`SELECT * FROM (SELECT f.id, f.row_num, f.fact, f.visibility, COALESCE(f.source, '') AS source,
       f.source = ANY($3::text[]) AND COALESCE(f.source_session, '') ~ '^(put_page|sync|connector):'
         AND NOT COALESCE(f.write_origin ? 'owner_decision', false)
-        AND NOT EXISTS (SELECT 1 FROM persistence_requests w WHERE w.id = f.last_write_request_id AND w.operation <> 'extract_facts'
+        AND NOT EXISTS (SELECT 1 FROM persistence_requests w WHERE w.id = f.last_write_request_id AND w.operation NOT IN ('extract_facts', 'delete_page', 'restore_page')
           AND NOT (w.operation = 'submit_job' AND COALESCE(w.intent->>'kind', 'managed_sync') NOT LIKE 'managed\\_sync%')) AS automatic,
       COALESCE(f.source_session, '') = ANY($4::text[]) AS own_text,
       (COALESCE(f.write_origin->>'channel', '') ~ ':(put_page|put_pages|capture)$' OR EXISTS (SELECT 1 FROM persistence_requests a

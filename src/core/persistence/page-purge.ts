@@ -65,6 +65,7 @@ import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX, isOutcomeMarker, outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { ownerHeldSql } from '../trust/tier.ts';
 import { derivedRowsFrom, hideDerivedRows } from '../facts/derivation-inputs.ts';
+import { handOverRestatedFacts } from '../engine-sql/restated-facts.ts';
 import { formatHeldDerivedPagesNotice, packCompactHeldDerivedPages, readHeldDerivedPages, unpackCompactHeldDerivedPages, type CompactHeldDerivedPagesNotice, type HeldDerivedPagesNotice } from '../engine-sql/derived-purge-filter.ts';
 import { assertDerivedPurgeEffectsFit, assertDerivedPurgeGitConsumers, DERIVED_PURGE_NEEDLE_CAP, listDerivedFactTargetSlugs, mirrorScrubbedDerivedPagesToDisk, queueDerivedPurgeEffects, readDerivedPurgeClaims, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, scrubDerivedPurgeSecondaryStores, type DerivedPageScrubResult } from '../facts/derived-page-purge.ts';
 import { sourceMirrorReadOnly } from './mirror-read-only.ts';
@@ -593,6 +594,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     if (owner) await recordOwedPurge(tx, Number(page.id), owner.requestId);
     return { status: 'soft_deleted', slug, source_id: sourceId, noop: !!page.deleted_at, ...(prepared.retention ? { retention: true } : {}), purge_held: midPurgeHold(owner) };
   }
+  await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId, leaving: [slug], purge: true });
   const keepCopy = !prepared.ordered;
   await claimContextFacts(tx, sourceId, [slug]);
   if (keepCopy) await keepPages(tx, [Number(page.id)]);

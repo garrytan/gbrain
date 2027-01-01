@@ -42,7 +42,8 @@ import { extractRawTranscriptPath } from '../conversation-parser/body.ts';
 import { isFactsExtractionEnabled, resolveFactsExtractionModel } from './extract.ts';
 import { conversationFactsCostCap } from './conversation-budget.ts';
 import {
-  ALLOWED_TYPES,
+  CONVERSATION_FACTS_TYPES_KEY,
+  configuredConversationTypes,
   isConversationFactsEligiblePage,
   isFrontmatterFlagOff,
   pageTypesForAllowed,
@@ -67,7 +68,6 @@ export const DEFAULT_F6_INCREMENTAL_TIMEOUT_MS = 30_000;
 /** Maximum changed pages inspected per incremental sync when GBRAIN_F6_INCREMENTAL_MAX_SYNC_SLUGS is unset. */
 export const DEFAULT_F6_INCREMENTAL_MAX_SYNC_SLUGS = 100;
 
-const TYPES_CONFIG_KEY = 'cycle.conversation_facts_backfill.types';
 const STRICT_NON_NEGATIVE_DECIMAL = /^\d+(?:\.\d+)?$/;
 const F6_INCREMENTAL_OPERATIONS: ReadonlySet<string> = new Set([
   'put_page',
@@ -211,24 +211,6 @@ function callerSkipReason(ctx: OperationContext, row: WriteRequest): string | nu
   return null;
 }
 
-async function resolveConfiguredTypes(engine: BrainEngine): Promise<AllowedType[]> {
-  const raw = await engine.getConfig(TYPES_CONFIG_KEY);
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        const filtered = parsed
-          .filter((t): t is string => typeof t === 'string')
-          .filter((t): t is AllowedType => (ALLOWED_TYPES as readonly string[]).includes(t));
-        if (filtered.length > 0) return filtered;
-      }
-    } catch {
-      // fall through to default allowlist
-    }
-  }
-  return [...ALLOWED_TYPES];
-}
-
 async function filterEligibleSlugs(
   engine: BrainEngine,
   sourceId: string,
@@ -302,7 +284,7 @@ async function runIncrementalF6ForSlugs(
     if (cap === 0) return { ran: false, skipped: 'budget_zero' };
 
     const disableSidecarRead = opts.disableSidecarRead === true || opts.writerAuthority?.remote === true;
-    const types = await resolveConfiguredTypes(engine);
+    const types = configuredConversationTypes(await engine.getConfig(CONVERSATION_FACTS_TYPES_KEY));
     const concreteTypes = pageTypesForAllowed(types);
     const strict = await requireParseableConversationFlag(engine);
     const filtered = await filterEligibleSlugs(engine, sourceId, slugs, deadlineAtMs, {

@@ -25,6 +25,7 @@ important: data-loss
 
 ### Good to know
 - A contact, event or meeting can have two pages now, yours and its own. Nothing merges them.
+- A copy of a contact's, event's, mail or meeting page that keeps the code at the end of its file name, such as `-02b7d881`, still counts as the sync's, in whatever folder it is, and goes with the next change. Give your copy another name.
 - A page of yours that an earlier version wrote on keeps that text until you revert it. It gets nothing new, and the item gets its own page with its next change.
 - GBrain can't tell who made the page of a contact or event once older versions of it are gone, after `gbrain pages prune-history` or several commits between two syncs. Such a page stays as it is, and the item gets another one, once.
 - If you renamed the page of a meeting or a mail thread before 0.60.139.0, it may count as yours. It stays, and a new one comes beside it.
