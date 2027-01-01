@@ -9,5 +9,6 @@ important: data-loss
 - When a fact on such a page is replaced, the answer of `remember` has a notice, `still_current_in_git`: Git's older text still says that the old fact is current, and how to end it there.
 - The same holds if the folder is listed between the `forget` and its commit while another save of the same page waits.
 - When a fact on another page takes its place, the old fact's row says `superseded by a fact on another page`, without that page's name. `recall` finds the new one.
+- `gbrain pages move` could stop for good, with both sources, if a page from a copied brain moved to a source where many files waited. It goes on now.
 
 Reported by @DaCal90.
