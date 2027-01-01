@@ -101,7 +101,7 @@ async function syncCapacityNotices(engine: BrainEngine, json: boolean, result?: 
 }
 
 /** #6712 PR 2 (L5): one source's post-checkpoint tail in a `sync --all` receipt: its report and its rendered degraded notice. */
-function syncTailJsonFields(result: SyncResult): { tail?: Omit<NonNullable<SyncResult['tail']>, 'notice'>; notices?: unknown[] } {
+export function syncTailJsonFields(result: SyncResult): { tail?: Omit<NonNullable<SyncResult['tail']>, 'notice'>; notices?: unknown[] } {
   const notices = runNotices(result).map(n => renderNotice(n, cliRenderContext()));
   const rendered = notices.length ? { notices } : {};
   if (!result.tail) return rendered;
@@ -109,7 +109,7 @@ function syncTailJsonFields(result: SyncResult): { tail?: Omit<NonNullable<SyncR
   return { tail, ...rendered };
 }
 
-function printTailNotice(result: SyncResult): void {
+export function printTailNotice(result: SyncResult): void {
   for (const notice of runNotices(result)) process.stderr.write(`[gbrain notice ${notice.code}] ${notice.why}\n`);
 }
 

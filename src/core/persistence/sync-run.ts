@@ -72,6 +72,7 @@ import { advanceHeld, committedPast, deletionSettled, entryOf, indexOf, promoteW
 import { withSyncTail } from './sync-tail.ts';
 import { assertDrainLease, currentDrainLease, leaseHeldResult, readDrainHolder, withDrainLease } from './sync-lease.ts';
 import { LockUnavailableError, syncLockId } from '../db-lock.ts';
+import { sweepKeptFiles } from '../kept-files.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { assertPassAdmission, isPassBatchKey, passBatchStep, passedOverBefore, passRequestId, readPassBatch, setPassBatch, type PassEntry } from './sync-pass-batch.ts';
@@ -1278,6 +1279,7 @@ export interface RetryWait { request_id: string; kind: string | null; slug: stri
  */
 export async function performManagedSync(engine: BrainEngine, opts: SyncOpts, slice?: { maxPages: number; maxMs: number }): Promise<SyncResult> {
   if (opts.dryRun) return performManagedPass(engine, opts, slice);
+  await sweepKeptFiles(engine, opts.repoPath);
   // GBRA-218: every managed pass (sync, drain, sources refresh, git conversion, owner slice) applies the committed folder rules.
   return (await import('../access/policy-git.ts')).withCommittedPolicy(engine, opts.sourceId ?? 'default', opts.repoPath, () => performLeasedPass(engine, opts, slice));
 }
