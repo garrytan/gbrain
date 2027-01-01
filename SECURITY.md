@@ -569,7 +569,7 @@ deployments.
 **Loopback-only by default** (v0.41.3+ Express server agrees with the
 legacy transport; pre-v0.41.3 the Express server hardcoded `'loopback'`
 while docs claimed "disabled by default" — that disagreement is gone).
-The default trusts only same-host proxies (127.0.0.1, ::1, fc00::/7);
+The default trusts only same-host proxies (127.0.0.0/8 and ::1);
 external forwarded-for headers are ignored regardless. To widen or
 narrow trust:
 
@@ -609,8 +609,16 @@ of these are true:
 If gbrain is reachable directly AND `GBRAIN_HTTP_TRUST_PROXY=1` (or any
 non-loopback value) is set, clients can spoof their IP by sending
 arbitrary `X-Forwarded-For` headers, defeating the pre-auth IP rate
-limit. The `'loopback'` default protects against this by ignoring all
-forwarded-for headers and using the socket peer address.
+limit. The `'loopback'` default protects against this by ignoring
+forwarded-for headers from any other computer and using the socket peer address.
+
+The same setting decides which address the [request log](docs/mcp/ADMIN.md#who-uses-a-key-from-where)
+writes down: the last one in `X-Forwarded-For` that no trusted proxy has. A proxy that
+appends the address it saw is enough there, because what the caller put in front of it
+is not read. Something on the same computer that only passes bytes on (an SSH tunnel,
+`tailscale serve --tcp`) writes no header, yet connects from this computer, so the
+caller's own header would count. With such a forward and no HTTP proxy, set
+`GBRAIN_HTTP_TRUST_PROXY=0`; the log then says `127.0.0.1`, which is all gbrain knows.
 
 ### Body size cap
 
@@ -639,7 +647,9 @@ psql "$DATABASE_URL" -c \
 `status` is one of: `success`, `error`, `auth_failed`, `rate_limited`,
 `body_too_large`, `parse_error`, `unknown_method`. Failed-auth rows have
 `token_name = NULL`. Inserts are fire-and-forget so audit failures
-never block requests.
+never block requests. The row also has the caller's address and what the client calls
+itself (`client_address`, `client_address_kind`, `client_app`). Only the owner's admin
+sign-in reads those; no operation, live event or report returns them.
 
 **v0.26.9 redaction default.** The `params` column now stores
 `{redacted, kind, declared_keys, unknown_key_count, approx_bytes}` instead

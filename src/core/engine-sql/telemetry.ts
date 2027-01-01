@@ -1,4 +1,6 @@
+import { currentCaller } from '../request-caller.ts';
 import {executeRawJsonb} from '../sql-query.ts';
+import { isUndefinedColumnError } from '../utils.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
 export interface SearchTelemetryBucket {
@@ -103,12 +105,24 @@ export interface McpRequestLogRow {
   created_at?: Date | string | null;
 }
 
-const LOG_MCP_REQUEST_SQL = `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, created_at, params)
+const LOG_COLUMNS = 'token_name, agent_name, operation, latency_ms, status, error_message, created_at';
+const LOG_MCP_REQUEST_SQL = `INSERT INTO mcp_request_log (${LOG_COLUMNS}, params)
        VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, now()), $8::jsonb)`;
+const LOG_HTTP_REQUEST_SQL = `INSERT INTO mcp_request_log (${LOG_COLUMNS}, client_address, client_address_kind, client_app, params)
+       VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, now()), $8, $9, $10, $11::jsonb)`;
 
-export async function logMcpRequest(exec: SqlExecutor, row: McpRequestLogRow): Promise<void> {
-  await executeRawJsonb(exec, LOG_MCP_REQUEST_SQL, [
-    row.token_name, row.agent_name, row.operation, row.latency_ms, row.status, row.error_message ?? null,
-    row.created_at ?? null,
-  ], [row.params ?? null]);
+/** The one writer of `mcp_request_log`. A row written while an HTTP request is handled says where it came from; a database without those columns (before v369) gets the row without them. */
+export async function logMcpRequest(exec: Pick<SqlExecutor, 'executeRaw'>, row: McpRequestLogRow): Promise<void> {
+  const scalars = [row.token_name, row.agent_name, row.operation, row.latency_ms, row.status, row.error_message ?? null, row.created_at ?? null];
+  const params = [row.params ?? null];
+  const caller = currentCaller();
+  if (caller) {
+    try {
+      await executeRawJsonb(exec, LOG_HTTP_REQUEST_SQL, [...scalars, caller.address, caller.kind, caller.app], params);
+      return;
+    } catch (error) {
+      if (!isUndefinedColumnError(error, 'client_address')) throw error;
+    }
+  }
+  await executeRawJsonb(exec, LOG_MCP_REQUEST_SQL, scalars, params);
 }
