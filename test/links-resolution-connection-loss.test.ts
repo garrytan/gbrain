@@ -274,10 +274,7 @@ for (const backend of testBackends()) {
           await passes(engine, ctx.config, 3);
           expect(await edges()).toEqual([TARGET]);
 
-          // Edit the page while keeping the same valid wikilink.
-          await put(PAGE, 'See [[harbor-ledger]]. Additional note.');
-
-          // Inject a one-shot connection drop on the basename index query.
+          // Inject a one-shot connection drop on the basename index query before the edit: the write's own consumer may run the links effect first.
           const realExecuteRaw = engine.executeRaw;
           let drops = 0;
           (engine as { executeRaw: unknown }).executeRaw = function (this: BrainEngine, sql: string, ...rest: unknown[]) {
@@ -288,8 +285,12 @@ for (const backend of testBackends()) {
             return (realExecuteRaw as (...args: unknown[]) => Promise<unknown>).call(this, sql, ...rest);
           };
           try {
-            await due(engine);
-            await passes(engine, ctx.config, 1);
+            // Edit the page while keeping the same valid wikilink.
+            await put(PAGE, 'See [[harbor-ledger]]. Additional note.');
+            if (!drops) {
+              await due(engine);
+              await passes(engine, ctx.config, 1);
+            }
           } finally {
             engine.executeRaw = realExecuteRaw;
           }
