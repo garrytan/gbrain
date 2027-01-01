@@ -14,6 +14,7 @@ import { readManifest, readReceiptState } from '../core/bootstrap/format.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { realpathOrResolve } from '../core/path-confine.ts';
 import { isManagedFilesystemPath } from '../core/persistence/filesystem-guard.ts';
+import { readPushStatusForRoot } from '../core/workspace-push.ts';
 import { ensureGbrainHome, resolveGbrainHome } from '../core/gbrain-home.ts';
 
 /** The initialized agent workspace `dir` is in, found from files alone: git must not run in a checkout nobody vouched for (#8427). */
@@ -67,7 +68,10 @@ export async function cloudPushOffNote(ws: string, { exec, repoPhaseComplete }: 
     }
     const ref = (await exec('git', ['-C', root, 'symbolic-ref', '--quiet', 'HEAD']))?.replace(/^refs\/heads\//, '');
     const main = (await exec('git', ['-C', root, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']))?.replace(/^refs\/remotes\/origin\//, '');
-    if (ref && main && ref !== main) {
+    // A push that failed has its own notice, and work that is on the default branch by now needs none.
+    const only = ref && main && ref !== main && readPushStatusForRoot(root)?.ok !== false
+      ? await exec('git', ['-C', root, 'rev-list', '--count', 'HEAD', '--not', `refs/remotes/origin/${main}`]) : null;
+    if (ref && main && only && only !== '0') {
       return `Your work in this cloud session is pushed to the branch ${ref}, not to ${main}, so a later session that starts from ${main} does not have it. Ask the user whether it belongs on ${main}: merge it there, or run \`gbrain sources push --path ${dir} --branch ${shellQuote(main)}\`.`;
     }
     return null;

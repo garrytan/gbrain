@@ -13,7 +13,7 @@ import { runBootstrap } from '../src/commands/bootstrap.ts';
 import { bootstrapDoctorChecks } from '../src/commands/doctor/bootstrap-checks.ts';
 import { runHook } from '../src/commands/hook.ts';
 import { writeManifest } from '../src/core/bootstrap/format.ts';
-import { readPushStatusForRoot } from '../src/core/workspace-push.ts';
+import { readPushStatusForRoot, settledByItself } from '../src/core/workspace-push.ts';
 
 const CLI = resolve(import.meta.dir, '../src/cli.ts');
 const T = 120_000;
@@ -76,6 +76,14 @@ describe('a branch that origin does not have', () => {
       nothingHappened('Half a draft.');
     }, T);
   }
+
+  test('a hook that pushes after the commit finds the branch named, not the one it followed', () => {
+    git(ws, 'switch', '-q', '-c', 'try', 'origin/main');
+    writeFileSync(join(ws, '.git', 'hooks', 'post-commit'), '#!/bin/sh\ngit config branch.try.merge > .git/went-to\n', { mode: 0o755 });
+    work('Half a draft.');
+    expect(push('--branch', 'try').status).toBe(0);
+    expect(readFileSync(join(ws, '.git', 'went-to'), 'utf8').trim()).toBe('refs/heads/try');
+  }, T);
 
   test('once the user publishes it, later pushes go there by themselves and main stays as it is', () => {
     git(ws, 'switch', '-q', '-c', 'try-new-layout', 'origin/main');
@@ -154,6 +162,10 @@ describe('a branch that origin does not have', () => {
     expect(said).toContain(`gbrain sources push --path ${ws} --branch try-new-layout`);
     expect(push().status).toBe(1);
     expect(await prompt()).not.toContain('try-new-layout');
+    git(ws, 'commit', '-qam', 'draft');
+    git(ws, 'switch', '-q', 'main');
+    expect(settledByItself(readPushStatusForRoot(ws)!)).toBe(false);
+    git(ws, 'switch', '-q', 'try-new-layout');
     expect(JSON.stringify(await bootstrapDoctorChecks(null))).toContain(`gbrain sources push --path ${ws} --branch try-new-layout`);
   }, T);
 
@@ -333,11 +345,45 @@ describe('a cloud session, whose folder is gone when it ends', () => {
 
   test("somebody else's branch of the same name still gets nothing", () => {
     process.env.CLAUDE_CODE_REMOTE = 'true';
-    git(ws, 'push', '-q', 'origin', 'main:draft');
-    git(ws, 'switch', '-q', '-c', 'draft');
+    git(ws, 'push', '-q', 'origin', `${git(ws, 'commit-tree', 'main^{tree}', '-p', 'main', '-m', 'theirs')}:refs/heads/draft`);
+    const theirs = git(origin, 'rev-parse', 'draft');
+    git(ws, 'switch', '-q', '--no-track', '-c', 'draft');
     work('Half a draft.');
     expect(push().out).toContain('push_branch_unpublished');
-    expect(git(origin, 'rev-parse', 'draft')).toBe(tip);
+    expect(git(origin, 'rev-parse', 'draft')).toBe(theirs);
+  }, T);
+
+  for (const ahead of [false, true]) test(`a branch that was pushed without -u gets the later notes too${ahead ? ', also with a commit of its own' : ''}`, () => {
+    process.env.CLAUDE_CODE_REMOTE = 'true';
+    git(ws, 'switch', '-q', '-c', 'claude/notes');
+    if (ahead) git(ws, 'commit', '-q', '--allow-empty', '-m', 'mine');
+    git(ws, 'push', '-q', 'origin', 'claude/notes');
+    work('A note.');
+    expect(push().status).toBe(0);
+    expect(onOrigin('claude/notes')).toContain('A note.');
+    expect(git(origin, 'rev-parse', 'main')).toBe(tip);
+  }, T);
+
+  test('after a push that failed nothing says that the work is pushed, and after one to main nothing says that main lacks it', async () => {
+    process.env.CLAUDE_CODE_REMOTE = 'true';
+    await attach();
+    git(ws, 'add', '-A');
+    git(ws, 'commit', '-q', '--allow-empty', '-m', 'attached');
+    git(ws, 'push', '-q', 'origin', 'main');
+    git(ws, 'switch', '-q', '-c', 'claude/notes');
+    const refuse = join(origin, 'hooks', 'pre-receive');
+    mkdirSync(join(origin, 'hooks'), { recursive: true });
+    writeFileSync(refuse, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    work('A note.');
+    expect(push().status).toBe(1);
+    expect(await hook('session-start')).not.toContain('is pushed to');
+    expect(await hook('user-prompt')).toContain('FAILING');
+    rmSync(refuse);
+    expect(push().status).toBe(0);
+    expect(await hook('session-start')).toContain('pushed to the branch claude/notes, not to main');
+    expect(push('--branch', 'main').status).toBe(0);
+    expect(onOrigin('main')).toContain('A note.');
+    expect(await hook('session-start')).not.toContain('is pushed to');
   }, T);
 });
 
@@ -443,6 +489,20 @@ describe('when origin cannot be reached', () => {
     expect([r.status, r.out]).toEqual([1, expect.stringContaining('push_branch_unpublished')]);
     expect([onOrigin('notes'), onOrigin('main')].join()).not.toContain('Half a draft.');
     expect(git(ws, 'status', '--porcelain')).toBe('M MEMORY.md');
+  }, T);
+
+  test('nor from a folder that never fetched from origin, in a cloud session either', () => {
+    git(ws, 'push', '-q', 'origin', `${git(ws, 'commit-tree', 'main^{tree}', '-p', 'main', '-m', 'theirs')}:refs/heads/notes`);
+    git(ws, 'switch', '-q', '--no-track', '-c', 'notes');
+    for (const ref of git(ws, 'for-each-ref', '--format=%(refname)', 'refs/remotes').split('\n').filter(Boolean)) git(ws, 'update-ref', '--no-deref', '-d', ref);
+    process.env.CLAUDE_CODE_REMOTE = 'true';
+    work('Half a draft.');
+    away();
+    expect(push().status).toBe(1);
+    back();
+    const r = push();
+    expect([r.status, r.out]).toEqual([1, expect.stringContaining('push_branch_unpublished')]);
+    expect([onOrigin('notes'), onOrigin('main')].join()).not.toContain('Half a draft.');
   }, T);
 
   test('a publish whose answer got lost counts: later pushes go there', () => {

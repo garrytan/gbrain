@@ -460,8 +460,9 @@ have, or that you never published, such as one you made to try something, nothin
 and the next prompt says so. Publish it once with `gbrain sources push --path
 <folder> --branch <branch>`, and later pushes go there by themselves. A cloud
 session publishes such a branch under its own name, because the machine and
-everything on it go away; its next start says that the work is there and not on
-`main`.
+everything on it go away, and says that the work is there and not on `main`. A
+later session starts from `main` and doesn't know about it, so answer that
+question before you close this one.
 
 ## Moving or renaming the workspace folder
 
