@@ -22,7 +22,7 @@
  * shared projection policy.
  */
 import type { BrainEngine } from '../engine.ts';
-import { findTimelineSplitIndex, frontmatterBodyOffset, needsEmptyTimelineSentinel, parseMarkdown, timelineSentinelKind } from '../markdown.ts';
+import { bareTimelineSectionLine, findTimelineSplitIndex, frontmatterBodyOffset, needsEmptyTimelineSentinel, parseMarkdown, timelineSentinelKind } from '../markdown.ts';
 import { findLineOutsideFencedCode, stepCodeFence } from '../fence-scan.ts';
 import { TIMELINE_HEADING_RE } from '../link-extraction.ts';
 import { isDatedTimelineLine } from '../timeline-citations.ts';
@@ -106,8 +106,10 @@ function timelineOmissionRefusalCopy(
   };
 }
 
-type SectionKind = 'timeline' | 'history';
-interface SectionCounts { markers: number; dated: Record<SectionKind, number>; empty: Record<SectionKind, number> }
+type SectionKind = typeof SECTION_KINDS[number];
+const SECTION_KINDS = ['timeline', 'history'] as const;
+/** `listed`: the sections with text the parser takes for the Timeline by its own rule, nothing but dated bullets (`- 2024-05-01: …` too). */
+interface SectionCounts { markers: number; dated: Record<SectionKind, number>; text: Record<SectionKind, number>; empty: Record<SectionKind, number>; listed: Record<SectionKind, number> }
 
 /**
  * Which lines a code fence holds: 'closed', or 'open' below one that never closes. Fences pair as CommonMark pairs them;
@@ -129,30 +131,40 @@ function fencedLines(lines: string[], anyIndent: boolean): Array<'closed' | 'ope
 
 /**
  * The Timeline markers and the headed sections that could be a Timeline: outside code, and empty or with a dated entry.
- * What either reading of the code fences puts in an example does not count: a refusal can be answered, deleted entries
+ * A `## Timeline` of nothing but dated bullets has entries in every form the parser takes; a `## History` like that
+ * (`- 2019: Founded`) can be ordinary text. What either reading of the code fences puts in an example does not count: a refusal can be answered, deleted entries
  * are gone from the page. Only a marker below a fence that never closes does count, because GBrain itself writes the
  * marker under whatever text a page has.
  */
 function countSections(lines: string[]): SectionCounts {
-  const counts: SectionCounts = { markers: 0, dated: { timeline: 0, history: 0 }, empty: { timeline: 0, history: 0 } };
+  const none = () => ({ timeline: 0, history: 0 });
+  const counts: SectionCounts = { markers: 0, dated: none(), text: none(), empty: none(), listed: none() };
   const inList = fencedLines(lines, true), atMargin = fencedLines(lines, false);
-  let section: { kind: SectionKind; text: boolean; dated: boolean } | null = null;
+  let section: { kind: SectionKind; text: boolean; dated: boolean; bullets: number; listed: boolean } | null = null;
   const close = () => {
-    if (section?.dated) counts.dated[section.kind]++;
-    else if (section && !section.text) counts.empty[section.kind]++;
+    if (section) {
+      const listed = section.listed && section.bullets > 0;
+      counts[section.dated || (listed && section.kind === 'timeline') ? 'dated' : section.text ? 'text' : 'empty'][section.kind]++;
+      if (listed) counts.listed[section.kind]++;
+    }
     section = null;
   };
   for (const [i, line] of lines.entries()) {
     const trimmed = line.trim();
     if (timelineSentinelKind(trimmed) === 'marker' && /^ {0,3}\S/.test(line) && inList[i] !== 'closed' && atMargin[i] !== 'closed') counts.markers++;
     if (inList[i] || atMargin[i]) {
-      if (section) section.text = true;
+      if (section) { section.text = true; section.listed = false; }
       continue;
+    }
+    if (section) {
+      const step = bareTimelineSectionLine(line, section.bullets);
+      if (step === 'bullet') section.bullets++;
+      else if (step === 'other') section.listed = false;
     }
     if (/^ {0,3}#{1,2}\s/.test(line)) {
       close();
       const kind = TIMELINE_HEADING.exec(trimmed)?.[1]?.toLowerCase() as SectionKind | undefined;
-      if (kind) section = { kind, text: false, dated: false };
+      if (kind) section = { kind, text: false, dated: false, bullets: 0, listed: true };
     } else if (section && (isDatedTimelineLine(line) || TIMELINE_HEADING_RE.test(line))) {
       section.dated = true;
     } else if (section && trimmed && trimmed !== '---' && !/^<!--.*-->$/.test(trimmed)) {
@@ -162,6 +174,10 @@ function countSections(lines: string[]): SectionCounts {
   close();
   return counts;
 }
+
+/** Whether the caller sends more sections of this kind with something in them than the page keeps in its text: a section the page has stays that one, also when its words change. */
+const addsSection = (sent: SectionCounts, kept: SectionCounts, kind: SectionKind): boolean =>
+  sent.dated[kind] + sent.text[kind] > kept.dated[kind] + kept.text[kind];
 
 /** The stored page's own text, when its Timeline is kept apart from it; undefined when no section in the text can be told from the Timeline. */
 function textBesideTimeline(prior: PageSnapshot | null | undefined): string | undefined {
@@ -176,8 +192,8 @@ export function timelineSectionOf(content: string, slug: string, prior?: PageSna
   const sent = countSections(lines);
   const kept = countSections((textBesideTimeline(prior) ?? '').split('\n'));
   const marked = sent.markers > 0 && findLineOutsideFencedCode(lines, i => timelineSentinelKind(lines[i]!.trim()) === 'marker') !== -1;
-  const headed = (['timeline', 'history'] as const).some(kind =>
-    sent.dated[kind] > kept.dated[kind] || sent.empty[kind] > kept.empty[kind] + kept.dated[kind]);
+  const headed = SECTION_KINDS.some(kind => (sent.dated[kind] > kept.dated[kind] && addsSection(sent, kept, kind))
+    || sent.empty[kind] > kept.empty[kind] + kept.dated[kind]);
   if (!marked && !headed) return 'omitted';
   return bodyHasTimelineEntries(parseMarkdown(content, slug), slug) ? 'present' : 'emptied';
 }
@@ -194,11 +210,15 @@ export function timelineIntentNow(intent: Record<string, unknown>, slug: string,
 
 /**
  * A dated section the page keeps beside its Timeline stays in the text. The parser would take it for the Timeline that
- * was left out: when no marker follows it, or when a `---` rule stands right above it (`***` is the same rule).
+ * was left out: when no marker follows it, or when a `---` rule stands right above it (`***` is the same rule). A new
+ * section of dated bullets is left to the parser: it is the page's Timeline, and the entries left out join it there.
  */
 export function withDatedSectionsInText(content: string, intent: Record<string, unknown>, prior: PageSnapshot | null): string {
-  if (intent.timeline_section !== 'omitted' || !textBesideTimeline(prior)) return content;
+  const text = intent.timeline_section === 'omitted' && textBesideTimeline(prior);
+  if (!text) return content;
   const at = frontmatterBodyOffset(content), lines = content.slice(at).split('\n');
+  const sent = countSections(lines), kept = countSections(text.split('\n'));
+  if (SECTION_KINDS.some(kind => sent.listed[kind] > kept.listed[kind] && addsSection(sent, kept, kind))) return content;
   let ruled = false;
   for (let i = findTimelineSplitIndex(lines); i !== -1 && timelineSentinelKind(lines[i]!.trim()) === 'dash'; i = findTimelineSplitIndex(lines)) {
     lines[i] = '***';

@@ -199,6 +199,29 @@ describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
     });
   }, 60_000);
 
+  test('a new Timeline section of plain dated bullets replaces the Timeline', () => onPage(`${head}Widgets.${TIMELINE}`, async page => {
+    expect(await page.put(page.remote, `${head}Better widgets.\n\n## Timeline\n\n- 2026-08-05: Call held\n`)).toBe('saved');
+    expect((await page.local.engine.getPage(slug, { sourceId: page.local.sourceId }))!.timeline).toContain('Call held');
+  }), 60_000);
+
+  test('a new History section of plain dated bullets joins the Timeline in a local save, which keeps the entries', () =>
+    onPage(`${head}Widgets.${TIMELINE}`, async page => {
+      const plain = `## History\n\n- 2026-08-05: Call held`;
+      expect(await page.put(page.remote, `${head}Better widgets.\n\n${plain}\n`)).toBe('timeline_rows_would_be_removed');
+      expect(await page.put(page.local, `${head}Better widgets.\n\n${plain}\n`)).toBe('saved');
+      expect(await page.rows()).toEqual(expect.arrayContaining(ALL));
+      const stored = (await page.local.engine.getPage(slug, { sourceId: page.local.sourceId }))!;
+      expect(stored.compiled_truth).not.toContain('Call held');
+      for (const entry of ['Call held', 'Launch review', 'Pilot signed']) expect(stored.timeline).toContain(entry);
+    }), 60_000);
+
+  test('a prose History that gains a dated entry is still no Timeline', () => onPage(`${head}Widgets.\n\n${history}${TIMELINE}`, async page => {
+    const grown = `${head}Widgets.\n\n${history.replace('\n\n## Products', '\n\n- **2026-07-01** | notes — Moved\n\n## Products')}\n`;
+    expect(await page.put(page.remote, grown)).toBe('timeline_rows_would_be_removed');
+    expect(await page.put(page.local, grown)).toBe('saved');
+    expect(await page.rows()).toEqual(expect.arrayContaining(ALL));
+  }), 60_000);
+
   test('drop_timeline deletes them', () => onPage(`${head}Widgets.\n\n${history}${TIMELINE}`, async page => {
     expect(await page.put(page.remote, `${head}Better widgets.\n\n${history}\n`, { drop_timeline: true })).toBe('saved');
     expect(await page.rows()).toEqual([]);
@@ -222,7 +245,7 @@ describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
 
 describe('which section of a rewrite is the Timeline', () => {
   const stored = (compiled_truth: string, timeline = ENTRIES, more = {}) => ({ page: { compiled_truth, timeline, ...more } }) as unknown as PageSnapshot;
-  const dated = `## History\n\n${ENTRIES}`;
+  const dated = `## History\n\n${ENTRIES}`, prose = '## History\n\nStarted small.', grown = `${prose}\n\n- **2026-09-01** | notes — Moved`;
   for (const [label, content, prior, section] of [
     ['a dated history with no page behind it', `Text.\n\n${dated}`, null, 'present'],
     ['a dated history the page keeps beside its Timeline', `Text.\n\n${dated}`, stored(dated), 'omitted'],
@@ -240,6 +263,9 @@ describe('which section of a rewrite is the Timeline', () => {
     ['dated headings', 'Text.\n\n## Timeline\n\n### 2026-08-01 — Launch review\n\nIt went well.', null, 'present'],
     ['a marker below a code block that never closes', `Text.\n\n\`\`\`\nmake\n\n<!-- timeline -->\n\n${ENTRIES}`, null, 'present'],
     ['a marker the page also has in an example', `Text.\n\n<!-- timeline -->\n\n${ENTRIES}`, stored('Text.\n\n```\n<!-- timeline -->\n```'), 'present'],
+    ['a prose history the page keeps, now with a dated entry', `Text.\n\n${grown}`, stored(prose), 'omitted'],
+    ['that heading with nothing under it', 'Text.\n\n## History\n', stored(prose), 'emptied'],
+    ['that prose history and a dated one', `Text.\n\n${prose}\n\n${dated}`, stored(prose), 'present'],
     ['a marker in a code example', 'Text.\n\n```\n<!-- timeline -->\n```\n', null, 'omitted'],
   ] as const) {
     test(`${label}: ${section}`, () => expect(timelineSectionOf(`${head}${content}`, slug, prior)).toBe(section));
