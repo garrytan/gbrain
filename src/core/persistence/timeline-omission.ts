@@ -22,7 +22,7 @@
  * shared projection policy.
  */
 import type { BrainEngine } from '../engine.ts';
-import { frontmatterBodyOffset, needsEmptyTimelineSentinel, parseMarkdown, timelineSentinelKind } from '../markdown.ts';
+import { findTimelineSplitIndex, frontmatterBodyOffset, needsEmptyTimelineSentinel, parseMarkdown, timelineSentinelKind } from '../markdown.ts';
 import { findLineOutsideFencedCode, stepCodeFence } from '../fence-scan.ts';
 import { TIMELINE_HEADING_RE } from '../link-extraction.ts';
 import { isDatedTimelineLine } from '../timeline-citations.ts';
@@ -110,30 +110,42 @@ type SectionKind = 'timeline' | 'history';
 interface SectionCounts { markers: number; dated: Record<SectionKind, number>; empty: Record<SectionKind, number> }
 
 /**
+ * Which lines a code fence holds: 'closed', or 'open' below one that never closes. Fences pair as CommonMark pairs them;
+ * with `anyIndent` one also opens deeper than three spaces, as inside a list.
+ */
+function fencedLines(lines: string[], anyIndent: boolean): Array<'closed' | 'open' | undefined> {
+  const held = new Array<'closed' | 'open' | undefined>(lines.length).fill(undefined);
+  let fence: string | null = null, from = 0, indent = 0;
+  for (const [i, line] of lines.entries()) {
+    const at = /^\s*/.exec(line)![0].replaceAll('\t', '    ').length;
+    if (at > (!anyIndent ? 3 : fence === null ? Infinity : indent + 3)) continue;
+    const { open } = stepCodeFence(line.trimStart(), fence);
+    if (fence === null && open !== null) { from = i; indent = at; }
+    else if (fence !== null && open === null) held.fill('closed', from, i + 1);
+    fence = open;
+  }
+  return fence === null ? held : held.fill('open', from);
+}
+
+/**
  * The Timeline markers and the headed sections that could be a Timeline: outside code, and empty or with a dated entry.
- * Code fences pair as CommonMark pairs them, at any indent, so what an example may still hold does not count: a refusal
- * can be answered, deleted entries are gone from the page. Only a marker below a fence that never closes does count,
- * because GBrain itself writes the marker under whatever text a page has.
+ * What either reading of the code fences puts in an example does not count: a refusal can be answered, deleted entries
+ * are gone from the page. Only a marker below a fence that never closes does count, because GBrain itself writes the
+ * marker under whatever text a page has.
  */
 function countSections(lines: string[]): SectionCounts {
   const counts: SectionCounts = { markers: 0, dated: { timeline: 0, history: 0 }, empty: { timeline: 0, history: 0 } };
-  let fence: string | null = null, markersInFence = 0;
+  const inList = fencedLines(lines, true), atMargin = fencedLines(lines, false);
   let section: { kind: SectionKind; text: boolean; dated: boolean } | null = null;
   const close = () => {
     if (section?.dated) counts.dated[section.kind]++;
     else if (section && !section.text) counts.empty[section.kind]++;
     section = null;
   };
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
     const trimmed = line.trim();
-    if (timelineSentinelKind(trimmed) === 'marker' && /^ {0,3}\S/.test(line)) {
-      if (fence === null) counts.markers++;
-      else markersInFence++;
-    }
-    const step = stepCodeFence(line.trimStart(), fence);
-    fence = step.open;
-    if (fence === null) markersInFence = 0;
-    if (step.isFenceLine || fence !== null) {
+    if (timelineSentinelKind(trimmed) === 'marker' && /^ {0,3}\S/.test(line) && inList[i] !== 'closed' && atMargin[i] !== 'closed') counts.markers++;
+    if (inList[i] || atMargin[i]) {
       if (section) section.text = true;
       continue;
     }
@@ -148,7 +160,6 @@ function countSections(lines: string[]): SectionCounts {
     }
   }
   close();
-  counts.markers += markersInFence;
   return counts;
 }
 
@@ -173,21 +184,28 @@ export function timelineSectionOf(content: string, slug: string, prior?: PageSna
 
 /**
  * The intent with its section read again from the page preparation holds: entries can have come in since admission, and
- * a page whose text is stored in segments is whole only here. A text that was rewritten on the way keeps what was recorded.
+ * a page whose text is stored in segments is whole only here. A recorded omission stays one.
  */
 export function timelineIntentNow(intent: Record<string, unknown>, slug: string, prior: PageSnapshot | null): Record<string, unknown> {
   const { content, timeline_section: section } = intent;
-  if (typeof content !== 'string' || !isTimelineSection(section) || section === 'omitted' || timelineSectionOf(content, slug) !== section) return intent;
+  if (typeof content !== 'string' || !isTimelineSection(section) || section === 'omitted') return intent;
   return { ...intent, timeline_section: timelineSectionOf(content, slug, prior) };
 }
 
 /**
- * A dated section the page keeps beside its Timeline stays in the text: without a marker under it the parser would take
- * it for the Timeline that was left out.
+ * A dated section the page keeps beside its Timeline stays in the text. The parser would take it for the Timeline that
+ * was left out: when no marker follows it, or when a `---` rule stands right above it (`***` is the same rule).
  */
 export function withDatedSectionsInText(content: string, intent: Record<string, unknown>, prior: PageSnapshot | null): string {
-  if (intent.timeline_section !== 'omitted' || !textBesideTimeline(prior) || !needsEmptyTimelineSentinel(content.slice(frontmatterBodyOffset(content)))) return content;
-  return `${content.trimEnd()}\n\n<!-- timeline -->\n`;
+  if (intent.timeline_section !== 'omitted' || !textBesideTimeline(prior)) return content;
+  const at = frontmatterBodyOffset(content), lines = content.slice(at).split('\n');
+  let ruled = false;
+  for (let i = findTimelineSplitIndex(lines); i !== -1 && timelineSentinelKind(lines[i]!.trim()) === 'dash'; i = findTimelineSplitIndex(lines)) {
+    lines[i] = '***';
+    ruled = true;
+  }
+  const body = ruled ? lines.join('\n') : content.slice(at);
+  return content.slice(0, at) + (needsEmptyTimelineSentinel(body) ? `${body.trimEnd()}\n\n<!-- timeline -->\n` : body);
 }
 
 export function isTimelineSection(value: unknown): value is TimelineSection {

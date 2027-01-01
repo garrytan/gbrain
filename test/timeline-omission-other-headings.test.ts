@@ -62,6 +62,9 @@ const markerExample = '<!-- timeline -->\n- **2020-01-01** | example — An exam
 const MARKERS: Record<string, string> = {
   'a marker in an indented code block': `- How a page is written:\n\n    \`\`\`markdown\n    ${markerExample.replace('\n', '\n    ')}\n    \`\`\``,
   'a marker in a code block that closes early': `\`\`\`text\n\`\`\`markdown\n${markerExample}\n\`\`\`\n\`\`\``,
+  'a marker in a code block that shows an indented fence': `\`\`\`markdown\n    \`\`\`\n${markerExample}\n\`\`\`\n\n\`\`\`\nmake`,
+  'a marker in a code block below an indented fence': `    \`\`\`\n\n\`\`\`\n${markerExample}\n\`\`\`\n\n\`\`\`\nmake`,
+  'a dated Timeline in a code block that shows an indented fence': '```markdown\n    ```\n## Timeline\n\n- **2020-01-01** | example — An example\n```',
   'a marker in a code block before one that never closes': `\`\`\`\n${markerExample}\n\`\`\`\n\nThen:\n\n\`\`\`\nmake`,
 };
 
@@ -140,19 +143,20 @@ describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
     }), 60_000);
   }
 
-  test('a dated History section stays in the text after a local save, and the next rewrite is refused too', () => {
+  for (const [label, rule, ruled] of [['', '', ''], [' under a rule', '---\n\n', '***\n\n']] as const) test(`a dated History section${label} stays in the text after a local save, and the next rewrite is refused too`, () => {
     const founded = TEXTS['a History section with dated entries'];
     return onPage(`${head}Widgets.\n\n${founded}${TIMELINE}`, async page => {
-      for (const words of ['Better', 'Best']) expect(await page.put(page.local, `${head}${words} widgets.\n\n${founded}\n`)).toBe('saved');
+      for (const words of ['Better', 'Best']) expect(await page.put(page.local, `${head}${words} widgets.\n\n${rule}${founded}\n`)).toBe('saved');
       const { page: kept } = (await page.local.engine.readPageSnapshot(slug, { sourceId: page.local.sourceId! }))!;
-      expect(kept.compiled_truth).toBe(`Best widgets.\n\n${founded}`);
+      expect(kept.compiled_truth).toBe(`Best widgets.\n\n${ruled}${founded}`);
       expect(kept.timeline).not.toContain('2019-03-01');
       expect(await page.put(page.remote, `${head}Remote widgets.\n\n${founded}\n`)).toBe('timeline_rows_would_be_removed');
       expect(await page.rows()).toEqual(ALL);
     });
   }, 60_000);
 
-  test('entries that come in while the rewrite waits are refused too', () => {
+  for (const [label, type, caller] of [['', 'note', {}], [' from a subagent whose page type is not known', 'custom-widget', { viaSubagent: true, subagentId: 7, allowedSlugPrefixes: ['companies/*'] }]] as const)
+  test(`entries that come in while a rewrite${label} waits are refused too`, () => {
     const founded = TEXTS['a History section with dated entries'];
     return onPage(`${head}Widgets.\n\n${founded}${TIMELINE}`, async page => {
       const { engine, sourceId } = page.local;
@@ -167,7 +171,7 @@ describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
           await tx.executeRaw(`INSERT INTO timeline_entries(page_id,date,source,summary,detail) SELECT id,'2026-08-09','markdown','Late arrival','' FROM pages WHERE source_id=$1 AND slug=$2`, [sourceId, slug]);
         }, TEST_WRITE_ATTRIBUTION));
       });
-      try { expect(await page.put(page.remote, `${head}Better widgets.\n\n${founded}\n`, { expected_revision: undefined, force: true })).toBe('timeline_rows_would_be_removed'); }
+      try { expect(await page.put({ ...page.remote, ...caller } as OperationContext, `${head.replace('note', type)}Better widgets.\n\n${founded}\n`, { expected_revision: undefined, force: true })).toBe('timeline_rows_would_be_removed'); }
       finally { installFaultHook(undefined); }
       expect(await page.rows()).toEqual(['2026-08-09 Late arrival']);
     });
