@@ -58,6 +58,7 @@ import { takeMcpSessionBehaviorAndRetiredNotices } from '../cli/retired-feature-
 import { takeChatFallbackHopNotices } from '../core/ai/fallback-hop-queue.ts';
 import { mcpOnboardingNotices } from '../core/onboard/mcp-onboarding.ts';
 import { takeFactsDrainNotice } from '../core/facts/drain.ts';
+import { takeReleaseAskNotice } from '../core/embedding-release.ts';
 import { sourceGuardBlocksWrite } from '../core/source-resolver.ts';
 import { needsBoundSource } from './source-preflight.ts';
 import { suggestNearest } from '../core/levenshtein.ts';
@@ -866,13 +867,20 @@ function recordRerankDegradation(responseMeta: Record<string, unknown>, opts: Di
  * The one-time `behavior_changes` disclosure (stdio: once per brain; HTTP:
  * once per authenticated client, remote view) and the first
  * `chat_fallback_hop` of this process (stdio only: it names models). Rides
- * success and failure results alike. Never throws.
+ * success and failure results alike. Never throws. The question whether to embed
+ * what waits for approval (embedding-release.ts) goes once to each agent that
+ * writes for the owner: the owner's own, or on a brain that names no owner the local one (stdio) bound to nobody.
  */
 async function sessionSafetyNotices(engine: BrainEngine, opts: DispatchOpts, config: OperationContext['config']): Promise<Notice[]> {
   const out: Notice[] = []; if (isReadOnlyEngine(engine)) return out;
   try {
     out.push(...(await takeMcpSessionBehaviorAndRetiredNotices(engine, opts.transport, opts.remote, opts.auth?.clientId, config ?? null)));
     if (opts.transport === 'stdio' && opts.remote !== false) out.push(...takeChatFallbackHopNotices());
+    const access = currentCallerAccess();
+    const local = opts.transport === 'stdio' && !opts.auth && !opts.stdioMember && !opts.enforcedMember && !currentScopedGrant() && !access.identity?.length && !access.actor && !access.audience;
+    if (access.owner || local) {
+      const ask = await takeReleaseAskNotice(engine, opts.auth?.clientId ?? opts.transport ?? 'local', Date.now(), !access.owner); if (ask) out.push(ask);
+    }
   } catch { /* a notice never breaks a tool call */ }
   return out;
 }

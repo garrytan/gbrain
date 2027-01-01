@@ -1634,7 +1634,8 @@ async function runPhaseResolveSymbolEdges(
   }
 }
 
-async function runPhaseEmbed(engine: BrainEngine, dryRun: boolean, signal?: AbortSignal): Promise<PhaseResult> {
+async function runPhaseEmbed(engine: BrainEngine, dryRun: boolean, signal?: AbortSignal, deadlineAtMs?: number | null): Promise<PhaseResult> {
+  const limit = (await import('./embed-cost-cap.ts')).embedJobTimeLimit(deadlineAtMs, signal);
   try {
     if (!dryRun && (loadConfig()?.embedding_disabled === true || await (await import('./config-switches.ts')).readSwitch(engine, 'embedding_disabled', false))) {
       return { phase: 'embed', status: 'skipped', duration_ms: 0, summary: 'embeddings disabled; no provider call made', details: { reason: 'embedding_disabled' } };
@@ -1646,7 +1647,7 @@ async function runPhaseEmbed(engine: BrainEngine, dryRun: boolean, signal?: Abor
     // wedged every subsequent autopilot cycle.
     // #394: quiet — the cycle reports embed counts via its own PhaseResult;
     // raw `[dry-run] Would embed ...` stdout lines would corrupt `dream --json`.
-    const result = await runEmbedCore(engine, { stale: true, dryRun, signal, quiet: true });
+    const result = await runEmbedCore(engine, { stale: true, dryRun, signal: limit.signal, quiet: true });
     assertEmbedNotStalled(result); // #4599: a watchdog-aborted drain is a failed phase, not 'ok'
     const embeddedCount = dryRun ? result.would_embed : result.embedded;
     const failed = result.failures > 0 && !result.lock_skipped; // E-A: blocked pages are a warn; another backfill's lock is not
@@ -1678,6 +1679,8 @@ async function runPhaseEmbed(engine: BrainEngine, dryRun: boolean, signal?: Abor
       details: {},
       error: makeErrorFromException(e),
     };
+  } finally {
+    limit.dispose();
   }
 }
 
@@ -2842,7 +2845,7 @@ async function runCycleUnscoped(
         });
       } else {
         progress.start('cycle.embed');
-        const { result, duration_ms } = await timePhase(() => runPhaseEmbed(engine, dryRun, cycleSignal), 'embed');
+        const { result, duration_ms } = await timePhase(() => runPhaseEmbed(engine, dryRun, cycleSignal, opts.deadlineAtMs), 'embed');
         result.duration_ms = duration_ms;
         phaseResults.push(result);
         progress.finish();

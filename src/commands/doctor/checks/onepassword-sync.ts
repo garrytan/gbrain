@@ -20,7 +20,7 @@ async function runOnePasswordCheck(ctx: DoctorContext): Promise<Check[]> {
     if (!now.connected && now.withdrawn.length === 0) return checks;
     // A key that is out of use matters here only when GBrain is left without one. The rest is in the status.
     const problems = [
-      ...(now.last_error ? [`The last sync failed: ${now.last_error.message} ${now.last_error.what_helps}`] : []), ...(now.stale ? [now.stale] : []),
+      ...(now.token?.problem && now.last_error?.code !== 'onepassword_token_file' ? [now.token.problem] : []), ...(now.last_error ? [`The last sync failed: ${now.last_error.message} ${now.last_error.what_helps}`] : []), ...(now.stale ? [now.stale] : []),
       ...now.withdrawn.filter(gone => gone.stands_still.length > 0).map(gone => gone.message),
       ...now.items.filter(item => item.state === 'skipped' || item.state === 'conflict').map(item => `"${item.title}"${item.id ? ` (${item.id})` : ''}: ${item.message}`),
     ];

@@ -68,6 +68,7 @@ export type CredentialErrorCode =
   // 1Password sync (creds/onepassword.ts)
   | 'onepassword_not_connected'
   | 'onepassword_token_invalid'
+  | 'onepassword_token_file'
   | 'onepassword_rate_limited'
   | 'onepassword_unreachable'
   | 'onepassword_vault_choice'
@@ -398,8 +399,14 @@ const CATALOG: Record<CredentialErrorCode, CatalogEntry> = {
   onepassword_token_invalid: {
     problem: '1Password doesn\'t accept the service account token%s. No key was changed or removed.',
     cause: 'The token is incomplete, was replaced, or its service account was deleted in 1Password.',
-    fix: 'Copy the whole token, or make a new service account for the same vault, and connect again with it. Everything that is synced stays as it is.',
+    fix: 'Copy the whole token, or make a new service account for the same vault, and connect again with it. When the token comes from a file, put the new one in there instead. Everything that is synced stays as it is.',
     doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_token_invalid`,
+  },
+  onepassword_token_file: {
+    problem: 'GBrain can\'t take the 1Password token from its file%s. No key was changed or removed.',
+    cause: 'The token comes from a file that the host keeps, and that file is missing, holds something else, or other users may open it.',
+    fix: `Put the file back at the same path, with only the token in it; GBrain then goes on by itself. Or give it the token another way: ${credsCli('1password', 'connect', '--stdin')}.`,
+    doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_token_file`,
   },
   onepassword_rate_limited: {
     problem: '1Password says that there were too many requests%s. No key was changed or removed.',

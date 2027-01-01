@@ -442,8 +442,9 @@ export async function embedBatchWithBackoff(
   const breaker = embedRunBreaker();
   // #12110: a retry never resends an input the provider already answered.
   const answered = new AnsweredInputs(texts.length);
+  let failed: unknown;
   for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
-    if (signal?.aborted) throw new Error('embed budget aborted');
+    if (signal?.aborted) throw failed ?? new Error('embed budget aborted');
     breaker?.admit();
     let out: Float32Array[];
     try {
@@ -460,6 +461,7 @@ export async function embedBatchWithBackoff(
       noteEmbedApiResponse();
       if (isEmbeddingZeroNormError(e)) return answered.finish(e);
       answered.keep(e);
+      failed = e;
       // A spend refusal is final: its id may carry 429 or 5xx digits, but it must never wait out the retry ladder.
       if (isAIInvocationPolicyError(e)) throw e;
       // If the budget fired we may have been aborted mid-fetch; bubble out.
