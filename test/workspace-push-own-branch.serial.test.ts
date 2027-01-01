@@ -364,6 +364,51 @@ describe('a cloud session, whose folder is gone when it ends', () => {
     expect(git(origin, 'rev-parse', 'main')).toBe(tip);
   }, T);
 
+  for (const name of ['stable', 'mine']) test(`a branch of origin that has only what main has gets nothing from a new one of that name: ${name}`, () => {
+    process.env.CLAUDE_CODE_REMOTE = 'true';
+    if (name === 'mine') {
+      git(ws, 'commit', '-q', '--allow-empty', '-m', 'mine');
+      git(ws, 'push', '-q', 'origin', 'main');
+    }
+    git(origin, 'branch', name, 'main');
+    git(ws, 'switch', '-q', '--no-track', '-c', name);
+    work('Half a draft.');
+    expect(push().out).toContain('push_branch_unpublished');
+    expect(onOrigin(name)).not.toContain('Half a draft.');
+  }, T);
+
+  test('a push that ended before it reached origin leaves the name free for somebody else', () => {
+    process.env.CLAUDE_CODE_REMOTE = 'true';
+    git(ws, 'switch', '-q', '-c', 'draft', 'origin/main');
+    const refuse = join(ws, '.git', 'hooks', 'pre-commit');
+    mkdirSync(join(ws, '.git', 'hooks'), { recursive: true });
+    writeFileSync(refuse, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    work('Half a draft.');
+    expect(push().status).toBe(1);
+    expect(git(ws, 'config', '--get', 'branch.draft.merge')).toBe('refs/heads/main');
+    rmSync(refuse);
+    git(origin, 'branch', 'draft', 'main');
+    expect(push().out).toContain('push_branch_unpublished');
+    expect(onOrigin('draft')).not.toContain('Half a draft.');
+  }, T);
+
+  test('a branch that was merged and deleted on origin is made again for the notes that come later', () => {
+    process.env.CLAUDE_CODE_REMOTE = 'true';
+    git(ws, 'switch', '-q', '-c', 'claude/notes');
+    work('First note.');
+    expect(push().status).toBe(0);
+    git(origin, 'branch', '-f', 'main', 'claude/notes');
+    git(origin, 'branch', '-D', 'claude/notes');
+    work('Second note.');
+    const r = push();
+    expect(r.status, r.out).toBe(0);
+    expect([onOrigin('claude/notes').includes('Second note.'), onOrigin('main').includes('Second note.')]).toEqual([true, false]);
+    git(origin, 'branch', '-D', 'claude/notes');
+    work('Third note.');
+    expect(push().out).toContain('upstream_rewritten');
+    expect(branches()).toEqual(['main']);
+  }, T);
+
   test('after a push that failed nothing says that the work is pushed, and after one to main nothing says that main lacks it', async () => {
     process.env.CLAUDE_CODE_REMOTE = 'true';
     await attach();
@@ -520,6 +565,14 @@ describe('when origin cannot be reached', () => {
     expect(onOrigin('notes')).toContain('Second.');
   }, T);
 });
+
+test('without a remote the work is committed here, as before', () => {
+  git(ws, 'remote', 'remove', 'origin');
+  work('A note.');
+  const r = push();
+  expect([r.status, r.out]).toEqual([1, expect.stringContaining('no origin remote configured')]);
+  expect(git(ws, 'show', 'HEAD:MEMORY.md')).toContain('A note.');
+}, T);
 
 test('no alarm without work: not for a new branch nothing was done on, and none that stays after the draft is gone', async () => {
   await attach();

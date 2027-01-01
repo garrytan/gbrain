@@ -791,6 +791,7 @@ decide --what-if-threshold
 doctor --working-tree
 trust --no-accept-pending
 connect --url
+repos --unset
 doctor --no-assume-unchanged
 apply-migrations --only
 sources --abort
@@ -2336,6 +2337,7 @@ pricing --json
 doctor --limit
 sources --audit
 founder --brain
+sources --unset
 config --no-schema-pack
 smoke-test --brain
 import --dim
@@ -3980,6 +3982,7 @@ doctor --unsettle
 recall --model
 relay --description
 repair --prefer
+bootstrap --unset
 post-upgrade --workers
 diag --kind
 sources --keep-storage
@@ -6462,6 +6465,7 @@ repair --stale
 repos --hard
 eval --slot-a-model
 doctor --scan-timeout
+hook --unset
 import --readers
 diag --help
 value --help
