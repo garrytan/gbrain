@@ -34,7 +34,7 @@ import { join } from 'node:path';
 import { gbrainPath, loadConfig, toEngineConfig } from '../core/config.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { CredentialError, isCredentialError } from '../core/creds/errors.ts';
-import { CONNECTION_ID as ONEPASSWORD_CONNECTION_ID, ONEPASSWORD_PROVIDER } from '../core/creds/onepassword.ts';
+import { compareNext, CONNECTION_ID as ONEPASSWORD_CONNECTION_ID, ONEPASSWORD_PROVIDER } from '../core/creds/onepassword.ts';
 import { exportBundle, importBundle, type EncryptedBundle } from '../core/creds/export.ts';
 import {
   ENV_VAR_NAME_RE,
@@ -61,6 +61,7 @@ import {
   type CredentialVault,
   type ProviderClientRecord,
   type GitHubSourceYes,
+  type OnePasswordSent,
 } from '../core/creds/vault.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
 import { shellQuote } from '../core/shell-quote.ts';
@@ -828,6 +829,9 @@ async function runEncryption(sub: 'encrypt' | 'decrypt', args: string[], rt: Res
   }
 }
 
+/** The keys the owner picked to go to 1Password too. */
+const onePasswordSends = async (vault: CredentialVault): Promise<Record<string, OnePasswordSent>> => (await vault.get(ONEPASSWORD_CONNECTION_ID))?.meta.onepassword_vault?.sends ?? {};
+
 async function runRemove(args: string[]): Promise<void> {
   const json = args.includes('--json');
   const id = args.find((a) => !a.startsWith('--'));
@@ -838,12 +842,13 @@ async function runRemove(args: string[]): Promise<void> {
   const vault = openVault();
   const entry = await vault.get(id), signIn = entry?.secret.sign_in;
   const synced = entry?.meta.onepassword !== undefined && !id.startsWith(`${ONEPASSWORD_PROVIDER}:`);
+  const picked = (await onePasswordSends(vault))[id], sent = picked?.item_id ?? picked?.sending;
   const deleted = signIn ? await deleteCredentialAsync(signIn.provider, { account: id.slice(signIn.provider.length + 1) }) : await vault.delete(id);
   const left = deleted ? readableSignIns().find(copy => id === `${copy.provider}:default`)?.files.join(', ') : undefined;
   if (json) {
     process.stdout.write(JSON.stringify({ ok: deleted, status: deleted ? 'removed' : 'not_found', ...(left ? { readable_sign_in: left } : {}) }, null, 2) + '\n');
   } else {
-    process.stdout.write(deleted ? `Removed ${id}.${synced ? ' It came from 1Password and stays there. GBrain brings it back only when its item changes.' : ''}${left ? ` GBrain can still use the sign-in in ${left}. To remove that one too, delete the file.` : ''}\n` : `No credential ${id}.\n`);
+    process.stdout.write(deleted ? `Removed ${id}.${sent ? ` You picked it to go to 1Password too, so the next sync moves its item there to the archive. To leave the item where it is: gbrain creds 1password send --stop ${id}` : synced ? ' It came from 1Password and stays there. GBrain brings it back only when its item changes.' : ''}${left ? `${sent ? '\n' : ' '}GBrain can still use the sign-in in ${left}. To remove that one too, delete the file.` : ''}\n` : `No credential ${id}.\n`);
   }
   if (!deleted) setCliExitVerdict(1);
 }
@@ -868,7 +873,7 @@ async function runExport(args: string[]): Promise<void> {
     process.exit(1);
   }
 
-  const entries: CredentialEntry[] = [];
+  const entries: CredentialEntry[] = [], sends = await onePasswordSends(vault);
   for (const m of chosen) {
     // Testing-mode custody warning (D3-A): the 7-day expiry travels with the tokens.
     if (m.provider === 'google' && m.client_ref === 'byo' && m.consent_publish_state !== 'production') {
@@ -879,6 +884,7 @@ async function runExport(args: string[]): Promise<void> {
       );
     }
     const full = await vault.get(m.id);
+    if (full && sends[m.id]?.own) delete full.meta.onepassword; // on the other computer it is the owner's own key, which follows no item
     if (full) entries.push(full);
   }
   // Refresh tokens are bound to the client that minted them: every selected byo
@@ -1031,10 +1037,14 @@ async function runImport(args: string[]): Promise<void> {
   // Each grant gets a fresh generation on this vault, committed together with
   // its resolved issuing client (bundle or destination) so multi-client imports
   // never prune a destination issuer validated during preflight.
+  if (vault instanceof FileVaultBackend) await compareNext(vault, payload.credentials.map(e => e.id));
+  const sends = await onePasswordSends(vault);
   for (const e of payload.credentials) {
     delete e.meta.use_allowed_at;
     delete e.meta.github_sources; // the yes was for the other computer's sources
     delete e.meta.use_first_at;
+    // It can be older than the key in 1Password. One that also goes there is compared; any other one keeps its mark, and the sync reads its item again.
+    if (Object.hasOwn(sends, e.id)) delete e.meta.onepassword;
     const matchingClient = resolvedClients.get(e.id);
     if (isGrantVault(vault)) {
       await vault.commitGrant({

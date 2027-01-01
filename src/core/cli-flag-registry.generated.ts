@@ -1577,6 +1577,7 @@ serve --tools-json
 works --youtube-playlist
 serve --source-guard
 @sync --brain
+doctor --token-file
 eval --no-trajectory
 doctor --no-cron
 migrate --explain
@@ -4619,6 +4620,7 @@ maintain --no-instructions
 retrieval-upgrade --room
 setup --query
 auth --grant-types
+creds --stop
 repos --path-format
 init --entity
 doctor --self-transfer
@@ -8726,6 +8728,7 @@ propose --brain
 bootstrap --scan-timeout
 repos --audit
 bench --limit
+creds --from
 init --conflicts
 policy --amount
 setup --by
@@ -9082,6 +9085,7 @@ correct --request-id
 capture --explain
 calibration --limit
 embeddings --db-url
+creds --token-file
 brainstorm --max-ideas-per-judge-call
 doctor --raw-only
 identity --yes
