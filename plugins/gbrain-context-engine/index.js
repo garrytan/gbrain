@@ -6233,7 +6233,7 @@ function tablesReadableUnderRlsSql(tables, aliasPrefix, opts) {
   return `NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[${list}]::text[]) AS ${t}(rel) WHERE pg_catalog.row_security_active(${t}.rel) AND NOT COALESCE((SELECT ${agg} FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = ${t}.rel::pg_catalog.regclass AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)), false))`;
 }
 function factProvenanceSlugSql(f) {
-  const raw = `COALESCE(CASE WHEN starts_with(${f}.source_session, 'put_page:') THEN substr(${f}.source_session, 10) WHEN starts_with(${f}.source_session, 'sync:') THEN substr(${f}.source_session, 6) END, CASE WHEN ${f}.source IN ('mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts') THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END)`;
+  const raw = `COALESCE(CASE WHEN starts_with(${f}.source_session, 'put_page:') THEN substr(${f}.source_session, 10) WHEN starts_with(${f}.source_session, 'sync:') THEN substr(${f}.source_session, 6) END, CASE WHEN ${f}.source IN (${CONTEXT_PROVENANCE_SOURCES_SQL}) THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END)`;
   return `NULLIF(regexp_replace(${raw}, '\\.md$', ''), '')`;
 }
 function factDerivationInputPagesExistSql(alias = "elig_di_any") {
@@ -6260,7 +6260,7 @@ function factKeyRuledSql(f, satisfiedArraySql) {
   const key = `${f}.entity_slug`;
   return `${ruled(key)} OR CASE WHEN ${isRenamedKeySql(key)} THEN ${ruled(oldKeySql(key))} ELSE FALSE END`;
 }
-var PAGES_READABLE_SQL, FACTS_READABLE_SQL, SOURCES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, SLUG_ALIASES_READABLE_SQL, SLUG_RENAME_HISTORY_READABLE_SQL, RENAME_TABLES_READABLE_SQL, ORIGIN_AUX_TABLES_READABLE_SQL, FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, ACCESS_TABLES_READABLE_SQL, closedInputKeySql = (id) => `('~closed:' || ${id})`, cameFromClosedPageSql = (f) => `EXISTS (SELECT 1 FROM derivation_inputs closed_di
+var PAGES_READABLE_SQL, FACTS_READABLE_SQL, SOURCES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, SLUG_ALIASES_READABLE_SQL, SLUG_RENAME_HISTORY_READABLE_SQL, RENAME_TABLES_READABLE_SQL, ORIGIN_AUX_TABLES_READABLE_SQL, FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, ACCESS_TABLES_READABLE_SQL, CONTEXT_PROVENANCE_SOURCES_SQL = "'mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts'", closedInputKeySql = (id) => `('~closed:' || ${id})`, cameFromClosedPageSql = (f) => `EXISTS (SELECT 1 FROM derivation_inputs closed_di
     WHERE closed_di.derived_table = 'facts' AND closed_di.derived_id = ${f}.id::text AND closed_di.input_table = 'pages' AND starts_with(closed_di.input_id, '~closed:'))`, sharedFromClosedPageSql = (f) => `(${f}.visibility = 'world' AND ${cameFromClosedPageSql(f)})`, pagePolicyColsSql = (p) => `${p}.id, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.page_readers, ${p}.frontmatter, ${p}.folder_rule_ids, ${p}.deleted_at`;
 var init_provenance_slug_sql = __esm(() => {
   init_basename_dirs();
