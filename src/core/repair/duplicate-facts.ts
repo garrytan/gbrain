@@ -97,7 +97,7 @@ export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[
     ) d WHERE d.n > 1
     ORDER BY d.source_id, d.visibility, d.fp, d.speaker, d.fenced DESC, d.created_at, d.id`, [sourceIds, [...AUDIT_ROW_SOURCES]]);
   const readings = rows.some(row => row.claim_value != null) ? await engine.executeRaw<Reading & { source_id: string; entity_slug: string | null; visibility: string }>(`
-    SELECT f.source_id, f.entity_slug, f.visibility, ${STATED_COLUMNS} FROM facts f WHERE f.source_id = ANY($1::text[]) AND f.claim_value IS NOT NULL AND f.expired_at IS NULL`, [sourceIds]) : [];
+    SELECT f.id, f.source_id, f.entity_slug, f.visibility, ${STATED_COLUMNS} FROM facts f WHERE f.source_id = ANY($1::text[]) AND f.claim_value IS NOT NULL AND f.expired_at IS NULL`, [sourceIds]) : [];
   const moved = (kept: SavedFact, row: typeof rows[number]) => row.claim_value != null && movedBetween(kept, row,
     readings.filter(r => r.source_id === row.source_id && r.entity_slug === row.entity_slug && (r.visibility === row.visibility || r.visibility === 'world')));
   const groups: DuplicateGroup[] = [];

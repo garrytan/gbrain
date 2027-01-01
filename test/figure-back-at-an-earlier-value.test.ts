@@ -41,8 +41,19 @@ class Brain {
   recall = async (remote = false) => ((await this.op('recall', { entity: ALICE }, { ...this.ctx, remote })).facts as Json[]).map(f => String(f.fact));
   values = async () => (await this.engine.executeRaw<{ v: number }>("SELECT claim_value::float8 AS v FROM facts WHERE claim_metric='weight' AND expired_at IS NULL ORDER BY COALESCE(valid_from, created_at), id")).map(r => r.v);
   trajectory = async () => ((await this.op('find_trajectory', { entity_slug: ALICE, metric: 'weight' })).points as Json[]).map(p => p.value);
-  note = async (slug: string, date: string, value: number) => {
-    await this.op('put_page', { slug, content: `---\ntitle: ${slug}\ntype: meeting\ndate: ${date}\n---\n${claim(value)}. The remaining time covered the quarterly budget review and the open invoices in some detail.\n` });
+  put = async (slug: string, content: string) => {
+    const at = await this.op('get_page', { slug }).catch(() => null);
+    await this.op('put_page', { slug, content, ...(at?.revision ? { expected_revision: at.revision } : {}) });
+  };
+  offered = async () => {
+    const printed = spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await runRepairCommand(this.engine, ['duplicate-facts', '--json']);
+      return JSON.parse(printed.mock.calls.map(line => line.join(' ')).join('\n')).results[0].pending ?? 0;
+    } finally { printed.mockRestore(); }
+  };
+  note = async (slug: string, date: string | null, value: number, more = '') => {
+    await this.put(slug, `---\ntitle: ${slug}\ntype: meeting\n${date ? `date: ${date}\n` : ''}---\n${claim(value)}. The remaining time covered the quarterly budget review and the open invoices in some detail. ${more}\n`);
     await settleManagedGitEffects(this.engine);
     configureGateway({ ...LEGACY_EMBEDDING_CONFIG, embedding_disabled: true, env } as never);
     __setChatTransportForTests((async () => ({ text: JSON.stringify({ facts: [{ fact: claim(value), kind: 'fact', entity: ALICE, confidence: 0.95, notability: 'high', metric: 'weight', value, unit: 'kg' }] }), blocks: [], stopReason: 'end',
@@ -64,8 +75,9 @@ class Brain {
 }
 
 const row = (n: number, value: number, date: string, source: string, visibility = 'world') => `| ${n} | ${claim(value)} | fact | 1.0 | ${visibility} | medium | ${date} |  | ${source} |  | weight | ${value} | kg |  |`;
-const table = (...rows: string[]) => parseFactsFence(['<!--- gbrain:facts:begin -->', '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | claim_metric | claim_value | claim_unit | claim_period |',
-  `|${'---|'.repeat(14)}`, ...rows, '<!--- gbrain:facts:end -->'].join('\n')).facts;
+const fence = (...rows: string[]) => ['<!--- gbrain:facts:begin -->', '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | claim_metric | claim_value | claim_unit | claim_period |',
+  `|${'---|'.repeat(14)}`, ...rows, '<!--- gbrain:facts:end -->'].join('\n');
+const table = (...rows: string[]) => parseFactsFence(fence(...rows)).facts;
 
 test('rows of one figure that moved in between are all indexed; repeats, and a private row after a shared one, are not', () => {
   for (const source of ['mcp:put_page', 'call notes']) {
@@ -102,11 +114,34 @@ for (const backend of testBackends()) describe(backend, () => {
     await b.night();
     expect(await b.values()).toEqual([50, 40, 50]);
     expect(await b.trajectory()).toEqual([50, 40, 50]);
-    const printed = spyOn(console, 'log').mockImplementation(() => {});
-    try {
-      await runRepairCommand(b.engine, ['duplicate-facts', '--json']);
-      expect(JSON.parse(printed.mock.calls.map(line => line.join(' ')).join('\n')).results[0].pending ?? 0).toBe(0);
-    } finally { printed.mockRestore(); }
+    expect(await b.offered()).toBe(0);
+  });
+
+  for (const [name, date] of [['no date', ''], ['the date of its page', 'date: 2026-05-01\n']] as const) for (const saved of [true, false]) scenario(`readings in a facts table with ${name}, all saved at once, stay in their order: ${saved ? 'repair offers none' : 'the next one remembered counts'}`, async b => {
+    const page = (...values: number[]) => b.put(ALICE, `---\ntitle: Alice Example\ntype: person\n${date}---\nShort.\n\n## Facts\n\n${fence(...values.map((value, i) => row(i + 1, value, '', 'user, notes')))}\n`);
+    if (!saved) {
+      await page(50, 40);
+      await b.night();
+      expect(await b.remember({ fact: claim(50), ...typed(50) })).toBe('inserted');
+      expect(await b.remember({ fact: claim(50), ...typed(50) })).toBe('duplicate');
+      await b.night();
+      expect(await b.trajectory()).toEqual([50, 40, 50]);
+      return;
+    }
+    await page(50, 40, 50);
+    await b.night();
+    expect(await b.values()).toEqual([50, 40, 50]);
+    expect(await b.offered()).toBe(0);
+    await page(50, 40, 40);
+    await b.night();
+    expect(await b.values()).toEqual([50, 40]);
+  });
+
+  scenario('a note without a date that is read again adds nothing', async b => {
+    await b.note('meetings/plain-a', null, 50);
+    await b.note('meetings/plain-b', null, 40);
+    await b.note('meetings/plain-a', null, 50, 'The spelling was corrected.');
+    expect(await b.values()).toEqual([50, 40]);
   });
 
   scenario('three dated notes give three readings, in whatever order they are read, and a repeated one adds nothing', async b => {

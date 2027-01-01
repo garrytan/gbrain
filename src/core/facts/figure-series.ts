@@ -10,7 +10,7 @@ import { metricKey, periodKey, storedClaim } from './typed-claim.ts';
 
 /** A fact that may state a figure, and the moment it is as of: its date, else when it was saved, else now. */
 export interface Reading { claim_metric?: string | null; claim_value?: number | string | null; claim_unit?: string | null; claim_period?: string | null;
-  valid_from?: Date | string | null; created_at?: Date | string | null }
+  valid_from?: Date | string | null; created_at?: Date | string | null; id?: number | string | null }
 
 const asOf = (r: Reading): number => new Date(r.valid_from ?? r.created_at ?? Date.now()).getTime();
 
@@ -27,22 +27,26 @@ export const otherValue = (saved: Reading, next: Reading): boolean => {
   return value !== null && was !== null && value !== was;
 };
 
-/** Whether the figure both `saved` and `next` state held another value between their two dates, in `readings`. */
+/** Whether `a` comes before `b`. Saved rows of one moment (a page read in one go) go by the order they were saved in, as they stand in its table; a claim told now without a date comes after them (`id` Infinity). */
+const before = (a: Reading, b: Reading): boolean => asOf(a) < asOf(b) || asOf(a) === asOf(b) && a.id != null && b.id != null && Number(a.id) < Number(b.id);
+
+/** Whether the figure both `saved` and `next` state held another value between the two, in `readings`. */
 export function movedBetween(saved: Reading, next: Reading, readings: readonly Reading[]): boolean {
   if (valueOf(saved, next) === null || otherValue(saved, next)) return false;
-  const [from, to] = [asOf(saved), asOf(next)].sort((a, b) => a - b) as [number, number];
-  return readings.some(r => asOf(r) > from && asOf(r) < to && otherValue(saved, r));
+  const [from, to] = before(next, saved) ? [next, saved] : [saved, next];
+  return readings.some(r => before(from, r) && before(r, to) && otherValue(saved, r));
 }
 
 /**
  * `copies` without the earlier readings of a figure that held another value since. Only what the writer may see counts as
- * that other value: a private reading never decides for a `world` fact. `undated`: the words of a claim saved without a date;
+ * that other value: a private reading never decides for a `world` fact. A `next` without a date is no later reading: a note
+ * read again says the same as before. `undated`: the words of a claim saved without a date;
  * the same words with another value are then another reading of one moment, not a later one.
  */
 export async function withoutEarlierReadings<T extends Reading>(engine: BrainEngine, where: { sourceId: string; entity: string | null; visibility: FactRow['visibility']; page?: string; seen?: string; undated?: string },
   next: Reading | null | undefined, copies: readonly T[]): Promise<T[]> {
-  if (!next || next.claim_value == null || !copies.some(copy => valueOf(copy, next) !== null)) return [...copies];
-  const readings = await engine.executeRaw<Reading>(`SELECT claim_metric,claim_value,claim_unit,claim_period,valid_from,created_at FROM facts
+  if (!next?.valid_from || next.claim_value == null || !copies.some(copy => valueOf(copy, next) !== null)) return [...copies];
+  const readings = await engine.executeRaw<Reading>(`SELECT claim_metric,claim_value,claim_unit,claim_period,valid_from,created_at,id FROM facts
     WHERE source_id=$1 AND entity_slug IS NOT DISTINCT FROM $2 AND visibility=ANY($3::text[]) AND claim_value IS NOT NULL AND expired_at IS NULL AND ($5::text IS NULL OR fact<>$5)
       AND ${where.page ? 'source_markdown_slug=$4' : `($4::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
       AND ${projectionEligibleSql('facts', 'facts', undefined)}${where.seen ?? ''}`,
