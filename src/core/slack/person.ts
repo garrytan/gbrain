@@ -83,8 +83,8 @@ export interface SlackChatPosition {
   older: SlackSpan[];
   /** The number of its last step for `recent`. The lowest is next. */
   turn: number;
-  /** The days with a page that may be read again, which `begin` sorts out: the fingerprint of the messages it was made from, and the time of the oldest message or reply on it. */
-  days: Record<string, { print: string; first: number }>;
+  /** The days with a page that may be read again, which `begin` sorts out: the fingerprint of the messages it was made from, the time of its first entry, and that of the oldest message or reply really there. */
+  days: Record<string, { print: string; first: number; oldest: number }>;
   /** Days set aside because their page could not be made or saved, or the run ended in them, with when to try them again. */
   again?: Record<string, number>;
   /** The people of a group message, which has no name of its own. */
@@ -346,16 +346,16 @@ class PersonRun {
   private startOf(day: string): number { return slackDayStartMs(day, this.settings.timezone); }
 
   /**
-   * Whether a page holds messages that aged out in Slack, so that it must stay as it is. Messages age out from the
-   * oldest on and not within a day. So the oldest on the page is gone, Slack's oldest for that day being `first` now,
-   * and nothing older is there either: otherwise it was deleted.
+   * Whether a page's first message, of time `was`, aged out in Slack, so that the page must stay as it is; the first
+   * one there now has the time `is`. Messages age out from the oldest on and not within a day, so if Slack still shows
+   * an older one, it was deleted. Slack counts either each message's own age or that of its thread's first message:
+   * the first to go is the `oldest` of a page or its `first` entry, and both are asked about.
    */
-  private async isAged(chat: string, at: SlackChatPosition, day: string, first: number): Promise<boolean> {
-    const saved = at.days[day];
-    if (!saved || first <= saved.first || this.runStart - saved.first < DAY) return false;
-    if (saved.first > (this.nothingBefore.get(chat) ?? 0)) {
-      if (present((await this.api.historyPage(chat, { oldest: 0, latest: saved.first / 1000 }, this.signal)).messages).length > 0) return false;
-      this.nothingBefore.set(chat, saved.first);
+  private async isAged(chat: string, was: number | undefined, is: number): Promise<boolean> {
+    if (was === undefined || is <= was || this.runStart - was < DAY) return false;
+    if (was > (this.nothingBefore.get(chat) ?? 0)) {
+      if (present((await this.api.historyPage(chat, { oldest: 0, latest: was / 1000 }, this.signal)).messages).length > 0) return false;
+      this.nothingBefore.set(chat, was);
     }
     return true;
   }
@@ -405,7 +405,7 @@ class PersonRun {
       const start = this.startOf(day);
       if (start < end) continue;
       const list = days.get(day);
-      if (await this.isAged(chat.id, at, day, firstAt(list ?? []))) {
+      if (await this.isAged(chat.id, at.days[day]?.first, firstAt(list ?? []))) {
         span.to = start;
         continue;
       }
@@ -468,15 +468,16 @@ class PersonRun {
 
   /** Makes and saves one day from all its messages, unless some aged out. A failure sets the day aside. */
   private async saveDay(info: SlackChannelInfo, at: SlackChatPosition, day: string, messages: SlackMessage[]): Promise<void> {
-    let first = 0;
+    const saved = at.days[day];
+    let times = { first: firstAt(messages), oldest: 0 };
     const isSaved = await this.attempt(info.id, async () => {
       const replies = new Map<string, SlackMessage[]>();
       for (const m of messages) {
         if (!(m.reply_count ?? 0) || m.subtype === 'thread_broadcast') continue;
         replies.set(m.ts, (await this.api.replies(info.id, m.ts, this.signal)).filter(r => this.settings.start === null || ms(r.ts) >= this.settings.start));
       }
-      first = firstAt(present([...messages, ...[...replies.values()].flat()]));
-      if (await this.isAged(info.id, at, day, first)) { first = at.days[day]!.first; return; }
+      times.oldest = firstAt(present([...messages, ...[...replies.values()].flat().filter(r => !skippedMessage(r, this.settings.skip))]));
+      if (saved && (await this.isAged(info.id, saved.first, times.first) || await this.isAged(info.id, saved.oldest, times.oldest))) { times = saved; return; }
       await this.knowPeople([...messages, ...[...replies.values()].flat()].flatMap(m => [m, ...forwardedMessages(m)])
         .flatMap(m => [...(m.user ? [m.user] : []), ...[...(m.text ?? '').matchAll(MENTION_RE)].map(match => match[1]!)]));
       const path = slackPagePath(info.id, day);
@@ -486,7 +487,7 @@ class PersonRun {
     }, day);
     if (!isSaved) { (at.again ??= {})[day] = this.runStart + AGAIN_EVERY_MS; return; }
     this.settled(at, day);
-    at.days[day] = { print: this.print(info, messages), first };
+    at.days[day] = { ...times, print: this.print(info, messages) };
   }
 
   private print(info: SlackChannelInfo, messages: readonly SlackMessage[]): string { return slackDayFingerprint({ channel: info, messages: [...messages], privateOnly: true }); }
