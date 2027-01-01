@@ -42,11 +42,12 @@ function ctxFor(coverage: number, missing: number, config: Record<string, string
   const engine = {
     getHealth: async () => ({ embed_coverage: coverage, missing_embeddings: missing }),
     getConfig: async (key: string) => config[key] ?? null,
-    ...(age ? {
-      executeRaw: async (sql: string) => sql.includes('embedding_pending_since')
-        ? [{ age_s: age.ageS, unaged: age.unaged ?? 0, backfilled: age.backfilled ?? false }]
-        : [],
-    } : {}),
+    getConfigValues: async () => [],
+    executeRaw: async (sql: string) => {
+      if (sql.includes('WITH pending AS') || !sql.includes('embedding_pending_since')) return [];
+      if (!age) throw new Error('no age in this case');
+      return [{ age_s: age.ageS, unaged: age.unaged ?? 0, backfilled: age.backfilled ?? false }];
+    },
   };
   return { engine, progress: { heartbeat() {} } } as unknown as DoctorContext;
 }

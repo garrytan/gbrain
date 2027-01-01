@@ -32,6 +32,12 @@ import {
 import { loadConfigFileOnly, saveConfig } from '../src/core/config.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { runEmbedCore } from '../src/commands/embed.ts';
+import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { readContentChunksEmbeddingDim } from '../src/core/embedding-dim-check.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { holdPageEmbedding } from '../src/core/page-embedding-budget.ts';
+import { migrate, onTarget, source as from, useTwoBrains } from './helpers/migrate-two-brains.ts';
 
 describe('runMigrateEngine — facts + config completeness (#4350)', () => {
   afterEach(() => {
@@ -515,4 +521,44 @@ describe('copyMigrationConfig — copy-all with an explicit engine-local denylis
       expect(MIGRATE_CONFIG_ENGINE_LOCAL_KEYS.has(key)).toBe(true);
     }
   });
+});
+
+describe("what waits for the user's yes still waits after the move", () => {
+  useTwoBrains();
+  afterEach(() => { __setEmbedTransportForTests(null); resetGateway(); });
+
+  test('a page he said no to is not embedded on the target, and every embedding budget row arrives as it was', async () => {
+    const model = 'openai:text-embedding-3-large', dims = (await readContentChunksEmbeddingDim(from)).dims!;
+    const sent: string[] = [];
+    configureGateway({ embedding_model: model, embedding_dimensions: dims, env: { ...process.env, OPENAI_API_KEY: 'sk-test-fake' } });
+    __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
+      sent.push(...values);
+      return { embeddings: values.map(() => new Array(dims).fill(0.001)), usage: { tokens: values.length * 4 } };
+    }) as never);
+    await from.setConfig('pricing.overrides', JSON.stringify({ [model]: 500 }));
+    for (const [slug, lines] of [['chats/work', 800], ['chats/journal', 120], ['chats/capped', 20]] as const) {
+      const text = Array.from({ length: lines }, (_, i) => `In ${slug} alice-example told bob-example about item number ${i}.`).join(' ');
+      await importFromContent(from, slug, `---\ntype: note\ntitle: ${slug}\ntranscript_archive:\n  embedding_hold: archive_backfill\n---\n\n${text}`, { noEmbed: true });
+      await holdPageEmbedding(from, (await from.getPage(slug))!.id, 'archive_backfill');
+    }
+    await from.executeRaw("UPDATE page_embedding_budget b SET state = 'capped', reason = 'cap_reached', spent_usd = 1.25, cap_usd = 2, unpriced_calls = 3 FROM pages p WHERE p.id = b.page_id AND p.slug = 'chats/capped'");
+    const stale = (engine: BrainEngine) => runEmbedCore(engine, { stale: true, quiet: true });
+    const rows = (engine: BrainEngine) => engine.executeRaw('SELECT p.slug, b.state, b.reason, b.embedding_signature, b.spent_usd, b.reserved_usd, b.reserved_at, b.unpriced_calls, b.cap_usd, b.updated_at::text AS updated_at FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id ORDER BY 1');
+    await stale(from);
+    await runEmbedCore(from, { slugs: ['chats/work'], quiet: true, approvedPageCapUsd: 100 });
+    await stale(from);
+    const before = await rows(from);
+    expect(before).toMatchObject([{ slug: 'chats/capped', state: 'capped' }, { slug: 'chats/journal', state: 'held' }, { slug: 'chats/work', state: 'open' }]);
+
+    await migrate();
+    sent.length = 0;
+    const arrived = await onTarget(async target => {
+      const found = await rows(target);
+      await stale(target);
+      await stale(target);
+      return found;
+    });
+    expect(sent.map(text => text.slice(0, 16))).toEqual([]);
+    expect(arrived).toEqual(before);
+  }, 180_000);
 });

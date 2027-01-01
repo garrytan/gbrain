@@ -4,7 +4,7 @@ import { isEmbeddingWidthError } from './ai/embedding-answer-faults.ts';
 import { isEmbeddingZeroNormError } from './ai/embedding-guard.ts';
 import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
 import { BudgetExhausted } from './budget/budget-tracker.ts';
-import { isCostCapAbort } from './embed-cost-cap.ts';
+import { stoppedByOwnLimit } from './embed-cost-cap.ts';
 import { isSingleInputOverLengthError } from './embed-overlength-classify.ts';
 import { statusFromCause } from './embed-overlength-heal.ts';
 import { embedBatchKeepingUsable, embedBatchWithBackoff, isEmbedRetriableError, isTransientNetworkEmbedError, type EmbedBatchWithBackoffOpts } from './embed-retry.ts';
@@ -12,7 +12,7 @@ import { embedBatchKeepingUsable, embedBatchWithBackoff, isEmbedRetriableError, 
 export interface PageTextVectors {
   /** One per text, null where it has no vector. */
   embeddings: (Float32Array | null)[];
-  /** Texts that failed; 0 when a spend cap stopped the page. */
+  /** Texts that failed; 0 when a spend cap or the run's time limit stopped the page. */
   failed: number;
   firstError?: unknown;
   /** Set when only the vectors in it were paid for. */
@@ -57,7 +57,7 @@ export async function embedPageTexts(texts: string[], opts: EmbedBatchWithBackof
   };
   const stopped = (e: unknown): PageTextVectors | undefined => {
     if (!(e instanceof BudgetExhausted) && !opts.abortSignal?.aborted && !isAIInvocationPolicyError(e)) return undefined;
-    const partial = e instanceof BudgetExhausted || isCostCapAbort(opts.abortSignal) ? paid() : undefined;
+    const partial = e instanceof BudgetExhausted || stoppedByOwnLimit(opts.abortSignal) ? paid() : undefined;
     if (!partial) throw e;
     return { embeddings, failed: failedTexts.size, firstError, partial };
   };

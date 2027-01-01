@@ -57,6 +57,8 @@ export interface ConsentRequest {
   argv: string[];
   preview_argv?: string[];
   est_usd?: number | null;
+  /** The part of `est_usd` nobody agreed to yet, when some of it needs no question; compared with the ask-above amount. */
+  ask_usd?: number | null;
   plan_hash?: string;
   /** destructive: persisted with the approval (A4 destructive rail). */
   selection?: unknown;
@@ -199,7 +201,7 @@ function coverEffect(effect: Effect, req: ConsentRequest, c: Coverage): Via | nu
     if (c.tokenmax) return 'tokenmax';
     const limit = pre.paid?.max_usd_per_run;
     if (limit !== undefined && req.est_usd != null && req.est_usd <= limit) return 'preapproval';
-    if (c.askAbove && runsWithoutAsking(c.askAbove, req.est_usd)) return 'below_ask_amount';
+    if (c.askAbove && runsWithoutAsking(c.askAbove, req.ask_usd === undefined ? req.est_usd : req.ask_usd)) return 'below_ask_amount';
     return null;
   }
   if (flags.yes) return 'yes';
