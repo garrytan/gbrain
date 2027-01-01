@@ -6,7 +6,7 @@ import { keyFileNotices, keyFileStatus, openVersion, summaryOf, type Notice } fr
 import { custodyError, isCustodyError } from './errors.ts';
 import { filesHolding } from './keys.ts';
 import { isInside, nativePath } from './destination.ts';
-import { currentPath, damagedVersions, keyFilesPresent, nearlyFull, oldStores, openStore, readSealed, readState, storeStatus, strayFiles, usageOf, versionPath, whyUnprotected, type OldStore, type Session, type StoreUsage } from './state.ts';
+import { BACKUP_REASONS, currentPath, damagedVersions, keyFilesPresent, nearlyFull, oldStores, openStore, readSealed, readState, storeStatus, strayFiles, usageOf, versionPath, whyUnprotected, type OldStore, type Session, type StoreUsage } from './state.ts';
 import { leftovers, type Leftover } from './output.ts';
 import { leftoverNotice, readableLeft, readableNotice } from './readable.ts';
 import { shellPath } from './shown.ts';
@@ -62,7 +62,7 @@ export async function statusOf(dirs: CustodyDirs, id: string, storage: string | 
 }
 
 export interface StoreSummary {
-  initialized: boolean; recovery_id: string | null; confirmed: boolean; recovery_key_on_machine: boolean; credentials: number; invalid: number; unprotected: number; unverified: number; blocked: string[];
+  initialized: boolean; recovery_id: string | null; confirmed: boolean; recovery_key_on_machine: boolean; credentials: number; invalid: number; unprotected: number; /** The part of `unprotected` that is encrypted and opens: only its backup is not confirmed. */ backup_not_confirmed: Array<{ id: string; reason: string; fix: string }>; unverified: number; blocked: string[];
   last_backup: { at: string; destination: string; state: string } | null; auto_backup: boolean | null; storage_configured: boolean; store_usage: StoreUsage | null; known_key_files: string[];
   machine_key: { id: string; path: string; state: string } | null; drafts: string[]; pending_bundles: string[]; old_stores: OldStore[]; live_pending: unknown[]; keys_still_needed: unknown[]; managed_inventory: string | null; readable_pending: string | null; /** Everything else that killed commands left. */ leftovers: Leftover[]; notices: Notice[];
 }
@@ -70,7 +70,7 @@ export interface StoreSummary {
 export async function storeSummary(dirs: CustodyDirs, storage: string | null, storageConfigured: boolean): Promise<StoreSummary> {
   const pending = keptBundles(dirs).map(item => item.bundle_id);
   if (storeStatus(dirs) === 'absent') {
-    return { initialized: false, recovery_id: null, confirmed: false, recovery_key_on_machine: false, credentials: 0, invalid: 0, unprotected: 0, unverified: 0, blocked: [], last_backup: null, auto_backup: null, storage_configured: storageConfigured, store_usage: null, known_key_files: [], machine_key: null, drafts: [], pending_bundles: pending, old_stores: [], live_pending: [], keys_still_needed: [], managed_inventory: null, readable_pending: null, leftovers: await leftovers(dirs), notices: [] };
+    return { initialized: false, recovery_id: null, confirmed: false, recovery_key_on_machine: false, credentials: 0, invalid: 0, unprotected: 0, backup_not_confirmed: [], unverified: 0, blocked: [], last_backup: null, auto_backup: null, storage_configured: storageConfigured, store_usage: null, known_key_files: [], machine_key: null, drafts: [], pending_bundles: pending, old_stores: [], live_pending: [], keys_still_needed: [], managed_inventory: null, readable_pending: null, leftovers: await leftovers(dirs), notices: [] };
   }
   const state = readState(dirs);
   const left = readableLeft(dirs);
@@ -78,10 +78,10 @@ export async function storeSummary(dirs: CustodyDirs, storage: string | null, st
   const notices = await keyFileNotices(state);
   const files = keyFilesPresent(state);
   const last = state.receipts.at(-1);
-  const full = nearlyFull(state);
+  const full = nearlyFull(state), open = notProtected(dirs, state, storage);
   return {
     initialized: true, recovery_id: state.recovery.recovery_id, confirmed: state.recovery.confirmed_at !== null, recovery_key_on_machine: files.length > 0,
-    credentials: state.credentials.length, invalid: rows.filter(row => row.state === 'invalid').length, unprotected: notProtected(dirs, state, storage).length, unverified: new Set(state.unverified.map(record => record.id)).size, blocked: [],
+    credentials: state.credentials.length, invalid: rows.filter(row => row.state === 'invalid').length, unprotected: open.length, backup_not_confirmed: open.filter(row => BACKUP_REASONS.has(row.reason)).map(row => ({ ...row, fix: backupFix(row.reason) })), unverified: new Set(state.unverified.map(record => record.id)).size, blocked: [],
     last_backup: last ? { at: last.at, destination: last.destination, state: last.state } : null, auto_backup: state.auto_backup, storage_configured: storageConfigured, store_usage: usageOf(state), known_key_files: files,
     machine_key: { id: state.machine_key.id, path: state.machine_key.path, state: await keyFileStatus(state) }, drafts: state.drafts.map(draft => draft.draft_id), pending_bundles: pending, old_stores: oldStores(dirs),
     live_pending: state.live_pending.map(item => ({ id: item.id, version_id: item.version_id, native_file: null, peer_paths: item.peer_paths })), keys_still_needed: state.keys_still_needed, managed_inventory: state.managed_inventory, readable_pending: readableLeft(dirs)?.folder ?? null, leftovers: await leftovers(dirs),
@@ -99,6 +99,12 @@ export async function storeSummary(dirs: CustodyDirs, storage: string | null, st
 
 const asideText = (path: string, was: string): string => `An unfinished change moved a file aside that this store did not write: ${shellPath(path)}. It was called ${shellPath(was)}. The next command that writes gives it that name back, if the name is free. Then move it to another private folder, and keep it until you know what it is.`;
 export interface Finding { code: string; id: string | null; path: string | null; line: number | null; fix: string; snippet: string | null }
+
+/** How the owner gets a backup confirmed. The credential itself is encrypted in each of these cases. */
+const backupFix = (reason: string): string => `It is encrypted; only its backup is not confirmed. ${reason === 'custody_recovery_unconfirmed' ? 'Pipe the saved recovery key into gbrain custody recovery confirm --recovery-key-stdin.'
+  : reason === 'custody_restore_unproven' ? 'Run gbrain custody recovery confirm with the saved key.'
+  : reason === 'custody_backup_location_unknown' ? 'gbrain cannot see where an exported file is kept. Keep it off this machine; to check it yourself, run gbrain custody restore <that file> --recovery-key-stdin, which only shows what is in it. gbrain itself confirms only a backup in storage that it is set up to use: gbrain custody backup --to-storage, then gbrain custody recovery confirm.'
+  : 'Run gbrain custody backup.'}`;
 
 /** Everything an owner should fix, each with one safe step. */
 export async function examineStore(dirs: CustodyDirs, storage: string | null): Promise<Finding[]> {
@@ -125,7 +131,7 @@ export async function examineStore(dirs: CustodyDirs, storage: string | null): P
     else found.push(finding('custody_older_copy', 'An older copy was put in place of the current one. Restore the current file, or read the older version with --previous.', { id: stray.id }));
   for (const { id, reason } of notProtected(dirs, state, storage)) {
     if (found.some(item => item.code === reason && item.id === id)) continue;
-    const fix = reason === 'custody_entry_damaged' ? 'An older version of it is missing or altered. Keep every backup, and look for that version in one of them.' : reason === 'custody_unverified' ? `Preview gbrain custody accept ${id}.` : reason === 'custody_recovery_unconfirmed' ? 'Pipe the saved recovery key into gbrain custody recovery confirm --recovery-key-stdin.' : reason === 'custody_restore_unproven' ? 'Run gbrain custody recovery confirm with the saved key.' : reason === 'custody_backup_location_unknown' ? 'gbrain can only check a backup in storage that it is set up to use. Keep the exported file off this machine, or set up storage and run gbrain custody backup --to-storage.' : 'Run gbrain custody backup.';
+    const fix = reason === 'custody_entry_damaged' ? 'An older version of it is missing or altered. Keep every backup, and look for that version in one of them.' : reason === 'custody_unverified' ? `Preview gbrain custody accept ${id}.` : backupFix(reason);
     found.push(finding(reason, fix, { id }));
   }
   const keyFiles = await filesHolding(keyFilesPresent(state), state.recovery.recovery_id);

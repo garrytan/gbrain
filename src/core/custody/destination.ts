@@ -98,6 +98,9 @@ export function checkDestination(path: string, kind: 'secret' | 'key' | 'machine
   if (isInside(real, rules.gbrainHome)) unsafe('The output is inside the gbrain folder.', 'gbrain_folder');
   for (const key of rules.keyFiles) {
     if (kind === 'machine_key' && last && key === rules.machineKeyFile) continue;
+    if (kind === 'machine_key' && key === rules.machineKeyFile && resolveReal(key) === real) {
+      unsafe('The machine key in use belongs at this path, and no file is there. GBrain can\'t tell whether the key is lost or its disk just isn\'t there, so it makes no new key at this path. Put the file back, or name a new path with --machine-key <path>.', 'key_file');
+    }
     const keyStat = statOrNull(key);
     if (resolveReal(key) === real || keyStat && last && keyStat.dev === last.dev && keyStat.ino === last.ino) unsafe('The output path is a key file.', 'key_file');
   }

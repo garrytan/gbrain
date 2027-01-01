@@ -128,17 +128,17 @@ impl Inner {
         both.sort_by_key(|s| &s.place.source);
         let _both: Vec<_> = both.iter().map(|s| s.one.lock().unwrap()).collect();
         let at = self.catch_up(from)?;
-        let _locks = self.lock([(&*m.from, &*m.path), (&m.to, &m.new_path)].into_iter());
+        // What came with a copied page is in no file, so it has nothing to come back from. Git takes that move now, or there is none: what waits there goes first.
+        // A round can lock files itself, so it's over before this locks any. Whoever saves one of them in between is seen below.
+        let there = self.is_from_a_copy(m)?.then(|| self.round_of(to).and_then(|_| self.followed(&m.to)));
+        let locks = self.lock([(&*m.from, &*m.path), (&m.to, &m.new_path)].into_iter());
         if let Some(known) = self.asked_before(&m.to, &save)? {
             return Ok(known);
         }
-        // What came with a copied page is in no file, so it has nothing to come back from. Git takes that move now, or there is none: nobody gets in between.
-        if !self.is_from_a_copy(m)? {
+        let Some(there) = there else {
             let (it, with) = self.moved(m, save, answer, at.as_deref())?;
             return self.write(&it, &with, check);
-        }
-        // What waits there goes first.
-        let there = self.round_of(to).and_then(|_| self.followed(&m.to));
+        };
         let there = there.or_else(|why| refuse(format!("git_waits: {why}")))?;
         let (it, with) = self.moved(m, save, answer, at.as_deref())?;
         if it.private.is_empty() || self.for_private().contains(&m.to) {
@@ -154,6 +154,7 @@ impl Inner {
             }
         }
         let known = self.write(&it, &with, check)?;
+        drop(locks);
         self.round_of(to).ok();
         Ok(self.known(&known.id)?.unwrap_or(known))
     }
