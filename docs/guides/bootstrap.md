@@ -455,6 +455,11 @@ brain. Simultaneous editing from two machines is ordinary git conflict
 territory — `sources push` pulls divergence-safely (commit first, rebase pull,
 loud on conflicts).
 
+The push goes to the branch that is checked out. On a branch that `origin` doesn't
+have yet, such as one you made to try something, nothing is committed or pushed,
+and the next prompt says so. Publish it once with `gbrain sources push --path
+<folder> --branch <branch>`, and later pushes go there by themselves.
+
 ## Moving or renaming the workspace folder
 
 The hooks push only the folder that bootstrap or attach recorded on this machine.

@@ -166,7 +166,7 @@ export interface PushSecretFinding extends SecretFinding {
 export interface WorkspacePushOpts {
   /** Any directory inside the repo; the root is resolved via rev-parse [CX2-3]. */
   dir: string;
-  /** Branch to pull/push; default `detectDefaultBranch(root)`. */
+  /** Branch of origin to pull and push; default {@link publishedBranch}. */
   branch?: string;
   /** How the pre-push pull reconciles divergence (`sources.config.pull_strategy`, #5429); default rebase. */
   pullStrategy?: PullStrategy;
@@ -1008,6 +1008,25 @@ async function unfinishedGitOperation(root: string): Promise<Required<Pick<Works
   }
 }
 
+/**
+ * The branch of origin that gets this checkout's work when nobody named one (#13529): the one that is checked out, never another.
+ * The default branch always does, and so does the first branch of an empty origin. Any other counts only when it was published
+ * before: it is its own upstream, or origin has it. Under another name (`git switch -c try origin/main`) it goes there only with Git's `push.default=upstream`.
+ */
+function publishedBranch(root: string): string | Required<Pick<WorkspacePushResult, 'code' | 'reason' | 'suggestion'>> {
+  const again = `gbrain sources push --path ${shellQuote(root)}`, main = detectDefaultBranch(root);
+  const branch = tryGit(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  if (!branch) return { code: 'git_detached_head', reason: 'the checkout is on a detached HEAD, not on a branch; nothing was committed or pushed',
+    suggestion: `Check out the branch this work belongs to (git -C ${shellQuote(root)} switch <branch>), then run: ${again}` };
+  const upstream = tryGit(root, ['config', '--get', `branch.${branch}.remote`]) === 'origin' ? tryGit(root, ['config', '--get', `branch.${branch}.merge`])?.replace(/^refs\/heads\//, '') : undefined;
+  if (branch === upstream || branch === main && tryGit(root, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'])) return branch;
+  if (upstream && /^(upstream|tracking)$/.test(tryGit(root, ['config', '--get', 'push.default']) ?? '')) return upstream;
+  const known = tryGit(root, ['for-each-ref', '--format=%(refname)', 'refs/remotes/origin/'])?.split('\n').filter(Boolean) ?? [];
+  if (!known.length || known.includes(`refs/remotes/origin/${branch}`)) return branch;
+  return { code: 'push_branch_unpublished', reason: `branch ${branch}${upstream ? `, made from origin/${upstream},` : ''} is not on origin, so nothing was committed or pushed`,
+    suggestion: `Ask the user where this work belongs. To publish the branch under its own name, run this once; later pushes then go there by themselves: ${again} --branch ${shellQuote(branch)}. To put the work on another branch of origin: ${again} --branch ${shellQuote(upstream ?? (main === branch ? '<branch>' : main))}` };
+}
+
 /** Step 5 of {@link workspacePush}. A refusal by the user's own hook leaves nothing staged for a later commit to sweep in, as a blocked secret does; the files keep their bytes. */
 function commitStaged(root: string, message: string): { committed: boolean; failed?: Pick<WorkspacePushResult, 'reason' | 'code' | 'suggestion' | 'detail'> } {
   if (tryGit(root, ['diff', '--cached', '--quiet']) !== null) return { committed: false };
@@ -1049,7 +1068,7 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
   if (!root) {
     return { ok: false, status: 'error', reason: `not a git repository: ${opts.dir}` };
   }
-  const branch = opts.branch || detectDefaultBranch(root);
+  const own = opts.branch || publishedBranch(root), branch = typeof own === 'string' ? own : undefined;
 
   // ONE lock spans scan → stage → commit → pull → push [G14/A5, CX2-6].
   const lock = acquirePushLock(root);
@@ -1058,7 +1077,7 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
       ok: true,
       status: 'skipped_in_flight',
       repoRoot: root,
-      branch,
+      ...(branch ? { branch } : {}),
       lockHolderPid: lock.holderPid,
       reason: `push in flight (pid ${lock.holderPid ?? 'unknown'})`,
     };
@@ -1070,7 +1089,7 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
     // must not clobber the in-flight run's eventual status). Keyed per root
     // [D13] so one workspace's success can never mask another's failure.
     // A refusal already on record is not announced again.
-    if (r.code !== 'git_hook_refused' || previous?.code !== r.code || previous.reason !== r.reason) writePushStatus({
+    if (!(r.code === 'git_hook_refused' || r.code === 'push_branch_unpublished') || previous?.code !== r.code || previous.reason !== r.reason) writePushStatus({
       ts: new Date().toISOString(),
       ok: r.ok,
       ...(r.code !== undefined ? { code: r.code } : {}),
@@ -1103,6 +1122,11 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
     if (unfinished) {
       log(`PUSH BLOCKED: ${unfinished.reason}`);
       return finish({ ok: false, status: 'error', ...unfinished, repoRoot: root, branch });
+    }
+    if (typeof own !== 'string' || !branch) {
+      const refusal = own as Exclude<typeof own, string>;
+      log(`PUSH BLOCKED: ${refusal.code}: ${refusal.reason}`);
+      return finish({ ok: false, status: 'error', ...refusal, repoRoot: root });
     }
 
     // 2. deny-glob inputs: tracked + untracked listings. `--others` deliberately WITHOUT

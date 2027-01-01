@@ -4060,6 +4060,7 @@ doctor --relower
 capture --region
 serve --admin-token-file
 doctor --of
+doctor --glob
 git --autostash
 eval --budget-usd
 extract --concurrency
@@ -4637,6 +4638,7 @@ beliefs --archived-at
 upgrade --require-db
 ledger --currency
 post-upgrade --status
+hook --not
 forget --json
 takes --until
 repair --request-id
@@ -6263,6 +6265,7 @@ features --all
 repos --from-git
 config --timings
 capture --since
+jobs --branch
 friction --message
 mcp --qm
 serve --token-ttl
@@ -6621,6 +6624,7 @@ library --home
 status --json
 bootstrap --project
 status --hard-deadline
+hook --short
 wakeshift --max-usd
 quarantine --legacy-lock
 init --phase
@@ -7927,6 +7931,7 @@ migrate --resume
 init --output
 init --pglite
 conversation-parser --json
+hook --glob
 jobs --older-than
 sources --add
 skill-resolver --bundled

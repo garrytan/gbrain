@@ -951,12 +951,12 @@ async function dirtyTreePush(
  * per-turn push. Two 1s-capped git probes; never throws. */
 async function treeNeedsPush(root: string): Promise<boolean> {
   // Dirty tree → always needs a push. For "ahead", measure against the SAME
-  // ref workspacePush targets (origin/<default-branch>), NOT @{u}: a branch
+  // ref workspacePush targets (origin/<this branch>), NOT @{u}: a branch
   // with no upstream makes `@{u}..HEAD` error → 0, which would report a clean
   // + committed-but-unpushed tree as push_clean and silently strand it (the
   // exact tail-loss the per-turn push exists to prevent). When the origin ref
-  // doesn't resolve yet (never pushed), any commit past the empty tree counts
-  // as needs-push.
+  // doesn't resolve yet (never pushed), any commit that no branch of origin
+  // has counts as needs-push.
   const status = await tryExecAsync('git', ['-C', root, 'status', '--porcelain']);
   if (withoutPhysicalRootMetadata(status ?? '') !== '') return true;
   const branch = await tryExecAsync('git', ['-C', root, 'branch', '--show-current']);
@@ -964,8 +964,7 @@ async function treeNeedsPush(root: string): Promise<boolean> {
   if (b) {
     const ahead = await tryExecAsync('git', ['-C', root, 'rev-list', '--count', `origin/${b}..HEAD`]);
     if (ahead !== null) return (parseInt(ahead, 10) || 0) > 0;
-    // origin/<b> doesn't exist (never pushed) → any local commit needs pushing.
-    const have = await tryExecAsync('git', ['-C', root, 'rev-list', '--count', 'HEAD']);
+    const have = await tryExecAsync('git', ['-C', root, 'rev-list', '--count', 'HEAD', '--not', '--glob', 'refs/remotes/origin']);
     return (parseInt(have ?? '0', 10) || 0) > 0;
   }
   // Detached HEAD / no branch name — fall back to the upstream measure.
