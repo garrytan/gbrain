@@ -9,7 +9,7 @@ import { defaultGoogleAddTuning, parseGoogleAddFlag, preflightGoogleAccess } fro
 import { atomicWriteFileSync } from '../../core/atomic-write.ts';
 import { writeJsonDocument } from '../../core/cli-force-exit.ts';
 import type { GBrainConfig } from '../../core/config.ts';
-import { endsInHashOf, KEPT_CONTACT_PAGES, keptContactPage, madeFor, madeForItem, RENDERED_TEXTS, withLabels } from '../../core/connectors/owner-labels.ts';
+import { endsInHashOf, KEPT_CONTACT_PAGES, keptContactPage, madeFor, madeForItem, withLabels } from '../../core/connectors/owner-labels.ts';
 import { FACTS_FENCE_BEGIN } from '../../core/facts-fence.ts';
 import { TAKES_FENCE_BEGIN } from '../../core/takes-fence.ts';
 import { CredentialError } from '../../core/creds/errors.ts';
@@ -69,12 +69,12 @@ interface OldPage {
   /** A service wrote it once, whoever has changed it since. */
   was_service: boolean;
   /** For each field that names an item, the oldest record of the page that names the same one. */
-  first: Record<string, { channel: string | null; header: string[]; lines: string[] }>;
+  first: Record<string, { channel: string | null; header: string[]; lead: string }>;
   as_copied?: boolean; versions?: number; last?: { title: string; frontmatter: Record<string, unknown>; compiled_truth: string } | null;
   /** Of one that was deleted in the old brain: it has no file, so it can't be opened or restored here. */
   text?: { frontmatter: Record<string, unknown>; compiled_truth: string; timeline: string; tags: string[] | null };
 }
-/** A page that names an item. `own`: Google's text made it. `sure`: and no other page of the item speaks against it. */
+/** A page that names an item. `sure`: it was made for it. `own`: or it may be, and no other page of the item surely was. */
 interface Naming { own: boolean; sure: boolean; isPrivate: boolean; deleted: boolean }
 /** What SQL asks there with `connectorOriginSql` and `connectorTextSql`: a connector wrote the page last, and the page's text is a connector's. */
 const byGoogle = ({ was }: OldPage) => !!was?.write_origin?.channel?.startsWith(CONNECTOR_AUTHOR_PREFIX) && !was.write_origin.channel.includes('receipts');
@@ -494,7 +494,7 @@ const TUNING = ['--history-days', '--future-days', '--calendar-id', '--contacts-
 
 /** What the pages of a Google source say about where they came from: a line for each item's page, and every page that names an item. `was`: the source as a moved brain had it. */
 async function pagesHere(config: RustNextConfig, source: string, calendarId?: string): Promise<{ items: Item[]; naming: Map<string, Naming>; was: { far: Partial<GoogleSoFar>; kept: Record<string, unknown>; cfg: GoogleSourceConfig; calendar: string } | null }> {
-  const { was, beside, pages } = (await ask(config, { op: 'filled', source, of: Object.values(ID_KEY), with: ['date', 'start', 'visibility'], lines: RENDERED_TEXTS })).filled as { was: { config?: unknown } | null; beside: string[] | null; pages: OldPage[] };
+  const { was, beside, pages } = (await ask(config, { op: 'filled', source, of: Object.values(ID_KEY), with: ['date', 'start', 'visibility'], lead: true })).filled as { was: { config?: unknown } | null; beside: string[] | null; pages: OldPage[] };
   const said = configThere(was?.config);
   const { g_dir: _dir, g_managed: _managed, ...kept } = Object.fromEntries(Object.entries(said).filter(([key]) => key.startsWith('g_')));
   const cfg = parseGoogleSourceConfig(kept, ''), far = JSON.parse(beside?.[0] ?? '{}') as Partial<GoogleSoFar>;
@@ -508,11 +508,11 @@ async function pagesHere(config: RustNextConfig, source: string, calendarId?: st
   pages.sort((a, b) => order(a) < order(b) ? -1 : 1);
   for (const [kind, key] of Object.entries(ID_KEY)) {
     const rows = pages.flatMap(p => typeof p.fields[key] === 'string' ? [{ p, slug: p.slug, item: p.fields[key], made_for: madeFor(key, p.first[key]!, p.was_service, p.was?.version_history_gap_at), kept: kind === 'c' && keptPages.has(keptContactPage(p.slug, p.fields[key])) }] : []);
-    const own = madeForItem(rows);
+    const own = madeForItem(rows), proven = new Set([...own].map(row => row.item));
     for (const row of rows) {
       const { p, item: id } = row, date = p.fields[kind === 'e' ? 'start' : 'date'];
       const k = `${kind}:${id}`, isPrivate = p.fields.visibility === 'private', before = items.get(k);
-      const is = { own: own.has(row) || row.made_for === 'text' && !p.was, sure: own.has(row), isPrivate, deleted: p.deleted };
+      const is = { own: own.has(row) || row.made_for === 'text' && !p.was && !proven.has(row.item), sure: own.has(row), isPrivate, deleted: p.deleted };
       naming.set(`${k} ${p.slug}`, is);
       if (!own.has(row)) continue;
       if (before && !before.gone && !before.left && (!isPrivate || naming.get(k)!.isPrivate)) continue;

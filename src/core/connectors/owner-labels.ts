@@ -149,18 +149,23 @@ const isContact = (item: Frontmatter) => item.google_contact_id != null || item.
 /** SQL: a connector wrote the page, also when somebody has changed it since. */
 export const onceConnectorTextSql = (alias: string) => `(${connectorTextSql(alias)} OR EXISTS (SELECT 1 FROM page_versions once_of WHERE once_of.page_id = ${alias}.id AND ${connectorOriginSql('once_of')}))`;
 type ItemId = (typeof ITEM_IDS)[number];
-/** What a connector writes on every page of such an item. Mail and meetings need none: the names of their pages always ended in the hash of the id. */
-const RENDERED_LINE: Partial<Record<ItemId, RegExp>> = {
-  google_contact_id: /Contact: [^\n]*\. \[Source: Google Contacts\]/,
-  apple_contact_id: /Contact: [^\n]*\. \[Source: Apple Contacts\]/,
-  event_id: /(^|\n)\d{4}-\d{2}-\d{2}( \d{2}:\d{2})? \u2192 /,
+/** The heading and what comes before the next empty line. */
+const HEADING = '^\\s*#[^\\n]*\\n([^\\n]+\\n)*\\n';
+const contactStart = (from: string) => new RegExp(`${HEADING}([^\\n]+\\n)*([^\\n]* )?Contact: [^\\n]*\\. \\[Source: ${from} Contacts\\]\\n\\n## Open Threads`);
+/**
+ * How every page of such an item begins, since these connectors exist. A line that somebody copied from one into a page of their own doesn't count.
+ * Mail and meetings need none: the names of their pages always ended in the hash of the id.
+ */
+const RENDERED_START: Partial<Record<ItemId, RegExp>> = {
+  google_contact_id: contactStart('Google'), apple_contact_id: contactStart('Apple'),
+  event_id: new RegExp(`${HEADING}\\d{4}-\\d{2}-\\d{2}( \\d{2}:\\d{2})? \\u2192 `),
 };
-/** What the header has on all of them, since these connectors exist. One that a person gave only the id has less. */
+/** What the header has on all of them. One that a person gave only the id has less. */
 const RENDERED_KEYS: Partial<Record<ItemId, readonly string[]>> = {
   google_contact_id: ['aliases', 'emails'], apple_contact_id: ['aliases', 'emails'], event_id: ['account', 'start', 'end', 'all_day', 'organizer', 'attendees'],
 };
 /** Whether `markdown`, the file of a page without a row, is as a connector writes the page of a contact. */
-export const isContactRender = (markdown: string, key: 'google_contact_id' | 'apple_contact_id') => RENDERED_LINE[key]!.test(markdown);
+export const isContactRender = (markdown: string, key: 'google_contact_id' | 'apple_contact_id') => RENDERED_START[key]!.test(parseMarkdown(markdown).compiled_truth);
 /** Origins that don't say who wrote the text: an import, and what was put on older pages later. */
 const UNRECORDED = ['import', 'managed_file_import', 'managed_sync_import', 'trust_backfill', 'trust_claim', 'trust_relower'];
 
@@ -171,9 +176,9 @@ const UNRECORDED = ['import', 'managed_file_import', 'managed_sync_import', 'tru
  * Nor does the oldest record left of a page whose history has gaps. Where a long text isn't at hand, a recorded connector is enough.
  */
 const madeForSql = (alias: string, key: ItemId) => {
-  const line = RENDERED_LINE[key];
+  const start = RENDERED_START[key];
   const record = (from: string) => `SELECT ${connectorOriginSql(from)} AS by_connector, COALESCE(${from}.write_origin->>'channel', 'import') IN (${UNRECORDED.map(name => `'${name}'`).join(', ')}) AS unrecorded,
-      ${line ? `${boundedBodyPrefixSql(from)} ~ '${line.source}'` : 'NULL::boolean'} AS as_written, ${RENDERED_KEYS[key]?.map(name => `${from}.frontmatter ? '${name}'`).join(' AND ') ?? 'false'} AS has_header`;
+      ${start ? `${boundedBodyPrefixSql(from)} ~ '${start.source}'` : 'NULL::boolean'} AS as_written, ${RENDERED_KEYS[key]?.map(name => `${from}.frontmatter ? '${name}'`).join(' AND ') ?? 'false'} AS has_header`;
   return `(SELECT CASE WHEN ${alias}.version_history_gap_at IS NOT NULL THEN NULL WHEN first.by_connector AND first.as_written IS NOT FALSE THEN 'own'
     WHEN first.unrecorded AND first.as_written AND first.has_header THEN CASE WHEN ${onceConnectorOriginSql(alias)} THEN 'own' ELSE 'text' END END
     FROM (SELECT min(w.id) AS id FROM page_versions w WHERE w.page_id = ${alias}.id AND w.frontmatter->>'${key}' = ${alias}.frontmatter->>'${key}') oldest,
@@ -182,14 +187,13 @@ const madeForSql = (alias: string, key: ItemId) => {
 };
 const onceConnectorOriginSql = (alias: string) => `(${connectorOriginSql(alias)} OR EXISTS (SELECT 1 FROM page_versions once_of WHERE once_of.page_id = ${alias}.id AND ${connectorOriginSql('once_of')}))`;
 
-/** The same of a page that the Rust engine has. `gapAt`: its history has gaps. `first`: what wrote its oldest record with the id, the names in the header of that one, and its lines that have a text of `RENDERED_TEXTS`. */
-export function madeFor(key: ItemId, first: { channel: string | null; header: string[]; lines: string[] }, onceConnector: boolean, gapAt: string | null | undefined): NamingRow['made_for'] {
+/** The same of a page that the Rust engine has. `gapAt`: its history has gaps. `first`: what wrote its oldest record with the id, the names in the header of that one, and how its text begins. */
+export function madeFor(key: ItemId, first: { channel: string | null; header: string[]; lead: string }, onceConnector: boolean, gapAt: string | null | undefined): NamingRow['made_for'] {
   if (gapAt) return null;
-  const line = RENDERED_LINE[key], asWritten = line === undefined ? null : first.lines.some(text => line.test(text));
+  const asWritten = RENDERED_START[key]?.test(first.lead) ?? null;
   if (first.channel?.startsWith(CONNECTOR_AUTHOR_PREFIX) && !first.channel.includes('receipts')) return asWritten === false ? null : 'own';
   return asWritten && RENDERED_KEYS[key]?.every(name => first.header.includes(name)) && UNRECORDED.includes(first.channel ?? 'import') ? onceConnector ? 'own' : 'text' : null;
 }
-export const RENDERED_TEXTS = ['[Source: Google Contacts]', ' \u2192 '];
 
 type NamingRow = { slug: string; item: string | null; made_for: 'own' | 'text' | null; kept: boolean };
 /**

@@ -8,7 +8,7 @@
  * may name these tables.
  */
 import { ownerOnlyTakeSql, ownerOnlyTimelineSql } from '../access/owner-only.ts';
-import { ITEM_IDS, pagesNamingItem } from '../connectors/owner-labels.ts';
+import { endsInHashOf, ITEM_IDS, pagesNamingItem } from '../connectors/owner-labels.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { DerivationRef } from '../facts/derivation-inputs.ts';
 import { readFromAnyPageSql, readFromPageAloneSql } from '../facts/gone-page-facts.ts';
@@ -310,6 +310,25 @@ export async function assertKeptName(engine: Sql, sourceId: string, slug: string
     'Nothing was changed. Bring the copy back under another name: add --to <new name>.');
 }
 
+/**
+ * Refuses a name under which a sync would take the page for its item's old one, and delete it with what its owner wrote on it: its own name once
+ * the item has another page, and one that a connector gives the item. `stopped`: the page is at its own name already, still deleted.
+ */
+export async function assertNotItems(engine: BrainEngine, keptId: number, kept: { source_id: string; slug: string }, slug: string, stopped = false): Promise<void> {
+  const [ids] = await engine.executeRaw<Record<string, string | null>>(`SELECT ${ITEM_IDS.map(key => `data->'frontmatter'->>'${key}' AS ${key}`).join(', ')} FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'pages'`, [keptId]);
+  for (const key of ITEM_IDS) {
+    const id = ids?.[key];
+    if (!id) continue;
+    if (slug !== kept.slug) {
+      if (endsInHashOf(slug, id)) throw opError('kept_name_in_use', `${slug} is a name that a sync gives this page's item, so it would write over the page.`, 'Nothing was changed. Choose another name after --to.');
+      continue;
+    }
+    const other = (await pagesNamingItem(engine, kept.source_id, key, id)).find(page => page.live && page.own && page.slug !== slug);
+    if (other) throw opError('kept_name_in_use', `${other.slug} is the page of the same item now, so the next sync would take ${slug} for its old one and delete it.`,
+      `Nothing was changed. ${stopped ? 'An earlier restore stopped halfway at this name. After the nightly cleanup has erased that page, 72 hours after it came back, bring' : 'Bring'} the copy back under another name: add --to <new name>.`);
+  }
+}
+
 /** A purge can have cut words out of a long page's copy: its hash, and the running one each segment carries, are made again from the text that is there, a few segments at a time. */
 async function rehashSegments(tx: Sql, pageId: number, page: PageInput, tags: string[]): Promise<string> {
   const hash = ContentHashStream.begin(page);
@@ -344,17 +363,7 @@ async function putPageVersions(tx: Sql, keptId: number, pageId: number, labels: 
   await tx.executeRaw(`UPDATE pages SET version_history_gap_at = now() WHERE id = $2 AND EXISTS (SELECT 1 FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'page_versions' AND data->>'body_storage' = 'segmented')`, [keptId, pageId]);
 }
 
-/**
- * Whether the page is its owner's from now on and no longer the page of its item: it comes back under another name, or its item has another page by now.
- * A sync would take it for the item's old page and delete it, with what its owner wrote on it.
- */
-async function isOwnersNow(tx: BrainEngine, keptId: number, sourceId: string, sameName: boolean): Promise<boolean> {
-  if (!sameName) return true;
-  const [page] = await tx.executeRaw<Record<string, string | null>>(`SELECT ${ITEM_IDS.map(key => `data->'frontmatter'->>'${key}' AS ${key}`).join(', ')} FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'pages'`, [keptId]);
-  for (const key of ITEM_IDS) if (page?.[key] && (await pagesNamingItem(tx, sourceId, key, page[key]!)).some(other => other.live && other.own)) return true;
-  return false;
-}
-/** SQL: header `frontmatter` with the item's id under another name, so that no sync looks for the page any more. */
+/** SQL: header `frontmatter` with the item's id under another name: a page that comes back under another name is its owner's from now on, and no sync looks for it any more. */
 const withoutItemSql = (frontmatter: string) => `COALESCE((SELECT jsonb_object_agg(CASE WHEN f.key IN (${ITEM_IDS.map(key => `'${key}'`).join(', ')}) THEN 'was_' || f.key ELSE f.key END, f.value) FROM jsonb_each(${frontmatter}) f), '{}'::jsonb)`;
 
 /**
@@ -367,11 +376,12 @@ export async function putKeptPageBack(tx: BrainEngine, keptId: number, slug: str
     'SELECT source_id, slug, page_id, closed, limited FROM kept_pages WHERE id = $1 FOR UPDATE', [keptId]);
   if (!kept) throw opError('not_found', `There is no kept copy ${keptId}.`, 'List the copies with gbrain pages kept.');
   await assertKeptName(tx, kept.source_id, slug);
+  await assertNotItems(tx, keptId, kept, slug);
   const [ids] = await tx.executeRaw<{ id: number; old: string }>(`SELECT CASE WHEN $1 > 0 AND NOT EXISTS (SELECT 1 FROM pages WHERE id = $1) THEN $1 ELSE nextval(pg_get_serial_sequence('pages', 'id')) END AS id,
     data->>'id' AS old FROM kept_page_rows WHERE kept_id = $2 AND tbl = 'pages'`, [Number(kept.page_id), keptId]);
   if (!ids) throw new Error(`The copy ${keptId} holds no page, so nothing was changed.`);
   const pageId = Number(ids.id), page = { page_id: pageId }, was = { old: ids.old, now: pageId };
-  const frontmatter = await isOwnersNow(tx, keptId, kept.source_id, slug === kept.slug) ? withoutItemSql(KEPT_HEADER) : KEPT_HEADER;
+  const frontmatter = slug === kept.slug ? KEPT_HEADER : withoutItemSql(KEPT_HEADER);
   const labels = { ...(kept.closed ? { visibility: 'private' } : {}), ...(kept.limited ? { readable_by: [] } : {}) };
   // The rows keep the writer, tier and origin they had: the owner asked for them back, he didn't write them.
   await withStoredAttribution(tx, () => withTrustPromotion(tx, 'user_confirmed', () => withTrustBackfill(tx, async () => {

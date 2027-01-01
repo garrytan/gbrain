@@ -5,9 +5,9 @@
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { runPages } from '../src/commands/pages.ts';
 import { purgeMirrorPath } from '../src/core/belief/purge-mirror.ts';
@@ -21,7 +21,7 @@ import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { unpurgePage } from '../src/core/persistence/page-purge.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { connectTemplateBrain } from './helpers/brain-template.ts';
-import { age } from './helpers/concept-rebuild-9653.ts';
+import { age, unmanagedWhile } from './helpers/concept-rebuild-9653.ts';
 import { googleConfig, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { addThread, fakeGmail, gmailFetch } from './helpers/connector-holds-fixture.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -34,8 +34,8 @@ const NOW = Math.floor(Date.now() / 1000) * 1000;
 const OWNER = 'owner@example.invalid';
 const CONTACT = 'people/c1';
 
-/** One item of the provider: `say` changes its text, `move` gives its page another name, `add` lists another one that has the same name, `gone` deletes it there. */
-interface Item { services: string; id: Record<string, string>; fetch: (url: string) => Promise<Response>; say(text: string): void; move(): void; add?(): void; gone?(name?: string): void }
+/** One item of the provider: `say` changes its text, `move` gives its page another name, or the first one back, `add` lists another one that has the same name, `gone` deletes it there. */
+interface Item { services: string; id: Record<string, string>; fetch: (url: string) => Promise<Response>; say(text: string): void; move(back?: boolean): void; add?(): void; gone?(name?: string): void }
 
 const items: Record<string, () => Item> = {
   gmail: () => {
@@ -47,7 +47,7 @@ const items: Record<string, () => Item> = {
     const changed = () => { fake.profileHistoryId = String(100 + ++edits * 10); fake.historyResponseId = String(Number(fake.profileHistoryId) + 5); fake.history = [id]; };
     return { services: 'gmail', id: { thread_id: id }, fetch: gmailFetch(fake) as never,
       say: text => { thread.messages.push({ ...thread.messages[0]!, id: `19bb0000000d1${String(thread.messages.length).padStart(3, '0')}`, ms: NOW - 48 * HOUR + edits * HOUR, body: text }); changed(); },
-      move: () => { thread.messages[0]!.subject = 'Beta planning'; changed(); } };
+      move: back => { thread.messages[0]!.subject = back ? 'Alpha planning' : 'Beta planning'; changed(); } };
   },
   calendar: () => {
     let edits = 0, day = 1;
@@ -56,14 +56,14 @@ const items: Record<string, () => Item> = {
       etag: String(++edits), updated: new Date(NOW + edits * HOUR).toISOString() });
     at();
     return { services: 'calendar', id: { event_id: 'evt00000000000002' }, fetch: async () => json({ items: [event], nextSyncToken: `next-${edits}` }),
-      say: text => { event.description = text; at(); }, move: () => { day = 3; at(); } };
+      say: text => { event.description = text; at(); }, move: back => { day = back ? 1 : 3; at(); } };
   },
   contacts: () => {
     const contact: Record<string, unknown> = { resourceName: CONTACT, names: [{ displayName: 'Bob Example' }], emailAddresses: [{ value: 'bob@example.invalid' }] };
     const connections = [contact];
     return { services: 'contacts', id: { google_contact_id: CONTACT },
       fetch: async url => json(new URL(url).pathname.endsWith('/people/me/connections') ? { connections, nextSyncToken: 'next' } : { contactGroups: [] }),
-      say: text => { contact.organizations = [{ name: text }]; }, move: () => { contact.names = [{ displayName: 'Bob Sample' }]; },
+      say: text => { contact.organizations = [{ name: text }]; }, move: back => { contact.names = [{ displayName: back ? 'Bob Example' : 'Bob Sample' }]; },
       gone: name => { connections[0] = { resourceName: CONTACT, metadata: { deleted: true }, ...(name ? { names: [{ displayName: name }] } : {}) }; },
       add: () => { connections.push({ resourceName: 'people/c2', names: [{ displayName: 'Bob Example' }], emailAddresses: [{ value: 'other@example.invalid' }], organizations: [{ name: 'Widget Co' }] }); } };
   },
@@ -140,18 +140,21 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
     /** Leaves the purges as a gbrain from before this change stored them. */
     const asBefore = () => engine.executeRaw("DELETE FROM page_purges WHERE source_id=$1 AND starts_with(content_hash, 'item:')", [id]);
     const files = () => readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter(path => path.endsWith('.md') && !path.startsWith('.git')).map(path => readFileSync(join(dir, path), 'utf8')).join('\n');
-    /** Four days after a page was deleted the nightly cleanup takes it, and its owner brings it back from the kept copy. */
-    const keptAndBack = (slug: string, { to, meanwhile }: { to?: string; meanwhile?: () => Promise<unknown> } = {}) => quietly(async () => {
+    /** Four days after a page was deleted the nightly cleanup takes it; its kept copy is what's left. */
+    const keep = (slug: string) => quietly(async () => {
       await age(engine, slug, 100, id);
       await runCycle(engine, { brainDir: dir, phases: ['purge'], sourceId: id });
       expect(await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2', [id, slug])).toEqual([]);
       const [copy] = await engine.executeRaw<{ id: number }>('SELECT id FROM kept_pages WHERE source_id=$1 AND slug=$2', [id, slug]);
-      await meanwhile?.();
+      return String(copy!.id);
+    });
+    /** Its owner brings it back from that. */
+    const bringBack = (copy: string, to?: string) => quietly(async () => {
       const log = spyOn(console, 'log').mockImplementation(() => {});
-      try { await runPages(engine, ['kept', 'restore', String(copy!.id), ...(to ? ['--to', to] : []), '--json']); } finally { log.mockRestore(); }
+      try { await runPages(engine, ['kept', 'restore', copy, ...(to ? ['--to', to] : []), '--json']); } finally { log.mockRestore(); }
       if (managed) await settleConnectorWrites(engine, id);
     });
-    return { id, dir, lines, sync, live, purge, unpurge, letIn, mutate, asBefore, files, edit, keptAndBack };
+    return { id, dir, lines, sync, live, purge, unpurge, letIn, mutate, asBefore, files, edit, keep, bringBack };
   }
 
   /** The rows of page_purges a lookup reads, those its filters drop and those of a repeated scan included. */
@@ -328,7 +331,7 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       await s.edit(own.slug, text => text.replace('title: Bob Sample\n', `title: Bob Sample\n${key}: ${value}\n`));
       const mine = (await s.live()).filter(page => page.slug === own.slug);
       await s.mutate('delete_page', { slug: first.slug, expected_revision: (await engine.readPageSnapshot(first.slug, { sourceId: s.id }))!.revision });
-      await s.keptAndBack(first.slug);
+      await s.bringBack(await s.keep(first.slug));
       for (const text of ['zebracorn two', 'zebracorn three']) {
         const after = await s.sync(() => item.say(text));
         expect(after.filter(page => page.slug === own.slug)).toEqual(mine);
@@ -343,7 +346,9 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       await s.edit(first!.slug, text => `${text.trim()}\n\nAdded later.\n`);
       await s.mutate('delete_page', { slug: first!.slug, expected_revision: (await engine.readPageSnapshot(first!.slug, { sourceId: s.id }))!.revision });
       const to = `${first!.slug.split('/')[0]}/my-notes`;
-      await s.keptAndBack(first!.slug, { to, meanwhile: () => s.sync(() => item.say('zebracorn two')) });
+      const copy = await s.keep(first!.slug);
+      await s.sync(() => item.say('zebracorn two'));
+      await s.bringBack(copy, to);
       const mine = (await s.live()).filter(page => page.slug === to);
       expect(mine.map(page => page.text.includes('Added later.'))).toEqual([true]);
       for (const [text, flags] of [['zebracorn three', {}], ['zebracorn three', { full: true }], ['zebracorn four', {}]] as const) {
@@ -354,21 +359,48 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       if (item.gone) expect(await s.sync(item.gone)).toEqual(mine);
     }, 240_000);
 
-    test('its page that comes back at its old name, beside the one it has under a new name, is its owner\'s', async () => {
+    test('its page comes back from its kept copy at no name that is its item\'s, and under any other it stays, also when the item gets its first name again', async () => {
       const item = make();
       const s = await start(item, managed);
       const [first] = await s.sync(() => item.say('zebracorn one'));
       await s.edit(first!.slug, text => `${text.trim()}\n\nAdded later.\n`);
       await s.mutate('delete_page', { slug: first!.slug, expected_revision: (await engine.readPageSnapshot(first!.slug, { sourceId: s.id }))!.revision });
-      await s.keptAndBack(first!.slug, { meanwhile: () => s.sync(() => { item.move(); item.say('zebracorn two'); }) });
-      const mine = (await s.live()).filter(page => page.slug === first!.slug);
+      const copy = await s.keep(first!.slug), folder = first!.slug.split('/')[0]!, to = `${folder}/my-notes`;
+      const between = await s.sync(() => { item.move(); item.say('zebracorn two'); });
+      await expect(s.bringBack(copy)).rejects.toThrow('is the page of the same item now');
+      await expect(s.bringBack(copy, `${folder}/anything-${sha256Hex(Object.values(item.id)[0]!).slice(0, 8)}`)).rejects.toThrow('is a name that a sync gives');
+      expect(await s.live()).toEqual(between);
+      await s.bringBack(copy, to);
+      const mine = (await s.live()).filter(page => page.slug === to);
       expect(mine.map(page => page.text.includes('Added later.'))).toEqual([true]);
-      for (const [text, flags] of [['zebracorn three', {}], ['zebracorn three', { full: true }], ['zebracorn four', {}]] as const) {
-        const after = await s.sync(() => item.say(text), undefined, flags);
-        expect(after.filter(page => page.slug === first!.slug)).toEqual(mine);
-        expect(after.filter(page => page.slug !== first!.slug).map(page => page.text.includes(text))).toEqual([true]);
+      for (const [text, back, flags] of [['zebracorn three', true, {}], ['zebracorn three', false, { full: true }], ['zebracorn four', true, { full: true }]] as const) {
+        const after = await s.sync(() => { item.move(back); item.say(text); }, undefined, flags);
+        expect(after.filter(page => page.slug === to)).toEqual(mine);
+        expect(after.filter(page => page.slug !== to).map(page => page.text.includes(text))).toEqual([true]);
       }
       if (item.gone) expect(await s.sync(item.gone)).toEqual(mine);
+    }, 240_000);
+
+    test('a restore of its page that stopped halfway goes no further once it has a page under a new name', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      await s.edit(first!.slug, text => `${text.trim()}\n\nAdded later.\n`);
+      await s.mutate('delete_page', { slug: first!.slug, expected_revision: (await engine.readPageSnapshot(first!.slug, { sourceId: s.id }))!.revision });
+      const copy = await s.keep(first!.slug), file = join(s.dir, `${first!.slug}.md`);
+      const block = async (on: boolean) => {
+        if (!managed) await unmanagedWhile(engine, true, () => engine.executeRaw('UPDATE sources SET archived = $1 WHERE id = $2', [on, s.id]));
+        else if (on) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, 'Somebody else wrote this.\n'); } else rmSync(file);
+      };
+      await block(true);
+      await expect(s.bringBack(copy)).rejects.toThrow();
+      await block(false);
+      // The refused restore is among the writes that this waits for, so they aren't all committed.
+      const between = await s.sync(() => { item.move(); item.say('zebracorn two'); }, () => settleConnectorWrites(engine, s.id).catch(() => {}));
+      expect(between.map(page => page.text.includes('zebracorn two'))).toEqual([true]);
+      expect(between.map(page => page.slug)).not.toContain(first!.slug);
+      await expect(s.bringBack(copy)).rejects.toThrow('is the page of the same item now');
+      expect(await s.live()).toEqual(between);
     }, 240_000);
 
     test('its page that its owner deletes and restores while it gets another name keeps what was written on it', async () => {
@@ -380,9 +412,10 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       await s.mutate('delete_page', { slug: first!.slug, expected_revision: await revision() });
       await s.sync(() => { item.move(); item.say('zebracorn two'); });
       await s.mutate('restore_page', { slug: first!.slug, expected_revision: await revision() });
+      await s.edit(first!.slug, text => `${text.trim()}\n\nAnd since it is back.\n`);
       for (const flags of [{}, { full: true }]) {
         const after = await s.sync(() => item.say('zebracorn three'), undefined, flags);
-        expect([after.some(page => page.text.includes('zebracorn three')), after.some(page => page.text.includes('Added later.'))]).toEqual([true, true]);
+        expect(['zebracorn three', 'Added later.', 'And since it is back.'].filter(text => !after.some(page => page.text.includes(text)))).toEqual([]);
       }
     }, 240_000);
 
@@ -588,12 +621,12 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       for (let i = 0; i < 2; i++) expect(await s.sync(() => item.gone!('Bob Example'))).toEqual(mine);
     }, 240_000);
 
-    for (const kind of ['contacts', 'calendar'] as const) for (const channel of ['import', 'managed_file_import', 'managed_sync_import']) test(`somebody's own page with the id of ${kind === 'contacts' ? 'a contact' : 'an event'} and a line of its text, brought in by ${channel}, stays`, async () => {
+    for (const kind of ['contacts', 'calendar'] as const) for (const channel of ['import', 'managed_file_import', 'managed_sync_import']) test(`somebody's own page with the id of ${kind === 'contacts' ? 'a contact' : 'an event'} and a header and a line like its page's, brought in by ${channel}, stays`, async () => {
       const item = items[kind]!();
       const s = await start(item, managed);
       const [[key, value]] = Object.entries(item.id) as [[string, string]];
       const slug = kind === 'contacts' ? 'people/bob-example' : 'calendar/my-plan';
-      await s.mutate('put_page', { slug, content: `---\ntitle: My own\ntype: ${kind === 'contacts' ? 'person' : 'meeting'}\n${key}: ${value}\nstart: "2026-05-01"\n---\n\nMy own words.\n\nContact: bob@example.invalid. [Source: Google Contacts]\n\n2026-05-01 10:00 \u2192 11:00\n` });
+      await s.mutate('put_page', { slug, content: `---\ntitle: My own\ntype: ${kind === 'contacts' ? 'person' : 'meeting'}\n${key}: ${value}\naliases: [Bob]\nemails: [bob@example.invalid]\naccount: ${OWNER}\nstart: "2026-05-01"\nend: "2026-05-01"\nall_day: false\norganizer: ${OWNER}\nattendees: [Bob]\n---\n\n# My own\n\nMy own words.\n\nContact: bob@example.invalid. [Source: Google Contacts]\n\n2026-05-01 10:00 \u2192 11:00\n` });
       await engine.executeRaw(`UPDATE pages SET write_origin='{"channel":"${channel}"}', content_author=NULL, content_author_hash=NULL WHERE source_id=$1`, [s.id]);
       const mine = await s.live();
       for (const [text, flags] of [['zebracorn one', {}], ['zebracorn two', { full: true }]] as const) {

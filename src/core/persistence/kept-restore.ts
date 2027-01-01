@@ -5,7 +5,7 @@ import { opError, type OperationContext } from '../ops/contract.ts';
 import { namingFileInTheWay } from '../ops/kept-copies-hint.ts';
 import { maintenanceTransaction } from './attribution.ts';
 import type { PreparedMutation } from './coordinator.ts';
-import { assertKeptName, listKeptPages, putKeptPageBack, stoppedAt } from './kept-pages.ts';
+import { assertKeptName, assertNotItems, listKeptPages, putKeptPageBack, stoppedAt } from './kept-pages.ts';
 import type { WriteRequest } from './model.ts';
 import { managedPersistenceEnabled } from './ownership.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
@@ -44,6 +44,7 @@ export async function restoreKeptPage(ctx: OperationContext, id: number, as?: st
   if (half !== null && !stopped) throw opError('kept_name_in_use', `An earlier restore of this copy stopped halfway at ${half}, and its attachments are there.`,
     `Nothing was changed. Finish that one first: gbrain pages kept restore ${id}${half === kept.slug ? '' : ` --to ${half}`}. If a file is in its way, move the file. After the nightly cleanup has erased that page, 72 hours after it came back, any name works again.`);
   if (!stopped) await assertKeptName(engine, sourceId, slug);
+  await assertNotItems(engine, id, kept, slug, stopped);
   const { submitPageMutation, validateMutationSlug } = await import('./page-mutations.ts');
   await validateMutationSlug(ctx, 'restore_page', slug, sourceId);
   if (stopped) { /* the rows are back already: only opening the page is left */ } else if (await managedPersistenceEnabled(engine)) {

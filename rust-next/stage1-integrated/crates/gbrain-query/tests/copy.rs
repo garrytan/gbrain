@@ -984,6 +984,41 @@ fn a_change_shows_nobody_what_an_older_text_kept_from_him() {
     );
 }
 
+/// A sync writes only on pages that it made for the contact, and the oldest record with its id says who made one.
+#[test]
+fn an_id_that_a_copied_page_got_here_is_nobodys_record() {
+    let (text, id) = (
+        "# Bob\n\nHis page.",
+        "google_contact_id: people/c1\nemails: []\n",
+    );
+    let header = "{\"rating\": 7, \"google_contact_id\": \"people/c1\", \"emails\": []}";
+    let kept = format!(
+        "{{\"id\": 3, \"write_origin\": {{\"channel\": \"connector:google\"}}, \"frontmatter\": {header}}}"
+    );
+    let one = json!({ "source": "s", "slug": "notes/plan", "kind": "note", "title": "notes/plan", "revision": "r3", "frontmatter": header, "kept": { "postgres": kept } });
+    let more = json!({ "file": file("notes/plan", false, text, id), "page": one });
+    let dir = folder("ids");
+    let (_, why, ok) = run("copy", &dir.0, &with_tables(text, text, vec![], more));
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let first = || {
+        let of = ["google_contact_id".to_string()];
+        b.filled("s", &of, &[], true, None).unwrap()["pages"][0]["first"]["google_contact_id"]
+            .take()
+    };
+    let his = first();
+    assert_eq!(his["channel"], "connector:google");
+    assert!(his["lead"].as_str().unwrap().starts_with(text), "{his}");
+    changes(&b, |t| t.replace("His page.", "His page, and a line."));
+    assert_eq!(first(), his);
+    changes(&b, |t| t.replace("people/c1", "people/c2"));
+    assert_eq!(first()["channel"], "here");
+    changes(&b, |t| t.replace("a line", "another line"));
+    assert_eq!(first()["channel"], "here");
+    changes(&b, |t| t.replace("people/c2", "people/c1"));
+    assert_eq!(first(), his);
+}
+
 #[test]
 fn of_two_rows_with_the_same_words_the_file_has_the_one_it_says() {
     let (hers, open) = (row(1, "It rains", "private"), row(2, "It rains", "world"));

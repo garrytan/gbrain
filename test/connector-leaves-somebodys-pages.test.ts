@@ -151,8 +151,9 @@ for (const backend of testBackends()) describe(`somebody's own pages [${backend}
 });
 
 test('the page of a contact that came to the Rust engine with a gap in its history may be anybody\'s', () => {
-  const lines = ['Contact: bob@example.com. [Source: Google Contacts]'], at = '2026-12-01T00:00:00Z';
+  const line = 'Contact: bob@example.com. [Source: Google Contacts]\n', lead = `# Bob Example\n\n${line}\n## Open Threads\n`, at = '2026-12-01T00:00:00Z';
   for (const [channel, once, made] of [['connector:google', true, 'own'], [null, true, 'own'], [null, false, 'text'], ['put_page', true, null]] as const)
-    expect([null, at].map(gap => madeFor('google_contact_id', { channel, header: ['aliases', 'emails'], lines }, once, gap))).toEqual([made, null]);
-  expect(madeFor('google_contact_id', { channel: null, header: ['google_contact_id', 'title'], lines }, false, null)).toBeNull();
+    expect([null, at].map(gap => madeFor('google_contact_id', { channel, header: ['aliases', 'emails'], lead }, once, gap))).toEqual([made, null]);
+  expect(madeFor('google_contact_id', { channel: null, header: ['google_contact_id', 'title'], lead }, false, null)).toBeNull();
+  for (const channel of ['connector:google', null]) expect(madeFor('google_contact_id', { channel, header: ['aliases', 'emails'], lead: `# Bob Example\n\nMy own words.\n\n${line}\n## Open Threads\n` }, false, null)).toBeNull();
 });

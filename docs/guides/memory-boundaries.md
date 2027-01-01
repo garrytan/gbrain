@@ -594,7 +594,8 @@ page, and keeps a copy first:
 - `gbrain pages kept` lists the copies, and `gbrain pages kept show <id>` prints one.
 - `gbrain pages kept restore <id>` brings the page back with its text, older versions,
   labels, tags, takes, timeline, raw data and attachments. If the name is in use again, nothing is
-  overwritten: add `--to <new slug>`.
+  overwritten: add `--to <new slug>`. The same goes for the page of a contact, event or mail thread
+  that has another page by now. Under its new name the page is yours, and no sync changes it.
 - `gbrain pages kept erase <id>` deletes a copy for good.
 
 A folder you import again leaves the page deleted, also after the cleanup: an unchanged file

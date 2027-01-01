@@ -253,7 +253,7 @@ describe.skipIf(!PROGRAM)('Google on the rust-next engine', () => {
     const say = (name: string, mail: string) => { const c = contact(name === 'Dan' ? 'q1' : 'q2', `${name} Example`, mail); people.all = [...people.all.filter(p => p.resourceName !== c.resourceName), c]; people.changed = [c]; };
     people.all = [contact('q2', 'Dora Example', 'dora@example.com')];
     await add('taken', 'contacts');
-    await ok(['put', 'people/dan-example', '--source', 'taken'], '---\ntype: person\ntitle: Dan Example\ngoogle_contact_id: people/q1\n---\n\nMy own words.\n\nContact: dan@copied.example. [Source: Google Contacts]\n');
+    await ok(['put', 'people/dan-example', '--source', 'taken'], '---\ntype: person\ntitle: Dan Example\ngoogle_contact_id: people/q1\naliases: [Dan]\nemails: [dan@copied.example]\n---\n\nMy own words.\n\nContact: dan@copied.example. [Source: Google Contacts]\n');
     await sync('taken');
     await over('people/dora-example', 'taken', `${(await page('people/dora-example', 'taken')).trim()}\n\nLikes kettles.\n`);
     // As an earlier version left it: Google's text below yours, and the line that says it's the contact's.
@@ -282,6 +282,27 @@ describe.skipIf(!PROGRAM)('Google on the rust-next engine', () => {
     expect((await sync('taken')).deleted).toBe(2);
     expect([await page('people/dan-example', 'taken'), await there(own, 'taken'), await there('people/dora-example', 'taken')]).toEqual([mine, false, false]);
   }, 120_000);
+
+  test('a copy that somebody made of a contact\'s page is given up too, and stays when the contact goes', async () => {
+    const at = (file: string) => join(dir, 'google', `twins.${file}`);
+    people.all = [contact('f1', 'Fay Example', 'fay@example.com'), contact('f2', 'Fay Example', 'other@example.com')];
+    await add('twins', 'contacts');
+    expect((await sync('twins')).saved).toBe(2);
+    const [k, own] = Object.entries(slugs('twins')).find(([, slug]) => slug !== 'people/fay-example')!;
+    await ok(['put', 'people/my-fay', '--source', 'twins'], `${(await page(own, 'twins')).trim()}\n\nMy own words.\n`);
+    const mine = await page('people/my-fay', 'twins'), { revision } = JSON.parse(await ok(['get', 'people/my-fay', '--source', 'twins', '--json']));
+    // As an earlier version left it, which took the last page with the id.
+    writeFileSync(at('items'), `${JSON.stringify({ k, slug: 'people/my-fay', revision })}\n`, { flag: 'a' });
+    const { made_pages, ...earlier } = JSON.parse(readFileSync(at('json'), 'utf8'));
+    expect(made_pages).toBe(true);
+    writeFileSync(at('json'), JSON.stringify(earlier));
+    people.changed = [contact(k.split('/')[1]!, 'Fay Example', 'fay@new.example')];
+    expect((await sync('twins')).notes.join(' ')).toContain('people/my-fay');
+    expect([await page('people/my-fay', 'twins'), slugs('twins')[k], (await page(own, 'twins')).includes('fay@new.example')]).toEqual([mine, own, true]);
+    people.changed = [{ resourceName: k.slice(2), metadata: { deleted: true } }];
+    expect((await sync('twins')).deleted).toBe(1);
+    expect([await page('people/my-fay', 'twins'), await there(own, 'twins'), await there('people/fay-example', 'twins')]).toEqual([mine, false, true]);
+  }, 60_000);
 
   test('a list that lacks more than 200 contacts deletes none of them', async () => {
     people.all = Array.from({ length: 201 }, (_, i) => contact(`m${i}`, `Person Number ${i}`, `p${i}@example.com`));
