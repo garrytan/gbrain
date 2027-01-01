@@ -26,9 +26,9 @@ import { atomicWriteFileSync, validateAtomicStagingPath } from '../atomic-write.
 import { gbrainPath } from '../config.ts';
 import { CredentialError } from '../creds/errors.ts';
 import { assertSecretFileUncommitted } from '../creds/git-guard.ts';
-import { backUpStoredKey, replaceFile } from '../creds/vault-custody.ts';
+import { backUpStoredKey, isRemoteSignIn, replaceFile } from '../creds/vault-custody.ts';
 import { credentialId, FileVaultBackend, readVaultFileNow, withVaultLock, withVaultLockAsync, type CredentialEntry } from '../creds/vault.ts';
-import { parseSealedVault, SEALED_VERSION } from '../creds/vault-seal.ts';
+import { parseSealedVault } from '../creds/vault-seal.ts';
 import { isTokenProviderName, type ConnectorCredential, type CredentialProviderName, type HelperTokenProviderName, type ResolvedCredential, type TokenProviderName } from './types.ts';
 
 /** `~/.gbrain/connectors` (GBRAIN_HOME honored via `gbrainPath`). */
@@ -119,7 +119,8 @@ function readPlain(provider: CredentialProviderName, gbrainHome?: string): Conne
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<ConnectorCredential> | null;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || (parsed.provider !== undefined && parsed.provider !== provider)) return null;
-    return { ...parsed, provider, ...(parsed.savedAt === undefined ? { savedAt: statSync(path).mtime.toISOString() } : {}) } as ConnectorCredential;
+    if (![parsed.accessToken, parsed.refreshToken, parsed.cookie].some(secret => typeof secret === 'string' && secret.trim() !== '')) return null;
+    return { ...parsed, provider, ...(Number.isNaN(Date.parse(String(parsed.savedAt))) ? { savedAt: statSync(path).mtime.toISOString() } : {}) } as ConnectorCredential;
   } catch { // silent-read-ok: a missing or damaged file is no sign-in, and readableSignIns names a damaged one
     return null;
   }
@@ -139,13 +140,14 @@ function toEntry(cred: ConnectorCredential, account: string, generation: number 
   };
 }
 
-/** An entry as a sign-in. A plain key under a service's name (`creds set`, `creds import`) counts for the services that take one. */
+/** An entry as a sign-in. A plain key under a service's name (`creds set`, `creds import`) counts for the services that take one, unless it belongs to a service the owner named with its own address. */
 function fromEntry(entry: CredentialEntry): ConnectorCredential | null {
   const provider = entry.provider as CredentialProviderName, { sign_in, token } = entry.secret, { meta } = entry;
+  const account = entry.id.slice(provider.length + 1);
   const cred: ConnectorCredential | null = sign_in && sign_in.provider === provider ? sign_in
-    : !sign_in && token && (isTokenProviderName(provider) || provider === 'imessage') ? { provider, strategy: 'api-token', accessToken: token, savedAt: meta.connected_at } : null;
+    : !sign_in && token && !meta.service_login && (isTokenProviderName(provider) || provider === 'imessage') ? { provider, strategy: 'api-token', accessToken: token, savedAt: meta.connected_at } : null;
   return cred && defined({
-    ...cred, account: meta.account && meta.account !== DEFAULT_ACCOUNT ? meta.account : undefined, grantGeneration: meta.grant_generation, label: meta.label,
+    ...cred, account: account !== DEFAULT_ACCOUNT ? account : undefined, grantGeneration: meta.grant_generation, label: meta.label,
     verificationStatus: meta.verification_status, lastVerifiedAt: meta.last_verified_at, lastUsedAt: meta.last_used_at,
   });
 }
@@ -166,15 +168,16 @@ function find(provider: CredentialProviderName, account: string, gbrainHome?: st
   return { file, entry, used: from === 'file' ? file : from ? saved : null, from, locked: vault === null };
 }
 interface VaultNow { credentials: Record<string, CredentialEntry>; generations: Record<string, number> }
-/** The vault as it can be read at once. Null: it is encrypted and doesn't open here. Another or a damaged file of that name holds no sign-in. */
+/** The vault as it can be read at once. Null: it is encrypted or damaged and doesn't open here. The sign-in to a remote brain under that name holds no vault. */
 function vaultNow(gbrainHome?: string): VaultNow | null {
-  let raw = '', sealed = false;
+  const none: VaultNow = { credentials: {}, generations: {} };
+  let raw: string;
+  try { raw = readFileSync(vaultPath(gbrainHome), 'utf8'); } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? none : null; }
+  if (raw.trim() === '' || isRemoteSignIn(raw)) return none;
   try {
-    raw = readFileSync(vaultPath(gbrainHome), 'utf8');
-    sealed = (JSON.parse(raw) as { version?: unknown } | null)?.version === SEALED_VERSION;
     const { file } = readVaultFileNow(raw);
     return file && { credentials: file.credentials, generations: file.grant_generations ?? {} };
-  } catch { return sealed ? null : { credentials: {}, generations: {} }; } // silent-read-ok: null makes whoever needs the sign-in refuse by name
+  } catch { return null; } // silent-read-ok: null makes whoever needs the sign-in refuse by name
 }
 function requireOpen(found: Found): void {
   if (found.locked) throw new CredentialError('vault_key_unavailable', ' (a saved sign-in can be in it)');
@@ -237,9 +240,9 @@ export function readableSignIns(gbrainHome?: string): ReadableSignIn[] {
 /**
  * Copies a service's readable sign-in into the encrypted vault. The file stays until the copy has worked once
  * (`connectorSignInWorked`). Does nothing while the vault isn't encrypted, or when there is no such file. It never throws:
- * whatever stops it leaves the file in use, and readableSignIns names it.
+ * whatever stops it leaves the file in use, and readableSignIns names it. `backUp` is for a caller that backs up the key itself.
  */
-export async function takeOverSignIn(provider: CredentialProviderName, gbrainHome?: string): Promise<void> {
+export async function takeOverSignIn(provider: CredentialProviderName, gbrainHome?: string, backUp: (path: string) => Promise<unknown> = backUpStoredKey): Promise<void> {
   try {
     if (readableCopies(provider, gbrainHome).length === 0) return;
     const vault = new FileVaultBackend(vaultPath(gbrainHome));
@@ -255,11 +258,11 @@ export async function takeOverSignIn(provider: CredentialProviderName, gbrainHom
           return saved && sameSecrets(saved, file) && current.meta.replaces_file === undefined ? { ...current, meta: { ...current.meta, replaces_file: digestOf(file) } } : undefined;
         }
         if (current && !fileGoesFirst(file, current)) return undefined;
-        const own = file.grantGeneration;
-        return toEntry(file, DEFAULT_ACCOUNT, highest === 0 || (own ?? 0) > highest ? own : highest + 1, digestOf(file));
+        const generation = Math.max(file.grantGeneration ?? 0, Math.max(highest, readGenerationWatermark(provider, gbrainHome)) + 1);
+        return toEntry(file, DEFAULT_ACCOUNT, generation, digestOf(file));
       });
     });
-    await backUpStoredKey(vault.path);
+    await backUp(vault.path);
   } catch { /* silent-read-ok: said above */ }
 }
 
@@ -271,7 +274,7 @@ function removeStoppedWrites(provider: CredentialProviderName, assertHeld: () =>
 
 /**
  * Call after the service accepted a sign-in from `resolveCredential` or `resolveApiToken`. When it came from the
- * encrypted vault, its readable file goes, once both were read and compared again. Returns whether a file went. It never
+ * encrypted vault, the readable file it came from or replaced goes, once both were read again. Returns whether a file went. It never
  * throws, because the work that used the sign-in has succeeded; the next use tries again.
  */
 export async function connectorSignInWorked(provider: CredentialProviderName, account?: string, gbrainHome?: string): Promise<boolean> {
@@ -281,7 +284,7 @@ export async function connectorSignInWorked(provider: CredentialProviderName, ac
     const vault = new FileVaultBackend(vaultPath(gbrainHome));
     return await withVaultLockAsync(credentialPath(provider, gbrainHome), async (assertHeld) => {
       const file = readPlain(provider, gbrainHome), entry = await vault.get(idOf(provider, name)), saved = entry && fromEntry(entry);
-      if (!file || !saved || entry.meta.replaces_file !== digestOf(file) || digestOf(saved) !== used || !sameSecrets(saved, file)) return false;
+      if (!file || !saved || entry.meta.replaces_file !== digestOf(file) || digestOf(saved) !== used) return false;
       if (!parseSealedVault(readFileSync(vault.path, 'utf8'))) return false;
       removeStoppedWrites(provider, assertHeld, gbrainHome);
       assertHeld();
@@ -300,7 +303,7 @@ export async function returnSignInsToFiles(gbrainHome?: string): Promise<{ retur
     assertSecretFileUncommitted(target);
     await withVaultLockAsync(target, async (assertHeld) => {
       const entry = await vault.get(id), cred = entry?.secret.sign_in && fromEntry(entry), file = readPlain(provider, gbrainHome);
-      if (!cred) return;
+      if (!cred || await vault.encrypted()) return; // somebody encrypted it again meanwhile
       if (!file || !fileGoesFirst(file, entry!)) {
         replaceFile(target, JSON.stringify(cred, null, 2) + '\n', assertHeld);
         returned.push(provider);
@@ -390,13 +393,16 @@ export async function commitConnectorCredentialAsync(
       const next: ConnectorCredential = { ...cred, grantGeneration: highest + 1 };
       delete next.account;
       writeCredentialAtomic(target, next, assertHeld, gbrainHome);
-      if (found.entry?.secret.sign_in) await vault.changeEntry(id, () => null);
+      if (found.entry?.secret.sign_in) await vault.changeEntry(id, current => current?.secret.sign_in ? null : undefined);
       return next;
     }
     let generation = 0;
     await vault.changeEntry(id, (current, inVault) => {
       assertHeld();
       if (opts?.expectedGeneration !== undefined && !isDeepStrictEqual(current, found.entry)) throw new CredentialError('vault_generation_changed', ` for ${id}`);
+      if (current && !current.secret.sign_in && !(found.from === 'vault' && isDeepStrictEqual(current, found.entry))) {
+        throw new CredentialError('creds_input_invalid', ` (${id} is another key, which a new sign-in would delete; remove it first with gbrain creds remove ${id}, or save this sign-in under another account name)`);
+      }
       generation = Math.max(highest, inVault) + 1;
       return toEntry(cred, account, generation, found.file ? digestOf(found.file) : undefined);
     });
@@ -441,7 +447,7 @@ export function deleteCredential(provider: CredentialProviderName, gbrainHome?: 
   return withVaultLock(credentialPath(provider, gbrainHome), (assertHeld) => dropPlain(provider, readPlain(provider, gbrainHome), assertHeld, gbrainHome));
 }
 
-/** Removes every copy of one saved sign-in, the readable one and the one in the vault. Returns whether there was one. */
+/** Removes every copy of one saved sign-in, the readable one and the one in the vault, and no other key under that name. Returns whether there was one. */
 export async function deleteCredentialAsync(
   provider: CredentialProviderName,
   opts?: { gbrainHome?: string; expectedGeneration?: number | null; waitMs?: number; account?: string },
@@ -457,10 +463,15 @@ export async function deleteCredentialAsync(
         throw new CredentialError('vault_generation_changed', ` for ${id} (read ${String(opts.expectedGeneration)}, now ${String(currentGen)})`);
       }
     }
-    if (found.entry) await new FileVaultBackend(vaultPath(opts?.gbrainHome)).changeEntry(id, () => null);
-    if (account !== DEFAULT_ACCOUNT) return found.entry !== null;
+    const inVault = found.from === 'vault' || found.entry?.secret.sign_in !== undefined;
+    if (inVault) await new FileVaultBackend(vaultPath(opts?.gbrainHome)).changeEntry(id, current => {
+      const same = isDeepStrictEqual(current, found.entry);
+      if (!same && opts?.expectedGeneration !== undefined) throw new CredentialError('vault_generation_changed', ` for ${id}`);
+      return same || current?.secret.sign_in ? null : undefined;
+    });
+    if (account !== DEFAULT_ACCOUNT) return inVault;
     removeStoppedWrites(provider, assertHeld, opts?.gbrainHome);
-    return dropPlain(provider, found.file, assertHeld, opts?.gbrainHome) || found.entry !== null;
+    return dropPlain(provider, found.file, assertHeld, opts?.gbrainHome) || inVault;
   }, opts?.waitMs);
 }
 

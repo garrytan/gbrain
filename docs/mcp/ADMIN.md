@@ -595,7 +595,11 @@ Until you set up [encryption](../guides/credential-vault.md#encryption), what yo
 2. Save that line in two places away from the computer that runs GBrain, such as a password manager and a printed page.
 3. Paste it back from one of them and choose **Turn on encryption**.
 
-Nothing is set up before step 3, so you can stop and start again with a new key. GBrain keeps the recovery key nowhere: not in a file, a log, the page's address or the browser's storage. **In a container, open "Where this computer keeps its own key" in step 3** and name a file on a volume, outside `.gbrain`. If that key is lost, only the recovery key opens your credentials, with `gbrain custody machine-key new`.
+Nothing is set up before step 3, so you can stop and start again with a new key. GBrain keeps the recovery key nowhere: not in a file, a log, the page's address or the browser's storage. **In a container, open "Where this computer keeps its own key" in step 3** and name a file that outlives an update, outside `.gbrain`. Best is [a secret file of your host](../guides/credential-vault.md#machine-key-from-the-host), which is on another disk than your data.
+
+**If that key is lost,** the page says that the saved sign-ins can't be opened and where the key file should be. Nothing is deleted. Put the file back, or choose **Use my recovery key** and paste it.
+
+For a program that calls these routes: `POST /admin/api/v1/encryption/confirm` takes `machine_key_path`, and `machine_key_exists: true` when the host has made that file. Then a missing file is refused and never made up. `new-recovery-key` takes the same two fields, so this can be checked before a key is shown.
 
 The sign-ins you already had for Slack, ChatGPT, Claude, Fireflies and iMessage are encrypted at the same moment. The page names each one that is still readable somewhere and says why; **Try again now** tries those again. It can't encrypt [what another program keeps for itself](../guides/credential-vault.md#connector-sign-ins).
 

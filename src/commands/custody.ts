@@ -25,7 +25,7 @@ import { sealedDigest } from '../core/custody/envelope.ts';
 import { custodyError, invalid, isCustodyError, type CustodyError } from '../core/custody/errors.ts';
 import { custodyFailure } from '../core/custody/failure.ts';
 import { examineStore, listCredentials, statusOf, storeSummary } from '../core/custody/inspect.ts';
-import { parseRecoveryKey, readRecoveryKeyFile } from '../core/custody/keys.ts';
+import { newMachineKey, parseRecoveryKey, readRecoveryKeyFile, writeKeyFile } from '../core/custody/keys.ts';
 import { openFolder } from '../core/custody/folder.ts';
 import { recordUse } from '../core/custody/log.ts';
 import { leftovers, othersText, sayAnswered, settleOutputs, writeOutput } from '../core/custody/output.ts';
@@ -74,6 +74,7 @@ Set up
   gbrain custody recovery confirm <KEY>
   gbrain custody recovery rotate [<KEY>] --recovery-out <file>
   gbrain custody machine-key new <KEY> [--machine-key <path>]
+  gbrain custody machine-key make --out <file>   only a key file, for a host that keeps it as a secret file
 
 Store and use
   gbrain custody put <name> --type ssh_private_key|secret_file|rclone_config
@@ -111,6 +112,7 @@ export const CUSTODY_COMMANDS: Record<string, { options: Record<string, Kind>; p
   'recovery confirm': { options: { ...KEY }, positionals: [0, 0] },
   'recovery rotate': { options: { ...KEY, ...OUTPUT, 'recovery-out': 'value' }, positionals: [0, 0] },
   'machine-key new': { options: { ...KEY, ...OUTPUT, 'machine-key': 'value' }, positionals: [0, 0] },
+  'machine-key make': { options: { ...OUTPUT, out: 'value' }, positionals: [0, 0] },
   put: { options: { type: 'value', 'from-file': 'value', stdin: 'flag', remote: 'value', filename: 'value', mode: 'value', replace: 'flag', 'accept-loss': 'flag' }, positionals: [1, 1] },
   get: { options: { ...KEY, ...OUTPUT, out: 'value', previous: 'flag', version: 'value', 'exact-mode': 'flag' }, positionals: [1, 1] },
   remove: { options: { ...PREVIEW, version: 'value', pending: 'value', 'old-set': 'value', 'leftover-notices': 'flag', 'accept-loss': 'flag' }, positionals: [0, 1] },
@@ -133,7 +135,7 @@ export function parseCustodyArgs(args: readonly string[]): Parsed {
     command = words.shift()!;
     if (command === 'recovery' || command === 'machine-key') {
       const full = `${command} ${words[0]}`;
-      if (!(full in CUSTODY_COMMANDS)) { if (words.some(word => word === '--help' || word === '-h')) return { command: '', positionals: [], json, help: true, has: () => false, value: () => null }; refuse(command === 'recovery' ? 'Use recovery confirm or recovery rotate.' : 'Use machine-key new.', 'command'); }
+      if (!(full in CUSTODY_COMMANDS)) { if (words.some(word => word === '--help' || word === '-h')) return { command: '', positionals: [], json, help: true, has: () => false, value: () => null }; refuse(command === 'recovery' ? 'Use recovery confirm or recovery rotate.' : 'Use machine-key new or machine-key make.', 'command'); }
       command = full; words.shift();
     }
   } else if (words.length === 0 || words.some(word => word === '--help' || word === '-h' || word === 'help')) return { command: '', positionals: [], json, help: true, has: () => false, value: () => null };
@@ -334,7 +336,19 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const done = await replaceMachineKey(custodyDirs(), { given: await run.requireKey(), machineKeyPath: run.parsed.value('machine-key'), rules: await rulesFor(run) });
     recordUse('machine_key_new', []);
     const notices = await tendSavedKeys(run.target, 'repair');
-    return { result: { ok: true, ...done, notices }, text: [...say(notices), `New machine key ${done.machine_key.id} at ${done.machine_key.path}. ${done.resealed} stored versions are sealed to it.`, ...(done.damaged.length ? [`Damaged and left as they are: ${done.damaged.join(', ')}. Keep the old key file for them.`] : []), 'If the old machine key leaked, run gbrain custody recovery rotate too, and replace the secrets themselves. Old copies of the files still open with the old key.'] };
+    return { result: { ok: true, ...done, notices }, text: [...say(notices), `${done.machine_key.id === done.previous_id ? 'Machine key' : 'New machine key'} ${done.machine_key.id} at ${done.machine_key.path}. ${done.resealed} stored versions are sealed to it.`, ...(done.damaged.length ? [`Damaged and left as they are: ${done.damaged.join(', ')}. Keep the old key file for them.`] : []), 'If the old machine key leaked, run gbrain custody recovery rotate too, and replace the secrets themselves. Old copies of the files still open with the old key.'] };
+  },
+
+  /** Changes nothing in the store: the key is used once the host has put it into place and --machine-key names it there. */
+  async 'machine-key make'(run) {
+    const given = run.parsed.value('out');
+    if (!given) throw invalid('Say where the new key goes.', { next: 'Run gbrain custody machine-key make --out /dev/shm/gbrain-machine-key', detail: { field: 'out' } });
+    const out = checkDestination(given, 'key', await rulesFor(run));
+    if (out.existing) throw custodyError('custody_destination_exists', 'A file already exists where the key would go.');
+    requireOwnerOnly(out.path, 'out');
+    const key = await newMachineKey();
+    writeKeyFile(out.path, key.identity);
+    return { result: { ok: true, machine_key: { id: key.id, path: out.path } }, text: [`A new machine key ${key.id} is in ${out.path}. Nothing uses it yet.`, `Give its one line to your host as a secret file, without showing it in a chat or a log. Then delete ${out.path}.`, 'When the host has put it into place, name that path as the machine key when you set up encryption.'] };
   },
 
   async put(run) {
