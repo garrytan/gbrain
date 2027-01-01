@@ -218,6 +218,15 @@ describe('a change', () => {
     expect((await status()).withdrawn).toEqual([]);
     expect(writes()).toEqual([]);
   });
+  test('1Password counted once, later its tag goes and comes back: the settings are the newest ones, not those of the key that lost', async () => {
+    const item = await sent();
+    await vault.changeMeta(ID, meta => ({ ...meta, title: 'Old title' })); await set(K2, ID, { meta: { account: 'default', connected_at: '2027-01-01T00:00:00.000Z', title: 'Old title' } } as never);
+    fake.edit(item, { value: K3 }); await sync(); await sync({ keep: { id: ID, from: '1password' } }); passes(HOUR);
+    await vault.changeMeta(ID, meta => ({ ...meta, title: 'New title' }));
+    fake.edit(item, { tags: [] }); await sync(); passes(HOUR);
+    fake.edit(item, { tags: ['gbrain/openai'] }); await sync();
+    expect((await vault.get(ID))!).toMatchObject({ secret: { token: K3 }, meta: { title: 'New title' } });
+  });
   test('1Password counts, but the key is set here again in that moment: nothing is written, and the owner is asked again', async () => {
     const item = await sent(); await set(K2); fake.edit(item, { value: K3 }); await sync();
     deps.check = async () => { await set('fake-key-four-44444444'); return 'accepted'; };
