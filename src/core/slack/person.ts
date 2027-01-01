@@ -6,18 +6,18 @@
  * holds the brain.
  *
  * What has to be read is kept as spans of time per conversation, and is read
- * newest first in steps of whole days. Each run adds each conversation's last
+ * newest first in steps of whole days. Each round reads a conversation's last
  * `LOOKBACK_DAYS`, and every day that changed is made again from scratch, so
- * edits, deletions and replies arrive. Once a day the span goes back
+ * edits, deletions and replies arrive. Once a day the round goes back
  * `THREAD_DAYS`, which finds replies to older threads and, by reading every
  * recently active thread again, edited replies, which Slack reports nowhere
  * else. Older history is a span of its own, read after what is new.
  *
  * Nothing waits forever, however short the runs are: a step that is done is
- * never read again, the conversations take turns step by step, a day that
- * fails or that a run ends in is set aside and tried by itself later, and a
- * run that didn't get through the older history leaves it the start of the
- * next one.
+ * not repeated in its round, the conversations take turns step by step, the
+ * next round of one begins when the last is through, a day that fails or
+ * that a run ends in is set aside and tried by itself later, and a run that
+ * didn't get through the older history leaves it the start of the next one.
  *
  * With `start`, nothing written before that moment is read into a page, except
  * the first message of an older thread that got replies after it.
@@ -72,17 +72,18 @@ export interface SlackPersonSettings {
 }
 
 /** Whole days still to read: from <= time < to. `threads`: with every thread that had a reply lately. */
-interface SlackSpan { from: number; to: number; threads?: true }
+interface SlackSpan { from: number; to: number; threads?: boolean }
 
 export interface SlackChatPosition {
-  /** When new messages were last asked for. Everything before was read at least once, except `recent` and `older`. Null: never. */
+  /** When its last round began. Everything before was read at least once, except `recent` and `older`. Null: never. */
   read_to: number | null;
   /** When the last read over `THREAD_DAYS` began. */
   threads_at: number;
   /** The newest message seen. */
   newest: number | null;
-  /** Still to read, the newest first: what is new, and older history. */
-  recent: SlackSpan[];
+  /** What is left of its round. The next one begins when it is through, so that new messages can't keep what lies behind them waiting. */
+  recent: SlackSpan | null;
+  /** Older history still to read, the newest first. */
   older: SlackSpan[];
   /** The number of its last step for `recent`. The lowest is next. */
   turn: number;
@@ -207,7 +208,7 @@ class PersonRun {
         .filter(chat => this.settings.kinds.includes(chat.kind) && !this.settings.leaveOut.includes(chat.id))
         .sort((a, b) => SLACK_CHAT_KINDS.indexOf(a.kind) - SLACK_CHAT_KINDS.indexOf(b.kind));
       try {
-        for (const chat of chats) if (this.isDue(chat)) this.askAgain(this.chatPosition(chat.id));
+        for (const chat of chats) if (!this.position.chats[chat.id]?.recent && this.isDue(chat)) this.begin(this.chatPosition(chat.id));
         const isOlderFirst = this.position.older_waits === true;
         this.position.older_waits = !isOlderFirst;
         if (isOlderFirst) await this.readOlder(chats);
@@ -217,7 +218,7 @@ class PersonRun {
       } finally {
         this.result.moreHistory = chats.some(chat => {
           const at = this.position.chats[chat.id];
-          return !at || at.read_to === null || at.recent.length > 0 || at.older.length > 0 || at.again !== undefined;
+          return !at || at.read_to === null || at.recent !== null || at.older.length > 0 || at.again !== undefined;
         });
       }
     } catch (error) {
@@ -238,52 +239,43 @@ class PersonRun {
     return since >= QUIET_EVERY_MS || (at.newest !== null && this.runStart - at.newest < QUIET_AFTER_MS);
   }
 
-  /** Adds what has to be read from now on. Nothing is asked of Slack yet. */
-  private askAgain(at: SlackChatPosition): void {
+  /** Begins a conversation's next round: what has to be read from now on. Nothing is asked of Slack yet. */
+  private begin(at: SlackChatPosition): void {
     const now = this.runStart;
-    const lookback = this.dayStart(now - LOOKBACK_DAYS * DAY);
-    const last = at.read_to === null ? null : this.dayStart(at.read_to);
-    const withThreads = last !== null && now - at.threads_at >= DAY && !at.recent.some(span => span.threads);
-    const from = withThreads ? this.dayStart(now - THREAD_DAYS * DAY) : lookback;
-    // Days the older history hasn't come to yet are left to it.
-    const limit = () => Math.max(from, at.older[0]?.to ?? from);
-    if (at.recent.length > 0 && last !== null) {
-      // The last one isn't through yet: only what came since.
-      if (at.recent[0]!.to > last) at.recent[0]!.to = now; else at.recent.unshift({ from: last, to: now });
-      if (withThreads) {
-        const lowest = at.recent.at(-1)!;
-        lowest.from = Math.min(lowest.from, limit());
-        for (const span of at.recent) span.threads = true;
-      }
-    } else {
-      if (last === null) {
-        const oldest = this.settings.start === null ? 0 : this.dayStart(this.settings.start);
-        if (oldest < from) at.older = [{ from: oldest, to: from }];
-      } else if (last < from) at.older.unshift({ from: last, to: from });
-      at.recent = [{ from: limit(), to: now, ...(withThreads ? { threads: true as const } : {}) }];
+    const isFirst = at.read_to === null;
+    const withThreads = !isFirst && now - at.threads_at >= DAY;
+    const from = this.dayStart(now - (withThreads ? THREAD_DAYS : LOOKBACK_DAYS) * DAY);
+    const last = this.dayStart(at.read_to ?? this.settings.start ?? 0);
+    if (last < from) {
+      if (isFirst) at.older = [{ from: last, to: from }];
+      // After a long time without a run, what lies between is read as older history.
+      else at.older.unshift({ from: last, to: from });
     }
-    if (last === null || withThreads) at.threads_at = now;
+    // Days the older history hasn't come to yet are left to it.
+    at.recent = { from: Math.max(from, at.older[0]?.to ?? from), to: now, threads: withThreads };
+    if (isFirst || withThreads) at.threads_at = now;
     at.read_to = now;
     for (const day of Object.keys(at.days)) {
       const start = this.startOf(day);
-      if (!this.isKept(day) && at.again?.[day] === undefined && ![...at.recent, ...at.older].some(span => start >= span.from && start < span.to)) delete at.days[day];
+      if (!this.isKept(day) && at.again?.[day] === undefined && !at.older.some(span => start >= span.from && start < span.to)) delete at.days[day];
     }
   }
 
   /** What is new: one step for each conversation in turn, until nothing is left. */
   private async readRecent(chats: readonly SlackChat[]): Promise<void> {
-    const open = new Map(chats.filter(chat => this.position.chats[chat.id]?.recent.length && !this.isWaiting(chat)).map(chat => [chat.id, chat]));
+    const open = new Map(chats.filter(chat => this.position.chats[chat.id]?.recent && !this.isWaiting(chat)).map(chat => [chat.id, chat]));
     this.result.read += open.size;
     while (open.size > 0) {
       const next = [...open.values()].reduce((a, b) => this.chatPosition(b.id).turn < this.chatPosition(a.id).turn ? b : a);
       const at = this.chatPosition(next.id);
-      const { to } = at.recent[0]!;
-      const isRead = await this.attempt(next.id, () => this.step(next, at, at.recent)).finally(() => {
+      const span = at.recent!;
+      const { to } = span;
+      const isRead = await this.attempt(next.id, async () => { if (await this.step(next, at, span)) at.recent = null; }).finally(() => {
         // Without progress, because the run was over, it keeps its turn.
-        if (at.recent[0]?.to !== to) at.turn = ++this.position.turns;
+        if (span.to !== to) at.turn = ++this.position.turns;
       });
       if (isRead) delete at.failed_until; else at.failed_until = this.runStart + AGAIN_EVERY_MS;
-      if (!isRead || at.recent.length === 0) open.delete(next.id);
+      if (!isRead || !at.recent) open.delete(next.id);
       await this.savePositionSometimes();
     }
   }
@@ -296,7 +288,7 @@ class PersonRun {
     while (open.size > 0 && this.now() < until) {
       const next = [...open.values()].reduce((a, b) => to(b) > to(a) ? b : a);
       const at = this.chatPosition(next.id);
-      const isRead = await this.attempt(next.id, () => this.step(next, at, at.older));
+      const isRead = await this.attempt(next.id, async () => { if (await this.step(next, at, at.older[0]!)) at.older.shift(); });
       if (!isRead || at.older.length === 0) open.delete(next.id);
       await this.savePositionSometimes();
     }
@@ -325,7 +317,7 @@ class PersonRun {
   }
 
   private chatPosition(id: string): SlackChatPosition {
-    return this.position.chats[id] ??= { read_to: null, threads_at: 0, newest: null, recent: [], older: [], turn: 0, days: {} };
+    return this.position.chats[id] ??= { read_to: null, threads_at: 0, newest: null, recent: null, older: [], turn: 0, days: {} };
   }
 
   private async savePositionSometimes(): Promise<void> {
@@ -338,8 +330,8 @@ class PersonRun {
 
   private startOf(day: string): number { return slackDayStartMs(day, this.settings.timezone); }
 
-  /** Whether a day is recent enough to be read again. */
-  private isKept(day: string): boolean { return this.startOf(day) >= this.runStart - (THREAD_DAYS + 1) * DAY; }
+  /** Whether a day may be read again in a later round. Two days more, because a day can have 25 hours. */
+  private isKept(day: string): boolean { return this.startOf(day) >= this.runStart - (THREAD_DAYS + 2) * DAY; }
 
   /** Whether a day's first message, which its page has, is gone. Messages age out from the oldest on, so the page may hold more than Slack still shows. */
   private isCut(at: SlackChatPosition, day: string, messages: readonly SlackMessage[]): boolean {
@@ -365,11 +357,10 @@ class PersonRun {
   }
 
   /**
-   * Reads the newest days of the first span, at least one of them whole, and takes each off the span when it is done.
-   * A request ends anywhere in a day, so that day waits for the next step.
+   * Reads the newest days of a span, at least one of them whole, and takes each off the span when it is done.
+   * A request ends anywhere in a day, so that day waits for the next step. True when nothing of the span is left.
    */
-  private async step(chat: SlackChat, at: SlackChatPosition, spans: SlackSpan[]): Promise<void> {
-    const span = spans[0]!;
+  private async step(chat: SlackChat, at: SlackChatPosition, span: SlackSpan): Promise<boolean> {
     const lookback = this.dayStart(this.runStart - LOOKBACK_DAYS * DAY);
     const messages: SlackMessage[] = [];
     let limited = false;
@@ -411,7 +402,7 @@ class PersonRun {
       span.to = start;
     }
     span.to = end;
-    if (span.to <= span.from) spans.shift();
+    return span.to <= span.from;
   }
 
   private isOutOfTime(error: unknown): boolean { return ['run_limit', 'rate_limited'].includes(stopOf(error, this.signal)?.reason ?? ''); }

@@ -332,7 +332,7 @@ describe('where it starts and where it goes on', () => {
   });
 
   test('large conversations side by side with busy ones all get their new messages, run after run', async () => {
-    const fake = long(59, 1);
+    const fake = long(30, 1);
     fake.pageSize = 1;
     const [dm, general] = fake.channels as [FakeSlack['channels'][number], FakeSlack['channels'][number]];
     const quick = Array.from({ length: 6 }, (_, i) => ({ id: `CQUICK000${i}`, name: `quick-${i}`, messages: [say(at(1, 9), 'x')] }));
@@ -340,13 +340,31 @@ describe('where it starts and where it goes on', () => {
       fake.channels = channels;
       const s = shelf();
       await run(fake, s);
-      for (let i = 0; i < 40; i++) {
+      for (let i = 0; i < 160; i++) {
         const now = NOW + DAY + i * HOUR / 2;
-        if (i % 20 === 0) for (const c of channels) c.messages.push(say(now, `${c.id} at ${i}.`));
+        if (i % 80 === 0) for (const c of channels) c.messages.push(say(now, `${c.id} at ${i}.`));
         await run(fake, s, { now: now + 60_000, client: { maxRequests: 15 } });
-        if (i % 20 === 19) for (const c of channels) expect([...s.pages].filter(([path]) => path.includes(c.id)).map(([, text]) => text).join()).toContain(`${c.id} at ${i - 19}.`);
+        if (i % 80 === 79) expect(channels.filter(c => ![...s.pages].some(([path, text]) => path.includes(c.id) && text.includes(`${c.id} at ${i - 79}.`))).map(c => c.id)).toEqual([]);
       }
       for (const c of channels) c.messages = c.messages.filter(m => Number(m.ts) * 1000 < NOW);
+    }
+  });
+
+  test('when one round through today is more than a run can read, the days before it still come', async () => {
+    const fake = workspace({ pageSize: 20 });
+    fake.channels = Array.from({ length: 10 }, (_, i) => ({ id: `CBUSY0000${i}`, name: `busy-${i}`, messages: [
+      ...Array.from({ length: 11 }, (_, k) => say(at(3, 9, k), `Before ${k}`)),
+      ...Array.from({ length: 11 }, (_, k) => say(at(0, 9, k), `Today ${k}`, k < 4 ? { replies: [say(at(0, 10, k), 'Reply.')] } : {})),
+    ] }));
+    const s = shelf();
+    for (let i = 0; i < 22; i++) {
+      const now = NOW + i * HOUR / 2;
+      for (const c of fake.channels) c.messages.push(say(now - 60_000, `New ${i}`));
+      await run(fake, s, { now, client: { maxRequests: 30 } });
+    }
+    for (const c of fake.channels) {
+      expect(s.pages.get(page(c.id, 3))).toContain('Before 10');
+      expect(s.pages.get(page(c.id, 0))).toContain('New 10');
     }
   });
 
@@ -526,6 +544,21 @@ describe('when a page cannot be saved', () => {
     await run(fake, s, { now: NOW + 92 * DAY });
     expect(s.pages.get(page('DALICE0001', 0))).toBe(before);
     expect(s.pages.get(page('DALICE0001', -1))).toContain('The day after.');
+  });
+
+  test('sixty days after a day of twenty-five hours, its page is still kept when Slack shows only part of it', async () => {
+    const fake = workspace();
+    const la = { settings: { timezone: 'America/Los_Angeles' } };
+    const time = Date.parse;
+    fake.channels[0]!.messages = [say(time('2026-11-01T07:15:00Z'), 'Just after midnight.'), say(time('2026-11-01T10:00:00Z'), 'Later.'), say(time('2026-12-30T12:00:00Z'), 'Lately.')];
+    const s = shelf();
+    const path = 'slack/DALICE0001/2026-11-01.md';
+    for (const now of ['2026-11-02T12:00:00Z', '2026-12-31T07:30:00Z', '2027-01-01T07:10:00Z']) await run(fake, s, { now: time(now), ...la });
+    const before = s.pages.get(path)!;
+    expect(before).toContain('Just after midnight.');
+    fake.channels[0]!.messages.shift();
+    await run(fake, s, { now: time('2027-01-01T07:40:00Z'), ...la });
+    expect(s.pages.get(path)).toBe(before);
   });
 
   test('an old day that could not be updated keeps its page when Slack meanwhile shows only part of it', async () => {
