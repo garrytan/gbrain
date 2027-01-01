@@ -7,15 +7,18 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, te
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { AddressInfo, Server } from 'node:net';
 import { join } from 'node:path';
 import { createRequireAdmin } from '../src/commands/serve-http-admin-api.ts';
 import { createAdminLimiters } from '../src/commands/serve-http-admin-limits.ts';
+import { sayWhenLocked } from '../src/commands/serve-http-key-files.ts';
 import { mountAdminConnections } from '../src/commands/serve-http-connections.ts';
 import { parseSealedVault } from '../src/core/creds/vault-seal.ts';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import type { StoreTarget } from '../src/core/custody/bundle.ts';
+import { newIdentity } from '../src/core/custody/envelope.ts';
+import { __setReadOnlyDiskForTest } from '../src/core/custody/key-file.ts';
 import { isHolding } from '../src/core/custody/made.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { cleanMachines, machine, memoryStorage, piped, type Machine } from './helpers/custody-home.ts';
@@ -82,6 +85,110 @@ function sshKey(): Buffer {
   rmSync(join(m.root, 'ssh'), { recursive: true });
   return bytes;
 }
+
+describe('a machine key that the host keeps', () => {
+  const hostKey = async (path: string, mode = 0o600): Promise<string> => { const identity = await newIdentity(); writeFileSync(path, `${identity}\n`, { mode }); return identity; };
+  const place = () => join(m.root, 'secrets', 'gbrain-machine-key');
+  const turnOn = async (more: Record<string, unknown> = {}) => {
+    const made = await post('encryption/new-recovery-key');
+    return { key: made.body.recovery_key as string, done: await post('encryption/confirm', { recovery_key: made.body.recovery_key, recovery_id: made.body.recovery_id, machine_key_path: place(), machine_key_exists: true, ...more }) };
+  };
+  const token = async () => (await vault().get('router:default'))?.secret;
+  beforeEach(() => { mkdirSync(join(m.root, 'secrets'), { mode: 0o700 }); });
+  afterEach(() => { __setReadOnlyDiskForTest(null); });
+
+  test('is used as it is, and a copy of the gbrain folder holds nothing that opens the saved keys', async () => {
+    await saveKey();
+    const key = await hostKey(place());
+    const { done } = await turnOn();
+    expect([done.status, done.body.encryption]).toMatchObject([200, { state: 'on', keys_encrypted: true }]);
+    expect(readFileSync(place(), 'utf8')).toBe(`${key}\n`);
+    expect(m.state().machine_key.path).toBe(place());
+    expect(holding(key)).toEqual([join('secrets', 'gbrain-machine-key')]);
+    expect(holding(SAVED)).toEqual([]);
+    expect(existsSync(m.keys)).toBe(false);
+    expect(await token()).toMatchObject({ token: SAVED });
+  });
+
+  test('can be a link to a file that others could read, when its disk is read-only', async () => {
+    await saveKey();
+    mkdirSync(join(m.root, 'secrets', '..data'));
+    await hostKey(join(m.root, 'secrets', '..data', 'gbrain-machine-key'), 0o644);
+    symlinkSync(join('..data', 'gbrain-machine-key'), place());
+    expect((await turnOn()).done.status).toBe(409);
+    expect((await get()).encryption.state).toBe('off');
+    __setReadOnlyDiskForTest(path => path.startsWith(join(m.root, 'secrets')));
+    expect((await turnOn()).done.body.encryption).toMatchObject({ state: 'on', keys_encrypted: true });
+    expect(m.state().machine_key.path).toBe(place());
+    expect(await token()).toMatchObject({ token: SAVED });
+  });
+
+  test('has to be there first, and is never made up in its place', async () => {
+    await saveKey();
+    const early = await post('encryption/new-recovery-key', { machine_key_path: place(), machine_key_exists: true });
+    expect([early.status, early.body.recovery_key]).toEqual([400, undefined]);
+    const { done } = await turnOn();
+    expect(done.status).toBe(400);
+    expect(done.body.message).toContain('no key file at');
+    expect([existsSync(place()), existsSync(m.custody), (await get()).encryption.state]).toEqual([false, false, 'off']);
+  });
+
+  test('can not be the recovery key or something else', async () => {
+    const made = await post('encryption/new-recovery-key');
+    for (const text of [`${made.body.recovery_key}\n`, 'not a key\n']) {
+      writeFileSync(place(), text, { mode: 0o600 });
+      const done = await post('encryption/confirm', { recovery_key: made.body.recovery_key, recovery_id: made.body.recovery_id, machine_key_path: place() });
+      expect([400, 409]).toContain(done.status);
+      expect(done.text).not.toContain(made.body.recovery_key);
+      expect([existsSync(m.custody), readFileSync(place(), 'utf8')]).toEqual([false, text]);
+    }
+  });
+
+  test('that is missing or another one is said, changes nothing, and the recovery key opens everything again', async () => {
+    await saveKey();
+    const old = await hostKey(place()), { key } = await turnOn(), before = readFileSync(vaultFile());
+    for (const now of ['gone', 'another'] as const) {
+      rmSync(place());
+      const other = now === 'another' ? await hostKey(place()) : null;
+      const { encryption } = await get();
+      expect(encryption.state).toBe('locked');
+      expect(encryption.message).toContain(place());
+      const lines: string[] = [];
+      await sayWhenLocked(line => { lines.push(line); });
+      expect(lines.join()).toContain('gbrain custody machine-key new');
+      await expect(vault().put({ id: 'router:new', provider: 'router', kind: 'api_key', client_ref: 'byo', secret: { token: 'fake-new' }, meta: { connected_at: '2026-01-01T00:00:00.000Z' } })).rejects.toThrow();
+      expect(readFileSync(vaultFile())).toEqual(before);
+      const wrong = await post('encryption/new-recovery-key');
+      expect(wrong.status).toBe(409);
+      expect((await post('encryption/confirm', { recovery_key: await newIdentity() })).status).toBe(409);
+      if (other === null) { writeFileSync(place(), `${old}\n`, { mode: 0o600 }); expect((await get()).encryption.state).toBe('on'); continue; }
+      const done = await post('encryption/confirm', { recovery_key: key });
+      expect([done.status, done.body.encryption.state]).toEqual([200, 'on']);
+      expect([m.state().machine_key.path, readFileSync(place(), 'utf8')]).toEqual([place(), `${other}\n`]);
+      expect(await token()).toMatchObject({ token: SAVED });
+    }
+    rmSync(place());
+    const moved = await post('encryption/confirm', { recovery_key: key });
+    expect(moved.body.notices.map((item: { code: string }) => item.code)).toContain('custody_machine_key_replaced');
+    expect([moved.body.encryption.state, existsSync(place())]).toEqual(['on', false]);
+    expect(await token()).toMatchObject({ token: SAVED });
+  });
+
+  test('is used by the commands for a new server too, and never offered for deletion', async () => {
+    const { key } = await m.init();
+    await m.run(['recovery', 'confirm', '--recovery-key-stdin'], piped(key));
+    const made = await m.run(['machine-key', 'make', '--out', place()]), identity = readFileSync(place(), 'utf8').trim();
+    expect([made.exit, statSync(place()).mode & 0o777, made.out.includes(identity)]).toEqual([0, 0o600, false]);
+    expect((await m.run(['machine-key', 'make', '--out', place()])).exit).toBe(2);
+    const moved = await m.run(['machine-key', 'new', '--recovery-key-stdin', '--machine-key', place()], piped(key));
+    expect([moved.exit, moved.json.machine_key.path]).toEqual([0, place()]);
+    expect((await m.run(['machine-key', 'new', '--recovery-key-stdin', '--machine-key', place()], piped(key))).exit).toBe(2);
+    expect(readFileSync(place(), 'utf8')).toBe(`${identity}\n`);
+    const fresh = await m.run(['init', '--start-over', '--use-existing', '--recovery-key-stdin', '--machine-key', place()], piped(key));
+    expect([fresh.exit, fresh.json.machine_key.path]).toEqual([0, place()]);
+    expect((await m.run(['doctor'])).out).not.toContain(place());
+  });
+});
 
 describe('turning encryption on', () => {
   test('changes nothing until the shown key is pasted back, then encrypts the saved keys, and never keeps the recovery key', async () => {
