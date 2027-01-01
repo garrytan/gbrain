@@ -311,7 +311,7 @@ async function look(client: OnePasswordClient, vault: OnePasswordConnection, has
 }
 const hashOf = (key: string): string => createHash('sha256').update(key).digest('hex');
 /** Whether this value in 1Password is what GBrain itself was writing there when it last heard nothing back. */
-const wroteIt = ({ sends = {} }: OnePasswordConnection, id: string, value: string): boolean => Object.hasOwn(sends, id) && sends[id]!.sending === hashOf(value);
+const wroteIt = ({ sends = {}, unconfirmed = {} }: OnePasswordConnection, id: string, value: string): boolean => (Object.hasOwn(sends, id) ? sends[id]!.sending : Object.hasOwn(unconfirmed, id) ? unconfirmed[id] : undefined) === hashOf(value);
 const pickOf = ({ own }: OnePasswordSent, item_id: string | null, gone = false): OnePasswordSent => ({ item_id, ...(own ? { own } : {}), ...(gone && item_id !== null ? { gone } : {}) });
 /** Whether keys here have items in this vault, so that an empty list can't be right. */
 const hasItems = (entries: Readonly<Record<string, CredentialEntry>>, vault: OnePasswordConnection): boolean => copiesOf(entries, vault.vault_id).length > 0 || Object.values(vault.sends ?? {}).some(sent => sent.item_id !== null && !sent.gone);
@@ -415,7 +415,7 @@ function copyOf(item: OnePasswordItem, id: string, read: Extract<Read, { value: 
 function applyPlan(entries: Readonly<Record<string, CredentialEntry>>, connected: Connected, items: readonly OnePasswordItem[], reads: ReadonlyMap<string, Read>, vaultName: string, now: number, choice?: Choice) {
   const { vault } = connected, at = iso(now), secrets = [...savedSecrets(entries), ...[...reads.values()].flatMap(read => 'value' in read ? [read.value] : [])];
   const plan = planOf(entries, vault, items, choice), set = new Map<string, CredentialEntry>(), remove = new Set<string>(), rows: OnePasswordRow[] = [];
-  const seen: Record<string, OnePasswordSeen> = {}, picks = { ...vault.sends };
+  const seen: Record<string, OnePasswordSeen> = {}, picks = { ...vault.sends }, unconfirmed = { ...vault.unconfirmed };
   const holders = new Map(copiesOf(entries, vault.vault_id).map(entry => [entry.meta.onepassword!.item_id, entry]));
   for (const { entry, title, because } of plan.withdrawn) {
     remove.add(entry.id);
@@ -434,6 +434,7 @@ function applyPlan(entries: Readonly<Record<string, CredentialEntry>>, connected
     if (step.do === 'skip') { if (last?.skip) seen[item.id] = last; row('skipped', step.reason!, holders.has(item.id)); continue; }
     const read = reads.get(item.id) ?? { skip: 'not_given', again: true } as const;
     const mark = { changed: item.updated_at, read_at: at };
+    if (!('skip' in read) || read.skip !== 'not_given') delete unconfirmed[id!];
     if ('skip' in read) {
       if (!held && read.skip !== 'not_given' && picks[id!]?.sending) picks[id!] = pickOf(picks[id!]!, picks[id!]!.item_id, picks[id!]!.gone); // it was read, and isn't what GBrain wrote
       seen[item.id] = { ...mark, skip: read.skip, ...(read.again ? { again: true } : {}), ...(mine ? { id: id! } : {}) }; // with the name of the key it gave before, so that one removed here stays out
@@ -441,7 +442,10 @@ function applyPlan(entries: Readonly<Record<string, CredentialEntry>>, connected
       continue;
     }
     seen[item.id] = { ...mark, id: id! };
-    if (!held && wroteIt(vault, id!, read.value)) { picks[id!] = pickOf(picks[id!]!, item.id); continue; } // removed here since, so `outgoing` archives it
+    if (!held && wroteIt(vault, id!, read.value)) { // removed here since: `outgoing` archives it, or it stays there when its sending was stopped
+      if (picks[id!]) picks[id!] = pickOf(picks[id!]!, item.id); else row('conflict', 'removed_here');
+      continue;
+    }
     const note = read.check === 'not_tried' || read.check === 'unclear' ? read.check : null;
     if (mine?.secret.token === read.value && (read.kind ?? mine.kind) === mine.kind) { row('unchanged', null); continue; }
     // What the owner last decided about the key with this name goes for the next one too, also when one item takes over from another in this sync.
@@ -462,7 +466,7 @@ function applyPlan(entries: Readonly<Record<string, CredentialEntry>>, connected
     const now = set.get(id) ?? (remove.has(id) ? undefined : entries[id]);
     return isCopyOf(now, vault.vault_id) ? [[id, pickOf(set.has(id) ? { item_id: null } : sent, now!.meta.onepassword!.item_id)]] : remove.has(id) ? [] : [[id, { ...pickOf(sent, sent.item_id, items.length === 0), ...(sent.sending ? { sending: sent.sending } : {}) }]]; // an empty list gets here only when the owner said so
   }));
-  const { sends: _picked, ...as } = vault, next: OnePasswordConnection = { ...as, vault_name: clean(vaultName, secrets), started_at: vault.started_at ?? at, items: seen, ...(Object.keys(sends).length > 0 ? { sends } : {}) };
+  const { sends: _picked, unconfirmed: _stopped, ...as } = vault, next: OnePasswordConnection = { ...as, ...(Object.keys(unconfirmed).length > 0 ? { unconfirmed } : {}), vault_name: clean(vaultName, secrets), started_at: vault.started_at ?? at, items: seen, ...(Object.keys(sends).length > 0 ? { sends } : {}) };
   if (JSON.stringify(next) !== JSON.stringify(vault)) set.set(CONNECTION_ID, { ...connected.entry, meta: { ...connected.entry.meta, onepassword_vault: next } });
   return { set: [...set.values()], remove: [...remove].filter(id => !set.has(id)), result: sorted(rows) };
 }
@@ -658,15 +662,19 @@ const givenBack = (entries: Readonly<Record<string, CredentialEntry>>, { vault_i
 export async function pick(deps: OnePasswordDeps, ids: readonly string[], yes: boolean): Promise<string[]> {
   const asked = [...new Set(ids.map(id => id.trim().toLowerCase()))];
   return await deps.vault.changeEntries(entries => {
-    const { entry, vault } = requireConnection(entries), sends = { ...vault.sends };
+    const { entry, vault } = requireConnection(entries), sends = { ...vault.sends }, unconfirmed = { ...vault.unconfirmed };
     if (yes && !vault.started_at) throw new CredentialError('creds_input_invalid', ' (do the first sync before you pick keys to send: gbrain creds 1password sync)');
     for (const id of asked) {
       const key = Object.hasOwn(entries, id) ? entries[id]! : undefined;
       if (yes ? !key || !sendable(key) : !Object.hasOwn(sends, id)) throw new CredentialError('creds_input_invalid', ' (one of these names isn\'t in the list of keys that can be picked; gbrain creds 1password send shows it)');
-      if (!yes) delete sends[id];
-      else sends[id] ??= { ...(isCopyOf(key, vault.vault_id) ? { item_id: key!.meta.onepassword!.item_id } : { item_id: null, own: true as const }) };
+      if (!yes) {
+        if (sends[id]!.sending) unconfirmed[id] = sends[id]!.sending!;
+        delete sends[id];
+      }
+      else sends[id] ??= { ...(isCopyOf(key, vault.vault_id) ? { item_id: key!.meta.onepassword!.item_id } : { item_id: null, own: true as const }), ...(unconfirmed[id] ? { sending: unconfirmed[id] } : {}) };
+      if (yes) delete unconfirmed[id];
     }
-    return { set: [...(yes ? [] : givenBack(entries, vault, asked)), { ...entry, meta: { ...entry.meta, onepassword_vault: { ...vault, sends } } }], result: asked };
+    return { set: [...(yes ? [] : givenBack(entries, vault, asked)), { ...entry, meta: { ...entry.meta, onepassword_vault: { ...vault, sends, ...(vault.unconfirmed || Object.keys(unconfirmed).length > 0 ? { unconfirmed } : {}) } } }], result: asked };
   });
 }
 

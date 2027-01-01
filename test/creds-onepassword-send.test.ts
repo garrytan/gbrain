@@ -569,6 +569,22 @@ describe('when something is in the way', () => {
       expect(of(await sync())).toEqual([['new', null]]);
       expect([await key(), there().length]).toEqual([K3, 1]);
     });
+    test.each([['new', true], ['new', false], ['changed', true], ['changed', false]] as const)('a %s key that is then removed here and no longer sent (removed first: %s) stays away, and its item stays there', async (what, first) => {
+      if (what === 'changed') { await sent(); await set(K2); } else { await set(K1); await pick(ID); }
+      await lost(sync);
+      if (first) await vault.delete(ID);
+      await op.pick(deps, [ID], false);
+      if (!first) { expect(of(await sync())).toEqual([['conflict', 'set_by_hand']]); passes(HOUR); await vault.delete(ID); }
+      for (let i = 0; i < 2; i++) { expect(of(await sync())).toEqual([['conflict', 'removed_here']]); passes(HOUR); }
+      expect([await key(), there().length, fake.archived.length]).toEqual([null, 1, 0]);
+      fake.edit(there()[0]!, { value: K3 }); passes(HOUR);
+      expect(of(await sync())).toEqual([['new', null]]);
+    });
+    test('a key whose sending is stopped and that is picked again goes on where it was', async () => {
+      await set(K1); await pick(ID); await lost(sync); await op.pick(deps, [ID], false); await pick(ID); await vault.delete(ID);
+      expect(of(await sync())).toEqual([['archived', null]]);
+      expect(await key()).toBeNull();
+    });
     test('removed here, and then 1Password is named: it comes back', async () => {
       await set(K1); await pick(ID); await lost(sync); await vault.delete(ID);
       expect(of(await sync({ keep: { id: ID, from: '1password' } }))).toEqual([['new', null]]);
