@@ -1254,8 +1254,8 @@ export class PostgresEngine implements BrainEngine {
 
   async softDeletePage(slug: string, opts?: { sourceId?: string }): Promise<{ slug: string } | null> {
     return this.transaction(async tx => {
-      const deleted = await pagesImpl.softDeletePage((tx as PostgresEngine).engineSql, slug, opts);
-      if (deleted) await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts?.sourceId, leaving: [deleted.slug] });
+      const sql = (tx as PostgresEngine).engineSql, deleted = await pagesImpl.softDeletePage(sql, slug, opts);
+      if (deleted) await handOverRestatedFacts(sql.executeRaw.bind(sql), { sourceId: opts?.sourceId, leaving: [deleted.slug] });
       return deleted;
     });
   }
@@ -1270,8 +1270,8 @@ export class PostgresEngine implements BrainEngine {
   async softDeletePages(slugs: string[], opts: { sourceId: string }): Promise<string[]> {
     if (!slugs.length) return [];
     return this.transaction(async tx => {
-      const deleted = await pagesImpl.softDeletePages((tx as PostgresEngine).engineSql, slugs, opts);
-      if (deleted.length) await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts.sourceId, leaving: deleted });
+      const sql = (tx as PostgresEngine).engineSql, deleted = await pagesImpl.softDeletePages(sql, slugs, opts);
+      if (deleted.length) await handOverRestatedFacts(sql.executeRaw.bind(sql), { sourceId: opts.sourceId, leaving: deleted });
       return deleted;
     });
   }
@@ -1279,8 +1279,8 @@ export class PostgresEngine implements BrainEngine {
   async restorePage(slug: string, opts?: { sourceId?: string }): Promise<boolean> {
     return this.transaction(async tx => {
       await assertRevivalUnclaimed(tx, slug, opts?.sourceId);
-      const restored = await pagesImpl.restorePage((tx as PostgresEngine).engineSql, slug, opts);
-      if (restored) await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts?.sourceId, arrived: slug });
+      const sql = (tx as PostgresEngine).engineSql, restored = await pagesImpl.restorePage(sql, slug, opts);
+      if (restored) await handOverRestatedFacts(sql.executeRaw.bind(sql), { sourceId: opts?.sourceId, arrived: slug });
       return restored;
     });
   }

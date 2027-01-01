@@ -129,6 +129,24 @@ describe('gbrain migrate keeps takes (#13003)', () => {
     });
   }, 120_000);
 
+  test('a fact that two notes state outlives the first one after the move (#13291)', async () => {
+    const { factId } = await seedTakes(source);
+    const edge = async (table: string, page: number, window = '') => source.executeRaw("INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('facts', $1, $2, $3, 'default')",
+      [String(factId), table, `${page}${window}`]);
+    await edge('pages', await pageId(source, SYNTH_PAGE));
+    for (const page of [await pageId(source, TAKE_PAGE), 999_999]) { await edge('restating_pages', page); await edge('restating_windows', page, ':7:2:abc'); }
+    await migrate();
+    await onTarget(async target => {
+      const inputs = async () => (await target.executeRaw<{ at: string }>("SELECT input_table || ' ' || input_id AS at FROM derivation_inputs WHERE derived_table = 'facts' AND derived_id = $1 AND input_table <> 'takes' ORDER BY 1", [String(factId)])).map(r => r.at);
+      const [first, second] = [await pageId(target, SYNTH_PAGE), await pageId(target, TAKE_PAGE)];
+      expect(second).not.toBe(await pageId(source, TAKE_PAGE));
+      expect(await inputs()).toEqual([`pages ${first}`, `restating_pages ${second}`, `restating_windows ${second}:7:2:abc`]);
+      await target.softDeletePage(SYNTH_PAGE, { sourceId: 'default' });
+      expect(await inputs()).toContain(`pages ${second}`);
+      expect(await target.executeRaw('SELECT id FROM facts WHERE id = $1 AND expired_at IS NULL', [factId])).toHaveLength(1);
+    });
+  }, 120_000);
+
   test('hundreds of takes arrive complete, and one the target refuses is named', async () => {
     const page = await source.putPage(TAKE_PAGE, { type: 'person', title: 'Alice Example', compiled_truth: 'Alice note.', timeline: '', frontmatter: {} });
     await source.addTakesBatch(Array.from({ length: 450 }, (_, i) => ({ page_id: page.id, row_num: i + 1, claim: `claim number ${i + 1}.`, kind: 'take' as const, holder: 'self' })));

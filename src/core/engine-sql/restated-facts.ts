@@ -73,8 +73,10 @@ export async function handOverRestatedFacts(exec: Raw, which: HandOver): Promise
   // The fact may still name the leaving page by a name from before a rename.
   const named = (slug: string) => `(${slug} = m.old_slug OR EXISTS (SELECT 1 FROM ${RENAMES} e WHERE e.source_id = f.source_id AND e.old_slug = ${slug} AND e.new_slug = m.old_slug))`;
   const session = "substr(f.source_session, strpos(f.source_session, ':') + 1)", head = "split_part(f.context, ' ', 1)";
+  const page = "substr(f.source_session, length('connector:' || f.source_id || ':') + 1)";
   await keepingTrust(exec, () => exec(`UPDATE facts f SET
-      source_session = CASE WHEN (starts_with(f.source_session, 'put_page:') OR starts_with(f.source_session, 'sync:')) AND ${named(session)} THEN split_part(f.source_session, ':', 1) || ':' || m.new_slug ELSE f.source_session END,
+      source_session = CASE WHEN (starts_with(f.source_session, 'put_page:') OR starts_with(f.source_session, 'sync:')) AND ${named(session)} THEN split_part(f.source_session, ':', 1) || ':' || m.new_slug
+        WHEN starts_with(f.source_session, 'connector:' || f.source_id || ':') AND ${named(page)} THEN 'connector:' || f.source_id || ':' || m.new_slug ELSE f.source_session END,
       context = CASE WHEN f.source IN (${CONTEXT_PROVENANCE_SOURCES_SQL}) AND ${named(head)} THEN m.new_slug || substr(f.context, length(${head}) + 1) ELSE f.context END,
       trust_tier = CASE WHEN ${trustRankSql('m.tier')} < ${trustRankSql('f.trust_tier')} THEN m.tier ELSE f.trust_tier END
     FROM ${given} WHERE f.id = m.id`, [moves]));
@@ -100,4 +102,19 @@ async function keepingTrust<T>(exec: Raw, run: () => Promise<T>): Promise<T> {
   const result = await run();
   await set(before);
   return result;
+}
+
+/** Whether `passOnPageFacts` has anything to do. */
+export async function hasPageFactsToPassOn(exec: Raw, sourceId: string, slug: string, facts: readonly number[]): Promise<boolean> {
+  const rows = await exec(`SELECT 1 WHERE EXISTS (SELECT 1 FROM pages p JOIN derivation_inputs d ON d.input_table = '${RESTATING_PAGES}' AND d.input_id = p.id::text WHERE p.source_id = $1 AND p.slug = $2)
+    OR EXISTS (SELECT 1 FROM unnest($3::bigint[]) AS f(id) JOIN derivation_inputs d ON d.derived_table = 'facts' AND d.derived_id = f.id::text AND d.input_table = '${RESTATING_PAGES}')`, [sourceId, slug, [...facts]]);
+  return rows.length > 0;
+}
+
+/** The page's text is replaced or gone: what it stated beside another note it no longer does, and what was read from it passes to a note that still states it. Returns the facts that passed. */
+export async function passOnPageFacts(exec: Raw, sourceId: string, slug: string, facts: readonly number[]): Promise<number[]> {
+  await exec(`DELETE FROM derivation_inputs d USING pages p, derivation_inputs r WHERE p.source_id = $1 AND p.slug = $2
+    AND r.input_table = '${RESTATING_PAGES}' AND r.input_id = p.id::text AND r.derived_table = 'facts' AND d.derived_table = 'facts' AND d.derived_id = r.derived_id
+    AND (d.input_table = '${RESTATING_PAGES}' AND d.input_id = r.input_id OR d.input_table = '${RESTATING_WINDOWS}' AND starts_with(d.input_id, r.input_id || ':'))`, [sourceId, slug]);
+  return facts.length ? handOverRestatedFacts(exec, { sourceId, facts, droppedBy: slug }) : [];
 }

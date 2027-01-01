@@ -1445,8 +1445,8 @@ export class PGLiteEngine implements BrainEngine {
   }
   async softDeletePage(slug: string, opts?: { sourceId?: string }): Promise<{ slug: string } | null> {
     return this.transaction(async tx => {
-      const deleted = await pagesImpl.softDeletePage((tx as PGLiteEngine).engineSql, slug, opts);
-      if (deleted) await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts?.sourceId, leaving: [deleted.slug] });
+      const sql = (tx as PGLiteEngine).engineSql, deleted = await pagesImpl.softDeletePage(sql, slug, opts);
+      if (deleted) await handOverRestatedFacts(sql.executeRaw.bind(sql), { sourceId: opts?.sourceId, leaving: [deleted.slug] });
       return deleted;
     });
   }
@@ -1462,16 +1462,16 @@ export class PGLiteEngine implements BrainEngine {
   async softDeletePages(slugs: string[], opts: { sourceId: string }): Promise<string[]> {
     if (!slugs.length) return [];
     return this.transaction(async tx => {
-      const deleted = await pagesImpl.softDeletePages((tx as PGLiteEngine).engineSql, slugs, opts);
-      if (deleted.length) await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts.sourceId, leaving: deleted });
+      const sql = (tx as PGLiteEngine).engineSql, deleted = await pagesImpl.softDeletePages(sql, slugs, opts);
+      if (deleted.length) await handOverRestatedFacts(sql.executeRaw.bind(sql), { sourceId: opts.sourceId, leaving: deleted });
       return deleted;
     });
   }
   async restorePage(slug: string, opts?: { sourceId?: string }): Promise<boolean> {
     return this.transaction(async tx => {
       await assertRevivalUnclaimed(tx, slug, opts?.sourceId);
-      const restored = await pagesImpl.restorePage((tx as PGLiteEngine).engineSql, slug, opts);
-      if (restored) await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId: opts?.sourceId, arrived: slug });
+      const sql = (tx as PGLiteEngine).engineSql, restored = await pagesImpl.restorePage(sql, slug, opts);
+      if (restored) await handOverRestatedFacts(sql.executeRaw.bind(sql), { sourceId: opts?.sourceId, arrived: slug });
       return restored;
     });
   }
