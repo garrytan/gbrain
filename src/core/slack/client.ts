@@ -1,17 +1,21 @@
 /**
- * Slack Web API client for the slack source kind: `auth.test`,
- * `conversations.info`, `conversations.history`, `conversations.replies`
- * and `users.list`, each a GET with the bot token as a bearer header (never
- * in a query string or a body). Slack answers application errors inside
+ * Slack Web API client for the slack source kind, each call a GET with the
+ * token as a bearer header (never in a query string or a body). A bot reads the
+ * channels it was added to; a person's own token reads every conversation the
+ * person is in (`users.conversations`, person.ts). Slack answers application errors inside
  * HTTP 200 bodies (`ok: false`); `classifySlackBody` turns them into the
  * connector client's typed errors. Requests are spaced for Slack's Tier 3
- * limits (about 50 a minute), and a 429 waits for its Retry-After.
+ * limits (about 50 a minute; `users.list` for Tier 2, 20 a minute), and a 429
+ * waits for its Retry-After.
  */
+import { setTimeout as sleepFor } from 'node:timers/promises';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorClient, ConnectorRateLimitedError, type ConnectorFetch } from '../connectors/client.ts';
-import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackUser } from './types.ts';
+import type { SlackAccount, SlackChannelInfo, SlackChat, SlackMessage, SlackUser } from './types.ts';
 
 export const SLACK_BASE_URL = 'https://slack.com';
 const PAGE_LIMIT = 200;
+/** The least time between two `users.list` calls, ms (Tier 2). */
+const USERS_LIST_DELAY_MS = 3000;
 /** Cursor pages one listing may walk before it is treated as runaway. */
 const MAX_PAGES = 500;
 
@@ -32,6 +36,14 @@ export class SlackChannelUnavailableError extends Error {
       ? `slack: the app is not a member of channel ${channelId}; invite it there with /invite @<your app>`
       : `slack: channel ${channelId} was not found; check the id, and for a private channel invite the app with /invite @<your app>`);
     this.name = 'SlackChannelUnavailableError';
+  }
+}
+
+/** The token lacks a permission the method needs: every conversation of that kind is refused alike. */
+export class SlackScopeMissingError extends ConnectorAccessDeniedError {
+  constructor(method: string, needed: string) {
+    super(`slack: the app token lacks the ${needed} scope for ${method}; add it under OAuth & Permissions and reinstall the app`);
+    this.name = 'SlackScopeMissingError';
   }
 }
 
@@ -61,7 +73,7 @@ export function classifySlackBody(body: unknown, pathOrUrl: string, now: number)
   if (AUTH_ERRORS.has(error)) throw new ConnectorAuthError(`slack: the token was rejected (${error})`);
   if (error === 'missing_scope') {
     const needed = typeof value?.needed === 'string' ? value.needed : 'a required';
-    throw new ConnectorAccessDeniedError(`slack: the app token lacks the ${needed} scope for ${method}; add it under OAuth & Permissions and reinstall the app`);
+    throw new SlackScopeMissingError(method, needed);
   }
   if (DENIED_ERRORS.has(error)) throw new ConnectorAccessDeniedError(`slack: ${method} was refused (${error})`);
   if (CHANNEL_ERRORS.has(error)) {
@@ -74,6 +86,21 @@ export function classifySlackBody(body: unknown, pathOrUrl: string, now: number)
 
 const str = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value : null);
 
+function slackUser(id: string, raw: Record<string, unknown>): SlackUser {
+  const profile = (raw.profile ?? {}) as Record<string, unknown>;
+  return { name: str(profile.display_name) ?? str(profile.real_name) ?? str(raw.real_name) ?? str(raw.name) ?? id, deleted: raw.deleted === true, bot: raw.is_bot === true };
+}
+
+/** One conversation of `users.conversations`. A direct message has no name of its own, only the other person's id. */
+function slackChat(raw: Record<string, unknown>): SlackChat {
+  const id = str(raw?.id);
+  if (!id) throw new SlackShapeDriftError('users.conversations.channels[].id');
+  const kind = raw.is_im === true ? 'dm' : raw.is_mpim === true ? 'group_dm' : raw.is_private === true ? 'private_channel' : 'channel';
+  return { id, kind, name: str(raw.name) ?? id, with: str(raw.user), isArchived: raw.is_archived === true };
+}
+
+export interface SlackHistoryPage { messages: SlackMessage[]; next: string | null }
+
 export interface SlackClientOpts {
   token: string;
   userAgent: string;
@@ -84,6 +111,8 @@ export interface SlackClientOpts {
   deadlineAt?: number;
   /** Spacing between requests, ms. Default 1200 (Tier 3). */
   minDelayMs?: number;
+  /** Messages asked for at a time, at most 999. Default 200. */
+  messagesPerRequest?: number;
 }
 
 export interface SlackApi {
@@ -94,6 +123,14 @@ export interface SlackApi {
   /** The replies in a thread, oldest first, without the parent. */
   replies(channel: string, threadTs: string, signal?: AbortSignal): Promise<SlackMessage[]>;
   usersList(signal?: AbortSignal): Promise<Map<string, SlackUser>>;
+  /** Every conversation the token's person is in: direct and group messages, private and public channels. */
+  conversations(signal?: AbortSignal): Promise<SlackChat[]>;
+  /** The user ids in a conversation. */
+  members(channel: string, signal?: AbortSignal): Promise<string[]>;
+  /** One person, also one of another workspace (Slack Connect), whom users.list leaves out. Null: Slack doesn't show them. */
+  userInfo(id: string, signal?: AbortSignal): Promise<SlackUser | null>;
+  /** One page of top-level messages with oldest <= ts < latest (epoch seconds), in Slack's order: the newest first. */
+  historyPage(channel: string, range: { oldest: number; latest: number; cursor?: string | null }, signal?: AbortSignal): Promise<SlackHistoryPage>;
   /** One users.list request: refuses as the full listing would (a missing users:read scope) without walking the workspace. */
   usersProbe(signal?: AbortSignal): Promise<void>;
 }
@@ -114,13 +151,16 @@ export function slackApi(opts: SlackClientOpts): SlackApi {
     ...(opts.maxRequests !== undefined ? { maxRequests: opts.maxRequests } : {}),
     now,
   });
+  const messagesPerRequest = Math.min(999, Math.max(1, opts.messagesPerRequest ?? PAGE_LIMIT));
   const get = <T>(method: string, params: Record<string, string>, signal?: AbortSignal) =>
     client.fetchJSON<T & { response_metadata?: { next_cursor?: string } }>(`/api/${method}?${new URLSearchParams(params).toString()}`, { signal });
-  async function paged<T>(method: string, params: Record<string, string>, field: string, signal?: AbortSignal): Promise<T[]> {
+  const wait = opts.sleep ?? ((ms: number, signal?: AbortSignal) => sleepFor(ms, undefined, { signal }));
+  async function paged<T>(method: string, params: Record<string, string>, field: string, signal?: AbortSignal, more: { limit?: number; delayMs?: number } = {}): Promise<T[]> {
     const out: T[] = [];
     let cursor = '';
     for (let page = 0; page < MAX_PAGES; page++) {
-      const body = await get<Record<string, unknown>>(method, { ...params, limit: String(PAGE_LIMIT), ...(cursor ? { cursor } : {}) }, signal);
+      if (page > 0 && more.delayMs) await wait(more.delayMs, signal);
+      const body = await get<Record<string, unknown>>(method, { ...params, limit: String(more.limit ?? PAGE_LIMIT), ...(cursor ? { cursor } : {}) }, signal);
       const items = body[field];
       if (!Array.isArray(items)) throw new SlackShapeDriftError(`${method}.${field}`);
       out.push(...items as T[]);
@@ -131,10 +171,10 @@ export function slackApi(opts: SlackClientOpts): SlackApi {
   }
   return {
     async authTest(signal) {
-      const body = await get<{ team_id?: unknown; team?: unknown; user_id?: unknown; enterprise_id?: unknown }>('auth.test', {}, signal);
+      const body = await get<{ team_id?: unknown; team?: unknown; user_id?: unknown; bot_id?: unknown; enterprise_id?: unknown }>('auth.test', {}, signal);
       const teamId = str(body.team_id);
       if (!teamId) throw new SlackShapeDriftError('auth.test.team_id');
-      return { teamId, enterpriseId: str(body.enterprise_id), team: str(body.team), botUserId: str(body.user_id) };
+      return { teamId, enterpriseId: str(body.enterprise_id), team: str(body.team), botUserId: str(body.user_id), botId: str(body.bot_id) };
     },
     async conversationInfo(channel, signal) {
       const body = await get<{ channel?: Record<string, unknown> }>('conversations.info', { channel }, signal);
@@ -147,13 +187,13 @@ export function slackApi(opts: SlackClientOpts): SlackApi {
     },
     async history(channel, oldest, latest, signal) {
       const messages = await paged<SlackMessage>('conversations.history',
-        { channel, oldest: oldest.toFixed(6), latest: latest.toFixed(6), inclusive: 'true' }, 'messages', signal);
+        { channel, oldest: oldest.toFixed(6), latest: latest.toFixed(6), inclusive: 'true' }, 'messages', signal, { limit: messagesPerRequest });
       for (const m of messages) if (!str(m?.ts)) throw new SlackShapeDriftError('conversations.history.messages[].ts');
       const at = (m: SlackMessage) => Number(m.ts);
       return messages.filter(m => at(m) >= oldest && at(m) < latest).sort((a, b) => at(a) - at(b));
     },
     async replies(channel, threadTs, signal) {
-      const messages = await paged<SlackMessage>('conversations.replies', { channel, ts: threadTs }, 'messages', signal);
+      const messages = await paged<SlackMessage>('conversations.replies', { channel, ts: threadTs }, 'messages', signal, { limit: messagesPerRequest });
       for (const m of messages) if (!str(m?.ts)) throw new SlackShapeDriftError('conversations.replies.messages[].ts');
       return messages.filter(m => m.ts !== threadTs).sort((a, b) => Number(a.ts) - Number(b.ts));
     },
@@ -161,16 +201,37 @@ export function slackApi(opts: SlackClientOpts): SlackApi {
       await get('users.list', { limit: '1' }, signal);
     },
     async usersList(signal) {
-      const members = await paged<Record<string, unknown>>('users.list', {}, 'members', signal);
+      const members = await paged<Record<string, unknown>>('users.list', {}, 'members', signal, { delayMs: opts.minDelayMs === 0 ? 0 : USERS_LIST_DELAY_MS });
       const users = new Map<string, SlackUser>();
       for (const m of members) {
         const id = str(m?.id);
-        if (!id) continue;
-        const profile = (m.profile ?? {}) as Record<string, unknown>;
-        users.set(id, { name: str(profile.display_name) ?? str(profile.real_name) ?? str(m.real_name) ?? str(m.name) ?? id,
-          deleted: m.deleted === true, bot: m.is_bot === true });
+        if (id) users.set(id, slackUser(id, m));
       }
       return users;
+    },
+    async conversations(signal) {
+      const channels = await paged<Record<string, unknown>>('users.conversations', { types: 'im,mpim,private_channel,public_channel', exclude_archived: 'false' }, 'channels', signal);
+      return channels.map(slackChat);
+    },
+    async members(channel, signal) {
+      return (await paged<unknown>('conversations.members', { channel }, 'members', signal)).filter((id): id is string => str(id) !== null);
+    },
+    async userInfo(id, signal) {
+      try {
+        const { user } = await get<{ user?: Record<string, unknown> }>('users.info', { user: id }, signal);
+        if (!user) throw new SlackShapeDriftError('users.info.user');
+        return slackUser(id, user);
+      } catch (e) {
+        if (e instanceof SlackApiError && (e.slackError === 'user_not_found' || e.slackError === 'user_not_visible')) return null;
+        throw e;
+      }
+    },
+    async historyPage(channel, { oldest, latest, cursor }, signal) {
+      const body = await get<{ messages?: SlackMessage[] }>('conversations.history',
+        { channel, oldest: oldest.toFixed(6), latest: latest.toFixed(6), inclusive: 'true', limit: String(messagesPerRequest), ...(cursor ? { cursor } : {}) }, signal);
+      if (!Array.isArray(body.messages)) throw new SlackShapeDriftError('conversations.history.messages');
+      for (const m of body.messages) if (!str(m?.ts)) throw new SlackShapeDriftError('conversations.history.messages[].ts');
+      return { messages: body.messages.filter(m => Number(m.ts) >= oldest && Number(m.ts) < latest), next: body.response_metadata?.next_cursor || null };
     },
   };
 }

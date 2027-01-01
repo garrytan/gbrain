@@ -3,12 +3,15 @@ import { json } from './connector-fixture.ts';
 
 export interface FakeSlackMessage {
   ts: string; user?: string; text: string; subtype?: string; edited?: { ts: string };
-  bot_id?: string; bot_profile?: { name: string }; files?: Array<{ name: string }>;
+  bot_id?: string; bot_profile?: { name: string }; files?: Array<{ name: string; permalink?: string; mode?: string }>;
   attachments?: Array<Record<string, unknown>>;
   /** Replies (each with thread_ts set to this message's ts on the wire). */
   replies?: FakeSlackMessage[];
 }
-export interface FakeSlackChannel { id: string; name: string; isPrivate?: boolean; member?: boolean; messages: FakeSlackMessage[] }
+export interface FakeSlackChannel { id: string; name: string; isPrivate?: boolean; member?: boolean; archived?: boolean; messages: FakeSlackMessage[];
+  /** A direct message with this person; a group message with these. */
+  with?: string; members?: string[];
+}
 export interface FakeSlack {
   teamId: string;
   channels: FakeSlackChannel[];
@@ -19,6 +22,16 @@ export interface FakeSlack {
   pageSize?: number;
   /** Web API methods that refuse with missing_scope (a token without that method's scope). */
   missingScope?: string[];
+  /** The person whose token it is. Without it, the token is a bot's. */
+  person?: string;
+  /** People of another workspace: users.info knows them, users.list doesn't. */
+  elsewhere?: Record<string, { name: string }>;
+  /** Answers every call that matches with this error inside HTTP 200. */
+  refuse?: (method: string, channel: string | null) => string | undefined;
+  /** Answers this many calls, then HTTP 429 with this Retry-After once. */
+  limitAfter?: { calls: number; retryAfter: number };
+  /** A free workspace: older messages are held back. */
+  hiddenBefore?: number;
 }
 
 const wire = (m: FakeSlackMessage) => ({ type: 'message', ts: m.ts, text: m.text,
@@ -35,10 +48,29 @@ export function slackFetch(fake: FakeSlack) {
     if (u.toString().includes('xox') || String(init.body ?? '').includes('xox')) throw new Error('token outside the authorization header');
     if (fake.rateLimited) return json({ ok: false, error: 'ratelimited' }, 429, { 'retry-after': '600' });
     if (fake.missingScope?.includes(method)) return json({ ok: false, error: 'missing_scope', needed: 'users:read' });
-    if (method === 'auth.test') return json({ ok: true, team_id: fake.teamId, team: 'Acme Example', user_id: 'UBOT00001' });
+    if (fake.limitAfter && fake.limitAfter.calls-- === 0) return json({ ok: false, error: 'ratelimited' }, 429, { 'retry-after': String(fake.limitAfter.retryAfter) });
+    const refused = fake.refuse?.(method, p.get('channel'));
+    if (refused) return json({ ok: false, error: refused });
+    if (method === 'auth.test') return json({ ok: true, team_id: fake.teamId, team: 'Acme Example', user_id: fake.person ?? 'UBOT00001', ...(fake.person ? {} : { bot_id: 'BBOT000001' }) });
+    if (method === 'users.conversations') {
+      const start = Number(p.get('cursor') || 0);
+      const size = fake.pageSize ?? 200;
+      const mine = fake.channels.filter(c => c.member !== false);
+      return json({ ok: true, channels: mine.slice(start, start + size).map(c => ({ id: c.id, is_archived: !!c.archived,
+        ...(c.with ? { is_im: true, user: c.with } : { name: c.name, is_private: !!c.isPrivate, is_mpim: !!c.members }) })),
+      response_metadata: { next_cursor: start + size < mine.length ? String(start + size) : '' } });
+    }
+    if (method === 'users.info') {
+      const id = p.get('user')!;
+      const user = fake.users[id] ?? fake.elsewhere?.[id];
+      return user ? json({ ok: true, user: { id, profile: { display_name: user.name } } }) : json({ ok: false, error: 'user_not_found' });
+    }
     if (method === 'users.list') {
-      return json({ ok: true, members: Object.entries(fake.users).map(([id, u]) => ({ id, name: u.name.toLowerCase(), deleted: !!u.deleted, is_bot: !!u.bot,
-        profile: { display_name: u.name, real_name: u.name } })), response_metadata: { next_cursor: '' } });
+      const start = Number(p.get('cursor') || 0);
+      const size = 200;
+      const all = Object.entries(fake.users);
+      return json({ ok: true, members: all.slice(start, start + size).map(([id, u]) => ({ id, name: u.name.toLowerCase(), deleted: !!u.deleted, is_bot: !!u.bot,
+        profile: { display_name: u.name, real_name: u.name } })), response_metadata: { next_cursor: start + size < all.length ? String(start + size) : '' } });
     }
     const channel = fake.channels.find(c => c.id === p.get('channel'));
     if (!channel || (channel.isPrivate && channel.member === false)) return json({ ok: false, error: 'channel_not_found' });
@@ -46,13 +78,15 @@ export function slackFetch(fake: FakeSlack) {
       return json({ ok: true, channel: { id: channel.id, name: channel.name, is_private: !!channel.isPrivate, is_archived: false, is_member: channel.member !== false } });
     }
     if (channel.member === false) return json({ ok: false, error: 'not_in_channel' });
+    if (method === 'conversations.members') return json({ ok: true, members: channel.members ?? [], response_metadata: { next_cursor: '' } });
     if (method === 'conversations.history') {
-      const oldest = Number(p.get('oldest')); const latest = Number(p.get('latest'));
+      if (Number(p.get('oldest')) < 0) return json({ ok: false, error: 'invalid_ts_oldest' });
+      const oldest = Math.max(Number(p.get('oldest')), fake.hiddenBefore ?? 0); const latest = Number(p.get('latest'));
       const hits = channel.messages.filter(m => Number(m.ts) >= oldest && Number(m.ts) <= latest).sort((a, b) => Number(b.ts) - Number(a.ts));
       const size = fake.pageSize ?? 200;
       const start = Number(p.get('cursor') || 0);
       const next = start + size < hits.length ? String(start + size) : '';
-      return json({ ok: true, messages: hits.slice(start, start + size).map(wire), has_more: !!next, response_metadata: { next_cursor: next } });
+      return json({ ok: true, messages: hits.slice(start, start + size).map(wire), has_more: !!next, ...(fake.hiddenBefore ? { is_limited: true } : {}), response_metadata: { next_cursor: next } });
     }
     if (method === 'conversations.replies') {
       const parent = channel.messages.find(m => m.ts === p.get('ts'));
