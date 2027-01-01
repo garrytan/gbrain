@@ -795,7 +795,11 @@ CREATE TABLE IF NOT EXISTS mcp_request_log (
   status        TEXT NOT NULL DEFAULT 'success',
   params        JSONB,
   error_message TEXT,
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- v369: where an HTTP call came from and what the client calls itself. Personal data: only the owner's admin reads it.
+  client_address      TEXT,
+  client_address_kind TEXT,
+  client_app          TEXT
 );
 
 -- ============================================================
