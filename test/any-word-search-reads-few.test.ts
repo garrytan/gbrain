@@ -140,6 +140,7 @@ if (testBackends().includes('postgres')) {
     test('titles with several of the words answer without ranking every title with one', async () => {
       const titles = async (query: string, leadingMinChunks: number, limit: number) => {
         Object.assign(engine, { leadingMinChunks });
+        await engine.searchKeyword(query, { limit, excludePrivate: true }); // beside it in a search, and what knows the brain's size
         const target = engine as unknown as { withScopedReadTransaction: (ids: unknown, id: unknown, cb: (tx: object) => unknown, opts?: unknown) => unknown };
         const own = target.withScopedReadTransaction;
         let ranked = 0;

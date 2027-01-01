@@ -448,6 +448,11 @@ export function peekChunkFtsRouting(
   return evaluateRouting(cached.catalog, cached.hasProjectionRows, fileConfig, liveUse, liveState, liveCap);
 }
 
+/** How many chunks the last readiness probe of this engine estimated, however old it is; 0 before the first one. */
+export function lastChunkEstimate(engine: object, scopeKey = ''): number {
+  return Number(getOwnReadiness(engine, scopeKey)?.catalog.chunk_estimate ?? 0);
+}
+
 /**
  * Stale-tolerant routing key for `KeywordTimeoutNegativeCache`: keeps the last observed
  * `<indexMode>:<candidateCap>` key across the 15s readiness TTL (while honoring live
