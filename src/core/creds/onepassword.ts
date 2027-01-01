@@ -326,7 +326,7 @@ export async function test(deps: OnePasswordDeps): Promise<{ vault: VaultName; i
 }
 
 /** What a sync would do. Names only: it asks 1Password for the list and for no secret. */
-export async function preview(deps: OnePasswordDeps): Promise<{ vault: VaultName; items: OnePasswordRow[]; counts: Record<State, number> }> {
+export async function preview(deps: OnePasswordDeps): Promise<{ vault: VaultName; items: OnePasswordRow[]; counts: Record<State, number>; /** Items without a tag for GBrain: never opened, whatever other tags they have. */ untagged: number }> {
   const entries = await deps.vault.all(), { token, vault } = requireConnection(entries);
   const { items, name } = await look(await open(deps, token), vault, hasItems(entries, vault), false), secrets = savedSecrets(entries);
   const plan = planOf(entries, vault, items), holders = new Map(copiesOf(entries, vault.vault_id).map(entry => [entry.meta.onepassword!.item_id, entry.id]));
@@ -343,7 +343,7 @@ export async function preview(deps: OnePasswordDeps): Promise<{ vault: VaultName
     const state = ({ create: 'sent', update: 'sent', archive: 'archived', compare: 'waiting', gone: 'conflict', never: 'skipped', end: null } as const)[out.do];
     if (state) rows.push(rowOf(out.item ?? { id: null, title: titleOf(out.id, entries[out.id]) }, out.id, state, out.do === 'compare' ? 'to_compare' : out.do === 'gone' ? 'gone_there' : out.do === 'never' ? 'never_sent' : null, secrets));
   }
-  return { vault: { id: vault.vault_id, name: clean(name, secrets) }, items: sorted(rows), counts: countsOf(rows) };
+  return { vault: { id: vault.vault_id, name: clean(name, secrets) }, items: sorted(rows), counts: countsOf(rows), untagged: items.filter(item => !claimOf(item.tags)).length };
 }
 
 /** A copy that is out of use. Its name says where it was, so that one item can leave several, and one key several that it replaced. */

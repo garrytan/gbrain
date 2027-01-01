@@ -156,6 +156,15 @@ describe('what never comes in', () => {
     fake.edit(tagged, { value: K3 }); await sync(); await op.preview(deps);
     expect(fake.calls.filter(call => call.startsWith('fields'))).toEqual(Array(2).fill(`fields ${tagged.id}`));
   });
+  test('a vault with many items under tags of the owner\'s own: none is opened or taken, the preview says how many, and an hour costs the same', async () => {
+    for (let i = 0; i < 119; i++) fake.add(`Copied ${i}`, ['server-copy'], K2);
+    fake.add('OpenAI key', 'gbrain/openai', K1);
+    await connected(); expect(await op.preview(deps)).toMatchObject({ untagged: 119, counts: { new: 1 } });
+    passes(HOUR); await sync(); expect(Object.keys(await vault.all()).sort()).toEqual([op.CONNECTION_ID, 'openai:default']);
+    passes(HOUR); fake.calls = []; await sync();
+    expect(fake.calls).toEqual(['sign in', 'vaults', 'items']);
+    expect(await op.preview(deps)).toMatchObject({ untagged: 119, counts: { unchanged: 1 } });
+  });
   test('an item\'s notes are looked through as well', () => {
     expect(fieldsOf({ fields: [{ id: 'credential', value: K1 }], notes: 'some notes' })).toEqual([{ id: 'credential', value: K1 }, { id: 'notes', value: 'some notes' }]);
   });

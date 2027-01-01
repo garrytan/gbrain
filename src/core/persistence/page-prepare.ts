@@ -595,6 +595,9 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
     const target = await compareFileTarget(engine, row, snapshot, content, options, { root, path, mode, capturedPath, before, binding });
     if (target && target.content !== null && !isStreamedContent(target.content) && lossyRewriteRefusal(path, target.content)) throw opError('source_changed', FILE_NOT_UTF8_MESSAGE, `gbrain sync --source ${row.source_id} reads the file again.`, { detail: 'file_not_utf8' });
     return target;
+  } catch (error) {
+    if (error instanceof OperationError && error.code === 'source_changed') Object.assign(error, { importFile: { root, path } });
+    throw error;
   } finally { if (before instanceof FileBytes) before.close(); }
 }
 

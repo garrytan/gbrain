@@ -108,6 +108,13 @@ describe('what goes', () => {
     for (const id of ['chat:default', 'mail:default', 'news:default']) expect(await failure(() => pick(id))).toBe('creds_input_invalid');
     expect(writes()).toEqual([]);
   });
+  test('an item with only a tag of the owner\'s own is never written to, also when it has the same name', async () => {
+    const copied = fake.add('OpenAI', ['server-copy'], K2); await set(K1); await pick(ID);
+    expect(of(await sync())).toEqual([['sent', null]]);
+    passes(HOUR); await set(K3); expect(of(await sync())).toEqual([['sent', null]]);
+    expect(copied).toMatchObject({ tags: ['server-copy'], fields: [{ value: K2 }] });
+    expect(fake.items.filter(item => item.tags.includes('gbrain/openai'))).toHaveLength(1);
+  });
   test('never: the recovery key of the encrypted credentials, or a backup of them', async () => {
     const { identity, recipient } = await newRecoveryKey(), backup = (await sealRaw(Buffer.from('made-up content'), [recipient])).toString('base64');
     await set(identity, 'safe:default'); await set(backup, 'safe:work');
