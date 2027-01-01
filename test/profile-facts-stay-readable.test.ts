@@ -188,6 +188,27 @@ for (const backend of testBackends()) describe(`what you told gbrain about yours
     for (const word of ['sesame', 'mustard', 'celery', 'size 9']) expect(bob.text).not.toContain(word);
   }, 120_000);
 
+  test("a new size takes the place of the one saved on another of the owner's pages, and every other size and facet stays", async () => {
+    await tell(engine, 'Wears shoe size 9', { facet: 'size.shoe' });
+    await person(engine, OWNER, 'Alice Example', { email: EMAIL });
+    await addMember(engine, 'alice', { email: EMAIL });
+    await setOwner(engine, 'alice');
+    __resetPrivateVisibilityCacheForTests();
+    await tell(engine, 'Wears shoe size 10', { facet: 'size.shoe' });
+    await tell(engine, 'Wears shirt size M', { facet: 'size.shirt' });
+    await tell(engine, 'Allergic to sesame', { facet: 'allergy' });
+    expect(claims(await block(engine))).toEqual(['Allergic to sesame', 'Wears shirt size M', 'Wears shoe size 10']);
+
+    await person(engine, 'notes/alice', 'Alice Example', { email: EMAIL });
+    __resetPrivateVisibilityCacheForTests();
+    await tell(engine, 'Wears shoe size 11', { facet: 'size.shoe' });
+    await tell(engine, 'Wears shoe size 44', { facet: 'size.shoe', claim_value: 44, claim_unit: 'EU' });
+    await tell(engine, 'Allergic to mustard', { facet: 'allergy' });
+    const profile = await block(engine);
+    expect(profile.entity?.slug).toBe(MEMBER);
+    expect(claims(profile)).toEqual(['Allergic to mustard', 'Allergic to sesame', 'Wears shirt size M', 'Wears shoe size 11', 'Wears shoe size 44']);
+  }, 120_000);
+
   const FIRST = 'people/alice-example', SECOND = 'people/alice-e', CELLO = 'Alice plays the cello', WALNUTS = 'Alice is allergic to walnuts';
   const world = (engine: BrainEngine) => local(engine, { remote: true });
   test('the facts of a merged page answer under every name of the person, until the merge is undone', async () => {
