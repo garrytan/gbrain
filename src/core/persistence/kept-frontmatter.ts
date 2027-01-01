@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { dataFrontmatter, dumpFrontmatterYaml, loadBoundedYaml } from '../data-frontmatter.ts';
-import { withDigitsOf } from '../exact-json.ts';
+import { leaves, withDigitsOf } from '../exact-json.ts';
 import { comparableFrontmatter, frontmatterBodyOffset, parseMarkdown, parseMarkdownHead, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
+import { opError } from '../ops/contract.ts';
 import { digest } from './digest.ts';
 import { fileContentHash } from './large-file.ts';
 import { secretOnlyInRawText } from './kept-import-file.ts';
@@ -59,6 +60,20 @@ export function withFileDigits(fileText: string, content: string): string {
     if (digest(parseMarkdownHead(text).frontmatter) === digest(exact)) return text;
   }
   return dataFrontmatter.stringify('', exact) + content.slice(frontmatterBodyOffset(content));
+}
+
+/**
+ * Stops a write of `content` that would leave a rounded number in the file where it isn't certain which of its right ones it was. `stored` is the page as the database
+ * has it: where that has none of them rounded, its reader saw them whole, and a round number means itself. Not so in an `earlier` version of the page, which nobody typed.
+ */
+export function assertNumbersKept(slug: string, fileText: string, stored: Record<string, unknown>, content: string, earlier: boolean): void {
+  if (!/\d{16}/.test(fileText.slice(0, frontmatterBodyOffset(fileText)))) return;
+  let own: Record<string, unknown>, data: Record<string, unknown>;
+  try { [own, data] = [parseMarkdownHead(fileText).frontmatter, parseMarkdownHead(content).frontmatter]; } catch { return; } // silent-read-ok: as in withFileDigits
+  const row = comparableFrontmatter(stored), exact = [...leaves(withDigitsOf(own, row, () => undefined))], rounded = new Set([...leaves(row)].filter((item, at) => String(item) !== String(exact[at])).map(Number));
+  if (withDigitsOf(own, data, item => earlier || rounded.has(Number(item)) ? undefined : item) === data) return;
+  throw opError('invalid_params', `Nothing was saved: an older gbrain rounded long numbers of ${slug} in the database, and it isn't certain which number of the page's file this change means. Run gbrain repair long-numbers on the brain's machine: it shows which numbers it would put right, and does it with --apply. Then read the page again and make the change with the whole numbers.`,
+    'Ask the user to run gbrain repair long-numbers, then read the page again and make the change. If you know the whole numbers, you can send them now, in quotes, with a new request_id.');
 }
 
 /** The hash of what a write of `content` publishes over the file at `path`. */

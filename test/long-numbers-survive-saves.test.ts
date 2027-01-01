@@ -4,13 +4,13 @@
  *
  * PGLite, and Postgres when DATABASE_URL is set (test/e2e/long-numbers-survive-saves-postgres.test.ts).
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performSync } from '../src/commands/sync.ts';
-import { parseDataFrontmatter } from '../src/core/data-frontmatter.ts';
+import { dumpFrontmatterYaml, parseDataFrontmatter } from '../src/core/data-frontmatter.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { readJson, withDigitsOf } from '../src/core/exact-json.ts';
 import { operations } from '../src/core/operations.ts';
@@ -76,6 +76,67 @@ test('entries under names of their own keep every digit when another one is adde
   for (const page of [{ people: { a: { id: Number(B), by: 'y' } } }, { people: { a: { id: Number(B), by: 'y' }, b: { id: Number(B), by: 'y' } } }]) expect(withDigitsOf<typeof page>(people, page).people.a).toEqual(page.people.a);
 });
 
+// What the file has, what the page says after the change (rounded here as an older gbrain left it in the database), and whether the change says for certain which number is which.
+const SIM = (i: number) => String(89390100001234567801n + BigInt(i));
+const sims = (...of: number[]) => Object.fromEntries(of.map(i => [`phone-${i}`, SIM(i)])), cards = (provider: string, ...of: number[]) => ({ provider, cards: of.map(SIM) });
+const phone = (i: number, seen = 'monday', more = {}) => ({ iccid: SIM(i), seen, ...more }), owned = (i: number, seen?: string) => phone(i, seen, { owner: `p${i}` });
+const CHANGES: Array<[name: string, file: Record<string, unknown>, page: Record<string, unknown>, certain: boolean]> = [
+  ['a number added under a name', { sims: sims(1, 2, 3, 4, 5, 6) }, { sims: sims(1, 2, 3, 4, 5, 6, 7) }, true],
+  ['a number under a name removed', { sims: sims(1, 2, 3, 4, 5, 6) }, { sims: sims(1, 2, 4, 5, 6) }, true],
+  ['a number added beside another page field with the same names', { sims: sims(1, 2), spare: { 'phone-1': SIM(8), 'phone-2': SIM(9) } }, { sims: sims(1, 2, 7), spare: { 'phone-1': SIM(8), 'phone-2': SIM(9) } }, true],
+  ['a card added to a list beside a plain field', { office: cards('x', 1, 2, 3, 4, 5, 6) }, { office: cards('x', 1, 2, 3, 4, 5, 6, 7) }, true],
+  ['a card added in one of two offices', { offices: { rome: cards('x', 1, 2), oslo: cards('y', 3, 4) } }, { offices: { rome: cards('x', 1, 2, 7), oslo: cards('y', 3, 4) } }, true],
+  ['a card added in one of two offices in a list', { offices: [cards('x', 1, 2), cards('y', 3, 4)] }, { offices: [cards('x', 1, 2, 7), cards('y', 3, 4)] }, true],
+  ['a field added to an entry', { phones: { a: phone(1), b: phone(2) } }, { phones: { a: phone(1, 'monday', { lost: true }), b: phone(2) } }, true],
+  ['two entries edited in one save', { phones: { a: phone(1), b: phone(2), c: phone(3) } }, { phones: { a: phone(1, 'friday'), b: phone(2, 'friday'), c: phone(3) } }, true],
+  ['two entries edited, one to what the other was', { phones: { a: owned(1), b: owned(2, 'friday'), c: owned(3) } }, { phones: { a: owned(1, 'friday'), b: owned(2, 'sunday'), c: owned(3) } }, true],
+  ['two entries of a list edited in one save', { phones: [owned(1), owned(2), owned(3), owned(4)] }, { phones: [owned(1, 'friday'), owned(2), owned(3, 'friday'), owned(4)] }, true],
+  ['two entries of a list edited and one added', { phones: [owned(1), owned(2), owned(3)] }, { phones: [owned(1, 'friday'), owned(2), owned(3, 'friday'), owned(7)] }, true],
+  ['one of two alike numbers taken out of a list', { sims: [SIM(1), SIM(2)] }, { sims: [SIM(2)] }, false],
+  ['two entries of a list that look the same edited', { phones: [phone(1), phone(2), phone(3)] }, { phones: [phone(1), phone(2, 'friday'), phone(3)] }, false],
+  ['the first office removed, the next one edited and a new one put behind', { offices: [{ cards: [SIM(1), 5] }, { cards: [SIM(2), 6] }] }, { offices: [{ cards: [SIM(2), 6, 7] }, { cards: [8] }] }, false],
+  ['a number that moved to the field beside it', { current: SIM(1), previous: SIM(2) }, { current: SIM(7), previous: SIM(1) }, false],
+  ['the same inside a field', { line: { current: SIM(1), previous: SIM(2) } }, { line: { current: null, previous: SIM(1) } }, false],
+  ['the same with entries', { line: { current: { id: SIM(1) }, previous: { id: SIM(2) } } }, { line: { current: { id: SIM(7) }, previous: { id: SIM(1) } } }, false],
+  ['another post in the same field, and an edit to the one it was', { pinned: { id: SIM(1), text: 'a', likes: 0 }, posts: [{ id: SIM(2), text: 'b', likes: 1 }] }, { pinned: { id: SIM(2), text: 'b', likes: 0 }, posts: [{ id: SIM(2), text: 'b', likes: 0 }] }, false],
+  ['the same with an entry that got a field', { line: { current: { id: SIM(1) }, previous: { id: SIM(2) } } }, { line: { current: { id: SIM(7) }, previous: { id: SIM(1), retired: true } } }, false],
+  ['a new number in one entry, and its old one in another', { phones: { a: { id: SIM(1), x: 1, y: 1 }, b: { id: SIM(2), x: 2, y: 2 } } }, { phones: { a: { id: SIM(2), x: 1, y: 2 }, b: { id: SIM(7), x: 9, y: 9 } } }, false],
+  ['a new card in one office of a list, and its old one in another', { offices: [cards('x', 1, 2), cards('y', 3)] }, { offices: [cards('x', 1, 7), cards('y', 2)] }, false],
+  ['the next of a row taken out of it', { current: SIM(1), next: [SIM(2)] }, { current: SIM(2), next: [] }, false],
+  ['one of two taken out of a list, and both are elsewhere too', { a: SIM(1), b: SIM(2), ids: [SIM(1), SIM(2)] }, { a: SIM(1), b: SIM(2), ids: [SIM(2)] }, false],
+  ['an office removed, and the number of another one given to an entry of another list', { offices: [{ provider: 'x', id: SIM(1) }, { provider: 'z' }], active: [{ owner: 'a', id: SIM(2) }] }, { offices: [{ provider: 'x', id: SIM(7) }], active: [{ owner: 'a', id: SIM(1) }] }, false],
+  ['the spare one of a list given to an entry of another list', { next: [{ tag: 'spare', id: SIM(2) }], active: [{ owner: 'a', id: SIM(1) }] }, { next: [], active: [{ owner: 'a', id: SIM(2) }] }, false],
+  ['two entries that changed places, and an edit to one', { offices: { a: cards('x', 1, 2), b: cards('y', 3, 4) } }, { offices: { a: { ...cards('y', 3, 4), note: 'moved' }, b: cards('x', 1, 2) } }, false],
+];
+/** As an older gbrain left it in the database, except for a number that only the change brings. */
+const roundedOf = (file: unknown, page: unknown): any => JSON.parse(JSON.stringify(page), (_key, item) => typeof item === 'string' && /^\d{16,}$/.test(item) && JSON.stringify(file).includes(item) ? Number(item) : item);
+
+for (const [name, file, page, certain] of CHANGES) test(`${name}: ${certain ? 'every number stays whole' : 'no number is guessed, and the save can tell'}`, () => {
+  const changed = withDigitsOf<unknown>(file, roundedOf(file, page));
+  if (certain) expect(changed).toEqual(page);
+  else {
+    const numbers = (value: unknown): unknown[] => typeof value === 'object' && value !== null ? Object.values(value).flatMap(numbers) : [value];
+    const right = numbers(page);
+    numbers(changed).forEach((number, i) => expect([right[i], Number(right[i])]).toContain(number as never));
+    expect(numbers(changed)).not.toEqual(right);
+  }
+  for (const [value, whole] of [[changed, certain], [page, true]] as const) expect(withDigitsOf<unknown>(file, value, () => undefined) === value).toBe(whole);
+});
+
+test('a number that comes whole into a list does not hide the one that left it', () => {
+  for (const came of [SIM(3), SIM(2)]) {
+    const page = { primary: Number(SIM(3)), cards: [SIM(7), SIM(2), came] };
+    expect(withDigitsOf<unknown>({ primary: came, cards: [SIM(1), SIM(2)] }, page)).toEqual(page);
+  }
+});
+
+test('a field may have the name of something every object can do', () => {
+  const page = (note: string, one: unknown, two: unknown) => ({ toString: 'x', valueOf: 'y', note, ids: [one, two], of: { toString: 'x', id: one } });
+  expect(withDigitsOf<unknown>(page('old', SIM(1), SIM(2)), page('new', Number(SIM(1)), Number(SIM(2))))).toEqual(page('new', SIM(1), SIM(2)));
+  const moved = { id: { toString: 'x' }, ids: [Number(SIM(2))] };
+  expect(withDigitsOf<unknown>({ id: SIM(1), ids: [SIM(2)] }, moved)).toEqual({ id: { toString: 'x' }, ids: [Number(SIM(2))] });
+});
+
 test('an edit on a page with many alike numbers is quick', () => {
   const page = (seen: string) => ({ devices: Object.fromEntries(Array.from({ length: 1500 }, (_, i) =>
     [`phone-${i}`, { iccid: String(89390100001234560000n + BigInt(i)), team: `team ${i % 7}`, seen: i ? 'monday' : seen }])) });
@@ -84,6 +145,13 @@ test('an edit on a page with many alike numbers is quick', () => {
   expect(withDigitsOf(page('monday'), edited)).toBe(edited);
   expect(withDigitsOf<unknown>(cards(true), cards(false))).toEqual(cards(true));
   expect(performance.now() - start).toBeLessThan(2000);
+});
+
+test('an edit to every one of many alike entries keeps their numbers and is quick', () => {
+  const page = (seen: string, exact: boolean) => ({ cards: Array.from({ length: 1000 }, (_, i) => ({ iccid: exact ? SIM(i) : Number(SIM(i)), seen, owner: `p${i}` })) });
+  const [file, edited] = [page('monday', true), page('tuesday', false)], start = performance.now(), changed = withDigitsOf<unknown>(file, edited);
+  expect(performance.now() - start).toBeLessThan(5000);
+  expect(changed).toEqual(page('tuesday', true));
 });
 
 test('when two numbers of the file fit, a changed list keeps the rounded one', () => {
@@ -112,7 +180,7 @@ test('when two numbers of the file fit, a changed list keeps the rounded one', (
     ['new likes of one of two posts', both, { posts: [post(R, 'a', 10), post(R, 'b', 2)] }, { posts: [post(A, 'a', 10), post(B, 'b', 2)] }],
     ['likes and replies of one of two posts', { posts: [{ id: A, likes: 1, replies: 3 }, { id: B, likes: 2, replies: 4 }] }, { posts: [{ id: R, likes: 10, replies: 5 }, { id: R, likes: 2, replies: 4 }] }, { posts: [{ id: A, likes: 10, replies: 5 }, { id: B, likes: 2, replies: 4 }] }],
     ['one of two posts that gets as many likes as the other', { posts: [{ id: A, likes: 1, replies: 3 }, { id: B, likes: 2, replies: 4 }] }, { posts: [{ id: R, likes: 2, replies: 3 }, { id: R, likes: 2, replies: 4 }] }, { posts: [{ id: A, likes: 2, replies: 3 }, { id: B, likes: 2, replies: 4 }] }],
-    ['new likes of both posts', both, { posts: [post(R, 'a', 10), post(R, 'b', 20)] }, { posts: [post(R, 'a', 10), post(R, 'b', 20)] }],
+    ['new likes of both posts', both, { posts: [post(R, 'a', 10), post(R, 'b', 20)] }, { posts: [post(A, 'a', 10), post(B, 'b', 20)] }],
     ['a new post behind two', both, { posts: [post(R, 'a', 1), post(R, 'b', 2), post('7', 'c', 3)] }, { posts: [post(A, 'a', 1), post(B, 'b', 2), post('7', 'c', 3)] }],
     ['new likes of one of two posts and a reply behind them', both, { posts: [post(R, 'a', 10), post(R, 'b', 2), post('7', 'c', 3)] }, { posts: [post(A, 'a', 10), post(B, 'b', 2), post('7', 'c', 3)] }],
     ['new likes of one of two posts and of a third', { posts: [...both.posts, { id: C, text: 'c', likes: 5 }] }, { posts: [post(R, 'a', 1), post(R, 'b', 20), post(Number(C), 'c', 6)] }, { posts: [post(A, 'a', 1), post(B, 'b', 20), post(C, 'c', 6)] }],
@@ -174,8 +242,8 @@ for (const backend of testBackends()) {
 
     const sync = (more: Record<string, unknown> = {}) => withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home }, () =>
       performSync(engine, { repoPath: checkout, sourceId: 'posts', noPull: true, noEmbed: true, noExtract: true, concurrency: 1, ...more } as never));
-    const call = (name: string, params: Record<string, unknown>) => withEnv({ GBRAIN_HOME: home }, () => operations.find(op => op.name === name)!.handler(
-      { engine, config: { engine: backend, embedding_disabled: true }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'posts' } as never, params)) as Promise<any>;
+    const call = (name: string, params: Record<string, unknown>, remote = false) => withEnv({ GBRAIN_HOME: home }, () => operations.find(op => op.name === name)!.handler(
+      { engine, config: { engine: backend, embedding_disabled: true }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote, sourceId: 'posts' } as never, params)) as Promise<any>;
     /** What another program, or an earlier gbrain, wrote into the database: numbers. */
     const store = (fields: string, slug = '%') => engine.transaction(async tx => {
       await tx.executeRaw('SET LOCAL session_replication_role = replica');
@@ -244,17 +312,83 @@ for (const backend of testBackends()) {
       expect(readFileSync(join(checkout, 'posts/two.md'), 'utf8')).toContain('One more line.\n\nOne more line.');
     });
 
-    test('a save that takes one of two alike numbers out of a list never writes the number that went', async () => {
+    test('a save that takes one of two alike numbers out of a list stops, and goes through with the whole number', async () => {
       const near = '1234567890123456788', path = join(checkout, 'posts/two.md');
       const { content } = await call('get_page', { slug: 'posts/two', include_content: true });
-      await call('put_page', { slug: 'posts/two', content: content.replace(/threads:\n(?:\s+- .*\n)+/, `threads:\n  - '${POST}'\n  - '${near}'\n`), force: true });
+      const threads = (...numbers: string[]) => content.replace(/post_id: .*/, `post_id: '${POST}'`).replace(/threads:\n(?:\s+- .*\n)+/, `threads:\n${numbers.map(number => `  - '${number}'\n`).join('')}`);
+      await call('put_page', { slug: 'posts/two', content: threads(POST, near), force: true });
       expect(inFile('two').threads).toEqual([POST, near]);
       await store(`{"threads": [${Number(POST)}, ${Number(near)}]}`, 'posts/two');
-      const page = await call('get_page', { slug: 'posts/two', include_content: true });
-      const list = /threads:\n((?:\s+- .*\n)+)/.exec(page.content)![1]!;
-      await call('put_page', { slug: 'posts/two', content: page.content.replace(list, list.split(/(?<=\n)/).slice(1).join('')), expected_revision: page.revision });
-      expect((inFile('two').threads as unknown[]).map(String)).toEqual([String(Number(POST))]);
-      expect(readFileSync(path, 'utf8')).toContain(`post_id: ${POST}`);
+      for (const remote of [false, true]) {
+        const page = await call('get_page', { slug: 'posts/two', include_content: true });
+        const list = /threads:\n((?:\s+- .*\n)+)/.exec(page.content)![1]!, before = [readFileSync(path, 'utf8'), await state(), git(checkout, 'rev-parse', 'HEAD')];
+        const error = await call('put_page', { slug: 'posts/two', content: page.content.replace(list, list.split(/(?<=\n)/).slice(1).join('')), expected_revision: page.revision }, remote).then(() => null, error => error);
+        expect(error?.code).toBe('invalid_params');
+        expect(error.message).toContain('gbrain repair long-numbers');
+        // A caller that may write but not read learns no number.
+        expect(JSON.stringify([error.message, error.suggestion, error.detail])).not.toMatch(/\d{9}/);
+        expect([readFileSync(path, 'utf8'), await state(), git(checkout, 'rev-parse', 'HEAD')]).toEqual(before);
+      }
+      const { revision } = await call('get_page', { slug: 'posts/two' });
+      await call('put_page', { slug: 'posts/two', content: threads(near), expected_revision: revision }, true);
+      expect(inFile('two')).toMatchObject({ post_id: POST, threads: [near] });
+      expect((await stored('posts/two'))!.threads).toBe(near);
+    });
+
+    test('a save whose change is certain keeps every number of the file, and one that is not stops', async () => {
+      for (const [name, file, page, certain] of CHANGES) {
+        const text = (fields: unknown) => `---\n${dumpFrontmatterYaml({ title: 'Sims', type: 'note', ...fields as object })}---\n\nSims.\n`;
+        await call('put_page', { slug: 'posts/sims', content: text(file), force: true });
+        expect(inFile('sims'), name).toMatchObject(file);
+        await store(JSON.stringify(roundedOf(file, file)), 'posts/sims');
+        const { revision } = await call('get_page', { slug: 'posts/sims' });
+        const save = (content: string) => call('put_page', { slug: 'posts/sims', content, expected_revision: revision }, true).then(() => 'saved', error => error.code);
+        expect(await save(text(roundedOf(file, page))), name).toBe(certain ? 'saved' : 'invalid_params');
+        if (!certain) {
+          expect(inFile('sims'), name).toMatchObject(file);
+          expect(await save(text(page)), name).toBe('saved');
+        }
+        expect(inFile('sims'), name).toMatchObject(page);
+      }
+      await call('delete_page', { slug: 'posts/sims', force: true });
+    }, 120_000);
+
+    test('a round number that the file has beside the one it stands for can be kept alone', async () => {
+      const round = String(Number(POST)), text = (...ids: unknown[]) => `---\ntitle: Round\ntype: note\nids:\n${ids.map(id => `  - ${id}\n`).join('')}---\n\nRound.\n`;
+      await call('put_page', { slug: 'posts/round', content: text(round, `'${POST}'`), force: true });
+      await store(`{"ids": [${round}, ${round}]}`, 'posts/round');
+      const save = async (content: string) => call('put_page', { slug: 'posts/round', content, expected_revision: (await call('get_page', { slug: 'posts/round' })).revision });
+      const error = await save(text(round)).then(() => null, error => error);
+      expect(error?.code).toBe('invalid_params');
+      await save(text(round, `'${POST}'`));
+      await save(text(round));
+      expect((inFile('round').ids as unknown[]).map(String)).toEqual([round]);
+      // As gbrain repair long-numbers leaves it: the round number is still a number, and the other one is whole.
+      await call('put_page', { slug: 'posts/round', content: text(`'${round}'`, `'${POST}'`), force: true });
+      await store(`{"ids": [${round}, "${POST}"]}`, 'posts/round');
+      await save(text(`'${round}'`));
+      expect((inFile('round').ids as unknown[]).map(String)).toEqual([round]);
+      await call('delete_page', { slug: 'posts/round', force: true });
+    });
+
+    test('a page that is rounded elsewhere takes a round number for one of two it shows whole, and an earlier version never does', async () => {
+      const text = (ids: string[], other = THREAD) => `---\ntitle: New\ntype: note\nids:\n${ids.map(id => `  - ${id}\n`).join('')}other: ${other}\n---\n\nNew.\n`;
+      const near = '1234567890123456788', round = `'${Number(POST)}'`, both = [`'${POST}'`, `'${near}'`];
+      const save = async (content: string) => call('put_page', { slug: 'posts/new', content, expected_revision: (await call('get_page', { slug: 'posts/new' })).revision }, true);
+      await call('put_page', { slug: 'posts/new', content: text([round]), force: true });
+      await call('put_page', { slug: 'posts/new', content: text(both), force: true });
+      const { revision } = await call('get_page', { slug: 'posts/new' }), version = (await call('get_versions', { slug: 'posts/new' })).at(-1);
+      expect((await call('revert_version', { slug: 'posts/new', version_id: version.id, expected_revision: revision }).then(() => null, error => error))?.code).toBe('invalid_params');
+      expect(inFile('new')).toMatchObject({ ids: [POST, near], other: THREAD });
+      // Whole in one field and rounded in the list: the list was not shown whole.
+      await call('put_page', { slug: 'posts/new', content: text(both).replace('other:', `first: '${POST}'\nsecond: '${near}'\nother:`), force: true });
+      await store(`{"ids": [${Number(POST)}, ${Number(near)}]}`, 'posts/new');
+      expect(await save(text([round]).replace('other:', `first: '${POST}'\nsecond: '${near}'\nother:`)).then(() => 'saved', error => error.code)).toBe('invalid_params');
+      await call('put_page', { slug: 'posts/new', content: text(both), force: true });
+      await store(`{"other": ${Number(THREAD)}}`, 'posts/new');
+      await save(text([round], String(Number(THREAD))));
+      expect(inFile('new')).toMatchObject({ ids: [String(Number(POST))], other: THREAD });
+      await call('delete_page', { slug: 'posts/new', force: true });
     });
 
     test('a changed file and an earlier version keep every digit', async () => {
