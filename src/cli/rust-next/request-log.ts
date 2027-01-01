@@ -27,8 +27,10 @@ const TABLES = `
 const PRUNE_BATCH = 10_000;
 const APPS = [1, 2, 3, 4, 5];
 
+/** Nothing is deleted while config.json can't be read: it may say that everything is kept. */
 const daysKept = (config: GBrainConfig | null): number | null => {
-  const given = config && givenSettings(config)[REQUEST_LOG_DAYS];
+  if (!config) return null;
+  const given = givenSettings(config)[REQUEST_LOG_DAYS];
   return parseMcpLogRetentionDays(given == null ? undefined : String(given));
 };
 

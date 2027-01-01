@@ -39,7 +39,7 @@ import { spawn, spawnSync } from '../core/spawn.ts';
 import { broughtByGoogle, configThere, googleSettings, lacksHere, linkedGoogle, refusedHere } from '../core/rust-next/google-settings.ts';
 import { returnChatRecords, takeChatRecords } from '../core/rust-next/chat-records.ts';
 import { isRustNext } from '../core/rust-next/kind.ts';
-import { givenSettings, readSetting, SEARCH_SETTINGS, withSettings } from '../core/rust-next/search-settings.ts';
+import { givenSettings, readSetting, REQUEST_LOG_DAYS, SEARCH_SETTINGS, withSettings } from '../core/rust-next/search-settings.ts';
 import { BringOver } from './engine-bring-over.ts';
 import { isSame, linesOf, reason, report } from './engine-copy.ts';
 
@@ -217,12 +217,15 @@ async function settingsIn(engine: BrainEngine): Promise<Record<string, string>> 
   for (const key of SEARCH_SETTINGS) said.set(key, await engine.getConfig(key));
   return searchSettingsOf(key => said.get(key));
 }
-/** Those that were changed on the Rust engine go into the old brain's table, and config.json says again what it said before. */
+/**
+ * Those that were changed on the Rust engine go into the old brain's table, and config.json says again what it said before. How long the request log is
+ * kept is never taken out there: an earlier move didn't bring it along, and without it the old brain deletes calls that its owner wanted to keep.
+ */
 async function returnSettings(engine: BrainEngine, file: Moved): Promise<void> {
   const now = givenSettings(file), before: Record<string, unknown> = { ...file.moved_from?.settings, ...await settingsIn(engine) };
   for (const key of SEARCH_SETTINGS) {
     if (now[key] !== undefined && String(now[key]) !== String(before[key])) await engine.setConfig(key, String(now[key]));
-    else if (now[key] === undefined && before[key] !== undefined && !('problem' in readSetting(key, String(before[key])))) await engine.unsetConfig(key);
+    else if (key !== REQUEST_LOG_DAYS && now[key] === undefined && before[key] !== undefined && !('problem' in readSetting(key, String(before[key])))) await engine.unsetConfig(key);
   }
 }
 

@@ -12,6 +12,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RequestLog } from '../src/cli/rust-next/request-log.ts';
+import { runEngineMove } from '../src/commands/engine-move.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const ALICE = '203.0.113.7';
 const CHARLIE = '2001:db8::c';
@@ -154,6 +158,8 @@ describe('the request log of gbrain serve --http on the rust-next engine', () =>
     wanted = 'off';
     await log.prune();
     expect([await left(), await log.kept()]).toEqual([4, { retention_days: null, pruned_before: null }]);
+    await new RequestLog(file, () => null).prune();
+    expect(await left()).toBe(4);
     wanted = undefined;
     await log.prune();
     expect([await left(), (await log.kept()).retention_days]).toEqual([2, 90]);
@@ -172,5 +178,23 @@ describe('the request log of gbrain serve --http on the rust-next engine', () =>
     }
     writeFileSync(join(folder, 'config.json'), was);
     expect(existsSync(join(brain, 'request-log.sqlite'))).toBe(false);
+  }, 60_000);
+
+  test('a brain that goes back keeps how long its own log is kept, unless that was changed on the Rust engine', async () => {
+    const engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+    const was = readFileSync(join(folder, 'config.json'), 'utf8');
+    const open = async () => Object.assign(Object.create(engine), { disconnect: async () => {} }) as BrainEngine;
+    try {
+      for (const [there, here, after] of [['off', undefined, 'off'], ['365', undefined, '365'], ['365', 45, '45']] as const) {
+        await engine.setConfig(DAYS, there);
+        await engine.setConfig('search.mode', 'balanced');
+        writeFileSync(join(folder, 'config.json'), JSON.stringify({ engine: 'rust-next', database_path: join(root, 'gone'), moved_from: { engine: 'pglite', database_path: join(root, 'old') }, ...(here && { cycle: { purge: { mcp_request_log_retention_days: here } } }) }));
+        const said: string[] = [];
+        expect(await withEnv({ GBRAIN_HOME: root }, () => runEngineMove('back', ['--discard'], { open, out: l => said.push(l), err: l => said.push(l) })), said.join('\n')).toBe(0);
+        expect([await engine.getConfig(DAYS), await engine.getConfig('search.mode') ?? null]).toEqual([after, null]);
+      }
+    } finally { writeFileSync(join(folder, 'config.json'), was); await engine.disconnect(); }
   }, 60_000);
 });
