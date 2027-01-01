@@ -539,7 +539,7 @@ export function resolveApiToken(provider: TokenProviderName | HelperTokenProvide
 /** File mode (permission bits) of the file the used sign-in is in, or null when there is none. */
 export function credentialMode(provider: CredentialProviderName, account?: string): number | null {
   try {
-    return statSync(signInPath(provider, account) ?? credentialPath(provider)).mode & 0o777;
+    return statSync(signInPath(provider, signInAccount(account)) ?? (signInAccount(account) === 'default' ? credentialPath(provider) : '')).mode & 0o777;
   } catch {
     return null;
   }

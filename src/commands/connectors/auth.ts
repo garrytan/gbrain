@@ -20,7 +20,7 @@ import { ConnectorClient, probeFailure } from '../../core/connectors/client.ts';
 import { commitConnectorCredentialAsync, deleteCredentialAsync, signInPath } from '../../core/connectors/credentials.ts';
 import { getConnectorProvider, isConnectorProviderName } from '../../core/connectors/registry.ts';
 import { connectorRef, connectorRefArgs } from '../../core/connectors/config-keys.ts';
-import { accountFlagValue, takeAccountFlag } from './account-flag.ts';
+import { accountFlagValue, accountGivenTwice, takeAccountFlag } from './account-flag.ts';
 import { isTokenProviderName, type ChatHistoryProvider, type ConnectorCredential, type ConnectorProviderName, type ProbeResult } from '../../core/connectors/types.ts';
 
 interface AuthFlags {
@@ -39,7 +39,10 @@ function parseFlags(args: string[]): { provider: string; flags: AuthFlags } {
     const a = args[i];
     if (a === '--cookie') flags.cookie = args[++i];
     else if (a === '--token') flags.token = args[++i];
-    else if (a === '--account') flags.account = accountFlagValue(args[++i]);
+    else if (a === '--account') {
+      if (flags.account !== undefined) throw accountGivenTwice();
+      flags.account = accountFlagValue(args[++i]);
+    }
     else if (a === '--try-oauth') flags.tryOauth = true;
     else if (a === '--no-browser') flags.noBrowser = true;
     else if (a === '--force') flags.force = true;

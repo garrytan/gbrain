@@ -781,8 +781,8 @@ export async function dispatchGlobalMaintenance(
  * provider that has a credential AND `connectors.<p>.auto_sync` truthy AND no
  * `auth_error_at` newer than the credential's `savedAt` (a dead cookie must not
  * burn job slots), submit a `connector-sync` job when the last sync is older
- * than `connectors.sync_floor_min` (default 1440). Idempotency-keyed +
- * maxPending:1 so a slow sync never stacks.
+ * than `connectors.sync_floor_min` (default 1440). Idempotency-keyed,
+ * and none is added while one for the same sign-in waits or runs, so a slow sync never stacks.
  */
 export async function maybeDispatchConnectorSyncs(
   engine: BrainEngine,
@@ -826,18 +826,21 @@ export async function maybeDispatchConnectorSyncs(
     const lastSyncAt = await readConnectorState(engine, ref, sourceId, 'last_sync_at');
     if (!isConnectorSyncStale(lastSyncAt, nowMs, floorMin)) continue;
 
-    const job = await queue.add(
+    // One waiting or running sync per sign-in. maxPending counts per source, where one sign-in would hold up all others.
+    const [pending] = await engine.executeRaw<{ id: number }>(
+      `SELECT id FROM minion_jobs WHERE name = 'connector-sync' AND queue = 'default' AND (status IN ('waiting', 'delayed') OR (status = 'active' AND lock_until > now()))
+          AND data->>'provider' = $1 AND COALESCE(data->>'account', 'default') = $2 LIMIT 1`, [provider, account]);
+    const job = pending ? null : await queue.add(
       'connector-sync',
       { provider, sourceId, ...(ref === provider ? {} : { account }) },
       {
         queue: 'default',
+        idempotency_key: `connector-sync:${ref}:${opts.slot}`,
         max_attempts: 2,
         timeout_ms: opts.timeoutMs,
-        // Per sign-in: a cap per source would let one that always fails keep the others from ever starting.
-        coalesce_params: true,
       },
     );
-    if (job.coalesced) {
+    if (!job || job.coalesced) {
       if (!opts.jsonMode) log(`[dispatch] coalesced connector-sync ${ref} (already in flight)`);
       continue;
     }

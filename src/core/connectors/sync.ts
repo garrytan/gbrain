@@ -539,7 +539,7 @@ export async function runConnectorSync(
   }
 
   // Receipt (written by the orchestrator, NOT runTranscriptsIngest).
-  await logReceipt(engine, sourceId, base);
+  await logReceipt(engine, sourceId, ref, base);
 
   // Stamp last_sync_at (success + nothing_new both count as "we ran").
   await writeConnectorState(engine, ref, sourceId, 'last_sync_at', new Date(now()).toISOString());
@@ -560,14 +560,14 @@ export async function runConnectorSync(
   return base;
 }
 
-async function logReceipt(engine: BrainEngine, sourceId: string, r: ConnectorSyncResult): Promise<void> {
+async function logReceipt(engine: BrainEngine, sourceId: string, ref: ConnectorRef, r: ConnectorSyncResult): Promise<void> {
   await engine.logIngest({
     source_id: sourceId,
     source_type: 'connector',
-    source_ref: `${r.provider}:${r.spoolPaths.length} batch(es)`,
+    source_ref: `${ref}:${r.spoolPaths.length} batch(es)`,
     pages_updated: [], // slugs are per-batch; the receipt records counts in summary
     summary:
-      `connector ${r.provider}: listed ${r.listed}, fetched ${r.fetched}, ` +
+      `connector ${ref}: listed ${r.listed}, fetched ${r.fetched}, ` +
       `imported ${r.ingest?.imported ?? 0}, skipped ${r.ingest?.skipped ?? 0}, errors ${r.fetchErrors}` +
       (r.ingest?.drift ? ', DRIFT' : ''),
   });

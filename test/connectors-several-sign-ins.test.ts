@@ -3,11 +3,12 @@
  * its own error, and one that always fails doesn't keep the others from syncing. Made-up keys; no network.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { maybeDispatchConnectorSyncs } from '../src/commands/autopilot-fanout.ts';
-import { runConnectorLogout } from '../src/commands/connectors/auth.ts';
+import { splitFlagEquals } from '../src/cli/flag-equals.ts';
+import { runConnectorAuth, runConnectorLogout } from '../src/commands/connectors/auth.ts';
 import { verifyAndSaveApiToken } from '../src/commands/connectors/auth-token.ts';
 import { runConnectorStatus } from '../src/commands/connectors/status.ts';
 import { runConnectorSyncCmd } from '../src/commands/connectors/sync.ts';
@@ -17,6 +18,7 @@ import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import { authErrorAtKey, autoSyncKey, readConnectorState } from '../src/core/connectors/config-keys.ts';
 import { commitConnectorCredentialAsync, listConnectorAccounts, resolveApiToken } from '../src/core/connectors/credentials.ts';
 import { CHATGPT_BASE_URL } from '../src/core/connectors/providers/chatgpt.ts';
+import { removeSpool, writeSpool } from '../src/core/connectors/spool.ts';
 import { runConnectorSync } from '../src/core/connectors/sync.ts';
 import { meetingsSourceConfig } from '../src/core/meetings/source-add.ts';
 import { parseMeetingsSourceConfig } from '../src/core/meetings/source-config.ts';
@@ -115,6 +117,22 @@ describe('two ChatGPT sign-ins', () => {
     expect(listConnectorAccounts('chatgpt').map(saved => saved.account)).toEqual(['default']);
   }));
 
+  test('two names in one command, or a name written with =, change no sign-in', () => inHome(async () => {
+    await save(undefined, 'fake-home');
+    await save('work', 'fake-work');
+    const twice = ['chatgpt', '--account', 'work', '--account', 'default'];
+    await expect(runConnectorLogout(twice)).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(runConnectorAuth(engine, [...twice, '--token', 'fake-new'])).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(runConnectorSyncCmd(engine, twice)).rejects.toMatchObject({ code: 'invalid_params' });
+    for (const sub of ['logout', 'auth', 'sync', 'status']) expect(await splitFlagEquals('connectors', [sub, 'chatgpt', '--account=work'])).toMatchObject({ refusal: { code: 'invalid_params' } });
+    expect(listConnectorAccounts('chatgpt').map(saved => saved.account).sort()).toEqual(['default', 'work']);
+  }));
+
+  test('two syncs of one service in the same millisecond keep their own conversations', () => inHome(async () => {
+    const paths = ['a', 'b'].map(id => writeSpool('chatgpt', [{ id }], '2026-12-31T00-00-00-000Z-b0'));
+    try { expect(paths.map(path => JSON.parse(readFileSync(path, 'utf8'))[0].id)).toEqual(['a', 'b']); } finally { paths.forEach(removeSpool); }
+  }));
+
   test('a name of its own is enough: status and --all need no default sign-in', () => inHome(async () => {
     await save('work', 'fake-work');
     const { providers } = JSON.parse(await captured(() => runConnectorStatus(engine, ['chatgpt', '--json'])));
@@ -143,6 +161,19 @@ describe('autopilot', () => {
     expect((await tick('2')).dispatched).toEqual([]);
     const jobs = await engine.executeRaw<{ data: Record<string, unknown> }>("SELECT data FROM minion_jobs WHERE name='connector-sync' ORDER BY id");
     expect(jobs.map(job => [job.data.provider, job.data.account])).toEqual([['chatgpt', undefined], ['chatgpt', 'work'], ['claude', undefined]]);
+  }));
+
+  test('a running sync gets no second one beside it, a finished one none in the same slot, and neither holds up the other sign-in', () => inHome(async () => {
+    await engine.setConfig(autoSyncKey('chatgpt'), 'true');
+    await save(undefined, 'fake-home');
+    expect((await tick('1')).dispatched).toEqual(['chatgpt']);
+    expect(await new MinionQueue(engine).claim('fake-worker', 600_000, 'default', ['connector-sync'])).toMatchObject({ status: 'active' });
+    await save('work', 'fake-work');
+    expect((await tick('2')).dispatched).toEqual(['chatgpt:work']);
+    expect((await tick('3')).dispatched).toEqual([]);
+    await engine.executeRaw("UPDATE minion_jobs SET status='completed', lock_token=NULL, lock_until=NULL WHERE name='connector-sync'");
+    expect((await tick('1')).dispatched).toEqual(['chatgpt:work']);
+    expect((await tick('4')).dispatched).toEqual(['chatgpt']);
   }));
 
   test('a queued sync uses the sign-in it was queued for', () => inHome(() => withChatgpt({ 'fake-work': talk('work-talk', 1) }, async deps => {

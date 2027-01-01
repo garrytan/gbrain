@@ -24,6 +24,7 @@ import type { MinionJobContext } from '../types.ts';
 import { runConnectorSync } from '../../connectors/sync.ts';
 import type { ConnectorSyncDeps } from '../../connectors/sync.ts';
 import { isConnectorProviderName } from '../../connectors/registry.ts';
+import { signInAccount } from '../../connectors/credentials.ts';
 import { autoSyncKey, connectorRef, isTruthy } from '../../connectors/config-keys.ts';
 import type { ConnectorProviderName } from '../../connectors/types.ts';
 
@@ -60,7 +61,7 @@ function parseParams(data: Record<string, unknown>): ConnectorSyncJobParams {
   const sourceId = typeof data.sourceId === 'string' && data.sourceId ? data.sourceId : 'default';
   return {
     provider,
-    ...(typeof data.account === 'string' ? { account: data.account } : {}),
+    ...(typeof data.account === 'string' ? { account: signInAccount(data.account) } : {}),
     sourceId,
     full: data.full === true,
     limit: typeof data.limit === 'number' ? data.limit : undefined,
