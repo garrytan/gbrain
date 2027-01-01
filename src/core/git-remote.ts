@@ -270,7 +270,8 @@ export async function putBackUnfinished(root: string, reads: (path: string) => b
 
 /** The same before a command changes notes at `path` (a file or a folder): a changed note is no longer recognized as cut short, and would be published so. */
 export async function putBackBeforeEdits(path: string, signal?: AbortSignal): Promise<void> {
-  const real = realpathSync(path), found = git(statSync(real).isDirectory() ? real : dirname(real), ['rev-parse', '--show-toplevel']);
+  if (!existsSync(path)) return;
+  const real = realpathSync.native(path), found = git(statSync(real).isDirectory() ? real : dirname(real), ['rev-parse', '--show-toplevel']);
   if (found.code !== 0) return;
   const top = found.stdout.replace(/\r?\n$/, ''), below = relative(realpathSync(top), real).split(sep).join('/');
   await putBackUnfinished(top, file => /\.mdx?$/i.test(file) && (!below || file === below || file.startsWith(`${below}/`)), signal);
