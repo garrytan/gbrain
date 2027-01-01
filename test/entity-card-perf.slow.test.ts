@@ -13,7 +13,9 @@
  *      fixed piece of work with no GBrain code (test/helpers/machine-reference.ts),
  *      measured right before and right after every pass; a pass's ratio divides by the
  *      mean of those two readings, so a runner that changes speed mid-job cancels out and
- *      a real 40% slowdown of the card still fails. Latency here is the call's CPU time on
+ *      a real 40% slowdown of the card still fails. Over either ceiling, a second look
+ *      compares the card with a fixed query on the same database (measureCardAgainstPlanning)
+ *      and decides. Latency here is the call's CPU time on
  *      this thread (`sample` below): PGLite runs every query in-process on this thread
  *      with no I/O, so on an idle machine it equals wall time, and on a loaded CI runner
  *      it does not count the time other processes held the CPU. Wall p99 is still logged.
@@ -106,11 +108,15 @@ const BUDGET_MULTIPLIER = Number(process.env.GBRAIN_TEST_PERF_BUDGET_MULTIPLIER)
 // 40% and fails the tight ceiling while one pass's tail spike stays under the wide one.
 const ENTITY_CARD_MEDIAN_RATIO_CEILING = 0.77; // 0.559-0.715 observed; a +40% card reads 0.79-0.94
 const ENTITY_CARD_P99_RATIO_CEILING = ENTITY_CARD_MEDIAN_RATIO_CEILING * 2;
-// A card over either ceiling is measured again against the fixed planning query on the same database.
-const ENTITY_CARD_PLANNING_RATIO_CEILING = 6.2;
+// A card over either ceiling is measured again against the fixed planning query on the same database: on January 1, 2027 two
+// runs of unchanged code read 0.776 and 0.823, one of them on a machine that slowed the card's queries for the whole job
+// and left the reference alone. Calibration on CI runners: unchanged 5.14-5.73 (7 jobs), a card with 40% added 7.11-8.89
+// (10 jobs). With a memory-hungry process on the same runner an unchanged card read 1.0-2.0 against the reference and
+// 4.0-6.8 here.
+const ENTITY_CARD_PLANNING_RATIO_CEILING = 6.4;
 const SECOND_LOOK_BLOCKS = 7;
 const SECOND_LOOK_CARDS = 40;
-const SECOND_LOOK_PLANNING_RUNS = 12;
+const SECOND_LOOK_PLANNING_RUNS = 32;
 const SECOND_LOOK_REPLANNED_CALLS = 10;
 const PACK_P99_RATIO_CEILING = 20.8;
 const DELTA_P99_RATIO_CEILING = 1.1;
