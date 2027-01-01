@@ -232,6 +232,22 @@ describe.skipIf(!PROGRAM)('Google on the rust-next engine', () => {
     expect(did(await sync('folk'))).toEqual([1, 0, 0, {}]);
   }, 60_000);
 
+  test('a contact comes in once the page that somebody wrote under its name was deleted or has another name', async () => {
+    people.all = [contact('n1', 'Dan Example', 'dan@example.com'), contact('n2', 'Eve Example', 'eve@example.com')];
+    await add('names', 'contacts');
+    for (const name of ['dan', 'eve']) await ok(['put', `people/${name}-example`, '--source', 'names'], `---\ntype: person\ntitle: My page\n---\n\nMy own words.\n`);
+    expect((await sync('names')).saved).toBe(0);
+    await drop('people/dan-example', 'names');
+    const folder = ((JSON.parse(await ok(['sources', 'list', '--json'])).sources) as Array<{ id: string; local_path: string }>).find(s => s.id === 'names')!.local_path;
+    for (const args of [['mv', 'people/eve-example.md', 'people/my-eve.md'], ['-c', 'user.name=p', '-c', 'user.email=p@example.com', 'commit', '-qm', 'renamed']]) expect(Bun.spawnSync(['git', ...args], { cwd: folder }).exitCode).toBe(0);
+    await sync('names');
+    people.changed = people.all;
+    await sync('names');
+    for (const name of ['dan', 'eve']) expect(await page(`people/${name}-example`, 'names')).toContain(`${name}@example.com`);
+    expect(await page('people/my-eve', 'names')).toContain('My own words.');
+    expect(await page('people/my-eve', 'names')).not.toContain('eve@example.com');
+  }, 60_000);
+
   test('a list that lacks more than 200 contacts deletes none of them', async () => {
     people.all = Array.from({ length: 201 }, (_, i) => contact(`m${i}`, `Person Number ${i}`, `p${i}@example.com`));
     await add('many', 'contacts');

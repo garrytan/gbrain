@@ -249,14 +249,14 @@ export async function readKeptRows(engine: Sql, id: number): Promise<Record<stri
 }
 
 /** Inserts the copied rows of `tbl` with `set` laid over each; columns the table has gained since keep their default. Returns the new `returning` values. */
-async function putRows(tx: Sql, keptId: number, tbl: string, set: Record<string, unknown>, opts: { omit?: readonly string[]; where?: string; data?: string; returning?: string } = {}): Promise<unknown[]> {
+async function putRows(tx: Sql, keptId: number, tbl: string, set: Record<string, unknown>, opts: { omit?: readonly string[]; where?: string; data?: string; order?: string; returning?: string } = {}): Promise<unknown[]> {
   const data = opts.data ?? 'k.data || $2::text::jsonb', where = `k.kept_id = $1 AND k.tbl = '${tbl}'${opts.where ? ` AND ${opts.where}` : ''}`;
   const columns = (await tx.executeRaw<{ name: string }>(`SELECT quote_ident(a.attname) AS name FROM pg_attribute a WHERE a.attrelid = '${tbl}'::regclass AND a.attnum > 0 AND NOT a.attisdropped
     AND a.attgenerated = '' AND a.attname <> ALL($2::text[]) AND EXISTS (SELECT 1 FROM kept_page_rows k WHERE k.kept_id = $1 AND k.tbl = '${tbl}' AND k.data ? a.attname) ORDER BY a.attnum`,
   [keptId, [...opts.omit ?? []]])).map(row => row.name);
   if (!columns.length) return [];
   return (await tx.executeRaw<{ value: unknown }>(`INSERT INTO ${tbl} (${columns.join(', ')}) SELECT ${columns.map(name => `r.${name}`).join(', ')}
-    FROM kept_page_rows k, jsonb_populate_record(NULL::${tbl}, ${data}) r WHERE ${where} ORDER BY k.id ON CONFLICT DO NOTHING RETURNING ${opts.returning ?? 'NULL'} AS value`, [keptId, JSON.stringify(set)])).map(row => row.value);
+    FROM kept_page_rows k, jsonb_populate_record(NULL::${tbl}, ${data}) r WHERE ${where} ORDER BY ${opts.order ?? 'k.id'} ON CONFLICT DO NOTHING RETURNING ${opts.returning ?? 'NULL'} AS value`, [keptId, JSON.stringify(set)])).map(row => row.value);
 }
 
 /** Puts back what a restored row was made from, under its new id. Inputs from a source that is gone went with it. */
@@ -329,7 +329,15 @@ const oldFileUri = async (tx: Sql, keptId: number, sameName: boolean): Promise<s
   `SELECT 'source_uri' AS name FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'pages' AND data->>'source_uri' LIKE 'file:%'`, [keptId])).map(row => row.name);
 
 /**
- * Puts the page of a copy back at `slug` as a deleted page, in one transaction: its text, labels, tags, takes, timeline,
+ * Puts the page's older versions back in their order, closed where the page comes back closed. A sync tells by the oldest one
+ * who made the page. One of a long page stays in the copy: the parts of its text that the page no longer has aren't put back.
+ */
+const putPageVersions = (tx: Sql, keptId: number, pageId: number, labels: Record<string, unknown>) => putRows(tx, keptId, 'page_versions', { page_id: pageId }, { omit: ['id'], order: `(k.data->>'id')::bigint`,
+  where: `k.data->>'body_storage' IS DISTINCT FROM 'segmented'`,
+  data: `k.data || $2::text::jsonb || jsonb_build_object('frontmatter', COALESCE(k.data->'frontmatter', '{}'::jsonb) || '${JSON.stringify(labels)}'::jsonb)` });
+
+/**
+ * Puts the page of a copy back at `slug` as a deleted page, in one transaction: its text, older versions, labels, tags, takes, timeline,
  * raw data, attachments, guest mark and what it was made from. restore_page then opens it as it opens any deleted page.
  * Where something besides its own labels had closed it, it comes back closed to everyone but the owner.
  */
@@ -350,6 +358,7 @@ export async function putKeptPageBack(tx: BrainEngine, keptId: number, slug: str
       data: `k.data || $2::text::jsonb || jsonb_build_object('deleted_at', now(), 'frontmatter', COALESCE(k.data->'frontmatter', '{}'::jsonb) || '${JSON.stringify(labels)}'::jsonb)` });
     await putRows(tx, keptId, 'page_segment_texts', {}, { data: `k.data || $2::text::jsonb || jsonb_build_object('body', '\\x' || encode(convert_to(k.data->>'body', 'UTF8'), 'hex'))` });
     await putRows(tx, keptId, 'page_body_manifest', page, { where: `k.data->>'gen_to' IS NULL` });
+    await putPageVersions(tx, keptId, pageId, labels);
     await putRows(tx, keptId, 'tags', page, { omit: ['id'] });
     await putPageRows(tx, keptId, 'takes', was);
     await putPageRows(tx, keptId, 'timeline_entries', was);

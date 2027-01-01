@@ -194,5 +194,9 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     await at.cli('kept', 'restore', String(copy!.id));
     expect(await reads(at)).toBe(false);
     expect((await at.engine.readPageSnapshot(PAGE, { sourceId: 'default' }))!.page.compiled_truth).toContain('The plan.');
+    // So do its older versions, in their order.
+    expect(JSON.stringify(await at.call('get_versions', { slug: PAGE, include_body: true }))).toContain('The first draft.');
+    expect(await at.member('get_versions', { slug: PAGE, include_body: true })).not.toContain('The first draft.');
+    expect((await at.engine.executeRaw<{ text: string }>('SELECT compiled_truth AS text FROM page_versions WHERE page_id = $1 ORDER BY id', [await at.id(PAGE)]))[0]!.text).toContain('The first draft.');
   });
 }

@@ -550,6 +550,12 @@ sync reads the whole thread again.
 A deleted contact, a cancelled event and, with `--full`, a mail thread that is
 gone take their page out of the brain.
 
+Only the page that the sync made for the item goes, also if you wrote on it or
+renamed it. **A page you wrote yourself never goes with an item and gets nothing
+from Google,** even if it has the item's id in its header. The item has its own
+page beside yours. When GBrain isn't sure that it made a page, it leaves that
+page alone and makes a new one.
+
 The page is hidden together with what you added to it: takes, timeline entries,
 tags and the facts saved in it. For 72 hours `gbrain restore <slug>` brings it back. After that
 GBrain keeps a copy that only you can read: `gbrain pages kept` lists it,

@@ -102,10 +102,11 @@ impl Brain {
 
     /// The pages of a source that a service fills: those that name something elsewhere in one of the fields `of`, also the deleted ones, each with these
     /// fields and those of `with`. In a brain that was copied, `was` is what the old one knew of the source or the page, and `was_service` whether a service
-    /// has ever written the page there. With `slug` it's only the pages of
+    /// has ever written the page there. `first` is, for each field of `of`, the oldest record of the page that has what the page has in it: what wrote that
+    /// one in the old brain, and its lines with one of the texts `lines`. With `slug` it's only the pages of
     /// that name, with whether each is still as it was copied, and the text that a service wrote there last, if somebody has changed it there since. A page
     /// that was deleted before the copy was made has no file, so it comes with its text.
-    pub fn filled(&self, source: &str, of: &[String], with: &[String], slug: Option<&str>) -> Result<Value> {
+    pub fn filled(&self, source: &str, of: &[String], with: &[String], lines: &[String], slug: Option<&str>) -> Result<Value> {
         let now = self.records.now()?;
         let was = |kept: &Value, only: Option<&[&str]>| {
             let row = kept["postgres"].as_str().and_then(|row| serde_json::from_str::<Value>(row).ok())?;
@@ -123,9 +124,22 @@ impl Brain {
                 "was": was(&p.kept, Some(&["write_origin", "content_author", "content_author_hash", "content_hash", "deleted_at", "version_history_gap_at"])),
             });
             let of_service = |v: &gbrain_records::rows::Version| was(&v.kept, None).is_some_and(|w| by_service(&w));
-            said["was_service"] = (by_service(&said["was"]) || now.versions(number)?.iter().any(of_service)).into();
+            let versions = now.versions(number)?;
+            said["was_service"] = (by_service(&said["was"]) || versions.iter().any(of_service)).into();
+            let record = |was: Option<Value>, truth: &str| {
+                let some: Vec<_> = truth.lines().filter(|l| lines.iter().any(|t| l.contains(t.as_str()))).take(20).map(|l| l.chars().take(2000).collect::<String>()).collect();
+                json!({ "channel": was.map_or(Value::Null, |w| w["write_origin"]["channel"].clone()), "lines": some })
+            };
+            let mut first = serde_json::Map::new();
+            for k in of.iter().filter(|k| p.frontmatter[k.as_str()].is_string()) {
+                first.insert(k.clone(), match versions.iter().find(|v| v.frontmatter[k.as_str()] == p.frontmatter[k.as_str()]) {
+                    Some(v) => record(was(&v.kept, None), &v.truth),
+                    None if lines.is_empty() => record(was(&p.kept, None), ""),
+                    None => record(was(&p.kept, None), &now.body(number.into())?.truth),
+                });
+            }
+            said["first"] = first.into();
             if slug.is_some() {
-                let versions = now.versions(number)?;
                 let as_copied = p.updated_lsn <= COPIED_AT;
                 said["as_copied"] = as_copied.into();
                 if as_copied && p.deleted_at.is_some() {

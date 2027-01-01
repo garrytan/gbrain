@@ -1046,7 +1046,7 @@ async function deleteStalePages(
   const plan = planReconcileDeletes(
     rows,
     keepPaths,
-    (p) => p.startsWith('gh/') && p.endsWith('.md'),
+    (p) => MADE_PAGE.test(p),
   );
   if (plan.staleSlugs.length === 0) return;
   const { massReconcileAllowed } = await import('../commands/sync.ts');
@@ -1070,6 +1070,9 @@ async function deleteStalePages(
   }
   summary.deleted += plan.staleSlugs.length;
 }
+
+/** The names this source gives its pages. Anything else in a repository's folder is somebody's own. */
+const MADE_PAGE = /^gh\/[^/]+\/[^/]+\/(?:\d+|index)\.md$/;
 
 /**
  * Main entry for the github source kind. Called from performSyncInner when

@@ -3,14 +3,16 @@
  * would get another name, and comes back when the owner says so. Managed writes on and off. PGLite, and PostgreSQL when
  * DATABASE_URL is set. Synthetic data only, no network.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { runPages } from '../src/commands/pages.ts';
 import { purgeMirrorPath } from '../src/core/belief/purge-mirror.ts';
 import { purgedPageOfItem } from '../src/core/connectors/purged-item.ts';
+import { runCycle } from '../src/core/cycle.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
@@ -19,6 +21,7 @@ import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { unpurgePage } from '../src/core/persistence/page-purge.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { connectTemplateBrain } from './helpers/brain-template.ts';
+import { age } from './helpers/concept-rebuild-9653.ts';
 import { googleConfig, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { addThread, fakeGmail, gmailFetch } from './helpers/connector-holds-fixture.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -137,7 +140,17 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
     /** Leaves the purges as a gbrain from before this change stored them. */
     const asBefore = () => engine.executeRaw("DELETE FROM page_purges WHERE source_id=$1 AND starts_with(content_hash, 'item:')", [id]);
     const files = () => readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter(path => path.endsWith('.md') && !path.startsWith('.git')).map(path => readFileSync(join(dir, path), 'utf8')).join('\n');
-    return { id, dir, lines, sync, live, purge, unpurge, letIn, mutate, asBefore, files, edit };
+    /** Four days after a page was deleted the nightly cleanup takes it, and its owner brings it back from the kept copy. */
+    const keptAndBack = (slug: string) => quietly(async () => {
+      await age(engine, slug, 100, id);
+      await runCycle(engine, { brainDir: dir, phases: ['purge'], sourceId: id });
+      expect(await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2', [id, slug])).toEqual([]);
+      const [copy] = await engine.executeRaw<{ id: number }>('SELECT id FROM kept_pages WHERE source_id=$1 AND slug=$2', [id, slug]);
+      const log = spyOn(console, 'log').mockImplementation(() => {});
+      try { await runPages(engine, ['kept', 'restore', String(copy!.id), '--json']); } finally { log.mockRestore(); }
+      if (managed) await settleConnectorWrites(engine, id);
+    });
+    return { id, dir, lines, sync, live, purge, unpurge, letIn, mutate, asBefore, files, edit, keptAndBack };
   }
 
   /** The rows of page_purges a lookup reads, those its filters drop and those of a repeated scan included. */
@@ -285,8 +298,14 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       const [[key, value]] = Object.entries(item.id) as [[string, string]];
       if (!managed) rmSync(join(s.dir, `${first!.slug}.md`), { force: true });
       await s.mutate('put_page', { slug: first!.slug, content: `---\ntitle: ${name === 'contacts' ? 'Bob Example' : 'Again'}\ntype: ${name === 'contacts' ? 'person' : name === 'gmail' ? 'email' : 'meeting'}\n${key}: ${value}\n---\n\nWanted again.\n` });
-      const after = await s.sync(() => item.say('zebracorn two'));
+      const mine = await s.live(), after = await s.sync(() => item.say('zebracorn two'));
       expect(after.map(page => page.slug)).toEqual([first!.slug]);
+      if (name === 'contacts') {
+        // Nothing in the name or the text of such a page says that it was made for the contact: it's its owner's, and the contact stays out until he lets it in.
+        expect(after).toEqual(mine);
+        expect((await s.sync(item.gone!)).filter(page => page.slug === first!.slug)).toEqual(mine);
+        return;
+      }
       expect(after[0]!.text).toContain('zebracorn two');
 
       const [second] = await s.sync(item.move);
@@ -295,6 +314,41 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       expect(await s.sync(() => item.say('zebracorn three'))).toEqual([]);
       await s.unpurge(second!.slug);
       expect((await s.sync(() => item.say('zebracorn four')))[0]!.text).toContain('zebracorn four');
+    }, 240_000);
+
+    test('its page that comes back from its kept copy keeps what its owner wrote and gets the changes, beside an older page of somebody\'s own', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const [[key, value]] = Object.entries(item.id) as [[string, string]];
+      const own = { slug: 'people/bob-sample', content: '---\ntitle: Bob Sample\ntype: person\n---\n\nMy own words.\n' };
+      await s.mutate('put_page', own);
+      const first = (await s.sync(() => item.say('zebracorn one'))).find(page => page.slug !== own.slug)!;
+      await s.edit(first.slug, text => `${text.trim()}\n\nAdded later.\n`);
+      await s.edit(own.slug, text => text.replace('title: Bob Sample\n', `title: Bob Sample\n${key}: ${value}\n`));
+      const mine = (await s.live()).filter(page => page.slug === own.slug);
+      await s.mutate('delete_page', { slug: first.slug, expected_revision: (await engine.readPageSnapshot(first.slug, { sourceId: s.id }))!.revision });
+      await s.keptAndBack(first.slug);
+      for (const text of ['zebracorn two', 'zebracorn three']) {
+        const after = await s.sync(() => item.say(text));
+        expect(after.filter(page => page.slug === own.slug)).toEqual(mine);
+        expect(after.filter(page => page.slug !== own.slug).map(page => [page.slug, page.text.includes(text), page.text.includes('Added later.')])).toEqual([[first.slug, true, true]]);
+      }
+    }, 240_000);
+
+    test("somebody's own page of the same kind that names it stays as it is when it changes or gets another name", async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      const [[key, value]] = Object.entries(item.id) as [[string, string]];
+      const slug = { gmail: 'emails/my-own', calendar: 'calendar/my-own', contacts: 'people/my-own' }[name]!;
+      await s.mutate('put_page', { slug, content: `---\ntitle: My own\ntype: ${name === 'contacts' ? 'person' : name === 'gmail' ? 'email' : 'meeting'}\n${key}: ${value}\n---\n\nMy own words.\n` });
+      const mine = (await s.live()).filter(page => page.slug === slug);
+      for (const change of [() => {}, item.move]) {
+        const after = await s.sync(() => { change(); item.say('zebracorn two'); });
+        expect(after.filter(page => page.slug === slug)).toEqual(mine);
+        expect(after.filter(page => page.slug !== slug).map(page => page.text.includes('zebracorn two'))).toEqual([true]);
+      }
+      expect(first!.slug).not.toBe(slug);
     }, 240_000);
 
     test("somebody's own page about it neither counts as its page nor brings it back", async () => {
@@ -412,6 +466,76 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       expect(mine.text).toContain(CONTACT);
       expect(await s.sync(item.gone!)).toContainEqual(mine);
       if (managed) expect(s.files()).toContain('My own words.');
+    }, 240_000);
+
+    /** Somebody's own page and the contact's, as a brain from before gbrain noted who writes one has them. `imported`: yours came from a file, and migration 343 named Google as its author. */
+    for (const imported of [false, true]) for (const edited of [true, false]) for (const older of [true, false]) {
+      const name = `somebody's ${older ? 'older' : 'newer'} page from before gbrain noted who writes one (${imported ? 'imported' : 'saved'}), beside a contact's that its owner has ${edited ? '' : 'not '}written on,`;
+      const both = async () => {
+        const item = items.contacts!();
+        const s = await start(item, managed);
+        const own = { slug: 'people/bob-sample', content: '---\ntitle: Bob Sample\ntype: person\n---\n\nMy own words.\n' };
+        if (older) await s.mutate('put_page', own);
+        const theirs = (await s.sync(() => item.say('zebracorn one'))).find(page => page.slug !== own.slug)!.slug;
+        const withId = (text: string) => text.replace('title: Bob Sample\n', `title: Bob Sample\ngoogle_contact_id: ${CONTACT}\n`);
+        if (older) await s.edit(own.slug, withId); else await s.mutate('put_page', { ...own, content: withId(own.content) });
+        if (edited) await s.edit(theirs, text => `${text.trim()}\n\nAdded later.\n`);
+        await engine.executeRaw('UPDATE page_versions SET write_origin=NULL WHERE page_id IN (SELECT id FROM pages WHERE source_id=$1)', [s.id]);
+        await engine.executeRaw(`UPDATE pages SET write_origin=NULL${imported ? `, source_path=slug || '.md', ingested_via=NULL, content_author='connector:google', content_author_hash=content_hash` : ''} WHERE source_id=$1 AND slug=$2`, [s.id, own.slug]);
+        await engine.executeRaw(`UPDATE pages SET write_origin=NULL, content_author=${edited ? 'NULL' : "'connector:google'"}, content_author_hash=${edited ? 'NULL' : 'content_hash'} WHERE source_id=$1 AND slug=$2`, [s.id, theirs]);
+        return { item, s, theirs, mine: (await s.live()).find(page => page.slug === own.slug)! };
+      };
+      for (const [how, text, flags] of [['changes', 'zebracorn two', {}], ['is listed again', 'zebracorn one', { full: true }]] as const) test(`${name} stays as it is when the contact ${how}`, async () => {
+        const { item, s, theirs, mine } = await both();
+        for (const change of [() => item.say(text), () => item.say(text), () => { item.move(); item.say(text); }]) {
+          const after = await s.sync(change, undefined, flags);
+          expect(after.filter(page => page.slug === mine.slug)).toEqual([mine]);
+          const others = after.filter(page => page.slug !== mine.slug);
+          expect(others).toHaveLength(1);
+          expect([others[0]!.text.includes(text), others[0]!.text.includes('Added later.')]).toEqual([true, edited]);
+        }
+        expect(theirs).toBe('people/bob-example');
+        if (managed) expect(s.files()).toContain('My own words.');
+      }, 240_000);
+      test(`${name} stays when Google lists the contact's deletion, and lists it again`, async () => {
+        const { item, s, mine } = await both();
+        for (let i = 0; i < 3; i++) expect(await s.sync(item.gone!)).toEqual([mine]);
+        if (managed) expect(s.files()).toContain('My own words.');
+      }, 240_000);
+    }
+
+    test("a deletion at Google that is listed again takes no page that somebody wrote after the first", async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      await s.sync(() => item.say('zebracorn one'));
+      expect(await s.sync(item.gone!)).toEqual([]);
+      await s.mutate('put_page', { slug: 'people/bob-sample', content: `---\ntitle: Bob Sample\ntype: person\ngoogle_contact_id: ${CONTACT}\n---\n\nMy own words.\n` });
+      const mine = await s.live();
+      for (let i = 0; i < 2; i++) expect(await s.sync(item.gone!)).toEqual(mine);
+    }, 240_000);
+
+    test('a contact whose only page is one that somebody wrote gets a page of its own, which goes with it', async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      await s.mutate('put_page', { slug: 'people/bob-example', content: `---\ntitle: Bob Example\ntype: person\ngoogle_contact_id: ${CONTACT}\n---\n\nMy own words.\n` });
+      const mine = await s.live();
+      const after = await s.sync(() => item.say('zebracorn one'));
+      expect(after.map(page => [page.slug.startsWith('people/bob-example'), page.text.includes('zebracorn one')])).toEqual([[true, false], [true, true]]);
+      expect(after).toContainEqual(mine[0]!);
+      expect((await s.sync(() => item.say('zebracorn two'))).map(page => page.slug)).toEqual(after.map(page => page.slug));
+      expect(await s.sync(item.gone!)).toEqual(mine);
+    }, 240_000);
+
+    for (const [how, change] of [['from before gbrain noted who writes one', 'write_origin=NULL, content_author=NULL, content_author_hash=NULL'], ['imported again from its file', `write_origin='{"channel":"import"}'`]] as const) for (const edited of [false, true]) test(`the contact's own page ${how}${edited ? ', which its owner has written on,' : ''} goes on getting changes in its place, and goes with the contact`, async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      if (edited) await s.edit(first!.slug, text => `${text.trim()}\n\nAdded later.\n`);
+      await engine.executeRaw('UPDATE page_versions SET write_origin=NULL WHERE page_id IN (SELECT id FROM pages WHERE source_id=$1)', [s.id]);
+      await engine.executeRaw(`UPDATE pages SET ${change} WHERE source_id=$1`, [s.id]);
+      const after = await s.sync(() => item.say('zebracorn two'));
+      expect(after.map(page => [page.slug, page.text.includes('zebracorn two'), page.text.includes('Added later.')])).toEqual([[first!.slug, true, edited]]);
+      expect(await s.sync(item.gone!)).toEqual([]);
     }, 240_000);
 
     test("somebody's own page with the name of the contact stays when that goes at Google", async () => {

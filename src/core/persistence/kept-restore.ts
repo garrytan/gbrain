@@ -27,7 +27,7 @@ export async function leftInCopy(engine: BrainEngine, id: number, sourceId: stri
       count(*) FILTER (WHERE r.tbl = 'facts' AND r.data->>'expired_at' IS NULL AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2 AND f.fact = r.data->>'fact' AND f.expired_at IS NULL))::int AS facts,
       count(*) FILTER (WHERE r.tbl = 'links' AND NOT EXISTS (SELECT 1 FROM links l JOIN pages a ON a.id = l.from_page_id JOIN pages b ON b.id = l.to_page_id
         WHERE a.source_id || '/' || a.slug = ${end('from_page_id')} AND b.source_id || '/' || b.slug = ${end('to_page_id')} AND l.link_type = r.data->>'link_type'))::int AS links,
-      count(*) FILTER (WHERE r.tbl = 'page_versions')::int AS older_versions,
+      count(*) FILTER (WHERE r.tbl = 'page_versions' AND r.data->>'body_storage' = 'segmented')::int AS older_versions,
       count(*) FILTER (WHERE r.tbl IN ('takes', 'timeline_entries') AND (r.data ? 'kept_hidden' OR r.data->>'event_page_id' IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pages e WHERE e.id = (r.data->>'event_page_id')::int)))::int AS hidden_entries,
       count(*) FILTER (WHERE r.tbl = 'slug_aliases' AND NOT EXISTS (SELECT 1 FROM slug_aliases s WHERE s.source_id = $2 AND s.alias_slug = r.data->>'alias_slug')
         OR r.tbl = 'entity_identities' AND NOT EXISTS (SELECT 1 FROM entity_identities e JOIN pages p ON p.id = e.page_id WHERE p.source_id = $2 AND p.slug = $3))::int AS other_names

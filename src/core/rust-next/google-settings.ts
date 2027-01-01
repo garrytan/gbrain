@@ -22,6 +22,8 @@ export interface GoogleSettings {
   waiting?: Waiting[];
   /** Each contact of a moved brain has its own page, and not one that somebody wrote about it. Earlier versions could take that. */
   own_pages?: true;
+  /** And each page of an item is one that Google's text made. */
+  made_pages?: true;
   last?: GoogleRun;
 }
 export interface GoogleRun { at: string; saved: number; deleted: number; waiting: number; failing: Array<{ item: string; why: string }>; errors: Record<string, string>; notes: string[] }
@@ -52,10 +54,11 @@ export function savedItems<T extends SavedItem = SavedItem>(dir: string, source:
 }
 /** For the way back. `contacts`: the page of each contact, and whether it is still written from Google; one that isn't can be deleted, and is the contact's as long as it is. `written`: the hash of the text that each page had when it was last written from Google, by its name; nobody has changed one that still has it. `marks`: what a purge of each item leaves in the old brain. */
 export function broughtByGoogle(dir: string, source: string): { written: Map<string, string>; marks: Array<{ slug: string; mark: string }>; contacts: Array<{ slug: string; id: string; isWritten: boolean }> } {
-  const items = [...savedItems(dir, source).all.values()];
-  const there = items.filter(i => !i.gone && !i.left);
+  const items = [...savedItems(dir, source).all.values()], mine = items.filter(i => !i.named);
+  const there = mine.filter(i => !i.gone && !i.left);
   return {
-    contacts: items.filter(i => i.slug && (!i.named || i.revision) && i.k.startsWith('c:')).map(i => ({ slug: i.slug, id: i.k.slice(2), isWritten: !i.gone && !i.left })),
+    // Until the first sync of this version somebody's own page can be among them.
+    contacts: !googleSettings(dir, source)?.made_pages ? [] : mine.filter(i => i.slug && i.k.startsWith('c:')).map(i => ({ slug: i.slug, id: i.k.slice(2), isWritten: !i.gone && !i.left })),
     written: new Map(there.filter(i => i.revision).map(i => [i.slug, i.revision])),
     marks: items.map(({ k, slug }) => { const mark = purgedItem(ID_KEY[k[0] as 't'], k.slice(2), slug)[0]!; return { slug: slug || mark, mark }; }),
   };

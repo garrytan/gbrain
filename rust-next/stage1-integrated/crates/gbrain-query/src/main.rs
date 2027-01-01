@@ -174,6 +174,9 @@ enum Request {
         of: Vec<String>,
         #[serde(default)]
         with: Vec<String>,
+        /// What marks the lines that it writes on each of its pages.
+        #[serde(default)]
+        lines: Vec<String>,
         slug: Option<String>,
     },
     /// Whether these were purged.
@@ -756,7 +759,7 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
         Request::Sources => json!({ "sources": brain.all_sources()? }),
         Request::AddSource { place, open, is_older } => brain.add_source(dir, &place, open, is_older)?,
         Request::ChangeSource { source, archived, open } => brain.change_source(&source, archived, open)?,
-        Request::Filled { source, of, with, slug } => json!({ "filled": brain.filled(&source, &of, &with, slug.as_deref())? }),
+        Request::Filled { source, of, with, lines, slug } => json!({ "filled": brain.filled(&source, &of, &with, &lines, slug.as_deref())? }),
         Request::Purged { source, hashes } => json!({ "purged": brain.were_purged(&source, &hashes)? }),
         Request::Sync { source, pull } => json!({ "synced": brain.sync(source.as_deref(), pull)? }),
         Request::Waiting => json!({ "waiting": brain.waiting()? }),

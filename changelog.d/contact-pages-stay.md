@@ -1,0 +1,30 @@
+---
+important: data-loss
+---
+**A sync no longer deletes or writes over a page that you wrote yourself about a contact, event or meeting.**
+
+### Fixed
+- **Your page stays.** A page of your own that has the id of a contact, calendar event or meeting in its header could be taken for the one the sync had made. The next change at the service was then written on it, or it was deleted, file and all, when the item changed its name or was deleted there. No message said so. Now the oldest saved version of a page tells who made it. If GBrain isn't sure that a sync did, it leaves the page alone and gives the item a page beside it. This holds for Google, Apple Contacts and Meetings, on PGLite, PostgreSQL and the Rust engine.
+- **Notes in a GitHub folder stay.** A sync of a GitHub source deleted every page below `gh/` that it hadn't made itself, such as `gh/acme-example/app/my-notes.md`. It only deletes pages of issues, pull requests and repositories now.
+- **Your lines stay after `gbrain pages kept restore`.** The page came back without its older versions, so the next sync took your lines for the service's text and dropped them. The older versions come back now, except those of a page over 1 MiB.
+- **On the Rust engine a contact comes in once its name is free.** It stayed out for good after you deleted or renamed your own page of the same name.
+
+### Since when
+- Google contacts and events, and GitHub: since GBrain has these sources.
+- Meetings: since 0.60.548.0. Apple Contacts: since 0.60.751.0.
+- `gbrain pages kept restore`: since 0.60.887.0. The Rust engine: since 0.60.896.0.
+
+### If a page or a line of yours is missing
+- Deleted less than 72 hours ago: `gbrain restore <page>`, or `restore_page` for your agent.
+- Deleted earlier, by 0.60.887.0 or later: `gbrain pages kept` lists the copies, and `gbrain pages kept restore <id>` brings one back.
+- Still there, but with the service's text or without your line: `gbrain history <page>` lists its versions, and `gbrain revert <page> <version>` goes back to one.
+- If the page had a file in Git, its earlier text is also in that history.
+
+### Good to know
+- A contact, event or meeting can have two pages now, yours and its own. Nothing merges them.
+- A page of yours that an earlier version wrote on keeps that text until you revert it. It gets nothing new, and the item gets its own page with its next change.
+- If you renamed the page of a meeting or a mail thread before 0.60.139.0, it may count as yours. It stays, and a new one comes beside it.
+
+Contributed by @DaCal90
+
+<!-- behavior-change: sync_keeps_your_own_pages -->
