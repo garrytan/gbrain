@@ -6,3 +6,7 @@
 - When no passage holds all the words of a question, word search looks first for passages and titles that hold several of them, and for the rarest word. It used to read every passage with any one of its rarer words.
 - The database reads that didn't depend on each other now run side by side.
 - Brains below 20,000 passages, and PGLite, search as before. Turn the small index off with `gbrain config set search.vector_bits_index false`.
+
+### Fixed
+- A background facts job that names its pages (`gbrain extract-conversation-facts --slug <page> --background`) reads them in any source, also one left out of the nightly work, as the same command does in the foreground. Contributed by @DaCal90.
+- `gbrain doctor` counts conversations without facts only in the sources its recommended job reads, so that job clears the warning. Contributed by @DaCal90.
