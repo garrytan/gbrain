@@ -54,7 +54,7 @@ for (const backend of testBackends()) describe(backend, () => {
     for (const [key, value] of [['facts.extraction_enabled', 'true'], ['facts.default_visibility', 'private'], ['conversation_parser.llm_fallback_enabled', 'false']] as const) await engine.setConfig(key, value);
     for (const [i, text] of CHATS.entries()) await read(i, [fact(text, entity)]);
   };
-  const move = async (opts: { facts?: number[]; slug?: string } = {}) => {
+  const move = async (opts: { facts?: number[]; slug?: string; name?: string; into?: string } = {}) => {
     const named = { sourceId: SRC, candidate: SISTER, slug: DANA, name: 'Dana Example', ...opts };
     const preview = await quiet(() => promote(ctx(), { ...named, dryRun: true }));
     return quiet(() => promote(ctx(), { ...named, expect: preview.digest }));
@@ -89,13 +89,15 @@ for (const backend of testBackends()) describe(backend, () => {
     expect((await live(1)).map(f => f.entity_slug === DANA)).toEqual([false]);
   });
 
-  test('a promote of some facts only moves no others', async () => {
+  test('a promote of some facts only moves no others, until the name is promoted onto the page again', async () => {
     await start();
     await read(0, [fact(CHATS[0]!, "User's sister"), fact("User's sister hates flying.", "User's sister")]);
     const [one] = await live(0);
     await move({ facts: [one!.id] });
     await read(0, [fact(CHATS[0]!, "User's sister"), fact("User's sister is afraid of flying.", "User's sister"), fact("User's sister has a nut allergy.", "User's sister")]);
     expect(await dana()).toEqual([CHATS[0]!]);
+    await move({ slug: undefined, name: undefined, into: DANA });
+    expect(await dana()).toEqual([...CHATS, "User's sister is afraid of flying.", "User's sister has a nut allergy."].sort());
   });
 
   test('an undone promote and a name two people share move nothing', async () => {

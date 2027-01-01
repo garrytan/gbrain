@@ -59,6 +59,13 @@ decision you reverse with `gbrain dedupe undo <decision id>`. A verdict about pr
 names no one. If an earlier verdict for the same name is already committed to git, a database-only one refuses
 (`people_verdict_refused`); undo the committed one first.
 
+## When a chat grows after a promote
+
+A chat that gets another message is read again. Its facts about the promoted name go to the same page, also in other
+words, when every fact of that name in the chat had been moved there. They stay without a page when only some had been
+moved, when you marked the name as two people, when the promote was undone, when an assistant said the line, and when
+the fact is shared but the page is private. Promote the name again with `--into <page>` to move what belongs there.
+
 ## Undo
 
 ```bash
