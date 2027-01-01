@@ -448,6 +448,11 @@ export const PAGE_REMOVAL_OPERATIONS: readonly string[] = ['delete_page', 'purge
 
 /** The writes `gbrain repair failed-writes` replays: a caller's own `put_page` (no owner `kind`), `add_timeline_entry` and `remember`. */
 export const CALLER_REPLAYABLE_OPERATIONS: readonly string[] = ['put_page', 'add_timeline_entry', 'remember'];
+/**
+ * Whether a refused `remember` can be replayed without its caller: its subject is pinned, and its fact is not one a
+ * member keeps on its own page, which only that member's own call saves.
+ */
+export const rememberReplayable = (intent: Record<string, unknown> | null | undefined): boolean => typeof intent?.entity_slug === 'string' && intent.member_page !== true;
 /** A writer-guard refusal (no publication ran). */
 export const GUARD_REFUSAL_SQL = (r: string) => `(${r}.state='failed' AND (${r}.error_code='writer_coordinator_required'
   OR (${r}.error_code='storage_error' AND ${r}.error_message LIKE 'Publication failed (P0001)%')))`;

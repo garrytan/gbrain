@@ -448,7 +448,7 @@ left to later syncs (`left`). `gbrain sync --full` reads them all in one run.
 | `deletes_withheld` | blocked | The pass's deletes crossed the mass-delete threshold (#2828) or an absolute cap (#7130: `sync.max_deletes`, default 500; `sync.max_delete_ratio`, default 0.01 above 50 deletes; per source `<key>.source.<id>`). The record's `trip` names which. A page that moves is not a delete: a renamed file Git matches to its old name, with or without edits, or a file respelled at the same page name, counts only when its new file does not land on that page in the same pass (#13107). Files that arrive in the same sync or a later one don't make the missing ones look few: the deletes stay withheld until the files are back or you allow them. It wrote one withheld record and synced everything else; no per-page hold is written. The sync run itself prints the withheld count, cap and next steps, and `--json` carries `deletes_withheld`. | Ask the user: restore the checkout if it is wrong; when the deletion is intended, raise the cap for that source (`gbrain config set sync.max_deletes.source.<id> <n>`) or run `GBRAIN_ALLOW_MASS_RECONCILE=1 gbrain sync --source <id>` on the brain host. `gbrain sync --source <id> --dry-run --json` lists the set and its hash. When the record's `trip` is `moved_files`, or it has a `moved` count, these are old pages of files that moved and the notes may be in the brain twice: join them first with `gbrain repair moved-pages --source <id>`. While such a record stands, sync deletes a page only when Git shows that its file was deleted and never moved; it keeps the others even when fewer are left than the limits allow. For one the repair can't join because a line changed, add the old lines to the moved file for now, commit, sync and preview again, or delete the old page with `gbrain delete <slug>` when nobody needs its links and history. |
 | `admission_paused` | resumable | `sync.admission` is `imports_only` or `classify_only`. | Ask the user to run `gbrain config set sync.admission normal` when the pause is over; it is never lifted automatically. |
 | `selection_scoped` | synced | The pass converged at a selection other than the source's configured one (a CLI `--exclude`, say) and did not advance `last_commit`. | None; the next plain sync runs the configured selection. |
-| `commits_waiting` | resumable | Nothing else is pending (or only holds that need no person), but the checkout's `HEAD` is past `last_commit`: commits landed that no sync has imported yet. A company-brain source never reads it, because it syncs to its approved revision. | Run `next.argv`, the plain sync, which imports them; status reads `synced` once it lands, and it is safe to loop. A script waiting for `state: synced` keeps waiting until a sync runs, so run `next` rather than wait when nothing watches the source (`sync.on_commit` off). |
+| `commits_waiting` | resumable | Nothing else is pending (or only holds that need no person), but the checkout's `HEAD` is past `last_commit`: commits landed that no sync has imported yet. A company-brain source never reads it, because it syncs to its approved revision. | Run `next.argv`, the plain sync, which imports them (while a `gbrain sources refresh` is importing them, `next` is this status read again instead: start no second sync); status reads `synced` once it lands, and it is safe to loop. A script waiting for `state: synced` keeps waiting until a sync runs, so run `next` rather than wait when nothing watches the source (`sync.on_commit` off). |
 
 The run's own JSON (`outcome`, `drain.stop_reason`) adds three stops a status
 read never shows as its reason: `grant_scope` (a grant that covers only part of
@@ -524,13 +524,13 @@ reads `matched` even when its working copy is edited.
 ## Writes deferred behind a refresh
 
 With `persistence.refresh_barrier` on (off by default), a page write that
-arrives while `gbrain sources refresh` holds its worktree is not refused
+arrives while `gbrain sources refresh` drains or merges its worktree is not refused
 `worktree_refreshing`: it waits in state `deferred` and the caller gets a
 pending receipt. `gbrain sources writer status <id> --json` lists those rows
 with `state: "deferred"` in `requests`, and the `queue` entry for
-`deferred` carries their count and `oldest_age_ms`. They are not stuck while
-the refresh runs: once it completes or aborts they publish in order, and one
-whose file the refresh changed ends `revision_conflict`. A write still waiting
+`deferred` carries their count and `oldest_age_ms`. They are not stuck: once
+the refresh has recorded its merge, or aborts, they publish in order beside its
+import, and one whose file the refresh changed ends `revision_conflict`. A write still waiting
 after `persistence.refresh_barrier_max_wait_ms` ends
 [`refresh_barrier_expired`](write-refusals.md#refresh_barrier_expired) with
 nothing applied: check the refresh, then submit it again with a new request id.
