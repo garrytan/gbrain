@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { writeRows } from '../../src/core/brain-copy/bring-close.ts';
+import { markClosed, readClosed } from '../../src/core/brain-copy/closed.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
@@ -442,9 +443,18 @@ describe.skipIf(!PROGRAM)('a move of an ordinary brain gets to its end', () => {
     expect(readFileSync(join(home, 'r3', 'chats.names'), 'utf8')).toBe('talks conversations/codex/2026-01-02/chat-aaaaaaaa\n');
     await turn('off');
     await done(home, ['sources', 'add', 'mail', '--kind', 'google', '--services', 'contacts']);
+    const file = join(home, '.gbrain', 'config.json'), onR3 = readFileSync(file, 'utf8'), left = join(home, 'r3', 'moved-back.json');
     await done(home, ['engine', 'back', '--discard']);
     expect(await isOn()).toBe(false);
     expect(await google()).toEqual([{ services: 'contacts', hides: 'true' }]);
+    // Stopped when the old brain was open and had none of that yet, it does the rest when it's run again. Once it has ended, what was chosen here since stays.
+    writeFileSync(left, JSON.stringify({ given_up: true, unfinished: true }));
+    for (const on of [false, true]) {
+      writeFileSync(file, onR3);
+      await inOld(home, e => e.setConfig('transcripts.archive.enabled', 'true'));
+      await done(home, ['engine', 'back', '--discard']);
+      expect([await isOn(), JSON.parse(readFileSync(left, 'utf8'))]).toEqual([on, { given_up: true }]);
+    }
 
     // A zone that isn't any doesn't stop a move, and the one of the first run over there is the one here afterwards.
     await inOld(home, async e => { await e.setConfig('transcripts.archive.source', 'chats'); await e.setConfig('transcripts.archive.timezone', 'Mars/Olympus'); });
@@ -455,11 +465,16 @@ describe.skipIf(!PROGRAM)('a move of an ordinary brain gets to its end', () => {
     const { timezone } = JSON.parse(await done(home, ['transcripts', 'archive', 'status', '--json'])) as { timezone: string };
     await turn('off');
     await done(home, ['sources', 'add', 'mail', '--kind', 'google', '--services', 'gmail']);
-    const file = join(home, '.gbrain', 'config.json'), onRust = readFileSync(file, 'utf8');
+    const onRust = readFileSync(file, 'utf8'), [was, closes] = await inOld(home, async e => [await readClosed(e), await e.executeRaw<{ sql: string }>("SELECT pg_get_triggerdef(oid) AS sql FROM pg_trigger WHERE tgname LIKE 'gbrain_closed%'")] as const);
     expect((await back(home)).code).toBe(0);
-    // As if it had been stopped when everything was back but for this.
+    // As if it had been stopped when everything was back but for this. The old brain is still closed then.
     writeFileSync(file, onRust);
-    await inOld(home, async e => { await e.setConfig('transcripts.archive.enabled', 'true'); await e.updateSourceConfig('mail', { g_services: 'contacts' }); });
+    await inOld(home, async e => {
+      await e.setConfig('transcripts.archive.enabled', 'true');
+      await e.updateSourceConfig('mail', { g_services: 'contacts' });
+      await markClosed(e, { ...was!, state: 'returning' });
+      for (const { sql } of closes) await e.executeRaw(sql);
+    });
     expect((await back(home)).code).toBe(0);
     expect([await isOn(), (await google())[0]]).toEqual([false, { services: 'gmail', hides: 'true' }]);
     expect([typeof timezone, await inOld(home, e => e.getConfig('transcripts.archive.pinned_timezone.chats'))]).toEqual(['string', timezone]);

@@ -29,7 +29,9 @@ const HELP = `Usage:
 Writes one redacted page per conversation per local day (conversations/<harness>/<day>/...) plus a day index
 (conversations/days/<day>) into the archive source (default "conversations"). On by default on a personal brain,
 where the maintenance pass runs it; "gbrain transcripts archive off" stops it, and a shared brain turns it on with
-"gbrain transcripts archive on". Backfilled pages are keyword-only until "gbrain embed --held" approves their cost.
+"gbrain transcripts archive on". Backfilled pages are found by their words at first. Ordinary embed runs embed them
+by themselves while all of it costs at most $5 (or sync.cost_gate_min_usd, if you set it); above that they wait for
+your yes ("gbrain embed --held --dry-run" shows the cost, "gbrain embed --held" approves it).
 Pass --max-bytes N (e.g. 1gb, 2gb, up to 16gb) or set transcripts.archive.max_bytes to raise the Hermes SQLite store cap (Claude Code and Codex sessions have no size limit; other JSONL transcripts stay capped at 50 MiB).
 Guide: docs/guides/conversation-archive.md`;
 
@@ -199,7 +201,7 @@ export async function runTranscriptsArchive(engine: BrainEngine, args: string[],
         ? '  embedding skipped (' + result.embedded.skipped + ')'
         : '  embedded ' + result.embedded.pages + ' page(s), ' + result.embedded.chunks + ' chunk(s)' + suffix);
     }
-    if (sub === 'backfill' && result.written) console.log('  backfilled pages are keyword-only; preview their embedding cost with: gbrain embed --held --dry-run');
+    if (sub === 'backfill' && result.written) console.log('  backfilled pages are found by their words for now; the next embed runs embed them by themselves while all of it costs at most $5 (or sync.cost_gate_min_usd), and ask first above that; see the cost with: gbrain embed --held --dry-run');
   });
   if (result.errors.length) setCliExitVerdict(1);
 }

@@ -21,8 +21,9 @@
  *
  * States: `open`; `capped` once the cap stopped a run with stale chunks left
  * (the page stays keyword-searchable and partially embedded); `held` while a
- * page waits for the user's approval (the oversized-page upgrade backfill, or
- * a sampled junk hit). Held and capped pages leave the stale-chunk queue
+ * page waits for the user's approval (a sampled junk hit, an imported call, the
+ * conversation archive, an older gbrain's oversized-page upgrade; the last two
+ * open by themselves where embedding-release.ts allows it). Held and capped pages leave the stale-chunk queue
  * (engine-sql/chunks.ts staleChunkWhere) so the sweep never retries them; an explicit
  * approval (`gbrain embed --held --source S --max-usd N`, or `--slugs <slug>
  * --source S --max-usd N`) passes `approvedCapUsd`, lifts the hold and raises the
@@ -49,6 +50,7 @@ import { RESERVATION_WINDOW_SQL, RESERVED_AT_SQL, reserveDerivationSpend, settle
 import { PAGE_INLINE_MAX_BYTES, budgetRowAppliesFilter, isLargePageBytes, largePageBodyFilter } from './page-size-policy.ts';
 import { isEmbedSkipped } from './embed-skip.ts';
 import { PAID_CALLS_OFF_HOLD } from './paid-calls-off.ts';
+import { PAGE_HOLD_MARKER_SQL } from './engine-sql/page-embedding-budget.ts';
 import { parseUsdLimit, resolveSpendPosture } from './spend-posture.ts';
 import { chunkGenerationFilter } from './search/safe-chunks.ts';
 import { quoteIdentifier } from './search/embedding-column.ts';
@@ -122,15 +124,33 @@ async function segmentedSampleWindows(engine: BrainEngine, pageId: number): Prom
   return [await forward(0), await forward(Math.max(0, middle)), tail.slice(-JUNK_SAMPLE_CHARS)];
 }
 
+export const OPEN_DAY_HOLD_REASON = 'archive_open_day';
+/** A page that lost its outdated size mark on a brain whose owner set the amount to be asked above. */
+export const OLD_SIZE_MARK_HOLD = 'old_size_mark';
+/** Holds an ordinary run opens while everything held this way costs little (embedding-release.ts). */
+export const AMOUNT_HOLD_REASONS: readonly string[] = ['upgrade_backfill', 'archive_backfill', OLD_SIZE_MARK_HOLD];
+/** The same holds behind a save with paid calls off: no run opens them, and a question about such a page still stands. */
+export const PARKED_AMOUNT_HOLDS: readonly string[] = AMOUNT_HOLD_REASONS.map(reason => `${PAID_CALLS_OFF_HOLD}:${reason}`);
+/** Every hold a run may open without the owner; no other hold ever opens unasked. */
+export const RELEASABLE_HOLD_REASONS: readonly string[] = [...AMOUNT_HOLD_REASONS, OPEN_DAY_HOLD_REASON];
+/** The reason on the `open` row of a page a stale run opened (embedding-release.ts). */
+export const RELEASED_REASON = 'released';
+/**
+ * The same row once a run has begun to embed the page (engine-sql/page-embedding-budget.ts), followed by the moment, in
+ * microseconds, up to which a passage counts as opened. Later grants keep it; another model ends it.
+ */
+export const RELEASE_STARTED_PREFIX = 'release_started:';
+
 /**
  * GST-2768: holds that apply to a page of any size. A small page is otherwise unmetered, so the conversation archive's
  * backfill (archive_backfill: waits for the owner's approval of the previewed cost) and its open day (archive_open_day:
  * waits until the day closes or goes quiet) name the page here and the embed paths skip it until then. GST-2731: an
  * imported call transcript (call_import: gbrain import --calls) is held the same way until the owner approves it. A page
  * written by a client whose paid model calls are off (paid_calls_off) waits for the owner, or for a later write by someone
- * who may use them (`liftPaidCallsOff`).
+ * who may use them (`liftPaidCallsOff`). When the page already waited for the owner's yes, the reason names that hold
+ * too (paid_calls_off:archive_backfill), and the later write brings it back instead of opening the page.
  */
-export const ANY_SIZE_HOLD_REASONS: readonly string[] = ['archive_backfill', 'archive_open_day', 'call_import', PAID_CALLS_OFF_HOLD];
+export const ANY_SIZE_HOLD_REASONS: readonly string[] = ['archive_backfill', 'archive_open_day', OLD_SIZE_MARK_HOLD, 'call_import', PAID_CALLS_OFF_HOLD, ...PARKED_AMOUNT_HOLDS];
 
 /**
  * One point read per plan: the archive's frontmatter hold marker (transcript_archive.embedding_hold) and the page's
@@ -145,18 +165,22 @@ async function readHolds(engine: BrainEngine, pageId: number): Promise<{ marker:
   return row ?? { marker: null, state: null, reason: null };
 }
 
-/** Hold a large page's embedding until the user approves it (`reason` names why). Idempotent; never touches open spend. */
+/** Hold a large page's embedding until the user approves it (`reason` names why). Idempotent; never touches open spend, and a page held again for the same reason keeps the time it began to wait, a write with paid calls off in between included. */
 export async function holdPageEmbedding(engine: Pick<BrainEngine, 'executeRaw'>, pageId: number, reason: string): Promise<void> {
   await engine.executeRaw(`INSERT INTO page_embedding_budget (page_id, state, reason) VALUES ($1, 'held', $2)
-    ON CONFLICT (page_id) DO UPDATE SET state = 'held', reason = EXCLUDED.reason, updated_at = now()`, [pageId, reason]);
+    ON CONFLICT (page_id) DO UPDATE SET state = 'held', reason = EXCLUDED.reason,
+      updated_at = CASE WHEN page_embedding_budget.state = 'held' AND page_embedding_budget.reason IN (EXCLUDED.reason, '${PAID_CALLS_OFF_HOLD}:' || EXCLUDED.reason) THEN page_embedding_budget.updated_at ELSE now() END`, [pageId, reason]);
 }
 
-/** Hold a page a client with paid model calls off just wrote. A hold that already waits for the owner whatever the page's new size keeps its reason. */
+/** Hold a page a client with paid model calls off just wrote. A hold that already waits for the owner whatever the page's new size keeps its reason. One an ordinary run may open does not; what waits for the owner's yes stays named behind `paid_calls_off:`. */
 export async function holdPaidCallsOffPage(engine: Pick<BrainEngine, 'executeRaw'>, pageIds: readonly number[]): Promise<void> {
-  for (const id of pageIds) await engine.executeRaw(`INSERT INTO page_embedding_budget (page_id, state, reason) VALUES ($1, 'held', $2)
-    ON CONFLICT (page_id) DO UPDATE SET state = 'held', reason = EXCLUDED.reason, updated_at = now()
-    WHERE NOT (page_embedding_budget.state = 'held' AND (page_embedding_budget.reason IN ('archive_backfill', 'call_import')
-      OR EXISTS (SELECT 1 FROM pages p WHERE p.id = page_embedding_budget.page_id AND ${largePageBodyFilter('p')})))`, [id, PAID_CALLS_OFF_HOLD]);
+  for (const id of pageIds) await engine.executeRaw(`INSERT INTO page_embedding_budget (page_id, state, reason)
+    SELECT p.id, 'held', CASE WHEN ${PAGE_HOLD_MARKER_SQL} = 'call_import' THEN 'call_import' WHEN ${PAGE_HOLD_MARKER_SQL} = ANY($4::text[]) THEN $2::text || ':' || ${PAGE_HOLD_MARKER_SQL} ELSE $2::text END FROM pages p WHERE p.id = $1
+    ON CONFLICT (page_id) DO UPDATE SET state = 'held',
+      reason = CASE WHEN page_embedding_budget.state = 'held' AND page_embedding_budget.reason = ANY($4::text[]) THEN $2::text || ':' || page_embedding_budget.reason ELSE $2::text END,
+      updated_at = CASE WHEN page_embedding_budget.state = 'held' AND page_embedding_budget.reason = ANY($4::text[]) THEN page_embedding_budget.updated_at ELSE now() END
+    WHERE NOT (page_embedding_budget.state = 'held' AND (page_embedding_budget.reason = 'call_import' OR starts_with(page_embedding_budget.reason, $2::text || ':')
+      OR (COALESCE(page_embedding_budget.reason, '') <> ALL($3::text[]) AND EXISTS (SELECT 1 FROM pages p WHERE p.id = page_embedding_budget.page_id AND ${largePageBodyFilter('p')}))))`, [id, PAID_CALLS_OFF_HOLD, RELEASABLE_HOLD_REASONS, AMOUNT_HOLD_REASONS]);
 }
 
 /** Whether `page` waits for the owner's approval or used up its own cap, so nothing of it is sent. A hold for a page of any size counts before its row exists. */
@@ -187,6 +211,9 @@ export async function planPageEmbedding(engine: BrainEngine, page: BudgetPage,
     await engine.openPageEmbeddingHold(page.id);
     holds.state = 'open';
     holds.reason = null;
+  } else if (opts.liftPaidCallsOff && holds.state === 'held' && holds.reason?.startsWith(`${PAID_CALLS_OFF_HOLD}:`)) {
+    holds.reason = holds.reason.slice(PAID_CALLS_OFF_HOLD.length + 1);
+    await holdPageEmbedding(engine, page.id, holds.reason);
   }
   if (!approved && holds.state === null && holds.marker && ANY_SIZE_HOLD_REASONS.includes(holds.marker)) {
     await engine.recordPageEmbeddingHold(page.id, holds.marker);

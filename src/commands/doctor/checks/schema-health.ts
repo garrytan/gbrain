@@ -25,6 +25,8 @@ import type { Check } from '../../doctor.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry, doctorHealth } from '../context.ts';
 import { embeddingsDisabled } from '../../../core/embedding-disabled.ts';
+import { readWaitingPassages, waitingPassagesLine } from '../../../core/embedding-waiting.ts';
+import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 import { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine } from '../../../core/search/embedding-column.ts';
 import { agentFix, checkError, doctorVerify, infoCheck, keylessEnablementFix } from '../check-fix.ts';
 import { embeddablePageFilter } from '../../../core/page-size-policy.ts';
@@ -469,8 +471,18 @@ async function runEmbeddings(ctx: DoctorContext): Promise<Check[]> {
       age_threshold_s: EMBEDDING_BACKLOG_MAX_AGE_S,
       ...(age?.backfilled ? { age_source: 'created_at_backfill' } : {}),
     };
+    let waiting: Awaited<ReturnType<typeof readWaitingPassages>> = null, waitingText = '';
+    try {
+      waiting = await readWaitingPassages(engine);
+      if (waiting) waitingText = ` ${waitingPassagesLine(waiting)}`;
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      waitingText = ' Passages waiting longer than two days could not be counted.';
+    }
     if (backlog === 0) {
-      checks.push({ name: 'embeddings', status: 'ok', message: `${pct}% coverage, ${backlog} missing${carveOut}`, details: ageDetails });
+      checks.push({ name: 'embeddings', status: waiting?.needs_repair ? 'warn' : 'ok', message: `${pct}% coverage, ${backlog} missing${carveOut}${waitingText ? `.${waitingText}` : ''}`,
+        details: { ...ageDetails, ...(waiting ? { code: 'embedding_waiting', waiting } : {}) },
+        ...(waiting?.needs_repair ? { fix: embedBackfillFix({ backlog: waiting.passages, verifyCheck: 'embeddings' }) } : {}) });
       return checks;
     }
     // The backlog's fix is the catch-up drain: a plain `embed --stale` stops
@@ -491,9 +503,9 @@ async function runEmbeddings(ctx: DoctorContext): Promise<Check[]> {
       ? ` Oldest pending chunk has waited ${formatWait(age.oldest_pending_age_s)}${age.backfilled ? ' (backfilled from its creation time)' : ''}; a large backlog warns after ${formatWait(EMBEDDING_BACKLOG_MAX_AGE_S)}.`
       : '';
     const summary = health.embed_coverage > 0 ? `${pct}% coverage, ${backlog} missing` : 'No embeddings yet';
-    checks.push({ name: 'embeddings', status: stale ? 'warn' : 'ok',
-      message: `${summary}${carveOut}. Backlog: ${backlog} chunk(s) without embeddings.${waited} ${fixText}`,
-      details, fix: embedBackfillFix({ backlog, verifyCheck: 'embeddings' }) });
+    checks.push({ name: 'embeddings', status: stale || waiting?.needs_repair ? 'warn' : 'ok',
+      message: `${summary}${carveOut}. Backlog: ${backlog} chunk(s) without embeddings.${waited}${waitingText} ${fixText}`,
+      details: waiting ? { ...details, waiting } : details, fix: embedBackfillFix({ backlog, verifyCheck: 'embeddings' }) });
   } catch {
     checks.push(checkError('embeddings', 'check embedding health'));
   }

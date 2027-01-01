@@ -1,16 +1,17 @@
-/** `gbrain config` for the settings of a rust-next brain, of search and of its backups, that are in config.json. Every other key is refused as before. */
+/** `gbrain config` for the settings of a rust-next brain, of search, of its request log and of its backups, that are in config.json. Every other key is refused as before. */
 import { setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import { loadConfig, loadConfigFileOnly, saveConfig } from '../../core/config.ts';
 import { mkdirSync } from 'node:fs';
 import { opError } from '../../core/ops/contract.ts';
 import { BACKUP_SETTINGS, backupSettings, readBackupSetting } from '../../core/rust-next/backup-settings.ts';
-import { givenSettings, readSetting, SEARCH_SETTINGS, searchSettings } from '../../core/rust-next/search-settings.ts';
+import { DEFAULT_MCP_LOG_RETENTION_DAYS } from '../../core/mcp-request-log-retention.ts';
+import { givenSettings, readSetting, REQUEST_LOG_DAYS, SEARCH_SETTINGS, searchSettings } from '../../core/rust-next/search-settings.ts';
 
 const IN_EFFECT: Record<string, (k: ReturnType<typeof searchSettings>['knobs']) => unknown> = {
   'search.mode': k => k.resolved_mode, 'search.reranker.enabled': k => k.reranker_enabled, 'search.reranker.model': k => k.reranker_model,
   'search.reranker.top_n_in': k => k.reranker_top_n_in, 'search.reranker.timeout_ms': k => k.reranker_timeout_ms,
   'search.contextual_retrieval': k => k.contextual_retrieval, 'search.contextual_retrieval_disabled': k => k.contextual_retrieval_disabled,
-  'context.private_notes': () => true,
+  'context.private_notes': () => true, [REQUEST_LOG_DAYS]: () => DEFAULT_MCP_LOG_RETENTION_DAYS,
 };
 
 /** Whether `args` was about one of them, and is done. */

@@ -3,7 +3,8 @@
  * reads of them. The production app from `buildServeHttpApp` over real connections, on PGLite and PostgreSQL.
  *
  * Protects: every handler that writes the log says where the call came from; a caller cannot choose the address that is
- * written down; only the owner's admin sign-in reads it; it goes when the log's own clean-up says so.
+ * written down; only the owner's admin sign-in reads it; it goes when the log's own clean-up says so. Two keys with one name
+ * can be told apart, and a key that was revoked or calls too often is seen when it is tried.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import express from 'express';
@@ -15,8 +16,11 @@ import { join } from 'node:path';
 import { buildServeHttpApp } from '../src/commands/serve-http.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { MCP_LOG_RETENTION_KEY, runMcpLogRetention } from '../src/core/mcp-request-log-retention.ts';
+import { readClientOpUsageWithCoverage } from '../src/core/mcp-usage.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { addressKind, forwardedAddress, plainAddress, requestCaller } from '../src/core/request-caller.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { mintLegacyToken, revokeLegacyTokenById } from '../src/core/token-mint.ts';
 import { writeSurfaceChangeAudit } from '../src/core/surface-audit.ts';
 import { startHttpTransport } from '../src/mcp/http-transport.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -54,13 +58,13 @@ for (const kind of testBackends()) {
     let closeEngine: () => Promise<void>;
     const apps: App[] = [];
 
-    async function open(trustProxy?: string): Promise<App> {
+    async function open(trustProxy?: string, perMinute?: string): Promise<App> {
       const app = express();
       const server: Server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
       const { port } = server.address() as AddressInfo;
       const base = `http://127.0.0.1:${port}`;
       const home = mkdtempSync(join(tmpdir(), 'key-use-'));
-      const built = await withEnv({ GBRAIN_HTTP_TRUST_PROXY: trustProxy }, () => buildServeHttpApp(app, engine, { port, tokenTtl: 3600, enableDcr: false, publicUrl: base, surface: 'full', usageGbrainHome: home } as never));
+      const built = await withEnv({ GBRAIN_HTTP_TRUST_PROXY: trustProxy, GBRAIN_HTTP_RATE_LIMIT_TOKEN: perMinute }, () => buildServeHttpApp(app, engine, { port, tokenTtl: 3600, enableDcr: false, publicUrl: base, surface: 'full', usageGbrainHome: home } as never));
       const login = await fetch(`${base}/admin/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: built.bootstrapToken }) });
       const opened = {
         base, home, cookie: login.headers.get('set-cookie')!.split(';')[0]!,
@@ -185,6 +189,71 @@ for (const kind of testBackends()) {
       }
     }, 120_000);
 
+    test('two keys with one name: their calls are told apart', async () => {
+      const app = await open();
+      const name = `bootstrap-${kind}`;
+      const [first, second] = [await mintLegacyToken(engine, { name, scopes: ['read'], takesHolders: [] }), await mintLegacyToken(engine, { name, scopes: ['read'], takesHolders: [] })];
+      await tool(app, first.token, 'whoami', {}, { 'x-forwarded-for': ALICE });
+      await tool(app, first.token, 'whoami', {}, { 'x-forwarded-for': ALICE });
+      await rows(2);
+      await tool(app, second.token, 'whoami', {}, { 'x-forwarded-for': CHARLIE });
+      await rows(3);
+      const addresses = async (more = '') => { const { json } = await owner(app, `/admin/api/requests/addresses?agent=${name}${more}`); return [json.token_ids, json.total_addresses, json.addresses.map((a: any) => [a.client_address, a.calls])]; };
+      expect(await addresses()).toEqual([[second.id, first.id], 2, [[CHARLIE, 1], [ALICE, 2]]]);
+      expect(await addresses(`&token_id=${first.id}`)).toEqual([[first.id], 1, [[ALICE, 2]]]);
+      expect(await addresses(`&token_id=${second.id}`)).toEqual([[second.id], 1, [[CHARLIE, 1]]]);
+      expect(await addresses('&token_id=nobody')).toEqual([[], 0, []]);
+      expect((await owner(app, `/admin/api/requests?agent=${name}&token_id=${second.id}`)).json).toMatchObject({ total: 1, rows: [{ token_name: name, token_id: second.id, client_address: CHARLIE }] });
+      const client = await key(app, `client-${kind}`, 'read');
+      await tool(app, client.token, 'whoami');
+      await rows(4);
+      expect((await owner(app, `/admin/api/requests/addresses?agent=${client.id}`)).json).toMatchObject({ total_addresses: 1, token_ids: [] });
+      expect((await owner(app, `/admin/api/requests?agent=${client.id}`)).json.rows).toMatchObject([{ token_id: null }]);
+    }, 120_000);
+
+    test('a key that was revoked is seen when somebody tries it, once a minute; one that never was leaves nothing', async () => {
+      const app = await open();
+      const name = `alice-gone-${kind}`;
+      const made = await mintLegacyToken(engine, { name, scopes: ['read', 'write'], takesHolders: [] });
+      expect(await revokeLegacyTokenById(sqlQueryForEngine(engine), made.id)).toBe(true);
+      const via = { 'x-forwarded-for': ALICE, 'user-agent': 'left-behind/1.0' };
+      const tries = [await tool(app, made.token, 'whoami', {}, via), await tool(app, made.token, 'whoami', {}, via), await tool(app, 'gbrain_made_up', 'whoami', {}, via),
+        await send(`${app.base}/ingest`, { body: 'a note', headers: { authorization: `Bearer ${made.token}`, 'content-type': 'text/plain', 'x-forwarded-for': CHARLIE } })];
+      for (const answer of tries) { expect(answer.status).toBe(401); expect(answer.text).not.toContain(name); }
+      await rows(2);
+      const { json } = await owner(app, `/admin/api/requests/addresses?agent=${name}`);
+      expect(json).toMatchObject({ token_ids: [made.id], total_addresses: 2, addresses: [{ client_address: CHARLIE, calls: 1, failed_calls: 1 }, { client_address: ALICE, calls: 1, failed_calls: 1, client_apps: ['left-behind/1.0'] }] });
+      expect((await owner(app, `/admin/api/requests?agent=${name}&status=auth_failed`)).json.rows[0]).toMatchObject({ operation: 'refused', error_message: 'This key was revoked.', token_id: made.id });
+    }, 120_000);
+
+    test('a key that calls too often is seen, and a limit for each address says nothing of a key', async () => {
+      const app = await open(undefined, '2');
+      const alice = await key(app, `alice-fast-${kind}`);
+      await engine.executeRaw('DELETE FROM mcp_request_log');
+      const via = { 'x-forwarded-for': ALICE };
+      const answers: number[] = [];
+      for (let i = 0; i < 5; i++) answers.push((await tool(app, alice.token, 'whoami', {}, via)).status);
+      expect(answers).toEqual([200, 200, 429, 429, 429]);
+      expect((await rows(3)).map(row => [row.token_name, row.operation, row.status, row.client_address])).toEqual(expect.arrayContaining([[alice.id, 'refused', 'rate_limited', ALICE], [alice.id, 'whoami', 'success', ALICE]]));
+    }, 120_000);
+
+    test('the start of a session and the resources are calls too', async () => {
+      const app = await open();
+      const alice = await key(app, `alice-start-${kind}`);
+      await engine.executeRaw('DELETE FROM mcp_request_log');
+      const via = { 'x-forwarded-for': ALICE };
+      const hello = await mcp(app, alice.token, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'example', version: '1' } }, via);
+      expect(hello.json.result.serverInfo.name).toBe('gbrain');
+      const { uri } = (await mcp(app, alice.token, 'resources/list', undefined, via)).json.result.resources[0];
+      expect((await mcp(app, alice.token, 'resources/read', { uri }, via)).json.result.contents).toHaveLength(1);
+      expect((await mcp(app, alice.token, 'resources/read', { uri: 'gbrain://nobody' }, via)).json.error).toBeDefined();
+      await mcp(app, alice.token, 'ping', undefined, via);
+      const log = await rows(4);
+      expect(log.map(row => [row.operation, row.status]).sort()).toEqual([['initialize', 'success'], ['resources/list', 'success'], ['resources/read', 'error'], ['resources/read', 'success']]);
+      for (const row of log) expect(row).toMatchObject({ token_name: alice.id, client_address: ALICE });
+      expect((await readClientOpUsageWithCoverage(engine)).clients.filter(client => client.token_name === alice.id && client.total_calls > 0)).toEqual([]);
+    }, 120_000);
+
     test('no live event, answer, setting or error text has an address', async () => {
       const app = await open();
       const alice = await key(app, `alice-quiet-${kind}`);
@@ -252,11 +321,23 @@ for (const kind of testBackends()) {
       } finally { await engine.unsetConfig(MCP_LOG_RETENTION_KEY); await engine.executeRaw('DELETE FROM mcp_request_log_rollup'); }
     });
 
+    test('a database from before v370 still logs and reads the addresses', async () => {
+      const app = await open();
+      const made = await mintLegacyToken(engine, { name: `alice-v369-${kind}`, scopes: ['read'], takesHolders: [] });
+      await engine.executeRaw('ALTER TABLE mcp_request_log DROP COLUMN token_id');
+      try {
+        expect((await tool(app, made.token, 'whoami', {}, { 'x-forwarded-for': ALICE })).json.result.isError).toBeFalsy();
+        expect((await rows(1))[0]).toMatchObject({ client_address: ALICE });
+        expect((await owner(app, `/admin/api/requests?agent=${made.name}`)).json).toMatchObject({ total: 1, rows: [{ client_address: ALICE, client_address_kind: 'public', token_id: null }] });
+        expect((await owner(app, `/admin/api/requests/addresses?agent=${made.name}`)).json).toMatchObject({ total_addresses: 1, addresses: [{ client_address: ALICE, calls: 1 }], token_ids: [] });
+      } finally { await engine.executeRaw('ALTER TABLE mcp_request_log ADD COLUMN token_id TEXT'); }
+    }, 60_000);
+
     test('a database from before v369 still logs and reads its calls', async () => {
       const app = await open();
       const alice = await key(app, `alice-old-${kind}`);
       await engine.executeRaw('DELETE FROM mcp_request_log');
-      await engine.executeRaw('ALTER TABLE mcp_request_log DROP COLUMN client_address, DROP COLUMN client_address_kind, DROP COLUMN client_app');
+      await engine.executeRaw('ALTER TABLE mcp_request_log DROP COLUMN client_address, DROP COLUMN client_address_kind, DROP COLUMN client_app, DROP COLUMN token_id');
       try {
         expect((await tool(app, alice.token, 'whoami', {}, { 'x-forwarded-for': ALICE })).json.result.isError).toBeFalsy();
         for (let i = 0; i < 100 && (await engine.executeRaw('SELECT 1 FROM mcp_request_log')).length === 0; i++) await new Promise(resolve => setTimeout(resolve, 20));
@@ -271,7 +352,7 @@ for (const kind of testBackends()) {
       } finally {
         await engine.unsetConfig('memory.agent_writeback');
         await engine.unsetConfig(MCP_LOG_RETENTION_KEY);
-        await engine.executeRaw('ALTER TABLE mcp_request_log ADD COLUMN client_address TEXT, ADD COLUMN client_address_kind TEXT, ADD COLUMN client_app TEXT');
+        await engine.executeRaw('ALTER TABLE mcp_request_log ADD COLUMN client_address TEXT, ADD COLUMN client_address_kind TEXT, ADD COLUMN client_app TEXT, ADD COLUMN token_id TEXT');
       }
     }, 60_000);
   });

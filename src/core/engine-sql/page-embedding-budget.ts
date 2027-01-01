@@ -46,6 +46,9 @@ export type PageEmbeddingReservation =
   | { kind: 'needs_junk' }
   | { kind: 'grant'; chunkIndexes: number[]; reservedUsd: number; deferred: number; capUsd: number; window: string | null };
 
+/** SQL over a `pages` row aliased `p`: the hold its importer wrote into the frontmatter. It counts only while the page has no ledger row. READ_SQL writes it out, so that statement stays one constant text. */
+export const PAGE_HOLD_MARKER_SQL = "COALESCE(p.frontmatter->'transcript_archive'->>'embedding_hold', p.frontmatter->'transcript_archive_index'->>'embedding_hold', p.frontmatter->'call_import'->>'embedding_hold')";
+
 const READ_SQL = `SELECT COALESCE(p.frontmatter->'transcript_archive'->>'embedding_hold', p.frontmatter->'transcript_archive_index'->>'embedding_hold', p.frontmatter->'call_import'->>'embedding_hold') AS marker, b.state, b.reason,
        b.embedding_signature, b.spent_usd, b.reserved_usd, b.cap_usd, b.unpriced_calls, (extract(epoch FROM b.reserved_at) * 1000000)::bigint::text AS reservation_window
      FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id WHERE p.id = $1`;
@@ -123,9 +126,14 @@ export async function reservePageEmbedding(exec: SqlExecutor, pageId: number, in
       }
     }
     const plan = planGrant(row, input);
+    // The first grant of an opened page fixes which passages already waited (RELEASE_STARTED_PREFIX): its text of the moment it opened, and nothing later.
     // reserved_at and the window are page-spend.ts's RESERVED_AT_SQL('$6::float8', '$8::boolean') and RESERVATION_WINDOW_SQL,
     // written out so the statement is one constant text; test/page-embedding-budget-statements.test.ts pins the two equal.
-    const [written] = await tx.executeRaw<{ reservation_window: string | null }>(`UPDATE page_embedding_budget SET state = $2, reason = $3, embedding_signature = COALESCE($4, embedding_signature),
+    const [written] = await tx.executeRaw<{ reservation_window: string | null }>(`UPDATE page_embedding_budget SET state = $2, reason = CASE
+          WHEN $3::text IS NOT NULL THEN $3::text
+          WHEN reason = 'released' AND (embedding_signature = $4) IS NOT FALSE THEN 'release_started:' || (extract(epoch FROM CASE WHEN (SELECT p.updated_at FROM pages p WHERE p.id = page_id AND p.embedding_signature IS NULL) <= updated_at THEN now() ELSE updated_at END) * 1000000)::bigint
+          WHEN reason LIKE 'release_started:%' AND (embedding_signature = $4) IS NOT FALSE THEN reason END,
+         embedding_signature = COALESCE($4, embedding_signature),
         spent_usd = $5::float8, reserved_usd = $6::float8, reserved_at = CASE WHEN $6::float8 <= 0 THEN NULL WHEN $8::boolean THEN reserved_at ELSE GREATEST(now(), reserved_at + interval '1 millisecond') END,
         cap_usd = $7::float8, updated_at = now() WHERE page_id = $1 RETURNING (extract(epoch FROM reserved_at) * 1000000)::bigint::text AS reservation_window`,
     [pageId, plan.state, plan.deferred > 0 ? 'cap_reached' : null, input.signature, plan.spent, plan.reserved, plan.capWritten, plan.openWindow]);

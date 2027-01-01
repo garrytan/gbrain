@@ -398,7 +398,8 @@ CREATE TABLE IF NOT EXISTS mcp_request_log (
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   client_address      TEXT,
   client_address_kind TEXT,
-  client_app          TEXT
+  client_app          TEXT,
+  token_id            TEXT
 );
 
 CREATE TABLE IF NOT EXISTS oauth_clients (
