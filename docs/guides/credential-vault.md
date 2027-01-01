@@ -108,6 +108,8 @@ Out of the box `credentials.json` is a readable file that only your account can 
 <a id="machine-key-from-the-host"></a>
 **A host that has secret files can keep the machine key.** Then a copy or a backup of your data disk doesn't open the saved keys, and each update finds the key again. It still doesn't protect against a program that runs on the server as the same user.
 
+This is worth it when your host keeps secrets apart from the disk and its copies, and no other keys lie readable on that disk, such as in a `.env` file. Otherwise leave the machine key where it is: whoever gets a copy of the disk has those other keys anyway.
+
 1. Make a key: `gbrain custody machine-key make --out /dev/shm/gbrain-machine-key`. It prints no key and changes nothing else.
 2. Give that one line to your host as a secret file, for example `/etc/secrets/gbrain-machine-key`, and delete the first file. Hosts usually add a secret file with the next deploy.
 3. Check that the file is there. Then set up encryption and name that path as the machine key: on the dashboard, or with `gbrain custody init --machine-key /etc/secrets/gbrain-machine-key`. If encryption is on already, run `gbrain custody machine-key new --machine-key /etc/secrets/gbrain-machine-key` instead.
