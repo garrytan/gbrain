@@ -59,7 +59,7 @@ import { buildSearchTitlesStatement, type SearchTitlesDialect } from '../search/
 import { RARITY_MAX_TERMS } from '../search/keyword-or-rarity.ts';
 import { holdsIdentifiers, identifierTokens } from '../search/keyword-identifier-probe.ts';
 import { ranOutOfTime, warnSearchStepCutShort } from '../postgres-engine/answer-within-limit.ts';
-import { anyWordRows, severalWordsTexts, untrackedWordsText, type OrTokenShareRow } from '../search/keyword-or-narrow.ts';
+import { anyWordRows, rarestWords, severalWordsTexts, type OrTokenShareRow } from '../search/keyword-or-narrow.ts';
 import { rowToSearchResult } from '../utils.ts';
 import type { ScopedRead } from './brands.ts';
 import type { ScopedReadRunner } from './cjk-search.ts';
@@ -69,8 +69,10 @@ import type { ScopedReadRunner } from './cjk-search.ts';
  * statement timeout bounds it like the title statement (#6495: a probe outside the transaction waited on a lock with
  * no bound) and it answers for the role that read runs as. Unset reads the manifest.
  */
-/** How many matching pages a title step that ran out of time still ranks, and how many titles with a single word fill up a large brain's answer. */
+/** How many matching pages a title step that ran out of time still ranks, and how many titles with a single word, shared among the words, fill up a large brain's answer. */
 const PARTIAL_TITLE_PAGES = 500;
+/** Of a long question on a large brain, how many words, rarest first, fill up with titles holding just one. */
+const SINGLE_WORDS_MAX = 16;
 
 export type SearchTitlesRunDialect = Omit<SearchTitlesDialect, 'chunkManifest'> & {
   chunkManifest?: (exec: ScopedRead) => Promise<boolean>;
@@ -95,8 +97,8 @@ export async function searchTitles(
   if (opts?.limit && opts.limit > searchLimitCap()) {
     console.warn(`[gbrain] Warning: search limit clamped from ${opts.limit} to ${searchLimitCap()}`);
   }
-  type Attempt = { text: string; kind: 'whole' | 'title' | 'complete' | 'rare' | 'partial'; rankText?: string };
-  const statementFor = (chunkManifest: boolean, kind: Attempt['kind'] = 'whole', rankText?: string) => buildSearchTitlesStatement(query, opts, { ...dialect, chunkManifest, rankText, relaxed: kind === 'title' || kind === 'rare' || kind === 'partial', partial: kind === 'partial' ? PARTIAL_TITLE_PAGES : undefined, completeOnly: kind === 'complete', rareOnly: kind === 'rare' });
+  type Attempt = { text: string; kind: 'whole' | 'title' | 'complete' | 'rare' | 'partial'; rankText?: string; pages?: number };
+  const statementFor = (chunkManifest: boolean, kind: Attempt['kind'] = 'whole', rankText?: string, pages = PARTIAL_TITLE_PAGES) => buildSearchTitlesStatement(query, opts, { ...dialect, chunkManifest, rankText, relaxed: kind === 'title' || kind === 'rare' || kind === 'partial', partial: kind === 'partial' ? pages : undefined, completeOnly: kind === 'complete', rareOnly: kind === 'rare' });
   const statement = statementFor(true);
   /** One scoped read running one statement per attempt, in order; `top` replaces the caller's limit and offset. */
   const run = (attempts: Attempt[], anyWord: boolean, top?: number, timeout = dialect.statementTimeout) => {
@@ -110,7 +112,7 @@ export async function searchTitles(
       const manifest = await dialect.chunkManifest?.(exec) ?? true;
       const lists = [];
       for (const a of attempts) {
-        const { sql, params } = statementFor(manifest, a.kind, a.rankText);
+        const { sql, params } = statementFor(manifest, a.kind, a.rankText, a.pages);
         lists.push((await exec.unsafe(sql, [a.text, params[1], ...(top === undefined ? params.slice(2, 4) : [top, 0]), ...params.slice(4)])).rows);
       }
       return lists;
@@ -156,20 +158,32 @@ export async function searchTitles(
     const anyWord = boundWebsearchQuery(orQuery);
     const wordAttempts: Attempt[] = rarity ? terms.map(text => ({ text, kind: 'rare' })) : [];
     // A local caller's retry matches timelines too while every matching page fits the cap; otherwise, and for remote callers, titles alone.
-    // On a large brain that is tens of thousands of titles with one common word, all ranked alike, each a read of its page:
-    // the titles with several of the words answer, and a few with a single one fill up.
-    const shares = offset === 0 ? await dialect.wordShares?.(query) ?? [] : [];
-    let orRows: Record<string, unknown>[], wordLists: Record<string, unknown>[][];
-    if (shares.length > 0) {
-      wordLists = wordAttempts.length ? await run(wordAttempts, true) : [];
-      const several = severalWordsTexts(shares);
-      ({ rows: orRows } = await anyWordRows<Record<string, unknown>>({
-        several, untracked: untrackedWordsText(shares), any: anyWord, limit, stopped: () => false,
-        run: async text => (await run([several.includes(text) ? { text, kind: 'title', rankText: anyWord } : { text: boundWebsearchQuery(text), kind: 'partial', rankText: anyWord }], true))[0],
-      }));
-    } else {
-      [orRows, ...wordLists] = await run([{ text: anyWord, kind: statement.safeChunks ? 'title' : 'complete' }, ...wordAttempts], true);
-      if (orRows[0]?.candidates_cut === true && !statement.safeChunks) [orRows] = await run([{ text: anyWord, kind: 'title' }], true);
+    const local = !statement.safeChunks;
+    let orRows: Record<string, unknown>[] = [], wordLists: Record<string, unknown>[][] = [];
+    if (local) [orRows, ...wordLists] = await run([{ text: anyWord, kind: 'complete' }, ...wordAttempts], true);
+    if (!local || orRows[0]?.candidates_cut === true) {
+      // On a large brain that is tens of thousands of titles with one common word, all ranked alike, each a read of its page:
+      // the titles with several of the words answer, and a few with a single one fill up. Each word has its own share of
+      // those, so thousands of titles with "review" leave the one titled "Acme" its place.
+      const shares = offset === 0 ? await dialect.wordShares?.(query) ?? [] : [];
+      const unread = local ? [] : wordAttempts;
+      if (shares.length > 0) {
+        if (unread.length > 0) wordLists = await run(unread, true);
+        const several = severalWordsTexts(shares), words = rarestWords(shares, SINGLE_WORDS_MAX);
+        const pages = Math.max(limit, Math.ceil(PARTIAL_TITLE_PAGES / Math.max(1, words.length)));
+        const single = async () => {
+          const byPage = new Map((await run(words.map(w => ({ text: w.token, kind: 'partial', rankText: anyWord, pages })), true)).flat().map(r => [r.page_id, r]));
+          return [...byPage.values()].sort((x, y) => Number(y.score) - Number(x.score) || Number(x.page_id) - Number(y.page_id)).slice(0, limit);
+        };
+        ({ rows: orRows } = await anyWordRows<Record<string, unknown>>({
+          several, untracked: null, any: anyWord, limit, stopped: () => false,
+          run: async text => several.includes(text) ? (await run([{ text, kind: 'title', rankText: anyWord }], true))[0] : single(),
+        }));
+      } else {
+        const lists = await run([{ text: anyWord, kind: 'title' }, ...unread], true);
+        orRows = lists[0];
+        if (!local) wordLists = lists.slice(1);
+      }
     }
     const relaxedRows = (rarity ? rankByRarity(orRows, wordLists, limit) : orRows).map(rowToSearchResult);
     // 2026-09 (#3617 follow-up): relaxed rows are TAGGED so hybrid's fusion can

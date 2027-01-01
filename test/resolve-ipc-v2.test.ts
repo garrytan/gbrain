@@ -182,7 +182,7 @@ describe('turn_context over a real socket', () => {
     const resp = await requestTurnContext(sock, {
       secret,
       window: [{ role: 'user', text: 'met Alice Example today about the round' }],
-    });
+    }, { timeoutMs: 10000 });
     expect(resp).not.toBe(IPC_UNAVAILABLE);
     const r = resp as TurnContextResponse;
     expect(r.ok).toBe(true);

@@ -112,6 +112,17 @@ export function narrowedOrFallbackText(shares: OrTokenShareRow[]): string | null
   return kept ? kept.join(' OR ') : null;
 }
 
+/** An OR retry's words, rarest first and at most `max`. Words that share a lexeme count once. */
+export function rarestWords(shares: OrTokenShareRow[], max: number): OrTokenShare[] {
+  const seen = new Set<string>();
+  return shares.filter(r => {
+    const lexemes = r.lexeme_list ?? [];
+    if (!lexemes.length || lexemes.some(l => seen.has(l))) return false;
+    for (const l of lexemes) seen.add(l);
+    return true;
+  }).map(tokenShare).sort((a, b) => (a.share ?? 0) - (b.share ?? 0)).slice(0, max);
+}
+
 /** The most words `severalWordsTexts` combines: every choice of 5 of 8 is 56 groups for the index to check. */
 const SEVERAL_WORDS_MAX = 8;
 
@@ -130,13 +141,7 @@ const SEVERAL_WORDS_CHEAP_MATCHES = 1_000;
  * every group with the question's rarest word, and the others, rarest first, while the statistics expect few matches.
  */
 export function severalWordsTexts(shares: OrTokenShareRow[]): string[] {
-  const seen = new Set<string>();
-  const words = shares.filter(r => {
-    const lexemes = r.lexeme_list ?? [];
-    if (!lexemes.length || lexemes.some(l => seen.has(l))) return false;
-    for (const l of lexemes) seen.add(l);
-    return true;
-  }).map(tokenShare).sort((a, b) => (a.share ?? 0) - (b.share ?? 0)).slice(0, SEVERAL_WORDS_MAX);
+  const words = rarestWords(shares, SEVERAL_WORDS_MAX);
   const choose = (from: OrTokenShare[], count: number): OrTokenShare[][] => count === 0 ? [[]]
     : from.flatMap((word, i) => choose(from.slice(i + 1), count - 1).map(rest => [word, ...rest]));
   const text = (groups: OrTokenShare[][]) => groups.map(group => group.map(t => t.token).join(' ')).join(' OR ');

@@ -93,6 +93,9 @@ if (testBackends().includes('postgres')) {
       for (const w of ['walnut', 'cobalt', 'meadow', 'turbine']) await title(`title-one/${w}`, EACH, w);
       await title('title-two/x', 60, 'walnut cobalt');
       await title('title-three/x', 10, 'walnut quiet cobalt meadow');
+      await title('companies/x', 1, 'acme');
+      await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, timeline, knowledge_revision, text_projection_revision, chunker_version)
+        VALUES ('people/alice-example', 'default', 'person', 'Alice Example', 'x', '- 2026-02-06: quillwort boat delivered', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4)`);
       await engine.executeRaw('ANALYZE');
     }, 300_000);
     afterAll(async () => { await close?.(); });
@@ -175,6 +178,26 @@ if (testBackends().includes('postgres')) {
       const wide = await titles('walnut cobalt meadow turbine', 1, 100);
       expect(wide.slugs).toHaveLength(100);
       expect(wide.slugs.filter(s => s.startsWith('title-one/'))).toHaveLength(30);
+    }, 120_000);
+
+    test('thousands of titles with one word of a long question leave the page titled with another its place', async () => {
+      Object.assign(engine, { leadingMinChunks: 1 });
+      const query = 'who looks after acme since the last walnut shipment arrived';
+      await engine.searchKeyword(query, { limit: 30, excludePrivate: true });
+      for (const excludePrivate of [false, true]) {
+        const rows = await engine.searchTitles(query, { limit: 30, orFallback: true, excludePrivate });
+        expect(rows[0].slug).toBe('companies/x-1');
+        expect(rows).toHaveLength(30);
+      }
+    }, 120_000);
+
+    test('a local question finds the page whose timeline alone holds its rare word', async () => {
+      Object.assign(engine, { leadingMinChunks: 1 });
+      for (const query of ['quillwort shipment', 'who shipped the quillwort vessel']) {
+        await engine.searchKeyword(query, { limit: 30 });
+        expect((await engine.searchTitles(query, { limit: 30, orFallback: true })).map(r => r.slug)).toEqual(['people/alice-example']);
+        expect(await engine.searchTitles(query, { limit: 30, orFallback: true, excludePrivate: true })).toEqual([]);
+      }
     }, 120_000);
 
     test('when few chunks hold several words, a page with a rare one still leads and the page fills up', async () => {
