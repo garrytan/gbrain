@@ -230,6 +230,27 @@ for (const inGit of [true, false]) inHome(`late text follows when gbrain's folde
   expect([run.stdout, run.stderr]).toEqual(['[true,true,"plan.md"]', '']);
 });
 
+inHome('processes that replace notes in one folder do not take the private folder there from each other', async () => {
+  const script = `
+    const fs = require('node:fs'), brain = process.env.HOME + '/brain/', isIn = path => String(path).startsWith(brain);
+    for (const name of ['renameSync', 'linkSync']) { const real = fs[name]; fs[name] = (from, to) => { if (isIn(from) !== isIn(to)) throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' }); return real(from, to); }; }
+    require('node:module').syncBuiltinESMExports?.();
+    const { writePageFile } = await import(process.argv[1]), page = process.argv[2], sha = text => require('node:crypto').createHash('sha256').update(text).digest('hex');
+    let text = '', failed = 0;
+    fs.writeFileSync(page, text);
+    while (Date.now() < Number(process.argv[3])) await new Promise(next => setTimeout(next, 1));
+    for (let n = 0; n < 300; n++) {
+      try { writePageFile(page, text + n + '\\n', sha(text)); text += n + '\\n'; } catch (error) { failed++; console.error(error.message); }
+    }
+    process.stdout.write(JSON.stringify([failed, fs.readFileSync(page, 'utf8') === text]));`;
+  const start = String(Date.now() + 1_500);
+  const runs = await Promise.all([1, 2, 3, 4].map(async n => {
+    const run = Bun.spawn([process.execPath, '-e', script, join(import.meta.dir, '../src/core/replace-file.ts'), join(dirname(page), `${n}.md`), start], { env: { PATH: process.env.PATH!, HOME: home, GBRAIN_HOME: home }, stdout: 'pipe', stderr: 'pipe' });
+    return [await new Response(run.stdout).text(), (await new Response(run.stderr).text()).slice(0, 300)];
+  }));
+  expect(runs).toEqual(Array.from({ length: 4 }, () => ['[0,true]', '']));
+}, 60_000);
+
 inHome('a save that is still going on is left alone by a sweep of another process', async () => {
   const staged = atomicStagingPath(page), held = join(notes(), 'going-on');
   await sweepReplacedFiles();

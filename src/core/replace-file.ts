@@ -99,10 +99,17 @@ function holdingFolder(path: string): string {
     return folder;
   }
   const beside = join(dirname(path), BESIDE);
-  mkdirPrivate(beside);
-  writeFileSync(join(beside, '.gitignore'), '*\n');
+  againWhenGone(path, () => { mkdirPrivate(beside); writeFileSync(join(beside, '.gitignore'), '*\n'); });
   return beside;
 }
+/** Another process that is through with the folder beside a page takes it away, maybe just now. So a step that found it gone runs again, with the folder made `anew`. */
+function againWhenGone<T>(path: string, step: () => T, anew: () => void = () => {}): T {
+  for (let n = 0; ; n++) {
+    try { return step(); } catch (error) { if (n === 20 || codeOf(error) !== 'ENOENT' || !lstatSync(path, { throwIfNoEntry: false })) throw error; }
+    anew();
+  }
+}
+const intoHolding = (path: string, step: () => void): void => againWhenGone(path, step, () => { holdingFolder(path); });
 
 function saveNote(id: string, note: Note): void {
   const next = `${noteFile(id)}.next`;
@@ -120,7 +127,12 @@ function finish(id: string, note: Note): void {
   remove(note.file);
   remove(noteFile(id));
   const folder = dirname(note.file);
-  if (basename(folder) === BESIDE && readdirSync(folder).every(name => name === '.gitignore')) { remove(join(folder, '.gitignore')); try { rmdirSync(folder); } catch { writeFileSync(join(folder, '.gitignore'), '*\n'); } }
+  if (basename(folder) !== BESIDE) return;
+  try {
+    if (!readdirSync(folder).every(name => name === '.gitignore')) return;
+    remove(join(folder, '.gitignore'));
+    try { rmdirSync(folder); } catch { writeFileSync(join(folder, '.gitignore'), '*\n'); }
+  } catch (error) { if (codeOf(error) !== 'ENOENT') throw error; }
 }
 
 /**
@@ -159,13 +171,13 @@ export function replaceFile(path: string, staged: string | null, expected: strin
 function placeFile(path: string, staged: string | null, held: string, dropNote: () => void): 'held' | 'gone' | 'refused' {
   let stagedIsHeld = false;
   try {
-    if (staged === null) { renameSync(path, held); return 'held'; }
-    renameSync(staged, held);
+    if (staged === null) { intoHolding(path, () => renameSync(path, held)); return 'held'; }
+    intoHolding(path, () => renameSync(staged, held));
     stagedIsHeld = true;
     if (exchange(held, path)) return 'held';
     renameSync(held, staged);
     stagedIsHeld = false;
-    linkSync(path, held);
+    intoHolding(path, () => linkSync(path, held));
     try { renameSync(staged, path); } catch (error) { remove(held); throw error; }
     return 'held';
   } catch (error) {
@@ -203,7 +215,7 @@ export function* holdFiles(paths: string[], expected: (path: string) => string |
     yield;
   }
   try { writeFileSync(list, JSON.stringify(notes), { mode: 0o600, flag: 'wx' }); } catch { return function* () {}; }
-  for (const [, note] of notes) { try { linkSync(note.path, note.file); } catch { /* silent-read-ok: as above */ } yield; }
+  for (const [, note] of notes) { try { intoHolding(note.path, () => linkSync(note.path, note.file)); } catch { /* silent-read-ok: as above */ } yield; }
   return function* (wroteAt) {
     const writers = { at: Infinity, files: filesOpenToWrite() };
     for (const [id, note] of notes) {

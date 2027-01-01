@@ -22,6 +22,7 @@ import { assertManagedFilesystemWrite, managedFilesystemRootFor } from '../core/
  * validate. Pass an explicit path to validate a non-source-registered tree.
  */
 
+import { isUtf8 } from 'node:buffer';
 import { readFileSync, writeFileSync, existsSync, lstatSync, readdirSync } from 'fs';
 import { execFileSync } from '../core/spawn.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -813,6 +814,8 @@ async function runGenerate(args: string[]): Promise<void> {
   let skippedCatchAll = 0;
   let generated = 0;
   let written = 0;
+  /** Left as they are, as `validate --fix` does: a rewrite would lose the letters gbrain can't read. */
+  const notUtf8: string[] = [];
   const backupRunId = makeFrontmatterBackupRunId();
 
   function processFile(absPath: string, relPath: string) {
@@ -822,10 +825,11 @@ async function runGenerate(args: string[]): Promise<void> {
     // Skip symlinks
     try { if (lstatSync(absPath).isSymbolicLink()) return; } catch { return; }
 
-    let content: string, seen: string;
+    let bytes: Buffer;
     // #4798: strip a UTF-8 BOM so heading-title inference (and --fix's
     // written body) match what `gbrain sync` / `import` produce.
-    try { const read = readFileSync(absPath, 'utf-8'); seen = sha256(read); content = read.replace(/^\uFEFF/, ''); } catch { return; }
+    try { bytes = readFileSync(absPath); } catch { return; }
+    const content = bytes.toString('utf8').replace(/^\uFEFF/, '');
 
     const inferred = inferFrontmatter(relPath, content);
     if (inferred.skipped) {
@@ -836,6 +840,8 @@ async function runGenerate(args: string[]): Promise<void> {
       skippedCatchAll++;
       return;
     }
+
+    if (!isUtf8(bytes)) { notUtf8.push(relPath); return; }
 
     generated++;
     results.push({
@@ -852,7 +858,7 @@ async function runGenerate(args: string[]): Promise<void> {
       // Safety: write a centralized backup first.
       createFrontmatterBackup(absPath, { sourcePath: brainRoot, runId: backupRunId });
       assertManagedFilesystemWrite(absPath);
-      writePageFile(absPath, newContent, seen);
+      writePageFile(absPath, newContent, sha256(bytes));
       written++;
     }
   }
@@ -874,6 +880,7 @@ async function runGenerate(args: string[]): Promise<void> {
       skippedCatchAll,
       generated,
       written,
+      ...(notUtf8.length ? { notUtf8 } : {}),
       dryRun: !doFix || dryRun,
       results: results.slice(0, 100), // Cap JSON output
       totalResults: results.length,
@@ -892,6 +899,9 @@ async function runGenerate(args: string[]): Promise<void> {
   console.log(`  Would generate: ${generated}`);
   if (doFix && !dryRun) {
     console.log(`  Written: ${written} (with centralized backups)`);
+  }
+  if (notUtf8.length > 0) {
+    console.log(`  Left as they are, not valid UTF-8: ${notUtf8.join(', ')}. Re-save them as UTF-8, then run this again.`);
   }
 
   // Show sample by type
