@@ -988,7 +988,7 @@ fn files_beside_the_store_go_on_from_the_living_brain() {
     purge("five-p2");
     write("chats.redacted/one.json", r#"{"seen":2}"#);
     write("chats.redacted/two.json", r#"{"seen":1}"#);
-    write("chats.names", "team one\nteam two\nteam three\nteam four\nteam five\n");
+    write("chats.names", "team one\nteam two\nteam three\nteam four\nteam five\nnowhere six\n");
     write("chats.json", r#"{"off":true,"source":"talks","timezone":"UTC","reached":"2026-11-20","last":{"saved":9}}"#);
     write("google/mail.json", r#"{"config":{"g_account":"a@example.com","g_history_days":30},"redact_credentials":true,"gmail":{"history":"9"},"waiting":[1]}"#);
     drop(running);

@@ -49,14 +49,15 @@ pub fn go_on(there: &Path, old: Option<&Brain>, at: &Path) -> Result<()> {
     }
     Ok(())
 }
-/// Whether the page isn't there any more, or another one of the same day.
+/// Whether the page isn't there any more, or another one of the same day. If that can't be told, it counts as there: a chat that comes back can be deleted
+/// again, and one that is never saved again is lost.
 fn was_deleted(old: &Brain, source: &str, slug: &str) -> Result<bool> {
-    let page = |slug: &str| -> Result<Option<String>> {
+    let page = |slug: &str| -> Result<Option<Value>> {
         let said = old.command(Caller::local(), Key::default(), "get_page", &json!({ "slug": slug, "source_id": source, "include_content": true }))?;
-        Ok(said["answer"]["content"].as_str().map(str::to_owned))
+        Ok((said["refused"]["code"] != "page_not_found").then_some(said))
     };
     let Some(first) = page(slug)? else { return Ok(true) };
-    let about = first.strip_prefix("---\n").and_then(|t| t.split_once("\n---")).map_or("", |t| t.0);
+    let about = first["answer"]["content"].as_str().unwrap_or_default().strip_prefix("---\n").and_then(|t| t.split_once("\n---")).map_or("", |t| t.0);
     let parts = about.lines().find_map(|l| l.trim().strip_prefix("parts:")?.trim().parse::<u32>().ok()).unwrap_or(1);
     for part in 2..=parts {
         if page(&format!("{slug}-p{part}"))?.is_none() {
