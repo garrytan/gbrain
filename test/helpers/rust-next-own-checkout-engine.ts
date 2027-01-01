@@ -723,7 +723,8 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     expect([second.code, second.out + second.err]).toEqual([0, expect.stringContaining('gbrain config set search.reranker.top_n_in 7')]);
     expect([configOf(other).engine, await isOn()]).toEqual([configOf(home).engine, true]);
     cpSync(asItWas, join(other, '.gbrain', 'config.json'));
-    await done(other, ['engine', 'back', '--discard']);
+    const without = await back(other, '--discard');
+    expect([without.code, without.out + without.err]).toEqual([0, expect.stringContaining('gbrain config set search.reranker.top_n_in 7')]);
     expect([configOf(other).engine, await isOn(), isPushed('notes/stays.md')]).toEqual([configOf(home).engine, true, false]);
   }, 300_000);
 

@@ -3071,6 +3071,16 @@ fn an_older_program_that_waited_does_not_get_a_brain_that_was_left() {
     assert!(waiting.into_iter().all(|w| !w.join().unwrap()), "an older program opened a brain that was given up");
     let why = Brain::open(&dir.0).err().unwrap().to_string();
     assert!(why.contains("given_up"), "{why}");
+    // Who finds it free says so itself, also when a way back was killed at its end. One that has ended stays one.
+    for (said, says) in [(None, "given_up"), (Some(json!({ "leaving": true })), "given_up"), (Some(json!({})), "moved_back")] {
+        let dir = copied(&format!("left-{}", said.as_ref().map_or(0, |s| s.to_string().len())));
+        if let Some(said) = said {
+            std::fs::write(dir.0.join("moved-back.json"), said.to_string()).unwrap();
+        }
+        assert!(Command::new(PROGRAM).arg("leave").arg(&dir.0).stdout(Stdio::null()).status().unwrap().success());
+        let why = Brain::open(&dir.0).err().unwrap().to_string();
+        assert!(why.contains(says), "{says}: {why}");
+    }
     // It isn't one that has everything from here.
     let (said, why, ok) = run("back", &dir.0, &[]);
     assert!(!ok && said.is_empty() && why.contains("given_up"), "{said:?} {why}");

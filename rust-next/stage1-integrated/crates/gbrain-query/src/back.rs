@@ -331,7 +331,7 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
     Ok(())
 }
 
-/// Returns once nobody has this brain open and nobody will: a file in its folder says already that it was left. `stop` asks whoever answers to stop.
+/// Gives this brain up, and returns once nobody has it open and nobody will. `stop` asks whoever answers to stop.
 pub fn leave(dir: &Path, mut stop: impl FnMut() -> Result<()>) -> Result<()> {
     let held = loop {
         // Until one that was still opening the brain answers, and can be stopped too.
@@ -341,6 +341,10 @@ pub fn leave(dir: &Path, mut stop: impl FnMut() -> Result<()>) -> Result<()> {
             held => break held?,
         }
     };
+    // Everything may be back in the other brain already.
+    if !dir.join(MOVED_BACK).exists() || says(dir, LEAVING) {
+        keep(dir, MOVED_BACK, json!({ "given_up": true, "unfinished": true }).to_string().as_bytes())?;
+    }
     std::thread::sleep(LAST_LOOK);
     drop(held);
     Ok(())

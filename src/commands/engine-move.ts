@@ -233,8 +233,8 @@ async function returnSettings(engine: BrainEngine, file: Moved): Promise<void> {
 }
 /** In the Rust engine's folder: what the old brain didn't take, for whoever runs `engine back` again. */
 const HELD = 'held-back.json';
-/** `unfinished`: somebody gave that folder up, and what was chosen there may not be here yet. `leaving`: a way back was at its end, or still is. */
-function saysLeft(dir: string, what: 'unfinished' | 'leaving'): boolean {
+/** `given_up`: somebody goes on without what was saved there. `unfinished`: what was chosen there may not be here yet. `leaving`: a way back was at its end, or still is. */
+function saysLeft(dir: string, what: 'given_up' | 'unfinished' | 'leaving'): boolean {
   try { return JSON.parse(readFileSync(join(dir, LEFT), 'utf8'))[what] === true; } catch { return false; } // silent-read-ok: a file that is missing or can't be read says neither
 }
 const heldBefore = (dir: string) => existsSync(join(dir, HELD)) ? JSON.parse(readFileSync(join(dir, HELD), 'utf8')) as Array<{ name: string; how: string }> : [];
@@ -287,6 +287,12 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
   let session: Talk | undefined;
   let counts: Record<string, unknown> = {};
   const RESTART = 'Restart every gbrain serve and every agent that has the Rust engine\'s brain open. Until then they save nothing, and say so.';
+  /** What is otherwise here than in this config.json, and stays so. */
+  const differing = async () => {
+    const differ = isRustNext(file) ? await changedSettings(engine, file) : [];
+    for (const { key, was, now } of differ) say(`${key} is ${was ?? 'not set'} in this brain, and was ${now ?? 'not set'} in this config.json on the Rust engine. To have that here too: gbrain config ${now === undefined ? `unset ${key}` : `set ${key} ${now}`}`);
+    return differ;
+  };
   const done = (what: Record<string, unknown>, lines: string[]) => {
     if (isRustNext(file)) saveConfig(old);
     if (json) out(JSON.stringify({ ok: true, ...what })); else lines.forEach(l => out(l));
@@ -302,22 +308,24 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
     const dir = closed?.to ?? file.database_path!;
     if (discard) {
       let isMixed = closed?.state === 'returning';
-      if (isMixed && existsSync(dir)) throw opError('config_error', 'gbrain engine back had begun before, so the old brain has part of what was saved on the Rust engine, and pages that were purged there are gone from it.', `Run gbrain engine back again to finish it: ${dir} has everything. If that folder can't be read any more, give it another name first.`);
+      if (isMixed && existsSync(dir) && !saysLeft(dir, 'given_up')) throw opError('config_error', 'gbrain engine back had begun before, so the old brain has part of what was saved on the Rust engine, and pages that were purged there are gone from it.', `Run gbrain engine back again to finish it: ${dir} has everything. If that folder can't be read any more, give it another name first.`);
       const inUse = (await ownFolders(engine)).size > 0;
-      const isFirst = closed !== null || !existsSync(join(dir, LEFT)) || saysLeft(dir, 'unfinished');
       // While config.json never named that folder, no agent has it open, and the same move goes on there. Otherwise nobody may save there once this one is open.
       const open = isRustNext(file) || !BringOver.isUnderway(dir) ? await giveUp(dir, file) : null;
-      // One that had that folder until now may have brought back a part.
-      isMixed ||= (await readClosed(engine))?.state === 'returning';
+      // One that had that folder until now may have brought back a part, or all.
+      closed = await readClosed(engine);
+      isMixed ||= closed?.state === 'returning';
+      const isFirst = closed !== null || !existsSync(join(dir, LEFT)) || saysLeft(dir, 'unfinished');
       await openAgain(engine);
       await keepRemoteHad(engine);
       // That folder may be damaged, and he goes back without it all the same.
       let unknown = false;
       if (isFirst) for (const bring of [returnChats, returnGoogleChoices]) try { await bring(engine, dir); } catch (e) { if (!(e instanceof OperationError)) throw e; unknown = true; }
       if (isFirst && isRustNext(file)) await returnSettings(engine, file);
+      const differ = isFirst ? [] : await differing();
       if (saysLeft(dir, 'unfinished')) atomicWriteFileSync(join(dir, LEFT), JSON.stringify({ given_up: true }));
       if (isRustNext(file)) saveConfig(old);
-      return done({ discarded: dir, ...(isMixed ? { partly_brought_back: true } : {}), ...(open ? { still_open: open } : {}) }, [isMixed
+      return done({ discarded: dir, ...(isMixed ? { partly_brought_back: true } : {}), ...(open ? { still_open: open } : {}), ...(differ.length ? { settings_differ: differ } : {}) }, [isMixed
         ? 'This brain is in use again. gbrain engine back had begun before, so it has some of what was saved on the Rust engine, and nobody checked which.'
         : `This brain is in use again, without what was saved on the Rust engine. That is still in ${dir}.`,
       ...(inUse ? ['What it committed to your own repositories stays there, and the next gbrain sync reads it. To go on without it, take those commits back with git revert first.'] : []),
@@ -359,8 +367,7 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
     const unpushed = await pushLast(engine, dir);
     for (const { said } of unpushed) say(said);
     // Somebody who has the same brain in another config.json opened it before.
-    const differ = !closed && isRustNext(file) ? await changedSettings(engine, file) : [];
-    for (const { key, was, now } of differ) say(`${key} is ${was ?? 'not set'} in this brain, and was ${now ?? 'not set'} in this config.json on the Rust engine. To have that here too: gbrain config ${now === undefined ? `unset ${key}` : `set ${key} ${now}`}`);
+    const differ = !closed ? await differing() : [];
     return done({ brought_back: counts, ...(unpushed.length ? { not_pushed: unpushed.map(({ said: _, ...u }) => u) } : {}), ...(differ.length ? { settings_differ: differ } : {}) }, [Array.isArray(counts.held) ? `What was saved on the Rust engine is in this brain, except for the ${counts.held.length} things named above, and it is in use again.` : 'Everything that was saved on the Rust engine is in this brain, and it is in use again.', RESTART, 'gbrain embed --stale makes the changed pages findable by meaning.']);
   } finally {
     await session?.end();
@@ -387,16 +394,17 @@ async function pushLast(engine: BrainEngine, dir: string): Promise<Array<{ sourc
 /** An agent that wasn't restarted still has that brain open, and would go on saving where nobody looks any more. Now it's told so. If that can't be done, this says why. */
 async function giveUp(dir: string, file: Moved): Promise<string | null> {
   if (!existsSync(dir)) return null;
+  // It has the brain to itself when it writes that file, so no way back does too, and keeps it until no engine that looked for the file before is still waiting.
+  const bin = await engineProgram(file).catch((e: unknown) => { if (!(e instanceof OperationError)) throw e; return null; });
+  const it = bin ? spawnSync(bin, ['leave', dir], { encoding: 'utf8' }) : null;
+  if (it?.status === 0) return null;
+  if (it?.status === IN_USE) throw opError('config_error', `Another command has ${dir} open, such as gbrain engine back.`, 'Nothing was changed. Wait until it has ended, or end it, and run this again.');
   try {
     // From another config.json, everything may have been brought back before.
     if (!existsSync(join(dir, LEFT)) || saysLeft(dir, 'leaving')) atomicWriteFileSync(join(dir, LEFT), JSON.stringify({ given_up: true, unfinished: true }));
-    // An engine that looked for that file just before may still be opening the brain.
-    const bin = await engineProgram(file).catch((e: unknown) => { if (!(e instanceof OperationError)) throw e; return null; });
-    const it = bin ? spawnSync(bin, ['leave', dir], { encoding: 'utf8' }) : null;
-    if (it?.status === 0) return null;
-    // Without the program, whoever answers is stopped, now and once more after a while.
     await stopEngine(dir);
     if (it && !it.error) throw new Error(reason(it.stderr).message);
+    // Without the program, whoever answers is stopped, now and once more after a while.
     await new Promise(r => setTimeout(r, 3000));
     await stopEngine(dir);
     return null;
