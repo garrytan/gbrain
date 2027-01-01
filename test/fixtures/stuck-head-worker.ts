@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { operations } from '../../src/core/operations.ts';
+import { sweepKeptFiles } from '../../src/core/kept-files.ts';
 import { installFaultHook, type FaultPoint } from '../../src/core/persistence/fault-points.ts';
 import { performManagedSync } from '../../src/core/persistence/sync-run.ts';
 import { runPersistenceAdministration } from '../../src/core/persistence/administration.ts';
@@ -54,6 +55,8 @@ if (import.meta.main) {
       process.exit(0);
     }
     if (config.sync) {
+      // The consumer's own upkeep may look at held files at any moment, also between a recovery and the save that runs again.
+      installFaultHook(async point => { if (point === 'consumer:preparing') await sweepKeptFiles(engine); });
       const { status } = await performManagedSync(engine, { sourceId: config.sourceId, noPull: true, noEmbed: true, noExtract: true, workingTree: true });
       emit({ event: 'done', state: status });
       process.exit(0);

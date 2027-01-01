@@ -32,12 +32,16 @@ export function keptFilesNotice(kept: KeptFile[], named = true): Notice | null {
 }
 
 const ANOTHER_BRAINS_MS = 24 * 3_600_000;
+/** The page files of saves that recovery still has to finish, and of those it has put back and that run again now: late text would make such a save a conflict. */
 const unfinishedIn = async (engine: BrainEngine): Promise<ReadonlySet<string>> => new Set((await engine.executeRaw<{ path: string }>(`WITH unfinished AS (
     SELECT recovery FROM persistence_requests WHERE recovery IS NOT NULL AND state IN ('queued','deferred','running','recovering')
     UNION ALL SELECT recovery FROM persistence_effects WHERE recovery IS NOT NULL)
   SELECT recovery->>'path' AS path FROM unfinished WHERE recovery->>'path' IS NOT NULL
   UNION SELECT file->>'path' FROM unfinished, jsonb_array_elements(CASE WHEN jsonb_typeof(recovery->'files')='array' THEN recovery->'files' ELSE '[]'::jsonb END) file
-    WHERE file->>'path' IS NOT NULL`)).map(row => placeOf(row.path)));
+    WHERE file->>'path' IS NOT NULL
+  UNION SELECT s.local_path || '/' || COALESCE(p.source_path, r.slug || '.md') FROM persistence_requests r JOIN sources s ON s.id=r.source_id
+    LEFT JOIN pages p ON p.source_id=r.source_id AND p.slug=r.slug
+    WHERE r.recovery IS NULL AND r.claim_phase IS NOT NULL AND r.state IN ('queued','deferred','running') AND s.local_path IS NOT NULL`)).map(row => placeOf(row.path)));
 /** For a process that saves pages: late text waits while recovery may still have to finish a save of the same page file. */
 export const lateTextWaitsFor = (engine: BrainEngine): void => askUnfinished(engine, async () => { const names = await unfinishedIn(engine); return path => names.has(path); });
 export const lateTextWaitsNoMore = (engine: BrainEngine): void => askUnfinished(engine, null);
