@@ -63,7 +63,7 @@ fn left_out(old: &str, new: &str) -> Vec<TimelineEntry> {
 }
 
 /// A whole new text without a timeline gets the old one, and whoever leaves entries out is told. The mark or `## Timeline` says itself what stays, and so
-/// does `## History` with entries that the page didn't have elsewhere: otherwise it can be about anything.
+/// does `## History` with entries if the page had its timeline there: otherwise it can be about anything.
 pub fn with_timeline_of(old: &str, new: &str) -> Result<(String, Option<Value>)> {
     let (old, sent) = (as_the_store(old), as_the_store(new));
     let gone = left_out(&old, &sent);
@@ -71,11 +71,9 @@ pub fn with_timeline_of(old: &str, new: &str) -> Result<(String, Option<Value>)>
         return Ok((new.into(), None));
     }
     let seen = without_code(&sent[body(&sent)..], true);
-    let is_named = lines(&seen).any(|l| l.1.to_lowercase().split_whitespace().eq(["##", "timeline"]));
-    let says_itself = |had: &Range<usize>| {
-        let others = format!("{}{}", &old[..had.start], &old[had.end..]);
-        timeline(&sent) < sent.len() || is_named || dated(&sent).is_some() && !left_out(&sent, &others).is_empty()
-    };
+    let is_named = |text: &str| lines(text).any(|l| l.1.to_lowercase().split_whitespace().eq(["##", "timeline"]));
+    let was_history = |had: &Range<usize>| had.start < timeline(&old) && !is_named(&old[had.clone()]);
+    let says_itself = |had: &Range<usize>| timeline(&sent) < sent.len() || is_named(&seen) || was_history(had) && dated(&sent).is_some();
     if let Some(had) = dated(&old).filter(|had| !says_itself(had)) {
         let (nl, was) = (end_of_line(new), old[had].trim_end());
         let file = format!("{}{nl}{nl}{was}{nl}", new.trim_end());

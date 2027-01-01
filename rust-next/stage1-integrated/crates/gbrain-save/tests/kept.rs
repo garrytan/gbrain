@@ -318,6 +318,7 @@ fn all_below_the_mark_stays_and_dates_of_a_page_s_own_history_are_no_timeline() 
     for (name, was, sent, left) in [
         ("second", format!("{HARBOR}\n<!-- timeline -->\n\n{second}"), SHED.to_string(), vec!["2026-02-02", "2026-01-01"]),
         ("year", format!("{HARBOR}\n<!-- timeline -->\n\n## 2026\n\n{DAYS}"), SHED.to_string(), vec!["2026-02-02", "2026-01-01"]),
+        ("grown", format!("{HARBOR}{history}\n<!-- timeline -->\n\n{DAYS}"), format!("{SHED}{history}- **2026-03-03** | desk — Moved\n"), vec!["2020-05-05", "2026-02-02", "2026-01-01", "2026-03-03"]),
         ("own", format!("{HARBOR}{history}\n<!-- timeline -->\n\n{DAYS}"), format!("{SHED}{history}"), vec!["2020-05-05", "2026-02-02", "2026-01-01"]),
     ] {
         let b = Test::new(&format!("kept-below-{name}"));

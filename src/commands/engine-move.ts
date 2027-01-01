@@ -289,7 +289,7 @@ async function talk(bin: string, dir: string): Promise<Talk> {
 }
 
 async function back(file: Moved, asked: Options, deps: EngineMoveDeps, say: (line: string) => void, out: (line: string) => void): Promise<number> {
-  for (let left = 2; ; left--) {
+  for (let left = 1; ; left--) {
     const code = await tryBack(file, asked, deps, say, out, left === 0);
     if (code !== null) return code;
     say('Somebody committed meanwhile where a save on the Rust engine waited for that, so this reads the commit and brings back once more.');
