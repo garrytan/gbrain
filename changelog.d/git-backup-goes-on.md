@@ -1,5 +1,5 @@
 ---
-important: fix
+important: data-loss
 ---
 **Backups to Git go on after a killed commit, and wait for you during a rebase.**
 
