@@ -60,8 +60,12 @@ export function withDigitsOf<T>(file: unknown, value: T): T {
   const mayBeAnOld = (number: unknown): boolean => unsure(number).length > 0 && (String(Number(number)) === String(number) || fits.get(Number(number))!.includes(String(number)));
 
   const follow = (old: unknown, item: unknown, moved: ReadonlySet<number>): unknown => {
-    if (isFields(old) && isFields(item)) return mapped(item, (one, key) => !Object.hasOwn(old, key) ? only(one)
-      : !isFields(old[key]) || !isFields(one) || sameButRounded(old[key], one) || stillThat(old[key], one) ? follow(old[key], one, moved) : only(one));
+    if (isFields(old) && isFields(item)) {
+      const both = Object.keys(item).filter(key => Object.hasOwn(old, key)), same = new Set(both.filter(key => sameButRounded(old[key], item[key])));
+      const named = isNames(old) ? new Set<unknown>(both.filter(key => same.has(key)).map(key => old[key])) : undefined;
+      return mapped(item, (one, key) => !Object.hasOwn(old, key) ? only(one) : same.has(key) || !isFields(old[key]) || !isFields(one)
+        || isNames(old[key]) && isNames(one) || stillThat(old[key], one, named, true) ? follow(old[key], one, moved) : only(one));
+    }
     if (Array.isArray(old) && Array.isArray(item)) return inList(old, item, moved);
     return sameButRounded(old, item) && !moved.has(Number(item)) ? isRounded(item, old) ? old : item : only(item);
   };
@@ -82,15 +86,15 @@ export function withDigitsOf<T>(file: unknown, value: T): T {
 
   /** A change to another item says nothing about the items with alike numbers. When each of those looks different from the others, they are followed among themselves. */
   const inList = (old: unknown[], list: unknown[], outer: ReadonlySet<number>): unknown => {
-    const whole = between(old, list, outer), [was, is] = [old, list].map(items => items.filter(item => unsure(item).length)) as [unknown[], unknown[]];
+    const whole = between(old, list, outer), [was, is] = [old, list].map(items => items.filter(item => [...leaves(item)].some(mayBeAnOld))) as [unknown[], unknown[]];
     if (is.length === list.length && was.length === old.length || [was, is].some(items => new Set(items.map(looks)).size < items.length)) return whole;
-    const exact = new Map(is.map((item, at) => [item, (between(was, is, outer) as unknown[])[at]]));
+    const followed = between(was, is, outer) as unknown[], exact = new Map(is.map((item, at) => [item, followed[at]]));
     return mapped(list, (item, key) => exact.has(item) ? exact.get(item) : (whole as unknown[])[+key]);
   };
 
   let holders: Array<{ object: Record<string, unknown>; held: Set<number> }> | undefined;
-  /** Whether `item` is `old` after an edit: its numbers are the same, and nothing else in the file with an alike number looks as much like it. What is in `placed` has its place in the list still, so an `item` whose long numbers are all the old ones is that only when it looks the same, or when the two differed in nothing but such numbers. */
-  const stillThat = (old: unknown, item: unknown, placed?: ReadonlySet<unknown>): boolean => {
+  /** Whether `item` is `old` after an edit: its numbers are the same, and nothing else in the file with an alike number looks as much like it. What is in `placed` has its place in the list still, so an `item` whose long numbers are all the old ones is that only when it looks the same, or when the two differed in nothing but such numbers. With `named` these are entries under names of their own, and one that looks like `old` is told from it by its name. */
+  const stillThat = (old: unknown, item: unknown, placed?: ReadonlySet<unknown>, named = false): boolean => {
     const numbers = unsure(old);
     if (!numbers.length && !unsure(item).length) return true;
     if (!isFields(old) || !isFields(item) || String(numbers) !== String(unsure(item))) return false;
@@ -103,13 +107,17 @@ export function withDigitsOf<T>(file: unknown, value: T): T {
       if (object === old) return false;
       const apart = [...new Set([...Object.keys(object), ...Object.keys(old)])].filter(key => looks(object[key]) !== looks(old[key]));
       const like = (one: Record<string, unknown>) => apart.filter(key => Object.hasOwn(item, key) && Object.hasOwn(one, key) && looks(one[key]) === looks(item[key])).length;
-      return !apart.length || !(others?.has(object) && looks(object) !== looks(item) && !apart.some(key => unsure(object[key]).length)) && like(object) >= like(old) && (like(object) > 0 || changed > 1);
+      if (!apart.length) return !(named && placed?.has(object));
+      return !(others?.has(object) && looks(object) !== looks(item) && !apart.some(key => unsure(object[key]).length)) && like(object) >= like(old) && (like(object) > 0 || changed > 1);
     });
   };
   return follow(file, value, new Set()) as T;
 }
 
 const isFields = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);
+
+/** Whether these are entries by name, such as phones with their numbers, and not one item with fields of its own. */
+const isNames = (fields: Record<string, unknown>): boolean => Object.values(fields).every(item => typeof item === 'object' && item !== null);
 
 /** A list or the fields of an object with `change` made to each; the same object when none changed. */
 function mapped(value: object, change: (item: unknown, key: string) => unknown): unknown {

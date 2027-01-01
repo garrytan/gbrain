@@ -58,11 +58,31 @@ test('a number that JavaScript keeps whole stays a number, whatever else changes
   expect(withDigitsOf(events(false), events(true))).toEqual(events(true));
 });
 
+test('entries under names of their own keep every digit when another one is added, removed or edited', () => {
+  const number = (i: number) => String(89390100001234567801n + BigInt(i));
+  for (const owned of [false, true]) {
+    const all = Array.from({ length: 40 }, (_, i) => [`phone-${i}`, { iccid: number(i), seen: 'monday', ...(owned ? { owner: `p${i}` } : {}) }] as const);
+    const rounded = all.map(([name, phone]) => [name, { ...phone, iccid: Number(phone.iccid) }] as const), file = { title: 'Phones', devices: Object.fromEntries(all) };
+    const added = ['phone-40', { iccid: number(40), seen: 'monday' }] as const, seen = <T extends readonly (readonly [string, object])[]>(phones: T) => phones.map(([name, phone], i) => [name, i === 3 ? { ...phone, seen: 'tuesday' } : phone] as const);
+    for (const [name, page, saved] of [
+      ['added', [...rounded, added], [...all, added]],
+      ['removed', rounded.slice(1), all.slice(1)],
+      ['edited', seen(rounded), seen(all)],
+      ['edited, and another one added', [...seen(rounded), added], [...seen(all), added]],
+    ] as const) expect(withDigitsOf<unknown>(file, { title: 'Phones', devices: Object.fromEntries(page) }), `${name}, owned ${owned}`).toEqual({ title: 'Phones', devices: Object.fromEntries(saved) });
+    if (owned) expect(withDigitsOf<unknown>({ cards: all.map(([, card]) => card) }, { cards: [...seen(rounded), added].map(([, card]) => card) })).toEqual({ cards: [...seen(all), added].map(([, card]) => card) });
+  }
+  const [A, B] = [number(0), number(1)], people = { people: { a: { id: A, by: 'x' }, b: { id: B, by: 'y' } } };
+  for (const page of [{ people: { a: { id: Number(B), by: 'y' } } }, { people: { a: { id: Number(B), by: 'y' }, b: { id: Number(B), by: 'y' } } }]) expect(withDigitsOf<typeof page>(people, page).people.a).toEqual(page.people.a);
+});
+
 test('an edit on a page with many alike numbers is quick', () => {
   const page = (seen: string) => ({ devices: Object.fromEntries(Array.from({ length: 1500 }, (_, i) =>
     [`phone-${i}`, { iccid: String(89390100001234560000n + BigInt(i)), team: `team ${i % 7}`, seen: i ? 'monday' : seen }])) });
-  const edited = page('tuesday'), start = performance.now();
+  const edited = page('tuesday'), cards = (exact: boolean) => ({ cards: [...Object.values(page('monday').devices).map((card, i) => ({ ...card, iccid: exact ? card.iccid : Number(card.iccid), owner: i })), { iccid: 5 }] });
+  const start = performance.now();
   expect(withDigitsOf(page('monday'), edited)).toBe(edited);
+  expect(withDigitsOf<unknown>(cards(true), cards(false))).toEqual(cards(true));
   expect(performance.now() - start).toBeLessThan(2000);
 });
 
