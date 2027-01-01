@@ -944,7 +944,7 @@ spending reservations, and settlement.
 
 ## Who uses a key, from where
 
-`gbrain serve --http` writes down for every call which address it came from and what
+`gbrain serve --http` writes down for every call it lets in which address it came from and what
 the client calls itself (its `User-Agent`, where anybody can write anything). The
 Request Log page shows both when you open a call. Two calls return them, with the
 admin sign-in only:
@@ -957,7 +957,8 @@ admin sign-in only:
   used the key, newest first, at most 200 (`total_addresses` says how many there are), with
   `first_seen`, `last_seen`, `calls`, `failed_calls` and the last five `client_apps`.
 
-Calls from before this existed say `not_recorded`. Addresses are deleted with the rest of
+A call refused with `401` or by a rate limit (`429`) isn't in the log: after you revoke a key,
+the list doesn't show that somebody still tries it. Calls from before this existed say `not_recorded`. Addresses are deleted with the rest of
 the log (below); with retention off they stay.
 
 Behind a proxy, the address is the one the proxy passes on in `X-Forwarded-For`. A proxy on
