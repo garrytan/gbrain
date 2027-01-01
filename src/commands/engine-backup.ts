@@ -45,7 +45,7 @@ beside it, in a folder of another name. Stop gbrain serve and gbrain autopilot f
 `,
 };
 /** What a restored brain needs of config.json. Nothing in it opens anything. */
-const TAKEN = ['embedding_model', 'embedding_dimensions', 'embedding_disabled', 'expansion_model', 'chat_model', 'chat_fallback_chain', 'chat_fallback_on_refusal', 'azure_openai_endpoint', 'azure_openai_deployment', 'azure_openai_use_entra', 'search', 'context', 'backup', 'http_tokens'];
+const TAKEN = ['embedding_model', 'embedding_dimensions', 'embedding_disabled', 'expansion_model', 'chat_model', 'chat_fallback_chain', 'chat_fallback_on_refusal', 'azure_openai_endpoint', 'azure_openai_deployment', 'azure_openai_use_entra', 'search', 'context', 'cycle', 'backup', 'http_tokens'];
 const FILE = 'from-gbrain.json';
 interface Along { config: Record<string, unknown>; keys: Record<string, unknown> }
 const KEY_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.json$/;
@@ -176,7 +176,7 @@ export async function runEngineBackup(command: 'backup' | 'restore', args: strin
       for (const name of damaged) say(`${name}  can't be read`);
       if (!backups.length && !damaged.length) say('No backups yet: gbrain engine backup makes one.');
     }
-    return said.repositories_not_in_it?.length ? 1 : 0;
+    return said.repositories_not_in_it?.some(r => !r.is_over) ? 1 : 0;
   } catch (e) {
     if (!(e instanceof OperationError)) throw e;
     if (o.json) await writeJsonDocument(JSON.stringify({ ok: false, error: e.toJSON() }));

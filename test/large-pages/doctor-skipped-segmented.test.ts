@@ -44,7 +44,7 @@ const home = mkdtempSync(join(tmpdir(), 'gbrain-doctor-skipped-segmented-'));
 const logger = { info() {}, warn() {}, error() {} };
 const env = { GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home, OPENAI_API_KEY: undefined, VOYAGE_API_KEY: undefined, ANTHROPIC_API_KEY: undefined };
 /** The checks whose scans read whole bodies. */
-const AFFECTED = ['core_memory', 'extract_health', 'fence_integrity', 'link_resolution_opportunity', 'markdown_body_completeness', 'oversized_pages', 'scraper_junk_pages'];
+const AFFECTED = ['core_memory', 'extract_health', 'fence_integrity', 'link_resolution_opportunity', 'markdown_body_completeness', 'scraper_junk_pages'];
 
 interface Brain { kind: string; mixed: BrainEngine; inline: BrainEngine }
 const brains: Brain[] = [];

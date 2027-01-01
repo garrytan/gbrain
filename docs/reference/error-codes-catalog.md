@@ -4872,6 +4872,15 @@ More: [docs/guides/onepassword-sync.md#onepassword_not_connected](../../docs/gui
 
 More: [docs/guides/onepassword-sync.md#onepassword_rate_limited](../../docs/guides/onepassword-sync.md#onepassword_rate_limited)
 
+<a id="onepassword_token_file"></a>
+### onepassword_token_file
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The file that holds the 1Password token is missing, holds something else or is open to other users; no key was changed or removed. | The step needs the user's decision before it runs. | Stop and ask the user; re-run only with the authorization the message names. | user | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/onepassword-sync.md#onepassword_token_file](../../docs/guides/onepassword-sync.md#onepassword_token_file)
+
 <a id="onepassword_token_invalid"></a>
 ### onepassword_token_invalid
 

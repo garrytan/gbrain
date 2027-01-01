@@ -288,6 +288,7 @@ describe.skipIf(!PROGRAM)('sources with the real engine', () => {
     expect({ code: kept.code, there: existsSync(join(at('fixes'), 'two.md')) }).toEqual({ code: 0, there: false });
     expect(kept.err).toContain('That text is kept');
     expect(kept.err).toContain('gbrain doctor');
+    expect((await gbrain(['sync', '--source', 'fixes', '--json'])).json().notices).toEqual([expect.objectContaining({ code: 'late_text_kept' })]);
     const check = (await gbrain(['doctor', '--json'])).json().checks.find((c: { name: string }) => c.name === 'late_text_kept');
     expect(readFileSync(check.details.files[0].file, 'utf8')).toContain('The wozzle chair\nAnother late line\n');
     rmSync(check.details.files[0].file);

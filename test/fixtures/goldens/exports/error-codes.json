@@ -581,6 +581,7 @@
     "onepassword_cannot_restore",
     "onepassword_not_connected",
     "onepassword_rate_limited",
+    "onepassword_token_file",
     "onepassword_token_invalid",
     "onepassword_unreachable",
     "onepassword_vault_choice",

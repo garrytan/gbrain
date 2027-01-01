@@ -19,6 +19,7 @@ import { resolveSourceId } from '../core/source-resolver.ts';
 import { embeddingsDisabled } from '../core/embedding-disabled.ts';
 import { DELETED_PAGE_PURGE_WINDOW_HOURS, embeddingStateFix, type EmbeddingState, type EmbeddingStateRow } from '../core/embedding-state.ts';
 import { approvalAmount, approvalBasis, heldApproveAction } from '../core/held-embedding-action.ts';
+import { AMOUNT_HOLD_REASONS } from '../core/page-embedding-budget.ts';
 import { budgetRowAppliesFilter } from '../core/page-size-policy.ts';
 import { chunkGenerationFilter } from '../core/search/safe-chunks.ts';
 import { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine } from '../core/search/embedding-column.ts';
@@ -160,7 +161,7 @@ function stateWhy(slug: string, state: PageStatusState, ctx: { row?: EmbeddingSt
   switch (state) {
     case 'searchable': return `Page ${slug} is live and every chunk has a vector.`;
     case 'pending_embedding':
-      if (ctx.embeddingHold) return `Page ${slug} is searchable by keyword; ${ctx.unembedded} chunk(s) of this large page wait for embedding approval (${ctx.embeddingHold.state}${ctx.embeddingHold.reason ? `: ${ctx.embeddingHold.reason}` : ''}), and nothing embeds them until the user approves.`;
+      if (ctx.embeddingHold) return `Page ${slug} is searchable by keyword; ${ctx.unembedded} chunk(s) of this large page wait for embedding approval (${ctx.embeddingHold.state}${ctx.embeddingHold.reason ? `: ${ctx.embeddingHold.reason}` : ''}), ${AMOUNT_HOLD_REASONS.includes(ctx.embeddingHold.reason ?? '') ? 'and ordinary runs open it once the whole waiting amount is small enough; approving it does it now' : 'and nothing embeds them until the user approves'}.`;
       return ctx.disabled ? `Page ${slug} is searchable by keyword; embeddings are off on this brain, so its chunks carry no vector.`
         : `Page ${slug} is searchable by keyword; ${ctx.unembedded} chunk(s) still wait for a vector.`;
     case 'keyword_only': return `Page ${slug} is searchable by keyword only: the import gate marked it embed_skip (${ctx.row?.embed_skip_reason ?? 'embed_skip'}), so it gets no vectors.`;

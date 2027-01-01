@@ -252,7 +252,7 @@ async function executeAutoFix(rec: FeatureRecommendation, engine: BrainEngine, s
         // this function's catch reports as { success: false }.
         const { runEmbedCore } = await import('./embed.ts');
         const { assertEmbedNotStalled } = await import('../core/embed-stall.ts');
-        const result = await runEmbedCore(engine, { stale: true, singleFlight: true, ...(startOnlyIf && { startOnlyIf }) });
+        const result = await runEmbedCore(engine, { stale: true, singleFlight: true, waiting: 'next_run', ...(startOnlyIf && { startOnlyIf }) });
         assertEmbedNotStalled(result);
         if (result.reason === 'ask_first') return { success: false, output: 'More text needs embedding than first counted, so nothing was embedded. Run gbrain embed --stale; it asks first.' };
         return { success: true, output: 'Stale embeddings refreshed' };
