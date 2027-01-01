@@ -636,8 +636,9 @@ body is materialized in memory.
 ### Audit log
 
 Every `/mcp` call that gets past the sign-in and the rate limits writes one row to
-`mcp_request_log`. A call refused with `401` or `429` isn't in it, so tries with a
-revoked key don't show:
+`mcp_request_log`, except `ping` and methods GBrain doesn't have. Tries with a revoked key
+and calls over the limit for one key are in it too, as `refused`, at most one a minute for each
+key and address. A key that never existed leaves no row:
 
 ```bash
 psql "$DATABASE_URL" -c \
