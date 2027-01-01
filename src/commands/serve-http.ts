@@ -50,6 +50,7 @@ import { type GBrainConfig } from '../core/config.ts';
 import { loadServeConfigs } from '../mcp/serve-config.ts';
 import { buildError } from '../core/errors.ts';
 import * as db from '../core/db.ts';
+import { asCaller, requestCaller, resolveTrustProxy } from '../core/request-caller.ts';
 import { sqlQueryForEngine, type SqlQuery } from '../core/sql-query.ts';
 import { isUndefinedColumnError } from '../core/utils.ts';
 import { registerCleanup } from '../core/process-cleanup.ts';
@@ -313,35 +314,7 @@ export function resolveOAuthTokenRateLimit(env: NodeJS.ProcessEnv = process.env)
   };
 }
 
-/**
- * Resolve `GBRAIN_HTTP_TRUST_PROXY` into a value Express's `app.set('trust
- * proxy', ...)` accepts. Pure function so the test surface is one place,
- * not the whole Express stack.
- *
- * Mapping:
- *   - unset / empty → 'loopback' (pre-v0.41.3 default; trusts only
- *     127.0.0.1, ::1, ::ffff:127.0.0.1, fc00::/7)
- *   - '0' / 'false' → false (trust nothing; req.ip is socket peer regardless
- *     of X-Forwarded-For)
- *   - '1' / 'true' → 1 (trust exactly one hop; safe for Fly.io / Render /
- *     single-layer reverse proxy; matches the legacy transport's '==1' check)
- *   - other numeric → parseInt (trust N hops)
- *   - any other string → pass through verbatim (Express accepts named modes
- *     like 'uniquelocal', 'linklocal', and CIDR/IP lists)
- *
- * SECURITY: only set GBRAIN_HTTP_TRUST_PROXY when BOTH (a) gbrain is
- * reachable only via a trusted reverse proxy, AND (b) the proxy strips
- * client-supplied X-Forwarded-For headers before re-emitting its own.
- * Otherwise clients can spoof their IP and defeat the pre-auth IP rate
- * limit. See SECURITY.md "Reverse-proxy trust" for the full contract.
- */
-export function resolveTrustProxy(env: string | undefined): string | number | boolean {
-  if (env === undefined || env === '') return 'loopback';
-  if (env === '0' || env === 'false') return false;
-  if (env === '1' || env === 'true') return 1;
-  if (/^\d+$/.test(env)) return parseInt(env, 10);
-  return env;
-}
+export { resolveTrustProxy };
 
 interface ServeHttpOptions {
   port: number;
@@ -751,14 +724,9 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
     }
   }
 
-  // v0.41.3 (T8): configurable trust-proxy via GBRAIN_HTTP_TRUST_PROXY env.
-  // Default 'loopback' (trust Caddy/Tailscale on the same host) preserves
-  // pre-v0.41.3 behavior. Operators behind Fly.io / Render / Vercel / nginx
-  // set GBRAIN_HTTP_TRUST_PROXY=1 (one hop) so X-Forwarded-For lands as the
-  // real client IP for rate-limiting and req.secure detection. The legacy
-  // transport already reads this env var (src/mcp/http-transport.ts:111)
-  // for the same purpose; T8 makes the Express path agree.
+  // Whose word about the caller's address counts: for the rate limits, req.secure and the address in the request log.
   app.set('trust proxy', resolveTrustProxy(process.env.GBRAIN_HTTP_TRUST_PROXY));
+  app.use((req, _res, next) => asCaller(requestCaller(req.ip, req.get('user-agent')), next));
 
   // ---------------------------------------------------------------------------
   // Cookie parsing — required for /admin auth (express 5 has no built-in)
