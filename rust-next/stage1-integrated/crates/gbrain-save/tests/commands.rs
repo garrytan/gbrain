@@ -1860,6 +1860,7 @@ fn a_held_save_is_taken_back_on_a_page_that_others_have_changed_since() {
         ("replaced-three-times", true, &raw, vec![("Opens in July", &dora, true), ("Opens in August", &raw, true)], vec!["Opens in May", "Plays chess"]),
         ("first-fact", false, &raw, vec![("Runs", &raw, false)], vec!["Opens in May", "Runs"]),
         ("new-page", false, &none, vec![("Runs", &none, false), ("Swims", &none, false)], vec!["Opens in May", "Runs", "Swims"]),
+        ("new-page-with-a-day", false, &none, vec![], vec!["Opens in May"]),
     ];
     for (name, has_other, new_on, later, left) in all {
         let mut b = Test::new(&format!("held-changed-since-{name}"));
@@ -1882,6 +1883,10 @@ fn a_held_save_is_taken_back_on_a_page_that_others_have_changed_since() {
             let id = say(fact, on, replaces.then_some(&last));
             last = id;
         }
+        let has_day = name == "new-page-with-a-day";
+        if has_day {
+            b.ok(&bob, "add_timeline_entry", json!({ "slug": "memory/unattributed", "date": "2026-07-01", "summary": "Bought a kettle", "request_id": "day" }));
+        }
         b.by_hand("team", "people/dora", &there.replace("| chat |", "| call |"));
         for made_again in [false, true] {
             if made_again {
@@ -1889,6 +1894,11 @@ fn a_held_save_is_taken_back_on_a_page_that_others_have_changed_since() {
             }
             b.commit("team");
             assert_eq!(facts_now(&b, &bob).into_iter().map(|f| f.0).collect::<Vec<_>>(), left, "{name} {made_again}");
+            if *new_on == none {
+                // Only the row is gone.
+                let text = b.text("team", "memory/unattributed").unwrap();
+                assert!(text.starts_with("---\n") && text.contains("trust_tier: agent_written") && text.contains("Bought a kettle") == has_day, "{text}");
+            }
         }
         b.ok(&bob, "cancel_write_request", json!({ "request_id": "Opens in June" }));
         b.commit("team");

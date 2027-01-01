@@ -59,7 +59,7 @@ pub(crate) fn moved_id(what: &str, at: &str, to: &str, whose: &[&str]) -> String
     format!("{what}-{}-{}-{whose}", short(to), short(at))
 }
 /// `now` as if the lines that `was` and `new` differ in had never been changed. Nothing if they aren't there once, as they were written. The first fact on
-/// a page comes with its table, which others are in by now: then only its row goes.
+/// a page comes with its table, and for a new page with all of it, which others can be in by now: then only its row goes.
 fn without_change(now: &[u8], was: &[u8], new: &[u8]) -> Option<Vec<u8>> {
     let lines = |text| <[u8]>::split_inclusive(text, |c| *c == b'\n').collect::<Vec<_>>();
     let (now, was, new) = (lines(now), lines(was), lines(new));
@@ -69,17 +69,12 @@ fn without_change(now: &[u8], was: &[u8], new: &[u8]) -> Option<Vec<u8>> {
     if new.is_empty() {
         return None;
     }
-    let only = |lines: &[&[u8]]| {
-        let mut there = now.windows(lines.len()).enumerate().filter(|(_, some)| *some == lines).map(|(at, _)| at);
-        there.next().filter(|_| there.next().is_none())
-    };
-    if let Some(at) = only(new) {
-        return Some([&now[..at], was, &now[at + new.len()..]].concat().concat());
-    }
-    let mut rows = new.iter().filter(|l| l.strip_prefix(b"| ").is_some_and(|l| l.starts_with(b"1 |")));
-    let row = rows.next().filter(|_| was.is_empty() && rows.next().is_none())?;
-    let at = only(&[*row])?;
-    Some([&now[..at], &now[at + 1..]].concat().concat())
+    let mut first = new.iter().filter(|l| l.starts_with(b"| 1 |"));
+    let row = first.next().filter(|_| was.is_empty() && first.next().is_none());
+    let new = row.map_or(new, std::slice::from_ref);
+    let mut there = now.windows(new.len()).enumerate().filter(|(_, some)| *some == new).map(|(at, _)| at);
+    let at = there.next().filter(|_| there.next().is_none())?;
+    Some([&now[..at], was, &now[at + new.len()..]].concat().concat())
 }
 /// What it says, line by line, without what only marks it.
 fn lines(text: &[u8]) -> BTreeSet<&[u8]> {
@@ -310,6 +305,7 @@ impl Inner {
                 return Ok(false);
             }
             for id in self.stays_after_all(s) {
+                self.take_back(s, &id)?;
                 self.hold(s, &id, at.as_deref())?;
             }
             self.settle(s, at.as_deref(), &folders, &[])?;
@@ -339,7 +335,10 @@ impl Inner {
             }
             let mut waits = self.hides(s, pass.to.as_deref().or(at.as_deref()))?;
             // The newest first: what it changed of an older one's lines is taken back before that one's are looked for.
-            for h in pass.held.into_iter().rev() {
+            for h in pass.held.iter().rev().filter(|h| !h.for_now) {
+                self.take_back(s, &h.id)?;
+            }
+            for h in pass.held {
                 if h.for_now {
                     waits.insert(h.id, format!("{}: {}", h.path, h.why));
                 } else {
@@ -1036,7 +1035,6 @@ impl Inner {
 
     /// Git's version of its files counts, until somebody has merged the two.
     fn hold(&self, s: &Source, id: &str, at: Option<&str>) -> Result<()> {
-        self.take_back(s, id)?;
         let Some(files) = self.engine.look(|all| {
             let w = all.values().find(|w| w.saving.save.id == id)?;
             Some(w.saving.save.files.clone())
