@@ -9,6 +9,7 @@ import type { GBrainConfig } from '../config.ts';
 import type { Page } from '../types.ts';
 import { ownerGateInput, ownerImportTrust } from '../trust/channel.ts';
 import { importCodeFile, importFromContent, importImageFile, isImageFilePath, MAX_IMAGE_BYTES, verifyPageReadable } from '../import-file.ts';
+import { fileBecomesOrigin } from '../import-identity.ts';
 import { parseMarkdown, parseMarkdownHead, serializePageToMarkdown } from '../markdown.ts';
 import { applyInference } from '../frontmatter-inference.ts';
 import { getCompanyBrainProfile } from '../company-brain/profile.ts';
@@ -285,7 +286,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   const imageBytes = image ? Buffer.from(content, 'base64') : undefined;
   const ownFile = realpathOrResolve(p.inputPath) === realpathOrResolve(path);
   const externalOriginUri = !ownFile
-    && (!snapshot?.page.source_uri || snapshot.page.source_uri.startsWith('file:'))
+    && fileBecomesOrigin(snapshot?.page.source_uri, true)
     ? pathToFileURL(realpathOrResolve(p.inputPath)).href
     : undefined;
   const result = image
