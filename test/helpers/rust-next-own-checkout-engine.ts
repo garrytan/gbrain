@@ -700,6 +700,11 @@ done | '${PROGRAM}' "$@"
     const before = repository(home), page = await over(home, '--where-different', 'page');
     expect([page.code, page.err]).toEqual([1, expect.stringMatching(/couldn't take in, so their pages are older than they are:\n {2}notes\/plain\.md\n {2}gbrain sources status vault/)]);
     expect([repository(home), existsSync(join(home, 'rust'))]).toEqual([before, false]);
+    expect(page.err).not.toContain('Closing the brain');
+    // Somebody who saves while a sync reads makes such a hold, and the next sync takes it away, which is no reason to stop before the copy.
+    await inOld(home, e => e.executeRaw(`UPDATE op_checkpoints SET completed_keys = jsonb_set(completed_keys, '{0,code}', '"concurrent_write"') WHERE completed_keys->0->>'path' = 'notes/plain.md' AND completed_keys->0 ? 'code'`));
+    const later = await over(home, '--where-different', 'page');
+    expect([later.code, later.err]).toEqual([1, expect.stringMatching(/Closing the brain for saves[^]*couldn't take in, so their pages are older than they are:\n {2}notes\/plain\.md/)]);
   }, 300_000);
 
   test('leaves the owner\'s file and page as they are when a private fact beside them was replaced, and says so', async () => {
