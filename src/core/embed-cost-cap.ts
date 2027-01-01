@@ -48,7 +48,7 @@ export const embedJobTimeLimit = (deadlineAtMs: number | null | undefined, signa
 
 /** Such a job isn't done: it fails, so nothing counts it as finished, and the next run goes on. */
 export const embedJobTimeLimitError = (job: string, embedded: number): Error =>
-  new Error(`${job} stopped at its time limit: ${embedded} passage(s) were embedded and saved, and the next embed run goes on with the rest.`);
+  new Error(`${job} stopped at its time limit (aborted: timeout): ${embedded} passage(s) were embedded and saved, and the next embed run goes on with the rest.`);
 
 export interface EmbedCostCap {
   readonly signal: AbortSignal;
