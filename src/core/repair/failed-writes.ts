@@ -686,7 +686,9 @@ export async function replayImportedRemembers(ctx: OperationContext, sourceId: s
   const deadline = now() + (opts.budgetMs ?? IMPORT_REPLAY_BUDGET_MS);
   const limit = opts.limit ?? IMPORT_REPLAY_LIMIT;
   const candidates = (await failedWrites(ctx.engine, [sourceId])).filter(write => write.operation === 'remember' && write.producer === null
-    && (write.origin === PENDING_IMPORT || write.origin === SYNC_HELD));
+    && (write.origin === PENDING_IMPORT || write.origin === SYNC_HELD))
+    // GBRA-2454: the ones no sync replays come last, so however often a caller repeated one, they don't use up the time of the rest.
+    .sort((a, b) => Number(rememberReplayable(b.intent)) - Number(rememberReplayable(a.intent)));
   const report: ImportReplayReport = { examined: 0, replayed: 0, waiting: 0, skipped: 0, remaining: 0 };
   for (const [index, write] of candidates.entries()) {
     if (report.replayed >= limit || now() >= deadline) { report.remaining = candidates.length - index; break; }

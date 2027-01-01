@@ -10,7 +10,7 @@ import { mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync }
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { _setRefreshFenceWaitForTests } from '../src/core/persistence/admission-retry.ts';
-import { savedByReplay } from '../src/core/repair/failed-writes.ts';
+import { replayImportedRemembers, savedByReplay } from '../src/core/repair/failed-writes.ts';
 import { parseWriteRequestId } from '../src/core/persistence/preconditions.ts';
 import { getWriteRequestById } from '../src/core/persistence/journal.ts';
 import type { WriteRequest } from '../src/core/persistence/model.ts';
@@ -431,19 +431,23 @@ test('a save whose commit was rewritten with other content still stops recovery,
   expect(text(f, 'notes/rewritten.md')).toContain('Saved beside the import.');
 })), 180_000);
 
-test('memory_write refused during the import saves its facts once when the same call is repeated after it', () => each('0', async f => {
-  const member = 'alice-example', actor = `U0${randomUUID().slice(0, 8)}`, own = `memory/members/${member}.md`;
+async function memoryCaller(f: RefreshFixture, member: string) {
+  const actor = `U0${randomUUID().slice(0, 8)}`;
   if (!(await f.engine.executeRaw('SELECT 1 FROM access_members WHERE id=$1', [member])).length) await addMember(f.engine, member);
   await linkMember(f.engine, member, 'qm', actor);
   const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(f.engine), transaction: fn => f.engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
   const client = await provider.registerClientManual(`qm-${randomUUID().slice(0, 8)}`, ['client_credentials'], 'read write', [], f.alpha);
   await bindCredential(f.engine, { kind: 'client', id: client.clientId }, { attestActor: 'qm' });
   const token = (await provider.exchangeClientCredentials(client.clientId, client.clientSecret ?? '')).access_token;
-  const call = async (tool: string, params: Record<string, unknown>) => {
+  return async (tool: string, params: Record<string, unknown>) => {
     const out = await dispatchToolCall(f.engine, tool, params,
       { remote: true, transport: 'http', auth: await provider.verifyAccessToken(token) as unknown as AuthInfo, sourceId: f.alpha, takesHoldersAllowList: ['world'], actor: { header: actor }, writeWaitMs: 30_000 });
     return { isError: out.isError === true, text: out.content.map(part => part.text).join('\n'), result: out.structuredContent as Record<string, any> };
   };
+}
+
+test('memory_write refused during the import saves its facts once when the same call is repeated after it', () => each('0', async f => {
+  const member = 'alice-example', own = `memory/members/${member}.md`, call = await memoryCaller(f, member);
   const write = (key: string, ...facts: string[]) => call('memory_write', { facts: facts.map(fact => ({ fact, provenance: 'test' })), idempotency_key: key });
   const receipt = async (key: string) => JSON.parse((await call('get_write_request', { request_id: await memoryWriteRequestId(member, key, 0) })).text) as Record<string, any>;
   const times = async (fact: string) => [(await f.engine.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND fact=$2 AND expired_at IS NULL', [f.alpha, fact])).length, text(f, own).split(fact).length - 1];
@@ -479,6 +483,28 @@ test('memory_write refused during the import saves its facts once when the same 
   await f.engine.executeRaw('UPDATE persistence_requests SET source_incarnation=gen_random_uuid() WHERE source_id=$1 AND state=$2', [f.alpha, 'conflict']);
   expect((await write('k2', 'Alice dances')).isError).toBe(true);
   expect(await times('Alice dances')).toEqual([0, 0]);
+}), 180_000);
+
+test('a memory_write repeated during the import takes no time from the facts the import saves', () => each('0', async f => {
+  const member = 'bob-example', own = `memory/members/${member}.md`, entity = 'people/dora-example', call = await memoryCaller(f, member);
+  const write = (fact: string) => call('memory_write', { facts: [{ fact, provenance: 'test' }], idempotency_key: fact.replaceAll(' ', '-') });
+  f.push(`alpha/${entity}.md`, page('Dora Example', 'Dora is a person.'));
+  await refreshing(f, {});
+  expect(await write('Bob likes tea')).toMatchObject({ isError: false });
+  git(f.root, 'add', '-A'); git(f.root, 'commit', '-qm', 'saved'); git(f.root, 'push', '-q', 'origin', 'HEAD:main');
+  git(f.upstream, 'pull', '-q', '--ff-only', 'origin', 'main');
+  f.push(`alpha/${own}`, `${text(f, own).trimEnd()}\n\nAdded on another computer.\n`);
+  f.push(`alpha/${entity}.md`, page('Dora Example', 'Dora is a person. Upstream wrote this line.'));
+  let replayed: unknown;
+  await refreshing(f, {
+    syncing: async () => {
+      for (let i = 0; i < 3; i++) expect((await write('Bob sings')).text).toContain('pending_import');
+      expect(await save(f, { fact: 'Dora moved to room 40', entity, provenance: 'test', wait_ms: 20_000 }, 'remember')).toMatchObject({ isError: true });
+    },
+    synced: async () => { let asked = 0; replayed = await replayImportedRemembers(f.ctx(f.alpha), f.alpha, { now: () => asked++ < 2 ? 0 : 1e9 }); },
+  });
+  expect(replayed).toMatchObject({ examined: 1, replayed: 1, remaining: 3 });
+  expect(text(f, `${entity}.md`)).toContain('Dora moved to room 40');
 }), 180_000);
 
 for (const finish of ['resumed after it', 'resumed during it and after it', 'resumed during it without reaching the queue and after it', 'approved after it'] as const) test(`a correction made during the import, ${finish}, puts its rule in force once the import has saved its fact`, () => each('0', async f => {
