@@ -65,6 +65,9 @@ export interface SyncResult {
    * bookmark advancement; rename the files to import them.
    */
   malformedSkipped?: number;
+  /** #14213: a managed sync's names of those files, and the pages it kept because their file was renamed to one of them. */
+  malformedFiles?: string[];
+  malformedKept?: string[];
   /** #5751: unchanged managed working-tree files skipped although a no-op publication cannot resolve their admit reason. */
   legacySkips?: { contextualMode: number; canonicalBytes: number }; /** #5984: managed entries advanced without a write (DX-A7), and how a still-unfinished managed write's wait ended (DX-A3). */ waived?: { imports: number; deletes: number };
   /** #6712 PR 1: of `waived.imports`, the entries the guarded no-op kernel passed straight from the discovery prescreen (no freeze or preparation). */

@@ -39,6 +39,7 @@ import { UNSETTLEABLE_DELETION_HOLD_CODES, type DeletionCandidate } from './sync
 import { movedDriftHolds, sameParser } from './sync-prescreen.ts';
 import { sameSyncOrigin, selectOriginClaimant, syncOriginPath, type SyncOriginScope } from './sync-origin.ts';
 import { pairMovedWrites } from './sync-moved-writes.ts';
+import { blobsOf, keepPagesOfUnimportableNames, onlyNameKeepsOut } from './sync-unimportable-names.ts';
 import { hashWorkingLevel, probeDirtiness, readBlobs, readIndexDelta, readIndexLevel, readStagedRenames, readTreeLevel, workingChanged, workingStatKey, type GitIndexEntry, type GitTreeEntry, type WorkingStatCache } from './sync-git-stream.ts';
 import { readOriginEvidence } from './sync-origin-evidence.ts';
 import { levelReuseVerify, readTreeLevelReusing, reportLevelReuseCheck, type TreeReuse } from './sync-tree-reuse.ts';
@@ -127,7 +128,7 @@ const SYNC_WRITE_KINDS = ['managed_sync_import', 'managed_sync_delete'];
 
 /** What one pass reuses between its rounds: a commit's tree never changes, so the next round at the same commit and selection reads it from here. */
 export interface PassLevelCache {
-  tree?: { key: string; tree: Map<string, GitTreeEntry>; colon: string[] };
+  tree?: { key: string; tree: Map<string, GitTreeEntry>; colon: string[]; unimportable: string[] };
   /**
    * The last committed-mode round's `I⋈P` and its mark (S1), keyed by source, incarnation, worktree, HEAD and expected parser;
    * `across`: the last pass's, kept by its process (sync-tree-reuse.ts), keyed without HEAD (`acrossKey`).
@@ -176,7 +177,9 @@ export interface ShadowPath { path: string; slug: string | null; pageId: number 
   /** #6517 (`selectOriginClaimant`): several live pages, or no live page and several tombstones, record this origin. */
   ambiguousOrigin?: { kind: 'several_live' | 'several_tombstones'; slugs: string[]; ids: number[] };
   /** #13015: claims-routed destination tombstone page id whose open write keeps this rename destination in flight. */
-  inFlightPageId?: number }
+  inFlightPageId?: number;
+  /** #14213: kept because its file now stands at this path, which only its name keeps out of the brain; null: Git could not list the history that would say so. */
+  keptForName?: string | null }
 
 /**
  * A `matched` path whose state is the converged one (a live page whose record proves the level's blob and revision, nothing
@@ -306,6 +309,8 @@ export interface ShadowLevel {
   strict: boolean;
   kind: 'idle' | 'hold_only' | 'full'; kindBlockers: SyncIdleBlocker[];
   paths: ShadowPath[];
+  /** #14213: the files only their name keeps out of the level. */
+  unimportable: string[];
   /** The schema pack in effect (the pass's `pack` fingerprint) and the selection the level read (design §6). */
   pack: string | null;
   selection: SyncSelection;
@@ -808,12 +813,12 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   let treeReuse: TreeReuse | undefined;
   // The tree's ':' paths (#5032) are kept apart: they are refused, never part of the level.
   const passSignal = input.pass?.signal;
-  const eligibleTree = async (): Promise<{ tree: Map<string, GitTreeEntry>; colon: string[] }> => {
+  const eligibleTree = async (): Promise<{ tree: Map<string, GitTreeEntry>; colon: string[]; unimportable: string[] }> => {
     if (cache?.tree?.key === treeKey) return cache.tree;
     if (cache) cache.tree = undefined;
-    const { tree, colon, reuse } = await eligibleListing(gitRoot, head, scope, { key: [sourceId, incarnation], canonical: strict ? 'git' : 'mixed', allowed: input.pass?.levelReuse === true, step, eligible, signal: passSignal, prime: listing => levelMetafiles.primeTree(listing) });
-    treeReuse = reuse; if (cache) cache.tree = { key: treeKey, tree, colon };
-    return { tree, colon };
+    const { tree, colon, unimportable, reuse } = await eligibleListing(gitRoot, head, scope, { key: [sourceId, incarnation], canonical: strict ? 'git' : 'mixed', allowed: input.pass?.levelReuse === true, step, eligible, signal: passSignal, prime: listing => levelMetafiles.primeTree(listing) });
+    treeReuse = reuse; if (cache) cache.tree = { key: treeKey, tree, colon, unimportable };
+    return { tree, colon, unimportable };
   };
   // The Git level, the database snapshot and the holds are independent reads: they overlap, so each key times its own
   // read and `reads` is the wall time of the three together.
@@ -822,9 +827,9 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   const [gitLevel, snapshot, held] = await Promise.all([
     // Working mode reads the whole index (its paths join the domain); committed mode only where it differs from T, read
     // after T so the two are never held whole together.
-    Promise.all([timed('T', eligibleTree).then(async ({ tree, colon }) => ({ tree, colon, indexDelta: mode === 'committed' ? await timed('X', () => readIndexDelta(gitRoot, tree, step, passSignal)) : null })),
+    Promise.all([timed('T', eligibleTree).then(async ({ tree, colon, unimportable }) => ({ tree, colon, unimportable, indexDelta: mode === 'committed' ? await timed('X', () => readIndexDelta(gitRoot, tree, step, passSignal)) : null })),
       mode === 'working' ? timed('X', () => readIndexLevel(gitRoot, step, passSignal)) : Promise.resolve(new Map<string, GitIndexEntry>()),
-      timed('U', async () => (mode === 'working' ? (await readUntracked(gitRoot, scope, passSignal)).filter(eligible) : []))]),
+      timed('U', async () => (mode === 'working' ? (await readUntracked(gitRoot, scope, passSignal)).filter(path => eligible(path) || onlyNameKeepsOut(path, eligible)) : []))]),
     // Issued together, the snapshot's statements pipeline on its one connection (PGLite runs them in turn).
     timed('I⋈P', () => readRoundSnapshot(engine, { kind: engineKind, sourceId, incarnation, worktreeId: context.binding.worktree_id, parser: syncImportParser(pack?.identity ?? null), recheckTags, step, signal: passSignal,
       reuse: cache && input.pass?.passId ? { cache, passId: input.pass.passId, recorded: input.pass.recorded, working: mode === 'working', head } : undefined }, timed)),
@@ -833,7 +838,8 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   timings.reads = t();
   // #13712: a strict source commits a write before its row, so with HEAD unmoved `T` holds every write the pages show.
   const writesInHead = strict && await revParse(gitRoot, 'HEAD') === head;
-  const [{ tree: eligibleT, colon: colonTree, indexDelta }, index, untrackedPaths] = gitLevel;
+  const [{ tree: eligibleT, colon: colonTree, unimportable: committedNames, indexDelta }, index, untrackedFiles] = gitLevel;
+  const untrackedPaths = untrackedFiles.filter(eligible);
   const colon = await windowsColonRefusals(engine, { sourceId, gitRoot, from: context.source.last_commit, head, colonTree, pages: snapshot.pages, selected,
     gitPathOf: origin => slugMode === 'source-root' && scope ? `${scope}/${origin}` : origin, sourcePathOf: gitPath => (slugMode === 'source-root' ? sourceRelative(gitPath) : gitPath) });
   colonRefused = colon.paths;
@@ -1036,6 +1042,9 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
 
   t = timer();
   if (await reclassifyByOrigin(gitRoot, [head, baselineCommit], paths, step, strict, input.pass)) timings.origin = t();
+  const uncommittedNames = mode === 'working' ? [...new Set([...untrackedFiles, ...index.keys()])].filter(path => !eligibleT.has(path) && !committedNames.includes(path) && onlyNameKeepsOut(path, eligible)) : [];
+  await keepPagesOfUnimportableNames({ gitRoot, head, strict }, paths, { committed: committedNames,
+    uncommitted: uncommittedNames.length ? blobsOf((await hashWorkingLevel(root, gitRoot, uncommittedNames, tree, { index })).probes) : new Map() }, step);
 
   // Adoption by hash needs the level's bytes: committed mode reads the blobs of the candidates that could adopt.
   const needBytes = await filterYielding(paths, entry => !['matched', 'held', 'dirty'].includes(entry.result.cls) && entry.state.levelSha256 === null && entry.state.level !== null
@@ -1067,7 +1076,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     releasableHolds: holds.filter(hold => releasableHold(hold, domain.has(toGit(hold.path)), dbOnlyUnknown, storage)).map(hold => hold.path),
     deletionCandidates: deletionCandidates(holds, path => domain.has(path) && !tree.has(path)
       && !(mode === 'working' && (untracked.has(path) || index.has(path))) && !readPresent(root, path, scope), toGit),
-    paths, reconcilable, openWrites: open.writes, openPageIds: open.renamePageIds.size ? new Set([...open.pageIds, ...open.renamePageIds]) : open.pageIds, ...removalPendingField(mode, paths as Iterable<ShadowPath>, path => workingFileStat(gitRoot, path), observed), ...(colon.refusals.size ? { fileRefusals: [...colon.refusals.values()] } : {}), timings_ms: timings, statements: statements + attestationStatements + 3,
+    paths, unimportable: [...committedNames, ...uncommittedNames], reconcilable, openWrites: open.writes, openPageIds: open.renamePageIds.size ? new Set([...open.pageIds, ...open.renamePageIds]) : open.pageIds, ...removalPendingField(mode, paths as Iterable<ShadowPath>, path => workingFileStat(gitRoot, path), observed), ...(colon.refusals.size ? { fileRefusals: [...colon.refusals.values()] } : {}), timings_ms: timings, statements: statements + attestationStatements + 3,
     ...(confirm ? { confirm: narrow ? { ...confirm, narrow: narrow === 'taken' && !reuse ? 'classified' : narrow } : confirm } : {}), ...(reuse ? { reused } : {}), ...(treeReuse ? { treeReuse } : {}), pack: pack?.identity ?? null,
     selection: { exclude: [...exclude].sort(), includeHidden: [...includeHidden].sort(), strategy, srcSubpath: scope || null, mode },
     rescreenDue: holds.filter(hold => holdRescreenDue(hold, retry.has(hold.path))).map(hold => toGit(hold.path)), workingCache: hashed?.cache ?? null };
@@ -1091,18 +1100,19 @@ function scopedPageOrigin(recorded: string, slug: string, originScope: SyncOrigi
 }
 
 /** The level's settings, one round trip each and all in flight together; null for a company-brain source. */
-/** `T`'s eligible entries and its ':' paths (#5032: refused, never part of the level), walked from the listing the last pass may have kept (sync-tree-reuse.ts). */
+/** `T`'s eligible entries, its ':' paths (#5032: refused, never part of the level) and the files only their name keeps out (#14213), walked from the listing the last pass may have kept (sync-tree-reuse.ts). */
 async function eligibleListing(gitRoot: string, head: string, scope: string, opts: { key: string[]; canonical: string; allowed: boolean; step: LoopYield; eligible: (path: string) => boolean; signal?: AbortSignal;
-  prime: (listing: Map<string, GitTreeEntry>) => Map<string, GitTreeEntry> }): Promise<{ tree: Map<string, GitTreeEntry>; colon: string[]; reuse: TreeReuse }> {
+  prime: (listing: Map<string, GitTreeEntry>) => Map<string, GitTreeEntry> }): Promise<{ tree: Map<string, GitTreeEntry>; colon: string[]; unimportable: string[]; reuse: TreeReuse }> {
   const listed = await readTreeLevelReusing(gitRoot, head, scope, { key: opts.key, canonical: opts.canonical, allowed: opts.allowed, shared: opts.step, signal: opts.signal });
-  const tree = new Map<string, GitTreeEntry>(), colon: string[] = [];
+  const tree = new Map<string, GitTreeEntry>(), colon: string[] = [], unimportable: string[] = [];
   for (const [path, entry] of opts.prime(listed.tree)) {
     if (isWindowsColonTarget(path)) colon.push(path);
     else if (opts.eligible(path)) tree.set(path, entry);
+    else if (onlyNameKeepsOut(path, opts.eligible)) unimportable.push(path);
     if (opts.step.due()) await opts.step.pause();
   }
   listed.keep();
-  return { tree, colon, reuse: listed.reuse };
+  return { tree, colon, unimportable, reuse: listed.reuse };
 }
 
 async function readLevelSettings(engine: BrainEngine, context: ManagedSyncContext, scope: string, input: { full?: boolean; workingTree?: boolean; pass?: PassLevelInput }) {

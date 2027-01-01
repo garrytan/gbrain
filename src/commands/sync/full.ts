@@ -69,6 +69,7 @@ import { hasSyncedCommit, recordLostHistory } from '../../core/synced-history.ts
 import { stalePageOrigins } from './stale-page-origins.ts';
 import { editedBeforeLeavingGit, splitDbOnly } from './db-only.ts';
 import { classicDbOnlyVerdict } from '../../core/persistence/source-storage.ts';
+import { withoutUnimportableRenames } from '../../core/persistence/sync-unimportable-names.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { buildLosslessWorkingTreeManifest } from '../../core/sync-delta.ts';
 import { openUncommittedImports, settleUncommittedImports, syncFinished } from './uncommitted-imports.ts';
@@ -719,6 +720,10 @@ async function reconcileFullSyncDeletes(
       staleSlugs = await preserveNonDeletableStalePages(engine, {
         sid, rowRoot, gitContextRoot, staleSlugs, pathBySlug: pathBySlugAll, holds,
       });
+      const stripped = slugRoot || !scopeGitPath ? '' : `${scopeGitPath}/`;
+      staleSlugs = await withoutUnimportableRenames(staleSlugs, { gitRoot: gitContextRoot, head: headCommit, eligible: path => path.startsWith(stripped) && isSyncable(path.slice(stripped.length), reconcileSyncOpts),
+        gitPathOf: slug => `${stripped}${(pathBySlugAll.get(slug) ?? '').replace(/\\/g, '/')}`,
+        kept: (slug, file) => serr(`  Kept page ${slug}: its file now has a name that can't be imported, ${sanitizePathForDisplay(file)}. Rename it, without square brackets, and sync again; delete the file to remove the page.`) });
     }
     // #13107: the limits also count the missing pages out of the pages there were before this sync's new files (or before those of
     // the sync that first withheld), so new files never make missing ones look few. There a file that only moved is not missing.
