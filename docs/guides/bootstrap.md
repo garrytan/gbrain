@@ -456,7 +456,7 @@ territory — `sources push` pulls divergence-safely (commit first, rebase pull,
 loud on conflicts).
 
 The push goes to the branch that is checked out. On a branch that `origin` doesn't
-have yet, such as one you made to try something, nothing is committed or pushed,
+have, such as one you made to try something or one deleted there, nothing is committed or pushed,
 and the next prompt says so. Publish it once with `gbrain sources push --path
 <folder> --branch <branch>`, and later pushes go there by themselves.
 

@@ -1071,7 +1071,8 @@ interface PushAnnounceState {
 }
 
 /**
- * The pending ≤300-char failure banner, or null. `record()` marks the due
+ * The pending failure banner, or null: ≤300 characters, then the command when the push waits for an answer of the user's (one such
+ * workspace per banner; the others follow on the next turns). `record()` marks the due
  * failures announced and is called ONLY after the banner actually reached
  * stdout — a deadline-suppressed banner must re-fire next turn. Announce
  * state is a sidecar next to each per-root status file (`<file>.announced`):
@@ -1095,16 +1096,16 @@ function pendingPushFailureBanner(): { text: string; record: () => void } | null
       }
     });
     if (due.length === 0) return null;
-    const first = due[0]!;
+    const first = due.find((e) => e.suggestion) ?? due[0]!;
     const which = first.repoRoot ?? 'the workspace';
     const more = due.length > 1 ? ` (+${due.length - 1} more workspace(s))` : '';
     const text = (
       `NOTICE: the background workspace push for ${which} is FAILING ` +
       `(${sanitizePushReason(first.reason)})${more} — recent work is ` +
       'NOT on GitHub. Run gbrain doctor.'
-    ).slice(0, PUSH_BANNER_MAX_CHARS);
+    ).slice(0, PUSH_BANNER_MAX_CHARS) + (first.suggestion ? ` ${first.suggestion.replace(/[^\x20-\x7E]/g, ' ')}` : '');
     const record = () => {
-      for (const e of due) {
+      for (const e of first.suggestion ? [first] : due) {
         try {
           writeFileSync(
             `${e.file}.announced`,

@@ -6,10 +6,11 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runBootstrap } from '../src/commands/bootstrap.ts';
+import { bootstrapDoctorChecks } from '../src/commands/doctor/bootstrap-checks.ts';
 import { runHook } from '../src/commands/hook.ts';
 import { writeManifest } from '../src/core/bootstrap/format.ts';
 import { readPushStatusForRoot } from '../src/core/workspace-push.ts';
@@ -87,6 +88,51 @@ describe('a branch that origin does not have', () => {
     expect(git(origin, 'rev-parse', 'main')).toBe(tip);
   }, T);
 
+  for (const [name, how, make] of [['a shallow clone', ['--depth', '1'], ['main']], ['a clone of one branch', ['--single-branch'], []], ['a clone whose branch follows origin/main', [], ['origin/main']]] as const) {
+    test(`in ${name}, too, later pushes go where the user published it`, () => {
+      ws = join(root, 'other');
+      git(root, 'clone', '-q', ...how, `file://${origin}`, ws);
+      git(ws, 'switch', '-q', '-c', 'try-new-layout', ...make);
+      work('Half a draft.');
+      expect(push().out).toContain('push_branch_unpublished');
+      for (const [text, ...args] of [['Half a draft.', '--branch', 'try-new-layout'], ['More.'], ['The whole draft.']] as const) {
+        work(text);
+        const r = push(...args);
+        expect(r.status, r.out).toBe(0);
+        expect(onOrigin('try-new-layout')).toContain(text);
+      }
+      expect(git(origin, 'rev-parse', 'main')).toBe(tip);
+    }, T);
+  }
+
+  for (const prune of [true, false]) {
+    test(`a branch that was deleted on origin is not made again (${prune ? 'seen' : 'not seen'} by git fetch --prune)`, () => {
+      git(ws, 'switch', '-q', '-c', 'try-new-layout');
+      git(ws, 'push', '-q', '-u', 'origin', 'try-new-layout');
+      git(origin, 'branch', '-D', 'try-new-layout');
+      if (prune) git(ws, 'fetch', '-q', '--prune');
+      work('Half a draft.');
+      expect(push().out).toContain('push_branch_unpublished');
+      nothingHappened('Half a draft.');
+    }, T);
+  }
+
+  test('the default branch is not made again after it was renamed on origin', () => {
+    git(origin, 'branch', '-m', 'main', 'trunk');
+    git(ws, 'fetch', '-q', '--prune');
+    work('Half a draft.');
+    expect(push().out).toContain('push_branch_unpublished');
+    expect(branches()).toEqual(['trunk']);
+  }, T);
+
+  test("somebody else's branch of the same name gets nothing from one that follows origin/main", () => {
+    git(ws, 'push', '-q', 'origin', 'main:try-new-layout');
+    git(ws, 'switch', '-q', '-c', 'try-new-layout', 'origin/main');
+    work('Half a draft.');
+    expect(push().out).toContain('branch try-new-layout follows origin/main and was never published itself');
+    expect(git(origin, 'rev-parse', 'try-new-layout')).toBe(tip);
+  }, T);
+
   test('the real Stop hook publishes nothing, and the next prompt says so, once', async () => {
     const log = console.log, error = console.error;
     console.log = console.error = () => {};
@@ -103,9 +149,26 @@ describe('a branch that origin does not have', () => {
       await runHook(['user-prompt'], { write: (text: string) => { out += text; }, spawnPush: () => {}, stdin: JSON.stringify({ session_id: 'example', cwd: ws, prompt: 'hello' }), cwd: ws });
       return out;
     };
-    expect(await prompt()).toContain('branch try-new-layout is not on origin, so nothing was committed or pushed');
+    const said = await prompt();
+    expect(said).toContain('branch try-new-layout is not on origin, so nothing was committed or pushed');
+    expect(said).toContain(`gbrain sources push --path ${ws} --branch try-new-layout`);
     expect(push().status).toBe(1);
     expect(await prompt()).not.toContain('try-new-layout');
+    expect(JSON.stringify(await bootstrapDoctorChecks(null))).toContain(`gbrain sources push --path ${ws} --branch try-new-layout`);
+  }, T);
+
+  test('two workspaces that wait for an answer are named one prompt after the other, each with its command', async () => {
+    const all = [ws, join(root, 'second')];
+    git(root, 'clone', '-q', origin, all[1]!);
+    for (const [n, dir] of all.entries()) {
+      ws = dir;
+      git(ws, 'switch', '-q', '-c', `try-${n}`);
+      work('Half a draft.');
+      expect(push().status).toBe(1);
+    }
+    let said = '';
+    for (const _ of all) await runHook(['user-prompt'], { write: (text: string) => { said += text; }, spawnPush: () => {}, stdin: JSON.stringify({ session_id: 'example', cwd: ws, prompt: 'hello' }), cwd: ws });
+    for (const [n, dir] of all.entries()) expect(said).toContain(`gbrain sources push --path ${dir} --branch try-${n}`);
   }, T);
 
   test('without work of its own it is nothing to push for the hooks', async () => {
@@ -133,6 +196,27 @@ test('a detached HEAD: nothing is committed or pushed', () => {
   expect(r.status, r.out).toBe(1);
   expect(r.out).toContain('git_detached_head');
   nothingHappened('Half a draft.');
+}, T);
+
+test('two machines on one branch get each other\'s work; on a branch of its own a pull still brings in main', () => {
+  git(ws, 'push', '-q', 'origin', 'main:notes');
+  const here = ws, there = join(root, 'there');
+  git(root, 'clone', '-q', origin, there);
+  for (const dir of [here, there]) { git(dir, 'fetch', '-q'); git(dir, 'switch', '-q', 'notes'); }
+  work('From the first machine.');
+  expect(push().status).toBe(0);
+  ws = there;
+  const pull = () => cli(['sources', 'pull', '--path', ws]);
+  expect(pull().out).toContain('(notes)');
+  expect(readFileSync(join(ws, 'MEMORY.md'), 'utf8')).toContain('From the first machine.');
+  ws = here;
+  git(ws, 'switch', '-q', 'main');
+  work('On main.');
+  expect(push().status).toBe(0);
+  ws = there;
+  git(ws, 'switch', '-q', '-c', 'try-new-layout', 'origin/main');
+  expect(pull().out).toContain('(main)');
+  expect(readFileSync(join(ws, 'MEMORY.md'), 'utf8')).toContain('On main.');
 }, T);
 
 describe('as before', () => {

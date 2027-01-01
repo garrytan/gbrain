@@ -17,6 +17,7 @@ import {
   hardenBrainRepo, unhardenBrainRepo, acceptPat,
   type DurabilityReport,
 } from '../core/brain-repo-durability.ts';
+import { publishedBranch } from '../core/workspace-push.ts';
 import { divergenceSafePull, detectDefaultBranch, isInsideGitRepo, pullStrategyOf, type PullStrategy } from '../core/git-remote.ts';
 import { loadAllSources, parseSourceConfig } from '../core/sources-load.ts';
 import { formatBackup, type BackupStillOn } from '../core/backup-still-on.ts';
@@ -175,7 +176,7 @@ export async function runPull(engine: BrainEngine | null, args: string[]): Promi
     console.error(`[gbrain] not a git repo: ${repoPath}`);
     process.exit(1);
   }
-  const branch = branchFlag || detectDefaultBranch(repoPath);
+  const own = branchFlag || publishedBranch(repoPath), branch = typeof own === 'string' ? own : detectDefaultBranch(repoPath);
   if (dryRun) {
     console.log(`Would pull ${repoPath} (${branch}, strategy ${pullStrategy}). (dry-run; no side effects)`);
     return;
