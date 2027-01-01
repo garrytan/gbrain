@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 362,
+    "count": 363,
     "gaps": [
       17,
       18,
@@ -34,6 +34,7 @@
       "ISSUANCE_CLOCK_SLACK_SECONDS": "8f36c80392df6f9b9c754826289b63969d9d41ca8955213291e4413d614dce35",
       "IndexBuildTimeoutError": "b56b2b91649b9d7f34897157e40d9ca7a1268c8be2851bc67b7b8a0038247a74",
       "LEGACY_TITLE_BTREE_INDEX": "e686c5cb1a0f1773e0f925e35f477f20f7709e745b0e0e41092c4301bd1b65ea",
+      "LINKED_ORIGIN_INDEX": "309bf4409b3f7c325cc60c96fd26938106d8b7a4d2409f70d464dac23a99c560",
       "LINKS_SUPERSEDES_INDEX": "a1353995111ef65c1347f295081cf8336dd5da955db7e0e330558d34fd21a4c6",
       "LINK_TRANSITIONS_IDENTITY_INDEX": "2d5e1c6cc9cf17721591e55a364017be841c85022d300e8dbc3e4109353ebf96",
       "LINK_TRANSITIONS_IDENTITY_NEXT_INDEX": "d83de92fbee21a623b16f8ba4cfb35d4f51478717265323962920133ea029139",
@@ -148,7 +149,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 367,
+    "latest": 368,
     "records": [
       {
         "handler": {
@@ -6289,6 +6290,39 @@
         "transaction": false,
         "verify": "absent",
         "version": 367
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "IndexBuildTimeoutError",
+            "LINKED_ORIGIN_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "indexBuildingError",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "runOnIndexBuildConnection",
+            "tableRows"
+          ],
+          "sha256": "36a707dadbc719a07231474609b97460c02a219d4165c8a8df48661099459dab"
+        },
+        "idempotent": true,
+        "name": "pages_linked_origin_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 368
       }
     ],
     "versions": [
@@ -6653,7 +6687,8 @@
       364,
       365,
       366,
-      367
+      367,
+      368
     ]
   },
   "normalizer": "migrations-record-v1"

@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 367;
+export const PGLITE_FRESH_SCHEMA_VERSION = 368;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -5661,7 +5661,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '367');
+INSERT INTO public.config (key, value) VALUES ('version', '368');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -7072,6 +7072,8 @@ CREATE INDEX idx_oauth_tokens_family ON public.oauth_tokens USING btree (family_
 CREATE INDEX idx_pages_facts_fence ON public.pages USING btree (source_id, id) WHERE ((strpos(compiled_truth, 'gbrain:facts:'::text) > 0) OR (strpos(timeline, 'gbrain:facts:'::text) > 0));
 
 CREATE INDEX idx_pages_frontmatter ON public.pages USING gin (frontmatter);
+
+CREATE INDEX idx_pages_linked_origin ON public.pages USING btree (source_id) WHERE ((frontmatter ->> 'derived_from'::text) ~ '\\[\\[|\\]\\(|, \\["'::text);
 
 CREATE INDEX idx_pages_person_keys ON public.pages USING gin (gbrain_person_keys(source_id, title, frontmatter)) WITH (fastupdate=off) WHERE ((type = 'person'::text) AND (deleted_at IS NULL));
 

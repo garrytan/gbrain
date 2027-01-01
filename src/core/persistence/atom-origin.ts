@@ -64,10 +64,10 @@ export function chronicleOriginNotVisibleSql(
   return `(NOT EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = ${p}.source_id
       AND chronicle_origin.slug = ANY(${chronicleOriginSlugsSql(p)}))
     OR EXISTS (SELECT 1 FROM (
-      SELECT co.source_id, co.type, co.frontmatter FROM pages co
+      SELECT co.source_id, co.slug, co.type, co.frontmatter FROM pages co
       WHERE co.source_id = ${p}.source_id AND co.slug = ANY(${chronicleOriginSlugsSql(p)})
       UNION ALL
-      SELECT mo.source_id, mo.type, mo.frontmatter FROM slug_rename_history moved
+      SELECT mo.source_id, mo.slug, mo.type, mo.frontmatter FROM slug_rename_history moved
       JOIN pages mo ON mo.source_id = moved.source_id AND mo.slug = moved.new_slug
       WHERE moved.source_id = ${p}.source_id AND moved.old_slug = ${depth}
     ) chronicle_origin

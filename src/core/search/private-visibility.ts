@@ -39,6 +39,7 @@ import { notMadeFromClosedSourceSql } from '../access/closed-lineage.ts';
 import { OWNER_ONLY_READ_MODE_FN, ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourceSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql, type OwnerOnlyForm } from '../access/owner-only.ts';
 import { ACCESS_TABLES_READABLE_SQL, factKeyRuledSql, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql, sharedFromClosedPageSql } from '../facts/provenance-slug-sql.ts';
 import { PAID_CALLS_OFF_KEY, readConfigRows, type ConfigReader } from '../config-values.ts';
+import { declaredSlugsSql, slugLineageSql } from './declared-origins.ts';
 import { meetingEntryReadableSql } from './meeting-timeline-access.ts';
 import { linksBesideClosedRowsSql, openBesideClosedRowsSql, openReferenceSql, storedLink, storedWanted, type StoredReference } from '../closed-mark.ts';
 
@@ -214,7 +215,7 @@ export function namesReadersSql(alias: string): string {
  */
 export function originAllowedSql(p: string): string {
   return `((${p}.type NOT IN ('atom', 'question', 'concept', 'event') AND NOT (${p}.frontmatter ? 'derived_from'))
-    OR NOT gbrain_access_origin_restricted(${p}.id, ${p}.source_id, ${p}.type, ${p}.frontmatter))`;
+    OR NOT gbrain_access_origin_restricted(${p}.id, ${p}.source_id, ${p}.type, ${slugLineageSql(p)}))`;
 }
 
 /**
@@ -260,7 +261,7 @@ function lineageOriginAllowedSql(p: string, access: CallerAccess, ownPage: strin
   const identity = validIdentity(access.identity) ? access.identity : [];
   const satisfied = access.satisfiedRuleIds.every(validQualifiedRuleId) ? access.satisfiedRuleIds : [];
   return `((${p}.type NOT IN ('atom', 'question', 'concept', 'event') AND NOT (${p}.frontmatter ? 'derived_from'))
-    OR NOT gbrain_access_origin_hidden_for(${p}.id, ${p}.source_id, ${p}.type, ${p}.frontmatter, ${textArraySql(identity)}, ${textArraySql(satisfied)}, ${access.ownerReadsRestricted}, '${ownPage}', ${textArraySql(audiencePages(access))}))`;
+    OR NOT gbrain_access_origin_hidden_for(${p}.id, ${p}.source_id, ${p}.type, ${slugLineageSql(p)}, ${textArraySql(identity)}, ${textArraySql(satisfied)}, ${access.ownerReadsRestricted}, '${ownPage}', ${textArraySql(audiencePages(access))}))`;
 }
 
 /**
@@ -742,7 +743,7 @@ export function isPrivatePageForCaller(page: { type?: string | null; frontmatter
 
 /**
  * Declared lineage: a page whose frontmatter `derived_from` names a page (one
- * slug or a list, `.md` optional) that is explicitly `visibility: private` in
+ * slug or a list, `.md` optional, or a link: declared-origins.ts) that is explicitly `visibility: private` in
  * the same source is private too, whatever its own field says. Summaries,
  * digests and reports written from finance-only or other private material
  * therefore stay behind the same boundary as their inputs. Only an explicitly
@@ -754,9 +755,7 @@ function declaredLineagePrivateSql(p: string): string {
   const privatePage = (slug: string) => `pages declared_origin WHERE declared_origin.source_id = ${p}.source_id
         AND declared_origin.slug = ${slug} AND declared_origin.frontmatter->>'visibility' = 'private'`;
   return `(CASE WHEN jsonb_typeof(${p}.frontmatter->'derived_from') IN ('array', 'string') THEN EXISTS (
-    SELECT 1 FROM (SELECT ARRAY(SELECT regexp_replace(declared.slug, '\\.md$', '') FROM jsonb_array_elements_text(
-          CASE WHEN jsonb_typeof(${p}.frontmatter->'derived_from') = 'array' THEN ${p}.frontmatter->'derived_from'
-            ELSE jsonb_build_array(${p}.frontmatter->'derived_from') END) AS declared(slug)) AS slugs LIMIT 1) named
+    SELECT 1 FROM (SELECT ${declaredSlugsSql(p)} AS slugs LIMIT 1) named
     CROSS JOIN LATERAL (SELECT 1 FROM ${privatePage('ANY(named.slugs)')}
       UNION ALL SELECT 1 FROM slug_aliases renamed CROSS JOIN LATERAL (SELECT 1 FROM ${privatePage('renamed.canonical_slug')} LIMIT 1) renamed_to
         WHERE renamed.source_id = ${p}.source_id AND renamed.alias_slug = ANY(named.slugs) AND renamed.notes = 'rename'

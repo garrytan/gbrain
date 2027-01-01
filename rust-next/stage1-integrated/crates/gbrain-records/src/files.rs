@@ -213,6 +213,7 @@ impl Saving {
             moved_from: None,
             after: String::new(),
             frees: Vec::new(),
+            apart_from: String::new(),
             loose: None,
         }
     }
