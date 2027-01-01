@@ -81,8 +81,10 @@ impl Inner {
             });
             stay.filter(|(_, paths): &(_, Vec<_>)| !paths.is_empty()).collect()
         });
+        // As it was before the first of them stays, which keeps back the others that are about the same page.
+        let out = self.engine.look(|all| beside::kept_out(all, source, &self.for_private()));
         for (id, paths) in &stay {
-            if landed.iter().any(|i| i.id == *id) || !self.keep_apart(s, folders, id)? {
+            if landed.iter().any(|i| i.id == *id) || !self.keep_apart(s, folders, id, &out)? {
                 self.engine.keep_out(id, paths)?;
             }
         }
@@ -90,7 +92,7 @@ impl Inner {
     }
     /// A forget can have changed pages that go to Git and some in a folder that was named since. As if it had been named before: those get a save of their own, and Git
     /// hears of the rest. Whether that's so.
-    fn keep_apart(&self, s: &Source, folders: &Folders, id: &str) -> Result<bool> {
+    fn keep_apart(&self, s: &Source, folders: &Folders, id: &str, out: &BTreeSet<u64>) -> Result<bool> {
         let source = &s.place.source;
         let find = || self.engine.look(|all| all.values().find(|w| w.saving.save.id == id).filter(|w| w.held.is_none()).map(|w| w.saving.clone()));
         let Some(it) = find() else { return Ok(true) };
@@ -106,7 +108,7 @@ impl Inner {
         let (at, mut private) = (self.followed(source)?, Vec::new());
         for f in rest.iter().filter(|f| f.path.starts_with(FOLDER)) {
             let w = f.bytes.as_ref().and_then(|b| self.pages.withdrawal(source, &f.path, &b.0)?.ok());
-            if w.map_or(Ok(false), |w| self.is_secret(s, &it, at.as_deref(), &w, &beside))? {
+            if w.map_or(Ok(false), |w| self.is_secret(s, &it, at.as_deref(), &w, &beside, out))? {
                 private.push(f.path.clone());
             }
         }

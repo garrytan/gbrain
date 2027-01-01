@@ -1057,8 +1057,9 @@ impl Inner {
         let mut kept = if can_split { std::mem::take(&mut it.beside) } else { Vec::new() };
         let mut on_private = !it.private.is_empty() || !it.beside.is_empty();
         let mut secret = Vec::new();
+        let out = self.engine.look(|all| beside::kept_out(all, &it.source, &go));
         for (path, w, hidden) in withdrawn {
-            let w = w.map(|w| self.is_secret(s, it, at.as_deref(), &w, &kept));
+            let w = w.map(|w| self.is_secret(s, it, at.as_deref(), &w, &kept, &out));
             if on_private || hidden || w.transpose()?.unwrap_or(false) {
                 secret.push(path);
             }
@@ -1088,14 +1089,14 @@ impl Inner {
         Ok(None)
     }
     /// Whether a withdrawal says something that Git doesn't: it names a page, and a guess of the words can be tested on it. For a page that is in the same
-    /// save, that one says it, unless it's one of `kept`: Git doesn't get those, so another one has to.
-    fn is_secret(&self, s: &Source, it: &Saving, at: Option<&str>, w: &Withdrawal, kept: &[String]) -> Result<bool> {
+    /// save, that one says it, unless it's one of `kept`: Git doesn't get those, so another one has to. `out`: the saves that stay out of Git.
+    fn is_secret(&self, s: &Source, it: &Saving, at: Option<&str>, w: &Withdrawal, kept: &[String], out: &BTreeSet<u64>) -> Result<bool> {
         let v = self.engine.store.snapshot()?;
         let r = v.unchecked();
-        let (folders, go) = (s.kept_out(), self.for_private());
+        let folders = s.kept_out();
         // Git doesn't have the page, or another text of it: its folder is kept out, or was when the page came.
         let is_out = |p: &Page| -> Result<bool> {
-            let waits = self.engine.look(|all| newest_save(all, &it.source, &p.path).is_some_and(|n| beside::kept_out(all, &it.source, &go).contains(&n.0)));
+            let waits = self.engine.look(|all| newest_save(all, &it.source, &p.path).is_some_and(|n| out.contains(&n.0)));
             let there = || at.map(|at| s.repo.read_all(at, std::slice::from_ref(&p.path))).transpose();
             Ok(waits || kept.contains(&p.path) || folders.has(&p.path) && there()?.is_none_or(|all| all[0].is_none()))
         };
