@@ -159,6 +159,7 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
   // Only a trusted local reader sees a stored withdrawal's detail; a remote reader gets the receipt without it.
   const withdrawn = !remoteRead ? (await import('../facts/withdrawal.ts')).withdrawnFromDetail(row.error_detail) : undefined;
   const replay = row.operation === 'remember' && row.error_code === 'source_changed' ? await (await import('../repair/failed-writes.ts')).savedByReplay(ctx.engine, row) : null;
+  const repeat = row.operation === 'remember' && row.error_code === 'source_changed' ? await (await import('./qm-memory.ts')).repeatMemoryWrite(row) : null;
   const diagnostic = isWriteErrorCode(row.error_code) ? writeFailureDiagnostic(row.error_code, row.error_message) : null;
   // #6650: the classification the receipt's own columns support, with the structured next step (verify is read-only).
   const terminal = !replay && isTerminalOrRecovering(row) ? (await import('../persistence/terminal-classify.ts')).classifyTerminal({ request_id: row.request_id, source_id: row.source_id,
@@ -203,6 +204,7 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
     ...(revisionHint ? { suggestion: revisionHint.suggestion, fix: revisionHint.fix } : {}),
     ...(replay ? { saved_by: { request_id: replay.request_id, slug: replay.slug },
       suggestion: `gbrain saved this fact on ${replay.slug} once the page's file was imported, as request ${replay.request_id}. Do not save it again.` } : {}),
+    ...(repeat ?? {}),
     ...(withdrawn ? { withdrawn } : {}),
     ...(checkpoint ? { detail: checkpoint.detail, suggestion: checkpoint.suggestion, docs: checkpoint.docs } : {}),
     effects: (await publicEffectsForRequest(ctx.engine, row.id)).map(effect => {

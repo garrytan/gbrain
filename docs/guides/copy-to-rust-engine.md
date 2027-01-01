@@ -59,6 +59,8 @@ stays beside its page, fact or source as the row it was, for the brain's owner o
 - **Pages, folders or members limited to certain readers.** Such a brain is refused, because the copy knows open pages and private ones, nothing between. With `--limited-as-private` it is copied, and
   what is limited becomes private there: only the brain's owner reads such a page, what was made from it, and its facts. A member who reads only pages that name him is disabled in the copy. The folder rules are kept for the owner,
   and a page that is saved into such a folder later is private too. In Postgres nothing changes. A folder that is being closed right now, or an unfinished handover, is always refused.
+  So is a page that the brain's owner isn't among the readers of: the command names it, and [what you can do](move-to-rust-engine.md#pages-that-only-certain-readers-may-read).
+- **Which sources a key of the owner reads.** In the copy all his agents read every source. If one reads only some today, the command names it, and copies once you say `--leave-out source-limits`. A source of somebody else that none of his agents reads [stops it](move-to-rust-engine.md#what-your-agents-read-there).
 - **Logs, jobs, caches and settings.** Only Postgres needs them. The end lists them by name, and gives the search settings that the copy knows too, such as the search mode and the reranker, as `gbrain config set` commands to run with the copy's home. Without them a reranker you turned off is on in the copy once its key is there.
 
 Some things are different in the copy, and the end counts them where there are any. None of them shows anybody more than Postgres does:

@@ -42,6 +42,15 @@ It doesn't move yet:
 
 - a brain whose address is only in `GBRAIN_DATABASE_URL` or `DATABASE_URL`, in your shell or in `~/.gbrain/.env`: write it into `config.json` first.
 
+## What your agents read there
+
+On the Rust engine every agent that is named as you, the brain's owner (`gbrain access owner`), reads all sources, private pages too. A key there has no list of sources. So the move asks you first, if the brain names an owner:
+
+- **An agent of yours reads only some of the sources today.** The move names each key and app with the sources it reads, and agents over stdio (`--stdio-member`), which read only the shared ones and the source they start in. If it's fine that they read everything, run the same command with `--leave-out source-limits`. If you also leave out other kinds, name them together: `--leave-out connections,source-limits`.
+- **A source belongs to somebody else, and no agent of yours reads it.** That is one set private to another member, or one that is linked to a member and not shared. Nothing is moved. If your agents may read it, add it to one of your keys with `gbrain auth rescope <key> --sources <all its sources>`. If they may not, keep the brain on its engine for now.
+
+Nobody else reads more there than before.
+
 ## Pages that only certain readers may read
 
 The Rust engine knows open pages and private ones, nothing between. If your brain has pages with `readable_by`, folder rules, or members who read only pages that name them, the first try moves nothing. It says how many pages that is about, which readers can't read them any more, and how many each of them loses. If you want that, run the same command with `--limited-as-private`:
@@ -49,6 +58,15 @@ The Rust engine knows open pages and private ones, nothing between. If your brai
 ```bash
 gbrain engine move --to ~/brain-rust --limited-as-private
 ```
+
+You have to be among the readers of each such page yourself. If you aren't, a private page there would be open to your agents and isn't today. So nothing is moved, with that option too. The command names those pages, and facts whose page is gone. Then you can:
+
+- add yourself to a page: `gbrain repair visibility --source <id> --slug <page> --readers <its readers>,<you>`, or to the rule of its folder with `gbrain access rule add`,
+- let your agents read all of them at once: `gbrain access owner reads-restricted on`.
+
+These commands don't find an archived source. If such a page is in one, the message says so: run `gbrain sources restore <id>` first, and `gbrain sources archive <id>` when you are done.
+
+What was made from such a page follows it. Another member's own memory (`memory/members/<name>`) stays closed to you, so keep a brain with that on its engine for now. An older version of a page whose list left you out doesn't stop the move: it's kept beside the page, where nobody is shown it, and is there again after `gbrain engine back`.
 
 On the Rust engine:
 
@@ -137,7 +155,7 @@ The new folder belongs to a brain that went back, so nothing opens it any more. 
 
 ## If it stops
 
-Run the same command again: both go on where they were, and doing one twice changes nothing. Only one of them runs at a time: while it does, another one stops and says so. To undo a move that stopped halfway, run `gbrain engine back`. It opens the old brain, which has everything.
+Run the same command again: both go on where they were, and doing one twice changes nothing. While one is running, another one is refused and changes nothing. To undo a move that stopped halfway, run `gbrain engine back`. It opens the old brain, which has everything.
 
 Exit code 0 means done. 1 means not done, and the brain you had is the one in use. `--json` answers in JSON.
 

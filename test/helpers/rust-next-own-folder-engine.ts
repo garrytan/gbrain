@@ -497,7 +497,8 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     expect((await over(home)).code).toBe(0);
     await done(home, ['delete', 'notes/purged', '--purge', '--force', '--source', 'default']);
     await inOld(home, async e => {
-      await letThrough(e, { ...(await readClosed(e))!, state: 'returning' });
+      const moved = (await readClosed(e))!;
+      await letThrough(e, { ...moved, state: 'returning' }, moved);
       const ctx = { engine: e, config: configOf(home).moved_from, logger: console, dryRun: false, remote: false, sourceId: 'default' } as unknown as OperationContext;
       await admitPageMutation(ctx, { operation: 'delete_page', params: { slug: 'notes/purged', source_id: 'default', request_id: 'move-back-killed-1', purge: true, force: true, brought_back: true } } as never);
       expect(await e.executeRaw("SELECT state FROM persistence_requests WHERE state NOT IN ('committed', 'conflict', 'failed', 'cancelled')")).toEqual([{ state: 'queued' }]);

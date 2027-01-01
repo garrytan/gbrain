@@ -114,24 +114,31 @@ fn with_table(old: &str, new: &str, kind: &Kind, name: &str) -> Result<Option<St
     }
 }
 
-/// Where the dated entries of a page are, and whether more than a heading says so: all below the mark, or each section that has nothing but them.
-pub(crate) fn dated(file: &str) -> (Vec<Range<usize>>, bool) {
+/// Where the timeline of a page is that has dated entries, whether more than a heading says so, and those.
+fn dated(file: &str) -> Option<(Range<usize>, bool, Vec<String>)> {
     let from = body(file);
+    let text = &file[from..];
+    let says = halves(text).1;
+    let all = days(&says);
+    if all.is_empty() {
+        return None;
+    }
     let marked = timeline(file);
     if marked < file.len() {
-        let has = !days(&halves(&file[from..]).1).is_empty();
-        return (has.then_some(marked..file.len()).into_iter().collect(), true);
+        return Some((marked..file.len(), true, all));
     }
-    let seen = without_code(&file[from..], true);
-    let each: Vec<(usize, &str)> = lines(&seen).collect();
+    // Only a heading. It goes on to the next one.
+    let each: Vec<(usize, &str)> = lines(text).collect();
+    let is_heading = |line: &str| trim(line).starts_with("## ");
     let section = |n: usize| {
-        let below = each[n + 1..].iter().find(|l| trim(l.1).starts_with("## "));
-        from + each[n].0..below.map_or(file.len(), |l| from + l.0)
+        let below = each[n + 1..].iter().find(|l| is_heading(l.1));
+        each[n].0..below.map_or(text.len(), |l| l.0)
     };
-    // It reads a section as the timeline if there is something above it.
-    let has = |at: &Range<usize>| !days(&halves(&format!("x\n{}", &file[at.clone()])).1).is_empty();
-    let named = (0..each.len()).filter(|n| timeline_heading(each[*n].1).is_some());
-    (named.map(section).filter(has).collect(), false)
+    (0..each.len())
+        .filter(|n| timeline_heading(each[*n].1).is_some())
+        .map(section)
+        .find(|at| trim(&text[at.clone()]) == says)
+        .map(|at| (from + at.start..from + at.end, false, all))
 }
 /// What its entries say, one by one.
 fn days(timeline: &str) -> Vec<String> {
@@ -140,33 +147,29 @@ fn days(timeline: &str) -> Vec<String> {
         .collect()
 }
 
-/// The new text with the dated entries that only the old one has. They count as it has them if it has the timeline too, with or without entries, or the
-/// heading they stood under, or brings back one of them. An ordinary section about somebody's history isn't the timeline.
+/// The new text with the dated entries that only the old one has. It counts as it is if it has the timeline too, with or without entries, or brings
+/// back one of them. An ordinary section about somebody's history isn't the timeline.
 pub fn with_timeline_of(old: &str, new: &str) -> Result<Option<String>> {
-    let (parts, is_marked) = dated(old);
+    let Some((at, is_marked, had)) = dated(old) else {
+        return Ok(None);
+    };
+    let mut kept = old[at].replace("\r\n", "\n");
     let name = |line: &str| {
         let words = line.split_whitespace().map(str::to_lowercase);
         words.collect::<Vec<_>>().join(" ")
     };
+    let called = kept.lines().find(|l| timeline_heading(l).is_some());
+    let called = called.map(name);
     let now = without_code(&new[body(new)..], true);
-    let (names, entries): (Vec<String>, Vec<String>) = (now.lines().map(name).collect(), now.lines().flat_map(days).collect());
-    let is_timeline = |name: &String| matches!(&**name, "<!-- timeline -->" | "<!--timeline-->" | "--- timeline ---" | "## timeline");
-    if names.iter().any(is_timeline) {
+    let is_there = now.lines().any(|line| {
+        let name = name(line);
+        matches!(&*name, "<!-- timeline -->" | "<!--timeline-->" | "--- timeline ---" | "## timeline")
+            || Some(&name) == called.as_ref()
+            || days(line).iter().any(|e| had.contains(e))
+    });
+    if is_there {
         return Ok(None);
     }
-    let left_out: Vec<&str> = parts
-        .into_iter()
-        .map(|at| &old[at])
-        .filter(|part| {
-            let called = part.lines().find(|l| timeline_heading(l).is_some()).map(name);
-            !called.is_some_and(|c| names.contains(&c)) && !days(part).iter().any(|e| entries.contains(e))
-        })
-        .collect();
-    if left_out.is_empty() {
-        return Ok(None);
-    }
-    let mut kept = left_out.iter().map(|p| p.trim_end()).collect::<Vec<_>>().join("\n\n").replace("\r\n", "\n");
-    let had = days(&kept);
     let no_place = || refuse(
         "timeline_rows_would_be_removed",
         "The new text has no timeline, and there is no place below it for the dated entries that the page has. Nothing was saved, because the page would lose them.",

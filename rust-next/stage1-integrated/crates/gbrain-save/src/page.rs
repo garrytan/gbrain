@@ -1,7 +1,6 @@
 //! A page's file as text. Every change here leaves the bytes it isn't about as they are.
 
 use crate::facts::timeline;
-use crate::kept::dated;
 use crate::{Result, refuse};
 use gbrain_pages::text::{lines, timeline_heading, without_code};
 use gbrain_records::files::Pages;
@@ -416,7 +415,7 @@ pub fn with_section(file: &str, asked: &Section) -> Result<String> {
         .iter()
         .find(|h| asked.mode != Mode::Replace || h.level <= all[at].level);
     // The timeline is below the last section, and no part of it.
-    let dated = dated(file).0.first().map_or(timeline(file), |d| d.start);
+    let dated = timeline(file);
     let end = if all[at].start < dated { dated } else { file.len() };
     let range = all[at].body..below.map_or(end, |h| h.start.min(end));
     if asked.mode == Mode::Replace
