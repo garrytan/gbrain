@@ -25,26 +25,33 @@ const IMPORT_HELD_OPERATIONS = ['put_page', 'capture', 'remember', 'add_timeline
 const REPLACING_OPERATIONS = ['put_page', 'capture'];
 export const SUPERSEDES_TRAILER_KEY = 'gbrain-supersedes';
 
+const comparedFile = (error: unknown) => (error as { importFile?: { root: string; path: string } } | null)?.importFile;
+
+/**
+ * A write that waited behind a refresh runs as soon as the merge is recorded, beside the import of what it brought in, so its
+ * preparation can refuse a file that is ahead of the database. When the refresh changed that file (`importFile`: the file the
+ * refusal compared), or a later write to the page committed first, the write ends here as its publication would have; null otherwise.
+ */
+export async function refusedByRefresh(engine: BrainEngine, row: WriteRequest, error: unknown): Promise<WriteRequest | null> {
+  const file = row.deferred_refresh_id ? comparedFile(error) : undefined;
+  const refusal = file ? await deferredReplayRefusal(engine, row, [file], true) : null;
+  return refusal && engine.transaction(tx => completeWrite(tx, row, refusal.state, {}, refusal.failure));
+}
+
 /**
  * A claimed write whose preparation was refused `pending_import` (`importFrom`: the last imported commit the check saw),
  * moved back to `deferred` behind that import; null when it keeps the refusal (barrier off, another operation, a batch, a
  * live consumer on the owner host that cannot claim a held write).
- * GST-1623: a write that waited behind a refresh is checked against that refresh first, on the file the refusal compared
- * (`importFile`): a refresh that changed it, or a later write that committed first, ends the write here as its replay would
- * have. Otherwise the hold drops the released `deferred_refresh_id`, so a consumer older than the import hold, which claims a
- * deferred row once its refresh is released, never claims a row whose import is still pending (the v294 guard refuses it).
+ * GST-1623: a write that waited behind a refresh was checked against that refresh first (refusedByRefresh); the hold drops the
+ * released `deferred_refresh_id`, so a consumer older than the import hold, which claims a deferred row once its refresh is
+ * released, never claims a row whose import is still pending (the v294 guard refuses it).
  */
 export async function holdForImport(engine: BrainEngine, row: WriteRequest, error: unknown): Promise<WriteRequest | null> {
   const from = (error as { importFrom?: unknown } | null)?.importFrom;
   if (typeof from !== 'string' || !IMPORT_HELD_OPERATIONS.includes(row.operation) || (row.target_kind ?? 'page') !== 'page' || !row.worktree_id
     || publicationGroupKey(row) !== null || !await writeSwitchOn(engine, 'refresh_barrier').catch(() => false)
     || !await deferralRoom(engine, row.worktree_id, IMPORT_HOLD_CAPABILITY)) return null;
-  if (row.deferred_refresh_id) {
-    const file = (error as { importFile?: { root: string; path: string } }).importFile;
-    if (!file) return null;
-    const refusal = await deferredReplayRefusal(engine, row, [file]);
-    if (refusal) return engine.transaction(tx => completeWrite(tx, row, refusal.state, {}, refusal.failure));
-  }
+  if (row.deferred_refresh_id && !comparedFile(error)) return null;
   const [held] = await engine.executeRaw<WriteRequest>(`UPDATE persistence_requests SET state='deferred',deferred_import_from=$3,deferred_refresh_id=NULL,execution_token=NULL,
     claim_expires_at=NULL,blocked_reason=NULL,claim_phase=NULL,updated_at=now()
     WHERE id=$1::uuid AND execution_token=$2::uuid AND state='running' AND recovery IS NULL AND publication_started=false

@@ -143,3 +143,7 @@ ddeb5ec91da7fc70982185e9fd442e4939b1a130:test/transcripts-keep-emails-and-names.
 71f3e3e5201198315a7ab0df74543765a7d01a9d:test/backup-carries-what-is-beside-the-database.test.ts:generic-api-key:23
 # A made-up password in the Rust engine's chat test. The tree now builds it from words. This history-only fingerprint is not a secret.
 db5c83935ab62450e50dd23afa6405a9d392bfb8:test/rust-next-chats-engine.test.ts:generic-api-key:184
+# A made-up key in the test of the encrypted file's format. The tree now writes it in parts. This history-only fingerprint is not a secret.
+6551f8f973d132f797865ad8e7d1b098e2c266d8:test/creds-vault-format.test.ts:generic-api-key:21
+# A tag name in the 1Password sync's test, not a credential. The tree no longer has the words that made it look like one.
+9e6d6bd58d1b529d6fffadcfe85f59b409e933e2:test/creds-onepassword.test.ts:generic-api-key:162

@@ -32,7 +32,7 @@ import { mayReprepare } from './semantic.ts';
 import { tryAcquirePublicationCapacity } from './pool-capacity.ts';
 import { queuePublicationEffects } from './effect-journal.ts';
 import { deferredReplayRefusal } from './refresh-barrier.ts';
-import { holdForImport } from './import-deferral.ts';
+import { holdForImport, refusedByRefresh } from './import-deferral.ts';
 import { adoptionRecoveryEvidence, adoptLocalEdit } from './local-edit-adoption.ts';
 import { FAST_IMPORT_OPERATION, tryFastImportHead } from './fast-import-head.ts';
 import { probeUncommittedAtConsumer, stampIntentAndReleaseClaim } from './uncommitted-precheck.ts';
@@ -429,6 +429,8 @@ export async function finishUnpublishedFailure(engine: BrainEngine, row: WriteRe
   stage: PublicationStage = 'publication', clock?: ClaimPhaseClock): Promise<WriteRequest> {
   const charged = await releaseChargedInterruption(engine, row, error, stage);
   if (charged) return charged;
+  const refused = await refusedByRefresh(engine, row, error);
+  if (refused) return refused;
   // GST-6170: route post-prepare file-change refusals through the single shared Layer 1 classifier outside the worktree lock.
   const postPrepare = await classifyPostPrepareDrift(engine, row, error, clock);
   if (postPrepare && 'reprepare' in postPrepare) {

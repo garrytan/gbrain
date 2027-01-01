@@ -101,7 +101,7 @@ fn each_backup_stays_whole_while_others_come_and_go() {
             assert!(model.keys().all(|k| *k < made.name), "{} is the newest", made.name);
             model.insert(made.name, (is_other, now.clone()));
         }
-        for gone in folder.keep(1 + dice.below(7) as usize).unwrap() {
+        for gone in folder.keep(1 + dice.below(7) as usize, &BTreeSet::new()).unwrap() {
             let (whose, _) = model.remove(&gone).unwrap();
             assert_eq!(whose, is_other, "only its own");
         }
@@ -167,7 +167,7 @@ fn a_damaged_piece_is_found_and_written_once_more() {
     assert_eq!((all.damaged, all.all.len()), (vec![new[0].name.clone()], 30));
     // It goes when the backups of its time go.
     let mut folder = open(&d.0, &of(7, ""), Room::Bytes(0)).unwrap();
-    folder.keep(1).unwrap();
+    folder.keep(1, &BTreeSet::new()).unwrap();
     assert!(!list.exists() && folder.backups().damaged.is_empty() && folder.backups().all.len() == 1);
 }
 
@@ -232,6 +232,6 @@ fn room_on_the_disk_is_left_free() {
     let e = fill(&mut run, &table(&mut Dice(10), 30_000)).and_then(|()| run.done(json!({})).map(drop)).unwrap_err();
     assert!(is_no_room(&e), "{e}");
     // Nothing of it stays, and the only one there is isn't given up.
-    assert_eq!((pieces(&d.0).len(), folder.remove_oldest().unwrap()), (1, None));
+    assert_eq!((pieces(&d.0).len(), folder.remove_oldest(&BTreeSet::new()).unwrap()), (1, None));
     assert!(read(&d.0, &folder.backups().all[0].name).unwrap() == was);
 }

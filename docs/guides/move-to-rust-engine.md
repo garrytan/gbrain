@@ -89,7 +89,7 @@ After that:
 - **Atoms, questions and concepts that gbrain made are for you alone** until they say `visibility: world`, as in the old engine.
 - **Only the mark keeps a page out of Git.** A page that is closed with another and has no mark is committed when it changes, like an open one. If others can read the repository, mark it too.
 - **Pages that were never in Git stay out of it,** such as those in folders that `gbrain.yml` lists under `db_only`. The move names the others.
-- **A folder you add to `db_only` later stays out too,** from its next save on, also while the engine runs. Pages of it that Git has already keep what they said there, and their next changes stay in the brain. Take them out with `git rm --cached` if you like: the pages stay. While `gbrain.yml` can't be read clearly, no page of that source is committed, and `gbrain doctor` says why.
+- **A folder you add to `db_only` later stays out too,** from its next save on, also while the engine runs. Pages of it that Git has already keep what they said there, and their next changes stay in the brain. A fact you forget on such a page is forgotten for everyone who reads the repository. One you replace is still current in Git's older text, and the answer says so. Take them out with `git rm --cached` if you like: the pages stay. While `gbrain.yml` can't be read clearly, no page of that source is committed, and `gbrain doctor` says why.
 - **What you change in a file by hand isn't written over.** A page saved meanwhile waits until you commit the file or undo the change.
 - **Don't let the old brain write there.** It is closed, so its `gbrain sync`, its running servers and its nightly work change nothing in that folder. Restart them all the same.
 

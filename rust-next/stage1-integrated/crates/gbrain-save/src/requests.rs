@@ -1,6 +1,6 @@
 //! What became of a save, and the ones that wait for somebody to merge them.
 
-use crate::commands::{Ask, Plan};
+use crate::commands::{Ask, Plan, half_of};
 use crate::{Result, refuse};
 use gbrain_pages::Files;
 use gbrain_records::files::Pages;
@@ -46,8 +46,13 @@ impl Ask<'_> {
         let (State::Held(_), Some(save)) = (&known.state, &known.save) else {
             return Ok(None);
         };
-        let pages = self.held(known)?;
-        Ok(pages.map(|pages| json!({ "request_id": known.id, "source_id": known.source, "saved_by": save.who.name, "saved_at": save.at, "reason": save.why, "conflict": known.state.code(), "pages": pages })))
+        let Some(mut pages) = self.held(known)? else { return Ok(None) };
+        // What it changed in a folder that stays here isn't there either.
+        let half = self.host.known(&half_of(&known.id))?.and_then(|h| h.save);
+        for f in half.iter().flat_map(|s| &s.files).filter(|f| Files.slug(&f.path).is_some()) {
+            pages.extend(self.held_text(&known.source, f)?);
+        }
+        Ok(Some(json!({ "request_id": known.id, "source_id": known.source, "saved_by": save.who.name, "saved_at": save.at, "reason": save.why, "conflict": known.state.code(), "pages": pages })))
     }
 
     pub fn get_write_request(&self) -> Result<Value> {
