@@ -24,6 +24,7 @@ import { clearGitHold, GIT_HOLD_OP, gitHoldFingerprint, outOfAttemptsHold, readG
 import { discardedFilePaths, unimportedFile, unimportedFileRefusal } from './unimported-file.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
+import { redactedErrorMessage } from '../audit/redact-connection-info.ts';
 
 export { assertReconcileOutputPath } from './reconcile-backup.ts';
 export type { ReconcileArtifact } from './reconcile-state.ts';
@@ -138,7 +139,7 @@ export async function runReconcilePreview(engine: BrainEngine, params: Record<st
   }
   if (autoDecisions.length) assertAutoDecisions(autoDecisions, state.file, database, decisions);
   await refuseUnimportedDiscard(engine, state, decisions, autoDecisions);
-  const prepared = await prepareReconcileResult(engine, state, decisions);
+  const prepared = await prepareReconcileResult(engine, state, decisions, { screening: true });
   const reviewRequired = classification?.verdict === 'review_required';
   const preview: ReconcileArtifact = { format_version: autoDecisions.length ? 2 : 1, preview_id: from?.preview_id ?? randomUUID(), preconditions: state.pins,
     preimages: JSON.parse(stableJson({ file_base64: state.raw.toString('base64'), database: state.snapshot, stored_page: state.storedPage })),
@@ -244,7 +245,7 @@ export async function admitReconcileArtifact<T>(engine: BrainEngine, input: { so
     assertPreimages(artifact, state);
     await input.guard?.(state);
     assertAutoDecisions(artifact.auto_decisions ?? [], state.file, reconcileCanonical(state.snapshot.page, state.snapshot.tags), artifact.decisions);
-    const prepared = await prepareReconcileResult(engine, state, artifact.decisions);
+    const prepared = await prepareReconcileResult(engine, state, artifact.decisions, { screening: true });
     if (!prepared.ready || digest(prepared.result) !== artifact.result_digest) staleReconcile('resolved content or canonical policy changed');
     const preparedReplay = await replay();
     if (preparedReplay) return preparedReplay;
@@ -262,7 +263,8 @@ export async function admitReconcileArtifact<T>(engine: BrainEngine, input: { so
     const racedReplay = await replay();
     if (racedReplay) return racedReplay;
     if (error instanceof OperationError) throw error;
-    throw new OperationError('storage_error', 'Reconciliation could not preserve or publish its private artifacts.', 'Inspect private storage capacity and permissions before retrying the same request ID.');
+    throw opError('storage_error', `Reconciliation could not preserve or publish its private artifacts: ${redactedErrorMessage(error)}`,
+      `Read the cause in the message. If it names a file or disk space, check the space and permissions of gbrain's private folder; then apply the same preview again with the same request_id (${requestId}).`);
   }
 }
 
@@ -282,6 +284,6 @@ export async function runReconcileBackups(engine: BrainEngine, params: Record<st
       limit: params.limit as number | undefined });
   } catch (error) {
     if (error instanceof OperationError) throw error;
-    throw new OperationError('storage_error', 'Private reconciliation backup administration failed.', 'Inspect the private backup directory permissions and capacity.');
+    throw opError('storage_error', `Private reconciliation backup administration failed: ${redactedErrorMessage(error)}`, 'Inspect the private backup directory permissions and capacity.');
   }
 }

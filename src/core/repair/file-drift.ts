@@ -554,7 +554,7 @@ export async function prepareDriftPage(engine: BrainEngine, sourceId: string, sl
   const decisions = preferSideDecisions(state.file, database, prefer);
   await assertReconcileRevision(engine, state.snapshot, sourceId, slug);
   const discards = prefer === 'database' && discardedFilePaths(state.file, database, decisions).length ? await unimportedFile(engine, state) : null;
-  const prepared = await prepareReconcileResult(engine, state, decisions);
+  const prepared = await prepareReconcileResult(engine, state, decisions, { screening: true });
   if (prepared.conflicts.length || !prepared.ready) throw opError('invalid_params', 'Some paths still need a decision.',
     `Preview ${slug} with gbrain sources reconcile ${sourceId} ${slug} --brain host --preview --out <file> and resolve it there.`);
   // GBRA-133: file wins keeps the file's bytes and only appends protected parts; a result that needs a re-render refuses here.
