@@ -7,7 +7,7 @@ use crate::page::{body, mark};
 use crate::{Result, refuse};
 use gbrain_pages::entries;
 use gbrain_pages::tables::{self, FACTS, Kind, LINKS, TAKES, Table};
-use gbrain_pages::text::{lines, timeline_heading, trim, without_code};
+use gbrain_pages::text::{lines, trim, without_code};
 use gbrain_records::rows::TimelineEntry;
 use serde_json::Value;
 use std::ops::Range;
@@ -51,7 +51,6 @@ fn dated_parts(file: &str) -> Vec<Range<usize>> {
         let is_table = |i: usize| below.get(i).is_some_and(|l| l.1.starts_with("<!--- gbrain:"));
         let is_over = |i: usize| {
             let l = below[i].1;
-            // Right below the mark's rule stands the heading that it belongs to.
             let heads = l.starts_with("# ") || l.starts_with("## ");
             is_table(i) || heads && (is_table(i + 1) || start != marked)
         };
