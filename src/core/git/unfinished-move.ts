@@ -109,17 +109,23 @@ function bytesHere(top: string, path: string, at: Stat): Buffer | null {
   try { return at.isSymbolicLink() ? Buffer.from(readlinkSync(join(top, path))) : at.isFile() ? readFileSync(join(top, path)) : null; } catch { return null; } // silent-read-ok: a file that cannot be read is left alone
 }
 
+function hashHere(top: string, path: string): string | null {
+  try { return hashFile(join(top, path)); } catch { return null; } // silent-read-ok: a file that cannot be read is left alone
+}
+
 /**
  * Of `files`, those that are missing or whose whole content Git has, as `inGit` judges the bytes here. A staged one never
  * is: Git writes the index after the last file, and a move keeps what is staged as it arrives without writing the file.
  */
 function leftovers(top: string, files: Changed[], inGit: (held: Buffer, file: Changed) => 'sure' | 'unsure' | false): Leftover[] {
-  const seen = new Map(files.map(file => [file.path, statHere(top, file.path)])), whole = arrivedWhole(top, files.filter(file => !file.staged && !file.missing));
+  const seen = new Map(files.map(file => [file.path, statHere(top, file.path)])), here = files.filter(file => !file.staged && !file.missing && seen.get(file.path)?.isFile());
+  // Before Git compares them: text written after that has another hash, and is never taken for Git's.
+  const hashes = new Map(here.map(file => [file.path, hashHere(top, file.path)])), whole = arrivedWhole(top, here.filter(file => hashes.get(file.path)));
   return files.flatMap((file): Leftover[] => {
     if (file.staged) return [];
     if (file.missing) return [{ ...file, read: null, sha: null, unsure: !file.removed }];
     const read = seen.get(file.path)!;
-    if (read && whole.has(file.path)) return [{ ...file, read, sha: hashFile(join(top, file.path)), unsure: false }];
+    if (read && whole.has(file.path)) return [{ ...file, read, sha: hashes.get(file.path)!, unsure: false }];
     const held = read && bytesHere(top, file.path, read), says = held && inGit(held, file);
     return says ? [{ ...file, read, sha: sha256(held!), unsure: says === 'unsure' }] : [];
   });
@@ -166,13 +172,25 @@ function putBack(top: string, files: Leftover[]): string[] {
   });
 }
 
+/**
+ * Whether `move` may still have leftovers here. A commit made in between (of files the move did not touch) leaves the rest
+ * as unfinished as it was. One that has the incoming commit in its history means that the move is over, and what stands
+ * here since then is the person's.
+ */
+function isOpen(top: string, move: Move, at: string): boolean {
+  const within = (one: string, other: string) => one === other || one === nothing(top) || git(top, ['merge-base', '--is-ancestor', one, other]).code === 0;
+  return git(top, ['cat-file', '-e', `${move.to}^{commit}`]).code === 0 && !within(move.to, at) && within(move.from, at);
+}
+
 const unsureOf = (files: Leftover[], left: string[]) => files.filter(file => file.unsure && !left.includes(file.path)).map(file => file.path);
 
 /** Undo `move`, which did not finish. Returns the files that are still not back, or null when Git can't say what changed here. Files that a commit changed since are not its leftovers. */
-function undo(root: string, top: string, move: Move, mine: (path: string) => boolean = () => false): { put: number; left: string[]; unsure: string[] } | null {
+function undo(root: string, top: string, move: Move, mine: (path: string) => boolean = () => false, attempt = 0): { put: number; left: string[]; unsure: string[] } | null {
+  const at = head(top);
+  if (!isOpen(top, move, at)) { dropNote(root); return { put: 0, left: [], unsure: [] }; }
   // A Git that outlived its gbrain still writes, and holds the index lock until its last file: wait for it, then look.
   assertIndexFree(top, 'putting files back');
-  const at = head(top), changed = changedHere(top, move.from, move.to);
+  const changed = changedHere(top, move.from, move.to);
   if (!changed) return null;
   const since = at === move.from ? null : git(top, ['log', '-m', '-z', '--format=', '--name-only', '--no-renames', '--root', move.from === nothing(top) ? at : `${move.from}..${at}`]);
   if (since && since.code !== 0) return null;
@@ -183,8 +201,11 @@ function undo(root: string, top: string, move: Move, mine: (path: string) => boo
       const arriving = versionOf(held, top, move.to, file.arriving ?? file.path);
       return arriving?.length === held.length ? 'sure' : (arriving ?? versionOf(held, top, move.from, file.path)) !== null && 'unsure';
     });
-  // A Git that started or ended meanwhile: what was read may not hold any more.
-  if (gits.length && (existsSync(absGitPath(top, 'index.lock')) || head(top) !== at)) return undo(root, top, move, mine);
+  // A Git that started or ended meanwhile: what was read may not hold any more, nor that the move is still open.
+  if (head(top) !== at || gits.length && existsSync(absGitPath(top, 'index.lock'))) {
+    if (attempt < 5) return undo(root, top, move, mine, attempt + 1);
+    throw opError('git_index_locked', `Another git process kept changing ${top} while gbrain looked at what an earlier update left there. Nothing was changed.`, 'Retry when it is done.', { retryable: true });
+  }
   const back = gits.length ? putBack(top, gits) : [], left = [...back, ...unnamed];
   if (!left.length) dropNote(root);
   return { put: gits.length - back.length, left, unsure: unsureOf(gits, left) };
@@ -199,13 +220,7 @@ function undo(root: string, top: string, move: Move, mine: (path: string) => boo
 export function undoUnfinishedMove(root: string, opts: { mine?: (path: string) => boolean; unsure?: (paths: string[]) => void } = {}): string[] {
   const note = readNote(root);
   if (!note) return [];
-  const top = topOf(root), at = head(top);
-  // A commit made in between (of files the move did not touch) leaves the rest as unfinished as it was. One that has the
-  // incoming commit in its history means that the move is over, and what stands here since then is the person's.
-  const within = (one: string, other: string) => one === other || one === nothing(top) || git(top, ['merge-base', '--is-ancestor', one, other]).code === 0;
-  const open = git(top, ['cat-file', '-e', `${note.to}^{commit}`]).code === 0 && !within(note.to, at) && within(note.from, at);
-  if (!open) { dropNote(root); return []; }
-  const undone = undo(root, top, note, opts.mine);
+  const top = topOf(root), undone = undo(root, top, note, opts.mine);
   if (!undone) throw cannotSay(top);
   const { left, unsure } = undone;
   if (unsure.length) (opts.unsure ?? (paths => { process.stderr.write(`[gbrain] ${wasPutBack(top, paths)} ${ifYours(paths)}\n`); }))(unsure);

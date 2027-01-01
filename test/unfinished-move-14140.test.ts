@@ -64,7 +64,11 @@ for command in $(cat ${JSON.stringify(join(dir, 'full'))} 2>/dev/null); do
 done
 [ -e ${JSON.stringify(join(dir, 'calls'))} ] && echo "$*" >> ${JSON.stringify(join(dir, 'calls'))}
 [ -e ${JSON.stringify(join(dir, 'unheard'))} ] && case " $* " in *" merge "*) exec >/dev/null 2>&1;; esac
-exec ${JSON.stringify(Bun.which('git')!)} "$@"
+real=${JSON.stringify(Bun.which('git')!)}
+if [ -e ${JSON.stringify(join(dir, 'when'))} ] && [[ " $* " == *" $(cat ${JSON.stringify(join(dir, 'when'))}) "* ]]; then
+  "$real" "$@"; code=$?; . ${JSON.stringify(join(dir, 'then'))} >/dev/null 2>&1; exit $code
+fi
+exec "$real" "$@"
 `, { mode: 0o755 });
   return spawnSync(process.execPath, [join(dir, 'pull.ts')], { encoding: 'utf8',
     env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1', DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined } });
@@ -570,6 +574,31 @@ console.log(JSON.stringify(await workspacePush({ dir: ${JSON.stringify(reader)},
 console.log(JSON.stringify(await commitAndPush({ repo: ${JSON.stringify(reader)}, cwd: ${JSON.stringify(reader)}, paths: [], pushOnly: true })));`);
     expect(JSON.parse(pushed.stdout)).toMatchObject({ checkout: 'lagging' });
     expect(remote('mine.md')).toBe('My own note.');
+  }, 60_000);
+
+  /** What somebody else's Git does in `reader` right after gbrain's `git status`. */
+  const afterStatus = (then: string) => { writeFileSync(join(dir, 'then'), then); writeFileSync(join(dir, 'when'), 'status'); };
+
+  test('somebody changes to another branch while gbrain looks: its notes stay', async () => {
+    put(writer, 'back.md', 'Came back.\n'); publish('with');
+    git(reader, 'pull', '-q'); git(reader, 'branch', 'earlier');
+    put(writer, 'back.md', null); publish('without');
+    git(reader, 'pull', '-q');
+    put(writer, 'back.md', 'Came back.\n'); put(writer, 'a.md', 'Newest text.\n'); publish('with again');
+    git(reader, 'fetch', '-q'); noteOfKilled(reader, git(writer, 'rev-parse', 'HEAD'));
+    afterStatus(`rm ${JSON.stringify(join(dir, 'when'))}; "$real" -C ${JSON.stringify(reader)} switch -q earlier`);
+    inChild(`const { putBackUnfinished } = await import(${JSON.stringify(join(MODULES, 'git-remote.ts'))}); await putBackUnfinished(${JSON.stringify(reader)}, () => true);`);
+    expect([git(reader, 'branch', '--show-current'), read('back.md'), status()]).toEqual(['earlier', 'Came back.\n', '']);
+  }, 60_000);
+
+  test('somebody keeps committing while gbrain looks: it stops, and the next update puts the notes back', async () => {
+    git(reader, 'fetch', '-q'); noteOfKilled(); put(reader, 'a.md', incoming['a.md']);
+    afterStatus(`"$real" -C ${JSON.stringify(reader)} commit -q --allow-empty -m more`);
+    expect(pullInChild('shared').stderr).toContain('kept changing');
+    expect(read('a.md')).toBe(incoming['a.md']);
+    rmSync(join(dir, 'when'));
+    await putBackUnfinished(reader, () => true);
+    expect([read('a.md'), status()]).toEqual([files['a.md'], '']);
   }, 60_000);
 
   test('many notes are put back with few Git calls', async () => {
