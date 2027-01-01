@@ -6,6 +6,7 @@
  * without it the key stays hidden; the answer is never cached, replayed or passed to a logger; and only keys typed in by
  * a person are shown, never Google or chat sign-ins, which GBrain renews itself.
  */
+import { logMcpRequest } from '../core/engine-sql/telemetry.ts';
 import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import type { Express, Request, RequestHandler, Response } from 'express';
@@ -14,7 +15,6 @@ import { buildProblemDetails, ConnectionProblemError } from '../core/creds/probl
 import type { CredentialVault } from '../core/creds/vault.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { SAVED_KEY_LOG_OPERATION } from '../core/mcp-usage.ts';
-import { executeRawJsonb } from '../core/sql-query.ts';
 import { CONNECTIONS_API_VERSION, hashSessionId, parseConnectionId } from './serve-http-connections-model.ts';
 
 export const SHOW_KEYS_PUBLICLY_ENV = 'GBRAIN_ADMIN_SHOW_KEYS_PUBLICLY';
@@ -49,8 +49,8 @@ export function mayShowKeys(req: Pick<Request, 'headers'> & { socket?: { remoteA
 
 /** One row in the request log: which key, what was done, which web sign-in and when. Never the key. */
 export async function logSavedKeyAction(engine: BrainEngine, action: SavedKeyAction, credentialId: string, sessionId: string): Promise<void> {
-  await executeRawJsonb(engine, `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, params) VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
-    ['web-admin', 'web admin', SAVED_KEY_LOG_OPERATION, 0, 'success'], [{ action, saved_key: credentialId, sign_in: hashSessionId(sessionId).slice(0, 12) }]);
+  await logMcpRequest(engine, { token_name: 'web-admin', agent_name: 'web admin', operation: SAVED_KEY_LOG_OPERATION, latency_ms: 0, status: 'success',
+    params: { action, saved_key: credentialId, sign_in: hashSessionId(sessionId).slice(0, 12) } });
 }
 
 export function mountShowSavedKey(app: Express, deps: {

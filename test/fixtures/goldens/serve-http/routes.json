@@ -10,6 +10,14 @@
     },
     {
       "handlers": [
+        "<inline>"
+      ],
+      "method": "use",
+      "path": null,
+      "when": []
+    },
+    {
+      "handlers": [
         "cookieParser()",
         "adminSessions.readOwnCookie"
       ],
@@ -328,6 +336,15 @@
       ],
       "method": "get",
       "path": "/admin/api/requests",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/api/requests/addresses",
       "when": []
     },
     {
