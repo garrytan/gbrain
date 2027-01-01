@@ -64,6 +64,7 @@ import { assertAmbientCaptureAdmissible, type FactsBackstopSource } from './capt
 import { appendContextNote, type InferredVia } from './subject-infer.ts';
 import { inferenceNote, inferMissingSubjects } from './subject-infer-write.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { recordRestatement } from './derivation-inputs.ts';
 import type { FactNotabilityFilter } from './notability-filter.ts';
 import { intentContentOrigin } from '../trust/channel.ts';
 import { readTaintInputs, derivedWriteTrust, recordTaintEdges } from '../trust/taint.ts';
@@ -920,7 +921,11 @@ async function derivedFactWriter(ctx: FactsBackstopCtx, input: PipelineInput, de
       const result = await tx.insertFact(newFact, { source_id: ctx.sourceId }); // gbrain-allow-direct-insert: the facts backstop's DB-only fallbacks (unparented / thin-client facts, stub-guard or unresolvable targets, a declined fence lane)
       counts.fact_ids.push(result.id);
       if (result.status === 'inserted') counts.inserted += 1;
-      else if ((result.status as FactInsertStatus) === 'duplicate') { counts.duplicate += 1; return null; }
+      else if ((result.status as FactInsertStatus) === 'duplicate') {
+        counts.duplicate += 1;
+        await recordRestatement(tx, result.id, derivation.inputs, ctx.sourceId, newFact);
+        return null;
+      }
       else counts.superseded += 1;
       await recordTaintEdges(tx, { table: 'facts', id: result.id, sourceId: ctx.sourceId }, derivation.inputs);
       return result.id;
@@ -1298,11 +1303,13 @@ async function runPipelineBodyInner(
       if (match.matchedId !== null) matchedExistingId = match.matchedId;
       else if (match.samePage) { wouldDedupSamePageCount++; warnSamePageShadow(ctx.sessionId, match.samePage.id, match.samePage.score); }
     }
+    const restated = matchedExistingId;
     if (matchedExistingId === null) matchedExistingId = await findBackstopOriginalDuplicate(ctx.engine, ctx.sourceId, f, resolvedSlug, originalSubject, factVisibility, ctx.source, originalDedup, () => { dedupVetoedCount++; });
 
     if (matchedExistingId !== null) {
       counts.duplicate += 1;
       counts.fact_ids.push(matchedExistingId);
+      if (restated !== null && originPages.length) await maintenanceTransaction(ctx.engine, tx => recordRestatement(tx, restated, derivation.inputs, ctx.sourceId, { fact: f.fact, visibility: factVisibility }), derivation.trust);
       if (f.attributed_to === 'user') await confirm([matchedExistingId]);
       continue;
     }

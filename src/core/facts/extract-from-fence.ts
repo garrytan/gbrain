@@ -117,14 +117,20 @@ export const FENCE_SOURCE_DEFAULT = 'fence:reconcile';
  * stays active.
  */
 export function duplicateActiveFenceRows(facts: ParsedFact[]): Set<number> {
+  return new Set(repeatedFenceRows(facts).keys());
+}
+
+/** The same rows, each with the number of the row it repeats. */
+export function repeatedFenceRows(facts: ParsedFact[]): Map<number, number> {
   const seen = new Map<string, ParsedFact[]>();
-  const duplicates = new Set<number>();
+  const duplicates = new Map<number, number>();
   for (const f of facts) {
     if (!f.active) continue;
     const key = `${f.claim}\u0000${f.source ?? FENCE_SOURCE_DEFAULT}\u0000${f.entity ?? ''}`;
     const kept = seen.get(key) ?? [];
-    if (kept.some(k => attributionCompatible(k.attributedTo, f.attributedTo) && (k.visibility === f.visibility || k.visibility === 'world')
-      && (isExtractedSource(f.source) || saysAllOf(cellDetails(k), cellDetails(f))) && !movedInTable(facts, k, f))) duplicates.add(f.rowNum);
+    const repeats = kept.find(k => attributionCompatible(k.attributedTo, f.attributedTo) && (k.visibility === f.visibility || k.visibility === 'world')
+      && (isExtractedSource(f.source) || saysAllOf(cellDetails(k), cellDetails(f))) && !movedInTable(facts, k, f));
+    if (repeats) duplicates.set(f.rowNum, repeats.rowNum);
     else seen.set(key, [...kept, f]);
   }
   return duplicates;
