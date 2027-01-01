@@ -10,7 +10,6 @@ src/commands/cloud-push.ts	text_rewrite	1	own state: gbrain writes this file and
 src/commands/doctor/alert.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
 src/commands/files.ts	text_rewrite	1	own state: the upload marker mirrorFiles writes
 src/commands/frontmatter-install-hook.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
-src/commands/frontmatter.ts	text_rewrite	1	to move: step 6 (notes changed by the nightly cycle and repairs)
 src/commands/hook.ts	text_rewrite	2	own state: gbrain writes this file and no one edits it
 src/commands/integrations.ts	text_rewrite	3	to move: step 4 (the recipe in the host's repository); the heartbeat file is gbrain's own
 src/commands/migrate-engine.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
