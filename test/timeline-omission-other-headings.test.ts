@@ -16,10 +16,13 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { timelineSectionOf } from '../src/core/persistence/timeline-omission.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import type { PageSnapshot } from '../src/core/page-state/types.ts';
@@ -53,6 +56,14 @@ const ALL = ['2026-08-01 Launch review', '2026-08-03 Pilot signed'];
 const TIMELINE = `\n\n<!-- timeline -->\n\n${ENTRIES}\n`;
 const example = (outer: string, inner: string) =>
   `How a page is written:\n\n${outer}text\nA note holds:\n\n${inner}markdown\n## Timeline\n\n- **2020-01-01** | example — An example\n${inner}\n${outer}\n\nThat is all.`;
+
+const markerExample = '<!-- timeline -->\n- **2020-01-01** | example — An example';
+/** A marker in a code block that the page parser takes for the Timeline's own. */
+const MARKERS: Record<string, string> = {
+  'a marker in an indented code block': `- How a page is written:\n\n    \`\`\`markdown\n    ${markerExample.replace('\n', '\n    ')}\n    \`\`\``,
+  'a marker in a code block that closes early': `\`\`\`text\n\`\`\`markdown\n${markerExample}\n\`\`\`\n\`\`\``,
+  'a marker in a code block before one that never closes': `\`\`\`\n${markerExample}\n\`\`\`\n\nThen:\n\n\`\`\`\nmake`,
+};
 
 /** Page text that holds something like a Timeline and is none. */
 const TEXTS: Record<string, string> = {
@@ -107,10 +118,11 @@ describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
       }), 60_000);
   }
 
-  for (const label of ['a prose History section', 'a prose Timeline section', 'an example in a nested code block']) {
+  const arriving = { ...Object.fromEntries(['a prose History section', 'a prose Timeline section', 'an example in a nested code block'].map(label => [label, TEXTS[label]!])), ...MARKERS };
+  for (const [label, text] of Object.entries(arriving)) {
     test(`${label} that comes with the rewrite is no Timeline either`, () =>
       onPage(`${head}Widgets.${TIMELINE}`, async page => {
-        expect(await page.put(page.remote, `${head}Better widgets.\n\n${TEXTS[label]}\n`)).toBe('timeline_rows_would_be_removed');
+        expect(await page.put(page.remote, `${head}Better widgets.\n\n${text}\n`)).toBe('timeline_rows_would_be_removed');
         expect(await page.rows()).toEqual(ALL);
       }), 60_000);
   }
@@ -127,6 +139,61 @@ describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
       expect(await page.rows()).toEqual([...left]);
     }), 60_000);
   }
+
+  test('a dated History section stays in the text after a local save, and the next rewrite is refused too', () => {
+    const founded = TEXTS['a History section with dated entries'];
+    return onPage(`${head}Widgets.\n\n${founded}${TIMELINE}`, async page => {
+      for (const words of ['Better', 'Best']) expect(await page.put(page.local, `${head}${words} widgets.\n\n${founded}\n`)).toBe('saved');
+      const { page: kept } = (await page.local.engine.readPageSnapshot(slug, { sourceId: page.local.sourceId! }))!;
+      expect(kept.compiled_truth).toBe(`Best widgets.\n\n${founded}`);
+      expect(kept.timeline).not.toContain('2019-03-01');
+      expect(await page.put(page.remote, `${head}Remote widgets.\n\n${founded}\n`)).toBe('timeline_rows_would_be_removed');
+      expect(await page.rows()).toEqual(ALL);
+    });
+  }, 60_000);
+
+  test('entries that come in while the rewrite waits are refused too', () => {
+    const founded = TEXTS['a History section with dated entries'];
+    return onPage(`${head}Widgets.\n\n${founded}${TIMELINE}`, async page => {
+      const { engine, sourceId } = page.local;
+      expect(await page.put(page.remote, `${head}Widgets.\n\n${founded}\n`, { drop_timeline: true })).toBe('saved');
+      expect(await page.rows()).toEqual([]);
+      const late = '- **2026-08-09** | markdown — Late arrival';
+      installFaultHook(async (point, detail) => {
+        if (point !== 'consumer:preparing' || detail.operation !== 'put_page') return;
+        installFaultHook(undefined);
+        await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId!], async () => {
+          await tx.executeRaw('UPDATE pages SET compiled_truth=$1, timeline=$2 WHERE source_id=$3 AND slug=$4', [`Widgets.\n\n${founded}`, late, sourceId, slug]);
+          await tx.executeRaw(`INSERT INTO timeline_entries(page_id,date,source,summary,detail) SELECT id,'2026-08-09','markdown','Late arrival','' FROM pages WHERE source_id=$1 AND slug=$2`, [sourceId, slug]);
+        }, TEST_WRITE_ATTRIBUTION));
+      });
+      try { expect(await page.put(page.remote, `${head}Better widgets.\n\n${founded}\n`, { expected_revision: undefined, force: true })).toBe('timeline_rows_would_be_removed'); }
+      finally { installFaultHook(undefined); }
+      expect(await page.rows()).toEqual(['2026-08-09 Late arrival']);
+    });
+  }, 60_000);
+
+  test('a page stored in segments is refused the same way', () => {
+    const founded = TEXTS['a History section with dated entries'];
+    const long = Array.from({ length: 12_000 }, (_, i) => `Widget number ${i} was made on a quiet morning, checked twice, packed in a box and sent to its new home.`).join('\n\n');
+    return onPage(`${head}Widgets.\n\n${long}\n\n${founded}${TIMELINE}`, async page => {
+      const [stored] = await page.local.engine.executeRaw<{ body_storage: string }>('SELECT body_storage FROM pages WHERE source_id=$1 AND slug=$2', [page.local.sourceId, slug]);
+      expect(stored!.body_storage).toBe('segmented');
+      expect(await page.put(page.remote, `${head}Better widgets.\n\n${long}\n\n${founded}\n`)).toBe('timeline_rows_would_be_removed');
+      expect(await page.rows()).toEqual(ALL);
+    });
+  }, 120_000);
+
+  test('a Timeline of dated headings loses the entry the caller takes out', () => {
+    const entry = (date: string, title: string) => `### ${date} — ${title}\n\nWhat happened.`;
+    const kept = entry('2026-08-01', 'Launch review');
+    return onPage(`${head}Widgets.\n\n## Timeline\n\n${kept}\n\n${entry('2026-08-03', 'Pilot signed')}\n`, async page => {
+      for (const ctx of [page.remote, page.local]) {
+        expect(await page.put(ctx, `${head}Better widgets.\n\n## Timeline\n\n${kept}\n`)).toBe('saved');
+        expect(await page.rows()).toEqual([ALL[0]!]);
+      }
+    });
+  }, 60_000);
 
   test('drop_timeline deletes them', () => onPage(`${head}Widgets.\n\n${history}${TIMELINE}`, async page => {
     expect(await page.put(page.remote, `${head}Better widgets.\n\n${history}\n`, { drop_timeline: true })).toBe('saved');
@@ -166,6 +233,9 @@ describe('which section of a rewrite is the Timeline', () => {
     ['only a comment in the section', 'Text.\n\n## Timeline\n\n<!-- none yet -->\n', null, 'emptied'],
     ['a rule before an empty heading', 'Text.\n\n---\n\n## Timeline\n', null, 'emptied'],
     ['Windows line ends', 'Text.\r\n\r\n## Timeline\r\n', null, 'emptied'],
+    ['dated headings', 'Text.\n\n## Timeline\n\n### 2026-08-01 — Launch review\n\nIt went well.', null, 'present'],
+    ['a marker below a code block that never closes', `Text.\n\n\`\`\`\nmake\n\n<!-- timeline -->\n\n${ENTRIES}`, null, 'present'],
+    ['a marker the page also has in an example', `Text.\n\n<!-- timeline -->\n\n${ENTRIES}`, stored('Text.\n\n```\n<!-- timeline -->\n```'), 'present'],
     ['a marker in a code example', 'Text.\n\n```\n<!-- timeline -->\n```\n', null, 'omitted'],
   ] as const) {
     test(`${label}: ${section}`, () => expect(timelineSectionOf(`${head}${content}`, slug, prior)).toBe(section));

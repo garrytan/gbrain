@@ -16,15 +16,17 @@
  *   - `present`: a normal diff, reported.
  *
  * Admission records the section on the intent (`timeline_section`), so
- * failed-writes replay and put_pages batch children carry it unchanged.
+ * failed-writes replay and put_pages batch children carry it. Preparation
+ * compares it once more with the page it then holds (`timelineIntentNow`).
  * Maintenance, reconcile and file-import writers record none and keep the
  * shared projection policy.
  */
 import type { BrainEngine } from '../engine.ts';
-import { frontmatterBodyOffset, parseMarkdown, timelineSentinelKind } from '../markdown.ts';
+import { frontmatterBodyOffset, needsEmptyTimelineSentinel, parseMarkdown, timelineSentinelKind } from '../markdown.ts';
 import { findLineOutsideFencedCode, stepCodeFence } from '../fence-scan.ts';
+import { TIMELINE_HEADING_RE } from '../link-extraction.ts';
 import { isDatedTimelineLine } from '../timeline-citations.ts';
-import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { bodyUnread } from '../page-body/page-shape.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import type { Action } from '../agent-output.ts';
@@ -109,12 +111,13 @@ interface SectionCounts { markers: number; dated: Record<SectionKind, number>; e
 
 /**
  * The Timeline markers and the headed sections that could be a Timeline: outside code, and empty or with a dated entry.
- * Code fences pair as CommonMark pairs them, at any indent, so a heading an example may still hold does not count: a
- * refusal can be answered, deleted entries are gone from the page.
+ * Code fences pair as CommonMark pairs them, at any indent, so what an example may still hold does not count: a refusal
+ * can be answered, deleted entries are gone from the page. Only a marker below a fence that never closes does count,
+ * because GBrain itself writes the marker under whatever text a page has.
  */
 function countSections(lines: string[]): SectionCounts {
   const counts: SectionCounts = { markers: 0, dated: { timeline: 0, history: 0 }, empty: { timeline: 0, history: 0 } };
-  let fence: string | null = null;
+  let fence: string | null = null, markersInFence = 0;
   let section: { kind: SectionKind; text: boolean; dated: boolean } | null = null;
   const close = () => {
     if (section?.dated) counts.dated[section.kind]++;
@@ -123,9 +126,13 @@ function countSections(lines: string[]): SectionCounts {
   };
   for (const line of lines) {
     const trimmed = line.trim();
-    if (timelineSentinelKind(trimmed) === 'marker') counts.markers++;
+    if (timelineSentinelKind(trimmed) === 'marker' && /^ {0,3}\S/.test(line)) {
+      if (fence === null) counts.markers++;
+      else markersInFence++;
+    }
     const step = stepCodeFence(line.trimStart(), fence);
     fence = step.open;
+    if (fence === null) markersInFence = 0;
     if (step.isFenceLine || fence !== null) {
       if (section) section.text = true;
       continue;
@@ -134,19 +141,20 @@ function countSections(lines: string[]): SectionCounts {
       close();
       const kind = TIMELINE_HEADING.exec(trimmed)?.[1]?.toLowerCase() as SectionKind | undefined;
       if (kind) section = { kind, text: false, dated: false };
-    } else if (section && isDatedTimelineLine(line)) {
+    } else if (section && (isDatedTimelineLine(line) || TIMELINE_HEADING_RE.test(line))) {
       section.dated = true;
     } else if (section && trimmed && trimmed !== '---' && !/^<!--.*-->$/.test(trimmed)) {
       section.text = true;
     }
   }
   close();
+  counts.markers += markersInFence;
   return counts;
 }
 
 /** The stored page's own text, when its Timeline is kept apart from it; undefined when no section in the text can be told from the Timeline. */
 function textBesideTimeline(prior: PageSnapshot | null | undefined): string | undefined {
-  if (!prior || prior.page.deleted_at || isSegmentedPage(prior.page) || !prior.page.timeline?.trim()) return undefined;
+  if (!prior || prior.page.deleted_at || bodyUnread(prior.page) || !prior.page.timeline?.trim()) return undefined;
   return prior.page.compiled_truth;
 }
 
@@ -155,11 +163,30 @@ export function timelineSectionOf(content: string, slug: string, prior?: PageSna
   const lines = content.slice(frontmatterBodyOffset(content)).split('\n');
   const sent = countSections(lines);
   const kept = countSections((textBesideTimeline(prior) ?? '').split('\n'));
-  const marked = sent.markers > kept.markers && findLineOutsideFencedCode(lines, i => timelineSentinelKind(lines[i]!.trim()) === 'marker') !== -1;
+  const marked = sent.markers > 0 && findLineOutsideFencedCode(lines, i => timelineSentinelKind(lines[i]!.trim()) === 'marker') !== -1;
   const headed = (['timeline', 'history'] as const).some(kind =>
     sent.dated[kind] > kept.dated[kind] || sent.empty[kind] > kept.empty[kind] + kept.dated[kind]);
   if (!marked && !headed) return 'omitted';
   return bodyHasTimelineEntries(parseMarkdown(content, slug), slug) ? 'present' : 'emptied';
+}
+
+/**
+ * The intent with its section read again from the page preparation holds: entries can have come in since admission, and
+ * a page whose text is stored in segments is whole only here. A text that was rewritten on the way keeps what was recorded.
+ */
+export function timelineIntentNow(intent: Record<string, unknown>, slug: string, prior: PageSnapshot | null): Record<string, unknown> {
+  const { content, timeline_section: section } = intent;
+  if (typeof content !== 'string' || !isTimelineSection(section) || section === 'omitted' || timelineSectionOf(content, slug) !== section) return intent;
+  return { ...intent, timeline_section: timelineSectionOf(content, slug, prior) };
+}
+
+/**
+ * A dated section the page keeps beside its Timeline stays in the text: without a marker under it the parser would take
+ * it for the Timeline that was left out.
+ */
+export function withDatedSectionsInText(content: string, intent: Record<string, unknown>, prior: PageSnapshot | null): string {
+  if (intent.timeline_section !== 'omitted' || !textBesideTimeline(prior) || !needsEmptyTimelineSentinel(content.slice(frontmatterBodyOffset(content)))) return content;
+  return `${content.trimEnd()}\n\n<!-- timeline -->\n`;
 }
 
 export function isTimelineSection(value: unknown): value is TimelineSection {
