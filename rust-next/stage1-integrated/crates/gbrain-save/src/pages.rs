@@ -103,6 +103,10 @@ impl Ask<'_> {
             out["persistence"] = json!({ "mode": "database", "file_written": false });
             notices.push(notice("no_file", "This page came into this copy without a file, so it can be read here, but not changed."));
         }
+        if stored.is_none() && self.host.is_gone(&page.source) {
+            out["persistence"] = json!({ "mode": "database", "file_written": false });
+            notices.push(notice("no_repository", "The repository of this source can't be read now. This is the page as the brain read it last, and it can't be changed until the repository is back."));
+        }
         // Whoever reads isn't kept from it by a disk that can't be read any further.
         let beside = match self.beside(&page) {
             Ok(0) => None,

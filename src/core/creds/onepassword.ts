@@ -406,9 +406,10 @@ function applyPlan(entries: Readonly<Record<string, CredentialEntry>>, connected
     // What the owner last decided about the key with this name goes for the next one too, also when one item takes over from another in this sync.
     const previous = mine ? undefined : [...Object.values(entries), ...set.values()].filter(e => e.meta.onepassword_removed?.id === id)
       .sort((a, b) => b.meta.onepassword_removed!.removed_at.localeCompare(a.meta.onepassword_removed!.removed_at))[0];
-    // The same item again, such as after its tag was taken off and put back: everything the owner set about the key goes on.
-    const back = previous?.meta.onepassword?.item_id === item.id ? previous.meta : undefined;
-    set.set(id!, copyOf(item, id!, read, { before: mine, back, stopped: !!previous?.meta.use_declined_at, vaultId: vault.vault_id, secrets, at }));
+    // The same item again, such as after its tag was taken off and put back, also with another item in between: everything the owner set about the key goes on.
+    const own = mine ? undefined : Object.values(entries).find(e => e.meta.onepassword_removed?.id === id && e.meta.onepassword?.item_id === item.id)?.meta;
+    const { use_declined_at: _older, ...back } = own ?? { connected_at: at } as CredentialEntry['meta'];
+    set.set(id!, copyOf(item, id!, read, { before: mine, back: back as CredentialEntry['meta'], stopped: !!previous?.meta.use_declined_at, vaultId: vault.vault_id, secrets, at }));
     row(mine ? 'changed' : 'new', note);
   }
   for (const entry of Object.values(entries)) {
