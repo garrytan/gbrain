@@ -224,6 +224,20 @@ async function memberOutsideHead(engine: BrainEngine, git: Git, root: string, ro
   return false;
 }
 /**
+ * GBRA-2454: whether ending a `syncing` refresh at `head` leaves a saved page without its file: a save on top of the target that
+ * neither HEAD nor the upstream branch holds (from there the next refresh brings it back).
+ */
+async function leavesSaveBehind(git: Git, root: string, row: SavedSince & Pick<WorktreeRefreshRow, 'upstream_ref'>, head: string): Promise<boolean> {
+  for (const save of await savesOnTarget(git, root, row)) {
+    if (await ancestry(git, root, save, head) !== true && await ancestry(git, root, save, `refs/remotes/${row.upstream_ref}`) !== true) return true;
+  }
+  return false;
+}
+/** The members with a write other than managed sync's committed since the refresh began. */
+const savedMembers = async (engine: BrainEngine, row: Pick<WorktreeRefreshRow, 'source_ids' | 'barrier_sequence'>): Promise<string[]> =>
+  row.barrier_sequence == null ? [] : (await engine.executeRaw<{ source_id: string }>(`SELECT DISTINCT source_id FROM persistence_requests WHERE source_id=ANY($1::text[]) AND sequence>$2::bigint
+    AND COALESCE(intent->>'kind','') NOT LIKE 'managed_sync_%' AND state='committed' ORDER BY source_id`, [row.source_ids, String(row.barrier_sequence)])).map(saved => saved.source_id);
+/**
  * Whether recovery records the merge at `head`: HEAD is the refresh target or descends from it, and holds every member commit synced on this
  * refresh's line. A fenced or merged row at exactly the target skips the member check (no member synced while it held the fence). GST-1472:
  * --abandon at such a HEAD names --resume instead of a reset.
@@ -515,10 +529,11 @@ class WorkInFlight extends Error {}
  */
 async function markRecoveryRequired(engine: BrainEngine, row: WorktreeRefreshRow, head: string | null, root: string): Promise<OperationError> {
   const source = row.source_ids[0];
-  const moved = await membersPastStart(engine, row, root);
+  const moved = await membersPastStart(engine, row, root), saved = moved.length ? [] : await savedMembers(engine, row);
   const error = refusal('refresh_recovery_required',
     `The checkout HEAD (${head ?? 'unreadable'}) is not the verified upstream commit ${row.target_head}${moved.length ? `, and ${moved.join(', ')} already synced past the pre-refresh commit ${row.old_head}` : ` nor the pre-refresh commit ${row.old_head}`}; writes to this worktree stay fenced.`,
     moved.length ? `Inspect with gbrain sources writer status ${source}. ${wayOutText(row, root, await keepPagesWayOut(engine, row, root))}`
+      : saved.length ? `${saved.join(', ')} saved pages after this refresh began, and a hard reset can discard their files, so do not reset the checkout. Ask the user first: git -C ${q(root)} merge --no-edit ${row.target_head} keeps those pages and brings in the upstream commit (git -C ${q(root)} status --short lists uncommitted edits; on a conflict git stops with the conflicts in the checkout: resolve and commit them, or git -C ${q(root)} merge --abort), then gbrain sources refresh ${source} --resume finishes the refresh. To reject an upstream change, commit a git revert of it on top before --resume.`
       : `Inspect with gbrain sources writer status ${source}. Ask the user before resetting the checkout (destructive): git -C ${q(root)} reset --hard ${row.old_head} then gbrain sources refresh ${source} --abandon, or git -C ${q(root)} reset --hard ${row.target_head} then gbrain sources refresh ${source} --resume.`,
     row.id);
   await engine.transaction(async tx => {
@@ -1043,9 +1058,10 @@ async function runRefresh(engine: BrainEngine, sourceId: string, opts: RefreshOp
   });
   if (!recovered?.recovered) return tick();
   const { refresh_id, status, previous_holder } = recovered.recovered;
-  const result = await tick().catch(error => {
+  const result = await tick().catch(async error => {
     // #7712: the recovery this run already made stays on record when its own refresh then refuses.
     if (error instanceof OperationError) error.message += ` Before that, this run finished orphaned refresh ${refresh_id} (${status}; previous holder: ${describeHolder(previous_holder)}).`;
+    await replayRefusedFacts(engine, recovered.synced);
     throw error;
   });
   return { ...result, recovered: recovered.recovered };
@@ -1293,7 +1309,7 @@ async function recoverOne(engine: BrainEngine, git: Git, row: WorktreeRefreshRow
     await engine.transaction(tx => transition(tx, row, ['fenced'], 'aborted', { refusal: { code: 'refresh_interrupted', cause }, observed_head: head }));
   } else if (['fenced', 'merged', 'recovery_required'].includes(row.state) && await adoptsHead(engine, git, root, row, head)) {
     await bookkeeping(engine, row);
-  } else if (row.state === 'syncing' && head !== null && (head === row.target_head || await isAncestor(git, root, row.target_head, head))) {
+  } else if (row.state === 'syncing' && head !== null && (head === row.target_head || await isAncestor(git, root, row.target_head, head)) && !await leavesSaveBehind(git, root, row, head)) {
     // stays syncing; the member syncs run from --resume or any later cycle sync.
   } else if (row.state !== 'recovery_required') {
     await markRecoveryRequired(engine, row, head, root);
@@ -1379,13 +1395,13 @@ export async function resumeWorktreeRefreshes(engine: BrainEngine, opts: { hostI
 /**
  * #7679: an orphaned `syncing` row completes once every member's `last_commit` reached the target (or a descendant) and the
  * checkout HEAD is still the target or a descendant of it; otherwise it is left as it is (an unrelated or unreadable HEAD
- * waits for an attended --resume, which names both ways out).
+ * waits for an attended --resume, which names both ways out; so does one that leaves a saved page without its file).
  */
 async function completeSyncedOrphan(engine: BrainEngine, git: Git, row: WorktreeRefreshRow, root: string, staleAfterMs: number | null = null): Promise<WorktreeRefreshRow> {
   const synced = await membersAtTarget(engine, git, row, root);
   if (!synced && staleAfterMs === null) return row;
   const head = await headOf(git, root);
-  if (head === null || (head !== row.target_head && !await isAncestor(git, root, row.target_head, head))) return row;
+  if (head === null || (head !== row.target_head && !await isAncestor(git, root, row.target_head, head)) || await leavesSaveBehind(git, root, row, head)) return row;
   // #9649: its process is gone (the caller holds its lock) and the row has not moved for a whole sync budget, so it completes as a run whose
   // budget ran out with members behind does (#8072): the checkout is at the target and each lagging member's next sync imports it.
   const members = synced ?? await Promise.all(row.source_ids.map(async source_id => {
@@ -1629,7 +1645,7 @@ export async function refreshHolderReport(engine: BrainEngine, row: Pick<Worktre
     if (moved.length) return { ...base, auto_recovery: 'none', fix: { argv: resume, consent: [], actor: 'agent', requires_exclusive: false, verify,
       why: `Refresh ${row.id} could not verify the checkout HEAD, and ${moved.join(', ')} already synced past the start commit ${row.old_head}, so nothing recovers it on its own and --abandon refuses. --resume finishes it once HEAD is ${keep} or descends from it, and until then prints the one way out that keeps those pages (move the checkout to ${keep}, then --resume); ask the user first.` } };
     return { ...base, auto_recovery: 'none', fix: { argv: resume, consent: [], actor: 'agent', requires_exclusive: false, verify,
-      why: `Refresh ${row.id} could not verify the checkout HEAD, so nothing recovers it on its own. --resume finishes it once HEAD is the refresh target or descends from it, and otherwise prints the two ways out (reset to the start commit and --abandon, or to the upstream commit and --resume); resetting is destructive, so ask the user first.` } };
+      why: `Refresh ${row.id} could not verify the checkout HEAD, so nothing recovers it on its own. --resume finishes it once HEAD is the refresh target or descends from it, and otherwise prints the ways out; ask the user first, and do not reset the checkout before reading them: a reset can discard saved pages' files.` } };
   }
   if (liveness === 'live') return { ...base, auto_recovery: 'none', fix: null };
   if (binding && (binding.state !== 'active' || await worktreeRecoveryPending(engine, binding))) return { ...base, auto_recovery: 'none', fix: { argv: verify.argv, consent: [], actor: 'agent', requires_exclusive: false, verify,

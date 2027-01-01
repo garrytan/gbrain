@@ -480,6 +480,8 @@ export async function readSyncStatus(engine: BrainEngine, sourceId: string, opts
     ...await (await import('./worktree-refresh.ts')).refreshHolderReport(engine, refreshRow) } : null;
   // An orphaned or recovery_required refresh wedges the worktree, so its fix leads; one whose holder this host cannot probe is only the last fallback.
   const refreshFix = worktreeRefresh?.liveness === 'orphaned' || worktreeRefresh?.state === 'recovery_required' ? worktreeRefresh.fix : null;
+  // GBRA-2454: saves run beside a refresh's import and a refused one is told to read this status, so what it still has to import is pending here.
+  const importing = worktreeRefresh?.liveness === 'live' && worktreeRefresh.state === 'syncing';
   // #6643: a knock-on or a superseded run is not a failure of its page: the resume re-freezes the entry.
   const selfHealing = liveError?.detail === 'knock_on' || liveError?.detail === 'run_replaced';
   const actionable = holds.filter(hold => !hold.needs_human && hold.safe_actions[0] !== 'none');
@@ -487,6 +489,8 @@ export async function readSyncStatus(engine: BrainEngine, sourceId: string, opts
   // #6706: a live sync job already drains this cursor; the agent watches it instead of starting a second drainer beside it.
   const holderJob = holder?.kind === 'job' && holder.id && /^\d+$/.test(holder.id) ? Number(holder.id) : null;
   const liveJob = unfinished && !human ? holderJob ?? await (await import('./sync-movement.ts')).liveSyncJob(engine, sourceId, lease === undefined ? undefined : holder) : null;
+  const refreshImports: Action = { argv: verify.argv, consent: [], actor: 'agent', requires_exclusive: false, verify,
+    why: `Refresh ${worktreeRefresh?.refresh_id} is importing the commits this source waits for; start no sync beside it. Read this status again after a short wait, until it says synced.` };
   const next: Action | null = liveJob !== null
     ? { argv: ['gbrain', 'jobs', 'get', String(liveJob), '--json'], consent: [], actor: 'agent', requires_exclusive: false, verify,
       why: `Sync job #${liveJob} is draining this cursor (${header!.index}/${header!.total}); it resumes the frozen manifest on its own, so watch it rather than running a second sync beside it.` }
@@ -500,6 +504,7 @@ export async function readSyncStatus(engine: BrainEngine, sourceId: string, opts
           + `${repairable ? `, repairs the ${repairable} content hold(s) the content-repair lane clears (hash-bound repairs under the fences.repair caps, one receipt per file, then the re-screen)` : ''}`
           + ' and names the sync to run; it refuses the rest by name and drops nothing.' }
       : retired ? { ...repairPreview, verify }
+      : importing && unfinished && !liveError ? refreshImports
       : unfinished || liveError
         ? { argv: ['gbrain', 'sync', ...resume], consent: [], actor: 'agent', requires_exclusive: false, verify,
           why: liveError && selfHealing ? `The last run stopped on a page that only waited on another page of the same sync (${liveError.detail}); the same sync re-freezes it under a fresh request${liveError.root_cause?.request_id ? `, and request ${liveError.root_cause.request_id} is what it waited on` : ''}.`
@@ -519,8 +524,8 @@ export async function readSyncStatus(engine: BrainEngine, sourceId: string, opts
   const settled = statusState({ human: !!(liveError?.needs_human), heldForHuman: holds.some(hold => hold.needs_human), oldest, recovery, liveJob: liveJob !== null, unfinished, lastError: !!liveError, actionable: actionable.length > 0, holds: holds.length > 0, pass: passState });
   // GST-2515: a source with nothing else pending is not synced while its checkout has commits past the last synced commit.
   // A scoped convergence keeps last_commit by design, a hold that needs a person keeps its own reason, a writeback still
-  // integrating is the source's own commit, and an open worktree refresh or fence hold names its own next step.
-  const waiting = (settled[1] === 'nothing_pending' || settled[1] === 'held_by_design') && !gitPushHolds.length && !fenceHolds.length && !worktreeRefresh && source.last_commit
+  // integrating is the source's own commit, and an open worktree refresh (but one that is importing) or fence hold names its own next step.
+  const waiting = (settled[1] === 'nothing_pending' || settled[1] === 'held_by_design') && !gitPushHolds.length && !fenceHolds.length && (!worktreeRefresh || importing) && source.last_commit
     ? await commitsPastLastSync(engine, sourceId, source.last_commit) : null;
   const [state, stateReason]: [SyncStatusState, SyncStatusReason] = waiting ? ['resumable', 'commits_waiting'] : settled;
   const admission = await syncAdmissionStatus(engine, sourceId, source.incarnation,
@@ -542,6 +547,7 @@ export async function readSyncStatus(engine: BrainEngine, sourceId: string, opts
     resume_argv: resume, ...blockers, cursors: detail ? await liveCursors(engine, sourceId, source.incarnation, selected?.key ?? null, failures) : [],
     terminal_failures: terminal, connector_last_error: connectorLastError, git_push_holds: gitPushHolds, fence_holds: fenceHolds, worktree_refresh: worktreeRefresh, next: (passLeads && passNext ? passNext : next) ?? recovery_next ?? passNext ?? (stateReason === 'request_pending' && oldest.status === 'ok' && oldest.request ? { argv: ['gbrain', 'sync', ...resume], consent: [], actor: 'agent', requires_exclusive: false, verify,
       why: `Write request ${oldest.request.request_id} of this source is still ${oldest.request.state}${oldest.request.step ? ` (step ${oldest.request.step})` : ''}; a running owner finishes it on its own, and the next sync of this source drains it.` } satisfies Action
+      : stateReason === 'commits_waiting' && importing ? refreshImports
       : stateReason === 'commits_waiting' ? { argv: ['gbrain', 'sync', ...resume], consent: [], actor: 'agent', requires_exclusive: false, verify,
       why: `The checkout's HEAD is ${waiting} commit(s) past the last synced commit ${source.last_commit?.slice(0, 12)}; this sync imports them.` } satisfies Action
       : stateReason === 'status_unknown' ? { argv: ['gbrain', 'sync', 'status', '--source', sourceId, '--json'], consent: [], actor: 'agent', requires_exclusive: false, verify,

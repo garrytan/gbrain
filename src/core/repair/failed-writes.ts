@@ -320,6 +320,13 @@ async function replayAttempt(engine: BrainEngine, failedId: string): Promise<{ i
   }
 }
 
+/** The committed request that saved a refused `remember` after the import it waited for, or null. */
+export async function savedByReplay(engine: BrainEngine, row: WriteRequest): Promise<WriteRequest | null> {
+  if (row.operation !== 'remember' || row.error_code !== 'source_changed' || !rememberReplayable(row.intent)) return null;
+  const { prior } = await replayAttempt(engine, row.id);
+  return prior?.state === 'committed' ? prior : null;
+}
+
 /**
  * #8707: each refused write's replay attempts, walked as `replayAttempt` walks them, with one read per attempt number across
  * every write: `committed` when the walk stopped at a committed attempt, `lastFailed` the newest attempt before the stop

@@ -77,9 +77,10 @@ async function laterWriteRefusal(engine: SqlEngine, row: WriteRequest): Promise<
 /**
  * Null when a claimed deferred write may publish `files` (its own page file and its companions'); otherwise the terminal
  * refusal to record. A row that was never deferred is not checked. GST-1623: a write held for an import is checked too, for a
- * later write to its page that committed first.
+ * later write to its page that committed first. `importing`: the database does not have the refresh's change yet, so reading the
+ * page again only helps once it has.
  */
-export async function deferredReplayRefusal(engine: AuthorityEngine, row: WriteRequest, files: ReadonlyArray<{ path: string; root: string }>): Promise<DeferredRefusal | null> {
+export async function deferredReplayRefusal(engine: AuthorityEngine, row: WriteRequest, files: ReadonlyArray<{ path: string; root: string }>, importing = false): Promise<DeferredRefusal | null> {
   const refreshId = row.deferred_refresh_id;
   if (!refreshId && row.deferred_import_from == null) return null;
   const later = await laterWriteRefusal(engine, row);
@@ -97,9 +98,11 @@ export async function deferredReplayRefusal(engine: AuthorityEngine, row: WriteR
     if (changes === null || changes.paths.has(changes.fold ? target.toLowerCase() : target)) touched.push(target);
   }
   if (!touched.length) return null;
+  const again = importing ? `The refresh is still importing it, and until then reading the page returns the old content: wait until gbrain sync status --source ${row.source_id} reports synced, then read the page again and submit the change with a new request_id.`
+    : 'Read the page again and submit the change with a new request_id.';
   return { state: 'conflict', failure: { code: 'revision_conflict', message: unreadable
-    ? `Request ${row.request_id} waited behind refresh ${refreshId}, and what that refresh changed could not be read, so nothing was applied. Read the page again and submit the change with a new request_id.`
-    : `Refresh ${refreshId} changed ${touched.join(', ')} after request ${row.request_id} was accepted, so nothing was applied and no newer content was overwritten. Read the page again and submit the change with a new request_id.` } };
+    ? `Request ${row.request_id} waited behind refresh ${refreshId}, and what that refresh changed could not be read, so nothing was applied. ${again}`
+    : `Refresh ${refreshId} changed ${touched.join(', ')} after request ${row.request_id} was accepted, so nothing was applied and no newer content was overwritten. ${again}` } };
 }
 
 export const REFRESH_BARRIER_MAX_WAIT_KEY = 'persistence.refresh_barrier_max_wait_ms';

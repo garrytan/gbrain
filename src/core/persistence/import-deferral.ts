@@ -34,7 +34,7 @@ const comparedFile = (error: unknown) => (error as { importFile?: { root: string
  */
 export async function refusedByRefresh(engine: BrainEngine, row: WriteRequest, error: unknown): Promise<WriteRequest | null> {
   const file = row.deferred_refresh_id ? comparedFile(error) : undefined;
-  const refusal = file ? await deferredReplayRefusal(engine, row, [file]) : null;
+  const refusal = file ? await deferredReplayRefusal(engine, row, [file], true) : null;
   return refusal && engine.transaction(tx => completeWrite(tx, row, refusal.state, {}, refusal.failure));
 }
 
