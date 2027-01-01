@@ -1157,7 +1157,7 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
   /** A branch nobody named and that didn't get to origin isn't published: somebody else may take the name there until the next push. */
   let unrecord: (() => void) | undefined;
   const finish = (r: WorkspacePushResult): WorkspacePushResult => {
-    if (!r.ok) unrecord?.();
+    if (r.ok) unrecord = undefined;
     // B4: written on success AND failure — only by the lock WINNER (a skip
     // must not clobber the in-flight run's eventual status). Keyed per root
     // [D13] so one workspace's success can never mask another's failure.
@@ -1419,6 +1419,7 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
       ...(notice ? { notice } : {}),
     });
   } finally {
+    unrecord?.();
     lock.handle.release();
   }
 }
