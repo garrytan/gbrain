@@ -33,7 +33,7 @@ import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSq
 import { FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING } from '../facts/insert-guard-schema.ts';
 import { privateProvenanceFilterUnderPolicy } from '../search/private-visibility.ts';
 import { factVisibilityCandidateSql, factVisibilitySql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
-import { storedTrustTier } from '../trust/tier.ts';
+import { OWNER_TIER_FLOOR, storedTrustTier, tiersAtOrAbove } from '../trust/tier.ts';
 import { ensureWellFormed } from '../text-safe.ts';
 import { valueHash } from '../chronicle/ontology.ts';
 import { PROFILE_METRIC_SQL_PATTERN } from '../profile/facets.ts';
@@ -436,6 +436,13 @@ export async function deleteFactsForPage(
     return { deleted: result.affectedRows };
   }
 
+/**
+ * A fact that `remember` or the owner saved, or one older than the record of who wrote it. A row read from a page's text names the
+ * write of that page instead (`mcp:put_page`, `derive:facts_fence`).
+ */
+const ownFacetSql = () => sqlFragment`(trust_tier = ANY(${[...tiersAtOrAbove(OWNER_TIER_FLOOR)]}::text[]) OR write_origin IS NULL
+  OR write_origin->>'channel' IN ('cli:remember', 'mcp:remember', 'trust_claim', 'trust_backfill'))`;
+
 export async function listFactsByEntity(
   exec: LegacyUnscopedRead,
     source_id: string,
@@ -463,6 +470,7 @@ export async function listFactsByEntity(
         ${activeOnly ? sqlFragment`AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())` : sqlFragment``}
         ${unconsolidatedOnly ? sqlFragment`AND consolidated_at IS NULL` : sqlFragment``}
         ${kinds ? sqlFragment`AND kind = ANY(${kinds}::text[])` : sqlFragment``}${opts?.profileRows === 'facet' ? sqlFragment` AND claim_metric ~* ${PROFILE_METRIC_SQL_PATTERN}`
+          : opts?.profileRows === 'own_facet' ? sqlFragment` AND claim_metric ~* ${PROFILE_METRIC_SQL_PATTERN} AND ${ownFacetSql()}`
           : opts?.profileRows === 'preference' ? sqlFragment` AND COALESCE(claim_metric, '') = '' AND kind = 'preference'` : sqlFragment``}
         ${visibilityClause(visibility)}${privacyClause(opts)}
         ${excludeAuditRows ? sqlFragment`AND source != ALL(${AUDIT_ROW_SOURCES}::text[])` : sqlFragment``}

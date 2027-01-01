@@ -57,8 +57,9 @@ export interface ProfileSelf {
   homes?: string[];
   /**
    * The other person pages with the owner's email, each in its own source (#14110): a second one can move the owner page
-   * elsewhere, and what was saved on the first stays in the profile. Only facts with a facet count there, because such a
-   * page can be in a folder that others write to. Pages in a guest source are left out.
+   * elsewhere, and what was saved on the first stays in the profile. Such a page can be in a folder that others write to, so
+   * only facts with a facet count there that `remember` or the owner saved (`own_facet`): remember files a facet on the
+   * caller's own profile alone. Pages in a guest source and other members' own pages are left out.
    */
   pages?: Array<{ slug: string; source_id: string }>;
 }
@@ -71,12 +72,12 @@ export interface ProfileSelf {
  */
 export async function profileSelf(ctx: OperationContext, asOwner = false): Promise<ProfileSelf | null> {
   sqlEngineKind(ctx.engine.kind, 'profile');
-  const [{ callerMember, memberPageSlug, ownerSpeaksForItself }, { appliesRemoteReadPolicy, currentCallerAccess }, { ownerIdentity, RESERVED_OWNER_SLUG }] = await Promise.all([
+  const [{ callerMember, MEMBER_PAGE_PREFIX, memberPageSlug, ownerSpeaksForItself }, { appliesRemoteReadPolicy, currentCallerAccess }, { ownerIdentity, RESERVED_OWNER_SLUG }] = await Promise.all([
     import('../access/member-facts.ts'), import('../search/private-visibility.ts'), import('../identity/owner.ts')]);
   const owner = async (): Promise<ProfileSelf> => {
     const id = await ownerIdentity(ctx.engine);
     const homes = [RESERVED_OWNER_SLUG, ...(id.member ? [memberPageSlug(id.member)] : [])].filter(s => s !== id.entity.slug);
-    const others = id.pages.filter(p => p.slug !== id.entity.slug || p.source_id !== id.entity.source_id);
+    const others = id.pages.filter(p => (p.slug !== id.entity.slug || p.source_id !== id.entity.source_id) && !p.slug.startsWith(MEMBER_PAGE_PREFIX));
     const { isGuestSource } = await import('../guests/note.ts');
     const guest = await Promise.all(others.map(p => isGuestSource(ctx.engine, p.source_id)));
     return { slug: id.entity.slug, basis: id.entity.basis, kind: 'owner', source_id: id.entity.source_id, homes, pages: others.filter((_, i) => !guest[i]) };

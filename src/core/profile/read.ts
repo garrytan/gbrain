@@ -96,7 +96,7 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
       for (const [into, only] of reads) {
         for (let offset = 0; ; offset += PAGE) {
           if (scanned >= PROFILE_SCAN_CAP) { partial = true; break; }
-          const page = await ctx.engine.listFactsByEntity(src, slug, { activeOnly: true, limit: PAGE, offset, profileRows, visibility: only, excludePrivate, excludeAuditRows: true, eligibility });
+          const page = await ctx.engine.listFactsByEntity(src, slug, { activeOnly: true, limit: PAGE, offset, profileRows: profileRows === 'facet' && !own ? 'own_facet' : profileRows, visibility: only, excludePrivate, excludeAuditRows: true, eligibility });
           scanned += page.length;
           into.push(...page);
           if (page.length < PAGE) break;
