@@ -1283,7 +1283,7 @@ async function runPipelineBodyInner(
     // Dedup against DB candidates (correct per Codex Q7: fence rows
     // have no embeddings; FS lock + sync invariant means DB == fence
     // at write time). cosineVerdict: the model's calibrated threshold for explicit lanes; capture lanes never drop by cosine (#5888).
-    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility: factVisibility, attributed_to: f.attributed_to ?? null, reading: { ...f, valid_from: factEventTime(f, ctx) } }, null, undefined, undefined, { dropOnly: true, dedupVetoMode });
+    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility: factVisibility, attributed_to: f.attributed_to ?? null, reading: { ...f, source_session: f.source_session ?? ctx.sessionId, valid_from: factEventTime(f, ctx) } }, null, undefined, undefined, { dropOnly: true, dedupVetoMode });
     let matchedExistingId: number | null = exact?.candidate?.id ?? null;
     if (matchedExistingId === null && resolvedSlug && f.embedding && !f.entity_inferred) {
       const candidates = await ctx.engine.findCandidateDuplicates(
@@ -1375,6 +1375,7 @@ async function runPipelineBodyInner(
       confidence: f.confidence,
       embedding: f.embedding ?? null,
       embedding_model: f.embedding_model ?? null, attributed_to: f.attributed_to ?? null,
+      claim_metric: f.claim_metric, claim_value: f.claim_value, claim_unit: f.claim_unit, claim_period: f.claim_period,
       // #4206: caller event-time fallback + provenance context. #4819: a
       // DB-only row has no fence to name the page it came from, so the page
       // path's slug fills context when the caller passed no sourceSlug.

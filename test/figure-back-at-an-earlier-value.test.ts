@@ -13,10 +13,11 @@ import { runRepairCommand } from '../src/commands/repair.ts';
 import { __setChatTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { runFactsBackstop } from '../src/core/facts/backstop.ts';
+import { runFactsBackstop, runFactsPipeline } from '../src/core/facts/backstop.ts';
 import { duplicateActiveFenceRows } from '../src/core/facts/extract-from-fence.ts';
 import { parseFactsFence } from '../src/core/facts-fence.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { durableGitRepo } from './helpers/git-publication.ts';
 import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
@@ -32,6 +33,12 @@ const claim = (value: number) => `Alice Example weighs ${value} kg`;
 const typed = (value: number) => ({ claim_metric: 'weight', claim_value: value, claim_unit: 'kg' });
 
 afterEach(() => { __setChatTransportForTests(null); resetGateway(); });
+
+const answers = (value: number) => {
+  configureGateway({ ...LEGACY_EMBEDDING_CONFIG, embedding_disabled: true, env } as never);
+  __setChatTransportForTests((async () => ({ text: JSON.stringify({ facts: [{ fact: claim(value), kind: 'fact', entity: ALICE, confidence: 0.95, notability: 'high', metric: 'weight', value, unit: 'kg' }] }), blocks: [], stopReason: 'end',
+    model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic', usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 } })) as never);
+};
 
 class Brain {
   constructor(readonly engine: BrainEngine, readonly ctx: OperationContext) {}
@@ -55,9 +62,7 @@ class Brain {
   note = async (slug: string, date: string | null, value: number, more = '') => {
     await this.put(slug, `---\ntitle: ${slug}\ntype: meeting\n${date ? `date: ${date}\n` : ''}---\n${claim(value)}. The remaining time covered the quarterly budget review and the open invoices in some detail. ${more}\n`);
     await settleManagedGitEffects(this.engine);
-    configureGateway({ ...LEGACY_EMBEDDING_CONFIG, embedding_disabled: true, env } as never);
-    __setChatTransportForTests((async () => ({ text: JSON.stringify({ facts: [{ fact: claim(value), kind: 'fact', entity: ALICE, confidence: 0.95, notability: 'high', metric: 'weight', value, unit: 'kg' }] }), blocks: [], stopReason: 'end',
-      model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic', usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 } })) as never);
+    answers(value);
     const page = (await this.engine.getPage(slug, { sourceId: 'default' }))!;
     await runFactsBackstop({ slug, type: 'meeting', compiled_truth: page.compiled_truth, frontmatter: page.frontmatter, effective_date: page.effective_date } as never,
       { engine: this.engine, sourceId: 'default', sessionId: `put_page:${slug}`, source: 'mcp:put_page', mode: 'inline', notabilityFilter: 'high-only', visibility: 'world', requestId: randomUUID(), operationContext: this.ctx, remote: false } as never);
@@ -87,6 +92,8 @@ test('rows of one figure that moved in between are all indexed; repeats, and a p
   }
   expect([...duplicateActiveFenceRows(table(row(1, 50, '2026-01-31', 'mcp:put_page'), row(2, 50, '2026-03-31', 'mcp:put_page'), row(3, 40, '2026-02-28', 'mcp:put_page')))]).toEqual([]);
   expect([...duplicateActiveFenceRows(table(row(1, 50, '2026-01-31', 'mcp:put_page'), row(2, 50, '2026-03-31', 'mcp:put_page'), row(3, 40, '2026-04-30', 'mcp:put_page')))]).toEqual([2]);
+  expect([...duplicateActiveFenceRows(table(row(1, 50, '2026-01-31', 'mcp:put_page'), row(2, 40, '', 'mcp:put_page'), row(3, 50, '2026-03-31', 'mcp:put_page')))]).toEqual([]);
+  expect([...duplicateActiveFenceRows(table(row(1, 50, '', 'mcp:put_page'), row(2, 40, '', 'mcp:put_page', 'private'), row(3, 50, '', 'mcp:put_page')))]).toEqual([]);
 });
 
 for (const backend of testBackends()) describe(backend, () => {
@@ -137,11 +144,39 @@ for (const backend of testBackends()) describe(backend, () => {
     expect(await b.values()).toEqual([50, 40]);
   });
 
-  scenario('a note without a date that is read again adds nothing', async b => {
+  scenario('told without a date between two dated notes, a value is still between them after a night', async b => {
+    await b.note('meetings/note-a', '2026-11-02', 50);
+    await b.remember({ fact: claim(40), ...typed(40) });
+    await b.note('meetings/note-b', new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10), 50);
+    await b.night();
+    expect((await b.values()).sort()).toEqual([40, 50, 50]);
+    expect(await b.offered()).toBe(0);
+  });
+
+  scenario('a value that only a note holds, which is private, counts for the owner', async b => {
+    await b.remember({ fact: claim(50), ...typed(50) });
+    await b.remember({ fact: claim(40), ...typed(40), visibility: 'private' });
+    expect(await b.remember({ fact: claim(50), ...typed(50) })).toBe('inserted');
+    await b.night();
+    expect(await b.trajectory()).toEqual([50, 40, 50]);
+    expect(await b.offered()).toBe(0);
+  });
+
+  scenario('all three readings reach the facts table of a page that is made later', async b => {
+    for (const value of [50, 40, 50]) expect(await b.remember({ fact: `Bob Example weighs ${value} kg`, ...typed(value), entity: 'people/bob-example' })).toBe('inserted');
+    await b.op('put_page', { slug: 'people/bob-example', content: '---\ntitle: Bob Example\ntype: person\n---\nShort.\n' });
+    for (let night = 0; night < 2; night++) await b.night();
+    expect(parseFactsFence((await b.op('get_page', { slug: 'people/bob-example' })).compiled_truth).facts.filter(f => f.active).map(f => f.claimValue)).toEqual([50, 40, 50]);
+    expect(await b.values()).toEqual([50, 40, 50]);
+  });
+
+  scenario('a note without a date that is read again adds nothing, and a new one does', async b => {
     await b.note('meetings/plain-a', null, 50);
     await b.note('meetings/plain-b', null, 40);
     await b.note('meetings/plain-a', null, 50, 'The spelling was corrected.');
     expect(await b.values()).toEqual([50, 40]);
+    await b.note('meetings/plain-c', null, 50);
+    expect(await b.values()).toEqual([50, 40, 50]);
   });
 
   scenario('three dated notes give three readings, in whatever order they are read, and a repeated one adds nothing', async b => {
@@ -155,6 +190,14 @@ for (const backend of testBackends()) describe(backend, () => {
     expect(await b.trajectory()).toEqual([50, 40, 50]);
   });
 
+  scenario('three turns of one live chat give three readings, and the whole chat read again at its end adds none', async b => {
+    await b.engine.setConfig('memory.auto_writeback', 'all');
+    const turn = async (value: number, source: string, at: string, said: string) => { answers(value); await runFactsPipeline(said, { engine: b.engine, sourceId: 'default', sessionId: 'chat-1', source, turnAt: new Date(at), visibility: 'world', requestId: randomUUID(), operationContext: b.ctx, remote: false } as never); await settleManagedGitEffects(b.engine); };
+    for (const [value, date] of SERIES) await turn(value, 'hook:writeback', date, `I was at the doctor on ${date}, and the scale showed ${value} kg this time.`);
+    for (const value of [50, 40]) await turn(value, 'hook:compact', '2026-04-30', `We talked about the doctor and the scale, which showed ${value} kg.`);
+    expect(await b.values()).toEqual([50, 40, 50]);
+  });
+
   scenario('three conversations give three readings', async b => {
     await b.conversations(SERIES);
     expect(await b.trajectory()).toEqual([50, 40, 50]);
@@ -166,3 +209,18 @@ for (const backend of testBackends()) describe(backend, () => {
     expect((await b.op('remember', { fact: claim(50), ...typed(50), entity: ALICE, provenance: 'user, chat', visibility: 'world' }, { ...b.ctx, remote: true })).status).toBe('duplicate');
   });
 });
+
+test('three notes give three readings on a brain without a folder', () => withEnv(env, async () => {
+  const engine = new PGLiteEngine();
+  await engine.connect({});
+  try {
+    await engine.initSchema();
+    await engine.putPage(ALICE, { title: 'Alice Example', type: 'person', compiled_truth: 'Short.' } as never);
+    for (const [i, [value, date]] of SERIES.entries()) {
+      answers(value);
+      await runFactsBackstop({ slug: `meetings/note-${i}`, type: 'meeting', compiled_truth: `${claim(value)}. The remaining time covered the quarterly budget review and the open invoices in some detail.`, frontmatter: { date }, effective_date: new Date(date) } as never,
+        { engine, sourceId: 'default', sessionId: `put_page:meetings/note-${i}`, source: 'mcp:put_page', mode: 'inline', notabilityFilter: 'high-only', visibility: 'world', remote: false } as never);
+    }
+    expect((await engine.findTrajectory({ entitySlug: ALICE, metric: 'weight', sourceId: 'default' } as never)).map(p => p.value)).toEqual([50, 40, 50]);
+  } finally { await engine.disconnect(); }
+}), 60_000);

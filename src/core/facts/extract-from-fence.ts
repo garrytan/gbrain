@@ -53,7 +53,7 @@ export { UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
 import { folderHoldingSlug, isHoldingSlug, UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
 import { facetOfMetric } from '../profile/facets.ts';
 import { normalizeMetricLabel } from './typed-claim.ts';
-import { movedBetween, otherValue } from './figure-series.ts';
+import { movedBetween } from './figure-series.ts';
 import { saysAllOf } from './restatement.ts';
 import { isExtractedSource } from './audit-sources.ts';
 export { METRIC_NORMALIZATION_MAP, normalizeMetricLabel } from './typed-claim.ts';
@@ -119,25 +119,23 @@ export const FENCE_SOURCE_DEFAULT = 'fence:reconcile';
 export function duplicateActiveFenceRows(facts: ParsedFact[]): Set<number> {
   const seen = new Map<string, ParsedFact[]>();
   const duplicates = new Set<number>();
-  // By their dates when both rows name one, else by their place in the table: rows are added at its end.
-  const moved = (k: ParsedFact, f: ParsedFact): boolean => {
-    const readings = (k.validFrom && f.validFrom ? facts : facts.slice(facts.indexOf(k) + 1, facts.indexOf(f)))
-      .filter(r => r.active && (r.entity ?? '') === (f.entity ?? '') && (r.visibility === f.visibility || r.visibility === 'world')).map(cellDetails);
-    return k.validFrom && f.validFrom ? movedBetween(cellDetails(k), cellDetails(f), readings) : readings.some(r => otherValue(cellDetails(f), r));
-  };
   for (const f of facts) {
     if (!f.active) continue;
     const key = `${f.claim}\u0000${f.source ?? FENCE_SOURCE_DEFAULT}\u0000${f.entity ?? ''}`;
     const kept = seen.get(key) ?? [];
     if (kept.some(k => attributionCompatible(k.attributedTo, f.attributedTo) && (k.visibility === f.visibility || k.visibility === 'world')
-      && (isExtractedSource(f.source) || saysAllOf(cellDetails(k), cellDetails(f))) && !moved(k, f))) duplicates.add(f.rowNum);
+      && (isExtractedSource(f.source) || saysAllOf(cellDetails(k), cellDetails(f))) && !movedInTable(facts, k, f))) duplicates.add(f.rowNum);
     else seen.set(key, [...kept, f]);
   }
   return duplicates;
 }
 
+/** Whether the table states another value of the figure between its rows `k` and `f`, whoever may read it. */
+export const movedInTable = (facts: readonly ParsedFact[], k: ParsedFact, f: ParsedFact): boolean =>
+  movedBetween(cellDetails(k), cellDetails(f), facts.filter(r => r.active && (r.entity ?? '') === (f.entity ?? '')).map(cellDetails));
+
 /** What a fence row says beside its text; an undated claim has no save time there, so two undated ones are as of the same day. */
-export const cellDetails = (f: ParsedFact) => ({ fact: f.claim, valid_from: parseValidDate(f.validFrom) ?? null, valid_until: parseValidUntil(f.validUntil) ?? null, created_at: new Date(0),
+export const cellDetails = (f: ParsedFact) => ({ fact: f.claim, valid_from: parseValidDate(f.validFrom) ?? null, valid_until: parseValidUntil(f.validUntil) ?? null, created_at: new Date(0), row_num: f.rowNum,
   claim_metric: f.claimMetric ?? null, claim_value: f.claimValue ?? null, claim_unit: f.claimUnit ?? null, claim_period: f.claimPeriod ?? null });
 
 /** The date a fence cell names, read like a page date; undefined when it names none (caller decides whether to default or skip). */

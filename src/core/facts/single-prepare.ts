@@ -254,7 +254,7 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
   const textOnly = copies.length > 0 && opts.dropOnly && (opts.dedupVetoMode ?? await readDedupVetoMode(engine)) === 'on';
   const marks = claimMarks(input.fact);
   const stated = input.stated?.claim && { ...input.stated.claim, valid_from: input.stated.valid_from ?? input.stated.asOf ?? new Date(), ...(input.stated.valid_from ? {} : { id: Infinity }) };
-  const same = await runScoped(() => withoutEarlierReadings(engine, { sourceId, entity: input.entity_slug, visibility: input.visibility, page: input.page_slug,
+  const same = await runScoped(() => withoutEarlierReadings(engine, { sourceId, entity: input.entity_slug, excludePrivate: opts.excludePrivate === true || input.visibility === 'world' && !input.stated, page: input.page_slug,
     seen: factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate === true), undated: stated && !input.stated!.valid_from ? input.fact : undefined }, stated ?? input.reading,
     copies.filter(copy => textOnly ? sameStatementText(copy.fact, input.fact) : claimMarks(copy.fact) === marks)));
   if (!input.stated && same[0]) return { status: 'duplicate', candidate: same[0] };
