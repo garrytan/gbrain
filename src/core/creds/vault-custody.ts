@@ -39,27 +39,43 @@ async function storedKey(vaultPath: string): Promise<{ key: Buffer; seal: VaultS
   }
 }
 
+/** The key of this file from before a renewal. A renewal that was stopped left the file with it, and so has a copy that was put back. */
+async function renewedFrom(vaultPath: string, keyId: string): Promise<Buffer | null> {
+  const { custodyDirs, readCredential, readState } = await custody();
+  try {
+    const dirs = custodyDirs(dirname(vaultPath));
+    for (const { version_id: version } of readState(dirs).credentials.find(entry => entry.id === SAVED_KEYS_ID)?.previous ?? []) {
+      const value = await readCredential(dirs, SAVED_KEYS_ID, { version, previous: false }, null).then(read => read.value, () => null); // silent-read-ok: a damaged one is not the key
+      if (value && vaultKeyId(value) === keyId) return value;
+    }
+  } catch { /* silent-read-ok: the caller refuses by name */ }
+  return null;
+}
+
 /** Opens the encrypted file. `moved` says that the machine key changed, so the file should be written again. */
 export async function openSealed(vaultPath: string, file: SealedVaultFile): Promise<OpenVault & { moved: boolean }> {
   const here = openHere(file);
   if (here) return { ...here, moved: false };
   const stored = await storedKey(vaultPath);
   if (!stored) throw unavailable('this computer has no key that opens it');
-  return { ...stored.seal, text: openWithKey(file, stored.key), moved: true };
+  const key = vaultKeyId(stored.key) === file.key_id ? stored.key : await renewedFrom(vaultPath, file.key_id) ?? stored.key;
+  return { ...lockKey(key, stored.seal.machine_key), text: openWithKey(file, key), moved: true };
 }
 
 /**
  * For a save into an encrypted file: the machine key to lock it with. The store can have a new machine key, or be a new
  * one that was started over, while this file couldn't be changed. Then the file's key is stored there too and locked with
- * the machine key in use now. A problem in the store doesn't stop the save; doctor names it.
+ * the machine key in use now. A file with an earlier key, after a stopped renewal or put back from a copy, gets the
+ * current one, because an old copy of the disk can open the earlier one. A problem in the store doesn't stop the save; doctor names it.
  */
 export async function sealInUse(vaultPath: string, seal: VaultSeal, assertHeld: () => void): Promise<VaultSeal> {
   try {
     const { custodyDirs, readState } = await custody();
     const { credentials, machine_key } = readState(custodyDirs(dirname(vaultPath)));
-    if (credentials.some(entry => entry.id === SAVED_KEYS_ID) && machine_key.id === seal.machine_key.id && machine_key.path === seal.machine_key.path) return seal;
+    const entry = credentials.find(item => item.id === SAVED_KEYS_ID);
+    if (entry?.previous.length === 0 && machine_key.id === seal.machine_key.id && machine_key.path === seal.machine_key.path) return seal;
     const now = await ensureStoredKey(vaultPath, seal.key, assertHeld);
-    return now.key.equals(seal.key) ? now : seal;
+    return now.key.equals(seal.key) || await renewedFrom(vaultPath, vaultKeyId(seal.key)) ? now : seal;
   } catch { return seal; } // silent-read-ok: savedKeysProblem says so
 }
 
@@ -75,14 +91,17 @@ async function recoveryConfirmed(vaultPath: string): Promise<boolean> {
 
 /** The stored key, made first when there is none, and read back from the store before anything depends on it. */
 async function ensureStoredKey(vaultPath: string, key: Buffer, assertHeld: () => void): Promise<VaultSeal> {
-  const before = await storedKey(vaultPath);
-  if (before) return before.seal;
+  return (await storedKey(vaultPath))?.seal ?? storeKey(vaultPath, key, false, assertHeld);
+}
+
+/** `replace` keeps every key before it, because older copies of the file need them. */
+async function storeKey(vaultPath: string, key: Buffer, replace: boolean, assertHeld: () => void): Promise<VaultSeal> {
   const { custodyDirs, putCredential, isCustodyError } = await custody();
   assertHeld();
   atomicWriteFileSync(unbackedMark(vaultPath), '', { mode: 0o600 });
   try {
     await putCredential(custodyDirs(dirname(vaultPath)), {
-      id: SAVED_KEYS_ID, type: 'secret_file', bytes: key, filename: null, mode: null, remote: null, file: null, replace: false, acceptLoss: false, storage: null, heldElsewhere: async () => null,
+      id: SAVED_KEYS_ID, type: 'secret_file', bytes: key, filename: null, mode: null, remote: null, file: null, replace, keepOlder: true, acceptLoss: false, storage: null, heldElsewhere: async () => null,
     });
   } catch (error) {
     if (isCustodyError(error)) throw unavailable(`the store of encrypted credentials says ${error.custodyCode}`);
@@ -122,7 +141,7 @@ export async function mayNeedStoredKey(vaultPath: string): Promise<boolean> {
     const { custodyDirs, readState } = await custody();
     const file = parseSealedVault(readFile(vaultPath));
     const stored = file && await storedKey(vaultPath);
-    return !stored || vaultKeyId(stored.key) === file.key_id || readState(custodyDirs(dirname(vaultPath))).unverified.some(record => record.id === SAVED_KEYS_ID);
+    return !stored || vaultKeyId(stored.key) === file.key_id || await renewedFrom(vaultPath, file.key_id) !== null || readState(custodyDirs(dirname(vaultPath))).unverified.some(record => record.id === SAVED_KEYS_ID);
   } catch { return true; } // silent-read-ok: can't tell, so it may
 }
 
@@ -175,25 +194,40 @@ export async function backUpStoredKey(vaultPath: string, target?: () => Promise<
 }
 
 export type EncryptResult = 'encrypted' | 'already_encrypted' | 'nothing_saved' | 'left_unencrypted';
-/** `asked`: the owner ran the command. `first`: after setup, unless the owner wants the file readable. `repair`: only the keys of an encrypted file. */
-export type EncryptWhen = 'asked' | 'first' | 'repair';
+/** `asked`: the owner ran the command. `first`: after setup, unless the owner wants the file readable. `repair`: only the keys of an encrypted file. `renew`: that, and then a new key for the file. `renew_stored`: only the new key, for a file that doesn't open; an intact copy of it still opens later. */
+export type EncryptWhen = 'asked' | 'first' | 'repair' | 'renew' | 'renew_stored';
 
 /**
  * Encrypts the file, or repairs the keys of one that is encrypted already. Call only under the vault lock. The old file
  * stays until its encrypted copy was written beside it, read back and compared, and one rename puts that in its place.
  */
 export async function encryptVaultFile(vaultPath: string, when: EncryptWhen, assertHeld: () => void): Promise<EncryptResult> {
+  if (when === 'renew_stored') {
+    const opens = await (async () => { const sealed = parseSealedVault(readFile(vaultPath)); return sealed !== null && await openSealed(vaultPath, sealed) !== null; })().catch(() => false); // silent-read-ok: one that doesn't open is what this is for
+    if (opens) throw unavailable('the file opens, so its own key has to be renewed with it');
+    if (!await storedKey(vaultPath)) throw unavailable('its key is not in the store of encrypted credentials');
+    await storeKey(vaultPath, newVaultKey(), true, assertHeld);
+    return 'left_unencrypted';
+  }
   const raw = readFile(vaultPath), blank = raw.trim() === '';
   const file = parseSealedVault(raw);
   if (file) {
     const open = await openSealed(vaultPath, file);
     const seal = await ensureStoredKey(vaultPath, open.key, assertHeld);
-    if (vaultKeyId(seal.key) !== file.key_id) throw unavailable('the store of encrypted credentials holds the key of another file');
-    if (open.moved || seal.machine_key.id !== file.machine_key.id || seal.machine_key.path !== file.machine_key.path) replaceFile(vaultPath, sealVault(open.text, seal), assertHeld);
+    const stopped = vaultKeyId(seal.key) !== file.key_id;
+    if (stopped && !await renewedFrom(vaultPath, file.key_id)) throw unavailable('the store of encrypted credentials holds the key of another file');
+    if (stopped || open.moved || seal.machine_key.id !== file.machine_key.id || seal.machine_key.path !== file.machine_key.path) replaceFile(vaultPath, sealVault(open.text, seal), assertHeld);
+    if (when === 'renew') replaceFile(vaultPath, sealVault(open.text, await storeKey(vaultPath, newVaultKey(), true, assertHeld)), assertHeld);
     assertHeld();
     removeStoppedWrites(vaultPath);
     if (when === 'asked') rmSync(readableMark(vaultPath), { force: true }); // left by a decrypt that was stopped
     return 'already_encrypted';
+  }
+  if (when === 'renew') {
+    if (mayBeEncrypted(vaultPath)) throw new CredentialError('creds_internal', ' (credentials.json is damaged)');
+    // A file that is encrypted later would otherwise get the stored key again.
+    if (await storedKey(vaultPath)) await storeKey(vaultPath, newVaultKey(), true, assertHeld);
+    return 'left_unencrypted';
   }
   if (when === 'repair' || when === 'first' && existsSync(readableMark(vaultPath))) return 'left_unencrypted';
   if (!blank && !isVault(raw)) {

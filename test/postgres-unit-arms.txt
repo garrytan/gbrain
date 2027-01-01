@@ -617,6 +617,7 @@ test/file-upload-guard-gaps-13149.test.ts
 test/file-upload-rename-protection-12988.test.ts
 test/files-mirror-redirect-restore-12499.test.ts
 test/files-redirect-keeps-mdx-notes.test.ts
+test/files-sync-second-folder-14055.test.ts
 test/find-orphans-private-rule-13166.test.ts
 test/first-line-indentation-11933.test.ts
 test/first-session-suggestion.test.ts
@@ -736,6 +737,7 @@ test/import-identity-connection-loss.test.ts
 test/import-inline-chunk-keep.test.ts
 test/import-keeps-file-bytes-13398.test.ts
 test/import-revision-concurrency.test.ts
+test/import-second-folder-14030.test.ts
 test/import-write-barrier.test.ts
 test/importer-trust-spoof-gst4056.test.ts
 test/ingest-capture-keeps-readers.test.ts
@@ -1232,6 +1234,7 @@ test/private-page-facts-stay-out-of-git.test.ts
 test/private-page-second-copy.test.ts
 test/private-source-commits.test.ts
 test/projection-rebuild-progress-9192.test.ts
+test/promoted-person-keeps-facts.test.ts
 test/promoted-takes-kept.test.ts
 test/propose-cited-pages-12339.test.ts
 test/provenance-drift-7891.test.ts
@@ -1645,6 +1648,7 @@ test/think-take-private-input.test.ts
 test/timeline-chunk-reuse.test.ts
 test/timeline-date-parity.test.ts
 test/timeline-long-text-before-dash-13877.test.ts
+test/timeline-omission-other-headings.test.ts
 test/timeline-placement-drift.test.ts
 test/timeline-save-matches-get-timeline.test.ts
 test/transcript-redaction-key-names.test.ts

@@ -11,6 +11,9 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as onePassword from '../src/core/creds/onepassword.ts';
+import { FileVaultBackend } from '../src/core/creds/vault.ts';
+import { FakeOnePassword, TOKEN } from './helpers/fake-onepassword.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');
@@ -121,6 +124,20 @@ describe.skipIf(!PROGRAM)('autopilot on the rust-next engine', () => {
     expect(await it.ended).toBe(0);
     expect(existsSync(lock)).toBe(false);
     writeFileSync(config, was);
+  }, 120_000);
+
+  test('a connected vault is synced again when the file with the next time is missing', async () => {
+    const fake = new FakeOnePassword(), vault = new FileVaultBackend(join(home, '.gbrain', 'credentials.json')), state = join(home, '.gbrain', 'onepassword-sync.json');
+    const deps = { vault, connect: fake.connect, now: () => fake.now, env: {}, check: async () => 'accepted' as const };
+    await onePassword.connect(deps, TOKEN); fake.now += 3_600_000; await onePassword.sync(deps);
+    // Not a token at all, so 1Password's library refuses it by itself and nothing is asked over the network.
+    await vault.put({ ...(await vault.get(onePassword.CONNECTION_ID))!, secret: { token: 'not-a-token' } });
+    rmSync(state);
+    const it = timer();
+    await it.says('1password: failed');
+    expect(JSON.parse(readFileSync(state, 'utf8')).failures).toBe(1);
+    await it.stop();
+    await onePassword.disconnect(deps);
   }, 120_000);
 
   test('a due sync with 1Password is run, by the timer and by serve', async () => {
