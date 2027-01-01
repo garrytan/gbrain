@@ -8,10 +8,7 @@ import { CONTEXT_PROVENANCE_SOURCES_SQL } from '../facts/provenance-slug-sql.ts'
 import { RENAMES } from '../facts/rename-records-sql.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { ownerHeldSql, trustRankSql } from '../trust/tier.ts';
-
-export const RESTATING_PAGES = 'restating_pages';
-/** Which windows of a conversation state the fact: `<page id>:<sourceWindowKey>`, beside the page's own `RESTATING_PAGES` row. None when it was read whole. */
-export const RESTATING_WINDOWS = 'restating_windows';
+import { RESTATING_PAGES, RESTATING_WINDOWS } from './restating-tables.ts';
 
 type Raw = <R>(sql: string, params: unknown[]) => Promise<R[]>;
 

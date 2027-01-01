@@ -9,7 +9,7 @@
  * (originAllowedSql). A role that cannot read every derivation edge, or one of the
  * other tables the test follows, reads every row as closed.
  */
-import { RESTATING_PAGES, RESTATING_WINDOWS } from '../engine-sql/restated-facts.ts';
+import { RESTATING_PAGES, RESTATING_WINDOWS } from '../engine-sql/restating-tables.ts';
 import { tablesReadableUnderRlsSql } from '../facts/provenance-slug-sql.ts';
 
 const MARKED = `SELECT source_id FROM access_pending_coverage WHERE prefix = '' AND detail -> 'purge_replay' IS NOT NULL`;

@@ -19,7 +19,7 @@ import type { RelationshipScope } from '../link-validity.ts';
 import { normalizeWeightForStorage, parseTakesFence, type ParsedTake } from '../takes-fence.ts';
 import { asOtherReader } from '../trust/hidden-inputs.ts';
 import { compareTrust, storedTrustTier, TRUST_TIERS } from '../trust/tier.ts';
-import { RESTATING_PAGES } from './restated-facts.ts';
+import { RESTATING_PAGES } from './restating-tables.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
