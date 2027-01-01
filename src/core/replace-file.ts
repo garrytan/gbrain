@@ -222,7 +222,7 @@ export function* holdFiles(paths: string[], expected: (path: string) => string |
       try {
         if (isPagesOwn(note) || isUntouched(note, writers)) finish(id, note);
         else { saveNote(id, { ...note, at: Date.now(), wrote: wroteAt(note.path), placed: true }); sweepSoon(id); }
-      } catch (error) { if (codeOf(error) !== 'ENOENT') saveNote(id, note); }
+      } catch (error) { if (codeOf(error) !== 'ENOENT' || !isGone(note)) saveNote(id, note); }
       yield;
     }
     remove(list);
