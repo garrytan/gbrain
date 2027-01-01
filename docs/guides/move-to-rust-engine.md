@@ -93,7 +93,7 @@ After that:
 - **What you change in a file by hand isn't written over.** A page saved meanwhile waits until you commit the file or undo the change.
 - **Don't let the old brain write there.** It is closed, so its `gbrain sync`, its running servers and its nightly work change nothing in that folder. Restart them all the same.
 
-`gbrain engine back` reads what is committed there, and the old brain goes on from that commit. It adds no commit of its own, and the next `gbrain sync` has nothing to do for those pages. A page whose file you renamed there keeps its links, facts and history under the new name.
+`gbrain engine back` reads what is committed there, and the old brain goes on from that commit. It adds no commit of its own, and the next `gbrain sync` has nothing to do for those pages. Where GBrain pushes your notes, it also pushes what the Rust engine hadn't pushed yet, and names each source where that didn't work, with the command that tries again. `--discard` pushes nothing. A page whose file you renamed there keeps its links, facts and history under the new name.
 Private pages saved in between get a file in the folder that isn't committed, as the old engine always writes them.
 A save that still waited for one of your files comes back too, and your file stays as you left it. When you commit it, `gbrain sync` holds it and asks which of the two counts.
 What the Rust engine committed stays in your history. That is also so with `--discard`, and the next `gbrain sync` would then read it: use `git revert` first if you don't want it.

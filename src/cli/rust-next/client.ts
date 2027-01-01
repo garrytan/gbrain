@@ -84,7 +84,7 @@ function whatNow(dir: string): string {
   const now = loadConfigFileOnly();
   if (!isRustNext(now) || now?.database_path !== dir) return 'Restart this gbrain serve, or the agent that has it open. Then it uses the brain that config.json names, and you can save this again.';
   return (JSON.parse(readFileSync(join(dir, LEFT), 'utf8')) as { given_up?: boolean }).given_up
-    ? `config.json still names it. Write the brain that is in use there, or delete ${join(dir, LEFT)} to open this one again. What was saved in the other brain since isn't in it.`
+    ? `config.json still names it. If gbrain engine back --discard stopped before its end, run it again. Otherwise write the brain that is in use there, or delete ${join(dir, LEFT)} to open this one again. What was saved in the other brain since isn't in it.`
     : 'config.json still names this brain. If gbrain engine back stopped before its end, run it again: it finishes, and nothing saved is lost. Then restart every gbrain serve and agent, and save this again. If it ended, this config.json is an older copy: write the brain that is in use there. Don\'t run it again if that brain was moved again since, because it would be brought back.';
 }
 

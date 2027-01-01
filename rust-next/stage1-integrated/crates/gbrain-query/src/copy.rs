@@ -246,7 +246,10 @@ fn is_whole(dir: &Path) -> Result<bool> {
 }
 /// Whether somebody went back without what was saved in this folder.
 pub(crate) fn is_given_up(dir: &Path) -> bool {
-    std::fs::read(dir.join(MOVED_BACK)).is_ok_and(|said| serde_json::from_slice::<Value>(&said).is_ok_and(|v| v["given_up"] == true))
+    says(dir, "given_up")
+}
+pub(crate) fn says(dir: &Path, what: &str) -> bool {
+    std::fs::read(dir.join(MOVED_BACK)).is_ok_and(|said| serde_json::from_slice::<Value>(&said).is_ok_and(|v| v[what] == true))
 }
 /// Whether there is something to open, if it's a copy. That it's whole shows when it's opened.
 pub fn is_ready(dir: &Path) -> Result<()> {

@@ -160,7 +160,7 @@ export function parseReconcileArgs(args: string[]): { json: boolean; options: Re
   return { json: args.includes('--json'), options: { sourceIds, dryRun: args.includes('--dry-run'), ...(waitMs !== undefined ? { waitMs } : {}) } };
 }
 
-function line(r: SourceReconcile): string {
+export function reconcileLine(r: SourceReconcile): string {
   const who = r.sources.length ? `${r.sources.join(', ')} (${r.root})` : 'this brain';
   const counts = r.ahead || r.behind ? ` [${r.ahead} ahead, ${r.behind} behind]` : '';
   switch (r.status) {
@@ -181,6 +181,6 @@ export async function runSourcesReconcile(engine: BrainEngine, args: string[]): 
   const results = await reconcileSources(engine, options);
   const exit = results.some(r => r.status === 'needs_user' || r.blocked_files?.local_only.length) ? 1 : results.some(r => r.status === 'failed') ? 4 : 0;
   if (json) console.log(JSON.stringify({ results, exit }, null, 2));
-  else for (const r of results) console.log(`${line(r)}${r.publish_off && r.status !== 'unpublished' ? ` (automatic publishing is off for ${r.publish_off.join(', ')})` : ''}`);
+  else for (const r of results) console.log(`${reconcileLine(r)}${r.publish_off && r.status !== 'unpublished' ? ` (automatic publishing is off for ${r.publish_off.join(', ')})` : ''}`);
   if (exit) setCliExitVerdict(exit);
 }

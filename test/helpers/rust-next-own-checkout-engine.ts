@@ -701,6 +701,9 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     const again = await back(home);
     expect([again.code, again.out + again.err]).toEqual([0, expect.stringContaining('notes/nul: ')]);
     expect(again.out).toContain('except for the 1 things named above');
+    // The engine had no time to push this one.
+    expect([again.out.includes('Not everything is on the remote'), isPushed('notes/nul.md')]).toEqual([false, true]);
+    expect((JSON.parse((await gbrain(home, ['doctor', '--only', 'foreign_writers', '--json'])).out) as { checks: unknown[] }).checks).toEqual([expect.objectContaining({ name: 'foreign_writers', status: 'ok' })]);
     expect([configOf(home).engine, await closed()]).toEqual([url ? 'postgres' : 'pglite', 0]);
     expect(await get(home, 'notes/new')).toContain('A new one.');
     const isOn = async () => JSON.parse(await done(home, ['transcripts', 'archive', 'status', '--json'])).enabled as boolean;

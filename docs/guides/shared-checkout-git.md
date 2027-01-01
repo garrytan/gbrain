@@ -897,7 +897,8 @@ on this host, managed worktrees included, once per repository. It is read-only.
   here (`commit`, `--amend`, cherry-pick, revert, rebase or `pull --rebase`
   picks, `am`, or an `update-ref` after `commit-tree`) that the ledger does not
   name was made by another writer. Merges, fast-forwards, pulls, resets,
-  checkouts, branch moves and clones are not commits made here. Each is
+  checkouts, branch moves and clones are not commits made here, and neither are
+  the Rust engine's saves (`gbrain: saves` in the reflog). Each is
   labelled `plain`, `amend`, `rewrite` or `plumbing`; a plain commit made while
   the enforce guard was installed reads `plain (guard bypassed)`. Any foreign
   commit fails the check, naming the newest one:

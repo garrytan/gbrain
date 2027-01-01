@@ -3025,6 +3025,21 @@ fn an_older_program_that_waited_does_not_get_a_brain_that_was_left() {
     assert!(waiting.into_iter().all(|w| !w.join().unwrap()), "an older program opened a brain that went back");
     assert!(back.wait().unwrap().success());
 
+    // Killed before that was certain, it hasn't left: an older program may have got the brain, and what was saved there isn't back.
+    let dir = copied("back-killed");
+    let mut back = Command::new(PROGRAM).arg("back").arg(&dir.0).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    writeln!(back.stdin.take().unwrap(), "{}", json!({ "done": {} })).unwrap();
+    while !dir.0.join("moved-back.json").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    back.kill().unwrap();
+    back.wait().unwrap();
+    assert!(Brain::open(&dir.0).is_err());
+    let (said, why, ok) = run("back", &dir.0, &[json!({ "done": {} })]);
+    assert!(ok && said[0]["moved_back"] == false && said[1]["moved_back"] == true, "{said:?} {why}");
+    let (said, why, ok) = run("back", &dir.0, &[]);
+    assert!(ok && said[0]["moved_back"] == true, "{said:?} {why}");
+
     // Without what was saved here: one that looked before the file was there is still opening the brain, and others wait for it.
     let dir = copied("given-up-older");
     let opening = gbrain_records::store::Store::hold(&dir.0).unwrap();

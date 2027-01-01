@@ -1,7 +1,7 @@
 //! The way back from a copy to the brain it came from: all that isn't as it was copied. For the brain's owner alone.
 
 use crate::brain::Brain;
-use crate::copy::{MOVED_BACK, bad, copy_of, is_given_up, keep, tell};
+use crate::copy::{MOVED_BACK, bad, copy_of, is_given_up, keep, says, tell};
 use crate::records::Records;
 use gbrain_records::load::{Now, is_copied};
 use gbrain_records::rows::{Body, Fact, Page, Version};
@@ -11,10 +11,12 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A program of release 0.60.897.0 looks whether its brain was left, and only then waits for it, for 0.2 seconds. Whoever leaves a brain keeps it longer than that.
 const LAST_LOOK: Duration = Duration::from_secs(2);
+/// In the file that says so, until it's certain that no such program gets the brain any more.
+const LEAVING: &str = "leaving";
 /// Enough for one answer.
 const BYTES_AT_ONCE: usize = 16 << 20;
 
@@ -267,6 +269,19 @@ enum Wish {
     Done {},
 }
 
+/// Whoever leaves a brain keeps it until that is certain. If nobody has it although it isn't, that one was killed, and an older program may have saved here since.
+fn was_it_left(dir: &Path) -> Result<()> {
+    let until = Instant::now() + 2 * LAST_LOOK;
+    while says(dir, LEAVING) {
+        match Store::hold(dir) {
+            Ok(_held) if says(dir, LEAVING) => std::fs::remove_file(dir.join(MOVED_BACK))?,
+            Err(why) if Instant::now() > until => return Err(why),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Answers the other side line by line, and holds the brain meanwhile: nobody else reads it or saves in it. The first answer says which brain it is a
 /// copy of, or that it was moved back already.
 pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()> {
@@ -275,6 +290,7 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             "not_a_copy: the brain in this folder isn't a copy of another one".into(),
         ));
     };
+    was_it_left(dir)?;
     let brain = match Brain::open(dir) {
         // Also when another one of these had it until now.
         Err(_) if dir.join(MOVED_BACK).exists() && !is_given_up(dir) => {
@@ -304,10 +320,10 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             Wish::Purged { source, hashes } => tell(out, &json!({ "purged": brain.were_purged(&source, &hashes)? }))?,
             Wish::Held {} => tell(out, &held(&brain))?,
             Wish::Done {} => {
-                keep(dir, MOVED_BACK, b"{}")?;
-                let told = tell(out, &json!({ "moved_back": true }));
+                keep(dir, MOVED_BACK, json!({ LEAVING: true }).to_string().as_bytes())?;
                 std::thread::sleep(LAST_LOOK);
-                return told;
+                keep(dir, MOVED_BACK, b"{}")?;
+                return tell(out, &json!({ "moved_back": true }));
             }
         }
     }
