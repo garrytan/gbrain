@@ -30754,8 +30754,10 @@ var init_link_extraction = __esm(() => {
 });
 
 // src/core/conversation-parser/normalize-block.ts
+var ROLE_LAYOUTS;
 var init_normalize_block = __esm(() => {
   init_builtins();
+  ROLE_LAYOUTS = new Set(["plain-role-no-time", "chatgpt-export-you-chatgpt", "markdown-heading-turn"]);
 });
 
 // src/core/conversation-parser/parse.ts

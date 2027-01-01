@@ -489,7 +489,7 @@ export async function runBacklinksCore(opts: BacklinksOpts): Promise<BacklinksRe
     }
   }
 
-  if (opts.action === 'fix' && !opts.dryRun) await (await import('../core/git-remote.ts')).putBackBeforeEdits(opts.dir);
+  if (opts.action === 'fix' && !opts.dryRun) await (await import('../core/git/put-back.ts')).putBackBeforeEdits(opts.dir);
 
   // The scan streams the brain dir (#6438) and yields every few files so
   // this heartbeat and the worker's RSS watchdog fire while it runs.
