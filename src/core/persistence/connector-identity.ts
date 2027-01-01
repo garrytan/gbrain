@@ -82,7 +82,7 @@ export const CONNECTOR_LEAF_RULES: { google: Record<string, LeafClass | ElidedLe
   imessage: {
     historyDays: 'identity', lookbackDays: 'identity', timezone: 'identity',
     // Where the helper token lives and the schedule never change what a sweep reads.
-    tokenEnv: 'excluded', account: 'excluded', syncIntervalMin: 'excluded',
+    tokenEnv: 'excluded', syncIntervalMin: 'excluded',
   },
   'apple-contacts': {
     contactsDir: 'identity', record: 'identity', dir: 'identity',

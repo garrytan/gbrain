@@ -12,7 +12,6 @@ export function parseIMessageSourceConfig(config: Record<string, unknown>): IMes
     lookbackDays: positiveInt(config.i_lookback_days, IMESSAGE_DEFAULT_LOOKBACK_DAYS, 60),
     timezone: typeof config.i_timezone === 'string' && isValidTimeZone(config.i_timezone) ? config.i_timezone : 'UTC',
     ...(typeof config.i_token_env === 'string' && config.i_token_env.trim() ? { tokenEnv: config.i_token_env.trim() } : {}),
-    ...(typeof config.i_account === 'string' && config.i_account.trim() ? { account: config.i_account.trim() } : {}),
     syncIntervalMin: syncIntervalMinutes(config, IMESSAGE_DEFAULT_SYNC_INTERVAL_MIN)!,
   };
 }

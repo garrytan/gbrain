@@ -18,8 +18,6 @@ import { authErrorAtKey, autoSyncKey, readConnectorState } from '../src/core/con
 import { commitConnectorCredentialAsync, listConnectorAccounts, resolveApiToken } from '../src/core/connectors/credentials.ts';
 import { CHATGPT_BASE_URL } from '../src/core/connectors/providers/chatgpt.ts';
 import { runConnectorSync } from '../src/core/connectors/sync.ts';
-import { imessageSourceConfig } from '../src/core/imessage/source-add.ts';
-import { parseIMessageSourceConfig } from '../src/core/imessage/source-config.ts';
 import { meetingsSourceConfig } from '../src/core/meetings/source-add.ts';
 import { parseMeetingsSourceConfig } from '../src/core/meetings/source-config.ts';
 import { LATEST_VERSION } from '../src/core/migrate.ts';
@@ -158,13 +156,11 @@ describe('autopilot', () => {
 describe('sources that read with a named sign-in', () => {
   const add = (...args: string[]) => (parseSourceLifecycleArgs(['add', ...args]).params.options as Record<string, Record<string, unknown>>);
 
-  test('meetings and iMessage keep the name, and it is no part of their progress key', () => {
+  test('a meetings source keeps the name, and it is no part of its progress key', () => {
     const meetings = add('notes', '--kind', 'meetings', '--account', 'Team').meetings;
     const config = meetingsSourceConfig(meetings as never, { record: 'database', dir: null }, null, false);
     expect(config.m_account).toBe('team');
     expect(parseMeetingsSourceConfig(config, '').account).toBe('team');
-    const imessage = imessageSourceConfig(add('texts', '--kind', 'imessage', '--account', 'mini').imessage as never, null);
-    expect(parseIMessageSourceConfig(imessage).account).toBe('mini');
     expect(() => add('notes', '--kind', 'meetings', '--account', 'team', '--token-env', 'X')).toThrow('--account and --token-env conflict');
     expect(() => add('repo', '--kind', 'github', '--account', 'team')).toThrow('--account requires');
   });

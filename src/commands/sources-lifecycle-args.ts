@@ -128,7 +128,7 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
   const optionKinds: Record<string, readonly string[]> = {
     ...Object.fromEntries(['access', 'token-command', 'gbrainio-command', 'private-senders-file', 'services', 'future-days', 'loops-exclude-labels', 'calendar-id',
       'ingest-tiers', 'no-ingest-tiers'].map(key => [key, ['google']])),
-    account: ['google', 'meetings', 'imessage'],
+    account: ['google', 'meetings'],
     'contacts-dir': ['google', 'apple-contacts'],
     ...Object.fromEntries(['helper-host', 'helper-port', 'proxy', 'token-file'].map(key => [key, ['apple-contacts']])),
     ...Object.fromEntries(['scope', 'repos', 'app-id', 'app-pem', 'app-install'].map(key => [key, ['github']])),
@@ -260,7 +260,7 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
     const timezone = values.get('timezone') ?? 'UTC';
     if (!isValidTimeZone(timezone)) throw invalid('--timezone must be an IANA time zone.', 'Pass --timezone as an IANA zone name such as UTC or America/Los_Angeles; a day page starts at midnight there.');
     const interval = number('sync-interval-min');
-    opts.imessage = { ...savedSignIn(), historyDays: number('history-days'), lookbackDays: number('lookback-days'), ...(values.has('timezone') ? { timezone } : {}),
+    opts.imessage = { historyDays: number('history-days'), lookbackDays: number('lookback-days'), ...(values.has('timezone') ? { timezone } : {}),
       ...(interval !== undefined ? { syncIntervalMin: interval } : {}), ...(values.has('token-env') ? { tokenEnv: values.get('token-env') } : {}) };
   }
   if (kind === 'apple-contacts') {

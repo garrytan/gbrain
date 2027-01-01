@@ -31,9 +31,6 @@ The helper's token is read from `GBRAIN_CONNECTOR_IMESSAGE_TOKEN`, else from `~/
 file into [the encrypted store](credential-vault.md#connector-sign-ins). The token never goes in `sources.config`, the
 database or a log.
 
-For the Messages of a second Mac, save its token under a name with `gbrain creds set imessage --account mini --stdin`
-and add its source with `--account mini` and a `--port` of its own.
-
 Options: `--history-days` (how far back the first sync reads, default 30), `--lookback-days` (recent days re-read
 every sync, default 7), `--timezone` (where a day page starts at midnight, default UTC), `--sync-interval-min`
 (default 15) and `--federated` (join unqualified searches; off by default). `--dir`, `--record` and

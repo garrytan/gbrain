@@ -20,8 +20,6 @@ export interface IMessageSourceConfig {
   timezone: string;
   /** An environment variable holding the helper token, read instead of the credential store. Excluded from the identity. */
   tokenEnv?: string;
-  /** Which of several saved sign-ins. Excluded from the identity. */
-  account?: string;
   /** Minutes between scheduled syncs. Excluded from the identity. */
   syncIntervalMin: number;
 }
