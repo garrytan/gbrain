@@ -189,6 +189,15 @@ describe('a file that is missing or wrong', () => {
     expect(await keys()).toEqual(before);
   });
 
+  test('a file that goes away in the middle of a sync, the first one too, doesn\'t stop that sync', async () => {
+    fake.add('OpenAI key', 'gbrain/openai', K1);
+    put(TOKEN); await move();
+    const connect = fake.connect;
+    fake.connect = async token => { const client = await connect(token); return { ...client, fields: async (...args) => { rmSync(file); return await client.fields(...args); } }; };
+    expect((await run(['sync', '--json'])).json).toMatchObject({ status: 'synced', counts: { new: 1 }, token: { problem: expect.stringContaining('there is no such file') } });
+    expect(Date.parse(readSyncState(vault.path).next_at!) - fake.now).toBe(HOUR);
+  });
+
   test('the token of another vault moves nothing, and after a deploy removes nothing', async () => {
     fake.vaults.push({ id: 'vault-2', name: 'Other', items: [] });
     fake.tokens[TOKEN] = ['vault-1'];

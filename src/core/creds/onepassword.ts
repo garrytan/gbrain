@@ -633,7 +633,7 @@ export async function sync(deps: OnePasswordDeps, options: SyncOptions = {}): Pr
     if (options.scheduled && !(state.next_at && Date.parse(state.next_at) <= clock())) return null;
     goesOn = state.next_at !== null;
     try {
-      const entries = await vault.all(), connected = requireConnection(entries), { token } = connected, { vault_id } = connected.vault;
+      const entries = await vault.all(), { entry, vault: as, token } = requireConnection(entries), connected: Connected = { entry, vault: as, token }, { vault_id } = as; // one read of the token for the whole sync
       goesOn ||= !!connected.vault.started_at;
       if (options.keep && !Object.hasOwn(connected.vault.sends ?? {}, options.keep.id)) throw new CredentialError('creds_input_invalid', ' (this key isn\'t one of those that go to 1Password)');
       const client = await open(deps, token);
