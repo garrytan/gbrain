@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { CredentialError } from '../src/core/creds/errors.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');
@@ -19,6 +20,7 @@ const [dir, repo, config] = [join(home, 'b'), join(home, 'team'), join(home, '.g
 const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_RUST_NEXT_BIN: _c, GBRAIN_SOURCE: _d, ...rest } = process.env as Record<string, string>;
 const env = { ...rest, GBRAIN_HOME: home };
 const port = 20_000 + Math.floor(Math.random() * 20_000);
+const OWNER = 'made-up-owner-sign-in-0123456789abcdef';
 let server: ReturnType<typeof Bun.spawn> | undefined;
 
 async function gbrain(args: string[], stdin = '', more: Record<string, string> = {}) {
@@ -74,7 +76,7 @@ describe.skipIf(!PROGRAM)('a key for each agent, with the real engine', () => {
       { name: 'olga-laptop', member: 'olga', source: 'team', scopes: ['read', 'write'] }, { name: 'watcher', member: 'olga', source: null, scopes: ['read'] },
     ]);
 
-    server = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve', '--http', '--port', String(port)], { env, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' });
+    server = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve', '--http', '--port', String(port)], { env: { ...env, GBRAIN_ADMIN_BOOTSTRAP_TOKEN: OWNER }, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' });
     let said = '';
     for await (const part of server.stderr as ReadableStream<Uint8Array>) { said += new TextDecoder().decode(part); if (said.includes('/mcp')) break; }
     expect(await found(olga)).toEqual(['diary', 'kettle']);
@@ -116,6 +118,24 @@ describe.skipIf(!PROGRAM)('a key for each agent, with the real engine', () => {
     expect([dir, `${dir}-backups`, repo].flatMap(logged)).toEqual([]);
     expect(logged(home).every(at => at.startsWith(join(home, '.gbrain', 'serve', 'request-log.sqlite')))).toBe(true);
     expect(logged(home)).not.toEqual([]);
+
+    // The owner's list of sources: a repository the engine follows, and the last run of a Google account.
+    const asked = `http://127.0.0.1:${port}/admin/api/sources`;
+    for (const headers of [{}, { authorization: `Bearer ${olga}` }] as Record<string, string>[]) expect((await fetch(asked, { headers })).status).toBe(401);
+    const login = await fetch(`http://127.0.0.1:${port}/admin/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: OWNER }) });
+    const sources = async () => await (await fetch(asked, { headers: { cookie: login.headers.get('set-cookie')!.split(';')[0]! } })).json();
+    const team = { id: 'team', name: 'team', federated: true };
+    expect(await sources()).toEqual([{ ...team, kind: 'git', services: [], account: null, state: 'working', last_good_sync_at: expect.any(String), last_error: null, expected_every_seconds: 600, newest_content_at: null }]);
+    const at = new Date().toISOString(), google = (more: object) => writeFileSync(join(dir, 'google', 'team.json'), JSON.stringify({ config: { g_account: 'alice@example.com', g_services: 'gmail,contacts' }, ...more }));
+    const ran = { at, saved: 0, deleted: 0, waiting: 0, failing: [], errors: {}, notes: [] };
+    mkdirSync(join(dir, 'google'), { recursive: true });
+    google({});
+    expect(await sources()).toMatchObject([{ ...team, kind: 'google', services: ['mail', 'contacts'], account: 'alice@example.com', state: 'never_synced', last_good_sync_at: null }]);
+    google({ last: ran });
+    expect(await sources()).toMatchObject([{ state: 'working', last_good_sync_at: at }]);
+    google({ good: '2026-12-31T00:00:00.000Z', last: { ...ran, errors: { gmail: new CredentialError('invalid_grant_revoked').message } } });
+    expect(await sources()).toMatchObject([{ state: 'failing', last_good_sync_at: '2026-12-31T00:00:00.000Z', last_error: { at, code: 'invalid_grant_revoked', message: 'The sign-in no longer works.' } }]);
+    rmSync(join(dir, 'google'), { recursive: true });
 
     expect((await gbrain(['auth', 'revoke', 'alice-laptop'])).code).toBe(0);
     expect((await post(alice, 'whoami', {})).status).toBe(401);

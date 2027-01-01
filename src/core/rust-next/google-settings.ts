@@ -23,8 +23,13 @@ export interface GoogleSettings {
   /** Each contact of a moved brain has its own page, and not one that somebody wrote about it. Earlier versions could take that. */
   own_pages?: true;
   last?: GoogleRun;
+  /** When a run last ended without an error. */
+  good?: string;
 }
 export interface GoogleRun { at: string; saved: number; deleted: number; waiting: number; failing: Array<{ item: string; why: string }>; errors: Record<string, string>; notes: string[] }
+
+/** What a run says of a service that wanted no more requests. */
+export const GOOGLE_LIMIT = 'Google takes no more requests for now. The rest is read next time.';
 
 /** What a copy of another brain has of how far it had read. */
 export type GoogleSoFar = Partial<Pick<GoogleSourceState, 'gmail_history_id' | 'gmail_backfill_done' | 'gmail_backfill_cutoff_ms' | 'gmail_newest_ms' | 'gmail_pending_thread_ids' | 'calendar_sync_token' | 'calendar_id'

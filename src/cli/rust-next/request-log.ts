@@ -14,6 +14,7 @@ import { opError } from '../../core/ops/contract.ts';
 import type { RequestCaller } from '../../core/request-caller.ts';
 import { REQUEST_LOG_DAYS, givenSettings } from '../../core/rust-next/search-settings.ts';
 import { ADMIN_TOKEN_SHAPE, serveDir } from '../../core/serve-service.ts';
+import type { ListedSource } from '../../core/source-state.ts';
 import { assertPrivateFile, createPrivateFile } from '../../relay/store-sqlite-open.ts';
 
 export interface Call { key: string; operation: string; ms: number; /** What went wrong, if anything did. */ error?: string }
@@ -115,17 +116,19 @@ export function keepRequestLog(): { add: (call: Call, from: RequestCaller) => vo
   };
 }
 
-/** The owner's sign-in and his reads of the log, if he set a credential for it as on the other engines. Without one nobody can sign in. */
-export async function mountOwner(app: Express, port: number, reads: RequestLogReads): Promise<void> {
+/** The owner's sign-in and his reads, of the log and of the list of sources, if he set a credential for it as on the other engines. Without one nobody can sign in. */
+export async function mountOwner(app: Express, port: number, reads: RequestLogReads, sources: () => Promise<ListedSource[]>): Promise<void> {
   const credential = process.env.GBRAIN_ADMIN_BOOTSTRAP_TOKEN?.trim();
   if (!credential) return;
   if (!ADMIN_TOKEN_SHAPE.test(credential)) throw opError('config_error', 'GBRAIN_ADMIN_BOOTSTRAP_TOKEN has to have at least 32 characters, and only letters, digits, _ and -.', 'Make one with: openssl rand -hex 32');
-  const [{ default: cookieParser }, { SavedAdminSessions }, { createAdminLimiters }, { createRequireAdmin, mountAdminLogin, mountRequestLogApi }] = await Promise.all([
+  const [{ default: cookieParser }, { SavedAdminSessions }, { createAdminLimiters }, { createRequireAdmin, mountAdminLogin, mountRequestLogApi, mountSourcesApi }] = await Promise.all([
     import('cookie-parser'), import('../../commands/serve-http-admin-sessions.ts'), import('../../commands/serve-http-admin-limits.ts'), import('../../commands/serve-http-admin-api.ts'),
   ]);
   const bootstrapHash = createHash('sha256').update(credential).digest('hex');
   const adminSessions = new SavedAdminSessions({ port, ownerCredential: bootstrapHash });
   app.use('/admin', cookieParser(), adminSessions.readOwnCookie, (_req, res, next) => { res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY' }); next(); });
   mountAdminLogin(app, { adminLimits: createAdminLimiters(), bootstrapHash, adminSessions, adminCookie: (req, maxAge) => ({ httpOnly: true, sameSite: 'strict', secure: req.secure, maxAge, path: '/admin' }) });
-  mountRequestLogApi(app, createRequireAdmin(adminSessions), reads);
+  const requireAdmin = createRequireAdmin(adminSessions);
+  mountRequestLogApi(app, requireAdmin, reads);
+  mountSourcesApi(app, requireAdmin, sources);
 }

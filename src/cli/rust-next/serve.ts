@@ -237,7 +237,7 @@ async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
   if (tokens(config).length === 0) throw opError('config_error', '`gbrain serve --http` has no key that opens it.', 'Make one for each agent: gbrain auth create, and a name.');
   const log = keepRequestLog();
   const app = express().disable('x-powered-by').set('trust proxy', resolveTrustProxy(process.env.GBRAIN_HTTP_TRUST_PROXY));
-  await mountOwner(app, port, log.reads);
+  await mountOwner(app, port, log.reads, async () => (await import('./sources.ts')).sourceStates(rustNextConfig(config)));
   app.use(async (req, res) => {
     try {
       // For whoever watches the server. It says nothing about the brain.

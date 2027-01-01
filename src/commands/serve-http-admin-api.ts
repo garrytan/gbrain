@@ -15,6 +15,7 @@ import { sqlQueryForEngine } from '../core/sql-query.ts';
 import { lifetimeUsage, readMcpLogRetentionDays } from '../core/mcp-request-log-retention.ts';
 import { readRequestAddresses, readRequestLogPage, type RequestLogReads } from '../core/engine-sql/request-log.ts';
 import { readMcpUsageCoverage } from '../core/mcp-usage.ts';
+import type { ListedSource } from '../core/source-state.ts';
 import { VERSION } from '../version.ts';
 import { mountAdminApiKeys } from './serve-http-api-keys.ts';
 import { endAdminSession, startAdminSession, type AdminSessions } from './serve-http-admin-sessions.ts';
@@ -317,15 +318,7 @@ function mountAdminOverviewApi(app: Express, ctx: ServeHttpContext): void {
     }
   });
 
-  app.get('/admin/api/sources', requireAdmin, async (_req: Request, res: Response) => {
-    try {
-      const { listSources } = await import('../core/sources-ops.ts');
-      const sources = await listSources(engine);
-      res.json(sources.map(({ id, name, federated }) => ({ id, name, federated })));
-    } catch {
-      res.status(503).json({ error: 'service_unavailable' });
-    }
-  });
+  mountSourcesApi(app, requireAdmin, async () => (await import('../core/source-state.ts')).listSourceStates(engine));
 
   // v0.38 Slice 4 — per-OAuth-client agent spend viewer. Pre-computes today's
   // spend (committed + pending reservations) per client so the Agents tab
@@ -573,6 +566,13 @@ function mountAdminCalibrationApi(app: Express, ctx: ServeHttpContext): void {
       res.status(500).json({ error: err instanceof Error ? err.message : 'unknown' });
       return;
     }
+  });
+}
+
+/** The owner's list of sources, on every engine: what each one is and whether its sync works. */
+export function mountSourcesApi(app: Express, requireAdmin: RequestHandler, list: () => Promise<ListedSource[]>): void {
+  app.get('/admin/api/sources', requireAdmin, async (_req: Request, res: Response) => {
+    try { res.json(await list()); } catch { res.status(503).json({ error: 'service_unavailable' }); }
   });
 }
 
