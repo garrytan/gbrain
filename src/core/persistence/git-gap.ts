@@ -268,29 +268,23 @@ export async function readBlobs(root: string, blobs: readonly TreeBlob[]): Promi
     let end = start, bytes = 0;
     while (end < blobs.length && (end === start || bytes + blobs[end]!.size <= CAT_FILE_BATCH_BYTES)) bytes += blobs[end++]!.size;
     const chunk = blobs.slice(start, end);
-    // Git that packs its objects anew just then can miss one for a moment, so one failure is asked again.
-    if (!await readChunk(root, chunk, bytes, out) && !await readChunk(root, chunk, bytes, out)) return null;
+    const pieces: Buffer[] = [];
+    const result = await hardenedGitStream(root, ['cat-file', '--batch'], { stdin: chunk.map(blob => blob.oid + '\n').join(''), timeoutMs: 300_000,
+      maxBytes: bytes + chunk.length * 160 + 1024, onChunk: piece => { pieces.push(piece); } });
+    if (!result.ok) return null;
+    const output = Buffer.concat(pieces);
+    let offset = 0;
+    for (const blob of chunk) {
+      const newline = output.indexOf(0x0a, offset);
+      if (newline < 0) return null;
+      const [oid, type, size] = output.subarray(offset, newline).toString('utf8').split(' ');
+      if (oid !== blob.oid || type !== 'blob' || Number(size) !== blob.size || output.length < newline + 1 + blob.size) return null;
+      out.set(blob.oid, output.subarray(newline + 1, newline + 1 + blob.size));
+      offset = newline + 1 + blob.size + 1;
+    }
     start = end;
   }
   return out;
-}
-
-async function readChunk(root: string, chunk: readonly TreeBlob[], bytes: number, out: Map<string, Buffer>): Promise<boolean> {
-  const pieces: Buffer[] = [];
-  const result = await hardenedGitStream(root, ['cat-file', '--batch'], { stdin: chunk.map(blob => blob.oid + '\n').join(''), timeoutMs: 300_000,
-    maxBytes: bytes + chunk.length * 160 + 1024, onChunk: piece => { pieces.push(piece); } });
-  if (!result.ok) return false;
-  const output = Buffer.concat(pieces);
-  let offset = 0;
-  for (const blob of chunk) {
-    const newline = output.indexOf(0x0a, offset);
-    if (newline < 0) return false;
-    const [oid, type, size] = output.subarray(offset, newline).toString('utf8').split(' ');
-    if (oid !== blob.oid || type !== 'blob' || Number(size) !== blob.size || output.length < newline + 1 + blob.size) return false;
-    out.set(blob.oid, output.subarray(newline + 1, newline + 1 + blob.size));
-    offset = newline + 1 + blob.size + 1;
-  }
-  return true;
 }
 
 /**

@@ -265,6 +265,8 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
     const { source, root } = checkout;
     // Looking at the sources before this one can take minutes, and whatever saves here commits all the time.
     const last = (await engine.executeRaw<{ last: string | null }>('SELECT last_commit AS last FROM sources WHERE id = $1', [source]))[0]?.last ?? null;
+    // Before the commit is read: what this brain commits while the files of a large repository are listed isn't among them.
+    const [{ now: began }] = await engine.executeRaw<{ now: string }>('SELECT now()::text AS now') as [{ now: string }];
     if (since !== 'closed') checkout.commit = git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) ?? checkout.commit;
     const { commit } = checkout;
     const tree = await readHeadTree(root, commit);
@@ -272,7 +274,7 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
     trees.set(source, tree.blobs);
     if (since !== 'again') say(`Holding the pages of ${source} against ${tree.blobs.size} files in ${root}.`);
     const isForOne = await isPrivateSource(engine, source);
-    const [{ now: began }] = await engine.executeRaw<{ now: string }>('SELECT now()::text AS now') as [{ now: string }], unsettled: GitGapPage[] = [];
+    const unsettled: GitGapPage[] = [];
     const uncommitted: string[] = [], unnamed: string[] = [], unread: string[] = [], beside: string[] = [], taken = new Map<string, GitGapPage>(), left: Array<{ path: string; page: GitGapPage }> = [];
     const place = (p: GitGapPage): OwnPage | undefined => {
       const name = `${source}/${p.slug}`, fits = p.path !== null && isNameOf(p.path, p.slug);
