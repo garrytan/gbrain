@@ -58,7 +58,7 @@ describe('gbrain creds 1password', () => {
     expect((await run(['test', '--json'])).json).toMatchObject({ status: 'works', items_in_vault: 1 });
     expect((await run(['preview', '--json'])).json).toMatchObject({ status: 'preview', counts: { new: 1 }, untagged: 0 });
     const other = fake.add('Copied', ['server-copy'], K2);
-    expect((await run(['preview'])).out).toContain('1 item has no tag for GBrain, so it stays out, unopened.');
+    expect((await run(['preview'])).out).toContain('1 item has no tag for GBrain, so a sync leaves it out and doesn\'t open it.');
     fake.drop(other);
     expect((await run(['sync', '--json', '--scheduled'])).json).toEqual({ ok: true, status: 'not_due' });
     expect((await run(['sync', '--json'])).json).toMatchObject({ status: 'synced', connected: true, schedule: { on: true }, last_error: null, items: [{ id: 'openai:default', state: 'new' }] });

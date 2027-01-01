@@ -76,7 +76,7 @@ To save the token in GBrain again: `gbrain creds 1password connect --stdin`.
 | `gbrain/weather`, or another name | Nothing in GBrain itself. It is saved as `weather:default` for programs that read keys here |
 | `gbrain/openai/work` | A second key, saved as `openai:work`. GBrain itself uses only the first kind |
 
-An item without one of these tags is never opened, whatever other tags it has. `gbrain creds 1password preview` says how many there are.
+A sync doesn't open an item without one of these tags, whatever other tags it has. `gbrain creds 1password preview` says how many there are. If you take the tag off later, GBrain has read that key already; make a new one at the service if it shouldn't have it.
 
 The tag is your permission: GBrain calls that service with the key from then on, background jobs included, within your spending limits. `gbrain creds use openai off` stops that and keeps the key.
 

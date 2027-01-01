@@ -78,7 +78,7 @@ const line = (row: OnePasswordRow): string => `  ${row.state.padEnd(9)}  ${(row.
 const list = (rows: readonly OnePasswordRow[], none: string): string => rows.length === 0 ? `  ${none}\n` : rows.map(line).join('');
 const sendLine = (key: SendableKey): string => `  ${key.picked ? 'picked' : '-     '}  ${key.id.padEnd(20)}  "${key.title}"${key.in_1password ? ' (an item in the vault has its tag)' : ''}\n`;
 const NO_TAGS = 'No item has a tag for GBrain yet. Add the tag gbrain/openai (or another service) to one in 1Password.';
-const untaggedText = (n: number): string => n === 0 ? '' : `${n === 1 ? '1 item has' : `${n} items have`} no tag for GBrain, so ${n === 1 ? 'it stays' : 'they stay'} out, unopened.\n`;
+const untaggedText = (n: number): string => n === 0 ? '' : `${n === 1 ? '1 item has' : `${n} items have`} no tag for GBrain, so a sync leaves ${n === 1 ? 'it' : 'them'} out and doesn't open ${n === 1 ? 'it' : 'them'}.\n`;
 const withdrawnText = ({ withdrawn }: OnePasswordStatus): string => withdrawn.length === 0 ? '' : `\nKeys that are gone in 1Password:\n${withdrawn.map(gone => `  ${gone.message}\n`).join('')}`;
 
 function statusText(now: OnePasswordStatus): string {

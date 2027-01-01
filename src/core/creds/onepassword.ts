@@ -358,7 +358,7 @@ export async function test(deps: OnePasswordDeps): Promise<{ vault: VaultName; i
 }
 
 /** What a sync would do. Names only: it asks 1Password for the list and for no secret. */
-export async function preview(deps: OnePasswordDeps): Promise<{ vault: VaultName; items: OnePasswordRow[]; counts: Record<State, number>; /** Items without a tag for GBrain: never opened, whatever other tags they have. */ untagged: number }> {
+export async function preview(deps: OnePasswordDeps): Promise<{ vault: VaultName; items: OnePasswordRow[]; counts: Record<State, number>; /** Items without a tag for GBrain now: a sync doesn't open them, whatever other tags they have. One that had a tag before may have been read then. */ untagged: number }> {
   const entries = await deps.vault.all(), { token, vault } = requireConnection(entries);
   const { items, name } = await look(await open(deps, token), vault, hasItems(entries, vault), false), secrets = savedSecrets(entries);
   const plan = planOf(entries, vault, items), holders = new Map(copiesOf(entries, vault.vault_id).map(entry => [entry.meta.onepassword!.item_id, entry.id]));
