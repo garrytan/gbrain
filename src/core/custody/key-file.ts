@@ -1,5 +1,6 @@
 /** Reads a private key file. On its own, because a reader that only needs the bytes shouldn't load the encryption library. */
-import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
+import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
+import { mountOf } from './owner-only.ts';
 
 export const MAX_KEY_FILE_BYTES = 4096;
 const octal = (mode: number): string => (mode & 0o777).toString(8).padStart(4, '0');
@@ -12,7 +13,12 @@ export function __setReadOnlyDiskForTest(is: ((path: string) => boolean) | null)
 /** A file on a disk that is mounted read-only, as hosts do with their secret files. Nobody in here can write or change it, or the folder it is in. */
 export function onReadOnlyDisk(path: string): boolean {
   if (readOnly) return readOnly(path);
-  try { accessSync(path, constants.W_OK); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EROFS'; } // silent-read-ok: another error is no answer that the disk is read-only
+  try { accessSync(path, constants.W_OK); return false; } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    // Linux looks at the file's own permissions first when only the mount is read-only and not the disk below it.
+    if (code !== 'EACCES' || process.platform !== 'linux') return code === 'EROFS';
+  }
+  try { return mountOf(realpathSync(path), readFileSync('/proc/self/mounts', 'utf8'))?.options.split(',').includes('ro') ?? false; } catch { return false; } // silent-read-ok: what can't be checked doesn't count as read-only
 }
 
 /**

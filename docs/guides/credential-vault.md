@@ -109,7 +109,9 @@ Out of the box `credentials.json` is a readable file that only your account can 
 
 1. Make a key: `gbrain custody machine-key make --out /dev/shm/gbrain-machine-key`. It prints no key and changes nothing else.
 2. Give that one line to your host as a secret file, for example `/etc/secrets/gbrain-machine-key`, and delete the first file. Hosts usually add a secret file with the next deploy.
-3. Check that the file is there. Then set up encryption and name that path as the machine key: on the dashboard, or with `gbrain custody init --machine-key /etc/secrets/gbrain-machine-key`. If encryption is on already, use `gbrain custody machine-key new --machine-key /etc/secrets/gbrain-machine-key`.
+3. Check that the file is there. Then set up encryption and name that path as the machine key: on the dashboard, or with `gbrain custody init --machine-key /etc/secrets/gbrain-machine-key`. If encryption is on already, run `gbrain custody machine-key new --machine-key /etc/secrets/gbrain-machine-key` instead.
+
+**Moving to it later needs no recovery key,** as long as the machine key in use works and the new file is there. Everything is encrypted again for the new key, and the saved keys also get a new key of their own. So a copy of the disk from before the move, with the old key in it, opens what was saved until then but nothing later. The recovery key stays the same. GBrain leaves the old key file where it is and names it; delete it when your saved sign-ins work. Make a new `gbrain custody backup` after the move.
 
 GBrain uses a key file that is there already and never writes over it. On a disk that is mounted read-only, it may belong to root, be a link and be readable by others. Anywhere else it has to be a private file (0600) of the user that runs GBrain. **On a new server,** copy the data disk and put the same secret file in place. Without the secret file, `gbrain custody machine-key new` opens everything with the recovery key alone.
 

@@ -147,12 +147,15 @@ const sourceStat = (stat: BigIntStats): SourceStat => ({ ino: String(stat.ino), 
  * The machine key for a store, and its file. A key that is in that file already is used as it is: the host can keep it among
  * its secret files, apart from the disk with the store. Nothing is ever written over a file.
  */
+const holdsRecoveryKey = (): Error => invalid('The file for the machine key holds the recovery key. Nothing was changed.', { next: 'The recovery key never stays on this computer. Use another key for the machine.', detail: { field: 'machine_key' } });
+const inUseNow = (): Error => custodyError('custody_destination_exists', 'The file at that path is the machine key in use now.', { next: 'For a new machine key, name a path where no file is, or first put the new key into that file.' });
+
 async function chooseMachineKey(path: string | null, rules: DestinationRules, recovery: { recipient: string }): Promise<OpenKey & { path: string; existing: boolean }> {
   const made = await newMachineKey();
   const out = checkDestination(path ?? made.defaultPath, 'machine_key', rules);
   if (!out.existing) { requireOwnerOnly(out.path, 'machine-key'); return { identity: made.identity, recipient: made.recipient, id: made.id, path: out.path, existing: false }; }
   const found = await readMachineKeyFile(out.path);
-  if (found.recipient === recovery.recipient) throw invalid('The file for the machine key holds the recovery key. Nothing was changed.', { next: 'The recovery key never stays on this computer. Use another key for the machine.', detail: { field: 'machine_key' } });
+  if (found.recipient === recovery.recipient) throw holdsRecoveryKey();
   return { ...found, path: out.path, existing: true };
 }
 
@@ -436,20 +439,32 @@ function withDigests(state: CustodyState, digests: ReadonlyMap<string, string>):
   return { ...state, credentials: state.credentials.map(entry => ({ ...entry, current: update(entry.current), previous: entry.previous.map(update) })), unverified: state.unverified.map(update) };
 }
 
-/** Makes a new machine key and seals every file to it. Works when the old key is gone; needs the recovery key. Without a path, a new key that the host put where the old one was is used. */
-export async function replaceMachineKey(dirs: CustodyDirs, input: { given: GivenKey; machineKeyPath: string | null; rules: DestinationRules }): Promise<{ machine_key: { id: string; path: string }; previous_id: string; resealed: number; damaged: string[] }> {
+/** Whether this moves the store to a key file that is there already while the machine key in use works. That needs no recovery key. */
+export async function movesMachineKey(dirs: CustodyDirs, path: string | null): Promise<boolean> {
+  if (path === null || !existsSync(path)) return false;
+  const state = readState(dirs);
+  if (await keyFileStatus(state) !== 'ready') return false;
+  const found = await readMachineKeyFile(path);
+  if (found.recipient === state.recovery.recipient) throw holdsRecoveryKey();
+  if (found.id === state.machine_key.id && resolveReal(path) === resolveReal(state.machine_key.path)) throw inUseNow();
+  return true;
+}
+
+/** Makes a new machine key and seals every file to it. Works when the old key is gone; then it needs the recovery key. Without a path, a new key that the host put where the old one was is used. */
+export async function replaceMachineKey(dirs: CustodyDirs, input: { given: GivenKey | null; machineKeyPath: string | null; rules: DestinationRules }): Promise<{ machine_key: { id: string; path: string }; previous_id: string; resealed: number; damaged: string[] }> {
   return withStoreLock(dirs, async () => {
     const state = finishInterrupted(dirs);
-    requireRecoveryKey(state, input.given.key);
-    const authKey = authKeyOf(input.given.key.identity);
+    if (input.given) requireRecoveryKey(state, input.given.key);
+    const opened = input.given ? null : await openStore(dirs);
+    const identity = input.given ? input.given.key.identity : opened!.machine.identity, authKey = input.given ? authKeyOf(identity) : opened!.authKey;
     if (recoveryCheck(authKey, state.recovery.recipient) !== state.recovery.check) throw custodyError('custody_state_unusable', 'The store\'s recovery setting was changed or is damaged.', { reason: 'check_failed' });
     const old = state.machine_key;
     const replaced = input.machineKeyPath === null && await readMachineKeyFile(old.path).then(key => key.id !== old.id, () => false);
     const machine = await chooseMachineKey(input.machineKeyPath ?? (replaced ? old.path : null), input.rules, state.recovery);
-    if (machine.id === old.id && machine.path === old.path) throw custodyError('custody_destination_exists', 'The file at that path is the machine key in use now.', { next: 'For a new machine key, name a path where no file is, or first put the new key into that file.' });
+    if (machine.id === old.id && machine.path === old.path) throw inUseNow();
     const recipients: [string, string] = [machine.recipient, state.recovery.recipient];
-    const resealed = await resealAll({ dirs, state, authKey }, input.given.key.identity, { authKey, recipients, prove: machine.identity });
-    const list = await turnMatchKeys(state, input.given.key.identity, recipients, resealed.values);
+    const resealed = await resealAll({ dirs, state, authKey }, identity, { authKey, recipients, prove: machine.identity });
+    const list = await turnMatchKeys(state, identity, recipients, resealed.values);
     const next = recordKeyFile({
       ...withDigests(state, resealed.digests),
       recovery: { ...state.recovery, auth_key_sealed_b64: (await sealRaw(authKey, [machine.recipient])).toString('base64') },

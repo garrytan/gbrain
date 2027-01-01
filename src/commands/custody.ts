@@ -19,7 +19,7 @@ import { checkDestination, resolveReal } from '../core/custody/destination.ts';
 import { modeText } from '../core/custody/document.ts';
 import {
   EXPLAIN_UNPROTECTED, initStore, initWithExistingKey, previewHash, previewRemove, putCredential, readCredential, readInputFile, removeCredential, replaceMachineKey,
-  requireId, rotateRecoveryKey, safetyNotices, summaryOf, type GivenKey, type HeldElsewhere, type Notice,
+  requireId, rotateRecoveryKey, safetyNotices, summaryOf, type GivenKey, type HeldElsewhere, type Notice, movesMachineKey, requireRecoveryKey,
 } from '../core/custody/entries.ts';
 import { sealedDigest } from '../core/custody/envelope.ts';
 import { custodyError, invalid, isCustodyError, type CustodyError } from '../core/custody/errors.ts';
@@ -73,6 +73,7 @@ Set up
   gbrain custody recovery confirm <KEY>
   gbrain custody recovery rotate [<KEY>] --recovery-out <file>
   gbrain custody machine-key new <KEY> [--machine-key <path>]
+  gbrain custody machine-key new --machine-key <existing key file>   needs no <KEY> while this machine's key works
   gbrain custody machine-key make --out <file>   only a key file, for a host that keeps it as a secret file
 
 Store and use
@@ -331,10 +332,14 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
   },
 
   async 'machine-key new'(run) {
-    const done = await replaceMachineKey(custodyDirs(), { given: await run.requireKey(), machineKeyPath: run.parsed.value('machine-key'), rules: await rulesFor(run) });
+    const dirs = custodyDirs(), machineKeyPath = run.parsed.value('machine-key'), old = readState(dirs).machine_key;
+    const moves = await movesMachineKey(dirs, machineKeyPath), given = moves ? await run.key() : await run.requireKey(), rules = await rulesFor(run);
+    // First, so that a copy made before the move never opens what is saved after it.
+    if (moves) { checkDestination(machineKeyPath!, 'machine_key', rules); if (given) requireRecoveryKey(readState(dirs), given.key); await new FileVaultBackend(credentialsPath()).encrypt('renew'); }
+    const done = await replaceMachineKey(dirs, { given, machineKeyPath, rules });
     recordUse('machine_key_new', []);
     const notices = await tendSavedKeys(run.target, 'repair');
-    return { result: { ok: true, ...done, notices }, text: [...say(notices), `${done.machine_key.id === done.previous_id ? 'Machine key' : 'New machine key'} ${done.machine_key.id} at ${done.machine_key.path}. ${done.resealed} stored versions are sealed to it.`, ...(done.damaged.length ? [`Damaged and left as they are: ${done.damaged.join(', ')}. Keep the old key file for them.`] : []), 'If the old machine key leaked, run gbrain custody recovery rotate too, and replace the secrets themselves. Old copies of the files still open with the old key.'] };
+    return { result: { ok: true, ...done, notices }, text: [...say(notices), `${done.machine_key.id === done.previous_id ? 'Machine key' : 'New machine key'} ${done.machine_key.id} at ${done.machine_key.path}. ${done.resealed} stored versions are sealed to it.`, ...(moves && old.path !== done.machine_key.path ? [`The old key file is still at ${old.path}. Delete it when your saved sign-ins work and no backup that you need opens with it alone.`] : []), ...(done.damaged.length ? [`Damaged and left as they are: ${done.damaged.join(', ')}. Keep the old key file for them.`] : []), 'If the old machine key leaked, run gbrain custody recovery rotate too, and replace the secrets themselves. Old copies of the files still open with the old key.'] };
   },
 
   /** Changes nothing in the store: the key is used once the host has put it into place and --machine-key names it there. */

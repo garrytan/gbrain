@@ -11,7 +11,10 @@ import { savedKeyReason, savedKeysRevision, savedKeyStatuses, savedProviderKeys 
 import { atomicStagingPath } from '../src/core/atomic-write.ts';
 import * as seals from '../src/core/creds/vault-seal.ts';
 import { parseSealedVault } from '../src/core/creds/vault-seal.ts';
+import { readCredential } from '../src/core/custody/entries.ts';
+import { newIdentity } from '../src/core/custody/envelope.ts';
 import { custodyDirs, withStoreLock } from '../src/core/custody/state.ts';
+import { savedKeysProblem } from '../src/core/creds/vault-custody.ts';
 import { FileVaultBackend, parseVaultFile, withVaultLockAsync } from '../src/core/creds/vault.ts';
 import { cleanMachines, machine, owner, piped, type Machine } from './helpers/custody-home.ts';
 import { __resetMountedBrainForTests } from '../src/core/brain-registry.ts';
@@ -547,6 +550,81 @@ describe('the keys that open it', () => {
     rmSync(m.keys, { recursive: true });
     expect((await m.run(['machine-key', 'new', '--recovery-key-stdin'], piped(second))).exit).toBe(0);
     expect(await everything(m)).toEqual(before);
+  });
+
+  /** A key file that the host put there, and the gbrain folder as it was before the move. */
+  async function hostFile(m: Machine) {
+    const before = join(m.root, 'copy-before'), path = join(m.root, 'host', 'machine.key');
+    cpSync(m.gbrain, before, { recursive: true });
+    mkdirSync(join(m.root, 'host'), { mode: 0o700 });
+    writeFileSync(path, `${await newIdentity()}\n`, { mode: 0o600 });
+    return { before, path, old: m.state().machine_key as { id: string; path: string } };
+  }
+
+  test('the store moves to a key file of the host without the recovery key, and a copy from before opens nothing later', async () => {
+    const m = withOldFile(), key = await confirmed(m), before = await everything(m);
+    const host = await hostFile(m), stolen = (await readCredential(custodyDirs(host.before), 'saved-keys', { version: null, previous: false }, null)).value;
+    const done = await m.run(['machine-key', 'new', '--machine-key', host.path], { person: false });
+    expect(done.json).toMatchObject({ ok: true, machine_key: { path: host.path }, previous_id: host.old.id, damaged: [] });
+    expect([m.state().machine_key.path, existsSync(host.old.path)]).toEqual([host.path, true]);
+
+    expect(() => seals.openWithKey(parseSealedVault(raw(m))!, stolen)).toThrow();
+    const host2 = readFileSync(host.path);
+    rmSync(host.path);
+    await expect(vault(m).list()).rejects.toMatchObject({ code: 'vault_key_unavailable' }); // the old key file alone
+    writeFileSync(host.path, host2, { mode: 0o600 });
+    rmSync(host.old.path);
+    expect(await everything(m)).toEqual(before);
+    expect(await inEnv(m, () => savedKeysProblem(file(m)))).toBeNull();
+
+    rmSync(host.path);
+    expect((await m.run(['machine-key', 'new', '--recovery-key-stdin'], piped(key))).exit).toBe(0);
+    expect(await everything(m)).toEqual(before);
+  });
+
+  test('without a working machine key or an existing file, a move still needs the recovery key and changes nothing', async () => {
+    const m = withOldFile(); await confirmed(m);
+    const host = await hostFile(m), sealed = raw(m), state = JSON.stringify(m.state());
+    expect((await m.run(['machine-key', 'new', '--machine-key', join(m.root, 'host', 'none.key')], { person: false })).exit).not.toBe(0);
+    writeFileSync(join(m.root, 'host', 'text'), 'not a key\n', { mode: 0o600 });
+    expect((await m.run(['machine-key', 'new', '--machine-key', join(m.root, 'host', 'text')], { person: false })).exit).not.toBe(0);
+    rmSync(host.old.path);
+    expect((await m.run(['machine-key', 'new', '--machine-key', host.path], { person: false })).exit).not.toBe(0);
+    expect([raw(m), JSON.stringify(m.state())]).toEqual([sealed, state]);
+  });
+
+  test('a file that is readable during the move does not get the old key when it is encrypted later', async () => {
+    const m = withOldFile(), key = await confirmed(m), before = await everything(m), host = await hostFile(m);
+    const stolen = (await readCredential(custodyDirs(host.before), 'saved-keys', { version: null, previous: false }, null)).value;
+    expect((await creds(m, 'decrypt')).exit).toBe(0);
+    expect((await m.run(['machine-key', 'new', '--machine-key', host.path], { person: false })).exit).toBe(0);
+    expect(encrypted(m)).toBe(false);
+    expect((await creds(m, 'encrypt')).exit).toBe(0);
+    expect(() => seals.openWithKey(parseSealedVault(raw(m))!, stolen)).toThrow();
+    expect(await everything(m)).toEqual(before);
+
+    const sealed = raw(m), state = JSON.stringify(m.state()), recovery = join(m.root, 'host', 'recovery');
+    writeFileSync(recovery, `${key}\n`, { mode: 0o600 });
+    for (const path of [recovery, host.path]) expect((await m.run(['machine-key', 'new', '--machine-key', path], { person: false })).exit).not.toBe(0);
+    expect([raw(m), JSON.stringify(m.state())]).toEqual([sealed, state]);
+  });
+
+  test('a move that stops between its steps loses nothing, and the next one finishes', async () => {
+    const m = withOldFile(), key = await confirmed(m), before = await everything(m), host = await hostFile(m);
+    const real = atomic.atomicWriteFileSync;
+    const cut = spyOn(atomic, 'atomicWriteFileSync').mockImplementation((path, ...rest) => { if (path === file(m)) throw new Error('stopped'); return real(path, ...rest); });
+    try { expect((await m.run(['machine-key', 'new', '--machine-key', host.path], { person: false })).exit).not.toBe(0); } finally { cut.mockRestore(); }
+    expect(m.state().credentials.find((entry: { id: string }) => entry.id === 'saved-keys').previous).toHaveLength(1);
+    expect(await everything(m)).toEqual(before);
+
+    const aside = readFileSync(host.old.path);
+    rmSync(host.old.path);
+    expect((await m.run(['machine-key', 'new', '--recovery-key-stdin'], piped(key))).exit).toBe(0);
+    expect(await everything(m)).toEqual(before);
+    writeFileSync(host.old.path, aside, { mode: 0o600 });
+    expect((await m.run(['machine-key', 'new', '--machine-key', host.path], { person: false })).exit).toBe(0);
+    expect(await everything(m)).toEqual(before);
+    expect(m.state().machine_key.path).toBe(host.path);
   });
 
   test('a running process sees the key again as soon as the machine key is back', async () => {

@@ -39,13 +39,23 @@ async function storedKey(vaultPath: string): Promise<{ key: Buffer; seal: VaultS
   }
 }
 
+/** The key before the last renewal, when it is the one of this file: a renewal that was stopped left the file with it. */
+async function renewedFrom(vaultPath: string, keyId: string): Promise<Buffer | null> {
+  const { custodyDirs, readCredential } = await custody();
+  try {
+    const { value, unverified } = await readCredential(custodyDirs(dirname(vaultPath)), SAVED_KEYS_ID, { version: null, previous: true }, null);
+    return !unverified && vaultKeyId(value) === keyId ? value : null;
+  } catch { return null; } // silent-read-ok: the caller refuses by name
+}
+
 /** Opens the encrypted file. `moved` says that the machine key changed, so the file should be written again. */
 export async function openSealed(vaultPath: string, file: SealedVaultFile): Promise<OpenVault & { moved: boolean }> {
   const here = openHere(file);
   if (here) return { ...here, moved: false };
   const stored = await storedKey(vaultPath);
   if (!stored) throw unavailable('this computer has no key that opens it');
-  return { ...stored.seal, text: openWithKey(file, stored.key), moved: true };
+  const key = vaultKeyId(stored.key) === file.key_id ? stored.key : await renewedFrom(vaultPath, file.key_id) ?? stored.key;
+  return { ...lockKey(key, stored.seal.machine_key), text: openWithKey(file, key), moved: true };
 }
 
 /**
@@ -75,14 +85,17 @@ async function recoveryConfirmed(vaultPath: string): Promise<boolean> {
 
 /** The stored key, made first when there is none, and read back from the store before anything depends on it. */
 async function ensureStoredKey(vaultPath: string, key: Buffer, assertHeld: () => void): Promise<VaultSeal> {
-  const before = await storedKey(vaultPath);
-  if (before) return before.seal;
+  return (await storedKey(vaultPath))?.seal ?? storeKey(vaultPath, key, false, assertHeld);
+}
+
+/** `replace` keeps the key before it as the older version. */
+async function storeKey(vaultPath: string, key: Buffer, replace: boolean, assertHeld: () => void): Promise<VaultSeal> {
   const { custodyDirs, putCredential, isCustodyError } = await custody();
   assertHeld();
   atomicWriteFileSync(unbackedMark(vaultPath), '', { mode: 0o600 });
   try {
     await putCredential(custodyDirs(dirname(vaultPath)), {
-      id: SAVED_KEYS_ID, type: 'secret_file', bytes: key, filename: null, mode: null, remote: null, file: null, replace: false, acceptLoss: false, storage: null, heldElsewhere: async () => null,
+      id: SAVED_KEYS_ID, type: 'secret_file', bytes: key, filename: null, mode: null, remote: null, file: null, replace, acceptLoss: replace, storage: null, heldElsewhere: async () => null,
     });
   } catch (error) {
     if (isCustodyError(error)) throw unavailable(`the store of encrypted credentials says ${error.custodyCode}`);
@@ -122,7 +135,7 @@ export async function mayNeedStoredKey(vaultPath: string): Promise<boolean> {
     const { custodyDirs, readState } = await custody();
     const file = parseSealedVault(readFile(vaultPath));
     const stored = file && await storedKey(vaultPath);
-    return !stored || vaultKeyId(stored.key) === file.key_id || readState(custodyDirs(dirname(vaultPath))).unverified.some(record => record.id === SAVED_KEYS_ID);
+    return !stored || vaultKeyId(stored.key) === file.key_id || await renewedFrom(vaultPath, file.key_id) !== null || readState(custodyDirs(dirname(vaultPath))).unverified.some(record => record.id === SAVED_KEYS_ID);
   } catch { return true; } // silent-read-ok: can't tell, so it may
 }
 
@@ -175,8 +188,8 @@ export async function backUpStoredKey(vaultPath: string, target?: () => Promise<
 }
 
 export type EncryptResult = 'encrypted' | 'already_encrypted' | 'nothing_saved' | 'left_unencrypted';
-/** `asked`: the owner ran the command. `first`: after setup, unless the owner wants the file readable. `repair`: only the keys of an encrypted file. */
-export type EncryptWhen = 'asked' | 'first' | 'repair';
+/** `asked`: the owner ran the command. `first`: after setup, unless the owner wants the file readable. `repair`: only the keys of an encrypted file. `renew`: that, and then a new key for the file. */
+export type EncryptWhen = 'asked' | 'first' | 'repair' | 'renew';
 
 /**
  * Encrypts the file, or repairs the keys of one that is encrypted already. Call only under the vault lock. The old file
@@ -188,12 +201,19 @@ export async function encryptVaultFile(vaultPath: string, when: EncryptWhen, ass
   if (file) {
     const open = await openSealed(vaultPath, file);
     const seal = await ensureStoredKey(vaultPath, open.key, assertHeld);
-    if (vaultKeyId(seal.key) !== file.key_id) throw unavailable('the store of encrypted credentials holds the key of another file');
-    if (open.moved || seal.machine_key.id !== file.machine_key.id || seal.machine_key.path !== file.machine_key.path) replaceFile(vaultPath, sealVault(open.text, seal), assertHeld);
+    const stopped = vaultKeyId(seal.key) !== file.key_id;
+    if (stopped && !await renewedFrom(vaultPath, file.key_id)) throw unavailable('the store of encrypted credentials holds the key of another file');
+    if (stopped || open.moved || seal.machine_key.id !== file.machine_key.id || seal.machine_key.path !== file.machine_key.path) replaceFile(vaultPath, sealVault(open.text, seal), assertHeld);
+    if (when === 'renew') replaceFile(vaultPath, sealVault(open.text, await storeKey(vaultPath, newVaultKey(), true, assertHeld)), assertHeld);
     assertHeld();
     removeStoppedWrites(vaultPath);
     if (when === 'asked') rmSync(readableMark(vaultPath), { force: true }); // left by a decrypt that was stopped
     return 'already_encrypted';
+  }
+  if (when === 'renew') {
+    // A file that is encrypted later would otherwise get the stored key again.
+    if (!mayBeEncrypted(vaultPath) && await storedKey(vaultPath)) await storeKey(vaultPath, newVaultKey(), true, assertHeld);
+    return 'left_unencrypted';
   }
   if (when === 'repair' || when === 'first' && existsSync(readableMark(vaultPath))) return 'left_unencrypted';
   if (!blank && !isVault(raw)) {
