@@ -10,6 +10,7 @@ import { mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync }
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { _setRefreshFenceWaitForTests } from '../src/core/persistence/admission-retry.ts';
+import { savedByReplay } from '../src/core/repair/failed-writes.ts';
 import { parseWriteRequestId } from '../src/core/persistence/preconditions.ts';
 import { getWriteRequestById } from '../src/core/persistence/journal.ts';
 import type { WriteRequest } from '../src/core/persistence/model.ts';
@@ -505,7 +506,18 @@ for (const finish of ['resumed after it', 'resumed during it and after it', 'res
     const at = (await f.engine.readPageSnapshot(rules[0]!.slug, { sourceId: f.alpha }))!.revision;
     expect(await approveRule(f.engine, `${rules[0]!.slug.replace('rules/', '')}@${at}`, { sourceId: f.alpha,
       proof: digest => ({ method: 'terminal', digest, at: new Date().toISOString(), by: 'owner' }) as never })).toMatchObject({ approved: true });
-  } else expect(await resumeCorrect(f.ctx(f.alpha), String(receipt.receipt_id))).toMatchObject({ state: 'committed' });
+  } else {
+    if (finish === 'resumed after it') {
+      const first = await f.engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE request_id=$1::uuid', [parseWriteRequestId(`${receipt.receipt_id}.fact`)]);
+      const replay = (await savedByReplay(f.engine, first[0]!))!;
+      const state = (from: string, to: string) => f.engine.executeRaw('UPDATE persistence_requests SET state=$2 WHERE id=$1 AND state=$3 RETURNING id', [replay.id, to, from]);
+      await disposePersistenceConsumer(f.engine);
+      expect(await state('committed', 'recovering')).toHaveLength(1);
+      expect(await resumeCorrect(f.ctx(f.alpha), String(receipt.receipt_id))).toMatchObject({ state: 'pending', error: { code: 'write_pending' } });
+      expect(await state('recovering', 'committed')).toHaveLength(1);
+    }
+    expect(await resumeCorrect(f.ctx(f.alpha), String(receipt.receipt_id))).toMatchObject({ state: 'committed' });
+  }
   expect(readRule({ ...(await f.engine.getPage(rules[0]!.slug, { sourceId: f.alpha }))!, source_id: f.alpha })?.status).toBe('active');
   const live = await f.engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL', [f.alpha]);
   expect(live.map(row => row.fact)).toEqual(['Dora sits in room 40']);
