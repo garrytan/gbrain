@@ -6,6 +6,7 @@ import { closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, ope
 import { dirname, join } from 'node:path';
 import { canAsk } from './alone.ts';
 import { custodyError, isCustodyError } from './errors.ts';
+import { mountOf, type Mount } from './key-file.ts';
 import { systemCall } from './libc.ts';
 import { shellPath } from './shown.ts';
 import { emptyFile, namelessFile } from './unnamed.ts';
@@ -21,18 +22,7 @@ const words = (options: string): string[] => options.split(',');
 const unchecked = (kind: string, options: string): boolean => kind.startsWith('fuse') && words(options).includes('allow_other') && !words(options).includes('default_permissions');
 /** The system's own root is trusted as the system itself is, whatever serves it. */
 export const decidedElsewhere = ({ at, kind, options }: Mount): boolean => at !== '/' && (TRANSLATED.has(kind) || unchecked(kind, options));
-export interface Mount { /** What is mounted there. */ from: string; at: string; kind: string; options: string }
-/** The kind and options of the mount that holds a folder. The last one at the longest path is the one on top. */
-export function mountOf(path: string, table: string): Mount | null {
-  let best: Mount | null = null;
-  for (const line of table.split('\n')) {
-    const [from, raw, kind, options] = line.split(' ');
-    if (!from || !raw || !kind) continue;
-    const at = raw.replace(/\\([0-7]{3})/g, (_, code: string) => String.fromCharCode(parseInt(code, 8)));
-    if ((path === at || path.startsWith(at === '/' ? '/' : `${at}/`)) && at.length >= (best?.at.length ?? 0)) best = { from, at, kind, options: options ?? '' };
-  }
-  return best;
-}
+export { mountOf, type Mount };
 const NETWORK = new Set(['nfs', 'nfs4', 'cifs', 'smb3', 'ceph', 'afs', 'lustre', 'gpfs', 'beegfs', 'glusterfs', 'gfs2', 'ocfs2']);
 /** Disks on this computer that a program serves. */
 const SERVED_HERE = new Set(['fuseblk', 'fuse.fuse-overlayfs']);

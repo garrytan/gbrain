@@ -750,6 +750,35 @@ fn a_withdrawn_claim_stays_away_from_a_page_with_a_new_name_in_every_copy() {
     assert!(facts(&t, "s", "people/alice").is_empty());
 }
 
+/// Its folder is kept out of Git, and the file of a withdrawal names the page.
+#[test]
+fn git_does_not_hear_the_new_name_of_a_page_that_stays_here_from_a_withdrawal() {
+    for git_has_it in [true, false] {
+        let mut t = start(&format!("harms-renamed-here-{git_has_it}"));
+        let text = table(&[("Looks for a new job", "world")]);
+        let names = || edit(&t.repo().join("gbrain.yml"), "storage:\n  db_only:\n    - raw/\n");
+        if git_has_it {
+            t.by_hand("raw/alice.md", Some(&text));
+            t.commits();
+            names();
+        } else {
+            names();
+            t.put("s0", "raw/alice.md", Some(&text));
+        }
+        let w = Withdrawal::of("s", "world", "raw/alice", "Looks for a new job", "2026-01-01");
+        t.put("w1", &w.path(), Some(&w.text()));
+        t.commits();
+        t.go(renamed(&t, "s1", "raw/alice.md", "raw/hidden-name.md", &text)).unwrap();
+        for _ in 0..2 {
+            t.commits();
+            assert!(facts(&t, "s", "raw/hidden-name").is_empty());
+            let all = git(&t.repo(), &["log", "-p", "--all"]);
+            assert!(!all.contains("hidden-name"), "{all}");
+            t.made_again();
+        }
+    }
+}
+
 #[test]
 fn a_push_that_is_on_sends_no_private_text() {
     let mut t = start("harms-push");

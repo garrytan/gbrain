@@ -615,6 +615,7 @@ src/core/people/promote.ts	undoLeased	field	SEGW	#9906: merging aliases into an 
 src/core/persistence/atom-maintenance.ts	prepareManagedAtomMutation	field	META	
 src/core/persistence/atom-maintenance.ts	readAtomOrigin	field	META	
 src/core/persistence/atom-retry.ts	retryManagedAtomBatch	field	STREAM	
+src/core/persistence/canonical-projections.ts	bodyHasTimelineEntries	field	INLINE	the body a caller sent, parsed from its content: always a string
 src/core/persistence/canonical-projections.ts	compileCanonicalProjections	field	STREAM	per-page projection: segmented page: getter throws page_body_segmented
 src/core/persistence/canonical-projections.ts	materializeTimeline	field	STREAM	per-page projection: segmented page: getter throws page_body_segmented
 src/core/persistence/canonical-projections.ts	prepareCanonicalProjections	field	STREAM	per-page projection: segmented page: getter throws page_body_segmented
@@ -693,7 +694,6 @@ src/core/persistence/page-edit.ts	pageSegments	call:serializePageToMarkdown	SEGW
 src/core/persistence/page-edit.ts	pageSegments	field	SEGW	
 src/core/persistence/page-edit.ts	prepareSegmentedEditMutation	call:serializePageToMarkdown	NONE	serializes the frontmatter head with an empty body; the body streams from the segments
 src/core/persistence/page-input.ts	normalizeSubagentPageInput	call:serializeMarkdown	SEGW	
-src/core/persistence/page-input.ts	normalizeSubagentPageInput	field	SEGW	
 src/core/persistence/page-move.ts	targetFile	call:serializePageToMarkdown	INLINE	#295631: writes the moved page's file; planPage refused a segmented page and the publication pins the planned revision
 src/core/persistence/page-move.ts	textOf	field	INLINE	#295631: hashes the text a preview showed; planPage refuses a segmented page (page_too_large) before it
 src/core/persistence/page-mutations.ts	unquotedPutContent	field	SEGW	counts the stored inline body's literal tool-call summaries through readStoredBody; a segmented page reads NULL, so a summarized remote round trip is refused and nothing is written
@@ -737,6 +737,7 @@ src/core/persistence/sync-prepare.ts	prepareSyncMutation	call:serializePageToMar
 src/core/persistence/sync-prepare.ts	prepareSyncMutation	field	SEGW	lane 1d file: preserveProtectedTakes over fenceBody (an unread body is fence-free)
 src/core/persistence/sync-undone-rename.ts	undoesRename	sql	INLINE	segmented versions compare content_hash directly (insertSegmentedVersion stores content_hash); compiled_truth and timeline fallback runs only when both rows are inline without content_hash
 src/core/persistence/takes-prepare.ts	prepare	call:serializePageToMarkdown	SEGW	
+src/core/persistence/timeline-omission.ts	textBesideTimeline	field	INLINE	fenceBody: a body that was not read gives no text; preparation compares again with the page read back (materializedSnapshot)
 src/core/persistence/unimported-file.ts	pageCameFromBytes	field	INLINE	asked only with the text of an inline page: the caller passes null for a segmented one, which answers false first
 src/core/persistence/valid-time-advisory.ts	bodyKey	field	INLINE	text compare for inline pages only; a segmented page compares content_hash, which also covers frontmatter, so its date-only edit reads as a body change
 src/core/persistence/valid-time-advisory.ts	withValidTimeAdvisory	sql	INLINE	reads the written page's body columns, NULL for a segmented page (bodyKey then compares content_hash)

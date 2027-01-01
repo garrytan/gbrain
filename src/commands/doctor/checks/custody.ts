@@ -12,7 +12,7 @@ const forOwner = (ctx: DoctorContext): boolean => !ctx.remote && process.env.GBR
 async function runCustodyCheck(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
   if (!forOwner(ctx)) return checks;
-  const [{ custodyDirs, storeStatus }, { keptBundles }, { examineStore }, { isCustodyError }, { configuredDestination }] = await Promise.all([
+  const [{ BACKUP_REASONS, custodyDirs, storeStatus }, { keptBundles }, { examineStore }, { isCustodyError }, { configuredDestination }] = await Promise.all([
     import('../../../core/custody/state.ts'), import('../../../core/custody/bundle.ts'), import('../../../core/custody/inspect.ts'), import('../../../core/custody/errors.ts'), import('../../../core/custody/places.ts')]);
   let dirs: ReturnType<typeof custodyDirs>;
   try { dirs = custodyDirs(); } catch { return checks; } // silent-read-ok: with an unusable GBRAIN_HOME there is no store, and the connection check says what is wrong with it
@@ -28,8 +28,9 @@ async function runCustodyCheck(ctx: DoctorContext): Promise<Check[]> {
     const saved = await savedKeysProblem(credentialsPath());
     if (saved) counts[saved.code] = 1;
     const found = Object.entries(counts);
+    const onlyBackup = found.every(([code]) => BACKUP_REASONS.has(code));
     if (found.length === 0) checks.push({ name: 'custody', status: 'ok', message: 'Every encrypted credential opens here and is in a verified backup that the saved recovery key opens.', details: { docs } });
-    else checks.push({ name: 'custody', status: 'warn', message: `Encrypted credentials need attention: ${found.map(([code, count]) => `${count} ${code}`).join(', ')}. Run gbrain custody doctor on this machine for the names and fixes.`, details: { counts, docs }, fix });
+    else checks.push({ name: 'custody', status: 'warn', message: `${onlyBackup ? 'Every stored credential is encrypted; its backup is not confirmed' : 'Encrypted credentials need attention'}: ${found.map(([code, count]) => `${count} ${code}`).join(', ')}. Run gbrain custody doctor on this machine for the names and fixes.`, details: { counts, docs }, fix });
   } catch (error) {
     checks.push({ name: 'custody', status: 'warn', message: `Encrypted credentials could not be checked (${isCustodyError(error) ? error.custodyCode : 'unexpected error'}).`, details: { docs }, fix });
   }
