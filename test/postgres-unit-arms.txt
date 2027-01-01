@@ -654,6 +654,7 @@ test/get-versions-alias-10586.test.ts
 test/ghost-pages-git-canonical-7967.test.ts
 test/ghost-pages-move-evidence.test.ts
 test/ghost-pages-only-copy-gst3637.test.ts
+test/git-branch-lock-left-behind-14114.test.ts
 test/git-canonical-conversion-evidence-d4.test.ts
 test/git-canonical-conversion-g8a.test.ts
 test/git-canonical-conversion-live-writer.test.ts
@@ -674,6 +675,7 @@ test/git-door-remote-g7b.test.ts
 test/git-door-strict-gbra133.test.ts
 test/git-door-write-cost.test.ts
 test/git-durability-catch-up-worktree.test.ts
+test/git-effect-detached-head-13743.test.ts
 test/git-effect-turned-off-13794.test.ts
 test/git-gap-census.test.ts
 test/git-gap-direction-evidence-d4.test.ts

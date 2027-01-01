@@ -14,6 +14,7 @@
  *   converging stop `resumable` (`not_converged`).
  */
 import { readSwitch } from '../config-switches.ts';
+import { GIT_PUSH_CODES } from './git-push-holds.ts';
 import { randomUUID } from 'node:crypto';
 import { explicitIdVeto } from '../sync-rename-identity.ts';
 import type { DowngradedRename } from '../sync.ts';
@@ -24,6 +25,7 @@ import { undoesRename } from './sync-undone-rename.ts';
 import { tookRecordsOf } from './moved-on.ts';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { opError } from '../ops/contract.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import type { Cursor, RetryWait } from './sync-run.ts';
 import { getWriteRequestById } from './journal.ts';
@@ -738,6 +740,17 @@ async function writeLegacyMarkers(engine: BrainEngine, level: ShadowLevel): Prom
 }
 
 /**
+ * #13743: page writes whose Git backup waits for a branch (effect-git.ts `detachedHead`), or was not tried yet, would hold this pass until the user's rebase ends, or
+ * it would record as synced an edit that `git rebase --abort` takes back out of the file, and the next one would import the old text.
+ */
+async function refuseWaitingBackups(engine: BrainEngine, sourceId: string, worktreeId: string): Promise<void> {
+  const [row] = await engine.executeRaw<{ waiting: number }>(`SELECT count(*)::int AS waiting FROM persistence_effects
+    WHERE worktree_id=$1::uuid AND source_id=$2 AND kind='git' AND state IN ('queued','running') AND COALESCE(error_code,'') <> ALL($3::text[])`, [worktreeId, sourceId, [...GIT_PUSH_CODES]]);
+  if (row?.waiting) throw opError('git_detached_head', `The checkout of source ${sourceId} is on a detached HEAD and ${row.waiting} saved page write(s) wait for a branch, so this sync stopped before it read a file.`,
+    'The pages are saved. On the brain host, finish or abort the rebase or bisect in progress, or run git switch <branch>; the waiting writes are then committed by themselves and the sync can run.');
+}
+
+/**
  * The pass's pin (design §2.2): its reads, mode, selection, options, kind and the row it opens; `ended` when the legacy
  * cursors' retirement ends the pass before it pins.
  */
@@ -775,6 +788,7 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
   const [headLine, refLine] = headRef.split('\n');
   const head = headLine!.trim();
   const detached = refLine?.trim() === 'HEAD';
+  if (detached) await refuseWaitingBackups(engine, sourceId, context.binding.worktree_id);
   // G3: a strict source's pass reads its commit alone, a detached HEAD's too (sync-pass.ts).
   const strict = context.source.config?.canonical === 'git';
   const mode: SyncSelection['mode'] = !strict && (detached || (opts.workingTree ?? configuredWorking)) ? 'working' : 'committed';
