@@ -34,7 +34,8 @@ const contacts = (last: string, at: string) => NAMES.slice(0, -1).map((name, i) 
 const theirs = (name: string) => `people/${name.toLowerCase()}-example`, mine = (name: string) => `${name === 'Elsewhere' ? 'notes' : 'people'}/${name.toLowerCase()}-sample`;
 const RESTORED = 'people/restored-old', TWICE = 'people/twice-old', TWO = { Restored: RESTORED, Twice: TWICE };
 const idOf = (name: string) => `c${NAMES.indexOf(name) + 1}`;
-const note = (name: string) => `---\ntype: person\ntitle: ${name === 'Elsewhere' ? 'Somebody' : `${name} Sample`}\ngoogle_contact_id: people/${idOf(name)}\n---\n\nMy own words about ${name}.\n`;
+/** The one about `Lone` is a copy of a contact's page with words of its own. */
+const note = (name: string) => `---\n${name === 'Lone' ? 'aliases: [Lonely]\nemails: [by phone]\n' : ''}type: person\ntitle: ${name === 'Elsewhere' ? 'Somebody' : `${name} Sample`}\ngoogle_contact_id: people/${idOf(name)}\n---\n\nMy own words about ${name}.\n${name === 'Lone' ? '\nContact: by phone. [Source: Google Contacts]\n' : ''}`;
 
 async function gbrain(args: string[], stdin = '') {
   const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', ...args], { env, stdin: new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
@@ -96,6 +97,8 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
     await over(theirs('Reused'), note('Reused').replace('---\n', '---\nvisibility: private\n'));
     await ok(['sources', 'add', 'people', '--kind', 'google']);
     for (const name of ['After', 'Twice']) await purge(name);
+    // The old brain knew who wrote it, also once it's changed here.
+    await over(mine('Lone'), `${await page(mine('Lone'))}\nAdded here.\n`);
   }, 180_000);
   afterAll(async () => { server.stop(true); await Bun.spawn([PROGRAM, 'stop', dir], { stdout: 'ignore', stderr: 'ignore' }).exited; rmSync(home, { recursive: true, force: true }); });
 

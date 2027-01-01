@@ -69,13 +69,13 @@ interface OldPage {
   /** A service wrote it once, whoever has changed it since. */
   was_service: boolean;
   /** For each field that names an item, the oldest record of the page that names the same one. */
-  first: Record<string, { channel: string | null; lines: string[] }>;
+  first: Record<string, { channel: string | null; header: string[]; lines: string[] }>;
   as_copied?: boolean; versions?: number; last?: { title: string; frontmatter: Record<string, unknown>; compiled_truth: string } | null;
   /** Of one that was deleted in the old brain: it has no file, so it can't be opened or restored here. */
   text?: { frontmatter: Record<string, unknown>; compiled_truth: string; timeline: string; tags: string[] | null };
 }
-/** A page that names an item. `own`: Google's text made it. */
-interface Naming { own: boolean; isPrivate: boolean; deleted: boolean }
+/** A page that names an item. `own`: Google's text made it. `sure`: and no other page of the item speaks against it. */
+interface Naming { own: boolean; sure: boolean; isPrivate: boolean; deleted: boolean }
 /** What SQL asks there with `connectorOriginSql` and `connectorTextSql`: a connector wrote the page last, and the page's text is a connector's. */
 const byGoogle = ({ was }: OldPage) => !!was?.write_origin?.channel?.startsWith(CONNECTOR_AUTHOR_PREFIX) && !was.write_origin.channel.includes('receipts');
 const hasOnlyGoogles = (p: OldPage) => !!p.was?.content_author?.startsWith(CONNECTOR_AUTHOR_PREFIX) && p.was.content_author_hash === p.was.content_hash || !p.was?.deleted_at && byGoogle(p);
@@ -192,7 +192,7 @@ async function pagesOf(gbrain: GBrainConfig, config: RustNextConfig, dir: string
     isOf,
     isFree,
     /** Whether this page, which names the item, was made for it. */
-    isMadeFor: async (k: string, slug: string) => !!(await all()).naming.get(`${k} ${slug}`)?.own,
+    isMadeFor: async (k: string, slug: string) => !!(await all()).naming.get(`${k} ${slug}`)?.sure,
     async save(k: string, wanted: string, render: string, date?: string, cal?: string) {
       let ours = itemsPage(k);
       if (ours?.left) return;
@@ -512,7 +512,7 @@ async function pagesHere(config: RustNextConfig, source: string, calendarId?: st
     for (const row of rows) {
       const { p, item: id } = row, date = p.fields[kind === 'e' ? 'start' : 'date'];
       const k = `${kind}:${id}`, isPrivate = p.fields.visibility === 'private', before = items.get(k);
-      const is = { own: own.has(row) || row.made_for === 'text' && !p.was, isPrivate, deleted: p.deleted };
+      const is = { own: own.has(row) || row.made_for === 'text' && !p.was, sure: own.has(row), isPrivate, deleted: p.deleted };
       naming.set(`${k} ${p.slug}`, is);
       if (!own.has(row)) continue;
       if (before && !before.gone && !before.left && (!isPrivate || naming.get(k)!.isPrivate)) continue;

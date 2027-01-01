@@ -253,7 +253,7 @@ describe.skipIf(!PROGRAM)('Google on the rust-next engine', () => {
     const say = (name: string, mail: string) => { const c = contact(name === 'Dan' ? 'q1' : 'q2', `${name} Example`, mail); people.all = [...people.all.filter(p => p.resourceName !== c.resourceName), c]; people.changed = [c]; };
     people.all = [contact('q2', 'Dora Example', 'dora@example.com')];
     await add('taken', 'contacts');
-    await ok(['put', 'people/dan-example', '--source', 'taken'], '---\ntype: person\ntitle: Dan Example\ngoogle_contact_id: people/q1\n---\n\nMy own words.\n');
+    await ok(['put', 'people/dan-example', '--source', 'taken'], '---\ntype: person\ntitle: Dan Example\ngoogle_contact_id: people/q1\n---\n\nMy own words.\n\nContact: dan@copied.example. [Source: Google Contacts]\n');
     await sync('taken');
     await over('people/dora-example', 'taken', `${(await page('people/dora-example', 'taken')).trim()}\n\nLikes kettles.\n`);
     // As an earlier version left it: Google's text below yours, and the line that says it's the contact's.
@@ -271,6 +271,7 @@ describe.skipIf(!PROGRAM)('Google on the rust-next engine', () => {
     for (const [n, lose] of [() => writeFileSync(at('items'), `${lines().filter(l => !l.includes('people/q2"')).join('\n')}\n`), () => rmSync(at('items'))].entries()) {
       lose();
       say('Dora', `dora@${n}.example`);
+      people.changed = people.all;
       await sync('taken');
       const text = await page('people/dora-example', 'taken');
       expect([text.includes(`dora@${n}.example`), text.includes('Likes kettles.')]).toEqual([true, true]);

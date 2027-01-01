@@ -325,6 +325,7 @@ async function rehashSegments(tx: Sql, pageId: number, page: PageInput, tags: st
   }
 }
 
+const KEPT_HEADER = `COALESCE(k.data->'frontmatter', '{}'::jsonb)`;
 /** Under another name the page forgets its old file, which can be another page's by now: a file: address in `source_uri` names it too. */
 const oldFileUri = async (tx: Sql, keptId: number, sameName: boolean): Promise<string[]> => sameName ? [] : (await tx.executeRaw<{ name: string }>(
   `SELECT 'source_uri' AS name FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'pages' AND data->>'source_uri' LIKE 'file:%'`, [keptId])).map(row => row.name);
@@ -334,27 +335,27 @@ const oldFileUri = async (tx: Sql, keptId: number, sameName: boolean): Promise<s
  * who made the page. One of a long page stays in the copy: the parts of its text that the page no longer has aren't put back.
  * So the history has a gap, as after a prune (version-prune.ts): nobody can check who may read why the version before it was replaced.
  */
-async function putPageVersions(tx: Sql, keptId: number, pageId: number, labels: Record<string, unknown>): Promise<void> {
+async function putPageVersions(tx: Sql, keptId: number, pageId: number, labels: Record<string, unknown>, frontmatter: string): Promise<void> {
   await putRows(tx, keptId, 'page_versions', { page_id: pageId }, { omit: ['id'], order: `(k.data->>'id')::bigint`,
     where: `k.data->>'body_storage' IS DISTINCT FROM 'segmented'`,
-    data: `k.data || $2::text::jsonb || jsonb_build_object('frontmatter', COALESCE(k.data->'frontmatter', '{}'::jsonb) || '${JSON.stringify(labels)}'::jsonb,
+    data: `k.data || $2::text::jsonb || jsonb_build_object('frontmatter', ${frontmatter} || '${JSON.stringify(labels)}'::jsonb,
       'trust_tier', COALESCE(k.data->>'trust_tier', 'unknown'), 'successor_pruned', (k.data->>'successor_pruned')::boolean IS TRUE OR COALESCE((SELECT n.data->>'body_storage' = 'segmented' FROM kept_page_rows n
         WHERE n.kept_id = k.kept_id AND n.tbl = 'page_versions' AND (n.data->>'id')::bigint > (k.data->>'id')::bigint ORDER BY (n.data->>'id')::bigint LIMIT 1), false))` });
   await tx.executeRaw(`UPDATE pages SET version_history_gap_at = now() WHERE id = $2 AND EXISTS (SELECT 1 FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'page_versions' AND data->>'body_storage' = 'segmented')`, [keptId, pageId]);
 }
 
 /**
- * A page that comes back under another name, or beside the one that a sync has made for its item meanwhile, is its owner's
- * from then on: with the mark of a gap in its history no sync takes it for the item's page, and deletes it as the old one.
+ * Whether the page is its owner's from now on and no longer the page of its item: it comes back under another name, or its item has another page by now.
+ * A sync would take it for the item's old page and delete it, with what its owner wrote on it.
  */
-async function keepFromSyncs(tx: BrainEngine, page: { id: number; source_id: string; slug: string; frontmatter: Record<string, unknown> }, sameName: boolean): Promise<void> {
-  for (const key of ITEM_IDS) {
-    const item = page.frontmatter[key];
-    if (typeof item !== 'string' || sameName && !(await pagesNamingItem(tx, page.source_id, key, item)).some(other => other.live && other.own && other.slug !== page.slug)) continue;
-    await tx.executeRaw('UPDATE pages SET version_history_gap_at = now() WHERE id = $1', [page.id]);
-    return;
-  }
+async function isOwnersNow(tx: BrainEngine, keptId: number, sourceId: string, sameName: boolean): Promise<boolean> {
+  if (!sameName) return true;
+  const [page] = await tx.executeRaw<Record<string, string | null>>(`SELECT ${ITEM_IDS.map(key => `data->'frontmatter'->>'${key}' AS ${key}`).join(', ')} FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'pages'`, [keptId]);
+  for (const key of ITEM_IDS) if (page?.[key] && (await pagesNamingItem(tx, sourceId, key, page[key]!)).some(other => other.live && other.own)) return true;
+  return false;
 }
+/** SQL: header `frontmatter` with the item's id under another name, so that no sync looks for the page any more. */
+const withoutItemSql = (frontmatter: string) => `COALESCE((SELECT jsonb_object_agg(CASE WHEN f.key IN (${ITEM_IDS.map(key => `'${key}'`).join(', ')}) THEN 'was_' || f.key ELSE f.key END, f.value) FROM jsonb_each(${frontmatter}) f), '{}'::jsonb)`;
 
 /**
  * Puts the page of a copy back at `slug` as a deleted page, in one transaction: its text, older versions, labels, tags, takes, timeline,
@@ -370,15 +371,16 @@ export async function putKeptPageBack(tx: BrainEngine, keptId: number, slug: str
     data->>'id' AS old FROM kept_page_rows WHERE kept_id = $2 AND tbl = 'pages'`, [Number(kept.page_id), keptId]);
   if (!ids) throw new Error(`The copy ${keptId} holds no page, so nothing was changed.`);
   const pageId = Number(ids.id), page = { page_id: pageId }, was = { old: ids.old, now: pageId };
+  const frontmatter = await isOwnersNow(tx, keptId, kept.source_id, slug === kept.slug) ? withoutItemSql(KEPT_HEADER) : KEPT_HEADER;
   const labels = { ...(kept.closed ? { visibility: 'private' } : {}), ...(kept.limited ? { readable_by: [] } : {}) };
   // The rows keep the writer, tier and origin they had: the owner asked for them back, he didn't write them.
   await withStoredAttribution(tx, () => withTrustPromotion(tx, 'user_confirmed', () => withTrustBackfill(tx, async () => {
     await putRows(tx, keptId, 'pages', { id: pageId, slug, ...(slug === kept.slug ? {} : { source_path: null, import_filename: null }) }, {
       omit: await oldFileUri(tx, keptId, slug === kept.slug),
-      data: `k.data || $2::text::jsonb || jsonb_build_object('deleted_at', now(), 'frontmatter', COALESCE(k.data->'frontmatter', '{}'::jsonb) || '${JSON.stringify(labels)}'::jsonb)` });
+      data: `k.data || $2::text::jsonb || jsonb_build_object('deleted_at', now(), 'frontmatter', ${frontmatter} || '${JSON.stringify(labels)}'::jsonb)` });
     await putRows(tx, keptId, 'page_segment_texts', {}, { data: `k.data || $2::text::jsonb || jsonb_build_object('body', '\\x' || encode(convert_to(k.data->>'body', 'UTF8'), 'hex'))` });
     await putRows(tx, keptId, 'page_body_manifest', page, { where: `k.data->>'gen_to' IS NULL` });
-    await putPageVersions(tx, keptId, pageId, labels);
+    await putPageVersions(tx, keptId, pageId, labels, frontmatter);
     await putRows(tx, keptId, 'tags', page, { omit: ['id'] });
     await putPageRows(tx, keptId, 'takes', was);
     await putPageRows(tx, keptId, 'timeline_entries', was);
@@ -394,7 +396,6 @@ export async function putKeptPageBack(tx: BrainEngine, keptId: number, slug: str
   if (kept.closed) await raisePageLabelGuard(tx, kept.source_id, slug);
   const back = await tx.readPageSnapshot(slug, { sourceId: kept.source_id, includeDeleted: true });
   if (!back) throw new Error(`The copy ${keptId} did not come back, so nothing was changed.`);
-  await keepFromSyncs(tx, { id: pageId, source_id: kept.source_id, slug, frontmatter: back.page.frontmatter }, slug === kept.slug);
   await tx.executeRaw('UPDATE pages SET content_hash = $2 WHERE id = $1', [pageId, back.page.body_storage === 'segmented' ? await rehashSegments(tx, pageId, back.page, back.tags) : contentHash({ ...back.page, tags: back.tags })]);
   await tx.executeRaw('UPDATE kept_pages SET restored_at = now(), page_id = $2 WHERE id = $1', [keptId, pageId]);
   await tx.executeRaw(`DELETE FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'now_at' AND (data->>'page')::bigint = $2::bigint`, [keptId, pageId]);
