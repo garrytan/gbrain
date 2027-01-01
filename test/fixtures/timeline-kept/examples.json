@@ -295,5 +295,112 @@
     "left": [
       "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
     ]
+  },
+  {
+    "name": "a new address in place of the one below the entries",
+    "page": "# A\n\n<!-- timeline -->\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n\n## Address\n\nOld street 1\n",
+    "sent": "# A\n\n## Address\n\nNew street 2\n",
+    "left": [
+      "- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor"
+    ]
+  },
+  {
+    "name": "only the text above the mark came, a year and an address stand below the entries",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n## 2025\n\nMoved to the new office in spring.\n\n## Address\n\nHarbor road 1\n",
+    "sent": "# A\n\nNew text.\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract",
+      "## 2025\n\nMoved to the new office in spring.",
+      "## Address\n\nHarbor road 1"
+    ]
+  },
+  {
+    "name": "a list of plain dates",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- 2026-02-01: Signed the lease\n- 2026-01-01: Met at the fair\n",
+    "sent": "# A\n\nNew text.\n",
+    "left": [
+      "## Timeline\n\n- 2026-02-01: Signed the lease\n- 2026-01-01: Met at the fair"
+    ]
+  },
+  {
+    "name": "the same day again with other code",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-02-01** | ci — `v1.0`\n- **2026-01-01** | desk — Signed the lease\n",
+    "sent": "# A\n\n## Latest\n\n- **2026-02-01** | ci — `v1.1`\n",
+    "left": [
+      "## Timeline\n\n- **2026-02-01** | ci — `v1.0`\n- **2026-01-01** | desk — Signed the lease"
+    ]
+  },
+  {
+    "name": "code stands before the day",
+    "page": "# A\n\n<!-- timeline -->\n\n`v1.0` - 2026-02-01: Released\n`v0.9` - 2026-01-01: First try\n",
+    "sent": "# A\n\n## Latest\n\n`v1.1` - 2026-02-01: Released\n",
+    "left": [
+      "`v1.0` - 2026-02-01: Released\n`v0.9` - 2026-01-01: First try"
+    ]
+  },
+  {
+    "name": "headings with two versions, and a new one",
+    "page": "# A\n\n<!-- timeline -->\n\n## Release `v1.0`\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n## Release `v1.1`\n\nSoon.\n",
+    "left": [
+      "## Release `v1.0`\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor"
+    ]
+  },
+  {
+    "name": "a Timeline that is a code block, with visits below",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n```\n2026-08-01 10:00 deploy\n```\n\n## Visits\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\nNew text.\n",
+    "left": [
+      "## Timeline\n\n```\n2026-08-01 10:00 deploy\n```",
+      "## Visits\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "a Timeline that is a code block came back without its mark",
+    "page": "# A\n\n<!-- timeline -->\n\n```\n$ make release\n```\n",
+    "sent": "# A\n\nNew text.\n\n```\n$ make release\n```\n",
+    "left": []
+  },
+  {
+    "name": "a talk below the mark came back without it",
+    "page": "# A\n\n<!-- timeline -->\n\nAnn: Shall we sign?\nBen: Yes.\n",
+    "sent": "# A\n\nNew text.\n\nAnn: Shall we sign?\nBen: Yes.\n",
+    "left": []
+  },
+  {
+    "name": "no mark, History, notes and Timeline, and only the Timeline is missing",
+    "page": "# A\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n\n## Notes\n\nAsk about the lease.\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# B\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n\n## Notes\n\nAsk about the lease.\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor"
+    ]
+  },
+  {
+    "name": "no mark, sections of the text below the Timeline left out too",
+    "page": "# A\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n## Address\n\nHarbor road 1\n",
+    "sent": "# A\n\nNew text.\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "no mark, entries under a heading in another language",
+    "page": "# A\n\n## Cronologia\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\nNew text.\n",
+    "left": [
+      "## Cronologia\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "a phone number taken out below a rule, a History and its sentence",
+    "page": "# A\n\n---\n\n## History\n\nFounded long ago.\n\n## Phone\n\n555 0100\n",
+    "sent": "# A\n\n---\n\n## History\n\nFounded long ago.\n",
+    "left": []
+  },
+  {
+    "name": "a code block above the Timeline closes with a word behind it",
+    "page": "# A\n\n```sh\nmake\n``` done\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n```sh\nmake all\n``` done\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "left": []
   }
 ]
