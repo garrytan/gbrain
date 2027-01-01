@@ -57,7 +57,7 @@ describe('rewriteFileSync', () => {
     writeFileSync(file, 'Old.\n'); linkSync(file, other);
     rewriteFileSync(file, 'New.\n');
     expect(readFileSync(other, 'utf8')).toBe('New.\n');
-    rmSync(other); chmodSync(dir, 0o555);
+    rmSync(other); chmodSync(dir, 0o555); // as root the folder takes a new file, and the note is swapped as usual
     rewriteFileSync(file, 'Newer.\n');
     chmodSync(dir, 0o755);
     expect(readFileSync(file, 'utf8')).toBe('Newer.\n');

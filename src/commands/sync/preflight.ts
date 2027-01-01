@@ -38,6 +38,8 @@ import {
   hasOriginRemote,
   unique,
 } from '../../core/sync-git.ts';
+import { acquireCommitLockAsync } from '../../core/git/commit-push.ts';
+import { clearUnfinished, hasUnfinishedMove } from '../../core/git/unfinished-move.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import { readDeleteBaseline } from '../../core/sync-delete-baseline.ts';
 import { composeAbortSignals, massReconcileAllowed, MASS_RECONCILE_RATIO, readSyncDeleteCaps, syncDeleteTripOf, syncDeleteTripText } from '../../core/sync-reconcile.ts';
@@ -86,6 +88,13 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
 
   const head = await pullAndResolveHead(engine, opts, company, repoPath, gitContextRoot);
   if ('done' in head) return head;
+  // #14140: a file that an update of the checkout left cut short or missing isn't the person's edit.
+  if (!company && !opts.dryRun && hasUnfinishedMove(gitContextRoot)) {
+    const lock = await acquireCommitLockAsync(gitContextRoot, undefined, opts.signal);
+    try {
+      clearUnfinished(gitContextRoot, undefined, path => (!scoped || path.startsWith(`${syncScopeRelPath}/`)) && isSyncable(path, { strategy: opts.strategy }));
+    } finally { await lock.release(); }
+  }
   const { detachedHead, lastCommit, pullAttempted, pullFailed, pullBlocked, preFetchUpstream, headCommit, originRemotePresent } = head;
   const bookmarkCommits: string[] = [];
   if (!opts.full) {

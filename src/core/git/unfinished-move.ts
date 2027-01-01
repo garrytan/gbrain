@@ -10,7 +10,7 @@
  * says is in Git: it is missing and nothing stands in its place, or it is an incoming version or a cut-off beginning of
  * one. Git itself writes only where nothing is, never with `-f`. Callers hold the commit lock.
  */
-import { lstatSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gitChildEnv } from '../git-env.ts';
 import { GIT_ENV } from '../git-transport.ts';
@@ -24,7 +24,8 @@ const NOTE = 'gbrain-unfinished-move.json';
 
 /** A move from commit `from` to `to`; `own`: incoming files that already differed from `from` when it started. */
 interface Move { from: string; to: string; own: string[] }
-interface Changed { path: string; added: boolean; missing: boolean }
+/** `arriving`: the file's name in the incoming commit, when the disk takes it for the same file (`notes.md`, `Notes.md`). */
+interface Changed { path: string; added: boolean; missing: boolean; arriving?: string }
 /** A file gbrain may put back, and the stat of the copy it read (null: there was none). */
 interface Leftover extends Changed { read: Stat | null }
 type Stat = NonNullable<ReturnType<typeof statHere>>;
@@ -32,31 +33,34 @@ type Stat = NonNullable<ReturnType<typeof statHere>>;
 const lines = (out: string) => out.split('\0').filter(Boolean);
 const head = (top: string) => git(top, ['rev-parse', 'HEAD']).stdout.trim();
 const topOf = (root: string) => git(root, ['rev-parse', '--show-toplevel']).stdout.replace(/\r?\n$/, '') || root;
-const statHere = (top: string, path: string) => { try { return lstatSync(join(top, path), { throwIfNoEntry: false, bigint: true }) ?? null; } catch { return null; } }; // silent-read-ok: a file stands where a folder of the path would be
+const statAt = (top: string, path: string) => { try { return lstatSync(join(top, path), { throwIfNoEntry: false, bigint: true }) ?? null; } catch { return null; } }; // silent-read-ok: a file stands where a folder of the path would be
+/** Whether a file or a link stands where one of `path`'s folders would be. Git never looks behind a link. */
+function inTheWay(top: string, path: string): boolean {
+  const folders = path.split('/').slice(0, -1);
+  for (let i = 1; i <= folders.length; i++) { const at = statAt(top, folders.slice(0, i).join('/')); if (!at) return false; if (!at.isDirectory()) return true; }
+  return false;
+}
+const statHere = (top: string, path: string) => inTheWay(top, path) ? null : statAt(top, path);
 const there = (top: string, path: string) => statHere(top, path) !== null;
 const sameCopy = (a: Stat | null, b: Stat | null) => a === null || b === null ? a === b : a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 
-/** Nothing stands at `path`, and no file stands where one of its folders would be. */
-function free(top: string, path: string): boolean {
-  if (there(top, path)) return false;
-  for (let dir = dirname(path); dir !== '.'; dir = dirname(dir)) { const at = statHere(top, dir); if (at) return at.isDirectory(); }
-  return true;
-}
+/** Nothing stands at `path`, and no file or link stands where one of its folders would be. */
+const free = (top: string, path: string) => !inTheWay(top, path) && statAt(top, path) === null;
 
 /** The files that differ between two commits and whose copy here is not the one `from` holds. */
 function changedHere(top: string, from: string, to: string): Changed[] {
   const diff = lines(git(top, ['diff-tree', '-r', '-z', '--name-status', '--no-renames', from, to]).stdout);
   const state = new Map(lines(git(top, ['status', '--porcelain', '-z', '--no-renames', '-uno']).stdout).map(entry => [entry.slice(3), entry.slice(0, 2)]));
-  const gone = new Map<string, string>(), changed: Changed[] = [];
+  const gone = new Map<string, string>(), renamed = new Map<string, string>(), changed: Changed[] = [];
   for (let i = 0; i + 1 < diff.length; i += 2) if (diff[i] === 'D') gone.set(diff[i + 1]!.toLowerCase(), diff[i + 1]!);
   for (let i = 0; i + 1 < diff.length; i += 2) {
     const path = diff[i + 1]!, added = diff[i] === 'A', here = state.get(path);
     // On a disk that ignores case, `Notes.md` of a rename is the file `notes.md` that is here already.
     const old = added && here === undefined ? gone.get(path.toLowerCase()) : undefined;
-    if (old !== undefined && sameCopy(statHere(top, old), statHere(top, path))) continue;
+    if (old !== undefined && sameCopy(statHere(top, old), statHere(top, path))) { renamed.set(old, path); continue; }
     if (added ? here !== undefined || there(top, path) : here !== undefined) changed.push({ path, added, missing: here === ' D' });
   }
-  return changed;
+  return changed.map(file => renamed.has(file.path) ? { ...file, arriving: renamed.get(file.path)! } : file);
 }
 
 /** What `commit` holds for `path`: as Git stores it, then as a checkout writes it (line endings and filters). Nothing is fetched. */
@@ -124,11 +128,12 @@ function putBack(top: string, files: Leftover[]): string[] {
   });
 }
 
-/** Undo `move`, which did not finish. Returns the files that are still not back. */
+/** Undo `move`, which did not finish. Returns the files that are still not back. Files that a commit changed since are not its leftovers. */
 function undo(root: string, top: string, move: Move): { put: number; left: string[] } {
-  const own = new Set(move.own);
+  const at = head(top);
+  const own = new Set([...move.own, ...at === move.from ? [] : lines(git(top, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', move.from, at]).stdout)]);
   const gits = leftovers(top, changedHere(top, move.from, move.to).filter(file => !own.has(file.path)),
-    (held, file) => versionOf(held, top, move.to, file.path) !== null || versionOf(held, top, move.from, file.path) !== null);
+    (held, file) => versionOf(held, top, move.to, file.arriving ?? file.path) !== null || versionOf(held, top, move.from, file.path) !== null);
   const left = gits.length ? putBack(top, gits) : [];
   if (!left.length) dropNote(root);
   return { put: gits.length - left.length, left };
@@ -144,7 +149,11 @@ export function undoUnfinishedMove(root: string, target?: string, opts: { alone?
   if (!note && !target) return [];
   const top = topOf(root), at = head(top);
   if (note) {
-    if (note.from === at) return undo(root, top, note).left;
+    // A commit made in between (of files the move did not touch) leaves the rest as unfinished as it was.
+    if (note.from === at || git(top, ['merge-base', '--is-ancestor', note.from, at]).code === 0) {
+      const left = undo(root, top, note).left;
+      if (left.length || note.from === at) return left;
+    }
     dropNote(root);
   }
   const to = target && git(top, ['rev-parse', '--verify', '--quiet', `${target}^{commit}`]).stdout.trim();
@@ -152,7 +161,7 @@ export function undoUnfinishedMove(root: string, target?: string, opts: { alone?
   const changed = changedHere(top, at, to);
   if (!changed.some(file => !file.missing)) return [];
   const left = leftovers(top, changed, (held, file) => {
-    const arriving = versionOf(held, top, to, file.path);
+    const arriving = versionOf(held, top, to, file.arriving ?? file.path);
     // A note that is also the beginning of the version here may be one the person shortened.
     return arriving !== null && (file.added || held.length === arriving.length || versionOf(held, top, at, file.path) === null);
   });
@@ -176,9 +185,11 @@ export function assertNoneCutShort(root: string, paths: string[]): void {
   if (left.length) throw cutShort(topOf(root), left);
 }
 
-/** Put back what an earlier move to `target` left, or refuse: nothing that reads the checkout may take a file that is still cut short for an edit. */
-export function clearUnfinished(root: string, target: string): void {
-  const left = undoUnfinishedMove(root, target);
+export const hasUnfinishedMove = (root: string) => existsSync(absGitPath(root, NOTE));
+
+/** Put back what an earlier move (to `target`) left, or refuse: nothing that reads the checkout may take a file that is still cut short or missing for an edit. */
+export function clearUnfinished(root: string, target?: string, reads: (path: string) => boolean = () => true): void {
+  const left = undoUnfinishedMove(root, target).filter(reads);
   if (left.length) throw cutShort(topOf(root), left);
 }
 

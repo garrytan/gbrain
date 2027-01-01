@@ -6,7 +6,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -15,14 +15,16 @@ import { pullRepo } from '../src/core/git-remote.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { refreshWorktree } from '../src/core/persistence/worktree-refresh.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { performSync } from '../src/commands/sync.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { page, withRefreshFixture } from './helpers/worktree-refresh-fixture.ts';
 
 const MODULES = join(import.meta.dir, '..', 'src', 'core');
 const LONG = 'A line about the garden.\n'.repeat(8_000);
-const files = { 'a.md': 'Old text.\n', 'gone.md': 'Goes away.\n', 'log.md': LONG, 'other.md': 'Untouched upstream.\n', 'z.bin': 'v1\n', '.gitattributes': '*.bin filter=store\n' };
-const incoming = { 'a.md': 'New text.\n', 'gone.md': null, 'log.md': `Today.\n${LONG}`, 'new/today.md': `A new note.\n${LONG}`, 'other.md': 'Untouched upstream.\n', 'z.bin': 'v2\n' };
+const files = { 'a.md': 'Old text.\n', 'gone.md': 'Goes away.\n', 'long.md': LONG, 'other.md': 'Untouched upstream.\n', 'z.bin': 'v1\n', '.gitattributes': '*.bin filter=store\n' };
+const incoming = { 'a.md': 'New text.\n', 'gone.md': null, 'long.md': `Today.\n${LONG}`, 'new/today.md': `A new note.\n${LONG}`, 'other.md': 'Untouched upstream.\n', 'z.bin': 'v2\n' };
 
 let dir: string, reader: string, writer: string, tip: string;
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args],
@@ -49,6 +51,10 @@ function pullInChild(how: 'sync' | 'shared') {
   const script = how === 'sync'
     ? `const { pullRepo } = await import(${JSON.stringify(join(MODULES, 'git-remote.ts'))}); await pullRepo(${JSON.stringify(reader)});`
     : `const { pullShared } = await import(${JSON.stringify(join(MODULES, 'git/commit-push.ts'))}); pullShared(${JSON.stringify(reader)});`;
+  return inChild(script);
+}
+
+function inChild(script: string) {
   writeFileSync(join(dir, 'pull.ts'), script);
   mkdirSync(join(dir, 'bin'), { recursive: true });
   writeFileSync(join(dir, 'bin', 'git'), `#!/bin/bash
@@ -59,6 +65,12 @@ exec ${JSON.stringify(Bun.which('git')!)} "$@"
 `, { mode: 0o755 });
   return spawnSync(process.execPath, [join(dir, 'pull.ts')], { encoding: 'utf8',
     env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1', DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined } });
+}
+
+/** A commit of `path`, in a process of its own; what it printed. */
+function commitInChild(path: string): string {
+  return inChild(`const { commitAndPush } = await import(${JSON.stringify(join(MODULES, 'git/commit-push.ts'))});
+await commitAndPush({ repo: ${JSON.stringify(reader)}, cwd: ${JSON.stringify(reader)}, paths: [${JSON.stringify(path)}], message: 'a commit' });`).stderr;
 }
 
 beforeEach(() => {
@@ -105,12 +117,28 @@ describe('an update that stopped part-way', () => {
       for (let attempt = 0; attempt < 2; attempt++) {
         const full = pullInChild(how);
         expect(full.status).not.toBe(0);
-        expect(`${full.stdout}${full.stderr}`).toContain('log.md');
+        expect(`${full.stdout}${full.stderr}`).toContain('long.md');
         expect(`${full.stdout}${full.stderr}`).toContain('the whole text is in Git');
       }
       fullDiskFor();
       expect(pullInChild(how).status).toBe(0);
       expectWhole();
+    }, 60_000);
+
+    test(`a disk that stays full, ${how}: a commit of another note goes through, one of the incomplete note is refused, and nothing is forgotten`, async () => {
+      fullDiskFor('merge', 'checkout-index');
+      expect(pullInChild(how).status).not.toBe(0);
+      const cut = read('long.md');
+      expect(cut).not.toBe(LONG);
+      put(reader, 'mine.md', 'My own note.\n');
+      git(reader, 'add', 'mine.md'); git(reader, 'commit', '-qm', 'my note');
+      expect(commitInChild('long.md')).toContain('An earlier update of');
+      expect(git(reader, 'show', 'HEAD:long.md')).toBe(LONG.trimEnd());
+      fullDiskFor();
+      expect(commitInChild('mine.md')).not.toContain('error');
+      expect(contents(incoming)).toEqual(incoming);
+      expect(read('mine.md')).toBe('My own note.\n');
+      expect(status()).toBe('');
     }, 60_000);
 
     test(`a download that fails, ${how}: nothing stays behind, and the next pull brings everything`, async () => {
@@ -131,12 +159,12 @@ describe('an update that stopped part-way', () => {
     store('cat');
     expect(read('a.md')).toBe('New text.\n');
     truncateSync(at('new/today.md'), 5_000);
-    truncateSync(at('log.md'), 5_000);
+    truncateSync(at('long.md'), 5_000);
     put(reader, 'mine.md', 'My own note.\n');
     git(reader, 'config', 'user.name', 'Example'); git(reader, 'config', 'user.email', 'example@example.invalid');
     const commit = (...paths: string[]) => allowed(() => commitAndPush({ repo: reader, cwd: reader, paths, message: 'my note' }));
     await expect(commit('new/today.md')).rejects.toThrow();
-    await commit('mine.md', 'log.md');
+    await commit('mine.md', 'long.md');
     expect(git(reader, 'log', '--format=%s', '--no-merges', `${before}..HEAD`, '--not', tip)).toBe('my note');
     expect(git(reader, 'show', '--name-only', '--format=', git(reader, 'log', '--format=%H', '--grep=my note'))).toBe('mine.md');
     expect(await sync()).toBe('pulled');
@@ -160,7 +188,7 @@ describe('an update that stopped part-way', () => {
 function leaveHalfDone(): void {
   git(reader, 'fetch', '-q', 'origin');
   put(reader, 'a.md', incoming['a.md']); put(reader, 'gone.md', null);
-  put(reader, 'log.md', incoming['log.md'].slice(0, 5_000));
+  put(reader, 'long.md', incoming['long.md'].slice(0, 5_000));
   put(reader, 'new/today.md', incoming['new/today.md'].slice(0, 5_000));
 }
 
@@ -187,20 +215,20 @@ describe('a checkout an older version left half-updated', () => {
 
   test('an incoming note the person edited stops the pull, and no file is touched', async () => {
     leaveHalfDone();
-    put(reader, 'log.md', `${LONG}My own line.\n`);
+    put(reader, 'long.md', `${LONG}My own line.\n`);
     const before = contents(incoming);
     expect(await sync()).not.toBe('pulled');
     expect(contents(incoming)).toEqual(before);
   }, 60_000);
 
   test('a note the person shortened is theirs', async () => {
-    git(writer, 'rm', '-q', '--cached', 'log.md');
-    put(writer, 'log.md', `${LONG}One more line.\n`);
-    git(writer, 'add', 'log.md'); git(writer, 'commit', '-qm', 'three'); git(writer, 'push', '-q', 'origin', 'main');
+    git(writer, 'rm', '-q', '--cached', 'long.md');
+    put(writer, 'long.md', `${LONG}One more line.\n`);
+    git(writer, 'add', 'long.md'); git(writer, 'commit', '-qm', 'three'); git(writer, 'push', '-q', 'origin', 'main');
     const shorter = LONG.slice(0, 5_000);
-    put(reader, 'log.md', shorter);
+    put(reader, 'long.md', shorter);
     expect(await sync()).not.toBe('pulled');
-    expect(read('log.md')).toBe(shorter);
+    expect(read('long.md')).toBe(shorter);
   }, 60_000);
 });
 
@@ -235,6 +263,16 @@ describe('files that Git does not have', () => {
     expect(read('gone.md/mine.md')).toBe('My own note.\n');
   }, 60_000);
 
+  test('a linked folder in the path of an incoming note: the file behind it stays', async () => {
+    const outside = join(dir, 'outside');
+    mkdirSync(outside); writeFileSync(join(outside, 'today.md'), incoming['new/today.md']);
+    git(reader, 'fetch', '-q', 'origin');
+    put(reader, 'a.md', incoming['a.md']);
+    symlinkSync(outside, at('new'));
+    await sync();
+    expect(readFileSync(join(outside, 'today.md'), 'utf8')).toBe(incoming['new/today.md']);
+  }, 60_000);
+
   test('a file written where a folder was stays', async () => {
     change('notes/deep.md', 'Deep.\n'); publish('a folder');
     expect(await sync()).toBe('pulled');
@@ -257,6 +295,29 @@ describe('files that Git does not have', () => {
 const url = process.env.DATABASE_URL;
 const engines: Array<[string, () => Promise<BrainEngine>]> = [['PGLite', async () => { const e = new PGLiteEngine(); await e.connect({}); return e as BrainEngine; }]];
 if (url && process.env.GBRAIN_TEST_ALLOW_DATABASE_URL === '1') engines.push(['Postgres', async () => { const e = new PostgresEngine(); await e.connect({ database_url: url }); return e as unknown as BrainEngine; }]);
+
+for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) test(`${databaseUrl ? 'Postgres' : 'PGLite'}: a sync of the working tree does not take a note that an update left cut short, and takes the whole one later`, async () => {
+  const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+  try {
+    const source = 'unfinished-14140';
+    await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)`, [source, reader]);
+    const run = () => allowed(() => performSync(engine, { sourceId: source, repoPath: reader, noPull: true, noEmbed: true, noExtract: true, workingTree: true }));
+    const saved = async () => (await engine.executeRaw<{ body: string }>(`SELECT compiled_truth AS body FROM pages WHERE slug = 'long' AND source_id = $1`, [source]))[0]?.body.length;
+    await run();
+    expect(await saved()).toBe(LONG.trimEnd().length);
+    fullDiskFor('merge', 'checkout-index');
+    expect(pullInChild('sync').status).not.toBe(0);
+    await withEnv({ PATH: `${join(dir, 'bin')}:${process.env.PATH}` }, async () => {
+      const error = await run().then(() => null, (e: Error & { code?: string }) => e);
+      expect(error?.code).toBe('storage_error');
+      expect(await saved()).toBe(LONG.trimEnd().length);
+      fullDiskFor();
+      await run();
+    });
+    expect(await saved()).toBe(LONG.trimEnd().length);
+    expect(status()).toBe('');
+  } finally { await close(); }
+}, 120_000);
 
 for (const [name, open] of engines) describe(`a managed checkout on ${name}`, () => {
   let engine: BrainEngine;
