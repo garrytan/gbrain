@@ -88,6 +88,7 @@ export function configuredRootImportError(dir: string, configuredRoots: string[]
 export async function listConfiguredRoots(
   engine: BrainEngine,
   destinationSourceId: string,
+  legacy = true,
 ): Promise<string[]> {
   const roots: string[] = [];
   try {
@@ -96,7 +97,7 @@ export async function listConfiguredRoots(
       [destinationSourceId],
     );
     for (const row of rows) if (row.local_path && isAbsolute(row.local_path)) roots.push(resolve(row.local_path)); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- resolves REGISTERED roots to build the containment allowlist (#4388 guard)
-    if (destinationSourceId === 'default') {
+    if (legacy && destinationSourceId === 'default') {
       const legacyRoot = await engine.getConfig('sync.repo_path');
       if (legacyRoot && isAbsolute(legacyRoot)) roots.push(resolve(legacyRoot)); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- same: registered root canonicalization for the guard allowlist
     }
@@ -766,6 +767,12 @@ export async function runImport(
   // never plans against the empty tables it started with (O-CEO-17).
   // #13720: importing a folder again keeps what the brain added to its pages; --fresh lets the files win where both changed.
   const folder = singleFile || opts.managedBookmark ? undefined : fresh ? 'files_win' as const : 'keep_edits' as const;
+  // #14030: a second folder with the same file names never replaces the notes of the first. Only an import of the source's own folder
+  // itself brings the pages' own files: one of a folder inside it names them by their path in that folder.
+  const keepOtherFolders = opts.managedBookmark ? undefined : !fresh;
+  const ownRoots = keepOtherFolders && !managedImport && !company ? await listConfiguredRoots(engine, sourceId ?? 'default', false) : [];
+  const namedFrom = realpathOrResolve(opts.slugRoot ?? importRoot);
+  const keepOthers = ownRoots.some(root => realpathOrResolve(root) === namedFrom) ? undefined : keepOtherFolders;
   const analyzeEvery = await importAnalyzeEveryPages(engine);
 
   async function processFile(eng: BrainEngine, filePath: string, settled?: PromiseSettledResult<ImportResult>) {
@@ -786,11 +793,11 @@ export async function runImport(
       // multimodal is enabled. The walker (collectMarkdownFiles) only picks
       // up images when GBRAIN_EMBEDDING_MULTIMODAL=true so this branch is
       // unreachable when the gate is off; defense-in-depth check anyway.
-      const importOnce = async () => company ? await importCompanyBrainFile(eng, filePath, sourceId!) : (await maybeImportConvertibleDocument(eng, filePath, importRelPath, { noEmbed, sourceId, ...(!singleFile ? { isDirectoryImport: true } : {}), ...(singleFile && explicitSlug ? { slug: explicitSlug } : {}) })) ?? (managedImport
-        ? await importManagedFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync, folder })
+      const importOnce = async () => company ? await importCompanyBrainFile(eng, filePath, sourceId!) : (await maybeImportConvertibleDocument(eng, filePath, importRelPath, { noEmbed, sourceId, keepOtherFolders, ...(!singleFile ? { isDirectoryImport: true, folder: opts.slugRoot ?? importRoot } : {}), ...(singleFile && explicitSlug ? { slug: explicitSlug } : {}) })) ?? (managedImport
+        ? await importManagedFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync, folder, keepOtherFolders })
         : isImageFilePath(relativePath) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
-        ? await importImageFile(eng, filePath, importRelPath, { noEmbed, sourceId })
-        : await importFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, bodyPolicy, firstCommitAt: firstCommits?.get(filePath), history: opts.history?.(filePath) }));
+        ? await importImageFile(eng, filePath, importRelPath, { noEmbed, sourceId, keepOtherFolders: keepOthers })
+        : await importFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, bodyPolicy, keepOtherFolders: keepOthers, firstCommitAt: firstCommits?.get(filePath), history: opts.history?.(filePath) }));
       const result = await throughLostConnection(eng, settled, importOnce, noEmbed && isMarkdownFilePath(filePath));
       // An import that landed while cancellation arrived is still complete.
       // Account for it before stopping, so resume never loses a successful path.
@@ -907,7 +914,7 @@ export async function runImport(
 
   async function processBatch(eng: BrainEngine, batch: string[]) {
     const settled = batch.length > 1 && !signal?.aborted && !batchContainsConvertibleDocument(batch) ? await settleManagedImportBatch(eng, batch, file => opts.slugRoot ? relative(opts.slugRoot, file)
-      : relative(importRoot, file), rel => !!opts.heldPaths?.has(rel), { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync, folder }) : undefined;
+      : relative(importRoot, file), rel => !!opts.heldPaths?.has(rel), { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync, folder, keepOtherFolders }) : undefined;
     for (const [i, file] of batch.entries()) await processFile(eng, file, settled?.[i]);
   }
   let workerError: unknown;
