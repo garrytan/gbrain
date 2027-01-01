@@ -131,7 +131,7 @@ export interface CredentialMetaFields {
 /** `replaced`: the owner chose the key in 1Password over this one. */
 export type OnePasswordGone = 'item_gone' | 'tag_gone' | 'tag_changed' | 'replaced';
 
-export interface OnePasswordConnection { vault_id: string; vault_name: string; /** The file the host keeps the token in. Then none is saved here. */ token_file?: string; /** When the first sync went through. Before it, nothing runs by itself. */ started_at?: string; items: Record<string, OnePasswordSeen>; /** The keys the owner picked to go to 1Password too, each with its item once there is one. */ sends?: Record<string, { item_id: string | null }> }
+export interface OnePasswordConnection { vault_id: string; vault_name: string; /** The file the host keeps the token in. Then none is saved here. */ token_file?: string; /** When the first sync went through. Before it, nothing runs by itself. */ started_at?: string; items: Record<string, OnePasswordSeen>; /** The keys the owner picked to go to 1Password too, each with its item once there is one. */ sends?: Record<string, { item_id: string | null; /** It didn't come from 1Password, so it is the owner's own again once it is no longer sent. */ own?: true }> }
 /** `changed`: 1Password's time of the version that was read. `id`: the copy it gave. `skip`: why it gave none. `again`: read it again next time, although it didn't change. */
 export interface OnePasswordSeen { changed: string; read_at: string; id?: string; skip?: string; again?: true }
 

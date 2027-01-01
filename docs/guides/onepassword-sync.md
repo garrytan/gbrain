@@ -116,7 +116,7 @@ Then name the ones you want:
 gbrain creds 1password send openai:default exa:default
 ```
 
-Your pick is your yes for those keys only. Each gets an item in the vault, with the tag that belongs to it. If an item has that tag already, GBrain uses that one and makes no second. **Agents: show the list and let the user pick. Never pick for them.**
+Your pick is your yes for those keys only. Each gets an item in the vault, with the tag that belongs to it. If an API Credential or a Password has that tag already, GBrain uses that one and makes no second. **Agents: show the list and let the user pick. Never pick for them.**
 
 The service account needs "Read & write" access to the vault. With a token that may only read, keys still come in, and the status says what the other direction needs. To change it, make a new service account for the same vault and connect again with its token.
 
@@ -131,7 +131,7 @@ The service account needs "Read & write" access to the vault. With a token that 
 
 These never go to 1Password: website logins, sign-ins such as Google's, keys that run out by themselves, the payment browser's key, 1Password's own tokens, and the recovery key or a backup of GBrain's encrypted credentials.
 
-To stop it: `gbrain creds 1password send --stop openai:default`. The key stays on both sides.
+To stop it: `gbrain creds 1password send --stop openai:default`. The key stays on both sides. If you had set it in GBrain, it is your own again: whatever happens to its item, GBrain keeps the key. The status then says that it leaves the item alone, until you take the tag off. A key that came from 1Password goes on following its item. Disconnecting does the same for every picked key.
 
 ## See how it stands
 

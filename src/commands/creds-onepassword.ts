@@ -150,7 +150,7 @@ export async function runOnePassword(args: string[], rt: OnePasswordCliRuntime, 
     }
     if (verb === 'send' && flags.has('--stop')) {
       const stopped = await pick(deps, names, false);
-      return say({ status: 'stopped', stopped, ...await status(deps) }, `No longer sent to 1Password: ${stopped.join(', ')}. Nothing was removed, here or there.\n`);
+      return say({ status: 'stopped', stopped, ...await status(deps) }, `No longer sent to 1Password: ${stopped.join(', ')}. Nothing was removed, here or there. A key you had set in GBrain is your own again: what happens to its item no longer matters. One that came from 1Password goes on following its item.\n`);
     }
     if (verb === 'send' || verb === 'keep') {
       const from = flags.get('--from');

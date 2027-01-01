@@ -152,6 +152,39 @@ describe('what goes', () => {
     expect(of(await sync())).toEqual([['conflict', 'set_by_hand']]);
     expect([await key(), item.fields[0]!.value, writes()]).toEqual([K2, K1, []]);
   });
+  test.each([['stopped', () => op.pick(deps, [ID], false)], ['disconnected and connected again', async () => { await op.disconnect(deps); await op.connect(deps, TOKEN); }]] as const)('once %s, the owner\'s own key no longer follows its item', async (_how, end) => {
+    const item = await sent(), before = (await vault.get(ID))!.meta;
+    await end();
+    const { onepassword: _mark, grant_generation: _before, ...kept } = before, { grant_generation: _now, ...meta } = (await vault.get(ID))!.meta;
+    expect(meta).toEqual(kept);
+    passes(HOUR); expect(of(await sync())).toEqual([['conflict', 'set_by_hand']]);
+    fake.edit(item, { value: K3 }); passes(HOUR); await sync();
+    expect(await key()).toBe(K1);
+    fake.drop(item); passes(HOUR); await sync();
+    expect([await key(), (await status()).withdrawn, writes()]).toEqual([K1, [], []]);
+  });
+  test('a key that came from 1Password goes on following its item when its sending is stopped', async () => {
+    const item = fake.add('OpenAI', 'gbrain/openai', K1);
+    await sync(); await pick(ID); passes(HOUR); await sync();
+    await op.pick(deps, [ID], false);
+    fake.edit(item, { value: K3 }); passes(HOUR);
+    expect(of(await sync())).toEqual([['changed', null]]);
+    expect(await key()).toBe(K3);
+  });
+  test('stopped in the moment its item is made, the owner\'s own key gets no mark', async () => {
+    await set(K1); await pick(ID);
+    deps.connect = async token => { const client = await fake.connect(token); return { ...client, create: async (...args) => { const made = await client.create(...args); await op.pick(deps, [ID], false); return made; } }; };
+    await sync(); deps.connect = fake.connect;
+    expect((await vault.get(ID))!.meta.onepassword).toBeUndefined();
+    fake.drop(there()[0]!); passes(HOUR); await sync();
+    expect(await key()).toBe(K1);
+  });
+  test('an item that can\'t hold a key doesn\'t count as the one that is there', async () => {
+    await set(K1); fake.add('OpenAI login', 'gbrain/openai', K2, 'Login');
+    expect((await op.sendList(deps)).keys.find(k => k.id === ID)).toMatchObject({ in_1password: false });
+    await pick(ID);
+    expect(of(await sync()).map(([state]) => state).sort()).toEqual(['sent', 'skipped']);
+  });
   test('stopping it while a sync runs: what hasn\'t gone yet doesn\'t go, and the pick stays taken back', async () => {
     await set(K1); await set(K2, 'exa:default'); await pick('exa:default', ID);
     deps.connect = async token => {

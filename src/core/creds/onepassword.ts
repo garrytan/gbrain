@@ -451,7 +451,7 @@ function applyPlan(entries: Readonly<Record<string, CredentialEntry>>, connected
   // A pick goes with its key: to the item that gives it now, or away when the owner withdrew it in 1Password.
   const sends = Object.fromEntries(Object.entries(vault.sends ?? {}).flatMap(([id, sent]) => {
     const now = set.get(id) ?? (remove.has(id) ? undefined : entries[id]);
-    return isCopyOf(now, vault.vault_id) ? [[id, { item_id: now!.meta.onepassword!.item_id }]] : remove.has(id) ? [] : [[id, sent]];
+    return isCopyOf(now, vault.vault_id) ? [[id, { ...sent, item_id: now!.meta.onepassword!.item_id }]] : remove.has(id) ? [] : [[id, sent]];
   }));
   const { sends: _picked, ...as } = vault, next: OnePasswordConnection = { ...as, vault_name: clean(vaultName, secrets), started_at: vault.started_at ?? at, items: seen, ...(Object.keys(sends).length > 0 ? { sends } : {}) };
   if (JSON.stringify(next) !== JSON.stringify(vault)) set.set(CONNECTION_ID, { ...connected.entry, meta: { ...connected.entry.meta, onepassword_vault: next } });
@@ -499,19 +499,19 @@ async function sendPicked(deps: OnePasswordDeps, client: OnePasswordClient, { to
   let canWrite: boolean | null = null, stop: 'read_only' | 'not_sent' | null = null, failed = 0;
 
   /** Saves what is known now about one key and its item, or nothing when `change` gives null. A pick that the owner took back meanwhile stays taken back. */
-  const save = (id: string, item: Written | null, change: (entry: CredentialEntry | undefined) => { set?: CredentialEntry[]; remove?: string[] } | null): Promise<boolean> => vault.changeEntries(current => {
+  const save = (id: string, item: Written | null, change: (entry: CredentialEntry | undefined, picked: boolean) => { set?: CredentialEntry[]; remove?: string[] } | null): Promise<boolean> => vault.changeEntries(current => {
     const still = requireConnection(current);
     if (still.entry.secret.token !== saved || still.vault.token_file !== token_file || still.vault.vault_id !== vault_id) throw new CredentialError('vault_generation_changed', ' for 1Password, which was connected again meanwhile');
     const { [id]: picked, ...sends } = still.vault.sends ?? {}, seen = { ...still.vault.items };
     for (const [key, value] of Object.entries(seen)) if (value.id === id) delete seen[key];
-    if (item) { if (picked) sends[id] = { item_id: item.id }; seen[item.id] = { changed: item.updated_at, read_at: iso(clock()), id }; }
-    const changed = change(current[id]);
+    if (item) { if (picked) sends[id] = { ...picked, item_id: item.id }; seen[item.id] = { changed: item.updated_at, read_at: iso(clock()), id }; }
+    const changed = change(current[id], picked !== undefined);
     if (!changed) return { result: false };
     const { set = [], remove = [] } = changed;
     return { set: [...set, { ...still.entry, meta: { ...still.entry.meta, onepassword_vault: { ...still.vault, items: seen, sends } } }], remove, result: true };
   });
-  /** Both sides have `key` now. If it was changed here meanwhile, it keeps no mark, and the next sync sends it again. */
-  const linked = (id: string, item: Written, key: string) => save(id, item, entry => entry?.secret.token === key ? { set: [{ ...entry, meta: { ...entry.meta, onepassword: { vault_id, item_id: item.id } } }] } : {});
+  /** Both sides have `key` now. If it was changed here meanwhile, it keeps no mark, and the next sync sends it again. Nor does the owner's own key get one when he stopped it meanwhile. */
+  const linked = (id: string, item: Written, key: string) => save(id, item, (entry, picked) => entry?.secret.token === key && (picked || !connection.sends![id]!.own) ? { set: [{ ...entry, meta: { ...entry.meta, onepassword: { vault_id, item_id: item.id } } }] } : {});
 
   for (const { id, do: what, item } of plan) {
     const saved = await vault.all(), entry = saved[id], chosen = choice?.id === id ? choice.from : null;
@@ -576,7 +576,7 @@ export interface SendableKey {
   id: string; title: string;
   /** The owner picked it: a change or removal here goes to 1Password. */
   picked: boolean;
-  /** An item in the vault has its tag already. Picking it makes no second one. */
+  /** An item that can hold a key has its tag already. Picking it makes no second one. */
   in_1password: boolean;
 }
 /** The saved keys that could go to 1Password. Names only, and nothing is changed. */
@@ -585,7 +585,7 @@ export async function sendList(deps: OnePasswordDeps): Promise<{ vault: VaultNam
   const { items, name } = await look(await open(deps, token), vault, hasItems(entries, vault), false);
   return {
     vault: { id: vault.vault_id, name: clean(name, secrets) }, can_write: readSyncState(deps.vault.path).can_write ?? null,
-    keys: Object.values(entries).filter(sendable).map(entry => ({ id: entry.id, title: clean(titleOf(entry.id, entry), secrets), picked: Object.hasOwn(vault.sends ?? {}, entry.id), in_1password: items.some(item => asksFor(item, entry.id)) })).sort((a, b) => a.id.localeCompare(b.id)),
+    keys: Object.values(entries).filter(sendable).map(entry => ({ id: entry.id, title: clean(titleOf(entry.id, entry), secrets), picked: Object.hasOwn(vault.sends ?? {}, entry.id), in_1password: items.some(item => asksFor(item, entry.id) && Object.hasOwn(VALUE_FIELD, item.category)) })).sort((a, b) => a.id.localeCompare(b.id)),
   };
 }
 
@@ -597,7 +597,15 @@ export async function compareNext(vault: FileVaultBackend, ids: readonly string[
   });
 }
 
-/** The owner's yes, for these names only, or the end of it. It sends nothing yet, and taking it back changes nothing on either side. */
+/** The owner's own keys among the picked ones, without the mark of their item: the sync leaves them alone from then on. */
+const givenBack = (entries: Readonly<Record<string, CredentialEntry>>, { vault_id, sends = {} }: OnePasswordConnection, ids: readonly string[]): CredentialEntry[] => ids.flatMap(id => {
+  const key = Object.hasOwn(entries, id) ? entries[id]! : undefined;
+  if (!sends[id]?.own || !isCopyOf(key, vault_id)) return [];
+  const { onepassword: _item, ...meta } = key!.meta;
+  return [{ ...key!, meta }];
+});
+
+/** The owner's yes, for these names only, or the end of it. It sends nothing yet, and taking it back changes no value on either side. */
 export async function pick(deps: OnePasswordDeps, ids: readonly string[], yes: boolean): Promise<string[]> {
   const asked = [...new Set(ids.map(id => id.trim().toLowerCase()))];
   return await deps.vault.changeEntries(entries => {
@@ -607,9 +615,9 @@ export async function pick(deps: OnePasswordDeps, ids: readonly string[], yes: b
       const key = Object.hasOwn(entries, id) ? entries[id]! : undefined;
       if (yes ? !key || !sendable(key) : !Object.hasOwn(sends, id)) throw new CredentialError('creds_input_invalid', ' (one of these names isn\'t in the list of keys that can be picked; gbrain creds 1password send shows it)');
       if (!yes) delete sends[id];
-      else sends[id] ??= { item_id: isCopyOf(key, vault.vault_id) ? key!.meta.onepassword!.item_id : null };
+      else sends[id] ??= { ...(isCopyOf(key, vault.vault_id) ? { item_id: key!.meta.onepassword!.item_id } : { item_id: null, own: true as const }) };
     }
-    return { set: [{ ...entry, meta: { ...entry.meta, onepassword_vault: { ...vault, sends } } }], result: asked };
+    return { set: [...(yes ? [] : givenBack(entries, vault, asked)), { ...entry, meta: { ...entry.meta, onepassword_vault: { ...vault, sends } } }], result: asked };
   });
 }
 
@@ -682,7 +690,7 @@ export async function resume(vault: FileVaultBackend, now = Date.now()): Promise
 export async function disconnect(deps: OnePasswordDeps): Promise<{ kept: string[] }> {
   const kept = await deps.vault.changeEntries(entries => {
     const { vault } = requireConnection(entries);
-    return { remove: [CONNECTION_ID], result: copiesOf(entries, vault.vault_id).map(entry => entry.id).sort() };
+    return { set: givenBack(entries, vault, Object.keys(vault.sends ?? {})), remove: [CONNECTION_ID], result: copiesOf(entries, vault.vault_id).map(entry => entry.id).sort() };
   });
   rmSync(statePath(deps.vault.path), { force: true });
   return { kept };
