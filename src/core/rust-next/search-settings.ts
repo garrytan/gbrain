@@ -30,7 +30,7 @@ const RULES: Readonly<Record<string, Rule>> = {
   'search.contextual_retrieval': { ...oneOf(CR_MODES), example: 'title' },
   'search.contextual_retrieval_disabled': { ...yesNo, example: 'true' },
   'context.private_notes': { ...yesNo, example: 'false' },
-  [REQUEST_LOG_DAYS]: { must: 'a whole number of days from 30 to 3650, or off', example: String(DEFAULT_MCP_LOG_RETENTION_DAYS), read: v => (mcpLogRetentionRefusal(v) === null ? parseMcpLogRetentionDays(v) ?? 'off' : undefined) },
+  'cycle.purge.mcp_request_log_retention_days': { must: 'a whole number of days from 30 to 3650, or off', example: String(DEFAULT_MCP_LOG_RETENTION_DAYS), read: v => (mcpLogRetentionRefusal(v) === null ? parseMcpLogRetentionDays(v) ?? 'off' : undefined) },
 };
 export const PRIVATE_NOTES = 'context.private_notes';
 export const SEARCH_SETTINGS = Object.keys(RULES);
