@@ -84,6 +84,7 @@ test('reflog messages classify into porcelain kinds, exclusions and other ref mo
   for (const m of ['merge origin/main: Fast-forward', 'pull: Fast-forward', 'reset: moving to HEAD~1', 'checkout: moving from a to b', 'branch: Created from HEAD', 'clone: from x', 'rebase (finish): returning to refs/heads/main']) expect(classifyReflogMessage(m)).toBe('excluded');
   expect(classifyReflogMessage('')).toBe('other');
   expect(classifyReflogMessage('gbrain: custom move')).toBe('other');
+  expect(classifyReflogMessage('gbrain: saves')).toBe('excluded');
 });
 
 test('seven commit kinds: only plain, amend, the guard bypass and plumbing are foreign', async () => {

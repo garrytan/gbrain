@@ -26,6 +26,7 @@ import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusa
 import { loadGbrainEnvFile } from '../../../core/gbrain-env-file.ts';
 import { MEMBER_PAGE_PREFIX, SCOPE_PAGE_SLUG } from '../../../core/access/principals.ts';
 import { isHoldingSlug } from '../../../core/facts-fence.ts';
+import { pageBodyBytesSql } from '../../../core/page-size-policy.ts';
 import { isSegmentedPage, pageBodyBytes } from '../../../core/page-body/page-shape.ts';
 import { preparationConfigView } from '../../../core/persistence/config-snapshot.ts';
 import { ReadDeadlineError, withReadDeadline } from '../../../core/read-deadline.ts';
@@ -242,14 +243,20 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
       ? await preparationConfigView(deadlineBoundEngine(engine))
       : engine;
     const bytesBlock = await (await import('../../../core/import-screen.ts')).effectiveBytesBlock(configEngine);
+    // A segmented page has its size in body_bytes; a schema from before that column has inline bodies only.
+    const segmentedSchema = await engine.executeRaw('SELECT p.body_storage, p.body_bytes FROM pages p LIMIT 0').then(() => true, (e: unknown) => {
+      if (isMissingSchemaObject(e, 'column', 'body_storage')) return false;
+      throw e;
+    });
+    const bodyBytes = segmentedSchema ? pageBodyBytesSql('p') : "(octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')))";
     // #1871: engine.executeRaw, not the dead-on-PGLite postgres singleton.
     const rows = await engine.executeRaw<{ slug: string; source_id: string; bytes: number }>(
       `SELECT p.slug, p.source_id,
-              octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) AS bytes
+              ${bodyBytes} AS bytes
        FROM pages p
        WHERE p.deleted_at IS NULL
          AND ${EMBED_SKIP_FILTER_FRAGMENT}
-         AND (octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, ''))) > $1
+         AND ${bodyBytes} > $1
        ORDER BY bytes DESC
        LIMIT ${OVERSIZED_LIST_LIMIT + 1}`,
       [bytesBlock],
@@ -261,29 +268,23 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
     const [skipped] = await engine.executeRaw<{ n: number; chunkless: number }>(`SELECT COUNT(*)::int AS n,
          COUNT(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id))::int AS chunkless FROM pages p
        WHERE p.deleted_at IS NULL AND p.frontmatter->'embed_skip'->>'reason' = 'oversized'
-         AND (octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, ''))) <= $1`, [bytesBlock]);
+         AND ${bodyBytes} <= $1`, [bytesBlock]);
     const backfillable = Number(skipped?.n ?? 0);
     const chunklessMarked = Number(skipped?.chunkless ?? 0);
-    // Decision #10: a segmented page's body columns are NULL, so both size scans above pass it by.
-    const [segmented] = await engine.executeRaw<{ n: number }>(`SELECT COUNT(*)::int AS n FROM pages p WHERE p.deleted_at IS NULL AND p.body_storage = 'segmented'`).catch((e: unknown) => {
-      if (isMissingSchemaObject(e, 'column', 'body_storage')) return [];
-      throw e;
-    });
-    const oversizedCheck = (check: Check) => checks.push(withSkippedSegmented(check, Number(segmented?.n ?? 0)));
     if (backfillable > 0) {
-      oversizedCheck({
+      checks.push({
         name: 'oversized_pages',
         status: 'warn',
         // #7184: a marked page keeps its chunks once healed or rewritten, so say how many are truly invisible.
         message: `${backfillable} page(s) still carry the size-skip marker an older gbrain wrote, and now fit under the ${bytesBlock}-byte bytes_block: `
           + `${chunklessMarked} have no chunks, so not even keyword search finds them, and ${backfillable - chunklessMarked} are keyword-only with no vectors. `
-          + 'A page whose rewrite fails (an invalid fence, for example) keeps the marker until its content is repaired. Fix: gbrain reindex --oversized (free, CPU only; pages over 1 MiB then wait for embedding approval).',
+          + 'The next gbrain embed --stale takes the marker off by itself. Fix: gbrain reindex --oversized does it now (free, CPU only).',
         details: { marked: backfillable, chunkless: chunklessMarked },
-        fix: agentFix(['gbrain', 'reindex', '--oversized'], 'Re-chunks the size-skipped pages so keyword search finds them; it calls no paid provider and holds large pages for embedding approval.',
+        fix: agentFix(['gbrain', 'reindex', '--oversized'], 'Re-chunks the size-skipped pages so keyword search finds them; it calls no paid provider, and the next embed run gives the pages their vectors.',
           'oversized_pages', { docs: 'docs/guides/memory-boundaries.md#large-pages-upgrade' }),
       });
     } else if (rows.length === 0) {
-      oversizedCheck({
+      checks.push({
         name: 'oversized_pages',
         status: 'ok',
         message: `No pages exceed ${bytesBlock} bytes (excluding embed_skip pages, which already took the accepted non-embeddable remediation)`,
@@ -293,7 +294,7 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
       const top = oversizeRows.slice(0, 3)
         .map(r => `${r.slug} (${r.bytes}b, src=${r.source_id})`)
         .join('; ');
-      oversizedCheck({
+      checks.push({
         name: 'oversized_pages',
         status: 'warn',
         details: { count: Math.min(rows.length, OVERSIZED_LIST_LIMIT), exact: !capped, ...(capped ? { limit: OVERSIZED_LIST_LIMIT } : {}) },
