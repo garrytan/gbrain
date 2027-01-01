@@ -142,17 +142,13 @@ export interface AdmitConvertedDocumentOptions {
  * A folder import names a document by its path inside the folder, so a folder that moved keeps its notes, and two folders
  * can hold different documents under one name. The import log says which folder the note's document came from: in a row of its
  * own, or, for a document imported before those were written, in the row of its import. A row of its own counts only for the
- * very document the note holds (`sha`): an import that another one got ahead of wrote a row and then was refused. Where that
- * names no folder, or two that hold the same bytes, the newest row decides: that of an import comes at its end and lists
- * only what it saved.
+ * very document the note holds (`sha`): an import that another one got ahead of wrote a row and then was refused.
  */
 async function folderOfDocument(engine: BrainEngine, sourceId: string, slug: string, sha: string | null): Promise<string | null> {
-  const folders = await engine.executeRaw<{ folder: string; named: boolean }>(
-    `SELECT source_ref AS folder, bool_or(source_type = '${FOLDER_OF_DOCUMENT}' AND summary = $3) AS named FROM ingest_log
-      WHERE source_id = $1 AND (source_type = 'directory' OR source_type = '${FOLDER_OF_DOCUMENT}' AND summary IN ($3, $4))
-        AND pages_updated @> jsonb_build_array($2::text) GROUP BY source_ref ORDER BY max(id) DESC`, [sourceId, slug, documentRow(slug, sha), documentRow(slug)]);
-  const named = folders.filter(row => row.named);
-  return (named.length === 1 ? named[0] : folders[0])?.folder ?? null;
+  const [last] = await engine.executeRaw<{ folder: string }>(
+    `SELECT source_ref AS folder FROM ingest_log WHERE source_id = $1 AND (source_type = 'directory' OR source_type = '${FOLDER_OF_DOCUMENT}' AND summary IN ($3, $4))
+       AND pages_updated @> jsonb_build_array($2::text) ORDER BY (source_type = '${FOLDER_OF_DOCUMENT}' AND summary = $3) DESC, source_type = '${FOLDER_OF_DOCUMENT}' DESC, id DESC LIMIT 1`, [sourceId, slug, documentRow(slug, sha), documentRow(slug)]);
+  return last?.folder ?? null;
 }
 
 /** The first rows did not say which document they were written for. */

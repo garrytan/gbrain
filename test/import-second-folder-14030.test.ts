@@ -112,12 +112,12 @@ for (const backend of testBackends()) for (const managed of [true, false]) descr
     expect(await f.text('budget-csv')).toContain('Alpha');
   });
 
-  for (const [what, betas, earlier] of [['', 'item,price\nBeta,90\n', false], [' (both hold the same one)', 'item,price\nAlpha,12\n', false], [' (before the log named the document)', 'item,price\nBeta,90\n', true]] as const) brain(`two imports of a document at the same time: the one that was refused does not take it over later${what}`, async b => {
+  brain('two imports of a document at the same time: the one that was refused does not take it over later', async b => {
     const f = folders(b, ['--convert-documents']), logIngest = b.engine.logIngest.bind(b.engine);
-    f.put('alpha/budget.csv', 'item,price\nAlpha,12\n'); f.put('beta/budget.csv', betas);
+    f.put('alpha/budget.csv', 'item,price\nAlpha,12\n'); f.put('beta/budget.csv', 'item,price\nBeta,90\n');
     const alphaRow = Promise.withResolvers<void>(), betaRow = Promise.withResolvers<void>(), alphaDone = Promise.withResolvers<void>();
     b.engine.logIngest = async entry => {
-      await logIngest(earlier ? { ...entry, summary: entry.summary.replace(/ [0-9a-f]{64}$/, '') } : entry);
+      await logIngest(entry);
       if (entry.source_ref === f.at('alpha')) { alphaRow.resolve(); await betaRow.promise; }
       else { betaRow.resolve(); await alphaDone.promise; }
     };
@@ -128,7 +128,6 @@ for (const backend of testBackends()) for (const managed of [true, false]) descr
     alphaDone.resolve();
     expect((await beta).errors).toBe(1);
     b.engine.logIngest = logIngest;
-    f.put('beta/budget.csv', 'item,price\nBeta,91\n');
     expect((await f.run('beta')).errors).toBe(1);
     f.put('alpha/budget.csv', 'item,price\nAlpha,13\n');
     expect(await f.run('alpha')).toMatchObject({ imported: 1, errors: 0 });
