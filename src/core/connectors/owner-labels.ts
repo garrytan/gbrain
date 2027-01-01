@@ -149,16 +149,15 @@ const isContact = (item: Frontmatter) => item.google_contact_id != null || item.
 /** SQL: a connector wrote the page, also when somebody has changed it since. */
 export const onceConnectorTextSql = (alias: string) => `(${connectorTextSql(alias)} OR EXISTS (SELECT 1 FROM page_versions once_of WHERE once_of.page_id = ${alias}.id AND ${connectorOriginSql('once_of')}))`;
 type ItemId = (typeof ITEM_IDS)[number];
-/** The heading and what comes before the next empty line. */
-const HEADING = '^\\s*#[^\\n]*\\n([^\\n]+\\n)*\\n';
-const contactStart = (from: string) => new RegExp(`${HEADING}([^\\n]+\\n)*([^\\n]* )?Contact: [^\\n]*\\. \\[Source: ${from} Contacts\\]\\n\\n## Open Threads`);
 /**
  * How every page of such an item begins, since these connectors exist. A line that somebody copied from one into a page of their own doesn't count.
+ * Each is a heading, what comes before the next empty line, and a line of the connector's.
  * Mail and meetings need none: the names of their pages always ended in the hash of the id.
  */
 const RENDERED_START: Partial<Record<ItemId, RegExp>> = {
-  google_contact_id: contactStart('Google'), apple_contact_id: contactStart('Apple'),
-  event_id: new RegExp(`${HEADING}\\d{4}-\\d{2}-\\d{2}( \\d{2}:\\d{2})? \\u2192 `),
+  google_contact_id: /^\s*#[^\n]*\n([^\n]+\n)*\n([^\n]+\n)*([^\n]* )?Contact: [^\n]*\. \[Source: Google Contacts\]\n\n## Open Threads/,
+  apple_contact_id: /^\s*#[^\n]*\n([^\n]+\n)*\n([^\n]+\n)*([^\n]* )?Contact: [^\n]*\. \[Source: Apple Contacts\]\n\n## Open Threads/,
+  event_id: /^\s*#[^\n]*\n([^\n]+\n)*\n\d{4}-\d{2}-\d{2}( \d{2}:\d{2})? \u2192 /,
 };
 /** What the header has on all of them. One that a person gave only the id has less. */
 const RENDERED_KEYS: Partial<Record<ItemId, readonly string[]>> = {

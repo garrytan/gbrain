@@ -258,7 +258,7 @@ function registerSuite(backend: TestBackend) {
         if (managed) await quietly(() => settleConnectorWrites(engine, id));
       };
       const set = (slug: string, key: string, value: unknown) => save('put_page', slug, content => ({
-        content: content.replace(new RegExp(`^${key}:.*\n`, 'm'), '').replace('---\n', `---\n${key}: ${JSON.stringify(value)}\n`) }));
+        content: content.replace(new RegExp(`^${key}:.*\n(?:(?:[ \\t]+|- )\\S.*\n)*`, 'm'), '').replace('---\n', `---\n${key}: ${JSON.stringify(value)}\n`) }));
       const unset = (slug: string, key: string) => save('edit_page', slug, content => {
         const lines = content.split('\n');
         const from = lines.findIndex(line => line.startsWith(`${key}:`));
