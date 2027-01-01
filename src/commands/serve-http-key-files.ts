@@ -17,10 +17,11 @@ import { autoUpload, tendSavedKeys, type Target } from '../core/custody/after-ch
 import { countedPlace } from '../core/custody/bundle.ts';
 import type { CustodyDirs } from '../core/custody/change.ts';
 import { inspectSshKey, MAX_FILE_BYTES } from '../core/custody/content.ts';
-import { initWithExistingKey, previewRemove, putCredential, readCredential, removeCredential, requireId, requireVersion, summaryOf, type GivenKey, type Notice } from '../core/custody/entries.ts';
+import { initWithExistingKey, keyFileStatus, previewRemove, putCredential, readCredential, removeCredential, replaceMachineKey, requireId, requireVersion, summaryOf, type GivenKey, type Notice } from '../core/custody/entries.ts';
 import { custodyError, invalid, isCustodyError } from '../core/custody/errors.ts';
 import { custodyFailure } from '../core/custody/failure.ts';
 import { listCredentials } from '../core/custody/inspect.ts';
+import { resolveReal } from '../core/custody/destination.ts';
 import { machineKeyFolder, newRecoveryKey, parseRecoveryKey } from '../core/custody/keys.ts';
 import { recordUse } from '../core/custody/log.ts';
 import { configuredDestination, configuredTarget, destinationRules } from '../core/custody/places.ts';
@@ -60,6 +61,20 @@ const text = (body: Body, field: string): string => {
   if (typeof value !== 'string' || value === '') throw invalid(`The request has no ${field}.`, { detail: { field } });
   return value;
 };
+
+/** Said at the start of a server and on the page. The saved keys stay as they are, and everything else works. */
+const LOCKED = 'The saved sign-ins are encrypted and can\'t be opened, because the key file of this computer is missing or is another one. Nothing was deleted or changed.';
+/** Where the key file should be and how to get the saved keys back, or null when it opens them or nothing is encrypted. */
+async function whyLocked(dirs: CustodyDirs): Promise<string | null> {
+  if (storeStatus(dirs) === 'absent') return null;
+  const state = readState(dirs);
+  if (await keyFileStatus(state) === 'ready') return null;
+  return `${LOCKED} It should be at ${state.machine_key.path}. If the host puts it there, set it again in the host's settings and restart. If it is gone, the recovery key opens them again.`;
+}
+/** One line in the log of a server that starts without its machine key. It never stops the start. */
+export async function sayWhenLocked(log: (line: string) => void): Promise<void> {
+  try { const why = await whyLocked(custodyDirs()); if (why) log(`[saved-keys] WARNING: ${why} On this computer: gbrain custody machine-key new`); } catch { /* silent-read-ok: doctor names a damaged store */ }
+}
 
 const realPath = (path: string): string => existsSync(path) ? realpathSync(path) : path;
 
@@ -109,6 +124,13 @@ export function mountKeyFiles(app: Express, deps: KeyFilesDeps): void {
   const logged = async (req: Request, action: SavedKeyAction, name: string): Promise<void> => {
     try { await logSavedKeyAction(deps.engine, action, name, deps.sessionOf(req)); } catch { deps.log(`[key-files] ${action} of ${name} is done, but its log row could not be written`); }
   };
+  /** `machine_key_exists`: the caller says that the host made the file. A missing one would be written here, and be gone with the next deploy. */
+  const machineKeyPath = (body: Body): string | null => {
+    if (body.machine_key_path === undefined) return null;
+    const path = text(body, 'machine_key_path');
+    if (body.machine_key_exists === true && !existsSync(resolveReal(path))) throw invalid(`There is no key file at ${path} yet. Nothing was changed.`, { next: 'Add it in the settings of the host and restart GBrain or deploy it again. Then try this again.', detail: { field: 'machine_key_path' } });
+    return path;
+  };
   const requireReady = (): void => {
     if (storeStatus(dirs) === 'absent' || !readState(dirs).recovery.confirmed_at) throw custodyError('custody_not_initialized', 'Set up encryption first. Private key files are only kept encrypted.', { next: 'Choose Set up encryption on the Credentials page.' });
   };
@@ -118,7 +140,8 @@ export function mountKeyFiles(app: Express, deps: KeyFilesDeps): void {
     const status = storeStatus(dirs);
     if (status === 'absent') return { ...facts, state: 'off' };
     const { recovery } = readState(dirs);
-    return { ...facts, state: recovery.confirmed_at ? 'on' : 'unconfirmed', recovery_id: recovery.recovery_id, recovery_key_files: keyFilesPresent(readState(dirs)) };
+    const locked = await whyLocked(dirs);
+    return { ...facts, state: locked ? 'locked' : recovery.confirmed_at ? 'on' : 'unconfirmed', ...(locked ? { message: locked } : {}), recovery_id: recovery.recovery_id, recovery_key_files: keyFilesPresent(readState(dirs)) };
   }
 
   app.get('/admin/api/v1/key-files', requireAdmin, connectionsLimit, answer(async req => {
@@ -133,8 +156,9 @@ export function mountKeyFiles(app: Express, deps: KeyFilesDeps): void {
     return { csrf_token: deps.csrf(req), can_show_keys: mayShowKeys(req, deps.issuerUrl, deps.env), encryption: damaged ?? await encryption(), files };
   }, null));
 
-  app.post('/admin/api/v1/encryption/new-recovery-key', requireAdmin, connectionsLimit, guardMutation, answer(async (req, _body, correlationId) => {
+  app.post('/admin/api/v1/encryption/new-recovery-key', requireAdmin, connectionsLimit, guardMutation, answer(async (req, body, correlationId) => {
     refusePublic(req, correlationId);
+    machineKeyPath(body);
     if (storeStatus(dirs) !== 'absent') throw custodyError('custody_already_initialized', 'Encryption is set up here already.');
     const key = await newRecoveryKey();
     return { recovery_id: key.id, recovery_key: key.identity };
@@ -143,17 +167,22 @@ export function mountKeyFiles(app: Express, deps: KeyFilesDeps): void {
   app.post('/admin/api/v1/encryption/confirm', requireAdmin, connectionsLimit, guardMutation, answer(async (req, body) => {
     const given: GivenKey = { key: await parseRecoveryKey(Buffer.from(text(body, 'recovery_key'))), source: 'prompt', path: null };
     if (body.recovery_id !== undefined && body.recovery_id !== given.key.id) throw custodyError('custody_recovery_mismatch', 'That is another recovery key than the one shown here. Nothing was changed.', { next: 'Paste the one you saved just now.' });
+    const reopened: Notice[] = [];
     if (storeStatus(dirs) === 'absent') {
-      await initWithExistingKey(dirs, { given, machineKeyPath: body.machine_key_path === undefined ? null : text(body, 'machine_key_path'), rules: await rules() });
+      await initWithExistingKey(dirs, { given, machineKeyPath: machineKeyPath(body), rules: await rules() });
     } else {
+      if (await whyLocked(dirs)) {
+        const { machine_key } = await replaceMachineKey(dirs, { given, machineKeyPath: machineKeyPath(body), rules: await rules() });
+        reopened.push({ code: 'custody_machine_key_replaced', message: `The saved sign-ins open again. This computer's key is now in ${machine_key.path}. That file has to survive an update of GBrain.` });
+      }
       const done = await confirmRecovery(dirs, given, await target(), await rules());
       if (done.restore_failed) throw custodyError('custody_restore_unproven', 'The key is right, but the newest backup in storage did not restore with it.', { changed: 'partial' });
       const damaged = done.damaged.length > 0 ? [{ code: 'custody_entry_damaged', message: `The key is right, but it can't open these stored files, which are damaged: ${done.damaged.join(', ')}. Bring them back from a backup with gbrain custody restore on the computer that runs GBrain, then try again.` }] : [];
-      if (!done.confirmed || damaged.length > 0) return { recovery_id: given.key.id, confirmed: false, encryption: await encryption(), notices: [...done.notices, ...damaged] };
+      if (!done.confirmed || damaged.length > 0) return { recovery_id: given.key.id, confirmed: false, encryption: await encryption(), notices: [...reopened, ...done.notices, ...damaged] };
     }
     recordUse('recovery_confirm', []);
     await logged(req, 'set_up_encryption', `recovery-key:${given.key.id}`);
-    const notices: Notice[] = await tendSavedKeys(target, 'first', vault.path);
+    const notices: Notice[] = [...reopened, ...await tendSavedKeys(target, 'first', vault.path)];
     return { recovery_id: given.key.id, confirmed: true, encryption: await encryption(), notices };
   }));
 

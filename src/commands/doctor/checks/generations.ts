@@ -50,7 +50,7 @@ export async function generationRetirementsCheck(engine: BrainEngine, sourceIds?
       for (const [source_id, pages] of Map.groupBy(lost, page => page.source_id)) {
         const withRows = pages.filter(page => page.rows.length);
         const reworded = pages.reduce((sum, page) => sum + page.reworded, 0);
-        const ambiguous = withRows.reduce((sum, page) => sum + (page.why === 'in_code' ? 0 : page.rows.length), 0);
+        const ambiguous = withRows.reduce((sum, page) => sum + page.rows.filter(row => row.why !== 'in_code').length, 0);
         bySource.push({ source_id, kind, keys: withRows.length, items: withRows.reduce((sum, page) => sum + page.rows.length, 0),
           oldest: withRows.map(page => page.created_at).sort()[0] ?? null, ...(reworded ? { reworded } : {}), ...(ambiguous ? { ambiguous } : {}) });
       }
