@@ -42,6 +42,7 @@ import { factsFenceHeld, fenceRowKeys, moveKeptRows, pageFenceRowKeys } from '..
 import { projectTakeFenceGeneration } from '../generations/adapters/take-rows.ts';
 import { lastReadableLinksFence, linksFenceProjectionRows, projectLinksFence } from '../links-fence-projection.ts';
 import { readPageLinksFence } from '../links-fence.ts';
+import { recordTimelineCut, TIMELINE_CUT_MIN } from './timeline-cut.ts';
 
 const FENCE_PAIRS=[{begin:FACTS_FENCE_BEGIN,end:FACTS_FENCE_END},{begin:TAKES_FENCE_BEGIN,end:TAKES_FENCE_END}];
 
@@ -921,6 +922,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
         .then(rows => { for (const row of rows) if (row.removed) removedDates.push(row.date); return rows; }),
       ...timelineChunks(entries).map(rows => () => insertCanonicalTimeline(tx, id, rows)),
       () => tx.updateTimelineDetails(id, refreshes),
+      ...(writer === 'file' && deletionRows.length >= TIMELINE_CUT_MIN ? [() => recordTimelineCut(tx, id, storedRows.length)] : []),
     ];
     const started = Date.now();
     const steps: Array<[string, number]> = [];
