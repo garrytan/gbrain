@@ -42,6 +42,8 @@ From then on GBrain looks every hour by itself, as long as `gbrain serve` or `gb
 
 Many hosts can put a secret into a file that only your program reads, such as `/etc/secrets/onepassword-token`. GBrain can take the token from there, so that none is saved with the keys.
 
+This is worth it when your host has such a place for secrets and no other readable key or token lies on GBrain's disk. Otherwise a copy of that disk gives away the others all the same, and the token can stay where it is.
+
 1. Make the secret file at your host. Put only the token in it. In a folder of your own, run `chmod 600` on it; on a disk that the host mounts read-only, its permissions don't matter.
 2. On that computer, run this with the whole path:
 
