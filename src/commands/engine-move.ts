@@ -15,6 +15,7 @@ import { columnOf } from '../cli/rust-next/query.ts';
 import { bringBack, type Difference, type There } from '../core/brain-copy/bring-back.ts';
 import { bringAccess } from '../core/brain-copy/bring-access.ts';
 import { writeRows } from '../core/brain-copy/bring-close.ts';
+import { namedBy, refuseClosedToOwner } from '../core/brain-copy/closed-to-owner.ts';
 import { closeForMove, finishSaves, letThrough, markClosed, openAgain, readClosed, type Closed } from '../core/brain-copy/closed.ts';
 import { Committed, keepRemoteHad, ownFolders, type ReadTo, type Rule } from '../core/brain-copy/own-checkouts.ts';
 import { atOneMoment, numbersOf, readAccess, searchSettingsOf, survey, type Access } from '../core/brain-copy/read-postgres.ts';
@@ -56,6 +57,8 @@ const HELP = [
   'What comes in of such kinds while it copies doesn\'t stop it: the old brain keeps that too, and the end names it. What waits for your decision is written to ~/.gbrain/moved-over/waiting.md, for you alone.',
   'The Rust engine knows open pages and private ones, nothing between. If pages, folders or members of this brain are limited to certain readers, it first says how many pages and which readers that is about, and moves nothing.',
   'With --limited-as-private those pages, and what is saved in those folders, are private on the Rust engine, for you and your own agents. back gives them their readers and rules again.',
+  'Nothing moves while the brain\'s owner isn\'t among the readers of a page, or while a source of another member is closed to all his agents. The command names them, and what he can do.',
+  'Every agent of the owner reads all sources on the Rust engine. If one reads only some today, the command names it, and moves the brain once you add source-limits to --leave-out.',
   '',
   'back brings what was saved on the Rust engine into the old brain: new, changed, moved, deleted and purged pages, private marks and facts. Then it compares, and gbrain uses the old brain again.',
   'What the old brain can\'t take, or has otherwise, is held: named line by line, with the text it has on the Rust engine in ~/.gbrain/moved-back. You decide what becomes of it.',
@@ -106,7 +109,7 @@ export async function runEngineMove(command: 'move' | 'back', args: string[], de
     return command === 'move' ? await over(file, resolve(asked.to!), asked, deps, say, out) : await back(file, asked, deps, say, out);
   } catch (e) {
     if (!(e instanceof OperationError)) throw e;
-    if (asked.json) out(JSON.stringify({ ok: false, ...('limited' in e ? { limited: e.limited } : {}), error: e.toJSON() }));
+    if (asked.json) out(JSON.stringify({ ok: false, ...namedBy(e), error: e.toJSON() }));
     else { err(e.message); if (e.suggestion) err(e.suggestion); }
     return 1;
   }
@@ -136,7 +139,7 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
     if (closed && closed.to !== dir) throw opError('config_error', `A move of this brain to ${closed.to} was begun before.`, `Go on with gbrain engine move --to ${closed.to}, or open the brain again with gbrain engine back.`);
     if (closed?.state === 'returning') throw opError('config_error', 'This brain is on its way back from the Rust engine.', 'Run gbrain engine back again first.');
     if (closed?.state !== 'moved') {
-      const limited = await lookAtLimits(engine);
+      const limited = await lookAtLimits(engine, leaveOut);
       if (limited && !limitedAsPrivate) {
         throw Object.assign(opError('invalid_params', `${aboutLimited(limited).join('\n')}\nNothing was moved, because that is for you to decide.`, 'To move the brain so, run the same command with --limited-as-private.'), { limited });
       }
@@ -195,8 +198,9 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
 }
 
 /** What only certain readers read in this brain. One with another schema version is refused later, by its own words. */
-const lookAtLimits = (engine: BrainEngine) => engine.transaction(tx => withEngineScope(tx, async () => {
+const lookAtLimits = (engine: BrainEngine, leaveOut: readonly string[]) => engine.transaction(tx => withEngineScope(tx, async () => {
   await atOneMoment(tx);
+  await refuseClosedToOwner(tx, leaveOut);
   if (Number(await tx.getConfig('version')) !== LATEST_VERSION) return null;
   noteSchemaVersion(tx, LATEST_VERSION);
   await readHonorAliases(tx);

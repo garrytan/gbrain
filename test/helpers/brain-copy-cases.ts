@@ -1,9 +1,12 @@
 import { beforeAll, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { differencesOf, hashesOf, toSend, type Hashes } from '../../src/core/brain-copy/changes.ts';
+import { runEngineCopy } from '../../src/commands/engine-copy.ts';
+import { countBeside, differencesOf, hashesOf, toSend, type Hashes } from '../../src/core/brain-copy/changes.ts';
+import { refuseClosedToOwner } from '../../src/core/brain-copy/closed-to-owner.ts';
 import { atOneMoment, countAgain, nothingSent, readBrain, survey, type Sent, type Survey } from '../../src/core/brain-copy/read-postgres.ts';
 import { COPIED, FATES, KEPT_WITH_PAGE, KEPT_WITH_ROW, LEFT_OUT, NOT_NEEDED, REFUSED } from '../../src/core/brain-copy/tables.ts';
 import { parseMarkdown } from '../../src/core/markdown.ts';
+import { mintLegacyToken } from '../../src/core/token-mint.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { fillBrain, LONG_NUMBERS_SAID } from './brain-with-everything.ts';
@@ -369,6 +372,161 @@ export function brainCopyCases(get: () => BrainEngine): void {
       await run('DELETE FROM pages WHERE id = ANY($1::int[])', [[...limited, open]]);
       await run("DELETE FROM access_policy_state WHERE source_id = 'desk'");
       await run("UPDATE access_members SET labelled_only = false WHERE id = 'bob'");
+    }
+  });
+
+  test('stays where it is while its owner isn\'t among the readers of something in it, with or without the flag, and says what he can do', async () => {
+    const run = (sql: string, params: unknown[] = []) => get().executeRaw<{ id: number }>(sql, params);
+    const page = async (slug: string, fields: object = {}, type = 'note', deleted = false) => Number((await run(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter, chunker_version, deleted_at)
+      VALUES ('desk', $1, $2, $1, 'It is about a kite.', '', $3::text::jsonb, 4, CASE WHEN $4 THEN now() END) RETURNING id`, [slug, type, JSON.stringify(fields), deleted]))[0]!.id);
+    const fact = (on: string) => run("INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug) VALUES ('desk', 'kites/open', 'A kite flies', 'fact', 'world', 'test', $1)", [on]);
+    const rule = (...readers: string[]) => run("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ('desk', 'kites', 'kites/ruled/', $1::text[], 1) ON CONFLICT (source_id, rule_id) DO UPDATE SET readable_by = excluded.readable_by, revision = access_rules.revision + 1", [readers]);
+    const closed = () => atOnce(tx => refuseClosedToOwner(tx, ['source-limits'])).then(() => [], e => (e as { closed_to_owner: string[] }).closed_to_owner.map(n => n.replace('desk/', '')));
+    const readBy = (id: number, ...readers: string[]) => run("UPDATE pages SET frontmatter = frontmatter || jsonb_build_object('readable_by', $2::text::jsonb) WHERE id = $1", [id, JSON.stringify(readers)]);
+    try {
+      expect(await closed()).toEqual([]);
+      await run("INSERT INTO access_policy_state (source_id) VALUES ('desk')");
+      const bobs = await page('kites/bobs', { visibility: 'private', readable_by: ['member:bob'] });
+      await page('kites/hers', { readable_by: ['member:alice'] });
+      await page('kites/open');
+      await page('kites/told', { derived_from: ['kites/bobs'] });
+      expect(await closed()).toEqual(['kites/bobs', 'kites/told']);
+      for (const command of ['copy', 'compare'] as const) for (const flag of [[], ['--limited-as-private']]) {
+        const out: string[] = [], open = async () => Object.create(get(), { disconnect: { value: async () => undefined } }) as BrainEngine;
+        expect(await runEngineCopy(command, ['--to', '/nowhere/kites', '--json', ...flag], { open, bin: '/nowhere/gbrain-engine', out: l => out.push(l), err: () => undefined })).toBe(1);
+        const { closed_to_owner, error } = JSON.parse(out.join('\n')) as Line;
+        expect(closed_to_owner).toEqual(['desk/kites/bobs', 'desk/kites/told']);
+        for (const part of ['2 pages: desk/kites/bobs, desk/kites/told', '--readers <its readers>,alice', 'gbrain access rule add', 'gbrain access owner reads-restricted on']) expect(JSON.stringify(error)).toContain(part);
+      }
+      // What was made from a page follows it, and a group with the owner in it names him too.
+      await readBy(bobs, 'member:bob', 'member:alice');
+      expect(await closed()).toEqual([]);
+      await readBy(bobs, 'group:team');
+      expect(await closed()).toEqual(['kites/bobs', 'kites/told']);
+      await run("INSERT INTO access_group_members (group_id, member_id) VALUES ('team', 'alice')");
+      expect(await closed()).toEqual([]);
+      await run("DELETE FROM access_group_members WHERE member_id = 'alice'");
+      await readBy(bobs, 'member:alice');
+
+      await rule('member:bob');
+      await page('kites/ruled/one');
+      await page('kites/atom', { source_slug: 'kites/ruled/one' }, 'atom');
+      await fact('kites/ruled/one');
+      // The page of this one is gone, and its folder still has its rule.
+      await fact('kites/ruled/gone');
+      expect(await closed()).toEqual(['kites/ruled/one', 'kites/atom', 'kites/ruled/gone']);
+      await run("UPDATE facts SET expired_at = now() WHERE source_markdown_slug = 'kites/ruled/gone'");
+      expect(await closed()).toEqual(['kites/ruled/one', 'kites/atom']);
+      await rule('member:bob', 'member:alice');
+      expect(await closed()).toEqual([]);
+
+      const gone = await page('kites/gone', { readable_by: [] }, 'note', true);
+      const own = await page('memory/members/bob', { readable_by: ['member:bob'] });
+      await expect(atOnce(tx => refuseClosedToOwner(tx, ['source-limits']))).rejects.toMatchObject({ message: expect.stringContaining('desk/kites/gone (deleted)'), suggestion: expect.stringContaining("another member's own memory") });
+      await run("INSERT INTO config (key, value) VALUES ('access.owner_reads_restricted', '1') ON CONFLICT (key) DO UPDATE SET value = '1'");
+      expect(await closed()).toEqual(['memory/members/bob']);
+      await run("DELETE FROM config WHERE key = 'access.owner_reads_restricted'");
+      await run('DELETE FROM pages WHERE id = $1', [own]);
+      // Without an owner nobody gets a private page by his name.
+      await run("UPDATE config SET value = '' WHERE key = 'access.owner_member'");
+      expect(await closed()).toEqual([]);
+      await run("UPDATE config SET value = 'alice' WHERE key = 'access.owner_member'");
+      expect(await closed()).toEqual(['kites/gone']);
+      await run('DELETE FROM pages WHERE id = $1', [gone]);
+    } finally {
+      await run("UPDATE config SET value = 'alice' WHERE key = 'access.owner_member'");
+      await run("DELETE FROM config WHERE key = 'access.owner_reads_restricted'");
+      await run("DELETE FROM access_group_members WHERE member_id = 'alice'");
+      await run("DELETE FROM facts WHERE fact = 'A kite flies'");
+      await run("DELETE FROM pages WHERE source_id = 'desk' AND (slug LIKE 'kites/%' OR slug = 'memory/members/bob')");
+      await run("DELETE FROM access_rules WHERE rule_id = 'kites'");
+      await run("DELETE FROM access_policy_state WHERE source_id = 'desk'");
+    }
+  });
+
+  test('stays where it is while no agent of its owner reads a source of somebody else, and asks him about each one that reads only some', async () => {
+    const run = (sql: string, params: unknown[] = []) => get().executeRaw<{ id: string }>(sql, params);
+    const said = (...leaveOut: string[]) => atOnce(tx => refuseClosedToOwner(tx, leaveOut)).then((): Line => ({}), e => ({ closed: e.sources_closed_to_owner, limits: e.source_limits, suggestion: e.suggestion, message: e.message }) as Line);
+    const key = async (name: string, member: string, ...sources: string[]) => {
+      const { id } = await mintLegacyToken(get(), { name, scopes: ['read'], takesHolders: ['world'], sourceGrant: sources });
+      await run('UPDATE access_tokens SET member_id = $2 WHERE id = $1::uuid', [id, member]);
+      return id;
+    };
+    const config = (fields: object) => run("UPDATE sources SET config = $1::text::jsonb WHERE id = 'den'", [JSON.stringify(fields)]);
+    const overStdio = { agent: 'any agent over stdio with --stdio-member alice', reads: expect.not.arrayContaining(['alone', 'den', 'hers']) };
+    try {
+      expect(await said()).toMatchObject({ limits: [overStdio], suggestion: expect.stringContaining('--leave-out source-limits.') });
+      expect((await said('tasks')).suggestion).toContain('--leave-out tasks,source-limits.');
+      expect(await said('source-limits')).toEqual({});
+      await run(`INSERT INTO sources (id, name, config) VALUES ('den', 'den', '{"private_to": "bob"}')`);
+      // There is nothing in it yet.
+      expect(await said('source-limits')).toEqual({});
+      await run("INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter, chunker_version) VALUES ('den', 'notes/den', 'note', 'Den', 'It is warm.', '', '{}', 4)");
+      expect(await said('source-limits')).toMatchObject({ closed: ['den'], message: expect.stringContaining('sources of somebody else: den'), suggestion: expect.stringContaining('gbrain auth rescope') });
+      const out: string[] = [], open = async () => Object.create(get(), { disconnect: { value: async () => undefined } }) as BrainEngine;
+      expect(await runEngineCopy('copy', ['--to', '/nowhere/den', '--json', '--leave-out', 'source-limits'], { open, bin: '/nowhere/gbrain-engine', out: l => out.push(l), err: () => undefined })).toBe(1);
+      expect(JSON.parse(out.join('\n'))).toMatchObject({ closed_to_owner: [], sources_closed_to_owner: ['den'] });
+      // A key of Bob's says nothing about the owner's agents, and one of hers does.
+      await key('bobs', 'bob', 'den');
+      expect((await said('source-limits')).closed).toEqual(['den']);
+      const hers = await key('narrow', 'alice', 'work', 'den');
+      expect(await said('source-limits')).toEqual({});
+      expect(await said()).toMatchObject({ limits: [overStdio, { agent: 'the key narrow', reads: ['den', 'work'] }] });
+      await run('UPDATE access_tokens SET revoked_at = now() WHERE id = $1::uuid', [hers]);
+      expect((await said('source-limits')).closed).toEqual(['den']);
+
+      for (const fields of [{ private_to: 'owner' }, { private_to: 'alice' }, {}]) { await config(fields); expect(await said('source-limits')).toEqual({}); }
+      await run("INSERT INTO access_member_sources (member_id, source_id) VALUES ('bob', 'den')");
+      expect((await said('source-limits')).closed).toEqual(['den']);
+      await config({ federated: true });
+      expect(await said('source-limits')).toEqual({});
+      await config({});
+      await run("INSERT INTO access_member_sources (member_id, source_id) VALUES ('alice', 'den')");
+      expect(await said('source-limits')).toEqual({});
+      await run("DELETE FROM access_member_sources WHERE source_id = 'den'");
+      await config({ qm_scope: true });
+      expect((await said('source-limits')).closed).toEqual(['den']);
+      // A key without a list reads what an agent over stdio reads.
+      const { id } = await mintLegacyToken(get(), { name: 'listless', scopes: ['read'], takesHolders: ['world'] });
+      await run("UPDATE access_tokens SET member_id = 'alice' WHERE id = $1::uuid", [id]);
+      await config({});
+      expect((await said()).limits).toEqual([overStdio, { agent: 'the key listless', reads: overStdio.reads }]);
+      // With a key for every source, only the agent that has none is left to ask about.
+      await config({});
+      await key('wide', 'alice', ...(await run('SELECT id FROM sources')).map(x => x.id));
+      expect((await said()).limits).toEqual([overStdio, expect.objectContaining({ agent: 'the key listless' })]);
+    } finally {
+      await run("DELETE FROM access_tokens WHERE name IN ('bobs', 'narrow', 'listless', 'wide')");
+      await run("DELETE FROM access_member_sources WHERE source_id = 'den'");
+      await run("DELETE FROM sources WHERE id = 'den'");
+    }
+  });
+
+  test('an older version whose list left the owner out stays beside its page, and a way back still reads it', async () => {
+    const run = (sql: string, params: unknown[] = []) => get().executeRaw<{ id: number }>(sql, params);
+    const [{ id }] = await run("INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter, chunker_version) VALUES ('desk', 'kites/open', 'note', 'Kite', 'It flies.', '', '{}', 4) RETURNING id") as [{ id: number }];
+    for (const [text, readers, reason] of [['At first.', ['member:alice'], 'because of a storm'], ['Once about a storm.', ['member:bob'], 'again'], ['Then.', ['member:bob', 'member:alice'], 'late']] as const) {
+      await run('INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter, title, type, change_reason) VALUES ($1, $2, $3, $4::text::jsonb, $2, $5, $6)', [id, text, '', JSON.stringify({ readable_by: readers }), 'note', reason]);
+    }
+    const sent = (isCopy: boolean) => atOnce(async tx => {
+      const closedVersion = await refuseClosedToOwner(tx, ['source-limits']), seen: Survey = { ...await survey(tx, column, [], true), ...(isCopy ? { closedVersion } : {}) }, sent = nothingSent();
+      for await (const line of readBrain(tx, seen, 0, sent)) {
+        const { page } = JSON.parse(line) as Line;
+        if (page?.id === Number(id)) return { page: page as Line, sent, beside: await countBeside(tx, seen, []) };
+      }
+      throw new Error('it wasn\'t sent');
+    });
+    try {
+      const { page, sent: counted, beside } = await sent(true);
+      const { kept, ...shown } = page.page;
+      const versions = page.versions.map(([id, isPrivate, { kept: _whole, ...v }]: [number, boolean, Line]) => [id, isPrivate, v]);
+      expect(page.versions.map((v: [number, boolean, Line]) => [v[2].truth, v[1]])).toEqual([['At first.', true], ['Then.', true]]);
+      expect(JSON.stringify([shown, versions, page.body, page.file])).not.toContain('storm');
+      expect([kept.rows.page_versions.length, JSON.parse(kept.rows.page_version_texts[0]).truth]).toEqual([1, 'Once about a storm.']);
+      expect([counted.hidden_versions, beside.versions]).toEqual([1, 1]);
+      expect((await sent(false)).page.versions.length).toBe(3);
+    } finally {
+      await run('DELETE FROM pages WHERE id = $1', [id]);
     }
   });
 

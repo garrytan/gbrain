@@ -67,7 +67,7 @@ async function brain(): Promise<string> {
   writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ ...(url ? { engine: 'postgres', database_url: url } : { engine: 'pglite', database_path: join(home, 'old') }), rust_next_bin: PROGRAM, search: { mode: 'balanced' } }));
   return home;
 }
-const move = (home: string, killAfter?: number) => gbrain(home, ['engine', 'move', '--to', folder(home)], '', killAfter);
+const move = (home: string, killAfter?: number) => gbrain(home, ['engine', 'move', '--to', folder(home), '--leave-out', 'source-limits'], '', killAfter);
 const back = (home: string, args: string[] = [], killAfter?: number) => gbrain(home, ['engine', 'back', ...args], '', killAfter);
 const stop = (home: string) => Bun.spawnSync([PROGRAM, 'stop', folder(home)]);
 
@@ -287,7 +287,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect(Bun.spawnSync([PROGRAM, 'back', folder(home)]).stdout.toString()).toContain('"moved_back":true');
 
     // It can go over again, into another folder.
-    expect((await gbrain(home, ['engine', 'move', '--to', join(home, 'r2')])).code).toBe(0);
+    expect((await gbrain(home, ['engine', 'move', '--to', join(home, 'r2'), '--leave-out', 'source-limits'])).code).toBe(0);
     Bun.spawnSync([PROGRAM, 'stop', join(home, 'r2')]);
     expect((await back(home)).code).toBe(0);
     await expectTheWork(home);
@@ -434,7 +434,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect((await everything(home)).facts).toEqual(before.facts);
 
     // One that stopped at its last step, and was undone without what the copy has, can still be run again.
-    const file = join(home, '.gbrain', 'config.json'), dots = join(home, 'dots'), again = () => gbrain(home, ['engine', 'move', '--to', join(home, 'r2')]);
+    const file = join(home, '.gbrain', 'config.json'), dots = join(home, 'dots'), again = () => gbrain(home, ['engine', 'move', '--to', join(home, 'r2'), '--leave-out', 'source-limits']);
     mkdirSync(dots);
     renameSync(file, join(dots, 'config.json'));
     symlinkSync(join(dots, 'config.json'), file);
@@ -497,7 +497,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect((await gbrain(other, ['put', 'notes/after'], '# After\n\nIt takes saves again.\n')).code).toBe(0);
 
     // A way back that had begun has changed the old brain. It's left halfway only when the other one is lost.
-    expect((await gbrain(other, ['engine', 'move', '--to', join(other, 'r2')])).code).toBe(0);
+    expect((await gbrain(other, ['engine', 'move', '--to', join(other, 'r2'), '--leave-out', 'source-limits'])).code).toBe(0);
     const { put } = rust(other);
     await put('notes/nul', '# Nul\n\nThis can\'t go back.\n');
     await put('notes/new', '# New\n\nThis can.\n');

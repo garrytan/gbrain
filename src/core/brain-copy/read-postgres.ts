@@ -73,6 +73,8 @@ export interface Survey {
   limitedAsPrivate: boolean;
   /** The sources that go on in the repository they have, and where each of their pages is in it. */
   own?: OwnCheckouts;
+  /** SQL over `v`: the list that this older version had leaves the brain's owner out, so it stays beside its page. A way back reads the old brain as it is and has none. */
+  closedVersion?: string | null;
 }
 
 /** The one of the refused tables that a copy can keep beside its source, once the pages under its rules are private. */
@@ -239,8 +241,8 @@ export async function countAgain(tx: Reader): Promise<Record<string, number>> {
 }
 
 /** What was sent, and the few rows that went into `kept` because the other side would have shown them to somebody. */
-export interface Sent { private_pages: number; private_versions: number; private_facts: number; hidden_pages: number; hidden_facts: number; hidden_entries: number; hidden_takes: number; hidden_links: number; zero_embeddings: number; hidden_passages: number; missing_version_texts: number }
-export const nothingSent = (): Sent => ({ private_pages: 0, private_versions: 0, private_facts: 0, hidden_pages: 0, hidden_facts: 0, hidden_entries: 0, hidden_takes: 0, hidden_links: 0, zero_embeddings: 0, hidden_passages: 0, missing_version_texts: 0 });
+export interface Sent { private_pages: number; private_versions: number; private_facts: number; hidden_pages: number; hidden_facts: number; hidden_entries: number; hidden_takes: number; hidden_links: number; hidden_versions: number; zero_embeddings: number; hidden_passages: number; missing_version_texts: number }
+export const nothingSent = (): Sent => ({ private_pages: 0, private_versions: 0, private_facts: 0, hidden_pages: 0, hidden_facts: 0, hidden_entries: 0, hidden_takes: 0, hidden_links: 0, hidden_versions: 0, zero_embeddings: 0, hidden_passages: 0, missing_version_texts: 0 });
 
 /** Pages and facts by their numbers in Postgres, in ascending order. */
 export interface Only { pages: number[]; facts: number[] }
@@ -512,7 +514,7 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
         THEN encode(vector_send(cc.${quoted(seen.column.name)}::vector), 'hex') END AS embedding
     FROM content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE cc.page_id = ANY($1::int[]) AND ${chunkGenerationFilter('p', 'cc')} ORDER BY cc.page_id, cc.chunk_index, cc.id`), 'page_id');
   const versions = group(await read(`SELECT v.id, v.page_id, v.knowledge_revision::text AS revision, v.title, v.type, v.frontmatter::text AS frontmatter, v.content_hash, ${time('v.snapshot_at')} AS at, v.change_reason,
-      v.compiled_truth, v.timeline, v.body_storage, v.body_generation, v.body_bytes, NOT ${openVersion()} AS private, v.successor_pruned,
+      v.compiled_truth, v.timeline, v.body_storage, v.body_generation, v.body_bytes, NOT ${openVersion()} AS private, ${seen.closedVersion ?? 'false'} AS closed, v.successor_pruned,
       (to_jsonb(v) - ARRAY['compiled_truth', 'timeline'] || CASE WHEN v.timeline IS NULL THEN '{"timeline": null}' ELSE '{}' END::jsonb)::text AS row FROM page_versions v WHERE v.page_id = ANY($1::int[]) ORDER BY v.page_id, v.id`), 'page_id');
   const links = group(await read(`SELECT l.id, l.from_page_id, l.to_page_id, l.link_type, l.context, l.link_source, l.link_kind, l.origin_page_id, ${time('l.created_at')} AS created_at, l.assertion_tense,
       p.source_id AS from_source_id, p.slug AS from_slug, o.source_id AS to_source_id, o.slug AS to_slug, ${openLinkSql('l')} AS open, to_jsonb(l)::text AS row
@@ -575,10 +577,16 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
         const [whole] = await pieces(tx, [{ page: id, generation: n(v.body_generation), bytes: n(v.body_bytes) }]);
         if (whole) text = whole; else sent.missing_version_texts++;
       }
+      if (v.closed === true) {
+        sent.hidden_versions++;
+        keep(id, 'page_versions', v.row);
+        keep(id, 'page_version_texts', JSON.stringify({ id: n(v.id), ...text }));
+        continue;
+      }
       if (v.private) sent.private_versions++;
       const open = await openText(tx, p, text.truth, text.timeline);
       // Why it was replaced says something about the next one, so it's as private as that. The whole row is in `kept`.
-      const reason = everybody && !v.private && (v.successor_pruned === true || older[i + 1]?.private === true) ? null : v.change_reason;
+      const reason = older[i + 1]?.closed === true || (everybody && !v.private && (v.successor_pruned === true || older[i + 1]?.private === true)) ? null : v.change_reason;
       its.push([n(v.id), v.private === true, { ...filled({ revision: v.revision, title: v.title, kind: v.type, content_hash: v.content_hash, at: v.at, reason, ...text, open }), frontmatter: fieldsOf(v), kept: kept(v.row) }]);
     }
     // What Postgres would show only the owner on a page others may read says so, for the day they may read this one.
