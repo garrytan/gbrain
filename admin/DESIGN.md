@@ -26,7 +26,7 @@
 - **Display/Headings:** Inter (Semibold 600) — clean, neutral, disappears into the content
 - **Body/UI:** Inter (Regular 400 / Medium 500)
 - **Data/Tables/Code:** JetBrains Mono (Regular 400 / Medium 500) — monospace for anything the user might copy, any ID, any token, any technical value
-- **Loading:** Google Fonts. `display=swap`.
+- **Loading:** Local latin subsets under `admin/public/fonts` (`display=swap`). The Inter and JetBrains Mono woff2 files and OFL licenses are copied byte exact from Google Fonts.
 - **Scale:**
   - Page title: 24px / Inter Semibold
   - Section title: 14px / Inter Semibold, uppercase, letter-spacing 0.5px
