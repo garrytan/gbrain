@@ -81,9 +81,10 @@ export function suppressionLedgerKey(sourceId: string, incarnation: string): str
   return digest({ sourceId, incarnation, kind: PUBLISHED_WORKS_KIND, ledger: 'suppressions' });
 }
 
-/** The links that more than one work of this source has, known by a work that is stored by its own id. */
-export function sharedWorkLinks(state: Pick<PublishedWorksState, 'works'>): Set<string> {
-  return new Set(Object.values(state.works).filter(work => work.work_key.startsWith('feed:')).map(work => work.display_url));
+/** The links that more than one work of this source has, known by a work that is, or was until it was removed, stored by its own id. */
+export function sharedWorkLinks(state: Pick<PublishedWorksState, 'works' | 'suppressions'>): Set<string> {
+  const removed = Object.values(state.suppressions).flatMap(tombstone => tombstone.work ?? []);
+  return new Set([...Object.values(state.works), ...removed].filter(work => work.work_key.startsWith('feed:')).map(work => work.display_url));
 }
 
 /**
@@ -97,6 +98,8 @@ async function underItsOwnKey(engine: Pick<BrainEngine, 'executeRaw'>, sourceId:
   if (!own) return item;
   const apart: NormalizedWorkItem = { ...item, work_key: own, has_explicit_url: false };
   if (state.works[own] || state.suppressions[own]) return apart;
+  // Removed before tombstones named their work: nobody can tell which item it was, so none with this link comes back by itself.
+  if (state.suppressions[link] && !state.suppressions[link].work) return item;
   const recorded = state.works[link] ?? state.suppressions[link]?.work;
   if (!recorded && await findSameSourceExistingWorkPage(engine, sourceId, own)) return apart;
   if (!item.shares_link && !sharedLinks.has(item.display_url)) return item;

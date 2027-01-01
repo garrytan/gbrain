@@ -1,4 +1,5 @@
 import { readSwitch } from '../config-switches.ts';
+import { loadTextExclusion } from './exclude-patterns.ts';
 import { maintenancePreflight, maintenanceStampFrontmatter, publishMaintenancePages, stampTarget, verifyMaintenanceOutputs, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { digest } from '../persistence/digest.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
@@ -776,7 +777,8 @@ async function gatherReflections(
   // A pattern is read by everyone who reads the source, so a reflection that not all of them get, or whose conversation
   // is private now, is not its evidence.
   const closed = await closedReflections(engine, rows.map(r => ({ id: Number(r.id), rawSource: r.raw_source })));
-  return rows.filter(r => !closed.has(Number(r.id))).map(r => ({
+  const excludes = await loadTextExclusion(engine);
+  return rows.filter(r => !closed.has(Number(r.id)) && !excludes?.(`${r.title ?? ''}\n${r.compiled_truth ?? ''}`)).map(r => ({
     slug: r.slug,
     title: r.title ?? r.slug,
     // Both engines hand timestamptz back as Date; wrap so a string-returning

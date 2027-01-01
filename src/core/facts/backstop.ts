@@ -37,6 +37,7 @@
  * commit 13 wires it.
  */
 
+import { EXCLUDE_PATTERNS_UNREADABLE } from '../cycle/exclude-patterns.ts';
 import { observationDateFrom, resolveObservationDate, type ObservationDate } from '../ai/date-grounding.ts';
 import { factEventTime } from './event-time.ts';
 import type { BrainEngine, FactAttribution, FactInsertStatus, NewFact } from '../engine.ts';
@@ -434,7 +435,9 @@ export async function runFactsBackstop(
       : { mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped };
   }
   const excluded = await exclusionOfPageWrite(ctx, parsedPage);
-  if (excluded !== null) {
+  // A list nobody can read: the page waits in a durable job until it is repaired (facts-absorb defers it).
+  const waits = mode === 'queue' && excluded === EXCLUDE_PATTERNS_UNREADABLE;
+  if (excluded !== null && !waits) {
     const skipped = `eligibility_failed:${excluded}` as const;
     return mode === 'queue'
       ? { mode: 'queue', enqueued: false, queueDepth: 0, skipped }
@@ -494,7 +497,7 @@ export async function runFactsBackstop(
     const { isShortLivedCliProcess } = await import('./cli-process-mode.ts');
     const shortLived = isShortLivedCliProcess();
     const { factsJobWillRun, signalFactsJobQueued } = await import('./drain-signal.ts');
-    if (shortLived || (ctx.durable && factsJobWillRun(ctx.engine))) {
+    if (shortLived || waits || (ctx.durable && factsJobWillRun(ctx.engine))) {
       try {
         const { MinionQueue } = await import('../minions/queue.ts');
         const { createHash } = await import('node:crypto');
@@ -585,6 +588,7 @@ export async function runFactsBackstop(
         );
       }
     }
+    if (waits) return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: `eligibility_failed:${EXCLUDE_PATTERNS_UNREADABLE}` };
     const { resolveDefaultVisibility } = await import('./visibility.ts');
     const { isSegmentedPage } = await import('../page-body/page-shape.ts');
     const {

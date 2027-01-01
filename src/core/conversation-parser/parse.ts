@@ -780,7 +780,7 @@ export function createPatternDetector(): { push(text: string): void; finish(): s
   const line = (text: string) => {
     const scored = text.length > SCAN_LINE_BUFFER_BYTES ? text.slice(0, SCAN_LINE_BUFFER_BYTES) : text;
     chat.line(scored);
-    if (!chat.found) normalizer.line(scored);
+    normalizer.line(scored);
     raw.line(scored.endsWith('\r') ? scored.slice(0, -1) : scored);
   };
   return {

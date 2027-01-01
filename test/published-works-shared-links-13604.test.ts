@@ -12,8 +12,8 @@ import { parseFeedXml } from '../src/core/published-works/feed-parse.ts';
 import { buildEntityMatcherIndex, linkPublishedWork, matchesOwnerName, type LinkableEntity } from '../src/core/published-works/linker.ts';
 import { loadActivePublishedWorksSource } from '../src/core/published-works/lock.ts';
 import { parsePublishedWorksSourceConfig } from '../src/core/published-works/source-config.ts';
-import { loadPublishedWorksState, runPublishedWorksSync, savePublishedWorksState } from '../src/core/published-works/sync.ts';
-import type { FeedConfig, HttpFetchFn, WorkRecord } from '../src/core/published-works/types.ts';
+import { loadPublishedWorksState, runPublishedWorksSync, savePublishedWorksState, writeDurableSuppressions } from '../src/core/published-works/sync.ts';
+import type { FeedConfig, HttpFetchFn, SuppressionRecord, WorkRecord } from '../src/core/published-works/types.ts';
 import { computeWorkKey } from '../src/core/published-works/url-resolve.ts';
 import { worksRefresh, worksRemove, worksRestore } from '../src/core/published-works/works-ops.ts';
 import { addSource } from '../src/core/sources-ops.ts';
@@ -53,9 +53,10 @@ for (const backend of testBackends()) describe(`${backend}: feed items that shar
       pages: () => engine.executeRaw<{ slug: string; title: string; text: string }>('SELECT slug, title, compiled_truth AS text FROM pages WHERE source_id = $1 AND deleted_at IS NULL ORDER BY title', [id]),
       titles: async () => (await engine.executeRaw<{ title: string }>('SELECT title FROM pages WHERE source_id = $1 AND deleted_at IS NULL ORDER BY title', [id])).map(row => row.title),
       /** What an earlier release left: a record without the item's own id; or nothing, as after --reset-checkpoint. */
-      records: async (change: (works: Record<string, WorkRecord>) => void) => {
+      records: async (change: (works: Record<string, WorkRecord>, removed: Record<string, SuppressionRecord>) => void) => {
         const { state: current, cursorKey } = await state();
-        change(current.works);
+        change(current.works, current.suppressions);
+        await writeDurableSuppressions(engine, id, meta.incarnation, current.suppressions);
         await savePublishedWorksState(engine, id, meta.incarnation, cursorKey, current, null, { final: true });
       },
     };
@@ -116,12 +117,27 @@ for (const backend of testBackends()) describe(`${backend}: feed items that shar
     expect(await log.titles()).toEqual(['Episode 1', 'Episode 2']);
   }, 120_000);
 
+  test('a page removed by an earlier release, which did not say whose it was, brings none of them back by itself', async () => {
+    const show = await follow('removed-before', 'https://example.com/g/show');
+    await show.sync(1);
+    const [page] = await show.pages();
+    await worksRemove(engine, 'removed-before', page!.slug);
+    await show.records((_works, removed) => { for (const tombstone of Object.values(removed)) delete tombstone.work; });
+    await show.sync(2, 1);
+    expect(await show.titles()).toEqual([]);
+  }, 120_000);
+
   test('works refresh leaves such a page to its feed instead of reading the shared address into it', async () => {
     const log = await follow('refresh', 'https://example.com/e/changelog');
     await log.sync(2, 1);
     const before = await log.pages();
     for (const page of before) expect((await worksRefresh(engine, 'refresh', page.slug, { http: log.http })).status).toBe('updated_on_next_sync');
     expect(await log.pages()).toEqual(before);
+    await log.sync(1);
+    await log.sync(2, 1);
+    const [first, second] = await log.pages();
+    await worksRemove(engine, 'refresh', second!.slug);
+    expect((await worksRefresh(engine, 'refresh', first!.slug, { http: log.http })).status).toBe('updated_on_next_sync');
   }, 120_000);
 });
 

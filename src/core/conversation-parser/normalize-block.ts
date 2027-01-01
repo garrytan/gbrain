@@ -41,6 +41,8 @@ import type { PatternEntry } from './types.ts';
 const BLOCK_HEADER =
   /^\s*-\s+\*\*(.+?)\*\*\s+\((?:[A-Za-z]{2,9}\.?\s+)?(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp][Mm])?\)\s*$/;
 
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/;
+
 /** True when at least one line is a block-format message header. */
 export function looksLikeBlockConversation(body: string): boolean {
   for (const line of body.split('\n')) {
@@ -51,24 +53,38 @@ export function looksLikeBlockConversation(body: string): boolean {
 
 /**
  * Whether a body, fed one line at a time, already is a chat one of `patterns` reads: a line at the left margin opens a
- * message. A block message's text is indented under its header, so a block export has no such line. A bold label with no
- * time (`**Channel:** general`) can stand above a block export, so it counts only when the label comes back with other text.
+ * message. Before the first block header one such line with a time settles it. Otherwise a stray line of a block export
+ * can look like one (`System: failed`, `<https://acme-example.com> is up`, `**Channel:** general`), so they have to
+ * outnumber the block messages, which are the headers with a text under them; a label without a time counts by the
+ * different texts under the label used most.
  */
 export function marginChat(patterns: readonly PatternEntry[] = BUILTIN_PATTERNS): { line(line: string): void; readonly found: boolean } {
-  const labels = new Map<string, string>();
-  let found = false;
+  const labels = new Map<string, { last: string; texts: number }>();
+  let headers = 0, blockMessages = 0, openers = 0, mostUsedLabel = 0;
+  let afterHeader = false, settled = false;
   return {
-    get found() { return found; },
+    get found() { return settled || openers > blockMessages || (mostUsedLabel > 1 && mostUsedLabel > blockMessages); },
     line(line: string) {
-      if (found || !line || /^\s/.test(line)) return;
       const text = line.trimEnd();
+      if (settled || !text) return;
+      if (BLOCK_HEADER.test(text)) { headers++; afterHeader = true; return; }
+      if (afterHeader && !LIST_ITEM.test(text)) blockMessages++;
+      afterHeader = false;
+      if (/^\s/.test(text)) return;
       for (const entry of patterns) {
         if (entry.quick_reject && !entry.quick_reject.test(text)) continue;
         const match = entry.regex.exec(text);
         if (!match) continue;
+        if (entry.repeat_speaker_min_turns === undefined) {
+          openers++;
+          if (headers === 0 && entry.captures.hour_group !== undefined) settled = true;
+          return;
+        }
         const label = match[entry.captures.speaker_group] ?? '';
-        if (entry.repeat_speaker_min_turns === undefined || (labels.get(label) ?? text) !== text) { found = true; return; }
-        labels.set(label, text);
+        const seen = labels.get(label) ?? { last: '', texts: 0 };
+        if (seen.last !== text) labels.set(label, { last: text, texts: ++seen.texts });
+        mostUsedLabel = Math.max(mostUsedLabel, seen.texts);
+        return;
       }
     },
   };
@@ -139,9 +155,9 @@ export function normalizeBlockConversation(body: string, patterns: readonly Patt
   const chat = marginChat(patterns);
   for (const line of body.split('\n')) {
     chat.line(line);
-    if (chat.found) return body;
     normalizer.line(line);
   }
+  if (chat.found) return body;
   normalizer.end();
   return out.length > 0 ? out.join('\n') : body;
 }

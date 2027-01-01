@@ -600,6 +600,10 @@ export function classifyFactsExtractionOutcome(
   result: Extract<FactsBackstopResult, { mode: 'inline' }>,
 ): FactsOutcomeClassification {
   if (result.noop_settled) return { action: 'already_settled' };
+  // The list can be repaired, and the page still has to be read then (#13603).
+  if (result.skipped === `eligibility_failed:${EXCLUDE_PATTERNS_UNREADABLE}`) {
+    return { action: 'defer', errorCode: EXCLUDE_PATTERNS_UNREADABLE, retryDelayMs: 30 * 60_000 };
+  }
   if (result.skipped) {
     return { action: 'record', outcome: 'skipped_policy', errorCode: result.skipped };
   }

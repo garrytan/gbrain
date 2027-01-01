@@ -71,6 +71,22 @@ describe('a list item with a time in a chat is not a message header', () => {
     expect(speakers(block)).toEqual(['Alice Example', 'Bob Example']);
     expect(detected(block)).toBe('bold-paren-time');
   });
+
+  test('control: a block export is still read when a text or a label in it looks like a message of another layout', () => {
+    for (const stray of ['System: the build failed', '<https://acme-example.com/status> is up again', '## User', '**Bob Example** (11:02): we ship on Friday']) {
+      const block = `# DM with Alice\n\n- **Alice Example** (Mon 11:18)\n  Look at this:\n${stray}\n\n- **Bob Example** (Mon 11:20)\n  Thanks.`;
+      expect([stray, speakers(block), detected(block)]).toEqual([stray, ['Alice Example', 'Bob Example'], 'bold-paren-time']);
+    }
+    const channels = ['eng', 'ops', 'sales'].map(name => `**Channel:** #${name}\n**Topic:** ${name} talk\n\n- **Alice Example** (Mon 11:18)\n  Hello ${name}.`).join('\n\n');
+    expect([speakers(channels), detected(channels)]).toEqual([['Alice Example', 'Alice Example', 'Alice Example'], 'bold-paren-time']);
+  });
+
+  test('a chat of two turns without times keeps them beside a whole day of list items', () => {
+    const day = ['Breakfast', 'Standup', 'Lunch', 'Dinner'].map((name, i) => `- **${name}** (${8 + i * 3}:00)`).join('\n');
+    const body = `User: Plan my day.\nAssistant: Here it is.\n${day}\nUser: Thanks, that works.`;
+    expect(speakers(body)).toEqual(['User', 'Assistant', 'User']);
+    expect(detected(body)).toBe(parseConversation(body, { fallbackDate: '2026-03-05' }).matched_pattern_id!);
+  });
 });
 
 for (const kind of testBackends()) describe(`${kind}: facts of a chat with one timed list item`, () => {

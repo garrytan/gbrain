@@ -16,12 +16,18 @@ import { __drainCheckpointHarvestForTests, __resetCheckpointHarvestForTests, sch
 import { appendSegmentLedger, bankWritebackTurn, ensureCorpusSpoolDir, segmentFileName, writeSegment } from '../src/core/context/corpus-segments.ts';
 import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
 import { runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
+import { runPhasePatterns } from '../src/core/cycle/patterns.ts';
 import { loadSynthConfig } from '../src/core/cycle/synthesize.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { gateWritebackTurn } from '../src/core/facts/writeback-gate.ts';
+import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
+import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
+import { localHostId } from '../src/core/persistence/identity.ts';
 import { runMaintenanceSweep } from '../src/core/sweep.ts';
+import { waitFor } from './helpers/wait-for.ts';
 import { spoolPath } from './helpers/corpus-spool.ts';
 import { managedBrain, type ManagedBrain } from './helpers/managed-brain.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
@@ -125,6 +131,10 @@ for (const backend of testBackends()) {
       for (const mode of ['inline', 'queue'] as const) expect((await offer(SECRET, mode)).skipped).toBe(`eligibility_failed:${EXCLUDED}`);
       expect((await offer(PLAIN, 'inline')).skipped).toBeUndefined();
       expect([reached('widget-co'), reached('quarterly launch')]).toEqual([0, 1]);
+      await engine.putPage('notes/plan', { ...page(SECRET), title: 'Plan' }, { sourceId: 'default' });
+      await engine.setConfig(KEY, BROKEN[0]!);
+      expect(await offer(SECRET, 'queue')).toMatchObject({ enqueued: true });
+      await waitsForTheList(engine, 'notes/plan');
     });
 
     managed('a saved page of a managed brain: the receipt says why', async ({ engine, ctx }) => {
@@ -134,7 +144,9 @@ for (const backend of testBackends()) {
       expect((await save('notes/secret', SECRET))?.skipped).toBe(EXCLUDED);
       expect((await save('notes/plain', PLAIN))?.skipped).toBeUndefined();
       await engine.setConfig(KEY, BROKEN[0]!);
-      expect((await save('notes/plain-two', PLAIN))?.skipped).toBe(UNREADABLE);
+      expect(await save('notes/secret-two', SECRET)).toMatchObject({ queued: true });
+      await waitFor(async () => { await runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 }); return (await factsJobs(engine, 'notes/secret-two')).length > 0; }, { timeoutMs: 30_000 });
+      await waitsForTheList(engine, 'notes/secret-two');
     });
 
     classic('a conversation page, and the limit counts only pages that are read', async ({ engine }) => {
@@ -166,6 +178,16 @@ for (const backend of testBackends()) {
       sent.length = 0;
       expect(await run()).toMatchObject({ status: 'fail', error: { code: UNREADABLE } });
       expect(sent).toEqual([]);
+    });
+
+    classic('dream patterns: a reflection on an excluded conversation', async ({ engine }) => {
+      for (const [name, text] of [['a', SECRET], ['b', PLAIN], ['c', PLAIN], ['d', PLAIN]] as const) await engine.putPage(`wiki/personal/reflections/2026-10-12-${name}`, { type: 'note', title: name, compiled_truth: text }, { sourceId: 'default' });
+      const considered = async () => (await runPhasePatterns(engine, { brainDir: null, dryRun: true })).details?.reflections_considered;
+      expect(await considered()).toBe(4);
+      await engine.setConfig(KEY, 'widget-co');
+      expect(await considered()).toBe(3);
+      await engine.setConfig(KEY, BROKEN[0]!);
+      expect(await runPhasePatterns(engine, { brainDir: null, dryRun: true })).toMatchObject({ status: 'fail' });
     });
 
     managed('chronicle events', async ({ engine, ctx }) => {
@@ -212,6 +234,25 @@ for (const backend of testBackends()) {
       expect(await types()).toEqual([]);
     });
   });
+}
+
+const factsJobs = async (engine: BrainEngine, slug: string) =>
+  (await engine.executeRaw<{ id: number; data: Record<string, unknown> }>("SELECT id, data FROM minion_jobs WHERE name = 'facts-absorb'")).filter(job => job.data.slug === slug);
+
+/** The page's one queued facts job is put off while nobody can read the list, and read once the list can be. */
+async function waitsForTheList(engine: BrainEngine, slug: string) {
+  sent.length = 0;
+  const jobs = await factsJobs(engine, slug);
+  expect(jobs).toHaveLength(1);
+  const signal = new AbortController().signal;
+  const run = () => makeFactsAbsorbHandler(engine)({ id: Number(jobs[0]!.id), name: 'facts-absorb', data: jobs[0]!.data, attempts_made: 0, idempotency_key: null, signal, deadlineAtMs: null, shutdownSignal: signal,
+    updateProgress: async () => {}, updateTokens: async () => {}, log: async () => {}, isActive: async () => true, readInbox: async () => [] } as unknown as MinionJobContext);
+  await expect(run()).rejects.toMatchObject({ reason: UNREADABLE });
+  expect(sent).toEqual([]);
+  await engine.setConfig(KEY, 'acme-example');
+  await engine.executeRaw("UPDATE page_extraction_state SET next_retry_at = now() - interval '1 second' WHERE next_retry_at IS NOT NULL");
+  await run();
+  expect(reached('widget-co')).toBe(1);
 }
 
 /** `gbrain config set`, with the way out it takes. */

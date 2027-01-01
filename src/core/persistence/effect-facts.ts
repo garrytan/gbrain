@@ -142,8 +142,10 @@ export async function prepareFactsBackstop(engine: BrainEngine, row: WriteReques
   if (!(await isFactsExtractionEnabled(engine))) return { skipped: 'extraction_disabled' };
   const eligible = isFactsBackstopEligible(row.slug, page);
   if (!eligible.ok) return { skipped: eligible.reason };
-  const excluded = await (await import('../cycle/exclude-patterns.ts')).textExclusionReason(engine, page.compiled_truth);
-  if (excluded !== null) return { skipped: excluded };
+  const { EXCLUDE_PATTERNS_UNREADABLE, textExclusionReason } = await import('../cycle/exclude-patterns.ts');
+  const excluded = await textExclusionReason(engine, page.compiled_truth);
+  // With a list nobody can read the job is queued all the same, and waits there until the list is repaired.
+  if (excluded !== null && excluded !== EXCLUDE_PATTERNS_UNREADABLE) return { skipped: excluded };
   if (await bodyAlreadyOffered(engine, row.slug, page, before)) return { skipped: 'body_unchanged' };
   await probeDerivedCoverageSchemaSql(engine).catch(() => false);
   return { queued: true };
