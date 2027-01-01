@@ -246,15 +246,17 @@ describe('edits, deletions and late replies', () => {
     }
   });
 
-  test('a reply edited while the computer was off for some days arrives in an old thread', async () => {
-    const fake = workspace();
-    const reply = say(NOW - HOUR, 'Supplier A.', { user: 'UBOB000001' });
-    fake.channels = [{ id: 'CGENERAL01', name: 'general', messages: [say(at(58, 9), 'Which supplier?', { replies: [reply] })] }];
-    const s = shelf();
-    await run(fake, s);
-    reply.text = 'Supplier B.';
-    await run(fake, s, { now: NOW + 5 * DAY });
-    expect(s.pages.get(page('CGENERAL01', 58))).toContain('Supplier B.');
+  test('a reply edited while the computer was off arrives, in an old thread as well', async () => {
+    for (const [age, off] of [[2, 1], [2, 7], [2, 30], [2, 90], [58, 5], [58, 30]] as const) {
+      const fake = workspace();
+      const reply = say(NOW - HOUR, 'Supplier A.', { user: 'UBOB000001' });
+      fake.channels = [{ id: 'CGENERAL01', name: 'general', messages: [say(at(age, 9), 'Which supplier?', { replies: [reply] })] }];
+      const s = shelf();
+      await run(fake, s);
+      reply.text = 'Supplier B.';
+      await run(fake, s, { now: NOW + off * DAY });
+      expect([age, off, s.pages.get(page('CGENERAL01', age))!.includes('Supplier B.')]).toEqual([age, off, true]);
+    }
   });
 
   test('on a free workspace too, a day whose only message was deleted goes while Slack still shows an older one', async () => {
@@ -613,6 +615,43 @@ describe('when a page cannot be saved', () => {
       }
       expect([age, ...[4, 3, 2, 1].map(d => parseMarkdown(s.pages.get(page('DALICE0001', d))!).frontmatter.messages)]).toEqual([age, 6, 6, 6, 6]);
     }
+  });
+
+  test('an old day whose first message was deleted still takes late replies when the next older message is far back', async () => {
+    const fake = workspace();
+    const second = say(at(30, 10), 'Second.');
+    fake.channels = [{ id: 'CGENERAL01', name: 'general', messages: [say(at(200, 9), 'Long ago.'), say(at(30, 9), 'First.'), second] }];
+    const s = shelf();
+    await run(fake, s);
+    fake.channels[0]!.messages.splice(1, 1);
+    second.replies = [say(NOW + DAY, 'A late answer.', { user: 'UBOB000001' })];
+    await run(fake, s, { now: NOW + 35 * DAY });
+    expect(s.pages.get(page('CGENERAL01', 30))).toContain('A late answer.');
+    expect(s.pages.get(page('CGENERAL01', 30))).not.toContain('First.');
+  });
+
+  test('a thread whose first message was deleted before the first run still takes its late replies', async () => {
+    const fake = workspace();
+    const gone = say(at(20, 9), 'This message was deleted.', { subtype: 'tombstone', replies: [say(at(20, 10), 'One.')] });
+    fake.channels = [{ id: 'CGENERAL01', name: 'general', messages: [gone] }];
+    const s = shelf();
+    await run(fake, s);
+    gone.replies!.push(say(NOW + HOUR, 'Two.'));
+    await run(fake, s, { now: NOW + 2 * DAY });
+    expect(s.pages.get(page('CGENERAL01', 20))).toContain('Two.');
+  });
+
+  test('a thread whose first message aged out and left only its place keeps the page, and so does the day after it', async () => {
+    const fake = workspace();
+    const replies = [say(at(2, 9), 'Still talking.')];
+    const messages = [say(at(31, 9), 'The question.', { replies }), say(at(30, 9), 'Next morning.'), say(at(30, 15), 'Next afternoon.')];
+    fake.channels = [{ id: 'CGENERAL01', name: 'general', messages }];
+    const s = shelf();
+    await run(fake, s);
+    const before = new Map(s.pages);
+    fake.channels[0]!.messages = [{ ...messages[0]!, subtype: 'tombstone', text: 'This message was deleted.' }, messages[2]!];
+    for (const days of [1, 2]) await run(fake, s, { now: NOW + days * DAY });
+    for (const day of [31, 30]) expect(s.pages.get(page('CGENERAL01', day))).toBe(before.get(page('CGENERAL01', day))!);
   });
 
   test('a day finished only months after its first part keeps all of it when Slack soon shows less', async () => {

@@ -67,8 +67,8 @@ export interface SlackPersonSettings {
   skip: readonly SlackSkippable[];
 }
 
-/** Whole days still to read: from <= time < to. `threads`: with every thread that had a reply lately. */
-interface SlackSpan { from: number; to: number; threads?: boolean }
+/** Whole days still to read: from <= time < to. `threads`: with every thread that had a reply since then, because Slack doesn't show that a reply was edited. */
+interface SlackSpan { from: number; to: number; threads?: number }
 
 export interface SlackChatPosition {
   /** When its last round began. Everything before was read at least once, except `recent` and `older`. Null: never. */
@@ -142,6 +142,8 @@ export class SlackPersonMismatchError extends Error {
 }
 
 const ms = (ts: string | undefined) => Number(ts ?? NaN) * 1000;
+/** The time of the first message that is there. What Slack shows in place of a deleted one doesn't count. */
+const firstShown = (messages: readonly SlackMessage[]) => Math.min(Number.MAX_SAFE_INTEGER, ...messages.filter(m => m.subtype !== 'tombstone').map(m => ms(m.ts)));
 const MENTION_RE = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g;
 
 function stopOf(error: unknown, signal?: AbortSignal): SlackStop | null {
@@ -159,7 +161,7 @@ function joined(spans: readonly SlackSpan[]): SlackSpan[] {
   const out: SlackSpan[] = [];
   for (const span of [...spans].sort((a, b) => b.to - a.to)) {
     const last = out.at(-1);
-    if (last && span.to >= last.from) Object.assign(last, { from: Math.min(last.from, span.from), threads: last.threads || span.threads }); else out.push({ ...span });
+    if (last && span.to >= last.from) Object.assign(last, { from: Math.min(last.from, span.from), threads: Math.min(last.threads ?? Infinity, span.threads ?? Infinity) }); else out.push({ ...span });
   }
   return out;
 }
@@ -252,16 +254,17 @@ class PersonRun {
     const withThreads = !isFirst && now - at.threads_at >= DAY;
     // A late reply shows only at the first message of its thread, so a look at threads goes back `THREAD_DAYS` from the last one.
     const from = this.dayStart(withThreads ? Math.max(at.threads_at, now - 2 * DAY) - THREAD_DAYS * DAY : now - LOOKBACK_DAYS * DAY);
+    const threads = withThreads ? at.threads_at - LOOKBACK_DAYS * DAY : undefined;
     if (isFirst || withThreads) {
       // Midnight before 1970 began is below 0, which is no time for Slack.
       const last = Math.max(0, this.dayStart(isFirst ? this.settings.start ?? 0 : at.threads_at - THREAD_DAYS * DAY));
       // After a longer time without a run, the days further back are read as older history.
-      if (last < from) at.older = joined([{ from: last, to: from, threads: withThreads }, ...at.older]);
+      if (last < from) at.older = joined([{ from: last, to: from, threads }, ...at.older]);
       at.threads_at = now;
     }
     const next = at.older[0];
     // Days the older history hasn't come to yet are left to it.
-    at.recent = { from: next && next.from <= from ? Math.max(from, next.to) : from, to: now, threads: withThreads };
+    at.recent = { from: next && next.from <= from ? Math.max(from, next.to) : from, to: now, threads };
     at.read_to = now;
     const kept = Math.min(at.recent.from, this.dayStart(at.threads_at - THREAD_DAYS * DAY));
     for (const day of Object.keys(at.days)) {
@@ -342,7 +345,12 @@ class PersonRun {
   /** Whether a day's first message, which its page has, is gone. Messages age out from the oldest on, so the page may hold more than Slack still shows. */
   private isCut(at: SlackChatPosition, day: string, messages: readonly SlackMessage[]): boolean {
     const saved = at.days[day];
-    return saved !== undefined && ms(messages[0]!.ts) > saved.first;
+    return saved !== undefined && firstShown(messages) > saved.first;
+  }
+
+  /** Whether Slack still shows something before `start`. If so, what is missing after it was deleted and didn't age out. */
+  private async showsBefore(chat: string, start: number): Promise<boolean> {
+    return firstShown((await this.api.historyPage(chat, { oldest: 0, latest: start / 1000 }, this.signal)).messages) < start;
   }
 
   /** What belongs on a page: with `start`, a message from before it only if its thread got a reply since. */
@@ -388,6 +396,9 @@ class PersonRun {
     const info = await this.named(chat, at);
     const end = cursor ? this.startOf(nextSlackDay(earliest)) : span.from;
     const days = this.byDay(messages);
+    const first = firstShown(messages);
+    let before: boolean | undefined;
+    const isDeletion = async (start: number) => first < start || (before ??= await this.showsBefore(chat.id, start));
     const saved = Object.keys(at.days).filter(day => this.startOf(day) >= end && this.startOf(day) < span.to);
     for (const day of [...new Set([...days.keys(), ...saved])].sort().reverse()) {
       const start = this.startOf(day);
@@ -395,9 +406,10 @@ class PersonRun {
       const list = days.get(day);
       // Messages age out from the oldest on. So an older day, or any day while Slack holds back older ones, counts as emptied only if Slack still shows something before it.
       if (!list) {
-        if ((start >= lookback && !limited) || (earliest && day > earliest)) await this.attempt(chat.id, () => this.removeDay(chat.id, at, day), day);
-      } else if (at.again?.[day] === undefined && !(start < lookback && day <= earliest && this.isCut(at, day, list))) {
-        const isThreadActive = span.threads && list.some(m => ms(m.latest_reply) >= lookback);
+        if ((start >= lookback && !limited) || await isDeletion(start)) await this.attempt(chat.id, () => this.removeDay(chat.id, at, day), day);
+      } else if (at.again?.[day] === undefined && !(start < lookback && this.isCut(at, day, list) && !await isDeletion(start))) {
+        const { threads = Infinity } = span;
+        const isThreadActive = list.some(m => ms(m.latest_reply) >= threads);
         if (isThreadActive || at.days[day]?.print !== this.print(info, list)) {
           await this.saveDay(info, at, day, list).catch(error => {
             if (this.isOutOfTime(error)) this.setAside(at, day, span);
@@ -438,8 +450,8 @@ class PersonRun {
           cursor = page.next;
         } while (cursor);
         const list = this.byDay(messages).get(day);
-        // If messages aged out or were deleted, the next read over `THREAD_DAYS` sees.
-        if (!list || (start < lookback && this.isCut(at, day, list))) this.settled(at, day);
+        // An emptied day is left to the next read over `THREAD_DAYS`.
+        if (!list || (start < lookback && this.isCut(at, day, list) && !await this.showsBefore(chat.id, start))) this.settled(at, day);
         else await this.saveDay(await this.named(chat, at), at, day, list);
       }, day);
       await this.savePositionSometimes();
@@ -468,7 +480,7 @@ class PersonRun {
     }, day);
     if (!isSaved) { (at.again ??= {})[day] = this.runStart + AGAIN_EVERY_MS; return; }
     this.settled(at, day);
-    at.days[day] = { print: this.print(info, messages), first: ms(messages[0]!.ts) };
+    at.days[day] = { print: this.print(info, messages), first: firstShown(messages) };
   }
 
   private print(info: SlackChannelInfo, messages: readonly SlackMessage[]): string { return slackDayFingerprint({ channel: info, messages: [...messages], privateOnly: true }); }
