@@ -14,7 +14,14 @@ export function syncIntervalMinutes(config: Record<string, unknown>, fallback: n
   return Math.max(SYNC_INTERVAL_MIN_FLOOR, Math.floor(value));
 }
 
+/**
+ * Saved as the key variable of a source with `m_account`. An older gbrain doesn't know that field and would read with the
+ * default key, maybe another person's; a variable that is never set makes it refuse instead. This gbrain passes it over.
+ */
+export const ACCOUNT_NEEDS_NEWER_GBRAIN = 'GBRAIN_IS_TOO_OLD_FOR_THIS_SOURCE_PLEASE_UPGRADE';
+
 export function parseMeetingsSourceConfig(config: Record<string, unknown>, fallbackDir: string): MeetingsSourceConfig {
+  const account = typeof config.m_account === 'string' ? config.m_account.trim() : '';
   const record = config.m_record === 'git' ? 'git' : 'database';
   const dir = typeof config.m_dir === 'string' && config.m_dir.length > 0 ? config.m_dir : record === 'git' && fallbackDir ? fallbackDir : null;
   return {
@@ -22,8 +29,8 @@ export function parseMeetingsSourceConfig(config: Record<string, unknown>, fallb
     historyDays: positiveInt(config.m_history_days, MEETINGS_DEFAULT_HISTORY_DAYS, 3650),
     lookbackDays: positiveInt(config.m_lookback_days, MEETINGS_DEFAULT_LOOKBACK_DAYS, 60),
     transcript: config.m_transcript === 'full' ? 'full' : 'none',
-    ...(typeof config.m_token_env === 'string' && config.m_token_env.trim() ? { tokenEnv: config.m_token_env.trim() } : {}),
-    ...(typeof config.m_account === 'string' && config.m_account.trim() ? { account: config.m_account.trim() } : {}),
+    ...(!account && typeof config.m_token_env === 'string' && config.m_token_env.trim() ? { tokenEnv: config.m_token_env.trim() } : {}),
+    ...(account ? { account } : {}),
     record,
     dir: record === 'git' ? dir : null,
     privateOnly: config.m_visibility === 'private',

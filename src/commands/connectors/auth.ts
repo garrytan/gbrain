@@ -142,8 +142,11 @@ function printFirstRun(provider: ConnectorProviderName, account?: string): void 
       `  gbrain connectors sync ${named} --dry-run     # preview how many conversations`,
       `  gbrain connectors sync ${named} --limit 5      # import a small sample first`,
       `  gbrain conversation-parser scan conversations/${provider === 'chatgpt' ? 'chatgpt' : 'claude'}/<slug>  # validate one page`,
-      `  gbrain connectors sync ${named} --full         # import everything`,
+      `  gbrain connectors sync ${named}                # import everything`,
       '',
+      ...(named === provider ? [] : [
+        `Each reader of a source can read its conversations. Name one for this account with --source <id>, and every later sync uses it. Without it, they go to the same one as your other ${provider} conversations.`,
+        `Automatic syncs of ${provider} include this account once you named its source.`, '']),
       `To keep it synced automatically (opt-in; polls your account on a schedule):`,
       `  gbrain config set connectors.${provider}.auto_sync true`,
       `  gbrain autopilot --install`,
