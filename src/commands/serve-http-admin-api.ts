@@ -99,8 +99,16 @@ export async function queryHealthIndicators(engine: BrainEngine): Promise<{
   const [pending] = await sql`SELECT count(*)::int AS count,
     COALESCE(floor(extract(epoch FROM now() - min(created_at))), 0)::int AS oldest_age_seconds
     FROM persistence_requests WHERE state IN ('queued', 'deferred', 'running', 'recovering')`;
+  // Join on the uuid column directly so persistence_requests_replay_id serves
+  // it: casting r.request_id to text defeats the index and seq-scans the whole
+  // replay journal once a recent accepted_pending row exists. Cast the
+  // request-log param instead, guarded by the canonical UUID text format so
+  // malformed/missing params yield NULL (no match, no throw) and valid UUIDs
+  // keep the same matching semantics.
   const [laterFailed] = await sql`SELECT count(DISTINCT r.id)::int AS count FROM mcp_request_log l
-    JOIN persistence_requests r ON r.request_id::text = l.params->>'write_request_id'
+    JOIN persistence_requests r ON r.request_id = CASE
+      WHEN l.params->>'write_request_id' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      THEN (l.params->>'write_request_id')::uuid END
     WHERE l.status = 'accepted_pending' AND l.created_at > now() - interval '24 hours'
       AND r.state IN ('conflict', 'failed', 'cancelled')`;
   return {
