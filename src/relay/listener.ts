@@ -361,6 +361,9 @@ export class RelayListener {
   private readonly onLog?: (line: string) => void;
 
   private readonly handoffs = new Map<string, { work: RelayUpstreamWorkItem; done: Promise<void> }>();
+  /** Safety alerts leased but not handed over yet. They wait here, so the rest of the queue never waits for them. */
+  private readonly alertQueue = new Map<string, { work: RelayUpstreamWorkItem; firstTry: boolean; nowMs: number; queuedAt: number; tick: RelayListenerTickResult }>();
+  private alertsDone: Promise<void> | null = null;
   private running = false;
   private stopped: Promise<void> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -443,13 +446,48 @@ export class RelayListener {
     const tick: RelayListenerTickResult = { pulled: items.length, triaged: 0, answered: 0, failed: 0, reconcile: {} as ReconcilePassSummary };
 
     for (const item of items) {
+      if (item.intent === CRISIS_ALERT_INTENT) this.queueAlert(item, nowMs, tick);
+    }
+    for (const item of items) {
       if (this.stopped) break;
+      if (item.intent === CRISIS_ALERT_INTENT) continue;
       if (item.intent && PARENT_CARD_INTENTS.has(item.intent)) await this.startHandoff(item, nowMs, tick);
       else await this.settleItem(item, nowMs, tick);
     }
 
+    if (!this.running) await this.alertsDone;
     tick.reconcile = await this.reconcileOnce(nowMs);
     return tick;
+  }
+
+  private queueAlert(work: RelayUpstreamWorkItem, nowMs: number, tick: RelayListenerTickResult): void {
+    const running = this.handoffs.get(work.op_id);
+    if (running) {
+      // Leased again while its program still runs (the machine slept): keep the one hand-off, under the new lease.
+      running.work.lease_epoch = work.lease_epoch;
+      return;
+    }
+    const firstTry = this.alertQueue.get(work.op_id)?.firstTry ?? work.lease_epoch === 1;
+    this.alertQueue.set(work.op_id, { work, firstTry, nowMs, queuedAt: Date.now(), tick });
+    this.startAlerts();
+  }
+
+  private startAlerts(): void {
+    this.alertsDone ??= this.handOverAlerts().finally(() => {
+      this.alertsDone = null;
+      if (this.alertQueue.size > 0) this.startAlerts();
+    });
+  }
+
+  /** One after another, each for at most `handoffWaitMs` before the next starts; a new alert goes before those that failed already. */
+  private async handOverAlerts(): Promise<void> {
+    while (this.alertQueue.size > 0 && !this.stopped) {
+      const waiting = [...this.alertQueue.values()];
+      const next = waiting.find((a) => a.firstTry) ?? waiting[0]!;
+      this.alertQueue.delete(next.work.op_id);
+      await this.startHandoff(next.work, next.nowMs + Date.now() - next.queuedAt, next.tick);
+    }
+    this.alertQueue.clear();
   }
 
   /** Handle one item and count it. A hand-off that ends after its tick still updates that tick's counts. */
@@ -515,6 +553,7 @@ export class RelayListener {
 
   /** Wait until every running hand-off has ended (at most the adapter's own hang limit). */
   async settleHandoffs(): Promise<void> {
+    await this.alertsDone;
     while (this.handoffs.size > 0) await Promise.all([...this.handoffs.values()].map((h) => h.done));
   }
 
