@@ -7,7 +7,7 @@
  */
 import { constants as osConstants } from 'node:os';
 import { isProviderKeyId, savedKeyId, ALL_SAVED_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
-import { setCliExitSignal } from '../core/cli-force-exit.ts';
+import { setCliExitSignal, spawnCliChild } from '../core/cli-force-exit.ts';
 import { callerEnv, hasControllingTerminal } from '../core/cli-preflight.ts';
 import { CredentialError } from '../core/creds/errors.ts';
 import { CONNECTION_ID, isKeyAlone, neverGiven, tagOf, VALID_ACCOUNT } from '../core/creds/onepassword.ts';
@@ -16,7 +16,6 @@ import { credentialId, FileVaultBackend, redactEntry, type CredentialVault } fro
 import { looksLikeKey } from '../core/custody/typed-key.ts';
 import { registerSignalOwner } from '../core/process-cleanup.ts';
 import { shellQuote } from '../core/shell-quote.ts';
-import { spawn } from '../core/spawn.ts';
 
 export const RUN_HELP = `gbrain creds run: start a program with saved keys in its environment
 
@@ -95,7 +94,7 @@ export async function runWithKeys(args: string[], rt: CredsRunRuntime, failed: (
 
 function start([command, ...args]: string[], env: Record<string, string | undefined>, stderr: (chunk: string) => void): Promise<number> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command!, args, { env: env as NodeJS.ProcessEnv, stdio: 'inherit' });
+    const child = spawnCliChild(command!, args, { env: env as NodeJS.ProcessEnv });
     const pass = (signal: NodeJS.Signals) => { child.kill(signal); };
     // A terminal sends these two to the program itself, so a second one from here could end it before it has cleaned up.
     const typed = hasControllingTerminal() ? () => {} : pass;
