@@ -18,6 +18,7 @@ import { refreshWorktree } from '../src/core/persistence/worktree-refresh.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { deletePageThrough, writePageThrough } from '../src/core/write-through.ts';
 import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -753,3 +754,47 @@ for (const [name, open] of engines) describe(`a managed checkout on ${name}`, ()
     }
   }), 120_000);
 });
+
+/** Git's `post-commit` hook as `gbrain sources harden` marks it, without its push. */
+const hardened = () => writeFileSync(join(reader, '.git', 'hooks', 'post-commit'), '#!/usr/bin/env bash\n# gbrain brain-durability post-commit hook (v0.42.44+)\nexit 0\n', { mode: 0o755 });
+const onRemote = (path: string) => { const shown = spawnSync('git', ['-C', join(dir, 'remote.git'), 'show', `main:${path}`], { encoding: 'utf8' }); return shown.status === 0 ? shown.stdout : null; };
+/** An update was killed, and Git cannot start the filter it needs to say what was left. */
+const filterGone = () => { git(reader, 'fetch', '-q'); noteOfKilled(); store('no-such-program'); git(reader, 'config', 'filter.store.clean', 'no-such-program'); utimesSync(at('z.bin'), 1, 1); };
+
+const obstacles = {
+  'the filter of its attachments cannot start': [filterGone, () => store('cat')],
+  'a merge is open': [() => writeFileSync(join(reader, '.git', 'MERGE_HEAD'), `${head()}\n`), () => rmSync(join(reader, '.git', 'MERGE_HEAD'))],
+} as const;
+for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) for (const [why, [begin, end]] of Object.entries(obstacles)) {
+  test(`${databaseUrl ? 'Postgres' : 'PGLite'}: pages saved and deleted while ${why} are committed and pushed later`, async () => {
+    const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+    try {
+      await allowed(async () => {
+        const source = 'later-14140';
+        await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)`, [source, reader]);
+        await performSync(engine, { sourceId: source, repoPath: reader, noPull: true, noEmbed: true, noExtract: true });
+        await engine.putPage('notes/fresh', { type: 'note', title: 'Fresh', compiled_truth: 'A fresh note.', timeline: '', frontmatter: {} }, { sourceId: source });
+        hardened(); begin();
+        const before = head();
+        expect((await deletePageThrough(engine, 'other', { sourceId: source })).removed).toBe(true);
+        expect((await writePageThrough(engine, 'notes/fresh', { sourceId: source })).written).toBe(true);
+        expect([read('other.md'), read('notes/fresh.md')?.includes('A fresh note.'), head()]).toEqual([null, true, before]);
+        end();
+        commitAndPush({ repo: reader, cwd: reader, pending: true, message: 'what waited' });
+        expect([onRemote('other.md'), onRemote('notes/fresh.md')?.includes('A fresh note.')]).toEqual([null, true]);
+        expect(status()).toBe('');
+      });
+    } finally { await disposePersistenceConsumer(engine); await close(); }
+  }, 120_000);
+}
+
+test('a note that gbrain changes only inside its commit is not listed for later before that', async () => {
+  filterGone(); truncateSync(at('long.md'), 5_000);
+  const ran = inChild(`const { commitPathsLocked, readPendingWriteThrough } = await import(${JSON.stringify(join(MODULES, 'git/commit-push.ts'))});
+try { commitPathsLocked(${JSON.stringify(reader)}, ['long.md'], 'from gbrain', { lockWaitMs: 1000, beforeCommit: () => console.log('changed it') }); } catch (e) { console.log(e.code); }
+console.log(JSON.stringify(readPendingWriteThrough(${JSON.stringify(reader)})));`);
+  expect(ran.stdout.trim().split('\n')).toEqual(['storage_error', '[]']);
+  store('cat');
+  await allowed(() => pullShared(reader));
+  expect(read('long.md')).toBe(incoming['long.md']);
+}, 60_000);

@@ -693,7 +693,7 @@ function untrackPaths(root: string, rel: string[], message: string, scope: Commi
 
 export interface PendingWriteThrough { path: string; since: string }
 
-const PENDING_NOTED = new Set(['commit_lock_busy', 'git_index_locked', 'git_index_stale', 'git_unavailable', 'git_hook_refused', 'git_command_stopped', 'git_operation_in_progress', 'commit_paths_unmerged']);
+const PENDING_NOTED = new Set(['commit_lock_busy', 'git_index_locked', 'git_index_stale', 'git_unavailable', 'git_hook_refused', 'git_command_stopped', 'git_operation_in_progress', 'commit_paths_unmerged', 'storage_error']);
 
 function readPendingFile(file: string, into: Map<string, string>, wins = (since: string, known: string) => since < known): void {
   let text: string;
@@ -797,17 +797,16 @@ export function settlePending(root: string): void {
 export function commitPathsLocked(repo: string, rel: string[], message: string, opts: { lockWaitMs: number; beforeCommit?: () => void; noQueue?: boolean }): string | null {
   const root = checkoutRoot(repo);
   assertManagedFilesystemWrite(root);
-  assertNoOperationInProgress(root);
   const paths = scopePaths(root, rel, root);
   const own = relative(realpathSync(root), realpathSync(repo)).split('\\').join('/');
   const roots = [relativeEscapesRoot(own) ? '' : own];
+  // Only what gbrain has changed waits for a later commit: until `beforeCommit` ran, a file can be what a stopped update left, cut short.
+  let changed = !opts.beforeCommit;
+  const note = (e: unknown) => { if (!opts.noQueue && changed && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths); };
   let lock: CommitLock;
-  try { lock = acquireCommitLock(root, opts.lockWaitMs); } catch (e) {
-    if (!opts.noQueue && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
-    throw e;
-  }
+  try { assertNoOperationInProgress(root); lock = acquireCommitLock(root, opts.lockWaitMs); } catch (e) { note(e); throw e; }
   try {
-    if (opts.beforeCommit) { clearUnfinished(root, path => paths.includes(path)); opts.beforeCommit(); }
+    if (opts.beforeCommit) { clearUnfinished(root, path => paths.includes(path)); opts.beforeCommit(); changed = true; }
     const written = [...paths, ...pendingSinceStop(root)];
     assertNoneCutShort(root, paths, written);
     const pending = withoutUnmergedPaths(root, [...dirtyPaths(root, readPendingWriteThrough(root).map(e => e.path).filter(p => !paths.includes(p) && insideSourceRoots(p, roots)))]);
@@ -829,7 +828,7 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
     }
     return commit.sha;
   } catch (e) {
-    if (!opts.noQueue && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
+    note(e);
     throw e;
   } finally {
     lock.release();
