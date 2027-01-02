@@ -1456,11 +1456,11 @@ describe('calendar window (#5442)', () => {
       fx.calendarEvents = mine;
       await sweep(dir, fx, vault, {}, 'calendar');
       Object.assign(fx, { calendarEvents: others.map((day) => day < 0 ? { ...mine[-day - 1]!, status: 'cancelled' } : mine[day - 1]!), unlisted: new Set(['mine_2']), profileEmail: 'b@example.com' });
-      // An event that an earlier run couldn't save is asked for alone.
-      const at = new Date(NOW_MS).toISOString(), key = 'event:primary:mine_3';
-      const held = { key, state: 'held', code: 'malformed', class: 'content', message: 'example', upstream_version: null, first_failed_at: at, last_failed_at: at, attempts: 3, held_at: at, next_attempt_at: null,
-        reconsiderations: 0, meta: { sender: null, subject: null, title: null, upstream_at: null }, slug: null, request_id: null, ref: null, legacy: false };
-      writeFileSync(googleStateFile(dir), JSON.stringify({ ...readGoogleState(dir), item_holds: { version: 1, items: { [key]: held } } }), 'utf-8');
+      // Events that an earlier run couldn't save are asked for alone.
+      const at = new Date(NOW_MS).toISOString();
+      const held = (key: string) => ({ key, state: 'held', code: 'malformed', class: 'content', message: 'example', upstream_version: null, first_failed_at: at, last_failed_at: at, attempts: 3, held_at: at, next_attempt_at: null,
+        reconsiderations: 0, meta: { sender: null, subject: null, title: null, upstream_at: null }, slug: null, request_id: null, ref: null, legacy: false });
+      writeFileSync(googleStateFile(dir), JSON.stringify({ ...readGoogleState(dir), item_holds: { version: 1, items: Object.fromEntries(['event:primary:mine_2', 'event:primary:mine_3'].map((key) => [key, held(key)])) } }), 'utf-8');
       const { result, err } = await capturedStderr(() => sweep(dir, fx, vault, { full: true }, 'calendar'));
       expect([result.status, result.deleted]).toEqual(['partial', 0]);
       expect(err).toContain("the sign-in is for another Google account than a@example.com, so no calendar page was removed");

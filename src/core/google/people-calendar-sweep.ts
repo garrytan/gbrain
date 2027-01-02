@@ -517,7 +517,7 @@ export async function sweepCalendar(
     await throughHolds(deps, summary, holds, { key, version: null, title: null }, async () => {
       const eventId = key.slice(prefix.length);
       const ev = await calendar.getEvent(deps.cfg.account, deps.cfg.calendarId, eventId, deps.opts.signal ? { signal: deps.opts.signal } : {});
-      if (ev) return applyEvent(deps, ev, range, sweepCtx, tally);
+      if (ev && ev.status !== 'cancelled') return applyEvent(deps, ev, range, sweepCtx, tally);
       const owned = await calendarPageRelPathByEventId(deps, eventId);
       if (owned && await calendar.isSignedInAs(deps.cfg.account, deps.opts.signal ? { signal: deps.opts.signal } : {})) await deletePageByRelPath(deps, owned, summary);
     });
