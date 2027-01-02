@@ -3348,7 +3348,6 @@ git --stdin-paths
 reindex-code --brain
 dream --install
 reindex --workers
-git --remove
 extract-conversation-facts --background
 jobs --no-index
 sources --min-trust
