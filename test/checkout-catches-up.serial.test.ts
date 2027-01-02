@@ -19,6 +19,7 @@ import { gitWriterEntry } from '../src/commands/doctor/checks/git-writer.ts';
 import { buildChecks } from '../src/commands/doctor.ts';
 import { PAGE_CHECK_NAMES } from '../src/core/doctor-categories.ts';
 import { lagBehind, lastFetched } from '../src/core/git/behind.ts';
+import { fetchLevel, gitReader } from '../src/core/git/reconcile.ts';
 import { pullRepo } from '../src/core/git-remote.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { refreshWorktree } from '../src/core/persistence/worktree-refresh.ts';
@@ -257,11 +258,12 @@ describe('a checkout that stays behind says why', () => {
     git(join(c.dir, 'origin.git'), 'config', 'uploadpack.allowFilter', 'true'); git(join(c.dir, 'origin.git'), 'config', 'uploadpack.allowAnySHA1InWant', 'true');
     git(c.dir, 'clone', '-q', '--filter=blob:none', '--sparse', `file://${c.dir}/origin.git`, 'part'); git(part, 'reset', '-q', '--hard', c.before);
     put(part, 'note.md', text({ 11: 'mine' }));
-    const missing = () => git(part, 'rev-list', '--objects', '--all', '--missing=print').split('\n').filter(line => line.startsWith('?')).sort(), before = missing();
-    expect(before.length).toBeGreaterThan(0);
-    renameSync(join(c.dir, 'origin.git'), join(c.dir, 'away.git'));
+    expect(git(part, 'rev-list', '--objects', '--all', '--missing=print')).toMatch(/^\?/m);
+    const asked = join(c.dir, 'asked'); put(c.dir, 'serve', `#!/bin/sh\necho x >> '${asked}'\nexec git-upload-pack "$@"\n`); chmodSync(join(c.dir, 'serve'), 0o755);
+    git(part, 'config', 'remote.origin.uploadpack', join(c.dir, 'serve'));
     expect((await withEnv(ENV, async () => lagBehind(part, '@{u}')))!.blocking!.map(b => b.path)).toEqual(['note.md']);
-    expect(missing()).toEqual(before);
+    expect(existsSync(asked)).toBe(false);
+    git(part, 'fetch', '-q'); expect(existsSync(asked)).toBe(true);
   }, 60_000);
 
   test('the age counts from when this checkout was last level, not from an older commit date', async () => {
@@ -276,12 +278,12 @@ describe('a checkout that stays behind says why', () => {
     expect(pull(c).notices[0].user_message).toContain('for 13 hours');
   }, 60_000);
 
-  test('a fetch that failed is not the last time the remote was read', () => {
+  test('a fetch that failed is not the last time the remote was read', async () => {
     const c = checkout({ 'a.md': 'old\n' }, there => put(there, 'a.md', 'new\n')), long = new Date(Date.now() - 72 * HOUR);
     git(c.here, 'fetch', '-q');
     for (const name of ['FETCH_HEAD', 'logs/refs/remotes/origin/main']) utimesSync(join(c.here, '.git', name), long, long);
     renameSync(join(c.dir, 'origin.git'), join(c.dir, 'away.git'));
-    expect(cli(c, '--pull').code).not.toBe(0);
+    await withEnv(ENV, () => expect(fetchLevel(c.here, gitReader(c.here))).rejects.toThrow());
     expect(lastFetched(c.here)!.getTime()).toBeLessThan(Date.now() - 71 * HOUR);
   }, 60_000);
 
