@@ -7,6 +7,7 @@ import { isValidSourceId } from '../core/source-id.ts';
 import { msysToNativePath } from '../core/path-confine.ts';
 import { isWriteRequestId } from '../core/persistence/types.ts';
 import { CONNECTOR_SOURCE_KINDS, isConnectorSourceKind, type ConnectorKind } from '../core/persistence/connector-kinds.ts';
+import { COLLECTORS } from '../core/connectors/collectors.ts';
 import { isMeetingProviderName, MEETING_PROVIDERS } from '../core/meetings/types.ts';
 import { isValidTimeZone, normalizeSlackChannels, SLACK_CHANNEL_ID_RE } from '../core/slack/source-config.ts';
 import { SLACK_SKIPPABLE, type SlackSkippable } from '../core/slack/types.ts';
@@ -43,7 +44,7 @@ export interface ParsedSourceLifecycle {
   json: boolean;
 }
 
-/** A collector's source is made for one signed-in account by the service's own command, never from flags here. */
+/** A collector's source is added by the name of its service (`sources-add-collector.ts`). */
 const ADD_KINDS: readonly ConnectorKind[] = CONNECTOR_SOURCE_KINDS.filter(kind => kind !== 'collector');
 
 export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUID()): ParsedSourceLifecycle {
@@ -123,7 +124,7 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
 
   if (flags.has('federated') && flags.has('no-federated')) throw invalid('Choose one federation setting.', 'Pass either --federated or --no-federated, not both.');
   const kind = values.get('kind');
-  if (kind !== undefined && (!isConnectorSourceKind(kind) || !ADD_KINDS.includes(kind))) throw invalid(`Source kind must be ${ADD_KINDS.join(', ')}.`,
+  if (kind !== undefined && (!isConnectorSourceKind(kind) || !ADD_KINDS.includes(kind))) throw invalid(`Source kind must be ${[...new Set([...ADD_KINDS, ...Object.keys(COLLECTORS)])].join(', ')}.`,
     `Pass --kind ${ADD_KINDS.join(', --kind ')}; a directory or Git remote source uses --path or --url instead of --kind.`);
   if ([values.has('path'), values.has('url'), kind !== undefined].filter(Boolean).length > 1) throw invalid('--path, --url and --kind are mutually exclusive.',
     `Give exactly one of --path (a local directory), --url (an https Git remote) or --kind (${ADD_KINDS.join(', ')}).`);

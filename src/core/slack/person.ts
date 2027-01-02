@@ -35,6 +35,7 @@
 import { ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
 import { classifyConnectorError } from '../connectors/item-holds.ts';
+import { present, SlackAging } from './aging.ts';
 import { SlackScopeMissingError, type SlackApi, type SlackHistoryPage } from './client.ts';
 import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPagePath } from './render.ts';
 import { SLACK_CHAT_KINDS, type SlackAccount, type SlackChannelInfo, type SlackChat, type SlackChatKind, type SlackMessage, type SlackSkippable, type SlackUser } from './types.ts';
@@ -143,8 +144,6 @@ export class SlackPersonMismatchError extends Error {
 
 const ms = (ts: string | undefined) => Number(ts ?? NaN) * 1000;
 const firstAt = (messages: readonly SlackMessage[]) => Math.min(Number.MAX_SAFE_INTEGER, ...messages.map(m => ms(m.ts)));
-/** Without what Slack shows in place of a deleted message that has replies. */
-const present = (messages: readonly SlackMessage[]) => messages.filter(m => m.subtype !== 'tombstone');
 const MENTION_RE = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g;
 
 function stopOf(error: unknown, signal?: AbortSignal): SlackStop | null {
@@ -202,8 +201,7 @@ class PersonRun {
   private readonly runStart: number;
   private readonly signal?: AbortSignal;
   private failures = 0;
-  /** By conversation: the moment before which Slack showed nothing in this run. */
-  private readonly nothingBefore = new Map<string, number>();
+  private readonly aging: SlackAging;
   private positionSavedAt: number;
 
   constructor(private readonly api: SlackApi, private readonly shelf: SlackShelf, private readonly settings: SlackPersonSettings, opts: SlackPersonOpts,
@@ -211,6 +209,7 @@ class PersonRun {
     this.now = opts.now ?? Date.now;
     this.signal = opts.signal;
     this.runStart = this.positionSavedAt = this.now();
+    this.aging = new SlackAging(api, this.now, this.signal);
   }
 
   async run(): Promise<void> {
@@ -347,17 +346,11 @@ class PersonRun {
 
   /**
    * Whether a page's first message, of time `was`, aged out in Slack, so that the page must stay as it is; the first
-   * one there now has the time `is`. Messages age out from the oldest on and not within a day, so if Slack still shows
-   * an older one, it was deleted. Slack counts either each message's own age or that of its thread's first message:
+   * one there now has the time `is`. Slack counts either each message's own age or that of its thread's first message:
    * the first to go is the `oldest` of a page or its `first` entry, and both are asked about.
    */
   private async isAged(chat: string, was: number | undefined, is: number): Promise<boolean> {
-    if (was === undefined || is <= was || this.runStart - was < DAY) return false;
-    if (was > (this.nothingBefore.get(chat) ?? 0)) {
-      if (present((await this.api.historyPage(chat, { oldest: 0, latest: was / 1000 }, this.signal)).messages).length > 0) return false;
-      this.nothingBefore.set(chat, was);
-    }
-    return true;
+    return was !== undefined && is > was && await this.aging.isAged(chat, was);
   }
 
   /** What belongs on a page: with `start`, a message from before it only if its thread got a reply since. */

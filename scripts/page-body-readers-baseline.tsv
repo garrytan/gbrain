@@ -899,6 +899,7 @@ src/core/shared-skills/migration-export.ts	exportInventory	call:serializeMarkdow
 src/core/shared-skills/migration-export.ts	exportInventory	field	INLINE	
 src/core/shared-skills/migration-projection.ts	assertExportProjectionRoundtrip	field	INLINE	
 src/core/slack/slack-source.ts	runSlackSyncInner	call:serializePageToMarkdown	INLINE	T23 private re-stamp republishes the stored day page; storedConnectorPage reads a segmented one back whole
+src/core/slack/slack-source.ts	runSlackSyncInner	field	INLINE	compares the stored day page with what Slack shows before it is replaced or deleted; storedConnectorPage reads a segmented one back whole
 src/core/sweep.ts	runLinksTimelinePass	field	INLINE	inline arm; a segmented page streams its links (segment-links.ts) and timeline (bodyBlocks)
 src/core/sweep.ts	runMaintenanceSweep	sql	STREAM	LIKE over NULL never matches a segmented page (skip)
 src/core/sync-delete-baseline.ts	countMovedPages	sql	INLINE	moved-page check of the delete limits (#13107): a segmented page reads as no text, so it never counts as moved, which can only withhold more deletions

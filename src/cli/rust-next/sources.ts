@@ -9,6 +9,7 @@ import { gitChildEnv } from '../../core/git-env.ts';
 import { cloneRepo, parseRemoteUrl } from '../../core/git-remote.ts';
 import { cliRenderContext, renderNotice } from '../../core/agent-output.ts';
 import { keptFilesNotice, keptOrNone, sweepKeptFilesOfRustNext } from '../../core/kept-files.ts';
+import { collectorToAdd } from '../../core/connectors/collectors.ts';
 import { opError } from '../../core/ops/contract.ts';
 import { parseGoogleSourceConfig } from '../../core/google/source-config.ts';
 import { configThere, googleSettings, lacksHere, notAddedYet, refusedHere } from '../../core/rust-next/google-settings.ts';
@@ -250,6 +251,8 @@ export async function runRustNextSources(gbrain: GBrainConfig, args: string[]): 
   const config = rustNextConfig(gbrain);
   if (sub === 'list') return list(config, rest);
   if (sub === 'status') return status(config, rest);
+  const collector = collectorToAdd(args);
+  if (collector) throw rustNextRefusal(`sources of the kind ${collector}`);
   if (sub === 'add' && rest.some(a => a.split('=')[0] === '--kind')) return (await import('./google.ts')).addGoogle(config, rest, await all(config));
   if (sub === 'add') return add(gbrain, config, rest);
   if (['archive', 'restore', 'federate', 'unfederate'].includes(sub)) return change(config, sub, rest);

@@ -81,6 +81,7 @@ import { USAGE_EXIT_CODE } from '../core/exit-codes.ts';
 import { isSyncStrategy } from '../core/sync.ts';
 import { pullStrategyOf } from '../core/git-remote.ts';
 import { isValidSourceId } from '../core/source-id.ts';
+import { collectorToAdd } from '../core/connectors/collectors.ts';
 import { opError } from '../core/ops/contract.ts';
 import { requireLegacyPart5Sql } from '../core/legacy-part5-surface.ts';
 
@@ -1932,6 +1933,11 @@ export async function runSources(engine: BrainEngine, args: string[]): Promise<v
     }
     if (sub === 'shared-skills') {
       console.log((await import('./sources-shared-skills.ts')).SOURCES_SHARED_SKILLS_HELP);
+      return;
+    }
+    const collector = collectorToAdd(args);
+    if (collector) {
+      console.log(await (await import('./sources-add-collector.ts')).collectorAddHelp(collector));
       return;
     }
     printHelp();
