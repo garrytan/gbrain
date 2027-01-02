@@ -8,8 +8,7 @@ only you can open the pages.
 To share chosen channels with a team instead, use the
 [bot source](meeting-and-slack-sources.md#slack-channels).
 
-Works on PGLite and Postgres. On the Rust engine the command says that it isn't
-there yet.
+Works on PGLite, Postgres and the opt-in Rust engine.
 
 ## Set it up, once per workspace
 

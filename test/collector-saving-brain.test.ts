@@ -2,16 +2,18 @@
  * The `CollectorStore` of a brain (`src/core/connectors/saving-brain.ts`), on brains with and without the write journal.
  * PGLite here; Postgres through test/e2e/collector-saving-postgres.test.ts.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runPages } from '../src/commands/pages.ts';
 import { performSync } from '../src/commands/sync/perform.ts';
 import { ConnectorAuthError, ConnectorRateLimitedError } from '../src/core/connectors/client.ts';
 import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
 import { BrainCollectorStore, collectorLockId, COLLECTOR_STATE_OP } from '../src/core/connectors/saving-brain.ts';
 import type { Collector, CollectorAddition, CollectorPage, CollectorRun, CollectorSource } from '../src/core/connectors/saving.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
 import { connectorWaitBudget } from '../src/core/persistence/connector-sync.ts';
@@ -184,6 +186,33 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
         expect(await run.savePage(pageOf('1', 'News.', { path: 'elsewhere/1.md' }))).toEqual({ status: 'removed_by_owner' });
         expect(await run.savePage(pageOf('3', 'News.'))).toEqual({ status: 'removed_by_owner' });
         expect(await run.savePage(pageOf('2', 'News.'))).toMatchObject({ slug: 'posts/2' });
+      });
+      expect(Object.keys(await pages(source))).toEqual(['posts/2']);
+    });
+
+    test('a page with notes whose first versions were pruned stays away after a purge', async () => {
+      const { store, source } = await open();
+      const now = async (slug: string) => (await engine.readPageSnapshot(slug, { sourceId: source.id }))!;
+      const prune = async (slug: string, ...args: string[]) => {
+        const out: string[] = [];
+        const written = spyOn(process.stdout, 'write').mockImplementation(((text: string | Uint8Array) => { out.push(String(text)); return true; }) as never);
+        try { await runPages(engine, ['prune-history', slug, '--source', source.id, '--keep', '1', ...args, '--json']); } finally { written.mockRestore(); }
+        return JSON.parse(out.join('')) as { plan_hash: string; pruned?: { versions: number } };
+      };
+      await store.withAccount(source, async run => { for (const item of ['1', '2']) await run.savePage(pageOf(item, `Text ${item}.`)); });
+      for (const slug of ['posts/1', 'posts/2']) {
+        for (const note of ['First note.', 'Second note.', 'Third note.']) {
+          const page = await now(slug);
+          await write(source, 'put_page', { slug, content: `${serializePageToMarkdown(page.page, page.tags)}\n${note}\n`, expected_revision: page.revision });
+        }
+        expect((await header(source, slug))?.collector_item).toBe(slug.slice(-1));
+        const { plan_hash } = await prune(slug);
+        expect((await prune(slug, '--yes', '--expect', plan_hash)).pruned!.versions).toBeGreaterThan(0);
+      }
+      await write(source, 'delete_page', { slug: 'posts/1', purge: true, expected_revision: (await now('posts/1')).revision });
+      await store.withAccount(source, async run => {
+        expect(await run.savePage(pageOf('1', 'News.'))).toEqual({ status: 'removed_by_owner' });
+        expect(await run.savePage(pageOf('1', 'News.', { path: 'elsewhere/1.md' }))).toEqual({ status: 'removed_by_owner' });
       });
       expect(Object.keys(await pages(source))).toEqual(['posts/2']);
     });

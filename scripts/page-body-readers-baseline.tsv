@@ -870,6 +870,8 @@ src/core/repair/visibility.ts	planEvents	sql	META
 src/core/repair/visibility.ts	planLineage	sql	META	
 src/core/repair/visibility.ts	visibilityWrite	call:serializePageToMarkdown	SEGW	
 src/core/rules/record.ts	renderRulePage	call:serializeMarkdown	NONE	serializes a new rule page from its own short fields; reads no stored body
+src/core/rust-next/moved-collectors.ts	itemsIn	sql	STREAM	takes the text only of a page that is stored whole; a segmented one is read whole by storedConnectorPage
+src/core/rust-next/moved-collectors.ts	tellWhatItWrote	sql	NONE	reads page_versions, and leaves out a version without its text; no row of pages is read
 src/core/schema-migrations/v091-pages-generation-trigger-and-bookmark.ts	v091	sql	NONE	not the page body: historical generation trigger
 src/core/schema-migrations/v123-configurable-fts-language.ts	v123	sql	NONE	not the page body: historical
 src/core/schema-migrations/v124-page-search-vector-drop-compiled-truth.ts	v124	sql	NONE	not the page body: historical search-vector trigger

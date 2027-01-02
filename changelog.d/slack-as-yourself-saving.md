@@ -10,4 +10,4 @@ Until now GBrain read Slack as a bot, and only channels the bot was invited to. 
 
 For the Slack bot, a sync that was cut off in the middle of a day no longer loses facts read from that day (reported by @DaCal90).
 
-`--kind slack` with `--channels` stays the bot. Works on PGLite and Postgres; the Rust engine follows in its own change. Guide: [docs/guides/slack-as-yourself.md](docs/guides/slack-as-yourself.md).
+`--kind slack` with `--channels` stays the bot. Works on PGLite, Postgres and the opt-in Rust engine. Guide: [docs/guides/slack-as-yourself.md](docs/guides/slack-as-yourself.md).
