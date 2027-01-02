@@ -3,18 +3,22 @@
  * the move and the next step for each, and, once it has lasted for hours, a question their agent passes on. Reading only:
  * no file, index entry or object of the checkout is written.
  */
-import { lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { cliRenderContext, noticeBlock, renderNotice, shellQuote, type Action, type Notice } from '../agent-output.ts';
-import { behindTarget, blockedNextStep, entriesAt, holdsVersion, nameFiles, noteLevel, occupiedAt, ownFilter, staysBehind, topOf, wouldBlock, type Behind, type BlockedFiles } from './fast-forward.ts';
+import { behindTarget, blockedNextStep, entriesAt, holdsVersion, nameFiles, noteLevel, occupiedAt, ownFilter, staysBehind, topOf, upstreamRef, wouldBlock, type Behind, type BlockedFiles } from './fast-forward.ts';
 import { GIT_READ_ENV, literalPathspecs } from '../git-env.ts';
 import { noLazyFetchEnv } from '../hardened-git.ts';
 import { git, gitOk } from './git-run.ts';
 import { absGitPath } from './index-restore.ts';
 import { mergeTrees } from './merge-trees.ts';
+import { credentialRefusal } from './push-credential.ts';
+import { ownRemoteTransportFlags } from '../git-transport.ts';
 
 const HOUR_MS = 3_600_000;
+/** Unattended runs leave a checkout with local edits alone until it has been behind this long; then they move it past every file they don't have to change. */
+export const CATCH_UP_MS = HOUR_MS;
 /** From here on, files in the way are the user's to decide: the lag comes with a question. */
 export const BEHIND_ASK_MS = 6 * HOUR_MS;
 /** No checkout should be behind longer than this without somebody knowing. */
@@ -72,7 +76,7 @@ function nextStep(top: string, kind: BlockKind, paths: string[]): string {
     case 'merges': return `Commit ${it} (${commit}), or throw the local edits away (${discard}).`;
     case 'edited': return `${copy}: gbrain could not check whether a commit keeps all of ${it}. Then commit ${it} (${commit}), or throw the local edits away (${discard}).`;
     case 'filtered': return `${copy}: a Git filter leaves part of ${it} out of commits, and the version from Git then replaces the ${one ? 'file' : 'files'} here. Then commit ${it} (${commit}), or throw the local edits away (${discard}).`;
-    case 'added': return `No commit holds ${it} yet. To keep both versions, give ${one ? 'this one' : 'each of these'} another name (${shellQuote(['git', '-C', top, 'mv', '--', ...(one ? some : [])])}${one ? '' : ' FILE'} NEW-NAME); the incoming ${one ? 'file then takes' : 'files then take'} that path. To decide between them, commit ${it} (${commit}); ${choose('"ours" for the version on this machine or "theirs" for the remote\'s')}.`;
+    case 'added': return `No commit holds ${it} yet. To keep both versions, give ${one ? 'this one' : 'each of these'} another name or folder (${shellQuote(['git', '-C', top, 'mv', '--', ...(one ? some : [])])}${one ? '' : ' FILE'} NEW-NAME); the incoming ${one ? 'file then takes its' : 'files then take their'} place. To decide between them, commit ${it} (${commit}); ${choose('"ours" for the version on this machine or "theirs" for the remote\'s')}.`;
     case 'staged': return `Compare the two versions first (${shellQuote(['git', '-C', top, 'diff', '--', ...some.map(literal)])}${rest} shows what the file on disk changes in the staged one), and save both elsewhere: copy the file on disk, and write the staged one into a folder beside the checkout (${shellQuote(['git', '-C', top, 'checkout-index', `--prefix=${top}-staged/`, '--', ...some])}${rest}). Then commit ${it} (${commit}), which saves the version on disk and drops the staged one.`;
     case 'conflicts': return `Commit ${it} (${commit}); ${choose('"ours" to keep the version on this machine or "theirs" to take the remote\'s')}. Or throw the local edits away (${discard}).`;
     case 'removed_upstream': return `To keep ${it}, commit ${it} (${commit}); ${choose('"ours"')}. To let ${it} go, throw the local edits away (${discard}).`;
@@ -88,7 +92,7 @@ const WHAT: Record<BlockKind, [string, string]> = {
   removed_here: ['file was deleted here and changed on the remote', 'files were deleted here and changed on the remote'],
   staged: ['file has another version staged than the one on disk', 'files have another version staged than the one on disk'],
   filtered: ['file has text that a Git filter leaves out of commits, so saving it to the remote does not keep that text', 'files have text that a Git filter leaves out of commits, so saving them to the remote does not keep that text'],
-  added: ['file was added here and is in no commit yet, where the incoming commits hold another version', 'files were added here and are in no commit yet, where the incoming commits hold other versions'],
+  added: ['file was added here and is in no commit yet, at a path the incoming commits use too', 'files were added here and are in no commit yet, at paths the incoming commits use too'],
   edited: ['file has local edits', 'files have local edits'],
 };
 
@@ -102,12 +106,12 @@ export function explainBlocked(root: string, blocked: BlockedFiles, target: stri
   const top = topOf(root);
   const incoming = entriesAt(top, target, blocked.edited);
   const changed = (...args: string[]) => new Set(gitOk(top, ['diff', ...args, '--name-only', '-z', '--no-renames'], 'diff', { env: GIT_READ_ENV }).split('\0'));
-  const onDisk = changed(), inIndex = changed('--cached', 'HEAD');
-  const swapped = new Map(blocked.edited.flatMap(p => { const at = occupiedAt(top, p); return at && (at !== p || lstatSync(join(top, p)).isDirectory()) ? [[p, at] as const] : []; }));
+  const onDisk = changed(), inIndex = changed('--cached', 'HEAD'), staged = changed('--cached', '--diff-filter=d', 'HEAD');
+  const swapped = new Map(blocked.edited.flatMap(p => { const at = occupiedAt(top, p); return at && !staged.has(p) && (at !== p || lstatSync(join(top, p)).isDirectory()) ? [[p, at] as const] : []; }));
   const edited = blocked.edited.filter(p => !swapped.has(p)), local = [...new Set([...blocked.local_only, ...swapped.values()])];
   const contested = edited.filter(p => incoming.has(p) && !isGone(join(top, p)));
   const tried = contested.length ? tryCommit(top, contested, target) : null, committed = entriesAt(top, 'HEAD', edited);
-  const kindOf = (p: string): BlockKind => onDisk.has(p) && inIndex.has(p) ? 'staged' : isGone(join(top, p)) ? 'removed_here' : !incoming.has(p) ? 'removed_upstream' : tried?.partly.has(p) ? 'filtered' : !committed.has(p) ? 'added' : !tried ? 'edited' : tried.conflicts.has(p) ? 'conflicts' : 'merges';
+  const kindOf = (p: string): BlockKind => onDisk.has(p) && inIndex.has(p) ? 'staged' : isGone(join(top, p)) ? 'removed_here' : !incoming.has(p) ? (committed.has(p) ? 'removed_upstream' : 'added') : tried?.partly.has(p) ? 'filtered' : !committed.has(p) ? 'added' : !tried ? 'edited' : tried.conflicts.has(p) ? 'conflicts' : 'merges';
   return [...edited.map(path => ({ path, kind: kindOf(path) })), ...local.map(path => ({ path, kind: 'untracked' as const }))]
     .map(({ path, kind }) => ({ path, kind, next: nextStep(top, kind, [path]) }));
 }
@@ -187,22 +191,46 @@ export function lagText(root: string, lag: Partial<Lag>, then: string): string {
 export const askText = (notices: Notice[] | undefined): string =>
   (notices ?? []).filter(n => n.code === 'checkout_behind').map(n => `${noticeBlock(renderNotice(n, cliRenderContext()))}\n`).join('');
 
-const FETCHED_NAME = 'brain-last-fetch';
-/** Notes a fetch that worked: git leaves no trace of one that brought nothing and wrote no FETCH_HEAD. */
+/** What an agent that just wrote a page should know about a checkout that has been behind for BEHIND_ASK_MS, in one sentence; null before that. */
+export function behindWarning(root: string): string | null {
+  try {
+    const behind = behindTarget(root, '@{u}'), age = ageMs(behind);
+    return age < BEHIND_ASK_MS ? null : `checkout_behind: ${root} has been missing ${behind.commits} ${behind.commits === 1 ? 'commit' : 'commits'} from its remote for ${ageText(age)}, so what is read there is old. Run ${shellQuote(['gbrain', 'git', 'commit-push', '--pull', '--path', root])}: it brings the checkout up to date, or names each file in the way with its next step`;
+  } catch { return null; }
+}
+
+/**
+ * Asks the remote for the branch's newest commit, writing nothing. `same`: it is the one last fetched. `moved`: there are
+ * changes this machine has not read. `refused`: the host did not accept the credentials. `unreachable`: no answer.
+ */
+export function remoteState(root: string, timeoutMs: number): 'same' | 'moved' | 'refused' | 'unreachable' | null {
+  const branch = git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim();
+  const setting = (key: string) => git(root, ['config', '--get', `branch.${branch}.${key}`]).stdout.trim();
+  const remote = branch && setting('remote'), ref = branch && setting('merge');
+  if (!remote || remote === '.' || !ref) return null;
+  const asked = git(root, [...ownRemoteTransportFlags(), 'ls-remote', '--quiet', '--', remote, ref], { auth: true, timeoutMs, returnStopped: true });
+  if (asked.code !== 0) return credentialRefusal(asked.stderr) || /Authentication failed|could not read (?:Username|Password)|Permission denied \(/i.test(asked.stderr) ? 'refused' : 'unreachable';
+  const tip = asked.stdout.split('\n').find(line => line.endsWith(`\t${ref}`))?.split('\t')[0];
+  return !tip ? null : tip === git(root, ['rev-parse', '@{u}']).stdout.trim() ? 'same' : 'moved';
+}
+
+const fetchedNote = (upstream: string) => `brain-fetched/${upstream}`;
+/** Notes a fetch of the remote branch this checkout follows that worked: git leaves no trace of one that brought nothing and wrote no FETCH_HEAD. */
 export function noteFetched(root: string): void {
-  try { writeFileSync(absGitPath(root, FETCHED_NAME), ''); } catch { /* best-effort: the age of the last fetch is then read from git's own files */ }
+  const upstream = upstreamRef(root);
+  if (upstream) try { const file = absGitPath(root, fetchedNote(upstream)); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, ''); } catch { /* best-effort: the age of the last fetch is then read from git's own files */ }
   noteLevel(root, new Date());
 }
 
 /** Notes a move that worked: the checkout has what the remote had when it was last read. */
 export const noteMoved = (root: string): void => noteLevel(root, lastFetched(root));
 
-/** When the remote was last read here, as far as this machine can tell; null when it cannot. */
+/** When the remote branch this checkout follows was last read here, as far as this machine can tell; null when it cannot. */
 export function lastFetched(root: string): Date | null {
-  const upstream = git(root, ['rev-parse', '--symbolic-full-name', '@{upstream}']).stdout.trim();
-  const times = [FETCHED_NAME, 'FETCH_HEAD', ...(upstream ? [`logs/${upstream}`] : [])].flatMap(name => {
-    // git empties FETCH_HEAD before it reads the remote: an empty one is a fetch that failed or still runs
-    try { const at = statSync(absGitPath(root, name)); return name === 'FETCH_HEAD' && !at.size ? [] : [at.mtimeMs]; } catch { return []; }
+  const upstream = upstreamRef(root), branch = git(root, ['config', '--get', `branch.${git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim()}.merge`]).stdout.trim().replace(/^refs\/heads\//, '');
+  const times = ['FETCH_HEAD', ...(upstream ? [fetchedNote(upstream), `logs/${upstream}`, `logs/${upstream.split('/').slice(0, 3).join('/')}/HEAD`] : [])].flatMap(name => {
+    // git empties FETCH_HEAD before it reads the remote, and then lists what it read: without this branch in it, the fetch failed, still runs or was for another branch
+    try { const file = absGitPath(root, name), read = name === 'FETCH_HEAD' ? readFileSync(file, 'utf8') : null; return read === '' || (read && branch && !read.includes(`branch '${branch}' of `)) ? [] : [statSync(file).mtimeMs]; } catch { return []; } // silent-read-ok: no such trace, so the time comes from the others, or is unknown
   });
   return times.length ? new Date(Math.max(...times)) : null;
 }

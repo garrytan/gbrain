@@ -32,8 +32,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
 import { assertNoneCutShort, clearUnfinished, hasUnfinishedMove, undoUnfinishedMove, unfinishedSince } from './unfinished-move.ts';
-import { blockedFiles, blockedReason, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
-import { lagBehind, lagOf, noteFetched, noteMoved, type Blocking, type Lag } from './behind.ts';
+import { behindTarget, blockedFiles, blockedReason, deletionsUndone, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
+import { ageMs, CATCH_UP_MS, lagBehind, lagOf, lastFetched, noteFetched, noteMoved, type Blocking, type Lag } from './behind.ts';
 import { cachedGitVersion, mergeTrees, type MergeTree } from './merge-trees.ts';
 export { gitVersion } from './merge-trees.ts';
 import { absGitPath, indexEntries, restoreIndex, restoreRemoved, sleeper, withIndexRetry } from './index-restore.ts';
@@ -1308,20 +1308,34 @@ function advanceLocked(root: string, target: string, expectedHead: string): Move
       : `HEAD moved to ${head.slice(0, 12)} during the push (a writer that did not take the commit lock)` };
   }
   if (!isAncestor(root, head, target)) return { checkout: 'lagging', reason: `HEAD ${head.slice(0, 12)} is not part of the published history (it was rewritten locally)` };
+  const stay = (blocked: BlockedFiles): Moved => ({ checkout: 'lagging', reason: blockedReason(blocked), blocked_files: blocked, ...lagOf(root, target, blocked) });
+  const undone = deletionsUndone(root, target, undoUnfinishedMove(root));
+  if (undone) return stay(undone);
   const r = moveKeepingLocalFiles(root, target, () => withIndexRetry(root, ['-c', 'core.hooksPath=/dev/null', '-c', 'merge.autoStash=false', ...FAST_FORWARD, '--quiet', target], 'checkout advance'));
   if (r.code === 0) { noteMoved(root); return { checkout: 'advanced' }; }
   const blocked = blockedFiles(root, r.stderr, target);
-  if (blocked) return { checkout: 'lagging', reason: blockedReason(blocked), blocked_files: blocked, ...lagOf(root, target, blocked) };
+  if (blocked) return stay(blocked);
   throw opError('git_unavailable', `git could not fast-forward ${root} to ${target.slice(0, 12)}.`,
     `${r.stderr.trim().slice(0, 300) || `exit ${r.code}`}. ${r.unfinished?.message ?? 'Nothing in the working tree changed.'} Run gbrain git commit-push --pull once git works in this checkout.`, { detail: target });
 }
+
+/** Whether the checkout has local edits; the caller holds the commit lock. Files that an update which stopped part-way left behind are none. */
+function isDirty(root: string): boolean {
+  if (!git(root, ['status', '--porcelain']).stdout.trim()) return false;
+  const left = new Set(undoUnfinishedMove(root).map(path => ` D ${path}`));
+  return git(root, ['status', '--porcelain', '-z', '--no-renames']).stdout.split('\0').some(entry => entry && !left.has(entry));
+}
+/** How long an unattended pull waits for the commit lock in a checkout with local edits; the next run tries again. */
+const SKIP_LOCK_WAIT_MS = 5_000;
+/** The unattended rule: a checkout somebody is editing stays as it is, until it has been behind for CATCH_UP_MS. */
+const leftAlone = (root: string, target: string) => isDirty(root) && ageMs(behindTarget(root, target)) < CATCH_UP_MS;
 
 function advanceWithLock(root: string, target: string, expectedHead: string, onlyWhenClean: boolean, lockWaitMs?: number): Moved {
   const lock = lockUnlessBusy(root, lockWaitMs);
   if (!lock) return { checkout: 'lagging', reason: 'another writer held the commit lock; the next publish or --pull advances the checkout' };
   try {
-    if (onlyWhenClean && git(root, ['status', '--porcelain']).stdout.trim()) {
-      return { checkout: 'lagging', reason: 'the checkout has local edits and this unattended run never moves files under them', ...lagBehind(root, target) };
+    if (onlyWhenClean && leftAlone(root, target)) {
+      return { checkout: 'lagging', reason: 'the checkout has local edits, and an unattended run moves it past them only after it has been behind for an hour', ...lagBehind(root, target) };
     }
     return advanceLocked(root, target, expectedHead);
   } catch (e) {
@@ -1598,33 +1612,29 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
  * outside the lock, then (under the commit lock) fast-forward, or merge
  * diverged history in memory and fast-forward to the merge. Never pushes.
  * `requireClean` keeps the unattended cron's conservative "any local edit →
- * skip" rule.
+ * skip" rule, until the checkout has been behind for an hour; then it moves past
+ * every edit the pull does not have to change, and still reports `skipped_dirty`
+ * when one is in the way. With local edits it also skips while another writer holds
+ * the lock, or while the remote has not answered for less than an hour.
  */
 export function pullShared(repo: string, opts: { requireClean?: boolean; lockWaitMs?: number; fetchTimeoutMs?: number; remoteBranch?: string } = {}): PullResult {
   const root = checkoutRoot(repo);
   assertManagedFilesystemWrite(root);
   const ctx = withBranch(resolveCtx(root), opts.remoteBranch);
-  // Files that an update which stopped part-way left behind are no edits in progress.
-  const edits = () => {
-    if (!git(root, ['status', '--porcelain']).stdout.trim()) return false;
-    const left = new Set(undoUnfinishedMove(root).map(path => ` D ${path}`));
-    return git(root, ['status', '--porcelain', '-z', '--no-renames']).stdout.split('\0').some(entry => entry && !left.has(entry));
-  };
-  if (opts.requireClean && git(root, ['status', '--porcelain']).stdout.trim()) {
-    const lock = hasUnfinishedMove(root) ? lockUnlessBusy(root, 0) : null; // busy: an update is under way, and its files are no edits to wait for
-    try { if (!lock || edits()) return { status: 'skipped_dirty', ...lagBehind(root, ctx.trackingRef) }; } finally { lock?.release(); }
-  }
   assertNoOperationInProgress(root);
   const held = heldBy(ctx);
+  const unattendedEdits = Boolean(opts.requireClean && git(root, ['status', '--porcelain']).stdout.trim());
   const fetched = remoteGit(root, 'fetch', [...fetchFlags(root), '--', ctx.remote, `+${ctx.mergeRef}:${ctx.trackingRef}`], opts.fetchTimeoutMs ?? 300_000);
   if (fetched.code !== 0) {
+    if (unattendedEdits && Date.now() - (lastFetched(root)?.getTime() ?? 0) < CATCH_UP_MS) return { status: 'skipped_dirty', ...lagBehind(root, ctx.trackingRef) };
     throw opError('git_unavailable', `git fetch from ${ctx.remote} failed in ${root}.`, fetched.stderr.trim().slice(0, 300) || 'Check the remote and its credentials.');
   }
   const remoteTip = gitOk(root, ['rev-parse', ctx.trackingRef], 'rev-parse tracking ref');
-  const lock = acquireCommitLock(root, opts.lockWaitMs);
+  const lock = unattendedEdits ? lockUnlessBusy(root, Math.min(opts.lockWaitMs ?? SKIP_LOCK_WAIT_MS, SKIP_LOCK_WAIT_MS)) : acquireCommitLock(root, opts.lockWaitMs);
+  if (!lock) return { status: 'skipped_dirty', ...lagBehind(root, remoteTip) };
   try {
     assertNoOperationInProgress(root);
-    if (opts.requireClean && edits()) return { status: 'skipped_dirty', ...lagBehind(root, remoteTip) };
+    if (opts.requireClean && leftAlone(root, remoteTip)) return { status: 'skipped_dirty', ...lagBehind(root, remoteTip) };
     const head = gitOk(root, ['rev-parse', 'HEAD'], 'rev-parse HEAD');
     if (head === remoteTip || isAncestor(root, remoteTip, head)) return { status: head === remoteTip ? 'up_to_date' : 'ahead' };
     let target = remoteTip;
@@ -1636,7 +1646,8 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
       target = buildMerge(ctx, head, remoteTip, tree.tree!, tree.skipped);
       merged = true;
     }
-    const moved = advanceLocked(root, target, head);
+    const edited = opts.requireClean && isDirty(root), moved = advanceLocked(root, target, head);
+    if (moved.checkout === 'lagging' && edited) return { status: 'skipped_dirty', ...lagFields({ behind: moved.behind, blocking: moved.blocking }), ...noticesOf(moved.notices) };
     if (moved.checkout === 'lagging') return { status: 'lagging', from: head, reason: moved.reason, ...lagFields(moved), ...noticesOf(moved.notices) };
     return { status: 'advanced', from: head, to: target, merged };
   } finally {

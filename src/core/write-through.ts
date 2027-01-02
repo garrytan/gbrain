@@ -39,7 +39,7 @@ import { resolveSlugForPath } from './sync.ts';
 import { PUSH_SCAN_MAX_FILE_BYTES } from './page-size-policy.ts';
 import { canonicalFilesystemPath } from './persistence/root-registry.ts';
 import {
-  isDurabilityHardened, commitWriteThroughFile, currentBranch, getLastPushOutcome,
+  isDurabilityHardened, commitWriteThroughFile, lastPushStatusOf,
   type PushLogOutcome,
 } from './brain-repo-durability.ts';
 import { bindOrigin } from './persistence/origin-guard.ts';
@@ -594,7 +594,7 @@ export async function writePageThrough(
         committed = commitWriteThroughFile(writeRoot, filePath, slug);
         if (committed) {
           pushed = 'pending';
-          lastPushStatus = getLastPushOutcome(currentBranch(writeRoot), writeRoot);
+          lastPushStatus = lastPushStatusOf(writeRoot);
         }
       }
     } catch { /* best-effort */ }

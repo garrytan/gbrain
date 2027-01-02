@@ -25,8 +25,8 @@ import { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, GIT_ENV, GIT_ENV_AUTH, durab
 export { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, buildGitEnv, GIT_ENV, GIT_ENV_AUTH, durableSsrfFlags } from './git-transport.ts';
 import { inTurns } from './replace-file.ts';
 import { pullShared, acquireCommitLockAsync } from './git/commit-push.ts';
-import { noteFetched, noteMoved } from './git/behind.ts';
-import { adoptSameContent, blockedFiles, blockedNextStep, blockedReason, FAST_FORWARD, holdMovedPages, sparseRefusal, type BlockedFiles } from './git/fast-forward.ts';
+import { ageMs, CATCH_UP_MS, lagText, noteFetched, noteMoved } from './git/behind.ts';
+import { adoptSameContent, blockedFiles, blockedNextStep, blockedReason, FAST_FORWARD, holdMovedPages, moveRefusal, type BlockedFiles } from './git/fast-forward.ts';
 import { clearUnfinished, hasUnfinishedMove, startMove, type Unfinished } from './git/unfinished-move.ts';
 
 export type RemoteUrlErrorCode =
@@ -237,7 +237,7 @@ export async function pullRepo(repoPath: string, opts: { timeoutMs?: number; sig
       env: gitChildEnv({ ...GIT_ENV }),
       signal: opts.signal,
     });
-    const kept = sparseRefusal(repoPath, '@{upstream}');
+    const kept = moveRefusal(repoPath, '@{upstream}');
     const settle = kept ? null : startMove(repoPath, '@{upstream}');
     let merge = { error: new Error('git pull refused') as Error | null, stdout: '', stderr: kept ?? '' };
     let unfinished: Unfinished | null = null;
@@ -628,7 +628,8 @@ function rebaseInProgress(repoPath: string): boolean {
 export type PullOutcome =
   | { status: 'up_to_date' }
   | { status: 'advanced'; from: string; to: string }
-  | { status: 'skipped_dirty' }
+  /** `detail`: the files in the way, once the checkout has been behind for an hour. */
+  | { status: 'skipped_dirty'; detail?: string }
   | { status: 'skipped_busy' }
   | { status: 'blocked'; blocked: BlockedFiles; detail: string }
   | { status: 'conflict_aborted'; detail: string };
@@ -652,7 +653,8 @@ export function pullStrategyOf(config: Record<string, unknown> | null | undefine
  * the working tree, and no rebase or merge state can be left behind.
  *
  *  - Any local edit → `skipped_dirty` (the unattended rule: never move files
- *    under a writer mid-edit), checked before and again under the lock.
+ *    under a writer mid-edit) until the checkout has been behind for an hour;
+ *    then only an edit in a file the pull must change, named in `detail`.
  *  - The incoming commits hold a file where this machine has its own ignored
  *    one → `blocked`, with the file named; nothing changed.
  *  - Another writer holds the lock → `skipped_busy`; the next run catches up.
@@ -674,7 +676,7 @@ export function divergenceSafePull(
     if (r.status === 'lagging' && r.blocked_files?.local_only.length) {
       return { status: 'blocked', blocked: r.blocked_files, detail: `pull on ${branch} did not move ${repoPath}: ${r.reason}. ${blockedNextStep(r.blocked_files)}` };
     }
-    if (r.status === 'skipped_dirty' || r.status === 'lagging') return { status: 'skipped_dirty' };
+    if (r.status === 'skipped_dirty' || r.status === 'lagging') return { status: 'skipped_dirty', ...(r.blocking && r.behind && ageMs(r.behind) >= CATCH_UP_MS ? { detail: lagText(repoPath, r, `Then run gbrain git commit-push --pull --path ${repoPath}.`) } : {}) };
     return { status: 'up_to_date' };
   } catch (e) {
     const code = (e as { code?: string }).code;

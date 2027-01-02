@@ -1281,7 +1281,7 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
       }
       if (pull.status === 'blocked') log(`WARN: ${pull.detail} Pushing the committed HEAD anyway`);
       if (pull.status === 'skipped_dirty') {
-        log('WARN: tree re-dirtied mid-run — pull skipped; pushing the committed HEAD anyway');
+        log(`WARN: tree re-dirtied mid-run — pull skipped; pushing the committed HEAD anyway${pull.detail ? `. ${pull.detail}` : ''}`);
       }
     } catch (e) {
       // fetch failure etc. — still attempt the push; it will name the problem.

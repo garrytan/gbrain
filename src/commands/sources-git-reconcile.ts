@@ -37,7 +37,7 @@ export type SourceReconcileStatus = CheckoutReconcileStatus | 'needs_user' | 'fa
 export interface SourceReconcile {
   sources: string[]; root: string; managed: boolean; status: SourceReconcileStatus; ahead: number; behind: number;
   blocked_files?: CheckoutReconcile['blocked_files']; lag?: CheckoutReconcile['lag']; blocking?: CheckoutReconcile['blocking']; notices?: CheckoutReconcile['notices'];
-  sha?: string; integrated?: number; reason?: string; refresh_id?: string | null;
+  sha?: string; integrated?: number; reason?: string; refresh_id?: string | null; held?: true;
   /** GST-2250: the sources with `sources.auto_reconcile.source.<id>` false, whose local commits are never published here. */
   publish_off?: string[];
   error?: { code: string; message: string; suggestion?: string; fix?: unknown };
@@ -167,8 +167,8 @@ export function reconcileLine(r: SourceReconcile): string {
     case 'in_sync': return `${who}: in sync with its upstream`;
     case 'published': return `${who}: published local commits${r.integrated ? ` merged with ${r.integrated} upstream commit(s)` : ''}${counts}${r.reason ? ` (${r.reason})` : ''}`;
     case 'fast_forwarded': return `${who}: brought up to its upstream${counts}${r.reason ? ` (${r.reason})` : ''}`;
-    case 'lagging': return `${who}: ${r.ahead ? 'published, but ' : ''}the checkout did not advance: ${r.reason ?? 'local edits block it'}${r.blocking && r.lag ? `. ${lagText(r.root, { ...r, behind: r.lag }, `Then run gbrain git commit-push --pull --path ${r.root}.`)}` : ''}`;
-    case 'unpublished': return `${who}: ${r.ahead} local commit(s) left unpublished: ${r.reason}${counts}`;
+    case 'lagging': return `${who}: ${r.held ? `${r.ahead} local commit(s) left unpublished, and ` : r.ahead ? 'published, but ' : ''}the checkout did not advance: ${r.reason ?? 'local edits block it'}${r.blocking && r.lag ? `. ${lagText(r.root, { ...r, behind: r.lag }, `Then run gbrain git commit-push --pull --path ${r.root}.`)}` : ''}`;
+    case 'unpublished': return `${who}: ${r.ahead} local commit(s) left unpublished: ${r.reason}${counts}${r.held ? `; the ${r.integrated} upstream commit(s) were merged in` : ''}`;
     case 'no_repo': return `${who}: no Git checkout, nothing to reconcile`;
     case 'no_upstream': return `${who}: the branch has no upstream, nothing to reconcile`;
     default: return `${who}: ${r.status === 'needs_user' ? 'needs the user' : 'failed, retry'}: ${r.error?.code}: ${r.error?.message}${r.error?.suggestion ? ` Next: ${r.error.suggestion}` : ''}`;

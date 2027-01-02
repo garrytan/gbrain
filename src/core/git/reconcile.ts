@@ -33,6 +33,8 @@ export interface CheckoutReconcile {
   blocked_files?: BlockedFiles;
   /** `lagging`: how far behind, each file in the way with its next step, and the question for the user once it has lasted (behind.ts). */
   lag?: Behind; blocking?: Blocking[]; notices?: Notice[];
+  /** Local commits were left unpublished because automatic publishing is off; the upstream's were still brought in. */
+  held?: true;
 }
 
 export function gitReader(root: string, timeoutMs = 120_000): GitRead {
@@ -94,7 +96,7 @@ export function assertNotRefused(root: string, head: string): void {
 
 export interface ReconcileCheckoutOptions {
   fetchTimeoutMs?: number; dryRun?: boolean; waitMs?: number; childTimeoutMs?: number;
-  /** False leaves local commits where they are and reports them unpublished (the user turned automatic publishing off); behind still fast-forwards. */
+  /** False leaves local commits where they are and reports them unpublished (the user turned automatic publishing off); what the upstream has still comes in, merged with them when both moved. */
   publish?: boolean;
   /** Nobody asked for this run (autopilot): commits the user's own Git hook refused stay held instead of being brought to it again. */
   unattended?: boolean;
@@ -148,17 +150,20 @@ async function reconcileLocked(root: string, opts: ReconcileCheckoutOptions): Pr
     if (!level) return { root, status: 'no_upstream', ahead: 0, behind: 0 };
     const { ahead, behind, target, head, upstream, branch, remote, mergeRef } = level;
     if (!ahead && !behind) return { root, status: 'in_sync', ahead, behind, sha: target };
-    if (ahead && opts.publish === false) return { root, status: 'unpublished', ahead, behind, sha: target, reason: opts.unpublishedReason ?? 'automatic publishing is off (sources.refresh_publish_diverged false)' };
-    if (ahead && opts.unattended) assertNotRefused(root, head);
+    const held = ahead > 0 && opts.publish === false;
+    const unpublished = { root, status: 'unpublished' as const, ahead, behind, sha: target, reason: opts.unpublishedReason ?? 'automatic publishing is off (sources.refresh_publish_diverged false)' };
+    if (held && (!behind || opts.dryRun)) return unpublished;
+    if (ahead && !held && opts.unattended) assertNotRefused(root, head);
     if (opts.dryRun) return { root, status: ahead ? 'published' : 'fast_forwarded', ahead, behind, sha: target, reason: 'dry run: nothing changed' };
-    if (!ahead) {
-      const pulled = await commitPushChild(root, ['--pull'], opts.childTimeoutMs);
-      if (pulled.status === 'lagging') return { root, status: 'lagging', ahead, behind, sha: target, ...(typeof pulled.reason === 'string' ? { reason: pulled.reason } : {}), ...blockedOf(pulled) };
-      return { root, status: pulled.status === 'advanced' ? 'fast_forwarded' : 'in_sync', ahead, behind, sha: typeof pulled.to === 'string' ? pulled.to : target };
-    }
-    const rewrite = await upstreamRewrite(read, before, { root, branch, remote, mergeRef }, target, head);
+    const rewrite = !ahead ? null : await upstreamRewrite(read, before, { root, branch, remote, mergeRef }, target, head);
     if (rewrite) throw opError('upstream_rewritten', `${rewrite.reason} Nothing was pushed from ${root}.`,
       `${rewrite.ways?.suggestion ?? 'Ask the user.'} git -C ${root} log --stat ${upstream}..HEAD lists the local commits${rewrite.ways ? '' : `; publishing them anyway is gbrain git commit-push --push-only --scan-secrets --path ${root} --expect-remote ${target}`}.`);
+    if (!ahead || held) {
+      const pulled = await commitPushChild(root, ['--pull'], opts.childTimeoutMs);
+      if (pulled.status === 'lagging') return { root, status: 'lagging', ahead, behind, sha: target, ...(held ? { held: true as const } : {}), ...(typeof pulled.reason === 'string' ? { reason: pulled.reason } : {}), ...blockedOf(pulled) };
+      if (held) return { ...unpublished, ...(pulled.status === 'advanced' ? { integrated: behind, held: true } : {}) };
+      return { root, status: pulled.status === 'advanced' ? 'fast_forwarded' : 'in_sync', ahead, behind, sha: typeof pulled.to === 'string' ? pulled.to : target };
+    }
     try {
       const pushed = await commitPushChild(root, ['--push-only', '--scan-secrets', '--expect-remote', target], opts.childTimeoutMs);
       return { root, status: pushed.checkout === 'lagging' ? 'lagging' : 'published', ahead, behind, ...(typeof pushed.sha === 'string' ? { sha: pushed.sha } : {}),

@@ -65,7 +65,7 @@ import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesy
 import { findTimelineSplitIndex } from './markdown.ts';
 import { isMaterializedMarkerLine } from './timeline-marker.ts';
 import {
-  isDurabilityHardened, commitWriteThroughFile, currentBranch, getLastPushOutcome,
+  isDurabilityHardened, commitWriteThroughFile, lastPushStatusOf,
   type PushLogOutcome,
 } from './brain-repo-durability.ts';
 import { extractTimelineFromContent } from './timeline-extract.ts';
@@ -435,7 +435,7 @@ export async function writeTimelineEntryThrough(
             committed = commitWriteThroughFile(writeRoot, filePath, slug);
             if (committed) {
               pushed = 'pending';
-              lastPushStatus = getLastPushOutcome(currentBranch(writeRoot), writeRoot);
+              lastPushStatus = lastPushStatusOf(writeRoot);
             }
           }
         } catch { /* best-effort */ }

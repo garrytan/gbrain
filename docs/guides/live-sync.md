@@ -808,7 +808,9 @@ vars — incident-time escape hatches, not everyday knobs.
    `gbrain config set sources.auto_reconcile.source.<id> false`. Neither
    git-reconcile nor refresh then pushes that checkout's local commits (a
    Git repository several sources share stays unpublished while any of
-   them is off, even one whose sync is off), but it still fast-forwards and syncs. `gbrain sources status` and
+   them is off, even one whose sync is off), but it still syncs and takes in the
+   remote's commits: git-reconcile fast-forwards, or merges them with the local
+   ones on this machine. A checkout gbrain manages waits as `refresh_diverged` instead. `gbrain sources status` and
    `gbrain sources git-reconcile --dry-run` show which sources are off.
 
    **Say to your agent:** *"Bring my notes source up to date with its remote."*

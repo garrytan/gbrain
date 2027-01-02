@@ -1044,7 +1044,9 @@ What hardening guarantees:
   attention ([conflicts](shared-checkout-git.md#conflicts)). `gbrain sources
   pull`, which the unattended 30-minute cron runs, keeps its conservative
   rule: a checkout with any local edit is skipped (`skipped_dirty`), so it
-  never moves files under a writer, and a checkout whose writer lock is busy
+  never moves files under a writer, until it has been behind for an hour; then
+  it moves past every file the pull does not have to change, and names the
+  ones in the way. A checkout whose writer lock is busy
   is skipped until the next run. An explicit `scripts/brain-commit-push.sh --pull`
   (or `gbrain git commit-push --pull`) advances a dirty checkout unless a
   dirty file is one the pull must change; then it changes nothing and its

@@ -3,8 +3,8 @@
  * as expendable and replaces it when the incoming commit holds a file at that path; `--no-overwrite-ignore` makes it
  * refuse instead, as it does for any other local file. A git that does not know the option refuses too.
  */
-import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
 import { GIT_READ_ENV, literalPathspecs } from '../git-env.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { atOnce, holdFiles } from '../replace-file.ts';
@@ -26,14 +26,17 @@ export interface BlockedFiles {
 /** The incoming commits a checkout does not have, when the oldest of them was committed, and, when that was later, when this checkout was last seen level with its remote (`missing_since`). */
 export interface Behind { commits: number; since: string | null; missing_since?: string }
 
-const LEVEL_NAME = 'brain-last-level';
-/** Notes that the checkout had everything its remote had at `at`, when it did. */
+/** The remote branch that the branch checked out here follows, as a full ref; empty when it follows none. */
+export const upstreamRef = (root: string): string => git(root, ['rev-parse', '--symbolic-full-name', '@{upstream}']).stdout.trim();
+/** Each branch has its own note, which names the remote branch it is about: another branch being level says nothing about this one. */
+const levelNote = (root: string) => absGitPath(root, `brain-level/${git(root, ['symbolic-ref', '--quiet', 'HEAD']).stdout.trim()}`);
+/** Notes that the branch checked out here had everything its remote had at `at`, when it did. */
 export function noteLevel(root: string, at: Date | null): void {
   if (!at || git(root, ['merge-base', '--is-ancestor', '@{upstream}', 'HEAD']).code !== 0) return;
-  try { const file = absGitPath(root, LEVEL_NAME); writeFileSync(file, ''); utimesSync(file, at, at); } catch { /* best-effort: the age is then that of the oldest missing commit */ }
+  try { const file = levelNote(root); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, upstreamRef(root)); utimesSync(file, at, at); } catch { /* best-effort: the age is then that of the oldest missing commit */ }
 }
 function lastLevel(root: string): number {
-  try { return statSync(absGitPath(root, LEVEL_NAME)).mtimeMs; } catch { return 0; } // silent-read-ok: not noted yet, so the age is that of the oldest missing commit
+  try { const file = levelNote(root); return readFileSync(file, 'utf8') === upstreamRef(root) ? statSync(file).mtimeMs : 0; } catch { return 0; } // silent-read-ok: not noted yet, so the age is that of the oldest missing commit
 }
 
 export function behindTarget(root: string, target: string): Behind {
@@ -80,7 +83,7 @@ interface Entry { mode: string; oid: string }
 export function entriesAt(top: string, commit: string, paths: string[]): Map<string, Entry> {
   const found = new Map<string, Entry>();
   for (const some of chunks(paths)) {
-    for (const line of git(top, ['ls-tree', '-z', '--full-tree', commit, '--', ...some]).stdout.split('\0')) {
+    for (const line of git(top, ['ls-tree', '-z', '--full-tree', commit, '--', ...literalPathspecs(some)]).stdout.split('\0')) {
       const m = /^(\d+) blob ([0-9a-f]+)\t([\s\S]+)$/.exec(line);
       if (m) found.set(m[3]!, { mode: m[1]!, oid: m[2]! });
     }
@@ -181,7 +184,7 @@ function sortBlocked(top: string, paths: string[], target: string): BlockedFiles
   return { local_only: named.filter(p => !inGit(p)), edited: named.filter(inGit) };
 }
 
-/** Every file a move to `target` has to get past, read without trying the move: what git refuses over, and the ignored files gbrain keeps. Those that already hold the incoming content are included. */
+/** Every file a move to `target` has to get past, read without trying the move: what git refuses over, the ignored files gbrain keeps, and the files deleted here (`deletionsUndone`). Those that already hold the incoming content are included. */
 function inTheWay(top: string, target: string, timeoutMs = 60_000): string[] {
   const list = (...args: string[]) => gitOk(top, [...args, '-z', '--no-renames'], args[0]!, { env: GIT_READ_ENV, timeoutMs }).split('\0').filter(Boolean);
   const status = list('diff', '--name-status', 'HEAD', target);
@@ -190,8 +193,8 @@ function inTheWay(top: string, target: string, timeoutMs = 60_000): string[] {
   const change = new Map(status.flatMap((s, i) => i % 2 || (theirs && !theirs.has(status[i + 1]!)) ? [] : [[status[i + 1]!, s] as const]));
   const dirty = [...new Set([...list('diff', '--name-only', '--ignore-submodules=all', 'HEAD'), ...list('diff', '--cached', '--name-only', 'HEAD')])].filter(p => change.has(p));
   const staged = stagedAt(top, dirty), before = entriesAt(top, 'HEAD', dirty), incoming = entriesAt(top, target, dirty);
-  const edited = dirty.filter(p => staged.has(p) ? !sameEntry(staged.get(p), incoming.get(p)) && !(isGone(top, p) && sameEntry(staged.get(p), before.get(p))) : incoming.has(p) && isGone(top, p));
-  return [...new Set([...edited, ...untrackedAt(top, [...change.keys()].filter(p => !staged.has(p) && (change.get(p) === 'A' || dirty.includes(p))))])];
+  const edited = dirty.filter(p => staged.has(p) ? !sameEntry(staged.get(p), incoming.get(p)) && (incoming.has(p) || !isGone(top, p) || !sameEntry(staged.get(p), before.get(p))) : incoming.has(p) && isGone(top, p));
+  return [...new Set([...edited, ...stagedUnderneath(top, target), ...untrackedAt(top, [...change.keys()].filter(p => !staged.has(p) && (change.get(p) === 'A' || dirty.includes(p))))])];
 }
 
 /** The files named by a refused move to `target`, or null when git refused for another reason. */
@@ -207,6 +210,17 @@ export function wouldBlock(root: string, target: string, timeoutMs?: number): Bl
   const top = topOf(root), paths = inTheWay(top, target, timeoutMs), same = alreadyIncoming(top, paths, target);
   const differing = paths.filter(p => !same.has(p));
   return differing.length ? sortBlocked(top, differing, target) : null;
+}
+
+/**
+ * A fast-forward brings a file back that was deleted here without `git add`, when the remote changed it. That undoes what
+ * somebody did, so such a file is in the way like any other local change: all files in the way then, or null when the move undoes no deletion. `cut`: files that are missing because an earlier move stopped.
+ */
+export function deletionsUndone(root: string, target: string, cut: string[]): BlockedFiles | null {
+  const top = topOf(root), gone = gitOk(top, ['diff-files', '--name-only', '--diff-filter=D', '-z'], 'diff-files', { env: GIT_READ_ENV }).split('\0').filter(p => p && !cut.includes(p));
+  if (!gone.length) return null;
+  const incoming = entriesAt(top, target, gone), before = entriesAt(top, 'HEAD', gone);
+  return gone.some(p => incoming.has(p) && !sameEntry(before.get(p), incoming.get(p))) ? wouldBlock(root, target) : null;
 }
 
 /** Sets the permissions of a file (never of what a link points to) to `to` of what they are; null when it can't or `to` is null. Returns what they were. */
@@ -259,10 +273,30 @@ export function adoptSameContent(root: string, stderr: string, target: string): 
 }
 
 /**
+ * Files staged here that differ from HEAD, where the move puts a file or link in place of a folder they are in, or a folder
+ * in place of the file. Git clears the way there without a word, and what was staged is then in no file and no commit.
+ */
+export function stagedUnderneath(root: string, target: string): string[] {
+  const top = topOf(root), list = (...args: string[]) => gitOk(top, ['diff', '--name-only', '-z', '--no-renames', ...args], 'diff', { env: GIT_READ_ENV }).split('\0').filter(Boolean);
+  const born = git(top, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).code === 0, from = born ? 'HEAD' : gitOk(top, ['hash-object', '-t', 'tree', '--stdin'], 'hash-object', { input: '' }).trim();
+  const staged = list('--cached', '--diff-filter=d', from);
+  if (!staged.length) return [];
+  const above = (p: string) => p.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'));
+  const added = list('--diff-filter=A', from, target), files = new Set(added), folders = new Set(added.flatMap(above));
+  return staged.filter(p => folders.has(p) || above(p).some(at => files.has(at)));
+}
+
+/** What git would have printed to refuse a move to `target` that it makes although a local file is lost by it; null when the move loses nothing. */
+export function moveRefusal(root: string, target: string): string | null {
+  const staged = stagedUnderneath(root, target);
+  return staged.length ? `These staged files would be lost:\n${staged.map(p => `\t${p}\n`).join('')}` : sparseRefusal(root, target);
+}
+
+/**
  * In a sparse checkout git checks no local file, ignored or not, before it writes an added one there, whatever the options
  * say. So gbrain looks first: what git would have printed to refuse, or null when the move loses nothing.
  */
-export function sparseRefusal(root: string, target: string): string | null {
+function sparseRefusal(root: string, target: string): string | null {
   if (!isSparse(root)) return null;
   const top = topOf(root);
   const added = git(top, ['diff', '--name-only', '--diff-filter=A', '-z', '--no-renames', 'HEAD', target]);
@@ -289,7 +323,7 @@ export function* holdMovedPages(root: string, target: string): Generator<void, (
  * not of a brain: nothing there is a person's text, and nothing is put back.
  */
 export function moveKeepingLocalFiles(root: string, target: string, move: () => GitRun, holdsPages = true): GitRun & { unfinished?: Unfinished } {
-  const kept = sparseRefusal(root, target);
+  const kept = moveRefusal(root, target);
   if (kept) return { code: 1, stdout: '', stderr: kept };
   const settle = holdsPages ? startMove(root, target) : () => null;
   const done = holdsPages ? atOnce(holdMovedPages(root, target)) : null;
@@ -317,12 +351,14 @@ export function occupiedAt(root: string, path: string): string | null {
   return null;
 }
 
-/** What this machine has at `added` (paths the checkout's HEAD does not hold) that Git does not track. */
+const isFolder = (file: string) => { try { return lstatSync(file).isDirectory(); } catch { return false; } };
+/** What this machine has at `added` (paths the checkout's HEAD does not hold) that Git does not track; a folder only when it holds such a file. */
 function untrackedAt(top: string, added: string[]): string[] {
   const present = [...new Set(added.flatMap(p => occupiedAt(top, p) ?? []))];
   if (!present.length) return [];
   const tracked = trackedAmong(top, present);
-  return present.filter(p => !tracked.has(p));
+  const empty = (p: string) => { const own = git(top, ['ls-files', '--others', '-z', '--', ...literalPathspecs([p])]); return own.code === 0 && !own.stdout; };
+  return present.filter(p => !tracked.has(p) && !(isFolder(join(top, p)) && empty(p)));
 }
 
 /** Those of `added` (paths `target` holds and the checkout's HEAD does not) where a local file with other content is. */

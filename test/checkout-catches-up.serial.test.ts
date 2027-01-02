@@ -18,9 +18,10 @@ import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { gitWriterEntry } from '../src/commands/doctor/checks/git-writer.ts';
 import { buildChecks } from '../src/commands/doctor.ts';
 import { PAGE_CHECK_NAMES } from '../src/core/doctor-categories.ts';
+import { lastPushStatusOf, renderCommitPushHelper } from '../src/core/brain-repo-durability.ts';
 import { lagBehind, lastFetched } from '../src/core/git/behind.ts';
-import { fetchLevel, gitReader } from '../src/core/git/reconcile.ts';
-import { pullRepo } from '../src/core/git-remote.ts';
+import { fetchLevel, gitReader, reconcileCheckout } from '../src/core/git/reconcile.ts';
+import { divergenceSafePull, pullRepo } from '../src/core/git-remote.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { refreshWorktree } from '../src/core/persistence/worktree-refresh.ts';
 import { pathologicalArms } from './pathological/harness.ts';
@@ -30,7 +31,8 @@ import { page, withRefreshFixture } from './helpers/worktree-refresh-fixture.ts'
 
 const REPO = resolve(import.meta.dir, '..'), HOUR = 3_600_000;
 const base = mkdtempSync(join(tmpdir(), 'gbrain-catches-up-'));
-const ENV = { GBRAIN_HOME: base, HOME: base, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(base, 'gitconfig'), DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined };
+const ENV = { GBRAIN_HOME: base, HOME: base, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(base, 'gitconfig'), DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_JOB_CHILD_CLI: join(base, 'gbrain-child') };
+beforeAll(() => writeFileSync(ENV.GBRAIN_JOB_CHILD_CLI, `#!/bin/sh\nexec '${process.execPath}' '${join(REPO, 'src/cli.ts')}' "$@"\n`, { mode: 0o700 }));
 beforeAll(() => writeFileSync(ENV.GIT_CONFIG_GLOBAL, '[user]\n\tname = Alice Example\n\temail = alice@example.com\n[protocol "file"]\n\tallow = always\n'));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 
@@ -101,6 +103,72 @@ describe('files that already hold the incoming content never keep a checkout beh
     put(c.here, 'a.md', 'staged only\n'); git(c.here, 'add', 'a.md'); put(c.here, 'a.md', 'new\n');
     expect(pull(c).blocked_files).toEqual({ local_only: [], edited: ['a.md'] });
     expect({ head: c.head(), staged: git(c.here, 'show', ':a.md') }).toEqual({ head: c.before, staged: 'staged only' });
+  }, 60_000);
+
+  for (const [name, replace] of [
+    ['a link', (there: string) => { git(there, 'mv', 'notes', 'archive'); symlinkSync('archive', join(there, 'notes')); }],
+    ['a file', (there: string) => { git(there, 'rm', '-rq', 'notes'); put(there, 'notes', 'one file now\n'); }],
+  ] as const) {
+    test(`what is staged in a folder that the remote replaced with ${name} stops the move, and the printed steps keep it`, async () => {
+      const files = { 'notes/a.md': text(), 'x.md': 'x\n' }, kinds = (r: { blocking: Array<{ path: string; kind: string }> }) => r.blocking.map(b => `${b.path} ${b.kind}`);
+      const c = checkout(files, replace);
+      put(c.here, 'notes/new.md', 'my own words\n'); put(c.here, 'notes/a.md', text({ 11: 'mine' })); git(c.here, 'add', '-A');
+      const kept = () => ({ head: c.head(), changes: c.status(), new: read(c.here, 'notes/new.md'), a: read(c.here, 'notes/a.md') });
+      const as = { head: c.before, changes: 'M  notes/a.md\nA  notes/new.md', new: 'my own words\n', a: text({ 11: 'mine' }) };
+      const r = pull(c);
+      expect({ status: r.status, kinds: kinds(r), ...kept() }).toEqual({ status: 'lagging', kinds: ['notes/a.md removed_upstream', 'notes/new.md added'], ...as });
+      await withEnv(ENV, async () => {
+        const refused = await pullRepo(c.here).then(() => null, e => e as Error);
+        expect(refused?.message).toContain('notes/new.md');
+        expect({ kinds: kinds(lagBehind(c.here, '@{u}') as never), ...kept() }).toEqual({ kinds: ['notes/a.md removed_upstream', 'notes/new.md added'], ...as });
+      });
+      git(c.here, 'mv', 'notes/new.md', 'new.md'); git(c.here, 'restore', '--source=HEAD', '--staged', '--worktree', '--', 'notes/a.md');
+      expect(pull(c).status).toBe('advanced');
+      expect({ head: c.head(), status: c.status(), new: read(c.here, 'new.md') }).toEqual({ head: c.tip, status: 'A  new.md', new: 'my own words\n' });
+    }, 60_000);
+  }
+
+  test('the same in a clone that has no commit yet', async () => {
+    const c = checkout({ 'notes': 'a file\n' }, there => put(there, 'x.md', 'x\n'));
+    rmSync(c.here, { recursive: true }); git(c.dir, 'init', '-q', '-b', 'main', 'here'); git(c.here, 'remote', 'add', 'origin', join(c.dir, 'origin.git')); git(c.here, 'fetch', '-q'); git(c.here, 'config', 'branch.main.remote', 'origin'); git(c.here, 'config', 'branch.main.merge', 'refs/heads/main');
+    put(c.here, 'notes/new.md', 'my own words\n'); git(c.here, 'add', '-A');
+    const refused = await withEnv(ENV, () => pullRepo(c.here)).then(() => null, e => e as Error);
+    expect({ named: refused?.message.includes('notes/new.md'), status: c.status(), text: read(c.here, 'notes/new.md') }).toEqual({ named: true, status: 'A  notes/new.md', text: 'my own words\n' });
+    git(c.here, 'mv', 'notes/new.md', 'new.md');
+    await withEnv(ENV, () => pullRepo(c.here));
+    expect({ head: c.head(), status: c.status() }).toEqual({ head: c.tip, status: 'A  new.md' });
+  }, 60_000);
+
+  test('a folder with nothing of its own in it is not in the way of a link that takes its place', () => {
+    const c = checkout({ 'notes/a.md': 'old\n' }, there => { git(there, 'mv', 'notes', 'archive'); symlinkSync('archive', join(there, 'notes')); });
+    put(c.here, '.git/info/exclude', '*.own\n'); git(c.here, 'fetch', '-q');
+    expect(lagBehind(c.here, '@{u}')?.blocking).toBeUndefined();
+    put(c.here, 'notes/mine.own', 'mine\n');
+    expect(lagBehind(c.here, '@{u}')?.blocking?.map(b => `${b.path} ${b.kind}`)).toEqual(['notes untracked']);
+    expect(pull(c)).toMatchObject({ status: 'lagging', blocked_files: { local_only: ['notes'] } });
+    rmSync(join(c.here, 'notes/mine.own'));
+    expect(pull(c).status).toBe('advanced');
+  }, 60_000);
+
+  test('the helper script without gbrain keeps what is staged in a folder that the remote replaced', () => {
+    const c = checkout({ 'notes/a.md': 'old\n' }, there => { git(there, 'mv', 'notes', 'archive'); symlinkSync('archive', join(there, 'notes')); }), script = join(c.dir, 'helper.sh');
+    writeFileSync(script, renderCommitPushHelper()); chmodSync(script, 0o755);
+    put(c.here, 'notes/new.md', 'my own words\n'); git(c.here, 'add', '-A');
+    const run = () => spawnSync('bash', [script, '--pull'], { cwd: c.here, encoding: 'utf8', env: { ...process.env, ...ENV, PATH: '/usr/bin:/bin' } as NodeJS.ProcessEnv });
+    const r = run();
+    expect({ code: r.status, named: r.stderr.includes('  notes/new.md\n'), head: c.head(), text: read(c.here, 'notes/new.md') }).toEqual({ code: 1, named: true, head: c.before, text: 'my own words\n' });
+    git(c.here, 'mv', 'notes/new.md', 'new.md');
+    expect({ code: run().status, head: c.head(), text: read(c.here, 'new.md') }).toEqual({ code: 0, head: c.tip, text: 'my own words\n' });
+  }, 60_000);
+
+  test('a staged file whose place the remote and this machine gave to a folder keeps its staged version', () => {
+    for (const files of [{ 'foo': 'old\n' }, { 'x.md': 'x\n' }] as Array<Record<string, string>>) {
+      const c = checkout(files, there => { rmSync(join(there, 'foo'), { force: true }); put(there, 'foo/a.md', 'new\n'); });
+      put(c.here, 'foo', 'staged only\n'); git(c.here, 'add', 'foo'); rmSync(join(c.here, 'foo')); put(c.here, 'foo/a.md', 'new\n');
+      const r = pull(c);
+      expect({ status: r.status, kinds: r.blocking.map((b: { path: string; kind: string }) => `${b.path} ${b.kind}`), head: c.head(), staged: git(c.here, 'show', ':foo'), disk: read(c.here, 'foo/a.md') })
+        .toEqual({ status: 'lagging', kinds: ['foo staged'], head: c.before, staged: 'staged only', disk: 'new\n' });
+    }
   }, 60_000);
 
   test('the marks that hide a file from git status (assume-unchanged, skip-worktree) are still there after the move', () => {
@@ -274,14 +342,27 @@ describe('a checkout that stays behind says why', () => {
     put(c.here, 'a.md', text({ 2: 'mine' }));
     const r = pull(c);
     expect({ status: r.status, since: Date.now() - Date.parse(r.behind.since) > 71 * HOUR, missing: Date.now() - Date.parse(r.behind.missing_since) < HOUR, notices: r.notices }).toEqual({ status: 'lagging', since: true, missing: true, notices: undefined });
-    const level = join(c.here, '.git/brain-last-level'), before = new Date(Date.now() - 13 * HOUR); utimesSync(level, before, before);
+    const level = join(c.here, '.git/brain-level/refs/heads/main'), before = new Date(Date.now() - 13 * HOUR); utimesSync(level, before, before);
     expect(pull(c).notices[0].user_message).toContain('for 13 hours');
+  }, 60_000);
+
+  test('a visit to another branch that is level does not make this one look level or freshly read', async () => {
+    const c = checkout({ 'a.md': text() }, there => { git(there, 'push', '-q', 'origin', 'HEAD:draft'); put(there, 'a.md', text({ 2: 'theirs' })); }, 13), long = new Date(Date.now() - 13 * HOUR);
+    put(c.here, 'a.md', text({ 2: 'mine' }));
+    expect(pull(c).notices[0].user_message).toContain('for 13 hours');
+    git(c.here, 'fetch', '-q'); git(c.here, 'branch', '-q', 'draft', 'origin/draft'); git(c.here, 'branch', '-q', 'second', 'origin/main');
+    for (const name of ['FETCH_HEAD', 'brain-fetched/refs/remotes/origin/main', 'logs/refs/remotes/origin/main', 'logs/refs/remotes/origin/HEAD']) if (existsSync(join(c.here, '.git', name))) utimesSync(join(c.here, '.git', name), long, long);
+    git(c.here, 'switch', '-q', 'draft'); expect(pull(c).status).toBe('up_to_date'); git(c.here, 'switch', '-q', 'main');
+    expect((await withEnv(ENV, async () => lastFetched(c.here)))!.getTime()).toBeLessThan(Date.now() - 12 * HOUR);
+    expect(pull(c)).toMatchObject({ status: 'lagging', notices: [{ user_message: expect.stringContaining('for 13 hours') }] });
+    git(c.here, 'stash', '-q'); git(c.here, 'switch', '-q', 'second'); pull(c); expect(git(c.here, 'rev-list', '--count', 'HEAD..@{u}')).toBe('0'); git(c.here, 'switch', '-q', 'main'); git(c.here, 'stash', 'pop', '-q');
+    expect(pull(c)).toMatchObject({ status: 'lagging', notices: [{ user_message: expect.stringContaining('for 13 hours') }] });
   }, 60_000);
 
   test('a fetch that failed is not the last time the remote was read', async () => {
     const c = checkout({ 'a.md': 'old\n' }, there => put(there, 'a.md', 'new\n')), long = new Date(Date.now() - 72 * HOUR);
     git(c.here, 'fetch', '-q');
-    for (const name of ['FETCH_HEAD', 'logs/refs/remotes/origin/main']) utimesSync(join(c.here, '.git', name), long, long);
+    for (const name of ['FETCH_HEAD', 'logs/refs/remotes/origin/main', 'logs/refs/remotes/origin/HEAD']) utimesSync(join(c.here, '.git', name), long, long);
     renameSync(join(c.dir, 'origin.git'), join(c.dir, 'away.git'));
     await withEnv(ENV, () => expect(fetchLevel(c.here, gitReader(c.here))).rejects.toThrow());
     expect(lastFetched(c.here)!.getTime()).toBeLessThan(Date.now() - 71 * HOUR);
@@ -322,6 +403,100 @@ describe('a checkout that stays behind says why', () => {
   }, 60_000);
 });
 
+/** One incoming edit of a.md; here, an edit of another file and, with `blocked`, a different edit of a.md. */
+function lagged(hoursAgo: number, blocked = false) {
+  const c = checkout({ 'a.md': text(), 'other.md': 'old\n' }, there => put(there, 'a.md', text({ 2: 'theirs' })), hoursAgo);
+  put(c.here, 'other.md', 'mine\n');
+  if (blocked) put(c.here, 'a.md', text({ 2: 'mine' }));
+  return c;
+}
+/** As if the remote was last read `hours` ago. */
+function lastRead(c: Checkout, hours: number) {
+  const at = new Date(Date.now() - hours * HOUR), dir = join(c.here, '.git');
+  for (const name of ['FETCH_HEAD', 'brain-fetched/refs/remotes/origin/main', 'logs/refs/remotes/origin/main', 'logs/refs/remotes/origin/HEAD']) if (existsSync(join(dir, name))) utimesSync(join(dir, name), at, at);
+}
+
+describe('a checkout catches up without anyone asking', () => {
+  test('the scheduled pull leaves a checkout that is being edited alone for an hour, then moves it past every file it does not have to change', () => {
+    const fresh = lagged(0);
+    expect(cli(fresh, '--pull', '--require-clean').code).toBe(0);
+    expect(fresh.head()).toBe(fresh.before);
+    const late = lagged(2), r = cli(late, '--pull', '--require-clean', '--json');
+    expect({ code: r.code, status: JSON.parse(r.out).status, head: late.head(), incoming: read(late.here, 'a.md'), mine: read(late.here, 'other.md'), dirty: late.status() })
+      .toEqual({ code: 0, status: 'advanced', head: late.tip, incoming: text({ 2: 'theirs' }), mine: 'mine\n', dirty: ' M other.md' });
+  }, 60_000);
+
+  test('a file deleted or renamed here without git add does not come back with the remote\'s change: it is named, and its step works', async () => {
+    const c = lagged(7), other = lagged(7);
+    renameSync(join(c.here, 'a.md'), join(c.here, 'renamed.md')); rmSync(join(other.here, 'a.md'));
+    git(other.here, 'commit', '-qm', 'local', 'other.md');
+    const before = [c.status(), other.status()];
+    const runs = [pull(c), JSON.parse(cli(c, '--pull', '--require-clean', '--json').out), await withEnv(ENV, () => reconcileCheckout(other.here, { publish: false }))];
+    expect(runs.map(r => [r.status, r.blocking.map((b: { path: string; kind: string }) => [b.path, b.kind])])).toEqual(['lagging', 'skipped_dirty', 'lagging'].map(status => [status, [['a.md', 'removed_here']]]));
+    expect([c.status(), other.status()]).toEqual(before);
+    execFileSync('bash', ['-c', /\((git -C [^)]*restore .*)\)\.$/.exec(runs[0].blocking[0].next)![1]!]);
+    expect({ status: pull(c).status, head: c.head(), here: read(c.here, 'a.md'), dirty: c.status() }).toEqual({ status: 'advanced', head: c.tip, here: text({ 2: 'theirs' }), dirty: ' M other.md\n?? renamed.md' });
+    const odd = checkout({ ' led.md': 'old\n', ':(literal)x.md': 'old\n' }, there => { put(there, ' led.md', 'new\n'); put(there, ':(literal)x.md', 'new\n'); });
+    for (const p of [' led.md', ':(literal)x.md']) rmSync(join(odd.here, p));
+    expect({ files: pull(odd).blocked_files.edited.sort(), head: odd.head() }).toEqual({ files: [' led.md', ':(literal)x.md'], head: odd.before });
+    const stopped = lagged(0); git(stopped.here, 'fetch', '-q'); rmSync(join(stopped.here, 'a.md'));
+    writeFileSync(join(stopped.here, '.git/gbrain-unfinished-move.json'), JSON.stringify({ from: stopped.before, to: stopped.tip, own: [] }));
+    expect({ status: pull(stopped).status, here: read(stopped.here, 'a.md') }).toEqual({ status: 'advanced', here: text({ 2: 'theirs' }) });
+    const both = lagged(0); rmSync(join(both.here, 'other.md'));
+    expect({ status: pull(both).status, dirty: both.status() }).toEqual({ status: 'advanced', dirty: ' D other.md' });
+  }, 90_000);
+
+  test('the cron says which file holds a checkout back, and changes nothing', async () => {
+    await withEnv(ENV, async () => {
+      const c = lagged(2, true), before = { head: c.before, status: c.status(), mine: text({ 2: 'mine' }) };
+      const r = divergenceSafePull(c.here, 'main');
+      expect(r).toMatchObject({ status: 'skipped_dirty', detail: expect.stringContaining('a.md') });
+      expect({ head: c.head(), status: c.status(), mine: read(c.here, 'a.md') }).toEqual(before);
+      expect(divergenceSafePull(lagged(0, true).here, 'main')).toEqual({ status: 'skipped_dirty' });
+    });
+  }, 60_000);
+
+  test('local commits that are not published automatically no longer keep the remote\'s changes out, and are still not pushed', async () => {
+    await withEnv(ENV, async () => {
+      const c = lagged(2);
+      git(c.here, 'commit', '-qam', 'mine');
+      const mine = c.head(), remote = () => git(c.there, 'ls-remote', 'origin', 'refs/heads/main').split('\t')[0];
+      expect(await reconcileCheckout(c.here, { publish: false, dryRun: true })).toMatchObject({ status: 'unpublished', ahead: 1, behind: 1 });
+      expect(c.head()).toBe(mine);
+      expect(await reconcileCheckout(c.here, { publish: false })).toMatchObject({ status: 'unpublished', ahead: 1, behind: 1, integrated: 1, held: true });
+      expect({ incoming: read(c.here, 'a.md'), mine: read(c.here, 'other.md'), behind: git(c.here, 'rev-list', '--count', 'HEAD..@{u}'), kept: git(c.here, 'merge-base', mine, 'HEAD'), remote: remote() })
+        .toEqual({ incoming: text({ 2: 'theirs' }), mine: 'mine\n', behind: '0', kept: mine, remote: c.tip });
+      const conflict = lagged(2, true);
+      git(conflict.here, 'commit', '-qam', 'mine');
+      const at = conflict.head(), refused = await reconcileCheckout(conflict.here, { publish: false }).then(() => null, e => e as { code: string });
+      expect({ code: refused?.code, head: conflict.head(), status: conflict.status() }).toEqual({ code: 'integrate_conflict', head: at, status: '' });
+    });
+  }, 90_000);
+
+  test('a remote whose history was rewritten is not merged into unpublished local commits', async () => {
+    await withEnv(ENV, async () => {
+      const c = lagged(2);
+      git(c.here, 'checkout', '-q', '--', 'other.md'); git(c.here, 'pull', '-q');
+      put(c.here, 'other.md', 'mine\n'); git(c.here, 'commit', '-qam', 'mine');
+      const mine = c.head();
+      git(c.there, 'reset', '-q', '--hard', 'HEAD~1'); put(c.there, 'a.md', text({ 3: 'rewritten' })); git(c.there, 'commit', '-qam', 'rewritten'); git(c.there, 'push', '-qf');
+      const refused = await reconcileCheckout(c.here, { publish: false }).then(() => null, e => e as { code: string });
+      expect({ code: refused?.code, head: c.head(), status: c.status() }).toEqual({ code: 'upstream_rewritten', head: mine, status: '' });
+    });
+  }, 60_000);
+
+  test('an agent that saves a page hears about a checkout behind for 6 hours, unless its last push has a problem of its own', async () => {
+    await withEnv({ ...ENV, GBRAIN_HOME: mkdtempSync(join(base, 'home-')) }, async () => {
+      const status = (hours: number) => { const c = lagged(hours, true); git(c.here, 'fetch', '-q'); return { c, last: lastPushStatusOf(c.here) }; };
+      expect(status(5).last.source).not.toBe('checkout_behind');
+      const { c, last } = status(7);
+      expect(last).toMatchObject({ status: 'needs_attention', source: 'checkout_behind' });
+      expect(last.detail).toContain('7 hours');
+      expect(last.detail).toContain(`gbrain git commit-push --pull --path ${c.here}`);
+    });
+  }, 60_000);
+});
+
 const doctor = async (engine: BrainEngine) => ((await gitWriterEntry.run({ engine, progress: { heartbeat() {} } } as unknown as DoctorContext)) as Check[]).find(c => c.name === 'checkout_lagging')!;
 
 for (const arm of pathologicalArms()) {
@@ -355,6 +530,27 @@ for (const arm of pathologicalArms()) {
         });
       });
     }, 180_000);
+
+    test('gbrain doctor: a last fetch older than 12 hours is no proof, so it asks the remote and writes nothing', async () => {
+      await withProbeEngine(arm.databaseUrl, async (engine: BrainEngine) => {
+        await withEnv(ENV, async () => {
+          const look = async (c: Checkout, hours: number) => {
+            lastRead(c, hours);
+            await engine.executeRaw("INSERT INTO sources(id,name,local_path) VALUES('notes','notes',$1) ON CONFLICT(id) DO UPDATE SET local_path=$1", [c.here]);
+            return doctor(engine);
+          };
+          const moved = lagged(1);
+          expect((await look(moved, 11)).status).toBe('ok');
+          const known = git(moved.here, 'rev-parse', '@{u}'), stale = await look(moved, 13);
+          expect(stale).toMatchObject({ status: 'fail', message: expect.stringContaining('changes this machine has not read'), fix: { argv: ['gbrain', 'git', 'commit-push', '--pull', '--path', moved.here] } });
+          expect(git(moved.here, 'rev-parse', '@{u}')).toBe(known);
+          expect(cli(moved, '--pull').code).toBe(0);
+          expect((await look(moved, 13)).status).toBe('ok');
+          git(moved.here, 'remote', 'set-url', 'origin', join(moved.dir, 'gone.git'));
+          expect(await look(moved, 13)).toMatchObject({ status: 'warn', message: expect.stringContaining('did not answer') });
+        });
+      });
+    }, 120_000);
 
     test('gbrain doctor: a branch that follows one of another name only warns, and a move to another engine is not stopped', async () => {
       await withProbeEngine(arm.databaseUrl, async (engine: BrainEngine) => {
@@ -413,6 +609,12 @@ for (const arm of pathologicalArms()) {
           writeFileSync(at, text);
           expect((await refreshWorktree(f.engine, f.alpha)).status).toBe('completed');
           expect({ head: f.head(), one: readFileSync(at, 'utf8'), other: existsSync(join(f.root, 'alpha/deep/other.md')) }).toEqual({ head: tip, one: text, other: true });
+          rmSync(join(f.root, 'alpha/deep/other.md'));
+          git(f.upstream, 'mv', 'alpha/deep', 'alpha/archive'); symlinkSync('archive', join(f.upstream, 'alpha/deep')); git(f.upstream, 'add', '-A'); git(f.upstream, 'commit', '-qm', 'moved'); git(f.upstream, 'push', '-q');
+          const staged = page('New', 'Staged, in no commit.');
+          put(f.root, 'alpha/deep/new.md', staged); git(f.root, 'add', 'alpha/deep/new.md');
+          const stop = await refreshWorktree(f.engine, f.alpha).then(() => null, e => e as { code: string; message: string });
+          expect({ code: stop?.code, named: stop?.message.includes('alpha/deep/new.md'), head: f.head(), text: read(f.root, 'alpha/deep/new.md') }).toEqual({ code: 'refresh_dirty', named: true, head: tip, text: staged });
         });
       });
     }, 180_000);
