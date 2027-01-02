@@ -39,7 +39,8 @@ export function slackPersonFlags(flags: Readonly<Record<string, string>>, now = 
   return {
     sign_in: signInAccount(account),
     ...(timezone === undefined ? {} : { timezone }),
-    ...(start === undefined ? {} : { start: from() }),
+    // A day stays a day: when it begins depends on the time zone, which may come with another command.
+    ...(start === undefined ? {} : { start: from() !== null && start.length === 10 ? start : from() }),
     ...(kinds ? { kinds } : {}),
     ...(flags['leave-out'] === undefined ? {} : { leave_out: list('leave-out', 'as comma-separated conversation ids, such as C0123ABCDEF,D0456GHIJKL, or none', word => CHAT_ID.test(word)) }),
     ...(flags.skip === undefined ? {} : { skip: known('skip', SLACK_SKIPPABLE, ', or none') }),

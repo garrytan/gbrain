@@ -17,7 +17,9 @@ import { CONNECTOR_STOPPED_RUNS, readManagedConnectorState, type ConnectorPurged
 import { classifySyncFault, type SyncFaultVerdict } from './sync-fault-class.ts';
 import { cliRenderContext, renderAction, type Action } from '../agent-output.ts';
 import { managedBrain, readAllSourceHolds } from '../connectors/item-holds-store.ts';
+import { COLLECTOR_KIND } from '../connectors/collector-config.ts';
 import type { ItemHoldRecord } from '../connectors/item-holds.ts';
+import type { AsideItem, CollectorRunResult } from '../connectors/saving.ts';
 import { fenceAutoRepairFor, gitHoldItem, readGitHoldCodeCounts, readGitHoldListing, readSyncConversions, readSyncHoldPolicy, type GitHoldItem, type SyncConversion } from './sync-holds.ts';
 import { holdLine } from '../../commands/sync-diagnostics.ts';
 import { pageSortedRows, type ListingRequest } from '../bounded-listing.ts';
@@ -44,6 +46,8 @@ export interface ConnectorSourceStatus {
   stopped: boolean;
   /** #9968: `last_failure` is a recovery_required whose retained publication has since settled; the next sync clears it, and it is not a stop. */
   recovery_settled?: true;
+  /** Of a source that a collector fills: its last run, and what it couldn't read or save and asks for again. */
+  collector?: { last_run: CollectorRunResult | null; missing: Array<Pick<AsideItem, 'item' | 'code' | 'message'>> };
 }
 
 /** #6831: `sync status`'s view of a connector source's recorded run failure (`connector_last_error`). */
@@ -87,8 +91,8 @@ export async function readConnectorLastError(engine: Pick<BrainEngine, 'executeR
 }
 
 export async function readConnectorSourceStatuses(engine: Pick<BrainEngine, 'executeRaw'>, sourceIds?: string[]): Promise<Map<string, ConnectorSourceStatus>> {
-  const sources = await engine.executeRaw<{ id: string; incarnation: string; retained: boolean }>(
-    `SELECT id,incarnation::text,${RETAINED_SQL} FROM sources WHERE NOT archived AND config->>'kind' IN (${CONNECTOR_KINDS_SQL}) AND ($1::text[] IS NULL OR id=ANY($1::text[]))`,
+  const sources = await engine.executeRaw<{ id: string; incarnation: string; kind: string; retained: boolean }>(
+    `SELECT id,incarnation::text,config->>'kind' AS kind,${RETAINED_SQL} FROM sources WHERE NOT archived AND config->>'kind' IN (${CONNECTOR_KINDS_SQL}) AND ($1::text[] IS NULL OR id=ANY($1::text[]))`,
     [sourceIds ?? null]);
   const statuses = new Map<string, ConnectorSourceStatus>();
   for (const source of sources) {
@@ -104,7 +108,8 @@ export async function readConnectorSourceStatuses(engine: Pick<BrainEngine, 'exe
     statuses.set(source.id, { upgrade_recovery: state.upgrade_recovery, resumed_from: state.resumed_from, account_pinned: state.account !== null,
       continuity_unverified: state.continuity_unverified, pending: state.pending.length, last_run: state.last_run, held,
       ...(heldError ? { held_error: heldError } : {}), purged_items: state.purged_items ?? [], last_failure: state.last_failure ?? null,
-      stopped: !settled && (state.last_failure?.consecutive ?? 0) >= CONNECTOR_STOPPED_RUNS, ...(settled ? { recovery_settled: true as const } : {}) });
+      stopped: !settled && (state.last_failure?.consecutive ?? 0) >= CONNECTOR_STOPPED_RUNS, ...(settled ? { recovery_settled: true as const } : {}),
+      ...(source.kind === COLLECTOR_KIND ? { collector: await (await import('../connectors/saving-brain.ts')).collectorStateView(engine, source) } : {}) });
   }
   return statuses;
 }
@@ -112,7 +117,8 @@ export async function readConnectorSourceStatuses(engine: Pick<BrainEngine, 'exe
 export function connectorStatusLines(sourceId: string, status: ConnectorSourceStatus): string[] {
   const lines: string[] = [];
   const run = status.last_run;
-  lines.push(`  ${sourceId}: connector ${run ? `last run ${run.finished_at.slice(0, 19).replace('T', ' ')}: ${run.page_admissions} page admission(s), `
+  if (status.collector) lines.push(...collectorLines(sourceId, status.collector));
+  else lines.push(`  ${sourceId}: connector ${run ? `last run ${run.finished_at.slice(0, 19).replace('T', ' ')}: ${run.page_admissions} page admission(s), `
     + `${run.skipped_unchanged} skipped unchanged, ${run.pending} pending, ${run.checkpoint_admissions} checkpoint admission(s)`
     + `${run.stopped_on_wait_budget ? ', stopped on wait budget' : ''}${run.dropped_upstream ? `, ${run.dropped_upstream} dropped (deleted upstream)` : ''}`
     + `${run.purged_skipped ? `, ${run.purged_skipped} skipped as purged content` : ''}` : 'has not run since the upgrade'}`);
@@ -139,6 +145,15 @@ export function connectorStatusLines(sourceId: string, status: ConnectorSourceSt
   if (status.held_error) lines.push(`    hold state unreadable: ${status.held_error}; coverage is unknown until it can be read`);
   else lines.push(...heldItemLines(sourceId, status.held));
   return lines;
+}
+
+function collectorLines(sourceId: string, { last_run: run, missing }: NonNullable<ConnectorSourceStatus['collector']>): string[] {
+  return [
+    `  ${sourceId}: ${run ? `last run ${new Date(run.finishedAt).toISOString().slice(0, 19).replace('T', ' ')}: ${run.saved} page(s) saved, ${run.deleted} deleted, ${run.pending} pending${run.more ? '; older history is still to come' : ''}` : 'not read yet'}`,
+    ...(run?.stopped ? [`    it ended early: ${run.stopped.message}`] : []),
+    ...(missing.length ? [`    ${missing.length} item(s) missing, asked for again later:`, ...missing.slice(0, HELD_STATUS_LIMIT).map(({ item, message }) => `      ${item}: ${message}`)] : []),
+    ...(missing.length > HELD_STATUS_LIMIT ? [`      +${missing.length - HELD_STATUS_LIMIT} more (--json has them all)`] : []),
+  ];
 }
 
 const day = (iso: string | null) => (iso ? iso.slice(0, 16).replace('T', ' ') : 'unknown');

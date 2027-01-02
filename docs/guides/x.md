@@ -65,7 +65,8 @@ After the first sync autopilot reads the account every 30 minutes.
   A day whose posts are all gone loses its page, unless somebody wrote on it: then the page stays with that alone.
 - **History:** X lists the newest 3,200 posts and 800 mentions of an account. Everything older, and a long time without a
   run, comes from X's archive search, which needs pay-per-use or Enterprise access. Without that access GBrain reads the last
-  7 days and what X lists, notes what may be missing, and tries again later. `gbrain sync` then says that something is waiting.
+  7 days and what X lists, notes what may be missing, and tries again later. `gbrain sync` then says that something is waiting, and
+  `gbrain sources status x` names it.
 - **Starting over:** `gbrain sync --source x --full` reads everything X gives again. Nothing leaves a page only because X no
   longer lists it, and what X says is gone goes, however old it is, as far back as X's lists or its archive search reach.
 
@@ -94,8 +95,8 @@ With `--limit-usd 50`, searching stops at $45 and collecting at $50, until the n
 still collects your posts. The limit is for everything on this computer that reads with the key, whichever brain it is for.
 
 Without a limit GBrain never stops for money. Only a fault that reads on and on is stopped: after 50,000 new posts in a day
-collecting waits for the next day, and so does searching. When a limit ends a sync, the sync says so, and a later one goes on
-from there.
+collecting waits for the next day, and so does searching. When a limit ends a sync, the sync and
+`gbrain sources status x` say so, and a later one goes on from there.
 
 ## When something is wrong
 
@@ -103,5 +104,5 @@ from there.
 |---|---|
 | `connector_auth_required` | No key is saved, or X refused it. Copy the Bearer Token again and save it. If the message says the saved sign-ins don't open here, the key is fine: run `gbrain custody doctor`. |
 | `connector_access_denied` | The app may not read this, mostly the archive search. Change its access at console.x.com, or leave out `--since`. |
-| `x_limit_reached` | Your limit in dollars or the day's brake. Raise it with `gbrain sources add x --kind x --account <name> --limit-usd <dollars>`. |
+| `x_limit_reached` | The message says which. Your limit in dollars: raise it with `gbrain sources add x --kind x --account <name> --limit-usd <dollars>`. The day's brake: it goes on tomorrow. |
 | "the credit for X's API is used up" | Add credit at console.x.com. The next run goes on where this one stopped. |

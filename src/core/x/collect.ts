@@ -22,7 +22,7 @@ import { CollectorStoppedError, type AsideItem, type CollectorEnd, type Collecto
 import { parseMarkdown } from '../markdown.ts';
 import { X_RECENT_MS, XAccountUnavailableError, XArchiveRefusedError, XShapeError, type XApi, type XPage, type XRange } from './client.ts';
 import { XDays, zonesOfLines, type XZone } from './days.ts';
-import { emptiedXPage, renderXDay, xDayItem, xDayPrint, xNumbersPrint } from './render.ts';
+import { renderXDay, xDayItem, xDayPrint, xNumbersPrint } from './render.ts';
 import { X_STREAMS, type XAccount, type XPost, type XStream, type XUser } from './types.ts';
 
 const HOUR = 3_600_000;
@@ -429,18 +429,12 @@ class XRun {
     this.at.get(s)!.days[day]!.isOpen = true;
   }
 
-  /** One that somebody wrote on stays with that alone. */
-  private dropPage(s: XStream, day: string, part: number) {
-    const { item, path, markdown } = emptiedXPage(this.account, s, day, this.days(s), part);
-    return this.run.deletePage(item, 'read_empty', { item, path, markdown, private: true, part: s });
-  }
-
   /** False when the brain didn't take one away, which is then set aside. */
   private async dropPages(s: XStream, day: string, first: number, last: number): Promise<boolean> {
     let isDone = true;
     for (let i = first; i <= last; i++) {
       const item = xDayItem(s, day, i);
-      const gone = await this.dropPage(s, day, i);
+      const gone = await this.run.deletePage(item, 'read_empty');
       this.settled.add(item);
       if (gone.status !== 'refused') continue;
       isDone = false;
@@ -480,7 +474,7 @@ class XRun {
       const isMade = await this.readDayAgain(s, day);
       // Every part waits as long as its day, or the day would be read again with each run.
       for (const { item, code, message } of parts) if (!this.settled.has(item)) {
-        if (isMade && (await this.dropPage(s, day, Number(item.split('/')[2] ?? 1))).status !== 'refused') continue;
+        if (isMade && (await this.run.deletePage(item, 'read_empty')).status !== 'refused') continue;
         await this.run.setAside({ item, part: s }, codeError(code, message));
       }
     }

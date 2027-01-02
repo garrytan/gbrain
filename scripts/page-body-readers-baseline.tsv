@@ -470,6 +470,7 @@ src/core/generations/fence.ts	storedBlocks	field	NONE	reads the fence block stri
 src/core/generations/repair.ts	releaseManaged	field	INLINE	assertInlineBody refuses a segmented origin page before the managed release reads its body to bind the origin
 src/core/google/loops-extract.ts	runLoopsExtract	field	STREAM	tail slice(-12000) of a getPage body; per-job: segmented page: getter throws page_body_segmented
 src/core/google/own-text.ts	ownTextBeside	field	SEGW	texts the caller has read whole; ownTextOf reads a stored segmented page with materializeSegmentedBody
+src/core/google/own-text.ts	hasSomebodysText	field	SEGW	the timeline of a page its caller read whole with storedConnectorPage; ownTextOf reads the text
 src/core/guests/promote.ts	promoteGuestNote	call:serializeMarkdown	INLINE	assertInlineBody refuses a guest note stored in segments (page_body_segmented) before its body is copied into the owner page
 src/core/guests/promote.ts	promoteGuestNote	field	INLINE	assertInlineBody before the body is read
 src/core/identity/speaker-backfill-proof.ts	proveStoredSpeakerOwner	field	INLINE	GST-3216 PR 2b: checks body_storage === 'segmented' first and skips segmented pages (segmented_unsupported) before scanning inline connector turns
@@ -899,6 +900,7 @@ src/core/shared-skills/migration-export.ts	exportInventory	call:serializeMarkdow
 src/core/shared-skills/migration-export.ts	exportInventory	field	INLINE	
 src/core/shared-skills/migration-projection.ts	assertExportProjectionRoundtrip	field	INLINE	
 src/core/slack/person.ts	PersonRun.agedOut	field	INLINE	compares a day page with what Slack shows before it is replaced or removed; the page is Markdown that the collector store read back whole (storedConnectorPage), never a stored row
+src/core/slack/person.ts	PersonRun.skippedSince	field	SEGW	the day page parsed from the shelf, which reads a stored page whole with storedConnectorPage
 src/core/slack/slack-source.ts	runSlackSyncInner	call:serializePageToMarkdown	INLINE	T23 private re-stamp republishes the stored day page; storedConnectorPage reads a segmented one back whole
 src/core/slack/slack-source.ts	runSlackSyncInner	field	INLINE	compares the stored day page with what Slack shows before it is replaced or deleted; storedConnectorPage reads a segmented one back whole
 src/core/sweep.ts	runLinksTimelinePass	field	INLINE	inline arm; a segmented page streams its links (segment-links.ts) and timeline (bodyBlocks)
@@ -968,5 +970,6 @@ src/mcp/scope-middleware.ts	derivePostResultSha256	field	NONE	not a stored Page 
 src/core/connectors/owner-labels.ts	isContactRender	field	NONE	the text of a file that has no row, as parseMarkdown gave it back; no row of pages is read
 src/core/connectors/saving-brain.ts	BrainRun.isWrittenOn	field	INLINE	looks for somebody's text on a page before a collector deletes it: it comes from storedConnectorPage, which returns the whole body of a segmented page as strings
 src/core/connectors/saving-brain.ts	BrainRun.page	call:serializePageToMarkdown	INLINE	gives a collector the page its item has, whole: it comes from storedConnectorPage, which returns the whole body of a segmented page as strings
+src/core/connectors/saving-brain.ts	BrainRun.keepForNotes	call:serializePageToMarkdown	INLINE	the title and day of a page whose item is gone, never the stored body; storedConnectorPage read the page whole
 src/core/google/own-text.ts	hasOwnText	field	STREAM	the two pages as storedConnectorPage read them, which puts a segmented one together first
 src/core/google/google-source.ts	retierPrivatePages	call:serializePageToMarkdown	STREAM	the page as storedConnectorPage read it, which puts a segmented one together first

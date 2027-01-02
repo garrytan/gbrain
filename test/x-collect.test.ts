@@ -199,26 +199,25 @@ describe('what changes at X', () => {
     expect(w.pages()['posts/2026-06-14']!.match(/Post \d+$/gm)).toHaveLength(420);
   });
 
-  test('a part that is set aside and no longer needed is never taken away without a page for what somebody wrote on it', async () => {
+  test('a part that is no longer needed and that the brain could not take away is taken away later', async () => {
     const w = world();
     w.fake.posts.push(...many(620, T('2026-06-14T23:00:00Z'), 60_000, OWNER, 'Post'));
     await w.run();
     w.fake.posts.splice(0, 200);
     const withAccount = MemoryCollectorStore.prototype.withAccount;
-    const dropped: Array<string | undefined> = [];
-    // At first the brain accepts the emptied page and then can't write it, which the collector only learns from `aside`.
+    const dropped: string[] = [];
+    // At first the brain accepts the deletion and then can't write it, which the collector only learns from `aside`.
     for (const isLost of [true, false]) {
       w.clock.now += DAY;
-      w.store.withAccount = (source, work) => withAccount.call(w.store, source, run => work({ ...run, deletePage: async (item, proof, instead) => {
-        dropped.push(instead?.markdown);
-        if (!isLost) return run.deletePage(item, proof, instead);
+      w.store.withAccount = (source, work) => withAccount.call(w.store, source, run => work({ ...run, deletePage: async (item, proof) => {
+        dropped.push(item);
+        if (!isLost) return run.deletePage(item, proof);
         await run.setAside({ item, part: 'posts' }, new Error('The brain could not write it.'));
         return { status: 'kept', slug: 'x' };
       } })) as never;
       await w.run();
     }
-    expect(dropped).toHaveLength(2);
-    for (const markdown of dropped) expect(markdown).toContain('What was written here stays');
+    expect(dropped).toEqual(['posts/2026-06-14/2', 'posts/2026-06-14/2']);
     expect(await w.aside()).toEqual([]);
   });
 

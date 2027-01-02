@@ -120,10 +120,6 @@ export function renderXDay(input: XDay): XRenderedPage[] {
     [...(input.isPartial && i === 0 ? ['_(X\'s list ended here. Earlier posts of this day may be missing.)_', ''] : []), ...lines], input.isPartial && i === 0));
 }
 
-/** A page of a day none of whose posts are on it any more, for what somebody wrote there. */
-export const emptiedXPage = (account: XAccount, stream: XStream, day: string, zones: XDays, part: number): XRenderedPage =>
-  pageOf({ account, stream, day, zones }, part, part > 1 ? ` (part ${part})` : '', [], ['_(No post of this day is on this page any more. What was written here stays.)_']);
-
 /** The header tells a later run what nothing else does any more: whose midnights these are, and which posts are here. */
 function pageOf({ account, stream, day, zones }: Pick<XDay, 'account' | 'stream' | 'day' | 'zones'>, part: number, of: string, ids: readonly string[], lines: readonly string[], isPartial = false): XRenderedPage {
   const title = `${stream === 'posts' ? 'Posts by' : 'Mentions of'} @${account.handle} on X ${day}${of}`;

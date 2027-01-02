@@ -16,6 +16,7 @@ import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { connectorStatusLines, readConnectorSourceStatuses } from '../src/core/persistence/connector-status.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { xCollector } from '../src/core/x/index.ts';
 import { XUsage } from '../src/core/x/usage.ts';
@@ -71,6 +72,8 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       return {
         owner, fake, clock, usage, at, add, addAs, source,
         status: () => store.status(source),
+        /** As `gbrain sources status` shows it. */
+        shown: async () => connectorStatusLines(source.id, (await readConnectorSourceStatuses(engine, [source.id])).get(source.id)!).join('\n'),
         sync: async (more: Record<string, unknown> = {}) => {
           const [{ config }] = await engine.executeRaw<{ config: Record<string, unknown> }>('SELECT config FROM sources WHERE id=$1', [source.id]) as [{ config: Record<string, unknown> }];
           return runCollectorSync(engine, source.id, config, { ...options, sourceId: source.id, ...more }, collectors);
@@ -159,6 +162,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(pages[taken]!.text).not.toContain('Sunday');
       expect(pages[w.at('posts', '2026-06-15')]!.text).toContain('Monday');
       expect((await w.status()).lastRun).toMatchObject({ refused: 1, aside: 1, stopped: null });
+      expect(await w.shown()).toMatch(/1 page\(s\) saved[^]*1 item\(s\) missing, asked for again later:\n +posts\/2026-06-14: \S/);
       w.clock.now += HOUR / 2;
       await w.sync();
       expect((await w.pages())[taken]!.text).toContain('My own notes of that day.');
@@ -180,6 +184,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
         expect(said.mock.calls.join('\n')).toMatch(/the run ended early: .*limit/);
       } finally { said.mockRestore(); }
       expect((await w.status()).lastRun?.stopped).toMatchObject({ reason: 'run_limit', message: expect.stringContaining('limit') });
+      expect(await w.shown()).toMatch(/it ended early: .*limit/);
       const before = Object.keys(await w.pages()).length;
       expect(before).toBeGreaterThan(20);
       expect(before).toBeLessThan(113);
@@ -190,6 +195,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(new Set(text.match(/Post \d+$/gm)).size).toBe(450);
       expect(text.match(/Post \d+$/gm)).toHaveLength(450);
       expect((await w.status()).lastRun).toMatchObject({ aside: 0, stopped: null });
+      expect(await w.shown()).not.toMatch(/missing|ended early|upgrade/);
     }, 120_000);
 
     test('what somebody wrote on a page stays when the last post of the day goes', async () => {

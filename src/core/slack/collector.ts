@@ -13,6 +13,7 @@ import { OperationError } from '../ops/contract.ts';
 import { VERSION } from '../../version.ts';
 import { slackApi } from './client.ts';
 import { readSlackAsPerson, type SlackChatPosition, type SlackPersonPosition, type SlackPersonSettings, type SlackShelf } from './person.ts';
+import { slackDayStartMs } from './render.ts';
 import { isValidTimeZone } from './source-config.ts';
 import { SLACK_CHAT_KINDS, SLACK_SKIPPABLE, type SlackChatKind, type SlackSkippable } from './types.ts';
 
@@ -34,10 +35,12 @@ export function slackPersonChoice(settings: CollectorSettings): SlackPersonChoic
     if (!Array.isArray(value) || value.some(v => typeof v !== 'string' || (known && !(known as readonly string[]).includes(v)))) return wrong(name);
     return value as T[];
   };
-  const { sign_in, timezone = 'UTC', start = null } = settings;
+  const { sign_in, timezone: zone = 'UTC', start: from = null } = settings;
+  const timezone = typeof zone === 'string' && isValidTimeZone(zone) ? zone : wrong('timezone');
+  const start = typeof from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(from) ? slackDayStartMs(from, timezone) : from;
   return {
     signIn: typeof sign_in === 'string' && sign_in ? sign_in : wrong('sign_in'),
-    timezone: typeof timezone === 'string' && isValidTimeZone(timezone) ? timezone : wrong('timezone'),
+    timezone,
     start: start === null || (typeof start === 'number' && Number.isFinite(start)) ? start : wrong('start'),
     kinds: list<SlackChatKind>('kinds', SLACK_CHAT_KINDS, SLACK_CHAT_KINDS),
     leaveOut: list<string>('leave_out', []),
@@ -84,7 +87,12 @@ export function slackShelf(run: CollectorRun): SlackShelf {
       if (saved.status === 'refused') throw new RefusedByBrain(saved);
       return saved.status === 'saved' || saved.status === 'pending';
     },
-    page: (_path, chat, day) => run.page(`${chat}/${day}`),
+    page: (_path, chat, day, asItStands) => run.page(`${chat}/${day}`, asItStands),
+    days: async chat => {
+      const days: string[] = [];
+      for await (const { item } of run.items(chat)) days.push(item.slice(chat.length + 1));
+      return days;
+    },
     removePage: async (_path, chat, day) => {
       const removed = await run.deletePage(`${chat}/${day}`, 'read_empty');
       if (removed.status === 'refused') throw new RefusedByBrain(removed);
