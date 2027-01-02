@@ -107,7 +107,7 @@ for (const backend of testBackends()) describe(`a call whose page was deleted [$
     for (const [n, [name, text]] of Object.entries(files).entries()) {
       const page = (await engine.getPage(first.pages[n]!.slug, { sourceId }))!;
       const now = page.frontmatter.call_import as { root: string; path: string; hash: string };
-      const before = parseMarkdown(callPageFor(name, text, 0, 'calls', [], now.root, now.path, false).content);
+      const before = parseMarkdown(callPageFor(name, text, 0, 'calls', [], now.root, n === 0 ? now.path : undefined, false).content);
       expect((before.frontmatter.call_import as { hash: string }).hash).not.toBe(now.hash);
       expect(before.title + before.compiled_truth).toContain('<REDACTED:voyage>');
       await engine.putPage(page.slug, { ...page, title: before.title, compiled_truth: before.compiled_truth, frontmatter: before.frontmatter }, { sourceId });
@@ -115,6 +115,9 @@ for (const backend of testBackends()) describe(`a call whose page was deleted [$
     const again = await run();
     expect(again).toMatchObject({ imported: 0, unchanged: 2, kept: 0 });
     expect(again.pages.map(page => page.slug)).toEqual(first.pages.map(page => page.slug));
+    await engine.executeRaw(`UPDATE pages SET deleted_at = now(), frontmatter = jsonb_set(frontmatter, '{visibility}', '"private"') WHERE source_id = $1 AND slug = $2`, [sourceId, first.pages[1]!.slug]);
+    expect(await run()).toMatchObject({ imported: 1, unchanged: 1, kept: 0 });
+    expect((await engine.getPage(first.pages[1]!.slug, { sourceId }))!.frontmatter).toMatchObject({ visibility: 'private' });
     writeFileSync(join(dir, '2026-12-08 budget call.txt'), 'Another text.\n');
     expect(await run()).toMatchObject({ imported: 0, unchanged: 1, kept: 1 });
   }), 180_000);

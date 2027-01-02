@@ -320,9 +320,9 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
     try { readers = readersLine ? JSON.parse(readersLine) as string[] : null; } catch { readers = null; }
     if (id && !pendingByPath.has(id)) pendingByPath.set(id, { slug: row.slug, request_id: row.request_id, readers });
   }
-  const sameImport = (frontmatter: unknown, page: CallPage, ids: Set<string>): boolean => {
+  const sameImport = (frontmatter: unknown, names: string[], ids: Set<string>): boolean => {
     const ci = callImportOf(frontmatter);
-    return typeof ci?.path === 'string' ? ids.has(ci.path) : ci?.root === root && ci.file === page.file;
+    return typeof ci?.path === 'string' ? ids.has(ci.path) : ci?.root === root && names.includes(String(ci.file));
   };
   /** The file's hashes in a page saved while imports took links and words for keys, and before that masked every address (FORMERLY_MASKED) too. */
   const formerHashes = (path: string, rel: string): string[] => [[], FORMERLY_MASKED.map(regex => ({ regex, source: regex.source }))].map(masked =>
@@ -344,7 +344,9 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
     }
     const suffixed = `${page.slug}-${createHash('sha256').update(`${root}/${rel}`).digest('hex').slice(0, 6)}`;
     const ids = callPathIds(path);
-    const legacy = byFile.get(page.file);
+    /** As the page names its file: now, and under the rules before links and words were kept. */
+    const names = [page.file, redactCallPath(rel, patterns, false).file];
+    const legacy = names.map(name => byFile.get(name)).find(Boolean);
     const priorSlug = [...ids].map(id => byPath.get(id)).find(Boolean) ?? (legacy && !used.has(legacy) ? legacy : undefined);
     const held = priorSlug ? undefined : [...ids].map(id => pendingByPath.get(id)).find(Boolean);
     if (held) {
@@ -357,7 +359,7 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
     }
     let slug = priorSlug ?? (used.has(page.slug) ? suffixed : page.slug);
     let found = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
-    if (!priorSlug && found && !sameImport(found.page.frontmatter, page, ids) && slug !== suffixed) {
+    if (!priorSlug && found && !sameImport(found.page.frontmatter, names, ids) && slug !== suffixed) {
       slug = suffixed;
       found = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
     }
@@ -365,7 +367,7 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
     used.add(slug);
     const base = { file: page.file, slug, date_from: page.date_from, redactions: page.redactions };
     if (existing) {
-      if (!sameImport(existing.page.frontmatter, page, ids)) results.push({ ...base, status: 'error', error: `${slug} already holds another page; rename the file to import it` });
+      if (!sameImport(existing.page.frontmatter, names, ids)) results.push({ ...base, status: 'error', error: `${slug} already holds another page; rename the file to import it` });
       else {
         const stored = memberIds(existing.page.frontmatter);
         await guard(slug, stored);
@@ -375,14 +377,14 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
     }
     const kept = scope?.scoped && gate.applies && gate.scoped ? callReadersFor(page.attendees, gate.owner, gate.members) : null;
     const labels: Record<string, unknown> = {};
-    keepLeftOutLabels({ type: 'meeting', frontmatter: labels }, deleted.filter(r => sameImport(r.frontmatter, page, ids)).at(-1)?.frontmatter);
+    keepLeftOutLabels({ type: 'meeting', frontmatter: labels }, deleted.filter(r => sameImport(r.frontmatter, names, ids)).at(-1)?.frontmatter);
     const was = memberIds(labels);
     const readers = was ?? kept?.readers ?? null;
     if (readers && !was) labels.readable_by = readers;
     const fields = was ? scopeOf(was, 'stored') : kept ? scopeOf(kept.readers, 'computed', { matched_by: kept.matched_by, unmatched: kept.unmatched }) : scopeOf(null, 'computed');
     try {
       const receipt = await putPage.handler(ctx, { slug, content: withLabels(page.content, labels), request_id: randomUUID(),
-        ...(found && sameImport(found.page.frontmatter, page, ids) ? { expected_revision: found.revision } : {}) }) as { persistence?: { git_state?: string } } | null;
+        ...(found && sameImport(found.page.frontmatter, names, ids) ? { expected_revision: found.revision } : {}) }) as { persistence?: { git_state?: string } } | null;
       const gitState = receipt?.persistence?.git_state;
       await guard(slug, readers);
       results.push({ ...base, status: 'imported', ...(gitState ? { git_state: gitState } : {}), ...fields });
