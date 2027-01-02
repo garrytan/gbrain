@@ -73,6 +73,7 @@ import { slackApi } from '../core/slack/client.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { loadAllSources, parseSourceConfig } from '../core/sources-load.ts';
 import { safeHexEqual } from '../core/timing-safe.ts';
+import { assertNever } from '../core/types.ts';
 import { VERSION } from '../version.ts';
 import {
   CONNECTIONS_API_VERSION,
@@ -235,12 +236,17 @@ export class ConnectionsService {
         deadlineAt: Date.now() + 20_000,
         fetchImpl: this.fetchImpl as unknown as ConnectorFetch,
       };
-      if (provider === 'fireflies') {
-        const account = await meetingProvider(provider, common).probe();
-        return { ok: true, accountId: account.userId, accountLabel: account.email ?? account.name };
+      switch (provider) {
+        case 'fireflies': {
+          const account = await meetingProvider(provider, common).probe();
+          return { ok: true, accountId: account.userId, accountLabel: account.email ?? account.name };
+        }
+        case 'slack': {
+          const account = await slackApi({ ...common, minDelayMs: 0 }).authTest();
+          return { ok: true, accountId: account.teamId, accountLabel: account.team ?? account.teamId };
+        }
+        default: return assertNever(provider);
       }
-      const account = await slackApi({ ...common, minDelayMs: 0 }).authTest();
-      return { ok: true, accountId: account.teamId, accountLabel: account.team ?? account.teamId };
     }
     const chatProv = getConnectorProvider(provider);
     if (chatProv) {

@@ -29,7 +29,7 @@ import { assertSecretFileUncommitted } from '../creds/git-guard.ts';
 import { backUpStoredKey, isRemoteSignIn, replaceFile } from '../creds/vault-custody.ts';
 import { credentialId, FileVaultBackend, readVaultFileNow, withVaultLock, withVaultLockAsync, type CredentialEntry } from '../creds/vault.ts';
 import { parseSealedVault } from '../creds/vault-seal.ts';
-import { isTokenProviderName, type ConnectorCredential, type CredentialProviderName, type HelperTokenProviderName, type ResolvedCredential, type TokenProviderName } from './types.ts';
+import { isTokenProviderName, TOKEN_PROVIDER_NAMES, type ConnectorCredential, type CredentialProviderName, type HelperTokenProviderName, type ResolvedCredential, type TokenProviderName } from './types.ts';
 
 /** `~/.gbrain/connectors` (GBRAIN_HOME honored via `gbrainPath`). */
 export function connectorsDir(gbrainHome?: string): string {
@@ -100,7 +100,7 @@ function unlinkCredentialFile(target: string): boolean {
 /** The sign-in a service has when nobody named one. */
 export const DEFAULT_ACCOUNT = 'default';
 /** Every service whose sign-in is kept here. */
-export const SIGN_IN_PROVIDERS: readonly CredentialProviderName[] = ['chatgpt', 'claude', 'fireflies', 'slack', 'imessage'];
+export const SIGN_IN_PROVIDERS: readonly CredentialProviderName[] = ['chatgpt', 'claude', ...TOKEN_PROVIDER_NAMES, 'imessage'];
 export const isSignInProvider = (name: string): name is CredentialProviderName => (SIGN_IN_PROVIDERS as readonly string[]).includes(name);
 
 /** The name of one of several sign-ins, as it is saved. */

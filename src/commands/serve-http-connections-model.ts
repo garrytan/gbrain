@@ -8,7 +8,7 @@ import type { ProviderKeyReport } from '../core/ai/saved-key-report.ts';
 import { firstSavedKeys, savedKeyId, SAVED_KEY_PROVIDERS, SERVICE_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
 import type { GitHubSourceKey } from '../core/github-saved-key.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { connectorEnvVarNames } from '../core/connectors/credentials.ts';
+import { connectorEnvVarNames, SIGN_IN_PROVIDERS } from '../core/connectors/credentials.ts';
 import {
   isTokenProviderName,
   type ConnectorCredential,
@@ -143,13 +143,7 @@ export interface ConnectionsServiceDeps {
   idempotencyTtlMs?: number;
 }
 
-export const CONNECTOR_STORE_PROVIDERS: readonly CredentialProviderName[] = [
-  'chatgpt',
-  'claude',
-  'fireflies',
-  'slack',
-  'imessage',
-];
+export const CONNECTOR_STORE_PROVIDERS = SIGN_IN_PROVIDERS;
 
 const CONNECTOR_STORE_SET = new Set<string>(CONNECTOR_STORE_PROVIDERS);
 const ACCOUNT_RE = /^[a-z0-9._@+-]{1,128}$/;
