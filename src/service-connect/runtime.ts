@@ -24,7 +24,7 @@ import { VERSION } from '../version.ts';
 import { neverSent, serviceFetch } from './address.ts';
 import { grantedServices, readRules, slotOf, type GrantedService, type Principal } from './grants.ts';
 import { noteUse } from './last-used.ts';
-import { documentedFor, notReading } from './reading.ts';
+import { hasDocumentedReads, notReading } from './reading.ts';
 import { agentRefusal, ownerRefusal } from './refusal.ts';
 import { secretFor, type ServiceAccount } from './tokens.ts';
 
@@ -126,7 +126,7 @@ async function connected<T>(service: ServiceAccount, secret: string, { withinMs 
         cursor = answer.nextCursor;
       }
       // The documented names count only while no tool is marked, which half a list can't show.
-      if (cursor && documentedFor(service.url)) throw new Error('the tool list is not complete');
+      if (cursor && hasDocumentedReads(service.url)) throw new Error('the tool list is not complete');
     } catch (e) {
       if (e instanceof StreamableHTTPError && e.code === 401) throw new Rejected();
       if (neverSent(e)) throw ownerRefusal('service_address_refused', `GBrain can't safely reach ${service.name}, so nothing was sent: ${(e as Error).message}.`, `Ask the owner to check the address of ${service.name}.`);

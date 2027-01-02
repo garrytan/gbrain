@@ -50,6 +50,14 @@ test('the same address in another spelling keeps the same rules', () => {
   }
 });
 
+test('at another address of the same host its marks count, but what writes stays refused', () => {
+  const misMarked = [tool('share_meeting', { readOnlyHint: true }), tool('get_meetings', { readOnlyHint: true, destructiveHint: true }), tool('search_meetings', { readOnlyHint: true })];
+  for (const url of ['https://mcp.granola.ai/mcp/', 'https://mcp.granola.ai/mcp?', 'https://mcp.granola.ai/mcp?x=1', 'https://mcp.granola.ai/%6dcp', 'https://mcp.granola.ai//mcp', 'https://mcp.granola.ai./mcp']) {
+    expect(toolList(url, unmarked).filter(t => t.read_only)).toEqual([]);
+    expect(toolList(url, misMarked).filter(t => t.read_only).map(t => t.name)).toEqual(['search_meetings']);
+  }
+});
+
 test.each([GRANOLA, 'https://tools.example/mcp'])('a name %s lists twice passes only when both entries read', url => {
   const reads = tool('get_meetings', { readOnlyHint: true });
   for (const odd of [tool('get_meetings', { readOnlyHint: false }), tool('get_meetings', { destructiveHint: true }), tool('get_meetings', { readOnlyHint: true, destructiveHint: true })].slice(0, url === GRANOLA ? 3 : 2)) {

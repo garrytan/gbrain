@@ -28,13 +28,20 @@ export const DOCUMENTED_TOOLS: Readonly<Record<string, Documented>> = {
 const marksReading = (tool: Tool) => tool.annotations?.readOnlyHint === true;
 const marksWriting = (tool: Tool) => tool.annotations?.readOnlyHint === false || tool.annotations?.destructiveHint === true;
 
-/** The entry for the address requests really go to, however the owner wrote it. */
-export function documentedFor(url: string): Documented | undefined {
-  if (!URL.canParse(url)) return undefined;
+/**
+ * The entry for the host requests really go to, and whether they go to exactly
+ * the documented address. What writes is refused on the whole host; what reads
+ * counts only at that address.
+ */
+function documentedFor(url: string): { entry?: Documented; exact: boolean } {
+  if (!URL.canParse(url)) return { exact: false };
   const sent = new URL(url);
   sent.hash = '';
-  return Object.hasOwn(DOCUMENTED_TOOLS, sent.href) ? DOCUMENTED_TOOLS[sent.href] : undefined;
+  const address = Object.keys(DOCUMENTED_TOOLS).find(a => new URL(a).hostname === sent.hostname.replace(/\.$/, ''));
+  return address ? { entry: DOCUMENTED_TOOLS[address], exact: address === sent.href } : { exact: false };
 }
+
+export const hasDocumentedReads = (url: string) => documentedFor(url).exact;
 
 /**
  * Why an agent may not use `tool`, or null when it only reads. `all` is the
@@ -42,12 +49,11 @@ export function documentedFor(url: string): Documented | undefined {
  * because a call carries only the name.
  */
 export function notReading(url: string, all: readonly Tool[], tool: Tool): 'writes' | 'not_listed' | null {
-  const documented = documentedFor(url);
+  const { entry, exact } = documentedFor(url);
   const same = [tool, ...all.filter(t => t.name === tool.name)];
-  if (!documented) return same.every(marksReading) ? null : 'writes';
-  if (documented.writes.has(tool.name) || same.some(marksWriting)) return 'writes';
-  if (all.some(marksReading)) return same.every(marksReading) ? null : 'writes';
-  return documented.reads.has(tool.name) ? null : 'not_listed';
+  if (entry && (entry.writes.has(tool.name) || same.some(marksWriting))) return 'writes';
+  if (!entry || !exact || all.some(marksReading)) return same.every(marksReading) ? null : 'writes';
+  return entry.reads.has(tool.name) ? null : 'not_listed';
 }
 
 /** The tools as the owner sees them when choosing. */
