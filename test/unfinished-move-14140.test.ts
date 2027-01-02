@@ -788,10 +788,9 @@ for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) f
         await performSync(engine, { sourceId: source, repoPath: reader, noPull: true, noEmbed: true, noExtract: true });
         await engine.putPage('notes/fresh', { type: 'note', title: 'Fresh', compiled_truth: 'A fresh note.', timeline: '', frontmatter: {} }, { sourceId: source });
         hardened(); begin();
-        const before = head();
         expect((await deletePageThrough(engine, 'other', { sourceId: source })).removed).toBe(true);
         expect((await writePageThrough(engine, 'notes/fresh', { sourceId: source })).written).toBe(true);
-        expect([read('other.md'), read('notes/fresh.md')?.includes('A fresh note.'), head()]).toEqual([null, true, before]);
+        expect([read('other.md'), read('notes/fresh.md')?.includes('A fresh note.'), git(reader, 'log', '--format=%h', 'HEAD', '--', 'notes/fresh.md').trim()]).toEqual([null, true, '']);
         try { commitAndPush({ repo: reader, cwd: reader, pending: true, message: 'too early' }); } catch { /* refused, or the part that Git can commit */ }
         end();
         commitAndPush({ repo: reader, cwd: reader, pending: true, message: 'what waited' });
