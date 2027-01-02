@@ -28,6 +28,7 @@ import { LATEST_VERSION } from '../src/core/migrate.ts';
 import { makeConnectorSyncHandler } from '../src/core/minions/handlers/connector-sync.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import type { MinionJobContext } from '../src/core/minions/types.ts';
+import { connectorsOperations } from '../src/core/ops/connectors.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { chatgptHandler, newFixtureState, startFixture, type FixtureState } from './fixtures/connectors/fixture-server.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -195,6 +196,11 @@ describe('the source of a sign-in with a name', () => {
     await sync('chatgpt', '--account', 'home', '--source', 'apart', '--limit', '1');
     expect(await sourceOfSignIn(engine, 'chatgpt:home')).toBe('apart');
     expect(await sync('chatgpt', '--account', 'home', '--full')).toContain('chatgpt');
+    const network = spyOn(globalThis, 'fetch').mockImplementation(deps.fetchImpl);
+    try {
+      const run = connectorsOperations.find(op => op.name === 'connector_sync')!.handler({ engine, remote: false, sourceId: 'default', dryRun: false } as never, { provider: 'chatgpt', account: ' Home', full: true });
+      expect(await run).toMatchObject({ account: 'home', fetched: 1 });
+    } finally { network.mockRestore(); }
     expect(await sync('--all')).not.toContain('Skipped');
     expect(await sync('--all', '--source', 'default')).toContain('Skipped chatgpt:home: its conversations go to the source apart, not to default.');
     expect(await pages()).toEqual(['apart home-talk', 'default work-talk']);
@@ -206,7 +212,7 @@ describe('the source of a sign-in with a name', () => {
     expect((await tick('2')).dispatched.sort()).toEqual(['chatgpt', 'chatgpt:home']);
     const jobs = await engine.executeRaw<{ data: Record<string, unknown> }>("SELECT data FROM minion_jobs WHERE name='connector-sync' ORDER BY id");
     expect(jobs.map(job => [job.data.account ?? 'default', job.data.sourceId]).sort()).toEqual([['default', 'default'], ['home', 'apart']]);
-  })));
+  })), 60_000);
 
   test('chosen after a scheduled sync was queued is the one that sync uses, and without one it does nothing', () => inHome(() => withChatgpt({ 'fake-home': talk('home-talk', 1) }, async deps => {
     await addSource('apart');

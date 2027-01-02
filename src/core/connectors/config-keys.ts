@@ -14,8 +14,10 @@ import type { ConnectorProviderName } from './types.ts';
 
 /** One chat sign-in in config keys, locks and messages: `chatgpt`, or `chatgpt:work` for one with a name of its own. */
 export type ConnectorRef = ConnectorProviderName | `${ConnectorProviderName}:${string}`;
-export const connectorRef = (provider: ConnectorProviderName, account?: string): ConnectorRef =>
-  account === undefined || account === 'default' ? provider : `${provider}:${account}`;
+export const connectorRef = (provider: ConnectorProviderName, account?: string): ConnectorRef => {
+  const name = account?.trim().toLowerCase(); // as signInAccount saves it
+  return name === undefined || name === 'default' ? provider : `${provider}:${name}`;
+};
 /** How a command names that sign-in. */
 export const connectorRefArgs = (ref: ConnectorRef): string[] => {
   const at = ref.indexOf(':');
