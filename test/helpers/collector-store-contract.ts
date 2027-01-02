@@ -11,6 +11,8 @@ export interface StoreUnderTest {
   removeForGood(source: CollectorSource, item: string, slug: string): Promise<void>;
   removeSource(source: CollectorSource): Promise<void>;
   loseLock(source: CollectorSource): Promise<void>;
+  /** Somebody changes the text of a page. Without it, this store knows no page that somebody wrote on. */
+  edit?(source: CollectorSource, slug: string, change: (text: string) => string): Promise<void>;
   /** False: this engine can't add text to a page yet, and says so. */
   addsText?: boolean;
 }
@@ -102,6 +104,33 @@ export function collectorStoreContract(name: string, make: () => StoreUnderTest)
         expect(await run.page('1')).toBeNull();
       });
       expect(result).toMatchObject({ saved: 1, unchanged: 1, deleted: 1, refused: 0 });
+    });
+
+    test('a page that somebody wrote on stays for that when its item is deleted, and can be read as it stands', async () => {
+      const t = make();
+      if (!t.edit) return;
+      const { store, source } = await open(t);
+      await store.withAccount(source, async run => { for (const item of ['1', '2']) await run.savePage(pageOf(item, `Secret ${item}.\n\nPlan ${item}.`, { part: 'chat-a' })); });
+      await t.edit(source, 'posts/1', text => `${text.replace('Plan 1.', '').trimEnd()}\n\nAsk Bob.`);
+      const result = await store.withAccount(source, async run => {
+        expect(await run.page('1')).toContain('Plan 1.');
+        expect(await run.page('1')).not.toContain('Ask Bob.');
+        expect(await run.page('1', true)).not.toContain('Plan 1.');
+        expect(await run.page('1', true)).toContain('Ask Bob.');
+        expect((await run.deletePage('1', 'service_deleted')).status).toBe('kept');
+        expect((await run.deletePage('1', 'service_deleted')).status).toBe('kept');
+        expect((await run.deletePage('2', 'service_deleted')).status).toBe('deleted');
+        const items = [];
+        for await (const item of run.items('chat-a')) items.push(item.item);
+        expect(items).toEqual(['1']);
+      });
+      expect(result).toMatchObject({ saved: 1, unchanged: 1, deleted: 1, refused: 0 });
+      const left = await t.pages(source);
+      expect(Object.keys(left)).toEqual(['posts/1']);
+      expect(left['posts/1']).not.toMatch(/Secret|Plan/);
+      await store.withAccount(source, async run => { expect((await run.savePage(pageOf('1', 'Back again.', { part: 'chat-a' }))).status).toBe('saved'); });
+      const back = (await t.pages(source))['posts/1']!;
+      for (const text of ['Back again.', 'Ask Bob.']) expect(back.split(text)).toHaveLength(2);
     });
 
     test('each part has its own position', async () => {

@@ -11,14 +11,14 @@
  * note, and the version saved before this write still has what somebody wrote.
  */
 import type { BrainEngine } from '../engine.ts';
-import { stripFactsFence } from '../facts-fence.ts';
+import { parseFactsFence, stripFactsFence } from '../facts-fence.ts';
 import { parseMarkdown, serializePageToMarkdown, type ParsedMarkdown } from '../markdown.ts';
 import { materializeSegmentedBody } from '../page-body/ingest.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { CONNECTOR_SOURCE_KINDS, connectorItemKeys, type ConnectorKind } from '../persistence/connector-kinds.ts';
 import { CONNECTOR_AUTHOR_PREFIX, CONNECTOR_NOTES_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { stableJson } from '../persistence/digest.ts';
-import { stripTakesFence } from '../takes-fence.ts';
+import { parseTakesFence, stripTakesFence } from '../takes-fence.ts';
 import type { Page } from '../types.ts';
 import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
 import { connectorOriginSql, connectorTextSql, LABELS, pagesLeftFor } from '../connectors/owner-labels.ts';
@@ -142,6 +142,17 @@ export async function pageAsRendered(engine: BrainEngine, page: Page, connector:
     ...Object.fromEntries(Object.entries(made.frontmatter ?? {}).filter(([key]) => !SYSTEM_KEYS.has(key))) };
   const text = splitOwnText(made.compiled_truth ?? '').rest.replace(GBRAIN_FENCE_HEADING_RE, '');
   return { ...page, title: made.title || page.title, frontmatter: fields, compiled_truth: stripTakesFence(stripFactsFence(text)), timeline: '' };
+}
+
+/**
+ * Whether somebody wrote on `page`, as far as what the connector last made of it is known, or gave it a fact, a take or a
+ * tag. A collector writes none of these and no timeline, and what gbrain reads from such a page isn't put on it (facts/connector-pages.ts).
+ */
+export async function hasSomebodysText(engine: BrainEngine, page: Page, connector: ConnectorKind): Promise<boolean> {
+  if (split(page.timeline ?? '').provider.trim() || [page.compiled_truth, page.timeline ?? ''].some(text => parseTakesFence(text).takes.length > 0 || parseFactsFence(text).facts.length > 0)) return true;
+  if ((await engine.getTags(page.slug, { sourceId: page.source_id })).length > 0) return true;
+  const last = await lastRender(engine, page, connector);
+  return ownTextBeside(page as Rendered, last !== 'page' && last?.sure ? { compiled_truth: '', title: '', frontmatter: {} } : page as Rendered, last).length > 0;
 }
 
 /** Whether `to`, the page an item has now, has every line somebody wrote on `from`, the one it leaves. */
