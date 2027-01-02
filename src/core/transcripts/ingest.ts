@@ -62,7 +62,7 @@ import { keepLeftOutLabels } from '../persistence/label-edit.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { canonicalJson } from '../remediation-step.ts';
 import { isDeepStrictEqual } from 'node:util';
-import { isMessage } from './same-conversation.ts';
+import { turnFinder } from './same-conversation.ts';
 import { fileHasTimes, TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, transcriptFullId, type FileDiagnostics, type ParsedSession, type TranscriptAdapter, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { isCodexGuardianIncluded } from './codex.ts';
 import { detectAdapter, type DetectResult } from './detect.ts';
@@ -579,7 +579,8 @@ const BEGINNING = 20;
 function messagesToKeep(redacted: RedactedSession, missing: readonly boolean[], onPage: readonly SavedTurn[], origin?: readonly number[]): boolean[] {
   const left = new Map<string, number>(), keyOf = (turn: SavedTurn) => `${turn.label}\u0000${turn.text}`;
   for (const turn of onPage) left.set(keyOf(turn), (left.get(keyOf(turn)) ?? 0) + 1);
-  const begun = (m: TranscriptMessage) => { const turn = turnOf(m, m.text); return turn.text.length > BEGINNING && onPage.some((one, at) => one.label === turn.label && one.text !== turn.text && isMessage(onPage, at, turn.text, BEGINNING) !== null); };
+  const find = turnFinder(onPage);
+  const begun = (m: TranscriptMessage) => { const turn = turnOf(m, m.text); return find(turn.text, one => one.label === turn.label && one.text !== turn.text, 0, BEGINNING) !== null; };
   const keep = missing.map((lacks, i) => lacks || origin?.[i] === -1 || begun(redacted.session.messages[i]!)), keys = redacted.session.messages.map(m => keyOf(turnOf(m, m.text)));
   const counts = (i: number) => { const n = left.get(keys[i]!) ?? 0; left.set(keys[i]!, n - 1); return n > 0; };
   keep.forEach((kept, i) => { if (kept) counts(i); });

@@ -171,7 +171,7 @@ async function compare(engine: BrainEngine, pages: readonly FoundPage[], message
     return { held: heldTurns(joinParts(bodies.map(body => pageTurns(body.split('\n')).turns)), shown), pages: read, others: false };
   }
   const words = pageWords(bodies), { spans, others } = heldMessages(words, messages);
-  const holding = read.filter((_, i) => spans.some(span => span && span.start >= words.starts[i]! && span.start < (words.starts[i + 1] ?? words.lines.length)));
+  const holding = read.filter((_, i) => spans.some(span => span && span.end > words.starts[i]! && span.start < (words.starts[i + 1] ?? words.lines.length)));
   return { held: spans.map(Boolean), pages: holding, others };
 }
 
@@ -245,7 +245,8 @@ export async function findConversation(engine: BrainEngine, known: KnownConversa
       if (seen.has(page.id)) continue;
       const titled = sameTitle(page, title), other = carriesOther(known, page, id, mentioned);
       // Two chats can begin with the same title and question, so the page may hold no turn of another one.
-      const compared = await look(near(await withParts(engine, known, page, id, mentioned)), one => holds(one) && !one.others && titled && !other && statesDay(page, start, true));
+      const parts = near(await withParts(engine, known, page, id, mentioned)), compared = await look(parts, one => holds(one) && !one.others && titled && !other && statesDay(page, start, true));
+      if (sure.includes(compared)) about.push(...parts);
       if (!other && (holds(compared) ? titled || statesDay(page, start) : titled && statesDay(page, start))) maybe ??= ref(page);
     }
   }

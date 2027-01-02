@@ -4,6 +4,7 @@
  * Only blank lines, runs of spaces, emphasis, a quote mark before every line and what stands in place of a source's mark may
  * differ. Everything else counts as missing, so it is saved a second time rather than not at all. No model and no word list.
  */
+import type { SavedTurn } from './saved-page.ts';
 import type { TranscriptMessage } from './types.ts';
 
 /** A speaker's name and time before the text on the same line take up no more than this. */
@@ -99,40 +100,48 @@ function* placesOf({ lines, heads }: PageWords, said: readonly Said[], from: num
   }
 }
 
-/** What stays the same in one speaker's labels: numbers and the words of a time don't. */
-function labelKey(label: string): string {
-  if (!/\d/.test(label)) return label;
-  const name = label.slice(0, label.search(/[\d([]/)).trim(), rest = label.slice(name.length);
-  return `${name || rest.match(/\p{L}+/gu)?.at(-1) || ''} ${rest.replace(/\d+/g, '#').replace(/[\p{L}\s]+/gu, '')}`;
-}
+const TIME_WORDS = new Set(['am', 'pm', ...['short', 'long'].flatMap(form => Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(2024, i, i + 1))).flatMap(date =>
+  [{ month: form }, { weekday: form }].map(part => date.toLocaleDateString('en-US', { ...part, timeZone: 'UTC' } as Intl.DateTimeFormatOptions).toLowerCase())))]);
+/** What stays the same in one speaker's labels: numbers and the words of a date don't. */
+const labelKey = (label: string): string => /\d/.test(label)
+  ? label.replace(/\d+/g, '#').replace(/\p{L}+/gu, word => (TIME_WORDS.has(word.toLowerCase()) ? '' : word)).replace(/\s+/g, ' ').trim() : label;
 /** Right behind the message before, without a name. */
 const NO_LABEL = '';
 
 export interface Held { /** Where the page has each message, in the chat's order, or null. */ spans: Array<Span | null>; /** The page goes on with turns that aren't this chat's. */ others: boolean }
 
-/** gbrain's own pages have a message from this length on in several blocks, each of them a turn. */
-const BLOCKS = 5_000;
-const dense = (text: string) => text.replace(/\s+/g, '');
+/** gbrain's own pages have a message of this many bytes on in several blocks, each of them a turn. */
+const BLOCKS = 10_000;
+const dense = (text: string) => text.replace(/\s+/g, ''), spaced = (text: string) => text.replace(/\s+/g, ' ').trim();
 
-/** The turn is the message, or it and those behind it of the same speaker are its blocks. `begun`: also when they are only its beginning. */
-export function isMessage(turns: readonly { label: string; text: string }[], at: number, message: string, begun = 0): number | null {
-  const whole = dense(message);
-  let text = '';
-  for (let to = at; to < turns.length && turns[to]!.label === turns[at]!.label && (to === at || whole.length >= BLOCKS); to++) {
-    text += dense(turns[to]!.text);
-    if (text === whole || begun && text.length >= begun && whole.startsWith(text)) return to + 1;
-    if (!whole.startsWith(text)) break;
-  }
-  return null;
+/**
+ * Finds a message among the turns: as one of them, or as the blocks that one speaker's turns of one time are. `begun`: also
+ * where they are only its beginning, of at least that length.
+ */
+export function turnFinder(turns: readonly SavedTurn[]) {
+  const said = turns.map(({ text }) => dense(text));
+  return (message: string, fits: (turn: SavedTurn) => boolean, from = 0, begun = 0): { label: string; end: number } | null => {
+    const whole = dense(message), long = Buffer.byteLength(message, 'utf8') >= BLOCKS;
+    for (let at = from; whole && at < turns.length; at++) {
+      const { label, timestamp, text: first } = turns[at]!;
+      let text = '';
+      for (let to = at; to < turns.length && whole.startsWith(text + said[to]!) && fits(turns[at]!) && (to === at || long && turns[to]!.label === label && turns[to]!.timestamp === timestamp); to++) {
+        text += said[to]!;
+        if (text === whole ? to > at || spaced(first) === spaced(message) : begun && text.length >= begun) return { label, end: to + 1 };
+      }
+    }
+    return null;
+  };
 }
 
 /** What the turns of gbrain's own pages hold of the chat, in its order. */
-export function heldTurns(turns: readonly { label: string; text: string }[], messages: readonly ComparableMessage[]): boolean[] {
+export function heldTurns(turns: readonly SavedTurn[], messages: readonly ComparableMessage[]): boolean[] {
+  const find = turnFinder(turns), whose = new Map<string, TranscriptMessage['role']>();
   let cursor = 0;
-  return messages.map(({ texts }) => {
-    for (let at = cursor; at < turns.length; at++) for (const text of texts) {
-      const end = dense(text) ? isMessage(turns, at, text) : null;
-      if (end !== null) { cursor = end; return true; }
+  return messages.map(({ role, texts }) => {
+    for (const text of texts) {
+      const found = find(text, ({ label }) => (whose.get(label) ?? role) === role, cursor);
+      if (found) { cursor = found.end; whose.set(found.label, role); return true; }
     }
     return false;
   });
@@ -203,7 +212,7 @@ export function heldMessages(page: PageWords, messages: readonly ComparableMessa
     for (let line = 0; line < lines.length && !others; line++) {
       if (covered.has(line)) continue;
       const { full } = lines[line]!;
-      others = line >= first.end && names.includes(NO_LABEL) || names.includes(labelKey(full)) || headsOf(full, false, line).some(head => head.label !== null && names.includes(`:${labelKey(head.label)}`));
+      others = names.includes(NO_LABEL) && (line >= first.end || !full.startsWith('#')) || names.includes(labelKey(full)) || headsOf(full, false, line).some(head => head.label !== null && names.includes(`:${labelKey(head.label)}`));
     }
   }
   return { spans, others };

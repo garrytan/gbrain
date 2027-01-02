@@ -42,16 +42,18 @@ async function pagesNaming(engine: BrainEngine, sourceId: string, item: Record<s
 async function chatsOf(engine: BrainEngine, sourceId: string, pageId: number, page: LivePage): Promise<string[]> {
   const named = chatIdsIn(`${page.slug} ${JSON.stringify(page.frontmatter ?? {})}`);
   if ((page.frontmatter as Record<string, unknown> | null)?.transcript_import) return named;
-  const linked = await engine.executeRaw<{ cid: string }>(`SELECT DISTINCT lower(m[1]) AS cid FROM (
-      SELECT COALESCE(compiled_truth, '') || ' ' || COALESCE(timeline, '') AS text FROM pages WHERE id=$1
-      UNION ALL SELECT convert_from(t.body, 'UTF8') FROM page_body_manifest b JOIN page_segment_texts t ON t.source_id = b.source_id AND t.sha256 = b.sha256 WHERE b.page_id=$1 AND b.staging_id IS NULL AND b.gen_to IS NULL
-    ) body, regexp_matches(body.text, '${CHAT_ID_IN_TEXT}', 'gi') m`, [pageId]);
-  const chats = new Set([...named, ...linked.map(({ cid }) => cid)]), { base, number } = partOf(page.slug);
+  const chats = new Set([...named, ...await linkedChats(engine, [pageId])]), { base, number } = partOf(page.slug);
   if (chats.size || !number) return [...chats];
   // A later part of a page that some program split may name its chat only on the first one.
-  const first = await engine.executeRaw<{ slug: string; frontmatter: unknown }>('SELECT slug, frontmatter FROM pages WHERE source_id=$1 AND slug = ANY($2::text[])', [sourceId, [base, ...partNames(base, 1)]]);
-  return chatIdsIn(JSON.stringify(first));
+  const first = await engine.executeRaw<{ id: number; slug: string; frontmatter: unknown }>('SELECT id, slug, frontmatter FROM pages WHERE source_id=$1 AND slug = ANY($2::text[])', [sourceId, [base, ...partNames(base, 1)]]);
+  return [...new Set([...first.flatMap(({ slug, frontmatter }) => chatIdsIn(`${slug} ${JSON.stringify(frontmatter ?? {})}`)), ...await linkedChats(engine, first.map(({ id }) => Number(id)))])];
 }
+
+/** The chats that the pages' text links to. */
+const linkedChats = async (engine: BrainEngine, pageIds: readonly number[]): Promise<string[]> => (await engine.executeRaw<{ cid: string }>(`SELECT DISTINCT lower(m[1]) AS cid FROM (
+    SELECT COALESCE(compiled_truth, '') || ' ' || COALESCE(timeline, '') AS text FROM pages WHERE id = ANY($1::bigint[])
+    UNION ALL SELECT convert_from(t.body, 'UTF8') FROM page_body_manifest b JOIN page_segment_texts t ON t.source_id = b.source_id AND t.sha256 = b.sha256 WHERE b.page_id = ANY($1::bigint[]) AND b.staging_id IS NULL AND b.gen_to IS NULL
+  ) body, regexp_matches(body.text, '${CHAT_ID_IN_TEXT}', 'gi') m`, [pageIds])).map(({ cid }) => cid);
 
 /**
  * What a purge keeps about the item its page was made for, to store beside the hashes of the page's text. The first mark

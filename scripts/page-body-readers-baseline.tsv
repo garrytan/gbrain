@@ -181,7 +181,7 @@ src/core/connectors/fence-carry.ts	holdsBackRows	field	INLINE	its page comes fro
 src/core/connectors/fence-carry.ts	withFencesInBody	field	INLINE	its page is not segmented, or comes whole from storedConnectorPage or the managed write's whole-body snapshot
 src/core/connectors/fence-carry.ts	withStoredFactsFence	field	INLINE	moved from google/sweep-shared.ts: importRendered refuses a segmented page first; page-file-removal.ts compares a segmented page with segmentedFileMatches instead
 src/core/connectors/page-file-removal.ts	plainFrontmatter	call:serializeMarkdown	NONE	serializes only frontmatter parsed from the checkout file, with an empty body; no page row
-src/core/connectors/purged-item.ts	chatsOf	sql	STREAM	chat ids in an inline page; a segmented page's come from page_segment_texts in the same query
+src/core/connectors/purged-item.ts	linkedChats	sql	STREAM	chat ids in an inline page; a segmented page's come from page_segment_texts in the same query
 src/core/content-repair/judgment.ts	judgmentParticipant	field	STREAM	
 src/core/content-sanity.ts	assessContentSanity	field	STREAM	
 src/core/context/proactive-brief.ts	editItem	field	INLINE	reads the body only at or under 64 KiB, below the segmented threshold; a segmented page's NULL body skips the edit arm

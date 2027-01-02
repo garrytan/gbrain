@@ -719,6 +719,19 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(own.rows[0]!.frontmatter.visibility).toBe('private');
   }));
 
+  test('without an id, split over a page and a private one, has its new messages on a private page', () => inHome(async () => {
+    await fresh();
+    const c = chat(), state = newFixtureState([c]), end = `The second half for ${mark(c)}.`, day = iso(c.createTime).slice(0, 10);
+    await oldPage(c, {}, { slug: `archive/${day}-${mark(c)}-p1`, body: named(c.turns) });
+    await oldPage(c, { visibility: 'private' }, { slug: `archive/${day}-${mark(c)}-p2`, title: 'More', body: end });
+    c.turns[3]!.text += `\n${end}`;
+    goOn(c);
+    expect(await sync(state)).toMatchObject({ continued: 1, undecided: 0 });
+    const own = await saved(c);
+    expect(own.says).toEqual(c.turns.slice(4).map(t => t.text));
+    expect(own.rows[0]!.frontmatter.visibility).toBe('private');
+  }));
+
   test('that only links to the chat and has another first answer is listed', () => inHome(async () => {
     await fresh();
     const c = chat(), state = newFixtureState([c]);
@@ -728,13 +741,13 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect((await readFailedLedger(engine, 'chatgpt', SOURCE))[c.id]).toMatchObject({ code: 'maybe_same', page: { slug } });
   }));
 
-  test('that catches up leaves an answer of several blocks on the page of its own', () => inHome(async () => {
+  for (const [what, code] of [['', 'x'.repeat(45_000)], [', most of it spaces,', `${' '.repeat(42_000)}${'x'.repeat(3_000)}`]] as const) test(`that catches up leaves an answer of several blocks${what} on the page of its own`, () => inHome(async () => {
     await fresh();
     await engine.setConfig('pages.max_bytes', '50000');
     try {
       const c = chat(), state = newFixtureState([c]);
       await oldPage(c);
-      c.turns.push({ role: 'user', text: `Show code, ${mark(c)}` }, { role: 'assistant', text: `Code:\n\n${'x'.repeat(45_000)}` });
+      c.turns.push({ role: 'user', text: `Show code, ${mark(c)}` }, { role: 'assistant', text: `Code:\n\n${code}` });
       c.updateTime += 86_400;
       expect(await sync(state)).toMatchObject({ continued: 1 });
       const own = await saved(c);
@@ -769,6 +782,17 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect((await saved(c)).says).toEqual(['100']);
   }));
 
+  test('that gbrain saved in another source has no answer that only a question says there', () => inHome(async () => {
+    await fresh();
+    const c = chat(), state = newFixtureState([c]);
+    c.turns.splice(2, 2, { role: 'user', text: 'Yes' });
+    await sync(state, { sourceId: ARCHIVE, context: await context(ARCHIVE) });
+    c.turns.splice(2, 1, { role: 'user', text: `Should I delete ${mark(c)}?` }, { role: 'assistant', text: 'Yes' });
+    c.updateTime += 60;
+    expect(await sync(state)).toMatchObject({ continued: 1 });
+    expect((await saved(c)).says).toEqual([`Should I delete ${mark(c)}?`, 'Yes']);
+  }));
+
   test('there twice gets an exchange that is repeated', () => inHome(async () => {
     await fresh();
     const c = chat(), state = newFixtureState([c]), again = c.turns.slice(2).map(t => ({ ...t }));
@@ -779,10 +803,10 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect((await saved(c)).says).toEqual(again.map(t => t.text));
   }));
 
-  test('whose second part was purged, with the id only on the first one, keeps the chat out', () => inHome(async () => {
+  for (const where of ['header', 'text']) test(`whose second part was purged, with the id only in the ${where} of the first one, keeps the chat out`, () => inHome(async () => {
     await fresh();
     const c = chat(), state = newFixtureState([c]), slug = `archive/${mark(c)}-p2`;
-    await oldPage(c, { conversation_id: c.id }, { slug: `archive/${mark(c)}-p1`, body: named(c.turns.slice(0, 2)) });
+    await oldPage(c, where === 'header' ? { conversation_id: c.id } : {}, { slug: `archive/${mark(c)}-p1`, body: `${where === 'text' ? `[Open](${link(c)})\n\n` : ''}${named(c.turns.slice(0, 2))}` });
     await oldPage(c, {}, { slug, body: named(c.turns.slice(2)) });
     expect(await sync(state)).toMatchObject({ alreadyThere: 1 });
     const revision = (await engine.readPageSnapshot(slug, { sourceId: ARCHIVE }))!.revision;
@@ -800,12 +824,21 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     ratio.turns[3]!.text = '500';
     await goesOnWith(ratio, [], body, ['500']);
     await goesOnWith(note, [{ role: 'user', text: '?' }], `${numbered(note)}\n\nUser notes 3: ?`);
+    for (const label of ['User 3 notes', '[10:03] Notes for User']) {
+      const c = chat(), next = { role: 'user' as const, text: `Should I buy ${mark(c)} now?` };
+      await goesOnWith(c, [next], `${numbered(c)}\n\n${label}: ${next.text}`);
+    }
+    const warned = chat(), timed = (c: FixtureConversation, last: string) => c.turns.map((t, i) => `**${t.role === 'user' ? 'User' : 'Assistant'} (Apr ${12 + i}, 1${i}:0${i} ${i % 2 ? 'AM' : 'PM'})**${i === 3 ? last : ''}: ${t.text}`).join('\n\n');
+    await goesOnWith(warned, [], timed(warned, ' NEVER'), [warned.turns[3]!.text]);
+    const all = chat();
+    await goesOnWith(all, [{ role: 'user', text: `Thanks, ${mark(all)}.` }], timed(all, ''));
   }));
 
-  test('without an id that begins with something else is listed', () => inHome(async () => {
+  for (const named of [true, false]) test(`without an id that begins with something else is listed, ${named ? 'with' : 'without'} names`, () => inHome(async () => {
     await fresh();
     const c = chat(), state = newFixtureState([c]);
-    await oldPage(c, {}, { body: oldText({ ...c, turns: [{ role: 'user', text: 'Which trains go to Oslo?' }, { role: 'assistant', text: 'One every morning.' }, ...c.turns] }) });
+    const other = { ...c, turns: [{ role: 'user' as const, text: 'Which trains go to Oslo?' }, { role: 'assistant' as const, text: 'One every morning.' }, ...c.turns] };
+    await oldPage(c, {}, { body: named ? oldText(other) : `# ${c.title}\n\n${other.turns.map(t => t.text).join('\n\n')}` });
     goOn(c);
     expect(await sync(state)).toMatchObject({ undecided: 1, ingest: { imported: 0 } });
   }));
