@@ -55,6 +55,7 @@ import { probeLiveFullConsumer } from './consumer-heartbeat.ts';
 import { readOpenCheckoutEffects } from '../engine-sql/persistence-effect-scans.ts';
 import { lockOpenOsError } from './native-lock.ts';
 import { boundPublication, publicationLeaseMs, readPublicationCeilingMs, type PublicationBound } from './publication-deadline.ts';
+import { threadCpuMsSince, threadCpuNow } from './phase-cpu.ts';
 
 type PhaseObservation = { name: string; started_at: string; deadline_exceeded: boolean; attempt: number; first_conn_ms?: number };
 /** #5373: set by a task that abandons a still-running preparation after losing its claim; its root is freed only once `until` settles. */
@@ -278,6 +279,7 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
   private phaseStartedAt = 0;
   private lastPhaseTiming: string | undefined;
   private loopDelay: IntervalHistogram | null | undefined;
+  private readonly phaseCpu = new WeakMap<PhaseObservation, NodeJS.CpuUsage | undefined>();
   private unobserveCheckout: (() => void) | undefined;
   private phaseAttempts = 0;
   private lastLog: { key: string; at: number } | undefined;
@@ -1063,14 +1065,18 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
    * #5801: connection-wait and event-loop evidence for a phase. A checkout is
    * observed only after a connection was obtained inside this phase's async
    * chain; until then the phase reports how long it has been waiting.
+   * `phase_ms` and `phase_cpu_ms` (phase-cpu.ts) say what a large `loop_lag_ms` cannot: whether this process was
+   * computing for that time (the two are close) or was not running (the CPU figure is far below).
    */
-  private phaseTiming(observation: PhaseObservation, startedAt: number): { checkout?: 'not_observed'; conn_wait_ms?: number; loop_lag_ms?: number } {
+  private phaseTiming(observation: PhaseObservation, startedAt: number): { checkout?: 'not_observed'; conn_wait_ms?: number; loop_lag_ms?: number; phase_ms?: number; phase_cpu_ms?: number } {
     let lag: number | undefined;
     try { if (this.loopDelay) lag = Math.round(this.loopDelay.max / 1e6); } catch { /* fail-open */ }
+    const cpu = threadCpuMsSince(this.phaseCpu.get(observation));
     return {
       ...(this.unobserveCheckout && observation.first_conn_ms === undefined
         ? { checkout: 'not_observed' as const, conn_wait_ms: Math.round(performance.now() - startedAt) } : {}),
       ...(lag === undefined ? {} : { loop_lag_ms: lag }),
+      ...(cpu === undefined ? {} : { phase_ms: Math.round(performance.now() - startedAt), phase_cpu_ms: cpu }),
     };
   }
   private timingText(observation: PhaseObservation, startedAt: number): string {
@@ -1090,6 +1096,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       try { this.loopDelay = monitorEventLoopDelay({ resolution: 10 }); this.loopDelay.enable(); } catch { this.loopDelay = null; }
     }
     try { this.loopDelay?.reset(); } catch { /* fail-open */ }
+    this.phaseCpu.set(observation, threadCpuNow());
     const abort = new AbortController();
     const stop = () => abort.abort(this.abort.signal.reason);
     this.abort.signal.addEventListener('abort', stop, { once: true });
