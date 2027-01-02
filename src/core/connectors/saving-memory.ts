@@ -18,6 +18,8 @@ interface MemorySource {
   aside: Map<string, AsideItem>;
   requests: Map<string, { slug: string; outcome: Exclude<AdditionOutcome, 'none'> }>;
   removed: Set<string>;
+  /** The pages deleted that can still be restored, by item. */
+  deleted: Map<string, string>;
   status: CollectorStatus;
 }
 
@@ -42,7 +44,7 @@ export class MemoryCollectorStore implements CollectorStore {
     const id = spec.sourceId ?? (taken(spec.account.service) ? `${spec.account.service}-${randomUUID().slice(0, 8)}` : spec.account.service);
     if (taken(id)) throw new Error(`The source ${id} exists and belongs to something else.`);
     const source = { id, account: { ...spec.account }, ownerOnly: spec.ownerOnly, settings: structuredClone(spec.settings ?? {}) };
-    this.accounts.set(accountKey(spec.account), { source, pages: new Map(), positions: new Map(), aside: new Map(), requests: new Map(), removed: new Set(), status: { lastGoodAt: null, lastRun: null } });
+    this.accounts.set(accountKey(spec.account), { source, pages: new Map(), positions: new Map(), aside: new Map(), requests: new Map(), removed: new Set(), deleted: new Map(), status: { lastGoodAt: null, lastRun: null } });
     return { ...source };
   }
 
@@ -87,6 +89,7 @@ export class MemoryCollectorStore implements CollectorStore {
   private run(own: MemorySource, signal: AbortSignal, result: CollectorRunResult): CollectorRun {
     const check = () => { if (signal.aborted) throw new CollectorStoppedError(collectorStopOf(null, signal)!); };
     const kept = new Map(own.positions);
+    const put = (page: MemoryPage) => { own.pages.set(page.item, page); own.deleted.delete(page.item); };
     const remember = (item: string, part: string | undefined, code: string, message: string) => { putAside(own.aside, { item, part }, code, message, this.now()); };
     const write = (page: Omit<MemoryPage, 'slug'> & { path: string }, added?: string): PageSaved => {
       check();
@@ -97,16 +100,16 @@ export class MemoryCollectorStore implements CollectorStore {
       const taken = !there && [...own.pages.values()].some(p => p.slug === slug);
       const refusal = problem ?? (taken ? { code: 'path_taken', message: `The page ${slug} shows something else.` } : null);
       if (refusal) {
-        remember(page.item, page.part, refusal.code, refusal.message);
+        if (added === undefined) remember(page.item, page.part, refusal.code, refusal.message);
         result.refused++;
         return { status: 'refused', ...refusal };
       }
       own.aside.delete(page.item);
       if (own.removed.has(page.item)) return { status: 'removed_by_owner' };
       if (added === undefined && there?.markdown === page.markdown && there.private === page.private) { result.unchanged++; return { status: 'unchanged', slug }; }
-      const put = () => own.pages.set(page.item, { ...rest, slug, markdown: added === undefined ? page.markdown : (own.pages.get(page.item)?.markdown ?? page.markdown) + added });
-      if (this.waiting) { this.waiting.push(put); result.pending++; return { status: 'pending', slug }; }
-      put();
+      const save = () => put({ ...rest, slug, markdown: added === undefined ? page.markdown : (own.pages.get(page.item)?.markdown ?? page.markdown) + added });
+      if (this.waiting) { this.waiting.push(save); result.pending++; return { status: 'pending', slug }; }
+      save();
       result.saved++;
       return { status: 'saved', slug };
     };
@@ -132,6 +135,8 @@ export class MemoryCollectorStore implements CollectorStore {
         check();
         const known = own.requests.get(addition.requestId);
         if (known && known.outcome !== 'ended') return { status: known.outcome === 'pending' ? 'pending' : 'unchanged', slug: known.slug };
+        const deleted = own.deleted.get(addition.item);
+        if (deleted) return { status: 'deleted', slug: deleted };
         const saved = write({ item: addition.item, path: addition.path, markdown: addition.head, private: addition.private, ...(addition.part === undefined ? {} : { part: addition.part }) }, addition.text);
         if (saved.status === 'saved' || saved.status === 'pending') {
           const request = { slug: saved.slug, outcome: saved.status === 'pending' ? 'pending' as const : 'committed' as const };
@@ -146,7 +151,7 @@ export class MemoryCollectorStore implements CollectorStore {
         own.aside.delete(item);
         const there = own.pages.get(item);
         if (!there) return { status: 'absent' };
-        const take = () => own.pages.delete(item);
+        const take = () => { own.pages.delete(item); own.deleted.set(item, there.slug); };
         if (this.waiting) { this.waiting.push(take); result.pending++; return { status: 'pending', slug: there.slug }; }
         take();
         result.deleted++;

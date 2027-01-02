@@ -222,6 +222,13 @@ export function collectorStoreContract(name: string, make: () => StoreUnderTest)
       const text = (await t.pages(source))['chat/2026-06-14']!;
       expect(text.split('first line')).toHaveLength(2);
       expect(text.split('second line')).toHaveLength(2);
+      await store.withAccount(source, async run => { await run.deletePage('chat/2026-06-14', 'read_empty'); });
+      await store.withAccount(source, async run => {
+        expect(await run.addText(add('third line\n', 3))).toEqual({ status: 'deleted', slug: 'chat/2026-06-14' });
+        expect((await run.addText(add('second line\n', 2))).status).toBe('unchanged');
+        expect((await run.addText({ ...add('third line\n', 3), item: 'chat/2026-06-14/2', path: 'chat/2026-06-14-2.md' })).status).toBe('saved');
+      });
+      expect(Object.keys(await t.pages(source))).toEqual(['chat/2026-06-14-2']);
     });
 
     test('a page the owner removed for good stays away, and a removed source leaves no position', async () => {
