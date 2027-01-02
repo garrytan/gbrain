@@ -154,6 +154,13 @@ export const keptPageSql = (alias: string) => `COALESCE((SELECT kept_in.config->
 const isContact = (item: Frontmatter) => item.google_contact_id != null || item.apple_contact_id != null;
 /** SQL: a connector wrote the page, also when somebody has changed it since. */
 export const onceConnectorTextSql = (alias: string) => `(${connectorTextSql(alias)} OR EXISTS (SELECT 1 FROM page_versions once_of WHERE once_of.page_id = ${alias}.id AND ${connectorOriginSql('once_of')}))`;
+/**
+ * SQL: the item that page `id` was made for, from the oldest version that names one. For a page that names none any more. To write on the page it has to be
+ * sure: what was deleted can have another page under its name now. To keep a purged item away, a `hint` is enough, and after a `gap` a version that doesn't say who wrote it.
+ */
+export const itemBeforeSql = (key: ItemId, id: string, needs: 'sure' | 'hint' | 'gap') => `SELECT item FROM (SELECT v.frontmatter->>'${key}' AS item, ${connectorOriginSql('v')} AS by_connector FROM page_versions v
+  WHERE v.page_id = ${id} AND v.frontmatter->>'${key}' IS NOT NULL${needs === 'sure' ? `
+    AND v.id > COALESCE((SELECT max(d.id) FROM page_versions d WHERE d.page_id = ${id} AND d.is_deleted), 0)` : ''} ORDER BY v.id LIMIT 1) first${needs === 'gap' ? '' : ' WHERE by_connector'}`;
 type ItemId = (typeof ITEM_IDS)[number];
 /**
  * How every page of such an item begins, since these connectors exist. A line that somebody copied from one into a page of their own doesn't count.
@@ -289,7 +296,8 @@ async function pagesOfItem(engine: BrainEngine, sourceId: string, render: Frontm
 export const pagesLeftFor = async (engine: BrainEngine, sourceId: string, render: Frontmatter, slug: string): Promise<string[]> => {
   const { pages, known, own } = await pagesOfItem(engine, sourceId, render, slug);
   // Somebody's own page about an item keeps what it holds.
-  const items = own ? [...own] : pages.filter(known);
+  // A collector writes only on its item's page, so what is hidden at `slug` without naming one was saved without that line.
+  const items = own ? [...own, ...pages.filter(page => typeof render.collector_item === 'string' && page.slug === slug && page.item === null)] : pages.filter(known);
   const live = items.filter(page => page.live);
   return (live.length ? live : items.sort((a, b) => b.hidden_at! - a.hidden_at!).slice(0, 1)).map(page => page.slug);
 };
