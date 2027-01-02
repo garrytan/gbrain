@@ -396,8 +396,8 @@ function trusted(vault: OnePasswordConnection, entries: Readonly<Record<string, 
 /** Whether GBrain has seen this item in a newer version. */
 const isBehind = ({ items }: OnePasswordConnection, { id, updated_at }: { id: string; updated_at: string }): boolean => Object.hasOwn(items, id) && items[id]!.changed > updated_at;
 const hashOf = (key: string): string => createHash('sha256').update(key).digest('hex');
-/** Whether this value in 1Password is what GBrain itself was writing there when it last heard nothing back. */
-const wroteIt = ({ sends = {}, unconfirmed = {} }: OnePasswordConnection, id: string, value: string): boolean => (Object.hasOwn(sends, id) ? sends[id]!.sending : Object.hasOwn(unconfirmed, id) ? unconfirmed[id] : undefined) === hashOf(value);
+/** Whether this value in 1Password is one that GBrain itself was writing there and heard nothing back about. */
+const wroteIt = ({ sends = {}, unconfirmed = {} }: OnePasswordConnection, id: string, value: string): boolean => !!(Object.hasOwn(sends, id) ? sends[id]!.sending : Object.hasOwn(unconfirmed, id) ? unconfirmed[id] : undefined)?.split(' ').includes(hashOf(value));
 const pickOf = ({ own }: OnePasswordSent, item_id: string | null, gone = false): OnePasswordSent => ({ item_id, ...(own ? { own } : {}), ...(gone && item_id !== null ? { gone } : {}) });
 /** Whether keys here have items in this vault, so that an empty list can't be right. */
 const hasItems = (entries: Readonly<Record<string, CredentialEntry>>, vault: OnePasswordConnection): boolean => copiesOf(entries, vault.vault_id).length > 0 || Object.values(vault.sends ?? {}).some(sent => sent.item_id !== null && !sent.gone);
@@ -744,7 +744,7 @@ async function sendPicked(deps: OnePasswordDeps, client: OnePasswordClient, { to
       if (!stop && clock() - started > WRITE_WITHIN_MS) stop = 'not_sent';
       if (!stop && !room.write()) stop = 'paused';
       if (stop) { row(skippedOr(stop), stop); continue; }
-      if (entry && !await sending(id, hashOf(key))) continue;
+      if (entry && !await sending(id, [...new Set([...before?.split(' ') ?? [], hashOf(key)])].join(' '))) continue;
       if (await write()) canWrite = true;
       else { if (entry) await sending(id, before); row('waiting', 'not_sent'); } // the item has another version, so nothing was written. That version can be GBrain's own earlier write
     } catch (error) {
@@ -804,10 +804,10 @@ function toCompare(entries: Readonly<Record<string, CredentialEntry>>, choice: C
 const withThese = (entries: Readonly<Record<string, CredentialEntry>>, changed: readonly CredentialEntry[]): Record<string, CredentialEntry> => ({ ...entries, ...Object.fromEntries(changed.map(entry => [entry.id, entry])) });
 
 const unmarked = (entry: CredentialEntry): CredentialEntry => { const { onepassword: _item, ...meta } = entry.meta; return { ...entry, meta }; };
-/** The owner's own keys among the picked ones, without the mark of their item: the sync leaves them alone from then on. */
-const givenBack = (entries: Readonly<Record<string, CredentialEntry>>, { vault_id, sends = {} }: OnePasswordConnection, ids: readonly string[]): CredentialEntry[] => ids.flatMap(id => {
+/** The owner's own keys among the picked ones, without the mark of their item, also of one in a vault before this one: the sync leaves them alone from then on. */
+const givenBack = (entries: Readonly<Record<string, CredentialEntry>>, { sends = {} }: OnePasswordConnection, ids: readonly string[]): CredentialEntry[] => ids.flatMap(id => {
   const key = Object.hasOwn(entries, id) ? entries[id]! : undefined;
-  return sends[id]?.own && isCopyOf(key, vault_id) ? [unmarked(key!)] : [];
+  return sends[id]?.own && key?.meta.onepassword ? [unmarked(key)] : [];
 });
 
 /** The owner's yes, for these names only, or the end of it. It sends nothing yet, and taking it back changes no value on either side. */
