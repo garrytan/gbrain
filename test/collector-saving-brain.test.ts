@@ -168,14 +168,17 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
 
     test('a page that was saved without its header and then purged stays away', async () => {
       const { store, source } = await open();
-      await store.withAccount(source, async run => { for (const item of ['1', '2']) await run.savePage(pageOf(item, `Text ${item}.`)); });
+      await store.withAccount(source, async run => { for (const item of ['1', '2', '3']) await run.savePage(pageOf(item, `Text ${item}.`)); });
       const revision = async (slug: string) => (await engine.readPageSnapshot(slug, { sourceId: source.id }))!.revision;
-      for (const item of ['1', '2']) await write(source, 'put_page', { slug: `posts/${item}`, content: `Text ${item}.\n`, expected_revision: await revision(`posts/${item}`), allow_shrink: true });
+      for (const item of ['1', '2', '3']) await write(source, 'put_page', { slug: `posts/${item}`, content: `Text ${item}.\n`, expected_revision: await revision(`posts/${item}`), allow_shrink: true });
       expect((await header(source, 'posts/1'))?.collector_item).toBeUndefined();
-      await write(source, 'delete_page', { slug: 'posts/1', purge: true, expected_revision: await revision('posts/1') });
+      await write(source, 'delete_page', { slug: 'posts/3', expected_revision: await revision('posts/3') });
+      await write(source, 'restore_page', { slug: 'posts/3', expected_revision: (await engine.readPageSnapshot('posts/3', { sourceId: source.id, includeDeleted: true }))!.revision });
+      for (const slug of ['posts/1', 'posts/3']) await write(source, 'delete_page', { slug, purge: true, expected_revision: await revision(slug) });
       await store.withAccount(source, async run => {
         expect(await run.savePage(pageOf('1', 'News.'))).toEqual({ status: 'removed_by_owner' });
         expect(await run.savePage(pageOf('1', 'News.', { path: 'elsewhere/1.md' }))).toEqual({ status: 'removed_by_owner' });
+        expect(await run.savePage(pageOf('3', 'News.'))).toEqual({ status: 'removed_by_owner' });
         expect(await run.savePage(pageOf('2', 'News.'))).toMatchObject({ slug: 'posts/2' });
       });
       expect(Object.keys(await pages(source))).toEqual(['posts/2']);

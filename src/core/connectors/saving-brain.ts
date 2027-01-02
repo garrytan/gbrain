@@ -492,13 +492,13 @@ class BrainRun {
     return (await this.engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL AND frontmatter->>'visibility' = 'private'`, [this.row.id, slug])).length > 0;
   }
 
-  /** The pages that were made for an item, deleted ones too. One that was saved without its header, as an agent may do, names no item any more: its versions do. */
+  /** The pages that were made for an item, deleted ones too. One that was saved without its header, as an agent may do, names no item any more: its versions do, unless some of them are gone. */
   private async pagesOf(item: string): Promise<Array<ItemPage>> {
     const own = (await pagesNamingItem(this.engine, this.row.id, 'collector_item', item)).filter(page => page.own);
     if (own.some(page => page.live)) return own;
     this.headless ??= new Map((await this.engine.executeRaw<{ slug: string; source_path: string | null; item: string }>(`SELECT p.slug, p.source_path, made_for.item FROM pages p,
-      LATERAL (${collectorItemBeforeSql('p.id')}) made_for
-      WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.frontmatter->>'collector_item' IS NULL ORDER BY p.id DESC`, [this.row.id])).map(({ item, ...page }) => [item, { ...page, live: true, headless: true }]));
+      LATERAL (${collectorItemBeforeSql('p.id', true)}) made_for
+      WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.version_history_gap_at IS NULL AND p.frontmatter->>'collector_item' IS NULL ORDER BY p.id DESC`, [this.row.id])).map(({ item, ...page }) => [item, { ...page, live: true, headless: true }]));
     const without = this.headless.get(item);
     return without ? [without, ...own] : own;
   }

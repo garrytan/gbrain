@@ -441,8 +441,9 @@ impl Writer<'_> {
                 }
                 self.only_here()?;
             }
-            // Without the item in its header, only a version still says whose page it is.
-            if !was.says(body) || collector_item(&o.frontmatter) != collector_item(&new.frontmatter) {
+            // Without the item in its header, only a version still says whose page it is, and that it was deleted since.
+            let is_another = o.deleted_at.is_some() && (&o.title, &o.frontmatter) != (&new.title, &new.frontmatter);
+            if !was.says(body) || is_another || collector_item(&o.frontmatter) != collector_item(&new.frontmatter) {
                 let v = Version {
                     revision: o.revision.clone(),
                     title: o.title.clone(),
@@ -786,8 +787,7 @@ impl Writer<'_> {
             let said = self.r.said_by_others(&page.source, slug, id, false)?;
             texts.retain(|k| !said.contains(k));
         }
-        let since_deleted = versions.iter().rev().map(|(_, v)| v).take_while(|v| !v.was_deleted());
-        for item in items_of(page, since_deleted.map(|v| &v.frontmatter)) {
+        for item in items_of(page, versions.iter().rev().map(|(_, v)| &v.frontmatter)) {
             texts.push(purged_there(&self.r.names, &page.source, &item));
         }
         texts.extend(self.purged_itself(id, page));

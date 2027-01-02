@@ -154,10 +154,10 @@ export const keptPageSql = (alias: string) => `COALESCE((SELECT kept_in.config->
 const isContact = (item: Frontmatter) => item.google_contact_id != null || item.apple_contact_id != null;
 /** SQL: a connector wrote the page, also when somebody has changed it since. */
 export const onceConnectorTextSql = (alias: string) => `(${connectorTextSql(alias)} OR EXISTS (SELECT 1 FROM page_versions once_of WHERE once_of.page_id = ${alias}.id AND ${connectorOriginSql('once_of')}))`;
-/** SQL: the collector's item that page `id` was made for, from the oldest version that names one since the page was last deleted: after that it can be another page under the same name. For a page that names none any more. */
-export const collectorItemBeforeSql = (id: string) => `SELECT item FROM (SELECT v.frontmatter->>'collector_item' AS item, ${connectorOriginSql('v')} AS by_connector FROM page_versions v
-  WHERE v.page_id = ${id} AND v.frontmatter->>'collector_item' IS NOT NULL
-    AND v.id > COALESCE((SELECT max(d.id) FROM page_versions d WHERE d.page_id = ${id} AND d.is_deleted), 0) ORDER BY v.id LIMIT 1) first WHERE by_connector`;
+/** SQL: the collector's item that page `id` was made for, from the oldest version that names one. For a page that names none any more. To write on the page it has to be sure (`sinceDeleted`): what was deleted can have another page under its name now. To keep a purged item away, a hint is enough. */
+export const collectorItemBeforeSql = (id: string, sinceDeleted = false) => `SELECT item FROM (SELECT v.frontmatter->>'collector_item' AS item, ${connectorOriginSql('v')} AS by_connector FROM page_versions v
+  WHERE v.page_id = ${id} AND v.frontmatter->>'collector_item' IS NOT NULL${sinceDeleted ? `
+    AND v.id > COALESCE((SELECT max(d.id) FROM page_versions d WHERE d.page_id = ${id} AND d.is_deleted), 0)` : ''} ORDER BY v.id LIMIT 1) first WHERE by_connector`;
 type ItemId = (typeof ITEM_IDS)[number];
 /**
  * How every page of such an item begins, since these connectors exist. A line that somebody copied from one into a page of their own doesn't count.

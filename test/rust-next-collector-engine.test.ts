@@ -309,7 +309,7 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
   }, 60_000);
 
   test('a page of his own that the owner put where he had deleted the item\'s stays his, also in Git', async () => {
-    await store.withAccount(source, async run => { for (const item of ['1', '2', '3']) await run.savePage(pageOf(item, `Text ${item}.`, { private: false })); });
+    await store.withAccount(source, async run => { for (const item of ['1', '2', '4', '3']) await run.savePage(pageOf(item, `Text ${item}.`, { private: false })); });
     const folder = join(dir, 'files', source.id);
     const inGit = async (slug: string, text: string | null) => {
       for (const end = Date.now() + 10_000; !Bun.spawnSync(['git', 'ls-tree', 'HEAD', 'posts/3.md'], { cwd: folder }).stdout.length && Date.now() < end;) await Bun.sleep(20);
@@ -319,14 +319,19 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
     };
     const own = '---\ntype: note\ntitle: Mine\n---\n\nMy own page.\n';
     for (const slug of ['posts/1', 'posts/2']) { await inGit(slug, null); await inGit(slug, own); }
+    // An agent had saved it without its header, and his own page says the same.
+    await mine(source, 'put_page', { slug: 'posts/4', expected_revision: (await get(source, 'posts/4')).revision, content: own });
+    for (const end = Date.now() + 10_000; !Bun.spawnSync(['git', 'show', 'HEAD:posts/4.md'], { cwd: folder }).stdout.toString().includes('My own page.') && Date.now() < end;) await Bun.sleep(20);
+    await inGit('posts/4', null);
+    await inGit('posts/4', own.replace('Mine', 'My own'));
     await mine(source, 'delete_page', { slug: 'posts/3', expected_revision: (await get(source, 'posts/3')).revision });
     await mine(source, 'put_page', { slug: 'posts/3', content: own });
     await store.withAccount(source, async run => {
-      for (const item of ['1', '3']) expect(await run.savePage(pageOf(item, 'News.', { private: false }))).toMatchObject({ status: 'refused', code: 'path_taken' });
-      for (const item of ['2', '3']) expect(await run.deletePage(item, 'service_deleted')).toEqual({ status: 'absent' });
+      for (const item of ['1', '3', '4']) expect(await run.savePage(pageOf(item, 'News.', { private: false }))).toMatchObject({ status: 'refused', code: 'path_taken' });
+      for (const item of ['2', '3', '4']) expect(await run.deletePage(item, 'service_deleted')).toEqual({ status: 'absent' });
     });
     const left = await pages(source);
-    expect(Object.keys(left).sort()).toEqual(['posts/1', 'posts/2', 'posts/3']);
+    expect(Object.keys(left).sort()).toEqual(['posts/1', 'posts/2', 'posts/3', 'posts/4']);
     for (const text of Object.values(left)) { expect(text).toContain('My own page.'); expect(text).not.toContain('News.'); }
   }, 60_000);
 
