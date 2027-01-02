@@ -459,6 +459,23 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
         expect(times((await pages(source))['chat/day']!, 'Good evening.')).toBe(1);
       }, 60_000);
 
+      test('private text never goes on a page whose closing was accepted and then failed', async () => {
+        const { store, source } = await open();
+        await store.withAccount(source, async run => { await run.addText(day(1, 'Open.\n', { private: false })); });
+        const secret = day(2, 'Closed.\n');
+        await held(async release => {
+          const running = store.withAccount(source, async run => { expect((await run.addText(secret)).status).toBe('refused'); });
+          await Bun.sleep(5_500);
+          await fail(source);
+          release();
+          expect(await running).toMatchObject({ saved: 0, refused: 1, stopped: null });
+        }, 15_000);
+        expect((await pages(source))['chat/day']).not.toContain('Closed.');
+        await store.withAccount(source, async run => { expect((await run.addText(secret)).status).toBe('saved'); });
+        expect((await header(source, 'chat/day'))!.visibility).toBe('private');
+        expect(times((await pages(source))['chat/day']!, 'Closed.')).toBe(1);
+      }, 60_000);
+
       test('an item tried again stays set aside until it is in the brain', async () => {
         for (const again of ['savePage', 'deletePage'] as const) {
           const { store, source } = await open();

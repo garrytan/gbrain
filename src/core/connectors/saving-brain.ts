@@ -480,7 +480,7 @@ class BrainRun {
       if (!('slug' in saved) || saved.status === 'exists') return saved;
       await this.supersede(of.item);
       page = await this.ownPage(of.item);
-      if (!page) return this.refuse(of, 'write_failed', 'The brain accepted the page and then could not write it.');
+      if (!page || of.private && !await this.isPrivate(page.slug)) return this.refuse(of, 'write_failed', 'The brain accepted the page and then could not write it.');
     }
     const { slug } = page;
     return this.attempt(of, undefined, async (): Promise<PageSaved> => {
