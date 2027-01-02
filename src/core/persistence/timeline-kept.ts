@@ -150,7 +150,16 @@ function storedOutline({ compiled_truth, timeline }: StoredText): Outline {
   const above = compiled_truth.split('\n'), code = codeLines(compiled_truth, above);
   if (!timeline.trim()) return outlineOf(above, code, []);
   const below = timeline.split('\n'), inBelow = codeLines(timeline, below), from = above.length;
-  return outlineOf([...above, '<!-- timeline -->', ...below], [...code, false, ...inBelow], [from, ...markersOf(below, inBelow).map(i => from + 1 + i)]);
+  const page = outlineOf([...above, '<!-- timeline -->', ...below], [...code, false, ...inBelow], [from, ...markersOf(below, inBelow).map(i => from + 1 + i)]);
+  // Where nothing stands below a heading, the heading is what the page says: `## 2026-04-01 — Signed the lease`.
+  for (const section of page.sections) if (section.below && section.named && section.bare && !IS_TIMELINE_NAME.test(section.name)) {
+    const heading = page.lines.slice(section.from + Number(page.marks.includes(section.from))).find(line => line.trim());
+    const said = saidOf(heading!, false, undefined);
+    if (!said) continue;
+    section.said.push(said); page.said.push(said);
+    section.bare = false;
+  }
+  return page;
 }
 
 function sentOutline(body: string): Outline {
@@ -218,6 +227,8 @@ function cameBack(was: Section[], now: Section[]): Set<Section> {
   const places = fresh.length - silent(fresh) + Math.max(0, silent(fresh) - silent(was));
   const text = fresh.filter(isText).length, entries = gone.filter(old => !wasText(old)).length;
   for (const old of gone) {
+    // Nothing says that other text above every heading is an edit of it.
+    if (!old.name) continue;
     if (places >= gone.length && (wasText(old) || places - text >= entries)) back.add(old);
     // Text above the mark is the page's own: new words under its heading are an edit of it.
     else if (wasText(old) && !old.below && now.some(section => !section.doubtful)) back.add(old);

@@ -334,7 +334,18 @@ fn stored<'a>(above: &'a str, below: &'a str) -> Outline<'a> {
     code.push(false);
     all.extend(rest);
     code.extend(in_rest);
-    outline(all, &code, marks)
+    let mut page = outline(all, &code, marks);
+    // Where nothing stands below a heading, the heading is what the page says: `## 2026-04-01 — Signed the lease`.
+    for section in page.sections.iter_mut().filter(|s| s.is_below && s.is_named && s.is_bare && !s.is_called_so()) {
+        let from = section.from + usize::from(page.marks.contains(&section.from));
+        let heading = page.lines[from..].iter().find(|l| !trim(l).is_empty());
+        if let Some(said) = heading.and_then(|l| said_of(l, false, false)) {
+            page.said.push((said.text.clone(), false));
+            section.said.push(said);
+            section.is_bare = false;
+        }
+    }
+    page
 }
 fn sent(text: &str) -> Outline<'_> {
     let (all, code) = (text.split('\n').collect::<Vec<_>>(), code_lines(text));
@@ -431,7 +442,8 @@ fn came_back(was: &[&Section], now: &[&Section]) -> HashSet<usize> {
     let text = fresh.iter().filter(|s| s.is_text()).count();
     let entries = gone.iter().filter(|i| !was[**i].was_text()).count();
     let has_heading = now.iter().any(|s| !s.is_doubtful);
-    for i in &gone {
+    // Nothing says that other text above every heading is an edit of it.
+    for i in gone.iter().filter(|i| !was[**i].name.is_empty()) {
         let is_text = was[*i].was_text();
         let has_place = places >= gone.len() && (is_text || places >= text + entries);
         // Text above the mark is the page's own: new words under its heading are an edit of it.

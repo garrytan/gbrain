@@ -7,9 +7,11 @@ use crate::facts::{as_the_store, end_of_line, timeline};
 use crate::left_out::{LeftOut, left_out};
 use crate::page::{body, mark};
 use crate::{Result, refuse};
+use gbrain_pages::around;
 use gbrain_pages::tables::{self, FACTS, Kind, LINKS, TAKES, Table};
 use gbrain_pages::text::{lines, trim, without_code};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::ops::Range;
 
 /// The new text with every table that only the old one has, and what to say about it. `old` is the page as whoever saves it may read it, and only its
@@ -127,7 +129,13 @@ pub fn with_timeline_of(old: &str, new: &str, named: Option<&str>) -> Result<Opt
     );
     let kept = parts.join("\n\n").replace("\r\n", "\n");
     // What a broken table hides from other readers would be open without it, and the table would spoil the new one.
-    if is_hidden {
+    let had = &old[body(old)..];
+    let from_first_to_last = |kind: &Kind| match read(had, kind) {
+        Ok(all) => Some(all.first()?.all.start..all.last()?.all.end),
+        Err(_) => around(had, kind),
+    };
+    let unseen: HashSet<&str> = [&FACTS, &TAKES, &LINKS].into_iter().filter_map(from_first_to_last).flat_map(|at| had[at].lines()).map(trim).filter(|line| !line.is_empty()).collect();
+    if is_hidden || parts.iter().flat_map(|part| part.lines()).any(|line| unseen.contains(trim(line))) {
         return no_place();
     }
     let nl = end_of_line(new);
@@ -413,8 +421,11 @@ mod tests {
         let (table, last) = (facts(ROW), "<!--- gbrain:facts:end -->");
         let quoted = table.replace(last, &format!("| 2 | It ends with `{last}` | fact | 1.0 | private | medium | | | chat |\n\n## Visits\n\nTwice, in spring.\n\n## End\n{last}"));
         let stray = format!("{last}\n\n## Visits\n\nTwice, in spring.\n\n## Facts\n\n{table}");
-        for hidden in [quoted, stray] {
-            let old = format!("x\n\n<!-- timeline -->\n\n## Timeline\n\n{DAYS}\n{hidden}\n");
+        // A table of other columns behind the section, and a History that somebody put into the table.
+        let other = format!("{table}\n\n## Visits\n\nTwice, in spring.\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim |\n|--|--|\n| 1 | Testing |\n{last}");
+        let inside = format!("x\n\n{}\n", table.replace(last, &format!("\n## History\n\n- 2026-01-13: Came by\n\n## Notes\n{last}")));
+        let below = |hidden: String| format!("x\n\n<!-- timeline -->\n\n## Timeline\n\n{DAYS}\n{hidden}\n");
+        for old in [below(quoted), below(stray), below(other), inside] {
             let new = format!("y\n\n## Timeline\n\n{DAYS}\n## Facts\n\n{table}\n");
             assert_eq!(with_timeline_of(&old, &new, None).unwrap_err().code, "timeline_rows_would_be_removed", "{old}");
         }

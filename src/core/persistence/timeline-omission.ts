@@ -152,7 +152,9 @@ export function withTimelineLeftOut(content: string, prior: PageSnapshot | null,
   const body = ruled ? lines.join('\n') : content.slice(at);
   if (!left.length) return content.slice(0, at) + (needsEmptyTimelineSentinel(body) ? `${body.trimEnd()}\n\n${MARKER}\n` : body);
   const timeline = left.map(part => withEntryMarkers(part, slug)).join('\n\n'), kept = `${body.trimEnd()}\n\n${MARKER}\n\n${timeline}\n`;
-  if (hidden || splitBody(kept).timeline.trim() !== timeline.trim()) throw timelineOmissionRefusal(slug, sourceId, null);
+  // The same text saved again has to leave the same out, or the second save would delete what the first one kept.
+  const again = leftOut(splitBody(kept), content.slice(at)).left.join('\n').split('\n'), isKeptAgain = left.every(part => part.split('\n').every(line => again.includes(line)));
+  if (hidden || !isKeptAgain || splitBody(kept).timeline.trim() !== timeline.trim()) throw timelineOmissionRefusal(slug, sourceId, null);
   return content.slice(0, at) + kept;
 }
 
