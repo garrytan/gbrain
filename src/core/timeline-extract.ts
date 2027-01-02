@@ -19,6 +19,7 @@ import type { BrainEngine } from './engine.ts';
 import { firstMaterializedMarkerIndex, materializedMarkerHash, timelineKey, timelineKeyHash } from './timeline-marker.ts';
 import { sanitizeForJsonb } from './batch-rows.ts';
 import { MEETING_SOURCE_PREFIX } from './search/meeting-timeline-access.ts';
+import type { TrustTier } from './trust/tier.ts';
 import { BodyReadStopped, bodyBlocks, detachedValue, retainedGenerationBlocks } from './page-body/segment-blocks.ts';
 
 export interface ExtractedTimelineEntry {
@@ -496,9 +497,7 @@ export async function retractRemovedTimelineEntries(
   const tuples = (rows: StoredTimelineTuple[]) => rows.map(({ detail: _detail, ...tuple }) => tuple);
   if (!found.length || opts.unkeyed) return tuples(found);
   // W1 #6783 §12 (a): a row more trusted than the page's restatement, or held by an open contest, stays; the owner decides.
-  const [{ derivedWriteTrust }, { storedTrustTier }] = await Promise.all([import('./trust/taint.ts'), import('./trust/tier.ts')]);
-  const [page] = await engine.executeRaw<{ id: number; trust_tier: string | null }>('SELECT id, trust_tier FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
-  const writer = derivedWriteTrust({ channel: 'derive:timeline', inputs: page ? [{ table: 'pages', id: Number(page.id), tier: storedTrustTier(page.trust_tier) }] : [], projection: true }).tier;
+  const writer = await pageTextTier(engine, sourceId, slug);
   const held = await heldRows(engine as BrainEngine, 'timeline_entries', found.map(row => Number(row.id)), { writer, pending: true, preview: opts.dryRun });
   const orphans = found.filter(row => !held.has(Number(row.id)));
   if (opts.dryRun) return tuples(orphans);
@@ -521,6 +520,13 @@ export async function retractRemovedTimelineEntries(
     if (current?.revision !== expected) return [];
     return remove(tx);
   });
+}
+
+/** The tier a page's own text gives the entries read from it. */
+async function pageTextTier(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string): Promise<TrustTier> {
+  const [{ derivedWriteTrust }, { storedTrustTier }] = await Promise.all([import('./trust/taint.ts'), import('./trust/tier.ts')]);
+  const [page] = await engine.executeRaw<{ id: number; trust_tier: string | null }>('SELECT id, trust_tier FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
+  return derivedWriteTrust({ channel: 'derive:timeline', inputs: page ? [{ table: 'pages', id: Number(page.id), tier: storedTrustTier(page.trust_tier) }] : [], projection: true }).tier;
 }
 
 /**
@@ -550,9 +556,9 @@ export async function unkeyedTimelinePages(engine: BrainEngine, after: number): 
       AND EXISTS (SELECT 1 FROM timeline_entries t WHERE t.page_id = p.id AND ${UNKEYED_SQL}) ORDER BY p.id LIMIT 200`, [after])).map(page => ({ ...page, id: Number(page.id) }));
 }
 
-/** Those entries of the page that an earlier version produced and its text no longer does. */
+/** Those entries of the page that an earlier version produced and its text no longer does. One trusted more than the page stays out of the list: as on a whole table the owner decides, and is asked once it has a number (`gbrain extract --stale`). */
 export async function unkeyedTimelineRowsTakenOut(engine: BrainEngine, page: UnkeyedTimelinePage): Promise<UnkeyedTimelineRow[]> {
-  const rows = (await engine.executeRaw<Omit<StoredTimelineTuple, 'id'>>(`SELECT to_char(t.date, 'YYYY-MM-DD') AS date, t.source, t.summary, t.detail FROM timeline_entries t WHERE t.page_id = $1 AND ${UNKEYED_SQL}`, [page.id]))
+  const rows = (await engine.executeRaw<Omit<StoredTimelineTuple, 'id'> & { trust_tier: string | null }>(`SELECT to_char(t.date, 'YYYY-MM-DD') AS date, t.source, t.summary, t.detail, t.trust_tier FROM timeline_entries t WHERE t.page_id = $1 AND ${UNKEYED_SQL}`, [page.id]))
     .map((row, i) => ({ ...row, id: -1 - i }));
   let current: string | TimelineTextKeys, storedRows: StoredTimelineTuple[] = rows;
   if (page.body_storage !== 'segmented') {
@@ -565,7 +571,10 @@ export async function unkeyedTimelineRowsTakenOut(engine: BrainEngine, page: Unk
     const keys = current = await segmentedTimelineText(engine, page, { within, entries: false });
     storedRows = rows.filter(row => !keys.kept.has(tupleKey(row)));
   }
-  return (await retractRemovedTimelineEntries(engine, page.slug, page.source_id, current, { dryRun: true, unkeyed: true, storedRows }))
+  const takenOut = await retractRemovedTimelineEntries(engine, page.slug, page.source_id, current, { dryRun: true, unkeyed: true, storedRows });
+  if (!takenOut.length) return [];
+  const [writer, { compareTrust, storedTrustTier }] = await Promise.all([pageTextTier(engine, page.source_id, page.slug), import('./trust/tier.ts')]);
+  return takenOut.filter(({ id }) => compareTrust(storedTrustTier(rows[-1 - id]!.trust_tier), writer) <= 0)
     .map(({ id }) => { const { date, source, summary, detail } = rows[-1 - id]!; return { page_id: page.id, date, source, summary, detail }; });
 }
 

@@ -378,6 +378,9 @@ gbrain repair table-rules --apply
   and that Postgres removes with it), and `emptied: <column>` (the row stays,
   its reference to a missing row is emptied; only its key and the old number
   are kept). Only the owner of the table can read that schema.
+- **An entry you confirmed is not set aside.** One that is more trusted than
+  its page stays in the table with a number, also when the page's text no longer
+  has it; the next `gbrain extract --stale` asks you whether it goes.
 - **The rows kept there follow an order to erase.** A row stays as long as its
   page, or a kept copy of its page, does; an ordered purge that erases both
   takes it along. `purge_fact` clears the fact there too. The receipt names

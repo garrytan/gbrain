@@ -22,7 +22,7 @@ interface MainTable {
   required: readonly string[];
 }
 
-/** Parents before children. Each has a numbered `id` as its primary key. test/table-rules.test.ts compares this with a fresh brain on both engines. */
+/** Parents before children, and page_versions before timeline_entries, which reads them by number. Each has a numbered `id` as its primary key. test/table-rules.test.ts compares this with a fresh brain on both engines. */
 export const MAIN_TABLES: Readonly<Record<string, MainTable>> = {
   pages: { links: { source_id: ['sources', 'CASCADE'] }, required: ['slug', 'type', 'title'],
     defaults: { source_id: "'default'", page_kind: "'markdown'", frontmatter: "'{}'", created_at: 'now()', updated_at: 'now()', generation: '1', knowledge_revision: 'gen_random_uuid()', trust_tier: "'unknown'", body_storage: "'inline'", body_generation: '0' } },
@@ -30,8 +30,8 @@ export const MAIN_TABLES: Readonly<Record<string, MainTable>> = {
   links: { links: { from_page_id: ['pages', 'CASCADE'], to_page_id: ['pages', 'CASCADE'], origin_page_id: ['pages', 'SET NULL'] }, required: ['from_page_id', 'to_page_id'], defaults: { link_type: "''", context: "''", created_at: 'now()' } },
   tags: { links: { page_id: ['pages', 'CASCADE'] }, required: ['page_id', 'tag'], defaults: {} },
   raw_data: { links: { page_id: ['pages', 'CASCADE'] }, required: ['page_id', 'source', 'data'], defaults: { fetched_at: 'now()' } },
-  timeline_entries: { links: { page_id: ['pages', 'CASCADE'], event_page_id: ['pages', 'CASCADE'] }, required: ['page_id', 'date', 'summary'], defaults: { source: "''", detail: "''", created_at: 'now()', trust_tier: "'unknown'" } },
   page_versions: { links: { page_id: ['pages', 'CASCADE'] }, required: ['page_id'], defaults: { frontmatter: "'{}'", snapshot_at: 'now()', body_storage: "'inline'" } },
+  timeline_entries: { links: { page_id: ['pages', 'CASCADE'], event_page_id: ['pages', 'CASCADE'] }, required: ['page_id', 'date', 'summary'], defaults: { source: "''", detail: "''", created_at: 'now()', trust_tier: "'unknown'" } },
   files: { links: { source_id: ['sources', 'CASCADE'], page_id: ['pages', 'SET NULL'] }, required: ['filename', 'storage_path', 'content_hash'], defaults: { source_id: "'default'", metadata: "'{}'", created_at: 'now()' } },
   facts: { links: { source_id: ['sources', 'CASCADE'], superseded_by: ['facts', 'SET NULL'] }, required: ['fact', 'source'],
     defaults: { source_id: "'default'", kind: "'fact'", visibility: "'private'", notability: "'medium'", confidence: '1.0', created_at: 'now()', trust_tier: "'unknown'" } },
@@ -100,6 +100,12 @@ export interface TableRulesResult {
 /** A time nobody knows. Not for a page, a version, a fact or a take: an old time could get those pruned or lose against an older one, and a row without one was saved after the swap, so it gets the time of the repair. */
 const UNKNOWN_TIME = "'1970-01-01 00:00:00+00'";
 const REPAIR_TIME_TABLES: ReadonlySet<string> = new Set(['pages', 'page_versions', 'facts', 'takes']);
+
+/** What a row whose column lost its default gets there, as SQL. Undefined where a main table has no default. */
+export function lostValue(table: string, column: string): string | undefined {
+  const expression = Object.hasOwn(MAIN_TABLES, table) ? MAIN_TABLES[table]!.defaults[column] : undefined;
+  return expression === 'now()' && !REPAIR_TIME_TABLES.has(table) ? UNKNOWN_TIME : expression;
+}
 
 const one = async <T>(tx: BrainEngine, sql: string, params?: unknown[]): Promise<T> => (await tx.executeRaw<T>(sql, params))[0]!;
 const count = async (tx: BrainEngine, sql: string, params?: unknown[]) => Number((await one<{ n: number | string }>(tx, sql, params)).n);
@@ -231,9 +237,8 @@ async function repairTable(tx: BrainEngine, table: string, takenOut: TakenOut | 
     }
     await tx.executeRaw(`SELECT setval($1::regclass, $2::bigint, false)`, [sequence, first]);
   }
-  const fill = (expression: string) => expression === 'now()' && !REPAIR_TIME_TABLES.has(table) ? UNKNOWN_TIME : expression;
   const filled = [...(unnumbered ? [['id', `nextval('${sequence}'::regclass)`]] : []),
-    ...Object.entries(defaults).filter(([column]) => has('not_null', column)).map(([column, expression]) => [column, fill(expression)])];
+    ...Object.entries(defaults).filter(([column]) => has('not_null', column)).map(([column]) => [column, lostValue(table, column)!])];
   const numbered = unnumbered ? await count(tx, `SELECT count(*) AS n FROM ${table} WHERE id IS NULL`) : 0;
   if (filled.length) await tx.executeRaw(`UPDATE ${table} SET ${filled.map(([column, value]) => `${column} = coalesce(${column}, ${value})`).join(', ')} WHERE ${filled.map(([column]) => `${column} IS NULL`).join(' OR ')}`);
   for (const link of lostLinks.filter(l => l.onDelete === 'SET NULL')) {

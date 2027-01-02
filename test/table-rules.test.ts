@@ -15,6 +15,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { extractStaleFromDB } from '../src/commands/extract.ts';
 import { childTableOrphansCheck } from '../src/commands/doctor/checks/core-health.ts';
 import { tableRulesFields } from '../src/commands/doctor/checks/schema-health.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -26,6 +27,7 @@ import { rehomeRows } from '../src/core/persistence/page-move-rows.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { purgeConfirmToken } from '../src/core/facts/purge.ts';
 import { loadOperation } from '../src/core/operation-load.ts';
+import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resolveRepairScope, runRepair } from '../src/core/repair/core.ts';
 import { orphanChildrenRepair } from '../src/core/repair/orphan-children.ts';
@@ -148,6 +150,35 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
     expect(tableRulesFields([], 2).message).toContain('gbrain_repair.set_aside');
     expect(await repairTableRules(engine, 'timeline_entries')).toEqual({ table: 'timeline_entries', status: 'whole' });
   }, 30_000);
+
+  test('an entry the owner confirmed stays when it was taken out of its page, and the owner is asked', async () => {
+    await damagedTimeline();
+    await rows("UPDATE pages SET trust_tier = 'agent_written' WHERE slug = 'notes/widget'");
+    await engine.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw("UPDATE timeline_entries SET trust_tier = 'user_confirmed' WHERE summary = 'Price agreed'")));
+    await save('notes/widget', note(entry('02', 'Kickoff')));
+    expect((await repairTableRules(engine, 'timeline_entries')).set_aside).toEqual({ missing_parent: 1, taken_out_of_page: 1 });
+    expect(await rows("SELECT row_data->>'summary' AS summary FROM gbrain_repair.set_aside WHERE why = 'taken_out_of_page'")).toEqual([{ summary: 'Launch moved' }]);
+    expect(await stored('notes/widget')).toEqual(['Kickoff', 'Price agreed']);
+
+    await rows("UPDATE pages SET links_extracted_at = NULL");
+    await extractStaleFromDB(engine, { dryRun: false, jsonMode: false, quiet: true, catchUp: true });
+    expect(await stored('notes/widget')).toEqual(['Kickoff', 'Price agreed']);
+    expect(await rows("SELECT t.summary, tp.status, tp.before_state->>'change' AS change FROM trust_proposals tp JOIN timeline_entries t ON t.id = tp.target_id WHERE tp.target_table = 'timeline_entries'"))
+      .toEqual([{ summary: 'Price agreed', status: 'pending', change: 'removed' }]);
+  }, 60_000);
+
+  test('page_versions and the timeline table repaired in one run: the entries taken out of a page are still found', async () => {
+    await save('notes/widget', note(entry('02', 'Kickoff')));
+    for (const table of ['page_versions', 'timeline_entries']) await swap(engine, table);
+    await save('notes/widget', note(entry('02', 'Kickoff'), entry('03', 'Price agreed')));
+    await save('notes/widget', note(entry('02', 'Kickoff')));
+    await save('notes/widget', note(entry('02', 'Kickoff'), entry('05', 'Second order')));
+    expect(await rows('SELECT 1 FROM page_versions WHERE id IS NULL')).not.toEqual([]);
+    await engine.initSchema({ ifNeeded: true });
+    expect(await lostTableRules(engine)).toEqual([]);
+    expect(await rows("SELECT why, row_data->>'summary' AS summary FROM gbrain_repair.set_aside")).toEqual([{ why: 'taken_out_of_page', summary: 'Price agreed' }]);
+    expect(await stored('notes/widget')).toEqual(['Kickoff', 'Second order']);
+  }, 60_000);
 
   test('initSchema repairs by itself, and does not try again within a day', async () => {
     await damagedTimeline();

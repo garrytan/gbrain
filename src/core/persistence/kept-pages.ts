@@ -18,7 +18,7 @@ import { ContentHashStream } from '../page-body/content-hash-stream.ts';
 import type { PageInput } from '../types.ts';
 import { contentHash } from '../utils.ts';
 import { dropSetAsideOfErased, dropSetAsideOfSource, renumberSetAside } from '../set-aside.ts';
-import { dropRowsPagesLost } from '../table-rules.ts';
+import { dropRowsPagesLost, lostValue } from '../table-rules.ts';
 import { raisePageLabelGuard } from '../trust/page-write.ts';
 import { opError } from '../ops/contract.ts';
 import { CREATED_SQL } from '../engine-sql/facts-purge.ts';
@@ -255,14 +255,14 @@ export async function readKeptRows(engine: Sql, id: number): Promise<Record<stri
   return out;
 }
 
-/** Inserts the copied rows of `tbl` with `set` laid over each; columns the table has gained since keep their default. Returns the new `returning` values. */
+/** Inserts the copied rows of `tbl` with `set` laid over each; columns the table has gained since keep their default, and one the copied row lost with its table's default gets what the repair gives it (table-rules.ts). Returns the new `returning` values. */
 async function putRows(tx: Sql, keptId: number, tbl: string, set: Record<string, unknown>, opts: { omit?: readonly string[]; where?: string; data?: string; order?: string; returning?: string } = {}): Promise<unknown[]> {
   const data = opts.data ?? 'k.data || $2::text::jsonb', where = `k.kept_id = $1 AND k.tbl = '${tbl}'${opts.where ? ` AND ${opts.where}` : ''}`;
-  const columns = (await tx.executeRaw<{ name: string }>(`SELECT quote_ident(a.attname) AS name FROM pg_attribute a WHERE a.attrelid = '${tbl}'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+  const columns = (await tx.executeRaw<{ name: string; raw: string }>(`SELECT quote_ident(a.attname) AS name, a.attname AS raw FROM pg_attribute a WHERE a.attrelid = '${tbl}'::regclass AND a.attnum > 0 AND NOT a.attisdropped
     AND a.attgenerated = '' AND a.attname <> ALL($2::text[]) AND EXISTS (SELECT 1 FROM kept_page_rows k WHERE k.kept_id = $1 AND k.tbl = '${tbl}' AND k.data ? a.attname) ORDER BY a.attnum`,
-  [keptId, [...opts.omit ?? []]])).map(row => row.name);
+  [keptId, [...opts.omit ?? []]])).map(({ name, raw }) => { const lost = lostValue(tbl, raw); return { name, value: lost ? `coalesce(r.${name}, ${lost})` : `r.${name}` }; });
   if (!columns.length) return [];
-  return (await tx.executeRaw<{ value: unknown }>(`INSERT INTO ${tbl} (${columns.join(', ')}) SELECT ${columns.map(name => `r.${name}`).join(', ')}
+  return (await tx.executeRaw<{ value: unknown }>(`INSERT INTO ${tbl} (${columns.map(column => column.name).join(', ')}) SELECT ${columns.map(column => column.value).join(', ')}
     FROM kept_page_rows k, jsonb_populate_record(NULL::${tbl}, ${data}) r WHERE ${where} ORDER BY ${opts.order ?? 'k.id'} ON CONFLICT DO NOTHING RETURNING ${opts.returning ?? 'NULL'} AS value`, [keptId, JSON.stringify(set)])).map(row => row.value);
 }
 

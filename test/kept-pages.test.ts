@@ -15,6 +15,7 @@ import { applyApproved, previewApply, proposeRevision } from '../src/core/access
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
 import { openSetAside } from '../src/core/set-aside.ts';
+import { repairTableRules } from '../src/core/table-rules.ts';
 import { CLAIM, fill, keptBrain, note, OTHER, PAGE, PERSON, type KeptBrain } from './helpers/kept-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -96,6 +97,22 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(await pages()).toEqual([first, second].sort((a, b) => a - b));
     await at.call('delete_page', { slug: 'notes/plan-again', purge: true });
     expect(await pages()).toEqual([first]);
+  });
+
+  it('a copy made while a table had lost its rules comes back after the repair', async at => {
+    const { engine, raw } = at, id = await fill(at);
+    await raw(async () => {
+      await engine.executeRaw(`ALTER TABLE timeline_entries DROP CONSTRAINT timeline_entries_pkey, ALTER COLUMN id DROP DEFAULT, ALTER COLUMN id DROP NOT NULL,
+        ALTER COLUMN created_at DROP DEFAULT, ALTER COLUMN created_at DROP NOT NULL`);
+      await engine.executeRaw('UPDATE timeline_entries SET id = NULL, created_at = NULL WHERE page_id = $1', [id]);
+    });
+    await at.remove(PAGE);
+    await at.night();
+    expect((await raw(() => repairTableRules(engine, 'timeline_entries'))).status).toBe('repaired');
+    const [copy] = await at.copies(PAGE);
+    await at.cli('kept', 'restore', String(copy!.id));
+    expect(await engine.executeRaw("SELECT summary, id IS NOT NULL AS numbered, created_at = '1970-01-01 00:00:00+00' AS unknown_time FROM timeline_entries WHERE page_id = $1", [await at.id(PAGE)]))
+      .toEqual([{ summary: 'The plan was made', numbered: true, unknown_time: true }]);
   });
 
   it('in a table that lost its link to the pages the rows of an erased page go too', async at => {
