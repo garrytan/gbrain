@@ -696,8 +696,8 @@ function untrackPaths(root: string, rel: string[], message: string, scope: Commi
 
 // ── Pending write-through ───────────────────────────────────────────────────
 
-/** `left`: what gbrain left in the file each time it was listed (`holds`); none when an older gbrain listed it. */
-export interface PendingWriteThrough { path: string; since: string; left: string[] }
+/** `since`: listed first, `last`: listed last. `left`: what gbrain left in the file each time (`holds`); none when an older gbrain listed it. */
+export interface PendingWriteThrough { path: string; since: string; last: string; left: string[] }
 
 const PENDING_NOTED = new Set(['commit_lock_busy', 'git_index_locked', 'git_index_stale', 'git_unavailable', 'git_hook_refused', 'git_command_stopped', 'git_operation_in_progress', 'commit_paths_unmerged', 'storage_error']);
 
@@ -722,8 +722,9 @@ function readPendingFile(file: string, into: Map<string, PendingWriteThrough>): 
     try { path = JSON.parse(line.slice(tab + 1)); } catch { continue; }
     if (typeof path !== 'string' || !path) continue;
     const [since, left] = line.slice(0, tab).split(' ') as [string, string | undefined];
-    const entry = into.get(path) ?? { path, since, left: [] };
+    const entry = into.get(path) ?? { path, since, last: since, left: [] };
     if (since < entry.since) entry.since = since;
+    if (since > entry.last) entry.last = since;
     if (left && !entry.left.includes(left)) entry.left.push(left);
     into.set(path, entry);
   }
@@ -749,7 +750,7 @@ export function readPendingWriteThrough(repo: string): PendingWriteThrough[] {
 function asGbrainLeftIt(root: string, entry: PendingWriteThrough): boolean {
   if (entry.left.length) { const now = holds(root, entry.path); return now !== null && entry.left.includes(now); }
   const stat = lstatSync(join(root, entry.path), { throwIfNoEntry: false });
-  return !stat || stat.mtimeMs <= Date.parse(entry.since) + 2_000 || hasUnfinishedMove(root);
+  return !stat || stat.mtimeMs <= Date.parse(entry.last) + 2_000 || hasUnfinishedMove(root);
 }
 
 /** The pending ledger's files that still differ from HEAD (doctor's `dirty_age`); the others were committed since. */
@@ -815,7 +816,7 @@ export function settlePending(root: string): void {
     readPendingFile(moved, entries);
     const dirty = (() => { try { return dirtyPaths(root, [...entries.keys()]); } catch { return null; } })();
     const keep = [...entries.values()].filter(({ path }) => !dirty || dirty.has(path))
-      .flatMap(({ path, since, left }) => left.length ? left.map(held => pendingLine(path, since, held)) : [`${since}\t${JSON.stringify(path)}\n`]);
+      .flatMap(({ path, since, last, left }) => left.length ? left.map(held => pendingLine(path, since, held)) : [...new Set([since, last])].map(at => `${at}\t${JSON.stringify(path)}\n`));
     if (keep.length) { writeFileSync(`${settle}.tmp`, keep.join('')); renameSync(`${settle}.tmp`, settle); }
     else rmSync(settle, { force: true });
     rmSync(moved, { force: true });
@@ -1565,7 +1566,7 @@ function commitPathsOnly(root: string, opts: CommitPushOptions, where: string, r
 function waitingPaths(root: string, roots: string[]): string[] {
   const entries = readPendingWriteThrough(root).filter(e => insideSourceRoots(e.path, roots)), dirty = dirtyPaths(root, entries.map(e => e.path));
   const open = entries.filter(e => dirty.has(e.path)), edited = open.filter(e => !asGbrainLeftIt(root, e)).map(e => e.path);
-  if (edited.length) process.stderr.write(`[gbrain] Not committed, because they were edited after gbrain changed them: ${edited.slice(0, 20).join(', ')}${edited.length > 20 ? ', ...' : ''}. Once that edit is finished, run gbrain git commit-push -m "<message>" -- <file>.\n`);
+  if (edited.length) process.stderr.write(`[gbrain] Not committed and not pushed, because they were edited after gbrain changed them: ${edited.slice(0, 20).join(', ')}${edited.length > 20 ? ', ...' : ''}. Once that edit is finished, run gbrain git commit-push -m "<message>" -- <file>.\n`);
   return open.map(e => e.path).filter(path => !edited.includes(path));
 }
 

@@ -10,7 +10,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renam
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { acquireCommitLock, commitAndPush, commitPathsLocked, pullShared, readPendingWriteThrough } from '../src/core/git/commit-push.ts';
+import { acquireCommitLock, commitAndPush, commitPathsLocked, pendingWriteThroughStillDirty, pullShared, readPendingWriteThrough } from '../src/core/git/commit-push.ts';
 import { moveKeepingLocalFiles } from '../src/core/git/fast-forward.ts';
 import { pullRepo, putBackUnfinished } from '../src/core/git-remote.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -1053,7 +1053,11 @@ for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) f
         const plan = `${read('plan.md')}Not finished.\n`, open = `${read('open.md')}Not finished.\n`;
         put(reader, 'plan.md', plan); put(reader, 'open.md', open);
         if (how === 'the next save') { await save('pond', 'Pond.'); git(reader, 'push', '-q'); }
-        else commitAndPush({ repo: reader, cwd: reader, pending: true, message: 'what waited' });
+        else {
+          const said = inChild(`const { commitAndPush } = await import(${JSON.stringify(join(MODULES, 'git/commit-push.ts'))}); commitAndPush({ repo: ${JSON.stringify(reader)}, cwd: ${JSON.stringify(reader)}, pending: true, message: 'what waited' });`).stderr;
+          expect(said).toMatch(/Not committed and not pushed.*(plan\.md.*open\.md|open\.md.*plan\.md)/);
+        }
+        expect(pendingWriteThroughStillDirty(reader).map(entry => entry.path).sort()).toEqual(['open.md', 'plan.md']);
         expect([onRemote('plan.md'), onRemote('open.md'), onRemote('kept.md')]).toEqual([plan.replace('Not finished.\n', ''), null, expect.stringContaining('Kept.')]);
         expect([read('plan.md'), read('open.md')]).toEqual([plan, open]);
       });
@@ -1073,6 +1077,19 @@ for (const when of ['at once', 'when it waits already', 'when --pending commits 
   else await expect(pending()).rejects.toMatchObject({ code: 'git_hook_refused' });
   save('pond.md');
   expect(git(reader, 'show', 'HEAD:plan.md')).toBe('plan.md here.\nFormatted.');
+}, 60_000);
+
+test('a note that an older version listed twice is committed as it was saved last, and one edited since is not', async () => {
+  git(reader, 'pull', '-q');
+  put(reader, 'twice.md', 'Saved twice.\n'); put(reader, 'edited.md', 'Edited since.\n');
+  const saved = Date.now() / 1000 - 600, line = (seconds: number, path: string) => `${new Date(seconds * 1000).toISOString()}\t"${path}"\n`;
+  utimesSync(at('twice.md'), saved, saved); utimesSync(at('edited.md'), saved + 60, saved + 60);
+  writeFileSync(join(reader, '.git', 'brain-writethrough-pending.log'), line(saved - 60, 'twice.md') + line(saved, 'twice.md') + line(saved, 'edited.md'));
+  const save = (path: string) => { put(reader, path, `${path} here.\n`); commitPathsLocked(reader, [path], 'from gbrain', { lockWaitMs: 1000 }); return git(reader, 'show', '--format=', '--name-only', 'HEAD').split('\n').sort(); };
+  notesFilter('no-such-program'); writeFileSync(join(reader, '.git', 'info', 'attributes'), 'twice.md filter=notes\n');
+  expect(save('one.md')).toEqual(['one.md']);
+  notesFilter('cat');
+  expect(save('two.md')).toEqual(['twice.md', 'two.md']);
 }, 60_000);
 
 const unstorable: Record<string, () => void> = {
