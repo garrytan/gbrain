@@ -458,6 +458,7 @@ describe('#7619 split rules', () => {
       'src/core/backup/repository.ts': 'git child argv',
       'src/core/git/commit-guard.ts': 'git child argv',
       'src/core/git/fast-forward.ts': 'git child argv',
+      'src/core/git/unfinished-move.ts': 'git child argv',
       'src/core/git/remote-copies.ts': 'git child argv',
       'src/core/git/user-hooks.ts': 'git child argv',
       'src/commands/doctor/checks/foreign-writers.ts': 'git child argv',
