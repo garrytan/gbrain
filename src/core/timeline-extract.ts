@@ -551,7 +551,7 @@ const UNKEYED_SQL = "t.id IS NULL AND t.event_page_id IS NULL AND COALESCE(t.sou
 
 /** Up to 200 pages after `after` that hold such an entry and have an earlier version it could come from. */
 export async function unkeyedTimelinePages(engine: BrainEngine, after: number): Promise<UnkeyedTimelinePage[]> {
-  return (await engine.executeRaw<UnkeyedTimelinePage>(`SELECT p.id, p.slug, p.source_id, p.body_storage, p.knowledge_revision::text || ':' || (SELECT max(v.id) FROM page_versions v WHERE v.page_id = p.id) AS revision FROM pages p
+  return (await engine.executeRaw<UnkeyedTimelinePage>(`SELECT p.id, p.slug, p.source_id, p.body_storage, p.knowledge_revision::text || ':' || p.trust_tier || ':' || (SELECT max(v.id) FROM page_versions v WHERE v.page_id = p.id) AS revision FROM pages p
     WHERE p.id > $1 AND p.slug NOT ILIKE 'life/diary/%' AND EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = p.id)
       AND EXISTS (SELECT 1 FROM timeline_entries t WHERE t.page_id = p.id AND ${UNKEYED_SQL}) ORDER BY p.id LIMIT 200`, [after])).map(page => ({ ...page, id: Number(page.id) }));
 }

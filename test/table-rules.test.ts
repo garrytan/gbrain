@@ -27,6 +27,7 @@ import { rehomeRows } from '../src/core/persistence/page-move-rows.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { purgeConfirmToken } from '../src/core/facts/purge.ts';
 import { loadOperation } from '../src/core/operation-load.ts';
+import { unkeyedTimelinePages } from '../src/core/timeline-extract.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resolveRepairScope, runRepair } from '../src/core/repair/core.ts';
@@ -153,7 +154,10 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
 
   test('an entry the owner confirmed stays when it was taken out of its page, and the owner is asked', async () => {
     await damagedTimeline();
+    const mark = async () => (await unkeyedTimelinePages(engine, 0))[0]!.revision, before = await mark();
     await rows("UPDATE pages SET trust_tier = 'agent_written' WHERE slug = 'notes/widget'");
+    // The repair reads the pages before it locks the table, and again those whose mark differs by then.
+    expect(await mark()).not.toBe(before);
     await engine.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw("UPDATE timeline_entries SET trust_tier = 'user_confirmed' WHERE summary = 'Price agreed'")));
     await save('notes/widget', note(entry('02', 'Kickoff')));
     expect((await repairTableRules(engine, 'timeline_entries')).set_aside).toEqual({ missing_parent: 1, taken_out_of_page: 1 });
