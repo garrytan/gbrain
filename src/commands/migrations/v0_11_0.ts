@@ -401,10 +401,12 @@ async function phaseEHost(opts: OrchestratorOpts): Promise<{
     for (const w of warnings) console.warn(`  ${w}`);
   }
 
+  // A deduplicated registration is still outstanding on a repeated pass.
+  const outstanding = loadPendingHostWork().filter(t => t.status === 'pending').length;
   return {
     phase: { name: 'host', status: 'complete', detail: `rewrote ${filesTouched} entries; ${todosEmitted} host-work TODOs emitted` },
     files_rewritten: filesTouched,
-    pending_host_work: todosEmitted,
+    pending_host_work: outstanding,
   };
 }
 
