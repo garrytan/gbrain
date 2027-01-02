@@ -135,6 +135,40 @@ describe('Slack as the person, saved', () => {
     store.refuse('DALICE0001/2026-06-14', null);
     expect(await sync(store, source, fake, { now: NOW + 4 * HOUR })).toMatchObject({ saved: 1, aside: 0, more: false });
   }));
+
+  test('moved back later, a thread gets its replies from before the old start as well', async () => here(async () => {
+    const store = new MemoryCollectorStore(() => NOW);
+    const fake = workspace();
+    fake.channels[1]!.messages = [say(NOW - 31 * DAY, 'Which supplier?', { replies: [say(NOW - 20 * DAY, 'Ask the first one.'), say(NOW - HOUR, 'We take the second one.')] })];
+    await signIn('acme');
+    const { source } = await add(store, fake, { start: at(NOW - 2 * HOUR) });
+    await sync(store, source, fake);
+    expect(text(store, source)).toContain('We take the second one.');
+    expect(text(store, source)).not.toContain('Ask the first one.');
+    await sync(store, (await add(store, fake, { start: at(NOW - 40 * DAY) })).source, fake, { now: NOW + HOUR });
+    expect(text(store, source)).toContain('Ask the first one.');
+  }));
+
+  test('the owner is told of a day that is too large and of a conversation Slack refuses, until they are read', async () => here(async () => {
+    const store = new MemoryCollectorStore(() => NOW);
+    const fake = workspace();
+    const [large, refused] = [fake.channels[0]!.messages[0]!, { id: 'CREFUSED01', name: 'refused', messages: [say(NOW - DAY, 'Back again.')] }];
+    fake.channels.push(refused);
+    large.text = 'x'.repeat(2 * 1024 * 1024);
+    fake.refuse = (_method, channel) => channel === 'CREFUSED01' ? 'access_denied' : undefined;
+    await signIn('acme');
+    const { source } = await add(store, fake, { conversations: 'dm,channel' });
+    expect(await sync(store, source, fake)).toMatchObject({ saved: 1, aside: 2, more: true, stopped: null });
+    large.text = 'Lunch on Friday?';
+    fake.refuse = undefined;
+    expect(await sync(store, source, fake, { now: NOW + 7 * HOUR })).toMatchObject({ saved: 2, aside: 0, more: false });
+    expect(items(store, source)).toEqual(['CGENERAL01/2026-06-13', 'CREFUSED01/2026-06-14', 'DALICE0001/2026-06-14']);
+
+    large.text = 'x'.repeat(2 * 1024 * 1024);
+    expect(await sync(store, source, fake, { now: NOW + 8 * HOUR })).toMatchObject({ aside: 1 });
+    fake.channels[0]!.messages = [];
+    expect(await sync(store, source, fake, { now: NOW + 9 * HOUR })).toMatchObject({ aside: 0 });
+  }));
 });
 
 describe('what stops it before a page is written', () => {

@@ -7,6 +7,7 @@
  */
 import type { Collector, CollectorRun, CollectorSettings } from '../connectors/saving.ts';
 import { ConnectorAuthError, type ConnectorFetch } from '../connectors/client.ts';
+import { classifyConnectorError } from '../connectors/item-holds.ts';
 import { connectorSignInWorked, resolveApiToken } from '../connectors/credentials.ts';
 import { OperationError } from '../ops/contract.ts';
 import { VERSION } from '../../version.ts';
@@ -46,6 +47,12 @@ export function slackPersonChoice(settings: CollectorSettings): SlackPersonChoic
 
 type KeptRest = Omit<SlackPersonPosition, 'chats'> & { chats: string[] };
 
+/** The brain set the item aside itself. */
+class RefusedByBrain extends Error {
+  readonly code: string;
+  constructor({ code, message }: { code: string; message: string }) { super(message); this.code = code; }
+}
+
 /** Puts the pages and the position into the brain. */
 export function slackShelf(run: CollectorRun): SlackShelf {
   const keepRest = ({ chats, ...rest }: SlackPersonPosition) => run.keep({ ...rest, chats: Object.keys(chats) } satisfies KeptRest);
@@ -68,14 +75,22 @@ export function slackShelf(run: CollectorRun): SlackShelf {
     },
     savePage: async ({ path, markdown, chat, day }) => {
       const saved = await run.savePage({ item: `${chat}/${day}`, path, markdown, private: true, part: chat });
-      if (saved.status === 'refused') throw Object.assign(new Error(saved.message), { code: saved.code });
+      if (saved.status === 'refused') throw new RefusedByBrain(saved);
       return saved.status === 'saved' || saved.status === 'pending';
     },
     page: (_path, chat, day) => run.page(`${chat}/${day}`),
     removePage: async (_path, chat, day) => {
       const removed = await run.deletePage(`${chat}/${day}`, 'read_empty');
-      if (removed.status === 'refused') throw Object.assign(new Error(removed.message), { code: removed.code });
+      if (removed.status === 'refused') throw new RefusedByBrain(removed);
     },
+    setAside: async (error, chat, day) => {
+      if (error instanceof RefusedByBrain) return;
+      // Without its class: a refusal that is about this conversation alone would end the run.
+      const { code, message } = classifyConnectorError(error);
+      await run.setAside({ item: day === undefined ? chat : `${chat}/${day}`, part: chat }, Object.assign(new Error(message), { code }));
+    },
+    // No page has a conversation's id alone, so this takes nothing away.
+    readAgain: async chat => { await run.deletePage(chat, 'read_empty'); },
   };
 }
 
@@ -90,6 +105,7 @@ export async function collectSlackPerson(run: CollectorRun, deps: { fetchImpl?: 
     ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl, minDelayMs: 0 } : {}), ...(deps.now ? { now: deps.now } : {}), ...(deps.sleep ? { sleep: deps.sleep } : {}), ...(deps.maxRequests ? { maxRequests: deps.maxRequests } : {}) });
   const [team, user] = run.source.account.id.split('/') as [string, string];
   const result = await readSlackAsPerson(api, shelf, choice, { signal: run.signal, account: { team, user }, ...(deps.now ? { now: deps.now } : {}) });
+  if (result.moreHistory) process.stderr.write(`[slack] ${run.source.id}: not everything is here yet. The next syncs go on with it.\n`);
   if (result.read > 0) await connectorSignInWorked('slack', choice.signIn);
   return { stopped: result.stopped, more: result.moreHistory };
 }
@@ -100,5 +116,13 @@ export const slackCollector: Collector = {
   setup: {
     flags: ['account', 'start', 'timezone', 'conversations', 'leave-out', 'skip'],
     spec: async flags => (await import('./person-add.ts')).slackPersonSpec(flags),
+    checkChange: (now, wanted) => {
+      const [was, will] = [slackPersonChoice(now), slackPersonChoice(wanted)];
+      const refuse = (what: string, fix: string): never => { throw new OperationError('invalid_params', `${what} Nothing was changed.`, fix); };
+      if (will.timezone !== was.timezone) refuse(`The pages of this source are made by day in the time zone ${was.timezone}, and it can't change any more.`, 'Run the command again without --timezone.');
+      if (was.start === null ? will.start !== null : will.start !== null && will.start > was.start) {
+        refuse(`This source already has ${was.start === null ? 'everything Slack still shows' : `messages from ${new Date(was.start).toISOString()} on`}, and its start can only move earlier.`, 'Run the command again without --start, or with an earlier one.');
+      }
+    },
   },
 };

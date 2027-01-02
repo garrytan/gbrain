@@ -5,14 +5,16 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { commitConnectorCredentialAsync } from '../src/core/connectors/credentials.ts';
+import { addCollectorSource } from '../src/core/connectors/collector-add.ts';
 import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
 import { BrainCollectorStore } from '../src/core/connectors/saving-brain.ts';
+import type { CollectorSettings } from '../src/core/connectors/saving.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { collectSlackPerson } from '../src/core/slack/collector.ts';
+import { collectSlackPerson, slackCollector } from '../src/core/slack/collector.ts';
 import { slackPersonSpec } from '../src/core/slack/person-add.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { connectTemplateBrain } from './helpers/brain-template.ts';
@@ -96,6 +98,21 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     const all = JSON.stringify(await pages());
     for (const text of ['In between.', 'New.', 'harbour ledger']) expect(all).toContain(text);
     expect(all).not.toContain('Before everything.');
+  });
+
+  here('once it was read, its start can\'t move later nor its time zone change, so that reading everything again takes nothing away', async () => {
+    const fake = workspace(say(NOW - 3 * DAY, 'Which supplier?', { replies: [say(NOW - 2 * DAY, 'The first one.')] }), say(NOW - 3 * HOUR, 'Early.'), say(NOW - HOUR, 'Late.'));
+    const { source, sync, pages } = await added(fake);
+    const change = (settings: CollectorSettings) => addCollectorSource(engine, { ...source, sourceId: source.id, settings }, { slack: { everyMinutes: 15, load: async () => slackCollector } });
+    expect(await change({ start: NOW - 30 * DAY, timezone: 'Asia/Tokyo' })).toMatchObject({ changed: true });
+    await sync();
+    const before = await pages();
+    for (const settings of [{ start: NOW - 2 * HOUR }, { timezone: 'UTC' }, { start: NOW - 2 * HOUR, leave_out: ['DALICE0001'] }] as CollectorSettings[]) await expect(change(settings)).rejects.toMatchObject({ code: 'invalid_params' });
+    expect(await change({ start: NOW - 40 * DAY, timezone: 'Asia/Tokyo' })).toMatchObject({ changed: true });
+    expect(await change({ start: null })).toMatchObject({ changed: true });
+    await expect(change({ start: NOW - 40 * DAY })).rejects.toThrow('everything Slack still shows');
+    await sync(HOUR, { full: true });
+    expect(await pages()).toEqual(before);
   });
 
   here('a day of which Slack dropped the older part keeps it, with the notes the owner added; what someone deletes goes', async () => {

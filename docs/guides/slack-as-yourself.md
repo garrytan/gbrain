@@ -86,9 +86,9 @@ know:
 
 - **Leaving a conversation out later stops new pages.** The ones already there
   stay until you delete them.
-- **The start can be moved earlier,** which loads what lies between. A later one
-  changes nothing.
-- **The time zone stays what it was in the first sync.** Pages are made by day.
+- **The start can only move earlier,** which loads what lies between.
+- **The time zone can't change after the first sync,** because pages are made by
+  day. Check it before.
 
 If another program already puts the same Slack into your brain, begin with
 `--start now`. Otherwise there are two pages for the same day.
@@ -106,6 +106,9 @@ without a message for two weeks is looked at every three hours.
 
 **Edits and deletions are followed** for 7 days at every sync, and for 60 days
 once a day. A reply to a thread older than 60 days isn't found.
+
+**If a day or a conversation can't be read or saved,** such as a day over 2 MB,
+the sync says so, goes on with the rest and tries that one again later.
 
 **Pages stay when Slack only stops showing something:** you left a conversation
 or the workspace, the token was revoked, a free plan shows only the last 90 days,

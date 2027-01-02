@@ -289,5 +289,7 @@ export interface Collector {
     flags: readonly string[];
     /** Asks the service whose account it is and checks the key. What it throws is shown to the owner, and nothing is made. */
     spec(flags: Readonly<Record<string, string>>): Promise<CollectorSourceSpec>;
+    /** Throws when a source that was read before can't go over to these settings. Nothing is changed then. */
+    checkChange?(now: CollectorSettings, wanted: CollectorSettings): void;
   };
 }

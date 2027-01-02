@@ -62,7 +62,7 @@ const SAVE_POSITION_EVERY_MS = 30_000;
 export interface SlackPersonSettings {
   /** The IANA zone whose midnight starts a page. It stays what it was in the first run. */
   timezone: string;
-  /** Epoch ms; nothing older is loaded. Null: everything Slack still has. It can be moved back later, which loads what lies between; a later one changes nothing. */
+  /** Epoch ms; nothing older is loaded. Null: everything Slack still has. It can be moved back later, which loads what lies between; a later one changes nothing, unless the position is gone (`checkChange` refuses it). */
   start: number | null;
   /** The kinds of conversation to read. */
   kinds: readonly SlackChatKind[];
@@ -95,6 +95,8 @@ export interface SlackChatPosition {
   members?: string[];
   /** It could not be read, and is tried again then. */
   failed_until?: number;
+  /** What could not be read of it the last time. */
+  failed?: 'recent' | 'older';
 }
 
 export interface SlackPersonPosition {
@@ -125,6 +127,9 @@ export interface SlackShelf {
   /** The day's page as it is saved, with a save that is still on its way. */
   page(path: string, chat: string, day: string): Promise<string | null>;
   removePage(path: string, chat: string, day: string): Promise<void>;
+  /** Tells the owner what could not be read or made. Saving or removing the day's page takes that back, and `readAgain` a whole conversation. */
+  setAside?(error: unknown, chat: string, day?: string): Promise<void>;
+  readAgain?(chat: string): Promise<void>;
 }
 
 /** Why a run ended before it was through. The position is saved, and the next run goes on from there. */
@@ -215,7 +220,11 @@ export async function readSlackAsPerson(api: SlackApi, shelf: SlackShelf, settin
     if (moved !== null) {
       const to = slackDayStartMs(nextSlackDay(slackDayKey(moved, position.timezone)), position.timezone);
       const from = firstRead(position.start, position.timezone);
-      for (const at of Object.values(position.chats)) if (at.read_to !== null && from < to) at.older = joined([...at.older, { from, to }]);
+      for (const at of Object.values(position.chats)) {
+        if (at.read_to !== null && from < to) at.older = joined([...at.older, { from, to }]);
+        // These pages lack the replies from before the old start, and what Slack shows of the day itself is still the same.
+        for (const day of Object.keys(at.days)) if (slackDayStartMs(day, position.timezone) < to) at.days[day] = '';
+      }
     }
     await shelf.savePosition(position);
   }
@@ -245,6 +254,8 @@ class PersonRun {
       const chats = (await this.api.conversations(this.signal, this.settings.kinds))
         .filter(chat => this.settings.kinds.includes(chat.kind) && !this.settings.leaveOut.includes(chat.id))
         .sort((a, b) => SLACK_CHAT_KINDS.indexOf(a.kind) - SLACK_CHAT_KINDS.indexOf(b.kind));
+      const listed = new Set(chats.map(chat => chat.id));
+      for (const id of Object.keys(this.position.chats)) if (!listed.has(id)) await this.readWell(id);
       try {
         for (const chat of chats) if (!this.position.chats[chat.id]?.recent && this.isDue(chat)) this.begin(this.chatPosition(chat.id));
         const isOlderFirst = this.position.older_waits === true;
@@ -313,7 +324,7 @@ class PersonRun {
       looked.add(next.id);
       const span = at.recent!;
       const { to } = span;
-      const isRead = await this.attempt(next.id, async () => { if (await this.step(next, at, span)) at.recent = null; }).finally(() => {
+      const isRead = await this.attempt(next.id, async () => { if (await this.step(next, at, span)) at.recent = null; }, 'recent').finally(() => {
         // Without progress, because the run was over, it keeps its turn.
         if (span.to !== to) at.turn = ++this.position.turns;
       });
@@ -331,7 +342,7 @@ class PersonRun {
     while (open.size > 0 && this.now() < until) {
       const next = [...open.values()].reduce((a, b) => to(b) > to(a) ? b : a);
       const at = this.chatPosition(next.id);
-      const isRead = await this.attempt(next.id, async () => { if (await this.step(next, at, at.older[0]!)) at.older.shift(); });
+      const isRead = await this.attempt(next.id, async () => { if (await this.step(next, at, at.older[0]!)) at.older.shift(); }, 'older');
       if (!isRead || at.older.length === 0) open.delete(next.id);
       await this.savePositionSometimes();
     }
@@ -341,12 +352,14 @@ class PersonRun {
   private isWaiting(chat: SlackChat): boolean { return (this.position.chats[chat.id]?.failed_until ?? 0) > this.runStart; }
 
   /** Runs `work` for one conversation or day. Its own trouble is noted and the run goes on; anything wider ends the run. */
-  private async attempt(chat: string, work: () => Promise<void>, day?: string): Promise<boolean> {
+  private async attempt(chat: string, work: () => Promise<void>, what: 'recent' | 'older' | { day: string }): Promise<boolean> {
+    const day = typeof what === 'string' ? undefined : what.day;
     const failuresBefore = this.failures;
     try {
       this.signal?.throwIfAborted();
       await work();
       if (this.failures === failuresBefore) this.failures = 0;
+      if (this.position.chats[chat]!.failed === what) await this.readWell(chat);
       return true;
     } catch (error) {
       const failure = classifyConnectorError(error);
@@ -355,8 +368,16 @@ class PersonRun {
       this.result.problems.push({ chat, ...(day ? { day } : {}), code });
       // An answer from Slack about this one conversation, or a day that is too large, says nothing about the next.
       if (!(error as { slackError?: string }).slackError && failure.class === 'transient' && ++this.failures >= FAILURES_IN_A_ROW) throw new StopRun({ reason: 'failing', message: `slack: ${this.failures} reads or saves failed in a row (${code}); the run stopped` });
+      await this.shelf.setAside?.(error, chat, day);
+      if (typeof what === 'string') this.position.chats[chat]!.failed = what;
       return false;
     }
+  }
+
+  private async readWell(chat: string): Promise<void> {
+    if (!this.position.chats[chat]!.failed) return;
+    await this.shelf.readAgain?.(chat);
+    delete this.position.chats[chat]!.failed;
   }
 
   private chatPosition(id: string): SlackChatPosition {
@@ -473,11 +494,8 @@ class PersonRun {
           messages.push(...page.messages);
           cursor = page.next;
         } while (cursor);
-        const list = this.byDay(messages).get(day);
-        // An emptied day is left to the next read over `THREAD_DAYS`.
-        if (!list) this.settled(at, day);
-        else await this.saveDay(await this.named(chat, at), at, day, list);
-      }, day);
+        await this.saveDay(await this.named(chat, at), at, day, this.byDay(messages).get(day) ?? []);
+      }, { day });
       await this.savePositionSometimes();
     }
   }
@@ -507,10 +525,10 @@ class PersonRun {
       const markdown = connectorRender(renderSlackDay({ channel: info, day, timezone: this.settings.timezone, account: this.account, messages, replies,
         users: this.position.people, privateOnly: true, skip: this.settings.skip, aged }), { path, slack_channel_id: info.id });
       if (await this.shelf.savePage({ path, markdown, chat: info.id, day })) this.result.saved++;
-    }, day);
+    }, { day });
     if (!isSaved) { (at.again ??= {})[day] = this.runStart + AGAIN_EVERY_MS; return; }
     this.settled(at, day);
-    if (isGone) { delete at.days[day]; this.result.removed++; } else at.days[day] = this.print(info, messages);
+    if (isGone) { if (at.days[day] !== undefined) this.result.removed++; delete at.days[day]; } else at.days[day] = this.print(info, messages);
     // At once: a day the position doesn't know would be made again from what Slack shows by then, which can be less.
     await this.shelf.savePosition(this.position, info.id);
   }
