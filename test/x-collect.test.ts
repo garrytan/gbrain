@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryCollectorStore } from '../src/core/connectors/saving-memory.ts';
@@ -154,6 +154,68 @@ describe('what changes at X', () => {
     expect(w.pages()['posts/2026-06-15']).toContain('Unclear');
   });
 
+  test('a day made again ends when X gives the same page twice', async () => {
+    const w = world();
+    w.fake.posts.push(xPost(T('2026-06-15T10:00:00Z'), OWNER, 'One'));
+    w.refuse('posts/2026-06-15', { code: 'busy', message: 'no' });
+    await w.run();
+    w.fake.answer = path => (path.endsWith('/search/all') ? Response.json({ data: [], meta: { next_token: 'again' } }) : undefined);
+    w.clock.now += 20 * DAY;
+    expect((await w.run(50)).stopped).toMatchObject({ reason: 'failing', message: expect.stringContaining('same page') });
+  });
+
+  test('the newest version of an edited post that X says nothing about leaves the day as it is', async () => {
+    const w = world({ unlisted: new Set(), problems: {} });
+    const a = xPost(T('2026-06-15T10:00:00Z'), OWNER, 'Edited later');
+    w.fake.posts.push(a);
+    await w.run();
+    w.fake.unlisted!.add(a.id);
+    a.versions = [a.id, '999999998'];
+    w.fake.problems!['999999998'] = null;
+    w.clock.now += HOUR / 2;
+    expect(await w.run()).toMatchObject({ stopped: null, aside: 1, deleted: 0 });
+    expect(w.pages()['posts/2026-06-15']).toContain('Edited later');
+    w.fake.problems!['999999998'] = 'resource-not-found';
+    w.clock.now += 2 * HOUR;
+    expect(await w.run()).toMatchObject({ aside: 0, deleted: 1 });
+  });
+
+  test('a part of a day goes only once the parts that now hold its posts are saved', async () => {
+    const w = world();
+    w.fake.posts.push(...many(620, T('2026-06-14T23:00:00Z'), 60_000, OWNER, 'Post'));
+    await w.run();
+    w.fake.posts.splice(0, 200);
+    w.refuse('posts/2026-06-14', { code: 'busy', message: 'no' });
+    w.clock.now += DAY;
+    expect(await w.run()).toMatchObject({ refused: 1, deleted: 0 });
+    expect(w.pages()['posts/2026-06-14/2']).toBeDefined();
+    w.refuse('posts/2026-06-14', null);
+    // Long after the days that are looked at again.
+    w.clock.now += 30 * DAY;
+    expect(await w.run()).toMatchObject({ deleted: 1, aside: 0 });
+    expect(Object.keys(w.pages())).toEqual(['posts/2026-06-14']);
+    expect(w.pages()['posts/2026-06-14']!.match(/Post \d+$/gm)).toHaveLength(420);
+  });
+
+  test('a day set aside that is made again when the timeline no longer reaches it loses nothing', async () => {
+    const w = world({ problems: {}, reach: { tweets: 3200, mentions: 800 }, answer: path => (path.endsWith('/search/all') ? xProblem('client-forbidden', 403) : undefined) });
+    const day = many(10, T('2026-06-15T11:00:00Z'), 60_000, ALICE, 'Hi @olive_example');
+    w.fake.posts.push(...day);
+    await w.run();
+    w.fake.problems![day[9]!.id] = null;
+    w.fake.posts = day.slice(0, 9);
+    w.clock.now += HOUR;
+    expect(await w.run()).toMatchObject({ aside: 1 });
+    w.clock.now += 10 * DAY;
+    expect(await w.run()).toMatchObject({ aside: 1 });
+    w.fake.posts.push(day[9]!);
+    w.fake.reach!.mentions = 2;
+    w.clock.now += 10 * DAY;
+    await w.run();
+    expect(w.pages()['mentions/2026-06-15']!.match(/@olive_example \d$/gm)).toHaveLength(10);
+    expect(await w.aside()).toEqual([]);
+  });
+
   test('numbers are brought up to date once a day', async () => {
     const w = world();
     const a = xPost(T('2026-06-15T10:00:00Z'), OWNER, 'Popular', { numbers: { like_count: 1 } });
@@ -263,6 +325,50 @@ describe('long histories and gaps', () => {
     expect(await w.run()).toMatchObject({ saved: 1, aside: 0 });
   });
 
+  test('history that waited while new posts came is still known to end at X\'s reach', async () => {
+    const w = world({ reach: { tweets: 3200, mentions: 800 } });
+    w.settings.start = { posts: null, mentions: T('2026-01-01T00:00:00Z') };
+    w.fake.posts.push(...many(900, T('2026-06-15T11:00:00Z'), HOUR, ALICE, 'Old @olive_example'));
+    await w.run(6);
+    expect((await w.position('mentions')).todo.length).toBe(1);
+    w.clock.now += 20 * DAY;
+    w.fake.posts.push(...many(700, w.clock.now - HOUR, 30 * 60_000, ALICE, 'New @olive_example'));
+    for (let i = 0; i < 5; i++) { w.clock.now += 60_000; if (!(await w.run()).more) break; }
+    const text = Object.values(w.pages()).join('\n');
+    expect(text.match(/New @olive_example \d+$/gm)).toHaveLength(700);
+    expect(text.match(/Old @olive_example \d+$/gm)).toHaveLength(900);
+  });
+
+  test('an earlier start is read also when nothing was there before', async () => {
+    const w = world();
+    w.settings.start = { posts: T('2026-06-01T00:00:00Z'), mentions: null };
+    w.fake.posts.push(xPost(T('2026-02-01T10:00:00Z'), OWNER, 'In winter'));
+    await w.run();
+    expect(w.pages()).toEqual({});
+    w.settings.start = { posts: T('2026-01-01T00:00:00Z'), mentions: null };
+    w.clock.now += HOUR;
+    await w.run();
+    expect(w.pages()['posts/2026-02-01']).toContain('In winter');
+  });
+
+  test.each([true, false])('another time zone loses nothing behind X\'s reach (archive: %p)', async mayUse => {
+    const w = world({ reach: { tweets: 2100, mentions: 800 }, answer: path => (!mayUse && path.endsWith('/search/all') ? xProblem('client-forbidden', 403) : undefined) });
+    w.fake.posts.push(...many(2100, T('2026-06-15T10:00:00Z'), HOUR, OWNER, 'Early'));
+    await w.run();
+    w.clock.now += 20 * DAY;
+    w.fake.posts.push(...many(480, w.clock.now - HOUR, HOUR, OWNER, 'Later'));
+    await w.run();
+    w.settings.timezone = 'America/Los_Angeles';
+    w.clock.now += HOUR;
+    const result = await w.run();
+    const all = new Set(Object.values(w.pages()).join('\n').match(/(?:Early|Later) \d+$/gm));
+    if (mayUse) { expect(all.size).toBe(2580); expect(result.aside).toBe(0); } else {
+      // The pages behind the reach stay, and the gap is told.
+      expect(all.size).toBeGreaterThan(2580 - 24);
+      expect((await w.aside())[0]).toStartWith('gap/posts/');
+    }
+  });
+
   test('another time zone reads everything again', async () => {
     const w = world();
     w.fake.posts.push(xPost(T('2026-06-15T02:00:00Z'), OWNER, 'Late'));
@@ -285,7 +391,7 @@ describe('limits and refusals', () => {
     expect(report.dollars).toBeLessThanOrEqual(1);
     expect(report.dollars).toBeGreaterThan(0.9);
     expect(Object.keys(w.pages()).length).toBeGreaterThan(5);
-    expect(() => w.usage().allowed('search', 10, 10)).toThrow('the rest is kept for collecting');
+    expect(() => w.usage().hold('search', 'posts', { most: 10, least: 10 })).toThrow('the rest is kept for collecting');
     const before = Object.keys(w.pages()).length;
     w.clock.now = T('2026-07-01T00:10:00Z');
     await w.run();
@@ -295,10 +401,48 @@ describe('limits and refusals', () => {
   test('searching stops while collecting still may', () => {
     const w = world();
     w.usage().setLimit(1);
-    w.usage().read('search', Array.from({ length: 178 }, (_, i) => String(i)));
-    expect(w.usage().allowed('collect', 100, 5)).toBe(22);
-    expect(() => w.usage().allowed('search', 100, 10)).toThrow('limit of $1');
+    w.usage().hold('search', 'posts', { most: 100, least: 10 }).settle(Array.from({ length: 178 }, (_, i) => String(i)));
+    const all = w.usage().hold('collect', 'posts', { most: 100, least: 5 });
+    expect(all.size).toBe(22);
+    all.release();
+    expect(() => w.usage().hold('search', 'posts', { most: 100, least: 10 })).toThrow('limit of $1');
     expect(w.usage().report().state).toBe('near');
+  });
+
+  test('what one process may still spend is taken before it asks, so another can\'t spend it too', () => {
+    const w = world();
+    w.usage().setLimit(1);
+    const first = w.usage().hold('collect', 'posts', { most: 150, least: 5 });
+    expect([first.size, w.usage().hold('collect', 'posts', { most: 100, least: 5 }).size]).toEqual([150, 50]);
+    expect(() => w.usage().hold('collect', 'users', { ids: ['7'] })).toThrow('limit of $1');
+    first.settle(['1', '2']);
+    first.release();
+    expect(w.usage().report()).toMatchObject({ collect: { posts: 52 }, dollars: 0.26 });
+    w.limits.dayPosts = 60;
+    expect(w.usage().hold('collect', 'posts', { most: 100, least: 5 }).size).toBe(8);
+    expect(() => w.usage().hold('collect', 'posts', { most: 100, least: 5 })).toThrow('goes on tomorrow');
+  });
+
+  test('a run that dies between the question and the count has counted the most it could cost', async () => {
+    const w = world({ answer: path => (path.endsWith('/100/tweets') ? new Response('{"data": [', { status: 200 }) : undefined) });
+    await expect(w.run()).rejects.toThrow('did not parse');
+    expect(w.usage().report().collect.posts).toBe(100);
+  });
+
+  test('a limit holds without the count, and a count that is damaged stops instead of beginning anew', async () => {
+    const w = world();
+    w.usage().setLimit(1);
+    w.fake.posts.push(...many(300, T('2026-06-15T11:00:00Z'), 2 * HOUR, OWNER, 'Post'));
+    for (const text of ['{', '{"months":{},"day":{"on":"2026-06-15"}}', 'null']) {
+      writeFileSync(join(dir, 'usage.json'), text);
+      await expect(w.run()).rejects.toThrow('a limit stays');
+      expect(w.fake.calls).toEqual([]);
+    }
+    rmSync(join(dir, 'usage.json'));
+    expect((await w.run()).stopped).toMatchObject({ reason: 'run_limit' });
+    expect(w.usage().report().dollars).toBeLessThanOrEqual(1);
+    writeFileSync(join(dir, 'x-limit.json'), 'x');
+    await expect(w.run()).rejects.toThrow('--limit-usd');
   });
 
   test('reading a post again on the same day is counted once, the next day again', async () => {

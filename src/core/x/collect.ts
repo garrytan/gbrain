@@ -58,7 +58,15 @@ interface XSpan {
   gap?: string;
 }
 
-interface XSavedDay { print: string; numbers: string; ids: string[]; pages: number; isPartial?: true }
+interface XSavedDay {
+  print: string;
+  numbers: string;
+  ids: string[];
+  pages: number;
+  isPartial?: true;
+  /** The page isn't what it should be and was set aside, so this is kept until it is made again. */
+  isOpen?: true;
+}
 
 export interface XStreamPosition {
   version: 1;
@@ -72,6 +80,8 @@ export interface XStreamPosition {
   /** The start of the earliest day saved. */
   oldest: number | null;
   todo: XSpan[];
+  /** After a change of the time zone: the pages from here to there were made in another and are made again. */
+  remake?: { from: number; to: number };
   /** The days that are looked at again. */
   days: Record<string, XSavedDay>;
 }
@@ -79,6 +89,7 @@ export interface XStreamPosition {
 interface Charged { on: string; ids: string[] }
 type People = Record<string, { at: number; user: XUser | null }>;
 
+const samePage = () => new CollectorStoppedError({ reason: 'failing', message: 'x: X gave the same page again; the run stopped' });
 const codeError = (code: string, message: string) => Object.assign(new Error(message), { code });
 
 export async function collectX(api: XApi, run: CollectorRun, settings: XSettings, usage: XUsage, opts: { now?: () => number; /** X took the key. */ accepted?: () => Promise<unknown> } = {}): Promise<CollectorEnd> {
@@ -137,7 +148,8 @@ class XRun {
     const wanted = this.settings.start[s];
     const saved = this.run.position<XStreamPosition>(s);
     if (!saved || saved.timezone !== this.settings.timezone) {
-      this.at.set(s, { version: 1, timezone: this.settings.timezone, start: wanted, begun: now, read_to: now, looked_at: now, oldest: null, days: {},
+      this.at.set(s, { version: 1, timezone: this.settings.timezone, start: wanted, begun: saved?.begun ?? now, read_to: now, looked_at: now, oldest: null, days: {},
+        ...(saved && saved.oldest !== null ? { remake: { from: Math.min(saved.oldest, saved.remake?.from ?? Infinity), to: saved.read_to } } : {}),
         todo: [{ from: wanted === null ? X_BEGAN : this.dayStart(wanted), to: now, above: 0 }] });
       return;
     }
@@ -146,7 +158,8 @@ class XRun {
       if (wanted !== null) {
         const from = this.dayStart(wanted);
         for (const span of saved.todo) span.from = Math.max(span.from, from);
-        if (saved.oldest !== null && from < saved.oldest) saved.todo.push({ from, to: this.dayAfter(saved.oldest), above: 0, by: 'archive' });
+        const oldest = saved.oldest ?? saved.begun;
+        if (from < oldest) saved.todo.push({ from, to: this.dayAfter(oldest), above: 0, by: 'archive' });
       }
       saved.start = wanted;
     }
@@ -194,10 +207,10 @@ class XRun {
         next = null;
         continue;
       }
-      for (const post of page.posts) if (post.at >= span.from && post.at < span.to && (s === 'posts' || post.author !== this.account.id)) held.set(post.id, post);
+      for (const post of page.posts) if (post.at >= span.from && post.at < span.to) held.set(post.id, post);
       next = page.next;
       if (!next) break;
-      if (pages.has(next)) throw new CollectorStoppedError({ reason: 'failing', message: 'x: X gave the same page again; the run stopped' });
+      if (pages.has(next)) throw samePage();
       pages.add(next);
       // A page ends anywhere in a day, so that day waits for the next.
       const isWhole = held.size ? this.dayAfter(earliestOf(held)) : span.to;
@@ -226,11 +239,14 @@ class XRun {
   private async behindTheReach(s: XStream, span: XSpan, held: Map<string, XPost>): Promise<void> {
     const position = this.at.get(s)!;
     const end = held.size ? earliestOf(held) : span.to;
-    const wanted = Math.max(span.from, position.start ?? position.begun, span.seen ?? 0);
-    if (end > wanted) position.todo.push({ from: this.dayStart(wanted), to: Math.min(span.to, this.dayAfter(end)), above: 0, by: 'archive' });
+    const { remake } = position;
+    const wanted = Math.max(span.from, Math.min(position.start ?? position.begun, remake?.from ?? Infinity), span.seen ?? 0);
+    const isMore = end > wanted;
+    if (isMore) position.todo.push({ from: this.dayStart(wanted), to: Math.min(span.to, this.dayAfter(end)), above: 0, by: 'archive' });
     if (!held.size) return;
     await this.finish(s, span, held, Math.min(span.to, this.dayAfter(end)));
-    await this.saveDay(s, dayKey(end, this.settings.timezone), [...held.values()], { isPartial: end > (span.seen ?? 0) ? true : undefined });
+    // That day may have a whole page from before the change of the time zone, which a part of it doesn't replace.
+    if (!(isMore && remake && end < remake.to)) await this.saveDay(s, dayKey(end, this.settings.timezone), [...held.values()], { isPartial: end > (span.seen ?? 0) ? true : undefined });
     span.to = Math.max(span.from, this.dayStart(end));
     held.clear();
   }
@@ -261,6 +277,8 @@ class XRun {
       await this.saveDay(s, day, posts, { isPartial: isWhole ? false : undefined });
       for (const post of posts) held.delete(post.id);
       span.above += posts.length;
+      // What is new above a part of the timeline that still waits brings that part closer to X's reach.
+      if (!span.by) for (const other of this.at.get(s)!.todo) if (other !== span && !other.by && other.to <= this.startOf(day)) other.above += posts.filter(post => post.at >= (span.seen ?? 0)).length;
       span.to = Math.max(downTo, this.startOf(day));
       await this.keepSometimes();
     }
@@ -272,26 +290,27 @@ class XRun {
     const position = this.at.get(s)!;
     const { signal } = this.run;
     const before = position.days[day];
-    const posts = new Map(listed.map(post => [post.id, post]));
+    // A mention of oneself counts to X's reach, and has its place among the posts.
+    const posts = new Map(listed.filter(post => s === 'posts' || post.author !== this.account.id).map(post => [post.id, post]));
     const older = new Set(listed.flatMap(post => post.versions));
     const missing = (before?.ids ?? []).filter(id => !posts.has(id) && !older.has(id));
     if (missing.length) {
       const { found, gone } = await this.api.posts(missing, { signal });
-      if (missing.some(id => !found.has(id) && !gone.has(id))) {
-        await this.run.setAside({ item: xDayItem(s, day), part: s }, codeError('x_incomplete', 'X didn\'t say what became of a post that was there before, so the day stays as it is.'));
-        return;
-      }
+      if (missing.some(id => !found.has(id) && !gone.has(id))) return this.leaveDay(s, day);
       const newer: string[] = [];
       for (const post of found.values()) {
         const newest = post.versions.at(-1)!;
         if (newest === post.id) posts.set(post.id, post); else if (!posts.has(newest)) newer.push(newest);
       }
-      if (newer.length) for (const post of (await this.api.posts(newer, { signal })).found.values()) posts.set(post.id, post);
+      if (newer.length) {
+        const latest = await this.api.posts(newer, { signal });
+        if (newer.some(id => !latest.found.has(id) && !latest.gone.has(id))) return this.leaveDay(s, day);
+        for (const post of latest.found.values()) posts.set(post.id, post);
+      }
     }
     const pagesBefore = before?.pages ?? 0;
     if (!posts.size) {
-      for (let i = 1; i <= pagesBefore; i++) await this.run.deletePage(xDayItem(s, day, i), 'read_empty');
-      delete position.days[day];
+      if (await this.dropPages(s, day, 1, pagesBefore)) delete position.days[day]; else before!.isOpen = true;
       return;
     }
     const sorted = [...posts.values()].sort((a, b) => a.at - b.at || (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
@@ -305,9 +324,31 @@ class XRun {
     const users = new Map(Object.entries(this.people).flatMap(([id, { user }]) => user ? [[id, user] as const] : []));
     const pages = renderXDay({ account: this.account, stream: s, day, timezone: this.settings.timezone, posts: sorted, others, users, isPartial: partly });
     // A page the brain refuses is set aside by the store, and `readAside` makes it again.
-    for (const { item, path, markdown } of pages) await this.run.savePage({ item, path, markdown: connectorRender(markdown, { path }), private: true, part: s });
-    for (let i = pages.length + 1; i <= pagesBefore; i++) await this.run.deletePage(xDayItem(s, day, i), 'read_empty');
-    position.days[day] = { print, numbers, ids: sorted.map(post => post.id), pages: pages.length, ...(partly ? { isPartial: true as const } : {}) };
+    let isOpen = false;
+    for (const { item, path, markdown } of pages) {
+      const { status } = await this.run.savePage({ item, path, markdown: connectorRender(markdown, { path }), private: true, part: s });
+      if (status === 'refused') isOpen = true;
+    }
+    // The posts of a part that is no longer needed stand in the parts before it, so it goes only once those are saved.
+    if (!isOpen) isOpen = !await this.dropPages(s, day, pages.length + 1, pagesBefore);
+    position.days[day] = { print, numbers, ids: sorted.map(post => post.id), pages: isOpen ? Math.max(pages.length, pagesBefore) : pages.length, ...(partly ? { isPartial: true as const } : {}), ...(isOpen ? { isOpen: true as const } : {}) };
+  }
+
+  private async leaveDay(s: XStream, day: string): Promise<void> {
+    await this.run.setAside({ item: xDayItem(s, day), part: s }, codeError('x_incomplete', 'X didn\'t say what became of a post that was there before, so the day stays as it is.'));
+    this.at.get(s)!.days[day]!.isOpen = true;
+  }
+
+  /** False when the brain didn't take one away, which is then set aside. */
+  private async dropPages(s: XStream, day: string, first: number, last: number): Promise<boolean> {
+    let isDone = true;
+    for (let i = first; i <= last; i++) {
+      const gone = await this.run.deletePage(xDayItem(s, day, i), 'read_empty');
+      if (gone.status !== 'refused') continue;
+      isDone = false;
+      await this.run.setAside({ item: xDayItem(s, day, i), part: s }, codeError(gone.code, gone.message));
+    }
+    return isDone;
   }
 
   /** What the posts answer, quote or repost. One X doesn't show is left out. */
@@ -341,32 +382,39 @@ class XRun {
 
   private async readDayAgain(s: XStream, day: string): Promise<void> {
     const from = this.startOf(day);
-    const span: XSpan = { from, to: Math.min(this.start, this.dayAfter(from)), above: 0, ...(from < this.start - LOOKBACK_DAYS[s] * DAY && this.mayUseArchive ? { by: 'archive' as const } : {}) };
+    const byArchive = from < this.start - LOOKBACK_DAYS[s] * DAY;
+    const span: XSpan = { from, to: Math.min(this.start, this.dayAfter(from)), above: 0, ...(byArchive && this.mayUseArchive ? { by: 'archive' } : {}) };
+    const isKnown = this.at.get(s)!.days[day] !== undefined;
     const posts: XPost[] = [];
+    const pages = new Set<string>();
     let next: string | null = null;
     for (;;) {
       try {
         const page: XPage = await this.page(s, span, { from: span.from, to: span.to, next });
-        posts.push(...page.posts.filter(post => post.at >= span.from && post.at < span.to && (s === 'posts' || post.author !== this.account.id)));
+        posts.push(...page.posts.filter(post => post.at >= span.from && post.at < span.to));
         next = page.next;
         if (!next) break;
+        if (pages.has(next)) throw samePage();
+        pages.add(next);
       } catch (error) {
         if (!(error instanceof XArchiveRefusedError)) throw error;
         this.mayUseArchive = false;
         delete span.by;
+        next = null;
       }
     }
-    if (posts.length || this.at.get(s)!.days[day]) await this.saveDay(s, day, posts, { isPartial: undefined, isAgain: true });
+    // The timeline may no longer reach that far and says nothing of it, so for a day whose posts aren't known it doesn't do.
+    if (isKnown || (posts.length && (span.by || !byArchive))) await this.saveDay(s, day, posts, { isPartial: undefined, isAgain: true });
     else await this.run.setAside({ item: xDayItem(s, day), part: s }, codeError('x_day_unreadable', `X no longer gives the posts of ${day}.`));
   }
 
-  /** Days that won't be looked at again. What is still to read keeps its own. */
+  /** Days that won't be looked at again. What is still to read keeps its own, and so does a day set aside. */
   private forgetOldDays(s: XStream): void {
     const position = this.at.get(s)!;
     const from = this.dayStart(this.start - (LOOKBACK_DAYS[s] + 1) * DAY);
     for (const day of Object.keys(position.days)) {
       const start = this.startOf(day);
-      if (start < from && !position.todo.some(span => start >= this.dayStart(span.from) && start < span.to)) delete position.days[day];
+      if (start < from && !position.days[day]!.isOpen && !position.todo.some(span => start >= this.dayStart(span.from) && start < span.to)) delete position.days[day];
     }
   }
 

@@ -70,10 +70,12 @@ describe('search', () => {
   test('at nine tenths of the limit searching stops, and nothing is asked of X', async () => {
     const fake = world(), count = usage();
     count.setLimit(1);
-    count.read('collect', Array.from({ length: 179 }, (_, i) => String(i + 1)));
+    count.hold('collect', 'posts', { most: 100, least: 5 }).settle(Array.from({ length: 179 }, (_, i) => String(i + 1)));
     expect(await refused(searchX({ query: 'brain' }, deps(fake, count)))).toMatchObject({ code: 'x_limit_reached' });
     expect(fake.calls).toEqual([]);
-    expect(count.allowed('collect', 20, 5)).toBe(20);
+    const hold = count.hold('collect', 'posts', { most: 20, least: 5 });
+    expect(hold.size).toBe(20);
+    hold.release();
     count.setLimit(null);
     expect((await searchX({ query: 'brain' }, deps(fake, count))).usage.state).toBe('ok');
   });
@@ -94,7 +96,7 @@ describe('search', () => {
     const error = await refused((async () => { for (;;) { ({ next_cursor: cursor } = await searchX({ query: 'brain', limit: 10, ...(cursor ? { cursor } : {}) }, deps(fake, count))); rounds++; } })());
     expect(rounds).toBe(3);
     expect(error).toMatchObject({ code: 'x_limit_reached' });
-    expect(count.allowed('collect', 100, 5)).toBe(100);
+    expect(count.hold('collect', 'posts', { most: 30, least: 5 }).size).toBe(30);
   });
 
   test('a refusal never shows the key or what was searched for', async () => {
@@ -164,6 +166,10 @@ describe('adding an account', () => {
       settings: { timezone: 'America/Los_Angeles', start: '2020-01-31', mentions_start: '2006-03-21', streams: ['mentions', 'posts'] },
     });
     expect(count.report().limit).toBe(50);
+    // A limit that is used up doesn't stop the owner from raising it.
+    count.setLimit(0.01);
+    await spec({ account: 'olive_example', 'limit-usd': '60' }, deps(fake, count));
+    expect(count.report().limit).toBe(60);
     // Only what was given comes back, so that a second call for the limit leaves the rest alone.
     expect((await spec({ account: 'https://x.com/olive_example', 'limit-usd': 'none' }, deps(fake, count))).settings).toEqual({});
     expect(count.report().limit).toBeNull();

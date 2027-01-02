@@ -9,10 +9,10 @@
  * X refuses with a problem type in the body, which says more than the status: a key that is wrong, credit that is used
  * up, an access the app doesn't have, and one post that can't be seen all arrive as 401 to 403. `refusal` reads it.
  */
-import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorClient, ConnectorHttpError, ConnectorRateLimitedError, type ConnectorFetch } from '../connectors/client.ts';
+import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorClient, ConnectorForbiddenError, ConnectorHttpError, ConnectorRateLimitedError, ConnectorRunLimitError, type ConnectorFetch } from '../connectors/client.ts';
 import { CollectorStoppedError } from '../connectors/saving.ts';
 import type { XAccount, XNumbers, XPost, XReference, XStream, XUser } from './types.ts';
-import type { XPurpose, XUsage } from './usage.ts';
+import type { XHold, XPurpose, XUsage } from './usage.ts';
 
 export const X_BASE_URL = 'https://api.x.com';
 /** X gives the newest posts of an account up to here, and nothing older, without saying so. */
@@ -80,6 +80,8 @@ const str = (value: unknown): string | undefined => (typeof value === 'string' &
 const list = (value: unknown): Raw[] => (Array.isArray(value) ? value.filter((v): v is Raw => typeof v === 'object' && v !== null) : []);
 const raw = (value: unknown): Raw => (typeof value === 'object' && value !== null ? value as Raw : {});
 const ID = /^\d{1,25}$/;
+/** X answered and handed out nothing, or nothing was asked. After any other error it may have charged. */
+const isUnpaid = (error: unknown) => [ConnectorAccessDeniedError, ConnectorAuthError, ConnectorForbiddenError, ConnectorHttpError, ConnectorRateLimitedError, ConnectorRunLimitError, CollectorStoppedError].some(type => error instanceof type);
 const withoutQuery = (path: string) => path.split('?')[0]!;
 const problemOf = (value: unknown) => str(raw(value).type)?.replace(/^.*\/problems\//, '') ?? '';
 /** What X says of a post, or of a person, that can't be read by anyone asking. */
@@ -205,7 +207,14 @@ export function xApi(opts: XClientOpts): XApi {
     }
   }
 
-  async function getPosts(path: string, params: Record<string, string>, purpose: XPurpose, signal?: AbortSignal): Promise<{ posts: XPost[]; body: Raw }> {
+  async function paidBy<T>(hold: XHold, ask: () => Promise<T>): Promise<T> {
+    try { return await ask(); } catch (error) {
+      if (isUnpaid(error)) hold.release();
+      throw error;
+    }
+  }
+
+  const getPosts = (path: string, params: Record<string, string>, purpose: XPurpose, hold: XHold, signal?: AbortSignal) => paidBy(hold, async (): Promise<{ posts: XPost[]; body: Raw }> => {
     const first = spelling;
     for (;;) {
       const { param, fields } = SPELLINGS[spelling]!;
@@ -213,7 +222,7 @@ export function xApi(opts: XClientOpts): XApi {
       try {
         const body = await get(path, { ...params, [param]: fields }, purpose, signal);
         const data = list(body.data);
-        usage.read(purpose, data.flatMap(post => str(post.id) ?? []));
+        hold.settle(data.flatMap(post => str(post.id) ?? []));
         // An app that doesn't know the spelling may leave the fields out instead of refusing.
         if (isLast || !data.length || data.some(post => post.created_at !== undefined)) return { posts: data.map(postOf), body };
         spelling++;
@@ -223,7 +232,7 @@ export function xApi(opts: XClientOpts): XApi {
         spelling++;
       }
     }
-  }
+  });
 
   const time = (at: number) => new Date(at).toISOString().replace(/\.\d{3}Z$/, 'Z');
   /** A timeline takes no start before November 2010; without one it begins at the first post. */
@@ -240,40 +249,42 @@ export function xApi(opts: XClientOpts): XApi {
   return {
     async account(who, signal) {
       const name = 'handle' in who ? `@${who.handle}` : `account ${who.id}`;
+      // By its name it is asked only when the owner adds it, which a limit that is used up must not stop: that is where it is raised.
+      const hold = 'handle' in who ? usage.hold('collect', 'users', { most: 1, least: 1 }, { isOwn: true }) : usage.hold('collect', 'users', { ids: [who.id] });
       let body: Raw;
       try {
         body = await get('handle' in who ? `/2/users/by/username/${encodeURIComponent(who.handle)}` : `/2/users/${who.id}`, { 'user.fields': 'protected' }, 'collect', signal);
       } catch (error) {
+        hold.release();
         if (error instanceof ConnectorHttpError && error.status === 404) throw new XAccountUnavailableError('not_found', name);
         throw error;
       }
       const user = raw(body.data);
       const id = str(user.id);
+      hold.settle(id ? [id] : []);
       if (!id) {
         const problem = problemOf(list(body.errors)[0]);
         const isSuspended = problem === 'user-suspended' || /suspended/i.test(str(list(body.errors)[0]?.detail) ?? '');
         if (GONE.has(problem)) throw new XAccountUnavailableError(isSuspended ? 'suspended' : 'not_found', name);
         throw new XShapeError('the account\'s id');
       }
-      usage.readUsers('collect', [id]);
       const handle = str(user.username);
       if (!handle || !ID.test(id)) throw new XShapeError('the account\'s username');
       return { id, handle, name: str(user.name) ?? handle, protected: user.protected === true };
     },
     async listed(stream, user, r, signal) {
-      const size = usage.allowed('collect', PAGE, SMALLEST_PAGE.listed);
-      return page(await getPosts(`/2/users/${user}/${stream === 'posts' ? 'tweets' : 'mentions'}`, { max_results: String(size), ...range(r, TIMELINE_BEGINS), ...(r.next ? { pagination_token: r.next } : {}) }, 'collect', signal));
+      const hold = usage.hold('collect', 'posts', { most: PAGE, least: SMALLEST_PAGE.listed });
+      return page(await getPosts(`/2/users/${user}/${stream === 'posts' ? 'tweets' : 'mentions'}`, { max_results: String(hold.size), ...range(r, TIMELINE_BEGINS), ...(r.next ? { pagination_token: r.next } : {}) }, 'collect', hold, signal));
     },
     async search(where, query, r, { purpose = 'collect', most = PAGE, signal } = {}) {
-      const size = usage.allowed(purpose, Math.min(PAGE, Math.max(SMALLEST_PAGE.search, most)), SMALLEST_PAGE.search);
-      return page(await getPosts(`/2/tweets/search/${where === 'archive' ? 'all' : 'recent'}`, { query, max_results: String(size), ...range(r), ...(r.next ? { next_token: r.next } : {}) }, purpose, signal));
+      const hold = usage.hold(purpose, 'posts', { most: Math.min(PAGE, Math.max(SMALLEST_PAGE.search, most)), least: SMALLEST_PAGE.search });
+      return page(await getPosts(`/2/tweets/search/${where === 'archive' ? 'all' : 'recent'}`, { query, max_results: String(hold.size), ...range(r), ...(r.next ? { next_token: r.next } : {}) }, purpose, hold, signal));
     },
     async posts(ids, { purpose = 'collect', signal } = {}) {
       const found = new Map<string, XPost>();
       const gone = new Set<string>();
       await inHundreds(ids, async some => {
-        usage.allowed(purpose, some.length, some.length);
-        const { posts, body } = await getPosts('/2/tweets', { ids: some.join(',') }, purpose, signal);
+        const { posts, body } = await getPosts('/2/tweets', { ids: some.join(',') }, purpose, usage.hold(purpose, 'posts', { ids: some }), signal);
         for (const post of posts) found.set(post.id, post);
         for (const error of list(body.errors)) {
           const id = str(error.resource_id) ?? str(error.value);
@@ -285,10 +296,9 @@ export function xApi(opts: XClientOpts): XApi {
     async users(ids, { purpose = 'collect', signal } = {}) {
       const users = new Map<string, XUser>();
       await inHundreds(ids, async some => {
-        usage.allowed(purpose, some.length * 2, some.length * 2);
-        const body = await get('/2/users', { ids: some.join(',') }, purpose, signal);
-        const data = list(body.data);
-        usage.readUsers(purpose, data.flatMap(user => str(user.id) ?? []));
+        const hold = usage.hold(purpose, 'users', { ids: some });
+        const data = list((await paidBy(hold, () => get('/2/users', { ids: some.join(',') }, purpose, signal))).data);
+        hold.settle(data.flatMap(user => str(user.id) ?? []));
         for (const user of data) {
           const id = str(user.id);
           const handle = str(user.username);
