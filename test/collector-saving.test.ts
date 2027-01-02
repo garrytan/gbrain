@@ -76,6 +76,7 @@ test('Slack read as the person saves through it', async () => {
       if (saved.status === 'refused') throw Object.assign(new Error(saved.message), { code: saved.code });
       return saved.status === 'saved' || saved.status === 'pending';
     },
+    page: path => run.page(path.replace(/^slack\/|\.md$/g, '')),
     removePage: async path => { await run.deletePage(path.replace(/^slack\/|\.md$/g, ''), 'read_empty'); },
   });
   const messages = [{ ts: slackTs(now - 86_400_000), user: 'UALICE0001', text: 'Lunch on Friday?' }];

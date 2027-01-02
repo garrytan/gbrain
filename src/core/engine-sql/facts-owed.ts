@@ -27,6 +27,11 @@ export async function newestFactIdSql(raw: Raw): Promise<string> {
   return (await raw.executeRaw<{ id: string }>('SELECT COALESCE(max(id),0)::text AS id FROM facts'))[0]!.id;
 }
 
+/** Whether a run that stopped left the page owed. */
+export async function isPageOwedFactsSql(raw: Raw, pageId: number): Promise<boolean> {
+  return (await raw.executeRaw('SELECT 1 FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [FACTS_OWED_OP, String(pageId)])).length > 0;
+}
+
 /** The source's owed pages, oldest first, by their current slug; null when the page is gone. */
 export async function listOwedFactsSql(raw: Raw, sourceId: string, limit: number): Promise<OwedFactsRow[]> {
   return raw.executeRaw<OwedFactsRow>(`SELECT c.fingerprint AS page_id, c.completed_keys->0->>'run' AS run, c.completed_keys->0->>'text' AS text,

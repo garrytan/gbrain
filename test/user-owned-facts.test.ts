@@ -28,6 +28,7 @@ import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
 import { connectTemplateBrain } from './helpers/brain-template.ts';
 import { settleConnectorWrites } from './helpers/connector-fixture.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { LockStolenError } from '../src/core/db-lock.ts';
 import { slackFetch, slackTestToken, slackTs, type FakeSlack } from './helpers/slack-fixture.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { waitFor } from './helpers/wait-for.ts';
@@ -405,6 +406,22 @@ for (const kind of testBackends()) describe(`facts a person owns (${kind})`, () 
       await sync({ full: true });
       expect([...await copies(EARLY), ...await copies(LATE)]).toEqual(facts);
       expect(prompts).toHaveLength(sent);
+    });
+
+    if (!managed) scenario(`${brain}: so does one whose last save was stopped before its old facts were withdrawn`, async () => {
+      const { channel, sync, copies, raw, intercept } = await slackBrain(managed, { entityPage });
+      channel.messages.push(say(0, EARLY), ...talk(1, 3), say(4, LATE));
+      await sync();
+      channel.messages.push(say(5, LAST));
+      let stopped = 0;
+      intercept(sql => sql.includes('source_session=$2 AND source='), () => { stopped++; throw new LockStolenError('gbrain-sync'); }, 1);
+      await sync().catch(() => {});
+      expect(stopped).toBe(1);
+      await raw(`UPDATE pages SET frontmatter=frontmatter-'slack_ids', content_hash='from before' WHERE source_id=$1 AND type='slack'`, `UPDATE pages SET write_origin='{"channel":"connector:slack"}' WHERE source_id=$1 AND type='slack'`);
+      for (const full of [true, false, true]) {
+        await sync({ full });
+        for (const fact of [EARLY, LATE, LAST]) expect(await copies(fact)).toHaveLength(1);
+      }
     });
 
     for (const pending of managed ? [false, true] : [false]) scenario(`${brain}: so does one with the owner's notes, a table and a private mark${pending ? ', when the save is still on its way' : ''}`, async () => {

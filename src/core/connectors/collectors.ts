@@ -9,7 +9,9 @@ export interface ListedCollector {
 
 export type Collectors = Readonly<Record<string, ListedCollector>>;
 
-export const COLLECTORS: Collectors = {};
+export const COLLECTORS: Collectors = {
+  slack: { everyMinutes: 15, load: async () => (await import('../slack/collector.ts')).slackCollector },
+};
 
 /** The service, when `args` of `gbrain sources` add a source that a collector reads. The bot for a Slack channel keeps its own way in. */
 export function collectorToAdd(args: readonly string[], collectors: Collectors = COLLECTORS): string | null {
