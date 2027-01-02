@@ -38,7 +38,7 @@ import { replaceFile } from '../replace-file.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { execFileSync } from '../spawn.ts';
 import { existsSync, mkdirSync, readFileSync, renameSync, appendFileSync, rmSync } from 'node:fs';
-import { writeInPlaceOf } from '../atomic-write.ts';
+import { stageInPlaceOf } from '../atomic-write.ts';
 import { dirname, relative } from 'node:path';
 
 import type { BrainEngine, NewFact, FactVisibility, FactKind, FactAttribution } from '../engine.ts';
@@ -639,7 +639,7 @@ export async function writeFactsToFence(
       // 3. Atomic write: .tmp first, then parse-validate, then rename.
       assertSourceFilesystemActive();
       if (lossyRewriteRefusal(filePath, body)) return drift('before');
-      writeInPlaceOf(filePath, tmpPath, body);
+      stageInPlaceOf(filePath, tmpPath, body);
 
       // 4. Parse-before-rename: re-read the .tmp content and verify the
       //    fence is well-formed. Anything malformed → leave .tmp in

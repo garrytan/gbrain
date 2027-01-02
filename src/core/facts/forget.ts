@@ -12,7 +12,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { writeInPlaceOf } from '../atomic-write.ts';
+import { stageInPlaceOf } from '../atomic-write.ts';
 
 import { replaceFile } from '../replace-file.ts';
 import { sha256 } from '../persistence/digest.ts';
@@ -398,7 +398,7 @@ export async function forgetFactInFence(
 
       // Atomic .tmp + parse-validate + rename.
       assertSourceFilesystemActive();
-      writeInPlaceOf(filePath, tmpPath, newBody);
+      stageInPlaceOf(filePath, tmpPath, newBody);
       const tmpBody = readFileSync(tmpPath, 'utf-8');
       const validate = parseFactsFenceFor(tmpBody, { slug });
       if (validate.warnings.length > 0) {

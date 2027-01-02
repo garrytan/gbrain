@@ -27,7 +27,7 @@
  */
 import { execFileSync } from '../spawn.ts';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { openInPlaceOf, writeInPlaceOf } from '../atomic-write.ts';
+import { openInPlaceOf, stageInPlaceOf } from '../atomic-write.ts';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { replaceFile, writePageFileDirect } from '../replace-file.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -468,7 +468,7 @@ async function writeDreamFile(engine: BrainEngine, brainDir: string, slug: strin
   if (!check.ok || lossyRewriteRefusal(filePath, opts.markdown)) return { result: { written: false, held: dreamFileDriftToken(slug, sourceId, 'before') } };
   mkdirSync(dirname(filePath), { recursive: true });
   const staged = `${filePath}.${process.pid}.tmp`;
-  writeInPlaceOf(filePath, staged, opts.markdown);
+  stageInPlaceOf(filePath, staged, opts.markdown);
   if ((existsSync(filePath) ? readFileSync(filePath, 'utf-8') : null) !== check.expectedFileBytes) {
     rmSync(staged, { force: true });
     return { result: { written: false, held: dreamFileDriftToken(slug, sourceId, 'during') } };
@@ -552,7 +552,7 @@ export async function removeReleasedPageFile(engine: BrainEngine, slug: string, 
     if (readFileSync(moved, 'utf-8') === bytes) return { movedTo };
     try {
       const fd = openInPlaceOf(moved, filePath);
-      try { writeFileSync(fd, readFileSync(moved)); } finally { closeSync(fd); }
+      try { writeFileSync(fd, readFileSync(moved)); } catch (error) { rmSync(filePath, { force: true }); throw error; } finally { closeSync(fd); }
     } catch { return { movedTo, ...kept(`it was saved again meanwhile; the save before that is ${moved}`) }; }
     return { movedTo, ...kept('it was saved again meanwhile') };
   });

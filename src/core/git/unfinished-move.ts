@@ -33,7 +33,7 @@ const NOTE = 'gbrain-unfinished-move.json';
 /**
  * A move from commit `from` to `to`; `own`: incoming files that already differed from `from` when it started; `gone`: those
  * the person had deleted, which Git writes again all the same. `waiting`: gbrain has looked since Git stopped, and only
- * these are left of it; whatever else differs by now is the person's.
+ * these may still be left of it (not back yet, or nothing could say what they hold); any other change is the person's.
  */
 interface Move { from: string; to: string; own: string[]; gone?: string[]; waiting?: string[] }
 /** `staged`: the index does not hold what HEAD does. `arriving`: the file's name in the incoming commit, when the disk takes it for the same file (`notes.md`, `Notes.md`). `blob`: what that commit holds there. `unnamed`: the file is here, but its name is not UTF-8, so gbrain can't open it. */
@@ -219,10 +219,11 @@ function undo(root: string, top: string, move: Move, mine: (path: string) => boo
     if (attempt < 5) return undo(root, top, move, mine, attempt + 1);
     throw opError('git_index_locked', `Another git process kept changing ${top} while gbrain looked at what an earlier update left there. Nothing was changed.`, 'Retry when it is done.', { retryable: true });
   }
-  const back = gits.length ? putBack(top, gits, gone) : [], left = [...back, ...unnamed];
+  const back = gits.length ? putBack(top, gits, gone) : [], left = [...back, ...unnamed], done = new Set(gits.map(file => file.path).filter(path => !back.includes(path)));
+  const still = open.map(file => file.path).filter(path => !done.has(path));
   if (!left.length) dropNote(root);
-  else if (!waiting || left.length < waiting.size) try { // Git has stopped, so what is not left of it now never will be
-    writeNote(root, { from: move.from, to: move.to, own: [], waiting: left });
+  else if (!waiting || still.length < waiting.size) try { // Git has stopped, so what does not differ now is none of its leftovers later
+    writeNote(root, { from: move.from, to: move.to, own: [], waiting: still });
   } catch { /* silent-read-ok: no room; the old note stays, and is asked again */ }
   return { put: gits.length - back.length, left, unsure: unsureOf(gits.filter(file => !gone.has(file.path)), left) };
 }

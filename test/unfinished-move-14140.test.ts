@@ -641,6 +641,19 @@ console.log(JSON.stringify(await commitAndPush({ repo: ${JSON.stringify(reader)}
     }
   }, 60_000);
 
+  test('an attachment that nothing could judge while its download failed is not forgotten', async () => {
+    store('bash /not-installed'); git(reader, 'config', 'filter.store.clean', 'tr A-Z a-z');
+    noteOfKilled();
+    writeFileSync(at('z.bin'), 'V'); rmSync(at('long.md'));
+    put(reader, 'mine.md', 'My own note.\n');
+    fullDiskFor('checkout-index');
+    commitInChild('mine.md');
+    expect([read('z.bin'), read('long.md') === LONG]).toEqual(['V', false]);
+    fullDiskFor(); git(reader, 'config', 'filter.store.smudge', 'tr a-z A-Z');
+    expect(commitInChild('z.bin')).toContain('An earlier update of');
+    expect([read('z.bin'), git(reader, 'show', 'HEAD:z.bin')]).toEqual(['V1\n', 'v1']);
+  }, 60_000);
+
   for (const how of ['full disk', 'kill'] as const) test(`a note the person had deleted before the update, ${how}: it stays deleted, and the commit takes only that`, async () => {
     rmSync(at('long.md'));
     if (how === 'full disk') {

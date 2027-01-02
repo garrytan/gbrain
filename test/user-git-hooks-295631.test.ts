@@ -355,7 +355,7 @@ for (const backend of testBackends()) describe(`[${backend}] a refusing pre-comm
       const slug = `notes/${canonical ?? 'database'}`, file = join(root, `${slug}.md`);
       await put(ctx, slug, 'First.'); await settleManagedGitEffects(engine);
       const access = limitAccess(file);
-      writeFileSync(fixer, "#!/bin/sh\nfor f in $(git diff --cached --name-only); do echo 'Added by the hook.' >> \"$f\"; done\necho 'I tidied up, look again.' >&2\nexit 1\n"); chmodSync(fixer, 0o755);
+      writeFileSync(fixer, "#!/bin/sh\nfor f in $(git diff --cached --name-only); do echo 'Added by the hook.' >> \"$f\"; : REPLACE; done\necho 'I tidied up, look again.' >&2\nexit 1\n".replace(': REPLACE', canonical ? ':' : 'text=$(cat "$f"); rm "$f"; printf "%s\\n" "$text" > "$f"')); chmodSync(fixer, 0o755);
       const { revision } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
       const save = () => put(ctx, slug, 'Second.', revision);
       if (canonical) {

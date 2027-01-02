@@ -17,7 +17,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { writeInPlaceOf } from '../atomic-write.ts';
+import { stageInPlaceOf } from '../atomic-write.ts';
 import { replaceFile, writePageFileDirect } from '../replace-file.ts';
 import { sha256 } from '../persistence/digest.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -337,7 +337,7 @@ function publishFile(filePath: string, body: string, expected: string, slug: str
   if (lossyRewriteRefusal(filePath, body)) throw new ProposalFileDrift(proposalDrift(slug, sourceId, 'before'));
   const tmp = `${filePath}.tmp`;
   assertSourceFilesystemActive();
-  writeInPlaceOf(filePath, tmp, body);
+  stageInPlaceOf(filePath, tmp, body);
   if (parseFactsFenceFor(readFileSync(tmp, 'utf-8'), { slug }).warnings.length > 0) {
     rmSync(tmp, { force: true });
     throw new ProposalConflictError('the rewritten facts fence failed validation');
