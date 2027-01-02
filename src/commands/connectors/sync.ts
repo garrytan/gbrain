@@ -26,6 +26,7 @@ import { parseDurationSeconds } from '../../core/sync-concurrency.ts';
 import type { ConnectorProviderName } from '../../core/connectors/types.ts';
 import { flagValueError, intFlagValue } from '../../cli/flag-values.ts';
 import { usageError } from '../../cli/cli-error.ts';
+import { unmatchedLines } from '../../core/transcripts/known-conversations.ts';
 
 interface SyncFlags {
   full: boolean;
@@ -220,6 +221,7 @@ function printResult(r: ConnectorSyncResult, sourceId: string): void {
   }
   if (!p && r.alreadyThere) console.log(`  ${r.alreadyThere} conversation(s) already on an older page from another program; nothing was saved for them`);
   if (r.continued) console.log(`  ${r.continued} conversation(s) went on; their new messages are on the older page`);
+  if (r.unmatched.length) for (const line of unmatchedLines(r.unmatched)) console.log(`  ${line}`);
   if (i?.purged) console.log(`  ${i.purged} conversation(s) left out, because a page of theirs was purged (gbrain pages purges list --source ${sourceId}). To let one back in: gbrain pages unpurge <slug> --source ${sourceId}, then gbrain connectors sync ${r.provider} --source ${sourceId} --full`);
   if (r.hint) console.log(`  ${r.hint.split('\n')[0]}`);
 }

@@ -45,12 +45,22 @@ export interface FailedEntry {
   /** Of a conversation its owner decides about (`OwnerDecides`), with the older page. */
   title?: string;
   page?: PageRef;
+  /** Its owner wants it on a page of its own (`--as-new`), whatever an older page holds: fetched in the next run that reaches it. */
+  asNew?: boolean;
 }
 
 const UNDECIDED_RETRY_MS = 7 * 86_400_000;
 
 /** Nothing failed: these wait for their owner to say what to do about an older page. */
 export const undecided = (ledger: FailedLedger): string[] => Object.keys(ledger).filter((id) => ownerDecides(ledger[id]!.code));
+
+/** The owner's `--as-new`, also for a conversation that was settled before and is no longer in any ledger. */
+export function chooseAsNew(ledger: FailedLedger, id: string, updatedAt = ''): void {
+  const entry = ledger[id];
+  ledger[id] = { attempts: 0, updatedAt: entry?.updatedAt ?? updatedAt, ...(entry?.orgId ? { orgId: entry.orgId } : {}), ...(entry?.title ? { title: entry.title } : {}), asNew: true };
+}
+
+export const chosenAsNew = (ledger: FailedLedger): string[] => Object.keys(ledger).filter((id) => ledger[id]!.asNew);
 
 /** Looked at again after a week, or when it goes on, in case its owner changed the older page. */
 export function recordUndecided(ledger: FailedLedger, stub: ConversationStub, nowMs: number, code: OwnerDecides, found: { title?: string; page?: PageRef }): void {
@@ -84,6 +94,7 @@ export function recordFailedAttempt(ledger: FailedLedger, stub: ConversationStub
     ...(backoff ? { nextRetryAt: new Date(nowMs + backoff).toISOString() } : {}),
     ...(orgId ? { orgId } : {}),
     ...(lastCode ? { code: lastCode } : {}),
+    ...(prior?.asNew ? { asNew: true } : {}),
   };
   ledger[stub.id] = entry;
   return entry;
@@ -100,7 +111,7 @@ const isDue = (entry: FailedEntry, nowIso: string) => !entry.nextRetryAt || entr
 export interface FetchPlan {
   /** Listed conversations to fetch (new, edited, or failed but not quarantined). */
   listed: ConversationStub[];
-  /** Due retained failures, fetched by id (oldest-due first). */
+  /** Due retained failures, fetched by id: what the owner chose, then failures, then what waits for the owner (oldest-due first). */
   retries: ConversationStub[];
   /** Listed new work the `--limit` cap left for a later run. */
   capped: boolean;
@@ -154,8 +165,10 @@ export function planConnectorFetch(input: {
     }
   }
 
-  due.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
-  let retries = due.slice(0, RETRY_BUDGET).map((d) => d.stub);
+  const later = (id: string) => Number(ownerDecides(input.failed[id]?.code));
+  due.sort((a, b) => later(a.stub.id) - later(b.stub.id) || (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  const chosen = due.filter((d) => input.failed[d.stub.id]?.asNew);
+  let retries = [...chosen, ...due.filter((d) => !chosen.includes(d)).slice(0, RETRY_BUDGET)].map((d) => d.stub);
   let take = listed.length;
   if (input.limit !== undefined) {
     const reserved = Math.min(retries.length, Math.ceil(input.limit / 2));

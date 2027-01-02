@@ -125,7 +125,11 @@ gbrain connectors sync chatgpt --as-new <ID,ID>  # save these on a page of their
 
 A conversation left with `--same` is asked about again once it goes on, or on a `--full`
 sync. For an export file, use `gbrain transcripts ingest <file> --as-new <ID,ID>`.
-Messages missing in the middle of an older page are not filled in.
+`--as-new` also works for a conversation that was settled before.
+
+Messages in the middle of a conversation that an older page lacks, or has in other
+words, are not added there. The sync names those pages with the number of messages it
+didn't find.
 
 ### Incremental sync + gap-heal
 

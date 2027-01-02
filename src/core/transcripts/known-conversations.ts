@@ -15,7 +15,7 @@ import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { backgroundContext } from '../persistence/background-context.ts';
 import { sourceMirrorReadOnly } from '../persistence/mirror-read-only.ts';
 import { admitPageAppend, APPEND_TEXT_MAX_BYTES } from '../persistence/page-append.ts';
-import { sourceIsOwnerOnly } from '../access/owner-only.ts';
+import { isOwnerOnlySourceConfig, sourceIsOwnerOnly } from '../access/owner-only.ts';
 import { brainShared } from '../access/serves.ts';
 import { bodyLines } from '../page-body/segment-lines.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
@@ -146,9 +146,10 @@ async function pageText(engine: BrainEngine, page: FoundPage): Promise<string> {
   return parts.join('\n');
 }
 
+/** `unmatched`: messages before the page's last one that it lacks, or has in other words. Nothing is added there. */
 export type KnownConversation =
-  | { state: 'same'; page: PageRef }
-  | { state: 'continued'; page: PageRef; private: boolean; revision: string; from: number }
+  | { state: 'same'; page: PageRef; unmatched: number }
+  | { state: 'continued'; page: PageRef; unmatched: number; private: boolean; revision: string; from: number }
   | { state: typeof MAYBE_SAME; page: PageRef };
 
 interface Compared { held: boolean[]; page: FoundPage | null }
@@ -182,6 +183,15 @@ async function withParts(engine: BrainEngine, pages: readonly FoundPage[]): Prom
   return [...found.values()];
 }
 
+export interface UnmatchedConversation { id: string; title?: string; page: PageRef; messages: number }
+const UNMATCHED_NAMED = 20;
+/** What a sync or an ingest says about older pages that don't hold every message. */
+export function unmatchedLines(chats: readonly UnmatchedConversation[]): string[] {
+  return [`${chats.length} older page(s) lack messages in the middle of their chat, or have them in other words. Nothing was added there. To have such a chat whole on a page of its own as well, run again with --as-new <ID,ID>:`,
+    ...chats.slice(0, UNMATCHED_NAMED).map(c => `  ${c.id}${c.title ? ` "${c.title}"` : ''}: ${c.messages} message(s) not found on ${c.page.slug} (source ${c.page.source_id})`),
+    ...(chats.length > UNMATCHED_NAMED ? [`  and ${chats.length - UNMATCHED_NAMED} more (--json lists them all)`] : [])];
+}
+
 const snippet = (text: string) => text.split(/[\n*_`\[\]<>#|\\]/).map(s => s.trim()).reduce((a, b) => (b.length > a.length ? b : a), '').slice(0, 60);
 
 /** The chat's page from another program, with the first message it lacks; null when the brain has none. Of two pages that hold as much, the one in `sourceId` counts. */
@@ -192,8 +202,8 @@ export async function findConversation(engine: BrainEngine, known: KnownConversa
   const answer = ({ held, page }: Compared, sure: boolean, fallback: PageRef): KnownConversation => {
     const ref = (p: PageRef) => ({ slug: p.slug, source_id: p.source_id });
     if (!sure || !page) return { state: MAYBE_SAME, page: ref(page ?? fallback) };
-    const from = held.lastIndexOf(true) + 1;
-    return from < messages.length ? { state: 'continued', page: ref(page), private: page.private, revision: page.revision, from } : { state: 'same', page: ref(page) };
+    const from = held.lastIndexOf(true) + 1, found = { page: ref(page), unmatched: held.slice(0, from).filter(h => !h).length };
+    return from < messages.length ? { state: 'continued', ...found, private: page.private, revision: page.revision, from } : { state: 'same', ...found };
   };
 
   const id = uuidOf(session.meta.sessionId);
@@ -230,7 +240,9 @@ export async function findConversation(engine: BrainEngine, known: KnownConversa
 export async function keepsOutNewMessages(engine: BrainEngine, sourceId: string, older: Extract<KnownConversation, { state: 'continued' }>): Promise<boolean> {
   const there = older.page.source_id;
   if (await sourceMirrorReadOnly(engine, there)) return true;
-  if (there === sourceId || await sourceIsOwnerOnly(engine, there)) return false;
+  if (there === sourceId) return false;
+  // A failed read counts as open to others here, and as owner-only for `sourceId`: both keep the messages out.
+  if (await engine.readOwnerOnlySourceConfig(there).then(row => row !== null && isOwnerOnlySourceConfig(row.config), () => false)) return false;
   return await sourceIsOwnerOnly(engine, sourceId) || !older.private && await brainShared(engine).catch(() => true);
 }
 

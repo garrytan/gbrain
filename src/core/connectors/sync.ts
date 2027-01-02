@@ -34,7 +34,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { runTranscriptsIngest } from '../transcripts/ingest.ts';
-import { ownerDecides, previewConversations, readKnownConversations, type KnownConversations, type PageRef, type PreviewState } from '../transcripts/known-conversations.ts';
+import { ownerDecides, previewConversations, readKnownConversations, type KnownConversations, type PageRef, type PreviewState, type UnmatchedConversation } from '../transcripts/known-conversations.ts';
 import type { TranscriptsIngestResult } from '../transcripts/ingest.ts';
 import { submitEmbedBackfill } from '../embed-backfill-submit.ts';
 import { runEmbedCore } from '../../commands/embed.ts';
@@ -55,7 +55,7 @@ import { resolveCredential } from './credentials.ts';
 import { CONNECTOR_SPOOL_BATCH, CONNECTOR_SPOOL_BYTES, pruneSpool, removeSpool, writeSpool } from './spool.ts';
 import type { FailedLedger } from './failed-ledger.ts';
 import type { ChatHistoryProvider, ConnectorProviderName, ConversationStub, ProbeResult } from './types.ts';
-import { QUARANTINE_ATTEMPTS, TOOL_RESULTS_MISSING, fullSyncArgv, planConnectorFetch, readFailedLedger, recordFailedAttempt, recordUndecided, toolResultsNote, undecided } from './failed-ledger.ts';
+import { chooseAsNew, chosenAsNew, QUARANTINE_ATTEMPTS, TOOL_RESULTS_MISSING, fullSyncArgv, planConnectorFetch, readFailedLedger, recordFailedAttempt, recordUndecided, toolResultsNote, undecided } from './failed-ledger.ts';
 import {
   authErrorAtKey,
   connectorSourceKey,
@@ -113,6 +113,8 @@ export interface ConnectorSyncResult {
   alreadyThere: number;
   /** Conversations whose new messages went onto such an older page. */
   continued: number;
+  /** Conversations whose older page lacks messages in the middle, or has them in other words. They were not added. */
+  unmatched: UnmatchedConversation[];
   /** Conversations not saved until their owner decides about an older page that may be the same one, or that gbrain may not write to (`--same`, `--as-new`). */
   undecided: number;
   /** Dry run: what the brain has of the listed conversations. Only the sync, which fetches each once, compares the texts. */
@@ -291,6 +293,7 @@ export async function runConnectorSync(
     skippedUnchanged: 0,
     alreadyThere: 0,
     continued: 0,
+    unmatched: [],
     undecided: 0,
     quarantined: [],
     pending: [],
@@ -340,8 +343,8 @@ export async function runConnectorSync(
     synced[id] = failed[id].updatedAt;
     delete failed[id];
   }
-  for (const id of opts.asNew ?? []) if (failed[id]) delete failed[id].nextRetryAt;
-  if (opts.same?.length && !opts.dryRun) await saveLedgers();
+  for (const id of opts.asNew ?? []) chooseAsNew(failed, id, synced[id]);
+  if ((opts.same?.length || opts.asNew?.length) && !opts.dryRun) await saveLedgers();
   const stopBefore = watermark ? subtractDays(watermark, windowDays, now) : undefined;
 
   // LIST (metadata) — collect stubs newer than the window bound, newest-first.
@@ -502,7 +505,7 @@ export async function runConnectorSync(
           embed: opts.embed ?? false,
           context: opts.context,
           known,
-          asNew: opts.asNew,
+          asNew: [...opts.asNew ?? [], ...chosenAsNew(failed)],
         });
         base.alreadyThere += r.sessionsAlreadyThere ?? 0;
         base.continued += r.sessionsContinued ?? 0;
@@ -538,6 +541,7 @@ export async function runConnectorSync(
             if (!retryIds.has(stub.id)) blockingFailures++;
             continue;
           }
+          if (session?.unmatched) base.unmatched.push({ id: stub.id, ...(session.title ? { title: session.title } : {}), page: session.olderPage!, messages: session.unmatched });
           if (stub.updatedAt) synced[stub.id] = stub.updatedAt;
           delete failed[stub.id];
         }

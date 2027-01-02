@@ -16,7 +16,7 @@ const plain = (text: string): string => text.normalize('NFKC').toLowerCase().rep
 
 export interface ComparableMessage { role: TranscriptMessage['role']; /** The message as saved and as sent: an old page may have either. */ texts: readonly string[] }
 
-interface Line { raw: string; start: number; end: number }
+interface Line { words: string; /** The line without its speaker's name, where that leaves few words. */ spoken: string[]; start: number; end: number }
 
 export interface PageWords { text: string; lines: Line[] }
 
@@ -27,7 +27,9 @@ export function pageWords(body: string): PageWords {
   for (const raw of body.split('\n')) {
     const words = plain(raw);
     if (!words) continue;
-    lines.push({ raw, start: at, end: at + words.length });
+    const spoken: string[] = words.length < SHORT ? [words] : [];
+    for (let colon = raw.indexOf(':'); colon >= 0 && colon < LABEL; colon = raw.indexOf(':', colon + 1)) spoken.push(plain(raw.slice(colon + 1)));
+    lines.push({ words, spoken: spoken.filter(s => s && s.length < SHORT), start: at, end: at + words.length });
     parts.push(words);
     at += words.length;
   }
@@ -36,12 +38,9 @@ export function pageWords(body: string): PageWords {
 
 /** The line that ends `key`, when the lines from `at` on say exactly that, alone or behind a speaker's name; null when they don't. */
 function says(lines: readonly Line[], at: number, key: string): Line | null {
-  const { raw } = lines[at]!;
-  const spoken = [raw];
-  for (let colon = raw.indexOf(':'); colon >= 0 && colon < LABEL; colon = raw.indexOf(':', colon + 1)) spoken.push(raw.slice(colon + 1));
-  for (const words of spoken) {
-    let said = plain(words), last = at;
-    while (said && said.length < key.length && key.startsWith(said) && last + 1 < lines.length) said += plain(lines[++last]!.raw);
+  for (let said of lines[at]!.spoken) {
+    let last = at;
+    while (said.length < key.length && key.startsWith(said) && last + 1 < lines.length) said += lines[++last]!.words;
     if (said === key) return lines[last]!;
   }
   return null;

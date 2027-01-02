@@ -24,7 +24,7 @@ import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { parseTranscriptMaxBytes } from '../core/transcripts/byte-cap.ts';
 import { TOOL_RESULTS_MISSING } from '../core/libraries/session-mark.ts';
 import { TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, unclearRemovalsNote, type TranscriptFormat } from '../core/transcripts/types.ts';
-import { ownerDecides } from '../core/transcripts/known-conversations.ts';
+import { ownerDecides, unmatchedLines } from '../core/transcripts/known-conversations.ts';
 import { runTranscriptsIngest, type TranscriptsIngestResult } from '../core/transcripts/ingest.ts';
 import { isOpenclawCheckpointFile } from '../core/transcripts/openclaw.ts';
 import { isGrokSessionSidecarStrict } from '../core/transcripts/grok.ts';
@@ -380,6 +380,8 @@ export function fmtSummary(r: TranscriptsIngestResult, sourceId = 'default'): st
   }
   if (r.sessionsAlreadyThere) lines.push(`already there: ${r.sessionsAlreadyThere} chat(s) on an older page from another program; nothing was saved for them`);
   if (r.sessionsContinued) lines.push(`continued: ${r.sessionsContinued} chat(s) on an older page from another program, with their new messages`);
+  const partly = r.files.flatMap(f => f.sessions).filter(s => s.unmatched && !ownerDecides(s.code));
+  if (partly.length) lines.push(...unmatchedLines(partly.map(s => ({ id: s.sessionId, title: s.title, page: s.olderPage!, messages: s.unmatched! }))));
   if (r.sessionsUndecided) {
     const waiting = r.files.flatMap(f => f.sessions).filter(s => ownerDecides(s.code));
     lines.push(`not saved: ${waiting.length} chat(s), because an older page may be the same one or its new messages can't go there (gbrain may not write to it, or others could read them). To save one on a page of its own as well, import again with --as-new <ID,ID>:`,

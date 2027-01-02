@@ -166,6 +166,8 @@ export interface IngestSessionOutcome {
   title?: string;
   /** The page another program wrote for this chat: it holds all of it (`already_there`), took its new messages (no `skipped`), only looks like it (`maybe_same`), or lacks new messages gbrain may not write to it (`older_page_not_writable`). */
   olderPage?: PageRef;
+  /** Messages in the middle of the chat that weren't found on `olderPage`: it lacks them, or has them in other words. They were not added. */
+  unmatched?: number;
 }
 
 export interface IngestFileOutcome {
@@ -549,6 +551,7 @@ async function keepOlderPage(engine: BrainEngine, opts: TranscriptsIngestOpts, s
     return false;
   };
   if (older.state === MAYBE_SAME) return undecided(MAYBE_SAME);
+  if (older.unmatched) outcome.unmatched = older.unmatched;
   if (older.state === 'same') {
     outcome.skipped = 'already_there';
     result.sessionsAlreadyThere = (result.sessionsAlreadyThere ?? 0) + 1;

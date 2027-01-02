@@ -4,6 +4,7 @@
  * connectors and `transcripts ingest`, managed writes on and off. PGLite, and PostgreSQL when DATABASE_URL is set.
  * Synthetic data only, no network.
  */
+import { bodyLines } from '../src/core/page-body/segment-lines.ts';
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -271,6 +272,22 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     } finally { await engine.executeRaw(`UPDATE sources SET config = config - 'owner_only' WHERE id=$1`, [SOURCE]); }
   }));
 
+  test('in a source whose readers cannot be told gets no new messages', () => inHome(async () => {
+    await fresh();
+    const c = chat(), state = newFixtureState([c]);
+    await oldPage(c);
+    goOn(c);
+    await engine.executeRaw(`UPDATE sources SET config = COALESCE(config, '{}'::jsonb) || '{"owner_only": true}'::jsonb WHERE id=$1`, [SOURCE]);
+    const read = engine.readOwnerOnlySourceConfig;
+    engine.readOwnerOnlySourceConfig = async function (id: string) { if (id === ARCHIVE) throw new Error('timeout'); return read.call(engine, id); };
+    try {
+      expect(await sync(state)).toMatchObject({ undecided: 1, continued: 0 });
+    } finally {
+      engine.readOwnerOnlySourceConfig = read;
+      await engine.executeRaw(`UPDATE sources SET config = config - 'owner_only' WHERE id=$1`, [SOURCE]);
+    }
+  }));
+
   test('in another source gets no new messages when other people use the brain, unless it is private', () => inHome(async () => {
     await fresh();
     const open = chat(), closed = chat(), state = newFixtureState([open, closed]);
@@ -334,6 +351,55 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await cli('--as-new', c.id);
     expect((await pages(mark(c))).map(p => p.source_id)).toEqual([ARCHIVE, SOURCE]);
   }));
+
+  /** A page a program made from another app's database, with that app's own id and a summary above the messages. */
+  const appPage = (c: FixtureConversation, turns = c.turns, head: Record<string, string> = {}) => oldPage(c,
+    { source: 'chatgpt', source_id: link(c), url: link(c), date: iso(c.createTime).slice(0, 10), updated: iso(c.updateTime), message_count: String(turns.length), app_doc_id: randomUUID(), ...head },
+    { body: `Three beds and a path.\n\n## Messages\n\n${turns.map(t => `### ${t.role === 'user' ? 'User' : 'Assistant'}\n\n${t.text}`).join('\n\n')}` });
+
+  test('made from the database of another app goes on, and says which messages it did not find there', () => inHome(async () => {
+    await fresh();
+    const same = chat(), further = chat(), gap = chat(), state = newFixtureState([same, further, gap]);
+    await appPage(same);
+    await appPage(further, further.turns, { visibility: 'private' });
+    await appPage(gap, [gap.turns[0]!, gap.turns[1]!, gap.turns[3]!]);
+    goOn(further);
+    expect(await sync(state)).toMatchObject({ alreadyThere: 2, continued: 1, undecided: 0, unresolved: 0,
+      unmatched: [{ id: gap.id, title: gap.title, page: { source_id: ARCHIVE }, messages: 1 }] });
+    const [page] = await pages(mark(further));
+    expect(page!.frontmatter).toMatchObject({ visibility: 'private', source_id: link(further) });
+    expect(page!.body).toContain('two cherry tomatoes');
+    expect((await pages(mark(gap)))[0]!.body).not.toContain('yes please');
+    expect(await sync(state)).toMatchObject({ fetched: 0, unmatched: [] });
+    expect(await sync(state, { asNew: [gap.id] })).toMatchObject({ unresolved: 0, ingest: { imported: 1 } });
+    expect((await pages(mark(gap))).map(p => p.source_id)).toEqual([ARCHIVE, SOURCE]);
+  }));
+
+  test('chosen for a page of its own is saved there, however many are chosen at once', () => inHome(async () => {
+    await fresh();
+    const all = Array.from({ length: 13 }, () => chat()), state = newFixtureState(all);
+    for (const [i, c] of all.entries()) await oldPage(c, {}, { title: `Renamed ${n} ${i}` });
+    expect(await sync(state)).toMatchObject({ undecided: 13 });
+    expect(await sync(state, { asNew: all.map(c => c.id), limit: 5 })).toMatchObject({ undecided: 0, unresolved: 8, ingest: { imported: 5 } });
+    expect(await sync(state)).toMatchObject({ undecided: 0, unresolved: 0, ingest: { imported: 8 } });
+  }));
+
+  test('of three million characters goes on in seconds', () => inHome(async () => {
+    await fresh();
+    const c = chat(), state = newFixtureState([c]);
+    for (let i = 0; i < 1_500; i++) c.turns.push({ role: 'user', text: i % 3 ? `Question ${i} of ${mark(c)}: and then?` : `go ${i}` }, { role: 'assistant', text: `Answer ${i} for ${mark(c)}.\n${`- step ${i}: water the bed, then wait\n`.repeat(50)}` });
+    await appPage(c);
+    goOn(c);
+    const started = Date.now();
+    expect(await sync(state)).toMatchObject({ continued: 1, unmatched: [] });
+    expect(Date.now() - started).toBeLessThan(60_000);
+    await sync(state, { full: true });
+    const [page] = await engine.executeRaw<{ id: number; slug: string; source_id: string }>(`SELECT id, slug, source_id FROM pages WHERE frontmatter->>'source_id'=$1`, [link(c)]);
+    let text = '';
+    for await (const lines of bodyLines(engine, { ...page!, id: Number(page!.id) })) text += `${lines.join('\n')}\n`;
+    expect(text.split('two cherry tomatoes')).toHaveLength(2);
+    expect(text.length).toBeGreaterThan(2_800_000);
+  }), 180_000);
 
   test('split over several pages goes on on its last one', () => inHome(async () => {
     await fresh();
