@@ -46,6 +46,7 @@ import { getWorktreeBinding } from '../core/persistence/ownership.ts';
 import { spawn, spawnSync } from '../core/spawn.ts';
 import { broughtByGoogle, configThere, googleSettings, lacksHere, linkedGoogle, refusedHere } from '../core/rust-next/google-settings.ts';
 import { returnChatRecords, takeChatRecords } from '../core/rust-next/chat-records.ts';
+import { returnCollectors, takeCollectors, tellCollectors } from '../core/rust-next/moved-collectors.ts';
 import { isRustNext } from '../core/rust-next/kind.ts';
 import { givenSettings, readSetting, REQUEST_LOG_DAYS, SEARCH_SETTINGS, withSettings } from '../core/rust-next/search-settings.ts';
 import { BringOver } from './engine-bring-over.ts';
@@ -192,12 +193,14 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
       }
       chats = await takeChats(engine, dir);
       await takeChatRecords(engine, dir);
+      await takeCollectors(engine, dir, false);
       saveConfig(await takeSettings(engine, next, say));
       say(`The brain was closed for saves for ${((Date.now() - began) / 1000).toFixed(1)} seconds.`);
     } else {
       waiting = await writeWaiting(engine);
       chats = await takeChats(engine, dir);
       await takeChatRecords(engine, dir);
+      await takeCollectors(engine, dir, true);
       saveConfig(await takeSettings(engine, next, say));
     }
     BringOver.forget(dir);
@@ -439,6 +442,7 @@ async function tryBack(file: Moved, { json, onlyIfSame, discard }: Options, deps
       await keepRemoteHad(engine);
       await returnChats(engine, dir);
       await returnGoogleChoices(engine, dir);
+      await returnCollectors(engine, dir);
       if (isRustNext(file)) await returnSettings(engine, file);
       await openAgain(engine, closed);
     }
@@ -587,6 +591,7 @@ async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, 
   }
   const held = differences.filter(d => d.what === 'held');
   await tellGoogles(engine, closed.to, session, there, new Set(held.map(d => d.name)));
+  await tellCollectors(engine, closed.to, async (source, hashes) => (await session.ask({ purged: { source, hashes } })).purged as boolean[]);
   for (const d of held) if (d.file !== undefined) keep(d.name, Buffer.from(d.file));
   lines(differences.filter(d => d.what === 'note')).forEach(l => say(l));
   if (!held.length) return counts;

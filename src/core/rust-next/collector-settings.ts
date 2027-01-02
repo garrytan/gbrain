@@ -67,3 +67,5 @@ export function beginCollector(dir: string, source: string, file: CollectorFile)
 }
 
 export const shortHash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 20);
+/** `parts`: what `renderedParts` gives of the text. */
+export const madeOf = ({ text, fields }: { text: string; fields: Map<string, string> }): Made => ({ text: shortHash(text), fields: [...fields.values()].map(shortHash) });

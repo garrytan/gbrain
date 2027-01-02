@@ -38,7 +38,7 @@ import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } f
 import { classifyConnectorError } from './item-holds.ts';
 import { writeHeldRetryPointer } from './item-holds-store.ts';
 import { storedConnectorPage } from './fence-carry.ts';
-import { collectorItemBeforeSql, type NamingPage, pagesNamingItem } from './owner-labels.ts';
+import { itemBeforeSql, type NamingPage, pagesNamingItem } from './owner-labels.ts';
 import { purgedPageOfItem } from './purged-item.ts';
 import {
   CollectorAccountTakenError, collectorStopOf, CollectorStoppedError, pageProblem, putAside,
@@ -58,7 +58,7 @@ type Work = (run: CollectorRun) => Promise<CollectorEnd | void>;
 type ItemPage = Pick<NamingPage, 'slug' | 'source_path' | 'live'> & { headless?: true };
 interface SourceRow { id: string; incarnation: string; archived: boolean; config: Record<string, unknown> }
 interface Aside extends AsideItem { /** The write that failed on a managed brain. */ requestId?: string }
-interface State { version: 1; source_id: string; incarnation: string; aside: Aside[]; last_run: CollectorRunResult | null; last_good_at: number | null }
+export interface State { version: 1; source_id: string; incarnation: string; aside: Aside[]; last_run: CollectorRunResult | null; last_good_at: number | null }
 interface OpenWrite { slug: string; writeId?: string; part?: string }
 interface Positions extends Record<string, unknown> { /** By part, each as JSON text. */ positions: Record<string, string> }
 
@@ -173,10 +173,18 @@ export class BrainCollectorStore implements CollectorStore {
   }
 }
 
-async function readState(engine: BrainEngine, { id, incarnation }: SourceRow): Promise<State> {
+export async function readState(engine: BrainEngine, { id, incarnation }: Pick<SourceRow, 'id' | 'incarnation'>): Promise<State> {
   const [row] = await engine.executeRaw<{ completed_keys: State[] }>('SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [COLLECTOR_STATE_OP, connectorStateKey(id, incarnation)]);
   return row?.completed_keys?.[0] ?? { version: 1, source_id: id, incarnation, aside: [], last_run: null, last_good_at: null };
 }
+
+export const writeState = (tx: Pick<BrainEngine, 'executeRaw'>, state: State) => tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
+  ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`, [COLLECTOR_STATE_OP, connectorStateKey(state.source_id, state.incarnation), JSON.stringify([state])]);
+
+/** The live pages that were saved without their header, as an agent may do, and the item each was made for. Their versions tell, unless some of them are gone. */
+export const collectorPagesWithoutHeader = (engine: BrainEngine, sourceId: string) => engine.executeRaw<{ slug: string; source_path: string | null; item: string; frontmatter?: undefined }>(`SELECT p.slug, p.source_path, made_for.item FROM pages p,
+  LATERAL (${itemBeforeSql('collector_item', 'p.id', 'sure')}) made_for
+  WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.version_history_gap_at IS NULL AND p.frontmatter->>'collector_item' IS NULL ORDER BY p.id DESC`, [sourceId]);
 
 /** The path a page was saved with, whose letters can be larger than its slug's. */
 const pathOf = ({ slug, source_path }: { slug: string; source_path: string | null }) => source_path && slugifyPath(source_path) === slug ? source_path : `${slug}.md`;
@@ -268,8 +276,7 @@ class BrainRun {
     const positions: Positions = { positions: Object.fromEntries(this.positions) };
     await this.engine.transaction(async tx => {
       await this.fence(tx);
-      await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
-        ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`, [COLLECTOR_STATE_OP, connectorStateKey(id, incarnation), JSON.stringify([this.state])]);
+      await writeState(tx, this.state);
       if (this.managed) return;
       await writeConnectorDbCursor(tx, this.cursorKey, positions);
       if (good) await tx.executeRaw('UPDATE sources SET last_sync_at=now() WHERE id=$1 AND incarnation=$2::uuid', [id, incarnation]);
@@ -492,13 +499,11 @@ class BrainRun {
     return (await this.engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL AND frontmatter->>'visibility' = 'private'`, [this.row.id, slug])).length > 0;
   }
 
-  /** The pages that were made for an item, deleted ones too. One that was saved without its header, as an agent may do, names no item any more: its versions do, unless some of them are gone. */
+  /** The pages that were made for an item, deleted ones too. One that was saved without its header, as an agent may do, names no item any more. */
   private async pagesOf(item: string): Promise<Array<ItemPage>> {
     const own = (await pagesNamingItem(this.engine, this.row.id, 'collector_item', item)).filter(page => page.own);
     if (own.some(page => page.live)) return own;
-    this.headless ??= new Map((await this.engine.executeRaw<{ slug: string; source_path: string | null; item: string }>(`SELECT p.slug, p.source_path, made_for.item FROM pages p,
-      LATERAL (${collectorItemBeforeSql('p.id', true)}) made_for
-      WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.version_history_gap_at IS NULL AND p.frontmatter->>'collector_item' IS NULL ORDER BY p.id DESC`, [this.row.id])).map(({ item, ...page }) => [item, { ...page, live: true, headless: true }]));
+    this.headless ??= new Map((await collectorPagesWithoutHeader(this.engine, this.row.id)).map(({ item, ...page }) => [item, { ...page, live: true, headless: true }]));
     const without = this.headless.get(item);
     return without ? [without, ...own] : own;
   }

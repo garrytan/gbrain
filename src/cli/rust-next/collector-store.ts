@@ -20,7 +20,7 @@ import { OperationError } from '../../core/ops/contract.ts';
 import { acquirePageLock, type PageLockHandle } from '../../core/page-lock.ts';
 import { isWriteRequestId } from '../../core/persistence/types.ts';
 import {
-  beginCollector, collectorFile, collectorIds, collectorsDir, collectorSources, collectorState, openCollectorItems, shortHash, writeCollectorFile, writeCollectorState,
+  beginCollector, collectorFile, collectorIds, collectorsDir, collectorSources, collectorState, madeOf, openCollectorItems, shortHash, writeCollectorFile, writeCollectorState,
   type CollectorFile, type CollectorItem, type CollectorItems, type CollectorState, type Made,
 } from '../../core/rust-next/collector-settings.ts';
 import { purgedItem } from '../../core/rust-next/google-settings.ts';
@@ -138,10 +138,6 @@ export class RustCollectorStore implements CollectorStore {
   }
 }
 
-const hashes = (page: Pick<ParsedMarkdown, 'compiled_truth' | 'title' | 'frontmatter'>): Made => {
-  const { text, fields } = renderedParts(page);
-  return { text: shortHash(text), fields: [...fields.values()].map(shortHash) };
-};
 const same = (a: ParsedMarkdown, b: ParsedMarkdown) => isDeepStrictEqual(
   [a.frontmatter, a.compiled_truth, a.timeline, a.title, a.type, [...a.tags].sort()], [b.frontmatter, b.compiled_truth, b.timeline, b.title, b.type, [...b.tags].sort()]);
 const textOf = (page: ParsedMarkdown) => serializeMarkdown(page.frontmatter, page.compiled_truth, page.timeline, { type: page.type, title: page.title, tags: page.tags });
@@ -332,7 +328,7 @@ class RustRun {
 
   /** Before the brain gets it: a run that breaks off then still knows its own text. `save`: the write that takes it there, if it isn't there already. */
   private note({ item, part, isText }: Of, slug: string, page: ParsedMarkdown, save?: string): void {
-    const before = this.items.all.get(item), made = hashes(page), isMade = (one: Made) => one.text === made.text && isDeepStrictEqual(one.fields, made.fields);
+    const before = this.items.all.get(item), made = madeOf(renderedParts(page)), isMade = (one: Made) => one.text === made.text && isDeepStrictEqual(one.fields, made.fields);
     const last = before?.slug === slug && (before.part ?? part) === part ? before.made.at(-1) : undefined;
     if (!save && last && isMade(last)) return;
     const by = save ? { save, ...(isText ? { adds: true as const } : {}) } : {};
