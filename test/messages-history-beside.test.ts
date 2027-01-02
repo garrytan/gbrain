@@ -30,14 +30,15 @@ const said = (id: string, text: string) => ({ key: { remoteJid: DANA, fromMe: fa
 function historyServer(...names: string[]) {
   const silent = new Set(names);
   const asked: string[] = [];
+  const parts = new Map<string, unknown>();
   const server = Bun.serve({ port: 0, hostname: '127.0.0.1', idleTimeout: 0, fetch: async request => {
     const name = new URL(request.url).pathname.slice(1);
     asked.push(name);
     if (silent.has(name)) return new Promise<Response>(() => {});
-    return Response.json([said(`old-${name}`, `old ${name}`)]);
+    return Response.json(parts.get(name) ?? { messages: [said(`old-${name}`, `old ${name}`)] });
   } });
   cleanups.push(() => server.stop(true));
-  return { silent, asked, url: (name: string) => `http://127.0.0.1:${server.port}/${name}` };
+  return { silent, asked, parts, url: (name: string) => `http://127.0.0.1:${server.port}/${name}` };
 }
 
 interface Seen { connected: number; config?: Record<string, any> }
@@ -49,7 +50,7 @@ function library(seen: Seen = { connected: 0 }): Baileys {
     proto: { Message: { ...json, AppStateSyncKeyData: { fromObject: same }, ProtocolMessage: { Type: { REVOKE: 0, MESSAGE_EDIT: 14 } } } },
     unwrapDeviceSentMessage: same, normalizeMessageContent: same, cleanMessage() {}, toNumber: Number, jidNormalizedUser: (id: string | null | undefined) => id ?? '',
     DEFAULT_CONNECTION_CONFIG: { makeSignalRepository: () => ({}) },
-    downloadAndProcessHistorySyncNotification: async ({ url }: { url: string }, { signal }: { signal?: AbortSignal }) => ({ messages: await (await fetch(url, { signal })).json(), contacts: [], lidPnMappings: [] }),
+    downloadAndProcessHistorySyncNotification: async ({ url }: { url: string }, { signal }: { signal?: AbortSignal }) => ({ contacts: [], lidPnMappings: [], ...await (await fetch(url, { signal })).json() }),
     makeWASocket: (config: Record<string, unknown>) => {
       seen.config = config;
       const listeners: Array<[string, (value: unknown) => void]> = [];
@@ -139,5 +140,29 @@ describe('a part of the history whose address never answers', () => {
     // The next one gets its turn again.
     part(queue, server.url('d'));
     expect(await reader.read()).toEqual({ added: 1, late: false });
+  }, 30_000);
+
+  test('a message that comes on its own and in the history at the same time is there once', async () => {
+    const server = historyServer('a');
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    const [lunch, hidden] = ['120363000000000001@g.us', '900000000001111@lid'];
+    const pizza = (participant: string) => ({ key: { remoteJid: lunch, fromMe: false, id: 'P', participant }, messageTimestamp: 1_798_050_000, message: { conversation: 'Pizza?' } });
+    server.parts.set('a', { messages: [pizza(hidden)], lidPnMappings: [{ lid: hidden, pn: DANA }] });
+    // The name of the group is asked for once, and its answer takes a while.
+    let asked = false;
+    const reader = arrivalReader(queue, makeDirectory(queue), library(), new AbortController().signal, { history: 100, mostHistory: 800 }, async () => {
+      if (asked) return;
+      asked = true;
+      await Bun.sleep(500);
+    });
+    part(queue, server.url('a'));
+    await reader.read();
+    server.silent.clear();
+    const { message, ...wire } = pizza(hidden);
+    queue.arrive(JSON.stringify({ me, wire }), Buffer.from(JSON.stringify(message)));
+    await Promise.all([reader.read(), reader.history()]);
+    queue.releaseHeld();
+    expect(queue.arrivalCount()).toBe(0);
+    expect(texts(queue)).toEqual(['Pizza?']);
   }, 30_000);
 });

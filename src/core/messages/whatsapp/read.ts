@@ -203,10 +203,10 @@ export type Arrival = { me: { id: string; lid?: string } } & ({ stanza: Stanza }
 
 /**
  * Reads one arrival: a message, the messages the phone sends when it's linked, or one it sent again on request.
- * `fetched` runs the download of a part of the history and may give it up.
+ * `fetched` runs the download of a part of the history and may give it up; a small part is `atHand`, in the message itself.
  */
 export async function readArrival(arrival: { raw: string; plain: Uint8Array | null; receivedAt: number }, directory: Directory, baileys: BaileysRead,
-  fetched: <T>(download: (signal?: AbortSignal) => Promise<T>) => Promise<T> = download => download()): Promise<ChatMessage[]> {
+  fetched: <T>(download: (signal?: AbortSignal) => Promise<T>, atHand: boolean) => Promise<T> = download => download()): Promise<ChatMessage[]> {
   const raw = JSON.parse(arrival.raw) as Arrival;
   const { me } = raw;
   if (!arrival.plain) throw new Error('This arrival holds no message.');
@@ -221,8 +221,7 @@ export async function readArrival(arrival: { raw: string; plain: Uint8Array | nu
   if (own?.historySyncNotification) {
     const part = own.historySyncNotification;
     const read = (signal?: AbortSignal) => baileys.downloadAndProcessHistorySyncNotification(part, { signal });
-    // A small part comes along in the message itself.
-    const history = await (part.initialHistBootstrapInlinePayload?.length ? read() : fetched(read)).catch((error: unknown) => {
+    const history = await fetched(read, !!part.initialHistBootstrapInlinePayload?.length).catch((error: unknown) => {
       // Only the server's name: the rest of the address opens the file.
       const reason = (error instanceof Error ? error.message : String(error)).replace(/https?:\/\/([^\s/]+)\S*/g, '$1');
       throw new Error(`${HISTORY_UNREAD} (${reason}).`);

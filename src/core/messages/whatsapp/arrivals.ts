@@ -23,10 +23,23 @@ export function arrivalReader(queue: MessageQueue, directory: Directory, baileys
   /** A part has just taken too long: the next ones aren't waited for, or many of them would hold up a message for long. */
   let slow = false;
   let round = waits.history * 2;
+  /**
+   * Only the download runs beside the rest. What was read goes into the queue one arrival after the other: a message both
+   * in the history and on its own is known as one only once the first of them is in, with every ID its sender has.
+   */
+  let turns: Promise<void> = Promise.resolve();
+  const turn = (): Promise<() => void> => {
+    const before = turns;
+    let done = () => {};
+    turns = new Promise(resolve => { done = resolve; });
+    return before.then(() => done);
+  };
 
   async function pass(opts: { retry?: boolean; history?: boolean }, ms: () => number): Promise<{ added: number; late: boolean }> {
     let late = false;
-    const within = async <T>(download: (signal?: AbortSignal) => Promise<T>): Promise<T> => {
+    let release = () => {};
+    const within = async <T>(download: (signal?: AbortSignal) => Promise<T>, atHand: boolean): Promise<T> => {
+      if (atHand) return download();
       const cut = new AbortController();
       const end = () => cut.abort(new Error('GBrain is stopping'));
       const limit = ms();
@@ -41,12 +54,21 @@ export function arrivalReader(queue: MessageQueue, directory: Directory, baileys
         ending.removeEventListener('abort', end);
       }
     };
-    const { added } = await queue.readArrivals(async arrival => {
-      const messages = await readArrival(arrival, directory, baileys, within);
-      for (const message of messages) await named(message);
-      return messages;
-    }, { ...opts, ending });
-    return { added, late };
+    try {
+      const { added } = await queue.readArrivals(async arrival => {
+        // The arrival before this one is in the queue by now.
+        release();
+        release = opts.history ? () => {} : await turn();
+        const messages = await readArrival(arrival, directory, baileys, !opts.history ? within : async (download, atHand) => {
+          const history = await within(download, atHand);
+          release = await turn();
+          return history;
+        });
+        for (const message of messages) await named(message);
+        return messages;
+      }, { ...opts, ending });
+      return { added, late };
+    } finally { release(); }
   }
 
   return {
