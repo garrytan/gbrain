@@ -1,5 +1,7 @@
 /** Existing trusted core source entry points retain their ordinary result shapes. */
 import { resolve } from 'node:path';
+import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
+import { ensureOwnerOnlyMarkTriggersAtRun } from '../access/owner-only-marks.ts';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { msysToNativePath } from '../path-confine.ts';
@@ -83,10 +85,12 @@ export function managedSourceAddInput(opts:AddSourceOpts):SourceLifecycleInput{
     createDirectory:!!(opts.github||opts.google||(opts.meetings||opts.slack||opts.appleContacts||opts.publishedWorks)&&path),requireGitContent:!!(path&&!opts.remoteUrl&&!opts.github&&!opts.google&&!opts.meetings&&!opts.slack&&!opts.imessage&&!opts.appleContacts&&!opts.publishedWorks&&!opts.collector&&!opts.force),...(opts.force?{allowDuplicateImport:true}:{}),requestId:opts.requestId,expectedIncarnation:opts.expectedIncarnation};
 }
 export async function addManagedSource(engine:BrainEngine,opts:AddSourceOpts):Promise<SourceRow>{
-  const result=await runManagedSourceLifecycle(engine,managedSourceAddInput(opts));
+  const input=managedSourceAddInput(opts);
+  const result=await runManagedSourceLifecycle(engine,input);
   assertTopologyCommitted(result);
   const [row]=await engine.executeRaw<SourceRow>('SELECT * FROM sources WHERE id=$1 AND incarnation=$2::uuid',[opts.id,result.source_incarnation]);
   if(!row)throw new OperationError('source_changed','The created source was subsequently removed.',
     `Source ${opts.id} committed and was then removed by another lifecycle change before it could be read. Check the registered sources before adding it again.`);
+  if(isOwnerOnlySourceConfig(input.config))await ensureOwnerOnlyMarkTriggersAtRun(engine,true);
   return row;
 }

@@ -10,7 +10,7 @@ import { performSync } from '../src/commands/sync/perform.ts';
 import { ConnectorAuthError, ConnectorRateLimitedError } from '../src/core/connectors/client.ts';
 import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
 import { BrainCollectorStore, collectorLockId, COLLECTOR_STATE_OP } from '../src/core/connectors/saving-brain.ts';
-import type { Collector, CollectorPage, CollectorSource } from '../src/core/connectors/saving.ts';
+import type { Collector, CollectorPage, CollectorRun, CollectorSource } from '../src/core/connectors/saving.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
@@ -184,6 +184,23 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(await kept()).toEqual([]);
     });
 
+    if (!managed) test('a run that loses its account right before a write leaves the page as the next run made it', async () => {
+      const { store, source } = await open();
+      await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'One.')); });
+      const before = await pages(source);
+      for (const late of [(run: CollectorRun) => run.savePage(pageOf('1', 'Older.')), (run: CollectorRun) => run.savePage(pageOf('2', 'Two.')), (run: CollectorRun) => run.deletePage('1', 'service_deleted')]) {
+        const transaction = engine.transaction;
+        try {
+          const result = await store.withAccount(source, async run => {
+            engine.transaction = (async (...args: Parameters<typeof transaction>) => { engine.transaction = transaction; await make().loseLock(source); return transaction.apply(engine, args); }) as typeof transaction;
+            await late(run);
+          });
+          expect(result.stopped?.reason).toBe('lock_lost');
+        } finally { engine.transaction = transaction; }
+        expect(await pages(source)).toEqual(before);
+      }
+    });
+
     if (managed) {
       test('a page the journal turns down is set aside, and the position goes on', async () => {
         const { store, source } = await open();
@@ -229,6 +246,59 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
         await store.withAccount(source, async run => { expect(run.position<number>()).toBe(1); });
         expect((await store.status(source)).lastRun).toMatchObject({ aside: 0 });
         expect(Object.keys(await pages(source))).toEqual(['posts/1']);
+      });
+
+      const held = async (work: (release: () => void) => Promise<void>, ms = 1_500) => {
+        const gate = Promise.withResolvers<void>();
+        const before = connectorWaitBudget.ms;
+        connectorWaitBudget.ms = ms;
+        installFaultHook(async point => { if (point === 'consumer:preparing') await gate.promise; });
+        const release = () => { installFaultHook(undefined); gate.resolve(); };
+        try { await work(release); } finally { release(); connectorWaitBudget.ms = before; }
+      };
+      const fail = (source: CollectorSource) => engine.executeRaw("UPDATE persistence_requests SET state='failed', error_code='internal_error', error_message='synthetic' WHERE source_id=$1 AND NOT (state = ANY(ARRAY['committed','failed']))", [source.id]);
+      const due = (source: CollectorSource) => engine.executeRaw("UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys, '{0,aside,0,tryAgainAt}', '0') WHERE op=$1 AND completed_keys->0->>'source_id'=$2", [COLLECTOR_STATE_OP, source.id]);
+
+      test('an item tried again stays set aside until it is in the brain', async () => {
+        for (const again of ['savePage', 'deletePage'] as const) {
+          const { store, source } = await open();
+          const first = pageOf('1', 'One.');
+          await store.withAccount(source, async run => {
+            if (again === 'deletePage') await run.savePage(first);
+            await run.setAside({ item: '1' }, new Error('unreadable'));
+            await run.keep(1);
+          });
+          await due(source);
+          await held(async release => {
+            const result = await store.withAccount(source, async run => {
+              expect(run.aside().map(({ item }) => item)).toEqual(['1']);
+              expect((again === 'savePage' ? await run.savePage(first) : await run.deletePage('1', 'service_deleted')).status).toBe('pending');
+              expect(run.aside()).toEqual([]);
+            });
+            expect(result).toMatchObject({ pending: 1, aside: 1 });
+            await fail(source);
+            release();
+          });
+          await store.withAccount(source, async run => {
+            expect(run.position<number>()).toBe(1);
+            expect(run.aside().map(({ item }) => item)).toEqual(['1']);
+            expect((again === 'savePage' ? await run.savePage(first) : await run.deletePage('1', 'service_deleted')).status).toBe(again === 'savePage' ? 'saved' : 'deleted');
+          });
+          expect((await store.status(source)).lastRun).toMatchObject({ aside: 0 });
+          expect(Object.keys(await pages(source))).toEqual(again === 'savePage' ? ['posts/1'] : []);
+        }
+      });
+
+      test('a page still on its way is not written over by another item at the same path', async () => {
+        const { store, source } = await open();
+        await held(async release => {
+          await store.withAccount(source, async run => {
+            expect((await run.savePage(pageOf('1', 'One.'))).status).toBe('pending');
+            setTimeout(release, 200);
+            expect(await run.savePage(pageOf('2', 'Two.', { path: 'posts/1.md' }))).toMatchObject({ status: 'refused', code: 'path_taken' });
+          });
+        }, 15_000);
+        expect((await pages(source))['posts/1']).toContain('One.');
       });
 
       test('a position waits for the pages accepted before it', async () => {

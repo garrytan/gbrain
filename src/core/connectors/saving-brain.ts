@@ -154,6 +154,7 @@ export class BrainCollectorStore implements CollectorStore {
           const signals = [held, cancel, options.signal].filter((signal): signal is AbortSignal => !!signal);
           await new BrainRun(this.brain, row, source, lock, managed, this.options, signals, outcome).go(work);
           if (outcome.failure !== undefined) throw outcome.failure;
+          if (outcome.result.stopped?.reason === 'lock_lost') throw new LockStolenError(lock.id);
         }, () => { outcome.deferred = true; }));
     } catch (error) {
       if (error instanceof LockUnavailableError) outcome.result.stopped = { reason: 'busy', message: `Another run is reading this ${source.account.service} account.` };
@@ -195,7 +196,7 @@ class BrainRun {
   private writtenOut = Date.now();
   /** Accepted and not seen to land, by item. */
   private readonly saving = new Map<string, { slug: string; writeId: string; part?: string }>();
-  private readonly deleting = new Set<string>();
+  private readonly deleting = new Map<string, string>();
   /** One call at a time, whatever a collector sends at once. */
   private last: Promise<unknown> = Promise.resolve();
   private over = false;
@@ -204,7 +205,7 @@ class BrainRun {
     private readonly managed: ManagedConnectorSync | null, private readonly options: RunOptions, signals: AbortSignal[], private readonly outcome: CollectorRunOutcome) {
     this.signal = AbortSignal.any([...signals, this.lost.signal]);
     this.cursorKey = connectorDbCursorKey(row.id, row.incarnation, connectorIdentity(COLLECTOR_KIND, row.config, null));
-    this.ctx = { engine, sourceId: row.id, managed, summary: outcome.summary, label: source.account.service, tag: COLLECTOR_KIND, record: 'database', dir: null, gated: true };
+    this.ctx = { engine, sourceId: row.id, managed, summary: outcome.summary, label: source.account.service, tag: COLLECTOR_KIND, record: 'database', dir: null, gated: true, fence: tx => this.fence(tx) };
   }
 
   async go(work: Work): Promise<void> {
@@ -249,11 +250,11 @@ class BrainRun {
     for (const [item, { slug, writeId, part }] of this.saving) {
       const became = this.managed!.writeOutcome(writeId);
       if (became === 'pending') result.pending++;
-      else if (became === 'committed') result.saved++;
-      else if (became === 'failed') this.refuse({ item, part }, 'write_failed', 'The brain accepted the page and then could not write it.', slug, (await getWriteRequestById(this.engine, writeId))?.request_id);
+      else if (became !== 'failed') { this.forget(item); if (became === 'committed') result.saved++; }
+      else this.refuse({ item, part }, 'write_failed', 'The brain accepted the page and then could not write it.', slug, (await getWriteRequestById(this.engine, writeId))?.request_id);
     }
     const open = this.managed?.pendingSlugs();
-    for (const slug of this.deleting) if (open!.has(slug)) result.pending++; else result.deleted++;
+    for (const [item, slug] of this.deleting) if (open!.has(slug)) result.pending++; else { this.forget(item); result.deleted++; }
     result.finishedAt = Date.now();
     result.aside = this.aside.size;
     this.state.last_run = { ...result, stopped: result.stopped && { ...result.stopped, message: sanitizeForJsonb(result.stopped.message.slice(0, 500)) } };
@@ -269,7 +270,7 @@ class BrainRun {
     this.state.aside = [...this.aside.values()];
     const positions: Positions = { positions: Object.fromEntries(this.positions) };
     await this.engine.transaction(async tx => {
-      if (!(await fenceLockRow(tx, this.lock.id, this.lock.acquisitionToken)).length) throw new LockStolenError(this.lock.id);
+      await this.fence(tx);
       await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
         ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`, [COLLECTOR_STATE_OP, connectorStateKey(id, incarnation), JSON.stringify([this.state])]);
       if (this.managed) return;
@@ -319,8 +320,13 @@ class BrainRun {
         const own = (error as { code?: unknown } | null)?.code;
         this.putAside(item, typeof own === 'string' ? own : code, message);
       }),
-      aside: () => [...aside.values()].filter(item => item.tryAgainAt <= Date.now()).map(({ requestId: _, ...item }) => item),
+      aside: () => [...aside.values()].filter(({ item, tryAgainAt }) => tryAgainAt <= Date.now() && !this.saving.has(item) && !this.deleting.has(item)).map(({ requestId: _, ...item }) => item),
     };
+  }
+
+  /** In the transaction of a write: nothing is written once the account went to another run. */
+  private async fence(tx: Pick<BrainEngine, 'executeRaw'>): Promise<void> {
+    if (!(await fenceLockRow(tx, this.lock.id, this.lock.acquisitionToken)).length) throw new LockStolenError(this.lock.id);
   }
 
   /** Before every write: the run goes on, and the account is still its own. */
@@ -370,7 +376,7 @@ class BrainRun {
     if (problem) return this.refuse(page, problem.code, problem.message);
     const markdown = withItem({ ...page, markdown: sanitizeForJsonb(page.markdown) }, this.source.account.service);
     if (markdown === null) return this.refuse(page, 'invalid_page', 'The page has no header, or one that can\'t name its item.');
-    if (this.saving.has(page.item)) await this.landed();
+    if (this.saving.has(page.item) || managed?.pendingSlugs().has(wanted)) await this.landed();
     return this.attempt(page, wanted, async (): Promise<PageSaved> => {
       if (await purgedPageOfItem(engine, id, markdown, wanted)) { this.forget(page.item); return { status: 'removed_by_owner' }; }
       const own = (await pagesNamingItem(engine, id, 'collector_item', page.item)).filter(known => known.own);
@@ -398,8 +404,7 @@ class BrainRun {
         if (done.pending) this.saving.set(page.item, { slug, writeId: done.writeId!, part: page.part });
         saved = { status: done.pending ? 'pending' : done.status === 'imported' ? 'saved' : 'unchanged', slug };
       } else saved = { status: await publishConnectorPage(this.ctx, { relPath: path, markdown, commitMessage: '', privateMessage: '', retireReason }) === 'unchanged' ? 'unchanged' : 'saved', slug };
-      this.forget(page.item);
-      if (saved.status !== 'pending') { this.saving.delete(page.item); result[saved.status as 'saved' | 'unchanged']++; }
+      if (saved.status !== 'pending') { this.forget(page.item); this.saving.delete(page.item); result[saved.status as 'saved' | 'unchanged']++; }
       return saved;
     });
   }
@@ -419,6 +424,7 @@ class BrainRun {
     return page ? serializePageToMarkdown(page, await this.engine.getTags(page.slug, { sourceId: this.row.id })) : null;
   }
 
+  /** Only once it is in the brain: until then a position that passed the item has nothing else to remember it by. */
   private forget(item: string): void { if (this.aside.delete(item)) this.changed = true; }
 
   private async takeAway(item: string, proof: DeletionProof): Promise<PageDeleted> {
@@ -429,8 +435,8 @@ class BrainRun {
     const { slug } = page;
     return this.attempt({ item }, slug, async (): Promise<PageDeleted> => {
       await deleteConnectorPage(this.ctx, `${slug}.md`, '', `the item was deleted at ${this.source.account.service}`);
+      if (this.managed?.pendingSlugs().has(slug)) { this.deleting.set(item, slug); return { status: 'pending', slug }; }
       this.forget(item);
-      if (this.managed?.pendingSlugs().has(slug)) { this.deleting.add(slug); return { status: 'pending', slug }; }
       this.outcome.result.deleted++;
       return { status: 'deleted', slug };
     });
