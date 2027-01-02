@@ -53,7 +53,7 @@ function bump(state: FixtureState, key: string): number {
 }
 
 /** Build a ChatGPT export-shaped mapping tree from turns (+ optional abandoned branch). */
-function chatgptDetail(c: FixtureConversation): Record<string, unknown> {
+export function chatgptDetail(c: FixtureConversation): Record<string, unknown> {
   const mapping: Record<string, unknown> = {
     root: { id: 'root', parent: null, children: ['n0'], message: null },
   };

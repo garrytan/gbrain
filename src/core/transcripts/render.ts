@@ -467,6 +467,17 @@ export function transcriptPartId(meta: Pick<ParsedSession['meta'], 'harness' | '
   return `${provider ?? meta.harness}-${transcriptFullId(meta.sessionId, provider)}-p${part}`;
 }
 
+/** The session with only the messages in `keep`, each at its time and the page at its name. */
+export function onlyMessages(redacted: RedactedSession, keep: readonly boolean[]): RedactedSession {
+  const { session, imperativeFlags, spans } = redacted, mine = <T>(list: readonly T[]) => list.filter((_, i) => keep[i]);
+  const startedAt = session.meta.startedAt || session.messages.find(m => m.timestamp)?.timestamp;
+  let last = '';
+  const messages = mine(session.messages.map(m => { last = m.timestamp || last; return m.timestamp === last ? m : { ...m, timestamp: last }; }));
+  const flags = imperativeFlags && mine(imperativeFlags);
+  return { ...redacted, session: { ...session, meta: { ...session.meta, ...(startedAt ? { startedAt } : {}) }, messages },
+    ...(flags ? { imperativeFlags: flags, imperativesFlagged: flags.filter(Boolean).length } : {}), ...(spans ? { spans: mine(spans) } : {}) };
+}
+
 /**
  * Render one redacted session into 1..N part pages. `layout` comes from what
  * is stored (default `single`); `partTargetBytes` is the page ceiling for a
@@ -478,7 +489,7 @@ export function transcriptPartId(meta: Pick<ParsedSession['meta'], 'harness' | '
  */
 export function renderSessionParts(
   redacted: RedactedSession,
-  opts: { sourcePath: string; partTargetBytes?: number; layout?: TranscriptLayout; existing?: boolean; owner?: SpeakerOwnerStamp; provider?: string } = { sourcePath: '' },
+  opts: { sourcePath: string; partTargetBytes?: number; layout?: TranscriptLayout; existing?: boolean; owner?: SpeakerOwnerStamp; provider?: string; /** The page holds only what other pages of the chat lack (known-conversations.ts). */ rest?: boolean } = { sourcePath: '' },
 ): RenderSessionResult {
   const partTargetBytes = opts.partTargetBytes ?? PART_TARGET_BYTES;
   if (!Number.isSafeInteger(partTargetBytes) || partTargetBytes <= 0) {
@@ -561,6 +572,7 @@ export function renderSessionParts(
         version: TRANSCRIPT_IMPORT_VERSION,
         part,
         ...(single ? { of: 1 } : { part_bytes: partTargetBytes }),
+        ...(opts.rest ? { rest: true } : {}),
         ...(imperatives > 0 ? { imperatives_flagged: imperatives } : {}),
         ...(opts.owner && (meta.ownerBasis ?? meta.savedOwnerBasis) && !owner && messages.some((m) => m.fromAgent) ? { owner_turns: 0 } : {}),
       },
