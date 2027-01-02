@@ -172,9 +172,7 @@ export function slackDayFingerprint(input: Pick<SlackDayInput, 'channel' | 'mess
       (m.files ?? []).map(fileText), m.bot_profile?.name ?? m.username ?? '',
       ...(forwards.length ? [forwards.map(f => [f.writtenAt, f.user ?? '', f.username ?? '', f.text])] : [])];
   });
-  // Version 2 once gives the pages from before the header's message ids the thread of a reply that was also sent to the channel.
-  const version = input.messages.some(m => m.subtype === 'thread_broadcast') ? 2 : RENDER_VERSION;
-  return createHash('sha256').update(JSON.stringify([version, input.channel.name, input.channel.isPrivate, input.privateOnly, rows])).digest('hex').slice(0, 32);
+  return createHash('sha256').update(JSON.stringify([RENDER_VERSION, input.channel.name, input.channel.isPrivate, input.privateOnly, rows])).digest('hex').slice(0, 32);
 }
 
 function messageLines(m: SlackMessage, users: Readonly<Record<string, SlackUser>>, marker: string): string[] {

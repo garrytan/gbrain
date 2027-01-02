@@ -261,11 +261,10 @@ describe('Slack day page render', () => {
     expect(fp([share({ author_name: 'Erin Example' })])).not.toBe(fp([share()]));
   });
 
-  test('only a day with a reply that was also sent to the channel is made again once for the thread in its header', () => {
+  test('an upgrade makes no saved day again: it is known by the same fingerprint', () => {
     const fp = (more: object) => slackDayFingerprint({ channel: { id: 'CGENERAL01', name: 'general', isPrivate: false, isArchived: false }, privateOnly: false, messages: [{ ts: '1781427600.000001', user: 'UALICE0001', text: 'Morning.', ...more }] });
     expect(fp({})).toBe('73a404c8979fecec00bc1ea9cfdfa787');
-    const before = '8ad826621b868c53a35bef095972baae';
-    expect(fp({ subtype: 'thread_broadcast' })).not.toBe(before);
+    expect(fp({ subtype: 'thread_broadcast' })).toBe('8ad826621b868c53a35bef095972baae');
   });
 
   test('outside text cannot forge fences, citations, timeline rows or speaker anchors, even indented', () => {
