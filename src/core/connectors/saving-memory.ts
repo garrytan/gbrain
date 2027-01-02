@@ -5,7 +5,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import {
-  ASIDE_LIMIT, asideUntil, CollectorAccountTakenError, collectorStopOf, CollectorStoppedError, pageProblem,
+  CollectorAccountTakenError, collectorStopOf, CollectorStoppedError, pageProblem, putAside,
   type AdditionOutcome, type AsideItem, type CollectorAccount, type CollectorRun, type CollectorRunResult, type CollectorSource, type CollectorStatus, type CollectorStore, type PageSaved,
 } from './saving.ts';
 
@@ -86,12 +86,8 @@ export class MemoryCollectorStore implements CollectorStore {
 
   private run(own: MemorySource, signal: AbortSignal, result: CollectorRunResult): CollectorRun {
     const check = () => { if (signal.aborted) throw new CollectorStoppedError(collectorStopOf(null, signal)!); };
-    const remember = (item: string, part: string | undefined, code: string, message: string) => {
-      const before = own.aside.get(item);
-      if (!before && own.aside.size >= ASIDE_LIMIT) throw new CollectorStoppedError({ reason: 'failing', message: `${ASIDE_LIMIT} items couldn't be saved. The last one: ${message}` });
-      const failures = (before?.failures ?? 0) + 1;
-      own.aside.set(item, { item, ...(part === undefined ? {} : { part }), code, message, since: before?.since ?? this.now(), failures, tryAgainAt: asideUntil(failures, this.now()) });
-    };
+    const kept = new Map(own.positions);
+    const remember = (item: string, part: string | undefined, code: string, message: string) => { putAside(own.aside, { item, part }, code, message, this.now()); };
     const write = (page: Omit<MemoryPage, 'slug'> & { path: string }, added?: string): PageSaved => {
       check();
       const problem = pageProblem(page) ?? this.refusals.get(page.item);
@@ -117,14 +113,21 @@ export class MemoryCollectorStore implements CollectorStore {
     return {
       source: { ...own.source },
       signal,
-      position<P>(part = '') { const kept = own.positions.get(part); return kept === undefined ? null : JSON.parse(kept) as P; },
+      position<P>(part = '') { return JSON.parse(kept.get(part) ?? 'null') as P | null; },
       keep: async (position, part = '') => {
-        check();
+        const stop = signal.aborted ? collectorStopOf(null, signal)! : null;
+        if (stop?.reason === 'lock_lost') throw new CollectorStoppedError(stop);
         const text = JSON.stringify(position ?? null);
+        kept.set(part, text);
         const put = () => { if (text === 'null') own.positions.delete(part); else own.positions.set(part, text); };
         if (this.waiting?.length) this.waiting.push(put); else put();
       },
       savePage: async page => write({ item: page.item, path: page.path, markdown: page.markdown, private: page.private, ...(page.part === undefined ? {} : { part: page.part }) }),
+      page: async item => {
+        check();
+        if (this.waiting?.length) throw new CollectorStoppedError({ reason: 'run_limit', message: 'Accepted saves are still pending.' });
+        return own.pages.get(item)?.markdown ?? null;
+      },
       addText: async addition => {
         check();
         const known = own.requests.get(addition.requestId);

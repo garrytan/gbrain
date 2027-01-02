@@ -6,7 +6,7 @@ import { readFix } from '../core/ops/op-fix.ts';
 import { isValidSourceId } from '../core/source-id.ts';
 import { msysToNativePath } from '../core/path-confine.ts';
 import { isWriteRequestId } from '../core/persistence/types.ts';
-import { CONNECTOR_SOURCE_KINDS, isConnectorSourceKind } from '../core/persistence/connector-kinds.ts';
+import { CONNECTOR_SOURCE_KINDS, isConnectorSourceKind, type ConnectorKind } from '../core/persistence/connector-kinds.ts';
 import { isMeetingProviderName, MEETING_PROVIDERS } from '../core/meetings/types.ts';
 import { isValidTimeZone, normalizeSlackChannels, SLACK_CHANNEL_ID_RE } from '../core/slack/source-config.ts';
 import { SLACK_SKIPPABLE, type SlackSkippable } from '../core/slack/types.ts';
@@ -42,6 +42,9 @@ export interface ParsedSourceLifecycle {
   legacyOnly: boolean;
   json: boolean;
 }
+
+/** A collector's source is made for one signed-in account by the service's own command, never from flags here. */
+const ADD_KINDS: readonly ConnectorKind[] = CONNECTOR_SOURCE_KINDS.filter(kind => kind !== 'collector');
 
 export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUID()): ParsedSourceLifecycle {
   const [verb, ...rest] = args;
@@ -120,10 +123,10 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
 
   if (flags.has('federated') && flags.has('no-federated')) throw invalid('Choose one federation setting.', 'Pass either --federated or --no-federated, not both.');
   const kind = values.get('kind');
-  if (kind !== undefined && !isConnectorSourceKind(kind)) throw invalid(`Source kind must be ${CONNECTOR_SOURCE_KINDS.join(', ')}.`,
-    `Pass --kind ${CONNECTOR_SOURCE_KINDS.join(', --kind ')}; a directory or Git remote source uses --path or --url instead of --kind.`);
+  if (kind !== undefined && (!isConnectorSourceKind(kind) || !ADD_KINDS.includes(kind))) throw invalid(`Source kind must be ${ADD_KINDS.join(', ')}.`,
+    `Pass --kind ${ADD_KINDS.join(', --kind ')}; a directory or Git remote source uses --path or --url instead of --kind.`);
   if ([values.has('path'), values.has('url'), kind !== undefined].filter(Boolean).length > 1) throw invalid('--path, --url and --kind are mutually exclusive.',
-    `Give exactly one of --path (a local directory), --url (an https Git remote) or --kind (${CONNECTOR_SOURCE_KINDS.join(', ')}).`);
+    `Give exactly one of --path (a local directory), --url (an https Git remote) or --kind (${ADD_KINDS.join(', ')}).`);
   // The kinds each kind-specific option applies to.
   const optionKinds: Record<string, readonly string[]> = {
     ...Object.fromEntries(['access', 'token-command', 'gbrainio-command', 'private-senders-file', 'services', 'future-days', 'loops-exclude-labels', 'calendar-id',
@@ -142,9 +145,9 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
     timezone: ['slack', 'imessage'],
     'history-days': ['google', 'meetings', 'slack', 'imessage'],
     // An apple-contacts token is read only from its 0600 --token-file, never from the environment.
-    'token-env': CONNECTOR_SOURCE_KINDS.filter(k => k !== 'apple-contacts'),
+    'token-env': ADD_KINDS.filter(k => k !== 'apple-contacts'),
     // An imessage source is always database-recorded: its message text never reaches a directory.
-    dir: CONNECTOR_SOURCE_KINDS.filter(k => k !== 'imessage'),
+    dir: ADD_KINDS.filter(k => k !== 'imessage'),
   };
   for (const [key, kinds] of Object.entries(optionKinds)) {
     if (!values.has(key) && !flags.has(key)) continue;

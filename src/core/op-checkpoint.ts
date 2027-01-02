@@ -536,6 +536,7 @@ export async function purgeStaleCheckpoints(
            AND op NOT IN ('managed-atoms','managed-atoms-generation','managed-connector','managed-connector-retry','managed-connector-state','managed-connector-migration')
            AND op<>'connector-hold-retry'
            AND op<>'connector-db-cursor'
+           AND op<>'collector-state'
            AND op<>'${ATOMS_TRANSCRIPT_READ_OP}'
            AND op<>'stuck-recovery-resolution'
            AND NOT (op='people-labels-unreadable' AND EXISTS (SELECT 1 FROM sources s WHERE s.id=op_checkpoints.fingerprint))

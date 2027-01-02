@@ -1,0 +1,30 @@
+/** `gbrain sync --source <id>` and autopilot for a source that a collector fills (`kind: 'collector'`). */
+import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
+import type { BrainEngine } from '../engine.ts';
+import { LockStolenError } from '../db-lock.ts';
+import { formatLockBusyMessage, SyncLockBusyError } from '../sync-lock.ts';
+import { connectorDryRunResult } from './api-source.ts';
+import { parseCollectorSourceConfig } from './collector-config.ts';
+import { COLLECTORS, type ListedCollector } from './collectors.ts';
+import { BrainCollectorStore, collectorLockId } from './saving-brain.ts';
+
+export async function runCollectorSync(engine: BrainEngine, sourceId: string, config: Record<string, unknown>, opts: SyncOpts, collectors: Readonly<Record<string, ListedCollector>> = COLLECTORS): Promise<SyncResult> {
+  const { service, accountId } = parseCollectorSourceConfig(config);
+  if (opts.dryRun) return connectorDryRunResult(service, sourceId);
+  const listed = Object.hasOwn(collectors, service) ? collectors[service] : undefined;
+  if (!listed) throw new Error(`This version of gbrain has no collector for ${service}, so the source ${sourceId} was not read. Its pages stay.`);
+  const collector = await listed.load();
+  const { signal, ...options } = opts;
+  const { result, summary, failure, deferred } = await new BrainCollectorStore(engine, options).run(sourceId, run => collector.collect(run), signal);
+  const lockId = collectorLockId({ service, id: accountId });
+  if (result.stopped?.reason === 'busy') throw new SyncLockBusyError(await formatLockBusyMessage(engine, lockId), lockId);
+  if (result.stopped?.reason === 'lock_lost') throw new LockStolenError(lockId);
+  if (failure !== undefined) throw failure;
+  if (result.aside) process.stderr.write(`[collector] ${sourceId}: ${result.aside} item(s) of ${service} couldn't be saved and are tried again later; the rest of the sync continues.\n`);
+  const waiting = deferred || result.pending > 0;
+  const partial = !!result.stopped || waiting || result.refused > 0;
+  const { added, modified, deleted, chunksCreated, embedded, pagesAffected } = summary;
+  return { status: partial ? 'partial' : added + modified + deleted ? 'synced' : 'up_to_date', fromCommit: null, toCommit: '', added, modified, deleted, renamed: 0, chunksCreated, embedded, pagesAffected,
+    ...(result.refused ? { failedFiles: result.refused } : {}), ...(result.stopped?.reason === 'rate_limited' ? { stopped_on: 'usage_limit' as const } : {}),
+    ...(waiting ? { reason: 'writer_pending' as const } : result.stopped?.reason === 'run_limit' ? { reason: 'timeout' as const } : {}) };
+}

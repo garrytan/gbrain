@@ -38,7 +38,7 @@ export interface CollectorSourceSpec {
   account: CollectorAccount;
   /** True: only the brain's owner reads the source, from its first page on. Always true for messages. */
   ownerOnly: boolean;
-  /** The ID of a new source. Default: the service, and a part of the account's ID when that one is taken. */
+  /** The ID of a new source. Default: the service, with a random ending when that one is taken. */
   sourceId?: string;
   name?: string;
   /** What the owner chose, for a new source: a time zone, what to leave out, the name of the saved sign-in. Never a key. */
@@ -58,7 +58,7 @@ export interface CollectorPage {
   item: string;
   /** Where a new page goes, ending in `.md`. A page that is there already stays where it is. */
   path: string;
-  /** The whole page with its frontmatter. Outside text in it went through `connectorRender`. */
+  /** The whole page with its frontmatter. Outside text in it went through `connectorRender`. The store writes `collector_item` and `collector_part` into the header. */
   markdown: string;
   /** True: the page carries the private mark. */
   private: boolean;
@@ -160,11 +160,20 @@ export interface CollectorRun {
   readonly source: CollectorSource;
   /** Aborted when the run is cancelled or the lock is lost. Pass it to every request. */
   readonly signal: AbortSignal;
-  /** The position kept last, for the whole account or one part. Null: never, or the source was removed. */
+  /** The position kept last, in this run too, for the whole account or one part. Null: never, or the source was removed. */
   position<P>(part?: string): P | null;
-  /** Keeps a position, as JSON. It counts only once every page accepted before it is in the brain. Null forgets it. */
+  /**
+   * Keeps a position, as JSON. The next run gets it only once every page accepted before it is in the brain. Null forgets
+   * it. Positions are written out every few seconds and at the end of the run. Once the run is cancelled or out of time no
+   * page is saved any more, but this still works, so that the next run goes on behind what this one did.
+   */
   keep(position: unknown, part?: string): Promise<void>;
   savePage(page: CollectorPage): Promise<PageSaved>;
+  /**
+   * The whole stored page of an item, or null: to add to what the service no longer has. Waits for a save of it that is
+   * pending. It has what the owner added, and the header lines the store writes; `savePage` takes it back with those.
+   */
+  page(item: string): Promise<string | null>;
   addText(addition: CollectorAddition): Promise<PageSaved>;
   outcome(requestId: string): Promise<AdditionOutcome>;
   deletePage(item: string, proof: DeletionProof): Promise<PageDeleted>;
@@ -218,11 +227,27 @@ const WEEK_OF_FAILURES = 9;
 export const asideUntil = (failures: number, now: number): number =>
   now + (failures > WEEK_OF_FAILURES ? 7 * 24 * HOUR_MS : AGAIN_AFTER_MS[Math.min(failures, AGAIN_AFTER_MS.length) - 1]!);
 
+/** Sets an item aside once more in `aside`. At `ASIDE_LIMIT` it stops the run. */
+export function putAside<A extends AsideItem>(aside: Map<string, A>, { item, part }: { item: string; part?: string }, code: string, message: string, now: number): A {
+  const before = aside.get(item);
+  if (!before && aside.size >= ASIDE_LIMIT) throw new CollectorStoppedError({ reason: 'failing', message: `${ASIDE_LIMIT} items couldn't be saved. The last one: ${message}` });
+  const failures = (before?.failures ?? 0) + 1;
+  const put = { item, ...(part === undefined ? {} : { part }), code, message: message.slice(0, 500), since: before?.since ?? now, failures, tryAgainAt: asideUntil(failures, now) } as A;
+  aside.set(item, put);
+  return put;
+}
+
 /** Why an error ends the run, or null when it's about one item or is a fault in the code. */
 export function collectorStopOf(error: unknown, signal?: AbortSignal): CollectorStop | null {
   if (error instanceof CollectorStoppedError) return error.stop;
   const message = error instanceof Error ? error.message : String(error);
-  if (signal?.aborted) return signal.reason instanceof CollectorStoppedError ? signal.reason.stop : { reason: 'cancelled', message: 'The run was cancelled.' };
+  const name = (thrown: unknown) => (thrown as { name?: string } | null)?.name;
+  if (name(error) === 'LockStolenError' || (signal?.aborted && name(signal.reason) === 'LockStolenError')) return { reason: 'lock_lost', message: 'Another run took over this account.' };
+  if (name(error) === 'ConnectorWaitBudgetStop') return { reason: 'run_limit', message };
+  if (signal?.aborted) {
+    if (signal.reason instanceof CollectorStoppedError) return signal.reason.stop;
+    return name(signal.reason) === 'TimeoutError' ? { reason: 'run_limit', message: 'The time for this run is over.' } : { reason: 'cancelled', message: 'The run was cancelled.' };
+  }
   if (error instanceof ConnectorAuthError) return { reason: 'signed_out', message };
   if (error instanceof ConnectorAccessDeniedError) return { reason: 'permission_missing', message };
   if (error instanceof ConnectorRateLimitedError) return { reason: 'rate_limited', message, ...(error.retryAt ? { retryAt: error.retryAt } : {}) };
@@ -230,13 +255,13 @@ export function collectorStopOf(error: unknown, signal?: AbortSignal): Collector
   return null;
 }
 
-const ID = /^[^\p{Cc}]{1,500}$/u;
+const sound = (id: string) => /^[^\p{Cc}]{1,500}$/u.test(id) && id.isWellFormed();
 
 /** What is wrong with a page before any engine sees it, or null. */
 export function pageProblem(page: Pick<CollectorPage, 'item' | 'path' | 'part'>): { code: string; message: string } | null {
-  if (!ID.test(page.item) || (page.part !== undefined && !ID.test(page.part))) return { code: 'invalid_item', message: 'The ID of the item or its part is empty, too long or has control characters.' };
+  if (!sound(page.item) || (page.part !== undefined && !sound(page.part))) return { code: 'invalid_item', message: 'The ID of the item or its part is empty, too long or has control characters.' };
   const names = page.path.split('/');
-  if (!page.path.endsWith('.md') || page.path.includes('\\') || !ID.test(page.path) || names.some(name => !name || name === '.' || name === '..' || name === '.md'))
+  if (!page.path.endsWith('.md') || page.path.includes('\\') || !sound(page.path) || names.some(name => !name || name === '.' || name === '..' || name === '.md'))
     return { code: 'invalid_path', message: 'The path of a page is relative, without `..`, and ends in `.md`.' };
   return null;
 }
@@ -246,4 +271,11 @@ export interface Collector {
   service: string;
   /** Reads what is new and hands it to `run`. What the owner chose is in `run.source.settings`. */
   collect(run: CollectorRun): Promise<CollectorEnd | void>;
+  /** How an owner adds a source with `gbrain sources add <id> --kind <service>`. */
+  setup?: {
+    /** The names of its flags, without the dashes. */
+    flags: readonly string[];
+    /** Asks the service whose account it is and checks the key. What it throws is shown to the owner, and nothing is made. */
+    spec(flags: Readonly<Record<string, string>>): Promise<CollectorSourceSpec>;
+  };
 }
