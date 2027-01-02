@@ -25,6 +25,7 @@ import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { activateSharedSkillPersistence } from '../src/core/persistence/skill-activation.ts';
 import { PUSH_UNSEEN_ENV, readPushStatusForRoot, workspacePush } from '../src/core/workspace-push.ts';
 import { bindSource, createGitCoalescingFixture, effectSql, harden, pass, pauseGitEffects, putPage, release } from './helpers/git-coalescing-fixture.ts';
+import { accessOf, limitAccess } from './helpers/file-access.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -353,6 +354,7 @@ for (const backend of testBackends()) describe(`[${backend}] a refusing pre-comm
       if (canonical) await engine.updateSourceConfig('default', { canonical }); else await engine.executeRaw("UPDATE sources SET config=(config::jsonb - 'canonical') WHERE id='default'");
       const slug = `notes/${canonical ?? 'database'}`, file = join(root, `${slug}.md`);
       await put(ctx, slug, 'First.'); await settleManagedGitEffects(engine);
+      const access = limitAccess(file);
       writeFileSync(fixer, "#!/bin/sh\nfor f in $(git diff --cached --name-only); do echo 'Added by the hook.' >> \"$f\"; done\necho 'I tidied up, look again.' >&2\nexit 1\n"); chmodSync(fixer, 0o755);
       const { revision } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
       const save = () => put(ctx, slug, 'Second.', revision);
@@ -362,6 +364,7 @@ for (const backend of testBackends()) describe(`[${backend}] a refusing pre-comm
         expect(git(root, 'cat-file', '-p', /cat-file -p (\S+)\./.exec(error.message)![1]!)).toContain('Added by the hook.');
       } else { expect(await save()).toMatchObject({ state: 'committed' }); await drain(); }
       expect(readFileSync(file, 'utf8')).toContain(canonical ? 'First.' : 'Second.');
+      expect(accessOf(file)).toBe(access);
       expect(readFileSync(file, 'utf8')).not.toContain('Added by the hook.');
       writeFileSync(fixer, readFileSync(fixer, 'utf8').replace('exit 1', 'exit 0'));
       const now = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;

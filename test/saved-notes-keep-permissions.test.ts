@@ -58,6 +58,12 @@ describe('a file that is replaced', () => {
     expect(accessOf(file)).toBe('600');
   });
 
+  test('can be opened by its owner alone when the save asks for that', () => {
+    limitAccess(file); chmodSync(file, 0o640);
+    atomicWriteFileSync(file, 'After.\n', { mode: 0o600 });
+    expect(accessOf(file)).toBe('600');
+  });
+
   test('keeps its group', () => {
     const mine = statSync(file).gid, other = process.getgroups!().find(gid => gid !== mine);
     if (other === undefined) return;

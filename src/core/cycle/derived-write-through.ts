@@ -26,8 +26,8 @@
  * the page is reported in the hook's `held` list (`file_database_drift`).
  */
 import { execFileSync } from '../spawn.ts';
-import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
-import { writeInPlaceOf } from '../atomic-write.ts';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { openInPlaceOf, writeInPlaceOf } from '../atomic-write.ts';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { replaceFile, writePageFileDirect } from '../replace-file.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -550,7 +550,10 @@ export async function removeReleasedPageFile(engine: BrainEngine, slug: string, 
       return existsSync(filePath) ? kept(`it could not be moved (${error instanceof Error ? error.message : String(error)})`) : {};
     }
     if (readFileSync(moved, 'utf-8') === bytes) return { movedTo };
-    try { copyFileSync(moved, filePath, constants.COPYFILE_EXCL); } catch { return { movedTo, ...kept(`it was saved again meanwhile; the save before that is ${moved}`) }; }
+    try {
+      const fd = openInPlaceOf(moved, filePath);
+      try { writeFileSync(fd, readFileSync(moved)); } finally { closeSync(fd); }
+    } catch { return { movedTo, ...kept(`it was saved again meanwhile; the save before that is ${moved}`) }; }
     return { movedTo, ...kept('it was saved again meanwhile') };
   });
 }

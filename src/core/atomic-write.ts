@@ -143,11 +143,11 @@ function sameGroup(fd: number, gid: number): boolean {
 /** What a disk answers whose files have no modes of their own, as some network disks. Of a file it just made, this user may change the mode anywhere else. */
 const NO_MODES = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EINVAL', 'ENOSYS']);
 
-/** An open file that will take the place of `target` can be used by those who can use `target` and by nobody else. `mode` replaces the target's own. */
+/** An open file that will take the place of `target` can be used by those who can use `target` and by nobody else. `mode` replaces the target's own; one that takes access away ends the finer rules too. */
 export function usableAs(target: string, fd: number, mode?: number | null, old = statSync(target)): void {
   let wanted = mode ?? old.mode & 0o7777;
   if (!sameGroup(fd, old.gid)) wanted = wanted & ~0o070 | (wanted >> 3 & wanted & 7) << 3;
-  const kept = copyRules(target, fd);
+  const kept = copyRules(old.mode & 0o077 & ~wanted ? null : target, fd);
   try { fchmodSync(fd, kept ? wanted : wanted & 0o700); } catch (error) { if (!NO_MODES.has((error as NodeJS.ErrnoException).code!)) throw error; }
   if (!kept) process.stderr.write(`[gbrain] ${target}: who may open it could not be carried over, so only its owner can open it now. Give others their access back if they need it.\n`);
 }
@@ -241,7 +241,10 @@ export function rewriteFileSync(path: string, content: string | Uint8Array): voi
     assertNotLossyRewrite(file, content);
     const copy = atomicStagingPath(file);
     let copied = true;
-    try { writeFileSync(copy, bytes, { flag: 'wx', mode: 0o600, flush: true }); } catch (error) {
+    try {
+      const draft = openInPlaceOf(file, copy, 0o600);
+      try { writeFileSync(draft, bytes); fsyncSync(draft); } finally { closeSync(draft); }
+    } catch (error) {
       if (!['EACCES', 'EPERM', 'EROFS'].includes((error as NodeJS.ErrnoException).code ?? '')) { rmSync(copy, { force: true }); throw error; }
       copied = false;
     }
