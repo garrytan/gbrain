@@ -12,6 +12,7 @@
 
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
+import { boundUnknownDetails } from '../bounded-unknown.ts';
 import { pruneTimelineOrphans } from '../../../core/timeline-extract.ts';
 
 const SAMPLE_PAGES = 500;
@@ -19,7 +20,11 @@ const SAMPLE_PAGES = 500;
 export async function timelineOrphansCheck(engine: BrainEngine): Promise<Check> {
   try {
     const res = await pruneTimelineOrphans(engine, { dryRun: true, limit: SAMPLE_PAGES });
-    const coverage = res.pagesScanned >= SAMPLE_PAGES ? ` (sampled the first ${SAMPLE_PAGES} pages with timeline rows)` : '';
+    const coverage = res.hasMore ? ` (sampled the first ${SAMPLE_PAGES} pages with timeline rows)` : '';
+    if (res.orphans === 0 && res.hasMore) {
+      return { name: 'timeline_orphans', status: 'warn', details: boundUnknownDetails('pages'),
+        message: `No orphaned timeline rows found${coverage}. Health beyond the sample is unknown.` };
+    }
     if (res.orphans === 0) {
       return { name: 'timeline_orphans', status: 'ok', message: `No orphaned timeline rows across ${res.pagesScanned} page(s)${coverage}.` };
     }
