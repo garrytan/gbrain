@@ -344,7 +344,7 @@ export async function keepSavedDay(engine: BrainEngine, sourceId: string, before
   };
   if (!before) {
     // A brain that was built again from its pages has no ledger. A login its page hides stays hidden then.
-    const saved = await readSavedTurns(engine, sourceId, daySlug(input), archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1), messages, input.slice.indexes.map(i => session.messages[i]!), { undated: !fileHasTimes(session) });
+    const saved = await readSavedTurns(engine, sourceId, daySlug(input), archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1), messages, input.slice.indexes.map(i => session.messages[i]!), { undated: !fileHasTimes(session), words: input.redacted.besideLabel });
     const merged = saved && (elsewhere.length || saved.turns.some(turn => turn.text.includes(USER_MARK))) ? keepSavedTurns(saved, session, input.redacted, redact, { only: input.slice.indexes, explains, unread: 'all', elsewhere }) : null;
     if (!merged) return elsewhere.length ? { ...write, ids: [ONLY_ON_PAGE, ...own], reread: true, input: chatAlone() } : write;
     const { messages: all } = merged.redacted.session;
@@ -391,7 +391,7 @@ export async function keepSavedDay(engine: BrainEngine, sourceId: string, before
   const raw = dated ? session.messages : input.slice.indexes.map(i => session.messages[i]!);
   const pages: Array<{ name: string; saved: SavedTurns }> = [];
   for (const name of names) {
-    const saved = await readSavedTurns(engine, before.source_id, name, idPrefix, messages, raw, { undated: !fileHasTimes(session), ids: dated });
+    const saved = await readSavedTurns(engine, before.source_id, name, idPrefix, messages, raw, { undated: !fileHasTimes(session), ids: dated, words: input.redacted.besideLabel });
     if (saved) pages.push({ name, saved });
   }
   const found: SavedDay = { ...write, names, onPage: pages.flatMap(({ name, saved }) => ledgerSlugs({ slug: name, parts: saved.parts }, [])) };

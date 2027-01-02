@@ -128,9 +128,9 @@ const ORDINARY_MARKS = [ORDINARY_MARK, '<REDACTED:labeled_credential>', '<REDACT
 const ADDRESS_PART = `(?:[\\w-]|${ORDINARY_MARKS.join('|')})+`;
 // An address of which an earlier version hid a part: a link's or a password's word in it.
 // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- compile-time literal
-const MASKED_IN_PART = new RegExp(`(?<![\\w.%+-])(?=[^\\s@]*@[^\\s@]*\\.[A-Za-z]{2})(?=[^\\s]*<REDACTED:)(?:[\\w.%+-]|${ORDINARY_MARKS.join('|')})+@${ADDRESS_PART}(?:\\.${ADDRESS_PART})*\\.[A-Za-z]{2,}`, 'g');
-/** A text with the mark of a whole address where a page hides a part of one. */
-export const withNamesHidden = (text: string) => text.replace(MASKED_IN_PART, found => (found.includes('<REDACTED:') ? USER_MARK : found));
+const MASKED_IN_PART = new RegExp(`(?<![\\w.%+-])(?=[^\\s@]*@)(?=[^\\s]*<REDACTED:)(?:[\\w.%+-]|${ORDINARY_MARKS.join('|')})+@${ADDRESS_PART}(?:\\.${ADDRESS_PART})*(?:\\.[A-Za-z]{2,}|(?<=>))`, 'g');
+/** A text with the mark of a whole address where a page hides a link's part of one. */
+export const withNamesHidden = (text: string) => text.replace(MASKED_IN_PART, found => (found.includes(ORDINARY_MARK) ? USER_MARK : found));
 /** Whether a page's text hides an address or a name. */
 export const hidesName = (text: string) => withNamesHidden(text).includes(USER_MARK);
 
@@ -186,21 +186,46 @@ export function piecesBefore(text: string, words: ReadonlyMap<string, string> = 
     return [...out, { text: piece.text.slice(at) }];
   });
 }
-/** Whether `saved` is the start of `text` with links and words hidden that are ordinary text now. Names and addresses it hides have to be hidden in `text` too. */
-export function startsAsBefore(text: string, saved: string, words?: ReadonlyMap<string, string>): boolean {
-  if (!hasFormerMark(saved)) return false;
-  const [now, then] = [text, saved].map(one => piecesBefore(one, words)) as [ReturnType<typeof maskedBefore>, ReturnType<typeof maskedBefore>];
-  const shown = (pieces: typeof now) => pieces.map(piece => piece.was ?? piece.text).join('');
-  const has = now.filter(piece => piece.was);
-  return shown(now).startsWith(shown(then)) && then.filter(piece => piece.was).every((piece, k) => piece.text === has[k]!.text || (piece.text !== USER_MARK && (isOrdinaryMark(piece.text) || fillWords(piece.text, has[k]!.text) !== null)));
+/** What stood after a password label in the chat (`RedactedSession.besideLabel`). */
+export type Words = ReadonlyMap<string, string> | undefined;
+/** A piece of `piecesBefore`. */
+export type Piece = ReturnType<typeof maskedBefore>[number];
+export const hiddenBefore = (text: string, words: Words) => piecesBefore(text, words).filter(piece => piece.was);
+/** In the form in which a page and the chat are compared: which mark hid a piece makes no difference. */
+export const BARE = '<REDACTED:former>';
+export const bare = (piece: Piece) => (piece.was ? BARE : piece.text);
+/**
+ * Whether `saved`, a piece as a page shows it, is how an earlier version can have shown `now`, the piece of a message: the same
+ * text, or with each mark only over what that mark was put over. `voyage` hid links; the two for passwords hid `words`.
+ */
+export function stoodFor(saved: Piece, now: Piece | undefined, words: Words): boolean {
+  if (!now || saved.text === now.text) return !!now;
+  if (saved.was !== now.was) return false;
+  if (now.text === USER_MARK || isOrdinaryMark(now.text)) return saved.text.includes('<REDACTED:');
+  if (saved.text === USER_MARK) return true;
+  const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // The longest word first and for good, as that version looked for them.
+  const said = [...(words?.keys() ?? [])].sort((a, b) => b.length - a.length).map(escaped).join('|') || '(?!)';
+  const was = saved.text.split(MARK_RE).map((part, k) => (k % 2 ? `(?=(?<m${k}>${`<REDACTED:${part}>` === ORDINARY_MARK ? LINK_BEFORE : said}))\\k<m${k}>` : escaped(part))).join('');
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- everything in it is escaped
+  return saved.text.includes('<REDACTED:') && new RegExp(`^${was}$`).test(now.text);
 }
-/** What such a page shows of a message, with the message's own links and words where both have as many in the same order. Names and addresses stay hidden. */
-export function withFormer(text: string, message: string, words?: ReadonlyMap<string, string>): string {
-  const [shown, own] = [text, message].map(one => piecesBefore(one, words)) as [ReturnType<typeof maskedBefore>, ReturnType<typeof maskedBefore>];
-  const has = own.filter(piece => piece.was && piece.was !== USER_MARK);
-  const gaps = shown.filter(piece => piece.was && piece.was !== USER_MARK);
-  if (has.length !== gaps.length) return text;
-  const fills = new Map(gaps.map((piece, k) => [piece, has[k]!.text]));
+/** `stoodFor` for two lists of pieces. */
+export const allStoodFor = (saved: readonly Piece[], now: readonly Piece[], words: Words) => saved.length === now.length && saved.every((piece, k) => stoodFor(piece, now[k], words));
+/** Whether `saved` is the start of `text` with links and words hidden that are ordinary text now. Names and addresses it hides have to be hidden in `text` too. */
+export function startsAsBefore(text: string, saved: string, words: Words): boolean {
+  if (!hasFormerMark(saved)) return false;
+  const [now, then] = [piecesBefore(text, words), piecesBefore(saved, words)];
+  const has = now.filter(piece => piece.was);
+  const shown = (pieces: typeof now) => pieces.map(bare).join('');
+  return shown(now).startsWith(shown(then)) && then.filter(piece => piece.was).every((piece, k) => piece.text === has[k]?.text || (piece.text !== USER_MARK && stoodFor(piece, has[k], words)));
+}
+/** What such a page shows of a message, with the message's own links and words where the page hides just those. Names and addresses stay hidden. */
+export function withFormer(text: string, message: string, words: Words): string {
+  const [shown, own] = [piecesBefore(text, words), hiddenBefore(message, words)];
+  const gaps = shown.filter(piece => piece.was);
+  if (!allStoodFor(gaps, own, words)) return text;
+  const fills = new Map(gaps.map((piece, k) => [piece, own[k]!.text]));
   return shown.map(piece => (isOrdinaryMark(piece.text) ? fills.get(piece)! : piece.text)).join('');
 }
 
@@ -239,29 +264,14 @@ export function fillWords(marked: string, text: string): Filler[] | null {
   return at === text.length ? fillers : null;
 }
 
-/** `fillWords` for a text known to be the marked one as a whole, whatever stands in the places of its marks. */
-export function fillWhole(marked: string, text: string): Filler[] | null {
-  const pieces = marked.split(MARK_RE);
-  if (pieces.length < 2 || !text.startsWith(pieces[0]!)) return null;
-  let at = pieces[0]!.length;
-  const fillers: Filler[] = [];
-  for (let k = 1; k < pieces.length; k += 2) {
-    const next = pieces[k + 1]!;
-    const to = k + 2 >= pieces.length ? text.length - next.length : markEnd(text, at) || text.indexOf(next, at + 1);
-    if (to <= at || to - at > MAX_SECRET_CHARS || !text.startsWith(next, to)) return null;
-    fillers.push({ rule: pieces[k]!, from: at, to });
-    at = to + next.length;
-  }
-  return fillers;
-}
-
-/** Where the words of one of `messages` end in a turn that shows marks in place of some of them: a mark hides no line break. 0 when it shows none of them. */
-function ownEnd(text: string, messages: readonly string[]): number {
+/** Where the words of one of `messages` end in a turn that hides links and words of it: a mark hides no line break. 0 when it shows none of them. */
+function ownEnd(text: string, messages: readonly string[], words: Words): number {
   const lines = text.split('\n');
   return Math.max(0, ...messages.map(message => {
-    const one = message.trimEnd();
-    const own = lines.slice(0, one.split('\n').length).join('\n').trimEnd();
-    return fillWords(own, one) || fillWhole(own, one)?.every(f => !/\s/.test(one.slice(f.from, f.to))) ? own.length : 0;
+    const one = piecesBefore(message.trimEnd(), words);
+    const own = lines.slice(0, message.trimEnd().split('\n').length).join('\n').trimEnd();
+    const then = piecesBefore(own, words);
+    return then.map(bare).join('') === one.map(bare).join('') && allStoodFor(then.filter(piece => piece.was), one.filter(piece => piece.was), words) ? own.length : 0;
   }));
 }
 
@@ -286,7 +296,7 @@ export async function readOwnText(engine: BrainEngine, sourceId: string, baseSlu
  * added under it. They are what the importer recorded or what the chat's message says (`now`), whichever is more, also as an earlier version masked it. A turn
  * neither of them knows (a page of an older version whose chat was shortened since) stays whole.
  */
-function ownLengths(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly SavedTurn[], own: OwnText, last: readonly string[] = []): number[] {
+function ownLengths(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly SavedTurn[], own: OwnText, last: readonly string[] = [], words?: Words): number[] {
   const masked = part.edited && part.turns.some(turn => turn.text.includes(USER_MARK) || turn.label.includes(LABEL_MARK));
   const said = Map.groupBy(masked ? [...now, ...now.map(turn => ({ ...turn, label: labelBefore(turn.label), text: shownBefore(turn.text) }))] : now, place);
   return part.turns.map((turn, i) => {
@@ -301,13 +311,13 @@ function ownLengths(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly Sav
       ...ones.flatMap(one => [one, beside(one)]).map(one => one.trimEnd()).filter(one => text.startsWith(one)).map(one => one.length),
       ...(own[hashOf(place(turn))] ?? []).map(one => one.split('.')).filter(([length, hash]) => ends(Number(length)) && hashOf(text.slice(0, Number(length))) === hash).map(([length]) => Number(length)),
     ];
-    return Math.max(0, ...lengths.filter(ends)) || (hasFormerMark(text) && ownEnd(text, ones)) || text.length;
+    return Math.max(0, ...lengths.filter(ends)) || (hasFormerMark(text) && ownEnd(text, ones, words)) || text.length;
   });
 }
 
 /** The part's turns without what someone added under them. `now`: the chat's messages as the page would show them. `last`: what its last turn can say whatever its time. */
-export function withoutAddedText(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly SavedTurn[], own: OwnText, last: readonly string[] = []): SavedTurn[] {
-  const lengths = ownLengths(part, now, own, last);
+export function withoutAddedText(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly SavedTurn[], own: OwnText, last: readonly string[] = [], words?: Words): SavedTurn[] {
+  const lengths = ownLengths(part, now, own, last, words);
   return part.turns.map((turn, i) => ({ ...turn, text: turn.text.slice(0, lengths[i]) }));
 }
 
@@ -319,7 +329,7 @@ export function withoutAddedText(part: Pick<SavedPart, 'edited' | 'turns'>, now:
  * `baseSlugs` are several names after a rename that was written only in part: each can have pages, and what they all say is kept once.
  */
 export async function keepAddedText(engine: BrainEngine, sourceId: string, baseSlugs: string | readonly string[], parts: readonly RenderedPart[],
-  { undated = false, onDisk }: { undated?: boolean; onDisk?: (slug: string) => string | null } = {}): Promise<void> {
+  { undated = false, words, onDisk }: { undated?: boolean; words?: Words; onDisk?: (slug: string) => string | null } = {}): Promise<void> {
   const first = parts[0];
   if (!first) return;
   const written = parts.flatMap(part => pageTurns(part.body.split('\n')).turns);
@@ -334,7 +344,7 @@ export async function keepAddedText(engine: BrainEngine, sourceId: string, baseS
     const to = Math.min(saved.part, parts.length) - 1;
     if (parts[to]!.slug === saved.slug) parts[to]!.revision = saved.revision;
     const added = (page: Texts & { edited: boolean }) => {
-      const lengths = ownLengths(page, now, own);
+      const lengths = ownLengths(page, now, own, [], words);
       texts.push(...page.turns.map((turn, i) => ({ ...turn, text: turn.text.slice(0, lengths[i]) })));
       return [page.above, ...page.turns.map((turn, i) => turn.text.slice(lengths[i]).trim()), page.fences].filter(Boolean);
     };

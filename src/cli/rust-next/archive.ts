@@ -175,8 +175,8 @@ async function saveDay(brain: Pages, input: ArchiveDayInput, before: ReadonlySet
 }
 
 interface ChatDay { day: string; turns: SavedTurn[] }
-/** What the pages of a chat say, the earliest day first. `slugs`: each day's first page, and how many it has at least. `missing`: one of them is purged. `now`: the chat's messages, which tell its words from what somebody wrote below them. */
-async function chatDays(brain: Pages, slugs: ReadonlyMap<string, number>, hash: string, now: readonly TranscriptMessage[]): Promise<{ days: ChatDay[]; missing: boolean }> {
+/** What the pages of a chat say, the earliest day first. `slugs`: each day's first page, and how many it has at least. `missing`: one of them is purged. `chat`: its messages, which tell its words from what somebody wrote below them. */
+async function chatDays(brain: Pages, slugs: ReadonlyMap<string, number>, hash: string, { session: { messages: now }, besideLabel }: RedactedSession): Promise<{ days: ChatDay[]; missing: boolean }> {
   const [days, said]: [ChatDay[], SavedTurn[]] = [[], now.map(m => turnOf(m, m.text))];
   let missing = false;
   for (const [first, least] of [...slugs].sort(([a], [b]) => (a < b ? -1 : 1))) {
@@ -190,7 +190,7 @@ async function chatDays(brain: Pages, slugs: ReadonlyMap<string, number>, hash: 
       if (archived?.conversation_key_hash !== hash) break;
       of = Math.max(of, archived.parts ?? 1);
       const { compiled_truth, timeline } = parseMarkdown(page.content);
-      parts.push(withoutAddedText({ edited: archived.body_sha256 !== mark(body), turns: textsOf(compiled_truth.split('\n'), timeline.split('\n')).turns }, said, {}));
+      parts.push(withoutAddedText({ edited: archived.body_sha256 !== mark(body), turns: textsOf(compiled_truth.split('\n'), timeline.split('\n')).turns }, said, {}, [], besideLabel));
     }
     days.push({ day: first.split('/')[2]!, turns: joinParts(parts) });
   }
@@ -309,7 +309,7 @@ export async function runRustNextArchive(config: GBrainConfig, how: ArchiveRun) 
       const { harness, conversationKey } = chat, hash = transcriptFullId(conversationKey);
       const redact = (one: ParsedSession) => redactSession(one, { patterns });
       let there: ReturnType<typeof chatDays> | undefined;
-      const saved = () => there ??= pagesOf(harness, hash).then(slugs => chatDays(brain, slugs, hash, redact(session).session.messages));
+      const saved = () => there ??= pagesOf(harness, hash).then(slugs => chatDays(brain, slugs, hash, redact(session)));
       // A chat whose file begins later than it did has lost its start, also when no page has it.
       const startGone = !!session.meta.startedAt && dayOf(session.meta.startedAt) < dayOf(session.messages.find(m => m.timestamp)?.timestamp ?? session.meta.startedAt);
       let secrets: KnownRedaction;

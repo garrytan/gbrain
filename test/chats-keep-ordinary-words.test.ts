@@ -230,6 +230,39 @@ describe('a page that an earlier version saved with links hidden as keys', () =>
     const lost = `login: alice@${V}.com / ${MARK}`, kept = `Signed in as alice@${V}.com.`;
     expect(again([['User', 0, lost], ['User', 1, kept]], [['User', 1, 'Signed in as alice@pa-house-votes-on-the-new-budget.com.']]).join('\n')).not.toContain('pa-house-votes');
   });
+  test('the same when that message was a password with the shape of an address, or said `pw:` first, and when only the page before tells', () => {
+    const kept = `Signed in as alice@${V}.com.`, now: Line = ['User', 2, 'Signed in as alice@pa-house-votes-on-the-new-budget.com.'];
+    for (const lost of [[['User', 0, `password: ${MARK}${V}${MARK}`]], [['User', 0, 'pw:'], ['User', 1, `alice@${V}.com`]]] as Line[][]) expect(again([...lost, ['User', 2, kept]], [now]).join('\n')).not.toContain('pa-house-votes');
+    expect(again([['User', 2, kept]], [now], { unread: 'place' }).join('\n')).not.toContain('pa-house-votes');
+  });
+  test('a token with pa- in it that only the page still knows stays hidden', () => {
+    const page: Line[] = [['User', 0, 'API_TOKEN=<REDACTED:high_entropy_assignment>'], ['User', 1, 'Calling API with <REDACTED:high_entropy_assignment> now.']];
+    expect(again(page, [['User', 1, 'Calling API with pa-prod-access-token-2026 now.']])).toEqual(page.map(turn => turn[2]));
+  });
+  test('a turn that hides a part of an address, or a link beside a literal <REDACTED>, stays beside another message with the same words', () => {
+    for (const [was, now] of [[`Note alice@${V}.com`, `Note ${KEY}`], [`Send to alice@${V}.com please.`, 'Send to alice-example@example.com please.'], [`Check ${V} and <REDACTED>`, 'Check pa-house-votes-on-the-new-budget and alice-example@example.com']] as const) {
+      const got = again([['User', 0, was]], [['User', 0, now]]);
+      expect({ was, turns: got.length, kept: got.includes(was) }).toEqual({ was, turns: 2, kept: true });
+    }
+  });
+  test('a lost turn goes only when the chat took back that message, not one with an address in the place of its link', () => {
+    const session: ParsedSession = { meta: { harness: 'claude-code', sessionId: 'links-before-0003', startedAt: at(0) }, messages: [{ role: 'user', timestamp: at(0), text: 'Hello' }] };
+    setFilteredMessages(session, [{ role: 'assistant', timestamp: at(1), text: 'Send to alice-example@example.com please.' }]);
+    const redact = (one: ParsedSession) => redactSession(one, { userPatternsPath: '/nonexistent' });
+    const kept = keepSavedTurns({ turns: [{ label: 'User', timestamp: at(0), text: 'Hello' }, { label: 'Assistant', timestamp: at(1), text: `Send to ${V} please.` }], ownerKnown: true, parts: 1 }, session, redact(session), redact);
+    expect(kept?.redacted.session.messages.map(m => m.text)).toEqual(['Hello', `Send to ${V} please.`]);
+  });
+  test('a lost turn on an edited page keeps its lines beside a short message of the same minute', () => {
+    const turn = { label: 'User', timestamp: at(0) };
+    for (const mark of [V, MARK]) {
+      const turns = [{ ...turn, text: `${mark}\nHere is the context for that key.` }, { ...turn, text: 'Thanks.' }];
+      expect(withoutAddedText({ edited: true, turns }, [{ ...turn, text: 'Thanks.' }], {}, [], new Map([['postgres', 'labeled_credential']]))).toEqual(turns);
+    }
+  });
+  test('an address whose whole domain was the word of a password is there once', () => {
+    const said: Line = ['User', 0, 'POSTGRES_PASSWORD: acme-corp.com'];
+    expect(again([['User', 0, `POSTGRES_PASSWORD: ${MARK}`], ['User', 1, `Email alice@${MARK} today.`]], [said, ['User', 1, 'Email alice@acme-corp.com today.']])).toHaveLength(2);
+  });
   test('a message that itself says <REDACTED> is not taken for a turn with a hidden address', () => {
     expect(again([['User', 0, `Note alice@${V}.com`]], [['User', 0, 'Note <REDACTED>']]).sort()).toEqual([`Note alice@${V}.com`, 'Note <REDACTED>'].sort());
     expect(again([['User', 0, 'Note <REDACTED>']], [['User', 0, 'Note <REDACTED>'], ['User', 1, 'Thanks.']])).toEqual(['Note <REDACTED>', 'Thanks.']);
@@ -248,7 +281,7 @@ describe('a page that an earlier version saved with links hidden as keys', () =>
     const turn = { label: 'User', timestamp: at(0) };
     for (const said of ['echo "postgres and postgres and redis"', 'Run postgres_postgres_postgres now.']) {
       const was = said.replaceAll('postgres', MARK);
-      expect(withoutAddedText({ edited: true, turns: [{ ...turn, text: `${was}\nMy personal note.` }] }, [{ ...turn, text: said }], {})).toEqual([{ ...turn, text: was }]);
+      expect(withoutAddedText({ edited: true, turns: [{ ...turn, text: `${was}\nMy personal note.` }] }, [{ ...turn, text: said }], {}, [], new Map([['postgres', 'labeled_credential']]))).toEqual([{ ...turn, text: was }]);
     }
   });
   test('a long message whose hidden link stands in a later block is there once', () => {
