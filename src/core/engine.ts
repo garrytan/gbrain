@@ -2992,7 +2992,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * endpoints are in scope — so an excluded source's numbers can't be
    * recovered by subtraction.
    */
-  getStats(opts?: { sourceId?: string; sourceIds?: string[] }): Promise<BrainStats>;
+  getStats(opts?: { sourceId?: string; sourceIds?: string[]; signal?: AbortSignal; timeoutMs?: number }): Promise<BrainStats>;
   getHealth(opts?: { sourceId?: string; sourceIds?: string[] }): Promise<BrainHealth>;
 
   // Ingest log

@@ -3014,14 +3014,17 @@ export class PGLiteEngine implements BrainEngine {
   }
 
   // Stats + health
-  async getStats(opts?: { sourceId?: string; sourceIds?: string[] }): Promise<BrainStats> {
+  async getStats(opts?: { sourceId?: string; sourceIds?: string[]; signal?: AbortSignal; timeoutMs?: number }): Promise<BrainStats> {
     // #4592: optional source scope — parity with postgres-engine.getStats.
     // Bound as $1 (NEVER interpolated: remote callers influence the value).
     const scope: string[] | null = opts?.sourceIds ?? (opts?.sourceId ? [opts.sourceId] : null);
     // S2: embedded_count keys on the registry-ACTIVE column (fallback to
     // legacy on a broken registry — diagnostics never crash).
     const colId = await this.activeEmbeddingColId({ fallbackToLegacy: true });
-    const { rows: [stats] } = await this.db.query(`
+    const runOpts = opts?.signal || opts?.timeoutMs !== undefined
+      ? { ...(opts.signal ? { signal: opts.signal } : {}), ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}) }
+      : undefined;
+    const statsRows = await this.executeRaw<Record<string, unknown>>(`
       SELECT
         -- v0.26.5: exclude soft-deleted from page_count (mirrors postgres-engine).
         -- #14127: the unscoped total counts readable pages only — unarchived
@@ -3058,14 +3061,15 @@ export class PGLiteEngine implements BrainEngine {
         (SELECT count(*) FROM timeline_entries te JOIN pages p ON p.id = te.page_id
           WHERE ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
             AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as timeline_entry_count
-    `, [scope]);
+    `, [scope], runOpts);
+    const [stats] = statsRows;
 
-    const { rows: types } = await this.db.query(
+    const types = await this.executeRaw<{ type: string; count: number }>(
       `SELECT type, count(*)::int as count FROM pages p WHERE p.deleted_at IS NULL
          AND ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
          AND ($1::text[] IS NULL OR p.source_id = ANY($1))
        GROUP BY type ORDER BY count DESC`,
-      [scope]
+      [scope], runOpts
     );
     const pages_by_type: Record<string, number> = {};
     for (const t of types as { type: string; count: number }[]) {

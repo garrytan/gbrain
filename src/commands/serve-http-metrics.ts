@@ -200,9 +200,52 @@ export type ProbeHealthResult =
   | { ok: false; status: 503; body: { error: 'service_unavailable'; error_description: string } };
 
 /**
- * Pure async health probe. Races `engine.getStats()` against a timeout,
- * returns a tagged result. No Express coupling — easy to unit-test with a
- * mock engine. The /health route handler is a thin wrapper around this.
+ * One in-flight getStats() per engine, shared by every concurrent /admin/api/full-stats
+ * probe. A slow whole-brain scan that outlives one 3s probe is joined (not duplicated)
+ * by the next probe; its AbortController is wired both to `getStats({ signal })`
+ * (Postgres cancels the query, PGLite rejects its wait) and to the engine's
+ * `timeoutMs` statement bound where supported. The entry is removed when the scan
+ * settles, so a later probe recovers with a fresh snapshot. If an engine ignores
+ * cancellation and the scan hangs, probes still return 503 within the timeout and
+ * no second scan is started.
+ */
+interface PendingHealthProbe {
+  promise: Promise<Awaited<ReturnType<BrainEngine['getStats']>>>;
+  controller: AbortController;
+  timedOut: boolean;
+}
+const pendingHealthProbes = new WeakMap<object, PendingHealthProbe>();
+
+function startHealthStats(engine: BrainEngine, timeoutMs: number): PendingHealthProbe {
+  const controller = new AbortController();
+  const entry = { controller, timedOut: false } as PendingHealthProbe;
+  let abortTimer: ReturnType<typeof setTimeout> | null = null;
+  const promise = Promise.resolve()
+    .then(() => engine.getStats({
+      signal: controller.signal,
+      ...(timeoutMs > 0 ? { timeoutMs } : {}),
+    }))
+    .finally(() => {
+      if (abortTimer !== null) clearTimeout(abortTimer);
+      if (pendingHealthProbes.get(engine) === entry) pendingHealthProbes.delete(engine);
+    });
+  entry.promise = promise;
+  abortTimer = setTimeout(() => {
+    entry.timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  // The shared promise may reject after every caller has already timed out;
+  // attach a no-op rejection handler so the late rejection cannot go unhandled.
+  promise.catch(() => undefined);
+  return entry;
+}
+
+/**
+ * Pure async health probe. Races the engine's single-flight `getStats()` against
+ * a timeout, returns a tagged result. No Express coupling — easy to unit-test
+ * with a mock engine. The /health route handler is a thin wrapper around this.
+ * A timed-out probe aborts the underlying scan (no query leak) and every probe
+ * still answers within `timeoutMs`.
  */
 export async function probeHealth(
   engine: BrainEngine,
@@ -210,6 +253,11 @@ export async function probeHealth(
   version: string,
   timeoutMs: number = HEALTH_TIMEOUT_MS,
 ): Promise<ProbeHealthResult> {
+  let entry = pendingHealthProbes.get(engine);
+  if (!entry) {
+    entry = startHealthStats(engine, timeoutMs);
+    pendingHealthProbes.set(engine, entry);
+  }
   // Capture the handle so we can clearTimeout when getStats() wins. Without
   // this, every fast /health request leaves a 3s pending timer in the event
   // loop until it fires — under high probe rates this builds up a rolling
@@ -218,7 +266,7 @@ export async function probeHealth(
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     const stats = await Promise.race([
-      engine.getStats(),
+      entry.promise,
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('health_timeout')), timeoutMs);
       }),
@@ -230,12 +278,13 @@ export async function probeHealth(
     };
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : 'unknown';
+    const timedOut = msg === 'health_timeout' || entry.timedOut;
     return {
       ok: false,
       status: 503,
       body: {
         error: 'service_unavailable',
-        error_description: msg === 'health_timeout'
+        error_description: timedOut
           ? 'Health check timed out (database pool may be saturated)'
           : 'Database connection failed',
       },
