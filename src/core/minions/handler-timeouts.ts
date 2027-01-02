@@ -63,6 +63,7 @@ export const HANDLER_DEFAULT_TIMEOUT_MS: Readonly<Record<string, number>> = {
   'extract-conversation-facts': THIRTY_MIN_MS,
   'extract-takes-from-pages': THIRTY_MIN_MS,
   'connector-sync': THIRTY_MIN_MS,
+  'connector-sync-account': THIRTY_MIN_MS,
   // #12968: a brain-wide NER walk (onboard's extract_ner_links step submits it
   // with no timeout_ms) outruns the 300s null-default on large brains.
   'extract-ner': THIRTY_MIN_MS,
@@ -121,6 +122,7 @@ export const HANDLER_DEFAULT_LOCK_DURATION_MS: Readonly<Record<string, number>> 
   'extract-takes-from-pages': FIVE_MIN_MS,
   extract: FIVE_MIN_MS,
   'connector-sync': FIVE_MIN_MS,
+  'connector-sync-account': FIVE_MIN_MS,
   'extract-ner': FIVE_MIN_MS,
   'autopilot-cycle': FIVE_MIN_MS,
   'autopilot-global-maintenance': FIVE_MIN_MS,

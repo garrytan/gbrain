@@ -12,11 +12,12 @@ import { runConnectorAuth, runConnectorLogout } from '../src/commands/connectors
 import { verifyAndSaveApiToken } from '../src/commands/connectors/auth-token.ts';
 import { runConnectorStatus } from '../src/commands/connectors/status.ts';
 import { runConnectorSyncCmd } from '../src/commands/connectors/sync.ts';
+import { registerBuiltinHandlers } from '../src/commands/jobs.ts';
 import { connectorsHealthCheck } from '../src/commands/doctor/checks/connectors.ts';
 import { parseSourceLifecycleArgs } from '../src/commands/sources-lifecycle-args.ts';
 import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
-import { authErrorAtKey, autoSyncKey, chooseSourceOfSignIn, readConnectorState, sourceOfSignIn } from '../src/core/connectors/config-keys.ts';
+import { authErrorAtKey, autoSyncKey, chooseSourceOfSignIn, chosenSource, readConnectorState, sourceOfSignIn } from '../src/core/connectors/config-keys.ts';
 import { commitConnectorCredentialAsync, listConnectorAccounts, resolveApiToken } from '../src/core/connectors/credentials.ts';
 import { getConnectorProvider } from '../src/core/connectors/registry.ts';
 import { CHATGPT_BASE_URL } from '../src/core/connectors/providers/chatgpt.ts';
@@ -27,6 +28,7 @@ import { ACCOUNT_NEEDS_NEWER_GBRAIN, parseMeetingsSourceConfig } from '../src/co
 import { LATEST_VERSION } from '../src/core/migrate.ts';
 import { makeConnectorSyncHandler } from '../src/core/minions/handlers/connector-sync.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
+import { MinionWorker } from '../src/core/minions/worker.ts';
 import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { connectorsOperations } from '../src/core/ops/connectors.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -210,7 +212,7 @@ describe('the source of a sign-in with a name', () => {
 
     await engine.executeRaw("UPDATE config SET value='2026-01-01T00:00:00.000Z' WHERE key LIKE 'connectors.%last_sync_at'");
     expect((await tick('2')).dispatched.sort()).toEqual(['chatgpt', 'chatgpt:home']);
-    const jobs = await engine.executeRaw<{ data: Record<string, unknown> }>("SELECT data FROM minion_jobs WHERE name='connector-sync' ORDER BY id");
+    const jobs = await engine.executeRaw<{ data: Record<string, unknown> }>("SELECT data FROM minion_jobs WHERE name LIKE 'connector-sync%' ORDER BY id");
     expect(jobs.map(job => [job.data.account ?? 'default', job.data.sourceId]).sort()).toEqual([['default', 'default'], ['home', 'apart']]);
   })), 60_000);
 
@@ -239,6 +241,101 @@ describe('the source of a sign-in with a name', () => {
     expect(log).toContain('connector chatgpt: listed 1');
     expect(log).not.toContain('alice@example.com');
   })));
+
+  const syncing = (deps: { fetchImpl: typeof fetch }) => async (...args: string[]) => {
+    const network = spyOn(globalThis, 'fetch').mockImplementation(deps.fetchImpl);
+    try { return await printed(() => runConnectorSyncCmd(engine, args)); } finally { network.mockRestore(); }
+  };
+  const handle = (data: Record<string, unknown>, deps: Parameters<typeof makeConnectorSyncHandler>[1]) => makeConnectorSyncHandler(engine, deps)({ id: 1, name: 'connector-sync-account', data, signal: new AbortController().signal, updateProgress: async () => {} } as unknown as MinionJobContext);
+
+  for (const way of ['after signing out', 'without signing out first']) test(`is named again for what is signed in next under the same name, ${way}`, () => inHome(() => withChatgpt({ 'fake-work': talk('work-talk', 1), 'fake-home': talk('home-talk', 2) }, async deps => {
+    await addSource('apart');
+    await addSource('own');
+    await engine.setConfig(autoSyncKey('chatgpt'), 'true');
+    await save('work', 'fake-work');
+    const sync = syncing(deps), queued = { provider: 'chatgpt', account: 'work', sourceId: 'apart' };
+    await sync('chatgpt', '--account', 'work', '--source', 'apart');
+    expect(await pages()).toEqual(['apart work-talk']);
+    const chosen = await chosenSource(engine, 'chatgpt:work');
+    expect(chosen).toMatchObject({ sourceId: 'apart' });
+
+    if (way === 'after signing out') await captured(() => runConnectorLogout(['chatgpt', '--account', 'work']));
+    const network = spyOn(globalThis, 'fetch').mockImplementation(deps.fetchImpl);
+    let said: string;
+    try { said = await captured(() => runConnectorAuth(engine, ['chatgpt', '--account', 'work', '--token', 'fake-home'])); } finally { network.mockRestore(); }
+    expect(said).toContain('What was saved under this name before went to the source apart. If this is the same account, go on there with: gbrain connectors sync chatgpt --account work --source apart');
+
+    expect(await sync('--all')).toContain("Skipped chatgpt:work: its source isn't chosen yet.");
+    expect((await tick('1')).dispatched).toEqual([]);
+    expect(await sync('chatgpt', '--account', 'work')).toContain("Nothing was synced: chatgpt:work, its source isn't chosen yet.");
+    for (const explicit of [false, true]) expect(await handle({ ...queued, explicit }, deps)).toMatchObject({ status: 'skipped', reason: 'no_source_yet' });
+    await expect(runConnectorSync(engine, { provider: 'chatgpt', account: 'work', ...chosen, deps })).rejects.toThrow('chatgpt:work was signed in again meanwhile');
+    const op = connectorsOperations.find(op => op.name === 'connector_sync')!.handler({ engine, remote: false, sourceId: 'default', dryRun: false } as never, { provider: 'chatgpt', account: 'work' });
+    await expect(op).rejects.toMatchObject({ code: 'invalid_params' });
+    expect(await captured(() => runConnectorStatus(engine, ['chatgpt']))).toContain("source: its source isn't chosen yet.");
+    expect(await pages()).toEqual(['apart work-talk']);
+
+    await sync('chatgpt', '--account', 'work', '--source', 'own');
+    expect(await pages()).toEqual(['apart work-talk', 'own home-talk']);
+    expect(await captured(() => runConnectorStatus(engine, ['chatgpt']))).toContain('source: own');
+  })));
+
+  test('stays when only what is known about the sign-in changes', () => inHome(async () => {
+    await addSource('apart');
+    const saved = await save('work', 'fake-work');
+    await chooseSourceOfSignIn(engine, 'chatgpt:work', 'apart');
+    await commitConnectorCredentialAsync({ ...saved, lastVerifiedAt: '2026-12-31T00:00:00.000Z' }, { preserveGeneration: true });
+    expect(await sourceOfSignIn(engine, 'chatgpt:work')).toBe('apart');
+  }));
+
+  test('a source that is not there is refused, and nothing goes anywhere else', () => inHome(() => withChatgpt({ 'fake-work': talk('work-talk', 1) }, async deps => {
+    await addSource('apart');
+    await save('work', 'fake-work');
+    await chooseSourceOfSignIn(engine, 'chatgpt:work', 'apart');
+    expect(await syncing(deps)('chatgpt', '--account', 'work', '--source', 'missing')).toContain('there is no source missing');
+    expect(await pages()).toEqual([]);
+  })));
+
+  test('the command to let a purged conversation back in names the sign-in', () => inHome(() => withChatgpt({ 'fake-work': talk('work-talk', 1) }, async deps => {
+    await addSource('apart');
+    await save('work', 'fake-work');
+    const sync = syncing(deps);
+    await sync('chatgpt', '--account', 'work', '--source', 'apart');
+    const [page] = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id='apart' AND slug LIKE 'conversations/%'");
+    const local = (args: Record<string, unknown>) => dispatchToolCall(engine, 'delete_page', { slug: page!.slug, purge: true, ...args }, { remote: false, sourceId: 'apart' });
+    const { expected_revision } = JSON.parse((await local({ dry_run: true })).content[0]!.text);
+    await local(expected_revision ? { expected_revision } : {});
+    expect(await pages()).toEqual([]);
+    expect(await sync('chatgpt', '--account', 'work', '--full')).toContain('then gbrain connectors sync chatgpt --account work --source apart --full');
+  })));
+});
+
+describe('a worker that knows only one sign-in per service', () => {
+  const claim = (...names: string[]) => new MinionQueue(engine).claim('fake-worker', 600_000, 'default', names);
+  const left = async () => {
+    expect(await claim('connector-sync')).toMatchObject({ data: { provider: 'chatgpt', sourceId: 'default' } });
+    expect(await claim('connector-sync')).toBeNull();
+    const worker = new MinionWorker(engine, { queue: 'default' });
+    await registerBuiltinHandlers(worker, engine, { quiet: true });
+    expect(await claim(...worker.registeredNames.filter(name => name.startsWith('connector-sync')))).toMatchObject({ data: { account: 'work', sourceId: 'apart' } });
+  };
+  beforeEach(async () => { await engine.executeRaw("INSERT INTO sources(id,name) VALUES('apart','apart')"); });
+  const both = async () => { await save(undefined, 'fake-home'); await save('work', 'fake-work'); await chooseSourceOfSignIn(engine, 'chatgpt:work', 'apart'); };
+
+  test('gets no scheduled sync of another one', () => inHome(async () => {
+    await engine.setConfig(autoSyncKey('chatgpt'), 'true');
+    await both();
+    await maybeDispatchConnectorSyncs(engine, new MinionQueue(engine), { slot: '1', timeoutMs: 1000, jsonMode: true, emit: () => {} });
+    await left();
+  }));
+
+  test('gets none that was started with --background', () => inHome(async () => {
+    await both();
+    const queueing = new Proxy(engine, { get: (target, key) => { const value = key === 'kind' ? 'postgres' : Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value; } });
+    await captured(() => runConnectorSyncCmd(queueing, ['chatgpt', '--background']));
+    await captured(() => runConnectorSyncCmd(queueing, ['chatgpt', '--account', 'work', '--background']));
+    await left();
+  }));
 });
 
 describe('autopilot', () => {
@@ -252,7 +349,7 @@ describe('autopilot', () => {
     await save(undefined, 'fake-claude', 'claude');
     expect((await tick('1')).dispatched.sort()).toEqual(['chatgpt', 'chatgpt:work', 'claude']);
     expect((await tick('2')).dispatched).toEqual([]);
-    const jobs = await engine.executeRaw<{ data: Record<string, unknown> }>("SELECT data FROM minion_jobs WHERE name='connector-sync' ORDER BY id");
+    const jobs = await engine.executeRaw<{ data: Record<string, unknown> }>("SELECT data FROM minion_jobs WHERE name LIKE 'connector-sync%' ORDER BY id");
     expect(jobs.map(job => [job.data.provider, job.data.account])).toEqual([['chatgpt', undefined], ['chatgpt', 'work'], ['claude', undefined]]);
   }));
 
@@ -265,7 +362,7 @@ describe('autopilot', () => {
     await chooseSourceOfSignIn(engine, 'chatgpt:work', 'default');
     expect((await tick('2')).dispatched).toEqual(['chatgpt:work']);
     expect((await tick('3')).dispatched).toEqual([]);
-    await engine.executeRaw("UPDATE minion_jobs SET status='completed', lock_token=NULL, lock_until=NULL WHERE name='connector-sync'");
+    await engine.executeRaw("UPDATE minion_jobs SET status='completed', lock_token=NULL, lock_until=NULL WHERE name LIKE 'connector-sync%'");
     expect((await tick('1')).dispatched).toEqual(['chatgpt:work']);
     expect((await tick('4')).dispatched).toEqual(['chatgpt']);
   }));
