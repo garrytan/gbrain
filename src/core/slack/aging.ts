@@ -25,15 +25,15 @@ export interface SlackPageMessage {
   isReply: boolean;
   /** When the thread began that it answers, for a reply that was also sent to the channel. `0`: unknown. */
   thread: string | null;
-  /** The message above it that it answers. */
-  parent: SlackPageMessage | null;
+  /** The Slack id of the message it answers, for a reply below that one. */
+  parent: string | null;
   /** As it stands on the page, with what it forwards. */
   lines: string[];
 }
 
 const ms = (ts: string) => Number(ts) * 1000;
 /** A reply may go with its thread, so it is as old as that. */
-const ageFrom = (m: SlackPageMessage) => Math.floor(ms(m.thread ?? (m.parent && ms(m.parent.ts) < ms(m.ts) ? m.parent : m).ts));
+const ageFrom = (m: SlackPageMessage) => Math.floor(ms(m.thread ?? (m.parent && ms(m.parent) < ms(m.ts) ? m.parent : m.ts)));
 
 /** Without what Slack shows in place of a deleted message that has replies. */
 export const present = (messages: readonly SlackMessage[]) => messages.filter(m => m.subtype !== 'tombstone');
@@ -78,7 +78,7 @@ export function withAgedOut(shown: readonly SlackPageMessage[], aged: readonly S
   for (const m of aged) {
     const place = out.findIndex(o => o.ts === m.ts);
     if (place >= 0) { out[place] = m; continue; }
-    const parent = m.parent ? out.findIndex(o => o.ts === m.parent!.ts) : -1;
+    const parent = m.parent ? out.findIndex(o => o.ts === m.parent) : -1;
     let at = parent + 1;
     while (at < out.length && (parent >= 0 ? out[at]!.isReply && ms(out[at]!.ts) <= ms(m.ts) : out[at]!.isReply || ms(out[at]!.ts) <= ms(m.ts))) at++;
     out.splice(at, 0, m);
