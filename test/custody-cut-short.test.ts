@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cleanMachines, folderStorage, machine, memoryStorage, owner, piped, tree, type Machine } from './helpers/custody-home.ts';
 import { afterRestart, cutShort, followLine, kill, named, NAMED, PLAIN, ready, run, unfinished } from './helpers/custody-stopped.ts';
-import { __setOwnerOnlyForTest, decidedElsewhere, listSharesRead, mountOf } from '../src/core/custody/owner-only.ts';
+import { __setOwnerOnlyForTest, decidedElsewhere, listSharesRead, mountOf, requireOwnerOnly } from '../src/core/custody/owner-only.ts';
+import { withPlatform } from './helpers/win32-flush-semantics.ts';
 import { __setStatForTest } from '../src/core/custody/state.ts';
 import { __setChangeStepForTest } from '../src/core/custody/change.ts';
 import { __setUnnamedForTest } from '../src/core/custody/unnamed.ts';
@@ -77,6 +78,18 @@ describe('a restore that was cut short', () => {
 
 describe('a disk that does not keep a file to its owner', () => {
   afterEach(() => __setOwnerOnlyForTest(null));
+  test('Windows explains how to use WSL before creating a probe file', () => {
+    const { root } = machine(), before = readdirSync(root), steps: string[] = [];
+    __setChangeStepForTest(step => steps.push(step));
+    try {
+      withPlatform('win32', () => {
+        expect(() => requireOwnerOnly(join(root, 'recovery.key'), 'recovery-out')).toThrow(expect.objectContaining({ reason: 'not_owner_only', suggestion: expect.stringContaining('WSL') }));
+      });
+    } finally { __setChangeStepForTest(null); }
+    expect(steps).toEqual([]);
+    expect(readdirSync(root)).toEqual(before);
+  });
+
   test('no key and no readable secret is written there, whatever the reason, and an encrypted backup is', async () => {
     const m = machine(), { key } = await m.init(); await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one'));
     const file = join(m.root, 'o', 'b.age'); await m.run(['backup', '--out', file]);
