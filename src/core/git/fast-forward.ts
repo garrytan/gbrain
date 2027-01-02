@@ -146,14 +146,14 @@ function sortBlocked(top: string, paths: string[], target: string): BlockedFiles
   return { local_only: named.filter(p => !inGit(p)), edited: named.filter(inGit) };
 }
 
-/** Every file a move to `target` has to get past, read without trying the move: what git refuses over, and the ignored files gbrain keeps. Those that already hold the incoming content are included. */
+/** Every file a move to `target` has to get past, read without trying the move: what git refuses over, the ignored files gbrain keeps, and the files deleted here (`deletionsUndone`). Those that already hold the incoming content are included. */
 function inTheWay(top: string, target: string, timeoutMs = 60_000): string[] {
   const list = (...args: string[]) => gitOk(top, [...args, '-z', '--no-renames'], args[0]!, { env: GIT_READ_ENV, timeoutMs }).split('\0').filter(Boolean);
   const status = list('diff', '--name-status', 'HEAD', target);
   const change = new Map(status.flatMap((s, i) => i % 2 ? [] : [[status[i + 1]!, s] as const]));
   const dirty = [...new Set([...list('diff', '--name-only', 'HEAD'), ...list('diff', '--cached', '--name-only', 'HEAD')])].filter(p => change.has(p));
   const staged = stagedAt(top, dirty), before = entriesAt(top, 'HEAD', dirty), incoming = entriesAt(top, target, dirty);
-  const edited = dirty.filter(p => staged.has(p) ? !sameEntry(staged.get(p), incoming.get(p)) && !(isGone(top, p) && sameEntry(staged.get(p), before.get(p))) : incoming.has(p) && isGone(top, p));
+  const edited = dirty.filter(p => staged.has(p) ? !sameEntry(staged.get(p), incoming.get(p)) && (incoming.has(p) || !isGone(top, p) || !sameEntry(staged.get(p), before.get(p))) : incoming.has(p) && isGone(top, p));
   return [...new Set([...edited, ...untrackedAt(top, [...change.keys()].filter(p => !staged.has(p) && (change.get(p) === 'A' || dirty.includes(p))))])];
 }
 
@@ -170,6 +170,17 @@ export function wouldBlock(root: string, target: string, timeoutMs?: number): Bl
   const top = topOf(root), paths = inTheWay(top, target, timeoutMs), same = alreadyIncoming(top, paths, target);
   const differing = paths.filter(p => !same.has(p));
   return differing.length ? sortBlocked(top, differing, target) : null;
+}
+
+/**
+ * A fast-forward brings a file back that was deleted here without `git add`, when the remote changed it. That undoes what
+ * somebody did, so such a file is in the way like any other local change: all files in the way then, or null when the move undoes no deletion.
+ */
+export function deletionsUndone(root: string, target: string): BlockedFiles | null {
+  const top = topOf(root), gone = gitOk(top, ['diff-files', '--name-only', '--diff-filter=D', '-z'], 'diff-files', { env: GIT_READ_ENV }).split('\0').filter(Boolean);
+  if (!gone.length) return null;
+  const incoming = entriesAt(top, target, gone), before = entriesAt(top, 'HEAD', gone);
+  return gone.some(p => incoming.has(p) && !sameEntry(before.get(p), incoming.get(p))) ? wouldBlock(root, target) : null;
 }
 
 /** Sets the permissions of a file (never of what a link points to) to `to` of what they are; null when it can't or `to` is null. Returns what they were. */

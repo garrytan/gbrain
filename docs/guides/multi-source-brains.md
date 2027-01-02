@@ -1045,12 +1045,13 @@ What hardening guarantees:
   pull`, which the unattended 30-minute cron runs, keeps its conservative
   rule: a checkout with any local edit is skipped (`skipped_dirty`), so it
   never moves files under a writer, until it has been behind for an hour; then
-  it moves past every file the pull does not have to change, and names the
-  ones in the way. A checkout whose writer lock is busy
+  it moves past every file the pull does not have to change, merges the local
+  edits that [merge with the new version](shared-checkout-git.md#merged-edits),
+  and names what is left in the way. A checkout whose writer lock is busy
   is skipped until the next run. An explicit `scripts/brain-commit-push.sh --pull`
   (or `gbrain git commit-push --pull`) advances a dirty checkout unless a
-  dirty file is one the pull must change; then it changes nothing and its
-  notice names the files. `gbrain sources set-pull-strategy <id> <rebase|merge>`
+  dirty file is one the pull must change and can't merge; then it changes
+  nothing and its notice names the files. `gbrain sources set-pull-strategy <id> <rebase|merge>`
   is still accepted and recorded, but both strategies now integrate by merge,
   because the shared tree is never rebased. A force-pushed upstream is never
   merged: `gbrain sync` reports `upstream_rewritten` and, after the user

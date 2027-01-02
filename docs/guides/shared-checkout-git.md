@@ -320,7 +320,8 @@ With `--json`, a success prints `outcome`, `sha` (the commit now on the
 remote), `committed` (your commit, or null), `branch`, `remote`, `paths`,
 `integrated` (remote commits merged in), `checkout` (`advanced`, `unchanged`
 or `lagging`), `lagging_reason` when it lags (with `blocked_files`, `blocking`
-and `behind` when files block it), and `repo`.
+and `behind` when files block it), `merged_edits` when local edits were
+[merged on the way](#merged-edits), and `repo`.
 
 Every run also appends a line to `~/.gbrain/brain-push.log`, which
 `put_page`'s push status and `gbrain doctor` read. An unresolved
@@ -334,18 +335,19 @@ reports it for that checkout until a publish resolves it.
 Everything that reads a checkout sees old versions while it is behind its
 remote. gbrain moves it on every commit-push, `--pull` and sync, and stops only
 at a file whose content differs from both the checkout's own commit and the
-incoming one. It never overwrites such a file. It names each one with what
+incoming one. It never overwrites such a file. Edits that merge with the
+incoming version it [merges itself](#merged-edits) after an hour. It names each one with what
 happened to it (`kind` in `--json`) and the step that settles it:
 
 | `kind` | What happened | Next step |
 | --- | --- | --- |
-| `merges` | edited here; the edit merges with the incoming version | commit it, or throw the edit away |
+| `merges` | edited here; the edit merges with the incoming version | nothing: gbrain [merges it](#merged-edits) once nothing else is in the way. Commit it to have it now |
 | `conflicts` | changed here and on the remote in the same place | commit it, then choose which version wins ([conflicts](#conflicts)), or throw the edit away |
 | `removed_upstream` | edited here, removed on the remote | commit it and choose "ours" to keep it, or throw the edit away to let it go |
-| `removed_here` | deleted here, changed on the remote | commit the deletion and choose "ours", or bring the file back to take the remote's version |
+| `removed_here` | deleted or renamed here, with or without `git add`, and changed on the remote | commit the deletion and choose "ours", or bring the file back to take the remote's version |
 | `untracked` | only on this machine, at a path the remote now uses | move or rename it, or delete it if nobody needs it |
 | `staged` | one version is staged, another is on disk | compare them (`git diff -- <file>`); committing saves the one on disk and drops the staged one |
-| `edited` | edited here; gbrain could not work out whether it merges | commit it, or throw the edit away |
+| `edited` | edited here; gbrain can't merge it itself (see [below](#merged-edits)) | commit it, or throw the edit away |
 
 gbrain tries the merge in a temporary index and object store, so finding this
 out writes nothing in the checkout. To commit, run
@@ -359,7 +361,7 @@ the checkout lacks:
 | Behind for | What happens |
 | --- | --- |
 | over 1 hour | doctor `checkout_lagging` warns and names the files |
-| 6 hours, with files in the way | each commit-push and `--pull` adds the notice `checkout_behind` (`kind: ask`) with a question for the user; `checkout_lagging` fails, so `gbrain doctor --alert` exits 17 |
+| 6 hours, with files in the way | each commit-push and `--pull` adds the notice `checkout_behind` (`kind: ask`) with a question for the user about the files that don't merge; `checkout_lagging` fails, so `gbrain doctor --alert` exits 17 |
 | 12 hours | the question says that readers see old versions; `checkout_lagging` fails whatever the reason |
 
 An agent that sees `checkout_behind` relays `user_message` and waits for the
@@ -392,6 +394,31 @@ remote for the branch's newest commit and writes nothing:
 
 With neither of them running, a checkout moves only when something pushes,
 pulls or syncs there; doctor still reports it.
+
+<a id="merged-edits"></a>
+### Local edits that merge
+
+When a checkout has been behind for an hour and every file in the way merges
+with the incoming version, each commit-push and pull, unattended or not, merges
+them and moves on. Your edit stays what it was: a change nobody has committed or
+published, now on top of the new version. A staged edit stays staged.
+
+- The run names every file it merged: in its output, and under `merged_edits`
+  (`files` and `backup`) with `--json`.
+- Before it touches a file, it keeps all of them as they were in a commit on
+  this machine, for 7 days:
+  `git show refs/gbrain/backup/merged-<time>-<id>:<file>`.
+- It is all or nothing. One conflict, or one file of another `kind`, and no
+  file changes. The same goes for a move that Git then refuses.
+- A file saved within the last 2 minutes may be open in an editor, so the merge
+  waits for a later run. Once the checkout is 6 hours behind, it no longer waits.
+- It leaves a file alone when it could not write it back exactly: one with a
+  changed mode, a second hard link, a mark that hides it from `git status`, a
+  different version staged, mixed line endings or a Git filter of your own. Nor
+  does it merge while `.gitattributes` changes. Those files are `edited` or `staged`.
+
+To keep an edit out of this, commit it, or keep it in a file the remote doesn't
+have.
 
 <a id="source-roots"></a>
 ## Base check

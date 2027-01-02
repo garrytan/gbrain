@@ -31,7 +31,7 @@ import { loadWorkspaceAllowlist } from '../secret-scan-allowlist.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
-import { behindTarget, blockedFiles, blockedReason, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
+import { behindTarget, blockedFiles, blockedReason, deletionsUndone, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
 import { ageMs, BEHIND_ASK_MS, CATCH_UP_MS, lagBehind, lagOf, noteFetched, type Blocking, type Lag } from './behind.ts';
 import { moveOverEdits, type MergedEdits } from './merge-edits.ts';
 import { cachedGitVersion, mergeTrees, type MergeTree } from './merge-trees.ts';
@@ -1291,14 +1291,18 @@ function advanceLocked(root: string, target: string, expectedHead: string): Move
       : `HEAD moved to ${head.slice(0, 12)} during the push (a writer that did not take the commit lock)` };
   }
   if (!isAncestor(root, head, target)) return { checkout: 'lagging', reason: `HEAD ${head.slice(0, 12)} is not part of the published history (it was rewritten locally)` };
+  const stay = (blocked: BlockedFiles, lag = lagOf(root, target, blocked)): Moved => ({ checkout: 'lagging', reason: blockedReason(blocked), blocked_files: blocked, ...lag });
+  const undone = deletionsUndone(root, target);
+  if (undone) return stay(undone);
   const move = () => moveKeepingLocalFiles(root, target, () => withIndexRetry(root, ['-c', 'core.hooksPath=/dev/null', '-c', 'merge.autoStash=false', ...FAST_FORWARD, '--quiet', target], 'checkout advance'));
   const r = move();
   if (r.code === 0) return { checkout: 'advanced' };
   const blocked = blockedFiles(root, r.stderr, target);
   if (blocked) {
-    const lag = lagOf(root, target, blocked), edits = lag.blocking?.filter(b => b.kind === 'merges').map(b => b.path) ?? [];
-    const merged = edits.length && edits.length === blocked.edited.length + blocked.local_only.length && ageMs(lag.behind) >= CATCH_UP_MS ? moveOverEdits(root, target, edits, move, ageMs(lag.behind) >= BEHIND_ASK_MS) : null;
-    return merged ? { checkout: 'advanced', merged_edits: merged } : { checkout: 'lagging', reason: blockedReason(blocked), blocked_files: blocked, ...lag };
+    const lag = lagOf(root, target, blocked), age = ageMs(lag.behind), edits = lag.blocking?.filter(b => b.kind === 'merges').map(b => b.path) ?? [];
+    const allMerge = edits.length > 0 && edits.length === blocked.edited.length + blocked.local_only.length;
+    const merged = allMerge && age >= CATCH_UP_MS ? moveOverEdits(root, target, edits, move, age >= BEHIND_ASK_MS) : null;
+    return merged ? { checkout: 'advanced', merged_edits: merged } : stay(blocked, lag);
   }
   throw opError('git_unavailable', `git could not fast-forward ${root} to ${target.slice(0, 12)}.`,
     `${r.stderr.trim().slice(0, 300) || `exit ${r.code}`}. Nothing in the working tree changed; run gbrain git commit-push --pull once git works in this checkout.`, { detail: target });
