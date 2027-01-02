@@ -281,6 +281,7 @@ describe('a refusing pre-push hook stops the push, says why, and keeps the commi
     writeFileSync(path, 'a line of text.\n'.repeat(bytes / 16));
     hook(join(c.root, '.git/hooks/pre-commit'), c.log, 'Not today.');
     writeFileSync(`${c.log}.open`, '');
+    largeFileWork.largestPiece = 0;
     const before = { ...largeFileWork };
     await obeyCommitHook(c.root, 'pre-commit', [path], () => ({}));
     expect([runs(c.log).length, largeFileWork.bytesRead - before.bytesRead]).toEqual([1, 2 * bytes]);
