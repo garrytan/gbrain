@@ -13,7 +13,6 @@
  * Existing coverage (persistence-chaos) pins cancellation ownership only.
  */
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { createRequire } from 'node:module';
 import postgres from '#postgres';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
@@ -25,9 +24,9 @@ afterEach(async () => {
   while (opened.length) await opened.pop()!.end({ timeout: 1 }).catch(() => {});
 });
 
-function pool(max: number, statuses: string[], driver: typeof postgres = postgres, appName = `gbrain-5730-${Math.random().toString(36).slice(2)}`) {
+function pool(max: number, statuses: string[], appName = `gbrain-5730-${Math.random().toString(36).slice(2)}`) {
   assertSafeE2eDatabaseUrl(url!);
-  const sql = driver(url!, {
+  const sql = postgres(url!, {
     max,
     onnotice: () => {},
     connection: { application_name: appName },
@@ -93,11 +92,9 @@ describe.skipIf(!url)('#5730 poisoned pooled connections are discarded', () => {
     expect(statuses).toEqual(['T']);
   });
 
-  test('CommonJS build applies the same discard', async () => {
-    const cjs = createRequire(import.meta.url)('#postgres') as typeof postgres;
-    expect(cjs).not.toBe(postgres);
+  test('a reservation released inside an open transaction is discarded even without a waiter', async () => {
     const statuses: string[] = [];
-    const { sql } = pool(1, statuses, cjs);
+    const { sql } = pool(1, statuses);
     const reserved = await sql.reserve();
     await reserved`BEGIN`;
     reserved.release();

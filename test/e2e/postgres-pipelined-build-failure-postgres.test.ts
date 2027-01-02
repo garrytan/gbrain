@@ -27,7 +27,6 @@
  * case: both inserts commit.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { createRequire } from 'node:module';
 import postgres from '#postgres';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 
@@ -47,10 +46,10 @@ function settle(query: PromiseLike<unknown>, ms = 5000): Promise<Settled> {
   ]);
 }
 
-function pool(max: number, builds: Array<[string, string]>, driver: typeof postgres = postgres) {
+function pool(max: number, builds: Array<[string, string]>) {
   assertSafeE2eDatabaseUrl(url!);
   const appName = `gbrain-6383-${Math.random().toString(36).slice(2)}`;
-  const sql = driver(url!, {
+  const sql = postgres(url!, {
     max,
     prepare: false,
     shared_types: true,
@@ -160,20 +159,5 @@ describe.skipIf(!url)('#6383 a statement that fails to build never desyncs its c
     expect(await tooMany).toEqual({ code: 'MAX_PARAMETERS_EXCEEDED' });
     expect(await next).toEqual({ rows: [{ who: 'next', n: 1 }] });
     expect(builds.map(b => b[0])).toEqual(['MAX_PARAMETERS_EXCEEDED']);
-  });
-
-  test('CommonJS build behaves the same', async () => {
-    const cjs = createRequire(import.meta.url)('#postgres') as typeof postgres;
-    expect(cjs).not.toBe(postgres);
-    const builds: Array<[string, string]> = [];
-    const { sql } = pool(1, builds, cjs);
-    await sql`SELECT 1`;
-    const head = settle(sql`SELECT pg_sleep(0.2), 'head' AS who`);
-    const culprit = settle(sql`SELECT ${undefined as unknown as string}::text AS who`);
-    const next = settle(sql`SELECT 'next' AS who, ${1}::int AS n`);
-    expect(await head).toEqual({ rows: [{ pg_sleep: '', who: 'head' }] });
-    expect(await culprit).toEqual({ code: 'UNDEFINED_VALUE' });
-    expect(await next).toEqual({ rows: [{ who: 'next', n: 1 }] });
-    expect(builds).toEqual([['UNDEFINED_VALUE', 'SELECT $1::text AS who']]);
   });
 });

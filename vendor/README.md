@@ -1,11 +1,10 @@
 # GBrain's Postgres driver
 
-`postgres/` is the exact published `postgres@3.4.9` package from
-https://github.com/porsager/postgres, with GBrain's checked-in
-`patches/postgres@3.4.9.patch` applied. The package is **Unlicense**, not MIT;
-the original upstream license is preserved in `postgres/UNLICENSE` (the npm
-tarball omits this file, so the updater retrieves and verifies it separately).
-Original package metadata and attribution are retained.
+`postgres/` contains the ESM source and TypeScript declarations from the
+published [postgres@3.4.9](https://github.com/porsager/postgres) package with
+`patches/postgres@3.4.9.patch` applied. We keep the upstream README, attribution
+and **Unlicense**. The npm tarball omits `UNLICENSE`, so the updater retrieves
+and verifies it separately.
 
 The registry's latest supported release was inspected on 2026-09-27 and was
 still 3.4.9. Its stock reserved and transaction owners do not implement the
@@ -14,12 +13,12 @@ upgrade or opaque third-party fork is being substituted for that capability.
 
 ## Why source is shipped
 
-The root package-private `#postgres` import maps directly into this directory.
-Every driver import resolves through this one package import. Bun and
-Node ESM use `src/`; CommonJS uses `cjs/src/`; compiled Bun artifacts embed
-those same resolved source bytes. The workerd export receives the identical
-ESM patch, preserving its upstream polyfill imports. GBrain itself does not
-support a workerd runtime.
+The package-private `#postgres` import resolves to `postgres/src/index.js`
+and its declarations in `postgres/types/index.d.ts`. The CLI, scripts and
+compiled Bun artifacts use the same driver. GBrain has no CommonJS driver
+consumer and does not support workerd. Use `import postgres from '#postgres'`
+inside GBrain. Bun's `require('#postgres')` returns the ESM namespace with
+the driver on `.default`.
 
 This deliberately avoids Bun's transitive `file:` dependency resolution, which
 can report a successful packed installation while leaving the driver absent.
@@ -247,14 +246,18 @@ statements hung for minutes. With the patch:
 
 ## Reproduce and update
 
-Run `bash vendor/update-postgres.sh --check` to download the pinned upstream
-tarball, verify SHA-512, apply the checked-in patch to every published runtime
-export, verify the upstream license and compare every byte. Run without
-`--check` to regenerate `postgres/`. This does not read a brain or alter any
-installed service. No driver dependency installation is required after regeneration.
-`bun run verify` runs the check as `check:vendor-postgres`
-(`scripts/check-vendor-postgres.sh`), so a fix in one copy that is missing from
-the patch or the other copies fails CI. The two pinned downloads are retried
+Run `bash vendor/update-postgres.sh --check` with Bun on PATH. It verifies
+the pinned tarball's SHA-512, excludes the CommonJS and workerd builds, and
+uses Bun to trim the upstream manifest to the shipped entrypoints and remove
+upstream build scripts. It applies the patch once to `src/` and `types/`,
+verifies the license and compares the entire directory, including extra files.
+Run without `--check` to regenerate `postgres/`. No driver install is needed.
+
+To change the driver, diff `src/` and `types/` against the pristine package
+with paths relative to its root (`a/src/…`, `b/src/…`). Save that diff as
+`patches/postgres@3.4.9.patch`, regenerate, and commit both the patch and the
+result. `bun run verify` runs `check:vendor-postgres` to catch drift.
+The two pinned downloads are retried
 (bounded, with backoff) and kept by content hash in `~/.cache/gbrain-vendor`
 (`GBRAIN_VENDOR_CACHE`; test.yml caches it), and each is hash-checked on use.
 Without network and cache it is a recorded skip locally and a failure under CI.
@@ -289,10 +292,10 @@ GBRAIN_TEST_ALLOW_DATABASE_URL=1 \
 This uses isolated HOME/cache/install directories, no paid providers, and
 tests a checkout, actual packed installation, global tarball installation,
 an independently installed stock-driver negative fixture, a stale stock
-module alongside the new installation, and a Linux compiled job fixture.
+module alongside the new installation, and a job fixture compiled for the host.
 Each positive runtime validates readiness and cancellation, then completes a
-harmless minion job. The macOS ARM64 fixture is cross-compiled, not run; native
-macOS execution is a separate platform acceptance gate. To test a published
+harmless minion job. A separate build checks the macOS ARM64 Mach-O header.
+Run the smoke on each platform to verify native execution. To test a published
 GitHub revision's global installation instead of the local global tarball,
 also set `GBRAIN_TEST_GITHUB_PACKAGE=github:garrytan/gbrain#<published-sha>`.
 Do not claim GitHub transport validation before that revision is available.

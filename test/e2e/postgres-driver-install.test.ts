@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { mkdtemp, mkdir, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, readFile, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { keylessBrainEnv } from '../helpers/provider-env.ts';
@@ -38,6 +38,9 @@ test.skipIf(!enabled)('packed, global, upgraded and compiled distributions use v
     await mkdir(install);
     await run([process.execPath, 'add', '--ignore-scripts', packed], install);
     const installed = join(install, 'node_modules/gbrain');
+    const vendor = await readdir(join(installed, 'vendor/postgres'));
+    expect(vendor).not.toContain('cjs');
+    expect(vendor).not.toContain('cf');
     expect(await readFile(join(installed, 'vendor/postgres/src/index.js'), 'utf8')).toBe(await readFile(join(root, 'vendor/postgres/src/index.js'), 'utf8'));
     expect(JSON.parse(await readFile(join(installed, 'package.json'), 'utf8')).dependencies.postgres).toBeUndefined();
     for (const [mode, cwd] of [['checkout', root], ['packed', installed]]) {
@@ -70,15 +73,15 @@ test.skipIf(!enabled)('packed, global, upgraded and compiled distributions use v
     const staleOutput = await run([process.execPath, '--no-env-file', 'test/fixtures/postgres-package-smoke.ts'], installed);
     expect(staleOutput).toContain('"job_status":"completed"');
     console.log(`stale-module: ${staleOutput.trim()}`);
-    const binary = join(scratch, 'smoke-linux');
+    const binary = join(scratch, 'smoke-native');
     await run([process.execPath, 'build', '--compile', '--no-compile-autoload-bunfig', '--outfile', binary, 'test/fixtures/postgres-package-smoke.ts'], root);
     const compiledOutput = await run([binary], scratch);
     expect(compiledOutput).toContain('"job_status":"completed"');
-    console.log(`linux-compiled: ${compiledOutput.trim()}`);
+    console.log(`native-compiled: ${compiledOutput.trim()}`);
     const macBinary = join(scratch, 'smoke-darwin-arm64');
     await run([process.execPath, 'build', '--compile', '--no-compile-autoload-bunfig', '--target=bun-darwin-arm64', '--outfile', macBinary, 'test/fixtures/postgres-package-smoke.ts'], root);
     expect((await readFile(macBinary)).readUInt32LE(0)).toBe(0xfeedfacf);
-    console.log('darwin-arm64: cross-compiled; native execution not available on this Linux host');
+    console.log('darwin-arm64: verified Mach-O header');
     console.log(`Distribution smoke including setup: ${Math.round(performance.now() - started)}ms`);
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }, 600_000);

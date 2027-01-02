@@ -8,12 +8,9 @@
  * Real Postgres over a delayed link: test/e2e/postgres-driver-pool-fairness-postgres.test.ts.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import net from 'node:net';
-import esm from '#postgres';
+import postgres from '#postgres';
 
-const cjs = createRequire(import.meta.url)('#postgres') as typeof esm;
 const STALL_MS = 250;
 
 function message(type: string, payload: Buffer): Buffer {
@@ -99,9 +96,9 @@ async function scriptedServer(opts: { delayMs?: number } = {}) {
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
-async function pool(driver: typeof esm, max: number, extra: Record<string, unknown> = {}, server: { delayMs?: number; cold?: boolean } = {}) {
+async function pool(max: number, extra: Record<string, unknown> = {}, server: { delayMs?: number; cold?: boolean } = {}) {
   const srv = await scriptedServer(server);
-  const sql = driver(`postgres://u@127.0.0.1:${srv.port}/db?sslmode=disable`, { max, fetch_types: false, backoff: 0, onnotice: () => {}, ...extra } as never);
+  const sql = postgres(`postgres://u@127.0.0.1:${srv.port}/db?sslmode=disable`, { max, fetch_types: false, backoff: 0, onnotice: () => {}, ...extra } as never);
   cleanup.push(() => srv.close(), () => sql.end({ timeout: 0 }));
   // A new connection takes nothing behind its first statement, so every connection answers one before the case starts.
   if (!server.cold) {
@@ -131,9 +128,9 @@ async function until(check: () => boolean, what: string) {
   }
 }
 
-describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name, driver) => {
+describe('a busy pool', () => {
   test.each(['begin', 'reserve'] as const)('%s gets a connection while statements keep arriving', async (claim) => {
-    const { srv, sql, run } = await pool(driver, 2);
+    const { srv, sql, run } = await pool(2);
     run('hold:a1'); run('hold:b1');
     await settled();
     let claimed = false;
@@ -155,7 +152,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('one waiting claim keeps back one connection, and the rest go on taking statements', async () => {
-    const { srv, sql, run, outcomes } = await pool(driver, 3);
+    const { srv, sql, run, outcomes } = await pool(3);
     run('hold:a'); run('hold:b'); run('hold:c');
     await settled();
     const claim = sql.begin(async () => 'committed');
@@ -168,7 +165,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('a new statement goes behind the connection with the fewest waiting', async () => {
-    const { srv, run } = await pool(driver, 2);
+    const { srv, run } = await pool(2);
     run('hold:a'); run('hold:b');
     await settled();
     for (let i = 0; i < 4; i++) run(`hold:q${i}`);
@@ -187,7 +184,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('nothing new is sent behind a statement that has stalled', async () => {
-    const { srv, run, outcomes } = await pool(driver, 2);
+    const { srv, run, outcomes } = await pool(2);
     run('hold:slow');
     await settled();
     // gstack-timing-ok: the stall threshold is wall-clock time by contract
@@ -203,7 +200,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('with every connection stalled, a statement runs on the first one to finish', async () => {
-    const { srv, run } = await pool(driver, 2);
+    const { srv, run } = await pool(2);
     run('hold:a'); run('hold:b');
     await settled();
     // gstack-timing-ok: the stall threshold is wall-clock time by contract
@@ -217,7 +214,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('a stalled connection is not the one kept back for a claim', async () => {
-    const { srv, sql, run } = await pool(driver, 3);
+    const { srv, sql, run } = await pool(3);
     run('hold:slow');
     await settled();
     // gstack-timing-ok: the stall threshold is wall-clock time by contract
@@ -234,7 +231,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('a connection its transaction keeps busy is not mistaken for one that is about to be free', async () => {
-    const { srv, sql, run } = await pool(driver, 3);
+    const { srv, sql, run } = await pool(3);
     // A statement with a parameter is described first, which takes the held connection out of pipelining too.
     const holder = sql.begin(async (tx) => { await tx.unsafe('hold:held $1', ['x']); }).catch(() => 'ended');
     await until(() => srv.connOf('hold:held') !== undefined, 'the held statement');
@@ -251,7 +248,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('when the connection kept back for a claim stalls, another one is kept back', async () => {
-    const { srv, sql, run, outcomes } = await pool(driver, 3);
+    const { srv, sql, run, outcomes } = await pool(3);
     run('hold:a'); run('hold:b'); run('hold:c');
     await settled();
     const claim = sql.begin(async () => 'committed');
@@ -271,7 +268,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('a transaction that waits on a pooled statement gets it while another claim waits', async () => {
-    const { srv, sql, run } = await pool(driver, 2);
+    const { srv, sql, run } = await pool(2);
     let second: Promise<unknown> | undefined;
     const first = sql.begin(async (tx) => {
       await tx.unsafe('select in_first');
@@ -294,7 +291,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('while a connection is held, a statement goes behind a stalled one instead of waiting behind a claim', async () => {
-    const { srv, sql, run } = await pool(driver, 2);
+    const { srv, sql, run } = await pool(2);
     const held = await sql.reserve();
     run('hold:slow');
     await settled();
@@ -314,7 +311,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('while a connection is held, a statement goes to a draining connection before a stalled one', async () => {
-    const { srv, sql, run } = await pool(driver, 3);
+    const { srv, sql, run } = await pool(3);
     const held = await sql.reserve();
     run('hold:a'); run('hold:b');
     await settled();
@@ -341,7 +338,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('while a connection is held, a statement goes behind a draining connection that has stalled when no other is left', async () => {
-    const { srv, sql, run } = await pool(driver, 2);
+    const { srv, sql, run } = await pool(2);
     run('hold:a'); run('hold:b');
     await settled();
     const holder = sql.begin(async (tx) => { await tx.unsafe('hold:holder'); });
@@ -368,7 +365,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('a claim is not overtaken by a statement that arrived after it', async () => {
-    const { srv, sql, run } = await pool(driver, 2);
+    const { srv, sql, run } = await pool(2);
     const held = await sql.reserve();
     // A statement with a parameter is described first, so its connection takes nothing behind it and both of these wait.
     const described = sql.unsafe('hold:described $1', ['x']).catch(() => 'ended');
@@ -388,7 +385,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('while a connection is held, a draining one takes a statement that no other can', async () => {
-    const { srv, sql, run } = await pool(driver, 3);
+    const { srv, sql, run } = await pool(3);
     const held = await sql.reserve();
     run('hold:a'); run('hold:b');
     await settled();
@@ -413,7 +410,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('a statement that waited behind a claim gets a connection as soon as the claim has its own', async () => {
-    const { srv, sql, run } = await pool(driver, 2);
+    const { srv, sql, run } = await pool(2);
     run('hold:a'); run('hold:b');
     await settled();
     // gstack-timing-ok: the stall threshold is wall-clock time by contract
@@ -432,7 +429,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('a claim cancelled while a connection is kept back for it leaves the pool as it was', async () => {
-    const { srv, sql, run, outcomes } = await pool(driver, 2);
+    const { srv, sql, run, outcomes } = await pool(2);
     run('hold:a'); run('hold:b');
     await settled();
     const reserving = new AbortController();
@@ -453,7 +450,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('a connection that drops while it is kept back rejects what it had, once, and the claim still gets one', async () => {
-    const { srv, sql, run, outcomes } = await pool(driver, 2);
+    const { srv, sql, run, outcomes } = await pool(2);
     run('hold:a'); run('hold:b');
     await settled();
     const claim = sql.begin(async () => 'committed');
@@ -471,7 +468,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('shutdown settles every waiting claim and statement', async () => {
-    const { sql, run, outcomes } = await pool(driver, 2);
+    const { sql, run, outcomes } = await pool(2);
     run('hold:a'); run('hold:b');
     await settled();
     const claims = [sql.begin(async () => {}), sql.begin(async () => {}), sql.reserve()].map(p => Promise.resolve(p as Promise<unknown>).then(() => 'granted', (e: { code: string }) => e.code));
@@ -487,7 +484,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('on a pool of one connection a claim never lands inside a transaction opened with a plain BEGIN', async () => {
-    const { srv, sql, run } = await pool(driver, 1);
+    const { srv, sql, run } = await pool(1);
     await run('begin').done;
     await run('insert row').done;
     run('hold:work');
@@ -503,7 +500,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('on a pool of one connection another caller\'s waiting statement never lands inside a transaction opened with a plain BEGIN', async () => {
-    const { srv, sql, run } = await pool(driver, 1, { max_pipeline: 1 });
+    const { srv, sql, run } = await pool(1, { max_pipeline: 1 });
     await run('begin').done;
     // With one statement behind the running one, the connection takes no more and the rest wait in the pool's queue.
     run('hold:first'); run('select second'); run('hold:third');
@@ -524,7 +521,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('a pool that does not pipeline serves its queue in order of arrival', async () => {
-    const { srv, sql, run } = await pool(driver, 2, { max_pipeline: 0 });
+    const { srv, sql, run } = await pool(2, { max_pipeline: 0 });
     const held = await sql.reserve();
     run('hold:a');
     await settled();
@@ -541,7 +538,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('a database further away than the stall time still gets pipelined statements', async () => {
-    const { srv, run } = await pool(driver, 2, {}, { delayMs: STALL_MS + 100 });
+    const { srv, run } = await pool(2, {}, { delayMs: STALL_MS + 100 });
     run('hold:a'); run('hold:b');
     // gstack-timing-ok: the stall threshold is wall-clock time by contract
     await Bun.sleep(STALL_MS + 100);
@@ -551,7 +548,7 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
   });
 
   test('a slow first statement is not taken for the distance to the database', async () => {
-    const { srv, run } = await pool(driver, 2, {}, { cold: true });
+    const { srv, run } = await pool(2, {}, { cold: true });
     const first = run('hold:first');
     await until(() => srv.order().includes('hold:first'), 'the first statement');
     // gstack-timing-ok: the stall threshold is wall-clock time by contract
@@ -567,16 +564,4 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
     await settled();
     expect(srv.behind('slow')).toEqual([]);
   });
-});
-
-test('all three shipped copies route statements the same way', () => {
-  const body = (path: string) => {
-    const source = readFileSync(new URL(`../vendor/postgres/${path}`, import.meta.url), 'utf8');
-    return source.slice(source.indexOf(path.endsWith('index.js') ? 'function Postgres(a, b) {' : 'let uid = 1'));
-  };
-  for (const file of ['index.js', 'connection.js']) {
-    expect(body(`cjs/src/${file}`)).toBe(body(`src/${file}`));
-    expect(body(`cf/src/${file}`)).toBe(body(`src/${file}`));
-  }
-  expect(body('src/index.js')).toContain('function pipelineTarget()');
 });
