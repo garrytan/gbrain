@@ -542,8 +542,12 @@ class PersonRun {
     span.to = this.startOf(day);
   }
 
-  /** The days set aside, each read by itself and the longest waiting first. */
+  /**
+   * The days set aside, each read by itself and the longest waiting first. At the full pace: one a run ended in has more
+   * threads than fit into a run at half of it.
+   */
   private async tryAgain(chats: readonly SlackChat[]): Promise<void> {
+    this.api.takeTime(false);
     const days = chats.flatMap(chat => Object.entries(this.position.chats[chat.id]?.again ?? {}).map(([day, due]) => ({ chat, day, due })))
       .filter(({ due }) => due <= this.runStart).sort((a, b) => a.due - b.due);
     for (const { chat, day } of days) {

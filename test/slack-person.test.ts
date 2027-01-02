@@ -345,6 +345,27 @@ describe('where it starts and where it goes on', () => {
     expect([...new Set(second.gaps)]).toEqual([1200]);
   });
 
+  test('a day whose threads do not fit into a run at half the pace is read at the full one', async () => {
+    for (const isLoaded of [false, true]) {
+      const fake = long(isLoaded ? 2 : 20, 1);
+      const s = shelf();
+      let clock = NOW;
+      const sync = () => readSlackAsPerson(client(fake, NOW, { minDelayMs: undefined, now: () => clock, sleep: async ms => { clock += ms; }, deadlineAt: clock + 600_000 }),
+        s, SETTINGS, { now: () => clock });
+      if (isLoaded) { await sync(); clock = at(-1, 12); }
+      const busy = isLoaded ? 0 : 1;
+      for (const chat of fake.channels) {
+        for (let i = 0; i < 300; i++) {
+          const when = at(busy, 8) + i * 10_000;
+          chat.messages.push(say(when, `Question ${i}`, { replies: [say(when + 5000, `Answer ${i}`)] }));
+        }
+      }
+      let runs = 0;
+      for (let more = true; more; clock += 900_000) { more = (await sync()).moreHistory; expect(++runs).toBeLessThan(20); }
+      for (const chat of fake.channels) expect(s.pages.get(page(chat.id, busy))).toContain('Answer 299');
+    }
+  });
+
   test('a run that ends within a step of older history has come day by day', async () => {
     const fake = long(30, 1);
     fake.pageSize = 999;
