@@ -25,6 +25,7 @@ import { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, GIT_ENV, GIT_ENV_AUTH, durab
 export { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, buildGitEnv, GIT_ENV, GIT_ENV_AUTH, durableSsrfFlags } from './git-transport.ts';
 import { inTurns } from './replace-file.ts';
 import { pullShared, acquireCommitLockAsync } from './git/commit-push.ts';
+import { noteFetched, noteMoved } from './git/behind.ts';
 import { adoptSameContent, blockedFiles, blockedNextStep, blockedReason, FAST_FORWARD, holdMovedPages, sparseRefusal, type BlockedFiles } from './git/fast-forward.ts';
 import { clearUnfinished, hasUnfinishedMove, startMove, type Unfinished } from './git/unfinished-move.ts';
 
@@ -223,6 +224,7 @@ export async function pullRepo(repoPath: string, opts: { timeoutMs?: number; sig
   // execFile hands stderr back beside the error rather than on it, so lead
   // with it here to keep the #1315 stderr-first message.
   if (fetch.error) fail(fetch.stderr.trim() || fetch.error.message, fetch.error);
+  noteFetched(repoPath);
   let lock: { release(): Promise<void> };
   try {
     lock = await acquireCommitLockAsync(repoPath, undefined, opts.signal);
@@ -253,6 +255,7 @@ export async function pullRepo(repoPath: string, opts: { timeoutMs?: number; sig
       if (!blocked) fail([merge.stderr.trim() || merge.error.message, unfinished?.message].filter(Boolean).join('. '), merge.error);
       else throw new GitOperationError('pull', `git pull did not move ${repoPath}: ${blockedReason(blocked)}. ${blockedNextStep(blocked)}`, merge.error, blocked);
     }
+    noteMoved(repoPath);
   } finally {
     await lock.release();
   }

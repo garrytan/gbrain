@@ -587,3 +587,4 @@ test/private-notes-stay-private.serial.test.ts	R1	R1: mutates GBRAIN_HOME, GBRAI
 test/sweep-hook-corpus-folder-13376.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, GBRAIN_BRAIN_ID, DATABASE_URL) for in-process session-end hook runs, sweeps and doctor checks
 test/embed-preparation-counts-as-progress.serial.test.ts	global-state	global-state: process-wide test seams __setEmbedTransportForTests; configureGateway changes the process-wide AI gateway
 test/mcp-answer-parts-rerank.serial.test.ts	global-state	global-state: configureGateway/resetGateway and the embed and rerank transport stand-ins are process-wide
+test/checkout-catches-up.serial.test.ts	global-state	global-state: spawns real git and gbrain CLI children against checkouts on disk, one of them waiting for the commit lock; a busy shared process stretches their lock waits

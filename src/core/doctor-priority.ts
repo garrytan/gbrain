@@ -40,7 +40,7 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   'publication_refusals', 'segmented_tiling', 'stored_file_pointers', 'strict_facts_outside_git', 'sync_overwritten_db_edits', 'sync_rows_behind_checkpoint',
   'table_rules', 'uncommitted_sync_deletions',
   // Hard outage: the brain cannot connect, migrate, serve, write, sync or run its workers until someone acts.
-  'claimed_folder_sync', 'connection', 'rust_saves', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'extract_health', 'global_maintenance_stalled',
+  'checkout_lagging', 'claimed_folder_sync', 'connection', 'rust_saves', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'extract_health', 'global_maintenance_stalled',
   'legacy_job_authority', 'managed_guard_schema_drift', 'managed_sync_blocked', 'managed_sync_not_moving', 'minions_migration', 'pages_upsert_arbiter',
   'runtime_build_skew', 'schema_missing_tables', 'schema_version', 'wedged_queue', 'worker_oom_loop',
   // Child safety: an alert or request from a child's device never reached the parent.
@@ -62,7 +62,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'bootstrap_harness_health', 'bootstrap_hook_schema_pairing', 'bootstrap_hooks_heartbeat', 'bootstrap_last_verify',
   'bootstrap_push_health', 'bootstrap_runbook_skew', 'bootstrap_serve_lock', 'brain_audience', 'brain_score', 'brainstorm_health',
   'bun_runtime', 'calibration_freshness', 'canonical_content_writes', 'captured_facts_active', 'chat_fallback_chain',
-  'checkout_lagging', 'child_table_orphans', 'chronicle_config_invalid', 'chronicle_duplicate_events',
+  'child_table_orphans', 'chronicle_config_invalid', 'chronicle_duplicate_events',
   'chronicle_projection_health', 'cli_socket_refusals', 'code_chunk_metadata', 'commit_notifier',
   'commits_outside_source_root', 'connector_account_mismatch', 'connector_checkpoints', 'connector_held_items',
   'connectors', 'consumers_without_heartbeat', 'content_drift_sweep', 'content_hash_duplicates',

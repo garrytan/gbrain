@@ -124,7 +124,8 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       const lines = async () => connectorStatusLines(source.id, (await readConnectorSourceStatuses(engine, [source.id])).get(source.id)!).join('\n');
       expect(await lines()).toContain('has not run');
       await sync(source, async () => {});
-      expect(await lines()).toMatch(/connector last run \d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/m);
+      const ended = String.raw`connector last run \d{4}-\d\d-\d\d \d\d:\d\d:\d\d`;
+      expect(await lines()).toMatch(new RegExp(managed ? `${ended}: 0 page admission\\(s\\), 0 skipped unchanged, 0 pending, ` : `${ended}$`, 'm'));
       await expect(sync(source, async () => { throw new ConnectorAuthError('the key was refused'); })).rejects.toMatchObject({ code: 'connector_auth_required' });
       expect(await lines()).toContain(', ended early (signed_out)');
     });

@@ -25,7 +25,7 @@ import { parseTranscriptMaxBytes } from '../core/transcripts/byte-cap.ts';
 import { TOOL_RESULTS_MISSING } from '../core/libraries/session-mark.ts';
 import { TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, unclearRemovalsNote, type TranscriptFormat } from '../core/transcripts/types.ts';
 import { ownerDecides } from '../core/transcripts/known-conversations.ts';
-import { runTranscriptsIngest, type TranscriptsIngestResult } from '../core/transcripts/ingest.ts';
+import { onOlderPagesElsewhere, runTranscriptsIngest, type TranscriptsIngestResult } from '../core/transcripts/ingest.ts';
 import { isOpenclawCheckpointFile } from '../core/transcripts/openclaw.ts';
 import { isGrokSessionSidecarStrict } from '../core/transcripts/grok.ts';
 import {
@@ -380,6 +380,8 @@ export function fmtSummary(r: TranscriptsIngestResult, sourceId = 'default'): st
   }
   if (r.sessionsAlreadyThere) lines.push(`already there: ${r.sessionsAlreadyThere} chat(s) on an older page from another program; nothing was saved for them`);
   if (r.sessionsContinued) lines.push(`continued: ${r.sessionsContinued} chat(s) that an older page from another program holds in part; the messages it lacks are on a page of their own`);
+  const elsewhere = onOlderPagesElsewhere(r, sourceId);
+  if (elsewhere.length) lines.push(`${elsewhere.length} of those older pages are in another source (${[...new Set(elsewhere.map(page => page.source_id))].sort().join(', ')}). A search finds them only when it reads that source: gbrain search "<words>" --source-id <source>`);
   if (r.sessionsUndecided) {
     const waiting = r.files.flatMap(f => f.sessions).filter(s => ownerDecides(s.code));
     lines.push(`not saved: ${waiting.length} chat(s), because an older page may be the same one. To save one on a page of its own as well, import again with --as-new <ID,ID>:`,

@@ -469,10 +469,10 @@ export async function gitResidualCommits(root: string, paths: readonly string[],
 }
 
 /** The files of the pages a fact purge rewrote, where Git still has a row of the fact. GBrain commits page files only where Git durability is on; elsewhere the user does. */
-async function rewrittenFileCopies(engine: BrainEngine, request: string, sourceId: string, purged: { hashes: string[]; visibility?: string }): Promise<FolderCopies> {
+async function rewrittenFileCopies(engine: BrainEngine, request: string, sourceId: string, purged: { hashes: string[]; visibility?: string; subject?: string; added?: readonly string[] }): Promise<FolderCopies> {
   const files = purged.hashes.length ? await engine.listPageSourcePathsForPurge(await listPurgeFilePages(engine.executeRaw.bind(engine), request)) : [];
   return readFolderCopies(engine, sourceId, files.map(f => ({ slug: f.slug, path: f.source_path })), async text => {
-    const claims = [...withdrawalFenceBlocks(text).flatMap(block => block.parsed.facts.filter(f => !purged.visibility || f.visibility === purged.visibility)), ...parseTakesFence(text).takes].map(row => row.claim);
+    const claims = [...withdrawalFenceBlocks(text).flatMap(block => block.parsed.facts.filter(f => (!purged.visibility || f.visibility === purged.visibility) && (!purged.added?.includes(f.visibility) || !f.entity?.includes('/') || purged.subject === '*' || f.entity === purged.subject))), ...parseTakesFence(text).takes].map(row => row.claim);
     return claims.length > 0 && await anyClaimHasFingerprint(engine.executeRaw.bind(engine), claims, purged.hashes);
   });
 }
@@ -1010,7 +1010,7 @@ export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteReques
     fact_deleted?: boolean; page_deleted?: true; text_elsewhere?: 'incomplete'; incomplete_reason?: PurgeIncompleteReason;
     derivation_sweep?: DerivationSweepState; derivation_sweep_reason?: DerivationStallReason | DerivationPendingReason; waiting?: { pages: string[]; git: boolean; worker: boolean }; last_commit?: string[]; staged?: string[]; not_checked?: string[]; held_files?: string[]; kept_files?: string[]; places?: PurgePlace[]; separate_facts?: SeparateFact[]; message?: string; next?: string[] }> {
   if (row.state !== 'committed') return { completion: 'incomplete', effects: [], exit_code: 75 };
-  const purge = (row.outcome as { status?: string; slug?: string; purge?: Partial<SortedFiles> & { files?: string[]; fact_id?: number; fact_ids?: number[]; fact_hash?: string; subject?: string; visibility?: string; labels?: string[]; removed?: { facts?: number } } } | null)?.purge;
+  const purge = (row.outcome as { status?: string; slug?: string; purge?: Partial<SortedFiles> & { files?: string[]; fact_id?: number; fact_ids?: number[]; fact_hash?: string; subject?: string; visibility?: string; labels?: string[]; added_labels?: string[]; removed?: { facts?: number } } } | null)?.purge;
   const factPurge = purge?.fact_id !== undefined ? { ...purge, fact_id: purge.fact_id } : null;
   const { places, separate } = !factPurge ? { places: [], separate: [] } : receipt ? { places: receipt.places ?? [], separate: receipt.separate_facts ?? [] } : await openPlaces(engine, row, factPurge, given);
   const pagePurge = !factPurge && row.outcome?.status === 'purged';
@@ -1034,7 +1034,7 @@ export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteReques
   // The page's own files, and those of the pages this purge rewrote.
   const own = pagePurge ? await readFolderCopies(engine, row.source_id, (purge?.files?.length ? purge.files : [`${row.outcome?.slug}.md`]).map(path => ({ slug: String(row.outcome?.slug), path }))) : null;
   const hashes = pagePurge ? await listPurgedFactHashes(engine.executeRaw.bind(engine), row.id) : factPurge?.fact_hash ? [factPurge.fact_hash] : [];
-  const rewritten = factPurge || pagePurge ? await rewrittenFileCopies(engine, row.id, row.source_id, { hashes, visibility: factPurge?.labels ? undefined : factPurge?.visibility }) : null;
+  const rewritten = factPurge || pagePurge ? await rewrittenFileCopies(engine, row.id, row.source_id, { hashes, visibility: factPurge?.labels ? undefined : factPurge?.visibility, subject: factPurge?.subject, added: factPurge?.added_labels }) : null;
   const both = [own, rewritten].filter(c => c !== null), stored = pagePurge ? await readPurgedFiles(engine, row.id, purge ?? {}) : null, attached = stored?.left ?? [];
   const keptFiles = stored?.kept ?? { stored: [], folder: [] }, keptText = describeKeptFiles(keptFiles);
   const present = own?.present ?? [], staged = both.flatMap(c => c.staged), committed = both.flatMap(c => c.committed), unread = [...new Set(both.flatMap(c => c.unread).map(u => `${shownName(u.path, withheld)} (${u.said})`))];
