@@ -140,12 +140,15 @@ function sameGroup(fd: number, gid: number): boolean {
   try { fchownSync(fd, -1, gid); return true; } catch { return false; } // silent-read-ok: the caller then takes away what was the other group's
 }
 
+/** What a disk answers whose files have no modes of their own, as some network disks. Of a file it just made, this user may change the mode anywhere else. */
+const NO_MODES = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EINVAL', 'ENOSYS']);
+
 /** An open file that will take the place of `target` can be used by those who can use `target` and by nobody else. `mode` replaces the target's own. */
 export function usableAs(target: string, fd: number, mode?: number | null, old = statSync(target)): void {
   let wanted = mode ?? old.mode & 0o7777;
   if (!sameGroup(fd, old.gid)) wanted = wanted & ~0o070 | (wanted >> 3 & wanted & 7) << 3;
   const kept = copyRules(target, fd);
-  fchmodSync(fd, kept ? wanted : wanted & 0o700);
+  try { fchmodSync(fd, kept ? wanted : wanted & 0o700); } catch (error) { if (!NO_MODES.has((error as NodeJS.ErrnoException).code!)) throw error; }
   if (!kept) process.stderr.write(`[gbrain] ${target}: who may open it could not be carried over, so only its owner can open it now. Give others their access back if they need it.\n`);
 }
 

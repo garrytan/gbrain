@@ -74,7 +74,7 @@ describe('a file that is replaced', () => {
   });
 
   test('keeps them when its text comes in pieces, and so does the copy for taking a save back', async () => {
-    const access = limitAccess(file), mode = statSync(file).mode & 0o7777, text = Buffer.from('After.\n');
+    const text = Buffer.from('After.\n'), access = limitAccess(file), mode = statSync(file).mode & 0o7777;
     const after = { path: atomicStagingPath(file), hash: sha256(text), bytes: text.length }, before = { path: beforeStagePath(file), hash: sha256('Before.\n'), bytes: 8 };
     await stageStreamedContent(null as never, file, { bytes: after.bytes, hash: after.hash, async *pieces() { yield text; } } as never, after, mode);
     expect(await stageBeforeCopy(file, before, mode)).toBe(true);

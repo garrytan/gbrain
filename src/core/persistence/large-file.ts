@@ -7,7 +7,7 @@
  * (`stageBeforeCopy`, model.ts) instead of embedding its bytes.
  */
 import { createHash } from 'node:crypto';
-import { closeSync, constants, copyFileSync, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, copyFileSync, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
@@ -208,12 +208,13 @@ export async function stageBeforeCopy(path: string, stage: RecoveryStagingFile, 
   const copying = beforeStageCopyPath(stage.path);
   let staged = false;
   try {
+    const old = statSync(path);
     closeSync(openInPlaceOf(path, copying, mode));
     copyFileSync(path, copying, constants.COPYFILE_FICLONE);
     await boundary?.('stage_copying');
     const fd = openSync(copying, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0));
     try {
-      usableAs(path, fd, mode); // macOS puts a clone in the place of the file
+      usableAs(path, fd, mode, old); // macOS puts a clone in the place of the file
       const copy = hashDescriptor(fd);
       largeFileWork.bytesCopied += copy.bytes;
       if (copy.bytes !== stage.bytes || copy.hash !== stage.hash) return false;

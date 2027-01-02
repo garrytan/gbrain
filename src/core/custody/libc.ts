@@ -62,13 +62,12 @@ export function copyRules(from: string, to: number): boolean {
     return dropped.result === 0 || NO_RULES.has(dropped.errno);
   }
   if (process.platform !== 'darwin') return true;
-  const get = systemCall('acl_get_file', ['ptr', 'i32'], 'i64'), own = systemCall('acl_get_fd_np', ['i32', 'i32'], 'i64'), none = systemCall('acl_init', ['i32'], 'i64'), set = systemCall('acl_set_fd_np', ['i32', 'ptr', 'i32']), free = systemCall('acl_free', ['ptr']);
-  if (!get || !own || !none || !set || !free) return true;
-  const { result: list, errno } = get(from, MAC_RULES);
-  if (!list && !NO_MAC_RULES.has(errno)) return false;
-  const inherited = list ? 0 : own(to, MAC_RULES).result;
-  if (inherited) free(inherited);
-  const rules = list || (inherited ? none(0).result : 0);
-  if (!rules) return !inherited;
-  try { return set(to, rules, MAC_RULES).result === 0; } finally { free(rules); }
+  const get = systemCall('acl_get_file', ['ptr', 'i32'], 'i64'), none = systemCall('acl_init', ['i32'], 'i64'), set = systemCall('acl_set_fd_np', ['i32', 'ptr', 'i32']), free = systemCall('acl_free', ['ptr']);
+  if (!get || !none || !set || !free) return true;
+  const { result: list, errno } = get(from, MAC_RULES), rules = list || none(0).result;
+  if (!rules) return false;
+  try {
+    const done = set(to, rules, MAC_RULES);
+    return list ? done.result === 0 : NO_MAC_RULES.has(errno) && (done.result === 0 || NO_MAC_RULES.has(done.errno));
+  } finally { free(rules); }
 }
