@@ -770,8 +770,11 @@ function dirtyPaths(root: string, paths: string[]): Set<string> {
   return out;
 }
 
-/** Those of `paths` that Git can read for a commit now: a file whose own filter can't start must not hold up the others. */
-const stageable = (root: string, paths: string[]) => paths.filter(p => !existsSync(join(root, p)) || git(root, ['hash-object', '--', p], { returnStopped: true, timeoutMs: 10_000 }).code === 0);
+/** The files on the list, of `paths`, that Git can read for a commit now: one whose own filter can't start must not hold up the others. */
+function stageable(root: string, paths: string[]): string[] {
+  const listed = new Set(readPendingWriteThrough(root).map(entry => entry.path));
+  return paths.filter(p => listed.has(p) && (!existsSync(join(root, p)) || git(root, ['hash-object', '--', p], { returnStopped: true, timeoutMs: 10_000 }).code === 0));
+}
 
 /**
  * Drop ledger entries whose file no longer differs from HEAD (the caller holds the commit lock). New lines appended meanwhile go
