@@ -2985,6 +2985,7 @@ setup --scopes
 sync --fresh
 identity --show-toplevel
 init --from-gbrain
+sync --child
 backup --format
 doctor --plan
 beliefs --probe
@@ -4830,6 +4831,7 @@ creds --chat-model
 recall --detail
 status --count
 post-upgrade --brain
+doctor --device
 bootstrap --exclude-standard
 people --slug
 skillpack --tier
@@ -5206,6 +5208,7 @@ jobs --scopes
 household --members
 profile --patch
 db-repair --format
+maintain --device
 doctor --repo
 maintain --progress-interval
 lint --show-toplevel
@@ -5778,6 +5781,7 @@ repos --not
 jobs --finished-since
 doctor --stdin
 whoknows --embedding-dimensions
+doctor --child
 maintain --show-toplevel
 sources --app-pem
 reindex --since
@@ -6705,6 +6709,7 @@ profile --terms-url
 status --prefer
 resolvers --json
 quarantine --http
+sync --device
 diag --about
 hook --only
 bootstrap --version
@@ -7942,6 +7947,7 @@ config --recommended
 doctor --content-root
 retrieval-upgrade --dim
 git --no-follow-tags
+maintain --child
 doctor --short
 sync --confirm-destructive
 identity --help

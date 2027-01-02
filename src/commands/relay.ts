@@ -39,6 +39,7 @@ import { createUpstreamIpcClient, startUpstreamIpcServer } from '../relay/upstre
 import { ensureCatalogSigningKey, refreshSignedCatalog } from '../relay/youtube-catalog.ts';
 import { startCombinedRelayServer } from '../relay-session/combined-server.ts';
 import {
+  credentialState,
   prepareRelayV2ForCombinedServe,
   runRelayV2Attach,
   runRelayV2Canary,
@@ -502,14 +503,13 @@ async function runToken(args: string[]): Promise<void> {
     if (action === 'list') {
       const childId = readFlagValue(rest, '--child');
       const includeRevoked = hasFlag(rest, '--include-revoked');
-      const tokens = store.listTokens({ child_id: childId, include_revoked: includeRevoked });
+      const tokens = store.listTokens({ child_id: childId, include_revoked: includeRevoked }).map((t) => ({ ...t, state: credentialState(t) }));
       const lines =
         tokens.length === 0
           ? 'No relay tokens found.'
           : tokens
               .map((t) => {
-                const state = t.revoked_at ? `revoked(${t.revoked_at})` : `active(exp ${t.expires_at})`;
-                return `${t.token_id}  child=${t.child_id}  device=${t.device_id}  role=${t.role}  ${state}`;
+                return `${t.token_id}  child=${t.child_id}  device=${t.device_id}  role=${t.role}  ${t.state}(${t.revoked_at ?? `exp ${t.expires_at}`})`;
               })
               .join('\n');
       await emitOutput(jsonMode, { tokens }, lines);
@@ -802,6 +802,7 @@ async function runStatus(args: string[]): Promise<void> {
   try {
     const upstream = store.getUpstreamStatus();
     const tokens = store.listTokens({ include_revoked: false });
+    const expiredTokens = tokens.filter((t) => credentialState(t) === 'expired').length;
     const awaiting = store.listAwaitingParentWork(200);
     const releaseSha = computeRelayReleaseSha(readFlagValue(args, '--release-sha'));
     const configHash = deploy.configHash;
@@ -814,7 +815,8 @@ async function runStatus(args: string[]): Promise<void> {
       store_kind: store.kind,
       upstream_status: upstream.status,
       last_seen_at: upstream.last_seen_at,
-      active_tokens: tokens.length,
+      active_tokens: tokens.length - expiredTokens,
+      expired_tokens: expiredTokens,
       awaiting_parent: awaiting.length,
       host: deploy.host,
       port: deploy.port,
@@ -828,7 +830,7 @@ async function runStatus(args: string[]): Promise<void> {
     await emitOutput(
       jsonMode,
       report,
-      `Relay status: upstream=${report.upstream_status} tokens=${report.active_tokens} awaiting_parent=${report.awaiting_parent} canary_valid=${report.canary_valid}`,
+      `Relay status: upstream=${report.upstream_status} tokens=${report.active_tokens} expired_tokens=${report.expired_tokens} awaiting_parent=${report.awaiting_parent} canary_valid=${report.canary_valid}`,
     );
   } finally {
     store.close();
