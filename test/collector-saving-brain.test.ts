@@ -178,7 +178,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       const { store, source } = await open();
       const revision = async (slug: string) => (await engine.readPageSnapshot(slug, { sourceId: source.id }))!.revision;
       await store.withAccount(source, async run => { for (const item of ['1', '2', '3']) await run.savePage(pageOf(item, `Text ${item}.`)); });
-      for (const [item, note] of [['1', ''], ['2', '\n\nMy note.'], ['3', '']] as const)
+      for (const [item, note] of [['1', ''], ['2', '\n\nMy note.'], ['3', '\n\nMy other note.']] as const)
         await write(source, 'put_page', { slug: `posts/${item}`, content: `---\ntitle: Post ${item}\n---\n\nText ${item}.${note}\n`, expected_revision: await revision(`posts/${item}`), allow_shrink: true });
       await write(source, 'delete_page', { slug: 'posts/3', expected_revision: await revision('posts/3') });
       await store.withAccount(source, async run => { for (const [item, status] of [['1', 'deleted'], ['2', 'kept']] as const) expect(['pending', status]).toContain((await run.deletePage(item, 'read_empty')).status); });
@@ -194,6 +194,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(Object.keys(left).sort()).toEqual(['posts/1', 'posts/2', 'posts/3']);
       for (const slug of ['posts/1', 'posts/3']) expect(left[slug]).toMatch(/[nN]ews\./);
       expect(['News.', 'My note.', 'Text 2.'].map(part => left['posts/2']!.split(part).length - 1)).toEqual([1, 1, 0]);
+      expect(['News.', 'My other note.', 'Text 3.'].map(part => left['posts/3']!.split(part).length - 1)).toEqual([1, 1, 0]);
     });
 
     test('a page of his own that the owner put where he had deleted the item\'s stays his', async () => {
