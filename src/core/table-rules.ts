@@ -374,6 +374,7 @@ export async function repairTableRulesOnInit(engine: BrainEngine, upTo = BY_ITSE
     await engine.setConfig(TRIED_KEY, new Date().toISOString());
     say(`Table rules are missing (a key, a default or a link) on ${tables.join(', ')}; GBrain puts them back now. Saving waits meanwhile.`);
     for (const table of tables) say(tableRulesLine(await repairTableRules(engine, table, { timeoutMs: 180_000 })));
+  // capability-refusal-ok: on every engine a start or an upgrade goes on without this repair; the line below says so and doctor names what is left.
   } catch (error) {
     say(`Table rules were not repaired, nothing changed: ${redactConnectionInfo(error instanceof Error ? error.message : String(error))}. Run: gbrain repair table-rules`);
   }
