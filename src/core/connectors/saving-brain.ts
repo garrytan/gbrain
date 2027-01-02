@@ -209,7 +209,7 @@ function withItem(page: CollectorPage, service: string): string | null {
 
 /** A page of which the service has nothing any more: its title and day. What somebody wrote on it is put back when it is saved. */
 const withoutItsItem = (page: Page, service: string): Page => ({ ...page, frontmatter: page.frontmatter.date === undefined ? {} : { date: page.frontmatter.date },
-  compiled_truth: `# ${page.title}\n\nNothing from ${service} is on this page any more. What was added to it stays.`, timeline: '' });
+  compiled_truth: `# ${page.title}\n\nThis was deleted at ${service}, or is on another page now. What was added to this page stays.`, timeline: '' });
 
 /** One run over one account, whose lock is held. */
 class BrainRun {
