@@ -43,6 +43,27 @@ describe('a command that rewrites a note', () => {
   }, 120_000);
 });
 
+/** Files of someone's own rules to which gbrain adds a line of its own. */
+const OWN_LINES: Record<string, { at: string; run: string; adds: string }> = {
+  'sync': { at: '.gitignore', run: `(await import('${join(import.meta.dir, '../src/commands/sync/gitignore.ts')}')).manageGitignore('.')`, adds: '\n# Auto-managed by gbrain (db_only directories)\n/media/\n' },
+  'sources harden': { at: '.git/info/exclude', run: `(await import('${join(import.meta.dir, '../src/core/brain-repo-durability.ts')}')).ensureExcluded('.', 'hooks/post-commit')`, adds: 'hooks/post-commit\n' },
+};
+
+test('a command that adds its own line to a file of rules leaves every byte that was there, on a full disk too', () => {
+  for (const { at, run, adds } of Object.values(OWN_LINES)) {
+    const dir = mkdtempSync(join(root, 'rules-')), file = join(dir, at);
+    execFileSync('git', ['init', '-q', dir]);
+    writeFileSync(join(dir, 'gbrain.yml'), 'storage:\n  db_only:\n    - media/\n');
+    const add = (limit = '') => spawnSync('bash', ['-c', `${limit} exec "$0" -e "$1"`, process.execPath, run], { cwd: dir, encoding: 'utf8', env: { ...process.env, HOME: dir, GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined } }).status;
+    const was = Buffer.concat([Buffer.from(sized('# mine\n', 2 * LIMIT_KIB * 1024)), Buffer.from('caf\xe9/', 'latin1')]); // no newline at the end
+    writeFileSync(file, was);
+    add(`trap '' XFSZ; ulimit -f ${LIMIT_KIB};`);
+    expect([at, readFileSync(file).equals(was)]).toEqual([at, true]);
+    add(); expect(add()).toBe(0);
+    expect([at, readFileSync(file).equals(Buffer.concat([was, Buffer.from(`\n${adds}`)]))]).toEqual([at, true]);
+  }
+}, 120_000);
+
 describe('rewriteFileSync', () => {
   test('keeps a symlink and the rights of the file, refuses a file that is not writable, and creates one that is gone', () => {
     const dir = mkdtempSync(join(root, 'write-')), file = join(dir, 'ann.md'), link = join(dir, 'link.md');

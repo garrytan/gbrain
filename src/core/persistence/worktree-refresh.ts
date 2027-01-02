@@ -53,7 +53,7 @@ import { classifyPgAccessError } from '../pg-access-classify.ts';
 import { classifyOriginUniqueViolation } from './origin-guard.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
 import { ledgerLocation, readLedger } from '../git/commit-ledger.ts';
-import { adoptSameContent, blockedFiles, FAST_FORWARD, holdMovedPages, localOnlyAt } from '../git/fast-forward.ts';
+import { adoptSameContent, blockedFiles, FAST_FORWARD, holdMovedPages, localOnlyAt, withIncomingContent } from '../git/fast-forward.ts';
 import { clearUnfinished, hasUnfinishedMove, startMove, type Unfinished } from '../git/unfinished-move.ts';
 import { inTurns } from '../replace-file.ts';
 import { upstreamBeforeFetch, upstreamRewrite } from '../git/upstream-history.ts';
@@ -465,7 +465,7 @@ async function isAncestor(git: Git, root: string, ancestor: string, descendant: 
   return (await git(['-C', root, 'merge-base', '--is-ancestor', ancestor, descendant])).code === 0;
 }
 
-/** Uncommitted paths split into those the incoming diff touches and the rest; an ignored file counts only where an added file with other content comes in. */
+/** Uncommitted paths split into those the incoming diff touches and the rest; a file that already holds the incoming content is in neither, and an ignored file counts only where an added file with other content comes in. */
 async function dirtyOverlap(git: Git, root: string, from: string, to: string): Promise<{ overlap: string[]; preserved: string[]; incoming: number }> {
   const status = await git(['-C', root, 'status', '--porcelain=v1', '-z', '--untracked-files=normal']);
   if (status.code !== 0) {
@@ -473,12 +473,13 @@ async function dirtyOverlap(git: Git, root: string, from: string, to: string): P
       `Git could not read the checkout at ${root}, so the refresh stopped before merging and the checkout was not changed. Fix what git status reports there, check the refresh state, then rerun gbrain sources refresh for that source with --resume or --abandon.`,
       { fix: writerStatusFix('Shows any refresh holding these sources in draining or fenced state, read-only.') });
   }
-  const dirty: string[] = [];
+  const dirty: string[] = [], untracked = new Set<string>();
   const fields = status.stdout.split('\0');
   for (let i = 0; i < fields.length; i++) {
     const entry = fields[i];
     if (entry.length < 4) continue;
     dirty.push(entry.slice(3));
+    if (entry.startsWith('??')) untracked.add(entry.slice(3));
     if (entry[0] === 'R' || entry[0] === 'C') dirty.push(fields[++i]);
   }
   const diff = await git(['-C', root, 'diff', '--name-only', '-z', '--no-renames', from, to]);
@@ -489,11 +490,14 @@ async function dirtyOverlap(git: Git, root: string, from: string, to: string): P
       { fix: writerStatusFix('Shows any refresh holding these sources in draining or fenced state, read-only.') });
   }
   const incoming = diff.stdout.split('\0').filter(Boolean);
-  const ignored = localOnlyAt(root, added.stdout.split('\0').filter(path => path && !dirty.includes(path)), to);
+  const local = localOnlyAt(root, added.stdout.split('\0').filter(Boolean), to);
+  const ignored = local.filter(path => !dirty.some(entry => entry === path || (entry.endsWith('/') && path.startsWith(entry))));
+  const same = withIncomingContent(root, dirty.filter(path => !untracked.has(path)), to);
+  const inTheWay = (path: string) => untracked.has(path) ? local.some(file => file === path || (path.endsWith('/') && file.startsWith(path)) || path.startsWith(`${file}/`)) : !same.has(path);
   const touches = (path: string) => incoming.some(file => file === path || (path.endsWith('/') && file.startsWith(path)) || path.startsWith(`${file}/`));
   const ours = (path: string) => isPhysicalRootMetadata(path.replace(/\/$/, '')) || path === '.gbrain-managed' || path.startsWith('.gbrain-managed/');
   const unique = [...new Set(dirty)].filter(path => !ours(path)).sort();
-  return { overlap: [...new Set([...unique.filter(touches), ...ignored])].sort(), preserved: unique.filter(path => !touches(path)), incoming: incoming.length };
+  return { overlap: [...new Set([...unique.filter(path => touches(path) && inTheWay(path)), ...ignored])].sort(), preserved: unique.filter(path => !touches(path)), incoming: incoming.length };
 }
 
 export async function configuredMs(engine: BrainEngine, flag: number | undefined, env: string, key: string, fallback: number, max = Infinity): Promise<number> {
