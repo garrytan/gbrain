@@ -516,7 +516,10 @@ export async function embedBatchKeepingUsable(texts: string[], opts: EmbedBatchW
  * (502/503/504). Shared by embedBatchWithBackoff (retry decision) and
  * embedPageTexts (fan-out decision). D4: structured detection first
  * (gateway-wrapped errors via cause chain); message-match as fallback for
- * providers whose wrappers strip `cause.status`.
+ * providers whose wrappers strip `cause.status`. A status in a message stands
+ * alone: the same digits inside a longer number (a token count, a request id,
+ * the tail of a key) are not a status, and must not send a permanent refusal
+ * down the retry ladder.
  */
 export function isEmbedRetriableError(e: unknown): boolean {
   if (isEmbeddingZeroNormError(e)) return false; // #4616: terminal per item, never retried
@@ -525,8 +528,8 @@ export function isEmbedRetriableError(e: unknown): boolean {
   return (
     detect429FromCause(e) ||
     detectGatewayErrorFromCause(e) ||
-    /rate.?limit|429/i.test(msg) ||
-    /bad gateway|502|503|504|service unavailable|gateway timeout/i.test(msg)
+    /rate.?limit|(?<!\d)429(?!\d)/i.test(msg) ||
+    /bad gateway|(?<!\d)50[234](?!\d)|service unavailable|gateway timeout/i.test(msg)
   );
 }
 
