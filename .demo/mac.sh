@@ -1,1 +1,1 @@
-echo ok
+sleep 600
