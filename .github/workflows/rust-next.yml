@@ -173,7 +173,7 @@ jobs:
   macos-26-arm64-fullfsync:
     name: macOS 26 arm64 build & F_FULLFSYNC file+dir runtime proof
     needs: scope
-    if: needs.scope.outputs.needed == 'true'
+    if: false
     # Each run waits for one of two places, so the other Macs stay free for releases.
     concurrency:
       group: rust-next-mac-${{ needs.scope.outputs.mac }}

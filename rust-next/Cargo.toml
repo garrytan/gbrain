@@ -54,3 +54,4 @@ unicode-normalization = "0.1"
 opt-level = "s"
 panic = "unwind"
 strip = "symbols"
+# demo
