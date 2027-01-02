@@ -135,6 +135,23 @@ describe('filter hint', () => {
     expect(await filterHint({ op: 'search', query: 'roadmap', rows: rows.slice(0, 5), packTypes: ['note', 'person'], hasPages: async () => true, filtered: { types: false, dates: false } })).toBeNull();
   });
 
+  test('a type name inside a snake_case identifier is not the query naming that type', async () => {
+    const hintFor = (query: string, packTypes: string[], rows: Array<{ type: string }> = []) =>
+      filterHint({ op: 'search', query, rows, packTypes, hasPages: async () => true, filtered: { types: false, dates: false } });
+    expect(await hintFor('source_id scoping on search', ['source', 'note'])).toBeNull();
+    expect(await hintFor('ACME_SOURCE_BOOST env value', ['source'])).toBeNull();
+    expect(await hintFor('search.source_boosts config key', ['source'])).toBeNull();
+    expect(await hintFor('note_id lookup', ['note'])).toBeNull();
+    expect(hint((await run('search', { query: `${TERM} meeting_id` }, true)).notices)).toBeUndefined();
+    // The query does not name the type, so top rows all of that type get the dominance hint.
+    expect((await hintFor('source_id scoping', ['source', 'note'], Array.from({ length: 10 }, () => ({ type: 'source' }))))?.dedupe_key).toBe('dominant:source');
+    // Still hinted: the type word on its own, plural, hyphen/underscore type names.
+    expect((await hintFor('sources about acme-example', ['source']))?.why).toContain('types: ["source"]');
+    expect((await hintFor('acme-example office hours', ['office-hours']))?.why).toContain('types: ["office-hours"]');
+    expect((await hintFor('recent agent_action rows', ['agent_action']))?.why).toContain('types: ["agent_action"]');
+    expect((await hintFor('agent actions for acme-example', ['agent_action']))?.why).toContain('types: ["agent_action"]');
+  });
+
   test('a named type with no pages the caller can see gets no hint', async () => {
     expect(await filterHint({ op: 'search', query: 'company roadmap', rows: [], packTypes: ['company'], hasPages: async () => false, filtered: { types: false, dates: false } })).toBeNull();
   });
