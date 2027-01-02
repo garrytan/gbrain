@@ -10,6 +10,7 @@ import { connectorSyncIntervalMs } from './connectors/sync-interval.ts';
 import { credentialErrorCodeIn } from './creds/errors.ts';
 import type { BrainEngine } from './engine.ts';
 import { readSourceSyncRecords, type CollectorLastRun, type FinishedSyncJob } from './engine-sql/source-states.ts';
+import { CHANNEL_UNREADABLE } from './slack/types.ts';
 import { parseGoogleSourceConfig } from './google/source-config.ts';
 import { isConnectorSourceKind } from './persistence/connector-kinds.ts';
 import { parseSourceConfig } from './sources-load.ts';
@@ -62,6 +63,9 @@ const WORDS: Record<string, [string, string]> = {
   connector_access_denied: ['The sign-in doesn\'t allow reading this.', 'Connect the account again and allow everything that is asked for.'],
   api_not_enabled: ['A Google service that this needs is switched off in your Google project.', 'Switch it on in the Google Cloud console.'],
   connector_account_changed: ['Another account is signed in than the one this came from.', 'Connect the same account again.'],
+  pull_failed: ['New changes couldn\'t be fetched from where this repository comes from.', 'Ask your agent to check its address and its sign-in.'],
+  behind_other_host: ['Another computer keeps this source, and this one is behind it.', 'Ask your agent to look at the status of this source in GBrain.'],
+  channel_unreadable: ['At least one of its channels can\'t be read any more.', 'Add the app to the channel again, or ask your agent which channel it is.'],
   rate_limited: BUSY, gbrainio_limit_reached: BUSY,
   network: ['The service couldn\'t be reached.', 'Nothing to do, unless it stays like this. The next sync tries again.'],
 };
@@ -91,8 +95,9 @@ function jobError(job: FinishedSyncJob | undefined): FoundError[] {
   if (!job) return [];
   const at = iso(job.at)!;
   if (job.status !== 'completed') return [{ at, text: job.error_text }];
+  if (job.reason === 'pull_failed' || job.reason === 'behind_other_host') return [{ at, code: job.reason }];
   const causes = Array.isArray(job.causes) ? job.causes.filter((cause): cause is string => typeof cause === 'string') : [];
-  return causes.length > 0 && job.stopped_on !== 'usage_limit' ? [{ at, text: causes.join(' ') }] : [];
+  return causes.length > 0 && job.stopped_on !== 'usage_limit' ? [{ at, code: causes.some(cause => cause.startsWith(CHANNEL_UNREADABLE)) ? CHANNEL_UNREADABLE : null, text: causes.join(' ') }] : [];
 }
 
 const STOPPED_CODES: Partial<Record<string, string>> = { signed_out: 'connector_auth_required', permission_missing: 'connector_access_denied' };

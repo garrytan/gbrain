@@ -9,7 +9,7 @@ export interface SourceSyncRow {
 }
 /** A run that ended on an error, which the next good run takes away. */
 export interface RecordedFailure { source_id: string; code: string; at: string }
-export interface FinishedSyncJob { source_id: string; status: string; error_text: string | null; stopped_on: string | null; causes: unknown; at: unknown }
+export interface FinishedSyncJob { source_id: string; status: string; error_text: string | null; stopped_on: string | null; reason: string | null; causes: unknown; at: unknown }
 /** How the last run of a collector ended. `stopped`: why it ended early. */
 export interface CollectorLastRun { source_id: string; stopped: string | null; message: string | null; finished_at: string | null; older_items: OlderItems | null }
 export interface SourceSyncRecords { sources: SourceSyncRow[]; failures: RecordedFailure[]; collectors: CollectorLastRun[]; jobs: FinishedSyncJob[] }
@@ -37,8 +37,8 @@ export async function readSourceSyncRecords(exec: Pick<SqlExecutor, 'executeRaw'
       JOIN sources s ON s.id = c.completed_keys->0->>'source_id' AND s.incarnation::text = c.completed_keys->0->>'source_incarnation'
      WHERE c.op = 'managed-sync-failure'`),
     read<FinishedSyncJob>(sqlFragment`
-    SELECT DISTINCT ON (source_id) source_id, status, error_text, stopped_on, causes, at FROM (
-      SELECT id, COALESCE(data->>'sourceId', data->>'source_id') AS source_id, status, error_text, result->>'stopped_on' AS stopped_on,
+    SELECT DISTINCT ON (source_id) source_id, status, error_text, stopped_on, reason, causes, at FROM (
+      SELECT id, COALESCE(data->>'sourceId', data->>'source_id') AS source_id, status, error_text, result->>'stopped_on' AS stopped_on, result->>'reason' AS reason,
              result->'partial_causes' AS causes, COALESCE(finished_at, updated_at) AS at
         FROM minion_jobs
        WHERE name = 'sync' AND id > (SELECT max(id) FROM minion_jobs) - ${NEWEST_JOBS}::int AND status IN ('completed', 'failed', 'dead')
