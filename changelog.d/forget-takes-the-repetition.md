@@ -11,10 +11,8 @@
   before, the save could fail. Contributed by @DaCal90.
 - `remember` now refuses words you took back also when they are told of somebody without a page. Before, it answered `inserted`
   for a fact that was gone at once. Tell it in new words instead.
-- On the Rust engine, a fact stays forgotten while its page waits to be merged because somebody changed something else in it.
-  Contributed by @DaCal90.
 - Known: if you delete the row of a repetition you had opened, `recall` gives the fact until you answer the question you then
   get. After an import, a repetition is kept private without a question. As before, when somebody told the same words for
   everyone about a bare name that has no page, or the line still has an old page name of the person, a purge leaves the
-  repetition's line in the page. Remove that line by hand. The purge of such a
-  repetition can also remove an old, ended line in the same words about a name without a page; the dry run lists it.
+  repetition's line in the page. Remove that line by hand. The purge of such a repetition can also remove an old, ended line
+  in the same words about a name without a page; the dry run lists it.

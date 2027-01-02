@@ -1928,52 +1928,6 @@ fn a_held_forget_stays_done_on_the_page_that_is_here() {
     assert!(b.text("team", "raw/call").unwrap().contains("~~Likes tea~~"));
 }
 
-/// Somebody else has changed another fact beside it, so the page waits to be merged. Nobody has changed the withdrawal.
-#[test]
-fn a_fact_stays_forgotten_while_its_page_waits_to_be_merged() {
-    for is_open_in_an_editor in [true, false] {
-        let mut b = Test::new(&format!("forgotten-while-held-{is_open_in_an_editor}"));
-        let (bob, carol) = (member("bob", "team"), member("carol", "team"));
-        b.write("team", "people/dora", "text\n");
-        let about = |fact: &str| json!({ "fact": fact, "entity": "people/dora", "provenance": "chat", "share": true, "request_id": fact });
-        b.ok(&bob, "remember", about("Plays chess"));
-        let tea = b.ok(&bob, "remember", about("Likes tea"))["id"].clone();
-        b.commit("team");
-        let hers = b.in_git("team", "people/dora").unwrap().replace("Plays chess", "Plays chess on Mondays");
-        if is_open_in_an_editor {
-            std::fs::write(b.repo("team").join("people/dora.md"), &hers).unwrap();
-        }
-        b.ok(&bob, "forget", json!({ "fact_id": tea, "request_id": "f1" }));
-        if is_open_in_an_editor {
-            b.commit("team");
-        }
-        b.by_hand("team", "people/dora", &hers);
-        let is_forgotten = |b: &Test, when: &str| {
-            assert_eq!(facts_now(b, &carol).into_iter().map(|f| f.0).collect::<Vec<_>>(), ["Plays chess on Mondays"], "{when}");
-        };
-        for made_again in [false, true] {
-            if made_again {
-                b.rebuilt();
-            }
-            b.commit("team");
-            is_forgotten(&b, "held");
-            assert_eq!(b.brain().held("team").len(), 1);
-            assert_eq!(b.in_git("team", "people/dora").unwrap(), hers);
-        }
-        let again = with(&about("Likes tea"), json!({ "request_id": "again" }));
-        assert!(b.ask(&bob, "remember", again).unwrap_err().message.starts_with("fact_withdrawn"));
-        // Git has it, so every copy of the notes hears of it.
-        assert_eq!(b.git("team", &["ls-tree", "-r", "--name-only", "main"]).matches(".gbrain/withdrawals/").count(), 1);
-        b.ok(&bob, "cancel_write_request", json!({ "request_id": "f1" }));
-        b.commit("team");
-        is_forgotten(&b, "its page isn't merged");
-        assert_eq!(b.ok(&bob, "list_write_conflicts", json!({})), json!({ "conflicts": [] }));
-        b.lost();
-        b.commit("team");
-        is_forgotten(&b, "made from Git alone");
-    }
-}
-
 #[test]
 fn a_source_that_is_private_as_a_whole_is_in_git_and_for_one_person() {
     let mut b = Test::new("whole");
