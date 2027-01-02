@@ -129,6 +129,7 @@ export const HANDLER_COVERAGE: Record<string, { covered: ContractCase } | { exem
   'synthesize': { covered: 'synthesize_publish' },
   'extract': { covered: 'extract_timeline_db' },
   'connector-sync': { covered: 'gmail_sweep_loops_enqueue' },
+  'connector-sync-account': { covered: 'gmail_sweep_loops_enqueue' },
   'sync': { covered: 'gmail_sweep_loops_enqueue' },
   'autopilot-global-maintenance': { exempt: 'brain-wide maintenance; selects no connector source' },
   'backlinks': { exempt: 'filesystem back-link writer for checkout sources; refused on managed brains (backlinks-managed-refusal test)' },
