@@ -1046,7 +1046,7 @@ impl Inner {
     fn still_forgets(&self, s: &Source, id: &str, at: Option<&str>) -> Result<()> {
         let source = &s.place.source;
         let find = |w: &&beside::Waiting| w.saving.save.id == id && w.saving.source == *source;
-        let Some(it) = self.engine.look(|all| all.values().find(find).map(|w| w.saving.save.clone())) else { return Ok(()) };
+        let Some((it, private)) = self.engine.look(|all| all.values().find(find).map(|w| (w.saving.save.clone(), w.saving.private.clone()))) else { return Ok(()) };
         let (files, pages): (Vec<File>, Vec<File>) = it.files.iter().cloned().partition(|f| f.path.starts_with(FOLDER));
         let (Some(at), false, false) = (at, files.is_empty(), pages.is_empty()) else { return Ok(()) };
         for f in &pages {
@@ -1058,7 +1058,8 @@ impl Inner {
             }
         }
         let save = Save { id: format!("{id}:forgotten"), settles: Vec::new(), files, ..it };
-        self.keep(Saving::new(source, save))
+        let private = private.into_iter().filter(|p| save.files.iter().any(|f| f.path == *p)).collect();
+        self.keep(Saving { private, ..Saving::new(source, save) })
     }
 
     /// Git's version of its files counts, until somebody has merged the two.

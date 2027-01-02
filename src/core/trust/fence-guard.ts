@@ -323,7 +323,7 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   const contested: typeof guarded = [];
   const moves: Array<{ id: number; row_num: number; visibility: string }> = [];
   // A row whose own fact is held narrower than its cell takes in no other fact. Such a row, or one whose note says who said it, opens no other fact in its words either.
-  const isHeld = (r: FenceFact) => guarded.some(g => !g.above && !g.opened && Number(g.row_num) === r.row_num && g.fact === r.fact);
+  const isHeld = (r: FenceFact) => guarded.some(g => g.held && !g.opened && Number(g.row_num) === r.row_num && g.fact === r.fact);
   const asks = (r: FenceFact) => r.claim_origin != null || isHeld(r);
   for (const g of guarded) {
     const free = rows.filter(r => r.fact === g.fact && !occupied.has(r.row_num));

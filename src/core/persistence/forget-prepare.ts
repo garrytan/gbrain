@@ -288,10 +288,10 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
   if ((own?.page.id ?? null) !== row.page_id) throw pageIdentityError(own != null || row.page_id === null, 'The page of the forgotten fact was deleted or recreated.');
   // GST-2492: a fact held on a holding page for an entity with no page is struck at its own row, in the file and the
   // page, so a rebuild from Git does not bring it back; the claim-wide strike would also reach other entities' rows there.
-  // The rows of the other facts this withdrawal ends about that entity are struck with it.
+  // The rows of the other facts that taking back a private one ends about that entity are struck with it.
   const held = isHoldingSlug(row.slug) && fact.source_markdown_slug === row.slug && fact.entity_slug !== null && fact.row_num !== null
     && plan.subject !== '*' && own && !own.page.deleted_at && row.worktree_id
-    ? await prepareFenceRowRetirement(engine, row, _config, row.slug, { rowNum: [Number(fact.row_num), ...await otherHeldRows(engine, own, fact.entity_slug, plan)], note: 'memory withdrawn', validUntil: new Date(withdrawnAt), forgotten: true, multiPageTargets }, signal)
+    ? await prepareFenceRowRetirement(engine, row, _config, row.slug, { rowNum: [Number(fact.row_num), ...(plan.labels.includes('private') ? await otherHeldRows(engine, own, fact.entity_slug, plan) : [])], note: 'memory withdrawn', validUntil: new Date(withdrawnAt), forgotten: true, multiPageTargets }, signal)
     : null;
   const file = held ? held.file : await strike(row.slug, own);
   const companions: CompanionPage[] = [];

@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { resetGateway } from '../src/core/ai/gateway.ts';
+import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
 import { purgeLinesFromDatabase, purgeMirrorPath, readPurgeRecord } from '../src/core/belief/purge-mirror.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
@@ -17,11 +18,15 @@ import { extractFactsFromFenceText } from '../src/core/facts/extract-from-fence.
 import { parseFactsFenceFor } from '../src/core/facts-fence.ts';
 import { factFenceItems, factPreimages, factRetireItem } from '../src/core/generations/adapters/fact-rows.ts';
 import { FACT_FENCE_KIND, publishFenceGeneration, readFenceBlocks } from '../src/core/generations/fence.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { withCoordinatedWrite, withTrustPromotion } from '../src/core/persistence/context.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { askToWiden } from '../src/core/trust/fence-guard.ts';
 import { decideTrustProposal } from '../src/core/trust/proposals.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { openFileBeliefBrain, withFileBeliefBrain, type BeliefBrain } from './helpers/belief-ledger.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
@@ -224,6 +229,45 @@ for (const backend of testBackends()) describe(backend, () => {
     expect((await b.op('remember', { entity: 'Bob Example', fact: 'Bob Example likes tea', kind: 'preference', provenance: 'chat', visibility: 'world' })).status).toBe('inserted');
     expect((await b.op('recall', { entity: 'bob-example' })).facts).toHaveLength(1);
   });
+
+  for (const how of ['forget', 'purge'] as const) scenario(`another reader hears nothing of a private fact after ${how} when it tells the same words of somebody without a page`, async b => {
+    const [own] = await b.live();
+    await b[how](own!.id);
+    await expect(b.told({ entity: 'Bob Example', visibility: 'private' })).rejects.toThrow(how === 'forget' ? 'fact_withdrawn' : 'was purged');
+    for (const [who, visibility] of [['Bob Example', 'world'], ...(how === 'forget' ? [['Charlie Example', 'private']] : [])] as const) expect(await b.told({ entity: who, visibility }, b.guest)).toBe('inserted');
+  });
+
+  scenario("forgetting a private fact leaves a member's own note in the same words as it was", async b => {
+    const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(b.engine), transaction: fn => b.engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+    await addMember(b.engine, 'bob-example');
+    const client = await provider.registerClientManual('bob', ['client_credentials'], 'read write', [], 'default');
+    await bindCredential(b.engine, { kind: 'client', id: client.clientId }, { member: 'bob-example' });
+    const { access_token } = await provider.exchangeClientCredentials(client.clientId, client.clientSecret ?? '');
+    const bob = async (op: string, params: Json) => {
+      const out = await dispatchToolCall(b.engine, op, params, { remote: true, transport: 'http', auth: await provider.verifyAccessToken(access_token) as unknown as AuthInfo, sourceId: 'default', takesHoldersAllowList: ['world'] });
+      return JSON.parse(out.content[0]!.text) as Json;
+    };
+    const tell = async () => (await bob('remember', { entity: KARIN, fact: TEA, provenance: 'chat', request_id: randomUUID() })).status;
+    const [own] = await b.live();
+    expect(await tell()).toBe('inserted');
+    const note = (await b.live()).find(f => f.id !== own!.id)!, line = () => readFileSync(join(b.root, 'memory/members/bob-example.md'), 'utf8');
+    await settleManagedGitEffects(b.engine);
+    expect(line()).toContain(`| ${TEA} |`);
+    expect(await b.told({ content_origin: 'user_said' }, b.guest)).toBe('inserted');
+    await b.forget(own!.id);
+    for (const step of ['night', 'sync', 'edit', 'night'] as const) {
+      await b[step]();
+      expect((await b.live()).map(f => f.id)).toEqual([note.id]);
+      expect(line()).toContain(`| ${TEA} |`);
+      expect(await b.shown()).toEqual([]);
+    }
+    expect(await tell()).toBe('duplicate');
+  });
+
+  scenario('forgetting a fact told for everyone strikes no row about somebody else in the same words', async b => {
+    await b.forget((await b.live()).find(f => f.who === ALICE)!.id);
+    expect(b.text()).toMatch(new RegExp(`\\| 1 \\| ~~${TEA}~~ \\|.*${ALICE} \\|\\n\\| 2 \\| ${TEA} \\|.*bob-example \\|`));
+  }, holdingBrain(holdingPage.replace(heldRow(1, 'private', ALICE), `${heldRow(1, 'world', ALICE)}\n${heldRow(2, 'world', 'bob-example')}`)));
 
   scenario('a private fact that nobody repeated is taken back alone', async b => {
     await b.forget((await b.live())[0]!.id);

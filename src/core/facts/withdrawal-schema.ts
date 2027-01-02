@@ -111,14 +111,6 @@ export function withdrawalCoversRowSql(w: string, f: string, unbacked = unbacked
 }
 
 /**
- * withdrawalCoversRowSql for a claim that isn't saved yet: whether a withdrawal under `subject` covers it for entity `entity` in source `source`, on owned
- * memory page `page` (NULL anywhere else). A writer asks this first, so what the insert guard would save as withdrawn is refused instead.
- */
-export function withdrawalCoversClaimSql(subject: string, entity: string, source: string, page: string): string {
-  return `(${subject} = '*' OR ${subject} = ${entity} OR ${subject} = ${page} OR (NOT starts_with(COALESCE(${page}, ''), 'memory/members/') AND ${unbackedNameSql(entity, source)} AND NOT ${ownedMemorySubjectSql(subject)}))`;
-}
-
-/**
  * withdrawalCoversRowSql in two parts that each keep a fact_withdrawals_pkey probe: the rule holds exactly when `keyed`
  * holds, or `rowUnbacked` holds for `f` and `subjectReachesUnbacked` for `w` and `f`. `keyed` is every arm but the
  * unbacked-entity one, behind a subject list the primary key can probe. The unbacked-entity test reads `pages`, so it
