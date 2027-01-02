@@ -98,6 +98,7 @@ test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
 test/carbon-en-us-sql-collation.test.ts
 test/chat-list-times-13604.test.ts
+test/chats-keep-ordinary-words.test.ts
 test/checkout-rebind-gst4330.test.ts
 test/chronicle-backfill-max-usd.test.ts
 test/chronicle-pre-upgrade-renames.test.ts
