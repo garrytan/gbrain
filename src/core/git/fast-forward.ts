@@ -66,10 +66,10 @@ export function entriesAt(top: string, commit: string, paths: string[], env?: No
 
 const isSparse = (root: string) => git(root, ['config', '--type=bool', '--get', 'core.sparseCheckout']).stdout.trim() === 'true';
 
-/** Those of `paths` that a filter named in .gitattributes changes on the way into Git, Git LFS left out. */
-function ownFilter(top: string, paths: string[]): string[] {
-  const told = gitOk(top, ['check-attr', '-z', '--stdin', 'filter'], 'check-attr', { input: paths.map(p => `${p}\0`).join('') }).split('\0');
-  return paths.filter((_, i) => !['unspecified', 'unset', 'lfs'].includes(told[i * 3 + 2]!));
+/** Those of `paths` for which .gitattributes sets `attribute` to something other than `usual`. */
+export function withOwn(attribute: string, top: string, paths: string[], usual: string[]): string[] {
+  const told = gitOk(top, ['check-attr', '-z', '--stdin', attribute], 'check-attr', { input: paths.map(p => `${p}\0`).join('') }).split('\0');
+  return paths.filter((_, i) => !['unspecified', 'unset', ...usual].includes(told[i * 3 + 2]!));
 }
 
 /**
@@ -92,7 +92,7 @@ function sameAsIncoming(top: string, paths: string[], target: string): Map<strin
     } catch { // silent-read-ok: a file that is gone or unreadable is not the same, so the move stops
     }
   }
-  const filtered = !files.length ? null : isSparse(top) ? files : ownFilter(top, files);
+  const filtered = !files.length ? null : isSparse(top) ? files : withOwn('filter', top, files, ['lfs']);
   for (const exact of [true, false]) {
     const some = files.filter(p => filtered!.includes(p) === exact);
     if (!some.length) continue;

@@ -414,7 +414,8 @@ published, now on top of the new version. A staged edit stays staged.
   waits for a later run. Once the checkout is 6 hours behind, it no longer waits.
 - It leaves a file alone when it could not write it back exactly: one with a
   changed mode, a second hard link, a mark that hides it from `git status`, a
-  different version staged, mixed line endings or a Git filter of your own. Nor
+  different version staged, mixed line endings, or a Git filter or merge driver
+  of your own. Nor
   does it merge while `.gitattributes` changes. Those files are `edited` or `staged`.
 
 To keep an edit out of this, commit it, or keep it in a file the remote doesn't

@@ -290,6 +290,20 @@ describe('local edits that merge no longer keep a checkout behind', () => {
     expect({ seen, after: state(c, 'a.md', 'b.md') }).toEqual({ seen: [BOTH, BOTH], after: before });
   }, 60_000);
 
+  test('an error after Git has moved the checkout does not take the remote\'s change back out', () => {
+    const c = editedHere(2, ['a.md', 'b.md'], here => git(here, 'add', 'b.md'));
+    git(c.here, 'fetch', '-q');
+    const done = moveOverEdits(c.here, c.tip, ['a.md', 'b.md'], () => { git(c.here, 'merge', '-q', '--ff-only', c.tip); throw new Error('disk full'); });
+    expect({ files: done?.files, head: c.head(), here: [read(c.here, 'a.md'), read(c.here, 'b.md')], status: c.status() }).toEqual({ files: ['a.md', 'b.md'], head: c.tip, here: [BOTH, BOTH], status: ' M a.md\nM  b.md' });
+  }, 60_000);
+
+  test('what somebody does while the files are merged stays: a file saved, deleted or staged meanwhile', () => {
+    const c = editedHere(2, ['a.md', 'b.md', 'c.md']);
+    git(c.here, 'fetch', '-q');
+    expect(moveOverEdits(c.here, c.tip, ['a.md', 'b.md', 'c.md'], () => { rmSync(join(c.here, 'a.md')); put(c.here, 'b.md', 'saved just now\n'); return { code: 1, stdout: '', stderr: 'refused' }; })).toBeNull();
+    expect({ status: c.status(), b: read(c.here, 'b.md'), c: read(c.here, 'c.md'), backup: git(c.here, 'for-each-ref', 'refs/gbrain').includes('merged-') }).toEqual({ status: ' D a.md\n M b.md\n M c.md', b: 'saved just now\n', c: MINE, backup: true });
+  }, 60_000);
+
   test('a run that is killed between the merge and the move loses nothing, and the next one finishes', () => {
     const c = editedHere(2);
     git(c.here, 'fetch', '-q');
@@ -300,13 +314,14 @@ describe('local edits that merge no longer keep a checkout behind', () => {
     expect({ status: pull(c).status, head: c.head(), here: read(c.here, 'a.md'), dirty: c.status() }).toEqual({ status: 'advanced', head: c.tip, here: BOTH, dirty: ' M a.md' });
   }, 60_000);
 
-  test('what gbrain can\'t write back exactly stays with its owner: another mode, a second name, another staged version, mixed line endings, a hidden mark, a filter of their own', () => {
+  test('what gbrain can\'t write back exactly stays with its owner: another mode, a second name, another staged version, mixed line endings, a hidden mark, a filter or a merge driver of their own', () => {
     const cases: Record<string, (here: string) => void> = {
       mode: here => chmodSync(join(here, 'a.md'), 0o755),
       link: here => linkSync(join(here, 'a.md'), join(here, 'second.md')),
       staged: here => { put(here, 'a.md', text({ 7: 'staged' })); git(here, 'add', 'a.md'); put(here, 'a.md', MINE); },
       endings: here => { git(here, 'config', 'core.autocrlf', 'input'); put(here, 'a.md', MINE.replace('line 7\n', 'line 7\r\n')); },
       hidden: here => git(here, 'update-index', '--assume-unchanged', 'a.md'),
+      driver: here => { put(here, '.git/info/attributes', '*.md merge=ours\n'); git(here, 'config', 'merge.ours.driver', 'true'); },
       filter: here => { put(here, '.git/info/attributes', '*.md filter=own\n'); git(here, 'config', 'filter.own.clean', 'grep -v secret'); put(here, 'a.md', `${MINE}secret\n`); },
     };
     for (const [name, change] of Object.entries(cases)) {
