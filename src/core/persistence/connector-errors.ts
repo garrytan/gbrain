@@ -48,7 +48,8 @@ export function connectorAccountChanged(sourceId: string, kind: ConnectorKind, c
   }
   case 'meetings': {
     const meetings = config as MeetingsSourceConfig;
-    const where = meetings.tokenEnv ? `the environment variable configured as m_token_env (${meetings.tokenEnv})` : `the saved key (gbrain connectors auth ${meetings.provider} --token -)`;
+    const where = meetings.tokenEnv ? `the environment variable configured as m_token_env (${meetings.tokenEnv})`
+      : meetings.account ? `the saved key that the source names as m_account (gbrain connectors auth ${meetings.provider} --account <that name> --token -)` : `the saved key (gbrain connectors auth ${meetings.provider} --token -)`;
     restore = `restore ${where} so it belongs to ${show(recorded)}, then retry: gbrain sync --source ${sourceId}`;
     replace = `add a new source for the new account (gbrain sources add <new-id> --kind meetings --provider ${meetings.provider}), then archive this one: gbrain sources archive ${sourceId}`;
     break;
@@ -73,6 +74,11 @@ export function connectorAccountChanged(sourceId: string, kind: ConnectorKind, c
   case 'published-works': {
     restore = `check the configured feeds and owner settings for ${sourceId}, then retry: gbrain sync --source ${sourceId}`;
     replace = `add a new source (gbrain sources add <new-id> --kind published-works), then archive this one: gbrain sources archive ${sourceId}`;
+    break;
+  }
+  case 'collector': {
+    restore = `sign in again as ${show(recorded)}, then retry: gbrain sync --source ${sourceId}`;
+    replace = `add a new source for the new account, then archive this one: gbrain sources archive ${sourceId}`;
     break;
   }
   default: return assertNever(kind);

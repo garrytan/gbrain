@@ -34,6 +34,8 @@ const KINDS = /^(?:own state|engine|purge|to move): \S/;
 
 const TEXT_READS = new Set(['readFileSync', 'readFile', 'readIfExists', 'readTextFile']);
 const ERASES = new Set(['deletePage', 'deletePages']);
+/** What a collector passes to `CollectorRun.deletePage`, which hides the page: the proof that the item is gone. */
+const HIDES = /^['"](?:service_deleted|read_empty)['"]$/;
 
 function calleeName(expr: ts.Expression): string | null {
   if (ts.isIdentifier(expr)) return expr.text;
@@ -70,7 +72,7 @@ export function countBypasses(source: string, fileName = 'x.ts'): Record<Metric,
         const read = textRead(node, sf);
         const name = calleeName(node.expression);
         if (read) reads.add(read);
-        else if (name && ERASES.has(name)) counts.page_erase += 1;
+        else if (name && ERASES.has(name) && !HIDES.test(node.arguments[1]?.getText(sf) ?? '')) counts.page_erase += 1;
         else if (name && replacesFile(name)) {
           const args = node.arguments.map((arg) => arg.getText(sf));
           // A create-only write ('wx') replaces nothing, and a rename harms only its target.

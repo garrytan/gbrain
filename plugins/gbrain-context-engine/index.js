@@ -729,6 +729,8 @@ var init_env_trust = __esm(() => {
     "EXA_API_KEY",
     "GH_TOKEN",
     "GITHUB_TOKEN",
+    "OP_CONNECT_HOST",
+    "OP_CONNECT_TOKEN",
     "X_API_BEARER_TOKEN",
     "CIRCLEBACK_TOKEN",
     "CLAWVISOR_AGENT_TOKEN",
@@ -1745,7 +1747,7 @@ function isConnectorSourceKind(kind) {
 }
 var CONNECTOR_SOURCE_KINDS, CONNECTOR_KINDS_SQL, CONNECTOR_KIND_LIST_SQL;
 var init_connector_kinds = __esm(() => {
-  CONNECTOR_SOURCE_KINDS = ["google", "github", "meetings", "slack", "imessage", "apple-contacts", "published-works"];
+  CONNECTOR_SOURCE_KINDS = ["google", "github", "meetings", "slack", "imessage", "apple-contacts", "published-works", "collector"];
   CONNECTOR_KINDS_SQL = CONNECTOR_SOURCE_KINDS.map((kind) => `'${kind}'`).join(",");
   CONNECTOR_KIND_LIST_SQL = `(${CONNECTOR_KINDS_SQL})`;
 });

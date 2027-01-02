@@ -29,6 +29,8 @@ export interface MeetingsSourceConfig {
   transcript: MeetingTranscriptMode;
   /** An environment variable holding the API key, read instead of the credential store. Excluded from the identity. */
   tokenEnv?: string;
+  /** Which of several saved sign-ins. Excluded from the identity. */
+  account?: string;
   record: MeetingRecordMode;
   /** The page directory: a git checkout directory in `git` mode, null in `database` mode. */
   dir: string | null;

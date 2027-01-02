@@ -116,7 +116,9 @@ registration only with `--mcp-even-if-plugin`.
    extraction; Voyage unlocks semantic search; Anthropic unlocks automatic fact
    extraction. Never pressure for a key. If the
    human provides one, pass it to the CLI prompt — it goes to the 0600 config file,
-   never into the interview answers, never into chat logs you keep.
+   never into the interview answers, never into chat logs you keep. If they keep
+   keys in 1Password, [the sync](docs/guides/onepassword-sync.md) can bring them in.
+   Scripts get a saved key with `gbrain creds run`, never by asking 1Password.
 3. **Interview.** `gbrain bootstrap interview --init`, then ask the questions from
    the bank (the CLI prints them) in three batches, recording each answer verbatim
    with `--set KEY "value"`. Push once on vague answers to the required questions.

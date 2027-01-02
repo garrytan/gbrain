@@ -129,6 +129,21 @@ async function ownTextOf(engine: BrainEngine, page: Page, render: Rendered, conn
   return ownTextBeside({ ...page, compiled_truth } as Rendered, render, await lastRender(engine, page, connector));
 }
 
+const GBRAIN_FENCE_HEADING_RE = /^## (?:Facts|Takes)[ \t]*\n\s*(?=<!--- gbrain:(?:facts|takes):begin)/gm;
+
+/**
+ * `page`, whole, as the connector last made it, word for word: without what somebody wrote, changed or deleted there since,
+ * as if the connector rendered it again. The next write carries somebody's text (`carryOwnText`) and gbrain's own tables.
+ */
+export async function pageAsRendered(engine: BrainEngine, page: Page, connector: ConnectorKind): Promise<Page> {
+  const last = await lastRender(engine, page, connector);
+  const made = last === null || last === 'page' ? page : last.text;
+  const fields = made === page ? page.frontmatter : { ...Object.fromEntries(Object.entries(page.frontmatter ?? {}).filter(([key]) => SYSTEM_KEYS.has(key))),
+    ...Object.fromEntries(Object.entries(made.frontmatter ?? {}).filter(([key]) => !SYSTEM_KEYS.has(key))) };
+  const text = splitOwnText(made.compiled_truth ?? '').rest.replace(GBRAIN_FENCE_HEADING_RE, '');
+  return { ...page, title: made.title || page.title, frontmatter: fields, compiled_truth: stripTakesFence(stripFactsFence(text)), timeline: '' };
+}
+
 /** Whether `to`, the page an item has now, has every line somebody wrote on `from`, the one it leaves. */
 export async function hasOwnText(engine: BrainEngine, from: Page, to: Page): Promise<boolean> {
   const kind = CONNECTOR_SOURCE_KINDS.find(kind => connectorItemKeys(kind).some(keys => keys.every(key => from.frontmatter?.[key] != null))) ?? 'google';

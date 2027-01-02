@@ -27,6 +27,7 @@ async function runCustodyCheck(ctx: DoctorContext): Promise<Check[]> {
     const [{ savedKeysProblem }, { credentialsPath }] = await Promise.all([import('../../../core/creds/vault-custody.ts'), import('../../../core/creds/vault.ts')]);
     const saved = await savedKeysProblem(credentialsPath());
     if (saved) counts[saved.code] = 1;
+    for (const { code } of await (await import('../../../core/connectors/sign-in-custody.ts')).readableSignInNotices()) counts[code] = (counts[code] ?? 0) + 1;
     const found = Object.entries(counts);
     const onlyBackup = found.every(([code]) => BACKUP_REASONS.has(code));
     if (found.length === 0) checks.push({ name: 'custody', status: 'ok', message: 'Every encrypted credential opens here and is in a verified backup that the saved recovery key opens.', details: { docs } });

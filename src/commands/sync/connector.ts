@@ -69,6 +69,7 @@ async function runConnectorKind(engine: BrainEngine, sourceId: string, config: R
       const { runPublishedWorksSync } = await import('../../core/published-works/sync.ts');
       return runPublishedWorksSync(engine, sourceId, parsePublishedWorksSourceConfig(config, fallbackDir), options, { env: process.env });
     }
+    case 'collector': return (await import('../../core/connectors/collector-sync.ts')).runCollectorSync(engine, sourceId, config, options);
     default: return assertNever(config.kind);
   }
 }

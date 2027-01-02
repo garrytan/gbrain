@@ -3,7 +3,7 @@
  * (`gbrain sources git-gap`, commands/sources-git-gap.ts) and doctor `db_ahead_of_git` share. The one predicate for which
  * pages may have a tracked file (`declaredDatabaseOnly`), the equality contract between a page's export view
  * (readExportPage, so fact withdrawals are overlaid) and a committed blob, and filter-free reads of HEAD and the working
- * tree. Git runs only as hardened plumbing (`ls-tree`, `cat-file --batch`, `check-ignore`, `rev-parse`), which never runs
+ * tree. Git runs only as hardened plumbing (`ls-tree`, `cat-file --batch`, `check-ignore`, `diff-index`, `rev-parse`), which never runs
  * a repository's clean/smudge filter or textconv; the working tree is hashed here, never through `git status` or `git diff`.
  * Nothing here writes.
  */
@@ -101,6 +101,22 @@ export async function ignoredPaths(root: string, relativePaths: string[]): Promi
     if (!await settle(relativePaths.slice(start, start + IGNORE_CHUNK))) return null;
   }
   return status;
+}
+
+/** What HEAD has and the index doesn't, by its path in the repository: its ignore rules count, and for the rest of HEAD they don't. */
+export async function stagedDeletions(root: string, head: HeadTree): Promise<Set<string>> {
+  const gone = new Set<string>(), splitter = new NulRecordSplitter();
+  if (!head.commit) return gone;
+  let change = '';
+  const result = await hardenedGitStream(root, ['diff-index', '--cached', '-z', head.commit, '--'], { timeoutMs: 120_000, maxBytes: 256 * 1024 * 1024, onChunk: chunk => {
+    for (const record of splitter.push(chunk)) {
+      if (!change) { change = record.toString('utf8'); continue; }
+      if (change.endsWith(' D')) gone.add(record.toString('utf8'));
+      change = '';
+    }
+  } });
+  // Without an answer Git is asked about every path.
+  return result.ok ? gone : new Set(head.blobs.keys());
 }
 
 /** One `git check-ignore` call: the ignored paths among `paths` (exit 1 means none), 'timeout', or null when Git refused it. */
@@ -283,7 +299,7 @@ export async function worktreeBlobOid(path: string, format: ObjectFormat): Promi
     size = stat.size;
   } catch { return null; }
   const hash = createHash(format).update(`blob ${size}\0`);
-  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  try { for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; throw e; }
   return hash.digest('hex');
 }
 
