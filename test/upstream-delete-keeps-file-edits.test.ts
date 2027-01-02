@@ -79,7 +79,7 @@ const kinds: Record<string, (engine: BrainEngine, source: string, dir: string, b
       if (path.endsWith('/users/me/profile')) return json({ emailAddress: ACCOUNT, historyId: '5000' });
       if (path.endsWith('/users/me/messages')) return json({ messages: gone ? [] : [{ id, threadId: thread, labelIds: message.labelIds }] });
       if (path.endsWith('/users/me/history')) return json({ historyId: '5000', history: [] });
-      if (path.endsWith(`/threads/${thread}`)) return json({ id: thread, messages: [message] });
+      if (path.endsWith(`/threads/${thread}`)) return json({ id: thread, messages: [{ ...message, labelIds: [gone ? 'TRASH' : 'INBOX'] }] });
       throw new Error(`Unexpected Google fixture route: ${url}`);
     }, ACCOUNT);
     let full = false;
