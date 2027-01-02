@@ -90,6 +90,7 @@ import { whoisOperations } from './ops/whois.ts';
 import { knownNamesOperations } from './ops/known-names.ts';
 import { ingestLogOperations } from './ops/ingest-log.ts';
 import { usageOperations } from './ops/usage.ts';
+import { xOperations } from './ops/x.ts';
 import { filesOperations } from './ops/files.ts';
 import { jobsOperations } from './ops/jobs.ts';
 import { orphansOperations } from './ops/orphans.ts';
@@ -196,6 +197,8 @@ export const operations: Operation[] = [
   ...ingestLogOperations,
   // Usage accounting (get_usage, #4218) — ops/usage.ts
   ...usageOperations,
+  // Live search at X (x_search) — ops/x.ts
+  ...xOperations,
   // Files (file_list, file_upload, file_url) — ops/files.ts
   ...filesOperations, ...storageManifestOperations, ...secretsOperations, ...paymentsOperations, ...claimsOperations, ...correctOperations, ...policyOperations, ...ledgerOperations,
   // Jobs (Minions: submit_job, get_job, list_jobs, cancel_job, retry_job,

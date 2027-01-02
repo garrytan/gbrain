@@ -70,6 +70,7 @@ import {
 } from '../core/creds/vault.ts';
 import { meetingProvider } from '../core/meetings/providers/index.ts';
 import { slackApi } from '../core/slack/client.ts';
+import { xProject } from '../core/x/client.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { loadAllSources, parseSourceConfig } from '../core/sources-load.ts';
 import { safeHexEqual } from '../core/timing-safe.ts';
@@ -133,7 +134,7 @@ export {
 
 const PROVIDER_NAMES: ReadonlyArray<readonly [string, string]> = [
   ...ALL_SAVED_KEY_PROVIDERS.map((p) => [p.provider, p.name] as const),
-  ['google', 'Google'], ['slack', 'Slack'], ['fireflies', 'Fireflies'], ['chatgpt', 'ChatGPT'], ['claude', 'Claude'], ['imessage', 'iMessage'],
+  ['google', 'Google'], ['slack', 'Slack'], ['x', 'X'], ['fireflies', 'Fireflies'], ['chatgpt', 'ChatGPT'], ['claude', 'Claude'], ['imessage', 'iMessage'],
 ];
 
 /** The names under which a connector's sign-ins are saved. */
@@ -244,6 +245,10 @@ export class ConnectionsService {
         case 'slack': {
           const account = await slackApi({ ...common, minDelayMs: 0 }).authTest();
           return { ok: true, accountId: account.teamId, accountLabel: account.team ?? account.teamId };
+        }
+        case 'x': {
+          const { id } = await xProject(common);
+          return { ok: true, ...(id ? { accountId: id } : {}) };
         }
         default: return assertNever(provider);
       }

@@ -1574,6 +1574,7 @@ export const CODES = {
   writer_transfer_conflict: { class: 'caller', summary: "Writer transfer conflict." },
   writer_transfer_required: { class: 'caller', summary: "Writer transfer required." },
   writer_upgrade_required: { class: 'host_only', summary: "Apply the canonical writer guard, outbox, and source lifecycle migrations before activation." },
+  x_limit_reached: { class: 'caller', summary: "Reading at X stopped at the owner's monthly limit in dollars, or at the day's brake against a run that reads on and on.", docs: 'docs/guides/x.md#cost' },
   wrong_account_consented: { class: 'caller', summary: "Google connect credential error: wrong account consented.", docs: 'docs/guides/google-connect.md#troubleshooting' },
   // W14 PR1 P1.2 (#6432): schema-pack file growth. Both are SchemaPackMutationError/SchemaPackLoaderError codes (PACK_TOO_LARGE, EMIT_MISMATCH) in their snake_case registry form.
   schema_pack_too_large: { class: 'host_only', actor: 'user', summary: "The schema pack file is larger than the load bound, so it was not read; a pack this large is almost always a quoted scalar (a link-type regex) whose backslashes an older release doubled on every mutation.",

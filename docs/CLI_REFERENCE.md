@@ -11,7 +11,7 @@ Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP
 
 ## Contents
 
-- [Commands and flags](#commands-and-flags) ([A](#a) · [B](#b) · [C](#c) · [D](#d) · [E](#e) · [F](#f) · [G](#g) · [H](#h) · [I](#i) · [J](#j) · [K](#k) · [L](#l) · [M](#m) · [N](#n) · [O](#o) · [P](#p) · [Q](#q) · [R](#r) · [S](#s) · [T](#t) · [U](#u) · [V](#v) · [W](#w))
+- [Commands and flags](#commands-and-flags) ([A](#a) · [B](#b) · [C](#c) · [D](#d) · [E](#e) · [F](#f) · [G](#g) · [H](#h) · [I](#i) · [J](#j) · [K](#k) · [L](#l) · [M](#m) · [N](#n) · [O](#o) · [P](#p) · [Q](#q) · [R](#r) · [S](#s) · [T](#t) · [U](#u) · [V](#v) · [W](#w) · [X](#x))
 - [Contracted JSON fields](#contracted-json-fields)
 - [Config key namespaces](#config-key-namespaces)
 - [Exit codes](#exit-codes)
@@ -419,6 +419,12 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain write-conflicts` | `--cursor`, `--limit`, `--source-id` | Pages whose writes keep ending in a source_changed conflict, grouped by slug. |
 | `gbrain write-request` | `--applied`, `--request-id` | Your write's receipt by request_id (after write_pending or a lost reply). |
 | `gbrain write-requests` | `--before`, `--limit`, `--source-id` | Your write receipts in one source, newest first (for a lost request_id). |
+
+### X
+
+| Command | Flags | Summary |
+| --- | --- | --- |
+| `gbrain x-search` | `--cursor`, `--limit`, `--query`, `--since`, `--until` | Search public posts on X (Twitter) live, newest first. |
 
 ## Contracted JSON fields
 

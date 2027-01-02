@@ -19,6 +19,7 @@ import { commitConnectorCredentialAsync, signInPath } from '../../core/connector
 import type { ConnectorCredential, TokenProviderName } from '../../core/connectors/types.ts';
 import { meetingProvider } from '../../core/meetings/providers/index.ts';
 import { slackApi } from '../../core/slack/client.ts';
+import { xProject } from '../../core/x/client.ts';
 import { assertNever } from '../../core/types.ts';
 import { VERSION } from '../../version.ts';
 import { CREDENTIAL_INACTIVITY_MS, CREDENTIAL_MAX_BYTES } from './auth.ts';
@@ -35,12 +36,13 @@ function stdinArgv(provider: TokenProviderName, account?: string): string[] {
 }
 
 /** Who a token belongs to: the id stored as the credential's account, and a label for messages. */
-interface ProbedAccount { id: string; label: string | null }
+interface ProbedAccount { id: string | null; label: string | null }
 
 /** What each provider's token is called, where the user copies it, and the source command that uses it. */
 const PROVIDER_TEXT: Record<TokenProviderName, { what: string; where: string; add: string }> = {
   fireflies: { what: 'API key', where: "in Fireflies' settings, under Developer settings", add: 'gbrain sources add meetings --kind meetings --provider fireflies' },
   slack: { what: 'Slack app token', where: "the Bot User OAuth Token (xoxb-…) on the OAuth & Permissions page of the user's own internal Slack app", add: 'gbrain sources add slack --kind slack --channels <channel-id,…>' },
+  x: { what: "app's Bearer Token", where: 'under Keys and tokens of the app at console.x.com', add: 'gbrain sources add x --kind x --account <your-handle>' },
 };
 
 async function probeAccount(provider: TokenProviderName, token: string, deps: ApiTokenAuthDeps): Promise<ProbedAccount> {
@@ -54,6 +56,7 @@ async function probeAccount(provider: TokenProviderName, token: string, deps: Ap
       const account = await slackApi({ ...common, minDelayMs: 0 }).authTest();
       return { id: account.teamId, label: account.team ?? account.teamId };
     }
+    case 'x': return { ...await xProject(common), label: null };
     default: return assertNever(provider);
   }
 }
@@ -73,6 +76,11 @@ export async function runApiTokenAuth(provider: TokenProviderName, flags: ApiTok
   const example = `printf '%s' "$KEY" | ${shellQuote(stdinArgv(provider, flags.account))}`;
   if (flags.cookie !== undefined || flags.tryOauth) {
     console.error(`${provider} uses an API key, not a cookie or OAuth. Pipe the key on stdin: ${example}`);
+    setCliExitVerdict(1);
+    return;
+  }
+  if (provider === 'x' && accountArgs(flags.account).length) {
+    console.error('One app key reads every X account, so it is saved without --account. Name the account when you add it: gbrain sources add x --kind x --account <handle>');
     setCliExitVerdict(1);
     return;
   }
@@ -120,13 +128,13 @@ export async function verifyAndSaveApiToken(provider: TokenProviderName, token: 
   }
   const cred: ConnectorCredential = {
     provider, ...(opts.account ? { account: opts.account } : {}), strategy: 'api-token', accessToken: token, savedAt: new Date().toISOString(),
-    ...(verdict.ok ? { accountId: verdict.account.id, ...(verdict.account.label ? { accountLabel: verdict.account.label } : {}) } : {}),
+    ...(verdict.ok ? { ...(verdict.account.id ? { accountId: verdict.account.id } : {}), ...(verdict.account.label ? { accountLabel: verdict.account.label } : {}) } : {}),
   };
   await commitConnectorCredentialAsync(cred);
   console.log(`Saved the ${PROVIDER_TEXT[provider].what} to ${signInPath(provider, opts.account)} (0600).`);
   console.log(['', 'Next steps:',
     `  ${[PROVIDER_TEXT[provider].add, ...accountArgs(opts.account)].join(' ')}   # add the source (nothing syncs yet)`,
-    `  gbrain sync --source ${provider === 'slack' ? 'slack' : 'meetings'}   # the first sync; autopilot keeps it fresh after that`,
+    `  gbrain sync --source ${provider === 'fireflies' ? 'meetings' : provider}   # the first sync; autopilot keeps it fresh after that`,
   ].join('\n'));
   return true;
 }

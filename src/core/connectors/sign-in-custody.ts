@@ -10,13 +10,14 @@ import { savedKeysEncrypted } from '../creds/vault-custody.ts';
 import { credentialsPath } from '../creds/vault.ts';
 import { meetingProvider } from '../meetings/providers/index.ts';
 import { slackApi } from '../slack/client.ts';
+import { xProject } from '../x/client.ts';
 import { ConnectorClient } from './client.ts';
 import { connectorSignInWorked, readableCopies, readableSignIns, returnSignInsToFiles, savedSignIn, SIGN_IN_PROVIDERS, takeOverSignIn, type ReadableSignIn } from './credentials.ts';
 import { getConnectorProvider } from './registry.ts';
 import { isTokenProviderName, type ConnectorCredential, type CredentialProviderName } from './types.ts';
 
 const TRY_MS = 15_000;
-const NAMES: Record<CredentialProviderName, string> = { chatgpt: 'ChatGPT', claude: 'Claude', fireflies: 'Fireflies', slack: 'Slack', imessage: 'iMessage' };
+const NAMES: Record<CredentialProviderName, string> = { chatgpt: 'ChatGPT', claude: 'Claude', fireflies: 'Fireflies', slack: 'Slack', x: 'X', imessage: 'iMessage' };
 
 /** What the owner should know about a readable copy, in one or two sentences. */
 export function readableNote({ provider, files, why }: ReadableSignIn): string {
@@ -79,7 +80,7 @@ async function accepted(cred: ConnectorCredential): Promise<boolean> {
   const { provider } = cred, signal = AbortSignal.timeout(TRY_MS), limits = { maxRequests: 3, deadlineAt: Date.now() + TRY_MS };
   if (isTokenProviderName(provider)) {
     const common = { token: cred.accessToken ?? '', userAgent: `gbrain/${VERSION} (+https://github.com/garrytan/gbrain)`, ...limits };
-    await (provider === 'slack' ? slackApi({ ...common, minDelayMs: 0 }).authTest(signal) : meetingProvider(provider, common).probe(signal));
+    await (provider === 'slack' ? slackApi({ ...common, minDelayMs: 0 }).authTest(signal) : provider === 'x' ? xProject(common, signal) : meetingProvider(provider, common).probe(signal));
     return true;
   }
   const chat = getConnectorProvider(provider);

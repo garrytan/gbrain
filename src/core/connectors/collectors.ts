@@ -7,4 +7,6 @@ export interface ListedCollector {
   load(): Promise<Collector>;
 }
 
-export const COLLECTORS: Readonly<Record<string, ListedCollector>> = {};
+export const COLLECTORS: Readonly<Record<string, ListedCollector>> = {
+  x: { everyMinutes: 30, load: async () => (await import('../x/index.ts')).xCollector },
+};

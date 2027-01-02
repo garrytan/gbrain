@@ -218,7 +218,7 @@ function expectedVisibleSet(cell: Cell): Set<string> {
     if (!(op.requiredScopes ?? []).every(scope => hasScope(scopes, scope))) continue;
     if (cell.bound && !opAllowedForBoundClient({ boundSlugPrefixes: [BOUND_PREFIX] }, op)) continue;
     if (op.publishGateKey && !cell.gatesOn) continue;            // WP1 honest catalog
-    if (op.publishGateKey === 'mcp.publish_wakeshift') continue; // host file plane plus key only; a DB row never lists it
+    if (op.publishGateKey === 'mcp.publish_wakeshift' || op.publishGateKey === 'mcp.publish_x') continue; // host file plane plus key only; a DB row never lists it
     if (op.name === 'episode_query') continue;
     out.add(op.name);
   }

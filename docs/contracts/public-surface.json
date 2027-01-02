@@ -285,7 +285,8 @@
     "gbrain works",
     "gbrain write-conflicts",
     "gbrain write-request",
-    "gbrain write-requests"
+    "gbrain write-requests",
+    "gbrain x-search"
   ],
   "cli-flag": [
     "gbrain apply-migrations --accept-reviewed-inventory",
@@ -1115,7 +1116,12 @@
     "gbrain write-request --request-id",
     "gbrain write-requests --before",
     "gbrain write-requests --limit",
-    "gbrain write-requests --source-id"
+    "gbrain write-requests --source-id",
+    "gbrain x-search --cursor",
+    "gbrain x-search --limit",
+    "gbrain x-search --query",
+    "gbrain x-search --since",
+    "gbrain x-search --until"
   ],
   "mcp-tool": [
     "abort_page_upload",
@@ -1337,7 +1343,8 @@
     "watch_job",
     "watch_write_request",
     "whoami",
-    "whois"
+    "whois",
+    "x_search"
   ],
   "mcp-param": [
     "abort_page_upload.upload_id",
@@ -2434,7 +2441,12 @@
     "watch_write_request.session_key",
     "whois.query",
     "whois.source_id",
-    "whois.types"
+    "whois.types",
+    "x_search.cursor",
+    "x_search.limit",
+    "x_search.query",
+    "x_search.since",
+    "x_search.until"
   ],
   "config-key": [
     "access.enforced_member_writes",
@@ -4195,7 +4207,8 @@
     "writer_transfer_conflict": 1,
     "writer_transfer_required": 1,
     "writer_upgrade_required": 1,
-    "wrong_account_consented": 1
+    "wrong_account_consented": 1,
+    "x_limit_reached": 1
   },
   "json-field": [
     "gbrain bundled-skill --json .skills_root",

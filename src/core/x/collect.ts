@@ -34,7 +34,7 @@ const HISTORY_MS = 10 * 60_000;
 const KEEP_EVERY_MS = 30_000;
 const PEOPLE_MAX_AGE_MS = 7 * DAY;
 /** X's first post. */
-const X_BEGAN = Date.parse('2006-03-21T00:00:00Z');
+export const X_BEGAN = Date.parse('2006-03-21T00:00:00Z');
 
 export interface XSettings {
   /** The IANA zone whose midnight starts a page. Another zone reads everything again. */
@@ -81,10 +81,11 @@ type People = Record<string, { at: number; user: XUser | null }>;
 
 const codeError = (code: string, message: string) => Object.assign(new Error(message), { code });
 
-export async function collectX(api: XApi, run: CollectorRun, settings: XSettings, usage: XUsage, opts: { now?: () => number } = {}): Promise<CollectorEnd> {
+export async function collectX(api: XApi, run: CollectorRun, settings: XSettings, usage: XUsage, opts: { now?: () => number; /** X took the key. */ accepted?: () => Promise<unknown> } = {}): Promise<CollectorEnd> {
   const charged = run.position<Charged>('charged') ?? undefined;
   usage.rememberCharged(charged);
   const account = await api.account({ id: run.source.account.id }, run.signal);
+  await opts.accepted?.();
   if (account.protected) throw new XAccountUnavailableError('protected', `@${account.handle}`);
   return new XRun(api, run, settings, usage, account, new Set(charged?.ids), opts.now ?? Date.now).collect();
 }
@@ -214,7 +215,7 @@ class XRun {
 
   private page(s: XStream, { by }: XSpan, range: XRange): Promise<XPage> {
     const { signal } = this.run;
-    if (!by) return this.api.timeline(s, this.account.id, range, signal);
+    if (!by) return this.api.listed(s, this.account.id, range, signal);
     if (by === 'archive' && !this.mayUseArchive) throw new XArchiveRefusedError();
     // A search ends half a minute ago at the latest. What is newer, the next run reads.
     return this.api.search(by, s === 'posts' ? `from:${this.account.id}` : `@${this.account.handle} -from:${this.account.id}`,

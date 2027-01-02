@@ -26,7 +26,7 @@ function world(more: Partial<FakeX> = {}) {
   const store = new MemoryCollectorStore(() => clock.now);
   const settings: XSettings = { timezone: 'UTC', streams: ['posts', 'mentions'], start: { posts: null, mentions: null } };
   let source: CollectorSource;
-  const limits: { limitUsd?: number | null; dayPosts?: number } = {};
+  const limits: { dayPosts?: number } = {};
   const usage = () => new XUsage({ ...limits, path: join(dir, 'usage.json'), now: () => clock.now });
   return {
     fake, clock, store, settings, limits, usage,
@@ -277,7 +277,7 @@ describe('long histories and gaps', () => {
 describe('limits and refusals', () => {
   test('a limit reached in the middle of a run stops searching first, then collecting, and goes on next month', async () => {
     const w = world();
-    w.limits.limitUsd = 1;
+    w.usage().setLimit(1);
     w.fake.posts.push(...many(600, T('2026-06-15T11:00:00Z'), 2 * HOUR, OWNER, 'Post'));
     const result = await w.run();
     expect(result.stopped).toMatchObject({ reason: 'run_limit', retryAt: T('2026-07-01T00:00:00Z') });
@@ -294,7 +294,7 @@ describe('limits and refusals', () => {
 
   test('searching stops while collecting still may', () => {
     const w = world();
-    w.limits.limitUsd = 1;
+    w.usage().setLimit(1);
     w.usage().read('search', Array.from({ length: 178 }, (_, i) => String(i)));
     expect(w.usage().allowed('collect', 100, 5)).toBe(22);
     expect(() => w.usage().allowed('search', 100, 10)).toThrow('limit of $1');

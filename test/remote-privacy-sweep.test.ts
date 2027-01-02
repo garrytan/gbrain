@@ -517,6 +517,8 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   watch_write_request: 'error',
   watch_cron: 'error',
   accept_wakeshift_terms: 'error',
+  // No key for X in the sweep brain: refuses connector_auth_required. It reads X and nothing in the brain.
+  x_search: 'error',
   cancel_job: 'error',
   retry_job: 'error',
   get_job_progress: 'error',

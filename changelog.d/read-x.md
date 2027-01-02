@@ -1,0 +1,6 @@
+**GBrain keeps your X posts and mentions, and your agent can search X live.**
+
+### Added
+- `gbrain sources add x --kind x --account <name>` reads an account's own posts and its mentions with your app's key, one private page a day each, with the public numbers. Edits, deletions, long gaps and history are handled; `--start` reads further back. Works with PGLite, Postgres and the Rust engine.
+- `x_search` (`gbrain x-search`) searches public posts at X live and saves nothing. Agents see it once a key is saved, unless their connection may only read.
+- GBrain counts what X charges for, and `--limit-usd` sets a limit a month: searching stops first, then collecting. See [docs/guides/x.md](docs/guides/x.md).

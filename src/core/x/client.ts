@@ -21,7 +21,7 @@ export const X_REACH: Readonly<Record<XStream, number>> = { posts: 3200, mention
 export const X_RECENT_MS = 7 * 86_400_000 - 10 * 60_000;
 const TIMELINE_BEGINS = Date.parse('2010-11-06T00:00:00Z');
 const PAGE = 100;
-const SMALLEST_PAGE = { timeline: 5, search: 10 } as const;
+const SMALLEST_PAGE = { listed: 5, search: 10 } as const;
 
 /** X's answer misses something it always has: nothing is made of it. */
 export class XShapeError extends Error {
@@ -55,7 +55,7 @@ export interface XPage { posts: XPost[]; next: string | null }
 export interface XApi {
   account(who: { handle: string } | { id: string }, signal?: AbortSignal): Promise<XAccount>;
   /** One page of a timeline, the newest first, from <= time < to. */
-  timeline(stream: XStream, user: string, range: XRange, signal?: AbortSignal): Promise<XPage>;
+  listed(stream: XStream, user: string, range: XRange, signal?: AbortSignal): Promise<XPage>;
   /** The same from a search: `archive` since 2006, `recent` the last 7 days. */
   search(where: 'archive' | 'recent', query: string, range: Partial<XRange>, opts?: { purpose?: XPurpose; most?: number; signal?: AbortSignal }): Promise<XPage>;
   /** Posts by ID. `gone`: X says they don't exist or may not be shown. One in neither wasn't answered. */
@@ -63,16 +63,17 @@ export interface XApi {
   users(ids: readonly string[], opts?: { purpose?: XPurpose; signal?: AbortSignal }): Promise<Map<string, XUser>>;
 }
 
-export interface XClientOpts {
+export interface XConnection {
   token: string;
   userAgent: string;
-  usage: XUsage;
   fetchImpl?: ConnectorFetch;
   now?: () => number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   maxRequests?: number;
   minDelayMs?: number;
+  deadlineAt?: number;
 }
+export interface XClientOpts extends XConnection { usage: XUsage }
 
 type Raw = Record<string, unknown>;
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() ? value : undefined);
@@ -153,10 +154,9 @@ const SPELLINGS = [
   { param: 'tweet.fields', fields: `${COMMON_FIELDS},referenced_tweets,edit_history_tweet_ids,note_tweet` },
 ] as const;
 
-export function xApi(opts: XClientOpts): XApi {
+function connect(opts: XConnection): ConnectorClient {
   const now = opts.now ?? Date.now;
-  const { usage } = opts;
-  const client = new ConnectorClient({
+  return new ConnectorClient({
     baseUrl: X_BASE_URL,
     headers: async () => ({ authorization: `Bearer ${opts.token}` }),
     userAgent: opts.userAgent,
@@ -168,8 +168,28 @@ export function xApi(opts: XClientOpts): XApi {
     ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
     ...(opts.sleep ? { sleep: opts.sleep } : {}),
     ...(opts.maxRequests !== undefined ? { maxRequests: opts.maxRequests } : {}),
+    ...(opts.deadlineAt !== undefined ? { deadlineAt: opts.deadlineAt } : {}),
     now,
   });
+}
+
+/**
+ * Whether X knows the key, and the ID of its project there. Costs nothing. Throws for a key X refuses; an app that may not
+ * ask for its own usage has a key X knows.
+ */
+export async function xProject(opts: XConnection, signal?: AbortSignal): Promise<{ id: string | null }> {
+  try {
+    const body = raw(await connect(opts).fetchJSON<unknown>('/2/usage/tweets', { signal }));
+    return { id: str(raw(body.data).project_id) ?? null };
+  } catch (error) {
+    if (error instanceof ConnectorAccessDeniedError) return { id: null };
+    throw error;
+  }
+}
+
+export function xApi(opts: XClientOpts): XApi {
+  const { usage } = opts;
+  const client = connect(opts);
   let spelling = 0;
 
   async function get(path: string, params: Record<string, string>, purpose: XPurpose, signal?: AbortSignal): Promise<Raw> {
@@ -240,8 +260,8 @@ export function xApi(opts: XClientOpts): XApi {
       if (!handle || !ID.test(id)) throw new XShapeError('the account\'s username');
       return { id, handle, name: str(user.name) ?? handle, protected: user.protected === true };
     },
-    async timeline(stream, user, r, signal) {
-      const size = usage.allowed('collect', PAGE, SMALLEST_PAGE.timeline);
+    async listed(stream, user, r, signal) {
+      const size = usage.allowed('collect', PAGE, SMALLEST_PAGE.listed);
       return page(await getPosts(`/2/users/${user}/${stream === 'posts' ? 'tweets' : 'mentions'}`, { max_results: String(size), ...range(r, TIMELINE_BEGINS), ...(r.next ? { pagination_token: r.next } : {}) }, 'collect', signal));
     },
     async search(where, query, r, { purpose = 'collect', most = PAGE, signal } = {}) {

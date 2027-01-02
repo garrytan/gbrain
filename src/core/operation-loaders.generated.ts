@@ -77,6 +77,7 @@ const load_usage = () => import('./ops/usage.ts') as Promise<Record<string, unkn
 const load_views = () => import('./ops/views.ts') as Promise<Record<string, unknown>>;
 const load_wakeshift = () => import('./ops/wakeshift.ts') as Promise<Record<string, unknown>>;
 const load_whois = () => import('./ops/whois.ts') as Promise<Record<string, unknown>>;
+const load_x = () => import('./ops/x.ts') as Promise<Record<string, unknown>>;
 const load_verbs = () => import('./verbs.ts') as Promise<Record<string, unknown>>;
 
 export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<string, unknown>>, string]> = {
@@ -167,6 +168,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "log_ingest": [load_ingest_log, "ingestLogOperations"],
   "get_ingest_log": [load_ingest_log, "ingestLogOperations"],
   "get_usage": [load_usage, "usageOperations"],
+  "x_search": [load_x, "xOperations"],
   "file_list": [load_files, "filesOperations"],
   "file_upload": [load_files, "filesOperations"],
   "file_url": [load_files, "filesOperations"],

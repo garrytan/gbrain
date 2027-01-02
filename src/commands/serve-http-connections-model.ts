@@ -151,6 +151,7 @@ const ACCOUNT_RE = /^[a-z0-9._@+-]{1,128}$/;
 export const PROVIDER_MANUAL_REVOKE_URLS: Readonly<Record<string, string>> = {
   google: 'https://myaccount.google.com/permissions',
   slack: 'https://api.slack.com/apps',
+  x: 'https://console.x.com',
   fireflies: 'https://app.fireflies.ai/integrations/custom/fireflies',
   github: 'https://github.com/settings/tokens',
   openai: 'https://platform.openai.com/api-keys',

@@ -1,5 +1,5 @@
 /**
- * `capture`, `correct` and `memory_conversation_mode` on the opt-in Rust engine. Each is made of single saves and reads of the engine, which decides who may
+ * `capture`, `correct`, `memory_conversation_mode` and `x_search` on the opt-in Rust engine. Each but the last is made of single saves and reads of the engine, which decides who may
  * do what. A repeated call is saved once: the engine knows it again by what was asked, not by the text, because that has the time in it.
  */
 import { createHash, randomUUID } from 'node:crypto';
@@ -190,8 +190,16 @@ async function correct(run: Engine, params: Params, caller: Caller, key: Key): P
   }
 }
 
+/** Asks X alone, never the engine. It spends the owner's money, so a key that can only read doesn't have it. */
+async function xSearch(params: Params, key: Key): Promise<Params> {
+  onlyKnown('x_search', params, ['query', 'limit', 'since', 'until', 'cursor']);
+  if (key.read_only) throw opError('permission_denied', 'This key can only read, and a search at X costs the brain\'s owner money. X was not asked.', 'Tell the user that this connection cannot search X.');
+  return { ...await (await import('../../core/x/search.ts')).searchX(params) };
+}
+
 export const EVERYDAY: Record<string, (run: Engine, params: Params, caller: Caller, key: Key) => Params | Promise<Params>> = {
   capture: (run, params, _, key) => capture(run, params, key),
   memory_conversation_mode: (_, params, caller, key) => conversationMode(params, caller, key),
   correct,
+  x_search: (_, params, __, key) => xSearch(params, key),
 };
