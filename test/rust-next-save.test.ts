@@ -69,11 +69,13 @@ test('the command line saves as the owner, into the source that is his here', as
   const forget = ['forget', '812-3fa09c', '--reason', '42', '--request-id', 'a'];
   expect((await gbrain(forget)).out).toBe('Forgot fact id=812-3fa09c\n');
   expect(requests.slice(1).map(r => [r.name, r.params.source_id, r.params.id, r.params.reason])).toEqual([['delete_page', 'team', undefined, undefined], ['forget', undefined, '812-3fa09c', '42']]);
-  for (const args of [[...forget, '--purge'], [...forget, '--source', 'team'], [...forget, '7'], ['forget']]) expect((await gbrain(args)).code).not.toBe(0);
+  for (const args of [[...forget, '--purge'], [...forget, '7'], ['forget']]) expect((await gbrain(args)).code).not.toBe(0);
   expect(requests).toHaveLength(3);
+  expect((await gbrain([...forget, '--source', 'team'])).code).toBe(0);
+  expect(requests[3]).toMatchObject({ name: 'forget', params: { id: '812-3fa09c', reason: '42', request_id: 'a' } });
   writeFileSync(join(root, 'kettle.md'), PAGE);
   expect((await gbrain(['put', 'notes/kettle', '--file', join(root, 'kettle.md')])).code).toBe(0);
-  expect(requests[3]).toMatchObject({ name: 'put_page', params: { slug: 'notes/kettle', content: PAGE } });
+  expect(requests[4]).toMatchObject({ name: 'put_page', params: { slug: 'notes/kettle', content: PAGE } });
 }, 60_000);
 
 test('a page is printed as its file is', async () => {

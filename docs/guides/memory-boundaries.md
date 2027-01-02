@@ -616,17 +616,22 @@ that file lacks. Move the file out of the folder and run the restore again. Afte
 page, and keeps a copy first:
 
 - `gbrain pages kept` lists the copies, and `gbrain pages kept show <id>` prints one.
-- `gbrain pages kept restore <id>` brings the page back with its text, labels, tags,
-  takes, timeline, raw data and attachments. If the name is in use again, nothing is
-  overwritten: add `--to <new slug>`.
+- `gbrain pages kept restore <id>` brings the page back with its text, older versions,
+  labels, tags, takes, timeline, raw data and attachments. If the name is in use again, nothing is
+  overwritten: add `--to <new slug>`. The same goes for the page of a contact, event or mail thread
+  that has another page by now. Under its new name the page is yours, and no sync changes it.
 - `gbrain pages kept erase <id>` deletes a copy for good.
 
 A folder you import again leaves the page deleted, also after the cleanup: an unchanged file
 is skipped, and a changed one is refused by name. Bring the copy back first, or save the
 file as the page with `gbrain put <slug> < <file>`; the next import follows it again.
 
+A fact that another note or conversation states too stays when you delete or purge a page: it now
+counts as read from that one, with the same readers. To remove a fact wherever it is stated, use
+`gbrain forget <id> --purge`.
+
 The facts and links written in its text come back with it. **Links from other pages, facts
-that aren't in its text and older versions don't come back by themselves yet,** and neither do
+that aren't in its text and the older versions of a page over 1 MiB don't come back by themselves yet,** and neither do
 takes and timeline entries that others couldn't see. The command counts what stayed behind;
 it is in the copy: `gbrain pages kept show <id> --json`. Originals of secrets that gbrain sealed
 aren't copied.

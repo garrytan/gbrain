@@ -15,7 +15,7 @@ import type { Page } from '../types.ts';
 import { hardenedGitStream, hardenedGitSync, HISTORY_LOG_OPTIONS, NulRecordSplitter } from '../hardened-git.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { exportBodyLedger, readExportPages, readExportWithdrawals, segmentedExportHead, segmentedExportMarkdown, type ExportSnapshot, type ExportWithdrawal } from '../export-snapshot.ts';
-import { parseMarkdown } from '../markdown.ts';
+import { classifyImportHold, parseMarkdown } from '../markdown.ts';
 import { isPrivacyDerivationPrivate, isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { alignWithStored } from './align-stored.ts';
 import { keepStoredFlushStart } from '../trim-body.ts';
@@ -156,7 +156,8 @@ function canonicalFile(raw: Buffer, importPath: string, page: ExportSnapshot['pa
   if (!Buffer.from(text).equals(raw)) return { state: 'unparseable', reason: 'not_utf8' };
   const reading = reconcileFileReading(text, importPath, page);
   const parsed = parseMarkdown(reading.content, `${page.slug}.md`, { validate: true, expectedSlug: page.slug });
-  if (parsed.errors?.some(e => !['MISSING_OPEN', 'EMPTY_FRONTMATTER'].includes(e.code))) return { state: 'unparseable', reason: 'frontmatter' };
+  // What sync reads, such as `title: Re: lunch`, is no broken file.
+  if (classifyImportHold(parsed)?.code === 'invalid_frontmatter') return { state: 'unparseable', reason: 'frontmatter' };
   if (parsed.slug !== page.slug) return { state: 'differs', paths: ['/slug'] };
   alignWithStored(parsed, page, reading.inferred, retypeStamp);
   keepStoredFlushStart(parsed, page);

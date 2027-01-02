@@ -1,7 +1,8 @@
 //! A page's file as text. Every change here leaves the bytes it isn't about as they are.
 
+use crate::facts::timeline;
 use crate::{Result, refuse};
-use gbrain_pages::text::{lines, without_code};
+use gbrain_pages::text::{lines, timeline_heading, without_code};
 use gbrain_records::files::Pages;
 use gbrain_records::trust::lower;
 use serde::Deserialize;
@@ -369,6 +370,11 @@ pub fn with_section(file: &str, asked: &Section) -> Result<String> {
                 "Read the page for its headings, or pass create_if_missing: true.",
             );
         }
+        let made = format!("## {wanted}");
+        let (file, below) = match timeline_heading(&made) {
+            Some(_) => (file, ""),
+            None => file.split_at(timeline(file)),
+        };
         let gap = if file.is_empty() || file.ends_with("\n\n") || file.ends_with("\r\n\r\n") {
             String::new()
         } else if file.ends_with('\n') {
@@ -376,7 +382,8 @@ pub fn with_section(file: &str, asked: &Section) -> Result<String> {
         } else {
             nl.repeat(2)
         };
-        return Ok(format!("{file}{gap}## {wanted}{nl}{nl}{content}{nl}"));
+        let end = if below.is_empty() { "" } else { nl };
+        return Ok(format!("{file}{gap}{made}{nl}{nl}{content}{nl}{end}{below}"));
     }
     let at = match asked.occurrence {
         None if found.len() > 1 => {
@@ -407,7 +414,10 @@ pub fn with_section(file: &str, asked: &Section) -> Result<String> {
     let below = all[at + 1..]
         .iter()
         .find(|h| asked.mode != Mode::Replace || h.level <= all[at].level);
-    let range = all[at].body..below.map_or(file.len(), |h| h.start);
+    // The timeline is below the last section, and no part of it.
+    let dated = timeline(file);
+    let end = if all[at].start < dated { dated } else { file.len() };
+    let range = all[at].body..below.map_or(end, |h| h.start.min(end));
     if asked.mode == Mode::Replace
         && guarded(file)
             .iter()
@@ -441,7 +451,9 @@ pub fn with_section(file: &str, asked: &Section) -> Result<String> {
     }
     let text_end = was.trim_end().len();
     if asked.mode == Mode::Prepend {
-        let text_start = was.len() - was.trim_start().len();
+        let text = was.len() - was.trim_start().len();
+        // The first line keeps the spaces before it.
+        let text_start = was[..text].rfind('\n').map_or(0, |n| n + 1);
         let gap = if text_end == 0 { "" } else { nl };
         let lead = if text_end == 0 {
             nl
@@ -487,6 +499,13 @@ mod tests {
     }
     fn code<T>(r: Result<T>) -> String {
         r.err().map_or("saved".into(), |e| e.code.into())
+    }
+
+    #[test]
+    fn what_is_put_at_the_start_of_a_section_takes_no_spaces_from_its_first_line() {
+        let page = "## Steps\n\n    make\n    test\n";
+        let new = with_section(page, &section("Steps", Mode::Prepend, "First:")).unwrap();
+        assert_eq!(new, "## Steps\n\nFirst:\n\n    make\n    test\n");
     }
 
     #[test]
@@ -580,6 +599,40 @@ mod tests {
             with_section(file, &second).unwrap(),
             file.replace("y\n", "y\n\nz\n")
         );
+    }
+
+    #[test]
+    fn a_section_ends_where_the_timeline_begins() {
+        let days = "- **2025-01-10** | chat — Met\n";
+        for below in [
+            format!("<!-- timeline -->\n\n{days}"),
+            format!("<!-- timeline -->\n\n{days}\n## Later\n\nx\n"),
+            format!("<!-- timeline -->\n\n## Timeline\n\n{days}"),
+            format!("---\n\n## Timeline\n\n{days}"),
+        ] {
+            let page = format!("# A\n\n## Work\n\nAcme\n\n{below}");
+            for (mode, says) in [
+                (Mode::Replace, "Beta"),
+                (Mode::Append, "Acme\n\nBeta"),
+                (Mode::Prepend, "Beta\n\nAcme"),
+            ] {
+                for nl in ["\n", "\r\n"] {
+                    let new = with_section(&page.replace('\n', nl), &section("Work", mode, "Beta"));
+                    let after = page.replace("Acme", says).replace('\n', nl);
+                    assert_eq!(new.unwrap(), after);
+                }
+            }
+            let mut new = section("Home", Mode::Append, "Porto");
+            new.create_if_missing = true;
+            let after = page.replace(&below, &format!("## Home\n\nPorto\n\n{below}"));
+            assert_eq!(with_section(&page, &new).unwrap(), after);
+        }
+        // The timeline itself, and what is below it.
+        let page = format!("# A\n\n<!-- timeline -->\n\n## Timeline\n\n{days}\n## Later\n\nx\n");
+        let new = with_section(&page, &section("Later", Mode::Replace, "y")).unwrap();
+        assert_eq!(new, page.replace("x\n", "y\n"));
+        let new = with_section(&page, &section("Timeline", Mode::Replace, "")).unwrap();
+        assert_eq!(new, page.replace(&format!("\n{days}"), ""));
     }
 
     #[test]

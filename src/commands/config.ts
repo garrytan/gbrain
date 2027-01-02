@@ -390,7 +390,7 @@ export async function tryRunConfigEngineFree(args: string[]): Promise<boolean> {
   (await import('./config/extra-words.ts')).refuseExtraConfigWords(args);
   if (args[1]?.startsWith('skills.resolver.') || args[1]?.startsWith('skills.follow.') || args[1] === 'skills.save_dir') return runSkillResolverKey(args);
   if (await (await import('./config/reserved-keys.ts')).runReservedConfigKey(args)) return true;
-  if (/^(search|context|backup)\./.test(args[1] ?? '') && await hostBrainSelected() && await (await import('../cli/rust-next/config.ts')).runRustNextConfig(args)) return true;
+  if (/^(search|context|backup|cycle\.purge)\./.test(args[1] ?? '') && await hostBrainSelected() && await (await import('../cli/rust-next/config.ts')).runRustNextConfig(args)) return true;
   if (args[0] !== 'set') return false;
   const key = args[1];
   const value = args.slice(2).find((a) => !a.startsWith('-'));
@@ -440,6 +440,8 @@ async function setConfigWithDecideHooks(engine: BrainEngine, key: string, value:
   if (key === 'mcp.paid_calls_off') { const err = await (await import('./config/paid-calls-off-value.ts')).paidCallsOffValueRefusal(engine, value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'dream.claim_conflicts.mode') { const err = (await import('../core/facts/claim-conflicts.ts')).claimConflictsModeRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key.startsWith('recall.')) { const err = (await import('../core/facts/recall-config.ts')).recallConfigValueRefusal(key, value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
+  if (key === 'dream.synthesize.exclude_patterns') { const parsed = (await import('../core/cycle/exclude-patterns.ts')).parseExcludePatterns(value); if ('problem' in parsed) { console.error(`[config] ${key} ${parsed.problem}; nothing was saved. Example: gbrain config set ${key} '["acme-example"]'`); process.exit(1); } }
+  if (key === 'cycle.conversation_facts_backfill.types') { const err = (await import('../core/facts/conversation-types.ts')).conversationTypesRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'sync.slug_conflicts.auto_remove') { const err = (await import('../core/repair/slug-autoheal.ts')).slugAutoRemoveValueRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'sync.repo_path') { const err = (await import('../core/sync-config-keys.ts')).syncRepoPathRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'cycle.purge.mcp_request_log_retention_days') { const err = (await import('../core/mcp-request-log-retention.ts')).mcpLogRetentionRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }

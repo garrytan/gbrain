@@ -261,6 +261,7 @@ for (const backend of testBackends()) describe(`what you told gbrain about yours
     ['the newer one is worn since long ago', undefined, '2020-01-01', undefined, [11]],
     ['the one saved later is dated earlier, so both show', '2026-11-02', '2020-01-01', undefined, [10, 11]],
     ['an agent worked out the later one, so both show', undefined, undefined, undefined, [10, 11], 'inferred'],
+    ["the later one comes from a tool's text, so both show", undefined, undefined, undefined, [10, 11], 'tool_output'],
   ] as const) test(`the size saved last counts, on whichever of the owner's pages: ${name}`, async () => {
     await tell(engine, 'Wears shoe size 10', { facet: 'size.shoe', content_origin: 'user_said', ...(first ? { valid_from: first } : {}) });
     await person(engine, OWNER, 'Alice Example', { email: EMAIL, ...(page ? { date: page } : {}) });

@@ -155,6 +155,10 @@ export interface PersistenceEffect {
     head_pin?: GitHeadPin;
     /** GST-5715 (Loop 3 #1): V2 per-path pre-publication Git HEAD baseline pins (worktree-relative path -> pin, including removals). */
     head_pins?: Record<string, GitHeadPin>;
+    /** #13743: files committed while no branch was checked out, by path, with the commit; put back if the way back to a branch dropped it. */
+    waited?: Record<string, string>;
+    /** The same, for the page walk in progress. */
+    passing?: Record<string, string>;
     /** Consecutive execution failures of the current Git or withdrawal target. */
     target_failures?: number;
     /** GBRA-133: consecutive `writer_busy` retries of this streak, when the streak began and when its last retry was recorded (ISO). */

@@ -6,7 +6,8 @@ import { isAbsolute } from 'node:path';
 import { OperationError, markNotAdmitted, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { redactConnectionInfo } from '../audit/redact-connection-info.ts';
-import type { Action } from '../agent-output.ts';
+import { brainMovedMessage, type Action } from '../agent-output.ts';
+import { codeEntry } from '../error-catalogue.ts';
 import type { ProjectionBacklog } from '../page-state/projections.ts';
 import { resolveSocketPathForConfig, socketHasLiveListener } from '../context/resolve-ipc.ts';
 import { ownerExceptionFailure, ownerExceptionLogText } from './publication-failure.ts';
@@ -236,6 +237,8 @@ const clientBug = (message: string): OperationError => opError('invalid_params',
  */
 function publicError(error: unknown, requestId?: string): Record<string, unknown> {
   if (error instanceof OperationError) return error.toJSON();
+  const moved = brainMovedMessage(error);
+  if (moved !== null) return opError('brain_moved', moved, codeEntry('brain_moved')!.suggestion).toJSON();
   const incident = randomUUID();
   // Never reflect driver errors, SQL, credentials, or private payloads: the cause stays on this host's owner log.
   try {

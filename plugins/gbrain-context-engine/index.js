@@ -6217,6 +6217,9 @@ function chronicleOriginNotVisibleSql(p, snapshotFilterSql, declaredLineageSql) 
     WHERE NOT ${snapshotFilterSql("chronicle_origin")} OR ${declaredLineageSql("chronicle_origin")}))`;
 }
 
+// src/core/engine-sql/restating-tables.ts
+var RESTATING_PAGES = "restating_pages", RESTATING_WINDOWS = "restating_windows";
+
 // src/core/facts/provenance-slug-sql.ts
 function tableReadableUnderRlsSql(table, aliasPrefix, opts) {
   const pol = `${aliasPrefix}pol`;
@@ -6233,7 +6236,7 @@ function tablesReadableUnderRlsSql(tables, aliasPrefix, opts) {
   return `NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[${list}]::text[]) AS ${t}(rel) WHERE pg_catalog.row_security_active(${t}.rel) AND NOT COALESCE((SELECT ${agg} FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = ${t}.rel::pg_catalog.regclass AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)), false))`;
 }
 function factProvenanceSlugSql(f) {
-  const raw = `COALESCE(CASE WHEN starts_with(${f}.source_session, 'put_page:') THEN substr(${f}.source_session, 10) WHEN starts_with(${f}.source_session, 'sync:') THEN substr(${f}.source_session, 6) END, CASE WHEN ${f}.source IN ('mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts') THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END)`;
+  const raw = `COALESCE(CASE WHEN starts_with(${f}.source_session, 'put_page:') THEN substr(${f}.source_session, 10) WHEN starts_with(${f}.source_session, 'sync:') THEN substr(${f}.source_session, 6) END, CASE WHEN ${f}.source IN (${CONTEXT_PROVENANCE_SOURCES_SQL}) THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END)`;
   return `NULLIF(regexp_replace(${raw}, '\\.md$', ''), '')`;
 }
 function factDerivationInputPagesExistSql(alias = "elig_di_any") {
@@ -6260,7 +6263,7 @@ function factKeyRuledSql(f, satisfiedArraySql) {
   const key = `${f}.entity_slug`;
   return `${ruled(key)} OR CASE WHEN ${isRenamedKeySql(key)} THEN ${ruled(oldKeySql(key))} ELSE FALSE END`;
 }
-var PAGES_READABLE_SQL, FACTS_READABLE_SQL, SOURCES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, SLUG_ALIASES_READABLE_SQL, SLUG_RENAME_HISTORY_READABLE_SQL, RENAME_TABLES_READABLE_SQL, ORIGIN_AUX_TABLES_READABLE_SQL, FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, ACCESS_TABLES_READABLE_SQL, closedInputKeySql = (id) => `('~closed:' || ${id})`, cameFromClosedPageSql = (f) => `EXISTS (SELECT 1 FROM derivation_inputs closed_di
+var PAGES_READABLE_SQL, FACTS_READABLE_SQL, SOURCES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, SLUG_ALIASES_READABLE_SQL, SLUG_RENAME_HISTORY_READABLE_SQL, RENAME_TABLES_READABLE_SQL, ORIGIN_AUX_TABLES_READABLE_SQL, FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, ACCESS_TABLES_READABLE_SQL, CONTEXT_PROVENANCE_SOURCES_SQL = "'mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts'", closedInputKeySql = (id) => `('~closed:' || ${id})`, cameFromClosedPageSql = (f) => `EXISTS (SELECT 1 FROM derivation_inputs closed_di
     WHERE closed_di.derived_table = 'facts' AND closed_di.derived_id = ${f}.id::text AND closed_di.input_table = 'pages' AND starts_with(closed_di.input_id, '~closed:'))`, sharedFromClosedPageSql = (f) => `(${f}.visibility = 'world' AND ${cameFromClosedPageSql(f)})`, pagePolicyColsSql = (p) => `${p}.id, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.page_readers, ${p}.frontmatter, ${p}.folder_rule_ids, ${p}.deleted_at`;
 var init_provenance_slug_sql = __esm(() => {
   init_basename_dirs();
@@ -6284,7 +6287,7 @@ function madeRows(closed) {
         WHERE cl_d.input_table = '${table}' AND NOT starts_with(cl_d.input_id, '~closed:') AND (${source} IS NULL OR ${source} IN (${closed}))`);
   return `WITH RECURSIVE cl_made(k) AS (SELECT cl_m.k FROM unnest(ARRAY(${first.join(`
         UNION ALL `)}
-        UNION ALL SELECT ${edge} FROM derivation_inputs cl_d WHERE cl_d.input_table NOT IN ('${Object.keys(INPUT_SOURCES).join("', '")}'))) cl_m(k)
+        UNION ALL SELECT ${edge} FROM derivation_inputs cl_d WHERE cl_d.input_table NOT IN ('${[...Object.keys(INPUT_SOURCES), RESTATING_PAGES, RESTATING_WINDOWS].join("', '")}'))) cl_m(k)
         WHERE COALESCE(CASE ${KIND} WHEN 'pages' THEN (SELECT cl_p.source_id FROM pages cl_p WHERE cl_p.id = ${number(ID)}) WHEN 'facts' THEN (SELECT cl_f.source_id FROM facts cl_f WHERE cl_f.id = ${number(ID)}) END, '') NOT IN (${closed})
       UNION SELECT cl_n.k FROM cl_made cl_m CROSS JOIN LATERAL (
         SELECT ${edge} FROM derivation_inputs cl_d WHERE cl_d.input_table = ${KIND} AND cl_d.input_id = ${ID}
@@ -29937,7 +29940,8 @@ var init_writeback_config = __esm(() => {
 var exports_capture_consent = {};
 __export(exports_capture_consent, {
   gateCorpusFile: () => gateCorpusFile,
-  recordCaptureIfOff: () => recordCaptureIfOff
+  recordCaptureIfOff: () => recordCaptureIfOff,
+  withoutOffPeriodTurns: () => withoutOffPeriodTurns
 });
 import { createHash as createHash23 } from "node:crypto";
 import { readFileSync as readFileSync23, readdirSync as readdirSync7, realpathSync as realpathSync9 } from "node:fs";
@@ -30064,6 +30068,29 @@ async function applyCaptureGate(full, decision) {
 async function gateCorpusFile(engine, full, lane) {
   return applyCaptureGate(full, (await resolveCaptureGate(engine))[lane]);
 }
+function withoutOffPeriodTurns(full, content) {
+  const recorded = offTurns(full, brainIdentity());
+  if (recorded === "unreadable")
+    return null;
+  let retired = [];
+  try {
+    retired = JSON.parse(readFileSync23(full + CORPUS_PROGRESS_SUFFIX, "utf8")).retired_turns ?? [];
+  } catch {}
+  const off = new Set([...recorded, ...retired]);
+  if (off.size === 0)
+    return content;
+  const turns = parseCorpusTurns(content);
+  const kept = turns.filter((t) => !off.has(t.sha256));
+  if (kept.length === turns.length)
+    return content;
+  if (kept.length === 0)
+    return null;
+  const bytes = Buffer.from(content, "utf8");
+  return kept.map((t) => bytes.subarray(t.start, t.end).toString("utf8").trimEnd()).join(`
+
+`) + `
+`;
+}
 var init_capture_consent = __esm(() => {
   init_config();
   init_writeback_config();
@@ -30078,6 +30105,900 @@ async function acquireCorpusClaim() {
   return false;
 }
 var deferInlineExtraction = true, CORPUS_CLAIM_SUFFIX = ".in-progress", CORPUS_INGESTED_SUFFIX = ".ingested";
+
+// src/core/page-body/region-scan.ts
+var MARKERS2, PROTECTED_MARKERS, MARKER_TEXTS, MARKER_LEAD, PEM_CONTEXT_CHARS, PEM_FENCE_HOLD_MAX, BEGIN_RE, END_RE;
+var init_region_scan = __esm(() => {
+  init_fence_scan();
+  init_remote_body();
+  init_secret_scan();
+  init_limits();
+  MARKERS2 = PROTECTED_PAIRS.flatMap((p, pair) => [{ text: p.begin, pair, begin: true }, { text: p.end, pair, begin: false }]);
+  PROTECTED_MARKERS = MARKERS2.map((m) => m.text);
+  MARKER_TEXTS = PROTECTED_MARKERS;
+  MARKER_LEAD = MARKER_TEXTS.reduce((a, b) => {
+    let k = 0;
+    while (k < a.length && a[k] === b[k])
+      k++;
+    return a.slice(0, k);
+  });
+  PEM_CONTEXT_CHARS = PEM_BODY_MAX_CHARS + 512;
+  PEM_FENCE_HOLD_MAX = 64 * 1024;
+  BEGIN_RE = new RegExp(PEM_BEGIN_RE.source, "g");
+  END_RE = new RegExp(PEM_END_RE.source, "g");
+});
+
+// src/core/page-body/entry-state.ts
+var init_entry_state = __esm(() => {
+  init_region_scan();
+});
+
+// src/core/closed-text.ts
+var init_closed_text = __esm(() => {
+  init_remote_body();
+  init_fence_scan();
+  init_fence_shared();
+  init_facts_fence();
+  init_takes_fence();
+});
+
+// src/core/link-patterns.ts
+var DIR_PATTERN = "(?:people|companies|meetings|concepts|deal|civic|project|projects|source|media|yc|tech|finance|personal|openclaw|entities|reference)", ANY_DIR_SEGMENT = "[a-z0-9][a-z0-9_-]*", ENTITY_REF_RE, ENTITY_REF_HEAD_RE, WIKILINK_RE, WIKILINK_HEAD_RE, QUALIFIED_WIKILINK_RE, BARE_PATH_RE;
+var init_link_patterns = __esm(() => {
+  init_text_scan();
+  ENTITY_REF_RE = new RegExp(`\\[([^\\]]+)\\]\\((?:/|(?:\\.\\.\\/)*)(${ANY_DIR_SEGMENT}\\/[^)\\s#]+?)(?:\\.md)?(?:#[^)]*)?\\)`, "g");
+  ENTITY_REF_HEAD_RE = new RegExp(`(?:/|(?:\\.\\.\\/)*)${ANY_DIR_SEGMENT}\\/`);
+  WIKILINK_RE = new RegExp(`\\[\\[(${DIR_PATTERN}\\/[^|\\]#]+?)(?:#[^|\\]]*?)?(?:\\|([^\\]]+?))?\\]\\]`, "g");
+  WIKILINK_HEAD_RE = new RegExp(`\\[\\[${DIR_PATTERN}\\/`);
+  QUALIFIED_WIKILINK_RE = new RegExp(`\\[\\[([a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?):([^|\\]#\\n[]+?)(?:#[^|\\]]*?)?(?:\\|([^\\]]+?))?\\]\\]`, "g");
+  BARE_PATH_RE = new RegExp(`\\b(${ANY_DIR_SEGMENT}\\/[a-z0-9][a-z0-9/-]*[a-z0-9])\\b`, "g");
+});
+
+// src/core/search/relational-intent.ts
+var KNOWN_LINK_TYPES, STOPWORD_SEEDS, ROUND = "(?:the\\s+)?(?:[a-z0-9-]+\\s+)?(?:round|seed|series\\s+[a-z])", RELATIONS;
+var init_relational_intent = __esm(() => {
+  init_link_validity();
+  KNOWN_LINK_TYPES = new Set([
+    "founded",
+    "invested_in",
+    "advises",
+    "works_at",
+    "attended",
+    "yc_partner",
+    "led_round",
+    "mentions",
+    "image_of",
+    "discussed_in",
+    "source",
+    "related_to",
+    "wikilink_basename",
+    "owes_to",
+    "awaiting_reply_from"
+  ]);
+  STOPWORD_SEEDS = new Set([
+    "it",
+    "that",
+    "this",
+    "them",
+    "these",
+    "those",
+    "here",
+    "there",
+    "everyone",
+    "anyone",
+    "someone",
+    "anybody",
+    "somebody",
+    "people",
+    "things",
+    "us",
+    "me",
+    "him",
+    "her",
+    "you",
+    "who",
+    "what",
+    "which"
+  ]);
+  RELATIONS = [
+    {
+      linkTypes: ["invested_in", "led_round"],
+      inVerbs: `invested in|invests in|invest in|investing in|funded|funds|fund|funding|backed|backs|back|backing|financed|finances|finance|put money (?:into|in)|led ${ROUND} (?:in|for|of|at)|participated in ${ROUND} (?:of|for|in|at)`,
+      agentNouns: "investors?|backers?|funders?|financiers?|shareholders?",
+      nounPreps: "in|of|behind|for|into|at",
+      outVerbs: "invest(?:ed)? in|backed|back|funded|fund|financed|finance",
+      outWho: "invest in|back|fund|finance",
+      outNouns: "portfolio(?:\\s+companies)?|investments"
+    },
+    {
+      linkTypes: ["founded"],
+      inVerbs: "founded|co-?founded|started|founds",
+      agentNouns: "founders?|co-?founders?|founding team",
+      nounPreps: "of|at|behind",
+      outVerbs: "found|co-?found|start|founded|co-?founded|started"
+    },
+    {
+      linkTypes: ["works_at"],
+      inVerbs: "works at|worked at|works for|worked for|work at|work for|working at|working for|employed (?:at|by)|on the team at",
+      agentNouns: "employees?|staff(?:ers)?|team members?",
+      nounPreps: "at|of|in",
+      outWho: "work for|work at|worked for|worked at",
+      outNouns: "employer"
+    },
+    {
+      linkTypes: ["advises"],
+      inVerbs: "advises|advised|advise|advising|(?:sits|sat|serves|served|is) on the advisory board (?:of|at|for)|on the advisory board (?:of|at|for)",
+      agentNouns: "advis[eo]rs?|advisory board(?:\\s+members)?",
+      nounPreps: "to|of|for|at",
+      outVerbs: "advise",
+      outWho: "advise"
+    },
+    {
+      linkTypes: ["attended"],
+      inVerbs: "attended",
+      agentNouns: "attendees",
+      nounPreps: "of|at"
+    }
+  ];
+});
+
+// src/core/link-typing-units.ts
+var ENABLED_TYPING_UNITS, U1_ADVISER_RE, UNIT_VERB_RULES, U4_NOT_EMPLOYMENT_ROLE;
+var init_link_typing_units = __esm(() => {
+  ENABLED_TYPING_UNITS = new Set(["U3", "U4", "U1"]);
+  U1_ADVISER_RE = /\b(?:adviser (?:to|for|of)|(?:strategic|technical|security|product|industry|senior|board|startup|outside|special|go-to-market) adviser (?:to|at|for|of)|(?:is|was|as|became|becomes|serves as|served as|serving as|now|currently|signed on as|brought on as|joined as) an? (?:\w+ )?adviser\b(?! at)|board of advisers|(?:now|currently|is|was|been|started|began|begun|also|still) advising|advising (?=\[))/i;
+  UNIT_VERB_RULES = [
+    { id: "unit.u1.adviser", re: U1_ADVISER_RE, verb: "advises", unit: "U1", after: "verb.advises" }
+  ];
+  U4_NOT_EMPLOYMENT_ROLE = String.raw`(?!(?:\w+\s+){0,2}?(?:advis\w*|board|investor|investing|investment|angel|observer|non-executive|independent|trustee)\b)`;
+});
+
+// src/core/link-temporal-evidence.ts
+var ROLE, NOT_PAST_ROLE, NOT_PERFECT, OWNED, employmentStart = (notJob) => new RegExp(String.raw`\b(?:(?:re-?)?join(?:ed|s|ing)?(?:\s+${ROLE}(?:at|as))?|(?:was\s+)?hired\s+(?:by|at|as\s+${ROLE}at)|started\s+(?:at|with|working\s+(?:at|for)|(?:a\s+)?new\s+(?:role|job|position)\s+at)|became\s+${notJob}${ROLE}(?:at|of)|promoted\s+to\s+${ROLE}(?:at|of)|signed\s+on\s+(?:at|with)|named\s+${ROLE}(?:at|of)|accepted\s+(?:an?\s+)?(?:offer|role|position|job)\s+(?:at|with|from)|took\s+(?:an?\s+|the\s+)?${notJob}(?:\w+\s+){0,2}?(?:role|job|position)\s+(?:at|with)|came\s+(?:on\s+board|aboard)\s+(?:at|with)|went\s+to\s+work\s+(?:at|for)|returned\s+to)\s*$`, "i"), EMPLOYMENT, EMPLOYMENT_U4, DATED_LINE_RE, DATED_HEADING_RE;
+var init_link_temporal_evidence = __esm(() => {
+  init_link_validity();
+  init_link_patterns();
+  init_relational_intent();
+  init_text_scan();
+  init_link_typing_units();
+  ROLE = String.raw`(?:[\w&./-]+\s+){0,4}?`;
+  NOT_PAST_ROLE = String.raw`(?!(?:promoted|hired|named|appointed|made|elected|brought|recently|just|newly|now|still|currently)\b)`;
+  NOT_PERFECT = String.raw`(?<!\b(?:has|have|'s|’s)\s+(?:\w+\s+)?)`;
+  OWNED = String.raw`(?:(?:her|his|their|my|the)\s+)?(?:time|stint|tenure|role|job|run)\s+`;
+  EMPLOYMENT = {
+    end: new RegExp(String.raw`\b(?:left|leaving|departed(?:\s+from)?|quit|resigned(?:\s+as\s+${ROLE})?(?:\s+from|\s+at)?|stepped\s+down(?:\s+as\s+${ROLE})?(?:\s+from|\s+at)?|stepped\s+away\s+from|moved\s+on\s+from|(?:moved|switched|transitioned|jumped)\s+(?:over\s+|out\s+)?from|(?:was\s+)?laid\s+off\s+(?:from|by|at)|(?:was\s+)?let\s+go\s+(?:from|by)|(?:was\s+)?fired\s+(?:from|by)|no\s+longer\s+(?:at|with|works\s+at|working\s+at)|exited|parted\s+ways\s+with|retired\s+from|(?:wrapped\s+up|finished|ended|concluded)\s+(?:${OWNED})?(?:at|with)|last\s+day\s+at|departure\s+from)\s*$`, "i"),
+    start: employmentStart(""),
+    past: new RegExp(String.raw`\b(?:previously(?:\s+worked)?\s+(?:at|with|for)|formerly(?:\s+${ROLE})?\s*(?:at|of|with)|former\s+${ROLE}(?:at|of|with)|ex-[\w-]+\s+(?:at|of)|used\s+to\s+work\s+(?:at|for)|${NOT_PERFECT}worked\s+(?:at|for|with)|${NOT_PERFECT}spent\s+(?:[\w-]+\s+){1,4}?(?:at|with)|(?:his|her|their|my)\s+(?:time|stint|tenure)\s+at|stint\s+at|was\s+${NOT_PAST_ROLE}${ROLE}(?:at|of)|alum(?:nus|na|ni)?\s+of)\s*$`, "i")
+  };
+  EMPLOYMENT_U4 = { ...EMPLOYMENT, start: employmentStart(U4_NOT_EMPLOYMENT_ROLE) };
+  DATED_LINE_RE = restOfLine(/^\s*(?:[-*]\s*)?\*\*(\d{4}-\d{2}-\d{2})\*\*\s*[|\-–—]+\s*(.+?)\s*$/);
+  DATED_HEADING_RE = restOfLine(/^\s*###\s+(\d{4}-\d{2}-\d{2})\s*[-–—]+\s*(.+?)\s*$/);
+});
+
+// src/core/link-role-priors.ts
+var init_link_role_priors = () => {};
+
+// src/core/link-target-roles.ts
+var TEMPORAL_OR_MEDIA_TYPES, TEMPORAL_PREFIXES, DOCUMENT_TYPES, DOCUMENT_PREFIXES, ROLE_VERBS, ORG_SOURCE_TYPES, NON_ENTITY_SUBJECT_ONLY_TYPES, NON_ENTITY_SUBJECT_TYPES, NON_ENTITY_SUBJECT_PREFIXES, NON_EMPLOYER_TYPES, NON_EMPLOYER_PREFIXES, SENTENCE_BREAK_RE, SENTENCE_BREAK_GLOBAL_RE, PASSIVE_MODIFIER, PASSIVE_BY_BETWEEN_RE, ORG_NOUN_WORDS = "(?:fund|firm|company|venture|vc|capital|investor|group|organization|org|startup|studio|incubator|accelerator|bank|partnership|team)", ORG_ONLY_NOUN_WORDS = "(?:fund|firm|company|venture|vc|capital|group|organization|org|startup|studio|incubator|accelerator|bank|partnership)", PERSON_ORG_NOUN_CLAUSE_RE, ORG_NOUN_APPOSITIVE_BEFORE_RE, ORG_REL_DELEGATED_RE, ORG_APPOSITIVE_DELEGATED_RE, TRAILING_POSSESSIVE_ORG_RE, PASSIVE_NER_INVESTED_RE, PASSIVE_NER_ADVISED_RE, PASSIVE_NER_FOUNDED_RE;
+var init_link_target_roles = __esm(() => {
+  TEMPORAL_OR_MEDIA_TYPES = new Set([
+    "meeting",
+    "calendar",
+    "calendar-event",
+    "media",
+    "image",
+    "transcript",
+    "slack",
+    "slack-message",
+    "slack-thread"
+  ]);
+  TEMPORAL_PREFIXES = ["meetings/", "calendar/", "cal/", "slack/"];
+  DOCUMENT_TYPES = [
+    "conversation",
+    "email",
+    "email-thread",
+    "source",
+    "source/article",
+    "sources/article",
+    "note",
+    "inbox"
+  ];
+  DOCUMENT_PREFIXES = ["conversations/", "emails/", "sources/", "notes/", "inbox/"];
+  ROLE_VERBS = new Set(["works_at", "founded", "invested_in", "advises"]);
+  ORG_SOURCE_TYPES = new Set(["company", "fund", "deal"]);
+  NON_ENTITY_SUBJECT_ONLY_TYPES = [
+    "imessage",
+    "daily",
+    "weekly",
+    "podcast",
+    "podcast-episode",
+    "video",
+    "youtube-video",
+    "tweet",
+    "tweet-bundle",
+    "tweet-single",
+    "tweet-stub",
+    "tweet-thread",
+    "twitter-post",
+    "social-digest",
+    "social-digest-daily",
+    "social-digest-monthly",
+    "diary",
+    "trip",
+    "writing",
+    "article",
+    "blog-post",
+    "book",
+    "code",
+    "draft",
+    "essay",
+    "guide",
+    "memo",
+    "post-draft",
+    "ref",
+    "research",
+    "analysis",
+    "architecture",
+    "runbook",
+    "concept",
+    "concept-stub",
+    "event",
+    "decision",
+    "reflection",
+    "synthesis",
+    "atom",
+    "question",
+    "rule"
+  ];
+  NON_ENTITY_SUBJECT_TYPES = new Set([
+    ...TEMPORAL_OR_MEDIA_TYPES,
+    ...DOCUMENT_TYPES,
+    ...NON_ENTITY_SUBJECT_ONLY_TYPES
+  ]);
+  NON_ENTITY_SUBJECT_PREFIXES = [...TEMPORAL_PREFIXES, ...DOCUMENT_PREFIXES, "imessage/", "writing/"];
+  NON_EMPLOYER_TYPES = [...TEMPORAL_OR_MEDIA_TYPES, "person", ...DOCUMENT_TYPES];
+  NON_EMPLOYER_PREFIXES = [...TEMPORAL_PREFIXES, "people/", ...DOCUMENT_PREFIXES];
+  SENTENCE_BREAK_RE = /(?<!\b(?:Mr|Mrs|Ms|Dr|Prof|Jr|Sr|St|vs|Inc|Ltd|Corp|Co|No))\.\s|[!?]\s|;\s|\n|\s[-*]\s+\*\*\d{4}-\d{2}-\d{2}\*\*|\s#{2,6}\s/;
+  SENTENCE_BREAK_GLOBAL_RE = new RegExp(SENTENCE_BREAK_RE.source, "g");
+  PASSIVE_MODIFIER = String.raw`(?:(?:in|on|at|during|around|circa)\s+[^,.;\n\[\]]{1,30}(?:,\s*\d{4})?\s+)?`;
+  PASSIVE_BY_BETWEEN_RE = new RegExp(String.raw`^\s+${PASSIVE_MODIFIER}by\s*$`, "i");
+  PERSON_ORG_NOUN_CLAUSE_RE = new RegExp("\\b(?:a|an|the)\\s+(?:[\\w-]+\\s){0,4}?(?:" + ORG_ONLY_NOUN_WORDS + "\\s+(?:(?:that|which)\\s+)?|" + ORG_NOUN_WORDS + "\\s+(?:that|which)\\s+)$", "i");
+  ORG_NOUN_APPOSITIVE_BEFORE_RE = new RegExp("\\b(?:a|an|the)\\s+(?:[\\w-]+\\s){0,4}?" + ORG_ONLY_NOUN_WORDS + "\\s*(?:,\\s*|\\(\\s*)(?:a|an|the)\\s+(?:(?:seed|early|early-stage|growth|lead|venture|angel|major|key|longtime)\\s)?$", "i");
+  ORG_REL_DELEGATED_RE = new RegExp("\\b(?:a|an|the)\\s+(?:[\\w-]+\\s){0,4}?" + ORG_NOUN_WORDS + "\\s+(?:that|which)\\s+", "gi");
+  ORG_APPOSITIVE_DELEGATED_RE = new RegExp("\\b(?:a|an|the)\\s+(?:[\\w-]+\\s){0,4}?" + ORG_ONLY_NOUN_WORDS + "\\s*(?:,\\s*|\\(\\s*)(?:a|an|the)\\s+", "gi");
+  TRAILING_POSSESSIVE_ORG_RE = new RegExp("(?:'s|’s)\\s+(?:[\\w-]+\\s+){0,2}?" + ORG_NOUN_WORDS + "s?\\s*$", "i");
+  PASSIVE_NER_INVESTED_RE = new RegExp(String.raw`^(?:backed|funded|seeded)\s+${PASSIVE_MODIFIER}by\b`, "i");
+  PASSIVE_NER_ADVISED_RE = new RegExp(String.raw`^advised\s+${PASSIVE_MODIFIER}by\b`, "i");
+  PASSIVE_NER_FOUNDED_RE = new RegExp(String.raw`^(?:(?:co-?)?founded|started)\s+${PASSIVE_MODIFIER}by\b`, "i");
+});
+
+// src/core/machine-sections.ts
+var init_machine_sections = __esm(() => {
+  init_link_role_priors();
+  init_markdown_code();
+});
+
+// src/core/line-grammar.ts
+var GUARD_REASONS, FACT_KINDS, CATEGORY_STOPLIST, USAGE_LABELS, TYPE_STOPLIST, TRUTHY, FALSY;
+var init_line_grammar = __esm(() => {
+  init_markdown_code();
+  init_machine_sections();
+  GUARD_REASONS = new Set(["template_slot", "separator_claim", "placeholder_claim", "usage_label"]);
+  FACT_KINDS = new Set(["event", "preference", "commitment", "belief", "fact", "idea"]);
+  CATEGORY_STOPLIST = new Set(["x", "todo", "done", "wip"]);
+  USAGE_LABELS = new Set([
+    "noun",
+    "verb",
+    "adj",
+    "adjective",
+    "adv",
+    "adverb",
+    "pron",
+    "pronoun",
+    "prep",
+    "preposition",
+    "conj",
+    "interj",
+    "informal",
+    "formal",
+    "slang",
+    "colloquial",
+    "archaic",
+    "obsolete",
+    "dated",
+    "literary",
+    "figurative",
+    "vulgar",
+    "offensive",
+    "dialect",
+    "regional",
+    "plural",
+    "singular",
+    "transitive",
+    "intransitive",
+    "abbr"
+  ]);
+  TYPE_STOPLIST = new Set(["see", "also", "cf", "via", "and", "or", "with", "from", "re", "by", "to", "per", "and/or"]);
+  TRUTHY = new Set(["true", "1", "yes", "on"]);
+  FALSY = new Set(["false", "0", "no", "off"]);
+});
+
+// src/core/qualified-link-target.ts
+var init_qualified_link_target = __esm(() => {
+  init_source_id();
+});
+
+// src/core/attendance-extraction.ts
+var ATTENDANCE_ORIGIN_TYPES, TRANSCRIPT_OR_MEETING_SUBTYPES, STRUCTURAL_LABELS;
+var init_attendance_extraction = __esm(() => {
+  init_latin_fold();
+  init_markdown_code();
+  init_source_id();
+  init_sync();
+  init_utils();
+  ATTENDANCE_ORIGIN_TYPES = new Set([
+    "meeting",
+    "transcript",
+    "conversation",
+    "call"
+  ]);
+  TRANSCRIPT_OR_MEETING_SUBTYPES = new Set([
+    "meeting",
+    "transcript",
+    "call"
+  ]);
+  STRUCTURAL_LABELS = new Set([
+    "date",
+    "time",
+    "when",
+    "call",
+    "title",
+    "subject",
+    "meeting",
+    "topic",
+    "topics",
+    "duration",
+    "location",
+    "where",
+    "organizer",
+    "organiser",
+    "host",
+    "recorded",
+    "recording",
+    "source",
+    "platform",
+    "agenda",
+    "attendees",
+    "participants",
+    "present",
+    "speakers",
+    "summary",
+    "notes",
+    "action",
+    "actions",
+    "action items",
+    "next steps",
+    "decisions",
+    "decision",
+    "key points",
+    "takeaways",
+    "key takeaways",
+    "outcomes",
+    "outcome",
+    "status",
+    "owner",
+    "tags",
+    "links",
+    "type",
+    "context",
+    "background",
+    "overview",
+    "transcript",
+    "dialogue",
+    "conversation",
+    "recording transcript",
+    "call transcript",
+    "timeline",
+    "questions",
+    "question",
+    "answer",
+    "answers",
+    "highlights",
+    "metadata",
+    "references",
+    "follow-ups",
+    "follow ups",
+    "goal",
+    "goals",
+    "from",
+    "to",
+    "cc",
+    "bcc",
+    "url",
+    "link",
+    "project",
+    "company",
+    "companies"
+  ]);
+});
+
+// src/core/exact-slug-candidates.ts
+var RESOLVER_EXACT_SUPERSEDES;
+var init_exact_slug_candidates = __esm(() => {
+  init_sync();
+  init_utils();
+  RESOLVER_EXACT_SUPERSEDES = Symbol.for("gbrain.resolverExactSupersedes");
+});
+
+// src/core/link-target-metadata.ts
+var TRANSIENT_NETWORK_CODES, RESOLVER_BATCH;
+var init_link_target_metadata = __esm(() => {
+  init_attendance_extraction();
+  init_resolve();
+  init_exact_slug_candidates();
+  init_qualified_link_target();
+  init_retry_matcher();
+  init_engine_errors();
+  init_sync();
+  init_utils();
+  TRANSIENT_NETWORK_CODES = new Set([
+    "EAI_AGAIN",
+    "ENOTFOUND",
+    "ENETUNREACH",
+    "EHOSTUNREACH",
+    "ECONNREFUSED"
+  ]);
+  RESOLVER_BATCH = Symbol("gbrain.resolverBatch");
+});
+
+// src/core/attendance-lookup.ts
+var foldSql2 = (expr) => `trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(${expr}, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g'))`, emailSql = (expr) => `lower(regexp_replace(trim(${expr}),'^mailto:','','i'))`, stringsSql = (field) => `CASE WHEN jsonb_typeof(frontmatter->'${field}')='array' THEN frontmatter->'${field}' WHEN jsonb_typeof(frontmatter->'${field}')='string' THEN jsonb_build_array(frontmatter->>'${field}') ELSE '[]'::jsonb END`, PERSON_KEYS_FUNCTION = "gbrain_person_keys", PERSON_KEYS_INDEX = "idx_pages_person_keys", keySql = (kind, expr) => `hashtextextended('${kind}:' || ${expr}, hashtextextended(source_id, 0))`, PERSON_KEYS_FUNCTION_SQL, PERSON_KEYS_INDEX_SQL, emailMatchSql, exactSql, hasEmailSql, lookupSql = (candidates) => `SELECT slug,
+        ${emailMatchSql} AS by_email, ${exactSql} AS exact, ${hasEmailSql} AS has_email
+        FROM pages
+        WHERE source_id=$1 AND deleted_at IS NULL AND type='person'${candidates}
+          AND (${exactSql} OR ${emailMatchSql} OR ($5::text <> '' AND ${foldSql2("title")} LIKE $5 ESCAPE '\\'))
+        ORDER BY by_email DESC, exact DESC, slug ASC
+        LIMIT 4`, PERSON_LOOKUP_SCAN_SQL, askedKey = (kind, when, expr) => `CASE WHEN ${when} THEN ${keySql(kind, expr).replace("source_id", "$1::text")} END`, PERSON_LOOKUP_INDEXED_SQL, indexed;
+var init_attendance_lookup = __esm(() => {
+  init_engine_key();
+  PERSON_KEYS_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION ${PERSON_KEYS_FUNCTION}(source_id text, title text, frontmatter jsonb) RETURNS bigint[]
+LANGUAGE sql IMMUTABLE PARALLEL SAFE COST 1000 SET search_path = pg_catalog, public, pg_temp AS $keys$
+  SELECT array_agg(DISTINCT key) FILTER (WHERE key IS NOT NULL) FROM (
+    SELECT ${keySql("name", "folded")} AS key FROM (SELECT ${foldSql2("title")} AS folded) t
+    UNION ALL SELECT ${keySql("first", `split_part(${foldSql2("title")}, ' ', 1)`)}
+    UNION ALL SELECT ${keySql("lower", "lower(title)")}
+    UNION ALL SELECT ${keySql("name", foldSql2("al"))} FROM jsonb_array_elements_text(${stringsSql("aliases")}) al
+    UNION ALL SELECT ${keySql("lower", "lower(al)")} FROM jsonb_array_elements_text(${stringsSql("aliases")}) al
+    UNION ALL SELECT ${keySql("email", emailSql("em"))} FROM jsonb_array_elements_text(${stringsSql("email")}) em
+    UNION ALL SELECT ${keySql("email", emailSql("em"))} FROM jsonb_array_elements_text(${stringsSql("emails")}) em
+  ) k
+$keys$`;
+  PERSON_KEYS_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${PERSON_KEYS_INDEX} ON pages USING gin (${PERSON_KEYS_FUNCTION}(source_id, title, frontmatter)) WITH (fastupdate = off) WHERE type = 'person' AND deleted_at IS NULL`;
+  emailMatchSql = `($4::text <> '' AND (EXISTS (SELECT 1 FROM jsonb_array_elements_text(${stringsSql("email")}) em WHERE ${emailSql("em")}=$4) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${stringsSql("emails")}) em WHERE ${emailSql("em")}=$4)))`;
+  exactSql = `(slug=ANY($2::text[]) OR ($3::text <> '' AND (${foldSql2("title")}=$6 OR lower(title)=lower($3) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${stringsSql("aliases")}) al WHERE lower(al)=lower($3) OR ${foldSql2("al")}=$6) OR ($6::text <> '' AND EXISTS (SELECT 1 FROM page_aliases pa WHERE pa.source_id=pages.source_id AND pa.slug=pages.slug AND pa.alias_norm=$6)))))`;
+  hasEmailSql = `(EXISTS (SELECT 1 FROM jsonb_array_elements_text(${stringsSql("email")}) em WHERE trim(em) LIKE '%@%') OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${stringsSql("emails")}) em WHERE trim(em) LIKE '%@%'))`;
+  PERSON_LOOKUP_SCAN_SQL = lookupSql("");
+  PERSON_LOOKUP_INDEXED_SQL = lookupSql(`
+          AND id = ANY(ARRAY(
+            SELECT c.id FROM pages c WHERE c.type='person' AND c.deleted_at IS NULL
+              AND ${PERSON_KEYS_FUNCTION}(c.source_id, c.title, c.frontmatter) && array_remove(ARRAY[
+                ${askedKey("name", `$3::text <> ''`, "$6::text")}, ${askedKey("lower", `$3::text <> ''`, "lower($3::text)")},
+                ${askedKey("first", `$5::text <> ''`, `split_part($6::text, ' ', 1)`)}, ${askedKey("email", `$4::text <> ''`, "$4::text")}], NULL)
+            UNION ALL SELECT s.id FROM pages s WHERE s.source_id=$1 AND s.slug=ANY($2::text[])
+            UNION ALL SELECT n.id FROM page_aliases a JOIN pages n ON n.source_id=a.source_id AND n.slug=a.slug
+              WHERE a.source_id=$1 AND a.alias_norm=$6 AND $6::text <> ''))`);
+  indexed = new WeakSet;
+});
+
+// src/core/schema-pack/redos-guard.ts
+var MAX_REGEX_INPUT_CHARS;
+var init_redos_guard = __esm(() => {
+  MAX_REGEX_INPUT_CHARS = (() => {
+    const raw = process.env.GBRAIN_MAX_REGEX_INPUT_CHARS;
+    const n = raw ? parseInt(raw, 10) : NaN;
+    return Number.isFinite(n) && n > 0 ? n : 64000;
+  })();
+});
+
+// src/core/schema-pack/link-inference.ts
+var init_link_inference = __esm(() => {
+  init_redos_guard();
+});
+// src/core/wanted-links-filter.ts
+var NON_NOTE_ASSET_EXTENSIONS;
+var init_wanted_links_filter = __esm(() => {
+  NON_NOTE_ASSET_EXTENSIONS = new Set([
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "svg",
+    "ico",
+    "bmp",
+    "tif",
+    "tiff",
+    "heic",
+    "heif",
+    "avif",
+    "psd",
+    "eps",
+    "sketch",
+    "fig",
+    "mp3",
+    "mp4",
+    "wav",
+    "ogg",
+    "m4a",
+    "flac",
+    "aac",
+    "webm",
+    "mov",
+    "avi",
+    "mkv",
+    "m4v",
+    "wmv",
+    "pdf",
+    "doc",
+    "docx",
+    "xls",
+    "xlsx",
+    "ppt",
+    "pptx",
+    "odt",
+    "ods",
+    "odp",
+    "rtf",
+    "epub",
+    "csv",
+    "tsv",
+    "parquet",
+    "sqlite",
+    "zip",
+    "tar",
+    "gz",
+    "tgz",
+    "bz2",
+    "xz",
+    "7z",
+    "rar",
+    "dmg",
+    "pkg",
+    "deb",
+    "rpm",
+    "exe",
+    "dll",
+    "dylib",
+    "wasm",
+    "iso",
+    "apk",
+    "ipa",
+    "woff",
+    "woff2",
+    "ttf",
+    "otf",
+    "eot",
+    "map",
+    "lock",
+    "log",
+    "bak",
+    "tmp",
+    "swp"
+  ]);
+});
+
+// src/core/link-extraction.ts
+var WORKS_AT_RE, INVESTED_RE, BOARD_SEAT_RE, FOUNDED_RE, ADVISES_RE, ZH_FOUNDED_RE, ZH_INVESTED_RE, ZH_ADVISES_RE, ZH_WORKS_AT_RE, ZH_CITED_RE, CORE_VERB_RULES, VERB_RULES, GLOBAL_VERB_RULES, HISTORICAL_FRONTMATTER_LINK_TYPES, BASENAME_KEEP_RE, TIMELINE_HEADING_RE;
+var init_link_extraction = __esm(() => {
+  init_markdown_code();
+  init_links_fence();
+  init_closed_text();
+  init_closed_mark();
+  init_link_patterns();
+  init_link_temporal_evidence();
+  init_link_role_priors();
+  init_text_scan();
+  init_link_target_roles();
+  init_link_role_priors();
+  init_machine_sections();
+  init_line_grammar();
+  init_qualified_link_target();
+  init_link_target_metadata();
+  init_timeline_citations();
+  init_timeline_marker();
+  init_sync();
+  init_attendance_lookup();
+  init_exact_slug_candidates();
+  init_exact_slug_candidates();
+  init_cjk();
+  init_latin_fold();
+  init_utils();
+  init_resolve();
+  init_link_inference();
+  init_redos_guard();
+  init_link_typing_units();
+  init_link_temporal_evidence();
+  init_link_validity();
+  init_attendance_extraction();
+  init_markdown_code();
+  init_wanted_links_filter();
+  init_link_role_priors();
+  init_timeline_citations();
+  WORKS_AT_RE = /\b(?:joined\b(?:[^.\n]|\.(?!\s|$)){0,80}?\bas (?:an? |the )?(?:senior |staff |principal |lead |founding |chief )?(?:engineer|developer|designer|product manager|engineering manager|manager|director|head of [a-z]+|scientist|researcher|analyst|employee|operator|cto|ceo|coo|cfo|cmo|vp)|CEO of|CTO of|COO of|CFO of|CMO of|CRO of|VP at|VP of|VPs? Engineering|VPs? Product|works at|worked at|working at|employed by|employed at|joined as|joined the team|(?:(?:general|managing|founding|venture|operating|investment|VC|senior) )?partner at|(?:general|managing|founding|venture|operating|investment|VC) partner of|(?:principal|associate) at|engineer at|engineer for|director at|director of|head of|heads up .{0,20} at|leads engineering|leads product|leads the .{0,20} (?:team|org) at|manages engineering at|manages product at|running (?:engineering|product|design) at|currently at|previously at|previously worked at|spent .* (?:years|months) at|stint at|stint as|tenure at|tenure as|role at|position at|(?:senior|staff|principal|lead|backend|frontend|full-?stack|ML|data|security) engineer at|promoted to (?:senior|staff|principal|lead) .{0,20} at|(?:his|her|their|my) time at)\b/i;
+  INVESTED_RE = /\b(?:invested in|invests in|investing in|invest in|investment in|investments in|backed by|funding from|funded by|raised from|led the (?:seed(?: round)?|Series(?: [A-Z])?(?: round)?|round|investment)|led .{0,30}(?:Series [A-Z](?: round)?|seed(?: round)?|round|investment)|participated in (?:the )?(?:seed(?: round)?|Series(?: [A-Z])?(?: round)?|round)|wrote (?:a |the )?check|first check|early investor|portfolio (?:company|includes)|term sheet for)\b/i;
+  BOARD_SEAT_RE = /\bboard seat (?:at|in|on)\b/i;
+  FOUNDED_RE = /\b(?:founded|co-?founded|started the company|incorporated|founder of|founders? (?:include|are)|the founder|is a co-?founder|is one of the founders)\b/i;
+  ADVISES_RE = /\b(?:advises|advised by|advised|advisor (?:to|at|for|of)|advisory (?:board|role|position|capacity|engagement|partnership|contract|relationship|work)|board advisor|on .{0,20} advisory board|joined .{0,20} advisory board|in an? advisory (?:capacity|role|position)|as an? (?:advisor|security advisor|technical advisor|strategic advisor|industry advisor|product advisor|board advisor|senior advisor)|(?:strategic|technical|security|product|industry|senior|board) advisor (?:to|at|for|of)|consults for|consulting role (?:at|with))\b/i;
+  ZH_FOUNDED_RE = /(?:创立|创办|成立|创建|建立|开创|发起)(?:了|的)/;
+  ZH_INVESTED_RE = /(?:投资|入股|融资|注资|参股)(?:了|的|了?于)/;
+  ZH_ADVISES_RE = /(?:顾问|咨询|指导)(?:了|的)?/;
+  ZH_WORKS_AT_RE = /(?:任职|就职|担任|供职|在.{0,10}(?:工作|上班|负责))(?:于|在|的)?/;
+  ZH_CITED_RE = /(?:引用|援引|提到|提及|转述|摘录)(?:了|的|自)?/;
+  CORE_VERB_RULES = [
+    { id: "verb.founded", re: FOUNDED_RE, verb: "founded" },
+    { id: "verb.invested_in", re: INVESTED_RE, verb: "invested_in" },
+    { id: "verb.invested_in.board_seat", re: BOARD_SEAT_RE, verb: "invested_in" },
+    { id: "verb.advises", re: ADVISES_RE, verb: "advises" },
+    { id: "verb.works_at", re: WORKS_AT_RE, verb: "works_at" },
+    { id: "verb.zh.founded", re: ZH_FOUNDED_RE, verb: "founded" },
+    { id: "verb.zh.invested_in", re: ZH_INVESTED_RE, verb: "invested_in" },
+    { id: "verb.zh.advises", re: ZH_ADVISES_RE, verb: "advises" },
+    { id: "verb.zh.works_at", re: ZH_WORKS_AT_RE, verb: "works_at" },
+    { id: "verb.zh.cited", re: ZH_CITED_RE, verb: "cited" }
+  ];
+  VERB_RULES = CORE_VERB_RULES.flatMap((r) => [r, ...UNIT_VERB_RULES.filter((u) => u.after === r.id)]);
+  GLOBAL_VERB_RULES = VERB_RULES.map((r) => ({ ...r, re: new RegExp(r.re.source, `${r.re.flags.replace("g", "")}g`) }));
+  HISTORICAL_FRONTMATTER_LINK_TYPES = new Set(["supersedes", "amends"]);
+  BASENAME_KEEP_RE = new RegExp(`[^${SLUG_WORD_CHARS}\\s\\-]`, "gu");
+  TIMELINE_HEADING_RE = restOfLine(/^\s*###\s+(\d{4}-\d{2}-\d{2})\s*[\-–—]+\s*(.+?)\s*$/);
+});
+
+// src/core/conversation-parser/normalize-block.ts
+var init_normalize_block = __esm(() => {
+  init_builtins();
+});
+
+// src/core/conversation-parser/parse.ts
+var timeZoneFormatters;
+var init_parse = __esm(() => {
+  init_builtins();
+  init_normalize_block();
+  init_limits();
+  timeZoneFormatters = new Map;
+});
+
+// src/core/since.ts
+var EARLIEST_MS, LATEST_MS;
+var init_since = __esm(() => {
+  EARLIEST_MS = Date.parse("0001-01-01T00:00:00Z");
+  LATEST_MS = Date.parse("9999-12-31T23:59:59.999Z");
+});
+
+// src/core/page-window/window.ts
+var MAX_WINDOW_BYTES, OUTLINE_BLOCK_BYTES;
+var init_window = __esm(() => {
+  init_fence_scan();
+  init_since();
+  MAX_WINDOW_BYTES = 1024 * 1024;
+  OUTLINE_BLOCK_BYTES = 64 * 1024;
+});
+
+// src/core/page-body/segmenter.ts
+var PEM_FEED_CHARS, HOLD_MAX_BYTES, GEAR;
+var init_segmenter = __esm(() => {
+  init_facts_fence();
+  init_credential_projection();
+  init_timeline_marker();
+  init_timeline_citations();
+  init_link_extraction();
+  init_parse();
+  init_window();
+  init_fence_scan();
+  init_limits();
+  init_entry_state();
+  init_region_scan();
+  PEM_FEED_CHARS = 64 * 1024;
+  HOLD_MAX_BYTES = 2 * SEGMENT_MAX_BYTES;
+  GEAR = (() => {
+    const table = new Uint32Array(256);
+    let x = 2654435769;
+    for (let i = 0;i < 256; i++) {
+      x ^= x << 13;
+      x >>>= 0;
+      x ^= x >>> 17;
+      x ^= x << 5;
+      x >>>= 0;
+      table[i] = x;
+    }
+    return table;
+  })();
+});
+
+// src/core/page-body/segment-projection.ts
+var utf82;
+var init_segment_projection = __esm(() => {
+  init_contract();
+  init_remote_body();
+  init_credential_projection();
+  init_fence_overlay();
+  init_entry_state();
+  init_region_scan();
+  init_segmenter();
+  utf82 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+});
+
+// src/core/page-body/segment-ledger.ts
+var init_segment_ledger = __esm(() => {
+  init_withdrawal_overlay();
+  init_snapshot();
+  init_entry_state();
+  init_segment_projection();
+});
+
+// src/core/page-body/read-range.ts
+var utf83, BLOCK_MAX_BYTES, MARKER_CARRY_MAX;
+var init_read_range = __esm(() => {
+  init_document();
+  init_remote_body();
+  init_credential_projection();
+  init_fence_overlay();
+  init_withdrawal_overlay();
+  init_facts_fence();
+  init_body_tiling();
+  init_entry_state();
+  init_limits();
+  init_segment_ledger();
+  init_segmenter();
+  init_segment_projection();
+  init_contract();
+  init_types4();
+  utf83 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  BLOCK_MAX_BYTES = 8 * SEGMENT_MAX_BYTES;
+  MARKER_CARRY_MAX = Math.max(FACTS_FENCE_BEGIN.length, FACTS_FENCE_END.length) - 1;
+});
+
+// src/core/page-body/segment-blocks.ts
+var COLLECT_EVERY_BYTES, utf84;
+var init_segment_blocks = __esm(() => {
+  init_read_range();
+  init_segment_ledger();
+  init_segmenter();
+  init_body_tiling();
+  init_entry_state();
+  init_read_range();
+  COLLECT_EVERY_BYTES = 4 * 1024 * 1024;
+  utf84 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+});
+// src/core/ai/providers/claude-cli-scratch.ts
+var init_claude_cli_scratch = __esm(() => {
+  init_host_specs();
+});
+
+// src/core/cycle/repeated-turns.ts
+var init_repeated_turns = __esm(() => {
+  init_corpus_segments();
+  init_corpus_turns();
+});
+
+// src/core/cycle/transcript-discovery.ts
+function compileLabeledExcludePatterns(patterns) {
+  if (!patterns || patterns.length === 0)
+    return [];
+  const out = [];
+  for (const p of patterns) {
+    if (!p)
+      continue;
+    try {
+      const src = WORD_BOUNDARY_HEURISTIC.test(p) ? `\\b${p}\\b` : p;
+      out.push({ re: new RegExp(src, "i"), label: p });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      process.stderr.write(`[dream] invalid exclude_pattern '${p}': ${msg}
+`);
+    }
+  }
+  return out;
+}
+function compileExcludePatterns(patterns) {
+  return compileLabeledExcludePatterns(patterns).map((c) => c.re);
+}
+var WORD_BOUNDARY_HEURISTIC, DREAM_MARKER_REGEX_SRC = "^\\uFEFF?-{3}\\r?\\n[\\s\\S]{0,2000}?dream_generated\\s*:\\s*true\\b", DREAM_OUTPUT_MARKER_RE, LSD_MODE_MARKER_REGEX_SRC = '^\\uFEFF?-{3}\\r?\\n[\\s\\S]{0,2000}?mode\\s*:\\s*(?:"|\\\'|)lsd(?:"|\\\'|)\\s*(?:\\r?\\n|$)', LSD_OUTPUT_MARKER_RE, BRAINSTORM_MODE_MARKER_REGEX_SRC = '^\\uFEFF?-{3}\\r?\\n[\\s\\S]{0,2000}?mode\\s*:\\s*(?:"|\\\'|)brainstorm(?:"|\\\'|)\\s*(?:\\r?\\n|$)', BRAINSTORM_OUTPUT_MARKER_RE;
+var init_transcript_discovery = __esm(() => {
+  init_config_switches();
+  init_data_frontmatter();
+  init_sync();
+  init_path_confine();
+  init_corpus_segments();
+  init_capture_consent();
+  init_seat();
+  init_session_speaker();
+  init_claude_cli_scratch();
+  init_repeated_turns();
+  WORD_BOUNDARY_HEURISTIC = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
+  DREAM_OUTPUT_MARKER_RE = new RegExp(DREAM_MARKER_REGEX_SRC, "i");
+  LSD_OUTPUT_MARKER_RE = new RegExp(LSD_MODE_MARKER_REGEX_SRC, "i");
+  BRAINSTORM_OUTPUT_MARKER_RE = new RegExp(BRAINSTORM_MODE_MARKER_REGEX_SRC, "i");
+});
+
+// src/core/cycle/exclude-patterns.ts
+var exports_exclude_patterns = {};
+__export(exports_exclude_patterns, {
+  textExclusionReason: () => textExclusionReason
+});
+function parseExcludePatterns(raw) {
+  let text = (raw ?? "").trim();
+  let patterns = null;
+  if (/^[[{"]/.test(text)) {
+    let value;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      return { problem: "starts like JSON and is not valid JSON" };
+    }
+    if (typeof value === "string")
+      text = value;
+    else if (Array.isArray(value) && value.every((entry) => typeof entry === "string"))
+      patterns = value;
+    else
+      return { problem: "is JSON and not a list of texts" };
+  }
+  patterns = (patterns ?? text.split(/,(?![^{}]*\})/)).map((pattern) => pattern.trim()).filter(Boolean);
+  const invalid = patterns.find((pattern) => !validPattern(pattern));
+  return invalid === undefined ? { patterns } : { problem: `holds a pattern that is not a valid regular expression (${invalid})` };
+}
+function validPattern(pattern) {
+  try {
+    new RegExp(pattern, "i");
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function loadExcludePatterns(engine) {
+  let raw;
+  try {
+    raw = await engine.getConfig(EXCLUDE_PATTERNS_KEY);
+  } catch (error) {
+    throw new ExcludePatternsUnreadableError("could not be read", error);
+  }
+  const parsed = parseExcludePatterns(raw);
+  if ("problem" in parsed)
+    throw new ExcludePatternsUnreadableError(parsed.problem);
+  return parsed.patterns;
+}
+function textExclusion(list) {
+  const patterns = compileExcludePatterns(list);
+  return patterns.length ? (text) => patterns.some((pattern) => pattern.test(text)) : null;
+}
+async function textExclusionOrReason(engine) {
+  try {
+    const patterns = await loadExcludePatterns(engine);
+    return { excludes: textExclusion(patterns) ?? (() => false), patterns: patterns.length ? JSON.stringify(patterns) : "" };
+  } catch (error) {
+    if (!(error instanceof ExcludePatternsUnreadableError))
+      throw error;
+    return { reason: error.code, message: error.message };
+  }
+}
+async function textExclusionReason(engine, text) {
+  const exclusion = await textExclusionOrReason(engine);
+  if ("reason" in exclusion)
+    return exclusion.reason;
+  return exclusion.excludes(text) ? EXCLUDED_BY_PATTERN : null;
+}
+var EXCLUDE_PATTERNS_KEY = "dream.synthesize.exclude_patterns", EXCLUDED_BY_PATTERN = "excluded_by_pattern", EXCLUDE_PATTERNS_UNREADABLE = "exclude_patterns_unreadable", ExcludePatternsUnreadableError;
+var init_exclude_patterns = __esm(() => {
+  init_page_shape();
+  init_segment_blocks();
+  init_transcript_discovery();
+  ExcludePatternsUnreadableError = class ExcludePatternsUnreadableError extends Error {
+    code = EXCLUDE_PATTERNS_UNREADABLE;
+    constructor(problem, cause) {
+      super(cause ? `${EXCLUDE_PATTERNS_KEY} ${problem}, so no conversation is read until it can be: ${cause.message}` : `${EXCLUDE_PATTERNS_KEY} ${problem}, so no conversation is read until it is set again. Write it as a list, for example: gbrain config set ${EXCLUDE_PATTERNS_KEY} '["acme-example"]'. To leave nothing out: gbrain config unset ${EXCLUDE_PATTERNS_KEY}`);
+      this.name = "ExcludePatternsUnreadableError";
+    }
+  };
+});
 
 // src/openclaw-context-engine.ts
 import { lstatSync as lstatSync9 } from "node:fs";
@@ -36952,6 +37873,9 @@ function createGBrainContextEngine(ctx) {
       const scrubber = await (await Promise.resolve().then(() => (init_noise_scrubber_config(), exports_noise_scrubber_config))).resolveNoiseScrubberConfig(pg);
       if (scrubber.modeReadError)
         return { status: "banked", reason: "noise_config_read_error" };
+      const excluded = await (await Promise.resolve().then(() => (init_exclude_patterns(), exports_exclude_patterns))).textExclusionReason(pg, readFileSync24(fullPath, "utf8"));
+      if (excluded !== null)
+        return { status: "banked", reason: excluded };
       const abort = new AbortController;
       const timer = setTimeout(() => abort.abort(), CHECKPOINT_COMPACT_BUDGET_MS);
       const deadlinePoll = setInterval(() => {

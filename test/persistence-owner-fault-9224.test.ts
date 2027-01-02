@@ -76,4 +76,15 @@ describe('an owner fault over the persistence socket (#9224)', () => {
     expect(error.suggestion).toContain(`gbrain write-request ${requestId}`);
     expect(JSON.stringify(error.toJSON())).not.toContain(CANARY);
   });
+
+  test('a brain that is being moved answers brain_moved, with what its trigger says', async () => {
+    const said = 'this brain is being moved to the Rust engine at /tmp/rust. This was not saved.';
+    const moving = (await startPersistenceIpcServer(join(home, 'moving.sock'), {
+      brainId: BRAIN, dispatch: async () => { throw Object.assign(new Error(`brain_moved: ${said}`), { code: 'P0001' }); },
+    }))!;
+    try {
+      const error = await requestPersistenceOperation(moving.socketPath, request('put_page', { slug: 'notes/alpha-example', content: 'Alpha example.', request_id: randomUUID() })).then(() => undefined, (e: unknown) => e as OperationError);
+      expect(error).toMatchObject({ code: 'brain_moved', message: said, suggestion: expect.stringContaining('wait until it is done') });
+    } finally { const closed = once(moving.server, 'close'); moving.close(); await closed; }
+  });
 });

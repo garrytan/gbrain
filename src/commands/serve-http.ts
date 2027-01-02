@@ -33,6 +33,7 @@ import { SavedAdminSessions, type AdminSessions } from './serve-http-admin-sessi
 import { mountOAuth, mountOAuthConsent, mountOwnerLoginLinks } from './serve-http-oauth.ts';
 import { buildRelayAdminContext, closeRelayResources, createRequireAdmin, guardOAuthVerifierFromAdminToken, mountAdminApi, mountAdminLogin, mountRelayAdmin, type RelayStore } from './serve-http-admin-api.ts';
 import { mountSpa } from './serve-http-spa.ts';
+import { notingKeys } from '../mcp/request-log.ts';
 import { mountMcp, type ScopedGrantStore, type RelayAuditSink } from './serve-http-mcp.ts';
 import { createWebhookLimiters, mountWebhooks } from './serve-http-webhooks.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -762,7 +763,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
   // The SDK validates expiry/scopes but leaves audience enforcement to us.
   // Legacy grants without a resource retain their existing compatibility; an
   // origin-bound token minted before #5222 passes the same canonicalizer.
-  const resourceVerifier = guardOAuthVerifierFromAdminToken({
+  const resourceVerifier = guardOAuthVerifierFromAdminToken(notingKeys(engine, {
     async verifyAccessToken(token: string) {
       const auth = await oauthProvider.verifyAccessToken(token);
       if (auth.resource) {
@@ -774,7 +775,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
       }
       return auth;
     },
-  }, relayAdmin.relayAdminTokenHash);
+  }), relayAdmin.relayAdminTokenHash);
 
   // F9: cookie `secure` flag honors both the request's TLS state (req.secure
   // is set when express trust-proxy lands an X-Forwarded-Proto: https) AND

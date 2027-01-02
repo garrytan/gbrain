@@ -37,7 +37,9 @@
  * commit 13 wires it.
  */
 
+import { EXCLUDE_PATTERNS_UNREADABLE } from '../cycle/exclude-patterns.ts';
 import { observationDateFrom, resolveObservationDate, type ObservationDate } from '../ai/date-grounding.ts';
+import { sameStatementText } from '../facts-fence.ts';
 import { factEventTime } from './event-time.ts';
 import type { BrainEngine, FactAttribution, FactInsertStatus, NewFact } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -54,7 +56,7 @@ import type { GBrainConfig } from '../config.ts';
 import { isAvailable } from '../ai/gateway.ts';
 import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
 import { decideSingleFact } from './single-prepare.ts';
-import { cosineVerdict, dedupCapturedFacts, isCaptureLane, withCaptureDrops, wouldDedupSamePage } from './capture-dedup.ts';
+import { cosineVerdict, dedupCapturedFacts, isCaptureLane, readingFrom, withCaptureDrops, wouldDedupSamePage } from './capture-dedup.ts';
 import { warnSamePageShadow } from './same-page-shadow.ts';
 import { readDedupVetoMode, type DedupVetoMode } from './idf-veto.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
@@ -63,6 +65,7 @@ import { assertAmbientCaptureAdmissible, type FactsBackstopSource } from './capt
 import { appendContextNote, type InferredVia } from './subject-infer.ts';
 import { inferenceNote, inferMissingSubjects } from './subject-infer-write.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { recordRestatement } from './derivation-inputs.ts';
 import type { FactNotabilityFilter } from './notability-filter.ts';
 import { intentContentOrigin } from '../trust/channel.ts';
 import { readTaintInputs, derivedWriteTrust, recordTaintEdges } from '../trust/taint.ts';
@@ -396,6 +399,13 @@ async function surfaceExtractionFailure(
   );
 }
 
+/** #13603: why a page write stays away from the facts model; a segmented page is read whole, not only its lead. */
+async function exclusionOfPageWrite(ctx: FactsBackstopCtx, parsedPage: ParsedPageInput): Promise<string | null> {
+  const { textExclusionReason, pageExclusionReason } = await import('../cycle/exclude-patterns.ts');
+  const stored = parsedPage.segmentedPageId === undefined ? null : await ctx.engine.getPage(parsedPage.slug, { sourceId: ctx.sourceId });
+  return stored ? pageExclusionReason(ctx.engine, stored) : textExclusionReason(ctx.engine, parsedPage.compiled_truth);
+}
+
 /**
  * Run the facts pipeline for one page write. See module docstring for
  * the full lifecycle and mode semantics.
@@ -422,6 +432,15 @@ export async function runFactsBackstop(
   const eligible = isFactsBackstopEligible(parsedPage.slug, parsedPage);
   if (!eligible.ok) {
     const skipped = `eligibility_failed:${eligible.reason}` as const;
+    return mode === 'queue'
+      ? { mode: 'queue', enqueued: false, queueDepth: 0, skipped }
+      : { mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped };
+  }
+  const excluded = await exclusionOfPageWrite(ctx, parsedPage);
+  // A list nobody can read: the page waits in a durable job until it is repaired (facts-absorb defers it).
+  const waits = mode === 'queue' && excluded === EXCLUDE_PATTERNS_UNREADABLE;
+  if (excluded !== null && !waits) {
+    const skipped = `eligibility_failed:${excluded}` as const;
     return mode === 'queue'
       ? { mode: 'queue', enqueued: false, queueDepth: 0, skipped }
       : { mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped };
@@ -480,7 +499,7 @@ export async function runFactsBackstop(
     const { isShortLivedCliProcess } = await import('./cli-process-mode.ts');
     const shortLived = isShortLivedCliProcess();
     const { factsJobWillRun, signalFactsJobQueued } = await import('./drain-signal.ts');
-    if (shortLived || (ctx.durable && factsJobWillRun(ctx.engine))) {
+    if (shortLived || waits || (ctx.durable && factsJobWillRun(ctx.engine))) {
       try {
         const { MinionQueue } = await import('../minions/queue.ts');
         const { createHash } = await import('node:crypto');
@@ -571,6 +590,7 @@ export async function runFactsBackstop(
         );
       }
     }
+    if (waits) return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: `eligibility_failed:${EXCLUDE_PATTERNS_UNREADABLE}` };
     const { resolveDefaultVisibility } = await import('./visibility.ts');
     const { isSegmentedPage } = await import('../page-body/page-shape.ts');
     const {
@@ -623,8 +643,8 @@ export async function runFactsBackstop(
     // The extraction outlives the sync that queued it, so it must not inherit that sync's checkout lock.
     const enqueued = outsideSourceFilesystem(() => queue.enqueue(async (signal) => {
       try {
-        // It can wait behind other work: the switch, and who may read the page, are read again when it starts.
-        if (!await isFactsExtractionEnabled(ctx.engine)) return;
+        // It can wait behind other work: the switch, the exclusion list, and who may read the page, are read again when it starts.
+        if (!await isFactsExtractionEnabled(ctx.engine) || await exclusionOfPageWrite(ctx, parsedPage) !== null) return;
         await runInProcessQueuedExtractionWithCoverage(ctx.engine, {
           unmanaged: pendingRes.unmanaged,
           slug: parsedPage.slug,
@@ -919,7 +939,11 @@ async function derivedFactWriter(ctx: FactsBackstopCtx, input: PipelineInput, de
       const result = await tx.insertFact(newFact, { source_id: ctx.sourceId }); // gbrain-allow-direct-insert: the facts backstop's DB-only fallbacks (unparented / thin-client facts, stub-guard or unresolvable targets, a declined fence lane)
       counts.fact_ids.push(result.id);
       if (result.status === 'inserted') counts.inserted += 1;
-      else if ((result.status as FactInsertStatus) === 'duplicate') { counts.duplicate += 1; return null; }
+      else if ((result.status as FactInsertStatus) === 'duplicate') {
+        counts.duplicate += 1;
+        await recordRestatement(tx, result.id, derivation.inputs, ctx.sourceId, newFact);
+        return null;
+      }
       else counts.superseded += 1;
       await recordTaintEdges(tx, { table: 'facts', id: result.id, sourceId: ctx.sourceId }, derivation.inputs);
       return result.id;
@@ -1282,7 +1306,7 @@ async function runPipelineBodyInner(
     // Dedup against DB candidates (correct per Codex Q7: fence rows
     // have no embeddings; FS lock + sync invariant means DB == fence
     // at write time). cosineVerdict: the model's calibrated threshold for explicit lanes; capture lanes never drop by cosine (#5888).
-    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility: factVisibility, attributed_to: f.attributed_to ?? null }, null, undefined, undefined, { dropOnly: true, dedupVetoMode });
+    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility: factVisibility, attributed_to: f.attributed_to ?? null, reading: readingFrom(ctx.source, { ...f, valid_from: factEventTime(f, ctx) }) }, null, undefined, undefined, { dropOnly: true, dedupVetoMode });
     let matchedExistingId: number | null = exact?.candidate?.id ?? null;
     if (matchedExistingId === null && resolvedSlug && f.embedding && !f.entity_inferred) {
       const candidates = await ctx.engine.findCandidateDuplicates(
@@ -1292,16 +1316,18 @@ async function runPipelineBodyInner(
         { embedding: f.embedding, embeddingModel: f.embedding_model, k: DEDUP_CANDIDATE_LIMIT, attributedTo: f.attributed_to ?? null, excludeMemberPages: true },
       );
       const threshold = (await readSupersessionThreshold(ctx.engine, f.embedding_model, f.embedding.length)).threshold;
-      const match = matchBackstopCosineCandidate(candidates, f.embedding, f.fact, threshold, { source: ctx.source, sessionId: ctx.sessionId, visibility: factVisibility, dedupVetoMode }, cosineSimilarity);
+      const match = matchBackstopCosineCandidate(f.claim_metric ? candidates.filter(c => !sameStatementText(c.fact, f.fact)) : candidates, f.embedding, f.fact, threshold, { source: ctx.source, sessionId: ctx.sessionId, visibility: factVisibility, dedupVetoMode }, cosineSimilarity);
       if (match.vetoed) dedupVetoedCount++;
       if (match.matchedId !== null) matchedExistingId = match.matchedId;
       else if (match.samePage) { wouldDedupSamePageCount++; warnSamePageShadow(ctx.sessionId, match.samePage.id, match.samePage.score); }
     }
+    const restated = matchedExistingId;
     if (matchedExistingId === null) matchedExistingId = await findBackstopOriginalDuplicate(ctx.engine, ctx.sourceId, f, resolvedSlug, originalSubject, factVisibility, ctx.source, originalDedup, () => { dedupVetoedCount++; });
 
     if (matchedExistingId !== null) {
       counts.duplicate += 1;
       counts.fact_ids.push(matchedExistingId);
+      if (restated !== null && originPages.length) await maintenanceTransaction(ctx.engine, tx => recordRestatement(tx, restated, derivation.inputs, ctx.sourceId, { fact: f.fact, visibility: factVisibility }), derivation.trust);
       if (f.attributed_to === 'user') await confirm([matchedExistingId]);
       continue;
     }
@@ -1374,6 +1400,7 @@ async function runPipelineBodyInner(
       confidence: f.confidence,
       embedding: f.embedding ?? null,
       embedding_model: f.embedding_model ?? null, attributed_to: f.attributed_to ?? null,
+      claim_metric: f.claim_metric, claim_value: f.claim_value, claim_unit: f.claim_unit, claim_period: f.claim_period,
       // #4206: caller event-time fallback + provenance context. #4819: a
       // DB-only row has no fence to name the page it came from, so the page
       // path's slug fills context when the caller passed no sourceSlug.

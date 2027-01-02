@@ -5,7 +5,8 @@
  * whose context names the page. Each is expired with `valid_until` at the run
  * time and struck where it is fenced — on an entity page or the connector page
  * itself — with a `retired: <reason>` marker. This is not a withdrawal: a
- * re-extraction of the current content may assert the claim again.
+ * re-extraction of the current content may assert the claim again. A fact that
+ * another live page states too stays, as if it had been read there (#13291).
  *
  *  - unmanaged brains (the default keyless install, and unmanaged repo
  *    brains): the existing fence-strike path, `forgetFactInFence` in its
@@ -20,6 +21,9 @@
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { hasPageFactsToPassOn, passOnPageFacts } from '../engine-sql/restated-facts.ts';
+import { maintenanceAttribution, withWriteAttribution } from '../persistence/attribution.ts';
+import { withCoordinatedWrite } from '../persistence/context.ts';
 import { keptFactSql } from '../trust/tier.ts';
 import { openToAll } from './owned-facts.ts';
 import { connectorPages } from './connector-pages.ts';
@@ -34,14 +38,26 @@ const CONNECTOR_FACT_SOURCE = 'sync:import';
 
 interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null; fact: string; source: string | null }
 
+/** Another live page may state these facts too: they pass to it, and the page no longer counts as stating a fact of another one. */
+async function passOn(engine: BrainEngine, { sourceId, slug, managed }: { sourceId: string; slug: string; managed: boolean }, facts: number[]): Promise<number[]> {
+  if (!await hasPageFactsToPassOn(engine.executeRaw.bind(engine), sourceId, slug, facts)) return [];
+  const attribution = await maintenanceAttribution(engine);
+  return engine.transaction(tx => {
+    const run = () => passOnPageFacts(tx.executeRaw.bind(tx), sourceId, slug, facts);
+    return managed ? withCoordinatedWrite(tx, [sourceId], run, attribution) : withWriteAttribution(tx, attribution, run);
+  });
+}
+
 /** `upTo`: the newest fact when the new text was stored, so facts another run read from it stay (facts/owed.ts). */
 export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; ctx?: OperationContext; upTo?: string }): Promise<RetireFactsResult> {
   const pattern = `${input.slug.replace(/[\\%_]/g, m => `\\${m}`)} %`;
   // A public fact ends with a page that not everyone may read, as a new read would store it private (#13276).
   const keep = await openToAll(engine, input.sourceId, input.slug) ? 'confirmed' : 'confirmed_private';
-  const rows = await engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,entity_slug,fact,source FROM facts
+  const read = await engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,entity_slug,fact,source FROM facts
     WHERE source_id=$1 AND expired_at IS NULL AND (source_session=$2 AND source='${CONNECTOR_FACT_SOURCE}' OR context=$3 OR context LIKE $4) AND NOT ${keptFactSql(keep, 'facts')}
       AND ($5::bigint IS NULL OR id <= $5::bigint) ORDER BY id`, [input.sourceId, connectorFactsSession(input.sourceId, input.slug), input.slug, pattern, input.upTo ?? null]);
+  const passed = await passOn(engine, input, read.map(row => Number(row.id)));
+  const rows = read.filter(row => !passed.includes(Number(row.id)));
   const result: RetireFactsResult = { retired: 0, pages: [], failed: 0 };
   if (!rows.length) return result;
   if (!input.managed) {

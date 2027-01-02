@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+The Git backup of page writes, and `gbrain sources refresh`, now also clear an abandoned `HEAD.lock` or lock on the checked-out branch, under the same proof as `index.lock`; one they can't prove abandoned is named (`git_index_stale`) and stays. While no branch is checked out (a rebase, a bisect, `git switch --detach`), the backup of a page write no longer ends as `committed`: it waits with `git_detached_head` without using up attempts. Once a branch is checked out it puts back a file that `git rebase --abort` or `git switch` reverted, unless the branch or somebody changed that file since, and commits and pushes it. A sync of a checkout with no branch checked out stops with the same code while a page write hasn't reached its branch, and `gbrain doctor` warns (`parked_effects`) once one has waited for 10 minutes. Finish or abort the rebase, or run `git switch <branch>`.

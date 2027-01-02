@@ -3161,6 +3161,7 @@
     "bootstrap_empty": 1,
     "bootstrap_pending_review": 1,
     "brain_missing": 1,
+    "brain_moved": 1,
     "bridge_ownership_conflict": 1,
     "broker_args_refused": 1,
     "broker_precondition_unmet": 1,

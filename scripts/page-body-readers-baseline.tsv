@@ -37,6 +37,7 @@ src/core/brain-copy/read-postgres.ts	wholeTexts	field	STREAM	puts the segments o
 src/core/brain-copy/read-postgres.ts	withoutForgotten	field	STREAM	gets the row after pages has filled it from its segments
 src/core/brain-copy/waiting.ts	textBefore	call:serializeMarkdown	INLINE	an earlier version in pieces is only named, and its text is read in the old brain
 src/core/brain-copy/waiting.ts	textBefore	field	INLINE	an earlier version in pieces is only named, and its text is read in the old brain
+src/core/cycle/exclude-patterns.ts	pageExcluded	field	INLINE	#13603: inline page only; a segmented page (isSegmentedPage) is read block by block through bodyBlocks before the exclusion list is applied
 src/core/engine-sql/belief-purge-ledger.ts	listPageVersionFenceBodies	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body and the caller keeps scanning events
 src/core/engine-sql/belief-purge-ledger.ts	listPurgeCarrierVersions	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body to the carrier scan
 src/core/engine-sql/chronicle-executor.ts	CHRONICLE_EXECUTOR_SQL	sql	STREAM	the chronicle executor's discovery batch; a segmented page answers its truth_lead, and the whole-body column still waits for the segment reader
@@ -57,6 +58,7 @@ src/core/engine-sql/timeline-repair-reads.ts	listTimelineHistoryPages	sql	INLINE
 src/core/engine-sql/timeline-repair-reads.ts	readTimelineVersionBody	sql	INLINE	pure move; caller reads a version body only after its inline witness check
 src/core/engine-sql/write-guards.ts	readInlinePageRegions	sql	INLINE	pure move; caller only uses the stored inline page path
 src/core/engine-sql/writer-release.ts	AUDIT_PAGES_SQL	sql	META	pure move; octet_length calculates audit bytes without reading page body text
+src/core/facts/backstop.ts	exclusionOfPageWrite	field	INLINE	#13603: the text handed to the write; a segmented page is loaded and judged by pageExcluded, block by block
 src/core/facts/filed-facts.ts	prose	field	INLINE	tells whether the text an automatic fact came from is gone; goneAutomaticFacts returns before it when either body was not read whole (bodyUnread), so a segmented page retires no fact
 src/core/google/own-text.ts	lastRender	field	SEGW	the saved version with the connector's last render; a segmented one is read with materializeSegmentedBody
 src/core/google/own-text.ts	lastRender	sql	SEGW	the saved version with the connector's last render; body_storage and body_generation come along, and a segmented one is read with materializeSegmentedBody
@@ -66,6 +68,7 @@ src/core/google/own-text.ts	renderWithOwnText	call:serializePageToMarkdown	INLIN
 src/core/google/own-text.ts	renderWithOwnText	field	INLINE	the body of the parsed render with its notes, never the stored body; ownTextOf reads a stored segmented page with materializeSegmentedBody
 src/core/links-fence-projection.ts	lastReadableLinksFence	field	SEGW	saved versions with a links fence; stops at a segmented version before reading its body
 src/core/page-body/ingest.ts	storedStart	sql	LEAD	the first bytes of each region, from truth_lead and timeline_lead for a segmented page; only their indentation is compared
+src/core/persistence/effect-facts.ts	prepareFactsBackstop	field	INLINE	#13603: the parsed page of an inline write; the facts job judges a segmented page whole before a model reads it
 src/core/persistence/kept-frontmatter.ts	keepFrontmatter	call:serializePageToMarkdown	INLINE	#13043: prints only the head, with an empty body, of the page parsed from the file text it was given, to see whether gbrain printed that head; no stored page is read
 src/core/persistence/kept-frontmatter.ts	keepFrontmatter	field	INLINE	inline page only: parses the file text and the rendering it was handed; a segmented page is published as a stream and never reaches it
 src/core/persistence/kept-pages.ts	putKeptPageBack	call:contentHash	META	rehashes an inline page put back from a copy; rehashSegments hashes a segmented page again, sixteen segments at a time
@@ -957,3 +960,6 @@ src/core/transcripts/saved-page.ts	readSavedParts	field	INLINE	segmented pages r
 src/core/transcripts/ingest.ts	purgedPart	call:contentHash	NONE	pages just rendered from the session file, not page rows
 src/mcp/scope-db-targets.ts	computeStep4PageSha256	field	INLINE	short-circuits segmented pages via isSegmentedPage(snap.page) before reading inline body fields for pre-budget expected_sha256
 src/mcp/scope-middleware.ts	derivePostResultSha256	field	NONE	not a stored Page row: reads the wire JSON compiled_truth field returned by get_page to verify post-dispatch expected_sha256
+src/core/connectors/owner-labels.ts	isContactRender	field	NONE	the text of a file that has no row, as parseMarkdown gave it back; no row of pages is read
+src/core/google/own-text.ts	hasOwnText	field	STREAM	the two pages as storedConnectorPage read them, which puts a segmented one together first
+src/core/google/google-source.ts	retierPrivatePages	call:serializePageToMarkdown	STREAM	the page as storedConnectorPage read it, which puts a segmented one together first

@@ -957,14 +957,33 @@ admin sign-in only:
 
 - `GET /admin/api/requests?agent=<token_name>&page=1`: the calls, newest first. Each has
   `client_address`, `client_address_kind` (`public`, `tailscale`, `private`,
-  `this_computer` or `not_recorded`) and `client_app`. `&address=<address>` or
-  `&address=not_recorded` keeps only those calls.
+  `this_computer` or `not_recorded`), `client_app` and `token_id`. `&address=<address>`,
+  `&address=not_recorded` and `&token_id=<id>` keep only those calls.
 - `GET /admin/api/requests/addresses?agent=<token_name>`: one entry for each address that
   used the key, newest first, at most 200 (`total_addresses` says how many there are), with
   `first_seen`, `last_seen`, `calls`, `failed_calls` and the last five `client_apps`.
+  `token_ids` lists the keys that made these calls, the one used last first;
+  `&token_id=<id>` keeps only the calls of one.
 
-A call refused with `401` or by a rate limit (`429`) isn't in the log: after you revoke a key,
-the list doesn't show that somebody still tries it. Calls from before this existed say `not_recorded`. Addresses are deleted with the rest of
+`<token_name>` is the name of a key made with `gbrain auth create`. For a registered client it is the
+client ID: its name gives an empty list.
+
+Two keys can have one name, also one you made again after you revoked the first. They share a list,
+and `token_ids` then has more than one entry. A `token_id` is the `id` of `GET /admin/api/agents` and
+`gbrain auth list`, never the key itself. It is `null` for a registered client, which has an ID of its own
+already, and for calls from before GBrain wrote it down.
+
+The Rust engine has no dashboard yet and answers the same two calls, from a log of its own
+([how](../reference/engines-internals.md#the-rust-next-engine-a-preview)).
+
+If somebody still tries a key after you revoked it, or a key calls more often than its rate limit
+allows, the log has an entry with the operation `refused` and the status `auth_failed` or
+`rate_limited`: at most one a minute for each key and address, so `calls` is lower than the number of
+tries. Three kinds of refused calls leave no entry: with a key that never existed, with a token
+of a registered client you revoked (its tokens are deleted), and over the rate limit for one address.
+
+The start of a session (`initialize`), `resources/list` and `resources/read` are calls as well.
+`ping` isn't. Calls from before this existed say `not_recorded`. Addresses are deleted with the rest of
 the log (below); with retention off they stay.
 
 Behind a proxy, the address is the one the proxy passes on in `X-Forwarded-For`. A proxy on

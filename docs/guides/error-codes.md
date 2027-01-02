@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1135 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1136 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -114,6 +114,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="bootstrap_empty"></a>[`bootstrap_empty`](../reference/error-codes-catalog.md#bootstrap_empty) | caller | 1 | The benchmark bootstrap produced no tasks. |
 | <a id="bootstrap_pending_review"></a>[`bootstrap_pending_review`](../reference/error-codes-catalog.md#bootstrap_pending_review) | caller | 1 | The bootstrapped benchmark awaits human review. |
 | <a id="brain_missing"></a>[`brain_missing`](../reference/error-codes-catalog.md#brain_missing) | unavailable | 1 | The configured PGLite datastore (the host brain's, or the selected mount's) is not at its path, or its folder is empty (an unmounted drive or a moved folder?), so the command refused before connecting and created nothing in the folder. |
+| <a id="brain_moved"></a>[`brain_moved`](../reference/error-codes-catalog.md#brain_moved) | caller | 1 | The save reached a brain that is moving to the Rust engine, has moved there or is on its way back, so nothing was saved. |
 | <a id="bridge_ownership_conflict"></a>[`bridge_ownership_conflict`](../reference/error-codes-catalog.md#bridge_ownership_conflict) | caller | 1 | The private local CLI registration is invalid. |
 | <a id="bucket_not_found"></a>[`bucket_not_found`](../reference/error-codes-catalog.md#bucket_not_found) | unavailable | 1 | The configured storage bucket does not exist. |
 | <a id="budget_unsatisfiable"></a>[`budget_unsatisfiable`](../reference/error-codes-catalog.md#budget_unsatisfiable) | unavailable | 1 | Reserved by MEMORY_VERBS v1; never returned. |

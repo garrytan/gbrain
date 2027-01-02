@@ -9,15 +9,18 @@
  * 4. No production seam: the commands run as their own processes.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { BringOver } from '../../src/commands/engine-bring-over.ts';
 import { isSame, type Copied } from '../../src/commands/engine-copy.ts';
+import { lookAtCheckouts, ownFolders } from '../../src/core/brain-copy/own-checkouts.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
+import { purgeDeletedPagesCoordinated } from '../../src/core/persistence/purge-deleted.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { withEnv } from './with-env.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 const url = process.env.GBRAIN_TEST_COPY_DATABASE_URL;
@@ -25,9 +28,9 @@ const root = realpathSync(mkdtempSync(join(tmpdir(), 'oc-')));
 const homes: string[] = [];
 type Row = Record<string, any>;
 
-async function gbrain(home: string, args: string[], stdin = '', killAfter?: number) {
+async function gbrain(home: string, args: string[], stdin = '', killAfter?: number, program = PROGRAM) {
   const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_SOURCE: _c, ...rest } = process.env as Record<string, string>;
-  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', ...args], { env: { ...rest, HOME: home, GBRAIN_HOME: home, GBRAIN_SEARCH_ARMS: 'keyword', GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1', GBRAIN_RUST_NEXT_BIN: PROGRAM }, stdin: new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
+  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', ...args], { env: { ...rest, HOME: home, GBRAIN_HOME: home, GBRAIN_SEARCH_ARMS: 'keyword', GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1', GBRAIN_RUST_NEXT_BIN: program }, stdin: new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
   const kill = killAfter === undefined ? undefined : setTimeout(() => p.kill('SIGKILL'), killAfter);
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   clearTimeout(kill);
@@ -67,6 +70,11 @@ async function soon(home: string, ask: () => boolean, seconds = 90): Promise<voi
   for (const until = Date.now() + seconds * 1000; Date.now() < until; await Bun.sleep(100)) if (ask()) return;
   expect(ask(), git(home, 'log', '--stat') + git(home, 'status')).toBe(true);
 }
+/** The old brain commits for ten seconds before a command ends, and what is left then waits for the next command. */
+async function oldCommits(home: string, ask: () => boolean): Promise<void> {
+  for (const until = Date.now() + 90_000; !ask() && Date.now() < until;) await done(home, ['sources', 'writer', 'status', 'vault', '--json']);
+  expect(ask(), git(home, 'log', '--stat') + git(home, 'status')).toBe(true);
+}
 const SECRET = '---\nvisibility: private\n---\n# Secret\n\nNobody else reads this.\n';
 
 async function brain(): Promise<string> {
@@ -86,6 +94,7 @@ async function brain(): Promise<string> {
   write(home, 'notes/quoted.md', '---\ntitle: "Quoted: yes"\naliases:\n  - q\nnested:\n  a: 1\n---\nText\r\nwith CRLF\r\n');
   write(home, 'notes/closes.md', '# Closes\n\nSoon only one person reads this.\n');
   write(home, 'notes/goes.md', '# Goes\n\nIt will be deleted.\n');
+  write(home, 'notes/reply.md', '---\ntitle: Re: lunch\ntype: note\n---\n# Lunch\n\nAt noon.\n');
   write(home, 'README.md', '# About\n');
   write(home, 'pics/a.png', 'x');
   git(home, 'add', '-A');
@@ -153,7 +162,7 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     const now = { ...there, status: ' M notes/closes.md\n?? notes/new-secret.md\n?? notes/secret.md\n' };
     expect(repository(home)).toEqual(now);
     const pages = await pagesOf(home);
-    expect(pages.map(p => [p.slug, p.private === true])).toEqual([['notes/by-hand', false], ['notes/closes', true], ['notes/new', false], ['notes/new-secret', true], ['notes/opens', false], ['notes/plain', false], ['notes/quoted', false], ['notes/secret', true], ['people/alice-example', false]]);
+    expect(pages.map(p => [p.slug, p.private === true])).toEqual([['notes/by-hand', false], ['notes/closes', true], ['notes/new', false], ['notes/new-secret', true], ['notes/opens', false], ['notes/plain', false], ['notes/quoted', false], ['notes/reply', false], ['notes/secret', true], ['people/alice-example', false]]);
     expect(pages.map(p => p.path)).toEqual(pages.map(p => `${p.slug}.md`));
     const text = (slug: string) => pages.find(p => p.slug === slug)!.text as string;
     expect([text('people/alice-example'), text('notes/opens'), text('notes/by-hand')]).toEqual([expect.stringContaining('Acme, still.'), expect.stringContaining('Everybody'), expect.stringContaining('The owner')]);
@@ -254,10 +263,10 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     const { admin_state: state } = JSON.parse(await done(home, ['sources', 'writer', 'status', 'vault', '--json'])) as { admin_state: string };
     await done(home, ['sources', 'writer', 'git-durability', 'vault', '--enable', '--admin-intent', 'writer_git_durability', '--expected-state', state]);
     await put(home, 'notes/early', '# Early\n\nIt is committed.\n');
-    await soon(home, () => ['notes/early.md', 'notes/secret.md'].every(path => git(home, 'ls-files').includes(path)));
-    // The next saves wait for their commit, as they do in a brain with much to do.
+    await oldCommits(home, () => ['notes/early.md', 'notes/secret.md'].every(path => git(home, 'ls-files').includes(path)));
+    // The next saves wait for their commit, as they do in a brain with much to do. One has let other saves go first.
     await inOld(home, async e => {
-      await e.executeRaw("CREATE FUNCTION later() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.kind = 'git' THEN NEW.next_attempt_at = now() + interval '25 seconds'; END IF; RETURN NEW; END $$");
+      await e.executeRaw("CREATE FUNCTION later() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.kind = 'git' THEN NEW.next_attempt_at = now() + interval '25 seconds'; IF NEW.data->>'slug' = 'notes/late' THEN NEW.error_code = 'publication_pending'; END IF; END IF; RETURN NEW; END $$");
       await e.executeRaw('CREATE TRIGGER later BEFORE INSERT ON persistence_effects FOR EACH ROW EXECUTE FUNCTION later()');
     });
     await put(home, 'notes/late', '# Late\n\nIt waits for its commit.\n');
@@ -283,10 +292,17 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     const home = await brain();
     const { admin_state: state } = JSON.parse(await done(home, ['sources', 'writer', 'status', 'vault', '--json'])) as { admin_state: string };
     await done(home, ['sources', 'writer', 'git-durability', 'vault', '--enable', '--admin-intent', 'writer_git_durability', '--expected-state', state]);
+    // No sync makes a page of this, so none has to read it first.
+    write(home, 'AGENTS.md', '# For agents\n');
+    commit(home, 'AGENTS.md');
     await put(home, 'notes/pushed', '# Pushed\n\nThe old brain pushes.\n');
     const pushed = () => git(home, 'ls-remote', 'origin', 'main').split('\t')[0] === git(home, 'rev-parse', 'HEAD').trim();
     // The ones from before are committed in their own time.
-    await soon(home, () => ['notes/pushed.md', 'notes/secret.md'].every(path => git(home, 'ls-files').includes(path)) && pushed());
+    await oldCommits(home, () => ['notes/pushed.md', 'notes/secret.md'].every(path => git(home, 'ls-files').includes(path)) && pushed());
+    // The old brain commits a file for a forgotten fact, which is no page and which no sync has to read first.
+    const said = JSON.parse(await done(home, ['remember', 'Alice sails on Sundays', '--entity', 'people/alice-example', '--provenance', 'chat', '--source-id', 'vault', '--json']));
+    await done(home, ['forget', String(said.id), '--source', 'vault', '--json']);
+    await oldCommits(home, () => git(home, 'ls-files').includes('.gbrain/withdrawals/'));
     const before = repository(home), there = await over(home);
     expect([there.code, there.out, there.err]).toEqual([0, expect.stringContaining('committed there and pushed, as before'), expect.any(String)]);
     expect(repository(home)).toEqual(before);
@@ -298,8 +314,171 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     const now = git(home, 'rev-parse', 'HEAD').trim();
     await returns(home);
     await put(home, 'notes/last', '# Last\n\nThe old brain pushes again.\n');
-    await soon(home, () => git(home, 'ls-files').includes('notes/last.md') && git(home, 'show', 'HEAD:notes/secret.md').includes('Still nobody') && pushed());
+    await oldCommits(home, () => git(home, 'ls-files').includes('notes/last.md') && git(home, 'show', 'HEAD:notes/secret.md').includes('Still nobody') && pushed());
     git(home, 'merge-base', '--is-ancestor', now, 'HEAD');
+  }, 300_000);
+
+  test('comes back while somebody commits, and reads that commit afterwards', async () => {
+    const home = await brain();
+    await moves(home);
+    await put(home, 'notes/there', '# There\n\nSaved on the Rust engine.\n');
+    await soon(home, () => git(home, 'ls-files').includes('notes/there.md'));
+    // After what changed there and before all that there is, long enough for an engine that still follows the repository.
+    const slow = join(home, 'slow');
+    writeFileSync(slow, `#!/bin/bash
+[ "$1" = back ] || exec '${PROGRAM}' "$@"
+while IFS= read -r line; do
+  [[ "$line" == '{"held"'* ]] && asked=1
+  if [[ "$line" == '{"pages"'* && -n "$asked" && ! -e '${notes(home)}/notes/late.md' ]]; then
+    cd '${notes(home)}' && printf '# Late\\n\\nCommitted meanwhile.\\n' > notes/late.md && git add notes/late.md && git commit -qm 'By hand' -- notes/late.md && sleep 4
+  fi
+  printf '%s\\n' "$line"
+done | '${PROGRAM}' "$@"
+`, { mode: 0o755 });
+    const { code, err } = await gbrain(home, ['engine', 'back'], '', undefined, slow);
+    expect([code, err]).toEqual([0, expect.any(String)]);
+    expect(git(home, 'log', '-1', '--format=%s').trim()).toBe('By hand');
+    await sync(home);
+    expect([await get(home, 'notes/late'), await get(home, 'notes/there')]).toEqual([expect.stringContaining('Committed meanwhile.'), expect.stringContaining('Saved on the Rust engine.')]);
+  }, 200_000);
+
+  test('brings back once more when its owner commits meanwhile what a save waited for, so both changes arrive or the save is named', async () => {
+    for (const same of [false, true]) {
+      const home = await brain(), plain = join(notes(home), 'notes/plain.md');
+      await put(home, 'notes/plain', '# Plain\n\nFirst line.\n\nBetween them.\n\nLast line.\n');
+      commit(home, 'notes/plain.md');
+      await sync(home);
+      await moves(home);
+      const before = readFileSync(plain, 'utf8');
+      writeFileSync(plain, before.replace('First line.', 'First line, by hand.'));
+      await put(home, 'notes/plain', before.replace(same ? 'First line.' : 'Last line.', 'By the agent.'));
+      const slow = join(home, 'slow');
+      writeFileSync(slow, `#!/bin/bash
+[ "$1" = back ] || exec '${PROGRAM}' "$@"
+while IFS= read -r line; do
+  [[ "$line" == '{"changed"'* ]] && git -C '${notes(home)}' commit -qm 'By hand' -- notes/plain.md >/dev/null
+  printf '%s\\n' "$line"
+done | '${PROGRAM}' "$@"
+`, { mode: 0o755 });
+      const { code, err } = await gbrain(home, ['engine', 'back'], '', undefined, slow);
+      expect([code, err]).toEqual([0, expect.stringContaining('brings back once more')]);
+      await sync(home);
+      const page = await get(home, 'notes/plain');
+      expect([page.includes('First line, by hand.'), page.includes('By the agent.')]).toEqual([true, !same]);
+      const aside = join(home, '.gbrain/moved-back');
+      if (same) expect([err, readdirSync(aside, { recursive: true }).filter(f => String(f).endsWith('.md')).map(f => readFileSync(join(aside, String(f)), 'utf8')).join()]).toEqual([expect.stringContaining('notes/plain'), expect.stringContaining('By the agent.')]);
+      expect(git(home, 'show', 'HEAD:notes/plain.md')).toContain('First line, by hand.');
+    }
+  }, 300_000);
+
+  test('commits on the way back what had to wait because Git was busy, and names what it couldn\'t', async () => {
+    for (const stays of [false, true]) {
+      const home = await brain(), lock = join(notes(home), '.git', 'index.lock');
+      await moves(home);
+      writeFileSync(lock, '');
+      await put(home, 'notes/plain', `# Plain\n\nChanged while Git was busy: ${stays}.\n`);
+      await put(home, `notes/new-${stays}`, '# New\n\nMade while Git was busy.\n');
+      if (!stays) await done(home, ['delete', 'notes/goes', '--force', '--source', 'vault']);
+      const slow = join(home, `frees-${stays}`);
+      writeFileSync(slow, `#!/bin/bash
+[ "$1" = back ] || exec '${PROGRAM}' "$@"
+while IFS= read -r line; do
+  [[ "$line" == '{"${stays ? 'never' : 'changed'}"'* ]] && rm -f '${lock}'
+  printf '%s\\n' "$line"
+done | '${PROGRAM}' "$@"
+`, { mode: 0o755 });
+      const { code, err } = await gbrain(home, ['engine', 'back'], '', undefined, slow);
+      rmSync(lock, { force: true });
+      expect([code, err]).toEqual([0, expect.stringContaining(`the pages in this brain have it: notes/new-${stays}.md${stays ? ', notes/plain.md' : ''}.`)]);
+      // This brain writes the file of a new page itself, and its owner commits it, as always here.
+      expect(readFileSync(join(notes(home), `notes/new-${stays}.md`), 'utf8')).toContain('Made while Git was busy.');
+      expect(await get(home, 'notes/plain')).toContain(`Git was busy: ${stays}`);
+      if (stays) continue;
+      expect([git(home, 'show', 'HEAD:notes/plain.md'), git(home, 'ls-files', 'notes/goes.md'), git(home, 'status', '--short', '-uno')]).toEqual([expect.stringContaining('Git was busy: false'), '', '']);
+      commit(home, 'notes/new-false.md');
+      await sync(home);
+      expect(await get(home, 'notes/plain')).toContain('Git was busy: false');
+    }
+  }, 300_000);
+
+  test('a file that is no page, committed and read while another repository is looked at, is no reason to ask for a sync', async () => {
+    const home = await brain(), archive = join(home, 'archive');
+    mkdirSync(archive);
+    writeFileSync(join(archive, 'old.md'), '# Old\n\nFrom before.\n');
+    for (const args of [['init', '-q', '-b', 'main'], ['add', '-A'], ['commit', '-qm', 'First']]) expect(Bun.spawnSync(['git', '-c', 'user.name=alice', '-c', 'user.email=alice@example.com', '-C', archive, ...args]).exitCode).toBe(0);
+    await done(home, ['sources', 'add', 'archive', '--path', archive]);
+    await done(home, ['sync', '--source', 'archive']);
+    await inOld(home, async e => {
+      const read: Promise<unknown>[] = [], looked: string[] = [];
+      const found = await lookAtCheckouts(e, await ownFolders(e), undefined, line => {
+        looked.push(/^Holding the pages of (\w+)/.exec(line)?.[1] ?? line);
+        if (looked.at(-1) !== 'archive') return;
+        write(home, 'README.md', '# About it\n');
+        commit(home, 'README.md');
+        const head = git(home, 'rev-parse', 'HEAD').trim();
+        // What a sync of it notes, which only its own publication may.
+        read.push(e.transaction(async tx => {
+          await tx.executeRaw('SET LOCAL session_replication_role = replica');
+          await tx.executeRaw("UPDATE sources SET last_commit = $1 WHERE id = 'vault'", [head]);
+        }));
+      }, 'open');
+      await Promise.all(read);
+      expect([looked, found.checkouts.map(c => c.source)]).toEqual([['archive', 'vault'], ['archive', 'vault']]);
+    });
+  }, 200_000);
+
+  for (const before of ['nothing', 'a page that was deleted', 'one that was erased, of which a copy stays']) test(`comes back a second time when a page of the first try has another name by now, and ${before} had its name before the move`, async () => {
+    const home = await brain();
+    if (before !== 'nothing') {
+      await put(home, 'notes/new', '# New\n\nThe one before.\n');
+      await done(home, ['delete', 'notes/new', '--force', '--source', 'vault']);
+      git(home, 'clean', '-fdq', 'notes/new.md');
+    }
+    const kept = () => inOld(home, e => e.executeRaw<Row>('SELECT slug, data->>\'compiled_truth\' AS text FROM kept_pages k JOIN kept_page_rows r ON r.kept_id = k.id AND r.tbl = \'pages\''));
+    if (before.includes('copy')) await withEnv({ GBRAIN_HOME: home }, () => inOld(home, e => purgeDeletedPagesCoordinated(e, 0, { allowBulkPurge: true })));
+    const copies = await kept();
+    expect(copies.length).toBe(before.includes('copy') ? 1 : 0);
+    const { code: went, err: why } = await gbrain(home, ['engine', 'move', '--to', join(home, 'rust'), '--leave-out', 'proposals,kept-pages']);
+    expect([went, why]).toEqual([0, expect.any(String)]);
+    await put(home, 'notes/new', '# New\n\nA new one.\n');
+    await put(home, 'notes/nul', '# Nul\n\nWindows can\'t have a file of this name.\n');
+    await soon(home, () => git(home, 'ls-files').includes('notes/new.md'));
+    const said = JSON.parse(await done(home, ['remember', 'Alice likes tea', '--entity', 'people/alice-example', '--provenance', 'chat', '--source-id', 'vault', '--json'])) as Row;
+    await done(home, ['forget', String(said.id), '--source', 'vault', '--json']);
+    const first = await back(home, '--only-if-same');
+    expect([first.code, first.err]).toEqual([1, expect.stringContaining('vault/notes/nul')]);
+    expect((await pagesOf(home)).map(p => p.slug)).toContain('notes/new');
+    git(home, 'mv', 'notes/new.md', 'notes/called-otherwise.md');
+    git(home, 'commit', '-qm', 'Another name');
+    await sync(home);
+    expect(await get(home, 'notes/called-otherwise')).toContain('A new one.');
+    const { code, err } = await back(home);
+    expect([code, err]).toEqual([0, expect.not.stringContaining('called-otherwise')]);
+    const now = (await pagesOf(home)).filter(p => /new|called/.test(p.slug));
+    expect(now).toEqual([{ slug: 'notes/called-otherwise', text: '# New\n\nA new one.', path: 'notes/called-otherwise.md', private: null }]);
+    expect(await inOld(home, e => e.executeRaw<Row>("SELECT slug FROM page_purges UNION ALL SELECT slug FROM pages WHERE slug = 'notes/new' AND deleted_at IS NULL"))).toEqual([]);
+    expect(await kept()).toEqual(copies);
+  }, 300_000);
+
+  test('reads and saves pages whose fields only a repair makes readable', async () => {
+    const home = await brain(), odd = { 'at.md': 'title: @home tasks', 'draft.md': 'title: [Draft] Plan', 'reply-to.md': 'in-reply-to: Re: budget', 'nick.md': 'title: "Nick" Last', 'rent.md': 'title: `code` review\nCall about: Rent: May' };
+    for (const [name, head] of Object.entries(odd)) write(home, `notes/odd-${name}`, `---\n${head}\n---\n# Odd\n\nAs it was.\n`);
+    commit(home, 'notes');
+    await sync(home);
+    const before = repository(home), pages = await pagesOf(home), titles = () => inOld(home, e => e.executeRaw<Row>("SELECT slug, title, frontmatter FROM pages WHERE slug LIKE 'notes/odd%' ORDER BY slug")), was = await titles();
+    expect(was.map(p => p.slug)).toHaveLength(5);
+    await moves(home);
+    write(home, 'notes/odd-at.md', '---\ntitle: @home tasks\n---\n# Odd\n\nChanged by hand.\n');
+    commit(home, 'notes/odd-at.md');
+    await sync(home);
+    expect(await get(home, 'notes/odd-at')).toContain('Changed by hand.');
+    for (const slug of ['notes/odd-draft', 'notes/odd-reply-to', 'notes/odd-nick', 'notes/odd-rent']) await put(home, slug, (await get(home, slug)).replace('As it was.', 'Changed on the Rust engine.'));
+    await returns(home);
+    const now = await pagesOf(home), changed = (p: Row): Row => ({ ...p, text: String(p.text).replace(/Changed .*/, 'As it was.') });
+    expect(now.map(changed)).toEqual(pages as Row[]);
+    expect(now.filter(p => p.text.includes('Changed'))).toHaveLength(5);
+    expect((await titles()).map(({ frontmatter: { trust_tier: _, ...frontmatter }, ...p }) => ({ ...p, frontmatter }) as Row)).toEqual(was as Row[]);
+    expect(git(home, 'log', '--format=%H', '--all')).toContain(before.log.split(' ')[0]!);
   }, 300_000);
 
   test('what somebody took out of the remote stays out, before the move, on the Rust engine and after the way back', async () => {
@@ -316,7 +495,7 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
         // As if it had happened on another machine.
         git(home, 'update-ref', 'refs/remotes/origin/main', old);
       };
-      if (when === 'before') { await put(home, 'notes/gone', '# Gone\n\nTaken out.\n'); await soon(home, () => git(home, 'ls-files').includes('notes/gone.md') && pushed()); takeOut(); }
+      if (when === 'before') { await put(home, 'notes/gone', '# Gone\n\nTaken out.\n'); await oldCommits(home, () => git(home, 'ls-files').includes('notes/gone.md') && pushed()); takeOut(); }
       if (when === 'unknown' || when === 'elsewhere') {
         write(home, 'notes/gone.md', '# Gone\n\nTaken out.\n');
         commit(home, 'notes/gone.md');
@@ -435,7 +614,8 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     await last('notes/the-end');
     const kept = { 'raw/new': 'and changed', 'raw/old': 'Only in the brain', 'media/new': 'Only in the brain', 'raw/goes': 'Everybody reads this too', 'raw/before': 'Saved before' };
     for (const [slug, text] of Object.entries(kept)) expect(await get(home, slug), slug).toContain(text);
-    await returns(home);
+    const returned = await back(home);
+    expect([returned.code, returned.err]).toEqual([0, expect.not.stringContaining('Git was busy')]);
     await sync(home);
     for (const [slug, text] of Object.entries(kept)) expect((await pagesOf(home)).find(p => p.slug === slug)?.text, slug).toContain(text);
     expect(git(home, 'log', '-p', '--all')).not.toContain('Only in the brain');
@@ -511,6 +691,17 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     expect(pages.find(p => p.slug === 'notes/zed-note')).toMatchObject({ path: 'notes/Zed Note.md', text: expect.stringContaining('The page is made of this file.') });
   }, 300_000);
 
+  test('doesn\'t let an older page count over a file that sync couldn\'t take in', async () => {
+    const home = await brain();
+    write(home, 'notes/plain.md', '# Plain\n\nThe owner knows more now.\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source |\n|---|---|---|---|---|---|---|---|---|\n| 1 | too short |\n<!--- gbrain:facts:end -->\n');
+    commit(home, 'notes/plain.md');
+    await gbrain(home, ['sync', '--source', 'vault']);
+    expect((await pagesOf(home)).find(p => p.slug === 'notes/plain')!.text).toContain('No fields here.');
+    const before = repository(home), page = await over(home, '--where-different', 'page');
+    expect([page.code, page.err]).toEqual([1, expect.stringMatching(/couldn't take in, so their pages are older than they are:\n {2}notes\/plain\.md\n {2}gbrain sources status vault/)]);
+    expect([repository(home), existsSync(join(home, 'rust'))]).toEqual([before, false]);
+  }, 300_000);
+
   test('leaves the owner\'s file and page as they are when a private fact beside them was replaced, and says so', async () => {
     const home = await brain();
     const about = ['--entity', 'notes/plain', '--provenance', 'chat', '--visibility', 'private', '--source-id', 'vault'];
@@ -567,6 +758,10 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     };
     await put(home, 'notes/new', '# New\n\nIn no commit.\n');
     await refused('notes/new.md');
+    // Agents go on while the owner commits what was named.
+    await put(home, 'notes/meanwhile', '# Meanwhile\n\nSaved by an agent.\n');
+    await refused('notes/new.md');
+    expect((await over(home)).err).not.toContain('notes/meanwhile');
     commit(home, 'notes/new.md');
     write(home, 'notes/by-hand.md', '# By hand\n\nThe owner wrote this.\n');
     commit(home, 'notes/by-hand.md');
@@ -583,6 +778,10 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     git(home, 'checkout', '-q', 'main');
     await put(home, 'notes/after', SECRET);
     await moves(home);
+    expect(existsSync(join(home, '.gbrain', 'first-try-to-move.json'))).toBe(false);
+    expect(await get(home, 'notes/meanwhile')).toContain('Saved by an agent.');
+    await soon(home, () => git(home, 'ls-files').includes('notes/meanwhile.md'));
+    expect(git(home, 'ls-files')).not.toContain('notes/after.md');
   }, 300_000);
 
   test('writes nothing into the repository from the old brain once it has moved', async () => {
@@ -692,18 +891,23 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     await done(other, ['config', 'set', 'search.reranker.top_n_in', '7']);
 
     const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_SOURCE: _c, ...rest } = process.env as Record<string, string>;
-    const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'engine', 'back'], { env: { ...rest, HOME: home, GBRAIN_HOME: home, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1', GBRAIN_RUST_NEXT_BIN: PROGRAM }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
-    while (p.exitCode === null && !existsSync(join(folder, 'moved-back.json'))) await Bun.sleep(1);
-    p.kill('SIGKILL');
-    await p.exited;
+    const killedOnce = async (is: () => boolean) => {
+      const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'engine', 'back'], { env: { ...rest, HOME: home, GBRAIN_HOME: home, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1', GBRAIN_RUST_NEXT_BIN: PROGRAM }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
+      while (p.exitCode === null && !is()) await Bun.sleep(1);
+      p.kill('SIGKILL');
+      await p.exited;
+    };
+    await killedOnce(() => existsSync(join(folder, 'moved-back.json')));
     const closed = () => inOld(home, async e => (await e.executeRaw("SELECT 1 FROM pg_proc WHERE proname = 'gbrain_closed'")).length);
     expect([configOf(home).engine, await closed()]).toEqual(['rust-next', 1]);
     // The remote doesn't answer for a while. That keeps nobody from the brain.
     const answers = join(home, 'answers'), slow = join(home, 'slow');
     writeFileSync(slow, `#!/bin/sh\nwhile [ ! -e '${answers}' ]; do sleep 0.1; done\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
     git(home, 'config', 'remote.origin.uploadpack', slow);
+    // Killed once more, while it pushes.
+    await killedOnce(() => configOf(home).engine !== 'rust-next');
+    expect(configOf(home).engine).not.toBe('rust-next');
     const running = back(home);
-    await soon(home, () => configOf(home).engine !== 'rust-next', 60);
     if (url) expect(await get(home, 'notes/new')).toContain('A new one.');
     expect(await Promise.race([running, Bun.sleep(500)])).toBeUndefined();
     // What somebody writes to config.json meanwhile stays.
@@ -750,7 +954,8 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     expect([gone.code, gone.out + gone.err]).toEqual([0, expect.stringContaining('gbrain config set search.reranker.top_n_in 7')]);
     expect((await gbrain(home, ['config', 'get', 'search.reranker.top_n_in'])).out).not.toContain('7');
 
-    // Moved again, it's the one that the older copy doesn't name.
+    // Moved again, it's the one that the older copy doesn't name. The new branch has no upstream.
+    git(home, 'switch', '-qc', 'year-2027');
     await done(home, ['sync', '--source', 'vault', '--no-embed']);
     await done(home, ['engine', 'move', '--to', join(home, 'rust2'), '--leave-out', 'proposals']);
     await put(home, 'notes/second', '# Second\n\nSaved since the second move.\n');
@@ -760,6 +965,9 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
       expect([older.code, older.out + older.err]).toEqual([1, expect.stringContaining(`was moved to ${join(home, 'rust2')}`)]);
     }
     expect(await get(home, 'notes/second')).toContain('Saved since the second move.');
+    const last = JSON.parse((await back(home, '--json')).out) as Row;
+    expect([last.ok, last.not_pushed]).toEqual([true, [{ sources: ['vault'], why: 'no_upstream' }]]);
+    expect((await back(home)).err).toContain('There is nothing to bring back');
   }, 300_000);
 
   test('takes along what is saved, committed, moved and left unfinished in the repository while it is copied', async () => {
@@ -799,7 +1007,7 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     commit(home, 'notes/saved.md', 'notes/again.md');
     await sync(home);
     const before = repository(home), pages = await pagesOf(home);
-    expect(pages.map(p => p.slug)).toEqual(['notes/again', 'notes/by-hand', 'notes/closes', 'notes/goes', 'notes/later', 'notes/moved', 'notes/opens', 'notes/plain', 'notes/saved', 'notes/secret', 'people/alice-example'].filter(s => pages.some(p => p.slug === s)));
+    expect(pages.map(p => p.slug)).toEqual(['notes/again', 'notes/by-hand', 'notes/closes', 'notes/goes', 'notes/later', 'notes/moved', 'notes/opens', 'notes/plain', 'notes/reply', 'notes/saved', 'notes/secret', 'people/alice-example'].filter(s => pages.some(p => p.slug === s)));
     await moves(home);
     expect(repository(home)).toEqual(before);
     for (const { slug, text } of pages) expect(await get(home, slug)).toContain(String(text).trim().split('\n').at(-1)!);

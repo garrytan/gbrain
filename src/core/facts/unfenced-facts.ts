@@ -69,7 +69,7 @@ import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from 
 import { fenceCellReadBackProblem, formatFenceDate, hasRepeatedSectionFactsFence, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFence, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, isHoldingSlug, type FactAttribution, type ParsedFact } from '../facts-fence.ts';
 import { fenceRefusal, scanCanonicalFences } from '../fence-repair/refusal.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
-import { cellDetails, FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
+import { cellDetails, FENCE_SOURCE_DEFAULT, TableReadings } from './extract-from-fence.ts';
 import { isExtractedSource } from './audit-sources.ts';
 import { saysAllOf } from './restatement.ts';
 import { storedClaimOrigin } from './claim-origin.ts';
@@ -514,7 +514,8 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
   const dupKey = (claim: string, source: string | undefined, visibility: string, entity: string) => `${claim}\u0000${source || FENCE_SOURCE_DEFAULT}\u0000${visibility}\u0000${entity}`;
   const says = new Map<string, ParsedFact[]>();
   // The same words with another date, end or typed claim are another fact (restatement.ts), as the reconciler indexes them.
-  const carried = (key: string, cell: ParsedFact) => (says.get(key) ?? []).some(k => isExtractedSource(cell.source) || saysAllOf(cellDetails(k), cellDetails(cell)));
+  let table = new TableReadings(existingFence.facts);
+  const carried = (key: string, cell: ParsedFact) => (says.get(key) ?? []).some(k => (isExtractedSource(cell.source) || saysAllOf(table.cell(k), table.cell(cell))) && !table.moved(k, cell));
   for (const f of existingFence.facts) {
     const owner = occupied.get(f.rowNum);
     if (!f.active || owner === undefined || owner.fact !== f.claim || (owner.source ?? '') !== (f.source ?? '')) continue;
@@ -533,7 +534,7 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
       continue;
     }
     const key = dupKey(oracle.claim, row.source, row.visibility, cellEntity(row.entity_slug));
-    const cell = fenceRowOf(row, 0, oracle.claim);
+    const cell = fenceRowOf(row, nextRowNum, oracle.claim);
     if (carried(key, cell)) {
       rejected.push({ source_id: sourceId, slug: entitySlug, fact_id: Number(row.id), reason: 'duplicate_claim', class: 'duplicate_claim' });
       continue;
@@ -555,13 +556,17 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
     if (existingAt >= 0) {
       const at = existingFence.facts[existingAt].rowNum;
       const rowNum = occupied.has(at) ? nextRowNum++ : at;
+      cell.rowNum = rowNum;
       existingFence.facts[existingAt] = heldEntityCell(entitySlug, row.entity_slug, fenceRowOf(row, rowNum, oracle.claim));
+      table = new TableReadings(existingFence.facts);
       assignments.push({ id: row.id, row_num: rowNum, fact: oracle.claim });
       claimed.add(rowNum);
       continue;
     }
     const rowNum = nextRowNum++;
-    existingFence.facts.push(heldEntityCell(entitySlug, row.entity_slug, fenceRowOf(row, rowNum, oracle.claim)));
+    const added = heldEntityCell(entitySlug, row.entity_slug, fenceRowOf(row, rowNum, oracle.claim));
+    existingFence.facts.push(added);
+    table.add(added);
     assignments.push({ id: row.id, row_num: rowNum, fact: oracle.claim });
     claimed.add(rowNum);
   }

@@ -14,7 +14,7 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { finishPurgeArgv } from '../src/core/persistence/derived-origin-hold.ts';
 import { acquireNativeLock } from '../src/core/persistence/native-lock.ts';
@@ -178,6 +178,8 @@ describe.each(testBackends())('purges with and without a server (%s)', kind => {
       expect({ exit: bob.exit, reason: bob.answer.incomplete_reason, deleted: bob.answer.page_deleted, committed: committed('bob-example') }).toEqual({ exit: 19, reason: 'text_removal_not_supported', deleted: true, committed: false });
       for (const name of ['carol-example', 'dave-example']) {
         writeFileSync(held, '');
+        // A lock that a git still holds: the worker clears an empty one that is a few seconds old (#14114).
+        utimesSync(held, new Date(), new Date(Date.now() + 3_600_000));
         // dave-example is deleted for 72 hours first: the commit that removes its file belongs to that delete.
         if (name === 'dave-example') expect(run(remove(name)).answer.status).toBe('soft_deleted');
         const waits = run([...shown(['delete', `people/${name}`, '--purge', '--dry-run', '--source', 'notes']).command.split(' ').slice(1), '--json']);

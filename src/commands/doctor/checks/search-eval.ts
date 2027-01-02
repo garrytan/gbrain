@@ -8,7 +8,7 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
 // Leaf module (no flag surface of its own) — see that file for why this
 // isn't imported from extract-conversation-facts.ts directly (#4135).
-import { ALLOWED_TYPES, conversationFactsEligibleSql, pageTypesForAllowed, isConversationFactsEligiblePage, requireParseableConversationFlag } from '../../../core/facts/conversation-types.ts';
+import { CONVERSATION_FACTS_TYPES_KEY, configuredConversationTypes, conversationFactsEligibleSql, pageTypesForAllowed, isConversationFactsEligiblePage, requireParseableConversationFlag } from '../../../core/facts/conversation-types.ts';
 import { checkError } from '../check-fix.ts';
 import { activeConversationPauses } from '../../conversation-facts-pauses.ts';
 import { PASS_FLOOR_THRESHOLD, PASS_MEAN_THRESHOLD } from '../../../core/cross-modal-eval/aggregate.ts';
@@ -633,26 +633,7 @@ export async function computeConversationFactsBacklogCheck(
       };
     }
 
-    // Resolve types from same key as cycle phase + CLI default.
-    const typesRaw = await engine.getConfig(
-      'cycle.conversation_facts_backfill.types',
-    );
-    // Default mirrors ALLOWED_TYPES — the single source of truth for the
-    // conversation-facts type allowlist (#4135).
-    let types: string[] = [...ALLOWED_TYPES];
-    if (typesRaw) {
-      try {
-        const parsed = JSON.parse(typesRaw);
-        if (Array.isArray(parsed)) {
-          const filtered = parsed.filter(
-            (t): t is string => typeof t === 'string',
-          );
-          if (filtered.length > 0) types = filtered;
-        }
-      } catch {
-        // fall through to default
-      }
-    }
+    const types = configuredConversationTypes(await engine.getConfig(CONVERSATION_FACTS_TYPES_KEY));
 
     // #5330: the extractor's eligibility rule (aliases + conversation_parseable), not type alone.
     const concreteTypes = pageTypesForAllowed(types as Parameters<typeof pageTypesForAllowed>[0]);
@@ -787,7 +768,7 @@ export async function computeConversationFactsBacklogCheck(
       return {
         name,
         status: 'warn',
-        message: `${backlog} eligible pages without an extraction outcome. See which of them can be extracted (free): gbrain extract-conversation-facts --dry-run. Extract them: ${fixHint}. A page with no parseable speaker turns is skipped and stays in this count.`,
+        message: `${backlog} eligible pages without an extraction outcome. See which of them can be extracted (free): gbrain extract-conversation-facts --dry-run. Extract them: ${fixHint}. A page with no parseable speaker turns is skipped and stays in this count, and so does one that dream.synthesize.exclude_patterns leaves out.`,
         details: {
           ...pausedDetails,
           backlog,

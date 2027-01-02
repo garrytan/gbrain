@@ -80,7 +80,8 @@ pub fn split(text: &str) -> Result<(Map<String, Value>, &str), String> {
     let read = if b.json {
         serde_json::from_str(fields).map_err(|e| format!("its fields can't be read: {e}"))
     } else {
-        yaml(&quoted(fields))
+        let fields = quoted(fields);
+        yaml(&fields).or_else(|why| yaml(&repaired(&fields)).map_err(|_| why))
     };
     let all = match read {
         Ok(Value::Object(all)) => Ok(all),
@@ -186,6 +187,121 @@ fn quoted(fields: &str) -> String {
         out += &one(line).map_or(Cow::Borrowed(line), Cow::Owned);
     }
     out
+}
+
+/// Lines such as `title: @home`, `title: [Draft] Plan` and `in-reply-to: Re: budget` in fields that are no YAML, by the rules of
+/// src/core/frontmatter-recovery.ts. One that says who may read the page is never guessed.
+fn repaired(fields: &str) -> String {
+    let all: Vec<&str> = lines(fields).map(|(_, l)| l).collect();
+    let mut out = String::with_capacity(fields.len());
+    for (i, line) in all.iter().enumerate() {
+        let more = all[i + 1..].iter().take_while(|l| key_of(l).is_none());
+        let is_alone = more.clone().all(|l| trim(l).is_empty());
+        let text = key_of(line).filter(|(key, _)| is_alone && !NEVER_GUESSED.contains(key));
+        match text.and_then(|(key, value)| Some((key, meant(key, value)?))) {
+            Some((key, value)) => {
+                out += &format!("{key}: {}", Value::from(value));
+                out += &line[line.trim_end_matches(['\n', '\r']).len()..];
+            }
+            None => out += line,
+        }
+    }
+    out
+}
+const NEVER_GUESSED: [&str; 12] = [
+    "visibility",
+    "derived_from",
+    "source_slug",
+    "synthesized_by",
+    "concepts",
+    "captured_via",
+    "event",
+    "pinned_question",
+    "access",
+    "confidentiality",
+    "readable_by",
+    "trust_tier",
+];
+fn key_of(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once(':')?;
+    let key = key.trim_end_matches([' ', '\t']);
+    let name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '-' | ' ') || !c.is_ascii();
+    let is_key = key.starts_with(|c: char| c.is_alphabetic() || c == '_') && key.chars().all(name);
+    let is_apart = value.is_empty() || value.starts_with([' ', '\t', '\r', '\n']);
+    (is_key && is_apart).then(|| (key, trim(value)))
+}
+/// What somebody meant with a value that isn't YAML, if there is no doubt about it.
+fn meant<'a>(key: &str, value: &'a str) -> Option<&'a str> {
+    if value.is_empty() || yaml(&format!("{key}: {value}")).is_ok() {
+        return None;
+    }
+    match value.chars().next()? {
+        q @ ('"' | '\'') => {
+            let inner = value[1..].strip_suffix(q).filter(|inner| {
+                let mut before = ' ';
+                inner.chars().any(|c| {
+                    let is_end = c == q && (q == '\'' || before != '\\');
+                    before = c;
+                    is_end
+                })
+            });
+            Some(inner.unwrap_or(value))
+        }
+        '[' | '{' => is_closed(value).then_some(value),
+        '@' | '`' | '%' => Some(value),
+        _ => (value.contains(": ") || value.ends_with(':')).then_some(value),
+    }
+}
+/// `[Draft] Plan` and `{{name}}`, but not a list or fields that somebody didn't finish.
+fn is_closed(value: &str) -> bool {
+    let (mut open, mut end, mut quote) = (Vec::new(), None, None);
+    let (mut before, mut skip) = (' ', false);
+    for (at, c) in value.char_indices() {
+        let was = std::mem::replace(&mut before, c);
+        if std::mem::take(&mut skip) {
+            continue;
+        }
+        if let Some(q) = quote {
+            let is_double = q == '\'' && c == q && value[at + 1..].starts_with(q);
+            skip = is_double || (q == '"' && c == '\\');
+            if c == q && !skip {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '#' if matches!(was, ' ' | '\t') => {
+                if !open.is_empty() {
+                    return false;
+                }
+                break;
+            }
+            '"' | '\'' if !open.is_empty() && (was.is_whitespace() || ",:[{".contains(was)) => {
+                quote = Some(c);
+            }
+            '{' => open.push('}'),
+            '[' => open.push(']'),
+            '}' | ']' => {
+                if open.pop() != Some(c) {
+                    return false;
+                }
+                if open.is_empty() && end.is_none() {
+                    end = Some(at + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(rest) = end
+        .filter(|_| quote.is_none() && open.is_empty())
+        .map(|at| &value[at..])
+    else {
+        return false;
+    };
+    let is_note =
+        rest.starts_with([' ', '\t']) && rest.trim_start_matches([' ', '\t']).starts_with('#');
+    let is_template = value.starts_with('{') && value[1..].starts_with(['@', '#', '%', '!', '{']);
+    !is_note && (!trim(rest).is_empty() || is_template)
 }
 
 struct Yaml<'a, I: saphyr_parser::Input> {

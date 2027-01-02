@@ -65,6 +65,7 @@ const PERMITTED_TEST_ONLY = [
   { path: 'src/core/oidc/jwt.ts', reason: 'held: external OIDC library (GST-6451 PR 1) lands inert ahead of PR 2 POST /mcp and HTTP routing wiring; PR 2 removes these entries when wiring the first caller' },
   { path: 'src/core/oidc/verifier.ts', reason: 'held: external OIDC library (GST-6451 PR 1) lands inert ahead of PR 2 POST /mcp and HTTP routing wiring; PR 2 removes these entries when wiring the first caller' },
   { path: 'src/core/payments/shop-says.ts', reason: 'runs in the browser: part of browser-program.ts, which scripts/build-payment-browser.ts bundles' },
+  { path: 'src/core/slack/person.ts', reason: 'held: reading Slack as the person lands ahead of the shared save for collectors on PGLite, Postgres and Rust; the PR that saves its pages removes this entry' },
   { path: 'src/eval/longmemeval/diagnostics.ts', reason: 'script-reachable' },
   { path: 'src/eval/longmemeval/evidence-brief.ts', reason: 'held: eval-only wave 1 brief builder (10x memory advantage plan A3), loaded by path from gbrain-evals eval/runner/pilot; product wiring is plan item A8, conditional on the A5 pilot' },
   { path: 'src/eval/longmemeval/evidence-packet.ts', reason: 'script-reachable' },

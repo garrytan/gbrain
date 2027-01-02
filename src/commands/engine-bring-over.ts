@@ -7,6 +7,7 @@ import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { columnOf } from '../cli/rust-next/query.ts';
 import { countBeside, differencesOf, hashesOf, joinedAt, placeInOrder, toSend, withFiles, type Hashes } from '../core/brain-copy/changes.ts';
+import { refuseClosedToOwner } from '../core/brain-copy/closed-to-owner.ts';
 import { lookAtCheckouts, ownFolders, placeForNow, type OwnCheckouts, type Rule } from '../core/brain-copy/own-checkouts.ts';
 import { atOneMoment, countAgain, nothingSent, pagesNamed, readAccess, readBrain, survey, type Only, type Sent, type Survey } from '../core/brain-copy/read-postgres.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -64,9 +65,8 @@ export class BringOver {
   private have: Hashes | null = null;
   /** The owner was told what this copy leaves out. What comes in of such kinds from then on is no reason to stop. */
   private isTold = false;
-  private began?: string;
 
-  constructor(private engine: BrainEngine, private bin: string, private dir: string, private leaveOut: readonly string[], private different: Rule | undefined, private say: (line: string) => void, private limitedAsPrivate = false) {
+  constructor(private engine: BrainEngine, private bin: string, private dir: string, private leaveOut: readonly string[], private different: Rule | undefined, private say: (line: string) => void, private limitedAsPrivate = false, private began?: string) {
     const before = readKept(dir);
     if (before) ({ kept: this.kept, have: this.have } = before);
   }
@@ -103,7 +103,8 @@ export class BringOver {
   private look<T>(run: (tx: BrainEngine, seen: Survey, closed: string[]) => Promise<T>): Promise<T> {
     return this.engine.transaction(tx => withEngineScope(tx, async () => {
       await atOneMoment(tx);
-      const seen = await survey(tx, columnOf, this.leaveOut, this.limitedAsPrivate, this.isTold || Boolean(this.kept));
+      const closedVersion = await refuseClosedToOwner(tx, this.leaveOut);
+      const seen = { ...await survey(tx, columnOf, this.leaveOut, this.limitedAsPrivate, this.isTold || Boolean(this.kept)), closedVersion };
       if (!this.isTold) {
         if (seen.waiting) this.say(`${seen.waiting} proposals or held saves wait for your decision, and the Rust engine has no place for them. They stay in the old brain. Once it has moved, a file has the text of each.`);
         this.isTold = true;
@@ -190,8 +191,8 @@ export class BringOver {
       }
       const all: Copied = { counted: since === 'closed' ? await countAgain(tx) : {}, seen, sent: kept.sent!, found: kept.found, again: kept.again };
       if (since === 'closed') {
-        const beside = await countBeside(tx, closed);
-        all.sent = { ...all.sent, hidden_entries: beside.entries, hidden_takes: beside.takes, hidden_links: beside.links };
+        const beside = await countBeside(tx, seen, closed);
+        all.sent = { ...all.sent, hidden_entries: beside.entries, hidden_takes: beside.takes, hidden_links: beside.links, hidden_versions: beside.versions };
       }
       // Whoever runs it again after a difference has all of it compared again.
       if (!isSame(all)) kept.found = null;

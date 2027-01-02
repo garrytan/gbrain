@@ -10,10 +10,11 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { isIP } from 'node:net';
 
 export type ClientAddressKind = 'public' | 'tailscale' | 'private' | 'this_computer';
-export interface RequestCaller { address: string | null; kind: ClientAddressKind | null; app: string | null }
+/** `tokenId` is set once the key is known: the id of a key made by `gbrain auth create`, whose name another key can have too. */
+export interface RequestCaller { address: string | null; kind: ClientAddressKind | null; app: string | null; tokenId?: string | null }
 
-/** The columns of `mcp_request_log` it is kept in, since v369. */
-export const CALLER_COLUMNS = ['client_address', 'client_address_kind', 'client_app'] as const;
+/** The columns of `mcp_request_log` it is kept in, since v369, and since v370 the last one. */
+export const CALLER_COLUMNS = ['client_address', 'client_address_kind', 'client_app', 'token_id'] as const;
 const MAX_APP_CHARS = 200;
 const current = new AsyncLocalStorage<RequestCaller>();
 

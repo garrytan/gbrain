@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use tables::{FACTS, LINKS, Row, TAKES, is_day};
+use tables::{FACTS, LINKS, Row, TAKES, is_day, time_of_day};
 use text::{space, trim};
 
 pub use head::{Fields, fields};
@@ -455,7 +455,7 @@ fn facts(
     day: &str,
     skipped: &mut Vec<String>,
 ) -> (Vec<AboutWhom>, Vec<Merged>) {
-    // `2024` and `2024-05` are the day they begin.
+    // `2024` and `2024-05` are the day they begin. With its time, or what ends today would have ended last night.
     let date = |text: &str| {
         let whole = format!(
             "{text}{}",
@@ -463,15 +463,15 @@ fn facts(
                 .get(text.len().saturating_sub(4)..)
                 .unwrap_or_default()
         );
-        whole
-            .get(..10)
-            .filter(|d| is_day(d))
-            .unwrap_or_default()
-            .to_string()
+        let day = whole.get(..10).filter(|d| is_day(d)).unwrap_or_default();
+        match text.get(10..).and_then(time_of_day) {
+            Some(time) if !day.is_empty() => format!("{day}T{time}"),
+            _ => day.to_string(),
+        }
     };
-    let (mut out, mut numbers) = (Vec::<(Fact, Option<String>)>::new(), BTreeSet::new());
+    let mut out = Vec::<(Fact, Option<String>)>::new();
     let (mut saying, mut merged) = (BTreeMap::<String, Vec<usize>>::new(), Vec::new());
-    for row in rows {
+    for (row, number) in rows.iter().zip(tables::numbers(rows)) {
         let (claim, active) = row.claim();
         let kind = row.get("kind").to_lowercase();
         let confidence = tables::number(row.get("confidence")).filter(|n| (0.0..=1.0).contains(n));
@@ -479,7 +479,6 @@ fn facts(
         let value = row.get("claim_value");
         let who = row.get("attributed_to").to_lowercase();
         let entity = Some(slug::slug(row.get("entity"))).filter(|e| !e.is_empty());
-        let number = row.number().filter(|n| !numbers.contains(n));
         let wrong = match (number, confidence) {
             (None, _) => "has no number of its own",
             (_, None) => "has a confidence that isn't between 0 and 1",
@@ -510,7 +509,6 @@ fn facts(
             }
             _ => "",
         };
-        numbers.extend(number);
         let (Some(number), Some(confidence)) = (number, confidence) else {
             skipped.push(format!("row {:?} of the facts table {wrong}", row.get("#")));
             continue;
@@ -552,11 +550,14 @@ fn facts(
             kept["content_origin"] = said.into();
         }
         let about = entity.or_else(|| (!is_holding(slug)).then(|| slug.to_string()));
+        let until = date(row.get("valid_until"));
+        // What was over and is true again is another one.
         let same = |(f, a): &(Fact, Option<String>)| {
             let said_by = |k: &Value| k["attributed_to"].as_str().unwrap_or_default().to_string();
             let (one, other) = (said_by(&f.kept), said_by(&kept));
             *a == about
                 && f.visibility == visibility
+                && f.valid_until == until
                 && f.expired_at.is_empty()
                 && f.kept["source"] == kept["source"]
                 && (one == other || one.is_empty() || other.is_empty())
@@ -575,7 +576,7 @@ fn facts(
             confidence: confidence as f32,
             trust: lower(page_trust, note).into(),
             valid_from: from,
-            valid_until: date(row.get("valid_until")),
+            valid_until: until,
             superseded_by: by,
             // Below, once all rows are known.
             expired_at: if active {

@@ -24,6 +24,7 @@ import { segmentedContentHash } from '../persistence/page-prepare.ts';
 import { clearApprovedSet, loadApprovedSet, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { parseDataFrontmatter } from '../data-frontmatter.ts';
 import type { BrainEngine } from '../engine.ts';
+import { longNumbers, sameButRounded } from '../exact-json.ts';
 import { NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE } from '../facts/audit-sources.ts';
 import { regularPageVersionToken } from '../facts/conversation-window-extract.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -54,7 +55,8 @@ export interface LongNumbersFiles {
 interface BatchItem extends RepairItem { pages: NumbersPage[]; mode: LongNumbersLine['mode']; hash: string; brain_id: string; ledger: LongNumbersFiles['ledger'] }
 
 type Place = 'file' | 'version' | 'commit' | 'name' | 'field' | 'text' | 'other-page';
-interface Found { path: string[]; stored: string | number; places: Map<Place, Set<string>>; named: boolean; written: boolean }
+/** `repeated`: its list has the same number at the same place of another item; then `unclear` holds what the page says somewhere, which may mean either. `others`: what an older list with other items held. */
+interface Found { path: string[]; stored: string | number; places: Map<Place, Set<string>>; others: Set<string>; unclear: Set<string>; repeated: boolean; named: boolean; written: boolean }
 interface ScannedPage { id: number; slug: string; title: string | null; source_path: string | null; frontmatter: Json; revision: string; segmented: boolean; numbers: Found[];
   file: { state: 'none' | 'unreadable' | 'edited' } | { state: 'read'; bytes: Buffer; data: Json } }
 interface Verdict { page: ScannedPage; found: Found; to?: string; outcome: string }
@@ -72,22 +74,52 @@ function* leaves(value: unknown, path: string[] = []): Generator<{ path: string[
 }
 const isId = (value: string | number) => /^-?\d{16,25}$/.test(String(value));
 const note = (found: Found, place: Place, digits: Iterable<string>) => {
-  for (const one of digits) if (roundsTo(one, found.stored)) found.places.set(place, (found.places.get(place) ?? new Set()).add(one));
+  // What the page says somewhere doesn't tell which of two alike numbers of a list it means.
+  const unclear = found.repeated && !['file', 'version', 'commit'].includes(place);
+  for (const one of digits) if (roundsTo(one, found.stored)) { if (unclear) found.unclear.add(one); else found.places.set(place, (found.places.get(place) ?? new Set()).add(one)); }
 };
-const rounded = (value: unknown) => JSON.stringify([...leaves(value)].map(leaf => [leaf.path, isId(leaf.value) ? String(Number(leaf.value)) : leaf.value]));
-/** What an older or other copy of the frontmatter has at the same place. A place in a list counts only where the lists are the same but for rounding. */
+/** What an older or other copy of the frontmatter has at the same place. A place in a list counts only where nothing else in the list changed. */
 function noteSameField(page: ScannedPage, place: Place, data: unknown): void {
+  const lists = new Map<string, { same: boolean; fit: Map<number, string[]> }>();
   for (const found of page.numbers) {
-    const said = valueAt(data, found.path), lists = found.path.map((_, n) => found.path.slice(0, n)).filter(path => Array.isArray(valueAt(page.frontmatter, path)));
-    if ((typeof said === 'string' || typeof said === 'number') && isId(said) && lists.every(path => rounded(valueAt(data, path)) === rounded(valueAt(page.frontmatter, path)))) note(found, place, [bare(said)]);
+    const list = found.path.map((_, n) => found.path.slice(0, n)).find(path => Array.isArray(valueAt(page.frontmatter, path)));
+    if (list) {
+      const key = list.join('\0'), old = valueAt(data, list);
+      if (!lists.has(key)) lists.set(key, { same: sameButRounded(old, valueAt(page.frontmatter, list)), fit: Map.groupBy([...longNumbers(old)].map(bare), Number) });
+      const { same, fit } = lists.get(key)!;
+      if (!same) {
+        const digits = fit.get(Math.abs(Number(found.stored))) ?? [];
+        // Beside a whole number, one that ends in zeros may be whole as well; alone it is the same damage, and twice it may be two numbers, of which one is left.
+        if (digits.some(one => roundsTo(one, found.stored)) || digits.length > 1 && !found.repeated) for (const one of digits) found.others.add(one);
+        continue;
+      }
+    }
+    const said = valueAt(data, found.path);
+    if ((typeof said === 'string' || typeof said === 'number') && isId(said)) note(found, place, [bare(said)]);
   }
+}
+
+type Runs = Map<number, Array<{ from: number; changes: Change[] }>>;
+/** What earlier runs of this repair wrote, by page. `from` is a minute early: the clocks of Git and the database may differ from this machine's. */
+function earlierRuns(ledger: LongNumbersFiles['ledger'], brainId: string): Runs {
+  const runs: Runs = new Map();
+  for (const line of ledger.lines as LongNumbersLine[]) if (line?.brain_id === brainId && line.mode === 'put-back') for (const page of line.pages ?? []) runs.set(page.id, [...runs.get(page.id) ?? [], { from: Date.parse(line.at) - 60_000, changes: page.changes }]);
+  return runs;
+}
+/** A file or an older version of it without what an earlier run wrote there, which would prove that run right by itself. */
+function withoutRuns(runs: Runs, page: ScannedPage, data: Json, at: number): Json {
+  const ours = (runs.get(page.id) ?? []).filter(run => at >= run.from).flatMap(run => run.changes).filter(change => change.file && String(valueAt(data, change.path)) === String(change.to));
+  return ours.length ? withNumbers(data, ours.map(({ path, from, to }) => ({ path, from: to, to: from }))) : data;
 }
 
 function scanned(row: Omit<ScannedPage, 'numbers' | 'file'>): ScannedPage | null {
   const numbers: Found[] = [];
   const all = [...leaves(row.frontmatter)];
-  for (const { path, value } of all) if (path[0] !== 'tags' && looksRounded(value)) numbers.push({ path, stored: value, places: new Map(), named: false, written: false });
+  for (const { path, value } of all) if (path[0] !== 'tags' && looksRounded(value)) numbers.push({ path, stored: value, places: new Map(), others: new Set(), unclear: new Set(), repeated: false, named: false, written: false });
   if (!numbers.length) return null;
+  const spot = (path: string[], value: string | number) => JSON.stringify([path.map((key, n) => Array.isArray(valueAt(row.frontmatter, path.slice(0, n))) ? null : key), Math.abs(Number(value))]);
+  const spots = Map.groupBy(all.filter(leaf => isId(leaf.value)), leaf => spot(leaf.path, leaf.value));
+  for (const found of numbers) found.repeated = (spots.get(spot(found.path, found.stored))?.length ?? 0) > 1;
   const name: string[] = [row.slug, row.title, row.source_path].join('\n').match(LONG) ?? [];
   for (const found of numbers) {
     found.named = name.includes(bare(found.stored));
@@ -127,9 +159,12 @@ function judge(page: ScannedPage, found: Found, files: SourceFiles): Verdict {
   if (found.named) return left('right_as_its_name');
   if (all.size > 1 || all.size && !same.length && found.written) return left('places_disagree');
   if (all.size && !found.places.has('file') && Math.abs(Number(found.stored)) < SHORT) return left('too_short');
+  if (!all.size && (found.unclear.size || found.others.size > 1)) return left('several_fit');
   const other = found.places.get('other-page');
   if (!all.size && !(other?.size === 1 && !found.written && Math.abs(Number(found.stored)) >= SHORT)) return left('nothing_found');
   const to = `${String(found.stored).startsWith('-') ? '-' : ''}${[...all.size ? all : other!][0]}`;
+  // An older list with other items held a number that fits as well, and the file doesn't say which one stayed.
+  if (!found.places.has('file') && [...found.others].some(digits => digits !== bare(to))) return left('places_disagree');
   const outcome = all.size ? 'put_back' : 'other_page';
   if (files.closed === 'files_elsewhere') return left('files_elsewhere');
   if (page.file.state === 'none') return { page, found, to, outcome };
@@ -143,7 +178,7 @@ function judge(page: ScannedPage, found: Found, files: SourceFiles): Verdict {
 const needsFile = (page: ScannedPage, path: string[], to: string) => page.file.state === 'read' && String(valueAt(page.file.data, path)) !== to;
 
 /** Every number of the source that looks rounded, with what is to become of it. Reads only. */
-async function examine(engine: BrainEngine, sourceId: string, progress: (pages: number) => void): Promise<{ verdicts: Verdict[]; warnings: string[] }> {
+async function examine(engine: BrainEngine, sourceId: string, runs: Runs, progress: (pages: number) => void): Promise<{ verdicts: Verdict[]; warnings: string[] }> {
   const files = await sourceFiles(engine, sourceId), pages: ScannedPage[] = [], warnings: string[] = [];
   for (let after = 0; ;) {
     const rows = await engine.executeRaw<Omit<ScannedPage, 'numbers' | 'file'>>(`SELECT id::int AS id, slug, title, source_path, frontmatter, knowledge_revision::text AS revision, body_storage = 'segmented' AS segmented
@@ -156,18 +191,18 @@ async function examine(engine: BrainEngine, sourceId: string, progress: (pages: 
         FROM pages p WHERE p.id = ANY($1::int[])`, [[...byId.keys()]]);
       for (const row of said) noteText(byId.get(row.id)!, row.said.flatMap(digits => digits.match(LONG) ?? []));
       for (const page of hurt) if (page.segmented) noteText(page, await longNumbersOfBody(engine, page, sourceId));
-      const versions = await engine.executeRaw<{ page_id: number; frontmatter: Json }>('SELECT page_id::int AS page_id, frontmatter FROM page_versions WHERE page_id = ANY($1::int[])', [[...byId.keys()]]);
-      for (const version of versions) noteSameField(byId.get(version.page_id)!, 'version', version.frontmatter);
+      const versions = await engine.executeRaw<{ page_id: number; frontmatter: Json; at: number }>('SELECT page_id::int AS page_id, frontmatter, (extract(epoch FROM snapshot_at) * 1000)::float8 AS at FROM page_versions WHERE page_id = ANY($1::int[])', [[...byId.keys()]]);
+      for (const { page_id, frontmatter, at } of versions) { const page = byId.get(page_id)!; noteSameField(page, 'version', withoutRuns(runs, page, frontmatter, Number(at))); }
       pages.push(...hurt);
     }
     progress(pages.length);
   }
-  if (pages.length && files.root) await examineFiles(files, pages, warnings);
+  if (pages.length && files.root) await examineFiles(files, pages, runs, warnings);
   await examineOtherPages(engine, sourceId, pages);
   return { verdicts: pages.flatMap(page => page.numbers.map(found => judge(page, found, files))), warnings };
 }
 
-async function examineFiles(files: SourceFiles, pages: ScannedPage[], warnings: string[]): Promise<void> {
+async function examineFiles(files: SourceFiles, pages: ScannedPage[], runs: Runs, warnings: string[]): Promise<void> {
   const tree: HeadTree | null = files.gitRoot ? await readHeadTree(files.root!) : null;
   if (files.gitRoot && !tree) throw new OperationError('git_unavailable', `Git could not list the files of source ${files.source_id}.`, 'Run git status in its folder, then preview again.');
   const byPath = new Map<string, ScannedPage[]>();
@@ -178,7 +213,7 @@ async function examineFiles(files: SourceFiles, pages: ScannedPage[], warnings: 
     if (!file.bytes) continue;
     // silent-read-ok: a file that does not parse is listed with its page as file_unreadable
     try { page.file = { state: 'read', bytes: file.bytes, data: parseDataFrontmatter(file.bytes.toString('utf8')).data }; } catch { page.file = { state: 'unreadable' }; continue; }
-    noteSameField(page, 'file', page.file.data);
+    noteSameField(page, 'file', withoutRuns(runs, page, page.file.data, Date.now()));
     const head = tree?.blobs.get(file.rel);
     if (head && await worktreeBlobOid(file.path, tree!.format) !== head.oid) page.file = { state: 'edited' };
   }
@@ -186,18 +221,18 @@ async function examineFiles(files: SourceFiles, pages: ScannedPage[], warnings: 
   const scope = files.root === files.gitRoot ? '' : files.root!.slice(files.gitRoot!.length + 1);
   const history = await readPathHistory(files.root!, tree.commit, scope, new Set(byPath.keys()), Infinity, 3_600_000);
   if (!history) { warnings.push(`Git could not read the history of source ${files.source_id}, so older versions of its files were not asked.`); return; }
-  const older = [...history].flatMap(([path, entries]) => [...new Set(entries.map(entry => entry.oid))].filter(oid => oid !== tree.blobs.get(path)?.oid).map(oid => ({ path, oid })));
+  const older = [...history].flatMap(([path, entries]) => [...new Map(entries.map(entry => [entry.oid, entry.at]))].filter(([oid]) => oid !== tree.blobs.get(path)?.oid).map(([oid, at]) => ({ path, oid, at: at * 1000 })));
   for (let at = 0; at < older.length; at += READ) {
     const some = older.slice(at, at + READ), sizes = await readBlobSizes(files.root!, some.map(blob => blob.oid));
     const blobs = sizes && await readBlobs(files.root!, [...sizes].map(([oid, size]) => ({ oid, size, mode: '100644' })));
     if (!blobs) { warnings.push(`Git could not read some older files of source ${files.source_id}, so not all of them were asked.`); return; }
-    for (const { path, oid } of some) {
+    for (const { path, oid, at } of some) {
       const bytes = blobs.get(oid);
       if (!bytes) continue;
       let data: Json;
       // silent-read-ok: an old version that does not parse names no number
       try { data = parseDataFrontmatter(bytes.toString('utf8')).data; } catch { continue; }
-      for (const page of byPath.get(path)!) noteSameField(page, 'commit', data);
+      for (const page of byPath.get(path)!) noteSameField(page, 'commit', withoutRuns(runs, page, data, at));
     }
   }
 }
@@ -240,7 +275,10 @@ async function planRestore(engine: BrainEngine, ledger: LongNumbersFiles['ledger
   for (let at = 0; at < wanted.length; at += READ) {
     const some = wanted.slice(at, at + READ), live = new Map((await readRows(engine, some.map(page => page.id))).map(row => [row.id, row]));
     for (const page of some) {
-      const row = live.get(page.id), changes = page.changes.filter(change => row && valueAt(row.frontmatter, change.path) === change.to);
+      const row = live.get(page.id), has = (change: NumberChange, number: unknown) => !!row && String(valueAt(row.frontmatter, change.path)) === String(number);
+      // Taking back writes the row before the file. A run that was cut off in between left its number in the file alone.
+      const fileOnly = page.changes.some(change => change.file) && page.changes.every(change => has(change, change.from));
+      const changes = page.changes.filter(change => fileOnly || row && valueAt(row.frontmatter, change.path) === change.to);
       for (const change of page.changes) if (!changes.includes(change) && !unsure.has(page.id)) left.push([page.source_id, page.slug, field(change.path), String(change.to), String(change.from), row ? 'changed_since' : 'page_gone', '']);
       if (changes.length) pages.push({ ...page, revision: row!.revision, changes: changes.map(({ path, from, to, file }) => ({ path, from: to, to: from, file })) });
     }
@@ -381,6 +419,7 @@ export const longNumbersRepair: RepairHandler = {
     }
     const pages: NumbersPage[] = [], rows: string[][] = [], warnings: string[] = [];
     const outcomes: Record<string, number> = {}, from: Record<string, number> = {}, fields: Record<string, Record<string, number>> = {};
+    const runs = earlierRuns(own.ledger, scope.brain_id);
     const tally = (source: string, path: string, outcome: string) => { count(outcomes, outcome); count(fields[`${source} ${path.replace(/\.\d+/g, '[]')}`] ??= {}, outcome); };
     if (mode === 'restore') {
       const plan = await planRestore(engine, own.ledger, scope.brain_id, scope.source_ids);
@@ -388,13 +427,13 @@ export const longNumbersRepair: RepairHandler = {
       for (const page of plan.pages) for (const change of page.changes) { tally(page.source_id, field(change.path), 'take_back'); rows.push([page.source_id, page.slug, field(change.path), String(change.from), String(change.to), 'take_back', 'ledger']); }
       for (const [source, , path, , , outcome] of plan.left) tally(source!, path!, outcome!);
     } else for (const source of scope.source_ids) {
-      const { verdicts, warnings: said } = await examine(engine, source, seen => opts?.progress?.heartbeat?.(`${source}: ${seen} pages with a number that looks rounded`));
+      const { verdicts, warnings: said } = await examine(engine, source, runs, seen => opts?.progress?.heartbeat?.(`${source}: ${seen} pages with a number that looks rounded`));
       warnings.push(...said);
       const changed = new Map<number, NumbersPage>();
       for (const { page, found, to, outcome } of verdicts) {
         const places = [...found.places.keys()].join('+');
         tally(source, field(found.path), outcome);
-        rows.push([source, page.slug, field(found.path), String(found.stored), to ?? [...new Set([...found.places.values()].flatMap(all => [...all]))].join(' or '), outcome, places]);
+        rows.push([source, page.slug, field(found.path), String(found.stored), to ?? [...new Set([...found.places.values(), found.others, found.unclear].flatMap(all => [...all]))].join(' or '), outcome, places]);
         if (to === undefined || (outcome === 'other_page') !== (choice === 'other-page')) continue;
         count(from, places);
         const planned = changed.get(page.id) ?? { id: page.id, source_id: source, slug: page.slug, revision: page.revision, changes: [] };
@@ -429,8 +468,9 @@ export const longNumbersRepair: RepairHandler = {
     if (fine.length) ledger.record({ ...line, pages: fine });
     let commits = 0, already = 0, pagesDone = 0;
     const done: number[] = [];
+    const inFiles = (some: NumbersPage[], onlyAsk = false) => writeNumbers(engine, files, some.filter(page => page.changes.some(change => change.file)).map(page => ({ ...page, changes: page.changes.filter(change => change.file), source_path: live.get(page.id)!.source_path })), onlyAsk);
     const putFiles = async (some: NumbersPage[]) => {
-      const { left: refused, committed } = await writeNumbers(engine, files, some.filter(page => page.changes.some(change => change.file)).map(page => ({ ...page, changes: page.changes.filter(change => change.file), source_path: live.get(page.id)!.source_path })));
+      const { left: refused, committed } = await inFiles(some);
       for (const page of some) if (refused.has(page.id)) leave(page, refused.get(page.id)!);
       if (committed) commits++;
       return some.filter(page => !refused.has(page.id));
@@ -450,7 +490,13 @@ export const longNumbersRepair: RepairHandler = {
       return right;
     };
     // Between the two steps the file has the right digits and the row the rounded ones, which a sync takes as the same page.
-    if (mode === 'restore') await putFiles(await putRows(fine)); else await putRows(await putFiles(fine));
+    // Taking back writes the row first. A page whose file has an edit that isn't committed keeps both, so that the next run can take both back.
+    if (mode === 'restore') {
+      const { left: refused } = await inFiles(fine, true), ready = fine.filter(page => refused.get(page.id) !== 'uncommitted_edits');
+      for (const page of fine) if (!ready.includes(page)) leave(page, 'uncommitted_edits');
+      const back = await putFiles(await putRows(ready));
+      done.splice(0, done.length, ...back.map(page => page.id));
+    } else await putRows(await putFiles(fine));
     if (fine.length) ledger.record({ ...line, done });
     return { applied: pagesDone > 0 || commits > 0, outcome: mode === 'restore' ? 'taken_back' : 'put_back', detail: { pages: pagesDone, already, commits, ...(kept.length ? { left, examples: kept } : {}) } };
   },

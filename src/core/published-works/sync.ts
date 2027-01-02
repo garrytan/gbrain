@@ -81,6 +81,34 @@ export function suppressionLedgerKey(sourceId: string, incarnation: string): str
   return digest({ sourceId, incarnation, kind: PUBLISHED_WORKS_KIND, ledger: 'suppressions' });
 }
 
+/** The links that more than one work of this source has, known by a work that is, or was until it was removed, stored by its own id. */
+export function sharedWorkLinks(state: Pick<PublishedWorksState, 'works' | 'suppressions'>): Set<string> {
+  const removed = Object.values(state.suppressions).flatMap(tombstone => tombstone.work ?? []);
+  return new Set([...Object.values(state.works), ...removed].filter(work => work.work_key.startsWith('feed:')).map(work => work.display_url));
+}
+
+/**
+ * #13604: the item under the key its page is, was or will be stored under. An item that shares its link is keyed by its
+ * own id, except the one the link's page belongs to: it was alone with the link when it was stored, or removed. That one
+ * is known by the id kept in its record; a record from before ids were kept, or a page whose record was reset, by its
+ * title and day. Such a record with the provider's captions is nobody's: they can be another episode's.
+ */
+async function underItsOwnKey(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, state: PublishedWorksState, sharedLinks: ReadonlySet<string>, item: NormalizedWorkItem): Promise<NormalizedWorkItem> {
+  const { own_key: own, work_key: link } = item;
+  if (!own) return item;
+  const apart: NormalizedWorkItem = { ...item, work_key: own, has_explicit_url: false };
+  if (state.works[own] || state.suppressions[own]) return apart;
+  // Removed before tombstones named their work: nobody can tell which item it was, so none with this link comes back by itself.
+  if (state.suppressions[link] && !state.suppressions[link].work) return item;
+  const recorded = state.works[link] ?? state.suppressions[link]?.work;
+  if (!recorded && await findSameSourceExistingWorkPage(engine, sourceId, own)) return apart;
+  if (!item.shares_link && !sharedLinks.has(item.display_url)) return item;
+  const first = recorded ?? await findSameSourceExistingWorkPage(engine, sourceId, link);
+  const its = first && (recorded?.own_key ? recorded.own_key === own
+    : first.title === item.title && first.published_at === item.published_at && (first.transcript_status !== 'available' || Boolean(state.suppressions[link])));
+  return its ? { ...item, has_explicit_url: false } : apart;
+}
+
 /** Read durable suppressions stored separately from sweep checkpoints so --reset-checkpoint never un-suppresses removed works. */
 export async function readDurableSuppressions(
   engine: Pick<BrainEngine, 'executeRaw'>,
@@ -279,9 +307,9 @@ async function findSameSourceExistingWorkPage(
   engine: Pick<BrainEngine, 'executeRaw'>,
   sourceId: string,
   workKey: string,
-): Promise<{ slug: string; source_path: string | null; transcript_status: string | null } | null> {
-  const [row] = await engine.executeRaw<{ slug: string; source_path: string | null; transcript_status: string | null }>(
-    `SELECT slug, source_path, frontmatter->>'transcript_status' AS transcript_status
+): Promise<{ slug: string; source_path: string | null; title: string; published_at: string | null; transcript_status: string | null } | null> {
+  const [row] = await engine.executeRaw<{ slug: string; source_path: string | null; title: string; published_at: string | null; transcript_status: string | null }>(
+    `SELECT slug, source_path, title, frontmatter->>'published_at' AS published_at, frontmatter->>'transcript_status' AS transcript_status
        FROM pages
       WHERE source_id = $1 AND deleted_at IS NULL AND frontmatter->>'work_key' = $2
       LIMIT 1`,
@@ -463,6 +491,8 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
 
   const nextRecord: WorkRecord = {
     work_key: item.work_key,
+    ...(item.own_key ?? existingRecord?.own_key ? { own_key: item.own_key ?? existingRecord?.own_key } : {}),
+    ...(item.shares_link ? { shares_link: true as const } : {}),
     slug: pinned.slug,
     rel_path: pinned.relPath,
     display_url: item.display_url,
@@ -494,7 +524,7 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
     // The page stays as its editor left it; the record keeps what it says about that text.
     const kept = existingRecord ?? { ...nextRecord, text_hash: undefined, prev_text_hash: undefined,
       transcript_status: captionStatusOf(saved!.snapshot.page.frontmatter?.transcript_status) ?? 'unavailable' };
-    state.works[item.work_key] = { ...kept, memberships: nextRecord.memberships, offered: nextRecord.offered, ...(supplied ? { supplied } : {}), ...(captions ? { captions } : {}) };
+    state.works[item.work_key] = { ...kept, ...(nextRecord.own_key ? { own_key: nextRecord.own_key } : {}), ...(nextRecord.shares_link ? { shares_link: true as const } : {}), memberships: nextRecord.memberships, offered: nextRecord.offered, ...(supplied ? { supplied } : {}), ...(captions ? { captions } : {}) };
     // A sync names the page once for each new version; a command about this work always answers for it.
     const nothingNew = !textChanged || kept.text_hash?.endsWith(offered) || (Boolean(opts.feedId) && seen.includes(offered));
     return nothingNew ? 'unchanged' : 'kept_edited';
@@ -757,12 +787,14 @@ async function syncSinglePublishedWorksFeed(args: SingleFeedSyncArgs): Promise<v
     let feedNewest: string | null = state.feed_cursors[feed.feed_id]?.last_published_at ?? null;
     let feedHitQuota = false;
 
-    for (const item of items) {
+    const sharedLinks = sharedWorkLinks(state);
+    for (const listed of items) {
       if (opts.signal?.aborted || isBudgetExhausted(budget, nowFn()) || feedProcessed >= feedItemQuota) {
         acc.partial = true;
         feedHitQuota = true;
         break;
       }
+      const item = await underItsOwnKey(engine, sourceId, state, sharedLinks, listed);
       if (state.suppressions[item.work_key] || !holds.shouldAttempt(item.work_key)) continue;
 
       const existingWork = state.works[item.work_key];

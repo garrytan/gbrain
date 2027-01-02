@@ -5,7 +5,7 @@ import { opError, type OperationContext } from '../ops/contract.ts';
 import { namingFileInTheWay } from '../ops/kept-copies-hint.ts';
 import { maintenanceTransaction } from './attribution.ts';
 import type { PreparedMutation } from './coordinator.ts';
-import { assertKeptName, listKeptPages, putKeptPageBack, stoppedAt } from './kept-pages.ts';
+import { assertKeptName, assertNotItems, listKeptPages, putKeptPageBack, stoppedAt } from './kept-pages.ts';
 import type { WriteRequest } from './model.ts';
 import { managedPersistenceEnabled } from './ownership.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
@@ -27,7 +27,7 @@ export async function leftInCopy(engine: BrainEngine, id: number, sourceId: stri
       count(*) FILTER (WHERE r.tbl = 'facts' AND r.data->>'expired_at' IS NULL AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2 AND f.fact = r.data->>'fact' AND f.expired_at IS NULL))::int AS facts,
       count(*) FILTER (WHERE r.tbl = 'links' AND NOT EXISTS (SELECT 1 FROM links l JOIN pages a ON a.id = l.from_page_id JOIN pages b ON b.id = l.to_page_id
         WHERE a.source_id || '/' || a.slug = ${end('from_page_id')} AND b.source_id || '/' || b.slug = ${end('to_page_id')} AND l.link_type = r.data->>'link_type'))::int AS links,
-      count(*) FILTER (WHERE r.tbl = 'page_versions')::int AS older_versions,
+      count(*) FILTER (WHERE r.tbl = 'page_versions' AND r.data->>'body_storage' = 'segmented')::int AS older_versions,
       count(*) FILTER (WHERE r.tbl IN ('takes', 'timeline_entries') AND (r.data ? 'kept_hidden' OR r.data->>'event_page_id' IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pages e WHERE e.id = (r.data->>'event_page_id')::int)))::int AS hidden_entries,
       count(*) FILTER (WHERE r.tbl = 'slug_aliases' AND NOT EXISTS (SELECT 1 FROM slug_aliases s WHERE s.source_id = $2 AND s.alias_slug = r.data->>'alias_slug')
         OR r.tbl = 'entity_identities' AND NOT EXISTS (SELECT 1 FROM entity_identities e JOIN pages p ON p.id = e.page_id WHERE p.source_id = $2 AND p.slug = $3))::int AS other_names
@@ -44,6 +44,7 @@ export async function restoreKeptPage(ctx: OperationContext, id: number, as?: st
   if (half !== null && !stopped) throw opError('kept_name_in_use', `An earlier restore of this copy stopped halfway at ${half}, and its attachments are there.`,
     `Nothing was changed. Finish that one first: gbrain pages kept restore ${id}${half === kept.slug ? '' : ` --to ${half}`}. If a file is in its way, move the file. After the nightly cleanup has erased that page, 72 hours after it came back, any name works again.`);
   if (!stopped) await assertKeptName(engine, sourceId, slug);
+  await assertNotItems(engine, id, kept, slug, stopped);
   const { submitPageMutation, validateMutationSlug } = await import('./page-mutations.ts');
   await validateMutationSlug(ctx, 'restore_page', slug, sourceId);
   if (stopped) { /* the rows are back already: only opening the page is left */ } else if (await managedPersistenceEnabled(engine)) {
