@@ -12,8 +12,8 @@ import type { KeptFactRecord } from '../facts/owned-facts.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { opError } from '../ops/contract.ts';
 
-/** `page_id`: the subject's page, which keeps its id through a rename. */
-export interface PurgeMirrorFact { fact_hash: string; visibility: string; subject: string; partial?: true; page_id?: number }
+/** `page_id`: the subject's page, which keeps its id through a rename. `added`: purged under this label only for what it is about, never for a holding page (PurgePlan.added). */
+export interface PurgeMirrorFact { fact_hash: string; visibility: string; subject: string; partial?: true; page_id?: number; added?: true }
 export interface PurgeMirrorIntent {
   kind: 'intent'; request: string; request_id: string; source_id: string; source_incarnation: string; scope: 'fact' | 'page';
   recorded_at: string; purge_epoch: number; slug?: string; content_hashes?: string[]; facts: PurgeMirrorFact[]; takes: string[]; lifetimes: string[];

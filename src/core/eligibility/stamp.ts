@@ -10,8 +10,9 @@
 import type { BrainEngine } from '../engine.ts';
 import { admitsTrust, compareTrust, minTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
 import { chunkFenceMarker, FENCE_TRUST_ORIGIN, fenceTrustMarker, heldRowSql, lowestFenceTrustMarker } from './fence-overlay.ts';
-import { KIND_VALUES } from '../facts-fence.ts';
+import { FACTS_FENCE_COLUMNS, HOLDING_FACTS_COLUMNS, isHoldingSlug, KIND_VALUES } from '../facts-fence.ts';
 import { decodeFenceCell, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
+import { isOpPageSlug } from '../page-slug-grammar.ts';
 import { needsDataEnvelope, parseContested, renderTrustedText, trustFields, type Contested, type TrustFields } from './labels.ts';
 import { activationSuppressedSql, contestedRefSql } from './sql.ts';
 import { GUEST_ORIGIN, guestView, loadGuestMarks, unattributedGuest, type GuestStamp } from '../guests/marker.ts';
@@ -126,6 +127,17 @@ function stopsEarly(rest: readonly string[], closed: boolean): boolean {
   return rest.length < 3 || (rest.length === 3 && !closed && 'world'.startsWith(visibility!));
 }
 
+/** What a holding page's row has up to its context, then its entity; the other form has all of HOLDING_FACTS_COLUMNS. */
+const SHORT_HOLDING_COLUMNS = FACTS_FENCE_COLUMNS.indexOf('context') + 2;
+
+/** The entity a holding page's row line ends with. Null where a cut may have taken it, or where the last cell may be another column's. */
+function lineEntity(slug: string, text: string, row: FenceRowLine): string | null {
+  const line = text.split('\n')[row.line]!;
+  if (!isHoldingSlug(slug) || !line.trimEnd().endsWith('|')) return null;
+  const cells = parseRowCells(line.trimStart().startsWith('|') ? line : `| ${line}`) ?? [], last = cells.at(-1) ?? '';
+  return (row.rowNum < 0 || cells.length === SHORT_HOLDING_COLUMNS || cells.length === HOLDING_FACTS_COLUMNS.length) && isOpPageSlug(last) ? last : null;
+}
+
 /**
  * A text's lines that read as facts-fence table rows (`| 3 | claim |…`, inside a fence or not: a chunk can start
  * mid-table), with row number and claim. A chunk boundary can also cut a row line: the first line (after a leading fence
@@ -227,15 +239,16 @@ export async function heldFenceLines(engine: HeldExec, rows: readonly PageRef[],
 }
 
 async function narrowerFenceLines(engine: HeldExec, rows: readonly PageRef[], perRow: readonly FenceRowLine[][]): Promise<number[][]> {
-  const keys = rows.flatMap((row, i) => { const src = row.source_id; return src == null ? [] : perRow[i]!.map(l => ({ sourceId: src, slug: row.slug, rowNum: l.rowNum, claim: l.claim, partial: l.partial })); });
+  const entities = rows.map((row, i) => perRow[i]!.map(l => lineEntity(row.slug, row.chunk_text!, l)));
+  const keys = rows.flatMap((row, i) => { const src = row.source_id; return src == null ? [] : perRow[i]!.map((l, n) => ({ sourceId: src, slug: row.slug, rowNum: l.rowNum, claim: l.claim, partial: l.partial, entity: entities[i]![n]! })); });
   let held: Set<string> | null = new Set();
   if (keys.length) try {
     const found = await engine.listHeldFenceCells(keys);
-    held = new Set(found.map(f => `${f.source_id}\u0000${f.slug}\u0000${Number(f.row_num)}\u0000${f.claim}`));
+    held = new Set(found.map(f => `${f.source_id}\u0000${f.slug}\u0000${Number(f.row_num)}\u0000${f.claim}\u0000${f.entity ?? ''}`));
   // silent-read-ok: no answer holds every such line, which hides more and never less
   } catch { held = null; }
   return rows.map((row, i) => perRow[i]!
-    .filter(l => !held || row.source_id == null || held.has(`${row.source_id}\u0000${row.slug}\u0000${l.rowNum}\u0000${l.claim}`)).map(l => l.line));
+    .filter((l, n) => !held || row.source_id == null || held.has(`${row.source_id}\u0000${row.slug}\u0000${l.rowNum}\u0000${l.claim}\u0000${entities[i]![n] ?? ''}`)).map(l => l.line));
 }
 
 /** GST-2891: removes from each row's text the fence row lines held from the caller (heldFenceLines), and drops a row left with nothing to read. */

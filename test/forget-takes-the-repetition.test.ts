@@ -8,14 +8,20 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { resetGateway } from '../src/core/ai/gateway.ts';
+import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
+import { purgeLinesFromDatabase, purgeMirrorPath, readPurgeRecord } from '../src/core/belief/purge-mirror.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { dropHeldFenceRows } from '../src/core/eligibility/stamp.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { askToWiden } from '../src/core/trust/fence-guard.ts';
 import { decideTrustProposal } from '../src/core/trust/proposals.ts';
+import { openFileBeliefBrain, withFileBeliefBrain, type BeliefBrain } from './helpers/belief-ledger.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { withoutOriginal } from './helpers/purge-restored.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
@@ -87,6 +93,13 @@ class Brain {
     }, TEST_WRITE_ATTRIBUTION));
   };
 }
+
+const holdingBrain = (content: string) => async (b: Brain) => {
+  await b.engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
+  b.slug = HOLDING;
+  b.who = ALICE;
+  await b.byHand(content);
+};
 
 for (const backend of testBackends()) describe(backend, () => {
   const scenario = (name: string, run: (b: Brain) => Promise<void>, first: (b: Brain) => Promise<void> = b => b.byHand(page)) => test(name, () => managedBrain(async ({ engine, ctx, root }) => {
@@ -239,10 +252,74 @@ for (const backend of testBackends()) describe(backend, () => {
     const versions = await b.engine.executeRaw<{ text: string }>("SELECT v.compiled_truth || COALESCE(v.timeline, '') AS text FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.slug=$1", [HOLDING]);
     expect(versions.filter(v => v.text.includes(ALICE))).toEqual([]);
     expect(versions.some(v => v.text.includes(CHARLIE))).toBe(true);
-  }, async b => {
-    await b.engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
-    b.slug = HOLDING;
-    b.who = ALICE;
-    await b.byHand(holdingPage);
-  });
+  }, holdingBrain(holdingPage));
+
+  scenario('a row about somebody else stays with every reader when its fact has another number, and where a cut starts inside it', async b => {
+    const { own } = await repeated(b);
+    b.who = CHARLIE;
+    expect(await b.told({ visibility: 'world' })).toBe('inserted');
+    await settleManagedGitEffects(b.engine);
+    const charlies = (await b.live()).find(f => f.who === CHARLIE)!;
+    await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw('UPDATE facts SET row_num=7 WHERE id=$1', [charlies.id]), TEST_WRITE_ATTRIBUTION));
+    const check = async () => {
+      const text = JSON.stringify(await b.op('get_page', { slug: HOLDING }, b.guest));
+      expect(text).toContain(`| 3 | ${TEA} |`);
+      expect(text).not.toContain(ALICE);
+      const left = await dropHeldFenceRows(b.engine, [ALICE, CHARLIE].map(who => ({ source_id: 'default', slug: HOLDING, chunk_text: `${heldRow(2, 'world', who).slice(8)}\nAfter the table.` })));
+      expect(left.map(cut => [cut.chunk_text.includes(ALICE), cut.chunk_text.includes(CHARLIE)])).toEqual([[false, false], [false, true]]);
+    };
+    await check();
+    await b.forget(own);
+    await check();
+  }, holdingBrain(holdingPage));
+
+  scenario('a purge takes the rows about a name without a page along too', async b => {
+    expect((await b.live()).map(f => f.who).sort()).toEqual(['alice-example', ALICE]);
+    await b.purge((await b.live()).find(f => f.who === ALICE)!.id);
+    for (const step of ['night', 'edit', 'night', 'sync'] as const) {
+      expect(await b.facts()).toEqual([]);
+      expect(b.text()).not.toContain(TEA);
+      const versions = await b.engine.executeRaw<{ text: string }>("SELECT v.compiled_truth || COALESCE(v.timeline, '') AS text FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.slug=$1", [HOLDING]);
+      expect(versions.filter(v => v.text.includes(TEA))).toEqual([]);
+      await b[step]();
+    }
+  }, holdingBrain(holdingPage.replace(heldRow(1, 'private', ALICE), `${heldRow(1, 'world', ALICE)}\n${heldRow(2, 'world', 'alice-example')}`)));
+});
+
+describe('a restored brain', () => {
+  const SOURCE = 'restored-example';
+  test('a replayed purge takes the repetition along, and nothing that is told of somebody else', async () => {
+    await withFileBeliefBrain(SOURCE, async fb => {
+      const state = async (b: BeliefBrain) => {
+        const text = (await b.engine.executeRaw<{ text: string }>('SELECT compiled_truth AS text FROM pages WHERE slug=$1', [HOLDING])).concat(await b.engine.executeRaw<{ text: string }>('SELECT v.compiled_truth AS text FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.slug=$1', [HOLDING])).map(p => p.text);
+        return { alice: text.filter(t => t.includes(ALICE)).length, charlie: text[0]!.includes(CHARLIE),
+          tombstones: (await b.engine.executeRaw<{ t: string }>("SELECT visibility || ' ' || subject AS t FROM fact_purges ORDER BY 1")).map(r => r.t) };
+      };
+      await fb.open(async b => {
+        await b.put(HOLDING, holdingPage.replace(heldRow(1, 'private', ALICE), [heldRow(1, 'private', ALICE), heldRow(2, 'world', ALICE), heldRow(3, 'world', CHARLIE)].join('\n')));
+        const ids = (await b.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 ORDER BY row_num', [TEA])).map(f => Number(f.id));
+        expect(ids).toHaveLength(3);
+        await b.engine.transaction(tx => withCoordinatedWrite(tx, [SOURCE], async () => {
+          await tx.executeRaw("UPDATE facts SET visibility='private' WHERE id=$1", [ids[1]]);
+          // Somebody else's row is in the text and not read into the facts yet.
+          await tx.executeRaw('DELETE FROM facts WHERE id=$1', [ids[2]]);
+await askToWiden(tx, SOURCE, HOLDING, new Map([[2, { from: 'private', copy: { id: ids[0]!, trust_tier: 'user_confirmed' } }]]) as never);
+        }, TEST_WRITE_ATTRIBUTION));
+      });
+      const archive = join(fb.home, 'example.gbrain-backup'), into = join(fb.home, 'restored');
+      await createPgliteBackup({ root: fb.home, output: archive });
+      const live = await fb.open(async b => {
+        const [own] = await b.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 AND row_num=1', [TEA]), purge = operationsByName.purge_fact!;
+        const dry = await purge.handler(b.ctx, { id: Number(own!.id), dry_run: true }) as Json;
+        await purge.handler(b.ctx, { id: Number(own!.id), confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: randomUUID() });
+        const facts = (lines: Awaited<ReturnType<typeof purgeLinesFromDatabase>>) => lines.flatMap(line => line.kind === 'intent' ? line.facts.map(f => `${f.visibility} ${f.subject} ${f.added === true}`) : []).sort();
+        expect(facts(await purgeLinesFromDatabase(b.engine))).toEqual(facts(readPurgeRecord(purgeMirrorPath()).lines));
+        return state(b);
+      });
+      expect(live).toEqual({ alice: 0, charlie: true, tombstones: [`private ${HOLDING}`, `private ${ALICE}`, `world ${ALICE}`] });
+      await withoutOriginal(fb.home, () => restorePgliteBackup({ archive, into }));
+      const { brain, close } = await openFileBeliefBrain(join(into, '.gbrain', 'brain.pglite'), SOURCE, join(into, 'content'));
+      try { expect(await state(brain)).toEqual(live); } finally { await close(); }
+    });
+  }, 300_000);
 });
