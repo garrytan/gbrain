@@ -11635,7 +11635,7 @@ function scanInternal(text, opts) {
             work.gatePassed++;
         }
         const head = subject === line ? m[1] : line.slice(m.index, start);
-        if (p.validate) {
+        if (p.validate && !(opts.formerRules && p.name === "voyage")) {
           if (work)
             work.validateCalls++;
           if (!p.validate(value, head)) {
@@ -11854,8 +11854,9 @@ function planRedaction(text, opts = {}) {
       continue;
     redactions.push(toFinding(hit, fullHex));
     claimed.push({ abs: hit.abs, end: hit.abs + hit.value.length, pattern: hit.pattern, ...hit.part ? { part: true } : {} });
-    if (!hit.besideLabelOnly || opts.besideLabel)
-      addEchoValue(hit.besideLabelOnly ? opts.besideLabel : echoValues, hit.pattern, hit.value);
+    const beside = hit.besideLabelOnly && !opts.formerRules;
+    if (!beside || opts.besideLabel)
+      addEchoValue(beside ? opts.besideLabel : echoValues, hit.pattern, hit.value);
   }
   claimed.sort((a, b) => a.abs - b.abs);
   return { redactions, echoValues, text, claimed, ...opts.work ? { work: opts.work } : {} };

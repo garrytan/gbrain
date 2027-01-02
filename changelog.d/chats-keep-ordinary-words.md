@@ -11,6 +11,8 @@ important: data-loss
 
 **Chats you already have:** when a chat goes on or is imported again, GBrain puts the links back from the program's own log. Update before your program deletes its old logs (Claude Code does after 30 days by default). Words that were taken out of a whole chat earlier mostly stay hidden where they were; new messages keep them.
 
+**If you use the `rust-next` engine:** it still saves chats with the old rules, so it hides there what it hid before. It follows in a later release.
+
 <!-- behavior-change: chats_keep_ordinary_words_13618 -->
 
 Contributed by @DaCal90 and @helsinglight.

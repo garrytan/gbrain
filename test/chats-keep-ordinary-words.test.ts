@@ -17,7 +17,7 @@ import { redactFindings, scanText, TRANSCRIPT_LANE_SCAN_OPTS } from '../src/core
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import { redactSession } from '../src/core/transcripts/render.ts';
-import { withoutAddedText } from '../src/core/transcripts/saved-page.ts';
+import { hidesName, maskedBefore, withoutAddedText } from '../src/core/transcripts/saved-page.ts';
 import { keepSavedTurns } from '../src/core/transcripts/saved-turns.ts';
 import { setFilteredMessages, type ParsedSession } from '../src/core/transcripts/types.ts';
 import { withholdReply } from '../src/core/libraries/session-mark.ts';
@@ -105,7 +105,7 @@ const TALK = 'The postgres container is up; connect with postgresql://localhost:
 describe('a value after a password label is hidden there only', () => {
   const redact = (texts: string[], title?: string) => {
     const { session } = redactSession({ meta: { harness: 'claude-code', sessionId: 'plain-words-0001', startedAt: '2026-10-06T09:00:00.000Z', ...(title ? { title } : {}) },
-      messages: texts.map((text, i) => ({ role: i % 2 === 0 ? 'user' : 'assistant', timestamp: `2026-10-06T09:00:0${i}.000Z`, text })) }, { userPatternsPath: '/nonexistent' });
+      messages: texts.map((text, i) => ({ role: i % 2 === 0 ? 'user' : 'assistant', timestamp: `2026-10-06T09:00:0${i}.000Z`, text })) }, { userPatternsPath: '/nonexistent', keepWords: true });
     return [...session.messages.map(m => m.text), ...(title ? [session.meta.title!] : [])];
   };
   const table = (password: string) => `| service | user | password |\n|---|---|---|\n| postgres | postgres | ${password} |`;
@@ -162,6 +162,24 @@ describe('a value after a password label is hidden there only', () => {
   });
 });
 
+test('without keepWords, as the rust-next archive saves, a link and a word after a password label are hidden as they were', () => {
+  const hide = (...texts: string[]) => redactSession({ meta: { harness: 'claude-code', sessionId: 'plain-words-0002' }, messages: texts.map(text => ({ role: 'user', timestamp: '', text })) }, { patterns: [] });
+  const { session, besideLabel } = hide(LINK, 'POSTGRES_PASSWORD: postgres', 'The postgres container is up.', KEY);
+  expect(session.messages.map(m => m.text)).toEqual(['Read later: https://news.example.com/2026/<REDACTED:voyage>', `POSTGRES_PASSWORD: ${MARK}`, `The ${MARK} container is up.`, '<REDACTED:voyage>']);
+  expect(besideLabel).toBeUndefined();
+});
+
+test('a long line without spaces and with many @ is read once, also beside a hidden token', () => {
+  const line = `{${Array.from({ length: 16_000 }, (_, n) => `"@example/garden-${n}":{"version":"3.0.4"}`).join(',')}}`;
+  const text = `NPM_TOKEN=<REDACTED:high_entropy_assignment>\n${line}`;
+  const began = performance.now();
+  expect(maskedBefore(text, true).map(piece => piece.text).join('')).toBe(text);
+  expect(hidesName(text)).toBe(false);
+  // Milliseconds; reading the rest of the line again from every @ takes over a minute.
+  expect(performance.now() - began).toBeLessThan(5_000);
+  expect(maskedBefore(`${line} alice@<REDACTED:voyage>.com`, true).filter(piece => piece.was).map(piece => piece.text)).toEqual(['alice@<REDACTED:voyage>.com']);
+}, 300_000);
+
 describe('a page that an earlier version saved with links hidden as keys', () => {
   const V = '<REDACTED:voyage>';
   const at = (minute: number) => `2026-12-08T10:0${minute}:00.000Z`;
@@ -170,7 +188,7 @@ describe('a page that an earlier version saved with links hidden as keys', () =>
   const again = (saved: readonly Line[], file: readonly Line[], { withheld, unread, undated }: { withheld?: number; unread?: 'place'; undated?: boolean } = {}) => {
     const session: ParsedSession = { meta: { harness: 'claude-code' as const, sessionId: 'links-before-0001', startedAt: at(0) }, messages: file.map(([label, minute, text]) => ({ role: label === 'User' ? 'user' as const : 'assistant' as const, timestamp: undated ? '' : at(minute), text })) };
     if (withheld !== undefined) session.messages[withheld] = withholdReply(session.messages[withheld]!);
-    const redact = (one: ParsedSession) => redactSession(one, { userPatternsPath: '/nonexistent' });
+    const redact = (one: ParsedSession) => redactSession(one, { userPatternsPath: '/nonexistent', keepWords: true });
     const plain = redact(session);
     const turns = saved.map(([label, minute, text]) => ({ label, timestamp: at(undated ? 0 : minute), text }));
     return (keepSavedTurns({ turns, ownerKnown: true, parts: 1 }, session, plain, redact, unread ? { unread } : {})?.redacted ?? plain).session.messages.map(m => m.text);
@@ -248,7 +266,7 @@ describe('a page that an earlier version saved with links hidden as keys', () =>
   test('a lost turn goes only when the chat took back that message, not one with an address in the place of its link', () => {
     const session: ParsedSession = { meta: { harness: 'claude-code', sessionId: 'links-before-0003', startedAt: at(0) }, messages: [{ role: 'user', timestamp: at(0), text: 'Hello' }] };
     setFilteredMessages(session, [{ role: 'assistant', timestamp: at(1), text: 'Send to alice-example@example.com please.' }]);
-    const redact = (one: ParsedSession) => redactSession(one, { userPatternsPath: '/nonexistent' });
+    const redact = (one: ParsedSession) => redactSession(one, { userPatternsPath: '/nonexistent', keepWords: true });
     const kept = keepSavedTurns({ turns: [{ label: 'User', timestamp: at(0), text: 'Hello' }, { label: 'Assistant', timestamp: at(1), text: `Send to ${V} please.` }], ownerKnown: true, parts: 1 }, session, redact(session), redact);
     expect(kept?.redacted.session.messages.map(m => m.text)).toEqual(['Hello', `Send to ${V} please.`]);
   });
@@ -332,14 +350,14 @@ describe('a page that an earlier version saved with links hidden as keys', () =>
   test('a turn the chat took back goes, with its link hidden too', () => {
     const session: ParsedSession = { meta: { harness: 'claude-code', sessionId: 'links-before-0002', startedAt: at(0) }, messages: [{ role: 'user', timestamp: at(0), text: 'Hello' }] };
     setFilteredMessages(session, [{ role: 'assistant', timestamp: at(1), text: LINKED }]);
-    const redact = (one: ParsedSession) => redactSession(one, { userPatternsPath: '/nonexistent' });
+    const redact = (one: ParsedSession) => redactSession(one, { userPatternsPath: '/nonexistent', keepWords: true });
     const kept = keepSavedTurns({ turns: [{ label: 'User', timestamp: at(0), text: 'Hello' }, { label: 'Assistant', timestamp: at(1), text: MASKED }, { label: 'User', timestamp: at(2), text: 'Only here' }], ownerKnown: true, parts: 1 }, session, redact(session), redact);
     expect(kept?.redacted.session.messages.map(m => m.text)).toEqual(['Hello', 'Only here']);
   });
   test('a note below a turn stays, where the turn names a file with pa- in it beside a hidden link', () => {
     const turn = { label: 'User', timestamp: at(0) };
     const said = 'Check wpa-supplicant-configuration-file.conf\nRead https://example.com/';
-    expect(withoutAddedText({ edited: true, turns: [{ ...turn, text: `${said}${V}\nMy note about the garden.` }] }, [{ ...turn, text: `${said}pa-house-votes-on-the-new-budget` }], {})).toEqual([{ ...turn, text: `${said}${V}` }]);
+    expect(withoutAddedText({ edited: true, turns: [{ ...turn, text: `${said}${V}\nMy note about the garden.` }] }, [{ ...turn, text: `${said}pa-house-votes-on-the-new-budget` }], {}, [], new Map())).toEqual([{ ...turn, text: `${said}${V}` }]);
   });
 });
 

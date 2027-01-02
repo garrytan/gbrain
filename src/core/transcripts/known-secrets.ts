@@ -141,7 +141,7 @@ export async function redactAgain(engine: KnownSecretsStore, key: KnownSecretsKe
     const named = new Set<string>();
     const tried = new Set<string>();
     const open = new Map(unsure.map(m => [find(m.role, texts.get(m)!)!, m]));
-    const place = (shown: string, one: { timestamp: string }, above: string) => `${shown}${dated ? minuteOf(one) : ''} ${stripped(shownBefore(above))}`;
+    const place = (shown: string, one: { timestamp: string }, above: string) => `${shown}${dated ? minuteOf(one) : ''} ${stripped(shownBefore(above, !!redacted.besideLabel))}`;
     const held = new Map<string, number>();
     session.messages.forEach((m, i) => {
       for (const shown of (i && find(m.role, texts.get(m)!)?.shown) || []) {

@@ -206,7 +206,9 @@ and a meeting link's `?pwd=` passcode. A value after
 a password or login label that can be a word, a name or a page name
 (`POSTGRES_PASSWORD: postgres`) is hidden beside that label only; where the
 session says it again it stays readable. A generated password, a key, a token,
-a bearer value or a cookie is hidden wherever the session repeats it.
+a bearer value or a cookie is hidden wherever the session repeats it. The
+opt-in `rust-next` engine still hides such a word in the whole chat, and a link
+with `pa-` in it.
 
 Pages imported before this detector (or a later widening of it) shipped are
 not rewritten automatically, so run the audit again after upgrading. The audit

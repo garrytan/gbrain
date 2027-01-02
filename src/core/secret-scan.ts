@@ -87,9 +87,8 @@ export interface ScanOpts {
   /** Opt-in generic high-entropy assignment heuristic. Default false. */
   highEntropy?: boolean;
   /**
-   * Opt-in `labeled_credential` detector (secret-scan-labeled.ts): a value
-   * after a password / login / credentials label. Transcript pages and the
-   * transcript audit only. Default false.
+   * Opt-in `labeled_credential` detector (secret-scan-labeled.ts): a value after a password / login / credentials
+   * label. Transcript pages and the transcript audit only. Default false.
    */
   labeledCredentials?: boolean;
   /**
@@ -99,6 +98,8 @@ export interface ScanOpts {
   transcriptRules?: boolean;
   /** Label form the previous message left dangling (`trailingDanglingLabel`): line 1 here is read as its value. Default none. */
   leadingDangling?: DanglingForm | null;
+  /** The rules before #13744 and #13618: every `pa-` with 20 characters behind it is a key, and a word after a password label is hidden everywhere. */
+  formerRules?: boolean;
   /** Work counters the scan fills in (secret-scan-work.ts); absent means no counting. */
   work?: ScanWork;
 }
@@ -957,7 +958,7 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
           if (work) work.gatePassed++;
         }
         const head = subject === line ? m[1] : line.slice(m.index, start);
-        if (p.validate) {
+        if (p.validate && !(opts.formerRules && p.name === 'voyage')) {
           if (work) work.validateCalls++;
           if (!p.validate(value, head)) {
             if (p.entropyGated) p.re.lastIndex = start;
@@ -1333,7 +1334,7 @@ export interface RedactOpts extends ScanOpts {
    * map at apply time. Pass one map for every field of a document. Default: a fresh map per `planRedaction`.
    */
   echoValues?: EchoDictionary;
-  besideLabel?: EchoDictionary; // gets the values that are hidden beside their label only
+  besideLabel?: EchoDictionary; // gets the values that are hidden beside their label only (none with `formerRules`)
 }
 
 /** The scan half of a redaction: what `applyRedaction` splices. */
@@ -1373,10 +1374,8 @@ function addEchoValue(into: EchoDictionary, pattern: string, value: string): voi
 }
 
 /**
- * Scan `text` for redaction: findings (allowlist applied), the claimed spans
- * to splice, and the eligible echo values added to `opts.echoValues` (or a
- * fresh map). Pure with respect to `text`; the only side effect is feeding
- * the shared dictionary.
+ * Scan `text` for redaction: findings (allowlist applied), the claimed spans to splice, and the eligible echo
+ * values added to `opts.echoValues` (or a fresh map). The only side effect is feeding the shared dictionary.
  */
 export function planRedaction(text: string, opts: RedactOpts = {}): RedactionPlan {
   const allowlist = opts.allowlist ?? [];
@@ -1388,7 +1387,8 @@ export function planRedaction(text: string, opts: RedactOpts = {}): RedactionPla
     if (valueAllowlisted(fullHex, allowlist)) continue;
     redactions.push(toFinding(hit, fullHex));
     claimed.push({ abs: hit.abs, end: hit.abs + hit.value.length, pattern: hit.pattern, ...(hit.part ? { part: true } : {}) });
-    if (!hit.besideLabelOnly || opts.besideLabel) addEchoValue(hit.besideLabelOnly ? opts.besideLabel! : echoValues, hit.pattern, hit.value);
+    const beside = hit.besideLabelOnly && !opts.formerRules;
+    if (!beside || opts.besideLabel) addEchoValue(beside ? opts.besideLabel! : echoValues, hit.pattern, hit.value);
   }
   claimed.sort((a, b) => a.abs - b.abs);
   return { redactions, echoValues, text, claimed, ...(opts.work ? { work: opts.work } : {}) };

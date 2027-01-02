@@ -185,7 +185,7 @@ export function callPageFor(rel: string, text: string, mtimeMs: number, prefix: 
   const lineTitle = line.replace(ANY_DATE_RE, '').replace(/^[\s:|,.-]+|[\s:|,.-]+$/g, '').trim();
   const rawTitle = ((fromName ? nameTitle || lineTitle : lineTitle || nameTitle) || 'call').slice(0, 120);
   const path = redactCallPath(rel, patterns);
-  const redacted = redactSession({ meta: { harness: 'claude-export', sessionId: path.file, title: rawTitle }, messages: [{ role: 'user', timestamp: '', text }] }, { patterns });
+  const redacted = redactSession({ meta: { harness: 'claude-export', sessionId: path.file, title: rawTitle }, messages: [{ role: 'user', timestamp: '', text }] }, { patterns, keepWords: true });
   const title = redacted.session.meta.title ?? rawTitle;
   const body = neutralizeOutsideText(redacted.session.messages[0]!.text).replace(/\s+$/, '');
   const slugTitle = slugifySegment(title).slice(0, 80).replace(/-+$/, '') || 'call';
@@ -231,7 +231,7 @@ const callImportOf = (frontmatter: unknown): { file?: unknown; root?: unknown; p
 
 /** A file path with the same credential redaction as the call's title, so a secret in a file name is never stored or printed. */
 export function redactCallPath(rel: string, patterns: ImportRedactionPattern[]): { file: string; redactions: number } {
-  const r = redactSession({ meta: { harness: 'claude-export', sessionId: '', title: rel }, messages: [] }, { patterns });
+  const r = redactSession({ meta: { harness: 'claude-export', sessionId: '', title: rel }, messages: [] }, { patterns, keepWords: true });
   return { file: r.session.meta.title ?? rel, redactions: r.redactionCount };
 }
 

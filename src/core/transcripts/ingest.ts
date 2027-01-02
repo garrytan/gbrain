@@ -410,14 +410,14 @@ export async function runTranscriptsIngest(
         }
 
         try {
-          const redact = (s: ParsedSession) => redactSession(s, { userPatternsPath: opts.userPatternsPath, patterns: redactionPatterns });
+          const redact = (s: ParsedSession) => redactSession(s, { userPatternsPath: opts.userPatternsPath, patterns: redactionPatterns, keepWords: true });
           pageCeiling ??= opts.dryRun ? Math.floor(PAGE_MAX_BYTES * PAGE_CEILING_FILL) : await transcriptPageCeiling(engine);
           const stored = opts.dryRun
             ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, savedSlug: null, titleOverCap: false, unmarked: false }
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
           const savedTurns = async () => (stored.savedSlug ? (await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1), [], [], { undated: !fileHasTimes(session) }))?.turns ?? [] : []);
           const secrets = opts.dryRun ? null : await redactAgain(engine, { lane: 'import', sourceId: opts.sourceId ?? 'default', harness: opts.provider ?? session.meta.harness, id: transcriptFullId(session.meta.sessionId, opts.provider) },
-            session, redact, { write: true, pages: async () => [await savedTurns()], whole: async redacted => goneFrom(await savedTurns(), redacted.session.messages, fileHasTimes(session)).gone.every(gone => !gone) });
+            session, redact, { write: true, pages: async () => [await savedTurns()], whole: async redacted => goneFrom(await savedTurns(), redacted.session.messages, fileHasTimes(session), true).gone.every(gone => !gone) });
           let redacted = secrets?.redacted ?? redact(session);
           const saved = stored.savedSlug ? await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1), redacted.session.messages, session.messages, { undated: !fileHasTimes(session), words: redacted.besideLabel }) : null;
           outcome.redactions = redacted.redactionCount;

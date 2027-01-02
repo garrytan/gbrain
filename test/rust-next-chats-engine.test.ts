@@ -8,7 +8,6 @@
  * 4. No production seam: the commands run as their own processes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -94,41 +93,6 @@ describe.skipIf(!PROGRAM)('chats on the rust-next engine', () => {
     expect(await page(tuesday)).toContain('It whistles again.');
     expect(await page('conversations/days/2026-11-10')).toContain('3 messages');
     expect((await old()).saved).toBe(0);
-  }, 180_000);
-
-  test('links, page names and words stay when a chat is saved and grows, a key and a password right after its label do not', async () => {
-    const link = 'https://news.example.com/2026/pa-house-votes-on-the-new-budget';
-    const key = ['pa', 'k7QwZr2mXb9TtLc4VhN8sYdJ1fGpRu6EoKa3WiM5xB0'].join('-');
-    const turns: Turn[] = [['2026-11-04T08:00:00.000Z', 'user', 'image: postgres:16\nPOSTGRES_PASSWORD: postgres'], ['2026-11-04T08:01:00.000Z', 'assistant', `Read ${link}, then start postgres. The key is ${key}`]];
-    chat(id(74), turns);
-    const slug = of(await old(), '2026-11-04');
-    chat(id(74), [...turns, ['2026-11-04T09:00:00.000Z', 'user', 'The postgres volume is safe.']]);
-    const before = await page(slug);
-    await old();
-    for (const text of [before, await page(slug)]) {
-      for (const has of ['image: postgres:16', 'POSTGRES_PASSWORD: <REDACTED:labeled_credential>', `Read ${link}, then start postgres. The key is <REDACTED:voyage>`]) expect(text.split(has).length).toBe(2);
-      expect(text).not.toContain(key.slice(3));
-    }
-    expect(await page(slug)).toContain('The postgres volume is safe.');
-
-    // As an earlier version saved it, the link taken for a key: it comes back, and the last message can have grown in its minute.
-    const [, head, body] = /^---\n([^]*?)\n---\n([^]*)$/.exec(await page(slug))!;
-    const was = body!.replaceAll(link.slice(link.indexOf('pa-')), '<REDACTED:voyage>').trim();
-    await over(slug, `---\n${head!.replace(/body_sha256: \w+/, `body_sha256: ${createHash('sha256').update(was).digest('hex')}`)}\n---\n\n${was}\n`);
-    expect(await page(slug)).not.toContain(link);
-    chat(id(74), [...turns, ['2026-11-04T09:00:00.000Z', 'user', 'The postgres volume is safe. Thank you.']]);
-    expect(day(await old(), slug)).toEqual(['saved']);
-    const text = await page(slug);
-    for (const has of [link, 'The postgres volume is safe. Thank you.', 'The key is <REDACTED:voyage>']) expect(text.split(has).length).toBe(2);
-
-    // And with the word that one hid in the whole chat.
-    const [, top, rest] = /^---\n([^]*?)\n---\n([^]*)$/.exec(text)!;
-    const hid = rest!.replaceAll('postgres', '<REDACTED:labeled_credential>').trim();
-    await over(slug, `---\n${top!.replace(/body_sha256: \w+/, `body_sha256: ${createHash('sha256').update(hid).digest('hex')}`)}\n---\n\n${hid}\n`);
-    expect(await page(slug)).not.toContain('The postgres volume');
-    chat(id(74), [...turns, ['2026-11-04T09:00:00.000Z', 'user', 'The postgres volume is safe. Thank you. Bye.']]);
-    expect(day(await old(), slug)).toEqual(['saved']);
-    for (const has of ['image: postgres:16', 'then start postgres.', 'The postgres volume is safe. Thank you. Bye.', 'POSTGRES_PASSWORD: <REDACTED:labeled_credential>']) expect((await page(slug)).split(has).length).toBe(2);
   }, 180_000);
 
   test('what somebody wrote into a page stays, and so do turns the chat has lost', async () => {

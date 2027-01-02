@@ -92,7 +92,7 @@ function redactCronJob(
   echoValues?: EchoDictionary,
 ): string {
   let out = redactFindings(sanitizeForJsonb(raw), {
-    ...TRANSCRIPT_LANE_SCAN_OPTS,
+    ...TRANSCRIPT_LANE_SCAN_OPTS, formerRules: true, // it names the page, which has to keep its name
     ...(echoValues?.size ? { echoValues } : {}),
   }).text;
   if (patterns) {
@@ -334,7 +334,7 @@ export async function keepSavedDay(engine: BrainEngine, sourceId: string, before
   // A login that a message of another day gave away, before the chat lost it: this day can say it again, and only that day's page tells.
   const others = [...otherDays()].sort((a, b) => (a.day < b.day ? -1 : 1));
   // A chat with a complete record needs no look at them.
-  const hasAddress = !complete && messages.some(m => shownBefore(m.text) !== m.text);
+  const hasAddress = !complete && messages.some(m => shownBefore(m.text, true) !== m.text);
   const lostDays = hasAddress ? await turnsOfLostDays(engine, others, input.harness, input.conversationKey, session) : [];
   const elsewhere = lostDays.filter((turns, i) => hasLostLogin([...lostDays[i - 1]?.slice(-1) ?? [], ...turns], input.redacted.session.messages, fileHasTimes(session), explains)).flat();
   const chatAlone = (): ArchiveDayInput => {

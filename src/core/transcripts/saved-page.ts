@@ -126,23 +126,28 @@ export const USER_MARK = '<REDACTED:user-pattern>';
 export const ORDINARY_MARK = '<REDACTED:voyage>';
 const ORDINARY_MARKS = [ORDINARY_MARK, '<REDACTED:labeled_credential>', '<REDACTED:high_entropy_assignment>'];
 const ADDRESS_PART = `(?:[\\w-]|${ORDINARY_MARKS.join('|')})+`;
-// An address of which an earlier version hid a part: a link's or a password's word in it.
+// An address of which an earlier version hid a part, a link's or a password's word in it: a match with a mark. No lookahead for
+// the mark here: from every `@example/…` of a long line without spaces it would read the rest of the line again.
 // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- compile-time literal
-const MASKED_IN_PART = new RegExp(`(?<![\\w.%+-])(?=[^\\s@]*@)(?=[^\\s]*<REDACTED:)(?:[\\w.%+-]|${ORDINARY_MARKS.join('|')})+@${ADDRESS_PART}(?:\\.${ADDRESS_PART})*(?:\\.[A-Za-z]{2,}|(?<=>))`, 'g');
+const MASKED_IN_PART = new RegExp(`(?<![\\w.%+-]|${ORDINARY_MARKS.join('|')})(?:[\\w.%+-]|${ORDINARY_MARKS.join('|')})+@${ADDRESS_PART}(?:\\.${ADDRESS_PART})*(?:\\.[A-Za-z]{2,}|(?<=>))`, 'g');
 /** A text with the mark of a whole address where a page hides a link's part of one. */
 export const withNamesHidden = (text: string) => text.replace(MASKED_IN_PART, found => (found.includes(ORDINARY_MARK) ? USER_MARK : found));
 /** Whether a page's text hides an address or a name. */
 export const hidesName = (text: string) => withNamesHidden(text).includes(USER_MARK);
 
-/** A text in pieces: what was masked then has `was`. */
-export function maskedBefore(text: string): Array<{ text: string; was?: string }> {
+/**
+ * A text in pieces: what was masked then has `was`. `partly`: an address of which a part has a mark of its own counts too, as it
+ * has to where pages are compared by the rules that keep links (`RedactedSession.besideLabel`). The rust-next archive doesn't yet.
+ */
+export function maskedBefore(text: string, partly = false): Array<{ text: string; was?: string }> {
   let pieces: Array<{ text: string; was?: string }> = [{ text }];
-  for (const pattern of text.includes('@') ? [...FORMERLY_MASKED, ...(text.includes('<REDACTED:') ? [MASKED_IN_PART] : [])] : FORMERLY_MASKED.slice(0, 1)) {
+  for (const pattern of text.includes('@') ? [...FORMERLY_MASKED, ...(partly && text.includes('<REDACTED:') ? [MASKED_IN_PART] : [])] : FORMERLY_MASKED.slice(0, 1)) {
     pieces = pieces.flatMap(piece => {
       if (piece.was) return [piece];
       const out: typeof pieces = [];
       let at = 0;
       for (const hit of piece.text.matchAll(pattern)) {
+        if (pattern === MASKED_IN_PART && !hit[0].includes('<REDACTED:')) continue;
         out.push({ text: piece.text.slice(at, hit.index) }, { text: hit[0], was: USER_MARK });
         at = hit.index + hit[0].length;
       }
@@ -152,10 +157,10 @@ export function maskedBefore(text: string): Array<{ text: string; was?: string }
   return pieces;
 }
 /** A text as a page of then shows it. */
-export const shownBefore = (text: string) => maskedBefore(text).map(piece => piece.was ?? piece.text).join('');
+export const shownBefore = (text: string, partly = false) => maskedBefore(text, partly).map(piece => piece.was ?? piece.text).join('');
 /** A speaker's label as a page of then shows it: `speakerLabel` takes the colon out of the mark. */
 export const LABEL_MARK = USER_MARK.replace(':', ' ');
-export const labelBefore = (label: string) => maskedBefore(label).map(piece => (piece.was ? LABEL_MARK : piece.text)).join('');
+export const labelBefore = (label: string, partly = false) => maskedBefore(label, partly).map(piece => (piece.was ? LABEL_MARK : piece.text)).join('');
 
 /** Earlier versions took every `pa-` at the start of a word with 20 characters behind it for a Voyage key, in links and page names too (#13744). */
 const LINK_BEFORE = `(?:(?<![A-Za-z0-9_])|(?<=${ESCAPE_BOUNDARY}))pa-[A-Za-z0-9_-]{20,}`;
@@ -175,7 +180,7 @@ export function piecesBefore(text: string, words: ReadonlyMap<string, string> = 
   const said = [...words.keys()].sort((a, b) => b.length - a.length).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- every word is escaped
   const hidden = new RegExp(`${USER_MARK}|(?:${[...ORDINARY_MARKS, LINK_BEFORE, ...said].join('|')})+`, 'g');
-  return maskedBefore(text).flatMap(piece => {
+  return maskedBefore(text, true).flatMap(piece => {
     if (piece.was) return [piece];
     const out: ReturnType<typeof maskedBefore> = [];
     let at = 0;
@@ -298,20 +303,20 @@ export async function readOwnText(engine: BrainEngine, sourceId: string, baseSlu
  */
 function ownLengths(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly SavedTurn[], own: OwnText, last: readonly string[] = [], words?: Words): number[] {
   const masked = part.edited && part.turns.some(turn => turn.text.includes(USER_MARK) || turn.label.includes(LABEL_MARK));
-  const said = Map.groupBy(masked ? [...now, ...now.map(turn => ({ ...turn, label: labelBefore(turn.label), text: shownBefore(turn.text) }))] : now, place);
+  const said = Map.groupBy(masked ? [...now, ...now.map(turn => ({ ...turn, label: labelBefore(turn.label, !!words), text: shownBefore(turn.text, !!words) }))] : now, place);
   return part.turns.map((turn, i) => {
     const { text } = turn;
     if (!part.edited) return text.length;
     // A page that hides a login shows the other addresses beside it.
-    const shown = new Set(masked ? maskedBefore(text).filter(piece => piece.was).map(piece => piece.text) : []);
-    const beside = (one: string) => (masked ? maskedBefore(one).map(piece => (shown.has(piece.text) ? piece.text : piece.was ?? piece.text)).join('') : one);
+    const shown = new Set(masked ? maskedBefore(text, !!words).filter(piece => piece.was).map(piece => piece.text) : []);
+    const beside = (one: string) => (masked ? maskedBefore(one, !!words).map(piece => (shown.has(piece.text) ? piece.text : piece.was ?? piece.text)).join('') : one);
     const ends = (length: number) => length > 0 && (length === text.length || text[length] === '\n');
     const ones = [...[...(said.get(place(turn)) ?? []), ...(said.get(place({ ...turn, timestamp: '' })) ?? [])].map(one => one.text), ...(i === part.turns.length - 1 ? last : [])];
     const lengths = [
       ...ones.flatMap(one => [one, beside(one)]).map(one => one.trimEnd()).filter(one => text.startsWith(one)).map(one => one.length),
       ...(own[hashOf(place(turn))] ?? []).map(one => one.split('.')).filter(([length, hash]) => ends(Number(length)) && hashOf(text.slice(0, Number(length))) === hash).map(([length]) => Number(length)),
     ];
-    return Math.max(0, ...lengths.filter(ends)) || (hasFormerMark(text) && ownEnd(text, ones, words)) || text.length;
+    return Math.max(0, ...lengths.filter(ends)) || (words && hasFormerMark(text) && ownEnd(text, ones, words)) || text.length;
   });
 }
 

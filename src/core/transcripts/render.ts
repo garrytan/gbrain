@@ -238,10 +238,13 @@ export function loadImportRedactionPatterns(userPatternsPath?: string): ImportRe
  * independently left those cross-field echoes in the page. The per-field
  * `redactions` that feed `redactionCount` (the receipt) are unchanged by the
  * echo pass: an echo is not a claim and adds no finding.
+ *
+ * `keepWords`: links with `pa-` in them and words after a password label stay (#13744, #13618). The rust-next archive doesn't
+ * ask for it yet: its pages are compared to the letter, and one with an old mark in it would no longer grow.
  */
 export function redactSession(
   session: ParsedSession,
-  opts: { userPatternsPath?: string; patterns?: ImportRedactionPattern[] } = {},
+  opts: { userPatternsPath?: string; patterns?: ImportRedactionPattern[]; keepWords?: boolean } = {},
 ): RedactedSession {
   const patterns = opts.patterns ?? loadImportRedactionPatterns(opts.userPatternsPath);
   let redactionCount = 0;
@@ -258,7 +261,7 @@ export function redactSession(
     // TRANSCRIPT_LANE_SCAN_OPTS: transcripts opt into the assignment
     // heuristic, the labeled-credential detector and the transcript-only
     // rules (see doc comment above); the shared scanner keeps all off by default.
-    const planned = planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues, besideLabel });
+    const planned = planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues, besideLabel, formerRules: !opts.keepWords });
     plans.push(planned);
     return planned;
   };
@@ -345,7 +348,7 @@ export function redactSession(
     meta.raw = raw;
   }
 
-  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, spans, logins, ...(echoValues.size ? { echoValues } : {}), ...(besideLabel.size ? { besideLabel } : {}) };
+  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, spans, logins, ...(echoValues.size ? { echoValues } : {}), ...(opts.keepWords ? { besideLabel } : {}) };
 }
 
 // ── Rendering ────────────────────────────────────────────────────────────────
