@@ -125,7 +125,7 @@ const URL_RE = /\b(?:https?:\/\/|www\.)\S+/gi;
  * not this sender's ask.
  */
 export function asksQuestion(text: string): boolean {
-  return textAboveForward(text).replace(URL_RE, '').includes('?');
+  return /[?？؟]/u.test(textAboveForward(text).replace(URL_RE, ''));
 }
 
 const ACK_ONLY_RE =
