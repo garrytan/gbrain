@@ -116,6 +116,7 @@ export const GATEWAY_REFRESH_JOB_NAMES = new Set([
   // other embed jobs — otherwise a worker booted before `config set` embeds
   // nothing on the catch-up.
   'connector-sync',
+  'connector-sync-account',
   'extract-takes-from-pages',
   'embed-catch-up',
   // #3387: chronicle_extract's judge is a gateway chat call — without the
@@ -650,10 +651,12 @@ export async function registerBuiltinHandlers(
   // connector-sync: fetch a chat provider's history and ingest it. Fetch+ingest
   // needs no LLM, but the PGLite embed kickoff calls runEmbedCore inline, so
   // it's in GATEWAY_REFRESH_JOB_NAMES (gateway refresh before the handler).
-  registerBuiltinJob(worker, engine, 'connector-sync', async (job) => {
+  const connectorSync: MinionHandler = async (job) => {
     const { makeConnectorSyncHandler } = await import('../core/minions/handlers/connector-sync.ts');
     return await makeConnectorSyncHandler(engine)(job);
-  });
+  };
+  registerBuiltinJob(worker, engine, 'connector-sync', connectorSync);
+  registerBuiltinJob(worker, engine, 'connector-sync-account', connectorSync);
 
   worker.register('extract-ner', makeExtractNerHandler(engine));
   registerBuiltinJob(worker, engine, 'extract-takes-from-pages', makeExtractTakesFromPagesHandler(engine));
