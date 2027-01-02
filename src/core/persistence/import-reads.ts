@@ -19,7 +19,7 @@
 import type { BrainEngine, PageSnapshot } from '../engine.ts';
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import { SAFE_FENCE_SQL } from '../page-state/projections.ts';
-import { STORED_TIMELINE_SQL, TAKE_COLLISIONS_SQL } from './canonical-projections.ts';
+import { STORED_TIMELINE_COLUMNS, STORED_TIMELINE_SQL, TAKE_COLLISIONS_SQL } from './canonical-projections.ts';
 import { SYNC_ORIGIN_PAGES_SQL } from './sync-origin.ts';
 import { registerSliceView } from './slice-memo.ts';
 
@@ -137,7 +137,7 @@ export function sliceReads(engine: BrainEngine, slice: { sourceId: string; pageI
     const id = String(params[0]);
     if (!ids.has(id)) return undefined;
     if (kind === TIMELINE) return once(kind, async () => byKey(await engine.executeRaw<Record<string, unknown>>(
-      'SELECT page_id,id,date::text AS date,source,summary,detail FROM timeline_entries WHERE page_id=ANY($1::bigint[]) AND event_page_id IS NULL ORDER BY page_id,date,id', [pageIds]), 'page_id', true))
+      `SELECT page_id,${STORED_TIMELINE_COLUMNS} FROM timeline_entries WHERE page_id=ANY($1::bigint[]) AND event_page_id IS NULL ORDER BY page_id,date,id`, [pageIds]), 'page_id', true))
       .then(rows => rows.get(id) ?? []);
     if (kind === FENCE) return once(kind, async () => byKey(await engine.executeRaw<Record<string, unknown>>(
       "SELECT id,chunker_version FROM pages WHERE id=ANY($1::bigint[]) AND deleted_at IS NULL AND body_storage IS DISTINCT FROM 'segmented'", [pageIds]), 'id', true))

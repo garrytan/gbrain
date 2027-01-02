@@ -463,8 +463,11 @@ export const TAKE_COLLISIONS_SQL = `SELECT k.row_num FROM takes k
     JOIN jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text,kind text,holder text) ON n.row_num=k.row_num
     WHERE k.page_id=$1 AND (k.claim,k.kind,k.holder) IS DISTINCT FROM (n.claim,n.kind,n.holder) ORDER BY k.row_num LIMIT $3`;
 
+/** What a save reads of each stored timeline row; the slice read (import-reads.ts) reads the same. */
+export const STORED_TIMELINE_COLUMNS = `id,date::text AS date,source,summary,detail,created_at='1970-01-01 00:00:00+00' AS undated`;
+
 /** A page's own (non-event) timeline rows, in date order. */
-export const STORED_TIMELINE_SQL = `SELECT id,date::text AS date,source,summary,detail,created_at='1970-01-01 00:00:00+00' AS undated FROM timeline_entries WHERE page_id=$1 AND event_page_id IS NULL ORDER BY date,id`;
+export const STORED_TIMELINE_SQL = `SELECT ${STORED_TIMELINE_COLUMNS} FROM timeline_entries WHERE page_id=$1 AND event_page_id IS NULL ORDER BY date,id`;
 
 function storedTimeline(engine: BrainEngine, pageId: number): Promise<StoredTimelineRow[]> {
   return engine.executeRaw<StoredTimelineRow>(STORED_TIMELINE_SQL, [pageId]);
