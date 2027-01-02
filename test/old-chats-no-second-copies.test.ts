@@ -27,6 +27,7 @@ import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { renderPartContent } from '../src/core/transcripts/render.ts';
+import { heldTurns } from '../src/core/transcripts/same-conversation.ts';
 import { parseSavedTurns } from '../src/core/transcripts/saved-turns.ts';
 import { runTranscriptsIngest, type TranscriptsIngestOpts } from '../src/core/transcripts/ingest.ts';
 import { chatgptDetail, chatgptHandler, claudeHandler, newFixtureState, type FixtureConversation, type FixtureState } from './fixtures/connectors/fixture-server.ts';
@@ -39,6 +40,15 @@ setDefaultTimeout(120_000);
 const SOURCE = 'chats', ARCHIVE = 'archive';
 const T0 = Date.parse('2026-04-12T09:30:00Z') / 1000;
 const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
+
+test("gbrain's own page with only a question holds no answer of the same words", () => {
+  const page = [{ label: 'User', timestamp: '', text: 'Yes' }];
+  expect(heldTurns(page, [{ role: 'assistant', texts: ['Yes'] }])).toEqual([false]);
+  expect(heldTurns(page, [{ role: 'user', texts: ['Yes'] }])).toEqual([true]);
+  const block = 'word '.repeat(3_000).trim(), blocks = ['Use git -- short', block].map(text => ({ label: 'Assistant', timestamp: '', text }));
+  expect(heldTurns(blocks, [{ role: 'assistant', texts: [`Use git --short\n${block}`] }])).toEqual([false]);
+  expect(heldTurns(blocks, [{ role: 'assistant', texts: [`Use git -- short\n${block}`] }])).toEqual([true]);
+});
 
 for (const backend of testBackends()) for (const managed of [false, true]) describe(`an old copy of a chat [${backend}, managed writes ${managed ? 'on' : 'off'}]`, () => {
   let engine: BrainEngine, close: () => Promise<void>, home: string, n = 0;
@@ -793,6 +803,21 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect((await saved(c)).says).toEqual([`Should I delete ${mark(c)}?`, 'Yes']);
   }));
 
+  test('that catches up leaves an answer whose spaces changed on the page of its own', () => inHome(async () => {
+    await fresh();
+    const c = chat(), state = newFixtureState([c]);
+    await oldPage(c);
+    goOn(c);
+    c.turns.at(-1)!.text = `Use git status --short for ${mark(c)}.`;
+    await sync(state);
+    c.turns.at(-1)!.text = `Use git status -- short for ${mark(c)}.`;
+    c.updateTime += 60;
+    await oldPage(c);
+    c.turns.push({ role: 'user', text: `Next, ${mark(c)}?` });
+    expect(await sync(state)).toMatchObject({ continued: 1 });
+    expect((await saved(c)).says.map(said => said.replace(/\s/g, ''))).toEqual(c.turns.slice(4).map(t => t.text.replace(/\s/g, '')));
+  }));
+
   test('there twice gets an exchange that is repeated', () => inHome(async () => {
     await fresh();
     const c = chat(), state = newFixtureState([c]), again = c.turns.slice(2).map(t => ({ ...t }));
@@ -803,9 +828,10 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect((await saved(c)).says).toEqual(again.map(t => t.text));
   }));
 
-  for (const where of ['header', 'text']) test(`whose second part was purged, with the id only in the ${where} of the first one, keeps the chat out`, () => inHome(async () => {
+  for (const where of ['header', 'text']) test(`whose second part was purged, with the id only in the ${where} of the first one and another chat's link in the second, keeps the chat out`, () => inHome(async () => {
     await fresh();
     const c = chat(), state = newFixtureState([c]), slug = `archive/${mark(c)}-p2`;
+    c.turns[2]!.text += ` As in ${link(chat())}.`;
     await oldPage(c, where === 'header' ? { conversation_id: c.id } : {}, { slug: `archive/${mark(c)}-p1`, body: `${where === 'text' ? `[Open](${link(c)})\n\n` : ''}${named(c.turns.slice(0, 2))}` });
     await oldPage(c, {}, { slug, body: named(c.turns.slice(2)) });
     expect(await sync(state)).toMatchObject({ alreadyThere: 1 });
@@ -828,17 +854,17 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
       const c = chat(), next = { role: 'user' as const, text: `Should I buy ${mark(c)} now?` };
       await goesOnWith(c, [next], `${numbered(c)}\n\n${label}: ${next.text}`);
     }
-    const warned = chat(), timed = (c: FixtureConversation, last: string) => c.turns.map((t, i) => `**${t.role === 'user' ? 'User' : 'Assistant'} (Apr ${12 + i}, 1${i}:0${i} ${i % 2 ? 'AM' : 'PM'})**${i === 3 ? last : ''}: ${t.text}`).join('\n\n');
+    const warned = chat(), timed = (c: FixtureConversation, last: string) => c.turns.map((t, i) => `**${t.role === 'user' ? 'User' : 'Assistant'} (${['Tue', 'Wed', 'Sat', 'Sun', 'Mon'][i]}, ${['Apr', 'May', 'Jun', 'Sep', 'Dec'][i]} ${12 + i}, 1${i}:0${i} ${i % 2 ? 'AM' : 'PM'})**${i === 3 ? last : ''}: ${t.text}`).join('\n\n');
     await goesOnWith(warned, [], timed(warned, ' NEVER'), [warned.turns[3]!.text]);
     const all = chat();
     await goesOnWith(all, [{ role: 'user', text: `Thanks, ${mark(all)}.` }], timed(all, ''));
   }));
 
-  for (const named of [true, false]) test(`without an id that begins with something else is listed, ${named ? 'with' : 'without'} names`, () => inHome(async () => {
+  for (const how of ['with names', 'without names', 'with questions as headings']) test(`without an id that begins with something else is listed, ${how}`, () => inHome(async () => {
     await fresh();
     const c = chat(), state = newFixtureState([c]);
     const other = { ...c, turns: [{ role: 'user' as const, text: 'Which trains go to Oslo?' }, { role: 'assistant' as const, text: 'One every morning.' }, ...c.turns] };
-    await oldPage(c, {}, { body: named ? oldText(other) : `# ${c.title}\n\n${other.turns.map(t => t.text).join('\n\n')}` });
+    await oldPage(c, {}, { body: how === 'with names' ? oldText(other) : `# ${c.title}\n\n${other.turns.map((t, i) => `${i === 0 && how !== 'without names' ? '## ' : ''}${t.text}`).join('\n\n')}` });
     goOn(c);
     expect(await sync(state)).toMatchObject({ undecided: 1, ingest: { imported: 0 } });
   }));

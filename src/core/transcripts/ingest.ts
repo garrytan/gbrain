@@ -579,8 +579,8 @@ const BEGINNING = 20;
 function messagesToKeep(redacted: RedactedSession, missing: readonly boolean[], onPage: readonly SavedTurn[], origin?: readonly number[]): boolean[] {
   const left = new Map<string, number>(), keyOf = (turn: SavedTurn) => `${turn.label}\u0000${turn.text}`;
   for (const turn of onPage) left.set(keyOf(turn), (left.get(keyOf(turn)) ?? 0) + 1);
-  const find = turnFinder(onPage);
-  const begun = (m: TranscriptMessage) => { const turn = turnOf(m, m.text); return find(turn.text, one => one.label === turn.label && one.text !== turn.text, 0, BEGINNING) !== null; };
+  const find = turnFinder(onPage, BEGINNING);
+  const begun = (m: TranscriptMessage) => { const turn = turnOf(m, m.text); return find(turn.text, one => one.label === turn.label && one.text !== turn.text) !== null; };
   const keep = missing.map((lacks, i) => lacks || origin?.[i] === -1 || begun(redacted.session.messages[i]!)), keys = redacted.session.messages.map(m => keyOf(turnOf(m, m.text)));
   const counts = (i: number) => { const n = left.get(keys[i]!) ?? 0; left.set(keys[i]!, n - 1); return n > 0; };
   keep.forEach((kept, i) => { if (kept) counts(i); });

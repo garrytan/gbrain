@@ -43,10 +43,10 @@ async function chatsOf(engine: BrainEngine, sourceId: string, pageId: number, pa
   const named = chatIdsIn(`${page.slug} ${JSON.stringify(page.frontmatter ?? {})}`);
   if ((page.frontmatter as Record<string, unknown> | null)?.transcript_import) return named;
   const chats = new Set([...named, ...await linkedChats(engine, [pageId])]), { base, number } = partOf(page.slug);
-  if (chats.size || !number) return [...chats];
-  // A later part of a page that some program split may name its chat only on the first one.
+  if (named.length || !number) return [...chats];
+  // A later part of a page that some program split may name its chat only on the first one, and mention others.
   const first = await engine.executeRaw<{ id: number; slug: string; frontmatter: unknown }>('SELECT id, slug, frontmatter FROM pages WHERE source_id=$1 AND slug = ANY($2::text[])', [sourceId, [base, ...partNames(base, 1)]]);
-  return [...new Set([...first.flatMap(({ slug, frontmatter }) => chatIdsIn(`${slug} ${JSON.stringify(frontmatter ?? {})}`)), ...await linkedChats(engine, first.map(({ id }) => Number(id)))])];
+  return [...new Set([...chats, ...first.flatMap(({ slug, frontmatter }) => chatIdsIn(`${slug} ${JSON.stringify(frontmatter ?? {})}`)), ...await linkedChats(engine, first.map(({ id }) => Number(id)))])];
 }
 
 /** The chats that the pages' text links to. */

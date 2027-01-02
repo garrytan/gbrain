@@ -100,8 +100,9 @@ function* placesOf({ lines, heads }: PageWords, said: readonly Said[], from: num
   }
 }
 
-const TIME_WORDS = new Set(['am', 'pm', ...['short', 'long'].flatMap(form => Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(2024, i, i + 1))).flatMap(date =>
-  [{ month: form }, { weekday: form }].map(part => date.toLocaleDateString('en-US', { ...part, timeZone: 'UTC' } as Intl.DateTimeFormatOptions).toLowerCase())))]);
+const named = (n: number, part: 'month' | 'weekday', dateOf: (i: number) => number) => (['short', 'long'] as const).flatMap(form =>
+  Array.from({ length: n }, (_, i) => new Date(dateOf(i)).toLocaleDateString('en-US', { [part]: form, timeZone: 'UTC' }).toLowerCase()));
+const TIME_WORDS = new Set(['am', 'pm', ...named(12, 'month', i => Date.UTC(2024, i, 1)), ...named(7, 'weekday', i => Date.UTC(2024, 0, i + 1))]);
 /** What stays the same in one speaker's labels: numbers and the words of a date don't. */
 const labelKey = (label: string): string => /\d/.test(label)
   ? label.replace(/\d+/g, '#').replace(/\p{L}+/gu, word => (TIME_WORDS.has(word.toLowerCase()) ? '' : word)).replace(/\s+/g, ' ').trim() : label;
@@ -116,18 +117,18 @@ const dense = (text: string) => text.replace(/\s+/g, ''), spaced = (text: string
 
 /**
  * Finds a message among the turns: as one of them, or as the blocks that one speaker's turns of one time are. `begun`: also
- * where they are only its beginning, of at least that length.
+ * where they are only its beginning, of at least that length, or have other spaces.
  */
-export function turnFinder(turns: readonly SavedTurn[]) {
-  const said = turns.map(({ text }) => dense(text));
-  return (message: string, fits: (turn: SavedTurn) => boolean, from = 0, begun = 0): { label: string; end: number } | null => {
-    const whole = dense(message), long = Buffer.byteLength(message, 'utf8') >= BLOCKS;
+export function turnFinder(turns: readonly SavedTurn[], begun = 0) {
+  const words = begun ? dense : spaced, said = turns.map(({ text }) => words(text));
+  return (message: string, fits: (turn: SavedTurn) => boolean, from = 0): { label: string; end: number } | null => {
+    const whole = words(message), long = Buffer.byteLength(message, 'utf8') >= BLOCKS;
     for (let at = from; whole && at < turns.length; at++) {
-      const { label, timestamp, text: first } = turns[at]!;
-      let text = '';
-      for (let to = at; to < turns.length && whole.startsWith(text + said[to]!) && fits(turns[at]!) && (to === at || long && turns[to]!.label === label && turns[to]!.timestamp === timestamp); to++) {
-        text += said[to]!;
-        if (text === whole ? to > at || spaced(first) === spaced(message) : begun && text.length >= begun) return { label, end: to + 1 };
+      const { label, timestamp } = turns[at]!;
+      let left = whole;
+      for (let to = at; to < turns.length && left.startsWith(said[to]!) && fits(turns[at]!) && (to === at || long && turns[to]!.label === label && turns[to]!.timestamp === timestamp); to++) {
+        left = left.slice(said[to]!.length).trimStart();
+        if (!left || begun && whole.length - left.length >= begun) return { label, end: to + 1 };
       }
     }
     return null;
@@ -136,7 +137,7 @@ export function turnFinder(turns: readonly SavedTurn[]) {
 
 /** What the turns of gbrain's own pages hold of the chat, in its order. */
 export function heldTurns(turns: readonly SavedTurn[], messages: readonly ComparableMessage[]): boolean[] {
-  const find = turnFinder(turns), whose = new Map<string, TranscriptMessage['role']>();
+  const find = turnFinder(turns), whose = new Map<string, TranscriptMessage['role']>([['User', 'user'], ['Assistant', 'assistant']]);
   let cursor = 0;
   return messages.map(({ role, texts }) => {
     for (const text of texts) {
@@ -212,7 +213,7 @@ export function heldMessages(page: PageWords, messages: readonly ComparableMessa
     for (let line = 0; line < lines.length && !others; line++) {
       if (covered.has(line)) continue;
       const { full } = lines[line]!;
-      others = names.includes(NO_LABEL) && (line >= first.end || !full.startsWith('#')) || names.includes(labelKey(full)) || headsOf(full, false, line).some(head => head.label !== null && names.includes(`:${labelKey(head.label)}`));
+      others = names.includes(NO_LABEL) && (line > 0 || !full.startsWith('#')) || names.includes(labelKey(full)) || headsOf(full, false, line).some(head => head.label !== null && names.includes(`:${labelKey(head.label)}`));
     }
   }
   return { spans, others };
