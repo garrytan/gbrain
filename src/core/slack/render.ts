@@ -18,12 +18,14 @@ import { createHash } from 'node:crypto';
 import { dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
+import type { SlackPageEntry } from './aging.ts';
 import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSkippable, SlackUser } from './types.ts';
 
 /** A rendered page larger than this is held, never truncated. */
 export const MAX_SLACK_PAGE_BYTES = 2 * 1024 * 1024;
 /** Bumped when the render changes, so every day in the lookback re-renders once. */
 const RENDER_VERSION = 1;
+const DELETED = '_(message deleted)_';
 
 export class SlackPageTooLargeError extends Error {
   readonly code = 'connector_item_too_large';
@@ -173,7 +175,7 @@ function messageLines(m: SlackMessage, users: Readonly<Record<string, SlackUser>
   const userName = (id: string) => users[id]?.name ?? id;
   const files = (m.files ?? []).map(fileText);
   const said = !m.text?.trim() && !files.length && forwards.length ? '_(forwarded a message)_' : slackText(m.text ?? '', userName);
-  const lines = m.subtype === 'tombstone' ? ['_(message deleted)_']
+  const lines = m.subtype === 'tombstone' ? [DELETED]
     : neutralizeOutsideText([said, files.join(' ')].filter(Boolean).join('\n').split(/\r\n?|[\n\u2028\u2029]/).map(line => line.trimStart()).filter(Boolean).join('\n')).split('\n');
   const edited = m.edited ? ' _(edited)_' : '';
   const text = `${marker}${lines.shift() ?? ''}`;
@@ -191,6 +193,14 @@ function chatNames(channel: SlackChannelInfo): { title: string; line: string } {
   if (channel.kind === 'dm') return { title: `Slack DM with ${name}`, line: `**Direct message:** with ${speakerName(name)}` };
   if (channel.kind === 'group_dm') return { title: `Slack group DM with ${name}`, line: `**Group message:** with ${speakerName(name)}` };
   return { title: `#${name}`, line: `**Channel:** #${inline(name)}` };
+}
+
+/** The messages and replies of a stored day page, without what they forward (see `oldestGone`). */
+export function slackPageEntries(text: string): SlackPageEntry[] {
+  return [...text.matchAll(/^\*\*.+?\*\* \((\d{4}-\d{2}-\d{2}) (\d{1,2}):(\d{2}) ([AP])M\): (?!↪ \(forwarded by )(.*)$/gm)].map(([, day, hour, minute, half, said]) => ({
+    at: Date.parse(`${day}T${String(Number(hour) % 12 + (half === 'P' ? 12 : 0)).padStart(2, '0')}:${minute}:00Z`),
+    isPlace: said!.endsWith(DELETED),
+  }));
 }
 
 export function renderSlackDay(input: SlackDayInput): string {
