@@ -99,7 +99,7 @@ export function moveOverEdits(root: string, target: string, paths: string[], mov
   const head = entriesAt(top, 'HEAD', paths), incoming = entriesAt(top, target, paths), entry = (path: string, of: Entry) => `${of.mode} ${of.oid}\t${path}`;
   const done: string[] = [];
   let indexed = false;
-  const holds = (path: string, content: Buffer) => { try { return readFileSync(at(path)).equals(content); } catch { return false; } };
+  const holds = (path: string, content: Buffer) => { try { return readFileSync(at(path)).equals(content); } catch { return false; } }; // silent-read-ok: a file that is gone or unreadable does not hold it, so nothing is written over it
   // The index goes back first: should Git keep it locked, the files hold both sides and the next run goes on from there.
   const undo = () => {
     if (indexed) putEntries(top, paths.map(p => entry(p, files.get(p)!.staged)), []);
