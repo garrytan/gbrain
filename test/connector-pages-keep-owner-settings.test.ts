@@ -630,8 +630,8 @@ function registerSuite(backend: TestBackend) {
       const long = `${anew}\n${'A line of a long transcript.\n\n'.repeat(40_000)}`;
       type Started = Awaited<ReturnType<typeof start>>;
       /** The item gets other text and another name; every page of the source then. */
-      const afterMove = async (s: Started) => {
-        await s.sync(() => { s.provider.say('zebracorn after'); s.provider.move!(); });
+      const afterMove = async (s: Started, stays = false) => {
+        await s.sync(() => { s.provider.say('zebracorn after'); if (!stays) s.provider.move!(); });
         const live = await engine.executeRaw<{ id: number; slug: string; frontmatter: Record<string, unknown>; body_storage: string; compiled_truth: string }>(
           'SELECT id, slug, frontmatter, body_storage, compiled_truth FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [s.id]);
         return Promise.all(live.map(async ({ id, slug, frontmatter, body_storage, compiled_truth }) => {
@@ -645,14 +645,16 @@ function registerSuite(backend: TestBackend) {
         expect(pages).toEqual([{ visibility: 'private', item: '', others: false, news: false, words: true }, { visibility: 'private', item: idLine(page), others: false, news: true, words: false }]);
       };
 
+      /** Nobody recorded who made the source's pages. */
+      const asFromOldVersion = (s: Started) => async (tx: Pick<BrainEngine, 'executeRaw'>) => {
+        await tx.executeRaw('UPDATE page_versions SET write_origin=NULL WHERE page_id IN (SELECT id FROM pages WHERE source_id=$1)', [s.id]);
+        await tx.executeRaw('UPDATE pages SET write_origin=NULL, content_author=NULL, content_author_hash=NULL WHERE source_id=$1', [s.id]);
+      };
       for (const [name, type] of [['gmail', 'email'], ['calendar', 'note'], ['google contacts', 'person']] as const) for (const recorded of [true, false]) {
         test(`${name}: an item has no open page when its owner writes it anew${recorded ? '' : ' and nobody recorded who made it'}, ${on}`, async () => {
           const s = await start(providers[name]!(home), managed);
           const page = await s.update();
-          if (!recorded) await s.behind(async tx => {
-            await tx.executeRaw('UPDATE page_versions SET write_origin=NULL WHERE page_id IN (SELECT id FROM pages WHERE source_id=$1)', [s.id]);
-            await tx.executeRaw('UPDATE pages SET write_origin=NULL, content_author=NULL, content_author_hash=NULL WHERE source_id=$1', [s.id]);
-          });
+          if (!recorded) await s.behind(asFromOldVersion(s));
           await s.save('put_page', page.slug, () => ({ content: anew.replace('type: note', `type: ${type}`) }));
           if (recorded) return expectBothPrivate(s, page);
           const pages = await afterMove(s);
@@ -694,25 +696,39 @@ function registerSuite(backend: TestBackend) {
         await expectBothPrivate(s, page);
       }, 180_000);
 
-      for (const [what, lines] of [['names a meeting instead', 'meeting_id: m-example\n'], ['says that it was no page of an item', 'was_page_of: ""\n'], ['leaves the id empty', 'google_contact_id: ""\n']] as const) for (const deleted of [false, true])
-        test(`google contacts: the contact's next page is private when its private page was written anew${deleted ? ' and then deleted' : ''} and the text ${what}, ${on}`, async () => {
+      for (const [what, lines] of [['names a meeting instead', 'meeting_id: m-example\n'], ['says that it was no page of an item', 'was_page_of: ""\n'], ['leaves the id empty', 'google_contact_id: ""\n']] as const) for (const then of ['', ' and then deleted', ' and then deleted while the contact keeps its name'])
+        test(`google contacts: the contact's next page is private when its private page was written anew twice${then} and the text ${what}, ${on}`, async () => {
           const s = await start(providers['google contacts']!(home), managed);
           const page = await s.update();
-          await s.save('put_page', page.slug, () => ({ content: anew.replace('visibility: private\n', `visibility: private\n${lines}`) }));
-          if (deleted) await s.remove(page.slug);
-          const next = (await afterMove(s)).filter(p => p.news);
+          for (const words of ['First words.', 'My own words.']) await s.save('put_page', page.slug, () => ({ content: anew.replace('visibility: private\n', `visibility: private\n${lines}`).replace('My own words.', words) }));
+          if (then) await s.remove(page.slug);
+          const next = (await afterMove(s, then.endsWith('name'))).filter(p => p.news);
           expect(next).toEqual(next.map(p => ({ ...p, visibility: 'private', others: false })));
-          if (!deleted) expect(next).toHaveLength(1);
+          if (!then) expect(next).toHaveLength(1);
         }, 180_000);
 
-      test(`google contacts: a contact stays out when its page was written anew and then purged, ${on}`, async () => {
+      const purge = async (s: Started, slug: string) => {
+        const { revision } = JSON.parse((await s.call('get_page', { slug }, false)).text) as { revision: string };
+        const purged = await s.call('delete_page', { slug, purge: true, expected_revision: revision }, false);
+        expect(purged.isError ? purged.text : '').toBe('');
+      };
+      for (const from of ['the sync', 'an old version']) test(`google contacts: a contact stays out when its page from ${from} was written anew and then purged, ${on}`, async () => {
+        const s = await start(providers['google contacts']!(home), managed);
+        const page = await s.update();
+        if (from !== 'the sync') await s.behind(asFromOldVersion(s));
+        await s.save('put_page', page.slug, () => ({ content: anew }));
+        await purge(s, page.slug);
+        expect(await afterMove(s)).toEqual([]);
+      }, 180_000);
+
+      test(`google contacts: a contact's page written anew still counts when a copy of it is purged, ${on}`, async () => {
         const s = await start(providers['google contacts']!(home), managed);
         const page = await s.update();
         await s.save('put_page', page.slug, () => ({ content: anew }));
-        const { revision } = JSON.parse((await s.call('get_page', { slug: page.slug }, false)).text) as { revision: string };
-        const purged = await s.call('delete_page', { slug: page.slug, purge: true, expected_revision: revision }, false);
-        expect(purged.isError ? purged.text : '').toBe('');
-        expect(await afterMove(s)).toEqual([]);
+        const { frontmatter } = (await engine.getPage(page.slug, { sourceId: s.id }))!;
+        await s.save('put_page', 'notes/my-copy', () => ({ content: anew.replace('visibility: private\n', `visibility: private\nwas_page_of: ${JSON.stringify(frontmatter.was_page_of)}\n`) }));
+        await purge(s, 'notes/my-copy');
+        expect((await afterMove(s)).filter(p => p.news)).toMatchObject([{ visibility: 'private' }]);
       }, 180_000);
 
       for (const name of ['google contacts', 'apple contacts']) for (const way of ['put_page', 'capture'] as const) for (const news of [false, true]) {

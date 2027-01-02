@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown } from '../markdown.ts';
-import { endsInHashOf, isPageOfItem, isSurelyPageOfItem, ITEM_IDS, itemIds, itemLeft, keptPageSql, markOfItem, onceConnectorTextSql, pagesNamingItem } from './owner-labels.ts';
+import { endsInHashOf, isPageOfItem, isSurelyPageOfItem, ITEM_IDS, itemIds, itemLeft, keptPageSql, leftLine, markOfItem, onceConnectorTextSql, pagesNamingItem } from './owner-labels.ts';
 
 const MARK = 'item:';
 const sha256Hex = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -33,6 +33,12 @@ async function pagesNaming(engine: BrainEngine, sourceId: string, item: Record<s
   return pages.map(page => ({ ...page, sure: own.has(page.slug) }));
 }
 
+/** Whether another live page was the item's before somebody replaced its text, such as the page that the purged one is a copy of. */
+async function anotherLeft(engine: BrainEngine, sourceId: string, item: Record<string, unknown>, except: number): Promise<boolean> {
+  const [row] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2 AND frontmatter @> $3::text::jsonb LIMIT 1`, [sourceId, except, leftLine(item)]);
+  return row !== undefined;
+}
+
 /**
  * What a purge keeps about the item its page was made for, to store beside the hashes of the page's text. The first mark
  * is the purge's own and says that it looked: without another one its page's name keeps no item out.
@@ -44,8 +50,10 @@ export async function purgedItemMarks(tx: BrainEngine, sourceId: string, pageId:
   const { id } = (page.frontmatter ?? {}) as Record<string, unknown>;
   if (typeof id === 'string' && CHAT_PAGE.test(id)) marks.push(`${MARK}${id}`);
   const frontmatter = (page.frontmatter ?? {}) as Record<string, unknown>;
-  for (const item of [...itemIds(frontmatter), ...itemLeft(frontmatter)]) {
-    if (isPageOfItem(page, item) && !(await pagesNaming(tx, sourceId, item, pageId)).some(other => other.sure)) marks.push(markOfItem(item));
+  const left = itemLeft(frontmatter);
+  for (const item of [...itemIds(frontmatter), ...left]) {
+    if (!left.includes(item) && !isPageOfItem(page, item) || (await pagesNaming(tx, sourceId, item, pageId)).some(other => other.sure)) continue;
+    if (!left.includes(item) || !await anotherLeft(tx, sourceId, item, pageId)) marks.push(markOfItem(item));
   }
   return marks;
 }
