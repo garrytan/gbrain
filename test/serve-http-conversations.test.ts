@@ -174,6 +174,15 @@ for (const backend of testBackends()) describe(`conversation imports in the web 
     for (const c of state.conversations) expect((await copies(c)).length).toBe(1);
   });
 
+  test('Stop says so when a sync it does not reach goes on', async () => {
+    const lock = (await tryAcquireDbLock(engine, connectorSyncLockId('chatgpt'), 5))!;
+    try {
+      for (const [path, body] of [['run', { kind: 'all' }], ['stop', {}], ['decide', { same: [] }]] as const)
+        expect(await post(`chatgpt/${path}`, body)).toMatchObject({ status: 409, body: { code: 'CONVERSATIONS_BUSY', detail: expect.stringContaining('where it was started') } });
+    } finally { await lock.release(); }
+    expect((await post('chatgpt/stop', {})).status).toBe(200);
+  });
+
   test('a sign-in the service refuses is named, and a new one clears it', async () => {
     state.conversations = [chat()];
     state.script = [{ pathIncludes: '/api/auth/session', status: 401, body: {} }, { pathIncludes: '/backend-api/', status: 401, body: {} }];
