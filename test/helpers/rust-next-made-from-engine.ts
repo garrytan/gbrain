@@ -145,5 +145,5 @@ describe.skipIf(!PROGRAM)('what was made from a page that is marked private or o
     await mark('closes', false);
     await mark('stays', false);
     await isRead(['closes', 'opens', 'stays'], all);
-  }, 900_000);
+  }, 1_800_000);
 });

@@ -1423,6 +1423,8 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
   const probes = new Map<string, Promise<DurabilityProbe>>();
   const deferred: { effects: PersistenceEffect[]; binding: WorktreeBinding; hardened: Promise<DurabilityProbe> }[] = [];
   const unpushed: Unpushed = new Map();
+  // The worktrees, with their roots, where this round records an effect as skipped because Git is off.
+  const skipping = new Map<string, string>();
   const commitGroup = async (effects: PersistenceEffect[], binding: WorktreeBinding & { local_path: string }) => {
     // A group yields to publications still queued for its worktree: a serial
     // producer (the grandfather step) publishes ahead and its Git work arrives
@@ -1473,7 +1475,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
             { fix: effectStatusFix(effect) });
           if (!turnedOff.has(effect.source_id)) turnedOff.set(effect.source_id, await gitTurnedOff(engine, effect.source_id, own));
           const off = turnedOff.get(effect.source_id);
-          if (off) { await completeEffect(engine, effect, off); continue; }
+          if (off) { skipping.set(binding.worktree_id, binding.local_path); await completeEffect(engine, effect, off); continue; }
           if (effect.data.push_only === true) { committedAtPublication.push(effect); continue; }
           const path = await singleFileGitTarget(engine, effect, { ...own, local_path: own.local_path }, attempt, opts.signal);
           if (path !== null) targets.push({ effect, path, attempt });
@@ -1601,7 +1603,6 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
     }
     if (!deferred.length) break;
     const groups = deferred.splice(0);
-    const skipping = new Map<string, string>();
     for (let i = 0; i < groups.length; i++) {
       const { effects, binding, hardened } = groups[i]!;
       try {
@@ -1628,6 +1629,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
     }
     // Queued again, they are claimed in the next round, which reads the setting anew.
     for (const [worktreeId, root] of skipping) if (await catchUpIfTurnedOn(engine, opts.hostId, worktreeId)) probes.delete(root);
+    skipping.clear();
   }
   await pushCommitted(engine, opts, unpushed, takeLock);
   return attempted;

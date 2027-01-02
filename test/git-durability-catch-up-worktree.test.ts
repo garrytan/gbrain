@@ -8,7 +8,7 @@
  *     touches nothing where Git was not turned on;
  *   - a source that is archived or a read-only mirror is left out, and an archived one is caught up after its restore;
  *   - a checkout that is being handed over, or belongs to another computer, is left alone;
- *   - a page that the owner was about to skip at the moment Git was turned on is committed too;
+ *   - a page that the owner was about to skip at the moment Git was turned on is committed too, also when it was off only for a moment;
  *   - a source in another repository keeps its own setting and its own skipped pages.
  * Runs on PGLite and, with DATABASE_URL, on Postgres.
  */
@@ -24,7 +24,8 @@ import { runPersistenceAdministration } from '../src/core/persistence/administra
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { catchUpEnabledWorktrees } from '../src/core/persistence/git-durability-policy.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
-import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
+import { acquireWorktree, claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { disposePersistenceConsumer, startPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { git } from './helpers/git-publication.ts';
@@ -236,6 +237,28 @@ for (const backend of testBackends()) describe(`[${backend}] turning Git on catc
     } finally { installFaultHook(undefined); skipped.resolve(); }
     await settleManagedGitEffects(engine);
     expect(pushed(root)).toEqual(['notes/topics/alpha.md']);
+  }), 180_000);
+
+  test('Git is turned off and on again while the owner works through several pages: none of them is left out', () => twoSources(async brain => {
+    const { engine, root } = brain, names = ['alpha', 'beta', 'gamma'];
+    const of = async (column: string) => (await engine.executeRaw<{ is: string }>(`SELECT ${column} AS is FROM ${column === 'state' ? "persistence_effects WHERE kind='git'" : 'persistence_host_bindings'}`)).map(row => row.is);
+    for (const name of names) await save(brain, 'default', `topics/${name}`);
+    await disposePersistenceConsumer(engine);
+    expect(await setting(engine, 'default', 'enable')).toMatchObject({ queued_catch_up: 3 });
+    const lock = (await acquireWorktree((await getWorktreeBinding(engine, 'default', localHostId()))!, 0, undefined, engine))!;
+    let recorded = 0, again: Record<string, any> | undefined;
+    installFaultHook(async point => { if (point === 'effect:git:mid' && ++recorded === 2) again = await setting(engine, 'default', 'enable'); });
+    try {
+      const pass = runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 });
+      await waitFor(async () => (await of('state')).every(state => state === 'running'), { timeoutMs: 20_000, label: 'the owner has all three pages' });
+      const off = setting(engine, 'default', 'disable');
+      await waitFor(async () => (await of('git_durability')).every(is => is === 'disabled'), { timeoutMs: 20_000, label: 'Git is off' });
+      await lock.release();
+      await pass; await off;
+    } finally { installFaultHook(undefined); }
+    expect(again).toMatchObject({ applied: true, queued_catch_up: 1 });
+    await settleManagedGitEffects(engine);
+    expect(pushed(root)).toEqual(names.map(name => `notes/topics/${name}.md`));
   }), 180_000);
 
   test('a file edited by hand since does not hold back the other page of the same write', () => twoSources(async brain => {

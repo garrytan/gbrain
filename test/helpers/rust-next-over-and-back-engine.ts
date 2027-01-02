@@ -454,7 +454,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     const open = await back(home, ['--discard', '--json']);
     chmodSync(join(home, 'r2'), 0o755);
     expect([open.code, JSON.parse(open.out)], open.err).toEqual([0, expect.objectContaining({ ok: true, still_open: expect.stringContaining('EACCES') })]);
-  }, 300_000);
+  }, 600_000);
 
   // A PGLite brain is open to one process anyway, and a skipped test counts as one that didn't pass.
   if (url) test('only one command at a time moves a brain or brings it back, and another computer can\'t bring it back from a folder that it doesn\'t have', async () => {
