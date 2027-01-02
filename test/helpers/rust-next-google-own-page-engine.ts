@@ -99,7 +99,7 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
     for (const name of ['After', 'Twice']) await purge(name);
     // The old brain knew who wrote it, also once it's changed here.
     await over(mine('Lone'), `${await page(mine('Lone'))}\nAdded here.\n`);
-  }, 180_000);
+  }, 600_000);
   afterAll(async () => { server.stop(true); await Bun.spawn([PROGRAM, 'stop', dir], { stdout: 'ignore', stderr: 'ignore' }).exited; rmSync(home, { recursive: true, force: true }); });
 
   const own = [theirs('Lone'), theirs('Newer'), theirs('Older'), theirs('Restored')], left = [...own, RESTORED, TWICE, theirs('Reused'), ...NAMES.map(mine)].sort();

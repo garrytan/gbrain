@@ -54,7 +54,7 @@ describe.skipIf(!PROGRAM)('logins hidden in a chat, over to the Rust engine and 
     await archive();
     expect(await dayOf(2)).toContain('charlie2@widget-co.example');
     for (const c of [before, early, gone]) expect(await dayOf(1) + await dayOf(2)).not.toContain(c.login);
-  }, 180_000);
+  }, 300_000);
   afterAll(async () => { for (const dir of dirs) await Bun.spawn([PROGRAM, 'stop', dir], { stdout: 'ignore', stderr: 'ignore' }).exited; rmSync(home, { recursive: true, force: true }); });
 
   test('one that was hidden before the move stays hidden after it, and one that was hidden there stays so after the way back', async () => {

@@ -41,8 +41,7 @@ serde_json = "1.0"
 sha2 = "0.10"
 unicode-normalization = "0.1"
 
+# What is shipped is optimized further, in scripts/release-engine-build.ts. For each of the 70 test programs that takes most of the time of a check.
 [profile.release]
 opt-level = 3
-lto = "thin"
-codegen-units = 1
 panic = "unwind"

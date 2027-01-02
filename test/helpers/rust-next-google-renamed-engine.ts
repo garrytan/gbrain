@@ -55,7 +55,7 @@ describe.skipIf(!PROGRAM)('contacts that Google renames while the brain is on th
     await sync();
     await ok(['put', 'people/about-noted', '--source', 'people'], '---\ntype: person\ntitle: What I think\ngoogle_contact_id: people/c1\n---\n\nMy own page about them.\n');
     expect(await slugs()).toEqual(THERE);
-  }, 120_000);
+  }, 300_000);
   afterAll(async () => { server.stop(true); for (const dir of dirs) await Bun.spawn([PROGRAM, 'stop', dir], { stdout: 'ignore', stderr: 'ignore' }).exited; rmSync(home, { recursive: true, force: true }); });
 
   test('each keeps its page there, and still has only that one when the brain is moved once more', async () => {

@@ -11,6 +11,7 @@ use gbrain_records::store::Way;
 use gbrain_save::memory::fact_id;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -299,21 +300,24 @@ fn a_copy_killed_in_the_middle_goes_on() {
     }
     input.flush().unwrap();
     assert_eq!(said.next().unwrap().unwrap(), "{\"after\":0}");
-    assert!(said.next().unwrap().unwrap().contains("saved_to"));
+    let saved: Value = serde_json::from_str(&said.next().unwrap().unwrap()).unwrap();
+    let saved = saved["saved_to"].as_u64().unwrap();
     child.kill().unwrap();
     child.wait().unwrap();
 
     // Its files alone don't have everything, so it isn't made again from them, also if it was stopped after the list of its repositories was written.
     let sources = dir.0.join("sources.json");
-    let bytes = || std::fs::metadata(dir.0.join("records.redb")).unwrap().len();
-    let there = bytes();
+    // It's still the same file, which nobody else can be called while it's open here. Its length can change: whoever opens it first after a kill repairs it.
+    let store = || std::fs::File::open(dir.0.join("records.redb")).unwrap();
+    let there = store();
+    let is_same = || store().metadata().unwrap().ino() == there.metadata().unwrap().ino();
     for is_listed in [false, true] {
         if is_listed {
             std::fs::write(&sources, "[]").unwrap();
         }
         let why = Brain::open(&dir.0).err().unwrap().to_string();
         assert!(why.contains("copy_not_finished"), "{why}");
-        assert_eq!(bytes(), there);
+        assert!(is_same());
     }
     std::fs::remove_file(&sources).unwrap();
     assert!(run("compare", &dir.0, &all).1.contains("copy_not_finished"));
@@ -332,6 +336,8 @@ fn a_copy_killed_in_the_middle_goes_on() {
     assert!(why.contains("copy_cut_short"));
     let n = said[0]["after"].as_u64().unwrap();
     assert!(n > 1000, "{n}");
+    // What it said was saved is there, also after others opened it.
+    assert!(n >= saved, "{n} of {saved}");
     let (said, why, ok) = run("copy", &dir.0, &after(n));
     assert!(ok, "{why}");
     assert_eq!(said.last().unwrap(), &json!({ "whole": true }));

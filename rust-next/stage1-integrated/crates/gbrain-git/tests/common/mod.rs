@@ -140,7 +140,9 @@ impl Queue {
         let at = dir.join("queue");
         let text = std::fs::read_to_string(&at).unwrap_or_default();
         let whole = &text[..text.rfind('\n').map_or(0, |n| n + 1)];
-        std::fs::write(&at, whole).unwrap();
+        // Written over in place, it would be empty for whoever is killed right then.
+        std::fs::write(dir.join("queue.new"), whole).unwrap();
+        std::fs::rename(dir.join("queue.new"), &at).unwrap();
         Self {
             waiting: whole
                 .lines()
