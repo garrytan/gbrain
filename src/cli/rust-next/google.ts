@@ -9,7 +9,7 @@ import { defaultGoogleAddTuning, parseGoogleAddFlag, preflightGoogleAccess } fro
 import { atomicWriteFileSync } from '../../core/atomic-write.ts';
 import { writeJsonDocument } from '../../core/cli-force-exit.ts';
 import type { GBrainConfig } from '../../core/config.ts';
-import { endsInHashOf, forgetTextOfPurged, KEPT_CONTACT_PAGES, keptContactPage, madeFor, madeForItem, markOfItem, LABELS, withLabels, withLabelsOfAll } from '../../core/connectors/owner-labels.ts';
+import { endsInHashOf, KEPT_CONTACT_PAGES, keptContactPage, madeFor, madeForItem, LABELS, withLabels, withLabelsOfAll } from '../../core/connectors/owner-labels.ts';
 import { FACTS_FENCE_BEGIN } from '../../core/facts-fence.ts';
 import { TAKES_FENCE_BEGIN } from '../../core/takes-fence.ts';
 import { CredentialError } from '../../core/creds/errors.ts';
@@ -532,8 +532,6 @@ async function pagesHere(config: RustNextConfig, source: string, now?: GoogleSet
   pages.sort((a, b) => order(a) < order(b) ? -1 : 1);
   for (const [kind, key] of Object.entries(ID_KEY)) {
     const rows = pages.flatMap(p => typeof p.fields[key] === 'string' ? [{ p, slug: p.slug, title: null, dir: kind === 'c' ? dir : null, item: p.fields[key], made_for: madeFor(key, p.first[key]!, p.was_service, p.was?.version_history_gap_at), kept: kind === 'c' && keptPages.has(keptContactPage(p.slug, p.fields[key])) }] : []);
-    const marks = [...new Set(rows.filter(row => row.made_for === 'text').map(row => markOfItem({ [key]: row.item })))];
-    if (marks.length) { const { purged } = await ask(config, { op: 'purged', source, hashes: marks }) as { purged: boolean[] }; forgetTextOfPurged(key, rows, new Set(marks.filter((_, i) => purged[i]))); }
     const own = madeForItem(rows), proven = new Set([...own].map(row => row.item));
     for (const row of rows) {
       const { p, item: id } = row, date = p.fields[kind === 'e' ? 'start' : 'date'];

@@ -436,7 +436,7 @@ async function publishOwnerPage(engine: BrainEngine, input: PageActionInput, int
         await (intent.mode === 'claim_origin' ? withPageTierKept(tx, input, write) : write());
         if (prior) await recordAgentPageLowering(tx, { operation: TRUST_OWNER_PAGE_OPERATION, source_id: input.sourceId, slug: input.slug }, { tier: prior.tier, revision: prior.revision }, PROVENANCE_PROPOSER);
         if (writeThrough && file?.ok && file.target) {
-          const written = await writeThrough.writePageThrough(tx, input.slug, { sourceId: input.sourceId, expectedFileBytes: file.target.expectedFileBytes, ...(typeof file.target.expectedFileBytes === 'string' ? { fileText: inFile?.(file.target.expectedFileBytes) } : {}) });
+          const written = await writeThrough.writePageThrough(tx, input.slug, { sourceId: input.sourceId, expectedFileBytes: file.target.expectedFileBytes, ...(input.inFile ? { keepsHeader: true } : {}), ...(typeof file.target.expectedFileBytes === 'string' ? { fileText: inFile?.(file.target.expectedFileBytes) } : {}) });
           if (written.skipped === 'file_changed') throw changedSincePreview(pageRef(input.sourceId, input.slug), ACTION_NAMES[intent.mode]);
           if (!written.written) {
             throw opError('unavailable', `The page file of ${pageRef(input.sourceId, input.slug)} could not be written (${written.skipped ?? written.error}); nothing was changed.`,

@@ -594,8 +594,8 @@ function registerSuite(backend: TestBackend) {
     for (const managed of [true, false]) {
       const on = `managed writes ${managed ? 'on' : 'off'}`;
       const idLine = (page: { frontmatter: Record<string, unknown> }) => {
-        const key = ['google_contact_id', 'event_id', 'thread_id', 'apple_contact_id', 'meeting_id'].find(k => page.frontmatter[k])!;
-        return `${key}: ${JSON.stringify(page.frontmatter[key])}`;
+        const key = ['google_contact_id', 'event_id', 'thread_id', 'apple_contact_id', 'meeting_id'].find(k => page.frontmatter[k]);
+        return key === undefined ? '' : `${key}: ${JSON.stringify(page.frontmatter[key])}`;
       };
 
       for (const name of ['gmail', 'calendar', 'google contacts', 'apple contacts', 'meetings']) {
@@ -639,10 +639,14 @@ function registerSuite(backend: TestBackend) {
           return { visibility: frontmatter.visibility, item: idLine({ frontmatter }), others: !(await s.call('get_page', { slug }, true)).isError, news: text.includes('zebracorn after'), words: text.includes('My own words.') };
         }));
       };
-      const onePage = (page: { frontmatter: Record<string, unknown> }) => [{ visibility: 'private', item: idLine(page), others: false, news: true, words: true }];
+      /** What was written anew is the owner's own; the item's news goes to a page beside it that is as private. */
+      const expectBothPrivate = async (s: Started, page: { frontmatter: Record<string, unknown> }) => {
+        const pages = (await afterMove(s)).sort((a, b) => Number(a.news) - Number(b.news));
+        expect(pages).toEqual([{ visibility: 'private', item: '', others: false, news: false, words: true }, { visibility: 'private', item: idLine(page), others: false, news: true, words: false }]);
+      };
 
       for (const [name, type] of [['gmail', 'email'], ['calendar', 'note'], ['google contacts', 'person']] as const) for (const recorded of [true, false]) {
-        test(`${name}: an item ${recorded ? 'keeps one page' : 'has no open page'} when its owner writes it anew${recorded ? '' : ' and nobody recorded who made it'}, ${on}`, async () => {
+        test(`${name}: an item has no open page when its owner writes it anew${recorded ? '' : ' and nobody recorded who made it'}, ${on}`, async () => {
           const s = await start(providers[name]!(home), managed);
           const page = await s.update();
           if (!recorded) await s.behind(async tx => {
@@ -650,10 +654,9 @@ function registerSuite(backend: TestBackend) {
             await tx.executeRaw('UPDATE pages SET write_origin=NULL, content_author=NULL, content_author_hash=NULL WHERE source_id=$1', [s.id]);
           });
           await s.save('put_page', page.slug, () => ({ content: anew.replace('type: note', `type: ${type}`) }));
+          if (recorded) return expectBothPrivate(s, page);
           const pages = await afterMove(s);
-          if (recorded) expect(pages).toEqual(onePage(page));
-          // A page that only its text proves to be the sync's is somebody's own once that text is gone, so the news may go beside it.
-          else expect({ open: pages.filter(p => p.visibility !== 'private' || p.others), news: pages.some(p => p.news), words: pages.some(p => p.words) }).toEqual({ open: [], news: true, words: true });
+          expect({ open: pages.filter(p => p.visibility !== 'private' || p.others), news: pages.some(p => p.news), words: pages.some(p => p.words) }).toEqual({ open: [], news: true, words: true });
         }, 180_000);
       }
 
@@ -684,12 +687,27 @@ function registerSuite(backend: TestBackend) {
           },
         }),
       };
-      for (const [way, write] of Object.entries(ways)) test(`calendar: an event keeps one page when ${way} replaces it, ${on}`, async () => {
+      for (const [way, write] of Object.entries(ways)) test(`calendar: an event has no open page when ${way} replaces it, ${on}`, async () => {
         const s = await start(providers.calendar!(home), managed);
         const page = await s.update();
         await write(s, page.slug);
-        expect(await afterMove(s)).toEqual(onePage(page));
+        await expectBothPrivate(s, page);
       }, 180_000);
+
+      for (const name of ['google contacts', 'apple contacts']) for (const way of ['put_page', 'capture'] as const) for (const news of [false, true]) {
+        test(`${name}: what its owner wrote anew with ${way} stays when the item${news ? ' has news and then' : ''} goes at the provider, ${on}`, async () => {
+          const provider = providers[name]!(home);
+          try {
+            const s = await start(provider, managed);
+            const page = await s.update();
+            await s.save(way, page.slug, () => ({ content: anew.replace('visibility: private\n', '') }));
+            if (news) await s.sync(() => provider.say('zebracorn after'));
+            await s.sync(() => provider.gone!(true));
+            const left = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%My own words.%'", [s.id]);
+            expect(left.map(row => row.slug)).toEqual([page.slug]);
+          } finally { provider.stop?.(); }
+        }, 180_000);
+      }
 
       test(`github: an issue keeps one page when its owner writes it anew and the repository gets another name, ${on}`, async () => {
         const fake = fakeGitHub();

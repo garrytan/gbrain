@@ -558,6 +558,12 @@ item's file name, such as `-02b7d881`, still counts as the item's. Give your cop
 another name. When GBrain isn't sure that it made a page, it leaves that
 page alone and makes a new one.
 
+If you replace a contact's page whole (`put_page`, `capture`) and leave out the
+line with the contact's id, the page is yours from then on. GBrain notes the
+contact in its header (`was_page_of`), so the contact's next page is as private
+as yours. The same note goes on the page of an event or a mail; there the code at
+the end of the file name still counts, so move your text to a page of its own.
+
 The page is hidden together with what you added to it: takes, timeline entries,
 tags and the facts saved in it. For 72 hours `gbrain restore <slug>` brings it back. After that
 GBrain keeps a copy that only you can read: `gbrain pages kept` lists it,

@@ -131,11 +131,11 @@ async function itemKeys(engine: BrainEngine, sourceId: string, render: Frontmatt
       WHERE p.frontmatter->>'repo' <> $3`, [sourceId, JSON.stringify({ repo: render.repo }), render.repo]);
     keys.push(...names.map(({ repo }) => ({ kind: 'repo', repo })));
   }
-  return keys.map(key => JSON.stringify(key));
+  return [...keys, ...ITEM_IDS.flatMap(key => typeof render[key] === 'string' ? [{ [WAS_PAGE_OF]: wasPageOf(key, render[key]) }] : [])].map(key => JSON.stringify(key));
 }
 
 /** A stored page and who made it: `text`, it is as a connector wrote it; `outside`, it was made over a connection; `local`, this machine wrote it last. */
-type StoredPage = { slug: string; type: string; title: string; frontmatter: unknown; live: boolean; hidden_at: number | null; text: boolean; kept: boolean; outside: boolean; local: boolean; item: string | null; made_for: 'own' | 'text' | null; dir: string | null };
+type StoredPage = { slug: string; type: string; title: string; frontmatter: unknown; live: boolean; hidden_at: number | null; text: boolean; kept: boolean; outside: boolean; local: boolean; item: string | null; made_for: 'own' | 'both' | 'text' | null; dir: string | null };
 
 const lastPart = (slug: string) => slug.slice(slug.lastIndexOf('/') + 1);
 /** Connectors end the name of a page with a hash of its item's id where the rest of the name can change. */
@@ -176,7 +176,7 @@ const UNRECORDED = ['import', 'managed_file_import', 'managed_sync_import', 'tru
 
 /**
  * SQL: who put the item's id in the header of page `alias`, by the oldest record of the page that has it: 'own', a connector
- * did; 'text', nobody recorded it, and the header and text are as the connector writes them; null, somebody else did. What the page says
+ * did; 'text', nobody recorded it, and the header and text are as the connector writes them; 'both', that and a connector wrote on it later; null, somebody else did. What the page says
  * now, its name and its later versions don't tell: anybody can put an id on a page, and a sync may have written over it since.
  * Nor does the oldest record left of a page whose history has gaps. Where a long text isn't at hand, a recorded connector is enough.
  */
@@ -185,7 +185,7 @@ const madeForSql = (alias: string, key: ItemId) => {
   const record = (from: string) => `SELECT ${connectorOriginSql(from)} AS by_connector, COALESCE(${from}.write_origin->>'channel', 'import') IN (${UNRECORDED.map(name => `'${name}'`).join(', ')}) AS unrecorded,
       ${start ? `${boundedBodyPrefixSql(from)} ~ '${start.source}'` : 'NULL::boolean'} AS as_written, ${RENDERED_KEYS[key]?.map(name => `${from}.frontmatter ? '${name}'`).join(' AND ') ?? 'false'} AS has_header`;
   return `(SELECT CASE WHEN ${alias}.version_history_gap_at IS NOT NULL THEN NULL WHEN first.by_connector AND first.as_written IS NOT FALSE THEN 'own'
-    WHEN first.unrecorded AND first.as_written AND first.has_header THEN CASE WHEN ${onceConnectorOriginSql(alias)} THEN 'own' ELSE 'text' END END
+    WHEN first.unrecorded AND first.as_written AND first.has_header THEN CASE WHEN ${onceConnectorOriginSql(alias)} THEN 'both' ELSE 'text' END END
     FROM (SELECT min(w.id) AS id FROM page_versions w WHERE w.page_id = ${alias}.id AND w.frontmatter->>'${key}' = ${alias}.frontmatter->>'${key}') oldest,
       LATERAL (${record('v')} FROM (SELECT *, NULL::text AS truth_lead FROM page_versions) v WHERE v.id = oldest.id
         UNION ALL ${record('p')} FROM pages p WHERE p.id = ${alias}.id AND oldest.id IS NULL) first)`;
@@ -197,11 +197,11 @@ export function madeFor(key: ItemId, first: { channel: string | null; header: st
   if (gapAt) return null;
   const asWritten = RENDERED_START[key]?.test(first.lead) ?? null;
   if (first.channel?.startsWith(CONNECTOR_AUTHOR_PREFIX) && !first.channel.includes('receipts')) return asWritten === false ? null : 'own';
-  return asWritten && RENDERED_KEYS[key]?.every(name => first.header.includes(name)) && UNRECORDED.includes(first.channel ?? 'import') ? onceConnector ? 'own' : 'text' : null;
+  return asWritten && RENDERED_KEYS[key]?.every(name => first.header.includes(name)) && UNRECORDED.includes(first.channel ?? 'import') ? onceConnector ? 'both' : 'text' : null;
 }
 
 /** `dir`: where the source puts its contacts, for a page that names one. `title`: null on the Rust engine, where a contact's page keeps its address when Google renames the contact. */
-type NamingRow = { slug: string; title: string | null; item: string | null; made_for: 'own' | 'text' | null; kept: boolean; dir: string | null };
+type NamingRow = { slug: string; title: string | null; item: string | null; made_for: 'own' | 'both' | 'text' | null; kept: boolean; dir: string | null };
 const contactsDirSql = (alias: string, key?: string) => key === 'google_contact_id' || key === 'apple_contact_id'
   ? `COALESCE((SELECT contacts_in.config->>'${key === 'google_contact_id' ? 'g_contacts_dir' : 'ac_contacts_dir'}' FROM sources contacts_in WHERE contacts_in.id = ${alias}.source_id), '${key === 'google_contact_id' ? DEFAULT_CONTACTS_DIR : APPLE_CONTACTS_DEFAULT_DIR}')` : 'NULL::text';
 /** Whether the page is where a sync puts a contact who is called that. */
@@ -213,7 +213,7 @@ const isAtItsName = ({ slug, title, dir }: NamingRow) => dir !== null && (title 
  * no other page has as much: a copy that somebody made has the same text.
  */
 export function madeForItem<T extends NamingRow>(pages: readonly T[]): Set<T> {
-  const sure = (page: T) => page.made_for === 'own' || page.kept || endsInHashOf(page.slug, page.item);
+  const sure = (page: T) => page.made_for === 'own' || page.made_for === 'both' || page.kept || endsInHashOf(page.slug, page.item);
   const found = pages.filter(page => page.item !== null && (sure(page) || page.made_for === 'text'));
   // The Rust engine lists a deleted page and the one that came back at its name.
   const names = new Map<string, Set<string>>();
@@ -223,12 +223,12 @@ export function madeForItem<T extends NamingRow>(pages: readonly T[]): Set<T> {
 
 /** What a purge keeps of the item its page was made for, among the hashes in `page_purges`. */
 export const markOfItem = (item: Record<string, unknown>) => `item:${createHash('sha256').update(JSON.stringify(item)).digest('hex')}`;
-/** Once an item was purged, its text alone makes no page the item's: what is left, or came since, is somebody's copy. */
+/** Once an item was purged, its text makes no page the item's, also when an earlier version then wrote on it: what is left, or came since, is somebody's copy. */
 export function forgetTextOfPurged(key: ItemId, rows: readonly NamingRow[], purged: ReadonlySet<string>): void {
-  for (const row of rows) if (row.made_for === 'text' && purged.has(markOfItem({ [key]: row.item }))) row.made_for = null;
+  for (const row of rows) if (row.made_for !== 'own' && row.made_for && purged.has(markOfItem({ [key]: row.item }))) row.made_for = null;
 }
 async function forgetPurged(engine: BrainEngine, sourceId: string, key: ItemId, rows: readonly NamingRow[]): Promise<void> {
-  const marks = new Set(rows.filter(row => row.made_for === 'text').map(row => markOfItem({ [key]: row.item })));
+  const marks = new Set(rows.filter(row => row.made_for && row.made_for !== 'own').map(row => markOfItem({ [key]: row.item })));
   if (!marks.size) return;
   const found = await engine.executeRaw<{ mark: string }>('SELECT content_hash AS mark FROM page_purges WHERE source_id = $1 AND content_hash = ANY($2::text[])', [sourceId, [...marks]]);
   forgetTextOfPurged(key, rows, new Set(found.map(row => row.mark)));
@@ -273,21 +273,36 @@ export function isPageOfItem(page: ItemPage, item: Frontmatter, contactsDir?: st
   return page.slug.startsWith('gh/') && lastPart(page.slug) === (item.number === undefined ? 'index' : String(item.number));
 }
 
-/** What names a GitHub page, whose repository may get another name. */
+/** What names a GitHub page, whose repository may get another name. No sync deletes one. */
 const GITHUB_ITEM = ['repo', 'kind', 'number', 'created_at'];
+/** On a page that was an item's until somebody replaced its text whole: which item. The item's next page takes over who reads this one. */
+const WAS_PAGE_OF = 'was_page_of';
+const wasPageOf = (key: string, id: unknown) => `${key}:${id}`;
 /**
- * A text that replaces the page of an item whole keeps the lines that name the item and that it leaves out: without them
- * the next change would make the item a second page, which doesn't have what this one says about its readers.
+ * A text that replaces the page of an item whole and leaves out the lines that name the item takes the page from the item.
+ * It notes which one that was: else the next change would make the item a second page, which doesn't have what this one says about its readers.
  */
 export async function keepItemLines(engine: BrainEngine, page: Page, frontmatter: Frontmatter): Promise<void> {
-  const stored = headerOf(page.frontmatter), github = typeof stored.repo === 'string' && page.slug.startsWith('gh/');
-  const left = [...ITEM_IDS, ...(github ? GITHUB_ITEM : [])].filter(key => stored[key] != null && frontmatter[key] == null);
-  if (!left.length) return;
+  withItemLines(frontmatter, await itemLinesOf(engine, page));
+}
+/** The lines of a stored page that say which item it is, or was, the page of. */
+export async function itemLinesOf(engine: BrainEngine, page: Page): Promise<Frontmatter> {
+  const stored = headerOf(page.frontmatter), github = typeof stored.repo === 'string' && page.slug.startsWith('gh/'), lines: Frontmatter = {};
+  if (stored[WAS_PAGE_OF] != null) lines[WAS_PAGE_OF] = stored[WAS_PAGE_OF];
+  const named = [...ITEM_IDS, ...(github ? GITHUB_ITEM : [])].filter(key => stored[key] != null);
+  if (!named.length) return lines;
   const [made] = await engine.executeRaw<{ made: boolean }>(`SELECT ${onceConnectorTextSql('pages')} AS made FROM pages WHERE id = $1`, [page.id]);
-  for (const key of left) {
+  for (const key of named) {
     const id = ITEM_IDS.find(name => name === key);
-    if (made?.made || (id ? (await pagesNamingItem(engine, page.source_id, id, String(stored[id]))).some(other => other.own && other.slug === page.slug) : isPageOfItem({ slug: page.slug, type: page.type, title: page.title, frontmatter: stored, text: false }, stored))) frontmatter[key] = stored[key];
+    if (made?.made || (id ? (await pagesNamingItem(engine, page.source_id, id, String(stored[id]))).some(other => other.own && other.slug === page.slug) : isPageOfItem({ slug: page.slug, type: page.type, title: page.title, frontmatter: stored, text: false }, stored))) lines[key] = stored[key];
   }
+  return lines;
+}
+export function withItemLines(frontmatter: Frontmatter, lines: Frontmatter): void {
+  for (const key of GITHUB_ITEM) if (key in lines) frontmatter[key] ??= lines[key];
+  if (ITEM_IDS.some(key => frontmatter[key] != null)) return;
+  const id = ITEM_IDS.find(key => key in lines);
+  if (id || WAS_PAGE_OF in lines) frontmatter[WAS_PAGE_OF] ??= id ? wasPageOf(id, lines[id]) : lines[WAS_PAGE_OF];
 }
 
 /** The pages whose limits a render at `slug` keeps, and which of them are surely the item's. */

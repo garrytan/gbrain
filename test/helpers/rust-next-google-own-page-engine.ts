@@ -10,9 +10,9 @@
  * 4. No production seam: the commands run as their own processes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { createEngine } from '../../src/core/engine-factory.ts';
 import type { EngineConfig } from '../../src/core/types.ts';
 import { emptyDatabase } from './empty-database.ts';
@@ -25,12 +25,11 @@ const ME = 'olga@example.com';
 const { people, server } = madeUpGoogle(ME);
 const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_SOURCE: _c, ...rest } = process.env as Record<string, string>;
 const env = { ...rest, HOME: home, GBRAIN_HOME: home, TZ: 'UTC', GBRAIN_SEARCH_ARMS: 'keyword', FAKE_TOKEN: 'made-up', GBRAIN_GOOGLE_API_BASE_URL: `http://127.0.0.1:${server.port}`, GBRAIN_RUST_NEXT_BIN: PROGRAM };
-/** What happened to the contact's own page, which was private: nothing with a newer or an older page beside it, or a purge at some time. `Lone` and `Gone` never had one, and Google has `Gone` no longer. `Restored` has an older one too, which is open, and so has `Twice`, whose own was purged after the move. Somebody's page of `Elsewhere` is in another folder and has another title. The page of `Reused` was deleted after the move, and somebody wrote one of that name. Somebody's pages of `COPIED` are copies of the contact's, brought in with `gbrain import`; the contact's own was purged, of one before the move and of the other after it. */
-const NAMES = ['Newer', 'Older', 'Before', 'Between', 'After', 'Lone', 'Unmarked', 'Unlinked', 'Restored', 'Twice', 'Elsewhere', 'Reused', 'Copied', 'Copiedlater', 'Gone'], NEW = ['Lone', 'Gone'];
+/** What happened to the contact's own page, which was private: nothing with a newer or an older page beside it, or a purge at some time. `Lone` and `Gone` never had one, and Google has `Gone` no longer. `Restored` has an older one too, which is open, and so has `Twice`, whose own was purged after the move. Somebody's page of `Elsewhere` is in another folder and has another title. The page of `Reused` was deleted after the move, and somebody wrote one of that name. */
+const NAMES = ['Newer', 'Older', 'Before', 'Between', 'After', 'Lone', 'Unmarked', 'Unlinked', 'Restored', 'Twice', 'Elsewhere', 'Reused', 'Gone'], NEW = ['Lone', 'Gone'];
 /** Purged by an earlier version, which noted no contact, or that it was another page's. Only the name tells whose it was. */
 const OLD = ['Unmarked', 'Unlinked'];
-const COPIED = ['Copied', 'Copiedlater'];
-const PURGED = ['Before', 'Between', 'After', 'Elsewhere', ...COPIED, ...OLD];
+const PURGED = ['Before', 'Between', 'After', 'Elsewhere', ...OLD];
 const contacts = (last: string, at: string) => NAMES.slice(0, -1).map((name, i) => contact(`c${i + 1}`, `${name} ${OLD.includes(name) ? 'Example' : last}`, `${name.toLowerCase()}@${at}.example`));
 const theirs = (name: string) => `people/${name.toLowerCase()}-example`, mine = (name: string) => `${name === 'Elsewhere' ? 'notes' : 'people'}/${name.toLowerCase()}-sample`;
 const RESTORED = 'people/restored-old', TWICE = 'people/twice-old', TWO = { Restored: RESTORED, Twice: TWICE };
@@ -51,13 +50,6 @@ async function purge(name: string, slug = theirs(name)) {
   const { code, all } = await gbrain(['delete', slug, '--source', 'people', '--purge', '--expected-revision', revision]);
   expect([0, 19], all).toContain(code);
 }
-/** Brings in a copy of the contact's page with words of somebody's own. */
-async function copy(name: string) {
-  const from = join(home, `copy-${name}`), file = join(from, `${mine(name)}.md`);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${(await page(theirs(name))).replaceAll('@first.example', '@first.invalid').trim()}\n\nMy own words about ${name}.\n`);
-  await ok(['import', from, '--source', 'people', '--no-embed']);
-}
 /** Leaves the purges of `OLD` as earlier versions stored them. */
 async function asEarlier() {
   const config = JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')) as EngineConfig, engine = await createEngine(config);
@@ -65,7 +57,7 @@ async function asEarlier() {
   try {
     await engine.executeRaw("DELETE FROM page_purges WHERE slug = $1 AND starts_with(content_hash, 'item:')", [theirs('Unmarked')]);
     await engine.executeRaw(`DELETE FROM page_purges WHERE slug = $1 AND starts_with(content_hash, 'item:') AND content_hash <> 'item:' || encode(sha256(convert_to('{"purge":"' || request_id || '"}', 'UTF8')), 'hex')`, [theirs('Unlinked')]);
-    expect(await engine.executeRaw("SELECT slug, count(*)::int AS marks FROM page_purges WHERE starts_with(content_hash, 'item:') GROUP BY 1 ORDER BY 1", [])).toEqual([{ slug: theirs('Before'), marks: 2 }, { slug: theirs('Copied'), marks: 2 }, { slug: theirs('Elsewhere'), marks: 2 }, { slug: theirs('Unlinked'), marks: 1 }]);
+    expect(await engine.executeRaw("SELECT slug, count(*)::int AS marks FROM page_purges WHERE starts_with(content_hash, 'item:') GROUP BY 1 ORDER BY 1", [])).toEqual([{ slug: theirs('Before'), marks: 2 }, { slug: theirs('Elsewhere'), marks: 2 }, { slug: theirs('Unlinked'), marks: 1 }]);
   } finally { await engine.disconnect(); }
 }
 const slugs = async () => (await ok(['list', '--source', 'people', '--limit', '50'])).split('\n').map(l => l.split('\t')[0]!).filter(Boolean).sort();
@@ -93,19 +85,18 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
     people.changed = people.all;
     await ok(['sync', '--source', 'people', '--no-embed']);
     for (const slug of Object.values(TWO)) await ok(['restore', slug, '--source', 'people', '--expected-revision', JSON.parse(await ok(['get', slug, '--source', 'people', '--json', '--include-deleted'])).revision]);
-    for (const name of COPIED) await copy(name);
     for (const name of NAMES) {
       if (!NEW.includes(name)) await over(theirs(name), (await page(theirs(name))).replace(/^---\n/, '---\nvisibility: private\n'));
-      if (!COPIED.includes(name)) await over(mine(name), note(name));
+      await over(mine(name), note(name));
     }
-    for (const name of ['Before', 'Copied', 'Elsewhere', ...OLD]) await purge(name);
+    for (const name of ['Before', 'Elsewhere', ...OLD]) await purge(name);
     await asEarlier();
     await ok(['engine', 'move', '--to', dir, '--leave-out', 'tasks']);
     await purge('Between');
     await ok(['delete', theirs('Reused'), '--source', 'people', '--expected-revision', JSON.parse(await ok(['get', theirs('Reused'), '--source', 'people', '--json'])).revision]);
     await over(theirs('Reused'), note('Reused').replace('---\n', '---\nvisibility: private\n'));
     await ok(['sources', 'add', 'people', '--kind', 'google']);
-    for (const name of ['After', 'Copiedlater', 'Twice']) await purge(name);
+    for (const name of ['After', 'Twice']) await purge(name);
     // The old brain knew who wrote it, also once it's changed here.
     await over(mine('Lone'), `${await page(mine('Lone'))}\nAdded here.\n`);
   }, 180_000);

@@ -13,6 +13,7 @@ import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { wholeBodySnapshot } from '../src/core/persistence/segmented-apply.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { importFile } from '../src/core/import-file.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { createConnectorFixture, options, settleConnectorWrites, sourceCheckpoint } from './helpers/connector-fixture.ts';
 
@@ -241,6 +242,33 @@ for (const managed of [true, false]) for (const [what, slug, purged, strip, byHa
       expect(readFileSync(onDisk, 'utf8').includes('visibility: private')).toBe(!byHand);
       expect(readFileSync(onDisk, 'utf8').includes('By hand.')).toBe(byHand);
     }
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+  }
+}), 180_000);
+
+for (const managed of [true, false]) test(`gbrain.io source: a page that becomes private keeps the header its person wrote in the file, managed writes ${managed ? 'on' : 'off'}`, async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const file = privateList(['nobody@elsewhere.example.invalid']);
+    const config = gbrainioConfig({ g_private_senders_file: file });
+    const f = await (managed ? boundSource : source)(engine, config);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    const head = '---\n# ask Alice before this goes to the board\ntitle: "Call with the stranger"\ntype: note\nparticipants: [stranger@example.invalid, owner@example.invalid]   # from my phone\nbudget: 1_200\ncode: 007\nstatus: \'open\'\n';
+    const text = `${head}---\n\nMy own words.\n`, onDisk = join(f.dir, 'notes/call.md');
+    mkdirSync(dirname(onDisk), { recursive: true });
+    writeFileSync(onDisk, text);
+    expect((await importFile(engine, onDisk, 'notes/call.md', { sourceId: f.id, noEmbed: true })).status).toBe('imported');
+    if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const cfg = parseGoogleSourceConfig(config, f.dir);
+    fakeGbrainio(MAIL.map((m) => ({ ...m })));
+    await runGoogleSync(engine, f.id, cfg, options);
+    await settleConnectorWrites(engine, f.id);
+    writeFileSync(file, 'nobody@elsewhere.example.invalid\nstranger@example.invalid\n');
+    await runGoogleSync(engine, f.id, cfg, options);
+    await settleConnectorWrites(engine, f.id);
+    expect((await engine.getPage('notes/call', { sourceId: f.id }))!.frontmatter.visibility).toBe('private');
+    const now = readFileSync(onDisk, 'utf8');
+    expect(now.startsWith(head)).toBe(true);
+    expect(now.slice(head.length)).toMatch(/^(?:trust_tier: \w+\n)?visibility: private\n(?:trust_tier: \w+\n)?---\n\nMy own words\.\n$/);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
   }
 }), 180_000);
