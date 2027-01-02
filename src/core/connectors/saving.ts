@@ -101,8 +101,9 @@ export type TextAdded = PageSaved | { status: 'deleted'; slug: string };
 /** `service_deleted`: the service says this item is deleted. `read_empty`: a complete, successful read of exactly this item (a day of a chat) came back empty. */
 export type DeletionProof = 'service_deleted' | 'read_empty';
 
+/** `kept`: the page stays for what the owner wrote on it, without anything from the service. */
 export type PageDeleted =
-  | { status: 'deleted' | 'pending'; slug: string }
+  | { status: 'deleted' | 'kept' | 'pending'; slug: string }
   | { status: 'absent' }
   | { status: 'refused'; code: string; message: string };
 
@@ -195,9 +196,9 @@ export interface CollectorRun {
   /**
    * The page of an item as this collector made it, or null: to add to what the service no longer has. Waits for a save of
    * it that is pending. What the owner wrote on the page isn't in it, and `savePage` keeps that. It has the header lines
-   * the store writes; `savePage` takes it back with those.
+   * the store writes; `savePage` takes it back with those. `asItStands`: with everything the owner wrote, changed or took off.
    */
-  page(item: string): Promise<string | null>;
+  page(item: string, asItStands?: boolean): Promise<string | null>;
   /**
    * Adds text at the end of an item's page, and makes the page when there is none. It answers once the text is in, so a
    * message may be acknowledged after `saved` or `unchanged`. An item is written by `savePage` or by `addText`, not by

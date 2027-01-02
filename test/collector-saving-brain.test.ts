@@ -13,6 +13,7 @@ import { BrainCollectorStore, collectorLockId, COLLECTOR_STATE_OP } from '../src
 import type { Collector, CollectorAddition, CollectorPage, CollectorRun, CollectorSource } from '../src/core/connectors/saving.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
 import { connectorWaitBudget } from '../src/core/persistence/connector-sync.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
@@ -55,6 +56,10 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
     removeForGood: async (source, _item, slug) => {
       const { revision } = (await engine.readPageSnapshot(slug, { sourceId: source.id }))!;
       await submitPageMutation(owner(engine, source.id) as never, { operation: 'delete_page', params: { slug, purge: true, expected_revision: revision } });
+    },
+    edit: async (source, slug, change) => {
+      const { page, revision } = (await engine.readPageSnapshot(slug, { sourceId: source.id }))!;
+      await submitPageMutation(owner(engine, source.id) as never, { operation: 'put_page', params: { slug, expected_revision: revision, content: serializePageToMarkdown({ ...page, compiled_truth: change(page.compiled_truth) }, []) } } as never);
     },
     removeSource: async source => { await removeSource(engine, { id: source.id, confirmDestructive: true, remote: false }); },
     loseLock: async source => { await engine.executeRaw('DELETE FROM gbrain_cycle_locks WHERE id=$1', [collectorLockId(source.account)]); },

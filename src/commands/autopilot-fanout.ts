@@ -804,6 +804,7 @@ export async function maybeDispatchConnectorSyncs(
     syncFloorMinKey,
     sourceOfSignIn,
     sourceNotChosen,
+    syncJobOf,
     isTruthy,
     isConnectorSyncStale,
     DEFAULT_SYNC_FLOOR_MIN,
@@ -845,10 +846,10 @@ export async function maybeDispatchConnectorSyncs(
 
     // One waiting or running sync per sign-in. maxPending counts per source, where one sign-in would hold up all others.
     const [pending] = await engine.executeRaw<{ id: number }>(
-      `SELECT id FROM minion_jobs WHERE name = 'connector-sync' AND queue = 'default' AND (status IN ('waiting', 'delayed') OR (status = 'active' AND lock_until > now()))
+      `SELECT id FROM minion_jobs WHERE name IN ('connector-sync', 'connector-sync-account') AND queue = 'default' AND (status IN ('waiting', 'delayed') OR (status = 'active' AND lock_until > now()))
           AND data->>'provider' = $1 AND COALESCE(data->>'account', 'default') = $2 LIMIT 1`, [provider, account]);
     const job = pending ? null : await queue.add(
-      'connector-sync',
+      syncJobOf(ref),
       { provider, sourceId, ...(ref === provider ? {} : { account }) },
       {
         queue: 'default',
