@@ -6,6 +6,7 @@ import { MemoryCollectorStore } from '../src/core/connectors/saving-memory.ts';
 import { CollectorStoppedError, type CollectorSource } from '../src/core/connectors/saving.ts';
 import { xApi } from '../src/core/x/client.ts';
 import { collectX, type XSettings } from '../src/core/x/collect.ts';
+import { XDays, zoneLines, zonesOfLines } from '../src/core/x/days.ts';
 import { XUsage } from '../src/core/x/usage.ts';
 import { xFetch, xPost, xProblem, type FakePost, type FakeX } from './helpers/x-fixture.ts';
 
@@ -36,7 +37,7 @@ function world(more: Partial<FakeX> = {}) {
       fake.calls.length = 0;
       return store.withAccount(source, run => {
         const api = xApi({ token: KEY, userAgent: 'gbrain-test', usage: count, fetchImpl: xFetch(fake), minDelayMs: 0, sleep: async () => {}, now: () => clock.now, ...(maxRequests ? { maxRequests } : {}) });
-        return collectX(api, run, settings, count, { now: () => clock.now });
+        return collectX(api, run, settings, { now: () => clock.now });
       });
     },
     pages: () => Object.fromEntries(store.pages(source).map(p => [p.item, p.markdown])),
@@ -246,6 +247,22 @@ describe('what changes at X', () => {
   });
 });
 
+describe('a daily look that is cut short', () => {
+  test('goes on with the next run, and brings the numbers of every day', async () => {
+    const w = world();
+    const old = xPost(T('2026-06-09T10:00:00Z'), OWNER, 'Week-old', { numbers: { like_count: 1 } });
+    w.fake.posts.push(old, ...many(150, T('2026-06-15T11:00:00Z'), 30 * 60_000, OWNER, 'Post'));
+    await w.run();
+    old.numbers = { like_count: 777 };
+    w.clock.now += DAY;
+    expect((await w.run(2)).stopped).not.toBeNull();
+    expect(w.pages()['posts/2026-06-09']).toContain('1 like');
+    w.clock.now += HOUR / 2;
+    expect((await w.run()).stopped).toBeNull();
+    expect(w.pages()['posts/2026-06-09']).toContain('777 likes');
+  });
+});
+
 describe('long histories and gaps', () => {
   test('a run that ends in the middle goes on there, and the newest days come first', async () => {
     const w = world();
@@ -368,40 +385,6 @@ describe('long histories and gaps', () => {
     expect(text.match(/Old @olive_example \d+$/gm)).toHaveLength(600);
   });
 
-  test('two changes of the time zone, the first cut short, lose nothing', async () => {
-    const w = world({ reach: { tweets: 2100, mentions: 800 } });
-    w.fake.posts.push(...many(2100, T('2026-06-15T10:00:00Z'), HOUR, OWNER, 'Early'));
-    await w.run();
-    w.clock.now += 20 * DAY;
-    w.fake.posts.push(...many(480, w.clock.now - HOUR, HOUR, OWNER, 'Later'));
-    await w.run();
-    w.settings.timezone = 'America/Los_Angeles';
-    // The timeline now ends in the middle of a day.
-    w.fake.reach!.tweets = 2088;
-    await w.run(1);
-    w.settings.timezone = 'Asia/Tokyo';
-    w.clock.now += HOUR;
-    expect(await w.run()).toMatchObject({ stopped: null, aside: 0 });
-    expect(new Set(Object.values(w.pages()).join('\n').match(/(?:Early|Later) \d+$/gm)).size).toBe(2580);
-  });
-
-  test('a day set aside is not replaced by less after a change of the time zone', async () => {
-    const w = world({ problems: {}, reach: { tweets: 3200, mentions: 800 }, answer: path => (path.endsWith('/search/all') ? xProblem('client-forbidden', 403) : undefined) });
-    const day = many(10, T('2026-06-15T11:00:00Z'), 60_000, ALICE, 'Hi @olive_example');
-    w.fake.posts.push(...day);
-    await w.run();
-    w.fake.problems![day[9]!.id] = null;
-    w.fake.posts = day.slice(0, 9);
-    w.clock.now += HOUR / 2;
-    expect(await w.run()).toMatchObject({ aside: 1 });
-    w.fake.posts.push(day[9]!);
-    w.clock.now = T('2026-06-16T13:20:00Z');
-    w.fake.posts.push(...many(798, w.clock.now - 60_000, 60_000, ALICE, 'New @olive_example'));
-    w.settings.timezone = 'Etc/GMT+1';
-    await w.run();
-    expect(w.pages()['mentions/2026-06-15']!.match(/@olive_example \d$/gm)).toHaveLength(10);
-  });
-
   test('reading everything again from the start keeps the whole page of a day the timeline gives only a part of', async () => {
     const w = world({ reach: { tweets: 2100, mentions: 800 } });
     w.fake.posts.push(...many(2100, T('2026-06-15T10:00:00Z'), HOUR, OWNER, 'Early'));
@@ -439,12 +422,13 @@ describe('long histories and gaps', () => {
     const w = world({ reach: { tweets: 2100, mentions: 800 } });
     w.settings.start = { posts: T('2026-01-01T00:00:00Z'), mentions: null };
     w.fake.posts.push(...many(2400, T('2026-06-15T10:00:00Z'), HOUR, OWNER, 'Early'));
-    const page = MemoryCollectorStore.prototype.withAccount;
+    const withAccount = MemoryCollectorStore.prototype.withAccount;
+    const last = `posts/${new Date(T('2026-06-15T10:00:00Z') - 2099 * HOUR).toISOString().slice(0, 10)}`;
     for (const [i, isStopped] of [true, true, false].entries()) {
       w.clock.now += i * HOUR;
-      w.store.withAccount = (source, work) => page.call(w.store, source, run => work({ ...run, page: async item => {
-        if (isStopped) throw new CollectorStoppedError({ reason: 'run_limit', message: 'The brain is still writing.' });
-        return run.page(item);
+      w.store.withAccount = (source, work) => withAccount.call(w.store, source, run => work({ ...run, savePage: async page => {
+        if (isStopped && page.item === last) throw new CollectorStoppedError({ reason: 'run_limit', message: 'The brain is still writing.' });
+        return run.savePage(page);
       } })) as never;
       expect((await w.run()).stopped?.reason ?? null).toBe(isStopped ? 'run_limit' : null);
       if (isStopped) expect((await w.position('posts')).todo.filter((span: { by?: string }) => span.by === 'archive')).toHaveLength(0);
@@ -464,32 +448,162 @@ describe('long histories and gaps', () => {
     expect(w.pages()['posts/2026-02-01']).toContain('In winter');
   });
 
-  test.each([true, false])('another time zone loses nothing behind X\'s reach (archive: %p)', async mayUse => {
-    const w = world({ reach: { tweets: 2100, mentions: 800 }, answer: path => (!mayUse && path.endsWith('/search/all') ? xProblem('client-forbidden', 403) : undefined) });
+  test('an earlier start takes from the timeline what it still gives, and only the rest from the archive', async () => {
+    const w = world({ answer: path => (path.endsWith('/search/all') ? xProblem('client-forbidden', 403) : undefined) });
+    w.settings.start = { posts: T('2026-06-01T00:00:00Z'), mentions: null };
+    w.fake.posts.push(xPost(T('2026-02-01T10:00:00Z'), OWNER, 'In winter'), xPost(T('2026-06-14T10:00:00Z'), OWNER, 'In June'));
+    await w.run();
+    expect(Object.keys(w.pages())).toEqual(['posts/2026-06-14']);
+    w.settings.start = { posts: T('2026-01-01T00:00:00Z'), mentions: null };
+    w.clock.now += HOUR;
+    await w.run();
+    expect(w.pages()['posts/2026-02-01']).toContain('In winter');
+  });
+});
+
+describe('another time zone', () => {
+  const LA = 'America/Los_Angeles';
+  const words = (w: ReturnType<typeof world>) => Object.values(w.pages()).join('\n').match(/(?:Early|Later|Hi @olive_example|New @olive_example) \d+$/gm) ?? [];
+
+  test('holds from the next day on: a post near midnight stays on its one page, also after everything is read again', async () => {
+    const w = world();
+    const late = xPost(T('2026-06-13T02:00:00Z'), OWNER, 'Late', { numbers: { like_count: 1 } });
+    w.fake.posts.push(late);
+    await w.run();
+    w.settings.timezone = LA;
+    w.clock.now += HOUR;
+    await w.run();
+    expect(Object.keys(w.pages())).toEqual(['posts/2026-06-13']);
+    // June 16 begins at midnight in UTC and ends at midnight in Los Angeles.
+    w.fake.posts.push(xPost(T('2026-06-16T01:00:00Z'), OWNER, 'Old midnight'), xPost(T('2026-06-17T06:59:00Z'), OWNER, 'Still the 16th'), xPost(T('2026-06-17T07:00:00Z'), OWNER, 'The 17th'));
+    late.numbers = { like_count: 500 };
+    w.clock.now = T('2026-06-17T12:00:00Z');
+    await w.run();
+    const pages = w.pages();
+    expect(Object.keys(pages).sort()).toEqual(['posts/2026-06-13', 'posts/2026-06-16', 'posts/2026-06-17']);
+    expect(pages['posts/2026-06-13']).toContain('500 likes');
+    expect(pages['posts/2026-06-13']).toContain('timezone: UTC');
+    expect(pages['posts/2026-06-16']).toContain('Still the 16th');
+    expect(pages['posts/2026-06-17']).toContain('timezone: America/Los_Angeles');
+    for (const timezone of [LA, null]) {
+      await w.forget();
+      w.settings.timezone = timezone;
+      w.clock.now += HOUR;
+      await w.run();
+      expect(Object.keys(w.pages()).sort()).toEqual(Object.keys(pages).sort());
+      expect(words(w)).toEqual([]);
+      expect(w.pages()['posts/2026-06-17']).toBe(pages['posts/2026-06-17']!);
+    }
+  });
+
+  test('without a chosen zone the one of the pages stays, also when everything is read again', async () => {
+    const w = world();
+    w.settings.timezone = 'Asia/Tokyo';
+    w.fake.posts.push(xPost(T('2026-06-14T16:00:00Z'), OWNER, 'Past midnight in Tokyo'));
+    await w.run();
+    w.settings.timezone = null;
+    w.clock.now += HOUR;
+    await w.run();
+    await w.forget();
+    w.clock.now += HOUR;
+    await w.run();
+    expect(Object.keys(w.pages())).toEqual(['posts/2026-06-15']);
+    expect((await w.position('mentions')).zones).toEqual([{ timezone: 'Asia/Tokyo', from: 0 }]);
+  });
+
+  test('takes no mention away that lies behind X\'s reach, and reads nothing again', async () => {
+    const w = world({ reach: { tweets: 3200, mentions: 800 }, answer: path => (path.endsWith('/search/all') ? xProblem('client-forbidden', 403) : undefined) });
+    w.fake.posts.push(...many(500, T('2026-06-15T11:00:00Z'), HOUR, ALICE, 'Early @olive_example'.replace('Early', 'Hi')));
+    await w.run();
+    w.clock.now += 10 * DAY;
+    w.fake.posts.push(...many(500, w.clock.now - HOUR, 20 * 60_000, ALICE, 'New @olive_example'));
+    await w.run();
+    expect(words(w)).toHaveLength(1000);
+    const before = w.pages();
+    for (const timezone of [LA, 'Asia/Tokyo', 'UTC']) {
+      w.settings.timezone = timezone;
+      w.clock.now += HOUR;
+      const count = w.usage().report().collect.posts;
+      expect(await w.run()).toMatchObject({ stopped: null, aside: 0 });
+      expect(w.usage().report().collect.posts).toBe(count);
+      expect(w.pages()).toEqual(before);
+    }
+  });
+
+  test('several changes, runs cut short and everything read again leave each post on one page', async () => {
+    const w = world({ reach: { tweets: 2100, mentions: 800 } });
     w.fake.posts.push(...many(2100, T('2026-06-15T10:00:00Z'), HOUR, OWNER, 'Early'));
     await w.run();
     w.clock.now += 20 * DAY;
     w.fake.posts.push(...many(480, w.clock.now - HOUR, HOUR, OWNER, 'Later'));
+    const all = () => { expect(words(w)).toHaveLength(2580); expect(new Set(words(w)).size).toBe(2580); };
     await w.run();
-    w.settings.timezone = 'America/Los_Angeles';
-    w.clock.now += HOUR;
-    const result = await w.run();
-    const all = new Set(Object.values(w.pages()).join('\n').match(/(?:Early|Later) \d+$/gm));
-    if (mayUse) { expect(all.size).toBe(2580); expect(result.aside).toBe(0); } else {
-      // The pages behind the reach stay, and the gap is told.
-      expect(all.size).toBeGreaterThan(2580 - 24);
-      expect((await w.aside())[0]).toStartWith('gap/posts/');
+    all();
+    for (const timezone of [LA, 'Asia/Tokyo', 'Pacific/Kiritimati', 'Etc/GMT+12']) {
+      w.settings.timezone = timezone;
+      w.clock.now += 7 * HOUR;
+      await w.run(1);
+      w.clock.now += HOUR;
+      await w.run();
+      all();
     }
+    await w.forget();
+    w.clock.now += HOUR;
+    await w.run();
+    all();
   });
 
-  test('another time zone reads everything again', async () => {
-    const w = world();
-    w.fake.posts.push(xPost(T('2026-06-15T02:00:00Z'), OWNER, 'Late'));
+  test('every moment has one day, and the days follow one another', () => {
+    const zones = ['UTC', LA, 'Asia/Tokyo', 'Pacific/Kiritimati', 'Etc/GMT+12', 'Asia/Kathmandu', 'Pacific/Apia', 'Europe/Berlin'];
+    let days = new XDays([]), now = T('2026-10-20T03:00:00Z');
+    const first = T('2026-10-18T00:00:00Z');
+    for (const [i, zone] of [...zones, ...zones.toReversed()].entries()) { days = days.within(zone, now); now += [3, 9, 26, 50][i % 4]! * HOUR; }
+    expect(zonesOfLines(zoneLines(days.zones))).toEqual([...days.zones]);
+    let before = '';
+    for (let at = first; at < now + 3 * DAY; at += HOUR / 4) {
+      const day = days.key(at);
+      expect(day >= before).toBe(true);
+      expect(days.startOf(day)).toBeLessThanOrEqual(at);
+      expect(days.dayAfter(at)).toBeGreaterThan(at);
+      if (before && day !== before) expect(days.startOf(day)).toBe(at);
+      before = day;
+    }
+  });
+});
+
+describe('everything read again (--full)', () => {
+  test('a post X only leaves out of its list stays, one that is gone goes, and no post is counted twice', async () => {
+    const w = world({ unlisted: new Set() });
+    const posts = ['Left out', 'Listed', 'Gone', 'Alone'].map((text, i) => xPost(T(`2026-06-1${i === 3 ? 3 : 4}T10:0${i}:00Z`), OWNER, text));
+    w.fake.posts.push(...posts);
     await w.run();
-    w.settings.timezone = 'America/Los_Angeles';
+    const count = w.usage().report().dollars;
+    await w.forget();
+    await w.run();
+    expect(w.usage().report().dollars).toBe(count);
+    w.fake.unlisted!.add(posts[0]!.id);
+    w.fake.posts = posts.slice(0, 2);
+    await w.forget();
     w.clock.now += HOUR;
     await w.run();
-    expect(w.pages()['posts/2026-06-14']).toContain('Late');
+    expect(Object.keys(w.pages())).toEqual(['posts/2026-06-14']);
+    expect(w.pages()['posts/2026-06-14']).toContain('Left out');
+    expect(w.pages()['posts/2026-06-14']).not.toContain('Gone');
+    for (let i = 0; i < 2; i++) { w.clock.now += DAY; await w.run(); }
+    expect(w.pages()['posts/2026-06-14']).toContain('Left out');
+  });
+
+  test('a day far back keeps a post X only leaves out of its list, on every part', async () => {
+    const w = world({ unlisted: new Set() });
+    const day = many(620, T('2026-04-14T23:00:00Z'), 60_000, OWNER, 'Post');
+    w.fake.posts.push(...day, xPost(T('2026-06-14T10:00:00Z'), OWNER, 'New'));
+    await w.run();
+    const before = w.pages();
+    for (const post of [day[0]!, day[619]!, day[300]!]) w.fake.unlisted!.add(post.id);
+    await w.forget();
+    w.clock.now += HOUR;
+    await w.run();
+    expect(w.pages()).toEqual(before);
   });
 });
 
@@ -600,8 +714,8 @@ describe('limits and refusals', () => {
 
   const refusals: Array<[string, () => Response, string]> = [
     ['a wrong key', () => xProblem('about:blank', 401), 'signed_out'],
-    ['used up credit', () => xProblem('credits-depleted', 402), 'run_limit'],
-    ['the limit set at X', () => xProblem('spend-cap-reached', 403), 'run_limit'],
+    ['used up credit', () => xProblem('credits-depleted', 402), 'rate_limited'],
+    ['the limit set at X', () => xProblem('spend-cap-reached', 403), 'rate_limited'],
     ['a missing permission', () => xProblem('client-forbidden', 403), 'permission_missing'],
     ['a used up quota', () => xProblem('usage-capped', 429, { 'x-rate-limit-reset': String(T('2026-06-20T00:00:00Z') / 1000) }), 'rate_limited'],
     ['too many requests', () => xProblem('rate-limit', 429, { 'x-rate-limit-reset': String(T('2026-06-15T12:10:00Z') / 1000) }), 'rate_limited'],

@@ -13,7 +13,7 @@ import { loadConfig } from '../config.ts';
 import { fenceLockRow, LockStolenError, LockUnavailableError, withRefreshingLock, type DbLockHandle } from '../db-lock.ts';
 import type { BrainEngine } from '../engine.ts';
 import { retireFactsFromPage } from '../facts/retire.ts';
-import { markRendered, pageAsRendered } from '../google/own-text.ts';
+import { hasOwnText, markRendered, pageAsRendered } from '../google/own-text.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { connectorStateKey } from '../persistence/connector-state.ts';
@@ -27,6 +27,7 @@ import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { isRetryableConnError } from '../retry-matcher.ts';
 import { addSource } from '../sources-ops.ts';
 import { slugifyPath } from '../sync.ts';
+import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import {
   afterConnectorPublish, afterStoppedConnectorRun, connectorOwedFacts, deleteConnectorPage, publishConnectorPage, recordRateLimit,
   type ConnectorPublishCtx, type PublishSummary,
@@ -323,7 +324,7 @@ class BrainRun {
       page: item => queued(() => this.page(item)),
       addText: addition => queued(() => this.addText(addition)),
       outcome: requestId => queued(() => this.outcomeOf(requestId)),
-      deletePage: (item, proof) => queued(() => this.takeAway(item, proof)),
+      deletePage: (item, proof, instead) => queued(() => this.takeAway(item, proof, instead)),
       items: part => this.items(part),
       setAside: (item, error) => queued(async () => {
         await this.check();
@@ -527,7 +528,7 @@ class BrainRun {
   /** Only once it is in the brain: until then a position that passed the item has nothing else to remember it by. */
   private forget(item: string): void { if (this.aside.delete(item)) this.changed = true; }
 
-  private async takeAway(item: string, proof: DeletionProof): Promise<PageDeleted> {
+  private async takeAway(item: string, proof: DeletionProof, instead?: CollectorPage): Promise<PageDeleted> {
     if (proof !== 'service_deleted' && proof !== 'read_empty') throw new TypeError('A page is deleted only when the service said so.');
     await this.check();
     await this.supersede(item);
@@ -535,12 +536,23 @@ class BrainRun {
     if (!page) { this.forget(item); return { status: 'absent' }; }
     const { slug } = page;
     return this.attempt({ item }, slug, async (): Promise<PageDeleted> => {
+      if (instead && await this.isWrittenOn(slug)) {
+        const saved = await this.savePage(instead);
+        return saved.status === 'refused' ? saved : { status: 'kept', slug };
+      }
       await deleteConnectorPage(this.ctx, pathOf(page), '', `the item was deleted at ${this.source.account.service}`);
       if (this.managed?.pendingSlugs().has(slug)) { this.open.set(item, { slug }); return { status: 'pending', slug }; }
       this.forget(item);
       this.outcome.result.deleted++;
       return { status: 'deleted', slug };
     });
+  }
+
+  /** Whether a page has more than this collector put there. Facts GBrain itself read from it don't count. */
+  private async isWrittenOn(slug: string): Promise<boolean> {
+    const page = await storedConnectorPage(this.engine, this.row.id, slug, 'collector page delete');
+    if (!page) return false;
+    return [page.compiled_truth, page.timeline].some(text => text?.includes(TAKES_FENCE_BEGIN)) || !await hasOwnText(this.engine, page, await pageAsRendered(this.engine, page, COLLECTOR_KIND));
   }
 
   private async *items(part?: string): AsyncGenerator<SavedItem> {

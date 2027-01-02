@@ -103,6 +103,8 @@ export type DeletionProof = 'service_deleted' | 'read_empty';
 
 export type PageDeleted =
   | { status: 'deleted' | 'pending'; slug: string }
+  /** Somebody wrote on it, so it stays as `instead`, with that. */
+  | { status: 'kept'; slug: string }
   | { status: 'absent' }
   | { status: 'refused'; code: string; message: string };
 
@@ -190,7 +192,8 @@ export interface CollectorRun {
    */
   addText(addition: CollectorAddition): Promise<TextAdded>;
   outcome(requestId: string): Promise<AdditionOutcome>;
-  deletePage(item: string, proof: DeletionProof): Promise<PageDeleted>;
+  /** `instead`: what the page becomes when somebody wrote on it, so that this stays. Without it the page goes whole, and can be restored. */
+  deletePage(item: string, proof: DeletionProof, instead?: CollectorPage): Promise<PageDeleted>;
   /** The items that have a page here, to compare with a complete list. One that is missing there has to be asked for by itself. */
   items(part?: string): AsyncIterable<SavedItem>;
   /** Remembers an item that couldn't be read. Saving or deleting it later takes it off again. */
@@ -291,5 +294,7 @@ export interface Collector {
     flags: readonly string[];
     /** Asks the service whose account it is and checks the key. What it throws is shown to the owner, and nothing is made. */
     spec(flags: Readonly<Record<string, string>>): Promise<CollectorSourceSpec>;
+    /** Once the source is there, and never in a dry run: what the flags set elsewhere. Answers with a line for the owner. */
+    added?(flags: Readonly<Record<string, string>>): string | null;
   };
 }

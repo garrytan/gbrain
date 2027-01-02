@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
+import { zoneLines, type XDays } from './days.ts';
 import { xPostUrl, type XAccount, type XPost, type XStream, type XUser } from './types.ts';
 
 const POSTS_PER_PAGE = 500;
@@ -23,7 +24,7 @@ export interface XDay {
   account: XAccount;
   stream: XStream;
   day: string;
-  timezone: string;
+  zones: XDays;
   /** The oldest first. */
   posts: readonly XPost[];
   /** The posts they answer, quote or repost, as far as X shows them. */
@@ -104,30 +105,37 @@ export const xNumbersPrint = (posts: readonly XPost[]): string => hash(posts.map
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 24);
 
 export function renderXDay(input: XDay): XRenderedPage[] {
-  const { account, stream, day } = input;
-  const parts: Array<{ lines: string[]; posts: number; bytes: number }> = [];
+  const { account, stream, day, zones } = input;
+  const parts: Array<{ lines: string[]; ids: string[]; bytes: number }> = [];
   for (const post of input.posts) {
     const lines = postLines(post, input);
     const bytes = Buffer.byteLength(lines.join('\n'), 'utf8');
     let last = parts.at(-1);
-    if (!last || last.posts >= POSTS_PER_PAGE || last.bytes + bytes > BYTES_PER_PAGE) parts.push(last = { lines: [], posts: 0, bytes: 0 });
+    if (!last || last.ids.length >= POSTS_PER_PAGE || last.bytes + bytes > BYTES_PER_PAGE) parts.push(last = { lines: [], ids: [], bytes: 0 });
     last.lines.push(...lines);
-    last.posts++;
+    last.ids.push(post.id);
     last.bytes += bytes;
   }
-  const title = stream === 'posts' ? `Posts by @${account.handle} on X` : `Mentions of @${account.handle} on X`;
-  return parts.map((part, i) => {
-    const of = parts.length > 1 ? ` (part ${i + 1} of ${parts.length})` : '';
-    const frontmatter = {
-      type: 'tweet', subtype: 'bundle', title: `${title} ${day}${of}`, date: day, timezone: input.timezone,
-      connector: 'x', x_user_id: account.id, x_handle: account.handle, x_stream: stream, posts: part.posts, visibility: 'private',
-    };
-    const head = [`# ${title} ${day}${of}`, '', `**Account:** ${plainName(account.name)} @${account.handle} · **Day:** ${day} (${input.timezone}) · **Posts:** ${part.posts}`, ''];
-    if (input.isPartial && i === 0) head.push('_(X\'s list ended here. Earlier posts of this day may be missing.)_', '');
-    return {
-      item: xDayItem(stream, day, i + 1),
-      path: `x/${account.id}/${stream}/${day}${i ? `-part-${i + 1}` : ''}.md`,
-      markdown: `---\n${dumpFrontmatterYaml(frontmatter, { lineWidth: 1000 })}---\n\n${[...head, ...part.lines].join('\n')}\n`,
-    };
-  });
+  return parts.map(({ lines, ids }, i) => pageOf({ account, stream, day, zones }, i + 1, parts.length > 1 ? ` (part ${i + 1} of ${parts.length})` : '', ids,
+    [...(input.isPartial && i === 0 ? ['_(X\'s list ended here. Earlier posts of this day may be missing.)_', ''] : []), ...lines], input.isPartial && i === 0));
+}
+
+/** A page of a day none of whose posts are on it any more, for what somebody wrote there. */
+export const emptiedXPage = (account: XAccount, stream: XStream, day: string, zones: XDays, part: number): XRenderedPage =>
+  pageOf({ account, stream, day, zones }, part, part > 1 ? ` (part ${part})` : '', [], ['_(No post of this day is on this page any more. What was written here stays.)_']);
+
+/** The header tells a later run what nothing else does any more: whose midnights these are, and which posts are here. */
+function pageOf({ account, stream, day, zones }: Pick<XDay, 'account' | 'stream' | 'day' | 'zones'>, part: number, of: string, ids: readonly string[], lines: readonly string[], isPartial = false): XRenderedPage {
+  const title = `${stream === 'posts' ? 'Posts by' : 'Mentions of'} @${account.handle} on X ${day}${of}`;
+  const timezone = zones.zoneOf(day);
+  const frontmatter = {
+    type: 'tweet', subtype: 'bundle', title, date: day, timezone, ...(zones.zones.length > 1 ? { timezones: zoneLines(zones.zones) } : {}),
+    connector: 'x', x_user_id: account.id, x_handle: account.handle, x_stream: stream, posts: ids.length, post_ids: ids.join(' '), ...(isPartial ? { partial: true } : {}), visibility: 'private',
+  };
+  const head = [`# ${title}`, '', `**Account:** ${plainName(account.name)} @${account.handle} · **Day:** ${day} (${timezone}) · **Posts:** ${ids.length}`, ''];
+  return {
+    item: xDayItem(stream, day, part),
+    path: `x/${account.id}/${stream}/${day}${part > 1 ? `-part-${part}` : ''}.md`,
+    markdown: `---\n${dumpFrontmatterYaml(frontmatter, { lineWidth: 1000 })}---\n\n${[...head, ...lines].join('\n')}\n`,
+  };
 }

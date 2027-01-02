@@ -6,7 +6,7 @@ import { CollectorStoppedError, type Collector, type CollectorRun, type Collecto
 import { CredentialError } from '../creds/errors.ts';
 import { opError } from '../ops/contract.ts';
 import { xApi, XAccountUnavailableError } from './client.ts';
-import { collectX, X_BEGAN, type XSettings, type XStreamPosition } from './collect.ts';
+import { collectX, X_BEGAN, type XSettings } from './collect.ts';
 import { xKey, xNotConnected, xOperationError } from './key.ts';
 import { X_STREAMS, type XStream } from './types.ts';
 import { XUsage } from './usage.ts';
@@ -19,13 +19,11 @@ const connect = (token: string, usage: XUsage, deps: XDeps) => xApi({
 });
 
 /** Of a run, the settings as they were saved. What is missing has its usual value. */
-export function xSettings(settings: CollectorSettings, run: Pick<CollectorRun, 'position'>): XSettings {
+export function xSettings(settings: CollectorSettings): XSettings {
   const time = (value: unknown) => (typeof value === 'string' ? Date.parse(value) : null);
   const streams = Array.isArray(settings.streams) ? X_STREAMS.filter(s => (settings.streams as readonly string[]).includes(s)) : X_STREAMS;
-  // Pages begin at midnight, so a computer that moved to another zone doesn't change them: the zone of the first run stays.
-  const before = X_STREAMS.map(s => run.position<XStreamPosition>(s)?.timezone).find(Boolean);
   return {
-    timezone: typeof settings.timezone === 'string' ? settings.timezone : before ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+    timezone: typeof settings.timezone === 'string' ? settings.timezone : null,
     streams, start: { posts: time(settings.start), mentions: time(settings.mentions_start) },
   };
 }
@@ -38,12 +36,29 @@ async function collect(run: CollectorRun, deps: XDeps = {}) {
   }
   if (!token) throw new CollectorStoppedError({ reason: 'signed_out', message: 'x: no key of an app at X is saved (gbrain connectors auth x --token -)' });
   const usage = deps.usage ?? new XUsage();
-  return collectX(connect(token, usage, deps), run, xSettings(run.source.settings, run), usage,
+  return collectX(connect(token, usage, deps), run, xSettings(run.source.settings),
     { ...(deps.now ? { now: deps.now } : {}), ...(deps.token ? {} : { accepted: () => connectorSignInWorked('x') }) });
 }
 
 const FLAGS = ['account', 'timezone', 'start', 'mentions-start', 'streams', 'limit-usd'] as const;
 const wrong = (message: string, suggestion: string) => opError('invalid_params', message, suggestion);
+
+/** Undefined: not given. Null: no limit. */
+function limitOf(flags: Readonly<Record<string, string>>): number | null | undefined {
+  const limit = flags['limit-usd'];
+  if (limit === undefined) return undefined;
+  const dollars = limit === 'none' ? null : Number(limit);
+  if (dollars !== null && !(dollars > 0 && Number.isFinite(dollars))) throw wrong('--limit-usd must be dollars a month.', 'Pass a number such as 50, or none for no limit.');
+  return dollars;
+}
+
+/** The limit is for the key and not for the source, so it is set only once the source is there. */
+function added(flags: Readonly<Record<string, string>>, deps: XDeps = {}): string | null {
+  const limit = limitOf(flags);
+  if (limit === undefined) return null;
+  (deps.usage ?? new XUsage()).setLimit(limit);
+  return limit === null ? 'Reading at X has no limit in dollars.' : `Reading at X stops at $${limit} a month.`;
+}
 
 /** Checks what the owner chose and asks X who the account is. Only what was given comes back as a setting. */
 async function spec(flags: Readonly<Record<string, string>>, deps: XDeps = {}): Promise<CollectorSourceSpec> {
@@ -66,10 +81,7 @@ async function spec(flags: Readonly<Record<string, string>>, deps: XDeps = {}): 
     if (!chosen.length || chosen.some(s => !X_STREAMS.includes(s as XStream))) throw wrong('--streams takes posts, mentions, or both.', 'Pass --streams posts to leave mentions out.');
     settings.streams = chosen;
   }
-  const limit = flags['limit-usd'];
-  const dollars = limit === undefined || limit === 'none' ? null : Number(limit);
-  if (dollars !== null && !(dollars > 0 && Number.isFinite(dollars))) throw wrong('--limit-usd must be dollars a month.', 'Pass a number such as 50, or none for no limit.');
-
+  limitOf(flags);
   const usage = deps.usage ?? new XUsage();
   try {
     const token = deps.token ?? xKey();
@@ -77,11 +89,10 @@ async function spec(flags: Readonly<Record<string, string>>, deps: XDeps = {}): 
     const account = await connect(token, usage, deps).account({ handle });
     if (!deps.token) await connectorSignInWorked('x');
     if (account.protected) throw new XAccountUnavailableError('protected', `@${account.handle}`);
-    if (limit !== undefined) usage.setLimit(dollars);
     return { account: { service: 'x', id: account.id, label: `@${account.handle}` }, ownerOnly: true, settings };
   } catch (error) {
     throw xOperationError(error);
   }
 }
 
-export const xCollector = { service: 'x', collect, setup: { flags: FLAGS, spec } } satisfies Collector & { setup: unknown };
+export const xCollector = { service: 'x', collect, setup: { flags: FLAGS, spec, added } } satisfies Collector & { setup: unknown };

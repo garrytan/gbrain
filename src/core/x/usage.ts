@@ -5,6 +5,10 @@
  * the real bill. It is kept in a file beside the sign-in and not in the brain, so that putting an older brain back doesn't
  * forget what was spent, and one count holds for every brain on this computer that uses the key.
  *
+ * What collecting was charged for today stands in a file beside it, so that reading it again is free in the count as it is
+ * at X, whatever a brain has forgotten. Searches use that file and write nothing to it, because a search saves nothing: a
+ * repeated one is counted each time.
+ *
  * What a request may cost is counted before it is sent and corrected by what came: two processes never spend the same
  * dollars, and one that dies in between counts too much rather than too little. The limit has a file of its own, so that a
  * new count doesn't lift it.
@@ -12,7 +16,7 @@
  * With a limit, searching stops at nine tenths of it and collecting at all of it, so that a month with many searches still
  * collects. Without one nothing stops, except at `DAY_POSTS`, which ends a fault that would read on and on.
  */
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
 import { gbrainPath } from '../config.ts';
@@ -74,13 +78,17 @@ export class XUsage {
   /** What X has charged for today, people as `u<id>`, so that reading it again isn't counted. */
   private readonly charged = new Set<string>();
   private chargedOn = '';
+  /** How much of the file is in `charged`. */
+  private chargedSize = -1;
   private readonly path: string;
   private readonly limitPath: string;
+  private readonly chargedPath: string;
   private readonly now: () => number;
 
   constructor(private readonly opts: { path?: string; now?: () => number; dayPosts?: number } = {}) {
     this.path = opts.path ?? gbrainPath('connectors', 'x-usage.json');
     this.limitPath = join(dirname(this.path), 'x-limit.json');
+    this.chargedPath = join(dirname(this.path), 'x-charged.txt');
     this.now = opts.now ?? Date.now;
   }
 
@@ -106,16 +114,22 @@ export class XUsage {
       of[kind] = Math.max(0, of[kind] + by);
       if (kind === 'posts' && file.day.on === day) file.day[purpose] = Math.max(0, file.day[purpose] + by);
     };
-    this.startDay();
-    const unpaid = 'ids' in want ? want.ids.filter(id => !this.charged.has(key(id))).length : null;
-    const { most, least } = 'ids' in want ? { most: unpaid!, least: unpaid! } : want;
-    if (most) this.write(file => {
-      open = isOwn ? most : Math.min(most, this.left(file, purpose, kind, least));
+    const isFree = 'ids' in want && !want.ids.length;
+    if (!isFree) this.write(file => {
+      this.readCharged();
+      const unpaid = 'ids' in want ? want.ids.filter(id => !this.charged.has(key(id))).length : null;
+      const { most, least } = 'ids' in want ? { most: unpaid!, least: unpaid! } : want;
+      if (most) open = isOwn ? most : Math.min(most, this.left(file, purpose, kind, least));
       add(file, open);
     });
     const size = open;
-    const close = (fresh: number) => { const by = fresh - open; open = 0; if (by) this.write(file => add(file, by)); };
-    return { size, settle: ids => close(this.charge(ids.map(key))), release: () => close(0) };
+    const close = (ids: readonly string[]) => this.write(file => {
+      // Written down first: a run that dies between the two has counted too much.
+      const fresh = this.charge(purpose, ids.map(key));
+      add(file, fresh - open);
+      open = 0;
+    });
+    return { size, settle: close, release: () => { if (open) close([]); } };
   }
 
   private left(file: UsageFile, purpose: XPurpose, kind: 'posts' | 'users', least: number): number {
@@ -137,28 +151,28 @@ export class XUsage {
     this.write(file => { countOf(file, monthOf(this.now()))[purpose].requests++; });
   }
 
-  private charge(ids: readonly string[]): number {
-    this.startDay();
-    const before = this.charged.size;
-    for (const id of ids) this.charged.add(id);
-    return this.charged.size - before;
+  /** How many of `ids` X hasn't charged for today. In `write`, as is `readCharged`. */
+  private charge(purpose: XPurpose, ids: readonly string[]): number {
+    this.readCharged();
+    const fresh = [...new Set(ids)].filter(id => !this.charged.has(id));
+    for (const id of fresh) this.charged.add(id);
+    if (purpose === 'collect' && fresh.length) {
+      const text = `${fresh.join('\n')}\n`;
+      if (this.chargedSize > 0) appendFileSync(this.chargedPath, text); else atomicWriteFileSync(this.chargedPath, `${this.chargedOn}\n${text}`, { mode: 0o600 });
+      this.chargedSize = statSync(this.chargedPath).size;
+    }
+    return fresh.length;
   }
 
-  /** Which of `ids` are charged for today, for the next run. */
-  chargedToday(ids: Iterable<string>): { on: string; ids: string[] } {
-    this.startDay();
-    return { on: this.chargedOn, ids: [...ids].filter(id => this.charged.has(id)) };
-  }
-
-  rememberCharged(from: { on: string; ids: readonly string[] } | undefined): void {
-    this.startDay();
-    if (from?.on === this.chargedOn) for (const id of from.ids) this.charged.add(id);
-  }
-
-  private startDay(): void {
+  private readCharged(): void {
     const today = dayOf(this.now());
-    if (today !== this.chargedOn) this.charged.clear();
-    this.chargedOn = today;
+    if (today !== this.chargedOn) { this.charged.clear(); this.chargedOn = today; this.chargedSize = -1; }
+    const size = existsSync(this.chargedPath) ? statSync(this.chargedPath).size : 0;
+    if (size === this.chargedSize) return;
+    const [on, ...ids] = size ? readFileSync(this.chargedPath, 'utf8').split('\n') : [];
+    if (on !== today) { this.chargedSize = 0; return; }
+    for (const id of ids) this.charged.add(id);
+    this.chargedSize = size;
   }
 
   private reportOf(file: UsageFile): XUsageReport {

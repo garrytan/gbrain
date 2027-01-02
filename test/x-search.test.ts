@@ -111,6 +111,15 @@ describe('search', () => {
     expect(JSON.stringify(bad)).not.toContain('secret');
   });
 
+  test('a time without a zone is UTC, wherever the computer stands', async () => {
+    for (const since of ['2026-06-15T09:00:00Z', '2026-06-15T09:00:00', '2026-06-15T09:00', '2026-06-15T11:00:00+02:00']) {
+      const asked: string[] = [];
+      const fake = world();
+      await withEnv({ TZ: 'America/Los_Angeles' }, () => searchX({ query: 'brain', since }, { ...deps(fake), fetchImpl: async (url, init) => { asked.push(new URL(String(url)).searchParams.get('start_time') ?? ''); return xFetch(fake)(url, init); } }));
+      expect(Date.parse(asked[0]!)).toBe(Date.parse('2026-06-15T09:00:00Z'));
+    }
+  });
+
   test.each([[{}], [{ query: 'a', limit: 101 }], [{ query: 'a', since: 'yesterday' }], [{ query: 'a', since: '2027-01-01' }], [{ query: 'a', cursor: 'made-up' }]])('%p is refused before X is asked', async params => {
     const fake = world();
     expect(await refused(searchX(params, deps(fake)))).toMatchObject({ code: 'invalid_params' });
@@ -158,7 +167,7 @@ describe('the tool', () => {
 });
 
 describe('adding an account', () => {
-  const { spec } = xCollector.setup;
+  const { spec, added } = xCollector.setup;
 
   test('the name becomes the ID that never changes, and the limit is for everything that uses the key', async () => {
     const fake = world(), count = usage();
@@ -166,13 +175,17 @@ describe('adding an account', () => {
       account: { service: 'x', id: OWNER, label: '@olive_example' }, ownerOnly: true,
       settings: { timezone: 'America/Los_Angeles', start: '2020-01-31', mentions_start: '2006-03-21', streams: ['mentions', 'posts'] },
     });
+    // Checking sets nothing. Only once the source is there is the limit set.
+    expect(count.report().limit).toBeNull();
+    expect(added({ account: 'olive_example' }, deps(fake, count))).toBeNull();
+    expect(added({ 'limit-usd': '50' }, deps(fake, count))).toContain('$50 a month');
     expect(count.report().limit).toBe(50);
     // A limit that is used up doesn't stop the owner from raising it.
     count.setLimit(0.01);
-    await spec({ account: 'olive_example', 'limit-usd': '60' }, deps(fake, count));
-    expect(count.report().limit).toBe(60);
     // Only what was given comes back, so that a second call for the limit leaves the rest alone.
     expect((await spec({ account: 'https://x.com/olive_example', 'limit-usd': 'none' }, deps(fake, count))).settings).toEqual({});
+    expect(count.report().limit).toBe(0.01);
+    expect(added({ 'limit-usd': 'none' }, deps(fake, count))).toContain('no limit');
     expect(count.report().limit).toBeNull();
   });
 
@@ -193,7 +206,7 @@ describe('adding an account', () => {
     expect(validateCommandFlags('sources', ['add', 'x', '--kind', 'x', ...given])).toBeNull();
   });
 
-  test('a run with what was chosen: the zone of the first run stays', async () => {
+  test('a run with what was chosen', async () => {
     const fake = world();
     fake.posts.push(xPost(NOW - DAY, OWNER, 'hello'));
     const store = new MemoryCollectorStore(() => NOW);
@@ -201,10 +214,8 @@ describe('adding an account', () => {
     const first = await store.withAccount(source, run => xCollector.collect(run, deps(fake)));
     expect(first).toMatchObject({ saved: 1, stopped: null });
     expect(store.pages(source).map(p => [p.item, p.private])).toEqual([['posts/2026-06-14', true]]);
-    await store.withAccount(source, async run => {
-      expect(xSettings({}, { position: () => ({ timezone: 'Asia/Tokyo' }) as never }).timezone).toBe('Asia/Tokyo');
-      expect(xSettings({ timezone: 'UTC' }, run).timezone).toBe('UTC');
-    });
+    expect(xSettings({})).toEqual({ timezone: null, streams: ['posts', 'mentions'], start: { posts: null, mentions: null } });
+    expect(xSettings({ timezone: 'UTC' }).timezone).toBe('UTC');
   });
 
   test('without a key the run says what to do', async () => withEnv({ HOME: dir, GBRAIN_HOME: dir, GBRAIN_CONNECTOR_X_TOKEN: undefined }, async () => {

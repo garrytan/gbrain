@@ -32,7 +32,7 @@ gbrain sync --source x
 | Flag | Default | What it does |
 |---|---|---|
 | `--account` | required | The account's name at X. It is looked up once; renaming the account later changes nothing here. |
-| `--timezone` | this computer's | Where midnight is, so which day a post belongs to. Changing it reads everything again. |
+| `--timezone` | this computer's | Where midnight is, so which day a post belongs to. Another one holds from the next day on; the pages that are there keep their days. |
 | `--start` | what X lists | Read posts back to this day (`2020-01-31`), or `all`. |
 | `--mentions-start` | what X lists | The same for mentions. |
 | `--streams` | `posts,mentions` | `posts` leaves mentions out. |
@@ -56,9 +56,12 @@ After the first sync autopilot reads the account every 30 minutes.
 - **Edits** arrive with the next run.
 - **Deleted posts and new numbers:** once a day GBrain looks at the last 7 days of posts and 2 days of mentions again. A
   post X says is gone leaves its page. One that is only missing from a list stays. What is deleted later isn't noticed.
+  A day whose posts are all gone loses its page, unless somebody wrote on it: then the page stays with that alone.
 - **History:** X lists the newest 3,200 posts and 800 mentions of an account. Everything older, and a long time without a
   run, comes from X's archive search, which needs pay-per-use or Enterprise access. Without that access GBrain reads the last
-  7 days, and the source's status shows the rest as a gap.
+  7 days and what X lists, notes what may be missing, and tries again later. `gbrain sync` then says that something is waiting.
+- **Starting over:** `gbrain sync --source x --full` reads everything X gives again. Nothing leaves a page only because X no
+  longer lists it.
 
 ## Search X live
 
@@ -75,14 +78,15 @@ Without `--since` it covers the last 7 days. Anything older needs archive access
 ## Cost
 
 X charges the app's owner for what it hands out: on January 1, 2027, $0.005 a post and $0.01 a person, and the same one
-only once a day. GBrain counts that per month and shows it with every search. The count is GBrain's own; the bill is at
-console.x.com.
+only once a day. GBrain counts that per month and shows it with every search. What collecting has read that day isn't counted
+again; the same search twice is, so the count can be higher than the bill, which is at console.x.com.
 
 With `--limit-usd 50`, searching stops at $45 and collecting at $50, until the next month. So a month with many searches
 still collects your posts. The limit is for everything on this computer that reads with the key, whichever brain it is for.
 
 Without a limit GBrain never stops for money. Only a fault that reads on and on is stopped: after 50,000 new posts in a day
-collecting waits for the next day, and so does searching.
+collecting waits for the next day, and so does searching. When a limit ends a sync, the sync says so, and a later one goes on
+from there.
 
 ## When something is wrong
 

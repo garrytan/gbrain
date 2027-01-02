@@ -81,7 +81,7 @@ const list = (value: unknown): Raw[] => (Array.isArray(value) ? value.filter((v)
 const raw = (value: unknown): Raw => (typeof value === 'object' && value !== null ? value as Raw : {});
 const ID = /^\d{1,25}$/;
 /** X answered and handed out nothing, or nothing was asked. After any other error it may have charged. */
-const isUnpaid = (error: unknown) => (error instanceof CollectorStoppedError ? error.stop.reason === 'run_limit'
+const isUnpaid = (error: unknown) => (error instanceof CollectorStoppedError ? ['run_limit', 'rate_limited'].includes(error.stop.reason)
   : [ConnectorAccessDeniedError, ConnectorAuthError, ConnectorCredentialFormatError, ConnectorForbiddenError, ConnectorHttpError, ConnectorRateLimitedError, ConnectorRunLimitError].some(type => error instanceof type));
 const withoutQuery = (path: string) => path.split('?')[0]!;
 const problemOf = (value: unknown) => str(raw(value).type)?.replace(/^.*\/problems\//, '') ?? '';
@@ -96,8 +96,8 @@ function refusal(res: Response, text: string, path: string, now: number): void {
   const where = withoutQuery(path);
   const resetAt = Number(res.headers.get('x-rate-limit-reset')) * 1000;
   const retryAt = resetAt > now ? resetAt : undefined;
-  if (res.status === 402 || type === 'credits-depleted') throw new CollectorStoppedError({ reason: 'run_limit', message: 'x: the credit for X\'s API is used up; add credit at console.x.com' });
-  if (type === 'spend-cap-reached') throw new CollectorStoppedError({ reason: 'run_limit', message: 'x: the spending limit set at console.x.com is reached' });
+  if (res.status === 402 || type === 'credits-depleted') throw new CollectorStoppedError({ reason: 'rate_limited', message: 'x: the credit for X\'s API is used up; add credit at console.x.com' });
+  if (type === 'spend-cap-reached') throw new CollectorStoppedError({ reason: 'rate_limited', message: 'x: the spending limit set at console.x.com is reached' });
   if (type === 'usage-capped') throw new ConnectorRateLimitedError('x: the number of posts X allows this app is used up', retryAt);
   // A 429 with Retry-After is waited for.
   if (res.status === 429 && !res.headers.get('retry-after') && retryAt) throw new ConnectorRateLimitedError(`x: ${where} was asked too often`, retryAt);

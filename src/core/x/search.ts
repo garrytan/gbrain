@@ -45,12 +45,13 @@ export interface XSearchDeps { token?: string; usage?: XUsage; fetchImpl?: Conne
 
 const wrong = (message: string, suggestion: string) => opError('invalid_params', `x_search: ${message}`, suggestion);
 
-/** A day, or a time. A day given as the end is meant whole. */
+/** A day, or a time, in UTC unless it says otherwise. A day given as the end is meant whole. */
 function timeOf(name: 'since' | 'until', value: unknown): number | undefined {
   if (value === undefined || value === null || value === '') return undefined;
-  const at = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}(?:$|T)/.test(value) ? Date.parse(value) : NaN;
+  const isDay = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  const at = typeof value === 'string' && (isDay || /^\d{4}-\d{2}-\d{2}T/.test(value)) ? Date.parse(isDay || /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : `${value}Z`) : NaN;
   if (!Number.isFinite(at)) throw wrong(`${name} must be a day or a time.`, `Pass ${name} as 2026-08-11 or 2026-08-11T09:00:00Z (UTC).`);
-  return name === 'until' && (value as string).length === 10 ? at + DAY : at;
+  return name === 'until' && isDay ? at + DAY : at;
 }
 
 type Mark = ['recent' | 'archive', number | null, number | null, string];

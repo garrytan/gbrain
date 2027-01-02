@@ -6,11 +6,13 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { printSyncResult } from '../src/commands/sync/report.ts';
 import { runCollectorAdd } from '../src/commands/sources-add-collector.ts';
 import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
 import { BrainCollectorStore } from '../src/core/connectors/saving-brain.ts';
 import type { Collector, CollectorSource } from '../src/core/connectors/saving.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
@@ -56,17 +58,18 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       const store = new BrainCollectorStore(engine, options);
       const usage = () => new XUsage({ path: join(home, owner, 'x-usage.json'), now: () => clock.now });
       const deps = () => ({ token: ['synthetic', 'app', 'key'].join('-'), usage: usage(), fetchImpl: xFetch(fake), minDelayMs: 0, sleep: async () => {}, now: () => clock.now });
-      const collectors = { x: { everyMinutes: 30, load: async (): Promise<Collector> => ({ service: 'x', collect: run => xCollector.collect(run, deps()), setup: { flags: xCollector.setup.flags, spec: flags => xCollector.setup.spec(flags, deps()) } }) } };
-      const add = async (...args: string[]) => {
+      const collectors = { x: { everyMinutes: 30, load: async (): Promise<Collector> => ({ service: 'x', collect: run => xCollector.collect(run, deps()), setup: { flags: xCollector.setup.flags, spec: flags => xCollector.setup.spec(flags, deps()), added: flags => xCollector.setup.added(flags, deps()) } }) } };
+      const addAs = async (id: string, ...args: string[]) => {
         let said = '';
-        await runCollectorAdd('x', ['add', `x-${owner}`, '--kind', 'x', '--account', 'olive_example', ...args], { engine: 'postgres', database_url: 'postgresql://unused' }, async () => engine, collectors, async text => { said += text; });
+        await runCollectorAdd('x', ['add', id, '--kind', 'x', '--account', 'olive_example', ...args], { engine: 'postgres', database_url: 'postgresql://unused' }, async () => engine, collectors, async text => { said += text; });
         return said;
       };
+      const add = (...args: string[]) => addAs(`x-${owner}`, ...args);
       await add('--timezone', 'UTC');
       const source: CollectorSource = (await store.sources('x')).find(({ account }) => account.id === owner)!;
       const at = (kind: string, day: string) => `x/${owner}/${kind}/${day}`;
       return {
-        owner, fake, clock, usage, at, add, source,
+        owner, fake, clock, usage, at, add, addAs, source,
         status: () => store.status(source),
         sync: async (more: Record<string, unknown> = {}) => {
           const [{ config }] = await engine.executeRaw<{ config: Record<string, unknown> }>('SELECT config FROM sources WHERE id=$1', [source.id]) as [{ config: Record<string, unknown> }];
@@ -74,7 +77,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
         },
         pages: async () => Object.fromEntries((await engine.executeRaw<{ slug: string; text: string; visibility: string }>("SELECT slug, compiled_truth || coalesce(timeline, '') AS text, frontmatter->>'visibility' AS visibility FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug", [source.id])).map(page => [page.slug, page])),
         read: async (slug: string, remote: boolean) => (await dispatchToolCall(engine, 'get_page', { slug, source_id: source.id }, { remote, sourceId: source.id })).content.map(part => part.text).join(''),
-        write: (slug: string, content: string) => submitPageMutation({ engine, sourceId: source.id, config: { engine: engine.kind }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never, { operation: 'put_page', params: { slug, content } } as never),
+        write: (slug: string, content: string, more: Record<string, unknown> = {}) => submitPageMutation({ engine, sourceId: source.id, config: { engine: engine.kind }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never, { operation: 'put_page', params: { slug, content, ...more } } as never),
       };
     };
 
@@ -112,6 +115,14 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       const config = (await engine.executeRaw<{ config: Record<string, unknown> }>('SELECT config FROM sources WHERE id=$1', [w.source.id]))[0]!.config;
       expect(config).toMatchObject({ kind: 'collector', service: 'x', owner_only: true, settings: { timezone: 'UTC', start: '2026-01-01' } });
       expect(w.usage().report().limit).toBe(50);
+      // A dry run and a refused command leave the limit as it is.
+      expect(await w.add('--limit-usd', 'none', '--dry-run')).toContain('Nothing was made');
+      await expect(w.addAs('x-second', '--limit-usd', '7')).rejects.toThrow();
+      expect(w.usage().report().limit).toBe(50);
+      const said = await w.add('--limit-usd', '60');
+      expect(said).toContain('$60 a month');
+      expect(said).not.toContain('with these settings');
+      expect(w.usage().report().limit).toBe(60);
       w.fake.posts.push(xPost(T('2026-02-01T10:00:00Z'), w.owner, 'In winter'));
       expect(await w.sync()).toMatchObject({ status: 'synced', added: 1 });
     });
@@ -138,7 +149,13 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       w.usage().setLimit(1.2);
       const said = spyOn(process.stderr, 'write').mockImplementation(() => true);
       try {
-        expect(await w.sync()).toMatchObject({ status: 'partial', reason: 'timeout' });
+        const result = await w.sync();
+        expect(result).toMatchObject({ status: 'partial', stopped_on: 'usage_limit' });
+        expect(result.reason).toBeUndefined();
+        const lines: string[] = [];
+        printSyncResult(result, { write: (line: string) => { lines.push(line); } } as never);
+        expect(lines.join('\n')).toContain('a limit ended the run');
+        expect(lines.join('\n')).not.toContain('timeout');
         expect(said.mock.calls.join('\n')).toMatch(/the run ended early: .*limit/);
       } finally { said.mockRestore(); }
       expect((await w.status()).lastRun?.stopped).toMatchObject({ reason: 'run_limit', message: expect.stringContaining('limit') });
@@ -152,6 +169,47 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(new Set(text.match(/Post \d+$/gm)).size).toBe(450);
       expect(text.match(/Post \d+$/gm)).toHaveLength(450);
       expect((await w.status()).lastRun).toMatchObject({ aside: 0, stopped: null });
+    }, 120_000);
+
+    test('what somebody wrote on a page stays when the last post of the day goes', async () => {
+      const w = await world();
+      const regret = xPost(T('2026-06-13T10:00:00Z'), w.owner, 'Regret');
+      const day = many(620, T('2026-06-14T23:00:00Z'), 60_000, w.owner, 'Post');
+      w.fake.posts.push(regret, xPost(T('2026-06-12T10:00:00Z'), w.owner, 'Forgotten'), xPost(T('2026-06-11T10:00:00Z'), w.owner, 'Dated'), ...day);
+      await w.sync();
+      const [dated, alone, second, plain] = [w.at('posts', '2026-06-11'), w.at('posts', '2026-06-13'), w.at('posts', '2026-06-14-part-2'), w.at('posts', '2026-06-12')];
+      const note = async (slug: string, text: string) => {
+        const { page, revision } = (await engine.readPageSnapshot(slug, { sourceId: w.source.id }))!;
+        await w.write(slug, serializePageToMarkdown({ ...page, compiled_truth: `${page.compiled_truth}\n\n${text}` }, await engine.getTags(slug, { sourceId: w.source.id })), { expected_revision: revision });
+      };
+      await note(alone, 'I took this back after the call.');
+      await note(second, 'The long evening begins here.');
+      await note(dated, '<!-- timeline -->\n\n- **2026-06-11** | Called Alice about it');
+      w.fake.posts = day.slice(200);
+      w.clock.now += DAY;
+      expect(await w.sync()).toMatchObject({ deleted: 1 });
+      for (let i = 0; i < 2; i++) {
+        const pages = await w.pages();
+        expect(Object.keys(pages).sort()).toEqual([dated, alone, w.at('posts', '2026-06-14'), second].sort());
+        expect(pages[dated]!.text).toContain('Called Alice about it');
+        expect(pages[dated]!.text).not.toContain('Dated');
+        expect(pages[plain]).toBeUndefined();
+        expect(pages[alone]!.text).toContain('I took this back after the call.');
+        expect(pages[alone]!.text).not.toContain('Regret');
+        expect(pages[second]!.text).toContain('The long evening begins here.');
+        expect(pages[second]!.text).not.toMatch(/Post \d+/);
+        expect(pages[alone]!.visibility).toBe('private');
+        // Nothing new, and the same after everything is read again.
+        w.clock.now += DAY;
+        expect(await w.sync({ full: i === 1 })).toMatchObject({ deleted: 0 });
+      }
+      // The day grows again, and the part takes its posts beside the note.
+      w.fake.posts.push(...many(200, T('2026-06-14T23:30:00Z'), 1_000, w.owner, 'Again'));
+      w.clock.now += HOUR;
+      await w.sync({ full: true });
+      const grown = (await w.pages())[second]!.text;
+      expect(grown).toContain('The long evening begins here.');
+      expect(grown).toMatch(/(?:Post|Again) \d+/);
     }, 120_000);
 
     test('a day of several pages becomes one again, and --full keeps what the timeline no longer gives whole', async () => {

@@ -27,10 +27,12 @@ export async function runCollectorSync(engine: BrainEngine, sourceId: string, co
   if (failure !== undefined) throw failure;
   if (result.stopped) process.stderr.write(`[collector] ${sourceId}: the run ended early: ${result.stopped.message}\n`);
   if (result.aside) process.stderr.write(`[collector] ${sourceId}: ${result.aside} item(s) of ${service} couldn't be saved and are tried again later; the rest of the sync continues.\n`);
+  // The owner's limit or the service's own: another run now changes nothing.
+  const isLimit = result.stopped?.reason === 'rate_limited' || (result.stopped?.reason === 'run_limit' && result.stopped.retryAt !== undefined);
   const waiting = deferred || result.pending > 0;
   const partial = !!result.stopped || waiting || result.refused > 0;
   const { added, modified, deleted, chunksCreated, embedded, pagesAffected } = summary;
   return { status: partial ? 'partial' : added + modified + deleted ? 'synced' : 'up_to_date', fromCommit: null, toCommit: '', added, modified, deleted, renamed: 0, chunksCreated, embedded, pagesAffected,
-    ...(result.refused ? { failedFiles: result.refused } : {}), ...(result.stopped?.reason === 'rate_limited' ? { stopped_on: 'usage_limit' as const } : {}),
-    ...(waiting ? { reason: 'writer_pending' as const } : result.stopped?.reason === 'run_limit' ? { reason: 'timeout' as const } : {}) };
+    ...(result.refused ? { failedFiles: result.refused } : {}), ...(isLimit ? { stopped_on: 'usage_limit' as const } : {}),
+    ...(waiting ? { reason: 'writer_pending' as const } : !isLimit && result.stopped?.reason === 'run_limit' ? { reason: 'timeout' as const } : {}) };
 }

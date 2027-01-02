@@ -217,6 +217,11 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
         write(`  Check the warnings above (expired or revoked credentials print there), fix the cause, then re-run 'gbrain sync --source <id>'.`);
         break;
       }
+      if (result.stopped_on === 'usage_limit' && !result.reason) {
+        write(`Sync PARTIAL [usage_limit]: a limit ended the run; what was read before it is in. ${result.added} page(s) added, ${result.modified} changed, ${result.deleted} deleted.`);
+        write(`  The warning above names the limit. The next sync after it goes on where this one stopped.`);
+        break;
+      }
       // #5984: a managed cursor knows its manifest size; the drain summary prints the next step.
       if (result.managedCursor) {
         write(`Sync PARTIAL at ${result.fromCommit?.slice(0, 8) ?? '<initial>'}: ${result.managedCursor.index} of ${result.managedCursor.total} manifest entries processed, reason=${result.reason ?? 'timeout'} (last_commit unchanged; safe to retry).`);
