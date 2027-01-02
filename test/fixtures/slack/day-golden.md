@@ -8,6 +8,7 @@ slack_team_id: TACME00001
 slack_channel_id: CGENERAL01
 slack_channel: general
 messages: 9
+slack_thread_ts: '1781427600.000001'
 ---
 
 # #general 2026-06-14

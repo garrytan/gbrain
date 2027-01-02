@@ -232,7 +232,7 @@ class PersonRun {
     this.now = opts.now ?? Date.now;
     this.signal = opts.signal;
     this.runStart = this.positionSavedAt = this.now();
-    this.aging = new SlackAging(api, this.runStart, this.signal);
+    this.aging = new SlackAging(api, this.now, this.signal);
   }
 
   async run(): Promise<void> {
