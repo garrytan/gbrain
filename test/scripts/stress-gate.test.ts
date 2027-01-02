@@ -152,7 +152,7 @@ describe('gate plan', () => {
 
 describe('the gate answers within 120 seconds of a pull-request push', () => {
   type Step = { name?: string; run?: string; uses?: string; with?: Record<string, string>; env?: Record<string, string> };
-  const jobs = (parseYaml(readFileSync(join(REPO, '.github/workflows/stress.yml'), 'utf8')) as { jobs: Record<string, { steps: Step[] }> }).jobs;
+  const jobs = (parseYaml(readFileSync(join(REPO, '.github/workflows/stress.yml'), 'utf8')) as { jobs: Record<string, { env?: Record<string, string>; steps: Step[] }> }).jobs;
 
   test('a pull-request shard holds 6 minutes of tests and runs eight files at a time; the merge queue keeps 12 minutes, one at a time', () => {
     const files = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`test/slow-${i}.test.ts`, "import { test } from 'bun:test';\ntest('a', () => {});\n"]));
@@ -164,8 +164,9 @@ describe('the gate answers within 120 seconds of a pull-request push', () => {
     expect(push.shards.flatMap(s => s.items.map(w => w.file)).sort()).toEqual(Object.keys(files).sort());
     expect(isPlan(planGate(root, { event: 'merge_group', baseSha: base, headSha: head }, slow)).budgetMs).toBe(12 * 60_000);
     const run = jobs.shards!.steps.find(s => s.name === 'Run planned iterations')!;
-    expect(run.env!.STRESS_WORKERS).toBe("${{ inputs.mode == 'gate' && github.event_name == 'pull_request' && 8 || 1 }}");
+    expect(jobs.shards!.env!.STRESS_WORKERS).toBe("${{ inputs.mode == 'gate' && github.event_name == 'pull_request' && 8 || 1 }}");
     expect(run.run).toContain('--workers "$STRESS_WORKERS"');
+    for (const script of [jobs.shards!.steps.find(s => s.name === 'Start Postgres')!.run, run.run]) expect(script).toContain('for (( n = 1; n <= STRESS_WORKERS; n++ )); do');
   });
 
   test('the result job installs no package: the files it checks out hold everything its programs import', () => {

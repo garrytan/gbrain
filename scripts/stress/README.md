@@ -24,7 +24,7 @@ bun run test:stress                                   # files changed versus ori
 bun run test:stress test/a.test.ts --iterations 20    # explicit files
 bun run test:stress --postgres                        # include PostgreSQL arms and E2E files
 bun run test:stress --base <ref> --head <ref>         # the files a commit range touched
-bun run test:stress --workers 4                       # four files at a time, each on its own database
+bun run test:stress --workers 4                       # four files at a time; database files one per server
 bun run test:stress --dry-run                         # print the plan only
 ```
 
@@ -32,7 +32,8 @@ Without files the runner takes every `test/**/*.test.ts` added or modified
 versus the merge base with `origin/master` (renames at the new path,
 deletions skipped, working tree and untracked files included), plus direct
 importers of changed `test/helpers/` files by the fan-in rule below.
-`--postgres` uses the server in `GBRAIN_STRESS_ADMIN_URL`, else a
+`--postgres` uses the servers in `GBRAIN_STRESS_ADMIN_URL` (separated by commas; each
+runs one database file at a time), else a
 test-shaped `DATABASE_URL`, else starts `docker-compose.ci.yml`'s
 `postgres-1` (the `ci:local` service) under its own compose project and
 removes it afterwards.

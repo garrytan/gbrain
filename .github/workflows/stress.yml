@@ -210,13 +210,18 @@ jobs:
       # every other job of the shared runner quota.
       max-parallel: 12
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      STRESS_WORKERS: ${{ inputs.mode == 'gate' && github.event_name == 'pull_request' && 8 || 1 }}
     steps:
-      # Beside the checkout: as a service container it held every step back by 13 seconds.
+      # Beside the checkout: as a service container it held every step back by 13 seconds. One server for each file that
+      # runs at the same time, because transaction ids, roles and sessions belong to the whole server.
       - name: Start Postgres
         run: |
-          docker run -d --name stress-postgres -p 127.0.0.1:5432:5432 \
-            -e POSTGRES_USER=gbrain_test -e POSTGRES_PASSWORD=gbrain_test -e POSTGRES_DB=gbrain_test \
-            pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f > "$RUNNER_TEMP/postgres.log" 2>&1 &
+          image=pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+          ( docker pull -q "$image" && for (( n = 1; n <= STRESS_WORKERS; n++ )); do
+              docker run -d --name "stress-postgres-$n" -p "127.0.0.1:$(( 5431 + n )):5432" \
+                -e POSTGRES_USER=gbrain_test -e POSTGRES_PASSWORD=gbrain_test -e POSTGRES_DB=gbrain_test "$image"
+            done ) > "$RUNNER_TEMP/postgres.log" 2>&1 &
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
@@ -264,16 +269,19 @@ jobs:
       - name: Run planned iterations
         shell: bash
         env:
-          GBRAIN_STRESS_ADMIN_URL: postgres://gbrain_test:gbrain_test@127.0.0.1:5432/gbrain_test
           STRESS_WORK: ${{ matrix.work }}
-          STRESS_WORKERS: ${{ inputs.mode == 'gate' && github.event_name == 'pull_request' && 8 || 1 }}
           GBRAIN_STRESS_SHA: ${{ inputs.merge_head }}
         run: |
-          for (( tries = 120; ; tries-- )); do
-            docker exec stress-postgres pg_isready -q -h 127.0.0.1 -U gbrain_test -d gbrain_test 2> /dev/null && break
-            (( tries )) || { echo "::error::Postgres did not start within 120 seconds"; cat "$RUNNER_TEMP/postgres.log"; docker logs stress-postgres; exit 1; }
-            sleep 1
+          urls=() tries=120
+          for (( n = 1; n <= STRESS_WORKERS; n++ )); do
+            until docker exec "stress-postgres-$n" pg_isready -q -h 127.0.0.1 -U gbrain_test -d gbrain_test 2> /dev/null; do
+              (( tries-- )) || { echo "::error::Postgres did not start within 120 seconds"; cat "$RUNNER_TEMP/postgres.log"; docker logs "stress-postgres-$n"; exit 1; }
+              sleep 1
+            done
+            urls+=("postgres://gbrain_test:gbrain_test@127.0.0.1:$(( 5431 + n ))/gbrain_test")
           done
+          GBRAIN_STRESS_ADMIN_URL="$(IFS=,; echo "${urls[*]}")"
+          export GBRAIN_STRESS_ADMIN_URL
           rc=0
           bun run test:stress --postgres --workers "$STRESS_WORKERS" --work "$STRESS_WORK" --out "$RUNNER_TEMP/stress" || rc=$?
           [ "$rc" -le 1 ]

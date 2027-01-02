@@ -52,6 +52,22 @@ describe.skipIf(!DB)('test:stress with a database', () => {
     expect(readdirSync(join(root, '.context', 'test-stress', 'owned'))).toEqual([]);
   }, 200_000);
 
+  test('a server never has two database files at once, and a file without a database runs beside them', () => {
+    const file = (name: string, gate: string, body: string) => `${connect}import { test } from 'bun:test';\nconst say = (what: string) => appendFileSync(process.env.STRESS_FIXTURE_LOG!, '${name} ' + what + '\\n');\ntest${gate}('${name}', async () => {\n  say('starts');\n${body}  await Bun.sleep(2500);\n  say('ends');\n});\n`;
+    const arm = (name: string) => file(name, '.skipIf(!process.env.DATABASE_URL)', "  const sql = postgres(process.env.DATABASE_URL!, { max: 1 });\n  await sql`SELECT 1`;\n  await sql.end();\n");
+    const order = (servers: string) => {
+      const root = tree({ 'test/a.test.ts': arm('a'), 'test/b.test.ts': arm('b'), 'test/plain.test.ts': file('plain', '', ''), 'scripts/serial-files.tsv': '' });
+      const log = join(root, 'order.txt');
+      const r = spawnSync(process.execPath, [RUNNER, 'test/a.test.ts', 'test/b.test.ts', 'test/plain.test.ts', '--postgres', '--workers', '3', '--iterations', '1', '--out', join(root, 'out')], { encoding: 'utf8', env: runnerEnv(root, { STRESS_FIXTURE_LOG: log, GBRAIN_STRESS_ADMIN_URL: servers }), timeout: 120_000 });
+      expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+      return readFileSync(log, 'utf8').trim().split('\n');
+    };
+    const one = order(DB!);
+    expect(one.filter(l => !l.startsWith('plain'))).toEqual(['a starts', 'a ends', 'b starts', 'b ends']);
+    expect(one.indexOf('plain starts')).toBeLessThan(one.indexOf('a ends'));
+    expect(order(`${DB},${DB}`).slice(0, 3).sort()).toEqual(['a starts', 'b starts', 'plain starts']);
+  }, 250_000);
+
   test('a sampled arm that is switched off never connects: the next importer is stressed on the database in its place', () => {
     const arm = (condition: string) => `${connect}import { test } from 'bun:test';\ntest.skipIf(${condition})('postgres arm', async () => {\n  const sql = postgres(process.env.DATABASE_URL!, { max: 1 });\n  await sql\`SELECT 1\`;\n  await sql.end();\n});\n`;
     const root = tree({ 'test/off.test.ts': arm("process.env.GBRAIN_TEST_FIXTURE_SWITCH !== '1' || !process.env.DATABASE_URL"), 'test/on.test.ts': arm('!process.env.DATABASE_URL') });
