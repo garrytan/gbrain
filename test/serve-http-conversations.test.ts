@@ -309,6 +309,18 @@ for (const backend of testBackends()) describe(`conversation imports in the web 
     await lock!.release();
   });
 
+  test('a run that could not renew its lock in time saves nothing more', async () => {
+    state.conversations = [chat()];
+    let open = () => {};
+    gate = new Promise(resolve => { open = resolve; });
+    const started = await startRun(engine, { provider: 'chatgpt', sourceId: 'default', kind: 'all', deps, beatMs: 10, renewMs: 60_000, lockMs: 1_500 });
+    await until(s => s.run!.listed === 1);
+    await Bun.sleep(1_600);
+    open();
+    expect((await started!.finished).run).toMatchObject({ state: 'interrupted' });
+    expect(await copies(state.conversations[0]!)).toEqual([]);
+  });
+
   test('a service that stops answering ends the run, and Stop reaches a renewal of the sign-in', async () => {
     state.conversations = [chat()];
     const silent = (path: RegExp) => (url: string, init?: { signal?: AbortSignal }) => path.test(url)

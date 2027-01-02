@@ -256,12 +256,13 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     } finally { await engine.executeRaw('UPDATE sources SET archived=false WHERE id=$1', [ARCHIVE]); }
   }));
 
-  test('a sync that loses its lock between two conversations of one batch saves no more of them', () => inHome(async () => {
+  for (const stopped of [false, true]) test(`a sync that loses its lock between two conversations of one batch saves no more of them${stopped ? ', also after Stop' : ''}`, () => inHome(async () => {
     await fresh();
     const chats = [chat(), chat(), chat()], lost = new AbortController();
-    let seen = 0;
-    const ended = sync(newFixtureState(chats), { signal: lost.signal }, { runIngest: (engine, opts) => runTranscriptsIngest(engine, { ...opts, onSession: id => {
-      if (++seen === 2) lost.abort(new LockStolenError('test'));
+    let seen = 0, holds = true;
+    const ended = sync(newFixtureState(chats), { signal: lost.signal, holdsLock: () => holds }, { runIngest: (engine, opts) => runTranscriptsIngest(engine, { ...opts, onSession: id => {
+      if (++seen === 1 && stopped) lost.abort();
+      if (seen === 2) { lost.abort(new LockStolenError('test')); holds = false; }
       opts.onSession!(id);
     } }) });
     await expect(ended).rejects.toBeInstanceOf(LockStolenError);
@@ -275,6 +276,15 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     const c = chat(), code = (line: string) => `The sizes, ${mark(c)}:\n\n\`\`\`python\n${line}\n\`\`\`\n\nThat is all of it.`;
     c.turns[3]!.text = code(now);
     await goesOnWith(c, [{ role: 'user', text: `Which wood for ${mark(c)}?` }, { role: 'assistant', text: `Larch, ${mark(c)}.` }], oldText(c).replace(code(now), code(was)), [code(now)]);
+  }));
+
+  test('with a change between backticks, or in code after a line that only names the marks, gets those answers again', () => inHome(async () => {
+    const c = chat(), third = (name: string) => `Call \`${name}\` for the beds of ${mark(c)}.`, fourth = (line: string) => `Begin it with: \`\`\`\n\n\`\`\`python\nsay("end: \`\`\`")\n${line}\n\`\`\`\n\nThat is ${mark(c)}.`;
+    c.turns[1]!.text = third('init');
+    c.turns[3]!.text = fourth('- 2');
+    const kept = { role: 'assistant' as const, text: `* **Larch** with \`soil_mix\`, ${mark(c)}.` };
+    c.turns.push({ role: 'user', text: `Which wood for ${mark(c)}?` }, kept);
+    await goesOnWith(c, [{ role: 'user', text: `And which soil for ${mark(c)}?` }], oldText(c).replace(third('init'), third('__init__')).replace(fourth('- 2'), fourth('* 2')), [third('init'), fourth('- 2')]);
   }));
 
   test('with a note of its owner at the end gets every new message', () => inHome(async () => {

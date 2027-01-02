@@ -256,6 +256,8 @@ export interface ConnectorSyncOpts {
   /** Epoch ms after which the run starts no request (#7515). */
   deadlineAt?: number;
   signal?: AbortSignal;
+  /** False once this run's lock has run out or is somebody else's; `signal` may have been used for something else by then. */
+  holdsLock?: () => boolean;
   /** The CLI's trusted-local operation context, handed to the transcripts ingest: a writer-claimed brain refuses the direct import without it. */
   context?: OperationContext;
   onProgress?: (p: { phase: 'list' | 'fetch' | 'ingest'; listed: number; fetched: number; imported: number; saved?: number; toFetch?: number }) => void;
@@ -372,7 +374,10 @@ export async function runConnectorSync(
   const olderKey = connectorSourceKey(ref, sourceId, 'older_in'), olderIn: OlderIn = await readLedger(engine, olderKey);
   let olderWas = JSON.stringify(olderIn);
   /** Whoever took the lock over reads the same progress and writes it from then on. */
-  const stillOurs = () => { if (opts.signal?.reason instanceof LockStolenError) throw opts.signal.reason; };
+  const stillOurs = () => {
+    if (opts.signal?.reason instanceof LockStolenError) throw opts.signal.reason;
+    if (opts.holdsLock?.() === false) throw new LockStolenError(ref);
+  };
   const saveLedgers = async () => {
     stillOurs();
     await engine.setConfig(syncedKey, JSON.stringify(synced));

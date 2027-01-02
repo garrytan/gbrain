@@ -51,7 +51,7 @@ const QUIET_BEAT_MS = 20_000;
 const CUT_OFF_MS = 90_000;
 /** Renewed while the run lives, so a crash frees the service within minutes. */
 export const CONNECTOR_SYNC_LOCK_MIN = 5;
-const LOCK_RENEW_MS = 60_000;
+const LOCK_RENEW_MS = 60_000, LOCK_ANSWER_MS = 30_000;
 
 /** The source that imports started without naming one go into. */
 export const importSource = async (engine: BrainEngine): Promise<string> => (await engine.getConfig(sourceIdKey())) || 'default';
@@ -84,6 +84,8 @@ export interface StartRunOpts {
   log?: (line: string) => void;
   beatMs?: number;
   renewMs?: number;
+  /** How long the lock holds without a renewal. */
+  lockMs?: number;
 }
 
 /** Starts a run and returns as soon as it is recorded; `finished` rejects only for a caller with a lock of its own, which has a queue to tell. Null while another sync of that sign-in runs. */
@@ -109,12 +111,18 @@ export async function startRun(engine: BrainEngine, opts: StartRunOpts): Promise
 
   const stop = new AbortController();
   let stopped = false, lockLost = false, renewedAt = Date.now(), beating: Promise<void> | null = null;
+  const loseLock = () => { lockLost = true; stop.abort(new LockStolenError(lock.id)); };
+  /** A lock that couldn't be renewed in its time may be somebody else's already. */
+  const holdsLock = () => {
+    if (!lockLost && Date.now() - renewedAt >= (opts.lockMs ?? CONNECTOR_SYNC_LOCK_MIN * 60_000)) loseLock();
+    return !lockLost;
+  };
   /** False once somebody else has the lock: the record is theirs then, like everything else the run would write. */
   const isOurs = async (renewMs: number) => {
-    if (lockLost || Date.now() - renewedAt < renewMs) return !lockLost;
+    if (!holdsLock() || Date.now() - renewedAt < renewMs) return !lockLost;
     const asked = Date.now();
-    if (await lock.refresh()) renewedAt = asked;
-    else { lockLost = true; stop.abort(new LockStolenError(lock.id)); }
+    if (await lock.refresh({ signal: AbortSignal.timeout(LOCK_ANSWER_MS) })) renewedAt = asked;
+    else loseLock();
     return !lockLost;
   };
   const beat = async () => {
@@ -132,7 +140,7 @@ export async function startRun(engine: BrainEngine, opts: StartRunOpts): Promise
       result = await runConnectorSync(engine, {
         ...opts.sync, provider, account, sourceId,
         ...(kind === 'preview' ? { dryRun: true } : { context: backgroundContext(engine, sourceId) }), ...(kind === 'sample' ? { limit: SAMPLE } : {}),
-        signal: AbortSignal.any(signals), deps: opts.deps,
+        signal: AbortSignal.any(signals), holdsLock, deps: opts.deps,
         onProgress: p => {
           run.step = p.phase === 'list' ? 'listing' : p.phase === 'fetch' ? 'fetching' : 'saving';
           Object.assign(run, { listed: p.listed, fetched: p.fetched, saved: p.saved ?? 0, to_fetch: p.toFetch ?? null });
