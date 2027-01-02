@@ -65,6 +65,7 @@ import { guestSourceSkip, isGuestWrite, skipsGuestNote } from '../guests/derived
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { isConnectorIntentKind } from '../persistence/connector-identity.ts';
 import { OperationError } from '../ops/contract.ts';
+import { withoutXNumbers } from '../x/numbers.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import type { FactsBackstopResult } from './backstop.ts';
 
@@ -88,9 +89,10 @@ const EMPTY_AFTER_FENCE_RE = /^[ \t]*(?:\r?\n|$)(?:[ \t]*\r?\n)*(?:$|## |<!--\s*
 /**
  * Strip balanced, reader-visible GBrain managed fences (## Facts, ## Takes, ## Links)
  * and their empty section headings so both extractable-content hashing and LLM input
- * are invariant to managed fence writes and never mutate internal prose newlines.
+ * are invariant to managed fence writes and never mutate internal prose newlines. The public numbers of a post on X go too.
  */
 export function stripManagedFencesForExtraction(body: string): string {
+  body = withoutXNumbers(body);
   const hasAny =
     body.includes(FACTS_FENCE_BEGIN) || body.includes(FACTS_FENCE_END)
     || body.includes(TAKES_FENCE_BEGIN) || body.includes(TAKES_FENCE_END)

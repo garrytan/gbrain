@@ -29,7 +29,7 @@ import type { Page } from '../types.ts';
 import { addSource } from '../sources-ops.ts';
 import { slugifyPath } from '../sync.ts';
 import {
-  afterConnectorPublish, afterStoppedConnectorRun, connectorOwedFacts, deleteConnectorPage, publishConnectorPage, recordRateLimit,
+  afterConnectorPublish, afterStoppedConnectorRun, connectorOwedFacts, deleteConnectorPage, isReadAlready, publishConnectorPage, recordRateLimit,
   type ConnectorPublishCtx, type PublishSummary,
 } from './api-source.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError } from './client.ts';
@@ -438,6 +438,7 @@ class BrainRun {
       if (managed) {
         const failed = this.aside.get(page.item)?.requestId;
         if (failed) await writeHeldRetryPointer(engine, id, failed);
+        const before = there ? await managed.page(slug) : null;
         const done = await managed.importMarkdown(path, markdown, page.item);
         if (done.purged) { this.forget(page.item); return { status: 'removed_by_owner' }; }
         if (done.status === 'imported') {
@@ -446,12 +447,12 @@ class BrainRun {
           if (done.created) summary.added++;
           else {
             summary.modified++;
-            summary.factsRetired += (await retireFactsFromPage(engine, { sourceId: id, slug, reason: retireReason, managed: true })).retired;
+            if (!before || !isReadAlready(before, markdown, path)) summary.factsRetired += (await retireFactsFromPage(engine, { sourceId: id, slug, reason: retireReason, managed: true })).retired;
           }
         }
         if (done.pending) this.open.set(page.item, { slug, writeId: done.writeId!, part: page.part });
         saved = { status: done.pending ? 'pending' : done.status === 'imported' ? 'saved' : 'unchanged', slug };
-      } else saved = { status: await publishConnectorPage(this.ctx, { relPath: path, markdown, commitMessage: '', privateMessage: '', retireReason }) === 'unchanged' ? 'unchanged' : 'saved', slug };
+      } else saved = { status: await publishConnectorPage(this.ctx, { relPath: path, markdown, commitMessage: '', privateMessage: '', retireReason, factsFollowText: true }) === 'unchanged' ? 'unchanged' : 'saved', slug };
       if (saved.status !== 'pending') { this.forget(page.item); result[saved.status as 'saved' | 'unchanged']++; }
       return saved;
     });

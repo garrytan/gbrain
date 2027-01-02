@@ -8,11 +8,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { printSyncResult } from '../src/commands/sync/report.ts';
 import { runCollectorAdd } from '../src/commands/sources-add-collector.ts';
+import { __setChatTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
 import { BrainCollectorStore } from '../src/core/connectors/saving-brain.ts';
 import type { Collector, CollectorSource } from '../src/core/connectors/saving.ts';
+import { discoverExtractablePages } from '../src/core/cycle/extract-atoms.ts';
+import { readFactsEmbeddingDim } from '../src/core/embedding-dim-check.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { getFactsQueue } from '../src/core/facts/queue.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
+import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
@@ -22,12 +27,14 @@ import { xCollector } from '../src/core/x/index.ts';
 import { XUsage } from '../src/core/x/usage.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { connectTemplateBrain } from './helpers/brain-template.ts';
-import { options } from './helpers/connector-fixture.ts';
+import { options, settleConnectorWrites } from './helpers/connector-fixture.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { waitFor } from './helpers/wait-for.ts';
 import { xFetch, xPost, type FakePost, type FakeX } from './helpers/x-fixture.ts';
 
 const HOUR = 3_600_000;
+const MODEL = 'anthropic:claude-haiku-4-5';
 const DAY = 24 * HOUR;
 const T = (iso: string) => Date.parse(iso);
 const ALICE = '200';
@@ -269,6 +276,58 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       await w.sync();
       await w.sync({ full: true });
       expect((await w.pages())[w.at('posts', '2026-06-14')]).toEqual(whole[w.at('posts', '2026-06-14')]!);
+    }, 120_000);
+
+    test('new likes and views withdraw no facts and bring no model to the page again, a new post does', async () => {
+      const w = await world();
+      const claim = (n: number) => `Acme Example approved purchase order ${n} for the harbour office.`;
+      const post = (n: number) => xPost(T('2026-06-15T08:00:00Z') + n * HOUR / 2, w.owner, `${claim(n)}${' It was read out at the meeting.'.repeat(12)}`, { numbers: { reply_count: 1, like_count: 1, impression_count: 900 } });
+      w.fake.posts.push(post(1), post(2));
+      const asked: string[] = [];
+      await engine.setConfig('facts.extraction_model', MODEL);
+      configureGateway({ embedding_disabled: true, embedding_dimensions: (await readFactsEmbeddingDim(engine)).dims, env: { ANTHROPIC_API_KEY: 'synthetic' } } as never);
+      __setChatTransportForTests((async (request: { messages: unknown }) => {
+        const seen = JSON.stringify(request.messages);
+        asked.push(seen);
+        const facts = [1, 2, 3].map(claim).filter(text => seen.includes(text)).map(fact => ({ fact, kind: 'fact', entity: null, confidence: 0.9, notability: 'high' }));
+        return { text: JSON.stringify({ facts }), blocks: [], stopReason: 'end', model: MODEL, providerId: 'anthropic', usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+      }) as never);
+      const live = () => engine.executeRaw<{ id: number; fact: string }>('SELECT id::int AS id, fact FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY fact', [w.source.id]);
+      const read = async () => {
+        if (managed) await settleConnectorWrites(engine, w.source.id); else await getFactsQueue().drainPending({ timeout: 60_000 });
+        await waitFor(async () => (await engine.executeRaw("SELECT 1 FROM persistence_effects WHERE source_id=$1 AND kind='facts-backstop' AND state IN ('queued','running')", [w.source.id])).length === 0, { timeoutMs: 30_000 });
+        for (const job of await engine.executeRaw<{ id: number; data: Record<string, unknown> }>("SELECT id, data FROM minion_jobs WHERE name='facts-absorb' AND data->>'sourceId'=$1 AND status='waiting' ORDER BY id", [w.source.id])) {
+          await makeFactsAbsorbHandler(engine)({ id: job.id, name: 'facts-absorb', data: job.data, signal: new AbortController().signal } as never);
+          await engine.executeRaw("UPDATE minion_jobs SET status='completed' WHERE id=$1", [job.id]);
+        }
+      };
+      const nextDay = async (day: number) => {
+        w.clock.now += DAY;
+        for (const p of w.fake.posts) p.numbers = { reply_count: 1 + day, like_count: 1000 * day, impression_count: 90_000 * day };
+        expect(await w.sync({ noExtract: false })).toMatchObject({ status: 'synced', modified: 1 });
+        expect((await w.pages())[w.at('posts', '2026-06-15')]!.text).toContain(`${(90_000 * day).toLocaleString('en-US')} views`);
+      };
+      try {
+        await w.sync({ noExtract: false });
+        await read();
+        const first = await live();
+        expect(first.map(f => f.fact)).toEqual([claim(1), claim(2)]);
+        const calls = asked.length;
+        for (const day of [1, 2]) {
+          await nextDay(day);
+          expect(await live()).toEqual(first);
+          await read();
+          expect(await live()).toEqual(first);
+          expect(asked).toHaveLength(calls);
+        }
+        w.fake.posts.push(post(3));
+        await nextDay(3);
+        await read();
+        expect((await live()).map(f => f.fact)).toEqual([claim(1), claim(2), claim(3)]);
+        expect(asked.length).toBeGreaterThan(calls);
+        expect(asked.join('\n')).not.toMatch(/\d views/);
+        expect(await discoverExtractablePages(engine, w.source.id)).toEqual([]);
+      } finally { __setChatTransportForTests(null); resetGateway(); }
     }, 120_000);
   });
 }

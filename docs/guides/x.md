@@ -62,6 +62,7 @@ After the first sync autopilot reads the account every 30 minutes.
 - **Deleted posts and new numbers:** once a day GBrain looks at the last 7 days of posts and 2 days of mentions again. A
   post X says is gone leaves its page, also one that only stands beside another as its answer or quote. One that is only
   missing from a list stays. What is deleted later is noticed only when everything is read again.
+  New numbers alone are no reason for a model to read the page again, and the facts read from it stay.
   A day whose posts are all gone loses its page, unless somebody wrote on it: then the page stays with that alone.
 - **History:** X lists the newest 3,200 posts and 800 mentions of an account. Everything older, and a long time without a
   run, comes from X's archive search, which needs pay-per-use or Enterprise access. Without that access GBrain reads the last

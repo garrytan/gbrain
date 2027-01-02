@@ -13,6 +13,7 @@ import { dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { zoneLines, type XDays } from './days.ts';
+import { xNumbersText } from './numbers.ts';
 import { xPostUrl, type XAccount, type XPost, type XStream, type XUser } from './types.ts';
 
 const POSTS_PER_PAGE = 500;
@@ -59,14 +60,6 @@ export function xText(post: XPost, shown: ReadonlySet<string> = new Set()): stri
   }
   return text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim();
 }
-
-const NUMBERS: ReadonlyArray<[keyof XPost['numbers'], string, string]> = [
-  ['replies', 'reply', 'replies'], ['reposts', 'repost', 'reposts'], ['quotes', 'quote', 'quotes'], ['likes', 'like', 'likes'], ['bookmarks', 'bookmark', 'bookmarks'], ['views', 'view', 'views'],
-];
-export const xNumbersText = (numbers: XPost['numbers']) => NUMBERS.flatMap(([key, one, many]) => {
-  const n = numbers[key];
-  return n === undefined ? [] : [`${n.toLocaleString('en-US')} ${n === 1 ? one : many}`];
-}).join(', ');
 
 function turn(speaker: string, at: number, marker: string, text: string, end: string[]): string[] {
   const lines = neutralizeOutsideText(text.split(/\r\n?|[\n\u2028\u2029]/).map(line => line.trimStart()).filter(Boolean).join('\n')).split('\n');
@@ -125,7 +118,7 @@ function pageOf({ account, stream, day, zones }: Pick<XDay, 'account' | 'stream'
   const title = `${stream === 'posts' ? 'Posts by' : 'Mentions of'} @${account.handle} on X ${day}${of}`;
   const timezone = zones.zoneOf(day);
   const frontmatter = {
-    type: 'tweet', subtype: 'bundle', title, date: day, timezone, ...(zones.zones.length > 1 ? { timezones: zoneLines(zones.zones) } : {}),
+    type: 'tweet', subtype: 'bundle', extract_atoms: false, title, date: day, timezone, ...(zones.zones.length > 1 ? { timezones: zoneLines(zones.zones) } : {}),
     connector: 'x', x_user_id: account.id, x_handle: account.handle, x_stream: stream, posts: ids.length, post_ids: ids.join(' '), ...(isPartial ? { partial: true } : {}), visibility: 'private',
   };
   const head = [`# ${title}`, '', `**Account:** ${plainName(account.name)} @${account.handle} · **Day:** ${day} (${timezone}) · **Posts:** ${ids.length}`, ''];
