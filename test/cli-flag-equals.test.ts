@@ -123,7 +123,8 @@ describe('#7619 split rules', () => {
     expect(await refusalFor('serve', ['--', '--source-guard=true'])).toContain('--source-guard is a switch');
     expect(await argvFor('agent', ['run', '--', 'tool', '--access=read-only', '-y=n'])).toEqual(['run', '--', 'tool', '--access=read-only', '-y=n']);
     expect(await argvFor('frontmatter', ['validate', '--', '--path=x.md'])).toEqual(['validate', '--', '--path=x.md']);
-    expect([...END_OF_OPTIONS].sort()).toEqual(['agent run', 'frontmatter validate', 'recall']);
+    expect(await argvFor('creds', ['run', '--env=K=exa', '--', 'tool', '--env=x', '-y=n'])).toEqual(['run', '--env', 'K=exa', '--', 'tool', '--env=x', '-y=n']);
+    expect([...END_OF_OPTIONS].sort()).toEqual(['agent run', 'creds run', 'frontmatter validate', 'recall']);
     for (const [command, args, flag] of [
       ['frontmatter', ['generate', 'notes/', '--fix', '--', '--dry-run=true'], '--dry-run'],
       ['questions', ['pin', '--', 'what is x', '--source=source-a'], '--source'],
@@ -355,6 +356,8 @@ describe('#7619 split rules', () => {
       'src/commands/repair.ts': 'own parser: repair',
       'src/commands/schema-add-type.ts': 'own parser: schema add-type (schemaPositionals/withoutFlag are positional helpers)',
       'src/commands/source-reconcile.ts': 'own parser: sources reconcile',
+      'src/core/connectors/collectors.ts': 'sources add --kind <service>: names the collector before the flags are checked, so it reads both forms',
+      'src/commands/sources-add-collector.ts': 'sources add --kind <service>: the entry refuses or splits the = form first; the parser also reads it for a direct caller',
       'src/commands/sources-lifecycle-args.ts': 'managed/delegated sources add|remove|archive|restore|purge|set-path|reclone parser; legacy fallback reads exact tokens only (see below)',
       'src/commands/sources-reset-upstream.ts': 'own parser: sources reset-upstream (:90,:135 are git args)',
       'src/commands/sources-writer-movement-cli.ts': 'own parser: sources writer',

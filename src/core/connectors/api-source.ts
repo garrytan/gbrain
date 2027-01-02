@@ -31,6 +31,7 @@ import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { canHandOver, carryItemAdditions, carryStoredFences, keptApart, storedConnectorPage } from './fence-carry.ts';
 import type { ConnectorKind } from '../persistence/connector-kinds.ts';
 import { markRendered, renderWithOwnText } from '../google/own-text.ts';
+import { withoutOwnText } from '../google/own-text-section.ts';
 import { hasHeaderComment } from './header-comment.ts';
 import { withStoredLabels } from './owner-labels.ts';
 import { purgedItemSkipped, purgedPageOfItem } from './purged-item.ts';
@@ -41,6 +42,7 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { FACTS_PAGES_PER_RUN, offerTaken, openOwedFacts, settleOwedFacts, type OwedFacts } from '../facts/owed.ts';
 import { newestFactIdSql, type OwedRetirement } from '../engine-sql/facts-owed.ts';
+import { stripManagedFencesForExtraction } from '../facts/durable-coverage.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
@@ -254,6 +256,8 @@ export interface ConnectorPublishCtx {
   stagedGit?: StagedConnectorGitBatch;
   /** Records each page the run saves as owed its facts, so a run that stops early does not lose them (connectorOwedFacts). */
   owed?: OwedFacts | null;
+  /** Throws in the transaction of an unmanaged database write when the run may no longer write. */
+  fence?: (tx: Pick<BrainEngine, 'executeRaw'>) => Promise<void>;
 }
 
 export interface ConnectorPage {
@@ -265,6 +269,8 @@ export interface ConnectorPage {
   privateMessage: string;
   /** Recorded on the retired facts when the page changed. */
   retireReason: string;
+  /** The page's facts come from its text alone: they stay while that and who may read it are the same, because text that was read isn't read again. */
+  factsFollowText?: true;
   /** Optional stage callback for staged unmanaged-Git mode. */
   onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
 }
@@ -352,6 +358,14 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let status: 'imported' | 'skipped';
   let created: boolean;
   let retire: OwedRetirement | undefined;
+  let keepsFacts = false;
+  /** Without what the brain and its owner added, which the save keeps: a page stays private when it was. */
+  const isReadAlready = (stored: Page) => {
+    // A table above a code block nobody closed leaves its heading and empty lines.
+    const textOf = (body: string) => withoutOwnText(stripManagedFencesForExtraction(body.replace(/\r\n?/g, '\n'))).split('\n').filter(line => line.trim() && !/^## (?:Facts|Takes)\s*$/.test(line)).join('\n');
+    const shown = parseMarkdown(page.markdown, relPath);
+    return textOf(stored.compiled_truth) === textOf(shown.compiled_truth) && (isPrivacyDerivationPrivate(stored) || !isPrivacyDerivationPrivate(shown));
+  };
   const purged = managed ? null : await purgedPageOfItem(engine, sourceId, markdown, slug);
   if (purged) {
     process.stderr.write(`[${ctx.tag}] ${purgedItemSkipped(sourceId, slug, purged, ctx.tag, false)}\n`);
@@ -359,8 +373,10 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   }
   if (managed) {
     if (ctx.record === 'git' && !managed.bound) throw connectorBindingMissing(ctx.label, sourceId);
+    const before = page.factsFollowText ? await managed.page(slug) : null;
     const result = await managed.importMarkdown(relPath, markdown);
     status = result.status; created = result.created;
+    keepsFacts = !!before && isReadAlready(before);
     summary.chunksCreated += result.chunks;
   } else if (ctx.stagedGit) {
     const existing = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} staged connector publish`);
@@ -460,6 +476,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     // Published works keep edited text by a rule of their own (published-works/).
     if (ctx.tag !== 'published-works') ({ markdown, content_author } = await renderWithOwnText(engine, ctx.tag as ConnectorKind, sourceId, slug, relPath, existing, markdown, leftFor));
     const isPrivate = isPrivacyDerivationPrivate(parseMarkdown(markdown, relPath));
+    keepsFacts = !!page.factsFollowText && !!existing && isReadAlready(existing);
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
       if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
@@ -505,8 +522,9 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const result = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
       content_author,
       beforeCommit: async (tx, stored, unchanged) => {
+        await ctx.fence?.(tx);
         if (!unchanged) await markRendered(tx, ctx.tag as ConnectorKind, sourceId, stored);
-        if (existing && !unchanged) await tx.transaction(async savepoint => { retire = { reason: page.retireReason, upTo: await newestFactIdSql(savepoint) }; }).catch(rethrowCapabilityRefusal);
+        if (existing && !unchanged && !keepsFacts) await tx.transaction(async savepoint => { retire = { reason: page.retireReason, upTo: await newestFactIdSql(savepoint) }; }).catch(rethrowCapabilityRefusal);
         // An update is not recorded without that limit: a later run would withdraw the facts of the new text as well.
         if (!existing || retire) await ctx.owed?.record(tx, stored, unchanged, retire);
       },
@@ -520,6 +538,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   summary.pagesAffected.push(slug);
   if (created) { summary.added++; return 'added'; }
   summary.modified++;
+  if (keepsFacts) return 'modified';
   const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed, upTo: retire?.upTo });
   summary.factsRetired += retired.retired;
   return 'modified';
@@ -671,7 +690,7 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
   const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]);
   if (rows.length) {
     const { hideGonePages } = await import('../persistence/sync-delete-tombstones.ts');
-    await hideGonePages(engine, sourceId, [slug], movedTo);
+    await hideGonePages(engine, sourceId, [slug], movedTo, ctx.fence);
     summary.deleted++;
   }
 }

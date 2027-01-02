@@ -623,6 +623,14 @@ describe('when something is in the way', () => {
       expect(of(await sync())).toEqual([['new', null]]);
       expect([await key(), there().length]).toEqual([K1, 1]);
     });
+    test.each([['rate limit exceeded', true], ['rate limit exceeded', false], ['no answer in 30 seconds', true], ['no answer in 30 seconds', false]] as const)('and the next one fails (%s): removed here, it stays away (still picked: %s)', async (failure, picked) => {
+      await sent(); await set(K2); await lost(sync); await set(K3);
+      fake.writeFails = new Error(failure); expect(of(await sync())).toEqual([['waiting', 'not_sent']]); fake.writeFails = null; passes(HOUR);
+      if (!picked) await op.pick(deps, [ID], false);
+      await vault.delete(ID);
+      expect(of(await sync())).toEqual([picked ? ['archived', null] : ['conflict', 'removed_here']]); passes(HOUR); await sync();
+      expect(await key()).toBeNull();
+    });
     test('no key is in what is written down about it', async () => {
       await set(K1); await pick(ID); await lost(sync);
       const { meta } = (await vault.get(op.CONNECTION_ID))!;
@@ -670,10 +678,10 @@ describe('when something is in the way', () => {
     expect(await client.change('v', { id: 'i1', updated_at: at.toISOString() }, 'password', K2)).toEqual({ id: 'i1', updated_at: later.toISOString() });
     expect(calls.splice(0)).toEqual([['put', { ...item, fields: [item.fields[0], { ...item.fields[1], value: K2 }] }]]);
     expect(await client.change('v', { id: 'i1', updated_at: later.toISOString() }, 'password', K2)).toBeNull();
-    expect(await client.archive('v', { id: 'i1', updated_at: later.toISOString() })).toBe(false);
+    expect(await client.archive!('v', { id: 'i1', updated_at: later.toISOString() })).toBe(false);
     await expect(client.change('v', { id: 'i1', updated_at: at.toISOString() }, 'credential', K2)).rejects.toBeInstanceOf(WriteRefused);
     expect(calls).toEqual([]);
-    expect(await client.archive('v', { id: 'i1', updated_at: at.toISOString() })).toBe(true);
+    expect(await client.archive!('v', { id: 'i1', updated_at: at.toISOString() })).toBe(true);
     expect(await client.create('v', { title: 'OpenAI', tags: ['gbrain/openai'], key: K1 })).toEqual({ id: 'i2', updated_at: later.toISOString() });
     expect(calls).toEqual([['archive', 'v', 'i1'], ['create', { vaultId: 'v', category: 'ApiCredentials', title: 'OpenAI', tags: ['gbrain/openai'], fields: [{ id: 'credential', title: 'credential', fieldType: 'Concealed', value: K1 }] }]]);
   });

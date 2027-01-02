@@ -28,7 +28,7 @@ export const LABELS = ['visibility', 'readable_by', 'readers', 'private_reason',
 /** These count as soon as the page has them, also without a value: an empty `readable_by:` names nobody. */
 const COUNT_WHEN_EMPTY: readonly string[] = ['readable_by', 'pinned_question'];
 /** What a render calls the provider's item. */
-export const ITEM_IDS = ['google_contact_id', 'event_id', 'thread_id', 'apple_contact_id', 'meeting_id'] as const;
+export const ITEM_IDS = ['google_contact_id', 'event_id', 'thread_id', 'apple_contact_id', 'meeting_id', 'collector_item'] as const;
 
 /** SQL: a connector wrote the text of page or version `alias` last. An attachment-receipt patch changes only the header. */
 export const connectorOriginSql = (alias: string) => `COALESCE(starts_with(${alias}.write_origin->>'channel', '${CONNECTOR_AUTHOR_PREFIX}') AND strpos(${alias}.write_origin->>'channel', 'receipts') = 0, false)`;

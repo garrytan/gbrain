@@ -11,6 +11,7 @@ import { CLI_ONLY } from './command-table.ts';
 import { dryRunRefusal } from './dry-run-policy.ts';
 import { findUnknownFlag } from './flag-equals.ts';
 import { isBooleanLiteral } from '../core/op-flag-tokens.ts';
+import { collectorToAdd } from '../core/connectors/collectors.ts';
 import { CLI_FLAG_REGISTRY } from '../core/cli-flag-registry.generated.ts';
 import { migrationCliArgumentError } from '../core/embedding-migration-cli.ts';
 
@@ -70,8 +71,11 @@ export const cliAliases = buildCliAliases(OPERATION_MANIFEST, cliOps, CLI_ONLY);
 //    registry (the generator scans eval's modules), so freshness/drift hold.
 //  - custody: its own parser refuses an unknown option without repeating it,
 //    because the text may be a secret typed in the wrong place.
+//  - sources add --kind <service>: each collector brings its own flags, and the
+//    command names one it doesn't have.
 function flagValidationExempt(command: string, subArgs: string[]): boolean {
   return command === 'call' || command === 'config' || command === 'custody'
+    || (command === 'sources' && collectorToAdd(subArgs) !== null)
     || (command === 'jobs' && subArgs[0] === 'submit')
     || (command === 'eval' && subArgs[0] === 'brainbench');
 }
