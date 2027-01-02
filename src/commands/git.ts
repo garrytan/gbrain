@@ -72,9 +72,9 @@ Flags:
   --scan-timeout <s>  The secret scan's time budget in seconds (default 300); a first push of a long
                       history may need more. The scan still reads every commit.
   --pull              Bring remote commits in (fast-forward, or an in-memory merge); never pushes.
-  --require-clean     Unattended rule: --pull skips when the checkout has any local edit;
-                      a push never advances a checkout that has one, and never waits for
-                      another push (it asks that push to publish HEAD too: push_deferred).
+  --require-clean     Unattended rule: a checkout with local edits is not moved until it has been
+                      behind for an hour, then only if no edit is in the way; a push never waits
+                      for another push (it asks that push to publish HEAD too: push_deferred).
   --base <p>=<blob>   Refuse (commit_base_moved) unless path p's blob at HEAD is still <blob> (full object
                       id, or absent for a new file); repeat per path. Each p must also be committed.
   --resolve <p>=<v>   After integrate_conflict: which side wins for path p (ours, theirs, file:<merged copy>).

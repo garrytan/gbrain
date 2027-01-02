@@ -12,8 +12,12 @@ import { GIT_READ_ENV, literalPathspecs } from '../git-env.ts';
 import { git, gitOk } from './git-run.ts';
 import { absGitPath } from './index-restore.ts';
 import { mergeTrees } from './merge-trees.ts';
+import { credentialRefusal } from './push-credential.ts';
+import { ownRemoteTransportFlags } from '../git-transport.ts';
 
 const HOUR_MS = 3_600_000;
+/** Unattended runs leave a checkout with local edits alone until it has been behind this long; then they move it past every file they don't have to change. */
+export const CATCH_UP_MS = HOUR_MS;
 /** From here on, files in the way are the user's to decide: the lag comes with a question. */
 export const BEHIND_ASK_MS = 6 * HOUR_MS;
 /** No checkout should be behind longer than this without somebody knowing. */
@@ -167,6 +171,29 @@ export function lagText(root: string, lag: Partial<Lag>, then: string): string {
 export const askText = (notices: Notice[] | undefined): string =>
   (notices ?? []).filter(n => n.code === 'checkout_behind').map(n => `${noticeBlock(renderNotice(n, cliRenderContext()))}\n`).join('');
 
+/** What an agent that just wrote a page should know about a checkout that has been behind for BEHIND_ASK_MS, in one sentence; null before that. */
+export function behindWarning(root: string): string | null {
+  try {
+    const behind = behindTarget(root, '@{u}'), age = ageMs(behind);
+    return age < BEHIND_ASK_MS ? null : `checkout_behind: ${root} has been missing ${behind.commits} ${behind.commits === 1 ? 'commit' : 'commits'} from its remote for ${ageText(age)}, so what is read there is old. Run ${shellQuote(['gbrain', 'git', 'commit-push', '--pull', '--path', root])}: it brings the checkout up to date, or names each file in the way with its next step`;
+  } catch { return null; }
+}
+
+/**
+ * Asks the remote for the branch's newest commit, writing nothing. `same`: it is the one last fetched. `moved`: there are
+ * changes this machine has not read. `refused`: the host did not accept the credentials. `unreachable`: no answer.
+ */
+export function remoteState(root: string, timeoutMs: number): 'same' | 'moved' | 'refused' | 'unreachable' | null {
+  const branch = git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim();
+  const setting = (key: string) => git(root, ['config', '--get', `branch.${branch}.${key}`]).stdout.trim();
+  const remote = branch && setting('remote'), ref = branch && setting('merge');
+  if (!remote || remote === '.' || !ref) return null;
+  const asked = git(root, [...ownRemoteTransportFlags(), 'ls-remote', '--quiet', '--', remote, ref], { auth: true, timeoutMs, returnStopped: true });
+  if (asked.code !== 0) return credentialRefusal(asked.stderr) || /Authentication failed|could not read (?:Username|Password)|Permission denied \(/i.test(asked.stderr) ? 'refused' : 'unreachable';
+  const tip = asked.stdout.split('\n').find(line => line.endsWith(`\t${ref}`))?.split('\t')[0];
+  return !tip ? null : tip === git(root, ['rev-parse', '@{u}']).stdout.trim() ? 'same' : 'moved';
+}
+
 const FETCHED_NAME = 'brain-last-fetch';
 /** Notes a fetch that worked: git leaves no trace of one that brought nothing and wrote no FETCH_HEAD. */
 export function noteFetched(root: string): void {
@@ -176,7 +203,7 @@ export function noteFetched(root: string): void {
 /** When the remote was last read here, as far as this machine can tell; null when it cannot. */
 export function lastFetched(root: string): Date | null {
   const upstream = git(root, ['rev-parse', '--symbolic-full-name', '@{upstream}']).stdout.trim();
-  const times = [FETCHED_NAME, 'FETCH_HEAD', ...(upstream ? [`logs/${upstream}`] : [])].flatMap(name => {
+  const times = [FETCHED_NAME, 'FETCH_HEAD', ...(upstream ? [`logs/${upstream}`, `logs/${upstream.split('/').slice(0, 3).join('/')}/HEAD`] : [])].flatMap(name => {
     try { return [statSync(absGitPath(root, name)).mtimeMs]; } catch { return []; }
   });
   return times.length ? new Date(Math.max(...times)) : null;

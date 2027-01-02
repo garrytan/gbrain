@@ -31,8 +31,8 @@ import { loadWorkspaceAllowlist } from '../secret-scan-allowlist.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
-import { blockedFiles, blockedReason, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
-import { lagBehind, lagOf, noteFetched, type Blocking, type Lag } from './behind.ts';
+import { behindTarget, blockedFiles, blockedReason, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
+import { ageMs, CATCH_UP_MS, lagBehind, lagOf, noteFetched, type Blocking, type Lag } from './behind.ts';
 import { cachedGitVersion, mergeTrees, type MergeTree } from './merge-trees.ts';
 export { gitVersion } from './merge-trees.ts';
 import { absGitPath, indexEntries, restoreIndex, restoreRemoved, sleeper, withIndexRetry } from './index-restore.ts';
@@ -1295,6 +1295,10 @@ function advanceLocked(root: string, target: string, expectedHead: string): Move
     `${r.stderr.trim().slice(0, 300) || `exit ${r.code}`}. Nothing in the working tree changed; run gbrain git commit-push --pull once git works in this checkout.`, { detail: target });
 }
 
+const isDirty = (root: string) => !!git(root, ['status', '--porcelain']).stdout.trim();
+/** The unattended rule: a checkout somebody is editing stays as it is, until it has been behind for CATCH_UP_MS. */
+const leftAlone = (root: string, target: string) => isDirty(root) && ageMs(behindTarget(root, target)) < CATCH_UP_MS;
+
 function advanceWithLock(root: string, target: string, expectedHead: string, onlyWhenClean: boolean, lockWaitMs?: number): Moved {
   let lock: CommitLock;
   try { lock = acquireCommitLock(root, lockWaitMs); } catch (e) {
@@ -1302,8 +1306,8 @@ function advanceWithLock(root: string, target: string, expectedHead: string, onl
     return { checkout: 'lagging', reason: 'another writer held the commit lock; the next publish or --pull advances the checkout' };
   }
   try {
-    if (onlyWhenClean && git(root, ['status', '--porcelain']).stdout.trim()) {
-      return { checkout: 'lagging', reason: 'the checkout has local edits and this unattended run never moves files under them', ...lagBehind(root, target) };
+    if (onlyWhenClean && leftAlone(root, target)) {
+      return { checkout: 'lagging', reason: 'the checkout has local edits, and an unattended run moves it past them only after it has been behind for an hour', ...lagBehind(root, target) };
     }
     return advanceLocked(root, target, expectedHead);
   } finally {
@@ -1576,13 +1580,14 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
  * outside the lock, then (under the commit lock) fast-forward, or merge
  * diverged history in memory and fast-forward to the merge. Never pushes.
  * `requireClean` keeps the unattended cron's conservative "any local edit →
- * skip" rule.
+ * skip" rule, until the checkout has been behind for an hour; then it moves past
+ * every edit the pull does not have to change, and still reports `skipped_dirty`
+ * when one is in the way.
  */
 export function pullShared(repo: string, opts: { requireClean?: boolean; lockWaitMs?: number; fetchTimeoutMs?: number; remoteBranch?: string } = {}): PullResult {
   const root = checkoutRoot(repo);
   assertManagedFilesystemWrite(root);
   const ctx = withBranch(resolveCtx(root), opts.remoteBranch);
-  if (opts.requireClean && git(root, ['status', '--porcelain']).stdout.trim()) return { status: 'skipped_dirty', ...lagBehind(root, ctx.trackingRef) };
   assertNoOperationInProgress(root);
   const held = heldBy(ctx);
   const fetched = remoteGit(root, 'fetch', [...fetchFlags(root), '--', ctx.remote, `+${ctx.mergeRef}:${ctx.trackingRef}`], opts.fetchTimeoutMs ?? 300_000);
@@ -1593,7 +1598,7 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
   const lock = acquireCommitLock(root, opts.lockWaitMs);
   try {
     assertNoOperationInProgress(root);
-    if (opts.requireClean && git(root, ['status', '--porcelain']).stdout.trim()) return { status: 'skipped_dirty', ...lagBehind(root, remoteTip) };
+    if (opts.requireClean && leftAlone(root, remoteTip)) return { status: 'skipped_dirty', ...lagBehind(root, remoteTip) };
     const head = gitOk(root, ['rev-parse', 'HEAD'], 'rev-parse HEAD');
     if (head === remoteTip || isAncestor(root, remoteTip, head)) return { status: head === remoteTip ? 'up_to_date' : 'ahead' };
     let target = remoteTip;
@@ -1605,7 +1610,8 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
       target = buildMerge(ctx, head, remoteTip, tree.tree!, tree.skipped);
       merged = true;
     }
-    const moved = advanceLocked(root, target, head);
+    const edited = opts.requireClean && isDirty(root), moved = advanceLocked(root, target, head);
+    if (moved.checkout === 'lagging' && edited) return { status: 'skipped_dirty', ...lagFields({ behind: moved.behind, blocking: moved.blocking }), ...noticesOf(moved.notices) };
     if (moved.checkout === 'lagging') return { status: 'lagging', from: head, reason: moved.reason, ...lagFields(moved), ...noticesOf(moved.notices) };
     return { status: 'advanced', from: head, to: target, merged };
   } finally {

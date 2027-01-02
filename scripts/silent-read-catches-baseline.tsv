@@ -1861,7 +1861,7 @@ src/core/think/pages-budget.ts#readThinkPagesBudget>read	promise_catch_empty	1
 src/core/think/persist-take.ts#persistTakeFromSynthesis	capability_refusal_swallowed	2	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/think/temporal-context.ts#resolveThinkTemporalContext	promise_catch_empty	1
 src/core/timeline-write-through.ts#writeTimelineEntryThrough	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
-src/core/timeline-write-through.ts#writeTimelineEntryThrough<anon@2>	catch_empty	2
+src/core/timeline-write-through.ts#writeTimelineEntryThrough<anon@2>	catch_empty	1
 src/core/token-mint.ts#readActiveTokenPrivatePages	capability_refusal_swallowed	1
 src/core/transcripts/archive-maintenance.ts#readArchiveMaintenance	promise_catch_empty	1
 src/core/transcripts/archive-maintenance.ts#runArchiveMaintenance	promise_catch_empty	2
@@ -1911,7 +1911,6 @@ src/core/workspace-push.ts#releasePushLock	catch_empty	1
 src/core/workspace-push.ts#workspacePush	catch_empty	1
 src/core/workspace-push.ts#workspacePush>finish	catch_empty	1
 src/core/write-through.ts#isWriteThroughDisabled	catch_empty	1
-src/core/write-through.ts#writePageThrough	catch_empty	1
 src/core/write-through.ts#writeStreamedFile	catch_empty	1
 src/core/wsl-paths.ts#computeWslMountRoot	catch_empty	1
 src/eval/brainbench/adapters/codex.ts#CodexAdapter.buildPreamble	capability_refusal_swallowed	1

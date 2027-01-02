@@ -9,14 +9,16 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { Check } from '../src/commands/doctor.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { gitWriterEntry } from '../src/commands/doctor/checks/git-writer.ts';
-import { pullRepo } from '../src/core/git-remote.ts';
+import { divergenceSafePull, pullRepo } from '../src/core/git-remote.ts';
+import { lastPushStatusOf } from '../src/core/brain-repo-durability.ts';
+import { reconcileCheckout } from '../src/core/git/reconcile.ts';
 import { refreshWorktree } from '../src/core/persistence/worktree-refresh.ts';
 import { pathologicalArms } from './pathological/harness.ts';
 import { withProbeEngine } from './pathological/s-blockers-fixture.ts';
@@ -25,7 +27,8 @@ import { page, withRefreshFixture } from './helpers/worktree-refresh-fixture.ts'
 
 const REPO = resolve(import.meta.dir, '..'), HOUR = 3_600_000;
 const base = mkdtempSync(join(tmpdir(), 'gbrain-catches-up-'));
-const ENV = { GBRAIN_HOME: base, HOME: base, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(base, 'gitconfig'), DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined };
+const ENV = { GBRAIN_HOME: base, HOME: base, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(base, 'gitconfig'), DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_JOB_CHILD_CLI: join(base, 'gbrain-child') };
+beforeAll(() => writeFileSync(ENV.GBRAIN_JOB_CHILD_CLI, `#!/bin/sh\nexec '${process.execPath}' '${join(REPO, 'src/cli.ts')}' "$@"\n`, { mode: 0o700 }));
 beforeAll(() => writeFileSync(ENV.GIT_CONFIG_GLOBAL, '[user]\n\tname = Alice Example\n\temail = alice@example.com\n[protocol "file"]\n\tallow = always\n'));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 
@@ -204,6 +207,80 @@ describe('a checkout that stays behind says why', () => {
   }, 60_000);
 });
 
+/** One incoming edit of a.md; here, an edit of another file and, with `blocked`, a different edit of a.md. */
+function lagged(hoursAgo: number, blocked = false) {
+  const c = checkout({ 'a.md': text(), 'other.md': 'old\n' }, there => put(there, 'a.md', text({ 2: 'theirs' })), hoursAgo);
+  put(c.here, 'other.md', 'mine\n');
+  if (blocked) put(c.here, 'a.md', text({ 2: 'mine' }));
+  return c;
+}
+/** As if the remote was last read `hours` ago. */
+function lastRead(c: Checkout, hours: number) {
+  const at = new Date(Date.now() - hours * HOUR), dir = join(c.here, '.git');
+  for (const name of ['FETCH_HEAD', 'brain-last-fetch', 'logs/refs/remotes/origin/main', 'logs/refs/remotes/origin/HEAD']) if (existsSync(join(dir, name))) utimesSync(join(dir, name), at, at);
+}
+
+describe('a checkout catches up without anyone asking', () => {
+  test('the scheduled pull leaves a checkout that is being edited alone for an hour, then moves it past every file it does not have to change', () => {
+    const fresh = lagged(0);
+    expect(cli(fresh, '--pull', '--require-clean').code).toBe(0);
+    expect(fresh.head()).toBe(fresh.before);
+    const late = lagged(2), r = cli(late, '--pull', '--require-clean', '--json');
+    expect({ code: r.code, status: JSON.parse(r.out).status, head: late.head(), incoming: read(late.here, 'a.md'), mine: read(late.here, 'other.md'), dirty: late.status() })
+      .toEqual({ code: 0, status: 'advanced', head: late.tip, incoming: text({ 2: 'theirs' }), mine: 'mine\n', dirty: ' M other.md' });
+  }, 60_000);
+
+  test('the cron says which file holds a checkout back, and changes nothing', async () => {
+    await withEnv(ENV, async () => {
+      const c = lagged(2, true), before = { head: c.before, status: c.status(), mine: text({ 2: 'mine' }) };
+      const r = divergenceSafePull(c.here, 'main');
+      expect(r).toMatchObject({ status: 'skipped_dirty', detail: expect.stringContaining('a.md') });
+      expect({ head: c.head(), status: c.status(), mine: read(c.here, 'a.md') }).toEqual(before);
+      expect(divergenceSafePull(lagged(0, true).here, 'main')).toEqual({ status: 'skipped_dirty' });
+    });
+  }, 60_000);
+
+  test('local commits that are not published automatically no longer keep the remote\'s changes out, and are still not pushed', async () => {
+    await withEnv(ENV, async () => {
+      const c = lagged(2);
+      git(c.here, 'commit', '-qam', 'mine');
+      const mine = c.head(), remote = () => git(c.there, 'ls-remote', 'origin', 'refs/heads/main').split('\t')[0];
+      expect(await reconcileCheckout(c.here, { publish: false, dryRun: true })).toMatchObject({ status: 'unpublished', ahead: 1, behind: 1 });
+      expect(c.head()).toBe(mine);
+      expect(await reconcileCheckout(c.here, { publish: false })).toMatchObject({ status: 'unpublished', ahead: 1, behind: 1, integrated: 1, held: true });
+      expect({ incoming: read(c.here, 'a.md'), mine: read(c.here, 'other.md'), behind: git(c.here, 'rev-list', '--count', 'HEAD..@{u}'), kept: git(c.here, 'merge-base', mine, 'HEAD'), remote: remote() })
+        .toEqual({ incoming: text({ 2: 'theirs' }), mine: 'mine\n', behind: '0', kept: mine, remote: c.tip });
+      const conflict = lagged(2, true);
+      git(conflict.here, 'commit', '-qam', 'mine');
+      const at = conflict.head(), refused = await reconcileCheckout(conflict.here, { publish: false }).then(() => null, e => e as { code: string });
+      expect({ code: refused?.code, head: conflict.head(), status: conflict.status() }).toEqual({ code: 'integrate_conflict', head: at, status: '' });
+    });
+  }, 90_000);
+
+  test('a remote whose history was rewritten is not merged into unpublished local commits', async () => {
+    await withEnv(ENV, async () => {
+      const c = lagged(2);
+      git(c.here, 'checkout', '-q', '--', 'other.md'); git(c.here, 'pull', '-q');
+      put(c.here, 'other.md', 'mine\n'); git(c.here, 'commit', '-qam', 'mine');
+      const mine = c.head();
+      git(c.there, 'reset', '-q', '--hard', 'HEAD~1'); put(c.there, 'a.md', text({ 3: 'rewritten' })); git(c.there, 'commit', '-qam', 'rewritten'); git(c.there, 'push', '-qf');
+      const refused = await reconcileCheckout(c.here, { publish: false }).then(() => null, e => e as { code: string });
+      expect({ code: refused?.code, head: c.head(), status: c.status() }).toEqual({ code: 'upstream_rewritten', head: mine, status: '' });
+    });
+  }, 60_000);
+
+  test('an agent that saves a page hears about a checkout behind for 6 hours, unless its last push has a problem of its own', async () => {
+    await withEnv({ ...ENV, GBRAIN_HOME: mkdtempSync(join(base, 'home-')) }, async () => {
+      const status = (hours: number) => { const c = lagged(hours, true); git(c.here, 'fetch', '-q'); return { c, last: lastPushStatusOf(c.here) }; };
+      expect(status(5).last.source).not.toBe('checkout_behind');
+      const { c, last } = status(7);
+      expect(last).toMatchObject({ status: 'needs_attention', source: 'checkout_behind' });
+      expect(last.detail).toContain('7 hours');
+      expect(last.detail).toContain(`gbrain git commit-push --pull --path ${c.here}`);
+    });
+  }, 60_000);
+});
+
 const doctor = async (engine: BrainEngine) => ((await gitWriterEntry.run({ engine, progress: { heartbeat() {} } } as unknown as DoctorContext)) as Check[]).find(c => c.name === 'checkout_lagging')!;
 
 for (const arm of pathologicalArms()) {
@@ -237,6 +314,27 @@ for (const arm of pathologicalArms()) {
         });
       });
     }, 180_000);
+
+    test('gbrain doctor: a last fetch older than 12 hours is no proof, so it asks the remote and writes nothing', async () => {
+      await withProbeEngine(arm.databaseUrl, async (engine: BrainEngine) => {
+        await withEnv(ENV, async () => {
+          const look = async (c: Checkout, hours: number) => {
+            lastRead(c, hours);
+            await engine.executeRaw("INSERT INTO sources(id,name,local_path) VALUES('notes','notes',$1) ON CONFLICT(id) DO UPDATE SET local_path=$1", [c.here]);
+            return doctor(engine);
+          };
+          const moved = lagged(1);
+          expect((await look(moved, 11)).status).toBe('ok');
+          const known = git(moved.here, 'rev-parse', '@{u}'), stale = await look(moved, 13);
+          expect(stale).toMatchObject({ status: 'fail', message: expect.stringContaining('changes this machine has not read'), fix: { argv: ['gbrain', 'git', 'commit-push', '--pull', '--path', moved.here] } });
+          expect(git(moved.here, 'rev-parse', '@{u}')).toBe(known);
+          expect(cli(moved, '--pull').code).toBe(0);
+          expect((await look(moved, 13)).status).toBe('ok');
+          git(moved.here, 'remote', 'set-url', 'origin', join(moved.dir, 'gone.git'));
+          expect(await look(moved, 13)).toMatchObject({ status: 'warn', message: expect.stringContaining('did not answer') });
+        });
+      });
+    }, 120_000);
 
     test('a managed checkout is refreshed over an edit and a new folder that already hold the incoming content, and stops at one that differs', async () => {
       await withProbeEngine(arm.databaseUrl, async (engine: BrainEngine) => {

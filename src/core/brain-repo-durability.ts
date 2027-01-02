@@ -39,6 +39,7 @@ import {
   GIT_ENV, divergenceSafePull, detectDefaultBranch, pushProbe,
   type PullOutcome, type PullStrategy, type PushProbeResult,
 } from './git-remote.ts';
+import { behindWarning } from './git/behind.ts';
 import { findResolverFile, RESOLVER_FILENAMES } from './resolver-filenames.ts';
 import { redactSecretsInText } from './minions/handlers/shell-redact.ts';
 import { ensureGbrainHome, resolveGbrainHome } from './gbrain-home.ts';
@@ -583,7 +584,7 @@ export interface PushLogOutcome {
   /** UTC timestamp parsed from the log line, when found. */
   at?: string;
   /** Where the outcome came from; integrate_conflict is per-repo and never expires by push-log recency. */
-  source?: 'integrate_conflict' | 'upstream_rewritten' | 'credential_refused' | 'push_log';
+  source?: 'integrate_conflict' | 'upstream_rewritten' | 'credential_refused' | 'checkout_behind' | 'push_log';
 }
 
 const PUSH_LOG_OK = /^(\S+) \[push\] (?:ok|ok-after-rebase|ok-after-merge|ok-already-on-remote) (\S+)\b/;
@@ -683,6 +684,13 @@ export function getLastPushOutcome(branch: string, repo?: string): PushLogOutcom
     if (m && m[2] === branch) return { status: 'needs_attention', detail: line.trim(), at: m[1] };
   }
   return { status: 'unknown', detail: `no push attempt logged yet for branch '${branch}'` };
+}
+
+/** What a write tells its caller about the checkout it went into: the last push, unless that is fine and the checkout itself has been behind its remote for hours. */
+export function lastPushStatusOf(repo: string): PushLogOutcome {
+  const push = getLastPushOutcome(currentBranch(repo), repo);
+  const behind = push.status === 'needs_attention' ? null : behindWarning(repo);
+  return behind ? { status: 'needs_attention', source: 'checkout_behind', detail: behind } : push;
 }
 
 // ── Committed helper ────────────────────────────────────────────────────────
@@ -1102,7 +1110,7 @@ function pullDetail(o: PullOutcome): { status: StepStatus; detail: string } {
   switch (o.status) {
     case 'up_to_date': return { status: 'ok', detail: 'already up to date with origin' };
     case 'advanced': return { status: 'fixed', detail: `advanced ${o.from.slice(0, 7)}→${o.to.slice(0, 7)}` };
-    case 'skipped_dirty': return { status: 'skipped', detail: 'working tree dirty — pull skipped (in-progress edits preserved)' };
+    case 'skipped_dirty': return o.detail ? { status: 'needs_attention', detail: `pull skipped: ${o.detail}` } : { status: 'skipped', detail: 'working tree dirty — pull skipped (in-progress edits preserved)' };
     case 'skipped_busy': return { status: 'skipped', detail: 'another writer holds the commit lock — pull skipped; the next run catches up' };
     case 'blocked':
     case 'conflict_aborted': return { status: 'needs_attention', detail: o.detail };

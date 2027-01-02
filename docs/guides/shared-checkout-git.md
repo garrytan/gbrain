@@ -132,8 +132,9 @@ Flags: `--path <dir>` acts on a checkout other than the one containing the
 current directory (the paths are then relative to `<dir>`, like `git -C`),
 `-m` repeats like `git commit` (each one is a new paragraph, so a second `-m`
 carries a trailer), `--json` prints one JSON result (or the error envelope),
-`--require-clean` makes `--pull` skip when the checkout has any local edit
-(the rule the unattended pull cron uses), `--scan-timeout <seconds>` gives the
+`--require-clean` makes `--pull` skip a checkout with local edits until it has
+been behind for an hour, and then only when one of them is in the way (the
+rule the unattended pull cron uses), `--scan-timeout <seconds>` gives the
 secret scan every push runs a longer budget than its 300 s default. The command is local only: it pushes
 with this machine's git credentials and is never exposed over MCP.
 
@@ -362,8 +363,35 @@ the checkout lacks:
 | 12 hours | the question says that readers see old versions; `checkout_lagging` fails whatever the reason |
 
 An agent that sees `checkout_behind` relays `user_message` and waits for the
-answer. Result codes do not change with age. Doctor never fetches: it compares
-with the last fetch and says how long ago that was.
+answer. Result codes do not change with age. An agent that saves pages into a
+hardened checkout hears it too: once the checkout has been behind for 6 hours,
+`lastPushStatus` in the result of `put_page` and timeline writes is
+`needs_attention` with `source: "checkout_behind"`.
+
+Doctor never fetches: it compares with the last fetch and says how long ago
+that was. After 12 hours without one that proves nothing, so doctor asks the
+remote for the branch's newest commit and writes nothing:
+
+| The remote | Doctor |
+| --- | --- |
+| still has the commit last fetched | passes |
+| has changes this machine has not read | fails; the fix is the pull |
+| refuses the sign-in Git uses here | fails |
+| does not answer | warns |
+
+### What catches up by itself
+
+- **Autopilot**, each tick, for every source checkout with sync on
+  (`autopilot.git_pull false` skips it). It moves past local edits in files
+  the remote did not change. A checkout whose local commits are not published
+  automatically gets the remote's commits merged in all the same; its own
+  commits stay on this machine.
+- **The pull cron** that `gbrain sources harden` installs, every 30 minutes.
+  It leaves a checkout with local edits alone for the first hour, then moves
+  it past every file the pull does not have to change.
+
+With neither of them running, a checkout moves only when something pushes,
+pulls or syncs there; doctor still reports it.
 
 <a id="source-roots"></a>
 ## Base check
@@ -594,7 +622,7 @@ commits come in. Four rules keep that checkout able to move:
    ([live sync](live-sync.md)); it never publishes over a rewritten upstream.
    `gbrain sources git-reconcile` runs that publish for every source checkout
    on the host, and autopilot runs it each tick. To keep one source's local
-   commits on this machine while it still syncs, set
+   commits on this machine while it still syncs and takes in the remote's, set
    `sources.auto_reconcile.source.<id> false`; `set-sync off` (below) stops
    its sync as well.
 3. **Stop syncing a source before rewriting its history.** Before a
@@ -987,8 +1015,9 @@ that skipped a root never does.
 - **git older than 2.38** has no `merge-tree --write-tree`, so any file changed
   on both sides is a conflict, even when the changes do not overlap.
 - **A lagging checkout is not repaired automatically** while another writer's
-  edit blocks it. The next commit-push or `--pull` after that edit is
-  committed brings it current.
+  edit blocks it. The next commit-push or pull after that edit is committed
+  brings it current; [autopilot and the pull cron](#what-catches-up-by-itself)
+  do that without being asked.
 - **Writers that skip the lock** (a hand-run `git commit`) are not excluded
   unless the [commit guard](#commit-guard) is installed. They cannot revert a
   locked writer's commit, because the checkout only fast-forwards, but a commit

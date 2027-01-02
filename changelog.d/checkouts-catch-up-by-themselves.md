@@ -1,0 +1,9 @@
+**A shared brain checkout catches up with its remote by itself in three more cases where it used to wait for someone.**
+
+<!-- behavior-change: checkouts_catch_up_by_themselves_15140 -->
+
+### Fixed
+- **Local commits you keep on this machine no longer keep the remote's changes out.** With automatic publishing off, a checkout that had commits of its own stopped updating for good. Autopilot now merges the remote's commits into it and still pushes nothing. Edits to the same lines stop it, as before, with the file named (#15140).
+- **One unfinished edit no longer stops the 30-minute pull for good.** The pull still leaves a checkout alone while someone works in it. Once it has been behind for an hour, it moves past every file the update doesn't touch. A file that is in the way is left as it is and named.
+- **`gbrain doctor` notices a checkout that stopped asking its remote.** If the last fetch is over 12 hours old, doctor asks the remote. `checkout_lagging` fails when changes are waiting or the sign-in is refused, and warns when the remote doesn't answer.
+- **Your agent hears about it when it saves.** Once a checkout has been behind for 6 hours, `put_page` and timeline writes into it say so in `lastPushStatus`, with the command that fixes it.
