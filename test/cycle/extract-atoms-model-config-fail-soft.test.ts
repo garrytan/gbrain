@@ -12,10 +12,14 @@
 // instead of falling back to `resolveTierDefault('utility')`. This test
 // exercises exactly that: `getConfig` throws for every key, and the phase
 // must still complete (using the tier-default model) rather than throw.
+//
+// The exclusion list is the one exception (#13603): without it nobody knows
+// which conversations may be read, so the phase completes and reads none.
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { runPhaseExtractAtoms } from '../../src/core/cycle/extract-atoms.ts';
+import { EXCLUDE_PATTERNS_KEY } from '../../src/core/cycle/exclude-patterns.ts';
 import { resolveTierDefault } from '../../src/core/model-config.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
 import type { ChatResult, ChatOpts } from '../../src/core/ai/gateway.ts';
@@ -55,21 +59,22 @@ function captureChat(): { calls: ChatOpts[]; chat: (o: ChatOpts) => Promise<Chat
 }
 
 describe('extract_atoms model resolution stays fail-soft on a throwing config read', () => {
+  /** The real engine, with getConfig() throwing for every key that `reads` does not name. */
+  const throwing = (...reads: string[]) => new Proxy(engine, {
+    get(target, prop, receiver) {
+      if (prop === 'getConfig') {
+        return async (key: string) => {
+          if (reads.includes(key)) return target.getConfig(key);
+          throw new Error('simulated config-read failure');
+        };
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+
   test('a throwing getConfig does not reject the phase — falls back to the tier default', async () => {
     const { calls, chat } = captureChat();
-    // Wrap the real engine so every getConfig() throws, mirroring the
-    // "on any config-read failure" scenario the try/catch is meant to
-    // absorb, without hand-rolling a full BrainEngine stub.
-    const throwingEngine = new Proxy(engine, {
-      get(target, prop, receiver) {
-        if (prop === 'getConfig') {
-          return async () => {
-            throw new Error('simulated config-read failure');
-          };
-        }
-        return Reflect.get(target, prop, receiver);
-      },
-    });
+    const throwingEngine = throwing(EXCLUDE_PATTERNS_KEY);
 
     const result = await runPhaseExtractAtoms(throwingEngine as unknown as PGLiteEngine, {
       sourceId: 'default',
@@ -82,5 +87,18 @@ describe('extract_atoms model resolution stays fail-soft on a throwing config re
     expect(result.phase).toBe('extract_atoms');
     expect(calls.length).toBeGreaterThan(0);
     expect(calls[0]!.model).toBe(resolveTierDefault('utility'));
+  });
+
+  test('an exclusion list that cannot be read does not reject the phase either, and no conversation reaches the model', async () => {
+    const { calls, chat } = captureChat();
+    const result = await runPhaseExtractAtoms(throwing() as unknown as PGLiteEngine, {
+      sourceId: 'default',
+      _transcripts: [{ filePath: '/tmp/fail-soft.txt', content: 'hello world', contentHash: 'h1'.repeat(8) }],
+      _pages: [],
+      _chat: chat,
+    });
+    expect(result).toMatchObject({ phase: 'extract_atoms', status: 'fail', error: { code: 'exclude_patterns_unreadable' } });
+    expect(result.summary).toContain('simulated config-read failure');
+    expect(calls).toEqual([]);
   });
 });

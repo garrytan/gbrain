@@ -40,15 +40,16 @@ export async function recordKeptDeletions(tx: Pick<BrainEngine, 'executeRaw'>, s
  * again, and otherwise the purge keeps it in its copy (kept-pages.ts), as for every deleted page. Hiding writes no text, so
  * the page still says who wrote it. `movedTo`: the item's page has this name now, and what these pages hold goes there (#13087).
  */
-export async function hideGonePages(engine: BrainEngine, sourceId: string, slugs: string[], movedTo?: string): Promise<void> {
+export async function hideGonePages(engine: BrainEngine, sourceId: string, slugs: string[], movedTo?: string, fence?: (tx: Pick<BrainEngine, 'executeRaw'>) => Promise<void>): Promise<void> {
   const publications = await maintenanceTransaction(engine, async tx => {
+    await fence?.(tx);
     const moved = [];
     // Loaded here: at the top they would load the page modules before the SQL those share is ready.
     const { canHandOver } = await import('../connectors/fence-carry.ts'), { carryPageRecords } = await import('../page-state/carry-records.ts');
     if (movedTo) await tx.lockPageKeys([...slugs, movedTo].map(slug => ({ sourceId, slug })));
     if (movedTo && !await tx.getPage(movedTo, { sourceId })) throw opError('revision_conflict', 'The page that replaced this one is gone.', `Page ${movedTo} in ${sourceId} was deleted before ${slugs.join(', ')} could hand its records over, so that page stays; the next sync tries again.`);
     if (movedTo) for (const slug of slugs) {
-      if (!await canHandOver(tx, sourceId, slug, movedTo)) throw opError('revision_conflict', 'Two pages of one item hold different records.', `${slug} and ${movedTo} in ${sourceId} each hold facts, takes or tags the other lacks, so ${slug} stays.`);
+      if (!await canHandOver(tx, sourceId, slug, movedTo)) throw opError('revision_conflict', 'Two pages of one item hold different records.', `${slug} and ${movedTo} in ${sourceId} each hold notes, facts, takes or tags the other lacks, so ${slug} stays.`);
       moved.push(await carryPageRecords(tx, sourceId, slug, movedTo));
     }
     await recordKeptDeletions(tx, sourceId, await withTrustKeep(tx, ['pages'], () => tx.softDeletePages(slugs, { sourceId })));

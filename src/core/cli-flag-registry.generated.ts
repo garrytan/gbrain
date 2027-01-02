@@ -704,6 +704,7 @@ identity --probe
 status --mcp-only
 doctor --show-token
 jobs --max-cost-usd
+creds --move
 quarantine --accept-all
 db-repair --brain
 bootstrap --token-name
@@ -827,6 +828,7 @@ lint --first-parent
 profile --experiment
 migrate --only
 services --source
+engine --slug
 forget --all-subjects
 mounts --brain
 think --token
@@ -1466,6 +1468,7 @@ skillopt --benchmark
 eval --queries-file
 think --take
 git --legacy-lock
+creds --env
 repos --clear
 status --no-repair
 maintain --owner
@@ -1577,6 +1580,7 @@ serve --tools-json
 works --youtube-playlist
 serve --source-guard
 @sync --brain
+doctor --token-file
 eval --no-trajectory
 doctor --no-cron
 migrate --explain
@@ -2113,6 +2117,7 @@ extract --workers
 relay --thread-id
 status --priority
 jobs --diff-filter
+creds --server
 jobs --parked-code
 setup --force
 relay --worker-uds
@@ -2515,6 +2520,7 @@ sources --as
 onboard --non-interactive
 maintain --owner-sender
 pglite-repair --break-lock
+engine --stdio-member
 export --restore-only
 decide --shadow
 extract-conversation-facts --url
@@ -4189,6 +4195,7 @@ recall --id
 capture --cancel-by
 google --chat-model
 sources --no-tags
+doctor --server
 reindex-code --status
 bootstrap --jq
 household --about-role
@@ -4534,6 +4541,7 @@ jobs --channel
 models --to
 decide --kind
 recall --dated-since
+google --server
 services --explain
 self-upgrade --brain
 sweep --retry-failed
@@ -4619,6 +4627,7 @@ maintain --no-instructions
 retrieval-upgrade --room
 setup --query
 auth --grant-types
+creds --stop
 repos --path-format
 init --entity
 doctor --self-transfer
@@ -5674,6 +5683,7 @@ identity --grant-types
 book-mirror --context-file
 beliefs --row
 check-update --no-bun-floor-check
+connectors --account
 reindex-code --explain
 repos --stale
 google --access
@@ -5844,6 +5854,7 @@ sync --path-format
 maintain --clear
 init --tier
 wakeshift --source
+custody --server
 calibration --include-deleted
 sync --skill-loading
 sync --replace
@@ -5977,6 +5988,7 @@ friction --no-redact
 onboard --http
 jobs --skill-loading
 eval --decide-calibration
+post-upgrade --account
 profile --dated-since
 maintain --remotes
 resolvers --source
@@ -6679,6 +6691,7 @@ repair --rebind-checkout
 embed --background
 post-upgrade --scope
 bootstrap --local
+custody --move
 git --http
 onboard --no-autopilot-install
 doctor --federated
@@ -7008,6 +7021,7 @@ apply-migrations --mode
 bootstrap --abbrev-ref
 repos --get-all
 household --due
+repos --channels
 household --gift
 jobs --term
 sync --owner-skill
@@ -7756,6 +7770,7 @@ code-def --limit
 doctor --reranker
 relay --once
 quarantine --version
+upgrade --account
 onboard --prefer
 maintain --retry-failed
 maintain --src-subpath
@@ -8204,6 +8219,7 @@ repos --repair
 reindex-frontmatter --max-cost-usd
 doctor --value
 auth --state
+google --move
 init --rebase
 engine --http
 sync --migrate-only
@@ -8518,6 +8534,7 @@ eval --format
 config --name
 auth --bound-brain
 bootstrap --init
+engine --readers
 google --model
 jobs --require-canary
 jobs --pause
@@ -8723,6 +8740,7 @@ propose --brain
 bootstrap --scan-timeout
 repos --audit
 bench --limit
+creds --from
 init --conflicts
 policy --amount
 setup --by
@@ -9079,6 +9097,7 @@ correct --request-id
 capture --explain
 calibration --limit
 embeddings --db-url
+creds --token-file
 brainstorm --max-ideas-per-judge-call
 doctor --raw-only
 identity --yes

@@ -7,7 +7,7 @@
  * item failure, a completed sweep keeps its ledger, or a managed deadline stop advances the cursor or loses the ledger.
  * Classic runs on PGLite; the managed case runs on PGLite, and on Postgres too when DATABASE_URL is set.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +16,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { parseGitHubSourceConfig, runGitHubSync, type GitHubSourceConfig } from '../src/core/github-source.ts';
+import { performOwnerSlice } from '../src/commands/sync/perform.ts';
 import { createConnectorFixture, githubConfig, issueFixture, json, options, sourceCheckpoint } from './helpers/connector-fixture.ts';
 
 type Issue = typeof issueFixture;
@@ -227,6 +228,23 @@ describe('managed GitHub sweep ledger', () => {
       const [done] = await sourceCheckpoint(engine, f.id) as Array<{ completed_keys: Array<{ state: Record<string, unknown> }> }>;
       expect(done!.completed_keys[0]!.state.last_sweep_at).toBe(items.at(-1)!.updated_at);
       expect(done!.completed_keys[0]!.state.sweep_progress).toBeUndefined();
+    }
+  }), 180_000);
+
+  test('a sync handed to the process that holds the brain saves what it finished when its time is over', () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const f = await source(engine, githubConfig);
+      const items = issues(3, repo), calls: string[] = [], block = { number: 3 } as { number: number; fired?: boolean };
+      const slice = (fetcher: ReturnType<typeof api>, totalMs: number) => {
+        const fetched = spyOn(globalThis, 'fetch').mockImplementation(((url: string | URL | Request, init?: RequestInit) => fetcher(String(url), init)) as typeof fetch);
+        return performOwnerSlice(engine, { ...options, sourceId: f.id }, { maxPages: 25, maxMs: 1_000, totalMs }).finally(() => fetched.mockRestore());
+      };
+      expect(await slice(api(repo, items, calls, block), 4_000)).toMatchObject({ status: 'partial', reason: 'timeout' });
+      expect(block.fired).toBe(true);
+      calls.length = 0;
+      expect((await slice(api(repo, items, calls), 60_000)).status).not.toBe('partial');
+      for (const number of [1, 2]) expect(calls).not.toContain(`/repos/${repo}/issues/${number}`);
+      expect((await engine.getPage(`gh/${repo}/3`, { sourceId: f.id }))?.compiled_truth).toContain('Synthetic body 3.');
     }
   }), 180_000);
 });

@@ -955,9 +955,14 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
   await (await import('../core/setup/hook-launcher-refresh.ts')).refreshHookLaunchers(); // #8424: hooks that start gbrain in the session's directory move onto the launcher
   (await import('../core/setup/codex-plugin-source.ts')).moveCodexPluginSource(); // GBRA-2357: a Codex plugin that could never update gets a source that can
   (await import('../core/post-upgrade-notice.ts')).writePostUpgradeCliNotice(); // F7: safety notice ([AGENT] block for agents)
+  try {
+    const { tendSignIns } = await import('../core/connectors/sign-in-custody.ts');
+    for (const { message } of await tendSignIns()) console.log(message);
+  } catch { /* the sign-ins stay as they are, and doctor names them */ }
   const rustWarning = (await import('./rust-addon-upgrade.ts')).warnRustEngineRetiredAfterUpgrade(); // Rust brain or shadow on only
   if (rustWarning) report.warnings.push(rustWarning);
   const configNow = loadConfig();
+  report.warnings.push(...await (await import('../core/storage/default-folder.ts')).bringOverAtUpgrade(configNow?.storage)); // #13751: stored files leave /tmp before a restart empties it
   const rustNext = isRustNext(configNow);
   const brainCanOpen = configNow?.engine !== 'rust' && !rustNext;
   if (rustNext) {

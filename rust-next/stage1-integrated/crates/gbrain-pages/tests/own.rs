@@ -222,3 +222,31 @@ fn a_withdrawal_is_the_same_file_in_both() {
         assert_eq!(Files.slug(of("path")), None);
     }
 }
+
+#[test]
+fn a_fact_begins_and_ends_at_the_time_that_its_row_says() {
+    let head = "<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source |\n|--|--|--|--|--|--|--|--|--|\n";
+    for (says, is) in [
+        ("2026-03-01T10:30:00Z", "2026-03-01T10:30:00Z"),
+        ("2026-03-01T10:30:00.250+02:00", "2026-03-01T10:30:00.250+02:00"),
+        ("2026-03-01t10:30-0300", "2026-03-01T10:30-0300"),
+        ("2026-03-01 10:30", "2026-03-01T10:30"),
+        ("2026-03-01", "2026-03-01"),
+        ("2026-03", "2026-03-01"),
+        ("2026", "2026-01-01"),
+        // There is no such time.
+        ("2026-03-01T24:00:00Z", "2026-03-01"),
+        ("2026-03-01T1:30", "2026-03-01"),
+        ("2026-03-01T10:30:00.Z", "2026-03-01"),
+        ("2026-03-01T10:30+2é", "2026-03-01"),
+        ("2026-03-01T10:30:00Zx", "2026-03-01"),
+        ("2026-03-01 in the morning", "2026-03-01"),
+        ("2026-02-30T10:30:00Z", ""),
+    ] {
+        let row = format!("| 1 | It rains | fact | 1.0 | world | medium | {says} | {says} | chat |\n");
+        let t = read("notes/a.md", &format!("{head}{row}<!--- gbrain:facts:end -->\n"));
+        let f = &t.content.facts[0].0;
+        assert_eq!(f.valid_until, is, "{says}");
+        assert!(is.is_empty() || f.valid_from == is, "{says}: {}", f.valid_from);
+    }
+}

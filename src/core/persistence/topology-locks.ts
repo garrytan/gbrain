@@ -45,9 +45,9 @@ export async function lockTopologyPrincipal(engine: BrainEngine, id: string): Pr
  * instead of failing the realpath check; the transaction moves its records.
  */
 export async function withTopologyLocks<T>(engine: BrainEngine, sourceId: string,
-  run: (bindings: TopologyBinding[]) => Promise<T>, additionalRoot?: string, waitMs=5000, opts: TopologyRootOptions = {}): Promise<T> {
+  run: (bindings: TopologyBinding[], writerLocks: ReadonlyMap<string, NativeLockHandle>) => Promise<T>, additionalRoot?: string, waitMs=5000, opts: TopologyRootOptions = {}): Promise<T> {
   const [brain] = await engine.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1');
-  const handles: NativeLockHandle[] = [];
+  const handles: NativeLockHandle[] = [], writerLocks = new Map<string, NativeLockHandle>();
   const take = async (path: string) => {
     const handle = waitMs===0?await tryAcquireNativeLock(path):await acquireNativeLock(path, { timeoutMs: waitMs });
     if (!handle) throw opError('write_pending', 'A source worktree is busy; retry this lifecycle request with the same request_id.',
@@ -65,9 +65,10 @@ export async function withTopologyLocks<T>(engine: BrainEngine, sourceId: string
         `The worktree holding source ${item.source_id || sourceId} is owned by host ${item.owner_host_id}, not this host (${hostIdFor(engine)}), or has no coordination path here, so nothing changed. Run the lifecycle command on the owning host; moving ownership is a separate, deliberate writer transfer.${item.owner_host_id !== hostIdFor(engine) ? ` ${lostOwnerHint(item.owner_host_id)}` : ''}`,
         {fix:ownerStatusFix(sourceId)});
       await take(item.coordination_path);
+      writerLocks.set(item.worktree_id, handles.at(-1)!);
       await assertBindingPhysicalRoot(engine,item,sourceId,additionalRoot,opts);
     }
-    return await run(bindings);
+    return await run(bindings, writerLocks);
   } finally { for (const handle of handles.reverse()) await handle.release(); }
 }
 

@@ -39,6 +39,7 @@ import { bodyBlocks, truthLead } from '../page-body/segment-blocks.ts';
 import { DAY_HEADER_RE } from '../conversation-parser/parse.ts';
 import { CHRONICLE_DEFAULTS, CHRONICLE_EXTRACTOR_VERSION, type ChronicleLedgerRow } from './contract.ts';
 import type { ChronicleReasonCode } from './reasons.ts';
+import { EXCLUDE_PATTERNS_UNREADABLE, pageExclusionReason } from '../cycle/exclude-patterns.ts';
 import { chronicleSettings, chronicleTz, type ChronicleSettings } from './config.ts';
 import { pasteCarriedInto, typedLead } from '../transcripts/pasted-turns.ts';
 import { stripProtectedFencesForLlmExtraction } from '../facts/durable-coverage.ts';
@@ -381,6 +382,16 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     const retire = (RETIRE_REASONS as readonly string[]).includes(reason);
     await finish(engine, row, row.attempts, { state: 'skipped', reason, nextAttemptAt: retire ? now : null });
     return done('skipped', reason);
+  }
+
+  const excluded = await pageExclusionReason(engine, snapshot.page);
+  if (excluded === EXCLUDE_PATTERNS_UNREADABLE) {
+    await setNextAttempt(engine, row, new Date(now.getTime() + LEASE_MS));
+    return { kind: 'waiting', reason: excluded };
+  }
+  if (excluded !== null) {
+    await finish(engine, row, row.attempts, { state: 'skipped', reason: excluded, nextAttemptAt: null });
+    return done('skipped', excluded);
   }
 
   const judgeCtx = chronicleJudgeContext(page, lastMessage);

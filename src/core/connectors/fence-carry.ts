@@ -8,6 +8,7 @@ import { assertInlineBody, bodyUnread, isSegmentedPage } from '../page-body/page
 import { carryOwnerTranscriptFence, hasOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
 import type { BrainEngine } from '../engine.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
+import { hasOwnText } from '../google/own-text.ts';
 import { pagesLeftFor } from './owner-labels.ts';
 import type { Page } from '../types.ts';
 
@@ -52,7 +53,7 @@ const holdsBackRows = async (engine: BrainEngine, sourceId: string, page: Page):
 /**
  * Whether what `from` holds can go to `to`, the page its item has now: the text of `to` has every row of the facts and
  * takes tables of `from` as it stands there, no row the database keeps under one of those numbers says otherwise, and `to`
- * has every tag. Otherwise `from` stays live, as with two earlier pages that both hold facts. False too when `to` is gone.
+ * has every tag and every line somebody wrote on `from`. Otherwise `from` stays live, as with two earlier pages that both hold facts. False too when `to` is gone.
  */
 export async function canHandOver(engine: BrainEngine, sourceId: string, from: string, to: string): Promise<boolean> {
   const old = await storedConnectorPage(engine, sourceId, from, 'Google connector hand-over'), now = await storedConnectorPage(engine, sourceId, to, 'Google connector hand-over');
@@ -84,7 +85,7 @@ export async function canHandOver(engine: BrainEngine, sourceId: string, from: s
     if (other && (other.text !== row.text || other.active !== row.active || other.closed && !row.closed)) return false;
   }
   const tags = new Set(await engine.getTags(to, { sourceId }));
-  return (await engine.getTags(from, { sourceId })).every(tag => tags.has(tag));
+  return (await engine.getTags(from, { sourceId })).every(tag => tags.has(tag)) && hasOwnText(engine, old, now);
 }
 
 export const hasFence = (text: string | null | undefined) => [FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN].some(begin => (text ?? '').includes(begin));
@@ -153,4 +154,4 @@ export async function carryItemAdditions(engine: BrainEngine, sourceId: string, 
 
 /** What the sync says when canHandOver is false for the page an item leaves. */
 export const keptApart = (tag: string, slug: string, movedTo: string): string =>
-  `[${tag}] ${slug} stays next to ${movedTo}: both are pages of one item, and each holds facts, takes or tags the other lacks`;
+  `[${tag}] ${slug} stays next to ${movedTo}: both are pages of one item, and each holds notes, facts, takes or tags the other lacks`;

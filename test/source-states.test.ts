@@ -97,7 +97,7 @@ for (const kind of testBackends()) {
 
       const sources = await list();
       const good = { last_good_sync_at: synced, last_error: null };
-      expect(sources.get('mail')).toEqual({ id: 'mail', name: 'mail', federated: true, kind: 'google', services: ['mail', 'calendar'], account: 'alice@example.com', state: 'working', ...good, expected_every_seconds: 600, newest_content_at: null });
+      expect(sources.get('mail')).toEqual({ id: 'mail', name: 'mail', federated: true, kind: 'google', services: ['mail', 'calendar'], account: 'alice@example.com', state: 'working', ...good, expected_every_seconds: 600, newest_content_at: null, older_items: null });
       expect(sources.get('mail-off')).toMatchObject({ state: 'off', ...good });
       expect(sources.get('mail-new')).toMatchObject({ services: ['mail', 'calendar', 'contacts'], state: 'never_synced', last_good_sync_at: null, last_error: null });
       expect(sources.get('mail-part')).toMatchObject({ state: 'failing', last_error: { code: 'api_not_enabled', what_helps: 'Switch it on in the Google Cloud console.' } });

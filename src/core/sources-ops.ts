@@ -258,6 +258,8 @@ export interface AddSourceOpts {
   appleContacts?: import('./apple-contacts/source-add.ts').AddSourceAppleContactsOpts;
   /** Register a published-works catalog source (deterministic zero-AI public catalog). See src/core/published-works/. */
   publishedWorks?: import('./published-works/source-add.ts').AddSourcePublishedWorksOpts;
+  /** Register the source of one account that a collector reads. Only `CollectorStore.openSource` passes it. */
+  collector?: import('./connectors/collector-config.ts').AddSourceCollectorOpts;
 }
 
 export interface RemoveSourceOpts {
@@ -506,7 +508,14 @@ export async function assertNoOverlappingPath(
  * pages into --dir, inside a Git checkout that no other source covers (a nested
  * root would import every page twice).
  */
-async function insertApiSource(engine: BrainEngine, opts: AddSourceOpts, kind: 'meetings' | 'slack' | 'imessage' | 'apple-contacts' | 'published-works'): Promise<void> {
+async function insertApiSource(engine: BrainEngine, opts: AddSourceOpts, kind: 'meetings' | 'slack' | 'imessage' | 'apple-contacts' | 'published-works' | 'collector'): Promise<void> {
+  if (kind === 'collector') {
+    const { collectorSourceConfig } = await import('./connectors/collector-config.ts');
+    await engine.executeRaw('INSERT INTO sources (id, name, local_path, config) VALUES ($1, $2, NULL, $3::text::jsonb)',
+      [opts.id, opts.name ?? opts.id, JSON.stringify(collectorSourceConfig(opts.collector!, opts.federated))]);
+    if (opts.collector!.ownerOnly) await ensureOwnerOnlyMarkTriggersAtRun(engine, true);
+    return;
+  }
   if (kind === 'imessage') {
     const { imessageSourceConfig } = await import('./imessage/source-add.ts');
     await engine.executeRaw('INSERT INTO sources (id, name, local_path, config) VALUES ($1, $2, NULL, $3::text::jsonb)',
@@ -555,7 +564,7 @@ async function assertAddLocalPathClear(
   await assertNoOverlappingPath(engine, opts.id, finalPath);
   if (
     hasRemoteUrl || opts.force ||
-    opts.github || opts.google || opts.meetings || opts.slack || opts.imessage || opts.appleContacts || opts.publishedWorks
+    opts.github || opts.google || opts.meetings || opts.slack || opts.imessage || opts.appleContacts || opts.publishedWorks || opts.collector
   ) return;
   const { findPriorDirectoryImport, duplicateImportErrorText } = await import('./duplicate-import-check.ts');
   const priorImports = await findPriorDirectoryImport(engine, finalPath, opts.id);
@@ -628,7 +637,7 @@ export async function addSource(
     !!opts.localPath &&
     !opts.remoteUrl &&
     !opts.github &&
-    !opts.google && !opts.meetings && !opts.slack && !opts.imessage && !opts.appleContacts && !opts.publishedWorks;
+    !opts.google && !opts.meetings && !opts.slack && !opts.imessage && !opts.appleContacts && !opts.publishedWorks && !opts.collector;
   if (existing.length > 0 && !attachPath) {
     const pathNote = existing[0]!.local_path
       ? ` with local_path ${existing[0]!.local_path}`
@@ -803,8 +812,8 @@ export async function addSource(
            VALUES ($1, $2, $3, $4::text::jsonb)`,
       [opts.id, displayName, finalPath, JSON.stringify(config)],
     );
-  } else if (opts.meetings || opts.slack || opts.imessage || opts.appleContacts || opts.publishedWorks) {
-    await insertApiSource(engine, opts, opts.publishedWorks ? 'published-works' : opts.appleContacts ? 'apple-contacts' : opts.imessage ? 'imessage' : opts.slack ? 'slack' : 'meetings');
+  } else if (opts.meetings || opts.slack || opts.imessage || opts.appleContacts || opts.publishedWorks || opts.collector) {
+    await insertApiSource(engine, opts, opts.collector ? 'collector' : opts.publishedWorks ? 'published-works' : opts.appleContacts ? 'apple-contacts' : opts.imessage ? 'imessage' : opts.slack ? 'slack' : 'meetings');
   } else {
     // ── Path B: --path or no path (existing behavior, pre-v0.28) ─────────
     // #2707: only validate when the path actually exists — a not-yet-created

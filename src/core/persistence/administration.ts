@@ -22,6 +22,7 @@ import { listBlockingEffects } from './blocking-effects.ts';
 import { listWriterVersions } from './writer-versions.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
+import { redactedErrorMessage } from '../audit/redact-connection-info.ts';
 import type { Action } from '../agent-output.ts';
 
 async function writerStatusCheckouts(bindings: Array<{ source_id: string; local_path: string | null }>) {
@@ -169,7 +170,13 @@ function optionalPositiveInt(value: unknown, flag: string): number | undefined {
 }
 
 async function runReconciliationAdministration(engine: BrainEngine, operation: PersistenceAdminOperation, params: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
-  if (operation === 'writer_reconcile_preview') return (await import('./reconcile.ts')).runReconcilePreview(engine, params);
+  if (operation === 'writer_reconcile_preview') {
+    try { return await (await import('./reconcile.ts')).runReconcilePreview(engine, params); } catch (error) {
+      if (error instanceof OperationError) throw error;
+      throw opError('internal_error', `The reconciliation preview failed: ${redactedErrorMessage(error)}`,
+        'Nothing was written; a preview never changes the page or its file. Tell the user the cause in the message, and run gbrain doctor --json if the same preview fails again.');
+    }
+  }
   if (operation === 'writer_reconcile_apply') return (await import('./reconcile.ts')).runReconcileApply(engine, params);
   if (operation === 'writer_reconcile_audit') return (await import('./reconcile-audit.ts')).runReconcileAudit(engine, params);
   if (operation === 'writer_reconcile_backups') return (await import('./reconcile.ts')).runReconcileBackups(engine, params);
@@ -200,6 +207,11 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
   if (operation === 'owner_card') {
     keys(params, []);
     return { ...await (await import('../setup/owner-card.ts')).ownerCardPayload(engine) };
+  }
+  if (operation === 'collector_add') {
+    keys(params, ['spec']);
+    if (!params.spec || typeof params.spec !== 'object') throw invalid('A source for a collector needs the account it reads.', 'Add it with gbrain sources add <id> --kind <service>.');
+    return { ...await (await import('../connectors/collector-add.ts')).addCollectorSource(engine, params.spec as import('../connectors/saving.ts').CollectorSourceSpec) };
   }
   if (operation === 'source_paths') { keys(params, []); return { paths: await (await import('../sources-load.ts')).loadSourcePaths(engine) }; }
   if (operation === 'writer_lock' || operation === 'writer_unlock') {

@@ -13,7 +13,9 @@
  *      fixed piece of work with no GBrain code (test/helpers/machine-reference.ts),
  *      measured right before and right after every pass; a pass's ratio divides by the
  *      mean of those two readings, so a runner that changes speed mid-job cancels out and
- *      a real 40% slowdown of the card still fails. Latency here is the call's CPU time on
+ *      a real 40% slowdown of the card still fails. Over a ceiling, a second look
+ *      compares the card with a fixed query on the same database (measureCardAgainstPlanning)
+ *      and decides. Latency here is the call's CPU time on
  *      this thread (`sample` below): PGLite runs every query in-process on this thread
  *      with no I/O, so on an idle machine it equals wall time, and on a loaded CI runner
  *      it does not count the time other processes held the CPU. Wall p99 is still logged.
@@ -106,6 +108,19 @@ const BUDGET_MULTIPLIER = Number(process.env.GBRAIN_TEST_PERF_BUDGET_MULTIPLIER)
 // 40% and fails the tight ceiling while one pass's tail spike stays under the wide one.
 const ENTITY_CARD_MEDIAN_RATIO_CEILING = 0.77; // 0.559-0.715 observed; a +40% card reads 0.79-0.94
 const ENTITY_CARD_P99_RATIO_CEILING = ENTITY_CARD_MEDIAN_RATIO_CEILING * 2;
+// What is over its ceiling is measured again against the fixed planning query on the same database: on January 1, 2027 two
+// runs of unchanged code read 0.776 and 0.823, one of them on a machine that slowed the card's queries for the whole job
+// and left the reference alone. Calibration on CI runners: unchanged 5.14-5.73 (7 jobs) and 6.25 on a machine where it
+// read 0.895 against the reference; with 40% added to the card 6.80-8.89 (13 jobs). A memory-hungry process started on the
+// same runner blurs the two (unchanged 4.0-6.8, 40% added 4.5-9.8).
+// On January 1, 2027 unchanged code also read 6.52 on a slow machine, close to the lowest reading with 40% added. So the
+// ceiling stays, and a reading at most 5% over it is measured once more: only two readings over the ceiling fail.
+const ENTITY_CARD_PLANNING_RATIO_CEILING = 6.5;
+const SECOND_LOOK_REPEAT_MARGIN = 1.05;
+const SECOND_LOOK_BLOCKS = 7;
+const SECOND_LOOK_CARDS = 40;
+const SECOND_LOOK_PLANNING_RUNS = 32;
+const SECOND_LOOK_REPLANNED_CALLS = 10;
 const PACK_P99_RATIO_CEILING = 20.8;
 const DELTA_P99_RATIO_CEILING = 1.1;
 const BACKSTOP_BUDGET_REFERENCE_MS = 96;     // hub 1000 ms backstop at the calibration machine
@@ -128,7 +143,9 @@ const DELTA_CHANGED_FACTS = 100;
 // Paired ratio limit: alternating delta vs the fixed planning query (test/helpers/machine-reference.ts)
 // on the same engine cancels runner CPU, cache, JIT and planning speed.
 const DELTA_PLANNING_PAIRS = 100;
-const DELTA_PLANNING_RATIO_CEILING = 5.5;
+// Twelve CI runs on January 1, 2027 read 5.21-5.65 with no step at any commit (5.53, 5.62 and 5.65 were over the old
+// ceiling of 5.5), so a +40% delta reads 7.3 or more.
+const DELTA_PLANNING_RATIO_CEILING = 6.5;
 // entity p99 ≤ 100× max(getPage p50, 1ms) — see the calibration note above.
 // (100×, not 50×: at the 1ms getPage floor, 50× would cap p99 at 50ms — stricter
 // than the 100ms absolute budget — and tripped on fast runners where a p99 tail
@@ -345,20 +362,65 @@ interface BoundaryPass {
 }
 
 let entityCardReference: Promise<EntityCardMeasurement> | undefined;
+let planningQuery: ReturnType<typeof planningReference> | undefined;
+
+/** Mixed name set: alias hits, exact titles, namespaced slugs, suffixes, misses. */
+function cardNames(): string[] {
+  const names: string[] = [];
+  for (let i = 0; i < TARGET_ENTITIES; i++) {
+    names.push(`tp${i}`);                          // alias arm
+    names.push(`Target Person ${i}`);              // exact-title arm
+    names.push(`people/target-person-${i}`);       // exact-slug arm
+    names.push(`target-person-${i}`);              // slug-suffix arm
+    names.push(`zzz-absent-${i}`);                 // miss (suggestions path)
+  }
+  return names;
+}
+
+/**
+ * The second look at an entity card that read over a limit: the card's CPU time over the median of the fixed planning
+ * query's on the same database, in alternating blocks. The machine reference stays the same while a neighbour slows the
+ * card's queries; this query slows with them, and a slower card still stands out. Each run of the query empties PGLite's
+ * plan cache, so the calls that plan the card's statements again are left out of every block.
+ */
+async function measureCardAgainstPlanning(): Promise<{ p50: number; p99: number }> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const planning = await (planningQuery ??= planningReference((engine as any).db));
+  const names = cardNames();
+  const card = (i: number) => sample('card', () => buildEntityCard(engine, 'default', names[i % names.length]!, { remote: true }));
+  const medianCpu = (runs: Sample[]) => percentile(runs.map(r => r.cpu).sort((a, b) => a - b), 50);
+  const planningBlock = async () => {
+    const runs: Sample[] = [];
+    for (let i = 0; i < SECOND_LOOK_PLANNING_RUNS; i++) runs.push(await sample('planning', planning));
+    return medianCpu(runs.slice(2));
+  };
+  const medians: number[] = [];
+  const calls: number[] = [];
+  let before = await planningBlock();
+  for (let block = 0; block < SECOND_LOOK_BLOCKS; block++) {
+    for (let i = 0; i < SECOND_LOOK_REPLANNED_CALLS; i++) await card(i);
+    const runs: Sample[] = [];
+    for (let i = 0; i < SECOND_LOOK_CARDS; i++) runs.push(await card((block * SECOND_LOOK_CARDS + i) * 13));
+    const after = await planningBlock();
+    const query = (before + after) / 2;
+    medians.push(medianCpu(runs) / query);
+    calls.push(...runs.map(r => r.cpu / query));
+    before = after;
+  }
+  const p50 = percentile([...medians].sort((a, b) => a - b), 50);
+  const p99 = percentile(calls.sort((a, b) => a - b), 99);
+  // eslint-disable-next-line no-console
+  console.log(
+    `[entity-card-perf] second look: card/planning p50=${p50.toFixed(2)}x (median of ${medians.map(r => r.toFixed(2)).join(' ')}; ` +
+    `ceiling ${ENTITY_CARD_PLANNING_RATIO_CEILING * BUDGET_MULTIPLIER}x) p99=${p99.toFixed(2)}x (ceiling ${ENTITY_CARD_PLANNING_RATIO_CEILING * 2 * BUDGET_MULTIPLIER}x)`,
+  );
+  return { p50, p99 };
+}
 
 /** The ordinary entity-card latency, measured once per process so later gates have a same-run reference. */
 function measureEntityCard(): Promise<EntityCardMeasurement> {
   entityCardReference ??= (async () => {
-    // Mixed name set: alias hits, exact titles, namespaced slugs, suffixes, misses.
-    const names: string[] = [];
-    for (let i = 0; i < TARGET_ENTITIES; i++) {
-      names.push(`tp${i}`);                          // alias arm
-      names.push(`Target Person ${i}`);              // exact-title arm
-      names.push(`people/target-person-${i}`);       // exact-slug arm
-      names.push(`target-person-${i}`);              // slug-suffix arm
-      names.push(`zzz-absent-${i}`);                 // miss (suggestions path)
-    }
-
+    const names = cardNames();
     for (let i = 0; i < WARMUP; i++) {
       await buildEntityCard(engine, 'default', names[i % names.length], { remote: true });
     }
@@ -441,10 +503,20 @@ describe('entity card latency gate', () => {
       `p99=${card.p99Ratio.toFixed(3)} (ceiling ${p99Ceiling})`,
     );
 
-    expect(card.p50Ratio).toBeLessThanOrEqual(p50Ceiling); // gstack-timing-ok: the card median's own machine-scaled budget
-    expect(card.p99Ratio).toBeLessThanOrEqual(p99Ceiling); // gstack-timing-ok: the card p99's own machine-scaled backstop
+    if (card.p50Ratio > p50Ceiling || card.p99Ratio > p99Ceiling) {
+      const secondLook = await measureCardAgainstPlanning();
+      let repeated: ReturnType<typeof measureCardAgainstPlanning> | undefined;
+      const lowest = async (key: 'p50' | 'p99', limit: number) => {
+        const isClose = secondLook[key] > limit && secondLook[key] <= limit * SECOND_LOOK_REPEAT_MARGIN;
+        return isClose ? Math.min(secondLook[key], (await (repeated ??= measureCardAgainstPlanning()))[key]) : secondLook[key];
+      };
+      const ceiling = ENTITY_CARD_PLANNING_RATIO_CEILING * BUDGET_MULTIPLIER;
+      const first = `the card read p50=${card.p50Ratio.toFixed(3)}x p99=${card.p99Ratio.toFixed(3)}x the machine reference (ceilings ${p50Ceiling}x and ${p99Ceiling}x), and the second look agrees`;
+      if (card.p50Ratio > p50Ceiling) expect(await lowest('p50', ceiling), first).toBeLessThanOrEqual(ceiling); // gstack-timing-ok: compared with a query timed in the same blocks
+      if (card.p99Ratio > p99Ceiling) expect(await lowest('p99', ceiling * 2), first).toBeLessThanOrEqual(ceiling * 2); // gstack-timing-ok: compared with a query timed in the same blocks
+    }
     expect(card.bestSlotP99Ms / pageP50).toBeLessThanOrEqual(RATIO_CEILING);
-  }, 300_000);
+  }, STEAL_TIMEOUT_MS);
 });
 
 describe('entity verb with referenced_by (entity recall)', () => {
@@ -826,7 +898,7 @@ describe('delta p99 latency gate (v0.45.7 ambient recall)', () => {
     const p99Ratio = Math.min(...passes.map((pass) => pass.p99Ratio));
     const p99Ceiling = DELTA_P99_RATIO_CEILING * BUDGET_MULTIPLIER;
 
-    const planning = await planningReference(db);
+    const planning = await (planningQuery ??= planningReference(db));
     const timed = async (work: () => Promise<unknown>): Promise<number> => {
       const t0 = performance.now();
       await work();

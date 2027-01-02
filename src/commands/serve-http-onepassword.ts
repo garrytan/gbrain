@@ -53,18 +53,21 @@ const runOwn: OnePasswordRun = async (args, input) => {
 
 const STATUS: Readonly<Record<string, number>> = {
   creds_input_invalid: 400, creds_secret_empty: 400, creds_secret_multiline: 400, onepassword_token_invalid: 400, onepassword_cannot_restore: 404, onepassword_rate_limited: 429, onepassword_unreachable: 503,
-  onepassword_not_connected: 409, onepassword_vault_choice: 409, onepassword_vault_other: 409, onepassword_vault_missing: 409, onepassword_vault_empty: 409, onepassword_busy: 409, vault_generation_changed: 409, vault_locked: 409,
+  onepassword_not_connected: 409, onepassword_token_file: 409, onepassword_vault_choice: 409, onepassword_vault_other: 409, onepassword_vault_missing: 409, onepassword_vault_empty: 409, onepassword_busy: 409, vault_generation_changed: 409, vault_locked: 409,
 };
 /** What helps, for somebody who looks at a screen instead of a terminal. */
 const ON_SCREEN: Readonly<Record<string, string>> = {
-  onepassword_not_connected: 'Make a service account in 1Password that may read one vault, and paste its token here.',
+  onepassword_not_connected: 'Make a service account in 1Password that may read one vault, and paste its token here. With a 1Password Connect server of your own, enter its address and one of its access tokens.',
+  onepassword_token_file: 'Put the file with the token back on the computer GBrain runs on, or paste the token here.',
   onepassword_vault_choice: 'Choose the vault that GBrain should read.',
   onepassword_vault_empty: 'If you did empty the vault, confirm it. GBrain then stops using those keys and keeps them for 30 days.',
   onepassword_rate_limited: 'Nothing to do: GBrain tries again by itself, later each time.',
   onepassword_busy: 'Try again in a minute.',
   onepassword_cannot_restore: 'If another key has the name now, remove that one first.',
-  creds_input_invalid: 'Paste the whole token, without anything around it.',
+  creds_input_invalid: 'Check what was entered. A token has to be pasted whole, without anything around it.',
 };
+/** Never begins with a dash, so that it can't be read as a flag. */
+const SAVED_KEY = /^[a-z][a-z0-9_-]{0,47}:[a-zA-Z0-9._@+-]{1,128}$/;
 const helps = (code: string, otherwise: unknown): unknown => ON_SCREEN[code] ?? otherwise;
 
 export function mountOnePassword(app: Express, deps: OnePasswordRoutesDeps): void {
@@ -95,10 +98,12 @@ export function mountOnePassword(app: Express, deps: OnePasswordRoutesDeps): voi
   const invalid = (why: string): CredentialError => new CredentialError('creds_input_invalid', ` (${why})`);
 
   app.get('/admin/api/v1/onepassword', requireAdmin, connectionsLimit, answer(async req => ({ csrf_token: deps.csrf(req), ...await status(local) }), true));
-  app.post('/admin/api/v1/onepassword/connect', requireAdmin, connectionsLimit, guardMutation, answer(async (req, { token, vault: wanted }) => {
+  app.post('/admin/api/v1/onepassword/connect', requireAdmin, connectionsLimit, guardMutation, answer(async (req, { token, vault: wanted, move, server }) => {
     if (typeof token !== 'string' || token.trim() === '') throw invalid('the request has no token');
     if (wanted !== undefined && (typeof wanted !== 'string' || wanted.trim() === '' || wanted.startsWith('-'))) throw invalid('vault is the name or ID of one vault');
-    return logged(req, 'connect_1password', CONNECTION_ID, await run(['connect', '--stdin', ...(wanted === undefined ? [] : ['--vault', wanted as string])], token));
+    if (server !== undefined && (typeof server !== 'string' || server.trim() === '' || server.startsWith('-'))) throw invalid('server is the address of a 1Password Connect server');
+    if (move !== undefined && typeof move !== 'boolean') throw invalid('move is true or false');
+    return logged(req, 'connect_1password', CONNECTION_ID, await run(['connect', '--stdin', ...(move ? ['--move'] : []), ...(server === undefined ? [] : ['--server', server as string]), ...(wanted === undefined ? [] : ['--vault', wanted as string])], token));
   }));
   app.post('/admin/api/v1/onepassword/test', requireAdmin, connectionsLimit, guardMutation, answer(() => run(['test'], null)));
   app.post('/admin/api/v1/onepassword/preview', requireAdmin, connectionsLimit, guardMutation, answer(() => run(['preview'], null)));
@@ -107,6 +112,19 @@ export function mountOnePassword(app: Express, deps: OnePasswordRoutesDeps): voi
     if (typeof id !== 'string' || id.trim() === '') throw invalid('the request has no id');
     const back = await restore(local, id);
     return logged(req, 'restore', back.id, { status: 'restored', ...back });
+  }));
+  // Without ids it lists what can go, by name. With ids it is the owner's yes for exactly those.
+  app.post('/admin/api/v1/onepassword/send', requireAdmin, connectionsLimit, guardMutation, answer(async (req, { ids, stop }) => {
+    if (ids === undefined && stop === undefined) return run(['send'], null);
+    const names = ids ?? stop;
+    if ((ids !== undefined && stop !== undefined) || !Array.isArray(names) || names.length === 0 || !names.every(name => typeof name === 'string' && SAVED_KEY.test(name))) throw invalid('ids, or stop, is a list with the names of saved keys');
+    const said = await run(['send', ...(stop === undefined ? [] : ['--stop']), ...names as string[]], null);
+    for (const name of names as string[]) await logged(req, stop === undefined ? 'send_to_1password' : 'stop_sending_to_1password', name, said);
+    return said;
+  }));
+  app.post('/admin/api/v1/onepassword/keep', requireAdmin, connectionsLimit, guardMutation, answer(async (req, { id, from }) => {
+    if (typeof id !== 'string' || !SAVED_KEY.test(id) || (from !== 'gbrain' && from !== '1password')) throw invalid('the request needs the id of a saved key, and from: gbrain or 1password');
+    return logged(req, from === 'gbrain' ? 'keep_gbrain_key' : 'keep_1password_key', id, await run(['keep', id, '--from', from], null));
   }));
   app.post('/admin/api/v1/onepassword/disconnect', requireAdmin, connectionsLimit, guardMutation, answer(async req => logged(req, 'disconnect_1password', CONNECTION_ID, { status: 'disconnected', ...await disconnect(local) })));
 }

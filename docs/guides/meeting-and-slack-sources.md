@@ -25,7 +25,8 @@ printf '%s' "$KEY" | gbrain connectors auth fireflies --token -
 
 The key is checked against the provider before it is saved, and saved only
 on this machine at `~/.gbrain/connectors/fireflies.json` (mode 0600, the
-directory 0700). It is never written to `sources.config`, the database, a
+directory 0700), or [encrypted](credential-vault.md#connector-sign-ins)
+once encryption is on. It is never written to `sources.config`, the database, a
 log or an error message. A key passed as an argument (`--token <key>`) is
 refused, because the command line lands in shell history and the process
 list. A failed check saves nothing unless you add `--force`.
@@ -36,6 +37,11 @@ Two environment variables override the saved key, in this order:
   is read for that source; an unset variable fails instead of falling back);
 - `GBRAIN_CONNECTOR_FIREFLIES_TOKEN`.
 
+For a second Fireflies account, save its key under a name and give the source
+the same name: `gbrain connectors auth fireflies --account team --token -`, then
+`gbrain sources add team-meetings --kind meetings --account team`. Such a source
+reads only that key.
+
 ### 2. Register the source
 
 ```bash
@@ -45,6 +51,7 @@ gbrain sources add meetings --kind meetings --provider fireflies
 | Flag | Default | What it does |
 |---|---|---|
 | `--provider` | `fireflies` | The meeting-notes provider. |
+| `--account` | none | The name of the saved key to read with, when you have several. Not together with `--token-env`. |
 | `--history-days` | 30 | How far back the first sync reaches. |
 | `--lookback-days` | 3 | Recent meetings re-read on every sync, so late summaries, edits and deletions converge. |
 | `--transcript none\|full` | `none` | `full` also imports the sentence transcript. |
@@ -108,7 +115,8 @@ from the old version are retired (struck where they are fenced, and expired
 in the database). When a meeting inside the lookback window is deleted
 upstream, its page is deleted and its facts are retired the same way. What you
 added to that page is hidden with it and stays in a copy only you can read
-([`gbrain pages kept`](memory-boundaries.md)).
+([`gbrain pages kept`](memory-boundaries.md)). A page you wrote yourself stays
+as it is, even if it has the meeting's `meeting_id`.
 Notes you added to the page's timeline stay, and other text you or an agent wrote
 on the page is moved to "Notes added to this page" at the end.
 
@@ -169,7 +177,8 @@ printf '%s' "$SLACK_TOKEN" | gbrain connectors auth slack --token -
 ```
 
 It is checked with `auth.test` before it is saved to
-`~/.gbrain/connectors/slack.json` (0600). `--token-env <NAME>` on the
+`~/.gbrain/connectors/slack.json` (0600), or [encrypted](credential-vault.md#connector-sign-ins)
+once encryption is on. `--token-env <NAME>` on the
 source, then `GBRAIN_CONNECTOR_SLACK_TOKEN`, override the saved token, as for
 meetings.
 
@@ -212,7 +221,7 @@ their parent, marked `↳`, even when they were posted on a later day; a reply
 also sent to the channel is marked as such. A forwarded message follows the
 message that forwarded it, under its original author's name, marked
 `↪ (forwarded by <name>, written <date and time>)`; link previews and app cards are not read. Mentions, channel links and links
-become plain text; edited messages are marked `(edited)`, deactivated users
+become plain text; a file is named, with its link on Slack, and never downloaded; edited messages are marked `(edited)`, deactivated users
 `(deactivated)`, bots `(bot)`, and a deleted message that still has replies
 shows as `(message deleted)`. Message text is made inert like meeting
 summaries, so it cannot plant facts tables, citations, timeline rows or speaker
@@ -221,11 +230,21 @@ lines.
 A day whose messages changed (an edit, a deletion, a new thread reply inside
 the lookback) is rebuilt whole, and the facts extracted from the old page are
 retired. A day emptied upstream is deleted and its facts are retired; what you
-added to its page stays in a copy, as for a deleted meeting. Renaming
-a channel changes the title of pages rebuilt after the rename, never their
+added to its page stays in a copy, as for a deleted meeting. A day of which Slack
+dropped messages by age, because the workspace deletes them after some days or
+its plan hides them, keeps them on its page and takes what is new or corrected.
+Slack drops the oldest messages first, so a missing message counts as
+deleted by someone when it is less than a day old, or while the channel still
+shows an older one. Renaming a channel changes the title of pages rebuilt after the rename, never their
 path.
 Notes you added to a page's timeline stay through a rebuild, and so does other text
 you or an agent wrote on the page, under "Notes added to this page" at the end.
+
+Where a workspace deletes messages by age, a message that someone deletes more
+than a day after writing it stays on its page if the channel shows nothing older
+at that time, or if it answers a thread that began before everything the channel
+still shows. Delete or edit that page yourself. To tell its messages apart, a
+page keeps their Slack ids in its header (`slack_ids`).
 
 Coverage limit: a reply to a thread that started before the lookback window is
 not imported unless it was also sent to the channel. Raise `--lookback-days`

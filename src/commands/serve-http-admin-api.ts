@@ -14,7 +14,7 @@ import { resolveOwnerHolders } from '../core/owner-holder.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
 import { lifetimeUsage, readMcpLogRetentionDays } from '../core/mcp-request-log-retention.ts';
 import { readRequestAddresses, readRequestLogPage, type RequestLogReads } from '../core/engine-sql/request-log.ts';
-import { readMcpUsageCoverage, REFUSED_CALL } from '../core/mcp-usage.ts';
+import { IS_USE_SQL, readMcpUsageCoverage } from '../core/mcp-usage.ts';
 import type { ListedSource } from '../core/source-state.ts';
 import { VERSION } from '../version.ts';
 import { mountAdminApiKeys } from './serve-http-api-keys.ts';
@@ -90,9 +90,9 @@ export async function queryHealthIndicators(engine: BrainEngine): Promise<{
   // surface_change is an OPERATION value (audit rows carry
   // status='success'), so audit rows are excluded from BOTH counts —
   // they are records of operator/self actions, not traffic. So are tries
-  // with a key that lets nobody in.
-  const [errors] = await sql`SELECT count(*)::int as count FROM mcp_request_log WHERE status NOT IN ('success', 'success_with_warnings', 'accepted_pending') AND operation NOT IN ('surface_change', ${REFUSED_CALL}) AND created_at > now() - interval '24 hours'`;
-  const [total] = await sql`SELECT count(*)::int as count FROM mcp_request_log WHERE operation NOT IN ('surface_change', ${REFUSED_CALL}) AND created_at > now() - interval '24 hours'`;
+  // with a key that lets nobody in, session starts and resource reads.
+  const [errors] = await engine.executeRaw(`SELECT count(*)::int as count FROM mcp_request_log WHERE status NOT IN ('success', 'success_with_warnings', 'accepted_pending') AND operation <> 'surface_change' AND ${IS_USE_SQL} AND created_at > now() - interval '24 hours'`);
+  const [total] = await engine.executeRaw(`SELECT count(*)::int as count FROM mcp_request_log WHERE operation <> 'surface_change' AND ${IS_USE_SQL} AND created_at > now() - interval '24 hours'`);
   const errorRate = (total as any).count > 0 ? ((errors as any).count / (total as any).count * 100).toFixed(1) : '0';
   // #5249/O-CEO-14: pending writes are tracked apart from the error rate —
   // how many are still in flight, how old the oldest is, and how many
@@ -281,24 +281,24 @@ function mountAdminOverviewApi(app: Express, ctx: ServeHttpContext): void {
   app.get('/admin/api/agents', requireAdmin, async (_req: Request, res: Response) => {
     try {
       // Unified view: OAuth clients + legacy API keys
-      const oauthClients = await sql`
+      const oauthClients = await engine.executeRaw(`
         SELECT c.client_id as id, c.client_name as name, 'oauth' as auth_type,
           c.grant_types, c.scope, c.source_id, c.federated_read,
           c.created_at, c.token_ttl,
           CASE WHEN c.deleted_at IS NOT NULL THEN 'revoked' ELSE 'active' END as status,
-          (SELECT count(*)::int FROM mcp_request_log WHERE token_name = c.client_id AND operation <> ${REFUSED_CALL} AND created_at > now() - interval '24 hours') as requests_today
+          (SELECT count(*)::int FROM mcp_request_log WHERE token_name = c.client_id AND ${IS_USE_SQL} AND created_at > now() - interval '24 hours') as requests_today
         FROM oauth_clients c ORDER BY c.created_at DESC
-      `;
-      const legacyKeys = await sql`
+      `);
+      const legacyKeys = await engine.executeRaw(`
         SELECT a.id, a.name, 'api_key' as auth_type,
           '{"bearer"}' as grant_types,
           a.scopes,
           a.created_at, null as token_ttl,
           CASE WHEN a.revoked_at IS NOT NULL THEN 'revoked' ELSE 'active' END as status,
           a.last_used_at,
-          (SELECT count(*)::int FROM mcp_request_log WHERE token_name = a.name AND operation <> ${REFUSED_CALL} AND created_at > now() - interval '24 hours') as requests_today
+          (SELECT count(*)::int FROM mcp_request_log WHERE token_name = a.name AND ${IS_USE_SQL} AND created_at > now() - interval '24 hours') as requests_today
         FROM access_tokens a ORDER BY a.created_at DESC
-      `;
+      `);
       // #6770: lifetime totals = rows still in the log + the pruned tally (mcp-request-log-retention.ts).
       const lifetime = await lifetimeUsage(engine, [...oauthClients.map(c => String(c.id)), ...legacyKeys.map(k => String(k.name))]);
       res.json([
@@ -352,8 +352,8 @@ function mountAdminOverviewApi(app: Express, ctx: ServeHttpContext): void {
            (SELECT count(*)::int FROM oauth_clients) AS connected_agents,
            (SELECT count(*)::int FROM oauth_tokens WHERE token_type = 'access' AND expires_at > $1) AS active_tokens,
            (SELECT count(*)::int FROM access_tokens WHERE revoked_at IS NULL) AS active_api_keys,
-           (SELECT count(*)::int FROM mcp_request_log WHERE operation <> $2 AND created_at > now() - interval '24 hours') AS requests_today`,
-        [Math.floor(Date.now() / 1000), REFUSED_CALL],
+           (SELECT count(*)::int FROM mcp_request_log WHERE ${IS_USE_SQL} AND created_at > now() - interval '24 hours') AS requests_today`,
+        [Math.floor(Date.now() / 1000)],
         { signal: cancel.signal },
       );
       if (!res.writableEnded) {

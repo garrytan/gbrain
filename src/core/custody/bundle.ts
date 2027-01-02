@@ -11,6 +11,7 @@ import { lookup } from 'node:dns/promises';
 import { hostname, networkInterfaces } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { StorageBackend } from '../storage.ts';
+import { SAVED_KEYS_ID } from '../creds/vault-seal.ts';
 import { mkdirPrivate } from '../atomic-write.ts';
 import { applyChange, digestAt, reachedStep, writeState, type CustodyDirs, type PlannedFile } from './change.ts';
 import { checkContent } from './content.ts';
@@ -403,9 +404,12 @@ async function planGroups(input: RestoreInput, session: Session | null): Promise
     // Beside a version in use, only the older ones of the backup that this very version came from may join. When the backup's
     // newest version is merely an older one here, saying "already here" would hide that another one is in use.
     const newest = here.get(items[0]!.entry.version_id)?.record;
-    const belongs = input.bundle.folder ? group.waiting.length === 0 : newest !== undefined && (newest.role === 'current' || isUnverified(newest.origin));
+    // GBrain itself renews the key of the saved keys when the machine key moves, and keeps every earlier one. So a backup's
+    // newest can be an older one here, and nothing of the owner's was replaced.
+    const complete = group.waiting.length === 0;
+    const belongs = input.bundle.folder ? complete : id === SAVED_KEYS_ID && complete || newest !== undefined && (newest.role === 'current' || isUnverified(newest.origin));
     if (accepted && !belongs) conflict('name_in_use');
-    else if (group.waiting.length === 0) group.verdict = 'existing';
+    else if (complete) group.verdict = 'existing';
   }
   return { groups, proof };
 }

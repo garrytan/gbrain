@@ -52,11 +52,28 @@ async function write(tx: BrainEngine, schema: string, closed: Closed, through?: 
   await tx.executeRaw(`COMMENT ON FUNCTION ${schema}.gbrain_closed() IS ${literal(JSON.stringify(closed))}`);
 }
 
+/** Two commands with a config.json of their own each can be at work on one brain at once. Each goes on only from the state that it read or wrote itself: otherwise one of them would open the brain under the other, and what is saved then would be in no brain that is in use. */
+async function isStill(tx: BrainEngine, was: Closed | null): Promise<boolean> {
+  await tx.executeRaw("SELECT pg_advisory_xact_lock(hashtext('gbrain:closed'))");
+  const is = await readClosed(tx);
+  return is?.state === was?.state && is?.since === was?.since;
+}
+const changed = () => opError('config_error', 'Another gbrain engine move or back changed the state of this brain meanwhile, so this one stopped.', 'Let the other one finish. If there is none, run the command again.');
+
+/** What became of the state `was` meanwhile. Another move since then is somebody else's, and nobody goes on from that. */
+export async function readAgain(engine: BrainEngine, was: Closed | null): Promise<Closed | null> {
+  const is = await readClosed(engine);
+  if (is && is.since !== was?.since) throw changed();
+  return is;
+}
+
 /** Closing and opening wait for whoever is in a table, but not for long: everybody after them would wait too. */
 async function withLocks<T>(engine: BrainEngine, what: (tx: BrainEngine) => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await engine.transaction(async tx => {
+        // Whoever waited for a lock has to see what the one before it did.
+        await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
         await tx.executeRaw("SET LOCAL lock_timeout = '5s'");
         await tx.executeRaw('SET LOCAL statement_timeout = 0');
         return what(tx);
@@ -71,26 +88,37 @@ async function withLocks<T>(engine: BrainEngine, what: (tx: BrainEngine) => Prom
   }
 }
 
-export async function markClosed(engine: BrainEngine, closed: Closed): Promise<void> {
+/** Goes on from the state `was` to the next one, or refuses. */
+export async function markClosed(engine: BrainEngine, closed: Closed, was: Closed | null, through?: string): Promise<void> {
   const schema = await schemaOf(engine);
-  await engine.transaction(tx => write(tx, schema, closed));
+  await withLocks(engine, async tx => {
+    if (!await isStill(tx, was)) throw changed();
+    await write(tx, schema, closed, through);
+  });
 }
 
 /** Lets this process save in a closed brain, and nobody else. */
-export async function letThrough(engine: BrainEngine, closed: Closed): Promise<void> {
+export async function letThrough(engine: BrainEngine, closed: Closed, was: Closed): Promise<void> {
   const name = gbrainApplicationName();
   if (engine.kind === 'pglite') await engine.executeRaw(`SET application_name = ${literal(name)}`);
   const [row] = await engine.executeRaw<{ name: string }>("SELECT current_setting('application_name', true) AS name");
   if (row?.name !== name) {
     throw opError('config_error', 'The connection to Postgres goes through a pooler that hides who is connected, so this command can\'t be told from other writers.', 'Set database_url under moved_from in config.json to the direct address of the database, and run it again.');
   }
-  const schema = await schemaOf(engine);
-  await engine.transaction(tx => write(tx, schema, closed, name));
+  await markClosed(engine, closed, was, name);
 }
 
-export async function openAgain(engine: BrainEngine): Promise<void> {
+/** False, and nothing done, if the brain isn't in the state `was` any more. */
+export async function openIfStill(engine: BrainEngine, was: Closed | null): Promise<boolean> {
   const schema = await schemaOf(engine);
-  await withLocks(engine, tx => tx.executeRaw(`DROP FUNCTION IF EXISTS ${schema}.gbrain_closed() CASCADE`));
+  return withLocks(engine, async tx => {
+    if (!await isStill(tx, was)) return false;
+    await tx.executeRaw(`DROP FUNCTION IF EXISTS ${schema}.gbrain_closed() CASCADE`);
+    return true;
+  });
+}
+export async function openAgain(engine: BrainEngine, was: Closed | null): Promise<void> {
+  if (!await openIfStill(engine, was)) throw changed();
 }
 
 const activeJobs = (engine: BrainEngine) => engine.executeRaw<{ id: number; name: string }>("SELECT id, name FROM minion_jobs WHERE status = 'active' AND lock_until > now() ORDER BY id LIMIT 20");
@@ -122,6 +150,7 @@ export async function closeForMove(engine: BrainEngine, to: string, config: GBra
   const schema = await schemaOf(engine);
   const closed: Closed = { state: 'closing', to, since: new Date().toISOString() };
   await withLocks(engine, async tx => {
+    if (!await isStill(tx, null)) throw changed();
     await write(tx, schema, closed);
     await tx.executeRaw(`CREATE OR REPLACE TRIGGER gbrain_closed BEFORE INSERT ON ${schema}.persistence_requests FOR EACH STATEMENT EXECUTE FUNCTION ${schema}.gbrain_closed()`);
   });
@@ -132,6 +161,7 @@ export async function closeForMove(engine: BrainEngine, to: string, config: GBra
     }
     await commitWhatIsOwed(engine, config);
     await withLocks(engine, async tx => {
+      if (!await isStill(tx, closed)) throw changed();
       const there = new Set((await tx.executeRaw<{ name: string }>(`SELECT c.relname AS name FROM pg_class c WHERE c.relnamespace = (SELECT relnamespace FROM pg_class WHERE oid = 'pages'::regclass) AND c.relkind IN ('r', 'p') AND NOT c.relispartition`)).map(t => t.name));
       const trigger = (when: string, table: string, each: string, name = 'gbrain_closed') => tx.executeRaw(`CREATE OR REPLACE TRIGGER ${name} BEFORE ${when} ON ${schema}.${quoted(table)} FOR EACH ${each} EXECUTE FUNCTION ${schema}.gbrain_closed()`);
       for (const [table, fate] of FATES) if (fate !== 'not_needed' && there.has(table)) await trigger('INSERT OR UPDATE OR DELETE OR TRUNCATE', table, 'STATEMENT');
@@ -142,7 +172,7 @@ export async function closeForMove(engine: BrainEngine, to: string, config: GBra
       }
     });
   } catch (e) {
-    await openAgain(engine);
+    await openIfStill(engine, closed);
     throw e;
   }
   return closed;

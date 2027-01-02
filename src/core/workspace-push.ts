@@ -1008,6 +1008,20 @@ async function unfinishedGitOperation(root: string): Promise<Required<Pick<Works
   }
 }
 
+/** Puts back what an update of the checkout that stopped left cut short or missing (#14140); `git add -A` would take it for the user's edits. What it says when it can't, or when the user may have made such an edit. */
+async function cutShortByUpdate(root: string): Promise<Required<Pick<WorkspacePushResult, 'code' | 'reason' | 'suggestion'>> | null> {
+  const [{ acquireCommitLockAsync }, { assertNoneCutShort, hasUnfinishedMove }] = await Promise.all([import('./git/commit-push.ts'), import('./git/unfinished-move.ts')]);
+  if (!hasUnfinishedMove(root)) return null;
+  try {
+    const lock = await acquireCommitLockAsync(root);
+    try { assertNoneCutShort(root, ['.']); } finally { await lock.release(); }
+    return null;
+  } catch (e) {
+    if (!(e instanceof OperationError)) throw e;
+    return { code: e.code, reason: `${e.code}: ${e.message}`, suggestion: e.suggestion ?? '' };
+  }
+}
+
 /** Step 5 of {@link workspacePush}. A refusal by the user's own hook leaves nothing staged for a later commit to sweep in, as a blocked secret does; the files keep their bytes. */
 function commitStaged(root: string, message: string): { committed: boolean; failed?: Pick<WorkspacePushResult, 'reason' | 'code' | 'suggestion' | 'detail'> } {
   if (tryGit(root, ['diff', '--cached', '--quiet']) !== null) return { committed: false };
@@ -1103,6 +1117,11 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
     if (unfinished) {
       log(`PUSH BLOCKED: ${unfinished.reason}`);
       return finish({ ok: false, status: 'error', ...unfinished, repoRoot: root, branch });
+    }
+    const cut = await cutShortByUpdate(root);
+    if (cut) {
+      log(`PUSH BLOCKED: ${cut.reason}`);
+      return finish({ ok: false, status: 'error', ...cut, repoRoot: root, branch });
     }
 
     // 2. deny-glob inputs: tracked + untracked listings. `--others` deliberately WITHOUT

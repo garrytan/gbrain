@@ -1,4 +1,5 @@
 /** What the brain has stored about each source's syncs, for the owner's list of sources (src/core/source-state.ts). Only reads, and none of `pages`. */
+import type { OlderItems } from '../connectors/saving.ts';
 import { CONNECTOR_STATE_OP, connectorStateKey } from './connector-attempts.ts';
 import type { SqlExecutor } from './executor.ts';
 import { renderFragment, sqlFragment, type SqlFragment } from './fragment.ts';
@@ -9,7 +10,12 @@ export interface SourceSyncRow {
 /** A run that ended on an error, which the next good run takes away. */
 export interface RecordedFailure { source_id: string; code: string; at: string }
 export interface FinishedSyncJob { source_id: string; status: string; error_text: string | null; stopped_on: string | null; causes: unknown; at: unknown }
-export interface SourceSyncRecords { sources: SourceSyncRow[]; failures: RecordedFailure[]; jobs: FinishedSyncJob[] }
+/** How the last run of a collector ended. `stopped`: why it ended early. */
+export interface CollectorLastRun { source_id: string; stopped: string | null; message: string | null; finished_at: string | null; older_items: OlderItems | null }
+export interface SourceSyncRecords { sources: SourceSyncRow[]; failures: RecordedFailure[]; collectors: CollectorLastRun[]; jobs: FinishedSyncJob[] }
+
+/** `COLLECTOR_STATE_OP` of connectors/saving-brain.ts, which would bring all of saving with it. */
+const COLLECTOR_STATE = 'collector-state';
 
 /** `minion_jobs` has no index on the name, so this looks at the newest jobs only. Autopilot syncs each source many times among so many. */
 const NEWEST_JOBS = 20_000;
@@ -21,9 +27,11 @@ export async function readSourceSyncRecords(exec: Pick<SqlExecutor, 'executeRaw'
       FROM sources WHERE archived IS NOT TRUE ORDER BY (id = 'default') DESC, id`);
   const byKey = new Map(sources.map(source => [connectorStateKey(source.id, source.incarnation), source.id]));
   const [ofConnectors, ofFolders, jobs] = await Promise.all([
-    read<{ fingerprint: string; code: string; at: string }>(sqlFragment`
-    SELECT fingerprint, completed_keys->0->'last_failure'->>'code' AS code, completed_keys->0->'last_failure'->>'at' AS at FROM op_checkpoints
-     WHERE op = ${CONNECTOR_STATE_OP} AND fingerprint = ANY(${[...byKey.keys()]}::text[]) AND completed_keys->0->'last_failure'->>'at' IS NOT NULL`),
+    read<{ op: string; fingerprint: string; code: string; at: string | null; stopped: string | null; message: string | null; finished_at: string | null; older_items: OlderItems | null }>(sqlFragment`
+    SELECT op, fingerprint, state->'last_failure'->>'code' AS code, state->'last_failure'->>'at' AS at, state->'last_run'->'stopped'->>'reason' AS stopped,
+           state->'last_run'->'stopped'->>'message' AS message, state->'last_run'->>'finishedAt' AS finished_at, state->>'older_items' AS older_items
+      FROM (SELECT op, fingerprint, completed_keys->0 AS state FROM op_checkpoints
+             WHERE op IN (${CONNECTOR_STATE_OP}, ${COLLECTOR_STATE}) AND fingerprint = ANY(${[...byKey.keys()]}::text[])) c`),
     read<{ source_id: string; code: string; at: unknown }>(sqlFragment`
     SELECT s.id AS source_id, c.completed_keys->0->>'code' AS code, c.updated_at AS at FROM op_checkpoints c
       JOIN sources s ON s.id = c.completed_keys->0->>'source_id' AND s.incarnation::text = c.completed_keys->0->>'source_incarnation'
@@ -39,8 +47,10 @@ export async function readSourceSyncRecords(exec: Pick<SqlExecutor, 'executeRaw'
   ]);
   return {
     sources, jobs,
+    collectors: ofConnectors.filter(({ op }) => op === COLLECTOR_STATE).map(({ fingerprint, stopped, message, finished_at, older_items }) => ({ source_id: byKey.get(fingerprint)!, stopped, message, older_items,
+      finished_at: finished_at === null ? null : new Date(Number(finished_at)).toISOString() })),
     failures: [
-      ...ofConnectors.map(({ fingerprint, ...failure }) => ({ source_id: byKey.get(fingerprint)!, ...failure })),
+      ...ofConnectors.flatMap(({ op, fingerprint, code, at }) => op === CONNECTOR_STATE_OP && at !== null ? [{ source_id: byKey.get(fingerprint)!, code, at }] : []),
       ...ofFolders.map(({ at, ...failure }) => ({ ...failure, at: new Date(at as string | Date).toISOString() })),
     ],
   };

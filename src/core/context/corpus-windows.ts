@@ -930,8 +930,8 @@ export const UNREAD_WINDOW_REASONS: Partial<Record<CorpusWindowRun['status'], st
  * permitting) so only later growth is extracted. Returns the candidates (at
  * most `batchLimit`), the files `parked` says are backing off or stopped
  * (#6785: at most `batchLimit`, served after every candidate so they never
- * starve healthy files), how many files are already done, and how many are left alone because another file has the
- * name of one of their marks.
+ * starve healthy files), how many files are already done, how many are left alone because another file has the
+ * name of one of their marks, and how many `leftOut` says the person excluded (#13603: they take no place in the list).
  */
 export async function selectCorpusCandidates(
   dir: string,
@@ -940,11 +940,13 @@ export async function selectCorpusCandidates(
   batchLimit: number,
   overBudget: () => boolean,
   parked: (full: string) => boolean | Promise<boolean> = () => false,
-): Promise<{ candidates: string[]; deferred: string[]; alreadyIngested: number; foreignMarks: number }> {
+  leftOut: (full: string, name: string) => boolean | Promise<boolean> = () => false,
+): Promise<{ candidates: string[]; deferred: string[]; alreadyIngested: number; foreignMarks: number; leftOut: number }> {
   const candidates: string[] = [];
   const deferred: string[] = [];
   let alreadyIngested = 0;
   let foreignMarks = 0;
+  let excluded = 0;
   // #13401: a name of the user's own may read as a mark; its file is left alone rather than its mark replaced.
   for (const name of txtFiles) {
     const full = join(dir, name);
@@ -955,9 +957,10 @@ export async function selectCorpusCandidates(
     }
     if (corpusFileFinished(state)) alreadyIngested++;
     else if (!corpusMarksAreOwn(full)) foreignMarks++;
+    else if (candidates.length < batchLimit && await leftOut(full, name)) excluded++;
     else if (entrySet.has(name + CORPUS_FAILURE_SUFFIX) && await parked(full)) {
       if (deferred.length < batchLimit) deferred.push(name);
     } else if (candidates.length < batchLimit) candidates.push(name);
   }
-  return { candidates, deferred, alreadyIngested, foreignMarks };
+  return { candidates, deferred, alreadyIngested, foreignMarks, leftOut: excluded };
 }

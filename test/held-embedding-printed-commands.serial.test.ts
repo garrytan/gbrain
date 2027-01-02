@@ -158,6 +158,7 @@ beforeAll(async () => {
     await seedHeldPage(engine, 'archive/day-a', 'default', 3);
     await seedHeldPage(engine, 'archive/day-b', 'alpha', 2);
     await seedHeldPage(engine, 'archive/day-c', 'alpha', 2);
+    await engine.executeRaw("UPDATE page_embedding_budget SET reason = 'call_import'");
     await engine.executeRaw(`UPDATE page_embedding_budget SET state = 'capped', reason = 'cap_reached', cap_usd = 2, spent_usd = 2
       WHERE page_id = (SELECT id FROM pages WHERE slug = 'archive/day-c')`);
   });

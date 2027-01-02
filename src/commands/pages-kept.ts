@@ -33,7 +33,7 @@ const one = async (engine: BrainEngine, id: number): Promise<KeptPage> => {
   return kept;
 };
 
-const LEFT: Record<string, string> = { facts: "fact(s) that aren't in its text", links: 'link(s)', older_versions: 'older version(s)', hidden_entries: 'takes or timeline entries that others could not see or whose event is gone', other_names: 'other name(s) of the page' };
+const LEFT: Record<string, string> = { facts: "fact(s) that aren't in its text", links: 'link(s)', older_versions: 'older version(s) of a long page', hidden_entries: 'takes or timeline entries that others could not see or whose event is gone', other_names: 'other name(s) of the page' };
 /** Says what didn't come back with the page, and where it still is. */
 const leftText = (result: Record<string, unknown>) => {
   const left = Object.entries(result.left_in_copy ?? {}).map(([kind, n]) => `${String(n)} ${LEFT[kind] ?? kind}`);

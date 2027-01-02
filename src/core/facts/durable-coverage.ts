@@ -60,6 +60,7 @@ import { isFactsBackstopEligible } from './eligibility.ts';
 import { isFactsExtractionEnabled } from './extract.ts';
 import { coerceNotabilityFilter } from './notability-filter.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { EXCLUDE_PATTERNS_UNREADABLE, pageExclusionReason } from '../cycle/exclude-patterns.ts';
 import { guestSourceSkip, isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { isConnectorIntentKind } from '../persistence/connector-identity.ts';
@@ -599,6 +600,10 @@ export function classifyFactsExtractionOutcome(
   result: Extract<FactsBackstopResult, { mode: 'inline' }>,
 ): FactsOutcomeClassification {
   if (result.noop_settled) return { action: 'already_settled' };
+  // The list can be repaired, and the page still has to be read then (#13603).
+  if (result.skipped === `eligibility_failed:${EXCLUDE_PATTERNS_UNREADABLE}`) {
+    return { action: 'defer', errorCode: EXCLUDE_PATTERNS_UNREADABLE, retryDelayMs: 30 * 60_000 };
+  }
   if (result.skipped) {
     return { action: 'record', outcome: 'skipped_policy', errorCode: result.skipped };
   }
@@ -1002,6 +1007,13 @@ export async function reconcileDueFactsPages(
           res.skippedPolicy++;
           continue;
         }
+      }
+      const excluded = await pageExclusionReason(engine, snap.page);
+      if (excluded === EXCLUDE_PATTERNS_UNREADABLE) continue;
+      if (excluded !== null) {
+        await handleTerminalSkipInReconcile(engine, row, excluded);
+        res.skippedPolicy++;
+        continue;
       }
 
       let persistenceRequestId: string | undefined;

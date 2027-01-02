@@ -35,12 +35,13 @@ import { parseAppleContactsSourceConfig } from '../apple-contacts/source-config.
 import type { AppleContactsSourceConfig } from '../apple-contacts/types.ts';
 import { parsePublishedWorksSourceConfig } from '../published-works/source-config.ts';
 import type { PublishedWorksSourceConfig } from '../published-works/types.ts';
+import { parseCollectorSourceConfig, type CollectorSourceConfig } from '../connectors/collector-config.ts';
 import { assertNever } from '../types.ts';
 
 import type { ConnectorKind } from './connector-kinds.ts';
 
 export { CONNECTOR_KINDS_SQL, CONNECTOR_SOURCE_KINDS, isConnectorSourceKind, type ConnectorKind } from './connector-kinds.ts';
-export type ConnectorConfig = GoogleSourceConfig | GitHubSourceConfig | MeetingsSourceConfig | SlackSourceConfig | IMessageSourceConfig | AppleContactsSourceConfig | PublishedWorksSourceConfig;
+export type ConnectorConfig = GoogleSourceConfig | GitHubSourceConfig | MeetingsSourceConfig | SlackSourceConfig | IMessageSourceConfig | AppleContactsSourceConfig | PublishedWorksSourceConfig | CollectorSourceConfig;
 type LeafClass = 'identity' | 'excluded';
 /** An identity leaf left out of the digest while it holds the default it was introduced with (#6561). */
 interface ElidedLeaf { elideWhen: unknown }
@@ -54,7 +55,7 @@ const underAuto = (config: GitHubSourceConfig): LeafClass => config.scope === 'a
  * identity at runtime, never the exclusion list.
  */
 export const CONNECTOR_LEAF_RULES: { google: Record<string, LeafClass | ElidedLeaf>; github: Record<string, Rule>; meetings: Record<string, LeafClass>; slack: Record<string, LeafClass>;
-  imessage: Record<string, LeafClass>; 'apple-contacts': Record<string, LeafClass>; 'published-works': Record<string, LeafClass> } = {
+  imessage: Record<string, LeafClass>; 'apple-contacts': Record<string, LeafClass>; 'published-works': Record<string, LeafClass>; collector: Record<string, LeafClass> } = {
   google: {
     account: 'identity', services: 'identity', historyDays: 'identity', futureDays: 'identity', calendarId: 'identity', dir: 'identity',
     contactsDir: { elideWhen: DEFAULT_CONTACTS_DIR },
@@ -72,7 +73,7 @@ export const CONNECTOR_LEAF_RULES: { google: Record<string, LeafClass | ElidedLe
   meetings: {
     provider: 'identity', historyDays: 'identity', lookbackDays: 'identity', transcript: 'identity', record: 'identity', dir: 'identity', privateOnly: 'identity',
     // The key's location and the schedule never change what a sweep reads; the account pin covers a swapped key.
-    tokenEnv: 'excluded', syncIntervalMin: 'excluded',
+    tokenEnv: 'excluded', account: 'excluded', syncIntervalMin: 'excluded',
   },
   slack: {
     channels: 'identity', historyDays: 'identity', lookbackDays: 'identity', timezone: 'identity', record: 'identity', dir: 'identity', privateOnly: 'identity', skip: 'identity',
@@ -96,6 +97,7 @@ export const CONNECTOR_LEAF_RULES: { google: Record<string, LeafClass | ElidedLe
     // catalog cursor or orphan pinned slugs, suppressions, or held items.
     ownerSlug: 'excluded', tokenEnv: 'excluded', linkSources: 'excluded', syncIntervalMin: 'excluded', feeds: 'excluded',
   },
+  collector: { service: 'identity', accountId: 'identity' },
 };
 
 /** Leaf paths of a parsed config: nested objects flatten to dotted keys; arrays and null are leaves. */
@@ -148,6 +150,7 @@ export function parseConnectorConfig(kind: ConnectorKind, raw: Record<string, un
     case 'imessage': return parseIMessageSourceConfig(raw);
     case 'apple-contacts': return parseAppleContactsSourceConfig(raw);
     case 'published-works': return parsePublishedWorksSourceConfig(raw, localPath ?? '');
+    case 'collector': return parseCollectorSourceConfig(raw);
     default: return assertNever(kind);
   }
 }

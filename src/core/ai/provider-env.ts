@@ -30,7 +30,7 @@
  *     hermetic: the vault is read only for this process's own environment.
  */
 
-import type { GBrainConfig } from '../config.ts';
+import { loadConfigFileForSave, type GBrainConfig } from '../config.ts';
 import { firstSavedKeys, savedKeyId, savedProviderKeys, SAVED_KEY_PROVIDERS } from './saved-provider-keys.ts';
 
 /**
@@ -135,6 +135,13 @@ export type ProviderKeySource =
   | { kind: 'config'; variable: string; config_key: string }
   | { kind: 'saved'; variable: string; config_key?: string; credential_id: string; /** It goes before the environment and config.json, whatever they hold. */ first?: true }
   | { kind: 'missing'; variable: string; config_key?: string };
+
+/** Whether config.json holds a plain key for this provider, used or not. One that can't be read may hold one. */
+export function keyInConfigFile(provider: string): boolean {
+  const env = SAVED_KEY_PROVIDERS.find(p => p.provider === provider)?.env, configKey = CONFIG_API_KEY_ENV.find(([, name]) => name === env)?.[0];
+  if (!configKey) return false;
+  try { return !!loadConfigFileForSave()?.[configKey]; } catch { return true; } // silent-read-ok: the answer is the careful one
+}
 
 export function providerKeySource(
   fileCfg: GBrainConfig | null,

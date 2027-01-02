@@ -62,12 +62,15 @@ export type CredentialErrorCode =
   | 'creds_input_invalid'
   | 'creds_already_exists'
   | 'creds_internal'
+  | 'creds_key_missing'
+  | 'creds_key_refused'
   | 'vault_tracked_by_git'
   | 'vault_key_unavailable'
   | 'vault_recovery_unconfirmed'
   // 1Password sync (creds/onepassword.ts)
   | 'onepassword_not_connected'
   | 'onepassword_token_invalid'
+  | 'onepassword_token_file'
   | 'onepassword_rate_limited'
   | 'onepassword_unreachable'
   | 'onepassword_vault_choice'
@@ -363,6 +366,22 @@ const CATALOG: Record<CredentialErrorCode, CatalogEntry> = {
     fix: `Run ${credsCli('set', '--help')} and pass exactly one of --from-env <VAR> or --stdin.`,
     doc_url: `${CREDS_DOC_BASE}#creds_input_invalid`,
   },
+  creds_key_missing: {
+    problem: 'The program wasn\'t started, because this key isn\'t saved:%s.',
+    cause: '`gbrain creds run` never starts a program with a variable missing or empty.',
+    fix: '%s',
+    interpolateFix: true,
+    fixDefault: '`gbrain creds list` shows the names of the saved keys.',
+    doc_url: `${CREDS_DOC_BASE}#creds_key_missing`,
+  },
+  creds_key_refused: {
+    problem: 'The program wasn\'t started, because it can\'t have this:%s.',
+    cause: '`gbrain creds run` gives a program only saved API keys that are switched on and haven\'t expired.',
+    fix: '%s',
+    interpolateFix: true,
+    fixDefault: '`gbrain creds list` shows what is saved.',
+    doc_url: `${CREDS_DOC_BASE}#creds_key_refused`,
+  },
   creds_already_exists: {
     problem: 'Credential already exists%s; nothing stored.',
     cause: 'Overwriting a stored credential bumps grant_generation and revokes synced device copies on next sync, so overwrite requires explicit --replace.',
@@ -391,15 +410,21 @@ const CATALOG: Record<CredentialErrorCode, CatalogEntry> = {
   },
   onepassword_not_connected: {
     problem: '1Password isn\'t connected%s.',
-    cause: 'GBrain has no 1Password service account token saved.',
-    fix: `Make a service account in 1Password that may read one vault, then give its token to ${credsCli('1password', 'connect', '--stdin')}.`,
+    cause: 'GBrain has no 1Password token saved.',
+    fix: `Make a service account in 1Password that may read one vault, then give its token to ${credsCli('1password', 'connect', '--stdin')}. With a 1Password Connect server of your own, add --server <address> and give it an access token of that server.`,
     doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_not_connected`,
   },
   onepassword_token_invalid: {
-    problem: '1Password doesn\'t accept the service account token%s. No key was changed or removed.',
-    cause: 'The token is incomplete, was replaced, or its service account was deleted in 1Password.',
-    fix: 'Copy the whole token, or make a new service account for the same vault, and connect again with it. Everything that is synced stays as it is.',
+    problem: '1Password doesn\'t accept the token%s. No key was changed or removed.',
+    cause: 'The token is incomplete, ran out, was replaced, or its service account or Connect access token was deleted in 1Password.',
+    fix: 'Copy the whole token, or make a new service account or Connect access token for the same vault, and connect again with it. When the token comes from a file, put the new one in there instead. Everything that is synced stays as it is.',
     doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_token_invalid`,
+  },
+  onepassword_token_file: {
+    problem: 'GBrain can\'t take the 1Password token from its file%s. No key was changed or removed.',
+    cause: 'The token comes from a file that the host keeps, and that file is missing, holds something else, or other users may open it.',
+    fix: `Put the file back at the same path, with only the token in it; GBrain then goes on by itself. Or give it the token another way: ${credsCli('1password', 'connect', '--stdin')}.`,
+    doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_token_file`,
   },
   onepassword_rate_limited: {
     problem: '1Password says that there were too many requests%s. No key was changed or removed.',
@@ -409,31 +434,31 @@ const CATALOG: Record<CredentialErrorCode, CatalogEntry> = {
   },
   onepassword_unreachable: {
     problem: '1Password can\'t be reached right now%s. No key was changed or removed.',
-    cause: 'The network or 1Password didn\'t answer, or answered with something GBrain doesn\'t know.',
-    fix: 'Nothing to do: GBrain tries again by itself. If it stays like this, check this computer\'s internet connection and https://status.1password.com.',
+    cause: 'The network, 1Password or your own Connect server didn\'t answer, or answered with something GBrain doesn\'t know.',
+    fix: 'Nothing to do: GBrain tries again by itself. If it stays like this, check your Connect server if you use one, and otherwise this computer\'s internet connection and https://status.1password.com.',
     doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_unreachable`,
   },
   onepassword_vault_choice: {
     problem: 'Choose the one vault GBrain reads%s. Nothing was saved.',
-    cause: 'The service account opens several vaults, or none with that name.',
+    cause: 'The token opens several vaults, or none with that name.',
     fix: 'Connect again and name the vault: --vault <name or ID>.',
     doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_vault_choice`,
   },
   onepassword_vault_other: {
     problem: 'GBrain is connected to another 1Password vault%s. Nothing was changed.',
     cause: 'Keys come from one vault. Changing it silently would mix up which vault a key comes from.',
-    fix: 'To change the vault, disconnect first, which keeps every key, then connect again. To only replace the token, use one that opens the connected vault.',
+    fix: 'To go over to another vault or 1Password account, connect with --move: every key stays in use, and so does what you picked to send. To only replace the token, use one that opens the connected vault.',
     doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_vault_other`,
   },
   onepassword_vault_missing: {
-    problem: 'The service account can\'t open the 1Password vault%s. No key was changed or removed.',
-    cause: 'The vault was deleted, or the service account lost its access. Neither counts as "the keys are gone".',
-    fix: 'Make a new service account that opens that vault, and connect again with its token. Its access can\'t be changed later, and 1Password\'s built-in vaults (Personal, Private, Employee, the default Shared one) are closed to all of them.',
+    problem: 'The token can\'t open the 1Password vault%s. No key was changed or removed.',
+    cause: 'The vault was deleted, or the token lost its access. Neither counts as "the keys are gone".',
+    fix: 'Make a new service account, or a new access token for your Connect server, that opens that vault, and connect again with it. The access of a service account can\'t be changed later, and 1Password\'s built-in vaults (Personal, Private, Employee, the default Shared one) are closed to both.',
     doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_vault_missing`,
   },
   onepassword_vault_empty: {
     problem: 'The 1Password vault came back empty, although keys were synced from it%s. No key was changed or removed.',
-    cause: 'An empty answer can also mean that the service account lost its access, so GBrain doesn\'t take it as "everything was deleted".',
+    cause: 'An empty answer can also mean that the token lost its access, so GBrain doesn\'t take it as "everything was deleted".',
     fix: `If you did empty the vault, say so: ${credsCli('1password', 'sync', '--vault-is-empty')}. GBrain then stops using those keys and keeps them for 30 days.`,
     doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_vault_empty`,
   },

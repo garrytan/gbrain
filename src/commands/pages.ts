@@ -176,9 +176,11 @@ Subcommands:
                                     that only you can read.
   kept show <id> [--json]           Print a copy; --json shows everything in it.
   kept restore <id> [--to <new slug>] [--json]
-                                    Bring the page back with its text, labels, tags and takes.
-                                    Links, facts and older versions stay in the copy. If the name
-                                    is in use again, --to picks another one.
+                                    Bring the page back with its text, older versions, labels,
+                                    tags and takes. Links and facts that aren't in its text stay
+                                    in the copy. If the name is in use again, or the page's
+                                    contact, event or mail thread has another page now, --to
+                                    picks another name.
   kept erase <id>... [--yes] [--json]
                                     Erase copies for good. Asks first, like purge-deleted.
   unsearchable --source <id> [--state <state>] [--limit N] [--json]

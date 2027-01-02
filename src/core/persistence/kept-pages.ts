@@ -8,6 +8,7 @@
  * may name these tables.
  */
 import { ownerOnlyTakeSql, ownerOnlyTimelineSql } from '../access/owner-only.ts';
+import { endsInHashOf, ITEM_IDS, pagesNamingItem } from '../connectors/owner-labels.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { DerivationRef } from '../facts/derivation-inputs.ts';
 import { readFromAnyPageSql, readFromPageAloneSql } from '../facts/gone-page-facts.ts';
@@ -249,14 +250,14 @@ export async function readKeptRows(engine: Sql, id: number): Promise<Record<stri
 }
 
 /** Inserts the copied rows of `tbl` with `set` laid over each; columns the table has gained since keep their default. Returns the new `returning` values. */
-async function putRows(tx: Sql, keptId: number, tbl: string, set: Record<string, unknown>, opts: { omit?: readonly string[]; where?: string; data?: string; returning?: string } = {}): Promise<unknown[]> {
+async function putRows(tx: Sql, keptId: number, tbl: string, set: Record<string, unknown>, opts: { omit?: readonly string[]; where?: string; data?: string; order?: string; returning?: string } = {}): Promise<unknown[]> {
   const data = opts.data ?? 'k.data || $2::text::jsonb', where = `k.kept_id = $1 AND k.tbl = '${tbl}'${opts.where ? ` AND ${opts.where}` : ''}`;
   const columns = (await tx.executeRaw<{ name: string }>(`SELECT quote_ident(a.attname) AS name FROM pg_attribute a WHERE a.attrelid = '${tbl}'::regclass AND a.attnum > 0 AND NOT a.attisdropped
     AND a.attgenerated = '' AND a.attname <> ALL($2::text[]) AND EXISTS (SELECT 1 FROM kept_page_rows k WHERE k.kept_id = $1 AND k.tbl = '${tbl}' AND k.data ? a.attname) ORDER BY a.attnum`,
   [keptId, [...opts.omit ?? []]])).map(row => row.name);
   if (!columns.length) return [];
   return (await tx.executeRaw<{ value: unknown }>(`INSERT INTO ${tbl} (${columns.join(', ')}) SELECT ${columns.map(name => `r.${name}`).join(', ')}
-    FROM kept_page_rows k, jsonb_populate_record(NULL::${tbl}, ${data}) r WHERE ${where} ORDER BY k.id ON CONFLICT DO NOTHING RETURNING ${opts.returning ?? 'NULL'} AS value`, [keptId, JSON.stringify(set)])).map(row => row.value);
+    FROM kept_page_rows k, jsonb_populate_record(NULL::${tbl}, ${data}) r WHERE ${where} ORDER BY ${opts.order ?? 'k.id'} ON CONFLICT DO NOTHING RETURNING ${opts.returning ?? 'NULL'} AS value`, [keptId, JSON.stringify(set)])).map(row => row.value);
 }
 
 /** Puts back what a restored row was made from, under its new id. Inputs from a source that is gone went with it. */
@@ -309,6 +310,25 @@ export async function assertKeptName(engine: Sql, sourceId: string, slug: string
     'Nothing was changed. Bring the copy back under another name: add --to <new name>.');
 }
 
+/**
+ * Refuses a name under which a sync would take the page for its item's old one, and delete it with what its owner wrote on it: its own name once
+ * the item has another page, and one that a connector gives the item. `stopped`: the page is at its own name already, still deleted.
+ */
+export async function assertNotItems(engine: BrainEngine, keptId: number, kept: { source_id: string; slug: string }, slug: string, stopped = false): Promise<void> {
+  const [ids] = await engine.executeRaw<Record<string, string | null>>(`SELECT ${ITEM_IDS.map(key => `data->'frontmatter'->>'${key}' AS ${key}`).join(', ')} FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'pages'`, [keptId]);
+  for (const key of ITEM_IDS) {
+    const id = ids?.[key];
+    if (!id) continue;
+    if (slug !== kept.slug) {
+      if (endsInHashOf(slug, id)) throw opError('kept_name_in_use', `${slug} is a name that a sync gives this page's item, so it would write over the page.`, 'Nothing was changed. Choose another name after --to.');
+      continue;
+    }
+    const other = (await pagesNamingItem(engine, kept.source_id, key, id)).find(page => page.live && page.own && page.slug !== slug);
+    if (other) throw opError('kept_name_in_use', `${other.slug} is the page of the same item now, so the next sync would take ${slug} for its old one and delete it.`,
+      `Nothing was changed. ${stopped ? 'An earlier restore stopped halfway at this name. After the nightly cleanup has erased that page, 72 hours after it came back, bring' : 'Bring'} the copy back under another name: add --to <new name>.`);
+  }
+}
+
 /** A purge can have cut words out of a long page's copy: its hash, and the running one each segment carries, are made again from the text that is there, a few segments at a time. */
 async function rehashSegments(tx: Sql, pageId: number, page: PageInput, tags: string[]): Promise<string> {
   const hash = ContentHashStream.begin(page);
@@ -324,12 +344,30 @@ async function rehashSegments(tx: Sql, pageId: number, page: PageInput, tags: st
   }
 }
 
+const KEPT_HEADER = `COALESCE(k.data->'frontmatter', '{}'::jsonb)`;
 /** Under another name the page forgets its old file, which can be another page's by now: a file: address in `source_uri` names it too. */
 const oldFileUri = async (tx: Sql, keptId: number, sameName: boolean): Promise<string[]> => sameName ? [] : (await tx.executeRaw<{ name: string }>(
   `SELECT 'source_uri' AS name FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'pages' AND data->>'source_uri' LIKE 'file:%'`, [keptId])).map(row => row.name);
 
 /**
- * Puts the page of a copy back at `slug` as a deleted page, in one transaction: its text, labels, tags, takes, timeline,
+ * Puts the page's older versions back in their order, closed where the page comes back closed. A sync tells by the oldest one
+ * who made the page. One of a long page stays in the copy: the parts of its text that the page no longer has aren't put back.
+ * So the history has a gap, as after a prune (version-prune.ts): nobody can check who may read why the version before it was replaced.
+ */
+async function putPageVersions(tx: Sql, keptId: number, pageId: number, labels: Record<string, unknown>, frontmatter: string): Promise<void> {
+  await putRows(tx, keptId, 'page_versions', { page_id: pageId }, { omit: ['id'], order: `(k.data->>'id')::bigint`,
+    where: `k.data->>'body_storage' IS DISTINCT FROM 'segmented'`,
+    data: `k.data || $2::text::jsonb || jsonb_build_object('frontmatter', ${frontmatter} || '${JSON.stringify(labels)}'::jsonb,
+      'trust_tier', COALESCE(k.data->>'trust_tier', 'unknown'), 'successor_pruned', (k.data->>'successor_pruned')::boolean IS TRUE OR (k.data->>'id')::bigint = ANY(ARRAY(SELECT v.id FROM (SELECT (n.data->>'id')::bigint AS id,
+        lead(n.data->>'body_storage') OVER (ORDER BY (n.data->>'id')::bigint) AS next FROM kept_page_rows n WHERE n.kept_id = $1 AND n.tbl = 'page_versions') v WHERE v.next = 'segmented')))` });
+  await tx.executeRaw(`UPDATE pages SET version_history_gap_at = now() WHERE id = $2 AND EXISTS (SELECT 1 FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'page_versions' AND data->>'body_storage' = 'segmented')`, [keptId, pageId]);
+}
+
+/** SQL: header `frontmatter` with the item's id under another name: a page that comes back under another name is its owner's from now on, and no sync looks for it any more. */
+const withoutItemSql = (frontmatter: string) => `COALESCE((SELECT jsonb_object_agg(CASE WHEN f.key IN (${ITEM_IDS.map(key => `'${key}'`).join(', ')}) THEN 'was_' || f.key ELSE f.key END, f.value) FROM jsonb_each(${frontmatter}) f), '{}'::jsonb)`;
+
+/**
+ * Puts the page of a copy back at `slug` as a deleted page, in one transaction: its text, older versions, labels, tags, takes, timeline,
  * raw data, attachments, guest mark and what it was made from. restore_page then opens it as it opens any deleted page.
  * Where something besides its own labels had closed it, it comes back closed to everyone but the owner.
  */
@@ -338,18 +376,21 @@ export async function putKeptPageBack(tx: BrainEngine, keptId: number, slug: str
     'SELECT source_id, slug, page_id, closed, limited FROM kept_pages WHERE id = $1 FOR UPDATE', [keptId]);
   if (!kept) throw opError('not_found', `There is no kept copy ${keptId}.`, 'List the copies with gbrain pages kept.');
   await assertKeptName(tx, kept.source_id, slug);
+  await assertNotItems(tx, keptId, kept, slug);
   const [ids] = await tx.executeRaw<{ id: number; old: string }>(`SELECT CASE WHEN $1 > 0 AND NOT EXISTS (SELECT 1 FROM pages WHERE id = $1) THEN $1 ELSE nextval(pg_get_serial_sequence('pages', 'id')) END AS id,
     data->>'id' AS old FROM kept_page_rows WHERE kept_id = $2 AND tbl = 'pages'`, [Number(kept.page_id), keptId]);
   if (!ids) throw new Error(`The copy ${keptId} holds no page, so nothing was changed.`);
   const pageId = Number(ids.id), page = { page_id: pageId }, was = { old: ids.old, now: pageId };
+  const frontmatter = slug === kept.slug ? KEPT_HEADER : withoutItemSql(KEPT_HEADER);
   const labels = { ...(kept.closed ? { visibility: 'private' } : {}), ...(kept.limited ? { readable_by: [] } : {}) };
   // The rows keep the writer, tier and origin they had: the owner asked for them back, he didn't write them.
   await withStoredAttribution(tx, () => withTrustPromotion(tx, 'user_confirmed', () => withTrustBackfill(tx, async () => {
     await putRows(tx, keptId, 'pages', { id: pageId, slug, ...(slug === kept.slug ? {} : { source_path: null, import_filename: null }) }, {
       omit: await oldFileUri(tx, keptId, slug === kept.slug),
-      data: `k.data || $2::text::jsonb || jsonb_build_object('deleted_at', now(), 'frontmatter', COALESCE(k.data->'frontmatter', '{}'::jsonb) || '${JSON.stringify(labels)}'::jsonb)` });
+      data: `k.data || $2::text::jsonb || jsonb_build_object('deleted_at', now(), 'frontmatter', ${frontmatter} || '${JSON.stringify(labels)}'::jsonb)` });
     await putRows(tx, keptId, 'page_segment_texts', {}, { data: `k.data || $2::text::jsonb || jsonb_build_object('body', '\\x' || encode(convert_to(k.data->>'body', 'UTF8'), 'hex'))` });
     await putRows(tx, keptId, 'page_body_manifest', page, { where: `k.data->>'gen_to' IS NULL` });
+    await putPageVersions(tx, keptId, pageId, labels, frontmatter);
     await putRows(tx, keptId, 'tags', page, { omit: ['id'] });
     await putPageRows(tx, keptId, 'takes', was);
     await putPageRows(tx, keptId, 'timeline_entries', was);

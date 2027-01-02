@@ -176,7 +176,7 @@ export async function runEngineBackup(command: 'backup' | 'restore', args: strin
       for (const name of damaged) say(`${name}  can't be read`);
       if (!backups.length && !damaged.length) say('No backups yet: gbrain engine backup makes one.');
     }
-    return said.repositories_not_in_it?.length ? 1 : 0;
+    return said.repositories_not_in_it?.some(r => !r.is_over) ? 1 : 0;
   } catch (e) {
     if (!(e instanceof OperationError)) throw e;
     if (o.json) await writeJsonDocument(JSON.stringify({ ok: false, error: e.toJSON() }));

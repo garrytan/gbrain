@@ -304,6 +304,13 @@ export async function countWithdrawalFiles(engine: BrainEngine, sourceId: string
   try { return (await planWithdrawalFiles(engine, sourceId, root && existsSync(root) ? realpathSync(root) : root)).counts; } catch { return null; }
 }
 
+export const isWithdrawalFile = (path: string): boolean => FILE.test(path);
+/** Whether the brain has each forgotten fact that these files say, by their names, which are made from what is in them. */
+export async function hasWithdrawalsOf(engine: BrainEngine, sourceId: string, paths: readonly string[]): Promise<boolean> {
+  const stored = paths.length ? await storedWithdrawals(engine, sourceId) : null;
+  return paths.every(path => stored!.has(FILE.exec(path)![2]!));
+}
+
 /** Writes one file and returns whether it was not there before. A link or another content at the path is replaced: a path has one possible content. */
 function putFile(root: string, rel: string, bytes: string): boolean {
   for (const dir of ['.gbrain', WITHDRAWALS_DIR, dirname(rel)]) {

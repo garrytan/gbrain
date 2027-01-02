@@ -348,6 +348,8 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
     const port = Number(values.get('--port') ?? 3131);
     if (!Number.isInteger(port) || port < 1 || port > 65_535) throw opError('invalid_params', '--port must be from 1 to 65535.', 'Correct --port.');
     await serveHttp(config, port);
+    // As on the other engines: sign-ins that were saved before encryption are encrypted in the background.
+    void import('../../core/connectors/sign-in-custody.ts').then(m => m.tendSignIns()).catch(() => { /* silent-read-ok: doctor names what is still readable */ });
     await new Promise<void>(resolve => { for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.once(signal, () => resolve()); });
     release();
     process.exit(0);

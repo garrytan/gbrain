@@ -259,7 +259,9 @@ a new directory the synthesizer can write to.
 **Idempotency + exclusions:** transcripts are keyed by `(file_path, content_hash)`,
 so re-running on the same content is a no-op. Nothing is excluded by default;
 `dream.synthesize.exclude_patterns` (for example `["acme-example"]`) leaves out
-transcripts that match, before any LLM call. Each entry is auto-wrapped as a word-boundary regex (e.g. `acme`
+transcripts, conversation pages and saved pages that match, before any LLM call.
+Automatic facts, atoms and the life chronicle follow it too. A list that can't be
+read stops those steps until it is set again. Each entry is auto-wrapped as a word-boundary regex (e.g. `acme`
 matches "acme launch" but NOT "acmeville"). Power users may pass full regex.
 
 **Cooldown:** `dream.synthesize.cooldown_hours` (default 12) skips synthesize

@@ -481,12 +481,13 @@ export async function copyPageToTarget(
   // #6286: the full row travels: origin, kind and provenance columns `Page` does not carry are read from the source row.
   const [row] = await source.executeRaw<{ page_kind: PageKind | null; source_path: string | null; effective_date: Date | string | null; effective_date_source: EffectiveDateSource | null;
     import_filename: string | null; source_kind: string | null; source_uri: string | null; ingested_via: string | null; ingested_at: Date | string | null; sealed: boolean;
-    content_author: string | null; raw_timeline: unknown }>(
+    content_author: string | null; raw_timeline: unknown; embedding_budget: string | null }>(
     `SELECT page_kind,source_path,effective_date,effective_date_source,import_filename,source_kind,source_uri,ingested_via,ingested_at,
             CASE WHEN content_author_hash = content_hash AND content_hash = $3 THEN content_author END AS content_author,
             text_projection_revision IS NOT DISTINCT FROM knowledge_revision AS sealed,
             COALESCE((SELECT json_agg(json_build_object('date', te.date::text, 'source', te.source, 'summary', te.summary, 'detail', te.detail) ORDER BY te.date DESC, te.id DESC)
-                        FROM timeline_entries te WHERE te.page_id = pages.id AND te.event_page_id IS NULL), '[]'::json) AS raw_timeline
+                        FROM timeline_entries te WHERE te.page_id = pages.id AND te.event_page_id IS NULL), '[]'::json) AS raw_timeline,
+            (SELECT to_json(b)::text FROM page_embedding_budget b WHERE b.page_id = pages.id) AS embedding_budget
        FROM pages WHERE slug=$1 AND source_id=$2`, [page.slug, page.source_id ?? 'default', page.content_hash ?? null]);
   const asDate = (value: Date | string | null | undefined) => value == null ? null : value instanceof Date ? value : new Date(value);
   return withStoredSlug(page.slug, async () => {
@@ -534,6 +535,17 @@ export async function copyPageToTarget(
         model: c.model,
         token_count: c.token_count || undefined,
       })), sourceOpts);
+    }
+
+    // A hold that waits for the user's yes, since when, and what the page already spent: held anew on the target it would no longer
+    // belong to the question about it (embedding-release.ts), and a page he said no to could open by itself.
+    if (row?.embedding_budget) {
+      await target.executeRaw(`INSERT INTO page_embedding_budget (page_id, state, reason, embedding_signature, spent_usd, reserved_usd, reserved_at, unpriced_calls, cap_usd, updated_at)
+        SELECT p.id, b.* FROM pages p, jsonb_to_record($3::text::jsonb) AS b(state text, reason text, embedding_signature text, spent_usd float8, reserved_usd float8, reserved_at timestamptz, unpriced_calls int, cap_usd float8, updated_at timestamptz)
+        WHERE p.slug = $1 AND p.source_id = $2
+        ON CONFLICT (page_id) DO UPDATE SET state = EXCLUDED.state, reason = EXCLUDED.reason, embedding_signature = EXCLUDED.embedding_signature, spent_usd = EXCLUDED.spent_usd,
+          reserved_usd = EXCLUDED.reserved_usd, reserved_at = EXCLUDED.reserved_at, unpriced_calls = EXCLUDED.unpriced_calls, cap_usd = EXCLUDED.cap_usd, updated_at = EXCLUDED.updated_at`,
+      [page.slug, page.source_id ?? 'default', row.embedding_budget]);
     }
 
     // Copy tags. A page copied again gives up the tags and raw data the source no longer has; its caller has checked that nobody changed the copy.

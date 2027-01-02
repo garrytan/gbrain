@@ -8,6 +8,7 @@ import { PUBLISHED_WORKS_DEFAULT_SYNC_INTERVAL_MIN } from '../published-works/ty
 import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { assertNever } from '../types.ts';
+import { COLLECTORS } from './collectors.ts';
 
 /**
  * D1: how often autopilot syncs a connector source. GitHub and Google keep the base interval; a meetings or slack
@@ -25,6 +26,7 @@ export function connectorSyncIntervalMs(config: unknown, baseIntervalMs: number)
     case 'imessage': return syncIntervalMinutes(parsed, IMESSAGE_DEFAULT_SYNC_INTERVAL_MIN)! * 60_000;
     case 'apple-contacts': return syncIntervalMinutes(parsed, APPLE_CONTACTS_DEFAULT_SYNC_INTERVAL_MIN)! * 60_000;
     case 'published-works': return syncIntervalMinutes(parsed, PUBLISHED_WORKS_DEFAULT_SYNC_INTERVAL_MIN)! * 60_000;
+    case 'collector': return (COLLECTORS[String(parsed.service)]?.everyMinutes ?? 0) * 60_000 || baseIntervalMs;
     default: return assertNever(kind);
   }
 }

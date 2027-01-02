@@ -60,8 +60,11 @@ export const ONLY_OURS: Readonly<Record<string, string>> = {
   episodes: `NOT EXISTS (SELECT 1 FROM episode_evidence) AND NOT EXISTS (SELECT 1 FROM episode_replay_seals)
     AND NOT EXISTS (SELECT 1 FROM episode_enrollments WHERE state->>'personal_default' IS DISTINCT FROM 'true')`,
 };
-/** Kinds without a list of tables: columns, and tables that no gbrain made. */
+/** That one of the owner's keys reads only some of the sources. The Rust engine has no such list, so he has to name this. */
+export const SOURCE_LIMITS = 'source-limits';
+/** Kinds without a list of tables: columns, tables that no gbrain made, and what a key may read. */
 export const LEFT_OUT_COLUMNS = {
+  [SOURCE_LIMITS]: 'which sources each of the owner\'s keys reads',
   'other-tables': 'tables that gbrain didn\'t make',
   'image-embeddings': 'embeddings of images',
   'other-embeddings': 'embeddings of another model or length than search uses',

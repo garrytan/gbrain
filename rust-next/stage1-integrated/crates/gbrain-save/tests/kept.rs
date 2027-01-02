@@ -44,6 +44,9 @@ fn known(b: &Test, source: &str) -> (Vec<String>, usize) {
         .unwrap();
     (facts, read.content.takes.map_or(0, |t| t.len()))
 }
+fn marked(text: &str, who: &str) -> String {
+    text.replacen("---\n", &format!("---\nvisibility: {who}\n"), 1)
+}
 fn codes(answer: &Value) -> Vec<&str> {
     let all = answer["notices"].as_array().into_iter().flatten();
     all.map(|n| n["code"].as_str().unwrap()).collect()
@@ -118,9 +121,6 @@ fn a_page_keeps_its_facts_and_takes_whoever_saves_it_without_them() {
 fn a_private_page_never_opens_with_rows_that_the_new_text_leaves_out() {
     let b = Test::new("kept-opened");
     let olga = member("olga", "team");
-    let marked = |text: &str, who: &str| {
-        text.replacen("---\n", &format!("---\nvisibility: {who}\n"), 1)
-    };
     let first = marked(&format!("{HARBOR}\n{TAKES}"), "private");
     b.write("team", "people/alice", &first);
     remember(&b, &olga, "team", "owes 40,000", json!({}));
@@ -222,6 +222,40 @@ fn only_a_table_takes_facts_away() {
     assert_eq!(known(&b, "team").0, ["four"]);
 }
 
+const LINKS: &str = "## Links\n\n<!--- gbrain:links:begin -->\n| to | type | source | valid_from | valid_until | context |\n|---|---|---|---|---|---|\n| companies/acme-example | works_at | manual |  |  |  |\n<!--- gbrain:links:end -->\n";
+
+#[test]
+fn a_page_keeps_its_links_when_a_new_text_says_nothing_about_them() {
+    for (name, source, who, below) in [
+        ("marked", "team", member("olga", "team"), "\n<!-- timeline -->\n\n## Timeline\n\n- **2026-02-02** | desk — Signed\n"),
+        ("headed", "team", local(), "\n## Timeline\n\n- **2026-02-02** | desk — Signed\n"),
+        ("own", "bob", member("bob", "bob"), ""),
+    ] {
+        for end in ["\n", "\r\n"] {
+            let b = Test::new(&format!("kept-links-{name}-{}", end.len()));
+            b.write(source, "people/alice", &format!("{HARBOR}\n{LINKS}{below}").replace('\n', end));
+            let told = b.ok(&who, "put_page", save(source, SHED, "again"));
+            assert!(codes(&told).contains(&"links_kept"), "{name}: {told}");
+            let text = b.text(source, "people/alice").unwrap();
+            assert!(text.contains("the shed") && text.contains("Signed") == !below.is_empty(), "{text}");
+            assert_eq!(text.matches("| companies/acme-example | works_at |").count(), 1, "{text}");
+            // The links stay above the timeline, where they were.
+            assert!(text.find("gbrain:links:end") < text.find("<!-- timeline -->").or(Some(text.len())), "{text}");
+            assert_eq!(b.ok(&who, "put_page", save(source, SHED, "third"))["noop"], true, "{text}");
+            // What the new text says about them counts.
+            let none = format!("{SHED}\n<!--- gbrain:links:begin -->\n<!--- gbrain:links:end -->\n");
+            assert!(!codes(&b.ok(&who, "put_page", save(source, &none, "none"))).contains(&"links_kept"), "{name}");
+            assert!(!b.text(source, "people/alice").unwrap().contains("acme"), "{name}");
+        }
+    }
+    let b = Test::new("kept-links-opened");
+    let olga = member("olga", "team");
+    b.write("team", "people/alice", &marked(&format!("{HARBOR}\n{LINKS}"), "private"));
+    let was = b.text("team", "people/alice");
+    assert_eq!(b.code(&olga, "put_page", save("team", &marked(SHED, "world"), "open")), "visibility_not_applied");
+    assert_eq!(b.text("team", "people/alice"), was);
+}
+
 #[test]
 fn nobody_learns_of_a_hidden_row_from_what_is_kept() {
     let bob = member("bob", "team");
@@ -261,5 +295,85 @@ fn nobody_learns_of_a_hidden_row_from_what_is_kept() {
             name == "some"
         );
         assert_eq!(seen["revision"], answer["revision"]);
+    }
+}
+
+#[test]
+fn a_page_keeps_its_dated_entries_whoever_saves_it_without_them() {
+    let days = "<!-- timeline -->\n\n## Timeline\n\n- **2026-02-01** | desk — Owes 40,000\n- **2026-01-01** | desk — Met\n";
+    for (name, who, mark) in [
+        ("line", local(), "world"),
+        ("line-private", local(), "private"),
+        ("owner-private", member("olga", "team"), "private"),
+        ("member", member("bob", "team"), "world"),
+    ] {
+        let b = Test::new(&format!("days-{name}"));
+        b.write("team", "people/alice", &marked(&format!("{HARBOR}\n{days}"), mark));
+        let told = b.ok(&who, "put_page", save("team", SHED, "r1"));
+        assert!(codes(&told).contains(&"timeline_kept"), "{told}");
+        let text = b.text("team", "people/alice").unwrap();
+        assert!(text.contains("the shed") && text.ends_with(days), "{text}");
+        // The same again changes nothing.
+        let again = b.ok(&who, "put_page", save("team", SHED, "r2"));
+        assert_eq!((&again["noop"], b.text("team", "people/alice").unwrap()), (&json!(true), text.clone()));
+        if mark == "private" {
+            let open = marked(SHED, "world");
+            assert_eq!(b.code(&who, "put_page", save("team", &open, "r3")), "visibility_not_applied");
+            assert_eq!(b.text("team", "people/alice").unwrap(), text);
+        }
+        // Without the last one, and then without any.
+        let one = format!("{SHED}\n## Timeline\n\n- **2026-01-01** | desk — Met\n");
+        for (r, new) in [("r4", one), ("r5", format!("{SHED}\n## Timeline\n"))] {
+            let told = b.ok(&who, "put_page", save("team", &new, r));
+            let text = b.text("team", "people/alice").unwrap();
+            assert!(!codes(&told).contains(&"timeline_kept") && !text.contains("40,000"), "{text}");
+            assert_eq!(text.contains("Met"), r == "r4");
+        }
+    }
+}
+
+#[test]
+fn a_new_text_below_the_title_keeps_a_timeline_that_has_only_a_heading() {
+    let days = "## Timeline\n\n- **2026-02-01** | desk — Signed the lease\n- **2026-01-01** | desk — Met\n";
+    let b = Test::new("days-section");
+    b.write("team", "people/alice", &marked(&format!("# Alice\n\nOld.\n\n## Work\n\nAcme\n\n{days}"), "world"));
+    let edit = |heading: &str, content: &str, r: &str| {
+        let section = json!({ "heading": heading, "mode": "replace", "content": content });
+        b.ok(&local(), "edit_page", json!({ "slug": "people/alice", "source_id": "team", "section": section, "expected_revision": b.revision("team", "people/alice"), "request_id": r }))
+    };
+    let told = edit("Alice", "New.", "r1");
+    let text = b.text("team", "people/alice").unwrap();
+    assert!(codes(&told).contains(&"timeline_kept"), "{told}");
+    assert!(text.ends_with(&format!("# Alice\n\nNew.\n\n<!-- timeline -->\n\n{days}")), "{text}");
+    // The one right above the timeline, on a page with only a heading again.
+    b.write("team", "people/alice", &marked(&format!("# Alice\n\nNew.\n\n# Contract\n\nOld.\n\n{days}"), "world"));
+    let told = edit("Contract", "Newer.", "r3");
+    let text = b.text("team", "people/alice").unwrap();
+    assert!(codes(&told).contains(&"timeline_kept") && text.ends_with(&format!("# Contract\n\nNewer.\n\n<!-- timeline -->\n\n{days}")), "{text}");
+    // He takes them away under their own heading.
+    let told = edit("Timeline", "", "r2");
+    let text = b.text("team", "people/alice").unwrap();
+    assert!(!codes(&told).contains(&"timeline_kept") && !text.contains("2026-02-01"), "{text}");
+}
+
+#[test]
+fn a_page_that_another_one_closes_opens_with_nothing_that_was_left_out() {
+    let days = "<!-- timeline -->\n\n- **2026-02-01** | desk — Owes 40,000\n";
+    let from = |fields: &str, rest: &str| format!("---\ntitle: Sum\n{fields}---\nThe sum.\n{rest}");
+    let table = "\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source |\n|--|--|--|--|--|--|--|--|--|\n| 1 | Owes 50,000 | fact | 1.0 | world | medium | | | desk |\n<!--- gbrain:facts:end -->\n\n";
+    for (n, rest) in [days, table].into_iter().enumerate() {
+        for (m, (had, open)) in [("derived_from: notes/secret\n", ""), ("derived_from: notes/secret\n", "visibility: world\n"), ("type: atom\n", "type: atom\nvisibility: world\n")].into_iter().enumerate() {
+            let b = Test::new(&format!("closed-{n}{m}"));
+            b.write("team", "notes/secret", "---\nvisibility: private\n---\n# Secret\n");
+            b.write("team", "notes/sum", &from(had, rest));
+            let save = |text: &str, r: &str| json!({ "slug": "notes/sum", "source_id": "team", "content": text, "force": true, "request_id": r });
+            assert_eq!(b.ok(&local(), "get_page", json!({ "slug": "notes/sum", "source_id": "team" }))["visibility"], "private");
+            assert_eq!(b.code(&local(), "put_page", save(&from(open, ""), "r1")), "visibility_not_applied", "{n}{m}");
+            // It stays closed, so it keeps them.
+            b.ok(&local(), "put_page", save(&from(had, "More.\n"), "r2"));
+            assert!(b.text("team", "notes/sum").unwrap().contains("0,000"));
+            b.ok(&local(), "put_page", save(&from(open, if n == 0 { "## Timeline\n" } else { "<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source |\n|--|--|--|--|--|--|--|--|--|\n<!--- gbrain:facts:end -->\n" }), "r3"));
+            assert!(!b.text("team", "notes/sum").unwrap().contains("0,000"));
+        }
     }
 }

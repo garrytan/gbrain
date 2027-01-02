@@ -14,6 +14,7 @@ export interface ExistingPageFact {
   expired_at: Date | string | null;
   kind: string;
   visibility: string;
+  trust_tier: string;
   notability: string;
   context: string | null;
   valid_from: Date | string | null;

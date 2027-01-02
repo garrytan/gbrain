@@ -35,6 +35,7 @@ import { estimateCostFromChars } from './embedding-pricing.ts';
 import { embeddablePageFilter } from './page-size-policy.ts';
 import { EMBED_SKIP_FILTER_FRAGMENT } from './embed-skip.ts';
 import { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine } from './search/embedding-column.ts';
+import { RELEASED_REASON, RELEASE_STARTED_PREFIX } from './page-embedding-budget.ts';
 import { chunkGenerationFilter } from './search/safe-chunks.ts';
 import { buildContextualPrefix, modeRequiresWrapper } from './embedding-context.ts';
 import { loadPricingOverrides, type PricingOverrides } from './budget/budget-tracker.ts';
@@ -141,6 +142,18 @@ async function staleTextFilter(engine: BrainEngine, scope: EmbedBackfillScope, p
         AND ${sentPageFilter(scope)}`;
 }
 
+/**
+ * A page the stale run opened already passed the amount that needs no question (embedding-release.ts), so `--stale` does
+ * not ask about it again: asking here would stop a scheduled run, new notes included. That holds only for what already
+ * waited when it opened (`waited`): text added since, and a vector to be made again, count like any other. A page cut into
+ * passages only after it opened still has the text it opened with: it hasn't changed since and was never embedded. Another
+ * model than the page opened for (`signature`) counts in full.
+ */
+const releasedSql = (waited: string, signature: number) => `EXISTS (SELECT 1 FROM page_embedding_budget b WHERE b.page_id = p.id AND b.state = 'open' AND (b.embedding_signature = $${signature}::text) IS NOT FALSE AND CASE
+    WHEN b.reason = '${RELEASED_REASON}' THEN ${waited} <= b.updated_at OR (p.embedding_signature IS NULL AND p.updated_at <= b.updated_at)
+    WHEN b.reason LIKE '${RELEASE_STARTED_PREFIX}%' THEN ${waited} <= to_timestamp(0) + substr(b.reason, ${RELEASE_STARTED_PREFIX.length + 1})::bigint * interval '1 microsecond'
+    ELSE false END)`;
+
 /** The pages the run sends: never one marked `embed_skip`, and a held one only with `--held`. */
 function sentPageFilter(scope: EmbedBackfillScope): string {
   return scope.held ? EMBED_SKIP_FILTER_FRAGMENT : embeddablePageFilter('p');
@@ -151,25 +164,29 @@ async function textWork(engine: BrainEngine, scope: EmbedBackfillScope, saved: E
   const bySource = scope.sourceId ? ' AND p.source_id = $1' : '';
   const chunkParams: unknown[] = [...params];
   const picked = scope.all ? ` AND ${chunkGenerationFilter('p', 'c')} AND ${sentPageFilter(scope)}` : await staleTextFilter(engine, scope, chunkParams);
+  const column = quoteIdentifier((await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name);
+  const signature = currentEmbeddingSignature();
   const chunks = saved ? await readEmbedAllRemainingText(engine, saved, scope.sourceId) : await engine.executeRaw<EmbedAllTextRow>(
     `SELECT p.title, p.contextual_retrieval_mode AS mode, COUNT(*) AS n, COALESCE(SUM(length(c.chunk_text)), 0)::bigint AS chars,
-        COALESCE(SUM(CASE WHEN c.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable
+        COALESCE(SUM(CASE WHEN c.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable, c.${column} IS NULL AND ${releasedSql('c.embedding_pending_since', chunkParams.push(signature))} AS released
       FROM content_chunks c JOIN pages p ON p.id = c.page_id
       WHERE p.deleted_at IS NULL${picked}${bySource}
-      GROUP BY p.id, p.title, p.contextual_retrieval_mode`, chunkParams);
-  const chunkless = scope.all ? [] : await engine.executeRaw<{ n: number | string; chars: number | string }>(
-    `SELECT COUNT(*) AS n, COALESCE(SUM(COALESCE(p.body_bytes, length(p.compiled_truth) + length(p.timeline))), 0)::bigint AS chars FROM pages p
-      WHERE p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id) AND ${sentPageFilter(scope)}${bySource}`, params);
-  const chunkChars = chunks.reduce((sum, row) => {
+      GROUP BY p.id, p.title, p.contextual_retrieval_mode, released`, chunkParams);
+  const chunkless = scope.all ? [] : await engine.executeRaw<{ n: number | string; chars: number | string; released: number | string }>(
+    `SELECT COUNT(*) AS n, COALESCE(SUM(COALESCE(p.body_bytes, length(p.compiled_truth) + length(p.timeline))), 0)::bigint AS chars,
+        COALESCE(SUM(COALESCE(p.body_bytes, length(p.compiled_truth) + length(p.timeline))) FILTER (WHERE ${releasedSql('p.updated_at', params.length + 1)}), 0)::bigint AS released FROM pages p
+      WHERE p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id) AND ${sentPageFilter(scope)}${bySource}`, [...params, signature]);
+  const charsOf = (rows: typeof chunks) => rows.reduce((sum, row) => {
     const prefix = row.mode && modeRequiresWrapper(row.mode) ? buildContextualPrefix(row.title ?? '', null) : null;
     return sum + Number(row.chars ?? 0) + (prefix ? prefix.length * Number(row.wrappable ?? 0) : 0);
   }, 0);
+  const chunkChars = charsOf(chunks), released = charsOf(chunks.filter(row => row.released === true)) + Number(chunkless[0]?.released ?? 0);
   // The takes pass that follows the pages of an `embed --stale`.
   const { takesAutoEmbedEnabled } = await import('./embed-takes.ts');
   const takes = !scope.all && currentEmbeddingSignature() && await takesAutoEmbedEnabled(engine)
     ? await engine.listStaleTakes({ model: getEmbeddingModel(), dims: getEmbeddingDimensions(), ...(scope.sourceId ? { sourceId: scope.sourceId } : {}) }) : [];
   const chars = chunkChars + Number(chunkless[0]?.chars ?? 0) + takes.reduce((sum, take) => sum + take.claim.length, 0);
-  return { chars, chunks: chunks.reduce((sum, row) => sum + Number(row.n ?? 0), 0), pages: Number(chunkless[0]?.n ?? 0), takes: takes.length };
+  return { chars, released, chunks: chunks.reduce((sum, row) => sum + Number(row.n ?? 0), 0), pages: Number(chunkless[0]?.n ?? 0), takes: takes.length };
 }
 
 export function describeModelRate(model: string, overrides: PricingOverrides, chat = false): string {
@@ -192,6 +209,7 @@ export async function planEmbedBackfill(engine: BrainEngine, scope: EmbedBackfil
   const paid = await embedWouldSpend(engine, { ...scope, implicitImages, imagePlan, pricingOverrides });
   const parts: string[] = [];
   const costs: Array<number | null> = [];
+  let releasedUsd = 0;
   let continues: string | null = null;
   let continue_run = scope.continueRun ?? null;
   const asked_at = scope.all && engine.capabilities?.has('raw_sql') !== false ? await embedAllClock(engine).catch(() => undefined) : undefined;
@@ -204,6 +222,7 @@ export async function planEmbedBackfill(engine: BrainEngine, scope: EmbedBackfil
       continues = saved?.note ?? null;
       continue_run ??= saved?.mark.startedAt ?? null;
       costs.push(rate === 0 ? 0 : work && rate !== null ? estimateCostFromChars(work.chars, rate) : null);
+      if (work && rate) releasedUsd = estimateCostFromChars(work.released, rate);
       const count = work ? `${work.chunks} text chunks and ${work.pages} chunkless pages${work.takes ? ` and ${work.takes} takes` : ''}` : 'selected text';
       parts.push(`${count} with ${describeModelRate(model, pricingOverrides)}`);
     } catch {
@@ -226,7 +245,7 @@ export async function planEmbedBackfill(engine: BrainEngine, scope: EmbedBackfil
     }
   }
   const est_usd = scope.unestimated || costs.includes(null) ? null : costs.reduce<number>((sum, v) => sum + (v ?? 0), 0);
-  return { pricingOverrides, imagePlan, paid, est_usd, continues, continue_run, asked_at, work: parts.join('; ') };
+  return { pricingOverrides, imagePlan, paid, est_usd, ask_usd: est_usd === null ? null : est_usd - releasedUsd, continues, continue_run, asked_at, work: parts.join('; ') };
 }
 
 export type EmbedBackfillPlan = Awaited<ReturnType<typeof planEmbedBackfill>> & {
@@ -238,9 +257,15 @@ export async function estimateEmbedBackfillUsd(engine: BrainEngine, scope: Embed
   try { return (await planEmbedBackfill(engine, scope)).est_usd; } catch { return null; }
 }
 
+/** The amount the question is about; the whole estimate for an owner who wants to be asked every time. */
+function amountToAsk(plan: Pick<EmbedBackfillPlan, 'est_usd' | 'ask_usd'>, askAbove: number): number | null {
+  return askAbove > 0 ? plan.ask_usd : plan.est_usd;
+}
+
 /** For a run that started without a question: is what it will embed now still at or below the amount? */
 export async function stillBelowAskAmount(engine: BrainEngine, scope: EmbedBackfillScope): Promise<boolean> {
-  return runsWithoutAsking({ usd: await askAboveUsd(engine, 0) }, await estimateEmbedBackfillUsd(engine, scope));
+  const usd = await askAboveUsd(engine, 0), plan = await planEmbedBackfill(engine, scope).catch(() => null);
+  return runsWithoutAsking({ usd }, plan && amountToAsk(plan, usd));
 }
 
 export async function requireEmbedBackfillConsent(engine: BrainEngine, opts: {
@@ -260,6 +285,7 @@ export async function requireEmbedBackfillConsent(engine: BrainEngine, opts: {
   const cost = est === null ? 'cost unknown in advance' : `estimated at ${formatUsdAmount(est)}`;
   const continued = plan.continues ? `This command ${plan.continues}. ` : '';
   const quote = `${plan.work}; ${cost}, ${previewCap(opts.args)}`;
+  const askAbove = opts.scope.all || opts.scope.held || opts.queued ? null : await askAboveFor(engine);
   const auth = await requireConsent({
     command: opts.command,
     effects: ['paid'],
@@ -271,8 +297,9 @@ export async function requireEmbedBackfillConsent(engine: BrainEngine, opts: {
     argv: opts.argv,
     ...(opts.preview_argv ? { preview_argv: opts.preview_argv } : {}),
     est_usd: est,
+    ...(askAbove && { ask_usd: amountToAsk(plan, askAbove.usd) }),
     args: opts.args,
-  }, { getConfig: (key) => engine.getConfig(key), ...(opts.scope.all || opts.scope.held || opts.queued ? {} : { askAbove: await askAboveFor(engine) }) });
+  }, { getConfig: (key) => engine.getConfig(key), ...(askAbove && { askAbove }) });
   if (auth.cap_usd !== null && est !== null && est > auth.cap_usd) {
     throw opError('cost_cap_exceeded',
       `The embedding backfill (${plan.work}) is estimated at ${formatUsdAmount(est)}, above the ${formatUsdAmount(auth.cap_usd)} cap; nothing ran. Projected: ${formatUsdAmount(est)}; spent: $0.00.`,
