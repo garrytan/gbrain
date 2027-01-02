@@ -19,6 +19,7 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { readTypedPage } from '../transcripts/pasted-turns.ts';
 import type { Page } from '../types.ts';
 import { chroniclePageDate } from './eligibility.ts';
+import { storedInstant } from '../effective-date.ts';
 import { chronicleSettings } from './config.ts';
 import { CHRONICLE_EXTRACTOR_VERSION } from './contract.ts';
 import { stripProtectedFencesForLlmExtraction } from '../facts/durable-coverage.ts';
@@ -213,12 +214,7 @@ export function lastMessageAt(body: string, fallbackDate: string | undefined): D
   return last;
 }
 
-function asDate(value: unknown): Date | null {
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
-  if (typeof value !== 'string' || !value.trim()) return null;
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
+const asDate = storedInstant;
 
 /** The page's own date (eligibility's). */
 function pageOwnDate(page: { effective_date?: unknown; effective_date_source?: string | null; frontmatter?: Record<string, unknown> | null }): Date | null {

@@ -81,6 +81,12 @@ describe('frontmatter since/until', () => {
     expect(ev.transitions.map(t => `${t.kind}:${t.occurred_on}:${t.date_precision}:${t.producer}`)).toEqual(['start:2021-04-01:month:frontmatter', 'end:2024-02-15:day:frontmatter']);
   });
 
+  test('a stored midnight, with or without the Z, dates the day (a zone-less YAML midnight is stored without it)', () => {
+    const r = row('companies/acme-example', 'works_at', { link_source: 'frontmatter', origin_field: 'company' });
+    const ev = derive('', '', [r], { company: [{ name: 'Acme', since: '2021-04-09T00:00:00.000', until: '2024-02-15T00:00:00.000Z' }] });
+    expect(ev.transitions.map(t => `${t.kind}:${t.occurred_on}:${t.date_precision}`)).toEqual(['start:2021-04-09:day', 'end:2024-02-15:day']);
+  });
+
   test('targets sharing a slug prefix: each object dates only its exact target when several match', () => {
     const page = 'contracts/msa-example-amendment-2';
     const msa = { from_slug: page, to_slug: 'contracts/msa-example', link_type: 'amends', link_source: 'frontmatter', origin_field: 'amends' };

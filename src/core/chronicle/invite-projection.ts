@@ -19,17 +19,13 @@
  */
 import type { ChronicleEventProposal } from './extract-events.ts';
 import type { BuiltChronicleEvent } from './publish.ts';
+import { storedInstant } from '../effective-date.ts';
 
 const CHRONICLE_INVITE_CAPTURED_VIA = 'life-chronicle:invite';
 const SCHEDULED_PREFIX = 'Scheduled: ';
 const INVITE_SLUG_PREFIXES = ['calendar/', 'cal/'];
 
-function instant(value: unknown): Date | null {
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
-  if (typeof value !== 'string' || !value.trim()) return null;
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
+const instant = storedInstant;
 
 /** A calendar page whose header says what happens and when: its event needs no body. `title` undefined: not read by the caller. */
 export function isStructuredInvite(page: { slug: string; type: string; title?: string | null; frontmatter?: Record<string, unknown> | null }): boolean {

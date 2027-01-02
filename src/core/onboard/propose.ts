@@ -26,6 +26,7 @@
  */
 import { createHash, type Hash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { storedInstant } from '../effective-date.ts';
 import { BULK_CATEGORY_LABELS } from '../google/gmail-categories.ts';
 import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
 import { BOUNDED_PREFIX_BYTES } from '../page-window/document.ts';
@@ -193,7 +194,7 @@ async function meetingPrep(engine: BrainEngine, scope: Scope, vis: Vis, now: Dat
     [srcParam(scope), new Date(from.getTime() - 86_400_000).toISOString().slice(0, 10), new Date(to.getTime() + 86_400_000).toISOString().slice(0, 10) + 'T~']);
   const series = new Map<string, { title: string; pages: Cite[]; starts: number[] }>();
   for (const r of rows) {
-    const at = Date.parse(r.start ?? '');
+    const at = storedInstant(r.start)?.getTime() ?? NaN;
     const title = normTitle(r.title ?? '');
     if (!Number.isFinite(at) || at < from.getTime() || at > to.getTime() || title.length < 4) continue;
     const s = series.get(title) ?? { title, pages: [], starts: [] };

@@ -5408,6 +5408,7 @@ var init_data_frontmatter = __esm(() => {
       const date = baseTimestamp.construct(data);
       if (/^\d{4}-\d{1,2}-\d{1,2}(?:[Tt]|[ \t]+)\d/.test(data) && !/(?:[Zz]|[+-]\d{1,2}(?::?\d{2})?)\s*$/.test(data)) {
         Object.defineProperty(date, NAIVE_DATETIME, { value: true });
+        Object.defineProperty(date, "toJSON", { value: () => date.toISOString().slice(0, -1) });
       }
       return date;
     },

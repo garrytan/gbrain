@@ -4,6 +4,7 @@
  * telemetry rows, and the default-off guarantee (with the key unset every
  * surface answers exactly as before). Synthetic data only.
  */
+import { withEnv } from './helpers/with-env.ts';
 import { describe, test, expect, beforeAll, afterAll, beforeEach, spyOn } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -75,10 +76,12 @@ async function googleSource(id: string, syncedAgoMs: number | null) {
   );
 }
 
-async function meeting(slug: string, startInMs: number, attendees: string[], opts: { source?: string; private?: boolean } = {}) {
+async function meeting(slug: string, startInMs: number, attendees: string[], opts: { source?: string; private?: boolean; zoneless?: boolean } = {}) {
+  const start = new Date(Date.now() + startInMs).toISOString();
   await page(slug, 'meeting', 'Sync', {
     source: opts.source ?? 'g1',
-    frontmatter: { start: new Date(Date.now() + startInMs).toISOString(), attendees, account: 'owner@example.com', ...(opts.private ? { visibility: 'private' } : {}) },
+    // zoneless: the text a zone-less YAML datetime is stored as (its wall-clock reading, no Z).
+    frontmatter: { start: opts.zoneless ? start.slice(0, -1) : start, attendees, account: 'owner@example.com', ...(opts.private ? { visibility: 'private' } : {}) },
   });
 }
 
@@ -200,6 +203,15 @@ describe('gate precision (UserPromptSubmit)', () => {
     await fact('Moved to Acme Example as CFO.', 'people/alice-example');
     await meeting('calendar/2026/10/sync-a', 2 * HOUR, ['alice@example.com', 'owner@example.com']);
     expect((await prompt('What do I know about Alice Example?'))?.trigger).toBe('calendar');
+  });
+
+  test('a zone-less stored start is read as UTC, as the old Z text was, not in the host zone', async () => {
+    // Read in the host zone, the start would be 9 hours earlier, so already past.
+    await withEnv({ TZ: 'Asia/Tokyo' }, async () => {
+      await fact('Moved to Acme Example as CFO.', 'people/alice-example');
+      await meeting('calendar/2026/10/sync-zoneless', 2 * HOUR, ['alice@example.com', 'owner@example.com'], { zoneless: true });
+      expect((await prompt('What do I know about Alice Example?'))?.trigger).toBe('calendar');
+    });
   });
 
   test('a meeting past the window, on a stale calendar, or on a private page does not fire', async () => {
