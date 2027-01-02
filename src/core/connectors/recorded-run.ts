@@ -111,7 +111,7 @@ export async function startRun(engine: BrainEngine, opts: StartRunOpts): Promise
   let stopped = false, lockLost = false, renewedAt = Date.now(), beating: Promise<void> | null = null;
   /** False once somebody else has the lock: the record is theirs then, like everything else the run would write. */
   const isOurs = async (renewMs: number) => {
-    if (opts.lock || lockLost || Date.now() - renewedAt < renewMs) return !lockLost;
+    if (lockLost || Date.now() - renewedAt < renewMs) return !lockLost;
     const asked = Date.now();
     if (await lock.refresh()) renewedAt = asked;
     else { lockLost = true; stop.abort(new LockStolenError(lock.id)); }
@@ -180,6 +180,7 @@ function ending(service: string, kind: RunKind, r: ConnectorSyncResult): Pick<Ru
   const notes = kind === 'preview' ? [] : [
     ...(r.unresolved ? [`${some(r.unresolved, 'conversation', 'conversations')} couldn't be saved yet. GBrain tries again with the next run.`] : []),
     ...(r.pending.length ? [`${some(r.pending.length, 'conversation is', 'conversations are')} still being written.`] : []),
+    ...(r.olderGone ? [`${some(r.olderGone, 'conversation was', 'conversations were')} in part or whole only on older pages of a source that is archived or removed now. gbrain connectors sync --full saves them again.`] : []),
   ];
   return { state: 'done', sign_in_problem: null, message: notes.length ? notes.join(' ') : null };
 }

@@ -47,27 +47,26 @@ export interface FailedEntry {
   page?: PageRef;
   /** Its owner wants it on a page of its own (`--as-new`), whatever an older page holds: fetched in the next run that reaches it. */
   asNew?: boolean;
-  /** It was settled by an older page in a source that is gone or archived now: fetched in the next run that reaches it. */
-  olderGone?: boolean;
 }
 
-/** By source, the conversations whose older page is there, with their org. */
-export type OlderIn = Record<string, Record<string, string>>;
+/** By source, the conversations of which an older page there holds something that wasn't saved again. */
+export type OlderIn = Record<string, string[]>;
 
-/** Those of a source that is gone or archived are to be fetched again: nothing else in the brain has what was left on their older pages. */
-export async function releaseGoneSources(engine: BrainEngine, olderIn: OlderIn, failed: FailedLedger, synced: Record<string, string>): Promise<boolean> {
-  const sources = Object.keys(olderIn);
-  if (!sources.length) return false;
-  const live = new Set((await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id = ANY($1::text[]) AND NOT archived', [sources])).map(({ id }) => id));
-  const gone = sources.filter((id) => !live.has(id));
-  for (const source of gone) {
-    for (const [id, orgId] of Object.entries(olderIn[source]!)) {
-      failed[id] ??= { attempts: 0, updatedAt: synced[id] ?? '', ...(orgId ? { orgId } : {}), olderGone: true };
-      delete synced[id];
-    }
-    delete olderIn[source];
+export function rememberOlder(olderIn: OlderIn, id: string, sources: readonly string[]): void {
+  for (const source of new Set([...Object.keys(olderIn), ...sources])) {
+    const others = (olderIn[source] ?? []).filter((other) => other !== id);
+    if (sources.includes(source)) others.push(id);
+    if (others.length) olderIn[source] = others;
+    else delete olderIn[source];
   }
-  return gone.length > 0;
+}
+
+/** Those whose older page went away with its source. Their owner decides: the page may have been private, or meant to go. */
+export async function olderGone(engine: BrainEngine, olderIn: OlderIn): Promise<number> {
+  const sources = Object.keys(olderIn);
+  if (!sources.length) return 0;
+  const live = new Set((await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id = ANY($1::text[]) AND NOT archived', [sources])).map(({ id }) => id));
+  return new Set(sources.filter((id) => !live.has(id)).flatMap((id) => olderIn[id]!)).size;
 }
 
 const UNDECIDED_RETRY_MS = 7 * 86_400_000;
@@ -188,7 +187,7 @@ export function planConnectorFetch(input: {
 
   const later = (id: string) => Number(ownerDecides(input.failed[id]?.code));
   due.sort((a, b) => later(a.stub.id) - later(b.stub.id) || (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
-  const chosen = due.filter((d) => input.failed[d.stub.id]?.asNew || input.failed[d.stub.id]?.olderGone);
+  const chosen = due.filter((d) => input.failed[d.stub.id]?.asNew);
   let retries = [...chosen, ...due.filter((d) => !chosen.includes(d)).slice(0, RETRY_BUDGET)].map((d) => d.stub);
   let take = listed.length;
   if (input.limit !== undefined) {

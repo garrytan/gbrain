@@ -1,8 +1,8 @@
 /**
  * Which messages of a chat a page another program wrote holds, each of them whole. A message is there when its lines stand
  * on the page one after the other, as written and behind the same kind of speaker's name as that speaker's other messages.
- * Only blank lines, runs of spaces, emphasis, the shape of quotes, lists, headings and tables, an escaped underscore, a
- * quote mark before every line and what stands in place of a source's mark may differ. Everything else counts as missing, so it is saved a second time rather than not at all. No model and no word list.
+ * Only blank lines, runs of spaces, emphasis, outside of code also the shape of quotes, lists, headings and tables, a quote
+ * mark before every line and what stands in place of a source's mark may differ. Everything else counts as missing, so it is saved a second time rather than not at all. No model and no word list.
  */
 import type { SavedTurn } from './saved-page.ts';
 import type { TranscriptMessage } from './types.ts';
@@ -20,9 +20,27 @@ const EMPHASIS = /(^|[\s([{"'“‘])(\*{1,3}|_{1,3}|`+)(?=\S)(.+?)(?<=\S)\2(?=$
 /** A list item and a heading, whatever mark or depth a program writes them with. */
 const opened = (text: string): string => text.replace(/^[*•] /, '- ').replace(/^#{2,6} /, '# ');
 const unpadded = (line: string): string => (line.startsWith('|') ? line.replace(/ *\| */g, '|').replace(/:?-{2,}:?(?=\||$)/g, '--') : line);
+/** Where code stands every sign counts, and a line with a backtick in it can be code. */
+const isCode = (text: string, code: boolean): boolean => code || text.includes('`');
+const shaped = (text: string, code: boolean): string => (isCode(text, code) ? text : unpadded(opened(text)));
 /** One line as it is compared. */
-const key = (line: string): string => unpadded(opened(line.normalize('NFC').replace(/[\s\u200b\ufeff]+/g, ' ').trim()).replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\\_/g, '_')
-  .replace(EMPHASIS, '$1$3').replace(EMPHASIS, '$1$3'));
+function key(line: string, code: boolean): string {
+  const text = line.normalize('NFC').replace(/[\s\u200b\ufeff]+/g, ' ').trim();
+  if (code) return text;
+  return (isCode(text, code) ? text : shaped(text, code).replace(/[‘’]/g, "'").replace(/[“”]/g, '"')).replace(EMPHASIS, '$1$3').replace(EMPHASIS, '$1$3');
+}
+/** The beginning of a code block, also behind a speaker's name. */
+const FENCE = /^(?:[\s>]*|[^`~]{0,80}:[*_]*\s*)(`{3,}|~{3,})([^`]*)$/;
+/** The lines, and which of them belong to a code block. */
+function linesWithCode(text: string): Array<{ raw: string; code: boolean }> {
+  let open: string | null = null;
+  return text.split('\n').map(raw => {
+    const [, fence, info] = FENCE.exec(raw) ?? [], code = open !== null || fence !== undefined;
+    if (fence && open === null) open = fence;
+    else if (fence && open !== null && fence.startsWith(open) && !info!.trim()) open = null;
+    return { raw, code };
+  });
+}
 
 export interface ComparableMessage { role: TranscriptMessage['role']; /** The message as saved and as sent: a page may have either. */ texts: readonly string[] }
 
@@ -34,11 +52,11 @@ interface Head { line: number; label: string | null; bare: boolean }
 /** The pages of one older copy as one text. */
 export interface PageWords { lines: Line[]; /** Where each page begins in `lines`. */ starts: number[]; heads: Map<string, Head[]> }
 
-function headsOf(raw: string, bare: boolean, line: number): Array<Head & { text: string }> {
-  const full = key(raw), found = [{ text: full, label: null as string | null }];
-  for (let colon = full.indexOf(':'); colon >= 0 && colon < LABEL; colon = full.indexOf(':', colon + 1)) found.push({ text: opened(full.slice(colon + 1).trim()), label: full.slice(0, colon + 1) });
+function headsOf(raw: string, code: boolean, bare: boolean, line: number): Array<Head & { text: string }> {
+  const full = key(raw, code), found = [{ text: full, label: null as string | null }];
+  for (let colon = full.indexOf(':'); colon >= 0 && colon < LABEL; colon = full.indexOf(':', colon + 1)) found.push({ text: shaped(full.slice(colon + 1).trim(), code), label: full.slice(0, colon + 1) });
   const bold = /^\s*(\*\*|__)[^*_\n]{1,60}\1/.exec(raw)?.[0];
-  if (bold) found.push({ text: key(raw.slice(bold.length)), label: key(bold) });
+  if (bold) found.push({ text: key(raw.slice(bold.length), code), label: key(bold, false) });
   return found.filter(({ text }, i) => text && found.findIndex(other => other.text === text) === i).map(one => ({ ...one, line, bare }));
 }
 
@@ -46,12 +64,12 @@ export function pageWords(bodies: readonly string[]): PageWords {
   const page: PageWords = { lines: [], starts: [], heads: new Map() };
   for (const body of bodies) {
     page.starts.push(page.lines.length);
-    for (const raw of body.split('\n')) {
-      const full = key(raw);
+    for (const { raw, code } of linesWithCode(body)) {
+      const full = key(raw, code);
       if (!full) continue;
       const unquoted = /^\s*>/.test(raw) ? raw.replace(/^\s*>/, '') : null, line = page.lines.length;
-      const heads = [...headsOf(raw, false, line), ...(unquoted === null ? [] : headsOf(unquoted, true, line))];
-      page.lines.push({ full, bare: unquoted === null ? null : key(unquoted), labels: heads.flatMap(({ label }) => label ?? []) });
+      const heads = [...headsOf(raw, code, false, line), ...(unquoted === null ? [] : headsOf(unquoted, code, true, line))];
+      page.lines.push({ full, bare: unquoted === null ? null : key(unquoted, code), labels: heads.flatMap(({ label }) => label ?? []) });
       for (const { text, ...head } of heads) (page.heads.get(text) ?? page.heads.set(text, []).get(text)!).push(head);
     }
   }
@@ -61,9 +79,9 @@ export function pageWords(bodies: readonly string[]): PageWords {
 /** One line of a message. With a source's mark in it: the pieces around the marks. */
 type Said = string | string[];
 function linesOf({ role }: ComparableMessage, text: string): Said[] {
-  return text.split('\n').flatMap((raw): Said[] => {
-    if (role === 'user' || !SOURCE_MARK.test(raw)) return key(raw) ? [key(raw)] : [];
-    const pieces = raw.split(SOURCE_MARK).map(key);
+  return linesWithCode(text).flatMap(({ raw, code }): Said[] => {
+    if (role === 'user' || !SOURCE_MARK.test(raw)) return key(raw, code) ? [key(raw, code)] : [];
+    const pieces = raw.split(SOURCE_MARK).map(piece => key(piece, code));
     return pieces.some(Boolean) ? [pieces] : [];
   });
 }
@@ -85,7 +103,7 @@ function citedHeads(lines: readonly Line[], pieces: readonly string[], from: num
   for (let line = from; line < to; line++) {
     const { full } = lines[line]!;
     if (!full.includes(longest)) continue;
-    const at = [0, ...[...full.slice(0, LABEL).matchAll(/:/g)].map(m => m.index + 1)].find(at => saysPieces(opened(full.slice(at).trim()), pieces));
+    const at = [0, ...[...full.slice(0, LABEL).matchAll(/:/g)].map(m => m.index + 1)].find(at => saysPieces(shaped(full.slice(at).trim(), false), pieces));
     if (at !== undefined) found.push({ line, label: at ? full.slice(0, at) : null, bare: false });
   }
   return found;

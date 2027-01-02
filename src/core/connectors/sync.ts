@@ -56,7 +56,7 @@ import { LockStolenError } from '../db-lock.ts';
 import { CONNECTOR_SPOOL_BATCH, CONNECTOR_SPOOL_BYTES, pruneSpool, removeSpool, writeSpool } from './spool.ts';
 import type { FailedLedger, OlderIn } from './failed-ledger.ts';
 import type { ChatHistoryProvider, ConnectorProviderName, ConversationStub, ProbeResult } from './types.ts';
-import { chooseAsNew, chosenAsNew, QUARANTINE_ATTEMPTS, TOOL_RESULTS_MISSING, fullSyncArgv, planConnectorFetch, readFailedLedger, recordFailedAttempt, recordUndecided, releaseGoneSources, toolResultsNote, undecided } from './failed-ledger.ts';
+import { chooseAsNew, chosenAsNew, QUARANTINE_ATTEMPTS, TOOL_RESULTS_MISSING, fullSyncArgv, planConnectorFetch, readFailedLedger, recordFailedAttempt, recordUndecided, olderGone, rememberOlder, toolResultsNote, undecided } from './failed-ledger.ts';
 import {
   authErrorAtKey,
   connectorRef,
@@ -125,6 +125,8 @@ export interface ConnectorSyncResult {
   continued: number;
   /** How many of both have their older page in another source, which a search has to read to find them. A count, as above. */
   olderElsewhere: number;
+  /** Conversations of which an older page went away with its source, which was archived or removed since. */
+  olderGone: number;
   /** Conversations written this run: new ones, and ones that went on. */
   saved: number;
   /** Those of `saved` that went on and have a page gbrain wrote. */
@@ -319,7 +321,7 @@ export async function runConnectorSync(
     alreadyThere: 0,
     continued: 0,
     saved: 0,
-    wentOn: 0, olderElsewhere: 0,
+    wentOn: 0, olderElsewhere: 0, olderGone: 0,
     undecided: 0,
     quarantined: [],
     pending: [],
@@ -379,7 +381,7 @@ export async function runConnectorSync(
   };
   applyChoices(failed, synced, olderIn, sourceId, opts.same ?? [], opts.asNew ?? []);
   if ((opts.same?.length || opts.asNew?.length) && !opts.dryRun) await saveLedgers();
-  if (await releaseGoneSources(engine, olderIn, failed, synced) && !opts.dryRun) await saveLedgers();
+  base.olderGone = await olderGone(engine, olderIn);
   const stopBefore = watermark ? subtractDays(watermark, windowDays, now) : undefined;
 
   // LIST (metadata) — collect stubs newer than the window bound, newest-first.
@@ -412,7 +414,9 @@ export async function runConnectorSync(
   // conversation it no longer contains cannot be archived any more.
   if (opts.full && !listErrored && !opts.dryRun) {
     base.gone = dropUnlisted(failed, stubs);
-    if (base.gone.length) await saveLedgers();
+    const listed = new Set(stubs.map(({ id }) => id));
+    for (const id of new Set(Object.values(olderIn).flat())) if (!listed.has(id)) rememberOlder(olderIn, id, []);
+    await saveLedgers();
   }
 
   if (stubs.length === 0 && !listErrored && Object.keys(failed).length === 0) {
@@ -543,6 +547,7 @@ export async function runConnectorSync(
           format: spoolFormat,
           embed: opts.embed ?? false,
           context: opts.context,
+          onSession: stillOurs,
           known,
           asNew: [...opts.asNew ?? [], ...chosenAsNew(failed)],
           // A sign-in without progress lists everything, also what was deleted here after another one had brought it in.
@@ -589,9 +594,7 @@ export async function runConnectorSync(
             if (!session.olderPage && preview.get(stub.id)?.state === 'continued') base.wentOn++;
           }
           if (stub.updatedAt) synced[stub.id] = stub.updatedAt;
-          const older = session?.olderPage?.source_id;
-          for (const source of Object.keys(olderIn)) if (source !== older) delete olderIn[source]![stub.id];
-          if (older && older !== sourceId) (olderIn[older] ??= {})[stub.id] = stub.orgId ?? '';
+          rememberOlder(olderIn, stub.id, (session?.olderSources ?? []).filter(source => source !== sourceId));
           delete failed[stub.id];
         }
         if (r.driftFiles > 0) anyDrift = true;
@@ -637,6 +640,8 @@ export async function runConnectorSync(
     await saveLedgers();
   }
 
+  base.olderGone = await olderGone(engine, olderIn);
+
   // Receipt (written by the orchestrator, NOT runTranscriptsIngest).
   await logReceipt(engine, sourceId, base);
 
@@ -663,8 +668,8 @@ export async function runConnectorSync(
 function applyChoices(failed: FailedLedger, synced: Record<string, string>, olderIn: OlderIn, sourceId: string, same: readonly string[], asNew: readonly string[]): void {
   for (const id of same) {
     if (!ownerDecides(failed[id]?.code)) continue;
-    const { page, orgId } = failed[id];
-    if (page && page.source_id !== sourceId) (olderIn[page.source_id] ??= {})[id] = orgId ?? '';
+    const { page } = failed[id];
+    if (page && page.source_id !== sourceId) rememberOlder(olderIn, id, [page.source_id]);
     synced[id] = failed[id].updatedAt;
     delete failed[id];
   }

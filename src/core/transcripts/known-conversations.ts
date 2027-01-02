@@ -185,7 +185,7 @@ function holdsChat({ held }: Compared, messages: readonly ComparableMessage[], n
 
 /** `same`: the pages hold all of it. `continued`: `missing` tells which messages they lack, `labels` who may not read those either. */
 export type KnownConversation =
-  | { state: 'same' | 'continued'; page: PageRef; missing: boolean[]; labels: Record<string, unknown> }
+  | { state: 'same' | 'continued'; page: PageRef; /** Of every page that counts. */ sources: string[]; missing: boolean[]; labels: Record<string, unknown> }
   | { state: typeof MAYBE_SAME; page: PageRef };
 
 /** What of the pages keeps others out. */
@@ -255,5 +255,5 @@ export async function findConversation(engine: BrainEngine, known: KnownConversa
   }
   if (!sure.length) return maybe && { state: MAYBE_SAME, page: maybe };
   const missing = messages.map((_, i) => !sure.some(({ held }) => held[i]));
-  return { state: missing.includes(true) ? 'continued' : 'same', page: ref(sure[0]!.pages[0]!), missing, labels: closingLabels([...about, ...sure.flatMap(one => one.pages)]) };
+  return { state: missing.includes(true) ? 'continued' : 'same', page: ref(sure[0]!.pages[0]!), sources: [...new Set(sure.flatMap(one => one.pages.map(page => page.source_id)))], missing, labels: closingLabels([...about, ...sure.flatMap(one => one.pages)]) };
 }

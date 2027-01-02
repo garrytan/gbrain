@@ -156,8 +156,10 @@ A message counts as there only when the page has every line of it as it was writ
 with other links is saved, so a few messages can be
 in the brain twice, but none is left out. If you delete the older page, the next
 `--full` sync saves the whole conversation. If you archive or remove the source that
-older pages are in, the next sync by itself saves their conversations whole, as long as
-the service still has them.
+older pages are in, the next sync says how many conversations it had left there. Nothing
+comes back by itself, because those pages may have been private or meant to go. A `--full`
+sync saves them again as long as the service still has them, without the private mark an
+older page had.
 
 `gbrain connectors sync <provider> --dry-run` shows the counts before anything is
 saved: new, already there, continued, unsure, with the page that each unsure one looks

@@ -18,6 +18,7 @@ import { fmtSummary, runTranscripts } from '../src/commands/transcripts.ts';
 import { saveCredential } from '../src/core/connectors/credentials.ts';
 import { readFailedLedger } from '../src/core/connectors/failed-ledger.ts';
 import { runConnectorSync, type ConnectorSyncOpts } from '../src/core/connectors/sync.ts';
+import { LockStolenError } from '../src/core/db-lock.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { makeConnectorSyncHandler } from '../src/core/minions/handlers/connector-sync.ts';
@@ -123,11 +124,11 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     c.turns.push({ role: 'user', text: `And which tomatoes fit the second bed, ${mark(c)}?` }, { role: 'assistant', text: `Plant two cherry tomatoes for ${mark(c)}.` });
   };
   let provider: 'chatgpt' | 'claude' = 'chatgpt', clock = T0 + 300 * 86_400;
-  async function sync(state: FixtureState, opts: Partial<ConnectorSyncOpts> = {}) {
+  async function sync(state: FixtureState, opts: Partial<ConnectorSyncOpts> = {}, deps: ConnectorSyncOpts['deps'] = {}) {
     saveCredential({ provider, strategy: 'browser-session', cookie: 'sessionKey=fixture', savedAt: new Date(0).toISOString() });
     const handler = (provider === 'chatgpt' ? chatgptHandler : claudeHandler)(state), now = (clock += 3_600) * 1000;
     return runConnectorSync(engine, { provider, sourceId: SOURCE, ...(opts.dryRun ? {} : { context: await context() }), ...opts,
-      deps: { fetchImpl: async (url, init) => handler(new Request(url, init as RequestInit)), now: () => now, sleep: () => Promise.resolve() } });
+      deps: { fetchImpl: async (url, init) => handler(new Request(url, init as RequestInit)), now: () => now, sleep: () => Promise.resolve(), ...deps } });
   }
   const fresh = async () => { for (const p of ['chatgpt', 'claude']) for (const k of ['synced', 'failed', 'watermark_iso', 'older_in']) await engine.unsetConfig(`connectors.${p}.source.${SOURCE}.${k}`); };
 
@@ -223,7 +224,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
   test('with lists, headings, tables and quotes written another way has those answers', () => inHome(async () => {
     const c = chat();
     c.turns[1]!.text = `${mark(c)}\n\n${LIST}`;
-    const other = `${mark(c)}\n\n### What to buy\n\n* wood for three beds\n* screws that don’t rust: the “A2” ones\n* soil\\_mix, 2 m³\n\n| Bed   | Width |\n| :---- | ----- |\n| first | 1.2 m |\n\nKeep the receipts.`;
+    const other = `${mark(c)}\n\n### What to buy\n\n* wood for three beds\n* screws that don’t rust: the “A2” ones\n* soil_mix, 2 m³\n\n| Bed   | Width |\n| :---- | ----- |\n| first | 1.2 m |\n\nKeep the receipts.`;
     await goesOnWith(c, [{ role: 'user', text: `Which wood for ${mark(c)}?` }, { role: 'assistant', text: `Larch, ${mark(c)}.` }], oldText(c).replace(c.turns[1]!.text, other));
   }));
 
@@ -233,21 +234,47 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
   }));
 
   // With managed writes the database changes a source only through its writer's administration.
-  if (!managed) test('in a source that is archived or removed later is saved whole by the next sync', () => inHome(async () => {
+  if (!managed) test('in a source that is archived later is only named by the next sync, and saved again with --full', () => inHome(async () => {
     await fresh();
-    const whole = chat(), part = chat(), chosen = chat(), state = newFixtureState([whole, part, chosen]);
+    const whole = chat(), part = chat(), chosen = chat(), closed = chat(), twice = chat(), state = newFixtureState([whole, part, chosen, closed, twice]);
     for (const c of [whole, part]) await oldPage(c);
+    await oldPage(closed, { conversation_id: closed.id, visibility: 'private' });
     await oldPage(chosen, { conversation_id: chosen.id }, { body: `${mark(chosen)}: three raised beds.` });
+    await importFromContent(engine, `old/${mark(twice)}`, `---\ntype: note\ntitle: ${JSON.stringify(twice.title)}\nconversation_id: ${twice.id}\n---\n\n${oldText({ ...twice, turns: twice.turns.slice(0, 2) })}\n`, { sourceId: SOURCE, noEmbed: true });
+    await oldPage(twice, { conversation_id: twice.id }, { body: oldText(twice) });
     goOn(part);
-    expect(await sync(state)).toMatchObject({ alreadyThere: 1, continued: 1, undecided: 1 });
+    expect(await sync(state)).toMatchObject({ alreadyThere: 3, continued: 1, undecided: 1, olderGone: 0 });
     expect(await sync(state, { same: [chosen.id] })).toMatchObject({ undecided: 0, unresolved: 0 });
     expect(await sync(state)).toMatchObject({ fetched: 0 });
     await engine.executeRaw('UPDATE sources SET archived=true WHERE id=$1', [ARCHIVE]);
     try {
-      expect(await sync(state)).toMatchObject({ fetched: 3, unresolved: 0, undecided: 0 });
-      for (const c of [whole, part, chosen]) expect((await saved(c)).says).toEqual(c.turns.map(t => t.text));
-      expect(await sync(state)).toMatchObject({ fetched: 0 });
+      expect(await sync(state)).toMatchObject({ fetched: 0, unresolved: 0, undecided: 0, olderGone: 5 });
+      for (const c of [whole, closed, chosen, twice]) expect((await saved(c)).rows).toEqual([]);
+      expect(await sync(state, { full: true })).toMatchObject({ unresolved: 0, undecided: 0, olderGone: 0 });
+      for (const c of [whole, part, chosen, closed]) expect((await saved(c)).says).toEqual(c.turns.map(t => t.text));
+      expect((await saved(twice)).says).toEqual(twice.turns.slice(2).map(t => t.text));
     } finally { await engine.executeRaw('UPDATE sources SET archived=false WHERE id=$1', [ARCHIVE]); }
+  }));
+
+  test('a sync that loses its lock between two conversations of one batch saves no more of them', () => inHome(async () => {
+    await fresh();
+    const chats = [chat(), chat(), chat()], lost = new AbortController();
+    let seen = 0;
+    const ended = sync(newFixtureState(chats), { signal: lost.signal }, { runIngest: (engine, opts) => runTranscriptsIngest(engine, { ...opts, onSession: id => {
+      if (++seen === 2) lost.abort(new LockStolenError('test'));
+      opts.onSession!(id);
+    } }) });
+    await expect(ended).rejects.toBeInstanceOf(LockStolenError);
+    const copies = await Promise.all(chats.map(async c => (await saved(c)).rows.length));
+    expect(copies.filter(Boolean)).toHaveLength(1);
+  }));
+
+  for (const [what, was, now] of [
+    ['a quote', "print('beds')", 'print(“beds”)'], ['an underscore', 'soil_mix = 2', 'soil\\_mix = 2'], ['a star', '* 2', '- 2'], ['emphasis', '__init__ = 1', 'init = 1'],
+  ] as const) test(`with ${what} changed in code gets that answer again`, () => inHome(async () => {
+    const c = chat(), code = (line: string) => `The sizes, ${mark(c)}:\n\n\`\`\`python\n${line}\n\`\`\`\n\nThat is all of it.`;
+    c.turns[3]!.text = code(now);
+    await goesOnWith(c, [{ role: 'user', text: `Which wood for ${mark(c)}?` }, { role: 'assistant', text: `Larch, ${mark(c)}.` }], oldText(c).replace(code(now), code(was)), [code(now)]);
   }));
 
   test('with a note of its owner at the end gets every new message', () => inHome(async () => {

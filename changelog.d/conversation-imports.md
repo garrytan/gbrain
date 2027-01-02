@@ -6,7 +6,7 @@
 
 ### Changed
 - An older page with a conversation's ID that writes the first answer or the first question differently no longer holds the conversation back: that message and the new ones are saved. Lists, headings, tables and quotes that another program marked in another way count as the same text.
-- When you archive or remove the source that older pages are in, the next connector sync saves the conversations that only those pages held.
+- When you archive or remove the source that older pages are in, the next connector sync says how many conversations it had left on them. `--full` saves those again.
 - An import says when older pages that already hold a conversation are in another source, because a search finds those only when it reads that source.
 - `gbrain connectors sync` no longer runs beside another sync of the same sign-in: it says that one is running and changes nothing.
 - A chat service that stops answering in the middle of a request no longer holds up a sync for good: after three minutes the request counts as failed and the sync goes on.
