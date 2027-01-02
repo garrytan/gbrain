@@ -63,6 +63,8 @@ import {
   DEFAULT_EMBED_KICKOFF_MIN_PAGES,
   DEFAULT_WINDOW_DAYS,
   readConnectorState,
+  signInMark,
+  sourceNotChosen,
   writeConnectorState,
   type ConnectorRef,
 } from './config-keys.ts';
@@ -204,6 +206,8 @@ export interface ConnectorSyncOpts {
   account?: string;
   /** Target source; default 'default'. */
   sourceId?: string;
+  /** The sign-in that source was named for (`chosenSource`), null when none was saved then. The sync refuses another one. Absent: the caller didn't look. */
+  signIn?: string | null;
   /** Ignore the watermark (first backfill / repair). */
   full?: boolean;
   /** List-only preview: no detail fetches, no writes, no watermark change. */
@@ -294,6 +298,10 @@ export async function runConnectorSync(
   const resolved = resolveCredential(opts.provider, account);
   if (!resolved) {
     return { ...base, status: 'auth_required', hint: provider.sessionInstructions(account) };
+  }
+
+  if (!opts.dryRun && opts.signIn !== undefined && opts.signIn !== signInMark(resolved.cred)) {
+    throw new Error(`Nothing was synced: ${ref} was signed in again meanwhile, and ${sourceNotChosen(ref)}`);
   }
 
   // Batches are removed inline; this clears what an interrupted sync left behind.

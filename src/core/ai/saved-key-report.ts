@@ -47,6 +47,7 @@ export const PAID_JOB_LABELS: Record<'search_index' | 'chat', Record<string, str
     'embed-backfill': 'Make older pages searchable by meaning',
     'embed-catch-up': 'Catch up on pages that are not searchable by meaning yet',
     'connector-sync': 'Bring in new items from connected apps',
+    'connector-sync-account': 'Bring in new items from another account of a connected app',
     contextual_reindex_per_chunk: 'Rebuild the search index with more context',
     'autopilot-cycle': 'Regular upkeep of the brain',
   },
