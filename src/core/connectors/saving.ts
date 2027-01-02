@@ -58,7 +58,7 @@ export interface CollectorPage {
   item: string;
   /** Where a new page goes, ending in `.md`. A page that is there already stays where it is. */
   path: string;
-  /** The whole page with its frontmatter. Outside text in it went through `connectorRender`. The store writes `collector_item` and `collector_part` into the header. */
+  /** The whole page with its frontmatter. Outside text in it went through `neutralizeOutsideText`. The store writes `collector_item` and `collector_part` into the header. */
   markdown: string;
   /** True: the page carries the private mark. */
   private: boolean;
@@ -72,6 +72,7 @@ export interface CollectorPage {
 export interface CollectorAddition extends Omit<CollectorPage, 'markdown'> {
   /** The start of the page, used when there is none yet. */
   head: string;
+  /** Outside text in it went through `neutralizeOutsideText`. */
   text: string;
   /** Written down by the collector before the first attempt. The same ID adds the text once, however often it is sent. */
   requestId: string;
@@ -89,6 +90,13 @@ export type PageSaved =
   | { status: 'removed_by_owner' }
   /** Nothing was written. The item is set aside. */
   | { status: 'refused'; code: string; message: string };
+
+/**
+ * What became of text for a page. `deleted`: the item's page was deleted and can still be restored, with everything in it.
+ * Nothing was written; the text goes onto a page of its own, for another item. Text that is refused isn't set aside,
+ * because the collector still has it: `aside` can't ask the service for it again.
+ */
+export type TextAdded = PageSaved | { status: 'deleted'; slug: string };
 
 /** `service_deleted`: the service says this item is deleted. `read_empty`: a complete, successful read of exactly this item (a day of a chat) came back empty. */
 export type DeletionProof = 'service_deleted' | 'read_empty';
@@ -170,11 +178,17 @@ export interface CollectorRun {
   keep(position: unknown, part?: string): Promise<void>;
   savePage(page: CollectorPage): Promise<PageSaved>;
   /**
-   * The whole stored page of an item, or null: to add to what the service no longer has. Waits for a save of it that is
-   * pending. It has what the owner added, and the header lines the store writes; `savePage` takes it back with those.
+   * The page of an item as this collector made it, or null: to add to what the service no longer has. Waits for a save of
+   * it that is pending. What the owner wrote on the page isn't in it, and `savePage` keeps that. It has the header lines
+   * the store writes; `savePage` takes it back with those.
    */
   page(item: string): Promise<string | null>;
-  addText(addition: CollectorAddition): Promise<PageSaved>;
+  /**
+   * Adds text at the end of an item's page, and makes the page when there is none. It answers once the text is in, so a
+   * message may be acknowledged after `saved` or `unchanged`. An item is written by `savePage` or by `addText`, not by
+   * both, and one page stays under about 1 MB: go on in a second one.
+   */
+  addText(addition: CollectorAddition): Promise<TextAdded>;
   outcome(requestId: string): Promise<AdditionOutcome>;
   deletePage(item: string, proof: DeletionProof): Promise<PageDeleted>;
   /** The items that have a page here, to compare with a complete list. One that is missing there has to be asked for by itself. */

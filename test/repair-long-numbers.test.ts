@@ -19,6 +19,7 @@ import { segmentedContentHash } from '../src/core/persistence/page-prepare.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resolveRepairScope, type RepairResult } from '../src/core/repair/core.ts';
+import { operations } from '../src/core/operations.ts';
 import { editNumbers } from '../src/core/repair/long-numbers-files.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
 import { contentHash } from '../src/core/utils.ts';
@@ -131,6 +132,24 @@ for (const backend of testBackends()) {
       expect(await readGitSourceHolds(engine, { sourceIds: [source] })).toEqual([]);
       expect(await engine.executeRaw('SELECT slug FROM pages WHERE source_id = $1 AND updated_at > links_extracted_at', [source])).toEqual(linksDue);
     };
+
+    test('a save that stops because two numbers fit goes through after the repair', async () => {
+      const near = String(BigInt(ID) - 1n);
+      await brain({ 'posts/one.md': page(`threads:\n  - ${ID}\n  - ${near}`) });
+      const call = (name: string, params: Record<string, unknown>) => inHome(() => operations.find(op => op.name === name)!.handler(
+        { engine, config: { engine: backend, embedding_disabled: true }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: true, sourceId: source } as never, params)) as Promise<any>;
+      const withoutTheFirst = async () => {
+        const { content, revision } = await call('get_page', { slug: 'posts/one', include_content: true });
+        return call('put_page', { slug: 'posts/one', content: content.replace(/(threads:\n)\s+- .*\n/, '$1'), expected_revision: revision }).then(() => 'saved', error => error.code);
+      };
+      const text = () => readFileSync(join(checkout, 'posts/one.md'), 'utf8'), before = text();
+      expect(await withoutTheFirst()).toBe('invalid_params');
+      expect(text()).toBe(before);
+      expect(await apply()).toMatchObject({ complete: true, repaired: 1 });
+      expect(await withoutTheFirst()).toBe('saved');
+      expect(text()).toContain(near);
+      expect(text()).not.toContain(ID);
+    });
 
     test('a right file puts the digits back in the row, and nothing else changes', async () => {
       await brain({ 'posts/one.md': page(`post_id: ${ID}\nthreads:\n  - ${THREAD}\n  - 7`), 'posts/plain.md': page('post_id: 12') });

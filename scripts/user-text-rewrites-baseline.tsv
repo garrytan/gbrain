@@ -39,7 +39,6 @@ src/core/context/session-start-sections.ts	text_rewrite	1	own state: gbrain writ
 src/core/creds/vault.ts	text_rewrite	1	own state: the saved-keys file, which gbrain writes under its lock and no one edits
 src/core/cycle.ts	text_rewrite	2	own state: a lock or its marker
 src/core/cycle/derived-write-through.ts	text_rewrite	2	to move: step 6 (notes changed by the nightly cycle and repairs)
-src/core/entities/identity-decisions.ts	text_rewrite	2	to move: step 6 (notes changed by the nightly cycle and repairs); its write, not counted before, goes through replace-file.ts and is counted now
 src/core/facts/fence-write.ts	text_rewrite	1	to move: step 5 (facts, takes and timeline lines in notes)
 src/core/facts/forget.ts	text_rewrite	1	to move: step 5 (facts, takes and timeline lines in notes)
 src/core/facts/proposal-supersede.ts	text_rewrite	2	to move: step 5 (facts, takes and timeline lines in notes)

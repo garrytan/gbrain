@@ -546,6 +546,8 @@ src/core/git/untrack-admission.ts	fs_import	1	W7: filesystem boundary moves to t
 src/core/git/upstream-history.ts	fs_import	1	W7: filesystem boundary moves to the local app; reads the tail of the checkout reflog to tell a rewritten upstream from a fast-forward (lifted out of worktree-refresh.ts)
 src/core/git/user-hooks.ts	fs_import	1	W7: filesystem boundary moves to the local app; #295631 reads the user's hook file and what it printed, and keeps the page files it may change
 src/core/git/user-hooks.ts	spawn_import	1	W7: process-wide effects move to src/cli; #295631 runs the user's own pre-commit and pre-push hooks as git would
+src/core/git/unfinished-move.ts	fs_import	1	W7: filesystem boundary moves to the local app; #14140 reads the files an update of the checkout left half-written and keeps a note beside the checkout git dir
+src/core/git/unfinished-move.ts	spawn_import	1	W7: git boundary moves to the local app; #14140 reads what a checkout of a commit writes for a file (git cat-file)
 src/core/github-app-token.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/github-saved-key.ts	process_env	2	W6: settings plane out of the core (#13461 moved github-source.ts's two token reads here)
 src/core/github-source.ts	fs_import	1	W7: filesystem boundary moves to the local app
