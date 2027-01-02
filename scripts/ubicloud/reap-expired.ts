@@ -13,6 +13,17 @@
  *   --max N              refuse the whole run (exit 3) when more than N VMs
  *                        are expired: a burst that large needs a human look (default 40)
  *   --now EPOCH          evaluate at this time (default now; for tests and replays)
+ *   --keep-list PATH     the keep list (default: the crews' ubicloud-keep.md on Capy Drive)
+ *
+ * The keep list is read on every run, dry run too. Under its "## Entries"
+ * heading each line is
+ *
+ *   - owner=<tag> | thread=<code> | until=<YYYY-MM-DDTHH:MMZ> | added=<YYYY-MM-DD> | reason=<text>
+ *
+ * and every VM of an owner with a future `until` is left alone ("kept until
+ * ..."); an `until` that has passed counts for nothing. If the file is missing,
+ * has no "## Entries" heading or holds a line there that can't be read, nothing
+ * is destroyed in that run (exit 4).
  *
  * Only names that carry a TTL are ever selected, in gstack's runner grammar
  * (exactly what gstack's `ubi-runner.sh reap` reads, expiring H hours after
@@ -42,14 +53,17 @@
  * which destroys it and polls until it is confirmed gone.
  *
  * Exit codes: 0 done (dry run, or every destroy confirmed), 1 the list or a
- * destroy failed, 2 usage, 3 more expired VMs than --max (nothing destroyed).
+ * destroy failed, 2 usage, 3 more expired VMs than --max (nothing destroyed),
+ * 4 the keep list is missing or can't be read (nothing destroyed).
  * Tests: test/scripts/ubicloud-reap-expired.test.ts.
  */
 
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const RUNNER = join(import.meta.dir, "ubi-runner.sh");
+const KEEP_LIST = "/home/user/.capy/drive/org-gstack-gbrain/software-factory/ubicloud-keep.md";
 const MAX_NAME = 63;
 const OWNER = "[a-z][a-z0-9]{0,11}";
 // gstack's vm_rows exactly: an owner-tagged or untagged ubirun- prefix, any
@@ -59,6 +73,7 @@ const UNTAGGED_TTL = /^ubirun-(\d{10})(?:-[a-z0-9-]*)?-t(\d{1,3})$/;
 const EXPIRING = new RegExp(`^ubirun-(${OWNER})-(\\d{10})-x(\\d{10})-([a-z0-9]{1,24})$`);
 const NO_EXPIRY = new RegExp(`^ubirun-(${OWNER})-(\\d{10})-([a-z0-9]{1,24})$`);
 const LEGACY = /^ubirun-(\d{10})-[a-z0-9]{1,24}$/;
+const KEEP_ENTRY = new RegExp(`^- owner=(${OWNER}) \\| thread=[^|]+ \\| until=(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2})Z \\| added=\\d{4}-\\d{2}-\\d{2} \\| reason=.*$`);
 
 export type ParsedName =
   | { kind: "expiring"; owner: string; createdAt: number; expiresAt: number }
@@ -91,19 +106,41 @@ export function expiringVmName(o: { owner: string; createdAt: number; ttlHours: 
 export interface VmRow { location: string; name: string }
 export interface PlanRow extends VmRow {
   parsed: ParsedName;
-  action: "destroy" | "keep" | "skip";
+  action: "destroy" | "keep" | "kept" | "held" | "skip";
+  keptUntil?: number;
   reason?: string;
   result?: "destroyed" | "failed";
 }
 
-export function planReap(rows: VmRow[], o: { now: number; graceSeconds: number }): PlanRow[] {
+/** Owner tag -> latest `until` (epoch seconds) of the keep list's entries; throws on anything it can't read. */
+export function parseKeepList(text: string): Map<string, number> {
+  const lines = text.split("\n").map((line) => line.trimEnd());
+  const start = lines.indexOf("## Entries");
+  if (start < 0) throw new Error('no "## Entries" heading');
+  const keep = new Map<string, number>();
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (!line || line.startsWith("#")) continue;
+    const m = KEEP_ENTRY.exec(line);
+    const until = m ? Date.parse(`${m[2]}:00Z`) : NaN;
+    if (!m || Number.isNaN(until) || !new Date(until).toISOString().startsWith(m[2]!)) throw new Error(`line ${i + 1} is not a readable entry: ${line}`);
+    keep.set(m[1]!, Math.max(until / 1000, keep.get(m[1]!) ?? 0));
+  }
+  return keep;
+}
+
+/** `keep` is the parsed keep list, or null when it could not be read: then no VM is selected. */
+export function planReap(rows: VmRow[], o: { now: number; graceSeconds: number; keep?: Map<string, number> | null }): PlanRow[] {
   return rows.map((row) => {
     const parsed = parseVmName(row.name);
     if (parsed.kind === "foreign") return { ...row, parsed, action: "skip", reason: "not named by ubi-runner" };
     if (parsed.kind === "legacy") return { ...row, parsed, action: "skip", reason: "legacy name" };
     if (parsed.kind === "no-expiry") return { ...row, parsed, action: "skip", reason: "no expiry" };
     if (EXPIRING.test(row.name) && parsed.expiresAt <= parsed.createdAt) return { ...row, parsed, action: "skip", reason: "expiry before creation" };
-    return { ...row, parsed, action: o.now >= parsed.expiresAt + o.graceSeconds ? "destroy" : "keep" };
+    const keptUntil = o.keep?.get(parsed.owner);
+    if (keptUntil !== undefined && keptUntil > o.now) return { ...row, parsed, action: "kept", keptUntil };
+    if (o.now < parsed.expiresAt + o.graceSeconds) return { ...row, parsed, action: "keep" };
+    return { ...row, parsed, action: o.keep === null ? "held" : "destroy" };
   });
 }
 
@@ -120,6 +157,8 @@ const threadOf = (owner: string) => {
 function actionLabel(row: PlanRow, apply: boolean): string {
   if (row.action === "skip") return `skip: ${row.reason}`;
   if (row.action === "keep") return "keep";
+  if (row.action === "kept") return `kept until ${new Date(row.keptUntil! * 1000).toISOString().slice(0, 16)}Z`;
+  if (row.action === "held") return "held: keep list unreadable";
   if (row.result) return row.result === "destroyed" ? "destroyed" : "destroy FAILED";
   return apply ? "destroy" : "would destroy";
 }
@@ -129,17 +168,17 @@ export function renderPlan(plan: PlanRow[], o: { now: number; apply: boolean; gr
   const foreign = plan.length - mine.length;
   const lines = [
     `reap-expired: ${o.apply ? "apply" : "dry run (pass --apply to destroy)"}, now ${new Date(o.now * 1000).toISOString()}, grace ${o.graceSeconds / 60}m`,
-    `${"OWNER".padEnd(13)} ${"ACTION".padEnd(26)} ${"AGE".padEnd(8)} ${"EXPIRY".padEnd(22)} VM`,
+    `${"OWNER".padEnd(13)} ${"ACTION".padEnd(28)} ${"AGE".padEnd(8)} ${"EXPIRY".padEnd(22)} VM`,
   ];
   for (const row of mine) {
     const p = row.parsed;
     const age = "createdAt" in p ? span(o.now - p.createdAt) : "-";
     const expiry = p.kind === "expiring" ? (p.expiresAt <= o.now ? `expired ${span(o.now - p.expiresAt)} ago` : `expires in ${span(p.expiresAt - o.now)}`) : "-";
-    lines.push(`${ownerOf(p).padEnd(13)} ${actionLabel(row, o.apply).padEnd(26)} ${age.padEnd(8)} ${expiry.padEnd(22)} ${row.location}/${row.name}`);
+    lines.push(`${ownerOf(p).padEnd(13)} ${actionLabel(row, o.apply).padEnd(28)} ${age.padEnd(8)} ${expiry.padEnd(22)} ${row.location}/${row.name}`);
   }
   if (foreign) lines.push(`${foreign} VM(s) not named by ubi-runner: skipped`);
   const count = (action: PlanRow["action"]) => plan.filter((row) => row.action === action).length;
-  lines.push(`summary: ${count("destroy")} expired (${o.apply ? "destroy" : "would destroy"}), ${count("keep")} not yet expired, ${mine.length - count("destroy") - count("keep")} without a usable expiry (never reaped), ${foreign} not ubi-runner's`);
+  lines.push(`summary: ${count("destroy")} expired (${o.apply ? "destroy" : "would destroy"}), ${count("keep")} not yet expired, ${count("kept")} kept by the keep list, ${count("held")} held (keep list unreadable), ${mine.length - count("destroy") - count("keep") - count("kept") - count("held")} without a usable expiry (never reaped), ${foreign} not ubi-runner's`);
   return lines.join("\n");
 }
 
@@ -189,7 +228,7 @@ function down(row: PlanRow): Promise<{ ok: boolean; log: string }> {
 
 function usage(message: string): never {
   console.error(`reap-expired: ${message}`);
-  console.error("usage: bun scripts/ubicloud/reap-expired.ts [--apply] [--grace-minutes N] [--max N] [--now EPOCH]");
+  console.error("usage: bun scripts/ubicloud/reap-expired.ts [--apply] [--grace-minutes N] [--max N] [--now EPOCH] [--keep-list PATH]");
   process.exit(2);
 }
 
@@ -198,6 +237,7 @@ async function main(argv: string[]) {
   let graceMinutes = 15;
   let max = 40;
   let now = Math.floor(Date.now() / 1000);
+  let keepList = KEEP_LIST;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     const num = () => {
@@ -209,10 +249,19 @@ async function main(argv: string[]) {
     else if (arg === "--grace-minutes") graceMinutes = num();
     else if (arg === "--max") max = num();
     else if (arg === "--now") now = num();
+    else if (arg === "--keep-list") keepList = argv[++i] ?? usage(`${arg} needs a path`);
     else usage(`unknown argument ${arg}`);
   }
   const graceSeconds = graceMinutes * 60;
-  const plan = planReap(await listVms(), { now, graceSeconds });
+  const rows = await listVms();
+  let keep: Map<string, number> | null = null;
+  let keepError = "";
+  try {
+    keep = parseKeepList(readFileSync(keepList, "utf8"));
+  } catch (error) {
+    keepError = error instanceof Error ? error.message : String(error);
+  }
+  const plan = planReap(rows, { now, graceSeconds, keep });
   const expired = plan.filter((row) => row.action === "destroy");
   if (apply && expired.length > max) {
     console.log(renderPlan(plan, { now, apply: false, graceSeconds }));
@@ -235,7 +284,8 @@ async function main(argv: string[]) {
   console.log(renderPlan(plan, { now, apply, graceSeconds }));
   console.log("");
   console.log(ownerNotices(plan, { now, apply }));
-  process.exit(failed ? 1 : 0);
+  if (!keep) console.error(`reap-expired: the keep list ${keepList} can't be read, so nothing was destroyed: ${keepError}`);
+  process.exit(!keep ? 4 : failed ? 1 : 0);
 }
 
 if (import.meta.main) {

@@ -42,6 +42,6 @@ export interface ChatMessage {
   answers?: { keys: readonly string[]; by: { sender: string; senderName: string | null; senderSaved: boolean } | null };
   /** A reaction or a vote. Whoever only does that in a group has not written there. */
   sign?: true;
-  /** Set when this message changes an earlier one: the earlier text stays on the page. */
-  change?: { kind: 'edited' | 'deleted'; sentAt: string | null };
+  /** Set when this message changes an earlier one: the earlier text stays on the page. `keys`: its possible keys here, when it wasn't here yet. */
+  change?: { kind: 'edited' | 'deleted'; sentAt: string | null; keys?: readonly string[] };
 }
