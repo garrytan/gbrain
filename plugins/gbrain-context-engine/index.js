@@ -9239,8 +9239,11 @@ function normalizeLoweredClaim(claim) {
   return out.replace(/ +/g, " ").replace(/\.(?=[. ]|$)/g, " ").replace(/ +/g, " ").replace(/^ | $/g, "");
 }
 function unbackedEntitySql(r, source = `${r}.source_id`) {
-  return `COALESCE(strpos(${r}.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
-    WHERE unbacked_page.source_id = ${source} AND unbacked_page.slug = ${r}.entity_slug AND unbacked_page.deleted_at IS NULL), false)`;
+  return unbackedNameSql(`${r}.entity_slug`, source);
+}
+function unbackedNameSql(name, source) {
+  return `COALESCE(strpos(${name}, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+    WHERE unbacked_page.source_id = ${source} AND unbacked_page.slug = ${name} AND unbacked_page.deleted_at IS NULL), false)`;
 }
 function ownedMemorySubjectSql(subject) {
   return `(starts_with(${subject}, 'memory/members/') OR ${subject} = 'memory/scope')`;
