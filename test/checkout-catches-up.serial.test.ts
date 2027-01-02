@@ -491,6 +491,8 @@ describe('local edits that merge no longer keep a checkout behind', () => {
       endings: here => { git(here, 'config', 'core.autocrlf', 'input'); put(here, 'a.md', MINE.replace('line 7\n', 'line 7\r\n')); },
       hidden: here => git(here, 'update-index', '--assume-unchanged', 'a.md'),
       driver: here => { put(here, '.git/info/attributes', '*.md merge=ours\n'); git(here, 'config', 'merge.ours.driver', 'true'); },
+      defaultDriver: here => { git(here, 'config', 'merge.take.driver', 'cp %B %A'); git(here, 'config', 'merge.default', 'take'); },
+      builtInDriver: here => { put(here, '.git/info/attributes', '*.md merge=text\n'); git(here, 'config', 'merge.text.driver', 'cp %B %A'); },
       filter: here => { put(here, '.git/info/attributes', '*.md filter=own\n'); git(here, 'config', 'filter.own.clean', 'grep -v secret'); put(here, 'a.md', `${MINE}secret\n`); },
     };
     for (const [name, change] of Object.entries(cases)) {

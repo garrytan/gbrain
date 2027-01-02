@@ -56,6 +56,8 @@ export function planMerge(top: string, paths: string[], target: string, objects:
     const merged = mergeTrees(top, edits, target, undefined, objects), plan: Plan = { edits, conflicts: new Set(merged.conflicts), files: new Map() };
     const free = paths.filter(p => !plan.conflicts.has(p));
     if (!free.length || !merged.tree) return plan;
+    // A driver of the user's own may drop a side without calling it a conflict.
+    if (git(top, ['config', '--get-regexp', '^merge\\.(default|(text|union|binary)\\.driver)$']).code !== 1) return plan;
     const changed = (a: string, b: string) => gitOk(top, ['diff', '--name-only', '-z', '--no-renames', a, b], 'diff', { env: objects }).split('\0').filter(Boolean);
     // Attributes decide how a file is written, so a change of them leaves nothing to compare with; a rename would put an edit at another path.
     if ([...changed('HEAD', edits), ...changed('HEAD', target)].some(p => /(^|\/)\.gitattributes$/.test(p))) return plan;
