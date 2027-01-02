@@ -1,4 +1,4 @@
-import { IS_USE_SQL } from '../mcp-usage.ts';
+import { NO_USE_CALLS } from '../mcp-usage.ts';
 import { CALLER_COLUMNS, currentCaller } from '../request-caller.ts';
 import {executeRawJsonb} from '../sql-query.ts';
 import { isMissingSchemaObject } from '../utils.ts';
@@ -78,19 +78,19 @@ export interface McpLifetimeUsageRow { token_name: string; requests: number; las
 
 const LIFETIME_WITH_ROLLUP_SQL = `SELECT token_name, sum(n)::bigint AS requests, max(newest) AS last_used_at FROM (
     SELECT token_name, count(*)::bigint AS n, max(created_at) AS newest
-      FROM mcp_request_log WHERE token_name = ANY($1::text[]) AND ${IS_USE_SQL} GROUP BY token_name
+      FROM mcp_request_log WHERE token_name = ANY($1::text[]) AND operation <> ALL($2::text[]) GROUP BY token_name
     UNION ALL
     SELECT token_name, requests, last_used_at FROM mcp_request_log_rollup WHERE token_name = ANY($1::text[])
   ) u GROUP BY token_name ORDER BY token_name COLLATE "C"`;
 
 const LIFETIME_KEPT_ONLY_SQL = `SELECT token_name, count(*)::bigint AS requests, max(created_at) AS last_used_at
-    FROM mcp_request_log WHERE token_name = ANY($1::text[]) AND ${IS_USE_SQL} GROUP BY token_name ORDER BY token_name COLLATE "C"`;
+    FROM mcp_request_log WHERE token_name = ANY($1::text[]) AND operation <> ALL($2::text[]) GROUP BY token_name ORDER BY token_name COLLATE "C"`;
 
 export async function readMcpLifetimeUsage(exec: LegacyUnscopedRead, tokenNames: readonly string[]): Promise<McpLifetimeUsageRow[]> {
   const [probe] = await exec.executeRaw<{ present: boolean }>("SELECT to_regclass('mcp_request_log_rollup') IS NOT NULL AS present");
   const rows = await exec.executeRaw<{ token_name: string; requests: number | string; last_used_at: unknown }>(
     probe?.present === true ? LIFETIME_WITH_ROLLUP_SQL : LIFETIME_KEPT_ONLY_SQL,
-    [[...tokenNames]],
+    [[...tokenNames], [...NO_USE_CALLS]],
   );
   return rows.map((r) => ({ token_name: r.token_name, requests: Number(r.requests), last_used_at: r.last_used_at ?? null }));
 }

@@ -314,7 +314,7 @@ function mountAdminOverviewApi(app: Express, ctx: ServeHttpContext): void {
           federated_read: [],
         })),
       ]);
-    } catch (e) {
+    } catch (e) { // capability-refusal-ok: HTTP 503 handler cannot rethrow an unhandled rejection into Express
       res.status(503).json({ error: 'service_unavailable' });
     }
   });

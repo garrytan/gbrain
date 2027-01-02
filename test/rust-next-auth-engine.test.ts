@@ -127,7 +127,7 @@ describe.skipIf(!PROGRAM)('a key for each agent, with the real engine', () => {
     const login = await fetch(`http://127.0.0.1:${port}/admin/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: OWNER }) });
     const sources = async () => await (await fetch(asked, { headers: { cookie: login.headers.get('set-cookie')!.split(';')[0]! } })).json();
     const team = { id: 'team', name: 'team', federated: true };
-    expect(await sources()).toEqual([{ ...team, kind: 'git', services: [], account: null, state: 'working', last_good_sync_at: expect.any(String), last_error: null, expected_every_seconds: 600, newest_content_at: null }]);
+    expect(await sources()).toEqual([{ ...team, kind: 'git', services: [], account: null, state: 'working', last_good_sync_at: expect.any(String), last_error: null, expected_every_seconds: 600, newest_content_at: null, older_items: null }]);
     const at = new Date().toISOString(), google = (more: object) => writeFileSync(join(dir, 'google', 'team.json'), JSON.stringify({ config: { g_account: 'alice@example.com', g_services: 'gmail,contacts' }, ...more }));
     const ran = { at, saved: 0, deleted: 0, waiting: 0, failing: [], errors: {}, notes: [] };
     mkdirSync(join(dir, 'google'), { recursive: true });

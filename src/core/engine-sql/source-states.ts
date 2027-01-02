@@ -31,7 +31,7 @@ export async function readSourceSyncRecords(exec: Pick<SqlExecutor, 'executeRaw'
     SELECT op, fingerprint, state->'last_failure'->>'code' AS code, state->'last_failure'->>'at' AS at, state->'last_run'->'stopped'->>'reason' AS stopped,
            state->'last_run'->'stopped'->>'message' AS message, state->'last_run'->>'finishedAt' AS finished_at, state->>'older_items' AS older_items
       FROM (SELECT op, fingerprint, completed_keys->0 AS state FROM op_checkpoints
-             WHERE op IN (${CONNECTOR_STATE_OP}, ${COLLECTOR_STATE}) AND fingerprint = ANY(${[...byKey.keys()]}::text[])) c`),
+             WHERE op = ANY(${[CONNECTOR_STATE_OP, COLLECTOR_STATE]}::text[]) AND fingerprint = ANY(${[...byKey.keys()]}::text[])) c`),
     read<{ source_id: string; code: string; at: unknown }>(sqlFragment`
     SELECT s.id AS source_id, c.completed_keys->0->>'code' AS code, c.updated_at AS at FROM op_checkpoints c
       JOIN sources s ON s.id = c.completed_keys->0->>'source_id' AND s.incarnation::text = c.completed_keys->0->>'source_incarnation'
