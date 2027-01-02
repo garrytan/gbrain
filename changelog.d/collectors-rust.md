@@ -5,4 +5,5 @@
 - What you write on a page stays, also when its service sends the page again. A page you remove for good isn't made again.
 - A backup also has how far each service was read. After a restore, what came in since is read again, and no page is made twice.
 - `gbrain engine move` and `gbrain engine back` take such a source along: how far it was read, its settings, and which pages you removed for good.
+- WhatsApp isn't collected on the Rust engine yet, because its server doesn't receive the messages: `gbrain sync` there only saves what had arrived before the move.
 - Contributed by @DaCal90 (reports and causes of seven cases).
