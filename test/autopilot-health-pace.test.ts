@@ -54,7 +54,8 @@ for (const kind of testBackends()) {
     /** One tick at `at`, and the names of the jobs it submitted. */
     async function tick(state: State, at: number) {
       await engine.executeRaw('DELETE FROM minion_jobs');
-      return withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+      // Cache off: this suite tests pacing's own read schedule, not the routing memo.
+      return withEnv({ GBRAIN_HOME: home, HOME: home, GBRAIN_AUTOPILOT_HEALTH_CACHE_TTL_MS: '0' }, async () => {
         const result = await dispatchAutopilotTick(engine, state as never, { repoPath: '', baseInterval: 300, jsonMode: true, wallNow: () => at });
         expect(result.cycleOk).toBe(true);
         const jobs = await engine.executeRaw<{ name: string }>('SELECT name FROM minion_jobs ORDER BY id');
