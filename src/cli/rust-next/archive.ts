@@ -23,7 +23,7 @@ import { parseTranscriptMaxBytes } from '../../core/transcripts/byte-cap.ts';
 import { createHermesSnapshotPool } from '../../core/transcripts/hermes-snapshot.ts';
 import { redactAgain, type KnownRedaction } from '../../core/transcripts/known-secrets.ts';
 import { loadImportRedactionPatterns, PART_TARGET_BYTES, redactSession, renderPartContent, type RenderedPart } from '../../core/transcripts/render.ts';
-import { shownBefore, textsOf, withoutAddedText, type SavedTurn } from '../../core/transcripts/saved-page.ts';
+import { linksBefore, shownBefore, textsOf, VOYAGE_MARK, withoutAddedText, type SavedTurn } from '../../core/transcripts/saved-page.ts';
 import { asBefore, goneFrom, joinParts, openMarks, turnOf } from '../../core/transcripts/saved-turns.ts';
 import { fileHasTimes, transcriptFullId, type ParsedSession, type TranscriptMessage } from '../../core/transcripts/types.ts';
 import { ask, refuseIfLeft, rustNextConfig } from './client.ts';
@@ -99,8 +99,8 @@ const split = (page: Saved) => {
 };
 const TURN = String.raw`\*\*[^*\n]+\*\* \(\d{4}-\d{2}-\d{2} [^)\n]*\): `;
 const turns = (body: string): string[] => body.split(new RegExp(`^(?=${TURN})`, 'm')).map(t => t.trim()).filter(t => new RegExp(`^${TURN}`).test(`${t} `));
-/** Whether a turn says what the saved one said, to the letter. It may have grown, and hide something of which nothing was hidden before. */
-const covers = (turn: string, raw: string | undefined, saved: string) => turn.startsWith(saved) || !saved.includes('<REDACTED:') && raw?.startsWith(saved) === true;
+/** Whether a turn says what the saved one said, to the letter. It may have grown, hide something of which nothing was hidden before, and show a link that an earlier version took for a key. */
+const covers = (turn: string, raw: string | undefined, saved: string) => turn.startsWith(saved) || (saved.includes(VOYAGE_MARK) && linksBefore(turn).startsWith(saved)) || !saved.includes('<REDACTED:') && raw?.startsWith(saved) === true;
 /** Whether every turn of the saved page is in the new one, in order. `raw`: the new one's turns with nothing hidden. */
 function holds(whole: string, raw: Map<string, string>, saved: string): boolean {
   const all = turns(whole);

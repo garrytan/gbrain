@@ -11,7 +11,7 @@ import {
   neutralizeRedactionMarkers,
   type DanglingForm,
 } from './secret-scan-labeled.ts';
-import { looksGenerated } from './secret-scan-assignment.ts';
+import { wordsAfterLabel } from './secret-scan-assignment.ts';
 
 /** A compiled transcript-lane pattern, in the shape of secret-scan.ts's `CompiledPattern`. */
 export interface CompiledTranscriptPattern {
@@ -35,7 +35,7 @@ export function compileTranscriptPatterns(): CompiledTranscriptPattern[] {
       ...(p.continuation ? { continuation: p.continuation } : { precheck: (line: string) => NETRC_PRECHECK_RE.test(line) }),
       validate: p.form === 'key' ? keyLabelValueIsCredential : (value: string, head: string) => labeledValueIsCredential(value, 'single', head),
       subject: neutralizeRedactionMarkers,
-      ...(p.form === 'key' ? {} : { besideLabelOnly: (_head: string, value: string) => !looksGenerated(value) }),
+      ...(p.form === 'key' ? {} : { besideLabelOnly: wordsAfterLabel }),
     });
   }
   return out;

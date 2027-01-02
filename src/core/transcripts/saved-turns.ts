@@ -22,7 +22,7 @@ import { neutralizeOutsideText } from '../outside-content.ts';
 import { IMPERATIVE_RES, OVERLAP_MESSAGES, loginsKnown, scanOnlyTurns, setLoginsKnown, setScanOnlyTurns, speakerLabel, type RedactedSession } from './render.ts';
 import { aboveNext, isAddressShape, namesLogin } from '../address-logins.ts';
 import { namedByContext, stripped } from './known-secrets.ts';
-import { LABEL_MARK, labelBefore, maskedBefore, pageTurns, readOwnText, readSavedParts, shownBefore, USER_MARK, withoutAddedText, type SavedPart, type SavedTurn } from './saved-page.ts';
+import { LABEL_MARK, labelBefore, linksBefore, maskedBefore, pageTurns, readOwnText, readSavedParts, shownBefore, USER_MARK, VOYAGE_MARK, withLinks, withoutAddedText, type SavedPart, type SavedTurn } from './saved-page.ts';
 import { isRelayedMessageText } from './claude-code-jsonl.ts';
 import { OTHER_AGENT_SPEAKER, fileHasTimes, filteredMessages, type ParsedSession, type TranscriptMessage } from './types.ts';
 
@@ -200,8 +200,8 @@ function wordEnd(text: string, at: number): number {
 /** The end of a mark that stands at `at`, else 0. */
 const markEnd = (text: string, at: number) => (text.startsWith('<REDACTED:', at) ? text.indexOf('>', at) + 1 : 0);
 
-/** What `text` has where `marked` has each of its marks, one word each; null when it is another text. `start`: also when it goes on behind that. */
-function fillWords(marked: string, text: string, start = false): Filler[] | null {
+/** What `text` has where `marked` has each of its marks, one word each; null when it is another text. */
+function fillWords(marked: string, text: string): Filler[] | null {
   const pieces = marked.split(MARK_RE);
   if (pieces.length < 2 || !text.startsWith(pieces[0]!)) return null;
   let at = pieces[0]!.length;
@@ -214,7 +214,7 @@ function fillWords(marked: string, text: string, start = false): Filler[] | null
     fillers.push({ rule: pieces[k]!, from: at, to });
     at = to + next.length;
   }
-  return at === text.length || start ? fillers : null;
+  return at === text.length ? fillers : null;
 }
 
 /** The same for a text known to be the marked one as a whole, whatever stands in the places of its marks. */
@@ -602,41 +602,6 @@ function unmaskFormer(saved: readonly SavedTurn[], messages: readonly Transcript
   return out;
 }
 
-/**
- * The saved turns with the links and page names an earlier version took for a vendor's key (#13744), as the file has them.
- * Such a key is known by its own format wherever it stands, so what the file's redacted message shows in the mark's place is none.
- */
-function unmaskNoKeys(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], times: readonly string[], dated: boolean): SavedTurn[] {
-  const byFormat = (rule: string) => rule !== 'user-pattern' && !namedByContext(rule);
-  const noKey = (text: string) => [...text.matchAll(MARK_RE)].some(mark => byFormat(mark[1]!));
-  if (!saved.some(turn => noKey(turn.text))) return [...saved];
-  const file = messages.map((m, i) => ({ label: speakerLabel(m), minute: minuteOf(times[i]!), text: pageText(m.text), long: longerThanAPart(m.text), taken: false }));
-  const fits = (fillers: Filler[] | null, text: string) => !!fillers && fillers.every(f => { const value = text.slice(f.from, f.to); return isMark(value) ? value === `<REDACTED:${f.rule}>` : byFormat(f.rule) && !/\s/.test(value); });
-  const out: SavedTurn[] = [];
-  for (let i = 0; i < saved.length; i++) {
-    const turn = saved[i]!;
-    const last = i === saved.length - 1;
-    let [end, text]: [number, string | undefined] = [i, undefined];
-    for (const m of file) {
-      if (m.taken || m.label !== turn.label || (dated && m.minute !== minuteOf(turn.timestamp))) continue;
-      const was = pageText(turn.text);
-      if (noKey(was) && (dated || was.replace(MARK_RE, '').length >= TELLING_CHARS)) {
-        const fillers = fillWords(was, m.text, last);
-        if (fits(fillers, m.text)) text = m.text.slice(0, fillers!.at(-1)!.to + was.split(MARK_RE).at(-1)!.length);
-      }
-      let whole = stripped(was);
-      for (let k = i + 1; text === undefined && m.long && k < saved.length && k - i < MAX_BLOCKS && saved[k]!.label === turn.label && saved[k]!.timestamp === turn.timestamp; k++) {
-        whole += stripped(saved[k]!.text);
-        if (noKey(whole) && longerThanAPart(whole) && fits(fillLong(whole, m.text), m.text)) [text, end] = [m.text, k];
-      }
-      if (text !== undefined) { m.taken = true; break; }
-    }
-    out.push(text === undefined ? turn : { ...turn, text });
-    i = end;
-  }
-  return out;
-}
-
 /** A message too long for its page was saved as blocks that repeat its anchor: joined again when the file holds the whole or, for the page's last message, more, or names it as taken back. */
 function joinContinued(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[]): SavedTurn[] {
   const whole = messages.filter(m => longerThanAPart(m.text)).map(m => ({ label: speakerLabel(m), key: stripped(m.text), text: m.text }));
@@ -712,8 +677,9 @@ export const openMarks = (saved: readonly SavedTurn[], explains: Explains) => {
 
 /** Per turn of the page: whether the file has no message that reads the same. `byKey`: the words of the file's messages. */
 export function goneFrom(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], dated: boolean): { gone: boolean[]; byKey: ReadonlyMap<string, number[]>; keys: string[] } {
-  const file = messages.map(m => ({ label: speakerLabel(m), minute: m.timestamp && dated ? minuteOf(m.timestamp) : undefined, key: stripped(shownBefore(pageText(m.text))), text: shownBefore(pageText(m.text)), long: longerThanAPart(m.text) }));
-  const keys = saved.map(turn => stripped(shownBefore(turn.text)));
+  const was = (text: string) => shownBefore(linksBefore(text));
+  const file = messages.map(m => ({ label: speakerLabel(m), minute: m.timestamp && dated ? minuteOf(m.timestamp) : undefined, key: stripped(was(pageText(m.text))), text: was(pageText(m.text)), long: longerThanAPart(m.text) }));
+  const keys = saved.map(turn => stripped(was(turn.text)));
   // A secret that only another message named can stand in the clear in the file now, but may not be one of the addresses.
   const fills = (fillers: Filler[] | null, text: string) => fillers?.every(f => `<REDACTED:${f.rule}>` === USER_MARK || !text.slice(f.from, f.to).includes(USER_MARK)) === true;
   /** The first of the turns up to `i` that together show the message; -1 when none do. */
@@ -724,7 +690,7 @@ export function goneFrom(saved: readonly SavedTurn[], messages: readonly Transcr
     let shown = '';
     for (let from = i; from >= 0 && saved[from]!.label === turn.label && saved[from]!.timestamp === turn.timestamp && (from === i || message.long); from--) {
       shown = keys[from]! + shown;
-      if (shown === message.key || (last && tells(shown) && message.key.startsWith(shown)) || (shown.replaceAll(USER_MARK, '').includes('<REDACTED:') && (message.long ? fills(fillWhole(shown, message.key), message.key) : fills(fillWords(shownBefore(turn.text), message.text), message.text)))) return from;
+      if (shown === message.key || (last && tells(shown) && message.key.startsWith(shown)) || (shown.replaceAll(USER_MARK, '').includes('<REDACTED:') && (message.long ? fills(fillWhole(shown, message.key), message.key) : fills(fillWords(was(turn.text), message.text), message.text)))) return from;
       if (shown.length > message.key.length && !shown.replaceAll(USER_MARK, '').includes('<REDACTED:')) break;
     }
     return -1;
@@ -809,9 +775,11 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, plain:
   const everywhere = elsewhere.length > 0 || maybe === 'all' || hasLostLogin([...dayBefore, ...own], plain.session.messages, dated, explains, plain.session.messages[(only?.[0] ?? 0) - 1]?.text);
   const lost = everywhere || maybe !== undefined;
   const pages = [...saved.turns, ...elsewhere];
-  const before = (one: RedactedSession) => (lost ? asBefore(one, pages, everywhere ? undefined : { dated }) : one);
+  // A page of an earlier version hides links as keys: the file's messages are read as it shows them, and get their links back at the end.
+  const linked = [...pages, ...dayBefore].some(turn => turn.text.includes(VOYAGE_MARK));
+  const asLinked = (one: RedactedSession): RedactedSession => (linked ? { ...one, session: { ...one.session, messages: one.session.messages.map(m => ({ ...m, text: linksBefore(m.text) })) } } : one);
+  const before = (one: RedactedSession) => (lost ? asBefore(asLinked(one), pages, everywhere ? undefined : { dated }) : asLinked(one));
   const redacted = before(plain);
-  const redact = (one: ParsedSession) => before(redactPlain(one));
   const pick = (r: RedactedSession, from = 0) => (only ?? r.session.messages.slice(from).map((_, i) => i)).map(i => r.session.messages[from + i]!);
   // As the renderer dates them: a message without a time carries the one before it.
   const timesOf = (messages: readonly TranscriptMessage[]) => {
@@ -822,7 +790,7 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, plain:
   const times = timesOf(mine);
   const hidden = (only ?? session.messages.map((_, i) => i)).map(i => leftOutWords(session.messages[i]!));
   const said = (messages: readonly TranscriptMessage[]) => messages.flatMap((m, i) => (hidden[i]?.length ? hidden[i].map(text => ({ ...m, text })) : [m]));
-  const turns = joinContinued(unmaskNoKeys(unmaskFormer(relabelRelayed(saved.turns, [...mine, ...session.messages]), mine, times, dated), mine, times, dated), said(mine));
+  const turns = joinContinued(unmaskFormer(relabelRelayed(saved.turns, [...mine, ...session.messages]), mine, times, dated), said(mine));
   const onPage = known && (only ?? session.messages.map((_, i) => i)).map(i => known(session.messages[i]!));
   const unexplained = unexplainedTurns(turns, explains);
   const safe = keepMarks(turns, mine, times, dated, unexplained, onPage);
@@ -844,7 +812,8 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, plain:
   const joined: ParsedSession = { meta: session.meta, messages: [...lead, ...session.messages] };
   setScanOnlyTurns(joined, scanOnlyTurns(session) ?? new Map());
   setLoginsKnown(joined, loginsKnown(session));
-  const all = redact(joined);
+  const inFull = redactPlain(joined);
+  const all = before(inFull);
   const redactedTurns = turns.map((turn, i): SavedTurn => {
     const label = speakerLabel(all.session.messages[i]!);
     if (!roles.has(label)) roles.set(label, roleOf(turn.label));
@@ -866,8 +835,10 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, plain:
       messages.push({ role: roleOf(label), timestamp, text, ...speakerOf(label) });
       origin.push(-1);
     } else {
-      messages.push(entry.text === undefined ? now[entry.now]! : { ...now[entry.now]!, text: entry.text });
-      origin.push(only ? only[entry.now]! : entry.now);
+      const at = only ? only[entry.now]! : entry.now;
+      const text = entry.text ?? now[entry.now]!.text;
+      messages.push({ ...now[entry.now]!, text: linked ? withLinks(text, inFull.session.messages[lead.length + at]!.text) : text });
+      origin.push(at);
     }
     flags.push(IMPERATIVE_RES.some(re => re.test(messages[messages.length - 1]!.text)));
   }

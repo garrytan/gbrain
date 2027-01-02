@@ -144,6 +144,17 @@ export const shownBefore = (text: string) => maskedBefore(text).map(piece => pie
 export const LABEL_MARK = USER_MARK.replace(':', ' ');
 export const labelBefore = (label: string) => maskedBefore(label).map(piece => (piece.was ? LABEL_MARK : piece.text)).join('');
 
+/** Earlier versions took every `pa-` with 20 characters behind it for a Voyage key, in links and page names too (#13744). */
+export const VOYAGE_MARK = '<REDACTED:voyage>';
+const VOYAGE_BEFORE_RE = /<REDACTED:voyage>|pa-[A-Za-z0-9_-]{20,}/g;
+export const linksBefore = (text: string) => text.replace(VOYAGE_BEFORE_RE, VOYAGE_MARK);
+/** `text` as such a page shows it, with what the chat's own message has in the places of these marks. */
+export function withLinks(text: string, message: string): string {
+  const has = message.match(VOYAGE_BEFORE_RE) ?? [];
+  let k = 0;
+  return text.split(VOYAGE_MARK).length - 1 === has.length ? text.replaceAll(VOYAGE_MARK, () => has[k++]!) : text;
+}
+
 /** Where a turn stands; a message without a time of its own can stand anywhere. */
 const place = (turn: SavedTurn) => `${turn.label}\u0000${turn.timestamp}`;
 const hashOf = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 10);
@@ -167,7 +178,9 @@ export async function readOwnText(engine: BrainEngine, sourceId: string, baseSlu
  */
 function ownLengths(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly SavedTurn[], own: OwnText, last: readonly string[] = []): number[] {
   const masked = part.edited && part.turns.some(turn => turn.text.includes(USER_MARK) || turn.label.includes(LABEL_MARK));
-  const said = Map.groupBy(masked ? [...now, ...now.map(turn => ({ ...turn, label: labelBefore(turn.label), text: shownBefore(turn.text) }))] : now, place);
+  const linked = part.edited && part.turns.some(turn => turn.text.includes(VOYAGE_MARK));
+  const forms = linked ? [...now, ...now.map(turn => ({ ...turn, text: linksBefore(turn.text) }))] : now;
+  const said = Map.groupBy(masked ? [...forms, ...forms.map(turn => ({ ...turn, label: labelBefore(turn.label), text: shownBefore(turn.text) }))] : forms, place);
   return part.turns.map((turn, i) => {
     const { text } = turn;
     if (!part.edited) return text.length;
@@ -176,7 +189,7 @@ function ownLengths(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly Sav
     const beside = (one: string) => (masked ? maskedBefore(one).map(piece => (shown.has(piece.text) ? piece.text : piece.was ?? piece.text)).join('') : one);
     const ends = (length: number) => length > 0 && (length === text.length || text[length] === '\n');
     const lengths = [
-      ...[...[...(said.get(place(turn)) ?? []), ...(said.get(place({ ...turn, timestamp: '' })) ?? [])].map(one => one.text), ...(i === part.turns.length - 1 ? last : [])].flatMap(one => [one, beside(one)]).map(one => one.trimEnd()).filter(one => text.startsWith(one)).map(one => one.length),
+      ...[...[...(said.get(place(turn)) ?? []), ...(said.get(place({ ...turn, timestamp: '' })) ?? [])].map(one => one.text), ...(i === part.turns.length - 1 ? linked ? [...last, ...last.map(linksBefore)] : last : [])].flatMap(one => [one, beside(one)]).map(one => one.trimEnd()).filter(one => text.startsWith(one)).map(one => one.length),
       ...(own[hashOf(place(turn))] ?? []).map(one => one.split('.')).filter(([length, hash]) => ends(Number(length)) && hashOf(text.slice(0, Number(length))) === hash).map(([length]) => Number(length)),
     ];
     return Math.max(0, ...lengths.filter(ends)) || text.length;

@@ -110,7 +110,7 @@ import { valueAllowlisted, pathAllowlisted, withoutRuleAllowed, type AllowedHit 
 import { PUSH_SCAN_MAX_FILE_BYTES } from './page-size-policy.ts';
 import {
   ASSIGNMENT_QUOTED_SOURCE, ASSIGNMENT_UNQUOTED_SOURCE, HIGH_ENTROPY_MIN_BITS_PER_CHAR, HIGH_ENTROPY_REQUIRES_DIGIT_RE,
-  HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE, assignmentKey, assignmentValueIsSecretShaped, looksGenerated, namesPassword,
+  HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE, assignmentKey, assignmentValueIsSecretShaped, canBeWords, looksGenerated, namesPassword, wordsAfterLabel,
 } from './secret-scan-assignment.ts';
 import type { ScanWork } from './secret-scan-work.ts';
 export { createScanWork, type ScanWork } from './secret-scan-work.ts';
@@ -711,7 +711,7 @@ function buildPatterns(opts: ScanOpts): CompiledPattern[] {
           re: new RegExp(source(assignmentKey(afterEscape ? ESCAPE_BOUNDARY : '(?:^|[^A-Za-z0-9])')), 'gi'),
           entropyGated: true,
           validate: assignmentValueIsSecretShaped,
-          besideLabelOnly: (head, value) => namesPassword(head) && !looksGenerated(value),
+          besideLabelOnly: (head, value) => namesPassword(head) && canBeWords(value),
           ...(afterEscape ? { afterEscape } : {}),
         });
       }
@@ -726,7 +726,7 @@ function buildPatterns(opts: ScanOpts): CompiledPattern[] {
         ...(p.continuation ? { continuation: p.continuation } : { precheck: (line: string) => LABELED_PRECHECK_RE.test(line) }),
         validate: (value: string, head: string) => labeledValueIsCredential(value, p.form, head),
         subject: neutralizeRedactionMarkers,
-        besideLabelOnly: (_head, value) => !looksGenerated(value),
+        besideLabelOnly: wordsAfterLabel,
       });
     }
   }
@@ -964,7 +964,7 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
             continue;
           }
         }
-        const beside = p.besideLabelOnly?.(head, value);
+        const beside = p.besideLabelOnly?.(head, value) && !(opts.transcriptRules && COOKIE_PRECHECK_RE.test(line));
         if (!taken) {
           taken = new Uint8Array(line.length);
         } else if (anyTaken(taken, start, end)) {
@@ -988,7 +988,7 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
         claim(p.name, value, start, m.index, false, beside);
       }
     }
-    for (const c of cells) if (!taken || !anyTaken(taken, c.start, c.start + c.value.length)) { taken ??= new Uint8Array(line.length); claim('labeled_credential', c.value, c.start, c.start, false, !looksGenerated(c.value)); }
+    for (const c of cells) if (!taken || !anyTaken(taken, c.start, c.start + c.value.length)) { taken ??= new Uint8Array(line.length); claim('labeled_credential', c.value, c.start, c.start, false, canBeWords(c.value)); }
     // GST-2768: cookie values (transcript lane), union coverage around anything already claimed.
     if (opts.transcriptRules === true && COOKIE_PRECHECK_RE.test(line)) {
       for (const c of cookieHeaderValues(line, inCurl)) {

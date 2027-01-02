@@ -8,6 +8,7 @@
  * 4. No production seam: the commands run as their own processes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -109,6 +110,16 @@ describe.skipIf(!PROGRAM)('chats on the rust-next engine', () => {
       expect(text).not.toContain(key.slice(3));
     }
     expect(await page(slug)).toContain('The postgres volume is safe.');
+
+    // As an earlier version saved it, the link taken for a key: it comes back, and the last message can have grown in its minute.
+    const [, head, body] = /^---\n([^]*?)\n---\n([^]*)$/.exec(await page(slug))!;
+    const was = body!.replaceAll(link.slice(link.indexOf('pa-')), '<REDACTED:voyage>').trim();
+    await over(slug, `---\n${head!.replace(/body_sha256: \w+/, `body_sha256: ${createHash('sha256').update(was).digest('hex')}`)}\n---\n\n${was}\n`);
+    expect(await page(slug)).not.toContain(link);
+    chat(id(74), [...turns, ['2026-11-04T09:00:00.000Z', 'user', 'The postgres volume is safe. Thank you.']]);
+    expect(day(await old(), slug)).toEqual(['saved']);
+    const text = await page(slug);
+    for (const has of [link, 'The postgres volume is safe. Thank you.', 'The key is <REDACTED:voyage>']) expect(text.split(has).length).toBe(2);
   }, 180_000);
 
   test('what somebody wrote into a page stays, and so do turns the chat has lost', async () => {
@@ -220,7 +231,7 @@ describe.skipIf(!PROGRAM)('chats on the rust-next engine', () => {
     for (const has of ['opens the shed', 'More']) expect(text).toContain(has);
     expect(text).not.toContain(key);
     forget(id(25));
-    const word = 'Vq8xT-tromble-Kestrel-57';
+    const word = 'Vq8-tromble-Kestrel-57';
     chat(id(26), [['2026-11-20T09:00:00.000Z', 'user', `Is ${word} any good?`]]);
     const later = (await old()).days.find((d: { slug: string; status: string }) => d.status === 'saved').slug;
     expect(await page(later)).toContain(word);

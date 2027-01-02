@@ -17,6 +17,8 @@ import { redactFindings, scanText, TRANSCRIPT_LANE_SCAN_OPTS } from '../src/core
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import { redactSession } from '../src/core/transcripts/render.ts';
+import { keepSavedTurns } from '../src/core/transcripts/saved-turns.ts';
+import type { ParsedSession } from '../src/core/transcripts/types.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { archivedPages, conversation, openTranscriptEngine, staticReader, type Turn } from './helpers/transcript-archive.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -123,7 +125,8 @@ describe('a value after a password label is hidden there only', () => {
     expect(later).toBe('The wordpress-2024-site folder holds the old site.');
   });
   test('a generated password is still hidden wherever the chat repeats it', () => {
-    for (const value of [['Xk29fjQ2', 'mmzPq81'].join(''), ['Tr0ub4', 'dor&3x'].join(''), ['k7Qw-Zr2mX', 'b9_TtLc4V'].join('')]) {
+    for (const value of [['Xk29fjQ2', 'mmzPq81'].join(''), ['Tr0ub4', 'dor&3x'].join(''), ['k7Qw-Zr2mX', 'b9_TtLc4V'].join(''), ['9f3a7c1e4b8d2056', 'a1f9e3c7b2d48019'].join(''),
+      ['9F3A7C1E4B8D2056', 'A1F9E3C7B2D48019'].join(''), '550e8400-e29b-41d4-a716-446655440000', ['K7Q2M9X4P8', 'V3N6W1R5T2'].join(''), ['k7q2m9x4p8', 'v3n6w1r5t2'].join(''), 'kafWep-3jyqsy-xozvuw', 'kafwep-jyqsy3-Xozvuw', 'Vq8-tromble-Kestrel-57']) {
       for (const said of [`password: ${value}`, `login: alice-example / ${value}`, `SMTP_PASSWORD=${value}`, `| user | password |\n|---|---|\n| alice-example | ${value} |`]) {
         for (const text of redact([said, `retrying with ${value} now`], `staging ${value}`)) expect({ said, text, has: text.includes(value) }).toEqual({ said, text, has: false });
       }
@@ -134,7 +137,44 @@ describe('a value after a password label is hidden there only', () => {
     for (const said of [`API_TOKEN=${value}`, `password_reset_token=${value}`, `Authorization: Bearer ${value}`, `API key:\n${value}`, `Cookie: session=${value}`]) {
       for (const text of redact([said, `retrying with ${value} now, and my_${value}`], `staging ${value}`)) expect({ said, text, has: text.includes(value) }).toEqual({ said, text, has: false });
     }
+    for (const [said, word] of [['Cookie: password=mycookievalue2026', 'mycookievalue2026'], ['password_reset_token: springfield7', 'springfield7'], ['password_token:\n9f3a7c1e4b8d2056', '9f3a7c1e4b8d2056']] as const)
+      expect(redact([said, `used ${word}`]).join('\n')).not.toContain(word);
     expect(redact([`the key is ${KEY}`, `token_${KEY}`]).join()).not.toContain(BODY);
+  });
+});
+
+describe('a page that an earlier version saved with links hidden as keys', () => {
+  const V = '<REDACTED:voyage>';
+  const at = (minute: number) => `2026-12-08T10:0${minute}:00.000Z`;
+  type Line = readonly [label: 'User' | 'Assistant', minute: number, text: string];
+  /** The turns to write: the page's, with the chat as its file has it now. */
+  const again = (saved: readonly Line[], file: readonly Line[]) => {
+    const session = { meta: { harness: 'claude-code' as const, sessionId: 'links-before-0001', startedAt: at(0) }, messages: file.map(([label, minute, text]) => ({ role: label === 'User' ? 'user' as const : 'assistant' as const, timestamp: at(minute), text })) };
+    const redact = (one: ParsedSession) => redactSession(one, { userPatternsPath: '/nonexistent' });
+    const plain = redact(session);
+    const turns = saved.map(([label, minute, text]) => ({ label, timestamp: at(minute), text }));
+    return (keepSavedTurns({ turns, ownerKnown: true, parts: 1 }, session, plain, redact)?.redacted ?? plain).session.messages.map(m => m.text);
+  };
+  const LINKED = 'Check https://example.com/pa-house-votes-on-the-new-budget';
+  const MASKED = `Check https://example.com/${V}`;
+
+  test('a secret beside the link that only the page still knows stays hidden', () => {
+    const value = ['q7Zk2mXb9T', 'tLc4VhN8sYd'].join('');
+    expect(again([['User', 0, 'Hello'], ['Assistant', 1, `${MASKED} with <REDACTED:bearer>`]], [['User', 0, 'Hello'], ['Assistant', 1, `${LINKED} with ${value}`]])).toEqual(['Hello', `${LINKED} with <REDACTED:bearer>`]);
+  });
+  test('a turn the chat has lost stays as it is beside another one that begins the same', () => {
+    const lost = `Read more at https://example.com/${V}`, other = 'Read more at https://example.com/changelog and let me know.';
+    expect(again([['Assistant', 0, lost]], [['Assistant', 0, other]]).sort()).toEqual([lost, other]);
+    expect(again([['User', 0, V]], [['User', 0, 'Please delete the old backup after checking.']]).sort()).toEqual([V, 'Please delete the old backup after checking.']);
+  });
+  test('the link goes to the turn that had it, not to an earlier one that reads the same', () => {
+    expect(again([['User', 0, MASKED], ['Assistant', 0, 'Thanks, that key worked.'], ['User', 0, MASKED]], [['User', 0, LINKED]])).toEqual([MASKED, 'Thanks, that key worked.', LINKED]);
+  });
+  test('a turn with an address and a link that were both hidden is there once, with both', () => {
+    expect(again([['User', 0, `Email <REDACTED:user-pattern> about ${MASKED}`]], [['User', 0, `Email alice-example@example.com about ${LINKED}`]])).toEqual([`Email alice-example@example.com about ${LINKED}`]);
+  });
+  test('a key and a link in one turn: the key stays hidden', () => {
+    expect(again([['User', 0, `${V} and ${MASKED}`], ['User', 1, 'Only here']], [['User', 0, `${KEY} and ${LINKED}`]])).toEqual([`${V} and ${LINKED}`, 'Only here']);
   });
 });
 
@@ -212,6 +252,19 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
           for (const words of ['Two links', 'too.', 'Thank you', ...(message === long ? ['Line 450 of'] : [])]) expect(text.split(words)).toHaveLength(2);
         }
       }, 180_000);
+
+    test(`${name}: a note somebody wrote below such a message stays when the link comes back`, async () => {
+      const turns: Turn[] = [['user', at(0), 'A link for the club:'], ['assistant', at(1), LINKED]];
+      await savedBefore(save, turns, source, /\bpa-[a-z-]{20,}/, 'voyage');
+      const [page] = await pagesOf(source);
+      await engine.putPage(page!.slug, { ...(await engine.getPage(page!.slug, { sourceId: source }))!, compiled_truth: `${page!.body.trimEnd()}\nMy note about the garden.` }, { sourceId: source });
+      for (let run = 0; run < 2; run++) {
+        await save([...turns, ['user', at(2), 'Thank you for both.']]);
+        const text = (await pagesOf(source)).map(p => p.body).join('\n');
+        for (const words of ['My note about the garden.', LINKED, 'Thank you for both.']) expect(text.split(words)).toHaveLength(2);
+        expect(text).not.toContain('<REDACTED:');
+      }
+    }, 120_000);
 
     test(`${name}: a chat an earlier version saved hides no more when it grows, and has every message once`, async () => {
       const before = await savedBefore(save, TURNS.slice(0, 2), source, /postgres/, 'labeled_credential');

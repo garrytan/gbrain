@@ -10974,6 +10974,10 @@ function looksGenerated(value) {
   const mixed = value.replace(/[.,;:!?)]+$/, "").split(/[-_./:]/).filter((part) => !/^(?:[A-Z]?[a-z0-9]*|[A-Z0-9]+)$/.test(part));
   return mixed.length > 2 || mixed.some((part) => !/^(?=.{1,16}$)[a-z]*[A-Z]*[a-z]*[A-Z]*[a-z]*\d*$/.test(part));
 }
+function canBeWords(value) {
+  const parts = value.split(/[-_./:]/);
+  return !looksGenerated(value) && !parts.some((part) => /\d[A-Za-z]|\d{9}/.test(part)) && !(/[A-Z]/.test(value) && parts.some((part) => /[A-Za-z]\d/.test(part)));
+}
 function assignmentValueIsSecretShaped(value) {
   if (/^[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\//.test(value))
     return false;
@@ -10985,7 +10989,7 @@ function assignmentValueIsSecretShaped(value) {
     return false;
   return !(value.startsWith("/") && !LEGACY_ASSIGNMENT_VALUE_RE.test(value));
 }
-var HIGH_ENTROPY_MIN_BITS_PER_CHAR = 3.5, HIGH_ENTROPY_REQUIRES_DIGIT_RE, HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE, assignmentKey = (boundary) => `${boundary}(?:(?:secret|token|passwd|password|passphrase|credential|api[_-]?key|apikey)[A-Za-z0-9_-]{0,64}|[A-Za-z][A-Za-z0-9_-]{0,63}[_-]key)(?:\\\\{0,3}["'])?(?:\\s*[:=]\\s*|%3[AaDd])`, ASSIGNMENT_QUOTED_SOURCE = (key) => `(${key}(?<!%3[AaDd])\\\\{0,3}["'])([^"'\\s]{11,4095}[^"'\\s\\\\])`, ASSIGNMENT_UNQUOTED_SOURCE = (key) => `(${key})((?<=%3[AaDd])(?:[A-Za-z0-9+/_=\\-!#$*@^~.?<>]|%(?!26)){11,4095}(?:[A-Za-z0-9+/_=\\-#$*@^~<>]|%(?!26))` + `|(?<!%3[AaDd])[A-Za-z0-9+/_=\\-!#$%*@^~.?<>]{11,4095}[A-Za-z0-9+/_=\\-#$%*@^~<>])`, namesPassword = (head) => /passw(?:or)?d|passphrase/i.test(head) && !/secret|token|credential|key/i.test(head), LEGACY_ASSIGNMENT_VALUE_RE, DOTTED_IDENTIFIER_RE2;
+var HIGH_ENTROPY_MIN_BITS_PER_CHAR = 3.5, HIGH_ENTROPY_REQUIRES_DIGIT_RE, HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE, assignmentKey = (boundary) => `${boundary}(?:(?:secret|token|passwd|password|passphrase|credential|api[_-]?key|apikey)[A-Za-z0-9_-]{0,64}|[A-Za-z][A-Za-z0-9_-]{0,63}[_-]key)(?:\\\\{0,3}["'])?(?:\\s*[:=]\\s*|%3[AaDd])`, ASSIGNMENT_QUOTED_SOURCE = (key) => `(${key}(?<!%3[AaDd])\\\\{0,3}["'])([^"'\\s]{11,4095}[^"'\\s\\\\])`, ASSIGNMENT_UNQUOTED_SOURCE = (key) => `(${key})((?<=%3[AaDd])(?:[A-Za-z0-9+/_=\\-!#$*@^~.?<>]|%(?!26)){11,4095}(?:[A-Za-z0-9+/_=\\-#$*@^~<>]|%(?!26))` + `|(?<!%3[AaDd])[A-Za-z0-9+/_=\\-!#$%*@^~.?<>]{11,4095}[A-Za-z0-9+/_=\\-#$%*@^~<>])`, namesPassword = (head) => /passw(?:or)?d|passphrase/i.test(head) && !/secret|token|credential|key/i.test(head), wordsAfterLabel = (head, value) => !/secret|token|key/i.test(head) && canBeWords(value), LEGACY_ASSIGNMENT_VALUE_RE, DOTTED_IDENTIFIER_RE2;
 var init_secret_scan_assignment = __esm(() => {
   HIGH_ENTROPY_REQUIRES_DIGIT_RE = /[0-9]/;
   HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE = /[^0-9]/;
@@ -11055,7 +11059,7 @@ function compileTranscriptPatterns() {
       ...p.continuation ? { continuation: p.continuation } : { precheck: (line) => NETRC_PRECHECK_RE.test(line) },
       validate: p.form === "key" ? keyLabelValueIsCredential : (value, head) => labeledValueIsCredential(value, "single", head),
       subject: neutralizeRedactionMarkers,
-      ...p.form === "key" ? {} : { besideLabelOnly: (_head, value) => !looksGenerated(value) }
+      ...p.form === "key" ? {} : { besideLabelOnly: wordsAfterLabel }
     });
   }
   return out;
@@ -11463,7 +11467,7 @@ function buildPatterns(opts) {
           re: new RegExp(source(assignmentKey(afterEscape ? ESCAPE_BOUNDARY : "(?:^|[^A-Za-z0-9])")), "gi"),
           entropyGated: true,
           validate: assignmentValueIsSecretShaped,
-          besideLabelOnly: (head, value) => namesPassword(head) && !looksGenerated(value),
+          besideLabelOnly: (head, value) => namesPassword(head) && canBeWords(value),
           ...afterEscape ? { afterEscape } : {}
         });
       }
@@ -11477,7 +11481,7 @@ function buildPatterns(opts) {
         ...p.continuation ? { continuation: p.continuation } : { precheck: (line) => LABELED_PRECHECK_RE.test(line) },
         validate: (value, head) => labeledValueIsCredential(value, p.form, head),
         subject: neutralizeRedactionMarkers,
-        besideLabelOnly: (_head, value) => !looksGenerated(value)
+        besideLabelOnly: wordsAfterLabel
       });
     }
   }
@@ -11634,7 +11638,7 @@ function scanInternal(text, opts) {
             continue;
           }
         }
-        const beside = p.besideLabelOnly?.(head, value);
+        const beside = p.besideLabelOnly?.(head, value) && !(opts.transcriptRules && COOKIE_PRECHECK_RE.test(line));
         if (!taken) {
           taken = new Uint8Array(line.length);
         } else if (anyTaken(taken, start, end)) {
@@ -11655,7 +11659,7 @@ function scanInternal(text, opts) {
     for (const c of cells)
       if (!taken || !anyTaken(taken, c.start, c.start + c.value.length)) {
         taken ??= new Uint8Array(line.length);
-        claim("labeled_credential", c.value, c.start, c.start, false, !looksGenerated(c.value));
+        claim("labeled_credential", c.value, c.start, c.start, false, canBeWords(c.value));
       }
     if (opts.transcriptRules === true && COOKIE_PRECHECK_RE.test(line)) {
       for (const c of cookieHeaderValues(line, inCurl)) {

@@ -101,14 +101,23 @@ export const ASSIGNMENT_UNQUOTED_SOURCE = (key: string) =>
 /** True when the key in `head` names a password (`SMTP_PASSWORD=`) and no token, key or other secret (`password_reset_token=`). */
 export const namesPassword = (head: string): boolean => /passw(?:or)?d|passphrase/i.test(head) && !/secret|token|credential|key/i.test(head);
 /**
- * True for what a generator makes and no text says: in some part of it the case, digits or signs are mixed as in no word,
- * name, number, hash or date (`postgres`, `wordpress2024`, `GitHub`, `notes-2026-10-02`). Of random values of 43 letters,
- * digits, `-` and `_`, one in a million doesn't.
+ * True for random characters of every kind, as in a key: in some part of the value the case, digits or signs are mixed as
+ * in no word, name, number, hash or date of a link. Of random values of 43 letters, digits, `-` and `_`, one in a million isn't.
  */
 export function looksGenerated(value: string): boolean {
   const mixed = value.replace(/[.,;:!?)]+$/, '').split(/[-_./:]/).filter((part) => !/^(?:[A-Z]?[a-z0-9]*|[A-Z0-9]+)$/.test(part));
   return mixed.length > 2 || mixed.some((part) => !/^(?=.{1,16}$)[a-z]*[A-Z]*[a-z]*[A-Z]*[a-z]*\d*$/.test(part));
 }
+/**
+ * True for a value that a text can also say: words or names, with a number behind or between them (`postgres`,
+ * `wordpress2024`, `GitHub`, `notes-2026-10-02`). A hash, a UUID or what a password generator makes isn't one.
+ */
+export function canBeWords(value: string): boolean {
+  const parts = value.split(/[-_./:]/);
+  return !looksGenerated(value) && !parts.some((part) => /\d[A-Za-z]|\d{9}/.test(part)) && !(/[A-Z]/.test(value) && parts.some((part) => /[A-Za-z]\d/.test(part)));
+}
+/** The same after a password or login label, and not after one that names a key or token (`password_reset_token:`). */
+export const wordsAfterLabel = (head: string, value: string): boolean => !/secret|token|key/i.test(head) && canBeWords(value);
 /** The legacy (pre-punctuation) value class, whole-value form. */
 const LEGACY_ASSIGNMENT_VALUE_RE = /^[A-Za-z0-9+/_=-]+$/;
 /** A dotted member path in code (`process.env.DB_PASSWORD_2`): every segment an identifier. */

@@ -54,7 +54,7 @@ const TEAMMATE = '<teammate-message teammate_id="researcher" color="blue">\nI mo
 const AGENT = '<agent-message from="tester">\nAll 41 tests pass.\n</agent-message>';
 const PROMPT = 'Please split this between two helpers.';
 /** Labelled only in the teammate's message; the assistant repeats the bare value. */
-const SECRET = 'tr0UB4dorX-Example-9931';
+const SECRET = 'tr0ub4dor-Example-9931';
 const TEAMMATE_SECRET = `<teammate-message teammate_id="researcher">\nThe staging password: ${SECRET}\n</teammate-message>`;
 const secretLines = (day?: string) => [claudeLine('user', at(0, day), PROMPT), claudeLine('user', at(1, day), LEAD + TEAMMATE_SECRET), claudeLine('assistant', at(2, day), `I signed in with ${SECRET} and it worked.`)];
 /** The hooks' local corpus is scanned for token shapes only, so there the message labels a bearer token. */
