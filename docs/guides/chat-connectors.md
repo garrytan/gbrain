@@ -53,7 +53,8 @@ for work:
 
 ```bash
 gbrain connectors auth chatgpt --account work --cookie -
-gbrain connectors sync chatgpt --account work
+gbrain connectors sync chatgpt --account work --source <id>   # name its source once
+gbrain connectors sync chatgpt --account work                 # from then on
 gbrain connectors status chatgpt                 # lists every sign-in, as chatgpt and chatgpt:work
 gbrain connectors logout chatgpt --account work
 ```
@@ -62,12 +63,19 @@ Each has its own progress, unfinished conversations and "sign in again" mark.
 Without `--account`, a command means the sign-in that has no name of its own; the
 `GBRAIN_CONNECTOR_*` variables replace only that one.
 
-Everyone who may read a source can read the conversations in it. To keep an
-account's conversations apart, name its source once:
-`gbrain connectors sync chatgpt --account work --source <id>`. Every later sync of
-that sign-in uses it, until you name another. If you never name one, they go to
-the same source as the others, under `conversations/<provider>/`, and `auto_sync`
-and `sync --all` leave that sign-in out.
+Everyone who may read a source can read the conversations in it, so you name the
+source of a further sign-in once, with `--source <id>`. Every later sync of it
+uses that source, until you name another. Before that, GBrain brings in nothing
+of it: `gbrain connectors sync` says what is missing, and `auto_sync` and
+`sync --all` leave it out.
+
+The choice belongs to the sign-in, not to its name. When you sign in again under
+the same name, or sign out first, name the source again; `gbrain connectors auth`
+prints the command with the one from before. Each computer that signs in under that
+name is a sign-in of its own, so name the source once on each.
+
+On Postgres, each computer whose worker should sync such a sign-in needs this
+version of GBrain. An older worker leaves these jobs waiting.
 
 The first sync of a sign-in lists everything, and leaves out a conversation whose
 page was deleted from that source. The result says how many; `--full` brings them
@@ -299,7 +307,8 @@ while the job waited. Only an explicit `gbrain connectors sync <provider>`
 (inline or `--background`) syncs a provider with `auto_sync` off.
 
 On PGLite (the default engine, no worker daemon) sync runs inline; on Postgres,
-`--background` submits a `connector-sync` minion job (one at a time per sign-in).
+`--background` submits a `connector-sync` minion job, or `connector-sync-account`
+for a sign-in with a name (one at a time per sign-in).
 
 ## Config keys
 
@@ -309,7 +318,7 @@ On PGLite (the default engine, no worker daemon) sync runs inline; on Postgres,
 | `connectors.sync_floor_min` | `1440` | Scheduled-sync cadence floor (minutes). |
 | `connectors.embed_kickoff_min_pages` | `25` | Embed backfill after a run importing ≥ this many pages. |
 | `connectors.doctor_stale_hours` | `72` | `gbrain doctor` flags a stalled auto-sync past this. |
-| `connectors.<provider>:<name>.source_id` | — | Source of a sign-in with a name. Set by `connectors sync --account <name> --source <id>`. |
+| `connectors.<provider>:<name>.source_id.<sign-in>` | — | Source named for that one sign-in. Set by `connectors sync --account <name> --source <id>`, not by hand. |
 | `connectors.<p>.auto_sync` | off | Opt-in scheduled sync for a provider. |
 | `connectors.<p>.last_sync_at` | — | Stamped each run (staleness gate). |
 | `connectors.<p>.auth_error_at` | — | Stamped on a dead credential. |

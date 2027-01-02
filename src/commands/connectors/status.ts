@@ -21,7 +21,8 @@ import {
   connectorRefArgs,
   isTruthy,
   readConnectorState,
-  sourceIdKey, sourceOfSignIn,
+  sourceNotChosen,
+  sourceOfSignIn,
 } from '../../core/connectors/config-keys.ts';
 import { takeAccountFlag } from './account-flag.ts';
 import { fullSyncArgv, readFailedLedger, toolResultsNote, undecided } from '../../core/connectors/failed-ledger.ts';
@@ -56,11 +57,10 @@ export async function runConnectorStatus(engine: BrainEngine, argv: string[]): P
   }
 
   const rows = [];
-  const scheduled = (await engine.getConfig(sourceIdKey())) || 'default';
   for (const { prov, name } of providers.flatMap(prov => prov ? (account === undefined ? connectorAccountNames(prov.name) : [account]).map(name => ({ prov, name })) : [])) {
-    const ref = connectorRef(prov.name, name), sourceId = await sourceOfSignIn(engine, ref) ?? scheduled;
+    const ref = connectorRef(prov.name, name), sourceId = await sourceOfSignIn(engine, ref);
     const { resolved, problem } = signInStatus(prov.name, name);
-    const ledger = await readFailedLedger(engine, ref, sourceId);
+    const ledger = sourceId ? await readFailedLedger(engine, ref, sourceId) : {};
     const undecidedIds = new Set(undecided(ledger));
     const unresolved = Object.entries(ledger).filter(([id]) => !undecidedIds.has(id)).map(([id, e]) => ({
       id,
@@ -82,9 +82,9 @@ export async function runConnectorStatus(engine: BrainEngine, argv: string[]): P
       token_expires_at: resolved?.cred.expiresAt ?? null,
       auto_sync: isTruthy(await engine.getConfig(autoSyncKey(prov.name))),
       source_id: sourceId,
-      last_sync_at: await readConnectorState(engine, ref, sourceId, 'last_sync_at'),
+      last_sync_at: sourceId && await readConnectorState(engine, ref, sourceId, 'last_sync_at'),
       auth_error_at: (await engine.getConfig(authErrorAtKey(ref))) || null,
-      watermark_iso: await readConnectorState(engine, ref, sourceId, 'watermark_iso'),
+      watermark_iso: sourceId && await readConnectorState(engine, ref, sourceId, 'watermark_iso'),
       unresolved,
       undecided: [...undecidedIds].map((id) => ({ id, title: ledger[id]!.title ?? null, code: ledger[id]!.code, updated_at: ledger[id]!.updatedAt, page: ledger[id]!.page ?? null })),
       tool_results_note: toolResultsNote(Object.values(ledger)),
@@ -102,7 +102,8 @@ export async function runConnectorStatus(engine: BrainEngine, argv: string[]): P
     const auth = r.auth_error_at ? `  ⚠ auth error at ${r.auth_error_at} (re-auth: gbrain connectors auth ${connectorRefArgs(ref).join(' ')})` : '';
     console.log(
       `${ref}  [${r.spec_target_status}]  ${cred}  auto_sync=${r.auto_sync}\n` +
-        `  last_sync: ${r.last_sync_at ?? 'never'}  watermark: ${r.watermark_iso ?? 'none'}${auth}`,
+        `  last_sync: ${r.last_sync_at ?? 'never'}  watermark: ${r.watermark_iso ?? 'none'}${auth}` +
+        (!ref.includes(':') || !r.credential_present ? '' : `\n  source: ${r.source_id ?? sourceNotChosen(ref)}`),
     );
     for (const u of r.undecided.slice(0, UNDECIDED_NAMED)) {
       console.log(`  maybe the same: ${u.id}${u.title ? ` "${u.title}"` : ''}${u.page ? ` and ${u.page.slug} (source ${u.page.source_id})` : ''}`);
@@ -111,7 +112,7 @@ export async function runConnectorStatus(engine: BrainEngine, argv: string[]): P
       console.log(`  ${r.undecided.length} conversation(s) not saved until you decide${r.undecided.length > UNDECIDED_NAMED ? ' (--json lists them all)' : ''}: gbrain connectors sync ${connectorRefArgs(ref).join(' ')} --source ${r.source_id} ` +
         '--same <ID,ID> saves nothing of them, also not what the older page lacks; --as-new <ID,ID> saves them on pages of their own as well');
     }
-    if (r.unresolved.length === 0) continue;
+    if (r.unresolved.length === 0 || r.source_id === null) continue;
     const needsFull = r.unresolved.filter((u) => u.needs_full_sync).length;
     console.log(
       `  ⚠ archive incomplete: ${r.unresolved.length} conversation(s) not archived yet; sync retries them automatically` +

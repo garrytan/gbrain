@@ -36,7 +36,7 @@ import {
   isTruthy,
   listErrorKey,
   readConnectorState,
-  sourceIdKey, sourceOfSignIn, sourceNotChosen,
+  sourceOfSignIn, sourceNotChosen,
 } from '../../../core/connectors/config-keys.ts';
 
 export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check> {
@@ -53,14 +53,18 @@ export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check>
   const locked = connectorProviderNames().some(provider => listConnectorAccounts(provider).length === 0 && signInStatus(provider).problem);
   let fix: Action | undefined;
   const now = Date.now();
-  const scheduled = (await engine.getConfig(sourceIdKey())) || 'default';
 
   for (const { provider, ref, args, savedAt } of connectorProviderNames().flatMap(provider => listConnectorAccounts(provider).map(saved => {
     const ref = connectorRef(provider, saved.account);
     return { ...saved, provider, ref, args: connectorRefArgs(ref).join(' ') };
   }))) {
     anyCredential = true;
-    const chosen = await sourceOfSignIn(engine, ref), sourceId = chosen ?? scheduled;
+    const sourceId = await sourceOfSignIn(engine, ref), authErrorAt = await engine.getConfig(authErrorAtKey(ref));
+    if (sourceId === null) {
+      if (authErrorAt && savedAt && authErrorAt > savedAt) problems.push(`${ref}: re-auth needed — run \`gbrain connectors auth ${args}\``);
+      else if (isTruthy(await engine.getConfig(autoSyncKey(provider)))) problems.push(`${ref}: auto_sync leaves it out, because ${sourceNotChosen(ref)}`);
+      continue; // nothing is brought in from it, so there is nothing else to report
+    }
 
     const ledger = await readFailedLedger(engine, ref, sourceId);
     const waiting = new Set(undecided(ledger));
@@ -94,7 +98,6 @@ export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check>
       }
     }
 
-    const authErrorAt = await engine.getConfig(authErrorAtKey(ref));
     if (authErrorAt && savedAt && authErrorAt > savedAt) {
       problems.push(`${ref}: re-auth needed — run \`gbrain connectors auth ${args}\``);
       continue; // a dead credential subsumes staleness
@@ -108,8 +111,7 @@ export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check>
       );
     }
 
-    if (isTruthy(await engine.getConfig(autoSyncKey(provider))) && chosen === null) problems.push(`${ref}: auto_sync leaves it out, because ${sourceNotChosen(ref)}`);
-    else if (isTruthy(await engine.getConfig(autoSyncKey(provider)))) {
+    if (isTruthy(await engine.getConfig(autoSyncKey(provider)))) {
       const lastSyncAt = await readConnectorState(engine, ref, sourceId, 'last_sync_at');
       const lastMs = lastSyncAt ? Date.parse(lastSyncAt) : NaN;
       if (!Number.isFinite(lastMs) || now - lastMs >= staleHours * 3_600_000) {
