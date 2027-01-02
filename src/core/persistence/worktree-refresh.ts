@@ -54,6 +54,7 @@ import { classifyOriginUniqueViolation } from './origin-guard.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
 import { ledgerLocation, readLedger } from '../git/commit-ledger.ts';
 import { adoptSameContent, blockedFiles, FAST_FORWARD, holdMovedPages, localOnlyAt, withIncomingContent } from '../git/fast-forward.ts';
+import { clearUnfinished, hasUnfinishedMove, startMove, type Unfinished } from '../git/unfinished-move.ts';
 import { inTurns } from '../replace-file.ts';
 import { upstreamBeforeFetch, upstreamRewrite } from '../git/upstream-history.ts';
 import { upstreamInDatabase } from '../sync-upstream-rewrite.ts';
@@ -669,7 +670,12 @@ async function precheck(engine: BrainEngine, git: Git, sourceId: string, fetchTi
     const plan = await precheck(engine, git, sourceId, fetchTimeoutMs, false, run).catch(async error => { notePublished(error, published); throw error instanceof OperationError && error.code === 'refresh_diverged' && await revParse(git, root, 'HEAD') !== oldHead ? retryInTick(error) : error; });
     return { ...plan, published: { ...published, sha: pushed.sha ?? plan.targetHead } };
   }
-  const dirt = await dirtyOverlap(git, root, oldHead, targetHead);
+  let dirt = await dirtyOverlap(git, root, oldHead, targetHead);
+  if (dirt.overlap.length && hasUnfinishedMove(root)) {
+    const lock = await (await import('../git/commit-push.ts')).acquireCommitLockAsync(root);
+    try { clearUnfinished(root); } finally { await lock.release(); }
+    dirt = await dirtyOverlap(git, root, oldHead, targetHead);
+  }
   if (dirt.overlap.length) throw dirtyRefusal(sourceId, dirt.overlap);
   return { binding, root, members, upstreamRef, oldHead, targetHead, ...dirt };
 }
@@ -1248,15 +1254,17 @@ async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, pl
           return abort(engine, current, ['fenced'], opError(error.code === 'git_index_locked' ? 'git_index_locked' : 'git_index_stale', `${error.message} Nothing moved.`, error.detail ? `If no git command is running in that checkout, remove ${error.detail}, then retry gbrain sources refresh ${sourceId}.`
             : `Retry gbrain sources refresh ${sourceId} once the other git exits.`, { detail: error.detail, fix: error.fix, retryable: error.code === 'git_index_locked' }));
         })) unlocked();
+        const settle = await (async () => startMove(plan.root, row.target_head))().catch(error => abort(engine, current, ['fenced'], error));
         // GST-1623: the merge runs only when this marked the row; a row recovery moved off `fenced` meanwhile is not merged over.
         const marked = await engine.transaction(async tx => {
           await tx.executeRaw("SELECT set_config('synchronous_commit','on',true)");
-          return tx.executeRaw(`UPDATE persistence_worktree_refreshes SET outcome=outcome||jsonb_build_object('merge_started',true,'merge_started_at',$2::bigint),updated_at=now() WHERE id=$1::uuid AND state='fenced' RETURNING id`, [row.id, Date.now()]);
-        });
+          return tx.executeRaw<{ id: string }>(`UPDATE persistence_worktree_refreshes SET outcome=outcome||jsonb_build_object('merge_started',true,'merge_started_at',$2::bigint),updated_at=now() WHERE id=$1::uuid AND state='fenced' RETURNING id`, [row.id, Date.now()]);
+        }).catch(error => { settle(); throw error; });
+        if (!marked.length) settle();
         if (!marked.length) throw refusal('refresh_source_changed', 'The refresh record was moved by recovery before the merge; nothing was merged.', `gbrain sources refresh ${sourceId} --resume`, row.id);
         const move = () => git(['-C', plan.root, ...FAST_FORWARD, '--no-edit', '--quiet', row.target_head], 120_000);
         const done = await inTurns(holdMovedPages(plan.root, row.target_head));
-        let merge: Awaited<ReturnType<typeof move>>, after: string | null;
+        let merge: Awaited<ReturnType<typeof move>>, after: string | null, unfinished: Unfinished | null = null;
         try {
           merge = await move();
           after = await headOf(git, plan.root);
@@ -1271,7 +1279,7 @@ async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, pl
             after = await headOf(git, plan.root);
             if (merge.code !== 0 && after === row.old_head) undo();
           }
-        } finally { await inTurns(done()); }
+        } finally { try { unfinished = settle(); } finally { await inTurns(done()); } }
         if (merge.code !== 0 || after !== row.target_head) {
           const refused = merge.stderr.trim().split('\n')[0] || `exit ${merge.code}`;
           if (after === row.old_head && INDEX_LOCKED.test(merge.stderr)) await abort(engine, current, ['fenced'], opError('git_index_locked',
@@ -1279,6 +1287,8 @@ async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, pl
             `A git process outside gbrain's commit lock holds .git/index.lock. Retry gbrain sources refresh ${sourceId} once it exits; nothing moved.`, { retryable: true }));
           const blocked = after === row.old_head ? blockedFiles(plan.root, merge.stderr, row.target_head) : null;
           if (blocked) await abort(engine, current, ['fenced'], dirtyRefusal(sourceId, [...blocked.local_only, ...blocked.edited]));
+          if (unfinished) await abort(engine, current, ['fenced'], opError('storage_error', `git merge --ff-only failed (${refused}); HEAD is unchanged at ${row.old_head}. ${unfinished.message}`,
+            `Fix what Git names (make room on the disk, or make the attachment's download work), then retry gbrain sources refresh ${sourceId}. There is nothing to commit or discard.`));
           if (after === row.old_head) await abort(engine, current, ['fenced'], refusal('refresh_dirty',
             `git merge --ff-only refused (${refused}); HEAD is unchanged at ${row.old_head}.`,
             `Commit or discard the paths git names (check gbrain sources writer status ${sourceId} --json for pending git effects), then retry gbrain sources refresh ${sourceId}.`));

@@ -27,6 +27,7 @@ import { inTurns } from './replace-file.ts';
 import { pullShared, acquireCommitLockAsync } from './git/commit-push.ts';
 import { ageMs, CATCH_UP_MS, lagText, mergedText } from './git/behind.ts';
 import { adoptSameContent, blockedFiles, blockedNextStep, blockedReason, FAST_FORWARD, holdMovedPages, sparseRefusal, type BlockedFiles } from './git/fast-forward.ts';
+import { clearUnfinished, hasUnfinishedMove, startMove, type Unfinished } from './git/unfinished-move.ts';
 
 export type RemoteUrlErrorCode =
   | 'invalid_url'
@@ -236,24 +237,35 @@ export async function pullRepo(repoPath: string, opts: { timeoutMs?: number; sig
       signal: opts.signal,
     });
     const kept = sparseRefusal(repoPath, '@{upstream}');
+    const settle = kept ? null : startMove(repoPath, '@{upstream}');
+    let merge = { error: new Error('git pull refused') as Error | null, stdout: '', stderr: kept ?? '' };
+    let unfinished: Unfinished | null = null;
     const done = kept ? null : await inTurns(holdMovedPages(repoPath, '@{upstream}'));
-    let merge: Awaited<ReturnType<typeof move>>;
-    try {
-      merge = kept ? { error: new Error('git pull refused'), stdout: '', stderr: kept } : await move();
-      const undo = merge.error && !kept && !opts.signal?.aborted ? adoptSameContent(repoPath, merge.stderr, '@{upstream}') : null;
+    if (!kept) try {
+      merge = await move();
+      const undo = merge.error && !opts.signal?.aborted ? adoptSameContent(repoPath, merge.stderr, '@{upstream}') : null;
       if (undo) {
         merge = await move();
         if (merge.error) undo();
       }
-    } finally { if (done) await inTurns(done()); }
+    } finally { try { unfinished = settle?.() ?? null; } finally { if (done) await inTurns(done()); } }
     if (merge.error) {
       const blocked = blockedFiles(repoPath, merge.stderr, '@{upstream}');
-      if (!blocked) fail(merge.stderr.trim() || merge.error.message, merge.error);
+      if (!blocked) fail([merge.stderr.trim() || merge.error.message, unfinished?.message].filter(Boolean).join('. '), merge.error);
       else throw new GitOperationError('pull', `git pull did not move ${repoPath}: ${blockedReason(blocked)}. ${blockedNextStep(blocked)}`, merge.error, blocked);
     }
   } finally {
     await lock.release();
   }
+}
+
+/** Before a sync reads the checkout: put back what an update that stopped left, or refuse when one of the files `reads` names can't be written yet. */
+export async function putBackUnfinished(root: string, reads: (path: string) => boolean, signal?: AbortSignal): Promise<void> {
+  if (!hasUnfinishedMove(root)) return;
+  let lock: { release(): Promise<void> };
+  // While the lock is taken, an update is under way rather than stopped, and its files aren't waited for.
+  try { lock = await acquireCommitLockAsync(root, 2_000, signal); } catch (e) { if ((e as { code?: string }).code !== 'commit_lock_busy') throw e; return; }
+  try { clearUnfinished(root, reads); } finally { await lock.release(); }
 }
 
 /**

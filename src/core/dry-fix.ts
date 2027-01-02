@@ -13,7 +13,8 @@
  * Dry-run mode returns proposed edits without writing to disk.
  */
 
-import { readFileSync, writeFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync } from 'fs';
+import { rewriteFileSync } from './atomic-write.ts';
 import { join } from 'path';
 import { assertLegacySkillFilesystemWrite, confinedSkillChildWrite } from './skillpack/writer-guard.ts';
 import {
@@ -475,7 +476,7 @@ function attemptInsertFix(
 
   assertLegacySkillFilesystemWrite(skillPath);
   try {
-    writeFileSync(skillPath, next, 'utf-8');
+    rewriteFileSync(skillPath, next);
   } catch {
     return { ...base, status: 'error', reason: 'write_error' };
   }
@@ -583,7 +584,7 @@ function attemptFix(
 
   assertLegacySkillFilesystemWrite(skillPath);
   try {
-    writeFileSync(skillPath, next, 'utf-8');
+    rewriteFileSync(skillPath, next);
   } catch {
     return { ...base, status: 'error', reason: 'write_error' };
   }
