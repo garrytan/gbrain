@@ -254,6 +254,8 @@ export interface ConnectorPublishCtx {
   stagedGit?: StagedConnectorGitBatch;
   /** Records each page the run saves as owed its facts, so a run that stops early does not lose them (connectorOwedFacts). */
   owed?: OwedFacts | null;
+  /** Throws in the transaction of an unmanaged database write when the run may no longer write. */
+  fence?: (tx: Pick<BrainEngine, 'executeRaw'>) => Promise<void>;
 }
 
 export interface ConnectorPage {
@@ -505,6 +507,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const result = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
       content_author,
       beforeCommit: async (tx, stored, unchanged) => {
+        await ctx.fence?.(tx);
         if (!unchanged) await markRendered(tx, ctx.tag as ConnectorKind, sourceId, stored);
         if (existing && !unchanged) await tx.transaction(async savepoint => { retire = { reason: page.retireReason, upTo: await newestFactIdSql(savepoint) }; }).catch(rethrowCapabilityRefusal);
         // An update is not recorded without that limit: a later run would withdraw the facts of the new text as well.
@@ -671,7 +674,7 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
   const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]);
   if (rows.length) {
     const { hideGonePages } = await import('../persistence/sync-delete-tombstones.ts');
-    await hideGonePages(engine, sourceId, [slug], movedTo);
+    await hideGonePages(engine, sourceId, [slug], movedTo, ctx.fence);
     summary.deleted++;
   }
 }
