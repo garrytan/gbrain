@@ -494,7 +494,7 @@ async function dirtyOverlap(git: Git, root: string, from: string, to: string): P
   const ignored = local.filter(path => !dirty.some(entry => entry === path || (entry.endsWith('/') && path.startsWith(entry))));
   const same = withIncomingContent(root, dirty.filter(path => !untracked.has(path)), to);
   const inTheWay = (path: string) => untracked.has(path) ? local.some(file => file === path || (path.endsWith('/') && file.startsWith(path)) || path.startsWith(`${file}/`)) : !same.has(path);
-  const touches = (path: string) => incoming.some(file => file === path || (path.endsWith('/') && file.startsWith(path)) || path.startsWith(`${file}/`));
+  const touches = (path: string) => incoming.some(file => file === path || file.startsWith(path.endsWith('/') ? path : `${path}/`) || path.startsWith(`${file}/`));
   const ours = (path: string) => isPhysicalRootMetadata(path.replace(/\/$/, '')) || path === '.gbrain-managed' || path.startsWith('.gbrain-managed/');
   const unique = [...new Set(dirty)].filter(path => !ours(path)).sort();
   const under = stagedUnderneath(root, to);
