@@ -13,6 +13,7 @@ import type { BrainEngine } from '../../core/engine.ts';
 import { TRUST_TIERS, trustLabel } from '../../core/trust/tier.ts';
 import type { TrustBackfillReport } from '../../core/trust/backfill.ts';
 import type { CliDispatchContext } from '../command-table.ts';
+import { intInRange } from '../flag-values.ts';
 import { TRUST_OWNER_USAGE, isTrustOwnerSubcommand, localTrustBackend, reportTrustCliError, runTrustOwnerCommand } from '../../commands/trust.ts';
 import { TRUST_CLAIM_USAGE } from '../../commands/trust-claim.ts';
 
@@ -123,7 +124,7 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
   const dryRun = rest.includes('--dry-run');
   const sizeAt = rest.indexOf('--batch-size');
   const batchSize = sizeAt >= 0 ? Number(rest[sizeAt + 1]) : undefined;
-  if (batchSize !== undefined && (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 100_000)) {
+  if (sizeAt >= 0 && !intInRange(rest[sizeAt + 1] ?? '', { min: 1, max: 100_000 })) {
     await refuse(args, '--batch-size must be an integer from 1 to 100000.', `Run gbrain trust ${sub} --batch-size 500, or omit --batch-size for the default.`);
     return;
   }
