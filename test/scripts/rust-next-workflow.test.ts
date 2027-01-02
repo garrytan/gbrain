@@ -26,6 +26,10 @@ const EXPECTED_PATHS = [
   'src/core/rust-next/**',
   'src/core/brain-copy/**',
   'src/commands/engine-*.ts',
+  'src/cli/main.ts',
+  'src/commands/doctor/checks/rust-engine.ts',
+  'src/core/hardened-git.ts',
+  'docs/reference/engines-internals.md',
   'test/rust-next-*.test.ts',
   'test/helpers/rust-next-*.ts',
   'test/helpers/brain-with-everything.ts',
@@ -94,6 +98,14 @@ describe('rust-next.yml path scoping and durability jobs', () => {
     expect(move?.strategy?.matrix?.database).toEqual(['pglite', 'postgres']);
     expect(Object.keys(move?.services ?? {})).toEqual(['postgres']);
     expect(move?.steps?.find(s => s.run?.includes('rust-next-move-engine'))?.env?.GBRAIN_TEST_COPY_DATABASE_URL).toContain("matrix.database == 'postgres'");
+  });
+
+  test('every file that moves a brain is run, and can start from Postgres', () => {
+    const list = readFileSync(join(ROOT, 'test/rust-next-move-engine.test.ts'), 'utf8');
+    for (const file of new Bun.Glob('rust-next-*-engine.ts').scanSync(join(ROOT, 'test/helpers'))) {
+      expect(list).toContain(`['${file}'`);
+      expect(readFileSync(join(ROOT, 'test/helpers', file), 'utf8'), file).toMatch(/GBRAIN_TEST_COPY_DATABASE_URL|asked-brain/);
+    }
   });
 
   test('keeps stage1-integrated excluded from the default rust-next workspace and forbids unsafe_code', () => {

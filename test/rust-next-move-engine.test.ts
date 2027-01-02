@@ -29,6 +29,7 @@ if (PROGRAM) await sideBySide([
   ['rust-next-google-own-page-engine.ts'],
   ['rust-next-copy-engine.ts'],
   ['rust-next-google-moved-engine.ts'],
+  ['rust-next-days-engine.ts'],
   ['rust-next-renamed-origin-engine.ts'],
   ['rust-next-google-renamed-engine.ts'],
   ['rust-next-hidden-chats-engine.ts'],

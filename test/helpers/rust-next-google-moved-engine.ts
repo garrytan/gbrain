@@ -6,7 +6,7 @@
  *    back with its next message, as it did there, with its note and its mark.
  * 2. Fails when: a purged item comes back, a note or a mark is lost or doubled, everything is read again, or a setting that isn't there yet is taken over in silence, or the owner
  *    of a source that `gbrain sources add` refuses is sent to that command.
- * 3. Needs the built program: GBRAIN_TEST_RUST_NEXT_BIN is its absolute path. The old brain is PGLite.
+ * 3. Needs the built program: GBRAIN_TEST_RUST_NEXT_BIN is its absolute path. The old brain is PGLite, or Postgres with GBRAIN_TEST_COPY_DATABASE_URL.
  * 4. No production seam: the commands run as their own processes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -14,10 +14,12 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { addThread } from './connector-holds-fixture.ts';
+import { emptyDatabase } from './empty-database.ts';
 import { contact, event, madeUpGoogle } from './made-up-google.ts';
 
-const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
+const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!, POSTGRES = process.env.GBRAIN_TEST_COPY_DATABASE_URL;
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'gm-')));
 const dir = join(home, 'rust');
 const ME = 'olga@example.com';
@@ -51,7 +53,8 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     mail.threads.get('aa0')!.messages[0]!.body = 'Your verification code is 482913. The first message of Kettle.';
     people.all = [contact('c1', 'Bob Example', 'bob@example.com'), contact('c2', 'Carol Example', 'carol@example.com'), contact('c3', 'Dora Example', 'dora@example.com'), contact('c5', 'Fay Example', 'fay@example.com'), contact('c6', 'Gus Example', 'gus@example.com')];
     events.all = [event('e1', 'Tea', Date.now() + 2 * DAY), event('e2', 'Lunch', Date.now() + 3 * DAY)];
-    await ok(['init', '--pglite', '--no-embedding', '--non-interactive']);
+    if (POSTGRES) await emptyDatabase(POSTGRES);
+    await ok(['init', ...(POSTGRES ? ['--url', POSTGRES] : ['--pglite']), '--no-embedding', '--non-interactive']);
     await ok(['config', 'set', 'google.gmail.redact_credentials', 'true']);
     await ok(['sources', 'add', 'mail', '--kind', 'google', '--account', ME, '--access', 'env', '--token-env', 'FAKE_TOKEN', '--history-days', '60']);
     await ok(['sources', 'add', 'tiers', '--kind', 'google', '--account', ME, '--access', 'env', '--token-env', 'FAKE_TOKEN', '--services', 'gmail', '--ingest-tiers']);
@@ -72,8 +75,8 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     await ok(['sync', '--source', 'mail', '--no-embed']);
     expect(await there(slugs.Trashed!)).toBe(false);
     // Purges from before they noted the item have only the text's hash.
-    const old = new PGLiteEngine();
-    await old.connect({ engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') });
+    const old = POSTGRES ? new PostgresEngine() : new PGLiteEngine();
+    await old.connect(POSTGRES ? { engine: 'postgres', database_url: POSTGRES } : { engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') });
     try { expect(await old.executeRaw("DELETE FROM page_purges WHERE content_hash LIKE 'item:%' AND slug = ANY($1::text[]) RETURNING 1", [[slugs['Purged long ago'], slugs['Dora Example']]])).not.toEqual([]);
       // A source from before the brain had one writer for each folder, and only synced since: no writer is entered for its folder.
       expect(await old.executeRaw("DELETE FROM persistence_source_bindings WHERE source_id = 'tiers' RETURNING 1")).toHaveLength(1); } finally { await old.disconnect(); }
