@@ -29,10 +29,7 @@
 import { hostname } from 'node:os';
 import type { BrainEngine } from '../engine.ts';
 import { tryAcquireDbLock } from '../db-lock.ts';
-import type { OperationContext } from '../ops/contract.ts';
-import type { GBrainConfig } from '../config.ts';
-import { persistenceConsumerConfig } from '../persistence/service.ts';
-import { resolveCliWriteWaitMs } from '../persistence/write-wait.ts';
+import { backgroundContext } from '../persistence/background-context.ts';
 import { insideCoordinatedWrite } from '../persistence/context.ts';
 import { resolveArchiveEnabled } from './archive-default.ts';
 import { addDays, localDay } from './archive-day.ts';
@@ -185,11 +182,7 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
     try {
       const run = opts.run ?? (await import('./archive.ts')).runTranscriptArchive;
       const readers = opts.readers;
-      const makeContext = async (sourceId: string): Promise<OperationContext> => {
-        const config = persistenceConsumerConfig(engine) ?? ({ engine: engine.kind } as GBrainConfig);
-        return { engine, config, remote: false, admissionOrigin: 'background', sourceId, dryRun: false,
-          logger: { info() {}, warn() {}, error() {} }, writeWaitMs: resolveCliWriteWaitMs({ config }) };
-      };
+      const makeContext = async (sourceId: string) => backgroundContext(engine, sourceId);
       const record: ArchiveMaintenanceRecord = { at, runner: opts.runner, status: 'ok', written: 0, held: 0, errors: [] };
       try {
         const deadlineAtMs = Date.now() + (opts.budgetMs ?? ARCHIVE_MAINTENANCE_BUDGET_MS);
