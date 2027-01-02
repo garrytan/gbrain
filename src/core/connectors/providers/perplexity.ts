@@ -22,6 +22,8 @@ import type { ChatHistoryProvider, ConnectorCredential, ConversationStub, ProbeR
 
 export const PERPLEXITY_BASE_URL = 'https://www.perplexity.ai';
 
+const NOTICE = "Perplexity has no official way to do this, and its terms don't allow reading it with automatic tools, so it is your decision.";
+
 export const PERPLEXITY_WEB_API_SPEC_TARGET: HostSpecTarget = {
   id: 'perplexity-web-api-2027-01',
   status: 'provisional',
@@ -72,6 +74,8 @@ export const perplexityProvider: ChatHistoryProvider = {
   strategies: ['browser-session'],
   specTarget: PERPLEXITY_WEB_API_SPEC_TARGET,
   baseUrl: PERPLEXITY_BASE_URL,
+  notice: NOTICE,
+  whenBlocked: 'save the threads from your own browser with the script in docs/guides/chat-connectors.md#perplexity + `gbrain transcripts ingest`',
   /** A thread is asked for by the name in its link (`orgId`), which its id can't be turned back into. */
   routesByOrg: true,
 
@@ -142,8 +146,8 @@ export const perplexityProvider: ChatHistoryProvider = {
       `  2. Open DevTools → Application → Cookies → www.perplexity.ai; copy the value of \`${SESSION_COOKIE}\`.`,
       `  3. Run: gbrain connectors auth ${connectorRefArgs(connectorRef('perplexity', account)).join(' ')} --cookie -   (paste \`${SESSION_COOKIE}=<value>\`, then Ctrl-D)`,
       '',
-      "Perplexity has no official way to do this, and its terms don't allow reading it with automatic tools, so it is your",
-      'decision. GBrain reads only your own threads, slowly, one request at a time.',
+      NOTICE,
+      'GBrain reads only your own threads, slowly, one request at a time.',
       'Your cookie is stored only on this machine, always encrypted, and is sent only to perplexity.ai. If a sync is blocked, save',
       'the threads from your browser instead (docs/guides/chat-connectors.md#perplexity) and run `gbrain transcripts ingest <file>`.',
     ].join('\n');

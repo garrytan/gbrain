@@ -381,9 +381,11 @@ export async function saveCredentialAsync(cred: ConnectorCredential, opts?: { gb
 /** Perplexity's sign-in opens everything of the account and its terms rule automatic reading out, so it is only ever kept encrypted. */
 const ENCRYPTED_ONLY: ReadonlySet<CredentialProviderName> = new Set(['perplexity']);
 
+export const savedOnlyEncrypted = (provider: CredentialProviderName): boolean => ENCRYPTED_ONLY.has(provider);
+
 /** Throws when this sign-in may only be kept encrypted and nothing is set up here for that. */
 export async function requireEncryption(provider: CredentialProviderName, gbrainHome?: string): Promise<void> {
-  if (ENCRYPTED_ONLY.has(provider) && !await new FileVaultBackend(vaultPath(gbrainHome)).encrypted())
+  if (savedOnlyEncrypted(provider) && !await new FileVaultBackend(vaultPath(gbrainHome)).encrypted())
     throw new CredentialError('creds_input_invalid', ` (GBrain keeps the sign-in of ${provider} only encrypted, and encryption isn't set up on this computer; set it up once with gbrain custody init --recovery-out <new file>, then sign in again)`);
 }
 

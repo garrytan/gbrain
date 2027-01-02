@@ -16,6 +16,10 @@ export function getConnectorProvider(name: string): ChatHistoryProvider | null {
   return connectorProviders.find((p) => p.name === name) ?? null;
 }
 
+/** What to do when a service refuses the sync, as a sentence without its end. */
+export const whenBlocked = (name: ConnectorProviderName): string =>
+  getConnectorProvider(name)!.whenBlocked ?? 'use the official export + `gbrain transcripts ingest`';
+
 export function isConnectorProviderName(name: string): name is ConnectorProviderName {
   return connectorProviders.some((p) => p.name === name);
 }

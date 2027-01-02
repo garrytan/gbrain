@@ -328,7 +328,7 @@ The server of `gbrain serve --http` offers the same import to its admin page (`f
 
 | Call | What it does |
 |---|---|
-| `GET /admin/api/v1/conversations` | For each service: its sign-in, the daily sync, the unsure conversations, and the last run with its progress |
+| `GET /admin/api/v1/conversations` | For each service: its sign-in, a `notice` its owner reads before connecting (Perplexity has one), the daily sync, the unsure conversations, and the last run with its progress |
 | `POST /admin/api/v1/conversations/<provider>/run` `{"kind": "preview" \| "sample" \| "all"}` | Starts a run and answers at once. `sample` fetches up to 5 conversations |
 | `POST .../<provider>/stop` | Stops within seconds. What is saved stays, and `all` goes on from there. A sync that was started elsewhere, for example in a terminal, has to be stopped there: then this answers 409 |
 | `POST .../<provider>/decide` `{"same": [ids], "as_new": [ids]}` | The owner's answer about unsure conversations, like `--same` and `--as-new`. The next `all` acts on it |

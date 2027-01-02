@@ -27,9 +27,11 @@ import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { chatgptHandler, newFixtureState, type FixtureConversation, type FixtureState } from './fixtures/connectors/fixture-server.ts';
 import { connectTemplateBrain } from './helpers/brain-template.ts';
+import { PERPLEXITY_BASE_URL } from '../src/core/connectors/providers/perplexity.ts';
+import { perplexityHandler, perplexityState } from './fixtures/connectors/perplexity.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
-import { envForFile } from './helpers/with-env.ts';
+import { envForFile, withEnv } from './helpers/with-env.ts';
 
 setDefaultTimeout(60_000);
 const home = mkdtempSync(join(tmpdir(), 'gbrain-conversations-'));
@@ -43,11 +45,11 @@ interface Service { provider: string; name: string; sign_in: string; saved_key_e
 
 for (const backend of testBackends()) describe(`conversation imports in the web admin [${backend}]`, () => {
   let engine: BrainEngine, close: () => Promise<void>, server: Server, base: string, state: FixtureState, gate: Promise<void> | null = null, n = 0;
-  const databaseUrl = process.env.DATABASE_URL;
+  const databaseUrl = process.env.DATABASE_URL, perplexity = perplexityState();
   const fetchImpl = async (url: string, init?: unknown) => {
     const request = new Request(url, init as RequestInit);
     if (gate && /\/conversation\//.test(url)) await gate;
-    return chatgptHandler(state)(request);
+    return url.startsWith(PERPLEXITY_BASE_URL) ? perplexityHandler(perplexity)(request) : chatgptHandler(state)(request);
   };
   const deps = { fetchImpl: fetchImpl as never, sleep: () => Promise.resolve() };
   const session = 'a'.repeat(64), cookie = `gbrain_admin=${session}`;
@@ -172,6 +174,27 @@ for (const backend of testBackends()) describe(`conversation imports in the web 
     expect(stopped.not_saved_count).toBe(0);
     expect((await run('all')).run).toMatchObject({ state: 'done' });
     for (const c of state.conversations) expect((await copies(c)).length).toBe(1);
+  });
+
+  test('Perplexity goes the same way, and a block names the way through the browser', async () => {
+    const turns = [{ question: 'Which roof plants feed bees?', answer: 'Lavender and thyme.[1]', sources: [{ name: 'Roofs', url: 'https://example.com/roofs' }] }];
+    perplexity.threads = [{ id: randomUUID(), title: `Roof plants ${backend}`, createTime: T0, updateTime: T0 + 60, turns }];
+    await withEnv({ GBRAIN_CONNECTOR_PERPLEXITY_COOKIE: 'made-up-cookie-value' }, async () => {
+      const now = async () => (await get()).services.find(s => s.provider === 'perplexity')!;
+      const through = async (kind: string) => {
+        const { body } = await post('perplexity/run', { kind });
+        for (let i = 0; i < 400; i++) { const s = await now(); if (s.run!.id === body.run.id && s.run!.state !== 'running') return s; await Bun.sleep(50); }
+        throw new Error(`never: ${JSON.stringify(await now())}`);
+      };
+      expect((await through('preview')).run).toMatchObject({ state: 'done', counts: { new: 1, already_there: 0, continued: 0, unsure: 0 } });
+      expect((await through('all')).run).toMatchObject({ state: 'done', saved: 1 });
+      perplexity.refuse = () => new Response('<html>Just a moment...</html>', { status: 403, headers: { 'content-type': 'text/html' } });
+      expect(await through('all')).toMatchObject({ run: { state: 'failed', message: expect.stringContaining('your own browser') } });
+      perplexity.refuse = undefined;
+      perplexity.signedOut = true;
+      expect(await through('all')).toMatchObject({ run: { message: 'Perplexity no longer accepts the saved sign-in. Connect it again.' } });
+    });
+    expect(await engine.executeRaw("SELECT 1 FROM pages WHERE strpos(compiled_truth, 'https://example.com/roofs') > 0")).toHaveLength(1);
   });
 
   test('Stop says so when a sync it does not reach goes on', async () => {

@@ -49,7 +49,7 @@ import {
   ConnectorRunLimitError,
 } from './client.ts';
 import type { ConnectorFetch } from './client.ts';
-import { getConnectorProvider } from './registry.ts';
+import { getConnectorProvider, whenBlocked } from './registry.ts';
 import { mayHaveLibrary } from '../engine-sql/libraries.ts';
 import { connectorSignInWorked, resolveCredential, signInAccount, takeOverSignIn } from './credentials.ts';
 import { LockStolenError } from '../db-lock.ts';
@@ -202,8 +202,7 @@ function terminalHint(term: TerminalStatus, provider: ChatHistoryProvider, accou
       'sync (an automatic schedule picks up where this run stopped).';
   }
   if (term === 'forbidden') {
-    return 'The provider blocked this request (bot/challenge). Use the cookie-capture lane or ' +
-      'the official export + `gbrain transcripts ingest`.';
+    return `The provider blocked this request (bot/challenge). Use the cookie-capture lane, or ${whenBlocked(provider.name)}.`;
   }
   return provider.sessionInstructions(account);
 }
@@ -741,7 +740,7 @@ function unresolvedHint(base: ConnectorSyncResult, ref: ConnectorRef, sourceId: 
   const parts: string[] = [];
   if (base.listError) {
     parts.push(`The conversation list stopped early (${base.listError}); conversations past that point were not seen. ` +
-      'The next sync lists them again; if this persists, use the official export + `gbrain transcripts ingest`.');
+      `The next sync lists them again; if this persists, ${whenBlocked(base.provider)}.`);
   }
   if (base.stopReason === 'consecutive_fetch_failures') {
     parts.push(`Stopped after ${CONSECUTIVE_FETCH_FAILURE_LIMIT} conversation fetches failed in a row; the provider may be ` +

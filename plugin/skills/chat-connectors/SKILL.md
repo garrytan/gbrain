@@ -57,7 +57,7 @@ fetch is new.
 the user that its terms forbid automatic reading and that it is their decision, and wait
 for the answer. Its cookie is only saved encrypted (`gbrain custody init` first). If the
 sync answers `forbidden`, the
-[guide](../../docs/guides/chat-connectors.md#perplexity) has a script they run in their own
+[guide](https://github.com/garrytan/gbrain/blob/master/docs/guides/chat-connectors.md#perplexity) has a script they run in their own
 browser; import its files with `gbrain transcripts ingest`.
 
 ## Setup (per provider)

@@ -8,10 +8,10 @@ import { randomUUID } from 'node:crypto';
 import type { Express, Request, RequestHandler, Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import { authErrorAtKey, autoSyncKey, isTruthy, readConnectorState } from '../core/connectors/config-keys.ts';
-import { signInStatus } from '../core/connectors/credentials.ts';
+import { savedOnlyEncrypted, signInStatus } from '../core/connectors/credentials.ts';
 import { readFailedLedger, undecided } from '../core/connectors/failed-ledger.ts';
 import { connectorSyncLockId, importSource, readRun, SERVICE_NAME, startRun, stopRun, type RunRecord } from '../core/connectors/recorded-run.ts';
-import { connectorProviderNames, isConnectorProviderName } from '../core/connectors/registry.ts';
+import { connectorProviderNames, getConnectorProvider, isConnectorProviderName } from '../core/connectors/registry.ts';
 import { keepChoices, type ConnectorSyncDeps } from '../core/connectors/sync.ts';
 import type { ConnectorProviderName } from '../core/connectors/types.ts';
 import { buildProblemDetails, ConnectionProblemError, normalizeConnectionError, type ConnectionErrorCode, type ProblemDetails } from '../core/creds/problem-details.ts';
@@ -61,7 +61,7 @@ export function mountConversations(app: Express, deps: ConversationsDeps): void 
     return {
       provider, name: SERVICE_NAME[provider],
       sign_in: locked ? 'locked' : !cred ? 'none' : problem ?? (refusedAt && refusedAt > cred.savedAt ? 'expired' : 'saved'),
-      saved_key_encrypted: await deps.encrypted(provider),
+      saved_key_encrypted: await deps.encrypted(provider), needs_encryption: savedOnlyEncrypted(provider), notice: getConnectorProvider(provider)!.notice ?? null,
       daily: { on: isTruthy(await engine.getConfig(autoSyncKey(provider))), last_sync_at: await readConnectorState(engine, provider, sourceId, 'last_sync_at') },
       undecided: waiting.slice(0, UNDECIDED_SHOWN).map(id => ({ id, title: ledger[id]!.title ?? null, old_page: ledger[id]!.page?.slug ?? null, old_source: ledger[id]!.page?.source_id ?? null, reason: ledger[id]!.code })),
       undecided_count: waiting.length,

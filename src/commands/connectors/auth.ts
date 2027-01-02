@@ -74,7 +74,7 @@ async function readStdin(firstByteMs?: number): Promise<string | null> {
  * that takes the cookie on stdin once the user has it. The cookie is a
  * credential: the user copies it; the agent never guesses or reuses one.
  */
-export function headlessCredentialBlock(provider: string, prov: Pick<ChatHistoryProvider, 'sessionInstructions'>, opts: { human?: boolean; account?: string } = {}): string {
+export function headlessCredentialBlock(provider: string, prov: Pick<ChatHistoryProvider, 'sessionInstructions' | 'whenBlocked'>, opts: { human?: boolean; account?: string } = {}): string {
   const named = opts.account ? [provider, '--account', opts.account] : [provider];
   const argv = ['gbrain', 'connectors', 'auth', ...named, '--cookie', '-'];
   return directiveBlock({
@@ -87,7 +87,7 @@ export function headlessCredentialBlock(provider: string, prov: Pick<ChatHistory
     actor: 'user',
     next: 'tell_user_to_run',
     if_yes: opts.human ? shellQuote(argv) : `printf '%s' "<cookie>" | ${shellQuote(argv)}`,
-    if_no: 'Nothing was saved. The official export works without a cookie: gbrain transcripts ingest <export-file>.',
+    if_no: prov.whenBlocked ? `Nothing was saved. Without a cookie, ${prov.whenBlocked}.` : 'Nothing was saved. The official export works without a cookie: gbrain transcripts ingest <export-file>.',
     verify: `gbrain connectors status ${named.join(' ')}`,
   }, { showUser: prov.sessionInstructions(opts.account), human: opts.human });
 }
@@ -122,8 +122,8 @@ async function probeAndReport(provider: ChatHistoryProvider, cred: ConnectorCred
   if (r.kind === 'forbidden_fingerprint') {
     console.error(
       `✗ ${provider.name}: blocked by a bot/Cloudflare challenge (${r.detail}).\n` +
-        '  Server-side fetch may be blocked from this machine. Use the official export instead:\n' +
-        '  ' + provider.sessionInstructions().split('\n').slice(-2).join(' '),
+        (provider.whenBlocked ? `  Instead, ${provider.whenBlocked}.` : '  Server-side fetch may be blocked from this machine. Use the official export instead:\n' +
+          '  ' + provider.sessionInstructions().split('\n').slice(-2).join(' ')),
     );
   } else if (r.kind === 'unauthorized') {
     console.error(`✗ ${provider.name}: credential rejected (${r.detail}). Re-copy a fresh cookie.`);
@@ -168,6 +168,7 @@ export async function runConnectorAuth(engine: BrainEngine, args: string[]): Pro
   }
   const prov = getConnectorProvider(provider)!;
   await requireEncryption(provider);
+  if (prov.notice && (flags.cookie || flags.token)) console.error(prov.notice);
 
   const interactive = isInteractive();
   // --try-oauth (chatgpt only, best-effort/forward-compat). The loopback flow

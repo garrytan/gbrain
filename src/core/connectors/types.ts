@@ -125,6 +125,10 @@ export interface ChatHistoryProvider {
   strategies: AuthStrategyKind[];
   /** Dated, provisional — these are host formats gbrain does not control. */
   specTarget: HostSpecTarget;
+  /** What its owner has to know before they connect it. */
+  notice?: string;
+  /** How its conversations come in when it refuses the sync. Without one: the official export. */
+  whenBlocked?: string;
   /** OAuth config, present iff `strategies` includes 'oauth-pkce'. */
   oauth?: OAuthPkceConfig;
   /** Compile-time base origin; overridable in tests via `baseUrlOverride`. */

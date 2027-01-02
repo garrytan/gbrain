@@ -14,7 +14,7 @@ import { backgroundContext } from '../persistence/background-context.ts';
 import { authErrorAtKey, autoSyncKey, chosenSource, connectorRef, connectorSourceKey, DEFAULT_SYNC_FLOOR_MIN, isConnectorSyncStale, isTruthy, readConnectorState, sourceIdKey, syncFloorMinKey, type ConnectorRef } from './config-keys.ts';
 import { listConnectorAccounts } from './credentials.ts';
 import { readFailedLedger, undecided } from './failed-ledger.ts';
-import { connectorProviderNames } from './registry.ts';
+import { connectorProviderNames, whenBlocked } from './registry.ts';
 import { runConnectorSync, type ConnectorSyncDeps, type ConnectorSyncOpts, type ConnectorSyncResult } from './sync.ts';
 import type { ConnectorProviderName } from './types.ts';
 
@@ -187,7 +187,7 @@ const some = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : m
 function ending(service: string, kind: RunKind, r: ConnectorSyncResult): Pick<RunRecord, 'state' | 'message' | 'sign_in_problem'> {
   const again = kind === 'preview' ? 'Try the preview again later.' : 'What was saved stays. Start the import again later; it goes on from there.';
   if (r.status === 'auth_required') return { state: 'failed', sign_in_problem: 'expired', message: `${service} no longer accepts the saved sign-in. Connect it again.` };
-  if (r.status === 'forbidden') return { state: 'failed', sign_in_problem: 'blocked', message: `${service} refuses requests from this server. Import its official export file instead: gbrain transcripts ingest <file>.` };
+  if (r.status === 'forbidden') return { state: 'failed', sign_in_problem: 'blocked', message: `${service} refuses requests from this server. Instead, ${whenBlocked(r.provider).replaceAll('`', '')}.` };
   if (r.status === 'not_supported') return { state: 'failed', sign_in_problem: null, message: `GBrain can't import from ${service}.` };
   if (r.status === 'rate_limited') return { state: 'more', sign_in_problem: null, message: `${service} asked GBrain to slow down, so it stopped. ${again}` };
   if (r.listError && r.listed === 0) return { state: 'failed', sign_in_problem: null, message: `${service} didn't give its list of conversations. Nothing was changed. Try again later.` };

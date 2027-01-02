@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 376481,
-    "stdoutSha256": "a57d4202dc0829ca3fed0fed0b3326e9fc0e2f5f5cffd71976ccb4dfa7d312af",
+    "stdoutBytes": 376508,
+    "stdoutSha256": "fcdcde451a0a858eb3189bd8fe63ea1c57dc20f4d2ca3d58e0a66a5b54aefbdc",
     "toolNames": [
       "remember",
       "entity",
@@ -8033,7 +8033,7 @@
         "schema": {
           "properties": {
             "provider": {
-              "description": "Restrict to one provider ('chatgpt'|'claude'). Omit for all.",
+              "description": "Restrict to one provider ('chatgpt'|'claude'|'perplexity'). Omit for all.",
               "type": "string"
             }
           },
@@ -8075,7 +8075,7 @@
               "type": "number"
             },
             "provider": {
-              "description": "'chatgpt' or 'claude'.",
+              "description": "'chatgpt', 'claude' or 'perplexity'.",
               "type": "string"
             }
           },

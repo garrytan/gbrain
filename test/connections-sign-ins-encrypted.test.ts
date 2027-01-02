@@ -53,6 +53,21 @@ async function confirm(): Promise<void> {
   expect((await m.run(['recovery', 'confirm', '--recovery-key-stdin'], piped(key))).json).toMatchObject({ confirmed: true });
 }
 
+test('a Perplexity sign-in is saved only once it will be encrypted, and its owner reads first what it means', async () => {
+  const perplexity = async () => ((await (await fetch(`${base}/admin/api/v1/conversations`, { headers: { cookie: COOKIE } })).json()) as { services: Array<Record<string, unknown>> }).services.find(s => s.provider === 'perplexity');
+  expect(await perplexity()).toMatchObject({ sign_in: 'none', needs_encryption: true, saved_key_encrypted: false, notice: expect.stringContaining('terms') });
+  for (const body of [{ secret: NEW, kind: 'browser_session' }, { secret: NEW, kind: 'browser_session', save_mode: 'save_unverified' }]) {
+    const refused = await post('perplexity:default/secret', body);
+    expect(refused.status).toBe(400);
+  }
+  expect((await post('perplexity:default/secret', { secret: NEW, kind: 'browser_session' })).body.detail).toContain('Nothing was saved');
+  expect(existsSync(m.gbrain) ? holding(NEW) : []).toEqual([]);
+  await confirm();
+  expect((await post('perplexity:default/secret', { secret: NEW, kind: 'browser_session' })).status).toBe(200);
+  expect(holding(NEW)).toEqual([]);
+  expect(await perplexity()).toMatchObject({ sign_in: 'saved', saved_key_encrypted: true });
+});
+
 describe('saved_key_encrypted', () => {
   test('is false for every provider without encryption, and true once what is saved will be encrypted', async () => {
     expect(new Set(Object.values(await encrypted()))).toEqual(new Set([false]));
