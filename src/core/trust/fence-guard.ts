@@ -108,8 +108,8 @@ export async function endedHolds(db: Pick<BrainEngine, 'executeRaw'>, sourceId: 
   return holds;
 }
 
-/** Whether every facts table the page is known to have had since `hold` ended, in the record of that end and in the saved versions, has its row as it was. A text whose table can't be read says nothing. */
-async function rowStayed(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, hold: EndedHold, generation: number, ended: string): Promise<boolean> {
+/** Whether every facts table the page is known to have had since the fact `hold` ended, in the record of that end and in the saved versions, has its row as it was. A text whose table can't be read says nothing. */
+async function rowStayed(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, hold: Pick<EndedHold, 'slug' | 'row_num' | 'fact'>, generation: number, ended: string): Promise<boolean> {
   const has = (blocks: FenceBlocks) => {
     const read = [blocks.body, blocks.timeline].flatMap(block => block === null ? [] : [parseFactsFenceFor(block, { slug: hold.slug })]);
     return !read.length || read.some(r => r.warnings.length > 0 || r.facts.some(f => f.active && f.rowNum === hold.row_num && f.claim === hold.fact && f.visibility === 'world'));
@@ -164,20 +164,27 @@ export async function restatedPrivateRows(tx: BrainEngine, sourceId: string, slu
 }
 
 /**
- * Of `rows`, the numbers of those whose fact was open for everyone when it ended. A narrower fact in the same words with a
- * question to widen it speaks against a row when it had the same row, or ended before the open fact was saved.
+ * Of `rows`, the numbers of those whose fact was open for everyone when it ended while the row stayed (rowStayed). A narrower
+ * fact in the same words with a question to widen it speaks against a row when it had the same row, or when it had ended
+ * before somebody less trusted than the owner's page saved the open fact.
  */
 export async function rowsOpenBefore(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, rows: ReadonlyArray<{ row_num: number; fact: string }>): Promise<number[]> {
   if (!rows.length) return [];
   const retired = (f: string) => `derived_generation_items i WHERE i.item_key = 'fact:' || ${f}.id AND i.action = 'retired'`;
-  return (await db.executeRaw<{ row_num: number }>(`SELECT r.row_num FROM jsonb_to_recordset($3::text::jsonb) AS r(row_num integer, fact text)
-    WHERE EXISTS (SELECT 1 FROM facts w WHERE w.source_id = $1 AND w.source_markdown_slug = $2 AND w.fact = r.fact AND w.expired_at IS NOT NULL
-      AND EXISTS (SELECT 1 FROM ${retired('w')} AND (i.preimage->>'row_num')::integer = r.row_num AND i.preimage->>'visibility' = 'world' AND i.preimage->>'expired_at' IS NULL)
+  const found = await db.executeRaw<{ row_num: number; fact: string; generation: number; ended: string }>(`SELECT DISTINCT ON (r.row_num) r.row_num, r.fact, o.generation_id AS generation, w.expired_at::text AS ended
+    FROM jsonb_to_recordset($3::text::jsonb) AS r(row_num integer, fact text)
+    JOIN facts w ON w.source_id = $1 AND w.source_markdown_slug = $2 AND w.fact = r.fact AND w.expired_at IS NOT NULL
+    CROSS JOIN LATERAL (SELECT i.generation_id, i.preimage FROM ${retired('w')} ORDER BY i.generation_id DESC LIMIT 1) o
+    WHERE (o.preimage->>'row_num')::integer = r.row_num AND o.preimage->>'visibility' = 'world' AND o.preimage->>'expired_at' IS NULL
       AND NOT EXISTS (SELECT 1 FROM facts c JOIN trust_proposals tp ON tp.related_table = 'facts' AND tp.related_id = c.id AND tp.before_state->'visibility' IS NOT NULL
         WHERE c.source_id = $1 AND c.source_markdown_slug = $2 AND c.fact = r.fact AND c.visibility <> 'world'
-          AND (c.expired_at <= w.created_at OR c.row_num = r.row_num OR EXISTS (SELECT 1 FROM ${retired('c')} AND (i.preimage->>'row_num')::integer = r.row_num)
-            OR c.row_num IS NULL AND NOT EXISTS (SELECT 1 FROM ${retired('c')}))))`,
-  [sourceId, slug, JSON.stringify(rows.map(r => ({ row_num: r.row_num, fact: r.fact })))])).map(r => Number(r.row_num));
+          AND (c.row_num = r.row_num OR EXISTS (SELECT 1 FROM ${retired('c')} AND (i.preimage->>'row_num')::integer = r.row_num)
+            OR c.row_num IS NULL AND NOT EXISTS (SELECT 1 FROM ${retired('c')})
+            OR ${trustRankSql('w.trust_tier')} < ${trustRankSql("'operator_curated'")} AND EXISTS (SELECT 1 FROM derived_generations g, ${retired('c')} AND g.id = i.generation_id AND g.created_at <= w.created_at)))
+    ORDER BY r.row_num, w.id DESC`, [sourceId, slug, JSON.stringify(rows.map(r => ({ row_num: r.row_num, fact: r.fact })))]);
+  const open: number[] = [];
+  for (const row of found) if (await rowStayed(db, sourceId, { slug, row_num: Number(row.row_num), fact: row.fact }, Number(row.generation), row.ended)) open.push(Number(row.row_num));
+  return open;
 }
 
 const liveRowAt = async (db: BrainEngine, sourceId: string, slug: string, rowNum: number) => (await db.executeRaw<{ id: number; trust_tier: string }>(
@@ -236,11 +243,12 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   await expire();
   // A fence with no rows and nothing guarded has nothing to place or gate (#6007: no reads on a fence-free publish).
   if (!input.rows.length && !guarded.length) return { rows: [], async finish() { return []; } };
-  // One row more, with no number, when a fact of this page has no row yet: only then is there one to adopt (#14735). And one when a fact lost its row: only then can its line be back.
-  const taken = await tx.executeRaw<{ row_num: number | null; lost: boolean }>(
-    `SELECT row_num, false AS lost FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL AND expired_at IS NULL
-      UNION ALL SELECT NULL::integer, true WHERE EXISTS (SELECT 1 FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NULL AND expired_at IS NULL)
-      UNION ALL SELECT NULL::integer, false WHERE EXISTS (SELECT 1 FROM facts WHERE source_id = $1 AND entity_slug = $2 AND source_markdown_slug IS NULL AND row_num IS NULL AND expired_at IS NULL)`, [sourceId, slug]);
+  // One row more, with no number, when a fact of this page has no row yet: only then is there one to adopt (#14735). And one when a fact lost its row: only then can its line be back. And one when a held fact ended: only then can it come back.
+  const taken = await tx.executeRaw<{ row_num: number | null; lost: 'row' | 'hold' | null }>(
+    `SELECT row_num, NULL::text AS lost FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL AND expired_at IS NULL
+      UNION ALL SELECT NULL::integer, 'row' WHERE EXISTS (SELECT 1 FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NULL AND expired_at IS NULL)
+      UNION ALL SELECT NULL::integer, 'hold' WHERE EXISTS (SELECT 1 FROM facts c WHERE c.source_id = $1 AND c.source_markdown_slug = $2 AND c.row_num IS NULL AND c.expired_at IS NOT NULL AND c.visibility <> 'world' AND ${askedToWidenSql('c')})
+      UNION ALL SELECT NULL::integer, NULL WHERE EXISTS (SELECT 1 FROM facts WHERE source_id = $1 AND entity_slug = $2 AND source_markdown_slug IS NULL AND row_num IS NULL AND expired_at IS NULL)`, [sourceId, slug]);
   const occupied = new Set(taken.flatMap(r => r.row_num == null ? [] : [Number(r.row_num)]));
   let rows = input.rows;
   const contested: typeof guarded = [];
@@ -271,10 +279,10 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   // #6574: every guarded row moves in one statement; each starts detached (row_num NULL), so no move collides with another.
   if (moves.length) await tx.executeRaw(`UPDATE facts f SET row_num = m.row_num, visibility = m.visibility FROM jsonb_to_recordset($1::text::jsonb) AS m(id bigint, row_num integer, visibility text)
     WHERE f.id = m.id`, [JSON.stringify(moves)]);
-  const back = taken.some(r => r.lost) ? await rejoinLostRows(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num)), input.rows) : new Set<number>();
+  const back = taken.some(r => r.lost === 'row') ? await rejoinLostRows(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num)), input.rows) : new Set<number>();
   for (const rowNum of back) occupied.add(rowNum);
   if (back.size) rows = rows.filter(r => !back.has(r.row_num));
-  const returned = await returnEndedHolds(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num)));
+  const returned = taken.some(r => r.lost === 'hold') ? await returnEndedHolds(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num))) : new Set<number>();
   for (const rowNum of returned) occupied.add(rowNum);
   if (returned.size) rows = rows.filter(r => !returned.has(r.row_num));
   // #14735: a fact saved before its page existed is the fact a new row states; it takes the row instead of a second copy.

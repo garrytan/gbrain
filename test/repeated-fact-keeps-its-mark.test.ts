@@ -189,6 +189,7 @@ for (const backend of testBackends()) describe(backend, () => {
 
   const confirmed = (b: Brain) => b.engine.executeRaw("SELECT id, row_num FROM facts WHERE visibility='world' AND trust_tier='user_confirmed' AND expired_at IS NULL");
   const belowTheRepetition = (text: string) => text.replace(/\| 2( \|.*\n)/, (row, rest) => `${row}| 3${rest.replace('origin: user, told to an agent', '')}`);
+  const belowTheOwn = (text: string) => text.replace(/\| 1( \|.*\| )private( \|.*\n)/, '$&| 3$1world$2');
   const staysOpen = async (b: Brain) => {
     for (const next of [b.night, b.night, b.editSentence, b.night]) {
       await next();
@@ -228,6 +229,45 @@ for (const backend of testBackends()) describe(backend, () => {
     expect(await b.everyoneHears()).toBe(false);
     await staysOpen(b);
     expect((await b.facts()).filter(f => f.live).map(f => [f.visibility, f.row_num])).toEqual([['private', 1], ['private', 2], ['world', 3]]);
+  });
+
+  scenario('a fact that somebody writes on the page for everyone a day after an older version ended the repetition is there again after the next such night', async b => {
+    const { copy } = await repeated(b);
+    await b.nightOf897(copy.id);
+    await b.byHand(belowTheRepetition(b.text()));
+    await b.nightOf897((await b.facts()).find(f => f.live && f.visibility === 'world')!.id);
+    await staysOpen(b);
+  });
+
+  scenario('a row that an agent writes while the repetition is saved anew waits with it', async b => {
+    const { copy } = await repeated(b);
+    await b.nightOf897(copy.id);
+    await b.nightOf898();
+    const expected_revision = (await b.op('get_page', { slug: KARIN }, b.ctx)).revision;
+    await b.op('put_page', { slug: KARIN, content: belowTheRepetition(b.text()), expected_revision }, { ...b.ctx, remote: true });
+    await settleManagedGitEffects(b.engine);
+    const third = (await b.facts()).find(f => f.live && f.row_num === 3)!;
+    expect(third.visibility).toBe('world');
+    await b.nightOf897(third.id);
+    for (let night = 0; night < 3; night++) {
+      await b.night();
+      expect(await b.everyoneHears()).toBe(false);
+    }
+  });
+
+  scenario('a row that the owner took back stays a repeat of the one that waits when it is on the page again without a fact', async b => {
+    await b.byHand(belowTheOwn(b.text()));
+    await b.byHand(page);
+    expect(await b.agentRepeats()).toBe('inserted');
+    const copy = (await b.facts()).find(f => f.live && f.row_num === 2)!;
+    expect(copy.visibility).toBe('private');
+    await b.byHand(b.text().replace(/\| 2( \|.*\n)/, '$&| 3$1'));
+    await b.set('DELETE FROM trust_proposals WHERE related_id <> $1', [copy.id]);
+    await b.set('DELETE FROM facts WHERE row_num=3');
+    for (let night = 0; night < 2; night++) {
+      await b.night();
+      expect(await b.everyoneHears()).toBe(false);
+    }
   });
 
   scenario('a fact that somebody writes on the page for everyone stays there below two repetitions', async b => {
