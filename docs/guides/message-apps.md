@@ -79,6 +79,9 @@ saved. `gbrain doctor` says so, and the move itself doesn't yet. `gbrain engine 
 reason, and `gbrain doctor` warns (`chat_apps`). gbrain retries everything it can by itself. `needs_you` means that only you
 can fix it, mostly by linking the phone again.
 
+**While a part of your older chats can't be fetched,** new messages go on arriving and being saved. `failing` with "Part of the
+chats from before the link could not be fetched" names it, and gbrain goes on trying.
+
 **gbrain never reconnects in a loop.** Each time WhatsApp ends the connection soon, the pause before the next try doubles, up
 to 15 minutes. After 12 in a row gbrain stops, shows `turned_away`, and looks once a day. Restarting the server doesn't
 start the count over. `POST /admin/api/v1/message-connections/whatsapp/on` tries again at once. Messages wait at WhatsApp
@@ -112,7 +115,8 @@ since the copy is missing. gbrain notices that, and `possible_gap` says from whe
 
 After `gbrain backup restore` of the brain alone, gbrain puts what was saved since that backup onto its pages again, from
 `queue.sqlite`, for up to 30 days back. If you had shared the source, share it again: it comes back readable by you and your
-own agents only.
+own agents only. If the backup is from before you linked WhatsApp, the restored brain doesn't know that the messages are its own: it shows
+`other_brain` and saves none of them until you run the command that its server's log names, and restart the server.
 
 **Moving to another server:** turn WhatsApp off, take `~/.gbrain/messages` along, and link it there.
 
