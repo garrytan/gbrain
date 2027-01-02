@@ -1,1 +1,1 @@
-echo ok
+exit 1
