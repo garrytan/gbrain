@@ -44,6 +44,11 @@
       "version": "0.60.892.0",
       "reason": "In chats whose file was shortened later, ordinary mail addresses can be hidden (new in this version). Fixed in 0.60.893.0.",
       "fixed_in": "0.60.893.0"
+    },
+    {
+      "version": "0.60.898.0",
+      "reason": "gbrain#15145: in cloud sessions, gbrain sources push sent notes to the checked-out branch, and after some Git steps they reached no branch on GitHub",
+      "fixed_in": "0.60.899.0"
     }
   ]
 }
