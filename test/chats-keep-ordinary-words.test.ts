@@ -410,6 +410,18 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
       }
     }, 120_000);
 
+  test('the conversation archive: a scheduled job named like its password keeps the name of its page when the day goes on', async () => {
+    const save = (turns: Turn[], former: boolean) => local(() => runTranscriptArchive(engine, { mode: 'backfill', from: '2026-12-08', to: '2026-12-08', now: new Date('2026-12-20T20:00:00Z'), ...(former ? { redact: s => redactSession(s, { patterns: [] }) } : {}),
+      readers: [staticReader('openclaw', [conversation('openclaw', 'agent:main:cron:1', turns, { verified: true, cronJob: 'postgres-backup' })])] }));
+    await save(TURNS.slice(0, 2), true);
+    const [before] = await pagesOf('conversations');
+    expect(before!.slug).not.toContain('postgres');
+    await save([...TURNS.slice(0, 2), ['user', at(4), 'The backup of postgres is done.']], false);
+    const after = await pagesOf('conversations');
+    expect(after.map(p => p.slug)).toEqual([before!.slug]);
+    expect(after[0]!.body).toContain('The backup of postgres is done.');
+  });
+
   const pagesOf = async (source: string) => (await archivedPages(engine, source)).filter(p => !p.slug.startsWith('conversations/days/'));
   /** What an earlier version saved: `words` under the mark it put there. Versions before 0.60.887.0 kept no record of what they hid. */
   const savedBefore = async (save: (turns: Turn[]) => Promise<unknown>, turns: Turn[], source: string, words: RegExp, rule: string) => {

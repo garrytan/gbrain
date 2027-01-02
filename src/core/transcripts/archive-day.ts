@@ -166,7 +166,9 @@ export interface ArchiveDayInput {
 
 export interface ArchiveDayRender { baseSlug: string; parts: RenderedPart[]; messages: number }
 
-const dayLabel = (input: ArchiveDayInput) => conversationLabel(input.harness, input.scopeKey ?? input.conversationKey, input.channel, input.redactionPatterns, input.redacted.echoValues);
+/** What a job's name must not say: also a word the chat hides beside its label only, or the page would get another name than an earlier version gave it. */
+const notInNames = ({ echoValues, besideLabel }: RedactedSession): EchoDictionary => new Map([...besideLabel ?? [], ...echoValues ?? []]);
+const dayLabel = (input: ArchiveDayInput) => conversationLabel(input.harness, input.scopeKey ?? input.conversationKey, input.channel, input.redactionPatterns, notInNames(input.redacted));
 const daySlug = (input: ArchiveDayInput) => archiveDayBaseSlug(input.harness, input.day, dayLabel(input), input.conversationKey);
 
 export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
@@ -179,7 +181,7 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
     ...(flags ? { imperativeFlags: slice.indexes.map(i => flags[i] === true) } : {}),
   };
   const rendered = renderSessionParts(sub, { sourcePath: '', layout: 'single', partTargetBytes: input.partTargetBytes, ...(input.owner ? { owner: input.owner } : {}) });
-  const safeCronJob = input.channel?.cronJob ? redactCronJob(input.channel.cronJob, input.redactionPatterns, redacted.echoValues) : undefined;
+  const safeCronJob = input.channel?.cronJob ? redactCronJob(input.channel.cronJob, input.redactionPatterns, notInNames(redacted)) : undefined;
   const label = dayLabel(input);
   const baseSlug = daySlug(input);
   const timestamps = slice.messages.map(m => m.timestamp).filter(Boolean);
