@@ -82,6 +82,7 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
     removeForGood: (source, _item, slug) => removeForGood(source, slug),
     removeSource: async source => { for (const end of ['json', 'state', 'items']) rmSync(join(files, `${source.id}.${end}`)); },
     loseLock,
+    edit,
   }));
 
   let accounts = 0;
@@ -272,7 +273,8 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
     await offer('Friday');
     const said = async () => { const text = (await get(source, 'posts/1')).content; return ['Monday', 'Friday', 'Sunday', 'My own remark.'].map(part => times(text, part)); };
     expect(await said()).toEqual([0, 1, 0, 1]);
-    await store.withAccount(source, async run => { expect((await run.deletePage('1', 'service_deleted')).status).toBe('deleted'); });
+    await store.withAccount(source, async run => { expect((await run.deletePage('1', 'service_deleted')).status).toBe('kept'); });
+    expect(await said()).toEqual([0, 0, 0, 1]);
     await offer('Sunday');
     expect(await said()).toEqual([0, 0, 1, 1]);
   }, 60_000);
@@ -304,6 +306,38 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
     expect(['stage: paid', 'stage: planned', 'stage: done', 'The frobnitz.'].map(part => times(text, part)), text).toEqual([1, 1, 0, 1]);
   }, 60_000);
 
+  test('a page that was saved without its header and then deleted comes back with its item, and its note stays', async () => {
+    const headless = (item: string, note = '') => edit(source, `posts/${item}`, () => `---\ntitle: Post ${item}\n---\n\nText ${item}.${note}\n`);
+    await store.withAccount(source, async run => { for (const item of ['1', '2', '3']) await run.savePage(pageOf(item, `Text ${item}.`)); });
+    await headless('1');
+    await headless('2', '\n\nMy note.');
+    await headless('3', '\n\nMy other note.');
+    await mine(source, 'delete_page', { slug: 'posts/3', expected_revision: (await get(source, 'posts/3')).revision });
+    await store.withAccount(source, async run => { for (const [item, status] of [['1', 'deleted'], ['2', 'kept']] as const) expect((await run.deletePage(item, 'read_empty')).status).toBe(status); });
+    await store.withAccount(source, async run => { for (const item of ['1', '2', '3']) expect(await run.savePage(pageOf(item, 'News.'))).toEqual({ status: 'saved', slug: `posts/${item}` }); });
+    const left = await pages(source);
+    expect(Object.keys(left).sort()).toEqual(['posts/1', 'posts/2', 'posts/3']);
+    for (const text of Object.values(left)) expect(times(text, 'News.')).toBe(1);
+    expect(['My note.', 'Text 2.'].map(part => times(left['posts/2']!, part))).toEqual([1, 0]);
+    expect(['My other note.', 'Text 3.'].map(part => times(left['posts/3']!, part))).toEqual([1, 0]);
+  }, 60_000);
+
+  test('a page of his own that the owner puts where he deletes the item\'s stays his while a run goes on', async () => {
+    await store.withAccount(source, async run => { for (const item of ['1', '2']) await run.savePage(pageOf(item, `Text ${item}.`, { private: false })); });
+    for (const item of ['1', '2']) await edit(source, `posts/${item}`, () => `Text ${item}.\n`);
+    await store.withAccount(source, async run => {
+      await run.savePage(pageOf('3', 'Text 3.'));
+      for (const slug of ['posts/1', 'posts/2']) {
+        await mine(source, 'delete_page', { slug, expected_revision: (await get(source, slug)).revision });
+        await mine(source, 'put_page', { slug, content: '---\ntype: note\ntitle: Mine\n---\n\nMy own page.\n' });
+      }
+      expect(await run.savePage(pageOf('1', 'News.'))).toMatchObject({ status: 'refused', code: 'path_taken' });
+      expect(await run.deletePage('2', 'service_deleted')).toEqual({ status: 'absent' });
+    });
+    const left = await pages(source);
+    for (const slug of ['posts/1', 'posts/2']) { expect(left[slug]).toContain('My own page.'); expect(left[slug]).not.toMatch(/News|deleted at/); }
+  }, 60_000);
+
   test('a page that was saved without its header is still the item\'s', async () => {
     const day = (n: number, text: string): CollectorAddition => ({ item: 'day', path: 'posts/day.md', head: pageOf('day', '').markdown, text, requestId: `5f0c7a52-6a0e-4b57-9a55-0c0f2b1a7e0${n}`, private: true });
     await store.withAccount(source, async run => {
@@ -311,7 +345,7 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
       await run.addText(day(1, 'At noon.'));
     });
     for (const [slug, text] of [['posts/1', 'Text 1.'], ['posts/2', 'Text 2.'], ['posts/day', 'At noon.']] as const)
-      await mine(source, 'put_page', { slug, content: `${text}\n\nA note of mine.\n`, expected_revision: (await get(source, slug)).revision, allow_shrink: true });
+      await mine(source, 'put_page', { slug, content: slug === 'posts/2' ? `---\ntitle: Post 2\n---\n\n${text}\n` : `${text}\n\nA note of mine.\n`, expected_revision: (await get(source, slug)).revision, allow_shrink: true });
     expect((await get(source, 'posts/1')).content).not.toContain('collector_item');
     await store.withAccount(source, async run => {
       expect(await run.page('1')).toContain('Text 1.');
@@ -436,12 +470,15 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
     const text = (await get(source, 'posts/1')).content;
     expect(['Price 30.', 'Price 25.', 'I bought two.'].map(part => times(text, part))).toEqual([0, 1, 1]);
 
-    await inConflict('posts/1', 'I bought two.', 'I bought three.', () => store.withAccount(source, async run => { expect((await run.deletePage('1', 'service_deleted')).status).toBe('deleted'); }), 'Price 25.');
+    // What somebody wrote meanwhile keeps the page.
+    await store.withAccount(source, async run => { await run.savePage(pageOf('3', 'Price 40.', { private: false })); });
+    await inConflict('posts/3', 'Price 40.', 'Price 40.\nI bought one.', () => store.withAccount(source, async run => { expect((await run.deletePage('3', 'service_deleted')).status).toBe('deleted'); }));
     await store.withAccount(source, async run => {
-      expect(run.aside()).toMatchObject([{ item: '1' }]);
-      expect((await run.deletePage('1', 'service_deleted')).status).toBe('deleted');
+      expect(run.aside()).toMatchObject([{ item: '3' }]);
+      expect((await run.deletePage('3', 'service_deleted')).status).toBe('kept');
     });
-    expect(await pages(source)).toEqual({});
+    const kept = (await get(source, 'posts/3')).content;
+    expect(['Price 40.', 'I bought one.'].map(part => times(kept, part)), kept).toEqual([0, 1]);
 
     // A save of the owner's own waits for him, whatever he said about it.
     await store.withAccount(source, async run => { await run.savePage(pageOf('2', 'Price 30.', { private: false })); });

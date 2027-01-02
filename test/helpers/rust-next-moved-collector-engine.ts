@@ -89,7 +89,7 @@ const expectPost = async (source: string, post: string, words: string, older: st
 };
 
 describe.skipIf(!PROGRAM)('a collector of a moved brain', () => {
-  /** Deleted before the move, with a note: by the service, and by the owner. One of them only gets text added. */
+  /** Before the move each got a note. Then the service deleted the first, which stays for the note, and the owner the others. One of them only gets text added. */
   const BACK = ['gone-there', 'deleted-there', 'day'];
   const POSTS = ['stays', 'noted', 'removed', 'closed', 'bare', 'later'];
   beforeAll(async () => {
@@ -120,7 +120,7 @@ describe.skipIf(!PROGRAM)('a collector of a moved brain', () => {
       await engine.executeRaw('UPDATE pages SET version_history_gap_at = now() WHERE id = $1', [id]);
     });
     for (const post of BACK) await note('post', post, 'My note on a deleted page.');
-    await run('me', 'Second wording.', [], async run => { expect((await run.deletePage('gone-there', 'service_deleted')).status).toBe('deleted'); });
+    await run('me', 'Second wording.', [], async run => { expect((await run.deletePage('gone-there', 'service_deleted')).status).toBe('kept'); });
     for (const post of ['deleted-there', 'day']) await ok(['delete', at(post), '--source', 'post', '--force']);
     await move('rust');
   }, 300_000);

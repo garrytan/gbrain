@@ -50,7 +50,8 @@ export async function takeCollectors(engine: BrainEngine, dir: string, isAgain: 
 
 /** Each item's page, the live one rather than a deleted one, with the hashes of what the collector last wrote there. */
 async function itemsIn(engine: BrainEngine, source: string): Promise<CollectorItem[]> {
-  const pages = [...(await pagesNamingItem(engine, source, 'collector_item')).filter(page => page.own).sort((a, b) => Number(a.live) - Number(b.live)), ...await collectorPagesWithoutHeader(engine, source)];
+  // Of an item's pages the last one counts.
+  const pages = [...(await collectorPagesWithoutHeader(engine, source)).reverse(), ...(await pagesNamingItem(engine, source, 'collector_item')).filter(page => page.own)].sort((a, b) => Number(a.live) - Number(b.live));
   const made = new Map<string, Made>(), slugs = [...new Set(pages.map(page => page.slug))];
   for (let at = 0; at < slugs.length; at += AT_ONCE) {
     const rows = await engine.executeRaw<Rendered & { slug: string; is_whole: boolean }>(`SELECT slug, title, frontmatter, is_whole, CASE WHEN is_whole THEN compiled_truth END AS compiled_truth FROM (

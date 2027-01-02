@@ -5,5 +5,4 @@
 - What you write on a page stays, also when its service sends the page again. A page you remove for good isn't made again.
 - A backup also has how far each service was read. After a restore, what came in since is read again, and no page is made twice.
 - `gbrain engine move` and `gbrain engine back` take such a source along: how far it was read, its settings, and which pages you removed for good.
-- On every engine, a page of such a service stays its page when an agent saved it without its header: the next update goes on it, and once you removed it for good it isn't made again. The same for the pages of calendar events and contacts, and after older versions of a page were pruned.
 - Contributed by @DaCal90 (reports and causes of seven cases).

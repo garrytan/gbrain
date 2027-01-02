@@ -58,6 +58,10 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       const { revision } = (await engine.readPageSnapshot(slug, { sourceId: source.id }))!;
       await submitPageMutation(owner(engine, source.id) as never, { operation: 'delete_page', params: { slug, purge: true, expected_revision: revision } });
     },
+    edit: async (source, slug, change) => {
+      const { page, revision } = (await engine.readPageSnapshot(slug, { sourceId: source.id }))!;
+      await submitPageMutation(owner(engine, source.id) as never, { operation: 'put_page', params: { slug, expected_revision: revision, content: serializePageToMarkdown({ ...page, compiled_truth: change(page.compiled_truth) }, []) } } as never);
+    },
     removeSource: async source => { await removeSource(engine, { id: source.id, confirmDestructive: true, remote: false }); },
     loseLock: async source => { await engine.executeRaw('DELETE FROM gbrain_cycle_locks WHERE id=$1', [collectorLockId(source.account)]); },
   });
@@ -152,7 +156,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
         await run.addText({ item: 'day', path: 'posts/day.md', head: pageOf('day', '').markdown, text: 'At noon.', requestId: '5f0c7a52-6a0e-4b57-9a55-0c0f2b1a7e01', private: true });
       });
       for (const [slug, text] of [['posts/1', 'Text 1.'], ['posts/2', 'Text 2.'], ['posts/day', 'At noon.']] as const)
-        await write(source, 'put_page', { slug, content: `${text}\n\nA note of mine.\n`, expected_revision: (await engine.readPageSnapshot(slug, { sourceId: source.id }))!.revision, allow_shrink: true });
+        await write(source, 'put_page', { slug, content: slug === 'posts/2' ? `---\ntitle: Post 2\n---\n\n${text}\n` : `${text}\n\nA note of mine.\n`, expected_revision: (await engine.readPageSnapshot(slug, { sourceId: source.id }))!.revision, allow_shrink: true });
       expect((await header(source, 'posts/1'))?.collector_item).toBeUndefined();
       await store.withAccount(source, async run => {
         expect(await run.page('1')).toContain('Text 1.');
@@ -168,6 +172,28 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(left['posts/1']!.split('A note of mine.')).toHaveLength(2);
       expect(left['posts/day']).toMatch(/At noon\.[^]*A note of mine\.[^]*At one\./);
       expect(await header(source, 'posts/1')).toMatchObject({ collector_item: '1', collector_part: 'all', visibility: 'private' });
+    });
+
+    test('a page that was saved without its header and then deleted comes back with its item, and its note stays', async () => {
+      const { store, source } = await open();
+      const revision = async (slug: string) => (await engine.readPageSnapshot(slug, { sourceId: source.id }))!.revision;
+      await store.withAccount(source, async run => { for (const item of ['1', '2', '3']) await run.savePage(pageOf(item, `Text ${item}.`)); });
+      for (const [item, note] of [['1', ''], ['2', '\n\nMy note.'], ['3', '']] as const)
+        await write(source, 'put_page', { slug: `posts/${item}`, content: `---\ntitle: Post ${item}\n---\n\nText ${item}.${note}\n`, expected_revision: await revision(`posts/${item}`), allow_shrink: true });
+      await write(source, 'delete_page', { slug: 'posts/3', expected_revision: await revision('posts/3') });
+      await store.withAccount(source, async run => { for (const [item, status] of [['1', 'deleted'], ['2', 'kept']] as const) expect(['pending', status]).toContain((await run.deletePage(item, 'read_empty')).status); });
+      expect((await pages(source))['posts/2']).toContain('My note.');
+      await store.withAccount(source, async run => {
+        expect(await run.addText({ item: '3', path: 'posts/3.md', head: pageOf('3', '').markdown, text: 'More.', requestId: '5f0c7a52-6a0e-4b57-9a55-0c0f2b1a7e03', private: true })).toEqual({ status: 'deleted', slug: 'posts/3' });
+        for (const item of ['1', '2', '3']) expect(await run.savePage(pageOf(item, 'News.'))).toMatchObject({ slug: `posts/${item}` });
+        // Deleted and saved again in one run.
+        await run.deletePage('1', 'read_empty');
+        expect(await run.savePage(pageOf('1', 'More news.'))).toMatchObject({ slug: 'posts/1' });
+      });
+      const left = await pages(source);
+      expect(Object.keys(left).sort()).toEqual(['posts/1', 'posts/2', 'posts/3']);
+      for (const slug of ['posts/1', 'posts/3']) expect(left[slug]).toMatch(/[nN]ews\./);
+      expect(['News.', 'My note.', 'Text 2.'].map(part => left['posts/2']!.split(part).length - 1)).toEqual([1, 1, 0]);
     });
 
     test('a page of his own that the owner put where he had deleted the item\'s stays his', async () => {
@@ -189,6 +215,24 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       const left = await pages(source);
       expect(Object.keys(left).sort()).toEqual(['posts/1', 'posts/2', 'posts/3']);
       for (const text of Object.values(left)) { expect(text).toContain('My own page.'); expect(text).not.toContain('News.'); }
+    });
+
+    test('a page of his own that the owner puts where he deletes the item\'s stays his while a run goes on', async () => {
+      const { store, source } = await open();
+      const revision = async (slug: string) => (await engine.readPageSnapshot(slug, { sourceId: source.id, includeDeleted: true }))!.revision;
+      await store.withAccount(source, async run => { for (const item of ['1', '2']) await run.savePage(pageOf(item, `Text ${item}.`)); });
+      for (const item of ['1', '2']) await write(source, 'put_page', { slug: `posts/${item}`, content: `Text ${item}.\n`, expected_revision: await revision(`posts/${item}`), allow_shrink: true });
+      await store.withAccount(source, async run => {
+        await run.savePage(pageOf('3', 'Text 3.'));
+        for (const slug of ['posts/1', 'posts/2']) {
+          await write(source, 'delete_page', { slug, expected_revision: await revision(slug) });
+          await write(source, 'put_page', { slug, content: '---\ntype: note\ntitle: Mine\n---\n\nMy own page.\n', expected_revision: await revision(slug) });
+        }
+        expect(await run.savePage(pageOf('1', 'News.'))).toMatchObject({ status: 'refused', code: 'path_taken' });
+        expect(await run.deletePage('2', 'service_deleted')).toEqual({ status: 'absent' });
+      });
+      const left = await pages(source);
+      for (const slug of ['posts/1', 'posts/2']) expect(left[slug]?.trim()).toBe('My own page.');
     });
 
     test('a page that was saved without its header and then purged stays away', async () => {

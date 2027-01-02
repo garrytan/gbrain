@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { sanitizeForJsonb } from '../../core/batch-rows.ts';
 import type { GBrainConfig } from '../../core/config.ts';
-import { isByConnector, pageWithoutMarks, withItem, withoutMarks } from '../../core/connectors/collector-page.ts';
+import { isByConnector, pageWithoutMarks, withItem, withoutItsItem, withoutMarks } from '../../core/connectors/collector-page.ts';
 import { classifyConnectorError } from '../../core/connectors/item-holds.ts';
 import { withLabels } from '../../core/connectors/owner-labels.ts';
 import {
@@ -14,7 +14,7 @@ import {
   type AdditionOutcome, type AsideItem, type CollectorAccount, type CollectorAddition, type CollectorEnd, type CollectorPage, type CollectorRun, type CollectorRunResult, type CollectorSettings,
   type CollectorSource, type CollectorSourceSpec, type CollectorStatus, type CollectorStop, type CollectorStore, type DeletionProof, type PageDeleted, type PageSaved, type SavedItem, type TextAdded,
 } from '../../core/connectors/saving.ts';
-import { asRendered, ownTextBeside, renderedParts, withOwnTextSection } from '../../core/google/own-text.ts';
+import { asRendered, isSomebodysToo, ownTextBeside, renderedParts, withOwnTextSection } from '../../core/google/own-text.ts';
 import { parseMarkdown, serializeMarkdown, type ParsedMarkdown } from '../../core/markdown.ts';
 import { OperationError } from '../../core/ops/contract.ts';
 import { acquirePageLock, type PageLockHandle } from '../../core/page-lock.ts';
@@ -228,7 +228,7 @@ class RustRun {
         if (Date.now() - this.writtenOut >= WRITE_OUT_MS) this.writeOut();
       }),
       savePage: page => queued(() => this.savePage(page)),
-      page: item => queued(() => this.page(item)),
+      page: (item, asItStands) => queued(() => this.page(item, asItStands)),
       addText: addition => queued(() => this.addText(addition)),
       outcome: requestId => queued(() => this.outcomeOf(requestId)),
       deletePage: (item, proof) => queued(() => this.takeAway(item, proof)),
@@ -530,12 +530,12 @@ class RustRun {
     });
   }
 
-  private async page(item: string): Promise<string | null> {
+  private async page(item: string, asItStands = false): Promise<string | null> {
     this.check();
     const page = await this.ownPage(item);
     if (!page || page.deleted) return null;
     const is = parseMarkdown(page.content);
-    return textOf(asRendered(is, await this.lastMade(page, is, item)));
+    return textOf(asItStands ? is : asRendered(is, await this.lastMade(page, is, item)));
   }
 
   private async takeAway(item: string, proof: DeletionProof): Promise<PageDeleted> {
@@ -545,6 +545,8 @@ class RustRun {
       for (let tries = 1; ; tries++) {
         const page = await this.ownPage(item);
         if (!page || page.deleted) { this.forget(item); return { status: 'absent' }; }
+        const is = parseMarkdown(page.content), last = await this.lastMade(page, is, item);
+        if (isSomebodysToo(is, is.tags, last)) return await this.keepForNotes(item, page.slug, asRendered(is, last ?? 'page'));
         const request_id = randomUUID(), known = this.items.all.get(item);
         this.items.set({ made: [], ...known, item, slug: page.slug, deletion: request_id });
         try { await this.write('delete_page', { slug: page.slug, expected_revision: page.revision, request_id }); } catch (error) {
@@ -556,6 +558,12 @@ class RustRun {
         return { status: 'deleted', slug: page.slug };
       }
     });
+  }
+
+  private async keepForNotes(item: string, slug: string, made: ParsedMarkdown): Promise<PageDeleted> {
+    const { visibility } = made.frontmatter, part = made.frontmatter.collector_part ?? this.items.all.get(item)?.part;
+    const saved = await this.savePage({ item, path: `${slug}.md`, markdown: textOf(withoutItsItem(made, this.source.account.service)), private: visibility === 'private', ...(typeof part === 'string' ? { part } : {}) });
+    return saved.status === 'refused' ? saved : saved.status === 'removed_by_owner' ? { status: 'absent' } : { status: 'kept', slug };
   }
 
   private async *savedItems(part?: string): AsyncGenerator<SavedItem> {

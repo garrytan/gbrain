@@ -115,7 +115,7 @@ such as `facts-absorb` wait behind it. At `--concurrency N` (N of 2 or more),
 long jobs run in at most `N - minions.short_job_reserved_slots` slots, never
 fewer than one; the other slots take everything else. The long set is
 `autopilot-cycle`, `autopilot-global-maintenance`, `embed-backfill`,
-`connector-sync` and `extract`. A worker at `--concurrency 1` is unaffected.
+`connector-sync`, `connector-sync-account` and `extract`. A worker at `--concurrency 1` is unaffected.
 
 ```bash
 gbrain config set minions.short_job_reserved_slots 2    # default 1; 0 turns it off

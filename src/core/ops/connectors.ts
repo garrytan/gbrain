@@ -16,14 +16,16 @@ import type { Operation } from './contract.ts';
 import { hostOnlyError, invalidParam } from './op-fix.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { connectorProviders } from '../connectors/registry.ts';
-import { connectorAccountNames, credentialMode, signInStatus } from '../connectors/credentials.ts';
+import { connectorAccountNames, credentialMode, loadCredential, signInStatus } from '../connectors/credentials.ts';
 import {
   authErrorAtKey,
   autoSyncKey,
+  chosenSource,
   connectorRef,
   isTruthy,
   readConnectorState,
-  sourceIdKey, sourceOfSignIn,
+  sourceNotChosen,
+  sourceOfSignIn,
 } from '../connectors/config-keys.ts';
 import { isConnectorProviderName } from '../connectors/registry.ts';
 
@@ -54,9 +56,8 @@ const connectors_status: Operation = {
     const only = typeof p.provider === 'string' ? p.provider : undefined;
     const providers = connectorProviders.filter((prov) => !only || prov.name === only);
     const out = [];
-    const scheduled = (await ctx.engine.getConfig(sourceIdKey())) || 'default';
     for (const { prov, account } of providers.flatMap(prov => connectorAccountNames(prov.name).map(account => ({ prov, account })))) {
-      const { resolved, problem } = signInStatus(prov.name, account), ref = connectorRef(prov.name, account), sourceId = await sourceOfSignIn(ctx.engine, ref) ?? scheduled;
+      const { resolved, problem } = signInStatus(prov.name, account), ref = connectorRef(prov.name, account), sourceId = await sourceOfSignIn(ctx.engine, ref);
       out.push({
         provider: prov.name,
         account,
@@ -66,9 +67,9 @@ const connectors_status: Operation = {
         credential_file_mode: credentialMode(prov.name, account), // 0o600 expected; null if absent
         auto_sync: isTruthy(await ctx.engine.getConfig(autoSyncKey(prov.name))),
         source_id: sourceId,
-        last_sync_at: await readConnectorState(ctx.engine, ref, sourceId, 'last_sync_at'),
+        last_sync_at: sourceId && await readConnectorState(ctx.engine, ref, sourceId, 'last_sync_at'),
         auth_error_at: (await ctx.engine.getConfig(authErrorAtKey(ref))) || null,
-        watermark_iso: await readConnectorState(ctx.engine, ref, sourceId, 'watermark_iso'),
+        watermark_iso: sourceId && await readConnectorState(ctx.engine, ref, sourceId, 'watermark_iso'),
       });
     }
     return { providers: out };
@@ -107,13 +108,17 @@ const connector_sync: Operation = {
     }
     // The sync engine (transcript ingest and its persistence graph) loads only when a sync runs.
     const { runConnectorSync } = await import('../connectors/sync.ts');
-    const account = typeof p.account === 'string' ? p.account : undefined, ref = connectorRef(provider, account);
+    const account = typeof p.account === 'string' ? p.account : undefined, ref = connectorRef(provider, account), dryRun = ctx.dryRun || p.dry_run === true;
+    const chosen = ref === provider ? { sourceId: ctx.sourceId } : await chosenSource(ctx.engine, ref);
+    if (!chosen && !dryRun && loadCredential(provider, undefined, account?.trim().toLowerCase())) {
+      throw invalidParam(ctx, 'connector_sync', 'account', `Nothing was synced: ${ref}, ${sourceNotChosen(ref)}`);
+    }
     return runConnectorSync(ctx.engine, {
       provider,
       account,
-      sourceId: ref === provider ? ctx.sourceId : await sourceOfSignIn(ctx.engine, ref) ?? ctx.sourceId,
+      ...(chosen ?? { sourceId: ctx.sourceId, signIn: null }),
       full: p.full === true,
-      dryRun: ctx.dryRun || p.dry_run === true,
+      dryRun,
       limit: typeof p.limit === 'number' ? p.limit : undefined,
     });
   },

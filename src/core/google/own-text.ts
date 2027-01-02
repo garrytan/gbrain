@@ -11,14 +11,14 @@
  * note, and the version saved before this write still has what somebody wrote.
  */
 import type { BrainEngine } from '../engine.ts';
-import { stripFactsFence } from '../facts-fence.ts';
+import { parseFactsFence, stripFactsFence } from '../facts-fence.ts';
 import { parseMarkdown, serializePageToMarkdown, type ParsedMarkdown } from '../markdown.ts';
 import { materializeSegmentedBody } from '../page-body/ingest.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { CONNECTOR_SOURCE_KINDS, connectorItemKeys, type ConnectorKind } from '../persistence/connector-kinds.ts';
 import { CONNECTOR_AUTHOR_PREFIX, CONNECTOR_NOTES_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { stableJson } from '../persistence/digest.ts';
-import { stripTakesFence } from '../takes-fence.ts';
+import { parseTakesFence, stripTakesFence } from '../takes-fence.ts';
 import type { Page } from '../types.ts';
 import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
 import { connectorOriginSql, connectorTextSql, LABELS, pagesLeftFor } from '../connectors/owner-labels.ts';
@@ -157,6 +157,18 @@ export function renderedParts(page: Rendered): { text: string; fields: Map<strin
   return { text: split(page.compiled_truth ?? '').provider.split('\n').map(line => line.trim()).filter(Boolean).join('\n'),
     fields: new Map([['title', `title\n${page.title}`], ...Object.entries(page.frontmatter ?? {}).filter(([key, v]) => !SYSTEM_KEYS.has(key) && v != null).map(([key, v]): [string, string] => [key, `${key}\n${value(v)}`])]) };
 }
+
+/**
+ * Whether somebody wrote on `page`, as far as what the connector last made of it is known, or gave it a fact, a take or a
+ * tag. A collector writes none of these and no timeline, and what gbrain reads from such a page isn't put on it (facts/connector-pages.ts).
+ */
+export function isSomebodysToo(page: Rendered & { timeline?: string | null }, tags: readonly string[], last: Parameters<typeof ownTextBeside>[2]): boolean {
+  if (split(page.timeline ?? '').provider.trim() || [page.compiled_truth, page.timeline ?? ''].some(text => parseTakesFence(text).takes.length > 0 || parseFactsFence(text).facts.length > 0)) return true;
+  return tags.length > 0 || ownTextBeside(page, last !== 'page' && last?.sure ? { compiled_truth: '', title: '', frontmatter: {} } : page, last).length > 0;
+}
+
+export const hasSomebodysText = async (engine: BrainEngine, page: Page, connector: ConnectorKind): Promise<boolean> =>
+  isSomebodysToo(page, await engine.getTags(page.slug, { sourceId: page.source_id }), await lastRender(engine, page, connector));
 
 /** Whether `to`, the page an item has now, has every line somebody wrote on `from`, the one it leaves. */
 export async function hasOwnText(engine: BrainEngine, from: Page, to: Page): Promise<boolean> {
