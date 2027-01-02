@@ -115,7 +115,7 @@ impl Brain {
         };
         let by_service = |was: &Value| was["write_origin"]["channel"].as_str().is_some_and(|c| c.starts_with("connector:") && !c.contains("receipts"));
         let mut all = Vec::new();
-        now.each_page(|number, p| {
+        let mut see = |number: u32, p: Page| {
             if p.source != source || slug.is_some_and(|s| p.slug != s) || !of.iter().any(|k| p.frontmatter[k].is_string()) {
                 return Ok(());
             }
@@ -161,7 +161,13 @@ impl Brain {
             }
             all.push(said);
             Ok(())
-        })?;
+        };
+        // A sync asks for each page that came, and going through a brain of a million pages takes seconds.
+        match slug {
+            _ if of.is_empty() => {}
+            Some(slug) => now.called(source, slug)?.into_iter().try_for_each(|(number, p)| see(number, p))?,
+            None => now.each_page(see)?,
+        }
         let kept = self.row(source).map(|r| r.kept).unwrap_or_default();
         Ok(json!({ "was": was(&kept, None), "beside": kept["rows"]["google"], "pages": all }))
     }

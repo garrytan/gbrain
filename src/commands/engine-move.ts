@@ -19,7 +19,7 @@ import { writeRows } from '../core/brain-copy/bring-close.ts';
 import { namedBy, refuseClosedToOwner } from '../core/brain-copy/closed-to-owner.ts';
 import { closeForMove, finishSaves, letThrough, markClosed, openAgain, openIfStill, readAgain, readClosed, type Closed } from '../core/brain-copy/closed.ts';
 import { shellQuote } from '../core/agent-output.ts';
-import { Committed, keepRemoteHad, ownFolders, type ReadTo, type Rule } from '../core/brain-copy/own-checkouts.ts';
+import { Committed, keepRemoteHad, claimGoogles, ownFolders, type ReadTo, type Rule } from '../core/brain-copy/own-checkouts.ts';
 import { atOneMoment, numbersOf, readAccess, searchSettingsOf, survey, type Access } from '../core/brain-copy/read-postgres.ts';
 import { aboutLimited, limitedIn } from '../core/brain-copy/limited.ts';
 import { LEFT_OUT, LEFT_OUT_COLUMNS } from '../core/brain-copy/tables.ts';
@@ -164,6 +164,7 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
         throw Object.assign(opError('invalid_params', `${aboutLimited(limited).join('\n')}\nNothing was moved, because that is for you to decide.`, 'To move the brain so, run the same command with --limited-as-private.'), { limited });
       }
       if (limited) aboutLimited(limited).forEach(l => say(l));
+      await claimGoogles(engine, google.map(g => g.id));
       const rounds = new BringOver(engine, bin, dir, leaveOut, different, say, limitedAsPrivate, await firstTried(engine, dir));
       const about = { moved_to: dir, ...(limited ? { limited } : {}), ...(google.length ? { google_sources: google.map(g => g.id) } : {}) };
       say(`Copying the brain.${config.engine === 'postgres' ? ' Everybody can go on saving.' : ''} If something comes in meanwhile that the Rust engine has no place for, such as a proposal that waits for your decision, the old brain keeps it, and the end of this names it.`);

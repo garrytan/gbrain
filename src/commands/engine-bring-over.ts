@@ -19,7 +19,7 @@ import { compareAll, converse, isSame, readCompared, type Compared, type Copied,
 const ROOM_FOR_PAGES = 1_000_000;
 const NUMBERS_AT_ONCE = 10_000;
 const MOST_OPEN_ROUNDS = 5;
-/** With this little to do, another round would hardly make the last one shorter. */
+/** With this little to do, or as much as in the one before, another round would hardly make the last one shorter. */
 const SHORT_MS = 60_000;
 const FEW = 5000;
 const TRIES = 3;
@@ -63,6 +63,8 @@ function readKept(dir: string): { kept: Kept; have: Hashes } | null {
 export class BringOver {
   private kept: Kept | null = null;
   private have: Hashes | null = null;
+  /** Pages that say what their file says, each with its blob, and the rows from before they were held against each other. That takes long, so only what changed since is read again. */
+  private looked: { rows: Hashes; equal: Map<number, string> } | null = null;
   /** The owner was told what this copy leaves out. What comes in of such kinds from then on is no reason to stop. */
   private isTold = false;
 
@@ -73,10 +75,11 @@ export class BringOver {
 
   /** Copies and compares while everybody goes on saving. Gives what differs, or nothing if only a short round is left. */
   async open(): Promise<Copied | null> {
-    for (let n = 1; ; n++) {
+    for (let n = 1, last = Infinity; ; n++) {
       const began = Date.now(), { all, size } = await this.round(n === 1 ? 'open' : 'again');
       if (!isSame(all)) return all;
-      if (n === MOST_OPEN_ROUNDS || size < FEW || Date.now() - began < SHORT_MS) return null;
+      if (n === MOST_OPEN_ROUNDS || size < FEW || size >= last || Date.now() - began < SHORT_MS) return null;
+      last = size;
       this.say('Bringing over what was saved meanwhile.');
     }
   }
@@ -116,10 +119,16 @@ export class BringOver {
     }), { readOnly: true });
   }
 
-  private async files(since: 'closed' | 'open' | 'again'): Promise<OwnCheckouts | undefined> {
+  /** What the owner's repositories have, and the rows from before they were looked at: somebody may save meanwhile, and these say whose place isn't sure. */
+  private async files(since: 'closed' | 'open' | 'again'): Promise<{ own: OwnCheckouts; before: Hashes } | undefined> {
     const folders = await ownFolders(this.engine);
-    for (let n = 1; folders.size; n++) {
-      try { return await lookAtCheckouts(this.engine, folders, this.different, this.say, since, this.kept ? this.kept.began : this.began); } catch (e) {
+    if (!folders.size) return;
+    const rows = await this.look(hashesOf);
+    const equal = this.looked?.equal ?? new Map<number, string>();
+    if (this.looked) for (const id of Object.values(differencesOf(this.looked.rows, rows)).flat()) equal.delete(id);
+    this.looked = { rows, equal };
+    for (let n = 1; ; n++) {
+      try { return { own: await lookAtCheckouts(this.engine, folders, this.different, this.say, since, this.kept ? this.kept.began : this.began, equal), before: rows }; } catch (e) {
         if (since === 'closed' || n === TRIES || !(e instanceof OperationError) || e.code !== 'source_changed') throw e;
       }
     }
@@ -130,14 +139,12 @@ export class BringOver {
       const was = readCompared(join(this.dir, COMPARED));
       if (was.of === this.kept.comparing) this.takeCompared(was);
     }
-    // Somebody may save while the files are looked at. The hashes from before that say whose place isn't sure.
     this.began ??= (await this.engine.executeRaw<{ now: string }>('SELECT now()::text AS now'))[0]!.now;
-    const before = since !== 'closed' && (await ownFolders(this.engine)).size ? await this.look(hashesOf) : undefined;
-    const own = await this.files(since);
+    const { own, before } = await this.files(since) ?? {};
     return this.look(async (tx, seen, closed) => {
       seen.own = own;
-      const rows = await hashesOf(tx, seen, closed);
-      if (own && before) await placeForNow(tx, own, differencesOf(before, rows).changed.filter(id => id <= seen.factsAfter));
+      const rows = since === 'closed' && before ? before : await hashesOf(tx, seen, closed);
+      if (own && before && since !== 'closed') await placeForNow(tx, own, differencesOf(before, rows).changed.filter(id => id <= seen.factsAfter));
       const now = own ? withFiles(rows, own) : rows;
       const begin = { goes_on: true, from: seen.from, columns: seen.columns, ...(own?.checkouts.length ? { checkouts: own.checkouts } : {}) };
       const isNew = !this.kept;
