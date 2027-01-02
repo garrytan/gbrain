@@ -26,6 +26,7 @@ import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { classifyDeadFactsAbsorb, factsAbsorbWriteKey, FACTS_ABSORB_RETRY_STATE_KEY, readDeadFactsAbsorbRetry, updateDeadFactsAbsorbKeys } from '../src/core/facts/dead-absorb-retry.ts';
 import { classifyJobError } from '../src/core/minions/error-classify.ts';
 import { writeFactsAbsorbFailure } from '../src/core/facts/absorb-log.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
@@ -95,6 +96,8 @@ async function runDeadFactsAbsorbJob(
   }));
   __setEmbedTransportForTests((async ({ values }: { values: string[] }) => ({ embeddings: values.map(() => Array(1536).fill(0.01)) })) as never);
 
+  // The page's own facts effect queues a job under this key too; once the consumer is stopped, none can appear between the delete and the add.
+  await disposePersistenceConsumer(brain.engine);
   await brain.engine.executeRaw("DELETE FROM minion_jobs WHERE name='facts-absorb' AND status='waiting'");
   const queue = new MinionQueue(brain.engine);
   const job = await queue.add('facts-absorb', {
@@ -997,6 +1000,7 @@ describe('GST-6991 Pass 3 PGLite-specific regressions (red-team#2 & red-team#3)'
       'P3 Drain Dest ships weekly synthetic releases for PGLite drain parity checks. '.repeat(4));
     unlinkSync(join(root, `${destSlug}.md`));
 
+    await disposePersistenceConsumer(engine);
     await engine.executeRaw("DELETE FROM minion_jobs WHERE name='facts-absorb'");
     const queue = new MinionQueue(engine);
     const job = await queue.add('facts-absorb', {
