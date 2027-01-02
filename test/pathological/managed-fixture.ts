@@ -34,7 +34,8 @@ export async function managedSource(databaseUrl: string | undefined, seed: (s: M
           dryRun: false, logger: { info() {}, warn() {}, error() {} } };
         const source: ManagedSource = { engine, sourceId, root, put: async (slug, content) => {
           const prior = await engine.readPageSnapshot(slug, { sourceId });
-          await submitPageMutation(ctx, { operation: 'put_page', params: { slug, content, request_id: randomUUID(),
+          // What a save does is checked here, not how fast: on a busy machine the first one can take longer than a command waits.
+          await submitPageMutation({ ...ctx, writeWaitMs: 30_000 }, { operation: 'put_page', params: { slug, content, request_id: randomUUID(),
             ...(prior ? { expected_revision: prior.revision } : {}) } });
         } };
         await seed(source);
