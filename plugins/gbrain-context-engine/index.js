@@ -10391,10 +10391,14 @@ function looksGenerated(value) {
   const mixed = value.split(/[-_./:]/).filter((part) => !/^(?:[A-Z]?[a-z0-9]*|[A-Z0-9]+)$/.test(part));
   return mixed.length > 2 || mixed.some((part) => !/^(?=.{1,16}$)[a-z]*[A-Z]*[a-z]*[A-Z]*[a-z]*\d*$/.test(part));
 }
+function looksRandom(value) {
+  const parts = value.split(/[-_./:]/);
+  return /[A-Za-z]{16}/.test(value) || parts.length > 2 && parts[0].length > 3 && parts.every((part) => part.length === parts[0].length) || parts.some((part) => /^(?=.*\d)[a-f\d]{8,}$/i.test(part) && /[a-f]/i.test(part)) || !/[aeiouy]/i.test(value) || /(?!https:)[b-df-hj-np-tv-xz]{5}|[jqxz][a-z]*[jqxz]/i.test(value);
+}
 function canBeWords(value) {
   const digits = value.replace(/\D/g, "").length;
   const parts = value.split(/[-_./:]/);
-  if (looksGenerated(value) || !/[A-Za-z]/.test(value) || digits > 0 && /[A-Z/:]/.test(value))
+  if (looksGenerated(value) || looksRandom(value) || digits > 0 && /[A-Z/:]/.test(value))
     return false;
   return digits <= 8 && !parts.some((part) => /\d[a-z]/.test(part)) && parts.filter((part) => /[a-z]\d/.test(part)).length < 3;
 }

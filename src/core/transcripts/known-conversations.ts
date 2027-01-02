@@ -197,10 +197,10 @@ function closingLabels(pages: readonly FoundPage[]): Record<string, unknown> {
 
 const snippet = (text: string) => text.split(/[\n*_`\[\]<>#|\\]/).map(s => s.trim()).reduce((a, b) => (b.length > a.length ? b : a), '').slice(0, 60);
 
-/** What the brain's other pages hold of the chat; null when it has none of it. gbrain's own page of the chat in `sourceId` doesn't count. */
-export async function findConversation(engine: BrainEngine, known: KnownConversations, sourceId: string, session: ParsedSession, redacted: RedactedSession): Promise<KnownConversation | null> {
-  const sent = session.messages, saved = redacted.session.messages;
-  const messages: ComparableMessage[] = saved.map((m, i) => ({ role: m.role, texts: saved.length === sent.length ? [m.text, sent[i]!.text] : [m.text] }));
+/** What the brain's other pages hold of the chat; null when it has none of it. gbrain's own page of the chat in `sourceId` doesn't count. `former`: the chat as an earlier version saved it, with links and words hidden. */
+export async function findConversation(engine: BrainEngine, known: KnownConversations, sourceId: string, session: ParsedSession, redacted: RedactedSession, former: RedactedSession): Promise<KnownConversation | null> {
+  const sent = session.messages, saved = redacted.session.messages, before = former.session.messages;
+  const messages: ComparableMessage[] = saved.map((m, i) => ({ role: m.role, texts: saved.length === sent.length ? [m.text, sent[i]!.text, ...(before[i] ? [before[i].text] : [])] : [m.text] }));
   if (!messages.length) return null;
   const id = uuidOf(session.meta.sessionId), ref = ({ slug, source_id }: PageRef) => ({ slug, source_id });
   const mentioned = new Set(sent.flatMap(m => chatIdsIn(m.text)));

@@ -20,7 +20,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/core/net-guard.ts", "fd1f850eff26b149add042910f7137f98e9db86110ed48b618fe386c4efd0aad"],
   ["src/core/page-size-policy.ts", "bdf1e24beb1429fbd4f65a4dfa87a87e434ae587068a5f987e3f656239065068"],
   ["src/core/secret-scan-allowlist.ts", "632100ccd1ac7d10865406a60a80f3dc11a68d0aeac15ee4fb5b22004ecc3ff5"],
-  ["src/core/secret-scan-assignment.ts", "e78000b20f4d8051b80b0df882dc699a76eb9f1235aa64bcfd5306d676b886c9"],
+  ["src/core/secret-scan-assignment.ts", "a8b7fb90b6aac52661271a07abc167698f702e7b988c183dc61d95af50fe9ed0"],
   ["src/core/secret-scan-cookie.ts", "dbf8b55dea4c07ab5b81141e32be999c213de116b6d5f1a47b75b07855a7ab01"],
   ["src/core/secret-scan-labeled.ts", "156212c64ac5d787fd92b168ef3b033bcb53a50cabe44f3a9c15023048f66e49"],
   ["src/core/secret-scan-share-links.ts", "0d7dcded63a22a555d2687f41b85e3b8ea2eb3801c998f178bfd96bd5198030a"],

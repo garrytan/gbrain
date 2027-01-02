@@ -454,7 +454,8 @@ export async function runTranscriptsIngest(
           let older: Extract<KnownConversation, { state: 'same' | 'continued' }> | null = null;
           if ((!saved || stored.rest) && hasOlderExports(session.meta.harness) && !opts.provider && !opts.asNew?.includes(session.meta.sessionId) && (!opts.context || opts.context.remote === false)
             && !(opts.dryRun && await savedWhole(engine, opts.sourceId ?? 'default', session.meta, pageCeiling))) {
-            const found = await findConversation(engine, known ??= await readKnownConversations(engine), opts.sourceId ?? 'default', session, redacted);
+            const found = await findConversation(engine, known ??= await readKnownConversations(engine), opts.sourceId ?? 'default', session, redacted,
+              redactSession(session, { userPatternsPath: opts.userPatternsPath, patterns: redactionPatterns }));
             // With a page of its own already, a page that only looks like the chat changes nothing.
             if (found && found.state !== MAYBE_SAME) older = found;
             if (found) Object.assign(outcome, { olderPage: found.page, ...(redacted.session.meta.title ? { title: redacted.session.meta.title } : {}) });
