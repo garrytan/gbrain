@@ -41,6 +41,7 @@ function world(more: Partial<FakeX> = {}) {
     },
     pages: () => Object.fromEntries(store.pages(source).map(p => [p.item, p.markdown])),
     stored: () => store.pages(source),
+    forget: async () => { await store.withAccount(source, async run => { for (const part of ['posts', 'mentions']) await run.keep(null, part); }); },
     position: async (part: string) => { let value: any; await store.withAccount(source, async run => { value = run.position(part); }); return value; },
     refuse: (item: string, refusal: { code: string; message: string } | null) => store.refuse(item, refusal),
     aside: async () => { let items: string[] = []; clock.now += 400 * DAY; await store.withAccount(source, async run => { items = run.aside().map(a => a.item); }); clock.now -= 400 * DAY; return items; },
@@ -399,6 +400,20 @@ describe('long histories and gaps', () => {
     w.settings.timezone = 'Etc/GMT+1';
     await w.run();
     expect(w.pages()['mentions/2026-06-15']!.match(/@olive_example \d$/gm)).toHaveLength(10);
+  });
+
+  test('reading everything again from the start keeps the whole page of a day the timeline gives only a part of', async () => {
+    const w = world({ reach: { tweets: 2100, mentions: 800 } });
+    w.fake.posts.push(...many(2100, T('2026-06-15T10:00:00Z'), HOUR, OWNER, 'Early'));
+    await w.run();
+    w.clock.now += 10 * DAY;
+    w.fake.posts.push(...many(230, w.clock.now - HOUR, HOUR, OWNER, 'Later'));
+    await w.run();
+    const before = w.pages();
+    await w.forget();
+    w.clock.now += HOUR;
+    expect(await w.run()).toMatchObject({ stopped: null, aside: 0 });
+    expect(w.pages()).toEqual(before);
   });
 
   test('an earlier start is read also when nothing was there before', async () => {

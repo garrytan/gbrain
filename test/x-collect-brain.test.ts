@@ -1,0 +1,153 @@
+/**
+ * X's own posts and mentions in a real brain, with and without the write journal: `src/core/x/` through `gbrain sync`.
+ * PGLite here; Postgres through test/e2e/x-collect-postgres.test.ts.
+ */
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
+import { BrainCollectorStore } from '../src/core/connectors/saving-brain.ts';
+import type { CollectorSource } from '../src/core/connectors/saving.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { activatePersistence } from '../src/core/persistence/activation.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { xCollector } from '../src/core/x/index.ts';
+import { XUsage } from '../src/core/x/usage.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { connectTemplateBrain } from './helpers/brain-template.ts';
+import { options } from './helpers/connector-fixture.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { xFetch, xPost, type FakePost, type FakeX } from './helpers/x-fixture.ts';
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const T = (iso: string) => Date.parse(iso);
+const ALICE = '200';
+const many = (n: number, from: number, step: number, author: string, text: string): FakePost[] => Array.from({ length: n }, (_, i) => xPost(from - i * step, author, `${text} ${i}`));
+
+for (const backend of testBackends()) for (const managed of [false, true]) {
+  let engine: BrainEngine;
+  let home: string;
+  let close = async () => {};
+  beforeAll(async () => {
+    home = mkdtempSync(join(tmpdir(), 'gbrain-x-'));
+    if (backend === 'pglite') engine = await connectTemplateBrain(join(home, 'database'));
+    else ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    if (managed) { await registerLocalWriter(engine, 'cli'); await activatePersistence(engine, { confirmQuiesced: true }); }
+  }, 120_000);
+  afterAll(async () => {
+    await disposePersistenceConsumer(engine);
+    await engine.disconnect();
+    await close();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  describe(`X in a brain: ${backend}, ${managed ? 'with' : 'without'} the write journal`, () => {
+    let accounts = 100;
+    const world = async (more: Partial<FakeX> = {}) => {
+      const owner = String(++accounts);
+      const fake: FakeX = { users: { [owner]: { name: 'Olive Example', username: 'olive_example' }, [ALICE]: { name: 'Alice Example', username: 'alice_example' } }, posts: [], calls: [], ...more };
+      const clock = { now: T('2026-06-15T12:00:00Z') };
+      const store = new BrainCollectorStore(engine, options);
+      const source: CollectorSource = await store.openSource({ account: { service: 'x', id: owner }, ownerOnly: true, settings: { timezone: 'UTC' } });
+      const usage = () => new XUsage({ path: join(home, owner, 'x-usage.json'), now: () => clock.now });
+      const deps = () => ({ token: ['synthetic', 'app', 'key'].join('-'), usage: usage(), fetchImpl: xFetch(fake), minDelayMs: 0, sleep: async () => {}, now: () => clock.now });
+      const at = (kind: string, day: string) => `x/${owner}/${kind}/${day}`;
+      return {
+        owner, fake, clock, usage, at,
+        status: () => store.status(source),
+        sync: async (more: Record<string, unknown> = {}) => {
+          const [{ config }] = await engine.executeRaw<{ config: Record<string, unknown> }>('SELECT config FROM sources WHERE id=$1', [source.id]) as [{ config: Record<string, unknown> }];
+          return runCollectorSync(engine, source.id, config, { ...options, sourceId: source.id, ...more }, { x: { everyMinutes: 30, load: async () => ({ service: 'x', collect: run => xCollector.collect(run, deps()) }) } });
+        },
+        pages: async () => Object.fromEntries((await engine.executeRaw<{ slug: string; text: string; visibility: string }>("SELECT slug, compiled_truth || coalesce(timeline, '') AS text, frontmatter->>'visibility' AS visibility FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug", [source.id])).map(page => [page.slug, page])),
+        read: async (slug: string, remote: boolean) => (await dispatchToolCall(engine, 'get_page', { slug, source_id: source.id }, { remote, sourceId: source.id })).content.map(part => part.text).join(''),
+        write: (slug: string, content: string) => submitPageMutation({ engine, sourceId: source.id, config: { engine: engine.kind }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never, { operation: 'put_page', params: { slug, content } } as never),
+      };
+    };
+
+    test('posts and mentions come in for the owner alone, and what goes at X goes here', async () => {
+      const w = await world();
+      const gone = xPost(T('2026-06-14T12:00:00Z'), ALICE, 'Meet at the harbour, @olive_example');
+      w.fake.posts.push(xPost(T('2026-06-14T10:00:00Z'), w.owner, 'The ledger is open'), gone);
+      expect(await w.sync()).toMatchObject({ status: 'synced', added: 2, deleted: 0 });
+      const [mentions, posts] = [w.at('mentions', '2026-06-14'), w.at('posts', '2026-06-14')];
+      const first = await w.pages();
+      expect(Object.keys(first)).toEqual([mentions, posts]);
+      expect(Object.values(first).map(page => page.visibility)).toEqual(['private', 'private']);
+      for (const [slug, text] of [[mentions, 'harbour'], [posts, 'ledger is open']] as const) {
+        expect(await w.read(slug, false)).toContain(text);
+        expect(await w.read(slug, true)).not.toContain(text);
+      }
+
+      w.clock.now += HOUR / 2;
+      expect(await w.sync()).toMatchObject({ status: 'up_to_date', added: 0, modified: 0, deleted: 0 });
+      expect(await w.sync({ full: true })).toMatchObject({ status: 'up_to_date' });
+      expect(await w.pages()).toEqual(first);
+
+      w.fake.posts.splice(w.fake.posts.indexOf(gone), 1);
+      w.clock.now += DAY;
+      expect(await w.sync()).toMatchObject({ status: 'synced', added: 0, modified: 0, deleted: 1 });
+      expect(Object.keys(await w.pages())).toEqual([posts]);
+      expect(await w.read(mentions, false)).not.toContain('harbour');
+    });
+
+    test('a page somebody wrote where a day belongs is left alone, and the other days come in', async () => {
+      const w = await world();
+      const taken = w.at('posts', '2026-06-14');
+      await w.write(taken, '---\ntype: note\ntitle: Mine\n---\n\nMy own notes of that day.\n');
+      w.fake.posts.push(xPost(T('2026-06-14T10:00:00Z'), w.owner, 'Sunday'), xPost(T('2026-06-15T10:00:00Z'), w.owner, 'Monday'));
+      expect(await w.sync()).toMatchObject({ status: 'partial', added: 1, failedFiles: 1 });
+      const pages = await w.pages();
+      expect(pages[taken]!.text).toContain('My own notes of that day.');
+      expect(pages[taken]!.text).not.toContain('Sunday');
+      expect(pages[w.at('posts', '2026-06-15')]!.text).toContain('Monday');
+      expect((await w.status()).lastRun).toMatchObject({ refused: 1, aside: 1, stopped: null });
+      w.clock.now += HOUR / 2;
+      await w.sync();
+      expect((await w.pages())[taken]!.text).toContain('My own notes of that day.');
+    });
+
+    test('a run the limit ends goes on next month and reads nothing twice', async () => {
+      const w = await world();
+      w.fake.posts.push(...many(450, T('2026-06-15T11:00:00Z'), 6 * HOUR, w.owner, 'Post'));
+      w.usage().setLimit(1.2);
+      const said = spyOn(process.stderr, 'write').mockImplementation(() => true);
+      try {
+        expect(await w.sync()).toMatchObject({ status: 'partial', reason: 'timeout' });
+        expect(said.mock.calls.join('\n')).toMatch(/the run ended early: .*limit/);
+      } finally { said.mockRestore(); }
+      expect((await w.status()).lastRun?.stopped).toMatchObject({ reason: 'run_limit', message: expect.stringContaining('limit') });
+      const before = Object.keys(await w.pages()).length;
+      expect(before).toBeGreaterThan(20);
+      expect(before).toBeLessThan(113);
+      w.clock.now = T('2026-07-01T12:00:00Z');
+      w.usage().setLimit(null);
+      await w.sync();
+      const text = Object.values(await w.pages()).map(page => page.text).join('\n');
+      expect(new Set(text.match(/Post \d+$/gm)).size).toBe(450);
+      expect(text.match(/Post \d+$/gm)).toHaveLength(450);
+      expect((await w.status()).lastRun).toMatchObject({ aside: 0, stopped: null });
+    }, 120_000);
+
+    test('a day of several pages becomes one again, and --full keeps what the timeline no longer gives whole', async () => {
+      const w = await world({ reach: { tweets: 2100, mentions: 800 } });
+      w.fake.posts.push(...many(620, T('2026-06-14T23:00:00Z'), 60_000, w.owner, 'Post'));
+      await w.sync();
+      expect(Object.keys(await w.pages())).toEqual([w.at('posts', '2026-06-14'), w.at('posts', '2026-06-14-part-2')]);
+      w.fake.posts.splice(0, 200);
+      w.clock.now += DAY;
+      expect(await w.sync()).toMatchObject({ modified: 1, deleted: 1 });
+      const whole = await w.pages();
+      expect(Object.keys(whole)).toEqual([w.at('posts', '2026-06-14')]);
+      w.fake.posts.push(...many(1900, w.clock.now - HOUR, 30_000, w.owner, 'New'));
+      await w.sync();
+      await w.sync({ full: true });
+      expect((await w.pages())[w.at('posts', '2026-06-14')]).toEqual(whole[w.at('posts', '2026-06-14')]!);
+    }, 120_000);
+  });
+}

@@ -249,8 +249,10 @@ class XRun {
     if (isMore) position.todo.push({ from: this.dayStart(wanted), to: Math.min(span.to, this.dayAfter(end)), above: 0, by: 'archive' });
     if (!held.size) return;
     await this.finish(s, span, held, Math.min(span.to, this.dayAfter(end)));
-    // That day may have a whole page from before the change of the time zone, which a part of it doesn't replace.
-    if (!(isMore && remake && end < remake.to)) await this.saveDay(s, dayKey(end, this.settings.timezone), [...held.values()], { isPartial: end > (span.seen ?? 0) ? true : undefined });
+    // That day may have a whole page nothing is known of any more (`--full`, another time zone), which a part of it doesn't replace.
+    const day = dayKey(end, this.settings.timezone);
+    const isKept = (isMore || !remake) && !position.days[day] && await this.run.page(xDayItem(s, day)) !== null;
+    if (!isKept) await this.saveDay(s, day, [...held.values()], { isPartial: end > (span.seen ?? 0) ? true : undefined });
     span.to = Math.max(span.from, this.dayStart(end));
     held.clear();
   }

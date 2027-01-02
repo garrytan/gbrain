@@ -20,6 +20,7 @@ export async function runCollectorSync(engine: BrainEngine, sourceId: string, co
   if (result.stopped?.reason === 'busy') throw new SyncLockBusyError(await formatLockBusyMessage(engine, lockId), lockId);
   if (result.stopped?.reason === 'lock_lost') throw new LockStolenError(lockId);
   if (failure !== undefined) throw failure;
+  if (result.stopped) process.stderr.write(`[collector] ${sourceId}: the run ended early: ${result.stopped.message}\n`);
   if (result.aside) process.stderr.write(`[collector] ${sourceId}: ${result.aside} item(s) of ${service} couldn't be saved and are tried again later; the rest of the sync continues.\n`);
   const waiting = deferred || result.pending > 0;
   const partial = !!result.stopped || waiting || result.refused > 0;
