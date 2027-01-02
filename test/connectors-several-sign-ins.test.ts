@@ -263,9 +263,10 @@ describe('the source of a sign-in with a name', () => {
     const network = spyOn(globalThis, 'fetch').mockImplementation(deps.fetchImpl);
     let said: string;
     try { said = await captured(() => runConnectorAuth(engine, ['chatgpt', '--account', 'work', '--token', 'fake-home'])); } finally { network.mockRestore(); }
+    const all = await sync('--all');
+    expect(await pages()).toEqual(['apart work-talk']);
+    expect(all).toContain("Skipped chatgpt:work: its source isn't chosen yet.");
     expect(said).toContain('What was saved under this name before went to the source apart. If this is the same account, go on there with: gbrain connectors sync chatgpt --account work --source apart');
-
-    expect(await sync('--all')).toContain("Skipped chatgpt:work: its source isn't chosen yet.");
     expect((await tick('1')).dispatched).toEqual([]);
     expect(await sync('chatgpt', '--account', 'work')).toContain("Nothing was synced: chatgpt:work, its source isn't chosen yet.");
     for (const explicit of [false, true]) expect(await handle({ ...queued, explicit }, deps)).toMatchObject({ status: 'skipped', reason: 'no_source_yet' });
