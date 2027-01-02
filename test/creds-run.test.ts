@@ -34,7 +34,7 @@ function launch(args: string[], env: Record<string, string | undefined> = {}, st
   const clean = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(GBRAIN_|OP_)|_API_KEY$/.test(name)));
   return Bun.spawn([process.execPath, CLI, 'creds', 'run', ...args], { cwd: home, env: { ...clean, HOME: home, GBRAIN_HOME: home, ...env } as Record<string, string>, stdin: Buffer.from(stdin), stdout: 'pipe', stderr: 'pipe' });
 }
-async function ended(run: ReturnType<typeof launch>) {
+async function ended(run: Bun.Subprocess<any, 'pipe', 'pipe'>) {
   const [out, err, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
   return { code, out, err, signal: run.signalCode };
 }
@@ -101,7 +101,7 @@ describe('how it ends', () => {
       `process.on('${signal}', () => setTimeout(() => { console.log('cleaned up'); process.exit(5); }, 300)); require('fs').writeFileSync('${started}', ''); setInterval(() => {}, 1000)`], { cwd: home, env: { PATH: process.env.PATH!, HOME: home, GBRAIN_HOME: home }, stdout: 'pipe', stderr: 'pipe' });
     await until(() => existsSync(started));
     going.kill(signal);
-    expect(await ended(going as ReturnType<typeof launch>)).toEqual({ code: 5, out: 'cleaned up\n', err: '', signal: null });
+    expect(await ended(going)).toEqual({ code: 5, out: 'cleaned up\n', err: '', signal: null });
   });
 
   test('by the signal that ended the program', async () => {
@@ -176,6 +176,7 @@ describe('when the program doesn\'t start', () => {
 });
 
 test('only the command line can start it: no web call, no MCP tool, no job', () => {
+  // test-reads-source-ok[trust-boundary]: a web call or an MCP tool that starts it would give saved keys to someone else, and no run of today's code can show a caller added later.
   const src = join(import.meta.dir, '..', 'src');
   const users = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter(name => name.endsWith('.ts') && readFileSync(join(src, name), 'utf8').includes('creds-run.ts\''));
   expect(users).toEqual([join('commands', 'creds.ts')]);

@@ -1739,7 +1739,7 @@ More: [docs/guides/credential-vault.md#creds_key_missing](../../docs/guides/cred
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| gbrain creds run was asked for a key that is switched off or has expired, or for something that is no API key; the program wasn't started. | Only the owner switches a key on, and sign-ins, website logins and 1Password's own tokens are never given to a program. | Ask the owner; for a key that is switched off they run gbrain creds use <provider> on. | user | `repeat the read that failed` | 1 | no |
+| gbrain creds run was asked for a key that is switched off or has expired, or for something that is no API key; the program wasn't started. | Only the owner switches a key on, and sign-ins, website logins and 1Password's own tokens are never given to a program. | Ask the owner; for a key that is switched off they run gbrain creds use <provider> on. | user | `repeat the read that failed` | 3 | no |
 
 More: [docs/guides/credential-vault.md#creds_key_refused](../../docs/guides/credential-vault.md#creds_key_refused)
 

@@ -15,6 +15,7 @@ GBrain keeps outbound provider credentials in one provider-agnostic vault at `~/
 | `gbrain creds list [--provider <p>] [--json]` | Redacted vault inventory (never prints secrets) |
 | `gbrain creds set <provider> [options] (--from-env <VAR> \| --stdin) [--json]` | Store an `api_key` or `bearer` credential with fail-closed input rules and CAS generation protection |
 | `gbrain creds status [--provider <p> \| --ids <csv>] [--json]` | Secret-free authoritative readiness snapshot (`ready`, `expired`, or `missing`) |
+| `gbrain creds run --env <NAME>=<id> [--env ...] -- <command>` | [Start a program with saved keys](#run-a-program-with-a-saved-key) in its environment |
 | `gbrain creds use <openai\|anthropic\|gemini\|voyage\|exa\|github> on\|off [--yes] [--json]` | Let GBrain call that provider with its saved key, or stop it and keep the key |
 | `gbrain creds use github on\|off --source <id> [--expect <code> --yes] [--json]` | Let one GitHub source read with the saved GitHub key, after showing its repositories, or stop it |
 | `gbrain creds encrypt \| decrypt [--json]` | [Encrypt the vault file](#encryption), or write it back as an older GBrain reads it |
@@ -23,7 +24,7 @@ GBrain keeps outbound provider credentials in one provider-agnostic vault at `~/
 | `gbrain creds export --out <file> [--ids a,b] [--passphrase-env VAR] [--json]` | Write a passphrase-encrypted transfer bundle (`0600`) |
 | `gbrain creds import <file> [--passphrase-env VAR] [--json]` | Import an encrypted transfer bundle with fresh grant generations |
 
-The owner can do the same in a browser, save website logins, and look at what is saved, on the dashboard's [Credentials page](../mcp/ADMIN.md#credentials-on-the-dashboard). `gbrain creds` itself never prints a key.
+The owner can do the same in a browser, save website logins, and look at what is saved, on the dashboard's [Credentials page](../mcp/ADMIN.md#credentials-on-the-dashboard). `gbrain creds` itself never prints a key. To move keys to another computer, use `export`; to give one to a program here, use `run`.
 
 Provider-specific OAuth flows remain in their own commands (for example `gbrain google connect`, or `gbrain services login` for a [connected service](connected-services.md)).
 
@@ -88,6 +89,25 @@ The points above also hold for these two keys, with these differences:
 5. **Redacted metadata with zero migrations:** `mutating`, `offline_capable`, `label`, and `grant_generation` live inside the existing `meta` JSON object on both `FileVaultBackend` and hosted `EngineVaultBackend` and are exposed through `redactEntry()` without ever serializing secret fields.
 6. **Kept out of Git:** every save writes the same `.gitignore` as `gbrain init` into `~/.gbrain`, and refuses with `vault_tracked_by_git` when Git would still commit the file or can't say.
 7. **Scrubbed internal traces:** unexpected internal failures are wrapped as `creds_internal`, scrubbed against sensitive runtime values and common token shapes, and written best-effort to a `0600` trace file under `~/.gbrain/creds/logs/`.
+
+## Run a program with a saved key
+
+**Say to your agent:** *"This script needs my OpenAI key. Run it with the one GBrain has."*
+
+```bash
+gbrain creds run --env OPENAI_API_KEY=openai -- python summarize.py
+gbrain creds run --env STRIPE_KEY=stripe:live --env EXA_API_KEY=exa -- ./report.sh --month 12
+```
+
+Agents and scripts don't need a key of their own this way, in a file or in a chat. `openai` means `openai:default`, and `gbrain creds list` shows every name. Everything after `--` is the program's. It gets your input, and its output, exit code and signals are its own.
+
+- **It never starts without its key.** If a key isn't saved, GBrain says which one and how to add it. The program never starts with an empty variable.
+- **Only saved API keys.** Google and other sign-ins, website logins, expired keys, 1Password's own tokens, and the recovery key or a backup of the encrypted credentials are refused.
+- **A key of OpenAI, Anthropic, Gemini, Voyage, Exa or GitHub has to be switched on.** If its owner stopped it, `gbrain creds use openai on` switches it on again, and GBrain may then use it too.
+- **Only on this computer.** No web call and no MCP tool starts it, so an agent that reaches your brain over the network can't.
+- **Nothing is asked from 1Password.** A key that [comes from there](onepassword-sync.md) is given from the saved copy. Each start takes the key as it is then; a program that is running keeps the one it got.
+
+**What it can't promise:** the program has the key and can print it, save it or send it somewhere. So start only programs you trust with it, and never `env` or `printenv`. Anyone who can run programs as you on this computer can get a saved key this way, as they can from the file itself.
 
 <a id="encryption"></a>
 ## Encryption
@@ -234,6 +254,20 @@ Readiness values:
 - **Exit code:** `2`
 - **Meaning:** `gbrain creds encrypt` refused, because no recovery key is confirmed. Without one, a lost machine key would make every saved key unreadable for good.
 - **Fix:** [Set up encrypted credentials](credential-custody.md#set-up) and confirm the recovery key from a saved copy. That encrypts the saved keys too.
+
+<a id="creds_key_missing"></a>
+### `creds_key_missing`
+
+- **Exit code:** `2`
+- **Meaning:** `gbrain creds run` didn't start the program, because a key it should get isn't saved, or went out of use when its item in 1Password did.
+- **Fix:** The error names the key and the command that adds it or brings it back. `gbrain creds list` shows the names of the saved keys.
+
+<a id="creds_key_refused"></a>
+### `creds_key_refused`
+
+- **Exit code:** `3`
+- **Meaning:** `gbrain creds run` didn't start the program, because what it asked for isn't an API key, has expired, or isn't switched on.
+- **Fix:** Ask the owner. For a key that is switched off, they run `gbrain creds use <provider> on`. A sign-in or login is never given to a program this way; use the command of that service.
 
 <a id="creds_internal"></a>
 ### `creds_internal`

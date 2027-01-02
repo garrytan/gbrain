@@ -162,6 +162,46 @@ describe('a big job', () => {
     passes(HOUR); await sync(); passes(HOUR); await sync();
     expect((await keys()).filter(token => token!.endsWith('-new'))).toHaveLength(13);
   });
+  for (const picked of [false, true]) test(`a tag that changes meanwhile: the key goes straight to its new name${picked ? ', also a picked one' : ''}`, async () => {
+    const item = fake.add('OpenAI', 'gbrain/openai', K1); await start(); if (picked) await op.pick(deps, [ID], true); many(500); await sync(); passes(HOUR);
+    fake.edit(item, { tags: ['gbrain/openai/work'] });
+    expect(of(await hourly(), 'openai:work')).toEqual([['new', null]]);
+    expect([await key(), await key('openai:work')]).toEqual([null, K1]);
+    expect(writes()).toEqual([]);
+  });
+  for (const picked of [false, true]) test(`more tags change than fit: each key stays in use under its old name until the new one has it${picked ? ', also picked ones' : ''}`, async () => {
+    const all = many(13); await start(); if (picked) await op.pick(deps, (await saved()).map(entry => entry.id), true); await sync(); passes(HOUR);
+    for (const item of all) fake.edit(item, { tags: [item.tags[0]!.replace('bulk', 'next')] });
+    passes(HOUR);
+    for (let i = 0; i < 400; i++) noteAsked(vault.path, { requests: 1 }, fake.now);
+    const keys = async () => [...await saved(), ...await saved('next')].map(entry => entry.secret.token).sort(), before = await keys();
+    const rows = await sync();
+    expect([(await saved()).length, (await saved('next')).length]).toEqual([3, 10]);
+    expect(await keys()).toEqual(before);
+    expect(rows.filter(row => row.reason === 'paused').map(row => row.message)).toEqual(Array(3).fill(expect.stringContaining('Until then GBrain keeps the key it had.')));
+    passes(HOUR); await sync();
+    expect([(await saved()).length, (await saved('next')).length]).toEqual([0, 13]);
+    expect(await keys()).toEqual(before);
+    expect(writes()).toEqual([]);
+  });
+  test('a name that goes from one item to another while the first one waits: both keys are kept', async () => {
+    const all = many(13); await start(); await sync(); passes(HOUR);
+    for (const item of all) fake.edit(item, { tags: [item.tags[0]!.replace('bulk', 'next')] });
+    fake.add('Newcomer', 'gbrain/bulk-12', K2); passes(HOUR);
+    for (let i = 0; i < 400; i++) noteAsked(vault.path, { requests: 1 }, fake.now);
+    for (let i = 0; i < 3; i++) { await sync(); passes(HOUR); }
+    expect([await key('bulk-12:default'), await key('next-12:default'), (await saved('next')).length]).toEqual([K2, 'bulk-key-bulk-12', 13]);
+  });
+  for (const from of ['1password', 'gbrain'] as const) test(`what the owner decides goes first: keep --from ${from}`, async () => {
+    fake.add('Exa', 'gbrain/exa', K1); await start(); await op.pick(deps, ['exa:default'], true); await sync(); passes(HOUR);
+    await set(K3, 'exa:default'); fake.edit(fake.items[0]!, { value: K2 }); passes(HOUR);
+    expect(of(await sync(), 'exa:default')).toEqual([['conflict', 'differ']]);
+    many(500); await sync(); passes(HOUR);
+    const rows = await op.sync(deps, { keep: { id: 'exa:default', from } });
+    expect(of(rows, 'exa:default')).toEqual([[from === 'gbrain' ? 'sent' : 'changed', null]]);
+    const kept = from === 'gbrain' ? K3 : K2;
+    expect([await key('exa:default'), fake.items[0]!.fields[0]!.value]).toEqual([kept, kept]);
+  });
   test('sending many keys keeps to what 1Password allows in an hour, and each gets one item', async () => {
     await start();
     const ids = Array.from({ length: 130 }, (_, i) => `mine-${i}:default`);
