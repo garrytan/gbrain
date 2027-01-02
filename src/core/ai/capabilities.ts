@@ -27,6 +27,20 @@ import { resolveChatContextTokens, resolveRecipe } from './model-resolver.ts';
 import { listRecipes } from './recipes/index.ts';
 import { AIConfigError } from './errors.ts';
 
+// Config-driven thinking-by-default overrides, keyed by `recipe` id or
+// `recipe:modelId` (same selector grammar as provider_chat_options). Set once
+// from config at gateway configure time (configureGateway -> setThinkingOverrides).
+// Lets an operator mark a proxy-backed model that reasons by default (e.g. a
+// reasoning model served via `litellm:`) as thinking without editing recipe
+// source, so it gets the thinking output cap instead of truncating. A config
+// entry overrides the recipe's thinking_by_default.
+let thinkingOverrides: Record<string, boolean> = {};
+
+/** Replace the config-driven thinking-by-default override map (gateway configure). */
+export function setThinkingOverrides(overrides: Record<string, boolean> | undefined): void {
+  thinkingOverrides = overrides ?? {};
+}
+
 export interface ProviderCapabilities {
   /** Provider returns native function/tool calling. Required for the subagent loop. */
   supportsToolCalling: boolean;
@@ -113,6 +127,19 @@ export function getProviderCapabilities(modelString: string): ProviderCapabiliti
   const promptCache = chat.supports_prompt_cache;
 
   const subagentLoop = chat.supports_subagent_loop;
+
+  // Recipe-declared thinking-by-default, then a config override keyed by
+  // `recipe` or `recipe:modelId`. The override wins, so an operator can mark a
+  // proxy-backed reasoning model (whose model id the recipe cannot enumerate)
+  // without editing recipe source.
+  const recipeThinking = typeof chat.thinking_by_default === 'function'
+    ? chat.thinking_by_default(parsed.modelId)
+    : chat.thinking_by_default === true;
+  const supportsThinking =
+    thinkingOverrides[`${recipe.id}:${parsed.modelId}`]
+    ?? thinkingOverrides[recipe.id]
+    ?? recipeThinking;
+
   return {
     supportsToolCalling: chat.supports_tools === true,
     supportsSubagentLoop: typeof subagentLoop === 'function'
@@ -128,9 +155,7 @@ export function getProviderCapabilities(modelString: string): ProviderCapabiliti
     // Recipe-declared thinking-by-default (gbrain#4172): true when the model
     // reasons without being asked and bills that reasoning as output tokens.
     // Boolean or per-model predicate, mirroring supports_prompt_cache.
-    supportsThinking: typeof chat.thinking_by_default === 'function'
-      ? chat.thinking_by_default(parsed.modelId)
-      : chat.thinking_by_default === true,
+    supportsThinking,
     maxContext: resolveChatContextTokens(modelString) ?? 128_000,
   };
 }
