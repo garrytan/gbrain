@@ -81,8 +81,11 @@ What is already in the old source stays there. If you use two accounts on two
 computers, give them different names: under one name they would take turns stopping
 each other.
 
-On Postgres, each computer whose worker should sync such a sign-in needs this
-version of GBrain. An older worker leaves these jobs waiting.
+On Postgres, a background sync can be taken by the worker of any of your computers.
+So name the source on each computer that runs `gbrain jobs work`. Where it isn't
+named, the worker ends the job as `skipped` (`no_source_yet`), and nothing is brought
+in until a computer where it is named syncs. Each of these computers needs this
+version of GBrain; an older worker leaves the jobs waiting.
 
 The first sync of a sign-in lists everything, and leaves out a conversation whose
 page was deleted from that source. The result says how many; `--full` brings them
