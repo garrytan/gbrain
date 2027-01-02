@@ -100,6 +100,23 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(all).not.toContain('Before everything.');
   });
 
+  here('a day that the owner\'s agent saved without its header loses nothing when Slack drops it, and stays private', async () => {
+    const day = Math.floor((NOW - 3 * DAY) / DAY) * DAY;
+    const fake = workspace(say(day + 9 * HOUR, 'First of the day.'), say(day + 15 * HOUR, 'Second of the day.'));
+    const { source, sync, pages } = await added(fake);
+    await sync();
+    const slug = `slack/cgeneral01/${new Date(day).toISOString().slice(0, 10)}`;
+    const ctx = { engine, config: { engine: engine.kind, embedding_disabled: true }, sourceId: source.id, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } };
+    const { revision } = (await engine.readPageSnapshot(slug, { sourceId: source.id }))!;
+    await submitPageMutation(ctx as never, { operation: 'put_page', params: { slug, expected_revision: revision, content: `${(await pages())[slug]}\n\nThe supplier confirmed by phone.` } } as never);
+    for (const [after, hidden] of [[1, day + 12 * HOUR], [2, day + DAY], [3, day + DAY]] as const) {
+      fake.hiddenBefore = hidden / 1000;
+      await sync(after * HOUR, { full: true });
+      for (const words of ['First of the day.', 'Second of the day.', 'The supplier confirmed by phone.']) expect((await pages())[slug]?.split(words)).toHaveLength(2);
+      expect((await engine.getPage(slug, { sourceId: source.id }))!.frontmatter.visibility).toBe('private');
+    }
+  });
+
   here('once it was read, its start can\'t move later nor its time zone change, so that reading everything again takes nothing away', async () => {
     const fake = workspace(say(NOW - 3 * DAY, 'Which supplier?', { replies: [say(NOW - 2 * DAY, 'The first one.')] }), say(NOW - 3 * HOUR, 'Early.'), say(NOW - HOUR, 'Late.'));
     const { source, sync, pages } = await added(fake);
