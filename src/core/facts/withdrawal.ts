@@ -6,7 +6,6 @@ import { strikeFactsFenceRows, withdrawnFact, withdrawalFenceBlocks } from './wi
 export { FACT_WITHDRAWN_SUGGESTION } from './withdrawal-discovery.ts';
 import { ambiguousFenceClaims, discoverWithdrawalTargets, forgetDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { privateFactLostInput } from './private-fact-pages.ts';
-import { heldRowSaysWorld } from '../trust/fence-guard.ts';
 import { transitionTrustProposal } from '../trust/proposals.ts';
 import { dropPurgedFenceRows, type PurgedRows } from './purge-overlay.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
@@ -83,7 +82,7 @@ export async function withdrawnLabels(engine: BrainEngine, id: number, sourceId:
   if (!label) return [];
   if (label === 'world' && opts.worldOnly) return [label];
   const copies = reached.filter(row => row.visibility === 'private' && (row.live || row.id === Number(id))).map(row => row.id);
-  return copies.length && await privateFactLostInput(engine, 'f.id = ANY($1::bigint[])', [copies]) || label === 'private' && await heldRowSaysWorld(engine, sourceId, reached) ? ['private', 'world'] : [label];
+  return copies.length && await privateFactLostInput(engine, 'f.id = ANY($1::bigint[])', [copies]) || label === 'private' && await (await import('../trust/fence-guard.ts')).heldRowSaysWorld(engine, sourceId, reached) ? ['private', 'world'] : [label];
 }
 
 /**
