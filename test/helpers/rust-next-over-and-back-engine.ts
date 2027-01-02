@@ -461,7 +461,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
   // A PGLite brain is open to one process anyway, and a skipped test counts as one that didn't pass.
   if (url) test('only one command at a time moves a brain or brings it back, and another computer can\'t bring it back from a folder that it doesn\'t have', async () => {
     const home = await brain();
-    const two = await Promise.all([move(home), gbrain(home, ['engine', 'move', '--to', join(home, 'second')]), back(home)]);
+    const two = await Promise.all([move(home), gbrain(home, ['engine', 'move', '--to', join(home, 'second'), '--leave-out', 'source-limits']), back(home)]);
     expect(two.map(r => r.code).sort(), JSON.stringify(two.map(r => r.err))).toEqual([0, 1, 1]);
     for (const { code, err } of two) if (code) expect(err).toMatch(/is running here|was begun before|wasn't moved, and it takes saves/);
     const dir = configOf(home).database_path as string;

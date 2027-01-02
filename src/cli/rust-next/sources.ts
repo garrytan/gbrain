@@ -13,9 +13,10 @@ import { keptFilesNotice, keptOrNone, sweepKeptFilesOfRustNext } from '../../cor
 import { collectorToAdd } from '../../core/connectors/collectors.ts';
 import { opError } from '../../core/ops/contract.ts';
 import { parseGoogleSourceConfig } from '../../core/google/source-config.ts';
-import { configThere, googleSettings, lacksHere, notAddedYet, refusedHere } from '../../core/rust-next/google-settings.ts';
+import { GOOGLE_LIMIT, configThere, googleSettings, lacksHere, notAddedYet, refusedHere } from '../../core/rust-next/google-settings.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { isValidSourceId } from '../../core/source-id.ts';
+import { AUTOPILOT_LOOKS_SECONDS, shownServices, sourceState, type ListedSource } from '../../core/source-state.ts';
 import { resolveSourceIdEngineFree } from '../../core/source-resolver.ts';
 import { execFileSync } from '../../core/spawn.ts';
 import { ask, rustNextConfig, type RustNextConfig } from './client.ts';
@@ -141,6 +142,29 @@ async function status(config: RustNextConfig, args: string[]) {
     if (googleSources(config.dir, [s]).length) for (const line of googleLines(googleSettings(config.dir, s.id)!.last)) say(`  ${line}`);
     if (s.uncommitted_pages) say(`  not committed, so not read: ${plural(s.uncommitted_pages, 'page')}`);
   }
+}
+
+/**
+ * For the owner's list of sources (src/core/source-state.ts). The engine looks at its repositories all the time, so for a Git source what it says now
+ * is the last sync. A Google source's runs are in its settings.
+ */
+export async function sourceStates(config: RustNextConfig, now = Date.now()): Promise<ListedSource[]> {
+  const sources = (await all(config)).filter(s => !s.archived);
+  const google = new Set(googleSources(config.dir, sources).map(s => s.id));
+  return sources.map(s => {
+    const settings = google.has(s.id) ? googleSettings(config.dir, s.id)! : null;
+    const at = new Date(now).toISOString();
+    if (!settings) {
+      const git = s.path ? { kind: 'git' as const, expectedEverySeconds: AUTOPILOT_LOOKS_SECONDS, ...(s.trouble ? { errors: [{ at }] } : { lastGood: at }) } : { kind: 'database' as const };
+      return { id: s.id, name: s.id, federated: s.open, ...sourceState(git, now) };
+    }
+    const { account, services } = parseGoogleSourceConfig(settings.config, ''), { last, good } = settings, errors = Object.values(last?.errors ?? {});
+    return { id: s.id, name: s.id, federated: s.open, ...sourceState({
+      kind: 'google', services: shownServices(services), account: account || null, expectedEverySeconds: AUTOPILOT_LOOKS_SECONDS,
+      lastGood: good ?? (last && errors.length === 0 ? last.at : null),
+      errors: last && errors.length > 0 ? [{ at: last.at, ...(errors.every(e => e === GOOGLE_LIMIT) ? { code: 'rate_limited' } : { text: errors.join(' ') }) }] : [],
+    }, now) };
+  });
 }
 
 /** The branch that is checked out there. */
