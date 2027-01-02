@@ -154,10 +154,6 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
 
   test('an entry the owner confirmed stays when it was taken out of its page, and the owner is asked', async () => {
     await damagedTimeline();
-    const mark = async () => (await unkeyedTimelinePages(engine, 0))[0]!.revision, before = await mark();
-    await rows("UPDATE pages SET trust_tier = 'agent_written' WHERE slug = 'notes/widget'");
-    // The repair reads the pages before it locks the table, and again those whose mark differs by then.
-    expect(await mark()).not.toBe(before);
     await engine.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw("UPDATE timeline_entries SET trust_tier = 'user_confirmed' WHERE summary = 'Price agreed'")));
     await save('notes/widget', note(entry('02', 'Kickoff')));
     expect((await repairTableRules(engine, 'timeline_entries')).set_aside).toEqual({ missing_parent: 1, taken_out_of_page: 1 });
@@ -169,6 +165,13 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
     expect(await stored('notes/widget')).toEqual(['Kickoff', 'Price agreed']);
     expect(await rows("SELECT t.summary, tp.status, tp.before_state->>'change' AS change FROM trust_proposals tp JOIN timeline_entries t ON t.id = tp.target_id WHERE tp.target_table = 'timeline_entries'"))
       .toEqual([{ summary: 'Price agreed', status: 'pending', change: 'removed' }]);
+  }, 60_000);
+
+  test('a page whose trust changes while the repair waits for the table is read again', async () => {
+    await damagedTimeline();
+    const mark = async () => (await unkeyedTimelinePages(engine, 0))[0]!.revision, before = await mark();
+    await rows("UPDATE pages SET trust_tier = 'unknown' WHERE slug = 'notes/widget'");
+    expect(await mark()).not.toBe(before);
   }, 60_000);
 
   test('page_versions and the timeline table repaired in one run: the entries taken out of a page are still found', async () => {
