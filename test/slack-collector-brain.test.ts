@@ -10,6 +10,7 @@ import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
 import { BrainCollectorStore, COLLECTOR_STATE_OP } from '../src/core/connectors/saving-brain.ts';
 import type { CollectorSettings } from '../src/core/connectors/saving.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
 import { connectorWaitBudget } from '../src/core/persistence/connector-sync.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
@@ -177,6 +178,33 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     } finally { installFaultHook(undefined); gate.resolve(); connectorWaitBudget.ms = before; }
     await sync(HOUR);
     expect(Object.keys(await pages())).toHaveLength(2);
+  });
+
+  here('what the owner skips later stays on the pages it is on, with the owner\'s notes, and only what Slack deletes goes', async () => {
+    const app = (when: number, text: string, more: Partial<FakeSlackMessage> = {}) => say(when, text, { user: undefined, subtype: 'bot_message', bot_id: 'BDEPLOY001', ...more });
+    const day = (daysAgo: number) => new Date(NOW - daysAgo * DAY).toISOString().slice(0, 10), slug = (daysAgo: number) => `slack/cgeneral01/${day(daysAgo)}`;
+    const fake = workspace(say(NOW - 80 * DAY, 'Still there.'), app(NOW - 50 * DAY, 'Old build.'), app(NOW - 2 * DAY, 'Build one.', { replies: [say(NOW - 2 * DAY + HOUR, 'Thanks, build.')] }),
+      say(NOW - DAY - HOUR, 'Is it out?', { replies: [app(NOW - DAY - HOUR / 2, 'It is out.')] }), app(NOW - DAY, 'Build two.'));
+    const { source, sync, pages } = await added(fake, { skip: 'none' });
+    await sync();
+    const ctx = { engine, config: { engine: engine.kind, embedding_disabled: true }, sourceId: source.id, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } };
+    const { revision, page: stored } = (await engine.readPageSnapshot(slug(2), { sourceId: source.id }))!;
+    await submitPageMutation(ctx as never, { operation: 'put_page', params: { slug: slug(2), expected_revision: revision, content: `${serializePageToMarkdown(stored, [])}\n\nThis one broke the printer.` } } as never);
+    await addCollectorSource(engine, { ...source, sourceId: source.id, settings: { skip: ['channel_join', 'bot_message'] } }, { slack: { everyMinutes: 15, load: async () => slackCollector } });
+    fake.channels[1]!.messages.push(app(NOW + HOUR, 'Build three.'), say(NOW - DAY + HOUR, 'And a word more.'));
+    for (const [after, full] of [[2, false], [30, false], [31, true]] as const) {
+      await sync(after * HOUR, { full });
+      const now = await pages();
+      expect(now[slug(2)]).toContain('Build one.');
+      expect(now[slug(2)]).toContain('Thanks, build.');
+      expect(now[slug(2)]).toContain('This one broke the printer.');
+      expect(now[slug(50)]).toContain('Old build.');
+      for (const words of ['Is it out?', 'It is out.', 'Build two.', 'And a word more.']) expect(now[slug(1)]?.split(words)).toHaveLength(2);
+      expect(JSON.stringify(now)).not.toContain('Build three.');
+    }
+    fake.channels[1]!.messages = fake.channels[1]!.messages.filter(m => m.text !== 'Build two.');
+    await sync(32 * HOUR, { full: true });
+    expect((await pages())[slug(1)]).not.toContain('Build two.');
   });
 
   here('what couldn\'t be read isn\'t counted as missing any more once everything was read again', async () => {

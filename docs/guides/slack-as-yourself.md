@@ -81,11 +81,13 @@ source ID.
 | `--leave-out` | none | Conversation ids to leave out, such as `C0123ABCDEF,D0456GHIJKL`. Slack shows the id at the end of a conversation's link. |
 | `--skip` | `channel_join` | Also `bot_message`, or `none`. |
 
-The same command with other values changes only those values. Three things to
+The same command with other values changes only those values. Four things to
 know:
 
 - **Leaving a conversation out later stops new pages.** The ones already there
   stay until you delete them.
+- **Skipping app messages or join notices later does the same:** what is on your
+  pages stays, and new ones don't come in.
 - **The start can only move earlier,** which loads what lies between.
 - **The time zone can't change once there is a page,** because pages are made by
   day. Check it before.
