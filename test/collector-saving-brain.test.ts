@@ -200,6 +200,14 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       for (const n of [1, 2]) await update(n);
       const now = await text();
       expect(['It starts with', 'facts', 'quoted', 'Last words.', 'Update 1.', 'Update 2.', 'My remark.'].map(part => times(now, part))).toEqual([1, 1, 1, 1, 1, 1, 1]);
+      for (const [n, header] of ['---\n---\n', '---\ntype: note\ntitle: T\r\n---\r\n', '---\ntype: note\ntitle: T\n---  \n'].entries()) {
+        const { store, source } = await open();
+        const markdown = `${header}\nFirst.\n\n<!--- gbrain:facts:begin -->\n\nLast words.\n`;
+        await store.withAccount(source, async run => {
+          await run.savePage(pageOf(`h${n}`, '', { markdown }));
+          expect(await run.page(`h${n}`)).toContain('Last words.');
+        });
+      }
     });
 
     test('other line ends, and a note deleted or a dated entry added meanwhile, double nothing and bring nothing back', async () => {

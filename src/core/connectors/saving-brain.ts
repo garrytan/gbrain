@@ -176,7 +176,10 @@ async function readState(engine: BrainEngine, { id, incarnation }: SourceRow): P
 const pathOf = ({ slug, source_path }: { slug: string; source_path: string | null }) => source_path && slugifyPath(source_path) === slug ? source_path : `${slug}.md`;
 
 /** gbrain's marks in the text of a service are words, whether or not the collector escaped them: read as marks, `page()` would take what is between them for somebody's. */
-const withoutMarks = (markdown: string) => markdown.replace(/^(---\n[\s\S]*?\n---\n)([\s\S]*)$/, (_all, header: string, body: string) => header + body.replace(/(<!---\s*gbrain\s*):/gi, '$1\\:'));
+const withoutMarks = (markdown: string) => {
+  const header = Math.max(0, markdown.indexOf('\n---', 3));
+  return markdown.slice(0, header) + markdown.slice(header).replace(/(<!---\s*gbrain\s*):/gi, '$1\\:');
+};
 
 /** The page with the lines that name its item in the header, or null when its header can't take them. */
 function withItem(page: CollectorPage, service: string): string | null {
