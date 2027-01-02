@@ -13,4 +13,4 @@
 
 ### Fixed
 - If 1Password's limit is reached in the middle of a sync, the keys that came in before it are kept.
-- Three cases of keys sent to 1Password: a key you set in GBrain stays your own when its item has another type; a write whose answer comes late is known as GBrain's own; and a key you change again after a lost answer goes out without a false conflict. Reported by @DaCal90.
+- Three cases of keys sent to 1Password: a key you set in GBrain stays your own when its item has another type; a write whose answer comes late is known as GBrain's own; and a key you change again after a lost answer goes out without a false conflict. Reported by @DaCal90, who also found five cases in this change before it was released.
