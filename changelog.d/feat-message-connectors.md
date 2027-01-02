@@ -13,7 +13,7 @@ It only reads: nothing is ever sent. **It was tried with made-up chats only, nev
 - **`scripts/move-whatsapp.ts`** takes over a login and messages from another Baileys program without linking again. With `--compare` it counts, day by day, which messages only one of two linked devices has.
 - **Beside another program.** `messages.whatsapp.pages_from` keeps what gbrain collects off the pages until a time you name, so two programs never write the same day. Nothing is deleted, and `kept_back` counts what waits.
 - **No loop of new connections.** When WhatsApp keeps ending the connection, the pauses grow, and after 12 tries gbrain stops, says so and looks once a day. `POST …/<id>/on` tries again at once.
-- On the Rust engine WhatsApp isn't collected yet: after `gbrain engine move` no new message is saved. `gbrain doctor` says so, and the move itself doesn't yet. `gbrain engine back` starts it again.
+- On the Rust engine WhatsApp isn't collected yet: after `gbrain engine move` no new message is saved. `gbrain doctor` says so. `gbrain engine back` starts it again.
 
 <!-- behavior-change: whatsapp_messages_gst7281 -->
 

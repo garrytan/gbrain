@@ -13,6 +13,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { openQueue } from '../src/core/messages/queue.ts';
+import { turnOn } from '../src/core/messages/status.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');
@@ -79,6 +81,17 @@ describe.skipIf(!PROGRAM)('doctor on the rust-next engine', () => {
     expect((await checks()).rust_upkeep![1]).toContain("chats.json can't be read");
     rmSync(join(dir, 'chats.json'));
     expect((await checks()).rust_upkeep![1]).toBe('gbrain autopilot has done nothing since 2026-01-01T00:00:00.000Z');
+  }, 60_000);
+
+  test('a linked chat app is not collected here, and doctor and sync say so', async () => {
+    const queue = openQueue('whatsapp', join(home, '.gbrain', 'messages'));
+    turnOn(queue, '…0100');
+    queue.close();
+    const says = 'New messages from WhatsApp are NOT saved while this brain is on the Rust engine';
+    expect((await doctor('--json')).out).toContain(says);
+    expect((await run(['bun', '--no-env-file', 'src/cli.ts', 'sync', '--no-embed'])).err).toContain(says);
+    rmSync(join(home, '.gbrain', 'messages'), { recursive: true });
+    expect((await doctor('--json')).out).not.toContain('chat_apps');
   }, 60_000);
 
   test('a remote that can\'t be pulled fails the sync, and doctor names it until it can', async () => {
