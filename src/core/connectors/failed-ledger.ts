@@ -49,6 +49,26 @@ export interface FailedEntry {
   asNew?: boolean;
 }
 
+/** By source, the conversations of which an older page there holds something that wasn't saved again. */
+export type OlderIn = Record<string, string[]>;
+
+export function rememberOlder(olderIn: OlderIn, id: string, sources: readonly string[]): void {
+  for (const source of new Set([...Object.keys(olderIn), ...sources])) {
+    const others = (olderIn[source] ?? []).filter((other) => other !== id);
+    if (sources.includes(source)) others.push(id);
+    if (others.length) olderIn[source] = others;
+    else delete olderIn[source];
+  }
+}
+
+/** Those whose older page went away with its source. Their owner decides: the page may have been private, or meant to go. */
+export async function olderGone(engine: BrainEngine, olderIn: OlderIn): Promise<number> {
+  const sources = Object.keys(olderIn);
+  if (!sources.length) return 0;
+  const live = new Set((await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id = ANY($1::text[]) AND NOT archived', [sources])).map(({ id }) => id));
+  return new Set(sources.filter((id) => !live.has(id)).flatMap((id) => olderIn[id]!)).size;
+}
+
 const UNDECIDED_RETRY_MS = 7 * 86_400_000;
 
 /** Nothing failed: these wait for their owner to say what to do about an older page. */

@@ -132,7 +132,9 @@ lane (`gbrain transcripts ingest <export-file>`). Verify with
 You may have an older export in the brain that some other program converted to
 pages. A connector sync and `gbrain transcripts ingest` of an official ChatGPT or Claude export
 look for those pages first, in every source of the brain, so no conversation is
-saved twice. They never change an older page, and nothing here asks a model.
+saved twice. They never change an older page, and nothing here asks a model. An older page in
+another source counts too. A search finds it only when it reads that source, so the
+run says when there are any.
 
 | The brain has | What happens |
 |---|---|
@@ -146,13 +148,18 @@ A page is the same conversation when it carries the provider's conversation ID
 conversation's messages. Without an ID, the title, the day and the first
 messages all have to agree, and the page may hold no turns of another conversation. A page
 with the ID but without the beginning of the conversation, such as a summary, only
-looks like it. A page that mentions or links to a conversation is not a copy of it.
+looks like it. One with the ID where only the first question or the first answer
+differs is the same conversation, and that message is saved. A page that mentions or links to a conversation is not a copy of it.
 
 A message counts as there only when the page has every line of it as it was written
-(emphasis and spaces aside). An edited question, an answer that breaks off or a message
+(aside from emphasis, spaces, and how quotes, lists, headings and tables are marked). An edited question, an answer that breaks off or a message
 with other links is saved, so a few messages can be
 in the brain twice, but none is left out. If you delete the older page, the next
-`--full` sync saves the whole conversation.
+`--full` sync saves the whole conversation. If you archive or remove the source that
+older pages are in, the next sync says how many conversations it had left there. Nothing
+comes back by itself, because those pages may have been private or meant to go. A `--full`
+sync saves them again as long as the service still has them, without the private mark an
+older page had.
 
 `gbrain connectors sync <provider> --dry-run` shows the counts before anything is
 saved: new, already there, continued, unsure, with the page that each unsure one looks
@@ -295,6 +302,8 @@ off until you enable it.
   installs the right OS tick (launchd / systemd / crontab / container start
   script) and runs the dispatch. It is credential-gated and auto_sync-gated, and
   a dead cookie stops it (and surfaces in `gbrain doctor`).
+- **A running `gbrain serve --http`:** looks every 10 minutes whether a daily sync is due and runs it, on PGLite and
+  Postgres. Nothing to install. A service that failed is left alone for 6 hours. A sign-in with a name of its own goes along once its source is named.
 - **Host cron (daemonless):** `0 6 * * * gbrain connectors sync --all` (daily). It exits 1 when a
   provider refused the run (`auth_required`, `forbidden`, `rate_limited`) or its conversation list
   failed; a run that stopped at its own limit exits 0 and continues next time.
@@ -311,6 +320,22 @@ while the job waited. Only an explicit `gbrain connectors sync <provider>`
 On PGLite (the default engine, no worker daemon) sync runs inline; on Postgres,
 `--background` submits a `connector-sync` minion job, or `connector-sync-account`
 for a sign-in with a name (one at a time per sign-in).
+
+## Import from the web admin
+
+The server of `gbrain serve --http` offers the same import to its admin page (`features.conversation_imports` in
+`GET /admin/api/v1/capabilities`), for the owner's admin session only, with the CSRF token for changes:
+
+| Call | What it does |
+|---|---|
+| `GET /admin/api/v1/conversations` | For each service: its sign-in, the daily sync, the unsure conversations, and the last run with its progress |
+| `POST /admin/api/v1/conversations/<provider>/run` `{"kind": "preview" \| "sample" \| "all"}` | Starts a run and answers at once. `sample` fetches up to 5 conversations |
+| `POST .../<provider>/stop` | Stops within seconds. What is saved stays, and `all` goes on from there. A sync that was started elsewhere, for example in a terminal, has to be stopped there: then this answers 409 |
+| `POST .../<provider>/decide` `{"same": [ids], "as_new": [ids]}` | The owner's answer about unsure conversations, like `--same` and `--as-new`. The next `all` acts on it |
+| `POST .../<provider>/daily` `{"on": true}` | `connectors.<provider>.auto_sync` |
+
+These calls are for the sign-in without a name of its own. A run belongs to the server: it goes on when the page is closed, and a run that a restart cut off says so. One run per
+service at a time, queued syncs (`--background`, autopilot) and `gbrain connectors sync` included: a second one gets 409.
 
 ## Config keys
 

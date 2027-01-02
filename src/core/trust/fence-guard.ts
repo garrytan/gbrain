@@ -38,7 +38,7 @@
  */
 import type { BrainEngine, NewFact } from '../engine.ts';
 import { adoptStatedFacts } from '../facts/adopt-stated-facts.ts';
-import { factInputGoneSql } from '../facts/private-fact-pages.ts';
+import { askedToWidenSql, factInputGoneSql } from '../facts/private-fact-pages.ts';
 import { currentWriteTrust, openedFactRowSql } from '../persistence/context.ts';
 import type { WriteGateConfig } from '../write-gate.ts';
 import { decideFactWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../write-gate-store.ts';
@@ -50,71 +50,78 @@ import { compareTrust, guessKeepsFactSql, storedTrustTier, trustRankSql, type Tr
 import { withEngineScope } from '../engine-scope.ts';
 import { claimOriginTier, type ClaimOrigin } from '../facts/claim-origin.ts';
 import { claimOriginTrust } from './claim-origin-rows.ts';
-import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { factWithdrawnSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { OWNER_ONLY_READ_MODE_FN, ownerOnlyForm, ownerOnlySourceSql, ownerOnlyTimelineSql } from '../access/owner-only.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { restoreFactRow, type FactPreimage } from '../generations/adapters/fact-rows.ts';
 import { readFenceBlocks, type FenceBlocks } from '../generations/fence.ts';
-import { parseFactsFenceFor } from '../facts-fence.ts';
+import { holdingSlugSql, parseFactsFenceFor } from '../facts-fence.ts';
 
 
 type FenceFact = NewFact & { row_num: number; claim_origin?: ClaimOrigin };
 const WRITER_RANK = trustRankSql(`COALESCE(NULLIF(current_setting('gbrain.write_trust_tier', true), ''), 'unknown')`);
 
 /** The owner was asked to widen fact `f` and has not agreed. */
-const askedToWidenSql = (f: string) => `EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.action IN ('supersede_fact', 'confirm') AND tp.related_table = 'facts'
-      AND tp.related_id = ${f}.id AND tp.status IN ('pending', 'rejected', 'undone') AND tp.before_state->'visibility' IS NOT NULL)`;
+const unansweredSql = (f: string) => askedToWidenSql(f, ['pending', 'rejected', 'undone']);
 
-/** Fact `f` keeps its narrower visibility though its fence row says `world`: an unanswered widening proposal holds it, or a page it came from is no longer there to be checked. */
-const heldWideningSql = (f: string) => `${f}.visibility <> 'world' AND (${askedToWidenSql(f)} OR ${factInputGoneSql(f)})`;
+/** An unanswered widening proposal holds fact `f`, or one that was still open when the fact ended. */
+const waitingWideningSql = (f: string) => `(${unansweredSql(f)} OR (${f}.expired_at IS NOT NULL AND ${askedToWidenSql(f)}))`;
+
+/** Fact `f` keeps its narrower visibility though its fence row says `world`: the owner's missing answer holds it, or a page it came from is no longer there to be checked. */
+const heldWideningSql = (f: string) => `${f}.visibility <> 'world' AND (${waitingWideningSql(f)} OR ${factInputGoneSql(f)})`;
+
+const factsWhere = async (db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, ids: readonly number[], holds: string): Promise<Set<number>> =>
+  new Set(ids.length ? (await db.executeRaw<{ id: number }>(`SELECT f.id FROM facts f WHERE f.source_id = $1 AND f.id = ANY($2::bigint[]) AND ${holds}`, [sourceId, [...ids]])).map(r => Number(r.id)) : []);
 
 /** The facts among `ids` that `heldWideningSql` holds. */
-export async function heldWidenings(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, ids: readonly number[]): Promise<Set<number>> {
-  if (!ids.length) return new Set();
-  return new Set((await db.executeRaw<{ id: number }>(`SELECT f.id FROM facts f WHERE f.source_id = $1 AND f.id = ANY($2::bigint[]) AND ${heldWideningSql('f')}`, [sourceId, [...ids]])).map(r => Number(r.id)));
-}
+export const heldWidenings = (db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, ids: readonly number[]): Promise<Set<number>> => factsWhere(db, sourceId, ids, heldWideningSql('f'));
+
+/** Of them, those the owner's missing answer holds. One held only because a page it came from is gone is none of them: a row below it can come from that page too. */
+export const askedWidenings = (db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, ids: readonly number[]): Promise<Set<number>> => factsWhere(db, sourceId, ids, `f.visibility <> 'world' AND ${waitingWideningSql('f')}`);
 
 /** A held fact that ended while its fence row stayed, and the row it had on its page. */
 export interface EndedHold { id: number; slug: string; row_num: number; fact: string; preimage: FactPreimage; /** The open fact that was saved at that row afterwards. */ opened: number | null }
 
 /**
- * The held facts of a source (or of one page) that ended without an answer from the owner. Before 0.60.898.0 the nightly
+ * The held facts of a source (or of one page) that ended without an answer from the owner, or whose question closed when the fact was taken back. Before 0.60.898.0 the nightly
  * reconcile ended one as a repeat of a private fact with the same words, and its fence row still says `world`. The record
  * of that end names the row, so another row with the same words is never taken for it. Nor is a row somebody deleted or changed
- * and wrote again (rowStayed), and no fact counts once the owner has opened one in its words. `opened` names a fact only when
- * that private fact is still active, the row was saved again after the end, and nobody on the brain's own machine has saved it since.
+ * and wrote again (rowStayed), and no fact counts once the owner has opened one in its words (on a holding page: of the same entity). `opened` names a fact only when
+ * the row was saved again after the end, and nobody on the brain's own machine has saved it since.
  */
-export async function endedHolds(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug?: string): Promise<EndedHold[]> {
-  const found = await db.executeRaw<EndedHold & { generation: number; ended: string }>(`SELECT DISTINCT ON (c.source_markdown_slug, r.row_num) c.id, c.source_markdown_slug AS slug, r.row_num, c.fact, r.preimage,
+export const endedHolds = (db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug?: string): Promise<EndedHold[]> => findEndedHolds(db, sourceId, slug ?? null);
+
+/** endedHolds; with `ids`, these held facts however they ended, a forget included, whether or not they still have their row. */
+async function findEndedHolds(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string | null, ids?: readonly number[]): Promise<EndedHold[]> {
+  const found = await db.executeRaw<EndedHold & { generation: number | null; ended: string }>(`SELECT DISTINCT ON (c.source_markdown_slug, r.row_num) c.id, c.source_markdown_slug AS slug, r.row_num, c.fact, r.preimage,
       r.generation, c.expired_at::text AS ended,
       (SELECT o.id FROM facts o WHERE o.source_id = c.source_id AND o.source_markdown_slug = c.source_markdown_slug AND o.row_num = r.row_num AND o.fact = c.fact
           AND o.visibility = 'world' AND o.expired_at IS NULL AND o.created_at >= c.expired_at
-          AND EXISTS (SELECT 1 FROM facts p WHERE p.source_id = c.source_id AND p.source_markdown_slug = c.source_markdown_slug AND p.fact = c.fact
-            AND p.visibility <> 'world' AND p.expired_at IS NULL)
           AND NOT EXISTS (SELECT 1 FROM persistence_requests q WHERE q.source_id = o.source_id AND q.operation = 'remember' AND q.state = 'committed'
             AND q.authority->>'remote' = 'false' AND q.outcome->>'id' = o.id::text)) AS opened
-    FROM facts c CROSS JOIN LATERAL (SELECT (i.preimage->>'row_num')::integer AS row_num, i.preimage, i.generation_id AS generation FROM derived_generation_items i
-      WHERE i.item_key = 'fact:' || c.id AND i.action = 'retired' ORDER BY i.generation_id DESC LIMIT 1) r
-    WHERE c.source_id = $1 AND ($2::text IS NULL OR c.source_markdown_slug = $2) AND c.expired_at IS NOT NULL AND c.row_num IS NULL AND c.superseded_by IS NULL
-      AND c.visibility <> 'world' AND r.row_num IS NOT NULL AND r.preimage->>'expired_at' IS NULL AND ${askedToWidenSql('c')}
+    FROM facts c CROSS JOIN LATERAL (${ids ? 'SELECT c.row_num, NULL::jsonb AS preimage, NULL::bigint AS generation WHERE c.row_num IS NOT NULL UNION ALL ' : ''}(SELECT (i.preimage->>'row_num')::integer AS row_num, i.preimage, i.generation_id AS generation FROM derived_generation_items i
+      WHERE c.row_num IS NULL AND i.item_key = 'fact:' || c.id AND i.action = 'retired' ORDER BY i.generation_id DESC LIMIT 1)) r
+    WHERE c.source_id = $1 AND ($2::text IS NULL OR c.source_markdown_slug = $2) AND c.expired_at IS NOT NULL AND c.superseded_by IS NULL
+      AND c.visibility <> 'world' AND r.row_num IS NOT NULL AND ${ids ? `c.id = ANY($3::bigint[]) AND ${askedToWidenSql('c')}` : `c.row_num IS NULL AND r.preimage->>'expired_at' IS NULL AND (${unansweredSql('c')} OR (${askedToWidenSql('c')} AND ${factWithdrawnSql('c')}))`}
       AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = c.source_id AND w.source_markdown_slug = c.source_markdown_slug AND w.fact = c.fact
+        AND (NOT ${holdingSlugSql('c.source_markdown_slug')} OR w.entity_slug IS NOT DISTINCT FROM c.entity_slug)
         AND w.visibility = 'world' AND w.trust_tier = 'user_confirmed' AND (w.expired_at IS NULL OR w.expired_at > c.expired_at))
-    ORDER BY c.source_markdown_slug, r.row_num, c.id DESC`, [sourceId, slug ?? null]);
+    ORDER BY c.source_markdown_slug, r.row_num, c.id DESC`, [sourceId, slug, ...(ids ? [[...ids]] : [])]);
   const holds: EndedHold[] = [];
   for (const { generation, ended, ...h } of found) {
     const hold = { ...h, id: Number(h.id), row_num: Number(h.row_num), opened: h.opened === null ? null : Number(h.opened) };
-    if (await rowStayed(db, sourceId, hold, Number(generation), ended)) holds.push(hold);
+    if (await rowStayed(db, sourceId, hold, generation === null ? null : Number(generation), ended)) holds.push(hold);
   }
   return holds;
 }
 
 /** Whether every facts table the page is known to have had since the fact `hold` ended, in the record of that end and in the saved versions, has its row as it was. A text whose table can't be read says nothing. */
-async function rowStayed(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, hold: Pick<EndedHold, 'slug' | 'row_num' | 'fact'>, generation: number, ended: string): Promise<boolean> {
+async function rowStayed(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, hold: Pick<EndedHold, 'slug' | 'row_num' | 'fact'>, generation: number | null, ended: string): Promise<boolean> {
   const has = (blocks: FenceBlocks) => {
     const read = [blocks.body, blocks.timeline].flatMap(block => block === null ? [] : [parseFactsFenceFor(block, { slug: hold.slug })]);
     return !read.length || read.some(r => r.warnings.length > 0 || r.facts.some(f => f.active && f.rowNum === hold.row_num && f.claim === hold.fact && f.visibility === 'world'));
   };
-  const saves = await db.executeRaw<{ fence: FenceBlocks }>(`WITH RECURSIVE since AS (SELECT id, superseded_by, completeness FROM derived_generations WHERE id = $1::bigint
+  const saves = generation === null ? [] : await db.executeRaw<{ fence: FenceBlocks }>(`WITH RECURSIVE since AS (SELECT id, superseded_by, completeness FROM derived_generations WHERE id = $1::bigint
       UNION ALL SELECT g.id, g.superseded_by, g.completeness FROM since s JOIN derived_generations g ON g.id = s.superseded_by AND g.id > s.id)
     SELECT completeness->'fence' AS fence FROM since WHERE jsonb_typeof(completeness->'fence') = 'object'`, [generation]);
   if (!saves.every(save => has(save.fence))) return false;
@@ -126,13 +133,51 @@ async function rowStayed(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, 
   });
 }
 
+/**
+ * Whether the text of a page still says `world` in the words of a private fact among `reached`, though what stands there is held narrower and
+ * nobody told it for everyone. Taking that fact back then covers `world` too, or its words would stay with everyone who reads the page. `reached` are
+ * the facts in its words that its withdrawal reaches.
+ */
+export async function heldRowSaysWorld(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, reached: ReadonlyArray<{ id: number; visibility: string; live: boolean; slug: string | null; fact: string }>): Promise<boolean> {
+  const [schema] = await db.executeRaw<{ present: boolean }>("SELECT pg_catalog.to_regclass('public.trust_proposals') IS NOT NULL AND pg_catalog.to_regclass('public.derived_generation_items') IS NOT NULL AS present");
+  const narrower = reached.filter(f => f.visibility !== 'world');
+  if (!schema?.present || !narrower.length) return false;
+  const asked = new Set((await db.executeRaw<{ id: number }>(`SELECT f.id FROM facts f WHERE f.id = ANY($1::bigint[]) AND ${askedToWidenSql('f')}`, [narrower.map(f => f.id)])).map(f => Number(f.id)));
+  if (!asked.size) return false;
+  const ended = await findEndedHolds(db, sourceId, null, narrower.filter(f => !f.live && asked.has(f.id)).map(f => f.id));
+  const held = [...narrower.filter(f => f.live && asked.has(f.id)), ...ended];
+  const pages = new Map((await db.executeRaw<Parameters<typeof readFenceBlocks>[0] & { slug: string }>('SELECT slug, compiled_truth, timeline, body_storage FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL',
+    [sourceId, [...new Set(held.flatMap(f => f.slug ?? []))]])).map(page => [page.slug, page]));
+  const says = held.some(({ slug, fact }) => {
+    const page = slug === null ? undefined : pages.get(slug), read = page && readFenceBlocks(page, 'facts');
+    if (!read || read.state === 'absent') return false;
+    if (read.state !== 'parsed') return true;
+    return [read.blocks.body, read.blocks.timeline].some(block => {
+      const table = block === null ? null : parseFactsFenceFor(block, { slug: slug! });
+      return table !== null && (table.warnings.length > 0 || table.facts.some(f => f.active && f.claim === fact && f.visibility === 'world'));
+    });
+  });
+  if (!says) return false;
+  const opened = new Set(ended.map(hold => hold.opened)), world = reached.filter(f => f.visibility === 'world');
+  if (world.some(f => f.live && !opened.has(f.id))) return false;
+  for (const slug of new Set(world.flatMap(f => f.live ? [] : f.slug ?? []))) {
+    const page = pages.get(slug) ?? (await db.executeRaw<Parameters<typeof readFenceBlocks>[0]>('SELECT compiled_truth, timeline, body_storage FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [sourceId, slug]))[0];
+    const read = page && readFenceBlocks(page, 'facts');
+    if (read?.state !== 'parsed') continue;
+    const words = new Set(world.map(f => f.fact));
+    const rows = [read.blocks.body, read.blocks.timeline].flatMap(block => block === null ? [] : parseFactsFenceFor(block, { slug }).facts).filter(f => f.active && f.visibility === 'world' && words.has(f.claim));
+    if ((await rowsOpenBefore(db, sourceId, slug, rows.map(f => ({ row_num: f.rowNum, fact: f.claim })), world.map(f => f.id))).length) return false;
+  }
+  return true;
+}
+
 const asksForWorld = (row: { visibility?: string | null; expired_at?: unknown }) => row.visibility === 'world' && row.expired_at == null;
 
 /** Of `holds`, the one whose row this is. */
 export const holdOfRow = (holds: readonly EndedHold[], row: { row_num: number; fact: string; visibility?: string | null; expired_at?: unknown }): EndedHold | undefined =>
   asksForWorld(row) ? holds.find(h => h.row_num === row.row_num && h.fact === row.fact) : undefined;
 
-/** Puts the ended holds of these free rows back as they were saved. Returns the row numbers they took. */
+/** Puts the ended holds of these free rows back as they were saved; one that was taken back gets its row back and stays ended. Returns the row numbers they took. */
 export async function returnEndedHolds(tx: BrainEngine, sourceId: string, slug: string, free: readonly FenceFact[]): Promise<Set<number>> {
   const back = new Set<number>();
   if (!free.some(asksForWorld)) return back;
@@ -142,16 +187,33 @@ export async function returnEndedHolds(tx: BrainEngine, sourceId: string, slug: 
     if (!hold || (await tx.executeRaw('SELECT 1 FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num = $3', [sourceId, slug, row.row_num])).length) continue;
     if (await restoreFactRow(tx, sourceId, { ...hold.preimage })) back.add(row.row_num);
   }
+  const left = free.filter(row => asksForWorld(row) && !back.has(row.row_num));
+  const gone = left.length ? await tx.executeRaw<{ id: number }>(`SELECT c.id FROM facts c WHERE c.source_id = $1 AND c.source_markdown_slug = $2 AND c.fact = ANY($3::text[]) AND c.row_num IS NULL AND c.expired_at IS NOT NULL
+    AND c.visibility <> 'world' AND ${askedToWidenSql('c')} AND ${factWithdrawnSql('c')}`, [sourceId, slug, left.map(row => row.fact)]) : [];
+  for (const hold of gone.length ? await findEndedHolds(tx, sourceId, slug, gone.map(f => Number(f.id))) : []) {
+    if (!left.some(row => holdOfRow([hold], row))) continue;
+    const kept = await tx.executeRaw(`UPDATE facts SET row_num = $4 WHERE id = $3 AND source_id = $1 AND row_num IS NULL
+      AND NOT EXISTS (SELECT 1 FROM facts o WHERE o.source_id = $1 AND o.source_markdown_slug = $2 AND o.row_num = $4) RETURNING id`, [sourceId, slug, hold.id, hold.row_num]);
+    if (kept.length) back.add(hold.row_num);
+  }
   return back;
 }
 
-/** New rows stored narrower than their cell says, by row number: `copy` is the more trusted private fact that a row restates. */
-export type HeldRestatements = Map<number, { from: string; copy?: { id: number; trust_tier: string } }>;
+/** New rows stored narrower than their cell says, by row number: `copy` is the more trusted private fact that a row restates, `beside` the row of one that is written with it. */
+export type HeldRestatements = Map<number, { from: string; copy?: { id: number; trust_tier: string }; beside?: number }>;
+
+/** The first private row without a note above `rowNum` that states `fact` of `entity`, while no row without a note states it for everyone. */
+export function privateRowAbove<T extends FenceFact>(rows: readonly T[], fact: string, entity: string | null, rowNum = Infinity): T | undefined {
+  const own = rows.filter(r => !r.claim_origin && r.expired_at == null && r.fact === fact && (r.entity_slug ?? null) === entity);
+  return own.some(r => r.visibility === 'world') ? undefined : own.find(r => r.visibility === 'private' && r.row_num < rowNum);
+}
 
 /**
  * GST-2511: the new world rows that restate the claim of a non-world fact of this page more trusted than the writer, or than
  * whoever the row's own note names. GST-2900: so does a row restating such a fact of its own entity kept on another page (or
- * on none), while no world fact of that entity states it (restatedPrivateCopy's rule for remember).
+ * on none), while no world fact of that entity states it (restatedPrivateCopy's rule for remember). And so does a row whose
+ * note names who said it, below a private one without a note that is written with it: a new brain reads both at once, and
+ * the facts of a restored page are still ended here.
  */
 export async function restatedPrivateRows(tx: BrainEngine, sourceId: string, slug: string, rows: readonly FenceFact[]): Promise<HeldRestatements> {
   const held: HeldRestatements = new Map();
@@ -160,20 +222,24 @@ export async function restatedPrivateRows(tx: BrainEngine, sourceId: string, slu
   if (schemaVersionSeen(tx) === undefined) await recordSchemaVersionIfKnown(tx);
   for (const copy of await withEngineScope(tx, () => tx.listTrustedPrivateCopies(sourceId, slug, restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity_slug ?? null,
     said_by: r.claim_origin ? claimOriginTier(r.claim_origin) : null }))))) held.set(Number(copy.row_num), { from: copy.visibility, copy: { id: Number(copy.id), trust_tier: copy.trust_tier } });
+  for (const row of restated.filter(r => r.claim_origin && !held.has(r.row_num))) {
+    const own = privateRowAbove(rows, row.fact, row.entity_slug ?? null, row.row_num);
+    if (own) held.set(row.row_num, { from: 'private', beside: own.row_num });
+  }
   return held;
 }
 
 /**
  * Of `rows`, the numbers of those whose fact was open for everyone when it ended while the row stayed (rowStayed). A narrower
  * fact in the same words with a question to widen it speaks against a row when it had the same row, or when it had ended
- * before somebody less trusted than the owner's page saved the open fact.
+ * before somebody less trusted than the owner's page saved the open fact. With `among`, only these facts are looked at.
  */
-export async function rowsOpenBefore(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, rows: ReadonlyArray<{ row_num: number; fact: string }>): Promise<number[]> {
+export async function rowsOpenBefore(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, rows: ReadonlyArray<{ row_num: number; fact: string }>, among?: readonly number[]): Promise<number[]> {
   if (!rows.length) return [];
   const retired = (f: string) => `derived_generation_items i WHERE i.item_key = 'fact:' || ${f}.id AND i.action = 'retired'`;
   const found = await db.executeRaw<{ row_num: number; fact: string; generation: number; ended: string }>(`SELECT DISTINCT ON (r.row_num) r.row_num, r.fact, o.generation_id AS generation, w.expired_at::text AS ended
     FROM jsonb_to_recordset($3::text::jsonb) AS r(row_num integer, fact text)
-    JOIN facts w ON w.source_id = $1 AND w.source_markdown_slug = $2 AND w.fact = r.fact AND w.expired_at IS NOT NULL
+    JOIN facts w ON w.source_id = $1 AND w.source_markdown_slug = $2 AND w.fact = r.fact AND w.expired_at IS NOT NULL${among ? ' AND w.id = ANY($4::bigint[])' : ''}
     CROSS JOIN LATERAL (SELECT i.generation_id, i.preimage FROM ${retired('w')} ORDER BY i.generation_id DESC LIMIT 1) o
     WHERE (o.preimage->>'row_num')::integer = r.row_num AND o.preimage->>'visibility' = 'world' AND o.preimage->>'expired_at' IS NULL
       AND NOT EXISTS (SELECT 1 FROM facts c JOIN trust_proposals tp ON tp.related_table = 'facts' AND tp.related_id = c.id AND tp.before_state->'visibility' IS NOT NULL
@@ -181,22 +247,24 @@ export async function rowsOpenBefore(db: Pick<BrainEngine, 'executeRaw'>, source
           AND (c.row_num = r.row_num OR EXISTS (SELECT 1 FROM ${retired('c')} AND (i.preimage->>'row_num')::integer = r.row_num)
             OR c.row_num IS NULL AND NOT EXISTS (SELECT 1 FROM ${retired('c')})
             OR ${trustRankSql('w.trust_tier')} < ${trustRankSql("'operator_curated'")} AND EXISTS (SELECT 1 FROM derived_generations g, ${retired('c')} AND g.id = i.generation_id AND g.created_at <= w.created_at)))
-    ORDER BY r.row_num, w.id DESC`, [sourceId, slug, JSON.stringify(rows.map(r => ({ row_num: r.row_num, fact: r.fact })))]);
+    ORDER BY r.row_num, w.id DESC`, [sourceId, slug, JSON.stringify(rows.map(r => ({ row_num: r.row_num, fact: r.fact }))), ...(among ? [[...among]] : [])]);
   const open: number[] = [];
   for (const row of found) if (await rowStayed(db, sourceId, { slug, row_num: Number(row.row_num), fact: row.fact }, Number(row.generation), row.ended)) open.push(Number(row.row_num));
   return open;
 }
 
-const liveRowAt = async (db: BrainEngine, sourceId: string, slug: string, rowNum: number) => (await db.executeRaw<{ id: number; trust_tier: string }>(
-  `SELECT id, trust_tier FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num = $3 AND expired_at IS NULL`, [sourceId, slug, rowNum]))[0];
+const rowAt = async (db: BrainEngine, sourceId: string, slug: string, rowNum: number, live = '') => (await db.executeRaw<{ id: number; trust_tier: string }>(
+  `SELECT id, trust_tier FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num = $3${live}`, [sourceId, slug, rowNum]))[0];
+const liveRowAt = (db: BrainEngine, sourceId: string, slug: string, rowNum: number) => rowAt(db, sourceId, slug, rowNum, ' AND expired_at IS NULL');
 
 /** After their insert: asks the owner to widen each row of `held` that restates a private fact. */
 export async function askToWiden(db: BrainEngine, sourceId: string, slug: string, held: HeldRestatements): Promise<string[]> {
   const refs: string[] = [];
-  for (const [rowNum, { from, copy }] of held) {
+  for (const [rowNum, { from, copy: stored, beside }] of held) {
+    const copy = stored ?? (beside === undefined ? undefined : await rowAt(db, sourceId, slug, beside));
     const restatement = copy ? await liveRowAt(db, sourceId, slug, rowNum) : undefined;
     if (!copy || !restatement) continue;
-    refs.push((await recordContestedFact(db, { sourceId, oldId: copy.id, oldTier: storedTrustTier(copy.trust_tier), newId: Number(restatement.id),
+    refs.push((await recordContestedFact(db, { sourceId, oldId: Number(copy.id), oldTier: storedTrustTier(copy.trust_tier), newId: Number(restatement.id),
       newTier: storedTrustTier(restatement.trust_tier), guard: 'fence_projection', visibility: { from, to: 'world' } })).proposal_ref);
   }
   return refs;
@@ -221,7 +289,8 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   // GST-2511: a contested row a widening proposal stored narrower (pending, rejected or undone) is held at its visibility
   // while the fence still asks for world at its position. GST-2891: whatever the writer's tier: re-deriving the unchanged
   // row (a sync after an unrelated edit, a re-put) is not the owner's accept, which alone applies the widening.
-  // So is a private row that came from a page no longer there to be checked (factInputGoneSql).
+  // So is a private row that came from a page no longer there to be checked (factInputGoneSql). One that was taken back keeps its place too:
+  // a new one would say its words again at the cell's visibility.
   const held = `${heldWideningSql('f')}
     AND EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS w(row_num integer, fact text, visibility text)
       WHERE w.row_num = f.row_num AND w.fact = f.fact AND w.visibility = 'world')`;
@@ -230,9 +299,9 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   const opened = openedFactRowSql('f', '$3');
   // A more trusted row, or one a guess may not end (guessKeepsFact).
   const above = `(${trustRankSql('f.trust_tier')} > ${WRITER_RANK} OR ${guessKeepsFactSql('f')})`;
-  const guarded = (await tx.executeRaw<{ id: number; row_num: number; fact: string; visibility: string; trust_tier: string; above: boolean; opened: boolean }>(
-    `SELECT f.id, f.row_num, f.fact, f.visibility, f.trust_tier, ${above} AS above, ${opened} AS opened FROM facts f
-      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL
+  const guarded = (await tx.executeRaw<{ id: number; row_num: number; fact: string; visibility: string; trust_tier: string; above: boolean; held: boolean; opened: boolean }>(
+    `SELECT f.id, f.row_num, f.fact, f.visibility, f.trust_tier, (f.expired_at IS NULL AND ${above}) AS above, (${held}) AS held, ${opened} AS opened FROM facts f
+      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND (f.expired_at IS NULL OR (${held} AND ${factWithdrawnSql('f')}))
         AND (COALESCE(f.source, '') NOT LIKE 'cli:extract-conversation-facts%'
           OR EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS c(row_num integer) WHERE c.row_num = f.row_num))
         AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS n(row_num integer, fact text, visibility text)
@@ -253,6 +322,9 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   let rows = input.rows;
   const contested: typeof guarded = [];
   const moves: Array<{ id: number; row_num: number; visibility: string }> = [];
+  // A row whose own fact is held narrower than its cell takes in no other fact. Such a row, or one whose note says who said it, opens no other fact in its words either.
+  const isHeld = (r: FenceFact) => guarded.some(g => g.held && !g.opened && Number(g.row_num) === r.row_num && g.fact === r.fact);
+  const asks = (r: FenceFact) => r.claim_origin != null || isHeld(r);
   for (const g of guarded) {
     const free = rows.filter(r => r.fact === g.fact && !occupied.has(r.row_num));
     const reopened = g.opened ? free.find(r => r.row_num === Number(g.row_num) && r.visibility === 'world') : undefined;
@@ -262,15 +334,19 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
       rows = rows.filter(r => r !== reopened);
       continue;
     }
-    if (!g.above) {
+    // A held fact keeps its own row, also when it is more trusted than the writer: an ended fact in its words can still have the number of another row.
+    if (!g.above || g.held) {
       const target = free.find(r => r.row_num === Number(g.row_num));
-      if (!target) continue;
+      if (!target) { if (g.above) contested.push(g); continue; }
       moves.push({ id: Number(g.id), row_num: target.row_num, visibility: g.visibility });
       occupied.add(target.row_num);
       rows = rows.filter(r => r !== target);
       continue;
     }
-    const target = free.find(r => r.visibility === g.visibility) ?? (g.visibility === 'world' ? free.find(r => r.visibility === 'private') : undefined);
+    const active = free.filter(r => r.expired_at == null && !isHeld(r));
+    // The owner made its own row private, unless the page still states it for everyone in a row that doesn't ask: then the rows moved.
+    const closed = g.visibility === 'world' && !active.some(r => r.visibility === 'world' && !asks(r)) ? active.find(r => r.row_num === Number(g.row_num) && r.visibility === 'private') : undefined;
+    const target = closed ?? active.find(r => r.visibility === g.visibility) ?? (g.visibility === 'world' ? active.find(r => r.visibility === 'private') : undefined);
     if (!target) { contested.push(g); continue; }
     moves.push({ id: Number(g.id), row_num: target.row_num, visibility: target.visibility ?? g.visibility });
     occupied.add(target.row_num);
@@ -279,7 +355,7 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   // #6574: every guarded row moves in one statement; each starts detached (row_num NULL), so no move collides with another.
   if (moves.length) await tx.executeRaw(`UPDATE facts f SET row_num = m.row_num, visibility = m.visibility FROM jsonb_to_recordset($1::text::jsonb) AS m(id bigint, row_num integer, visibility text)
     WHERE f.id = m.id`, [JSON.stringify(moves)]);
-  const back = taken.some(r => r.lost === 'row') ? await rejoinLostRows(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num)), input.rows) : new Set<number>();
+  const back = taken.some(r => r.lost === 'row') ? await rejoinLostRows(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num)), input.rows.filter(r => !asks(r))) : new Set<number>();
   for (const rowNum of back) occupied.add(rowNum);
   if (back.size) rows = rows.filter(r => !back.has(r.row_num));
   const returned = taken.some(r => r.lost === 'hold') ? await returnEndedHolds(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num))) : new Set<number>();

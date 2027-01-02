@@ -49,7 +49,7 @@ import {
   configuredDefaultSource,
   linkPublishedWork,
   loadLinkableEntities,
-  matchesOwnerName,
+  ownFeedAuthorMatches,
   parseQualifiedSlugRef,
   publicLinkableSources,
   validateOwnerSlug,
@@ -273,7 +273,7 @@ export async function worksFeedsAdd(
   if (opts.dryRun) {
     const res = await guardedFetch(feed.fetch_url, { maxBytes: PW_MAX_FEED_BYTES }, deps.http);
     const parsed = parseFeedXml(decodeResponseText(res), res.headers.get('content-type') ?? '', feed);
-    if (feed.ownership === 'solo' && !feed.confirm_owner && owner && parsed.feedAuthor && !matchesOwnerName(parsed.feedAuthor, owner)) {
+    if (feed.ownership === 'solo' && !feed.confirm_owner && owner && parsed.feedAuthor && !ownFeedAuthorMatches(parsed.feedAuthor, owner)) {
       throw feedAuthorMismatch(feed.feed_id, parsed.feedAuthor, owner.title, sourceId);
     }
     return {

@@ -98,6 +98,7 @@ test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
 test/carbon-en-us-sql-collation.test.ts
 test/chat-list-times-13604.test.ts
+test/checkout-catches-up.serial.test.ts
 test/checkout-rebind-gst4330.test.ts
 test/chronicle-backfill-max-usd.test.ts
 test/chronicle-pre-upgrade-renames.test.ts
@@ -636,6 +637,7 @@ test/foreign-writers-idle-worktree-14819.test.ts
 test/forget-door-landed-gst2517.test.ts
 test/forget-large-source-13271.test.ts
 test/forget-one-id-9738.test.ts
+test/forget-takes-the-repetition.test.ts
 test/forgotten-claim-after-speaker-correction-12768.test.ts
 test/forgotten-facts-in-answers.test.ts
 test/forgotten-facts-older-pieces.test.ts
@@ -1483,6 +1485,7 @@ test/segmented-export-empty-timeline-sentinel.test.ts
 test/segmented-untiled-hold-gst1209.test.ts
 test/serve-head-watcher-managed.serial.test.ts
 test/serve-http-access.test.ts
+test/serve-http-conversations.test.ts
 test/serve-http-member-handover.test.ts
 test/serve-http-memory-proposals.test.ts
 test/serve-http-request-log-address.test.ts

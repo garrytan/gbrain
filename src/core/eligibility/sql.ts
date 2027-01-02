@@ -61,6 +61,9 @@ function factWithdrawnArmSql(alias: string): string {
   return `SELECT 1 FROM (SELECT gbrain_fact_fingerprint(${alias}.fact) AS fp, gbrain_fact_fingerprint_v1(${alias}.fact) AS fp_v1 OFFSET 0) elig_fp WHERE EXISTS (SELECT 1 FROM fact_withdrawals elig_fw WHERE elig_fw.source_id = ${alias}.source_id AND elig_fw.visibility = ${alias}.visibility AND elig_fw.fact_hash IN (elig_fp.fp, elig_fp.fp_v1) AND (${split.keyed} OR (${split.rowUnbacked} AND ${split.subjectReachesUnbacked})))`;
 }
 
+/** A withdrawal covers fact `alias` at its own visibility, or this login cannot tell. */
+export const factWithdrawnSql = (alias: string): string => `(NOT ${WITHDRAWALS_READABLE_SQL} OR EXISTS (${factWithdrawnArmSql(alias)}))`;
+
 function factWithdrawnClauseSql(alias: string): string {
   return `(NOT ${ANY_WITHDRAWAL_SQL} OR ${alias}.expired_at IS NOT NULL OR NOT EXISTS (${factWithdrawnArmSql(alias)}))`;
 }

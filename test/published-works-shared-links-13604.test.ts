@@ -9,7 +9,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { parseFeedXml } from '../src/core/published-works/feed-parse.ts';
-import { buildEntityMatcherIndex, linkPublishedWork, matchesOwnerName, type LinkableEntity } from '../src/core/published-works/linker.ts';
+import { buildEntityMatcherIndex, linkPublishedWork, matchesOwnerName, ownFeedAuthorMatches, type LinkableEntity } from '../src/core/published-works/linker.ts';
 import { loadActivePublishedWorksSource } from '../src/core/published-works/lock.ts';
 import { parsePublishedWorksSourceConfig } from '../src/core/published-works/source-config.ts';
 import { loadPublishedWorksState, runPublishedWorksSync, savePublishedWorksState, writeDurableSuppressions } from '../src/core/published-works/sync.ts';
@@ -200,21 +200,27 @@ describe('names in any script', () => {
       { origin: 'first_party', ownerRole: 'host', owner: null, index });
     return [...features, ...discusses];
   };
-  const isOwner = (name: string, title: string) => matchesOwnerName(name, { sourceId: 'default', slug: 'people/owner-example', title, aliases: [] });
+  const owner = (title: string) => ({ sourceId: 'default', slug: 'people/owner-example', title, aliases: [] });
+  const isOwner = (name: string, title: string) => matchesOwnerName(name, owner(title));
 
   test('an owner matches a feed that carries the same name, and no other', () => {
     for (const name of ['Анна Примерова', '山田例子', 'Νίκος Παράδειγμα', 'Ann Example']) expect(isOwner(name, name), name).toBe(true);
     expect(isOwner('Борис Образцов', 'Анна Примерова')).toBe(false);
   });
-  test('a title with the same name in two scripts matches each of them, and a Latin part that is no name of its own does not', () => {
+  test('a feed the person added as their own is theirs by either name of a title in two scripts, and not by a Latin part that is no name of its own', () => {
     for (const [name, title] of [['Anna Example', 'Анна Примерова (Anna Example)'], ['Anna Example', 'Anna Example (Анна Примерова)'], ['Анна Примерова (Anna Example)', 'Анна Примерова'],
-      ['Reiko Example', '山田例子 Reiko Example'], ['คุยกับAnn Example', 'Ann Example'], ['Ke\u02bbala Example', "Ke'ala Example"]] as const) expect(isOwner(name, title), title).toBe(true);
-    for (const [name, title] of [['Example', 'Анна Example'], ['Beta', 'Ann Example (Beta)'], ['Boris Example', 'Анна Примерова (Anna Example)']] as const) expect(isOwner(name, title), title).toBe(false);
-    const studio = buildEntityMatcherIndex([page('company', 'companies/harbor', 'Harbor Studio (ハーバースタジオ)'), page('company', 'companies/acme', 'Widget Works (startup)'), page('concept', 'concepts/summit', 'Summit (2026年)')]);
-    const named = (title: string) => linkPublishedWork({ work_key: 'k', display_url: 'https://show.example.com/1', title, published_at: '2026-06-01', subtype: 'podcast', description: '' },
-      { origin: 'first_party', ownerRole: 'host', owner: null, index: studio }).discusses;
-    expect(named('A visit to Harbor Studio')).toEqual(['[[default:companies/harbor]]']);
-    expect(named('How a startup reached the summit')).toEqual([]);
+      ['Reiko Example', '山田例子 Reiko Example'], ['คุยกับAnn Example', 'Ann Example'], ['Ke\u02bbala Example', "Ke'ala Example"]] as const) expect(ownFeedAuthorMatches(name, owner(title)), title).toBe(true);
+    for (const [name, title] of [['Example', 'Анна Example'], ['Beta', 'Ann Example (Beta)'], ['Boris Example', 'Анна Примерова (Anna Example)']] as const) expect(ownFeedAuthorMatches(name, owner(title)), title).toBe(false);
+  });
+  test('a company, city or topic in brackets after a name links nobody to the episodes that mention it', () => {
+    const index = buildEntityMatcherIndex([page('person', 'people/anna', 'Анна Примерова (Acme Robotics)'), page('person', 'people/reiko', '山田例子 (Berlin)'), page('person', 'people/ivan', 'Иван Образцов (Marketing)'),
+      page('person', 'people/john', 'John Sample (Widget Labs)'), page('person', 'people/boris', 'Борис Образцов'), page('company', 'companies/acme', 'Widget Works (startup)'), page('concept', 'concepts/summit', 'Summit (2026年)')]);
+    const named = (title: string, description = '') => { const links = linkPublishedWork({ work_key: 'k', display_url: 'https://show.example.com/1', title, published_at: '2026-06-01', subtype: 'podcast', description },
+      { origin: 'first_party', ownerRole: 'host', owner: null, index }); return [...links.features, ...links.discusses]; };
+    for (const title of ['How Acme Robotics builds arms', 'A weekend in Berlin', 'News from Widget Labs', 'How a startup reached the summit']) expect(named(title), title).toEqual([]);
+    expect(isOwner('Acme Robotics', 'Анна Примерова (Acme Robotics)')).toBe(false);
+    expect(named('Small shops', 'Ten ideas for better marketing.')).toEqual([]);
+    expect(named('Борис Образцов о книгах')).toEqual(['[[default:people/boris]]']);
   });
   test('people and companies named in an episode are linked by their whole name', () => {
     expect(links('Разговор: Анна Примерова')).toEqual(['[[default:people/anna]]']);

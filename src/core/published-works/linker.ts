@@ -203,13 +203,6 @@ function normalizeMatchKey(text: string): string {
   return plain.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 }
 
-/** The names a title stands for: itself, and the Latin name when it has one in brackets, or before brackets, beside the same name in another script: `Анна Примерова (Anna Example)`. */
-function matchKeys(name: string): string[] {
-  const parts = /^([^()（）]+)[(（]([^()（）]+)[)）]\s*$/.exec(name)?.slice(1) ?? [];
-  const latin = parts.filter(part => /\p{Script=Latin}/u.test(part)), other = parts.filter(part => !/[\p{Script=Latin}\p{N}]/u.test(part) && /\p{L}/u.test(part));
-  return [...new Set([name, ...(latin.length === 1 && other.length === 1 ? latin : [])].map(normalizeMatchKey).filter(Boolean))];
-}
-
 /** Scripts that, like Chinese and Japanese, have no spaces between words: a name in another script ends at their letters. */
 const UNSPACED = /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 const KATAKANA = /[\u30a0-\u30ff]/;
@@ -241,10 +234,21 @@ export function matchesOwnerName(candidateName: string | null | undefined, owner
   if (!candidateName) return false;
   const norm = normalizeMatchKey(candidateName);
   if (!norm) return false;
-  const names = [owner.title, ...owner.aliases], ownerKeys = names.flatMap(matchKeys);
-  // `山田例子 Reiko Example` in a feed the person added as their own: a feed by exactly that Latin name is theirs.
-  const latin = names.map(name => normalizeMatchKey(name.replace(/[^\p{Script=Latin}\p{P}\s]/gu, ' ')));
-  return latin.some(name => name.includes(' ') && containsWholePhrase(norm, name)) || ownerKeys.some((k) => k === norm || (k.length >= (hasCJK(k) ? 3 : 4) && containsWholePhrase(norm, k)));
+  const ownerKeys = [owner.title, ...owner.aliases].map(normalizeMatchKey).filter(Boolean);
+  return ownerKeys.some((k) => k === norm || (k.length >= (hasCJK(k) ? 3 : 4) && containsWholePhrase(norm, k)));
+}
+
+/**
+ * Whether the author of a feed the person added as their own is its owner: also by the Latin name a title has beside one in
+ * another script, `Анна Примерова (Anna Example)` or `山田例子 Reiko Example`. Nowhere else: what stands there can be a company
+ * or a city too, and the person would be linked to every episode that names it.
+ */
+export function ownFeedAuthorMatches(author: string | null | undefined, owner: ValidatedOwner): boolean {
+  const norm = normalizeMatchKey(author ?? '');
+  return matchesOwnerName(author, owner) || [owner.title, ...owner.aliases].some(name => {
+    const latin = normalizeMatchKey(name.replace(/[^\p{Script=Latin}\p{P}\s]/gu, ' '));
+    return latin.includes(' ') && containsWholePhrase(norm, latin);
+  });
 }
 
 export interface EntityMatcherIndex {
@@ -256,12 +260,11 @@ export function buildEntityMatcherIndex(entities: readonly LinkableEntity[]): En
   const peopleByKey = new Map<string, LinkableEntity[]>();
   const topicsByKey = new Map<string, LinkableEntity[]>();
   const add = (map: Map<string, LinkableEntity[]>, rawName: string, entity: LinkableEntity) => {
-    for (const key of matchKeys(rawName)) {
-      if (key.length < (hasCJK(key) ? 3 : key.includes(' ') ? 4 : 5)) continue;
-      const list = map.get(key) ?? [];
-      if (!list.some((e) => e.sourceId === entity.sourceId && e.slug === entity.slug)) list.push(entity);
-      map.set(key, list);
-    }
+    const key = normalizeMatchKey(rawName);
+    if (key.length < (hasCJK(key) ? 3 : key.includes(' ') ? 4 : 5)) return;
+    const list = map.get(key) ?? [];
+    if (!list.some((e) => e.sourceId === entity.sourceId && e.slug === entity.slug)) list.push(entity);
+    map.set(key, list);
   };
   for (const entity of entities) {
     const targetMap = entity.type === 'person' ? peopleByKey : topicsByKey;

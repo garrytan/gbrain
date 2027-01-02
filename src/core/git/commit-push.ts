@@ -32,7 +32,10 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
 import { assertNoneCutShort, clearUnfinished, hasUnfinishedMove, keepWritten, undoUnfinishedMove } from './unfinished-move.ts';
-import { blockedFiles, blockedReason, behindTarget, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
+import { blockedFiles, blockedReason, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
+import { lagBehind, lagOf, noteFetched, noteMoved, type Blocking, type Lag } from './behind.ts';
+import { cachedGitVersion, mergeTrees, type MergeTree } from './merge-trees.ts';
+export { gitVersion } from './merge-trees.ts';
 import { absGitPath, indexEntries, restoreIndex, restoreRemoved, sleeper, withIndexRetry } from './index-restore.ts';
 export type { SkippedPath } from './skipped-paths.ts';
 import { assertNoUnmergedPaths, buildSparseSkippedError, withoutUnmergedPaths, checkoutBehindStrayGitfile, directoryStatus, expandSparseSpecs, isTrackedPathModifiedVsHead, worktreeOfGitdir, flaggedChanges, sparseExcludedPaths, SPARSE_OUT_OF_CONE_WHY, stagedRemovals, STAGED_FOR_REMOVAL_WHY, unindexedFiles, unstagedPaths, type SkippedPath } from './skipped-paths.ts';
@@ -96,8 +99,10 @@ export interface CommitPushResult {
   lagging_reason?: string;
   /** The files that keep the checkout from advancing. */
   blocked_files?: BlockedFiles;
-  /** With blocked_files: how far the checkout is behind what is on the remote. */
+  /** How far the checkout is behind what is on the remote. */
   behind?: Behind;
+  /** Each file in the way of the move, why, and its next step (behind.ts); also set when `advanceOnlyWhenClean` kept the checkout from trying. */
+  blocking?: Blocking[];
   /** Opt-in quarantine (git config gbrain.quarantine): the local versions of conflicting files, parked under a ref; the remote's version was published. */
   quarantined?: QuarantineEntry;
   /** The checkout has no Git remote: the paths were committed locally (or were already committed) and nothing was pushed. */
@@ -124,8 +129,11 @@ export interface PullResult {
   reason?: string;
   /** The files that keep the checkout from advancing. */
   blocked_files?: BlockedFiles;
-  /** With blocked_files: how far the checkout is behind what is on the remote. */
+  /** How far the checkout is behind what is on the remote. */
   behind?: Behind;
+  /** Each file in the way of the move, why, and its next step (behind.ts); also set with `skipped_dirty`. */
+  blocking?: Blocking[];
+  notices?: Notice[];
 }
 
 export interface CommitPushOptions {
@@ -190,13 +198,11 @@ interface Ctx {
 
 /** Remote operations: transport hardening on every call, credentials allowed, no prompt. */
 function remoteGit(root: string, sub: 'fetch' | 'push', args: string[], timeoutMs = 120_000): GitRun {
-  return git(root, [...transportFlags(), ...(sub === 'fetch' ? ['-c', 'core.logAllRefUpdates=true'] : []), sub, ...GIT_SSRF_SUBCOMMAND_FLAGS, ...args], { auth: true, timeoutMs, returnStopped: true });
+  const run = git(root, [...transportFlags(), ...(sub === 'fetch' ? ['-c', 'core.logAllRefUpdates=true'] : []), sub, ...GIT_SSRF_SUBCOMMAND_FLAGS, ...args], { auth: true, timeoutMs, returnStopped: true });
+  if (sub === 'fetch' && run.code === 0) noteFetched(root);
+  return run;
 }
 
-export function gitVersion(root: string): [number, number] {
-  const m = /git version (\d+)\.(\d+)/.exec(gitOk(root, ['version'], 'version'));
-  return m ? [Number(m[1]), Number(m[2])] : [0, 0];
-}
 
 /** The operator step that commits and pushes only `paths` (relative to `root`) with one -m per message paragraph: the fix text doctor and repair print instead of a bare git add/commit. */
 export function commitPushCommand(root: string, paths: readonly string[], messages: readonly string[]): string {
@@ -904,81 +910,10 @@ export function untrackFileLocked(repo: string, file: string, bytes: string, mes
 
 // ── In-memory integrate ─────────────────────────────────────────────────────
 
-interface MergeTree {
-  /** The merged tree; with conflicts, a placeholder every conflicted path must be resolved over. */
-  tree: string | null;
-  /** Raw repo-relative paths (NUL-delimited from git, never C-quoted). */
-  conflicts: string[];
-  /** Conflicts that are not one path's content (file/directory, renames): never resolvable by a blob choice. */
-  structural: string[];
-}
-
-/** merge-tree conflict types a per-path blob choice fully resolves; anything else is structural. */
-const RESOLVABLE_CONFLICTS = new Set(['CONFLICT (contents)', 'CONFLICT (add/add)', 'CONFLICT (modify/delete)', 'CONFLICT (binary)']);
-
-const versions = new Map<string, [number, number]>();
-function cachedGitVersion(root: string): [number, number] {
-  let v = versions.get(root);
-  if (!v) { v = gitVersion(root); versions.set(root, v); }
-  return v;
-}
-
 /** `--no-write-fetch-head` exists from git 2.29; older git just writes FETCH_HEAD. */
 function fetchFlags(root: string): string[] {
   const [maj, min] = cachedGitVersion(root);
   return ['--no-tags', ...(maj > 2 || (maj === 2 && min >= 29) ? ['--no-write-fetch-head'] : [])];
-}
-
-/**
- * merge-tree --write-tree on git >= 2.38; else (or with the GBRAIN_GIT_NO_MERGE_TREE=1 test seam) a 3-way read-tree
- * that treats any same-path change on both sides as a conflict. `base` replaces the merge base (a replayed commit's
- * parent); merge-tree takes it from git 2.40.
- */
-function mergeTrees(root: string, ours: string, theirs: string, base?: string): MergeTree {
-  const [maj, min] = cachedGitVersion(root);
-  if ((maj > 2 || (maj === 2 && min >= (base ? 40 : 38))) && process.env.GBRAIN_GIT_NO_MERGE_TREE !== '1') {
-    const r = git(root, ['merge-tree', '--write-tree', '--name-only', '-z', ...(base ? [`--merge-base=${base}`] : []), ours, theirs]);
-    if (r.code !== 0 && r.code !== 1) throw opError('git_unavailable', 'git merge-tree failed.', r.stderr.trim().slice(0, 300));
-    const f = r.stdout.split('\0');
-    const tree = f[0] || null;
-    if (r.code === 0) return { tree, conflicts: [], structural: [] };
-    let i = 1;
-    const conflicts = new Set<string>();
-    while (i < f.length && f[i] !== '') conflicts.add(f[i++]);
-    i++;
-    const structural = new Set<string>();
-    while (i < f.length && f[i] !== '') {
-      const n = Number(f[i++]);
-      if (!Number.isInteger(n) || n < 1) break;
-      const paths = f.slice(i, i + n);
-      const type = f[i + n] ?? '';
-      i += n + 2;
-      if (type.startsWith('CONFLICT') && !RESOLVABLE_CONFLICTS.has(type)) for (const p of paths) structural.add(p);
-    }
-    return { tree, conflicts: [...conflicts], structural: [...conflicts].filter(p => structural.has(p)) };
-  }
-  const mergeBase = base ?? git(root, ['merge-base', ours, theirs]).stdout.trim();
-  if (!mergeBase) throw opError('integrate_conflict', 'The local and remote branches share no history.', 'Reconcile the branches by hand.');
-  const dir = mkdtempSync(join(tmpdir(), 'gbrain-integrate-'));
-  try {
-    const env = { GIT_INDEX_FILE: join(dir, 'index') };
-    const read = git(root, ['read-tree', '-m', '-i', '--aggressive', mergeBase, ours, theirs], { env });
-    if (read.code !== 0) throw opError('git_unavailable', 'git read-tree failed.', read.stderr.trim().slice(0, 300));
-    const unmerged = git(root, ['ls-files', '-u', '-z'], { env }).stdout.split('\0').filter(Boolean);
-    if (!unmerged.length) return { tree: gitOk(root, ['write-tree'], 'write-tree', { env }), conflicts: [], structural: [] };
-    const conflicts = [...new Set(unmerged.map(l => l.slice(l.indexOf('\t') + 1)))];
-    const structural: string[] = [];
-    for (const path of conflicts) {
-      gitOk(root, ['update-index', '--force-remove', '--', path], 'update-index', { env });
-      const mine = unmerged.find(l => l.slice(l.indexOf('\t') + 1) === path && l.split('\t')[0].split(' ')[2] === '2');
-      if (!mine) continue;
-      const [mode, sha] = mine.split('\t')[0].split(' ');
-      if (git(root, ['update-index', '--add', '--cacheinfo', `${mode},${sha},${path}`], { env }).code !== 0) structural.push(path);
-    }
-    return { tree: gitOk(root, ['write-tree'], 'write-tree', { env }), conflicts, structural };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 }
 
 const treeOf = (root: string, commit: string) => gitOk(root, ['rev-parse', `${commit}^{tree}`], 'rev-parse tree');
@@ -1404,7 +1339,9 @@ function assertNoSecretsInRange(ctx: Ctx, target: string, clean?: Set<string>): 
   for (const commit of listed) clean?.add(commit);
 }
 
-interface Moved { checkout: CheckoutState; reason?: string; blocked_files?: BlockedFiles; behind?: Behind }
+const lagFields = ({ blocked_files, behind, blocking }: Partial<Lag>) => ({ ...(blocked_files ? { blocked_files } : {}), ...(behind ? { behind } : {}), ...(blocking ? { blocking } : {}) });
+const noticesOf = (...lists: Array<Notice[] | undefined>) => { const notices = lists.flatMap(list => list ?? []); return notices.length ? { notices } : {}; };
+interface Moved extends Partial<Lag> { checkout: CheckoutState; reason?: string }
 
 /** Advance the shared checkout (caller holds the commit lock) with a real compare-and-swap: fast-forward only, hooks off, never autostash. */
 function advanceLocked(root: string, target: string, expectedHead: string): Moved {
@@ -1417,9 +1354,9 @@ function advanceLocked(root: string, target: string, expectedHead: string): Move
   }
   if (!isAncestor(root, head, target)) return { checkout: 'lagging', reason: `HEAD ${head.slice(0, 12)} is not part of the published history (it was rewritten locally)` };
   const r = moveKeepingLocalFiles(root, target, () => withIndexRetry(root, ['-c', 'core.hooksPath=/dev/null', '-c', 'merge.autoStash=false', ...FAST_FORWARD, '--quiet', target], 'checkout advance'));
-  if (r.code === 0) return { checkout: 'advanced' };
+  if (r.code === 0) { noteMoved(root); return { checkout: 'advanced' }; }
   const blocked = blockedFiles(root, r.stderr, target);
-  if (blocked) return { checkout: 'lagging', reason: blockedReason(blocked), blocked_files: blocked, behind: behindTarget(root, target) };
+  if (blocked) return { checkout: 'lagging', reason: blockedReason(blocked), blocked_files: blocked, ...lagOf(root, target, blocked) };
   throw opError('git_unavailable', `git could not fast-forward ${root} to ${target.slice(0, 12)}.`,
     `${r.stderr.trim().slice(0, 300) || `exit ${r.code}`}. ${r.unfinished?.message ?? 'Nothing in the working tree changed.'} Run gbrain git commit-push --pull once git works in this checkout.`, { detail: target });
 }
@@ -1429,7 +1366,7 @@ function advanceWithLock(root: string, target: string, expectedHead: string, onl
   if (!lock) return { checkout: 'lagging', reason: 'another writer held the commit lock; the next publish or --pull advances the checkout' };
   try {
     if (onlyWhenClean && git(root, ['status', '--porcelain']).stdout.trim()) {
-      return { checkout: 'lagging', reason: 'the checkout has local edits and this unattended run never moves files under them' };
+      return { checkout: 'lagging', reason: 'the checkout has local edits and this unattended run never moves files under them', ...lagBehind(root, target) };
     }
     return advanceLocked(root, target, expectedHead);
   } catch (e) {
@@ -1706,11 +1643,11 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
   const result: CommitPushResult = {
     outcome: moved.checkout === 'lagging' ? 'pushed_checkout_lagging' : committed || opts.pushOnly ? 'pushed' : 'nothing_to_commit',
     sha: published.sha, committed, branch: ctx.branch, remote: ctx.remote, paths: rel,
-    integrated: published.integrated, confirmed: published.confirmed, checkout: moved.checkout, ...(moved.reason ? { lagging_reason: moved.reason } : {}), ...(moved.blocked_files ? { blocked_files: moved.blocked_files, behind: moved.behind } : {}),
+    integrated: published.integrated, confirmed: published.confirmed, checkout: moved.checkout, ...(moved.reason ? { lagging_reason: moved.reason } : {}), ...lagFields(moved), ...noticesOf(redaction?.notices, moved.notices),
     ...(published.quarantined ? { quarantined: published.quarantined } : {}),
     ...(published.superseded ? { superseded_remote_paths: published.superseded } : {}),
     ...(redaction ? { redaction: { values: redaction.values, rebuilt: redaction.rebuilt, old_head: redaction.old_head, new_head: redaction.new_head, push_target: redaction.push_target, backup_ref: redaction.backup_ref,
-      held: redaction.held, held_commit: redaction.held_commit, side_refs: redaction.side_refs, unsigned: redaction.unsigned, spooled: redaction.spooled, map: redaction.map, rules: redaction.rules }, ...(redaction.notices.length ? { notices: redaction.notices } : {}) } : {}),
+      held: redaction.held, held_commit: redaction.held_commit, side_refs: redaction.side_refs, unsigned: redaction.unsigned, spooled: redaction.spooled, map: redaction.map, rules: redaction.rules } } : {}),
   };
   if (skipped.length) throw skippedPathsError(root, skipped, result);
   return result;
@@ -1735,7 +1672,7 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
   };
   if (opts.requireClean && git(root, ['status', '--porcelain']).stdout.trim()) {
     const lock = hasUnfinishedMove(root) ? lockUnlessBusy(root, 0) : null; // busy: an update is under way, and its files are no edits to wait for
-    try { if (!lock || edits()) return { status: 'skipped_dirty' }; } finally { lock?.release(); }
+    try { if (!lock || edits()) return { status: 'skipped_dirty', ...lagBehind(root, ctx.trackingRef) }; } finally { lock?.release(); }
   }
   assertNoOperationInProgress(root);
   const held = heldBy(ctx);
@@ -1747,7 +1684,7 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
   const lock = acquireCommitLock(root, opts.lockWaitMs);
   try {
     assertNoOperationInProgress(root);
-    if (opts.requireClean && edits()) return { status: 'skipped_dirty' };
+    if (opts.requireClean && edits()) return { status: 'skipped_dirty', ...lagBehind(root, remoteTip) };
     const head = gitOk(root, ['rev-parse', 'HEAD'], 'rev-parse HEAD');
     if (head === remoteTip || isAncestor(root, remoteTip, head)) return { status: head === remoteTip ? 'up_to_date' : 'ahead' };
     let target = remoteTip;
@@ -1760,7 +1697,7 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
       merged = true;
     }
     const moved = advanceLocked(root, target, head);
-    if (moved.checkout === 'lagging') return { status: 'lagging', from: head, reason: moved.reason, ...(moved.blocked_files ? { blocked_files: moved.blocked_files, behind: moved.behind } : {}) };
+    if (moved.checkout === 'lagging') return { status: 'lagging', from: head, reason: moved.reason, ...lagFields(moved), ...noticesOf(moved.notices) };
     return { status: 'advanced', from: head, to: target, merged };
   } finally {
     lock.release();

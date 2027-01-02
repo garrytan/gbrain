@@ -92,6 +92,6 @@ async function accepted(cred: ConnectorCredential): Promise<boolean> {
   }
   const chat = getConnectorProvider(provider);
   if (!chat) return false;
-  const client = new ConnectorClient({ baseUrl: chat.baseUrl, headers: () => chat.authHeaders(cred), refresh: chat.refreshAccessToken ? c => chat.refreshAccessToken!(cred, c) : undefined, ...limits });
+  const client = new ConnectorClient({ baseUrl: chat.baseUrl, headers: () => chat.authHeaders(cred), refresh: chat.refreshAccessToken ? (c, signal) => chat.refreshAccessToken!(cred, c, signal) : undefined, ...limits });
   return (await chat.probe(client, signal)).ok;
 }
