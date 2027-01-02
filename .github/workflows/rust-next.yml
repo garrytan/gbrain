@@ -176,7 +176,7 @@ jobs:
     if: needs.scope.outputs.needed == 'true'
     # Each run waits for one of two places, so the other Macs stay free for releases.
     concurrency:
-      group: rust-next-mac-${{ needs.scope.outputs.mac }}
+      group: demo-mac2-${{ needs.scope.outputs.mac }}
       queue: max
     runs-on: ubuntu-latest
     # Every save waits for the disk here, and the store's tests save many thousands of times.
