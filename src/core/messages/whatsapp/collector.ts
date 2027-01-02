@@ -5,10 +5,11 @@
 import type { MessageQueue } from '../queue.ts';
 import { finishRun, messageConnection, startRun } from '../status.ts';
 import type { PairingProblem } from '../pairing.ts';
+import { arrivalReader, HISTORY_WAITS } from './arrivals.ts';
 import { makeDirectory } from './directory.ts';
 import { refuseFrame, type Frame } from './gate.ts';
 import { accountOf, attempts, linkedTo, WhatsAppLogin, type BaileysLogin, type Creds } from './login.ts';
-import { isIgnoredChat, readArrival, toMessages, type Arrival, type BaileysRead, type Stanza, type WireMessage } from './read.ts';
+import { isIgnoredChat, toMessages, type Arrival, type BaileysRead, type Stanza, type WireMessage } from './read.ts';
 
 interface SignalRepository {
   decryptMessage(args: { ciphertext: Uint8Array } & Record<string, unknown>): Promise<Uint8Array>;
@@ -71,7 +72,8 @@ const WAITS = { report: 45_000, first: 1000, most: 60_000, unlink: 15_000,
   /** How long nothing that arrives may be decryptable before the owner sees it, and before he is asked for a new link. */
   unreadable: 10 * 60_000, outdated: 24 * 60 * 60_000,
   /** How long WhatsApp and the sender's phone get to send a message again that could not be decrypted. */
-  unread: 24 * 60 * 60_000 };
+  unread: 24 * 60 * 60_000,
+  ...HISTORY_WAITS };
 /** Longer than two reports, so that one late report isn't shown as a dead collector. */
 const GOOD_FOR = 2 * 60_000 + 15_000;
 /** A link that is over stays over: nobody reports again before the owner has linked anew, so that report counts until then. */
@@ -156,17 +158,23 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
   let received = 0;
   let run = 0;
 
+  const ending = new AbortController();
+  const arrivals = arrivalReader(queue, directory, baileys, ending.signal, waits, async message => {
+    if (message.group && !message.chatName) message.chatName = await groupName(message.chat);
+  });
+  let fetching: Promise<void> | null = null;
   let reading: Promise<void> = Promise.resolve();
   const read = (retry = false) => {
     reading = reading.then(async () => {
-      const { added } = await queue.readArrivals(async arrival => {
-        const messages = await readArrival(arrival, directory, baileys);
-        for (const message of messages) if (message.group && !message.chatName) message.chatName = await groupName(message.chat);
-        return messages;
-      }, { retry });
+      const { added, late } = await arrivals.read(retry);
       received += added;
+      if (retry || late) fetchHistory();
     }).catch(error => abort(error));
     return reading;
+  };
+  /** The parts of the history that could not be fetched in their turn: nothing waits for them. */
+  const fetchHistory = () => {
+    fetching ??= arrivals.history().then(({ added }) => { received += added; }).catch(error => abort(error)).finally(() => { fetching = null; });
   };
 
   const askedGroups = new Set<string>();
@@ -387,7 +395,7 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
   }
 
   async function collect(): Promise<void> {
-    await read(true);
+    void read(true);
     let ticks = 0;
     const reports = setInterval(() => {
       try {
@@ -426,7 +434,9 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
       }
     } finally {
       clearInterval(reports);
+      ending.abort();
       await reading;
+      await fetching;
     }
     if (!linked) {
       WhatsAppLogin.forget(queue);

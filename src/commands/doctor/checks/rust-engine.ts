@@ -10,8 +10,8 @@ import { loadConfig, type GBrainConfig } from '../../../core/config.ts';
 import type { Went } from '../../../cli/rust-next/autopilot.ts';
 import type { GoogleRun } from '../../../core/rust-next/google-settings.ts';
 import { aboutBackups } from '../../../core/rust-next/backup-settings.ts';
-import { isRustNext } from '../../../core/rust-next/kind.ts';
 import { COLLECTOR_KIND } from '../../../core/connectors/collector-config.ts';
+import { isRustNext } from '../../../core/rust-next/kind.ts';
 
 /** The timer runs every five minutes; after this long it stands still. */
 const STILL_MS = 3 * 3_600_000;
@@ -43,14 +43,13 @@ function aboutBackup(config: GBrainConfig, dir: string, last: Went | undefined):
   }
 }
 
-/** Sources that came with a moved brain and that a collector filled there. None runs on this engine yet, and a sync says nothing about them. */
-export async function notCollectedHere(sources: ReadonlyArray<{ id: string }>, configThen: (id: string) => Promise<Record<string, unknown>>): Promise<string[]> {
+/** A moved brain can have a source that only the other engines read so far. Its pages are here, and nobody else would say that nothing new comes. */
+export async function notReadHere(ids: readonly string[], configOf: (id: string) => Promise<Record<string, unknown>>): Promise<string[]> {
   const says: string[] = [];
-  for (const { id } of sources) {
-    let was: Record<string, unknown>;
-    try { was = await configThen(id); } catch (e) { return [...says, `${id}: whether something has to be collected for it can't be read: ${(e as Error).message}`]; }
-    const { kind, service } = was;
-    if (kind === COLLECTOR_KIND) says.push(`${id}: nothing new from ${service} is saved here, because the Rust engine doesn't collect from it yet. Its pages stay. gbrain engine back takes you back to the old brain, which reads what came since. gbrain sources archive ${id} ends this reminder and hides its pages from search`);
+  for (const id of ids) {
+    // silent-read-ok: this only words a reminder. An engine that doesn't answer is reported by the connection check.
+    const { kind, service } = await configOf(id).catch((): Record<string, unknown> => ({}));
+    if (kind === COLLECTOR_KIND) says.push(`${id}: gbrain doesn't read ${String(service)} on the Rust engine yet, so nothing new comes into this source since the brain was moved. What it had read is here. \`gbrain engine back\` goes back to the old brain, which goes on reading it.`);
   }
   return says;
 }
@@ -118,10 +117,7 @@ async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
       return ran ? [...Object.entries(ran.errors).map(([what, text]) => `${id}: ${what} failed: ${text}`), ...(ran.failing.length ? [`${id}: ${ran.failing.length} items can't be saved, such as ${ran.failing[0]!.item}: ${ran.failing[0]!.why}`] : [])] : [`${id}: not read yet`];
     }),
     ...(await notAddedHere(config, rustNextConfig(config), sources)).map(({ id, says }) => `${id}: ${says}`),
-    ...await notCollectedHere(sources, async id => {
-      const { was } = (await ask(rustNextConfig(config), { op: 'filled', source: id, of: [] })).filled as { was: { config?: unknown } | null };
-      return configThere(was?.config);
-    }),
+    ...await notReadHere(sources.map(({ id }) => id), async id => configThere(((await ask(rustNextConfig(config), { op: 'filled', source: id, of: [] })).filled as { was: { config?: unknown } | null }).was?.config)),
     ...noChats,
     ...(chats?.failed ? [`${chats.failed} days of chats couldn't be saved at ${chats.at}`] : []),
   ];

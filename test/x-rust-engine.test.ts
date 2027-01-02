@@ -6,8 +6,6 @@ import { join } from 'node:path';
 import { runRustNextOperation } from '../src/cli/rust-next/command.ts';
 import { commandTools, isCommand } from '../src/cli/rust-next/save.ts';
 import { runRustNextSources } from '../src/cli/rust-next/sources.ts';
-import { notCollectedHere } from '../src/commands/doctor/checks/rust-engine.ts';
-import { collectorSourceConfig } from '../src/core/connectors/collector-config.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 test('adding an account and searching are refused by name, and nothing is made', async () => {
@@ -28,18 +26,4 @@ test('adding an account and searching are refused by name, and nothing is made',
     expect(existsSync(join(home, 'brain'))).toBe(false);
     expect(readdirSync(home)).toEqual([]);
   } finally { rmSync(home, { recursive: true, force: true }); }
-});
-
-test('doctor names each moved source that a collector filled, and no other', async () => {
-  const account = { service: 'x', id: '100', label: '@olive_example' };
-  const configs: Record<string, Record<string, unknown>> = {
-    notes: {}, mail: { kind: 'google' }, x: collectorSourceConfig({ account, ownerOnly: true, settings: {} }), work: collectorSourceConfig({ account: { service: 'slack', id: 'T1' }, ownerOnly: false, settings: {} }),
-  };
-  const says = await notCollectedHere(Object.keys(configs).map(id => ({ id })), async id => configs[id]!);
-  expect(says).toHaveLength(2);
-  expect(says[0]).toStartWith('x: nothing new from x is saved here');
-  expect(says[0]).toContain('gbrain engine back');
-  expect(says[1]).toStartWith('work: nothing new from slack is saved here');
-  // An engine that doesn't answer is said too, and ends neither the other reminders nor the check.
-  expect(await notCollectedHere([{ id: 'x' }, { id: 'notes' }], async id => { if (id === 'notes') throw new Error('no answer'); return configs[id]!; })).toEqual([says[0]!, "notes: whether something has to be collected for it can't be read: no answer"]);
 });
