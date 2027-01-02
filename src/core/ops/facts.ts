@@ -67,7 +67,7 @@ import { stampPageTrust, stampRowTrust } from '../eligibility/stamp.ts';
 import { withDecideContested, type ContestedLookup } from '../facts/contested-claims.ts'; import { claimColumns } from '../facts/typed-claim.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
-import { parseSinceParam } from '../facts/since-parse.ts';
+import { parseSinceParam } from '../facts/since-parse.ts'; import { EARLIEST_FACT_EVENT_TIME } from '../facts/event-time.ts';
 import type { DateBounds } from '../search/date-bounds.ts';
 import { callerSessionKey } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
@@ -524,7 +524,7 @@ const recall: Operation = {
       // No filter: return recent across the granted source(s).
       rows = mergeNewest(
         await Promise.all(factSources.map(src =>
-          ctx.engine.listFactsSince(src, new Date(0), { ...listOpts, eventTime: true, includeUndated: true }),
+          ctx.engine.listFactsSince(src, EARLIEST_FACT_EVENT_TIME, { ...listOpts, eventTime: true, includeUndated: true }),
         )),
         byEventTime,
       );
