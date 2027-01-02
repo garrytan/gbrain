@@ -1,100 +1,87 @@
 /**
  * Tells what people deleted in Slack from what Slack dropped by age. A
  * workspace can delete its messages after some days, and a free one hides them;
- * both look like a deletion, and neither may take a page out of the brain.
+ * both look like a deletion, and neither may take a message out of the brain.
  *
  * Slack drops the oldest first. So a missing message counts as deleted only if
  * it is less than a day old, or while Slack still shows something older in the
  * same conversation. The older ones are asked for after the message was found
  * missing, so what ages out in between can't pass for a deletion.
+ *
+ * Every message on a page is known by its Slack id, which the page's header
+ * keeps. Pages from before that are compared by minute, speaker and words.
  */
 import type { SlackApi } from './client.ts';
 import type { SlackMessage } from './types.ts';
 
 const DAY = 86_400_000;
-const MINUTE = 60_000;
+
+/** A message on a day page. */
+export interface SlackPageMessage {
+  /** Its Slack id, which is when it was sent. */
+  ts: string;
+  /** The page shows only that it was deleted. */
+  isPlace: boolean;
+  isReply: boolean;
+  /** When the thread began that it answers, for a reply that was also sent to the channel. `0`: unknown. */
+  thread: string | null;
+  /** The message above it that it answers. */
+  parent: SlackPageMessage | null;
+  /** As it stands on the page, with what it forwards. */
+  lines: string[];
+}
+
+const ms = (ts: string) => Number(ts) * 1000;
+/** A reply may go with its thread, so it is as old as that. */
+const ageFrom = (m: SlackPageMessage) => Math.floor(ms(m.thread ?? (m.parent && ms(m.parent.ts) < ms(m.ts) ? m.parent : m).ts));
 
 /** Without what Slack shows in place of a deleted message that has replies. */
 export const present = (messages: readonly SlackMessage[]) => messages.filter(m => m.subtype !== 'tombstone');
 
 /** One run's answers, so that each conversation is asked about as seldom as possible. */
 export class SlackAging {
-  /** By conversation: the moment before which Slack showed nothing in this run. */
+  /** By conversation: the moment up to which Slack showed nothing in this run. */
   private readonly nothingBefore = new Map<string, number>();
 
   constructor(private readonly api: Pick<SlackApi, 'historyPage'>, private readonly now: () => number, private readonly signal?: AbortSignal) {}
 
-  /** Whether a message sent at `gone`, which Slack doesn't show any more, aged out. */
+  /** Whether a message of that time (or a reply in a thread that began then), which Slack doesn't show any more, aged out. */
   async isAged(chat: string, gone: number): Promise<boolean> {
     // The age it has now: it may have become a day old, and aged out, since the run began.
     if (this.now() - gone < DAY) return false;
     if (gone > (this.nothingBefore.get(chat) ?? 0)) {
-      if (present((await this.api.historyPage(chat, { oldest: 0, latest: gone / 1000 }, this.signal)).messages).length > 0) return false;
+      // Up to the next millisecond, so that a thread's first message counts when Slack still shows it.
+      if (present((await this.api.historyPage(chat, { oldest: 0, latest: (gone + 1) / 1000 }, this.signal)).messages).length > 0) return false;
       this.nothingBefore.set(chat, gone);
     }
     return true;
   }
-}
 
-/** A message of a day page with what it forwards, its time to the minute. `isPlace`: the page shows only that it was deleted. `isBroadcast`: a thread reply also sent to the channel. */
-export interface SlackPageEntry { at: number; isPlace: boolean; isBroadcast: boolean; isReply: boolean; speaker: string; said: string; lines: string[] }
-
-/** A stored day page. `thread`: when the oldest thread began that has such a reply on it. */
-export interface SlackStoredDay { entries: SlackPageEntry[]; thread: string | null }
-
-/**
- * When the oldest message was sent that a page has and Slack doesn't show any more, or shows only the place of. Null when
- * nothing is missing. A page knows the minute of a message, so the messages of a minute are counted. A missing reply that
- * was also sent to the channel counts from the beginning of its thread, because it may have gone with the thread.
- */
-export function oldestGone(page: SlackStoredDay, shown: readonly SlackMessage[]): number | null {
-  // While Slack shows the thread's first message, the thread hasn't aged out, so what is asked for has to include it.
-  const thread = page.thread === null ? Infinity : Math.floor(Number(page.thread) * 1000) + 1;
-  const gone = (entries: readonly SlackPageEntry[], messages: readonly SlackMessage[]) => {
-    const left = new Map<number, number>();
-    for (const m of messages) {
-      const at = Math.floor(Math.round(Number(m.ts) * 1000) / MINUTE) * MINUTE;
-      left.set(at, (left.get(at) ?? 0) + 1);
+  /** What a page has, and Slack dropped by age. */
+  async agedOut(chat: string, stored: readonly SlackPageMessage[], shown: readonly SlackMessage[]): Promise<SlackPageMessage[]> {
+    const now = new Map(shown.map(m => [m.ts, m.subtype === 'tombstone']));
+    const gone = stored.filter(m => now.get(m.ts) ?? true).filter(m => !(m.isPlace && now.has(m.ts)));
+    const ages = [...new Set(gone.map(ageFrom))].sort((a, b) => a - b);
+    // The oldest go first, so those that aged out end somewhere, and everything after was deleted.
+    let aged = 0;
+    for (let end = ages.length; aged < end;) {
+      const middle = (aged + end) >> 1;
+      if (await this.isAged(chat, ages[middle]!)) aged = middle + 1; else end = middle;
     }
-    return entries.filter(({ at }) => {
-      const count = left.get(at) ?? 0;
-      left.set(at, count - 1);
-      return count <= 0;
-    }).map(({ at, isBroadcast }) => isBroadcast ? Math.min(at, thread) : at);
-  };
-  const all = [...gone(page.entries, shown), ...gone(page.entries.filter(e => !e.isPlace), present(shown))];
-  return all.length ? Math.min(...all) : null;
+    return gone.filter(m => ages.indexOf(ageFrom(m)) < aged);
+  }
 }
 
-/**
- * A day of which Slack dropped messages by age: what the stored page has, and what Slack shows now. A message in both is
- * taken from Slack, edited or not; one that only the page has stays where it was.
- */
-export function withAgedEntries(stored: readonly SlackPageEntry[], shown: readonly SlackPageEntry[]): SlackPageEntry[] {
+/** A day of which Slack dropped messages by age: what it shows now, with the others in their places. */
+export function withAgedOut(shown: readonly SlackPageMessage[], aged: readonly SlackPageMessage[]): SlackPageMessage[] {
   const out = [...shown];
-  const now = new Map<SlackPageEntry, SlackPageEntry>();
-  const taken = new Set<SlackPageEntry>();
-  const pair = (isSame: (was: SlackPageEntry, is: SlackPageEntry) => boolean) => {
-    for (const was of stored) {
-      const is = now.has(was) ? undefined : shown.find(e => e.at === was.at && !taken.has(e) && isSame(was, e));
-      if (is) { now.set(was, is); taken.add(is); }
-    }
-  };
-  pair((was, is) => was.said === is.said);
-  pair((was, is) => !was.isPlace && !is.isPlace && was.speaker === is.speaker);
-  pair((was, is) => !was.isPlace && is.isPlace && was.isReply === is.isReply);
-  let next = 0;
-  for (const was of stored) {
-    const is = now.get(was);
-    if (is) {
-      const at = out.indexOf(is);
-      if (is.isPlace && !was.isPlace) out[at] = was;
-      next = at + 1;
-    } else {
-      // A message that began a thread or stood alone goes behind the thread before it.
-      if (!was.isReply) while (next > 0 && out[next]?.isReply) next++;
-      out.splice(next++, 0, was);
-    }
+  for (const m of aged) {
+    const place = out.findIndex(o => o.ts === m.ts);
+    if (place >= 0) { out[place] = m; continue; }
+    const parent = m.parent ? out.findIndex(o => o.ts === m.parent!.ts) : -1;
+    let at = parent + 1;
+    while (at < out.length && (parent >= 0 ? out[at]!.isReply && ms(out[at]!.ts) <= ms(m.ts) : out[at]!.isReply || ms(out[at]!.ts) <= ms(m.ts))) at++;
+    out.splice(at, 0, m);
   }
   return out;
 }

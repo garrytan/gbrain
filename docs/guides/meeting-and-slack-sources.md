@@ -224,8 +224,8 @@ the lookback) is rebuilt whole, and the facts extracted from the old page are
 retired. A day emptied upstream is deleted and its facts are retired; what you
 added to its page stays in a copy, as for a deleted meeting. A day of which Slack
 dropped messages by age, because the workspace deletes them after some days or
-its plan hides them, keeps what its page has and only takes what is new or
-corrected. Slack drops the oldest messages first, so a missing message counts as
+its plan hides them, keeps them on its page and takes what is new or corrected.
+Slack drops the oldest messages first, so a missing message counts as
 deleted by someone when it is less than a day old, or while the channel still
 shows an older one. Renaming a channel changes the title of pages rebuilt after the rename, never their
 path.
@@ -233,9 +233,10 @@ Notes you added to a page's timeline stay through a rebuild, and so does other t
 you or an agent wrote on the page, under "Notes added to this page" at the end.
 
 Where a workspace deletes messages by age, a message that someone deletes more
-than a day after writing it stays on its page if the page also has an older one
-that Slack dropped, or if it was itself the oldest the channel still showed.
-Delete or edit that page yourself.
+than a day after writing it stays on its page if the channel shows nothing older
+at that time, or if it answers a thread that began before everything the channel
+still shows. Delete or edit that page yourself. To tell its messages apart, a
+page keeps their Slack ids in its header (`slack_ids`).
 
 Coverage limit: a reply to a thread that started before the lookback window is
 not imported unless it was also sent to the channel. Raise `--lookback-days`
