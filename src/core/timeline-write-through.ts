@@ -62,7 +62,7 @@ import { withPageLock } from './page-lock.ts';
 import { atomicStagingPath } from './atomic-write.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesystemLock } from './minions/source-filesystem.ts';
-import { findTimelineSplitIndex } from './markdown.ts';
+import { findTimelineMarkInFile } from './timeline-lines.ts';
 import { isMaterializedMarkerLine } from './timeline-marker.ts';
 import {
   isDurabilityHardened, commitWriteThroughFile, currentBranch, getLastPushOutcome,
@@ -224,28 +224,15 @@ const CONTINUATION_RE = /^\s{2,}\S/;
  */
 export function spliceTimelineIntoFileText(fileText: string, date: string, block: string): string {
   const lines = fileText.split('\n');
-  // Skip YAML frontmatter so its `---` delimiters can't be mistaken for the
-  // bare-`---` timeline sentinel (findTimelineSplitIndex rule 3 expects body
-  // lines, matching splitBody's own call shape).
-  let bodyStart = 0;
-  if (lines[0]?.trim() === '---') {
-    for (let i = 1; i < lines.length; i++) {
-      if (lines[i].trim() === '---') {
-        bodyStart = i + 1;
-        break;
-      }
-    }
-  }
-  const rel = findTimelineSplitIndex(lines.slice(bodyStart));
+  const sentinel = findTimelineMarkInFile(lines);
   const blockLines = block.split('\n');
 
-  if (rel === -1) {
+  if (sentinel === -1) {
     // No timeline sentinel on disk yet — append a fresh section at EOF.
     const base = fileText.replace(/\s+$/, '');
     return `${base}\n\n<!-- timeline -->\n\n## Timeline\n\n${block}\n`;
   }
 
-  const sentinel = bodyStart + rel;
   const bullets: Array<{ index: number; date: string }> = [];
   for (let i = sentinel + 1; i < lines.length; i++) {
     const m = BULLET_DATE_RE.exec(lines[i]);

@@ -4,7 +4,7 @@
 //! A page is read as sections, one per `#` or `##` heading outside code. Its timeline is everything below the mark, a section called `## Timeline`, and
 //! a section anywhere that holds dated entries. Each of those is either in the new text again or left out. In doubt it's left out.
 
-use gbrain_pages::text::{blocks, closes, halves, is_dated, is_timeline_mark, lines, opens, space, timeline_heading, trim};
+use gbrain_pages::text::{closes, code_lines, dated, halves, is_dated, is_timeline_mark, opens, space, timeline_heading, trim};
 use gbrain_pages::{between, is_entry, is_own_note};
 use std::collections::{HashMap, HashSet};
 
@@ -44,6 +44,10 @@ impl Section {
     fn is_called_so(&self) -> bool {
         timeline_heading(&self.name).is_some()
     }
+    /// It's an entry itself: `## 2026-04-01 — Signed the lease`.
+    fn is_day(&self) -> bool {
+        has_full_day(self.name.trim_start_matches(['#', ' ']))
+    }
     /// Nothing in it has a day, so it can't stand for a section that has.
     fn is_text(&self) -> bool {
         !self.has_days && !self.is_bare
@@ -71,19 +75,6 @@ struct Outline<'a> {
     sections: Vec<Section>,
     /// Every line that says something, and whether it stands in code.
     said: Vec<(String, bool)>,
-}
-
-/// The lines of a closed block, where every mark of code can be trusted.
-fn code_lines(text: &str) -> Vec<bool> {
-    let all = blocks(text, true);
-    let mut next = all.iter().peekable();
-    let inside = |(at, _): (usize, &str)| {
-        while next.next_if(|b| b.end <= at).is_some() {}
-        next.peek().is_some_and(|b| b.start <= at)
-    };
-    let mut out: Vec<bool> = lines(text).map(inside).collect();
-    out.resize(text.split('\n').count(), false);
-    out
 }
 
 /// The text behind the signs of a list.
@@ -349,14 +340,9 @@ fn stored<'a>(above: &'a str, below: &'a str) -> Outline<'a> {
 }
 fn sent(text: &str) -> Outline<'_> {
     let (all, code) = (text.split('\n').collect::<Vec<_>>(), code_lines(text));
-    let first = all.iter().position(|l| !trim(l).is_empty()).unwrap_or(all.len());
-    let is_rule = |i: &usize| {
-        let next = || all[i + 1..].iter().find(|l| !trim(l).is_empty());
-        *i > first && !code[*i] && trim(all[*i]) == "---" && next().is_some_and(|l| timeline_heading(l) == Some(""))
-    };
     let mut marks: Vec<usize> = markers(&all, &code).collect();
     if marks.is_empty() {
-        marks.extend((0..all.len()).find(is_rule));
+        marks.extend(dated(text).filter(|d| d.is_mark).map(|d| d.lines.start));
     }
     outline(all, &code, marks)
 }
@@ -380,7 +366,7 @@ fn brings_its_own(was: &Outline, now: &Outline) -> bool {
     };
     if trim(now.lines[mark]) == "---" {
         let old = was.sections.iter().find(|s| Some(s.from) == stood).filter(|old| old.is_named && old.name == mine.name);
-        let has_entries = was.sections.iter().any(|s| s.is_kept() && !s.was_text() && (!s.is_below || mine.is_text()));
+        let has_entries = was.sections.iter().any(|s| s.is_kept() && (s.is_day() || !s.was_text()) && (!s.is_below || mine.is_text()));
         let Some(old) = old.filter(|_| was.marks.len() == 1 && !has_entries) else {
             return false;
         };

@@ -328,6 +328,8 @@ export class SectionScanner {
   private processLine(raw: Buffer, hasNewline: boolean, isOversizedPiece = false): void {
     const text = raw.toString('utf8');
     const matchText = text.endsWith('\r') ? text.slice(0, -1) : text;
+    // The first piece of a longer line says nothing about the whole line (#12886).
+    const isWhole = !this.continued && !isOversizedPiece;
     const lineEndByte = this.byteOffset + raw.length + (hasNewline ? 1 : 0);
 
     let headingMatch: RegExpExecArray | null = null;
@@ -338,7 +340,7 @@ export class SectionScanner {
         if (fenceStep.isFenceLine) {
           this.codeFence = fenceStep.open;
         } else if (this.codeFence === null) {
-          if (!this.inTimeline && matchText.trim() === TIMELINE_SENTINEL_LINE) {
+          if (!this.inTimeline && isWhole && matchText.trim() === TIMELINE_SENTINEL_LINE) {
             this.sawTimeline = true;
             if (this.truthEndByte === null) this.truthEndByte = this.lineByteStart;
             this.closeOpenFromLevel(0, this.lineByteStart, true, null);
@@ -359,12 +361,8 @@ export class SectionScanner {
 
     if (!this.inTimeline) {
       this.updateTailBytes(raw, hasNewline);
-      if (!this.continued) {
-        const trimmed = matchText.trim();
-        if (trimmed.length > 0) this.truthEndsWithDash = trimmed === '---';
-      } else if (matchText.trim().length > 0) {
-        this.truthEndsWithDash = false;
-      }
+      const trimmed = matchText.trim();
+      if (trimmed.length > 0) this.truthEndsWithDash = isWhole && trimmed === '---';
     }
 
     let openedNow: OpenMatch | null = null;
@@ -430,13 +428,13 @@ export class SectionScanner {
         if (!isBlank) {
           if (m.span.firstContentStart === -1) {
             m.span.firstContentStart = this.lineByteStart;
-            m.span.firstNonBlankLine = this.continued ? '' : matchText.trim();
+            m.span.firstNonBlankLine = isWhole ? matchText.trim() : '';
           }
           m.span.hasBody = true;
           m.span.lineEnd = this.line;
           m.span.contentEnd = lineEndByte;
           m.span.contentHasNewline = hasNewline;
-          m.span.endsWithDash = !this.continued && matchText.trim() === '---';
+          m.span.endsWithDash = isWhole && matchText.trim() === '---';
         }
       }
       if (m.isFirst && this.onFirstMatchLine) {

@@ -17,6 +17,7 @@ import { sha256 } from '../core/persistence/digest.ts';
 import { extractEntityRefs as canonicalExtractEntityRefs } from '../core/link-extraction.ts';
 import { createProgress, startHeartbeat } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
+import { codeEndAt, scanMarkdownCode } from '../core/fence-scan.ts';
 import { parseMarkdown, frontmatterBodyOffset, findTimelineSplitIndex, validatorFrontmatterFence } from '../core/markdown.ts';
 import { withPageLock } from '../core/page-lock.ts';
 import { callerCwd, resolveCallerPath } from '../core/caller-path.ts';
@@ -274,6 +275,14 @@ function firstEditBlockingError(content: string, filePath: string): string | nul
  */
 export function insertBacklinkEntry(content: string, bodyStart: number, entry: string): string {
   const bodySlice = content.slice(bodyStart);
+  const code = scanMarkdownCode(bodySlice);
+  /** The first line that matches, outside code blocks: a heading in an example is no heading of the page. */
+  const headingAt = (heading: RegExp, from: number, to: number): number => {
+    for (const match of content.slice(from, to).matchAll(heading)) {
+      if (codeEndAt(code, from - bodyStart + match.index) === -1) return from + match.index;
+    }
+    return -1;
+  };
   const lines = bodySlice.split('\n');
   const splitIndex = findTimelineSplitIndex(lines);
   let timelineStart = content.length;
@@ -281,20 +290,18 @@ export function insertBacklinkEntry(content: string, bodyStart: number, entry: s
     timelineStart = bodyStart;
     for (let i = 0; i < splitIndex; i++) timelineStart += lines[i].length + 1;
   } else {
-    const bareTimeline = /^## (?:Timeline|History)[ \t]*\r?$/im.exec(bodySlice);
-    if (bareTimeline) timelineStart = bodyStart + bareTimeline.index;
+    const bareTimeline = headingAt(/^## (?:Timeline|History)[ \t]*\r?$/gim, bodyStart, content.length);
+    if (bareTimeline !== -1) timelineStart = bareTimeline;
   }
 
-  const beforeTimeline = content.slice(bodyStart, timelineStart);
-  const headingMatch = /^## Referenced by[ \t]*\r?$/im.exec(beforeTimeline);
+  const headingAbs = headingAt(/^## Referenced by[ \t]*\r?$/gim, bodyStart, timelineStart);
   const eol = bodySlice.includes('\r\n') ? '\r\n' : '\n';
 
-  if (headingMatch) {
-    const headingAbs = bodyStart + headingMatch.index;
+  if (headingAbs !== -1) {
     const headingLineEnd = content.indexOf('\n', headingAbs);
     const sectionStart = headingLineEnd === -1 ? content.length : headingLineEnd + 1;
-    const nextHeading = /^##\s+\S/m.exec(content.slice(sectionStart, timelineStart));
-    const sectionEnd = nextHeading ? sectionStart + nextHeading.index : timelineStart;
+    const nextHeading = headingAt(/^##\s+\S/gm, sectionStart, timelineStart);
+    const sectionEnd = nextHeading === -1 ? timelineStart : nextHeading;
     const suffix = content.slice(sectionEnd);
     const updatedSection = content.slice(0, sectionEnd).trimEnd() + eol + entry + eol;
     return suffix ? updatedSection + eol + suffix : updatedSection;

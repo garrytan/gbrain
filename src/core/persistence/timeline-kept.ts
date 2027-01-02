@@ -169,6 +169,8 @@ function sentOutline(body: string): Outline {
 
 const isKept = (section: Section): boolean => section.said.length > 0 && (section.below || section.name === TIMELINE || section.entries);
 
+/** It's an entry itself: `## 2026-04-01 — Signed the lease`. */
+const isDay = (section: Section): boolean => FULL_DAY.test(section.name.replace(/^#+ /, ''));
 /** Nothing in it has a day, so it can't stand for a section that has. */
 const isText = (section: Section): boolean => !section.dated && !section.bare;
 /** The same for a section of the old page. A list of years above the mark is no list of entries. */
@@ -186,7 +188,7 @@ function bringsItsOwn(was: Outline, now: Outline): boolean {
   const old = was.sections.find(section => section.from === stood), mine = now.sections.find(section => section.from === mark);
   const has = new Set(mine?.said.map(line => line.key)), isHis = ({ said }: Section) => said.length ? said.some(line => has.has(line.key)) : !has.size;
   if (timelineSentinelKind(now.lines[mark]!.trim()) === 'dash') {
-    if (was.marks.length !== 1 || !old?.named || old.name !== mine?.name || was.sections.some(section => isKept(section) && !wasText(section) && (!section.below || isText(mine)))) return false;
+    if (was.marks.length !== 1 || !old?.named || old.name !== mine?.name || was.sections.some(section => isKept(section) && (isDay(section) || !wasText(section)) && (!section.below || isText(mine)))) return false;
     const above = was.sections.filter(({ below, name }) => !below && name === mine.name);
     if (above.some(isHis) || (above.length && has.size && !isHis(old))) return false;
   }

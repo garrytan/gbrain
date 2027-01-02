@@ -19,10 +19,8 @@
  * the validator's `---` line. A NUL beyond `P` is added to the findings as
  * parseMarkdown's whole-file NULL_BYTES check would report it.
  *
- * Body. One line iterator runs, in body order, splitBody's state machine
- * (sentinel lines with the quoted-sentinel fallback of
- * findLineOutsideFencedCode, the pending `---` before a Timeline/History H2,
- * the bare timeline section), the body title readers, and fence walks over
+ * Body. One line iterator runs, in body order, splitBody's own reader of
+ * where the Timeline begins (timeline-lines.ts), the body title readers, and fence walks over
  * each candidate region. At EOF the split is final and is reported as byte
  * ranges of the file: concatenating `truth` reproduces exactly
  * `parseMarkdown(content).compiled_truth`, and `timeline` its `.timeline`.
@@ -49,10 +47,11 @@
  * surrogates cannot occur: the file must be valid UTF-8 (`invalid_utf8`).
  */
 import { scanDataFrontmatter } from '../data-frontmatter.ts';
+import { fenceLine, FenceLineReader, stepFence, type FenceLine, type FenceWalk } from '../fence-scan.ts';
+import { TimelineFinder } from '../timeline-lines.ts';
 import {
-  bareTimelineSectionLine, coerceFrontmatterString, comparableFrontmatter, embeddedTitleLineValue, FENCE_TOGGLE_RE,
-  frontmatterQuoteFence, h1TitleLineValue, isBareTimelineHeading, isTimelineHeadingAfterDash, nullBytesError,
-  parsedMarkdownFields, parseMarkdownHead, quoteAmbiguousFrontmatterLine, timelineSentinelKind, validatorFrontmatterFence,
+  coerceFrontmatterString, comparableFrontmatter, embeddedTitleLineValue, frontmatterQuoteFence, h1TitleLineValue, nullBytesError,
+  parsedMarkdownFields, parseMarkdownHead, quoteAmbiguousFrontmatterLine, validatorFrontmatterFence,
   type ParsedMarkdown, type ParsedMarkdownHead, type ParseOpts,
 } from '../markdown.ts';
 import { FRONTMATTER_HEAD_MAX_BYTES, SCAN_LINE_BUFFER_BYTES } from './limits.ts';
@@ -109,19 +108,6 @@ interface Line {
 }
 
 /**
- * A fence line as fence-scan.ts judges it: a run of at least three of one
- * fence char (code `c`) after up to three spaces, followed by text the opener
- * grammar accepts; `blank` when only spaces and tabs follow, so it can close.
- * A line whose tail the opener grammar rejects can neither open, close nor
- * mispair, so it has no token.
- */
-interface FenceToken { c: number; n: number; blank: boolean }
-type Token = FenceToken | null;
-
-/** stepFenceWalk's state with the opener as its run, so a run longer than the line buffer needs no string. */
-interface RunWalk { open: FenceToken | null; mispaired: boolean }
-
-/**
  * @internal Work pass 1 does, for the linearity test: bytes the line split
  * searches and the head readers read (`bytes`); bytes copied to join or keep
  * a line's carry, a long line's code-point tail or the head (`carry`); lines
@@ -133,41 +119,9 @@ interface RunWalk { open: FenceToken | null; mispaired: boolean }
  */
 export const bodyScanWork = { bytes: 0, carry: 0, lines: 0, chars: 0, walks: 0 };
 
-/** The token stepFenceWalk reads in `s` (a trailing CR is its line ending). */
-function fenceToken(s: string): Token {
-  bodyScanWork.chars += s.length;
-  const c0 = s.charCodeAt(0);
-  if (c0 !== 32 && c0 !== 96 && c0 !== 126) return null;
-  const end = s.charCodeAt(s.length - 1) === 13 ? s.length - 1 : s.length;
-  let p = 0;
-  while (p < end && p < 3 && s.charCodeAt(p) === 32) p++;
-  const c = s.charCodeAt(p);
-  if (p >= end || (c !== 96 && c !== 126)) return null;
-  let q = p;
-  while (q < end && s.charCodeAt(q) === c) q++;
-  if (q - p < 3) return null;
-  let blank = true;
-  for (let k = q; k < end; k++) {
-    const ch = s.charCodeAt(k);
-    if ((c === 96 && ch === 96) || ch === 13 || ch === 0x2028 || ch === 0x2029) return null;
-    if (ch !== 32 && ch !== 9) blank = false;
-  }
-  return { c, n: q - p, blank };
-}
-
-/** stepFenceWalk over a token: open, close on a blank run at least as long, or mispair on a longer opener. */
-function stepToken(walk: RunWalk, token: Token): void {
-  if (!token) return;
-  if (!walk.open) {
-    walk.open = token;
-  } else if (token.c === walk.open.c && token.n >= walk.open.n) {
-    if (token.blank) walk.open = null;
-    else walk.mispaired = true;
-  }
-}
-
 /** One nonblank CR sub-line of a long line, as each trim of the region text could leave it. */
-interface SubLine { raw: Token; start: Token; end: Token; both: Token }
+type Fence = FenceLine | null;
+interface SubLine { raw: Fence; start: Fence; end: Fence; both: Fence }
 
 /** Units of leading whitespace a region starting at this line drops: all but the spaces and tabs right before its content. */
 function droppedLead(text: string): number {
@@ -183,7 +137,7 @@ function droppedLead(text: string): number {
  * it: a short line's text, or a long line's last nonblank sub-line.
  */
 class RegionFenceWalk {
-  private walk: RunWalk = { open: null, mispaired: false };
+  private walk: FenceWalk = { opener: null, mispaired: false };
   private started = false;
   private text: string | null = null;
   private sub: SubLine | null = null;
@@ -223,17 +177,17 @@ class RegionFenceWalk {
   trust(): FenceTrust {
     const walk = { ...this.walk };
     this.stepHeld(walk, true);
-    return walk.open || walk.mispaired ? 'void' : 'trusted';
+    return walk.opener || walk.mispaired ? 'void' : 'trusted';
   }
 
   /** scanMarkdownCode ends lines at CR too; `last` applies the region's trailing trim. */
-  private stepHeld(walk: RunWalk, last: boolean): void {
+  private stepHeld(walk: FenceWalk, last: boolean): void {
     if (this.text !== null) {
       bodyScanWork.chars += this.text.length;
-      for (const sub of (last ? this.text.trimEnd() : this.text).split('\r')) stepToken(walk, fenceToken(sub));
+      for (const sub of (last ? this.text.trimEnd() : this.text).split('\r')) stepFence(walk, fenceLine(sub));
     } else if (this.sub) {
       const sub = this.sub;
-      stepToken(walk, this.subFirst ? (last ? sub.both : sub.start) : (last ? sub.end : sub.raw));
+      stepFence(walk, this.subFirst ? (last ? sub.both : sub.start) : (last ? sub.end : sub.raw));
     }
   }
 }
@@ -289,10 +243,7 @@ class LongLine {
   /** Completed nonblank sub-lines not yet given to the region walks. */
   readonly subs: SubLine[] = [];
   targets: RegionFenceWalk[] | null = null;
-  /** Token of the first sub-line (null when blank), once it ends. */
-  firstRaw: Token | undefined = undefined;
-  /** A CR followed by more text: stepFenceWalk then rejects the line. */
-  innerCr = false;
+  readonly fence = new FenceLineReader();
   lastUnit = -1;
   private readonly sub = { phase: SUB_LEAD, spaces: 0, onlySpaces: true, indent: 0, indentTab: false, c: 0, n: 0, restBad: false, restSpTab: true, restNonWs: false, wsBad: false, endBad: false };
   private quote: { phase: number; gap: number; colonSpace: boolean; last: number } | null;
@@ -330,10 +281,11 @@ class LongLine {
     }
     if (last >= 0) this.contentEnd = this.bytes - utf8(text.slice(last + 1));
     if (this.quote && this.quote.phase !== QUOTE_NO) this.stepQuote(text);
-    if (this.lastUnit === 13) this.innerCr = true;
-    bodyScanWork.chars += 2 * text.length;
-    const cr = text.indexOf('\r');
-    if (cr !== -1 && cr < text.length - 1) this.innerCr = true;
+    bodyScanWork.chars += text.length;
+    if (!this.fence.isProse) {
+      bodyScanWork.chars += text.length;
+      this.fence.push(text);
+    }
     this.lastUnit = text.charCodeAt(text.length - 1);
     for (let from = 0; ;) {
       const at = text.indexOf('\r', from);
@@ -459,17 +411,14 @@ class LongLine {
 
   private endSub(): void {
     const s = this.sub;
-    let raw: Token = null;
     if (s.phase !== SUB_LEAD) {
       const fence = (s.phase === SUB_RUN || s.phase === SUB_REST) && s.n >= 3;
-      const open = fence && !s.restBad ? { c: s.c, n: s.n, blank: s.restSpTab } : null;
-      const close = !fence || s.endBad ? null : open && open.blank === !s.restNonWs ? open : { c: s.c, n: s.n, blank: !s.restNonWs };
+      const open = fence && !s.restBad ? { mark: s.c, run: s.n, blank: s.restSpTab, deep: false } : null;
+      const close = !fence || s.endBad ? null : open && open.blank === !s.restNonWs ? open : { mark: s.c, run: s.n, blank: !s.restNonWs, deep: false };
       const indented = !s.onlySpaces || s.spaces > 3;
       const firstIndented = s.indentTab || s.indent > 3;
-      raw = indented ? null : open;
-      this.subs.push({ raw, start: firstIndented ? null : open, end: indented ? null : close, both: firstIndented ? null : close });
+      this.subs.push({ raw: indented ? null : open, start: firstIndented ? null : open, end: indented ? null : close, both: firstIndented ? null : close });
     }
-    if (this.firstRaw === undefined) this.firstRaw = raw;
     s.phase = SUB_LEAD;
     s.spaces = s.indent = s.c = s.n = 0;
     s.indentTab = false;
@@ -603,27 +552,17 @@ export function firstInvalidUtf8(bytes: Uint8Array, final = true): number {
   return -1;
 }
 
-interface SentinelCandidate {
+/** What stands above and below a line that may begin the Timeline. */
+interface TimelineStart {
   line: Line;
-  /** Last content before the sentinel line (truth end), null when nothing precedes it. */
+  /** Last content before the line (truth end), null when nothing precedes it. */
   truthEnd: Pos | null;
   truthWalk: RegionFenceWalk;
   timelineFirst: Pos | null;
   timelineWalk: RegionFenceWalk;
-}
-
-interface BareCandidate {
-  line: Line;
-  bullets: number;
-  truthEnd: Pos | null;
-  truthWalk: RegionFenceWalk;
-  timelineWalk: RegionFenceWalk;
-}
-
-interface BareSection extends BareCandidate {
-  /** Start of the next H2 (null when the section runs to EOF) and the last content before it. */
-  end: Pos | null;
-  timelineEnd: Pos;
+  /** A bare section that has ended: the start of the next H2 and the last content before it. */
+  next: Pos | null;
+  timelineEnd: Pos | null;
 }
 
 interface QuoteWatch { anyBefore: boolean; prev: boolean; prevChanged: boolean }
@@ -663,17 +602,9 @@ export class BodyScanner {
   private lastContentEnd: Pos | null = null;
   private readonly allWalk = new RegionFenceWalk();
 
-  private readonly sentinelWalk: RunWalk = { open: null, mispaired: false };
-  private decided: SentinelCandidate | null = null;
-  private firstQuoted: SentinelCandidate | null = null;
-  private firstOutside: SentinelCandidate | null = null;
-  private pendingDash: { candidate: SentinelCandidate; opener: boolean; mispaired: boolean } | null = null;
+  private readonly timeline = new TimelineFinder<TimelineStart>();
 
-  private inFence = false;
-  private bareCandidate: BareCandidate | null = null;
-  private bare: BareSection | null = null;
-
-  private readonly titleWalk: RunWalk = { open: null, mispaired: false };
+  private readonly titleWalk: FenceWalk = { opener: null, mispaired: false };
   private bodyTitle: string | null = null;
   /** The current line is read for the body H1 title. */
   private titleLine = false;
@@ -844,7 +775,8 @@ export class BodyScanner {
     }
     const line = { index, start, text, hasNewline, contentStart, contentEnd };
     for (const walk of this.lineHead(line)) walk.push(line);
-    this.lineEnd(line, fenceToken(text), text);
+    bodyScanWork.chars += text.length;
+    this.lineEnd(line, fenceLine(text), text);
   }
 
   /** Bytes of a line longer than the line buffer, read in slices that end on code points. */
@@ -856,7 +788,7 @@ export class BodyScanner {
       const line: Line = { index, start: this.pos, text: '', hasNewline: false, contentStart: null, contentEnd: null };
       const e = this.embedded;
       long = this.long = new LongLine(line, this.quoteWatched(line.start),
-        !this.frontmatterTitle && this.bodyTitle === null && this.titleWalk.open === null,
+        !this.frontmatterTitle && this.bodyTitle === null && this.titleWalk.opener === null,
         !this.frontmatterTitle && e.state === 'block' && e.first === null);
       const carry = this.carry;
       this.carry = [];
@@ -927,26 +859,14 @@ export class BodyScanner {
     if (!long.targets) this.longHead(long);
     if (this.quoteWatched(line.start) && !this.watchQuote(line.text, hasNewline, long.quoteRewrites(), long.lastUnit === 13)) return;
     this.drainLong(long);
-    this.lineEnd(line, long.innerCr ? null : long.firstRaw ?? null, long.value());
+    this.lineEnd(line, long.fence.end(), long.value());
   }
 
-  private newCandidate(line: Line): SentinelCandidate {
-    return { line, truthEnd: this.lastContentEnd, truthWalk: this.allWalk.clone(), timelineFirst: null, timelineWalk: new RegionFenceWalk() };
-  }
-
-  /** findLineOutsideFencedCode's decision for one candidate line, given the fence walk before it. */
-  private register(candidate: SentinelCandidate, opener: boolean, mispaired: boolean): void {
-    if (this.decided) return;
-    if (!opener) {
-      if (!this.firstQuoted || mispaired) {
-        this.decided = this.firstQuoted ?? candidate;
-        this.firstOutside ??= candidate;
-        return;
-      }
-      this.firstOutside ??= candidate;
-    } else {
-      this.firstQuoted ??= candidate;
-    }
+  private timelineStart(line: Line): TimelineStart {
+    return {
+      line, truthEnd: this.lastContentEnd, truthWalk: this.allWalk.clone(), timelineFirst: null, timelineWalk: new RegionFenceWalk(),
+      next: null, timelineEnd: null,
+    };
   }
 
   /**
@@ -956,44 +876,35 @@ export class BodyScanner {
    */
   private lineHead(line: Line): RegionFenceWalk[] {
     const { text, contentStart } = line;
-    bodyScanWork.chars += 4 * text.length;
-    const trimmed = contentStart ? text.trim() : '';
+    bodyScanWork.chars += 5 * text.length;
     const targets: RegionFenceWalk[] = [];
-
-    if (this.pendingDash && contentStart) {
-      const { candidate, opener, mispaired } = this.pendingDash;
-      this.pendingDash = null;
-      if (isTimelineHeadingAfterDash(trimmed)) this.register(candidate, opener, mispaired);
-    }
-    if (!this.decided && contentStart) {
-      const kind = timelineSentinelKind(trimmed);
-      const opener = this.sentinelWalk.open !== null;
-      const mispaired = this.sentinelWalk.mispaired;
-      if (kind === 'marker') this.register(this.newCandidate(line), opener, mispaired);
-      else if (kind === 'dash' && this.firstContent) this.pendingDash = { candidate: this.newCandidate(line), opener, mispaired };
-    }
-    for (const candidate of new Set([this.firstQuoted, this.firstOutside])) {
+    this.timeline.line(text, () => this.timelineStart(line));
+    const { marks, sections } = this.timeline.live();
+    for (const { from, at } of marks) {
       bodyScanWork.walks++;
-      if (!candidate || candidate.line.index >= line.index) continue;
-      if (!candidate.timelineFirst && contentStart) candidate.timelineFirst = contentStart;
-      targets.push(candidate.timelineWalk);
+      if (from === line.index) continue;
+      at.timelineFirst ??= contentStart;
+      targets.push(at.timelineWalk);
     }
-
-    const toggle = FENCE_TOGGLE_RE.test(text);
-    const inFence = this.inFence;
-    if (toggle) this.inFence = !inFence;
-    this.stepBare(line, toggle || inFence, targets);
-    this.titleLine = this.bodyTitle === null && this.titleWalk.open === null;
+    for (const { to, at } of sections) {
+      bodyScanWork.walks++;
+      if (to !== null && !at.next) {
+        at.next = { byte: line.start, line: line.index };
+        at.timelineEnd = this.lastContentEnd;
+      }
+      targets.push(to === null ? at.timelineWalk : at.truthWalk);
+    }
+    this.titleLine = this.bodyTitle === null && this.titleWalk.opener === null;
     targets.push(this.allWalk);
     return targets;
   }
 
-  /** The rest of the line once it has ended: `fence` is its token for the sentinel walk, `value` its text for the title readers. */
-  private lineEnd(line: Line, fence: Token, value: string | null): void {
-    if (!this.decided) stepToken(this.sentinelWalk, fence);
-    const titleWasOpen = this.titleWalk.open !== null;
-    if (this.bodyTitle === null && !this.frontmatterTitle) stepToken(this.titleWalk, fence);
-    if (this.titleLine && !titleWasOpen && this.titleWalk.open === null && value !== null) {
+  /** The rest of the line once it has ended: `fence` is its fence, `value` its text for the title readers. */
+  private lineEnd(line: Line, fence: Fence, value: string | null): void {
+    this.timeline.end(fence);
+    const titleWasOpen = this.titleWalk.opener !== null;
+    if (this.bodyTitle === null && !this.frontmatterTitle) stepFence(this.titleWalk, fence);
+    if (this.titleLine && !titleWasOpen && this.titleWalk.opener === null && value !== null) {
       bodyScanWork.chars += value.length;
       this.bodyTitle = h1TitleLineValue(value);
     }
@@ -1002,34 +913,6 @@ export class BodyScanner {
       this.firstContent ??= line;
       this.lastContentEnd = line.contentEnd;
     }
-  }
-
-  /** findBareTimelineSection, one line at a time; `skip` is a fence toggle or a line inside the toggled fence. */
-  private stepBare(line: Line, skip: boolean, targets: RegionFenceWalk[]): void {
-    if (this.bare) {
-      targets.push(this.bare.truthWalk);
-      return;
-    }
-    const pending = this.bareCandidate;
-    if (pending) {
-      bodyScanWork.chars += line.text.length;
-      const kind = bareTimelineSectionLine(line.text, pending.bullets);
-      if (kind === 'end' || kind === 'other') {
-        this.bareCandidate = null;
-        if (kind === 'end' && pending.bullets > 0) {
-          this.bare = { ...pending, end: { byte: line.start, line: line.index }, timelineEnd: this.lastContentEnd! };
-          targets.push(this.bare.truthWalk);
-          return;
-        }
-      } else {
-        if (kind === 'bullet') pending.bullets++;
-        targets.push(pending.timelineWalk);
-      }
-    }
-    if (skip || !this.firstContent || !isBareTimelineHeading(line.text)) return;
-    const timelineWalk = new RegionFenceWalk();
-    targets.push(timelineWalk);
-    this.bareCandidate = { line, bullets: 0, truthEnd: this.lastContentEnd, truthWalk: this.allWalk.clone(), timelineWalk };
   }
 
   /** inferTitleFromEmbeddedFrontmatter, one line at a time. */
@@ -1053,24 +936,23 @@ export class BodyScanner {
 
   private compose(): BodyScan {
     const last = this.lastContentEnd;
-    if (this.bareCandidate && this.bareCandidate.bullets > 0) this.bare = { ...this.bareCandidate, end: null, timelineEnd: last! };
-    const sentinel = this.decided
-      ?? (this.sentinelWalk.open !== null || this.sentinelWalk.mispaired ? this.firstQuoted : this.firstOutside);
+    const found = this.timeline.found();
     const first = this.firstContent?.contentStart ?? null;
     let truth: Array<[Pos, Pos]> = [];
     let timeline: Array<[Pos, Pos]> = [];
     let flags: Omit<BodyFlags, 'has_nul'>;
-    if (sentinel) {
-      if (first && sentinel.truthEnd) truth = [[first, sentinel.truthEnd]];
-      if (sentinel.line.hasNewline && sentinel.timelineFirst && last) timeline = [[sentinel.timelineFirst, last]];
-      flags = { fence_trust: sentinel.truthWalk.trust(), timeline_fence_trust: sentinel.timelineWalk.trust(), timeline_split: 'sentinel' };
-    } else if (this.bare && first) {
-      const bare = this.bare;
-      truth = bare.end && last && last.line >= bare.end.line
-        ? [[first, { byte: bare.line.start, line: bare.line.index }], [bare.end, last]]
-        : [[first, bare.truthEnd!]];
-      timeline = [[bare.line.contentStart!, bare.timelineEnd]];
-      flags = { fence_trust: bare.truthWalk.trust(), timeline_fence_trust: bare.timelineWalk.trust(), timeline_split: 'bare_section' };
+    if (found && 'mark' in found) {
+      const mark = found.mark.at;
+      if (first && mark.truthEnd) truth = [[first, mark.truthEnd]];
+      if (mark.line.hasNewline && mark.timelineFirst && last) timeline = [[mark.timelineFirst, last]];
+      flags = { fence_trust: mark.truthWalk.trust(), timeline_fence_trust: mark.timelineWalk.trust(), timeline_split: 'sentinel' };
+    } else if (found && first) {
+      const { line, truthEnd, next, timelineEnd, truthWalk, timelineWalk } = found.section.at;
+      truth = next
+        ? [[first, { byte: line.start, line: line.index }], [next, last!]]
+        : [[first, truthEnd!]];
+      timeline = [[line.contentStart!, timelineEnd ?? last!]];
+      flags = { fence_trust: truthWalk.trust(), timeline_fence_trust: timelineWalk.trust(), timeline_split: 'bare_section' };
     } else {
       if (first && last) truth = [[first, last]];
       flags = { fence_trust: this.allWalk.trust(), timeline_fence_trust: 'trusted', timeline_split: 'none' };

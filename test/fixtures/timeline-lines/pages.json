@@ -1,0 +1,182 @@
+[
+  {
+    "name": "a mark",
+    "page": "# A\n\nText.\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "truth": "# A\n\nText.",
+    "timeline": "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
+  },
+  {
+    "name": "the short mark",
+    "page": "# A\n\n<!--timeline-->\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "truth": "# A",
+    "timeline": "- **2026-08-01** | meeting — Signed the contract"
+  },
+  {
+    "name": "a mark in words",
+    "page": "# A\n\n---  TIMELINE ---\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "truth": "# A",
+    "timeline": "- **2026-08-01** | meeting — Signed the contract"
+  },
+  {
+    "name": "a rule above the heading",
+    "page": "# A\n\n---\n\n## History\n\nWords.\n",
+    "truth": "# A",
+    "timeline": "## History\n\nWords."
+  },
+  {
+    "name": "a rule above a heading with more words is a rule",
+    "page": "# A\n\n---\n\n## History of the firm\n\nWords.\n",
+    "truth": "# A\n\n---\n\n## History of the firm\n\nWords.",
+    "timeline": ""
+  },
+  {
+    "name": "a rule on the first line is no mark",
+    "page": "---\n\n## Timeline\n\nWords.\n",
+    "truth": "---\n\n## Timeline\n\nWords.",
+    "timeline": ""
+  },
+  {
+    "name": "a rule above a code block is a rule",
+    "page": "# A\n\n---\n\n```\ncode\n```\n\n## Timeline\n\nWords.\n",
+    "truth": "# A\n\n---\n\n```\ncode\n```\n\n## Timeline\n\nWords.",
+    "timeline": ""
+  },
+  {
+    "name": "words in code before a rule do not make it one",
+    "page": "# A\n\n`x` ---\n\n## Timeline\n\nWords.\n",
+    "truth": "# A\n\n`x` ---\n\n## Timeline\n\nWords.",
+    "timeline": ""
+  },
+  {
+    "name": "a mark in an example",
+    "page": "# A\n\n```\n<!-- timeline -->\n```\n\n<!-- timeline -->\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "truth": "# A\n\n```\n<!-- timeline -->\n```",
+    "timeline": "- **2026-08-01** | meeting — Signed the contract"
+  },
+  {
+    "name": "a mark in an example and no other",
+    "page": "# A\n\n```\n<!-- timeline -->\n```\n\nText.\n",
+    "truth": "# A\n\n```\n<!-- timeline -->\n```\n\nText.",
+    "timeline": ""
+  },
+  {
+    "name": "a mark below a block that never closes",
+    "page": "# A\n\n```\ncode\n\n<!-- timeline -->\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "truth": "# A\n\n```\ncode",
+    "timeline": "- **2026-08-01** | meeting — Signed the contract"
+  },
+  {
+    "name": "a mark between blocks that don't pair up",
+    "page": "# A\n\n```\nstray\n\n<!-- timeline -->\n\n- **2026-08-01** | meeting — Signed the contract\n\n```ts\ncode\n```\n",
+    "truth": "# A\n\n```\nstray",
+    "timeline": "- **2026-08-01** | meeting — Signed the contract\n\n```ts\ncode\n```"
+  },
+  {
+    "name": "a mark wins over a heading above it",
+    "page": "# A\n\n## Timeline\n\n- 2026-08-01: Signed the contract\n\n<!-- timeline -->\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "truth": "# A\n\n## Timeline\n\n- 2026-08-01: Signed the contract",
+    "timeline": "- **2026-08-01** | meeting — Signed the contract"
+  },
+  {
+    "name": "a heading with dated lines",
+    "page": "# A\n\nText.\n\n## Timeline\n\n- 2026-08-01: Signed the contract\n  further words\n\n* **2025** Founded\n\n## Notes\n\nText.\n",
+    "truth": "# A\n\nText.\n\n## Notes\n\nText.",
+    "timeline": "## Timeline\n\n- 2026-08-01: Signed the contract\n  further words\n\n* **2025** Founded"
+  },
+  {
+    "name": "a heading with more words",
+    "page": "# A\n\n## Timeline of the deal\n- 2026-08-01: Signed the contract\n",
+    "truth": "# A",
+    "timeline": "## Timeline of the deal\n- 2026-08-01: Signed the contract"
+  },
+  {
+    "name": "a heading with words below it",
+    "page": "# A\n\n## History\n\nFounded in 2020.\n\n- 2026-08-01: Signed the contract\n",
+    "truth": "# A\n\n## History\n\nFounded in 2020.\n\n- 2026-08-01: Signed the contract",
+    "timeline": ""
+  },
+  {
+    "name": "the second heading has the dated lines",
+    "page": "# A\n\n## History\n\nWords.\n\n## Timeline\n\n- 2026-08-01: Signed the contract\n",
+    "truth": "# A\n\n## History\n\nWords.",
+    "timeline": "## Timeline\n\n- 2026-08-01: Signed the contract"
+  },
+  {
+    "name": "a heading on the first line",
+    "page": "## Timeline\n\n- 2026-08-01: Signed the contract\n",
+    "truth": "## Timeline\n\n- 2026-08-01: Signed the contract",
+    "timeline": ""
+  },
+  {
+    "name": "a heading with nothing below it",
+    "page": "# A\n\n## Timeline\n",
+    "truth": "# A\n\n## Timeline",
+    "timeline": ""
+  },
+  {
+    "name": "an example",
+    "page": "# A\n\n```md\n## Timeline\n\n- 2026-08-01: Signed the contract\n```\n\nText.\n",
+    "truth": "# A\n\n```md\n## Timeline\n\n- 2026-08-01: Signed the contract\n```\n\nText.",
+    "timeline": ""
+  },
+  {
+    "name": "an example above the Timeline",
+    "page": "# A\n\n```md\n## Timeline\n\n- 2026-08-01: Signed the contract\n```\n\n## Timeline\n\n- 2026-08-05: Chose a vendor\n",
+    "truth": "# A\n\n```md\n## Timeline\n\n- 2026-08-01: Signed the contract\n```",
+    "timeline": "## Timeline\n\n- 2026-08-05: Chose a vendor"
+  },
+  {
+    "name": "#11927: an example with a block inside it",
+    "page": "# A\n\n````md\n```\ncode\n```ts\n\n## Timeline\n\n- 2026-08-01: Signed the contract\n````\n\nText.\n",
+    "truth": "# A\n\n````md\n```\ncode\n```ts\n\n## Timeline\n\n- 2026-08-01: Signed the contract\n````\n\nText.",
+    "timeline": ""
+  },
+  {
+    "name": "#11927: an example that shows a mark of code",
+    "page": "# A\n\n````md\n```js\n## Timeline\n\n- 2026-08-01: Signed the contract\n\n````\n\nText.\n",
+    "truth": "# A\n\n````md\n```js\n## Timeline\n\n- 2026-08-01: Signed the contract\n\n````\n\nText.",
+    "timeline": ""
+  },
+  {
+    "name": "#11927: an example with the other mark of code",
+    "page": "# A\n\n~~~\n```\n## Timeline\n\n- 2026-08-01: Signed the contract\n\n~~~\n",
+    "truth": "# A\n\n~~~\n```\n## Timeline\n\n- 2026-08-01: Signed the contract\n\n~~~",
+    "timeline": ""
+  },
+  {
+    "name": "#11927: the Timeline below an example with a mark of code",
+    "page": "# A\n\n````md\n```js\n````\n\n## Timeline\n\n- 2026-08-01: Signed the contract\n",
+    "truth": "# A\n\n````md\n```js\n````",
+    "timeline": "## Timeline\n\n- 2026-08-01: Signed the contract"
+  },
+  {
+    "name": "an example in a list",
+    "page": "# A\n\n1. Write:\n\n     ```\n     ## Timeline\n     \n     - 2026-08-01: Signed the contract\n     ```\n\nText.\n",
+    "truth": "# A\n\n1. Write:\n\n     ```\n     ## Timeline\n     \n     - 2026-08-01: Signed the contract\n     ```\n\nText.",
+    "timeline": ""
+  },
+  {
+    "name": "code in a line that begins like a block",
+    "page": "# A\n\n```code``` in a line.\n\n## Timeline\n\n- 2026-08-01: Signed the contract\n",
+    "truth": "# A\n\n```code``` in a line.",
+    "timeline": "## Timeline\n\n- 2026-08-01: Signed the contract"
+  },
+  {
+    "name": "the Timeline below a block that never closes",
+    "page": "# A\n\n```\ncode\n\n## Timeline\n\n- 2026-08-01: Signed the contract\n",
+    "truth": "# A\n\n```\ncode",
+    "timeline": "## Timeline\n\n- 2026-08-01: Signed the contract"
+  },
+  {
+    "name": "the Timeline below a block that is closed with words",
+    "page": "# A\n\n```js\ncode\n``` done\n\n## Timeline\n\n- 2026-08-01: Signed the contract\n\n## Notes\n\n```\ncode\n```\n",
+    "truth": "# A\n\n```js\ncode\n``` done\n\n## Notes\n\n```\ncode\n```",
+    "timeline": "## Timeline\n\n- 2026-08-01: Signed the contract"
+  },
+  {
+    "name": "a block below a line that is code already",
+    "page": "# A\n\n```\n## Timeline\n\n- 2026-08-01: Signed the contract\n\n## More\n```js\ncode\n```\n",
+    "truth": "# A\n\n```\n## Timeline\n\n- 2026-08-01: Signed the contract\n\n## More\n```js\ncode\n```",
+    "timeline": ""
+  }
+]

@@ -402,61 +402,87 @@ export function unclosedCodeFenceStart(markdown: string): number {
   return scanMarkdownCode(markdown).unclosedAt;
 }
 
+/** A fence line: `run` times the character `mark`, `blank` when nothing but spaces and tabs follow, `deep` when it is indented by more than three spaces. */
+export interface FenceLine { mark: number; run: number; blank: boolean; deep: boolean }
+
 /**
- * Index of the first of `lines` (a body split on '\n') for which `isSentinel`
- * holds and that does not start inside a closed fenced code block, or -1.
- * The line-based form of indexOfOutsideCode for whole-line markers (the
- * timeline sentinel): inline spans cannot hold a whole line, so only fenced
- * blocks matter, under the same fence grammar and trust rule as
- * MarkdownCodeMap (a trailing CR is a line ending; a bare CR mid-line is not).
- *
- * No joined body is built. Lines are first checked for a candidate alone, as
- * without code awareness; the fence walk starts only once one exists. When
- * the pairing turns out untrustworthy the answer is the first candidate
- * anywhere, so a first candidate outside every block is the answer either
- * way and ends the walk; only a candidate quoted in a block before it makes
- * the rest of the body worth reading.
+ * Reads the fence line in one line given in pieces of any size, by the grammar of fenceOpenerAt and closesFence (a trailing CR is the line's
+ * ending, any other CR makes it prose). Holds no text, so a line of any length costs the same memory.
  */
-export function findLineOutsideFencedCode(
-  lines: readonly string[],
-  isSentinel: (i: number) => boolean,
-): number {
-  let first = 0;
-  while (first < lines.length && !isSentinel(first)) first++;
-  if (first === lines.length) return -1;
-  const walk: FenceWalk = { opener: null, mispaired: false };
-  for (let i = 0; i < first; i++) stepFenceWalk(walk, lines[i]!);
-  let firstQuoted = -1;
-  let firstOutside = -1;
-  for (let i = first; i < lines.length; i++) {
-    const candidate = i === first || isSentinel(i);
-    if (candidate && !walk.opener) {
-      if (firstQuoted === -1 || walk.mispaired) return firstQuoted === -1 ? i : firstQuoted;
-      if (firstOutside === -1) firstOutside = i;
-      continue;
-    }
-    if (candidate && firstQuoted === -1) firstQuoted = i;
-    stepFenceWalk(walk, lines[i]!);
+export class FenceLineReader {
+  private phase: 'lead' | 'run' | 'rest' | 'prose' = 'lead';
+  private spaces = 0;
+  private deep = false;
+  private mark = 0;
+  private run = 0;
+  private blank = true;
+  private isAfterCr = false;
+
+  get isProse(): boolean { return this.phase === 'prose'; }
+
+  push(text: string, from = 0, to = text.length): void {
+    for (let i = from; i < to && this.phase !== 'prose'; i++) this.step(text.charCodeAt(i));
   }
-  // An unclosed block or a mispairing: no block is trusted.
-  return walk.opener || walk.mispaired ? firstQuoted : firstOutside;
+
+  /** The line's fence, or null; the reader is ready for the next line. */
+  end(): FenceLine | null {
+    const isFence = this.run >= 3 && this.phase !== 'prose';
+    const fence = isFence ? { mark: this.mark, run: this.run, blank: this.blank, deep: this.deep } : null;
+    this.phase = 'lead';
+    this.spaces = this.run = 0;
+    this.deep = this.isAfterCr = false;
+    this.blank = true;
+    return fence;
+  }
+
+  private step(c: number): void {
+    if (this.phase === 'lead') {
+      if (c === 96 || c === 126) {
+        this.phase = 'run';
+        this.mark = c;
+        this.run = 1;
+      } else if (c === 32) {
+        if (++this.spaces > 3) this.deep = true;
+      } else if ((c >= 9 && c <= 13) || (c >= 0xa0 && /\s/.test(String.fromCharCode(c)))) {
+        this.deep = true;
+      } else {
+        this.phase = 'prose';
+      }
+      return;
+    }
+    if (this.phase === 'run') {
+      if (c === this.mark) { this.run++; return; }
+      if (this.run < 3) { this.phase = 'prose'; return; }
+      this.phase = 'rest';
+    }
+    if (this.isAfterCr || c === 0x2028 || c === 0x2029 || (c === 96 && this.mark === 96)) this.phase = 'prose';
+    else if (c === 13) this.isAfterCr = true;
+    else if (c !== 32 && c !== 9) this.blank = false;
+  }
 }
 
-export interface FenceWalk { opener: string | null; mispaired: boolean }
+const wholeLine = new FenceLineReader();
+
+export function fenceLine(line: string): FenceLine | null {
+  wholeLine.push(line);
+  return wholeLine.end();
+}
+
+export interface FenceWalk { opener: FenceLine | null; mispaired: boolean }
+
+/** Advance the fence pairing of MarkdownCodeMap by one line's fence; a line that could open a block as long as the open one is `mispaired`. */
+export function stepFence(walk: FenceWalk, fence: FenceLine | null): void {
+  if (!fence || fence.deep) return;
+  const open = walk.opener;
+  if (!open) walk.opener = fence;
+  else if (fence.mark !== open.mark || fence.run < open.run) return;
+  else if (fence.blank) walk.opener = null;
+  else walk.mispaired = true;
+}
 
 /** Advance the fence pairing by one line (a trailing CR is its line ending). */
 export function stepFenceWalk(walk: FenceWalk, line: string): void {
-  // A fence line starts with indent, ` or ~; every other line is prose to it.
-  const c0 = line.charCodeAt(0);
-  if (c0 !== 32 && c0 !== 96 && c0 !== 126) return;
-  const end = line.charCodeAt(line.length - 1) === 13 ? line.length - 1 : line.length;
-  if (!walk.opener) {
-    walk.opener = fenceOpenerAt(line, 0, end);
-  } else if (closesFence(line, 0, end, walk.opener)) {
-    walk.opener = null;
-  } else if (!walk.mispaired && opensFenceAsLong(line, 0, end, walk.opener)) {
-    walk.mispaired = true;
-  }
+  stepFence(walk, fenceLine(line));
 }
 
 /**

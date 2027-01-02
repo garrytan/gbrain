@@ -6,7 +6,7 @@ import {
   commentValueKeys, frontmatterKeyHazard, recoverFrontmatter, unclosedFenceProtectedKey, yamlLocationMessage,
   RECOVERY_VERSION, type FrontmatterRecovery, type RecoveryKind,
 } from './frontmatter-recovery.ts';
-import { findLineOutsideFencedCode } from './fence-scan.ts';
+import { findTimeline, needsEmptyTimelineSentinel } from './timeline-lines.ts';
 import { tagLengthHold } from './tag-limit.ts';
 
 export {
@@ -848,172 +848,26 @@ function hasFrontmatterFieldSyntax(fmBody: string): boolean {
   return false;
 }
 
+export {
+  bareTimelineSectionLine, findTimelineSplitIndex, isBareTimelineHeading, isTimelineHeadingAfterDash, needsEmptyTimelineSentinel, timelineSentinelKind,
+} from './timeline-lines.ts';
+
 /**
- * Split body content at the first recognized timeline sentinel.
- * Returns compiled_truth (before) and timeline (after).
- *
- * Recognized sentinels (in order of precedence):
- *   1. `<!-- timeline -->` — preferred, unambiguous, what serializeMarkdown emits
- *   2. `--- timeline ---` — decorated separator
- *   3. `---` ONLY when the next non-empty line is `## Timeline` or `## History`
- *      (backward-compat fallback for older gbrain-written files)
- *   4. #2225 fallback (no sentinel anywhere): the first bare `## Timeline` /
- *      `## History` heading, outside code fences, with a non-empty prefix,
- *      whose section content (up to the next H2 or EOF) is timeline-shaped —
- *      dated bullets only. Only that section moves to the timeline half (the
- *      heading line is KEPT there — it is content, not a separator); later
- *      unrelated H2 sections stay in compiled_truth. This rescues the naive
- *      MCP get/put reassembly (compiled_truth + '## Timeline' + timeline)
- *      that used to silently bury the whole timeline inside compiled_truth,
- *      WITHOUT eating ordinary wiki pages whose '## History' is prose.
+ * Split a body into compiled_truth and timeline where the Timeline begins (the rule: timeline-lines.ts). A mark's own line belongs to neither
+ * half. A bare `## Timeline` / `## History` section keeps its heading, and what stands below it from the next H2 on stays in compiled_truth.
  *
  * A plain `---` line is a markdown horizontal rule, NOT a timeline separator.
  * Treating bare `---` as a separator caused 83% content truncation on wiki corpora.
  */
 export function splitBody(body: string): { compiled_truth: string; timeline: string } {
   const lines = body.split('\n');
-  const splitIndex = findTimelineSplitIndex(lines);
-
-  if (splitIndex !== -1) {
-    const compiled_truth = lines.slice(0, splitIndex).join('\n');
-    const timeline = lines.slice(splitIndex + 1).join('\n');
-    return { compiled_truth, timeline };
-  }
-
-  const section = findBareTimelineSection(lines);
-  if (section) {
-    return {
-      // Only the timeline-shaped section moves; anything from the next H2
-      // onward stays in compiled_truth (later unrelated sections survive).
-      compiled_truth: lines.slice(0, section.start).concat(lines.slice(section.end)).join('\n'),
-      // Heading line kept: it belongs to the timeline content.
-      timeline: lines.slice(section.start, section.end).join('\n'),
-    };
-  }
-
-  return { compiled_truth: body, timeline: '' };
+  const found = findTimeline(lines);
+  if (!found) return { compiled_truth: body, timeline: '' };
+  return {
+    compiled_truth: lines.slice(0, found.from).concat(lines.slice(found.to)).join('\n'),
+    timeline: lines.slice(found.isMark ? found.from + 1 : found.from, found.to).join('\n'),
+  };
 }
-
-/**
- * Line index of the first recognized timeline sentinel, or -1. Exported for
- * the timeline write-through's on-disk splice (timeline-write-through.ts),
- * which must locate the sentinel in raw file text without re-serializing the
- * page. Callers pass BODY lines (after frontmatter — splitBody's own call
- * shape) so the frontmatter's `---` delimiters can't false-positive rule 3.
- */
-export function findTimelineSplitIndex(lines: string[]): number {
-  // A sentinel quoted inside a fenced code block (a markdown example) is not
-  // a separator. Mispaired fences (see MarkdownCodeMap) leave every candidate
-  // live, as before.
-  const firstContent = firstContentLineIndex(lines);
-  return findLineOutsideFencedCode(lines, (i) => isTimelineSentinelLine(lines, i, firstContent));
-}
-
-/**
- * Index of the first line holding a non-whitespace character, or
- * `lines.length`. `lines.slice(0, i).join('\n').trim()` is empty exactly when
- * `i <= firstContentLineIndex(lines)`, so the sentinel rules ask "does the
- * prefix above line i have content?" in O(1) instead of re-joining every line
- * above each candidate (O(n^2) on chat exports separated by `---`).
- */
-function firstContentLineIndex(lines: readonly string[]): number {
-  let i = 0;
-  while (i < lines.length && lines[i]!.trim().length === 0) i++;
-  return i;
-}
-
-function isTimelineSentinelLine(lines: string[], i: number, firstContent: number): boolean {
-  const kind = timelineSentinelKind(lines[i].trim());
-  if (kind === 'marker') return true;
-
-  if (kind === 'dash') {
-    if (i <= firstContent) return false;
-
-    for (let j = i + 1; j < lines.length; j++) {
-      const next = lines[j].trim();
-      if (next.length === 0) continue;
-      return isTimelineHeadingAfterDash(next);
-    }
-  }
-  return false;
-}
-
-/** A trimmed sentinel line: a marker, or a `---` ('dash') that counts only after content and before isTimelineHeadingAfterDash. */
-export function timelineSentinelKind(trimmed: string): 'marker' | 'dash' | null {
-  if (trimmed === '<!-- timeline -->' || trimmed === '<!--timeline-->') return 'marker';
-  if (trimmed === '--- timeline ---' || /^---\s+timeline\s+---$/i.test(trimmed)) return 'marker';
-  return trimmed === '---' ? 'dash' : null;
-}
-
-export function isTimelineHeadingAfterDash(trimmed: string): boolean {
-  return /^##\s+(timeline|history)\s*$/i.test(trimmed);
-}
-
-/** A timeline entry line: a bullet whose text starts with a 4-digit year
- *  (optionally bolded), e.g. `- 2024-05-01: Series A closed`, `- 2020: Founded`. */
-const DATED_BULLET_RE = /^\s*[-*+]\s+\**\d{4}\b/;
-
-/**
- * #2225 fallback scan: the first bare `## Timeline` / `## History` H2 heading
- * with no sentinel before it, GATED on the section actually looking like a
- * timeline — otherwise an ordinary wiki page with a prose '## History'
- * section would lose everything after that heading into the timeline half.
- * A section qualifies only when its content (up to the next H2 or EOF) is
- * dated bullets (`DATED_BULLET_RE`, blank lines and indented bullet
- * continuations allowed) with at least one bullet. Lines inside fenced code
- * blocks (```/~~~) are skipped (same fence tracking as inferTitleFromBody),
- * and a heading with an empty prefix is skipped too — a heading-first body
- * would split into an empty compiled_truth, which is worse than not
- * splitting. Returns the section's [start, end) line range (heading
- * included, next H2 excluded) or null.
- */
-function findBareTimelineSection(lines: string[]): { start: number; end: number } | null {
-  const firstContent = firstContentLineIndex(lines);
-  let inFence = false;
-  for (let i = 0; i < lines.length; i++) {
-    if (FENCE_TOGGLE_RE.test(lines[i])) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
-    if (!isBareTimelineHeading(lines[i])) continue;
-    if (i <= firstContent) continue;
-
-    // Lookahead: section extent + timeline shape. Any non-blank line that is
-    // neither a dated bullet nor a continuation of one (incl. fence openers)
-    // disqualifies THIS heading; the outer scan keeps looking for a later one.
-    let end = lines.length;
-    let datedBullets = 0;
-    let shaped = true;
-    for (let j = i + 1; j < lines.length; j++) {
-      const step = bareTimelineSectionLine(lines[j], datedBullets);
-      if (step === 'end') { end = j; break; }
-      if (step === 'bullet') datedBullets++;
-      if (step !== 'other') continue;
-      shaped = false;
-      break;
-    }
-    if (shaped && datedBullets > 0) return { start: i, end };
-  }
-  return null;
-}
-
-export function isBareTimelineHeading(raw: string): boolean {
-  return /^##\s+(timeline|history)\b/i.test(raw.trim());
-}
-
-/** A line after a bare timeline heading: the next H2 ends the section, 'other' disqualifies the heading. */
-export function bareTimelineSectionLine(raw: string, datedBullets: number): 'end' | 'blank' | 'bullet' | 'wrap' | 'other' {
-  const trimmed = raw.trim();
-  if (/^##\s+\S/.test(trimmed)) return 'end';
-  if (trimmed.length === 0) return 'blank';
-  if (DATED_BULLET_RE.test(raw)) return 'bullet';
-  if (datedBullets > 0 && /^\s{2,}\S/.test(raw)) return 'wrap';
-  return 'other';
-}
-
-/** #7738: a timeline-less body whose own dated '## Timeline …' section the bare-section fallback would split off; it ends with an empty sentinel. */
-export const needsEmptyTimelineSentinel = (body: string): boolean => { const lines = body.split('\n'); return findTimelineSplitIndex(lines) === -1 && findBareTimelineSection(lines) !== null; };
 
 /**
  * Serialize a page back to markdown format.
@@ -1250,7 +1104,7 @@ function inferTitleFromBody(body: string): string {
   return '';
 }
 
-/** A line that toggles the simple fence state of inferTitleFromBody and findBareTimelineSection. */
+/** A line that toggles the simple fence state of timeline-order.ts. */
 export const FENCE_TOGGLE_RE = /^\s*(`{3,}|~{3,})/;
 
 /** The title an H1 line gives (exactly one leading `#`, whitespace, then the heading text), or null. */

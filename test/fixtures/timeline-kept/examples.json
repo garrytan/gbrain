@@ -692,6 +692,28 @@
     "left": []
   },
   {
+    "name": "a rule above the words of the History, whose heading with a day is left out",
+    "page": "# A\n\n---\n\n## History\n\nFounded by two people.\n\n## 2026-04-01 — Signed the lease\n",
+    "sent": "# B\n\n---\n\n## History\n\nFounded by two people.\n",
+    "left": [
+      "## 2026-04-01 — Signed the lease"
+    ]
+  },
+  {
+    "name": "a rule above the words of the History, with text below its heading with a day",
+    "page": "# A\n\n---\n\n## History\n\nFounded by two people.\n\n## 2026-04-01 — Signed the lease\n\nWith `alice-example`.\n",
+    "sent": "# B\n\n---\n\n## History\n\nFounded by two people.\n",
+    "left": [
+      "## 2026-04-01 — Signed the lease\n\nWith `alice-example`."
+    ]
+  },
+  {
+    "name": "a rule above the words of the History, and its heading with a day came back",
+    "page": "# A\n\n---\n\n## History\n\nFounded by two people.\n\n## 2026-04-01 — Signed the lease\n",
+    "sent": "# B\n\n---\n\n## History\n\nFounded by three people.\n\n## 2026-04-01 — Signed the lease\n",
+    "left": []
+  },
+  {
     "name": "headings with a day came back with text",
     "page": "# A\n\n<!-- timeline -->\n\n## 2026-04-01 — Signed the lease\n\n## 2026-05-01 — Moved in\n",
     "sent": "# A\n\n## 2026-04-01 — Signed the lease\n\nWith `alice-example`.\n\n## 2026-05-01 — Moved in\n",

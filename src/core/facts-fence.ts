@@ -52,7 +52,8 @@ import {
   fenceRewriteWarnings,
   FenceRewriteRefusal,
 } from './fence-shared.ts';
-import { findLineOutsideFencedCode, indexOfOutsideCode, locateOutsideCode, protectedRegions, repeatsOutsideCode, scanMarkdownCode, unclosedCodeFenceStart } from './fence-scan.ts';
+import { indexOfOutsideCode, locateOutsideCode, protectedRegions, repeatsOutsideCode, scanMarkdownCode, unclosedCodeFenceStart } from './fence-scan.ts';
+import { findTimelineMarkInFile } from './timeline-lines.ts';
 import { isOpPageSlug } from './page-slug-grammar.ts';
 import { joinClaimOrigin, splitClaimOrigin, type ClaimOrigin } from './facts/claim-origin.ts';
 
@@ -1204,53 +1205,11 @@ export function replaceOrInsertFactsFence(body: string, fenceBlock: string): str
   return `${body}${sep}${section}`;
 }
 
-/**
- * Char offset of the line start of the first timeline sentinel in `body`,
- * or -1 when none is present. Mirrors every sentinel form
- * `markdown.ts:findTimelineSplitIndex` honours (#4756): `<!-- timeline -->` /
- * `<!--timeline-->` (what serializeMarkdown emits), the decorated
- * `--- timeline ---`, and the legacy bare `---` whose next non-empty line is
- * `## Timeline` / `## History` — the shape the recommended page templates
- * emit. upsertFactRow receives RAW on-disk text, so a leading YAML
- * frontmatter block is skipped first (same skip as
- * timeline-write-through.ts) and its `---` delimiters can't false-positive
- * the bare-`---` rule. Local rather than imported because this module must
- * stay free of markdown.ts's transitive dependency graph (see the FactKind
- * comment at the top of the file).
- */
-function timelineSentinelOffset(body: string): number {
-  const lines = body.split('\n');
-  let start = 0;
-  if (lines[0]?.trim() === '---') {
-    for (let i = 1; i < lines.length; i++) {
-      if (lines[i].trim() === '---') { start = i + 1; break; }
-    }
-  }
-  const bodyLines = lines.slice(start);
-  // Same code rule as findTimelineSplitIndex: a sentinel quoted inside a
-  // closed fenced code block is not the page's sentinel.
-  const at = findLineOutsideFencedCode(bodyLines, (i) => {
-    const trimmed = bodyLines[i].trim();
-    if (
-      trimmed === '<!-- timeline -->' ||
-      trimmed === '<!--timeline-->' ||
-      /^---\s+timeline\s+---$/i.test(trimmed)
-    ) {
-      return true;
-    }
-    if (trimmed === '---' && bodyLines.slice(0, i).join('\n').trim().length > 0) {
-      for (let j = i + 1; j < bodyLines.length; j++) {
-        const next = bodyLines[j].trim();
-        if (next.length === 0) continue;
-        return /^##\s+(timeline|history)\s*$/i.test(next);
-      }
-    }
-    return false;
-  });
-  if (at === -1) return -1;
-  let offset = 0;
-  for (let i = 0; i < start + at; i++) offset += lines[i].length + 1;
-  return offset;
+/** Offset of the line that marks the Timeline in a file's raw text (timeline-lines.ts), or -1. */
+function timelineSentinelOffset(file: string): number {
+  const lines = file.split('\n');
+  const at = findTimelineMarkInFile(lines);
+  return at === -1 ? -1 : lines.slice(0, at).reduce((offset, line) => offset + line.length + 1, 0);
 }
 
 export interface StripFactsFenceOpts {

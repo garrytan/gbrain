@@ -4,7 +4,7 @@ use crate::page::{BOM, body, with_mark, with_trust_of};
 use crate::{Result, refuse};
 use gbrain_pages::Files;
 use gbrain_pages::tables::{self, FACTS, Row};
-use gbrain_pages::text::{is_timeline_mark, lines, space, timeline_heading, trim, without_code};
+use gbrain_pages::text::{space, timeline_mark, trim, without_code};
 use gbrain_records::files::Pages;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -239,12 +239,7 @@ pub(crate) fn end_of_line(file: &str) -> &'static str {
 /// Where a page's timeline begins: facts come before it.
 pub(crate) fn timeline(file: &str) -> usize {
     let from = body(file);
-    let seen = without_code(&file[from..], true);
-    let all: Vec<(usize, &str)> = lines(&seen).filter(|l| !trim(l.1).is_empty()).collect();
-    let found = all.iter().enumerate().find(|(n, (_, line))| {
-        is_timeline_mark(line) || trim(line) == "---" && *n > 0 && all.get(n + 1).is_some_and(|next| timeline_heading(next.1) == Some(""))
-    });
-    found.map_or(file.len(), |(_, (at, _))| from + at)
+    timeline_mark(&file[from..]).map_or(file.len(), |at| from + at)
 }
 
 /// Adds a row at the table's end, or a table to the page. Gives the row's number.
