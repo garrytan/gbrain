@@ -56,7 +56,7 @@ export interface Entry { mode: string; oid: string }
 export function entriesAt(top: string, commit: string, paths: string[], env?: NodeJS.ProcessEnv): Map<string, Entry> {
   const found = new Map<string, Entry>();
   for (const some of chunks(paths)) {
-    for (const line of git(top, ['ls-tree', '-z', '--full-tree', commit, '--', ...some], { env }).stdout.split('\0')) {
+    for (const line of git(top, ['ls-tree', '-z', '--full-tree', commit, '--', ...literalPathspecs(some)], { env }).stdout.split('\0')) {
       const m = /^(\d+) blob ([0-9a-f]+)\t([\s\S]+)$/.exec(line);
       if (m) found.set(m[3]!, { mode: m[1]!, oid: m[2]! });
     }

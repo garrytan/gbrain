@@ -78,5 +78,6 @@ export function gitOk(root: string, args: string[], what: string, opts: GitOpts 
     throw opError('git_unavailable', `git ${what} failed in ${root}: ${r.stderr.trim().slice(0, 300) || `exit ${r.code}`}`,
       `Run git status in ${root}, fix what git reports, then rerun the same gbrain git commit-push command.`);
   }
-  return r.stdout.trim();
+  // A list that ends in NUL is left whole: a file name may start with a space.
+  return args.includes('-z') ? r.stdout : r.stdout.trim();
 }
