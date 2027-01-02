@@ -33,7 +33,7 @@ export interface McpToolDef {
  * (https://code.claude.com/docs/en/mcp#raise-the-limit-for-a-specific-tool); other clients ignore the key. Listings stay
  * out: they page with limit and cursor. So do `search`, `query` and `recall`, whose answers are made to fit (answer-size.ts).
  */
-const WHOLE_TEXT_OPS: ReadonlySet<string> = new Set(['assemble_evidence', 'get_page', 'fetch', 'get_chunks']);
+const WHOLE_TEXT_OPS: ReadonlySet<string> = new Set(['assemble_evidence', 'get_page', 'fetch', 'get_chunks', 'x_search']);
 
 /**
  * Convert a single ParamDef to a JSON Schema fragment. Recursive on `items`

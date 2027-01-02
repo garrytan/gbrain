@@ -1,4 +1,4 @@
-import { switchWord } from '../core/config-switches.ts';
+import { onOffWord, switchWord } from '../core/config-switches.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { AuthInfo } from '../core/ops/contract.ts';
@@ -23,7 +23,7 @@ export {
   type PublishGateKey,
 };
 
-/** Decided by what is set up on the host, never by a config row. */
+/** Decided by what is set up on the host, never turned on by a config row. */
 const HOST_GATES: ReadonlyMap<PublishGateKey, () => boolean> = new Map([['mcp.publish_wakeshift', wakeshiftPublished], ['mcp.publish_x', xPublished]]);
 
 export const PUBLISH_GATE_KEYS: ReadonlySet<PublishGateKey> = new Set(
@@ -39,7 +39,11 @@ export async function readPublishGate(
   transport?: string,
 ): Promise<boolean> {
   const host = HOST_GATES.get(key);
-  if (host) return host();
+  if (host) {
+    if (!host() || key !== 'mcp.publish_x') return host();
+    // Each search costs the owner money, so a row that can't be read counts as his "off".
+    try { return onOffWord(await engine.getConfig(key)) !== false; } catch { return false; }
+  }
   let dbVal: string | null = null;
   let readFailed = false;
   try {

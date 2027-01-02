@@ -9,7 +9,7 @@
  * X refuses with a problem type in the body, which says more than the status: a key that is wrong, credit that is used
  * up, an access the app doesn't have, and one post that can't be seen all arrive as 401 to 403. `refusal` reads it.
  */
-import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorClient, ConnectorCredentialFormatError, ConnectorForbiddenError, ConnectorHttpError, ConnectorRateLimitedError, ConnectorRunLimitError, type ConnectorFetch } from '../connectors/client.ts';
+import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorClient, ConnectorCredentialFormatError, ConnectorForbiddenError, ConnectorHttpError, ConnectorNetworkError, ConnectorRateLimitedError, ConnectorRunLimitError, type ConnectorFetch } from '../connectors/client.ts';
 import { CollectorStoppedError } from '../connectors/saving.ts';
 import type { XAccount, XNumbers, XPost, XReference, XStream, XUser } from './types.ts';
 import type { XHold, XPurpose, XUsage } from './usage.ts';
@@ -82,7 +82,7 @@ const raw = (value: unknown): Raw => (typeof value === 'object' && value !== nul
 const ID = /^\d{1,25}$/;
 /** X answered and handed out nothing, or nothing was asked. After any other error it may have charged. */
 const isUnpaid = (error: unknown) => (error instanceof CollectorStoppedError ? ['run_limit', 'rate_limited'].includes(error.stop.reason)
-  : [ConnectorAccessDeniedError, ConnectorAuthError, ConnectorCredentialFormatError, ConnectorForbiddenError, ConnectorHttpError, ConnectorRateLimitedError, ConnectorRunLimitError].some(type => error instanceof type));
+  : error instanceof ConnectorNetworkError ? error.isUnsent : [ConnectorAccessDeniedError, ConnectorAuthError, ConnectorCredentialFormatError, ConnectorForbiddenError, ConnectorHttpError, ConnectorRateLimitedError, ConnectorRunLimitError].some(type => error instanceof type));
 const withoutQuery = (path: string) => path.split('?')[0]!;
 const problemOf = (value: unknown) => str(raw(value).type)?.replace(/^.*\/problems\//, '') ?? '';
 /** What X says of a post, or of a person, that can't be read by anyone asking. */

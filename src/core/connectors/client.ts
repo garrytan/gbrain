@@ -84,11 +84,14 @@ export class ConnectorCredentialFormatError extends Error {
 /** #7483: a request that failed before any response. The message carries the error's code, never the runtime's text. */
 export class ConnectorNetworkError extends Error {
   readonly code = 'network';
+  /** No connection was made, so the service got nothing and did nothing. */
+  readonly isUnsent: boolean;
   constructor(pathOrUrl: string, cause: unknown) {
     const c = cause as { code?: unknown; name?: unknown };
     const reason = typeof c?.code === 'string' && /^[A-Z][A-Z0-9_]*$/.test(c.code) ? c.code : typeof c?.name === 'string' ? c.name : 'Error';
     super(`connector: request to ${pathOrUrl} failed (${reason})`);
     this.name = 'ConnectorNetworkError';
+    this.isUnsent = ['EAI_AGAIN', 'ENOTFOUND', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH'].includes(reason);
   }
 }
 

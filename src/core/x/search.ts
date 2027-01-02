@@ -4,7 +4,6 @@
  */
 import { VERSION } from '../../version.ts';
 import type { ConnectorFetch } from '../connectors/client.ts';
-import { CollectorStoppedError } from '../connectors/saving.ts';
 import { connectorSignInWorked } from '../connectors/credentials.ts';
 import { opError } from '../ops/contract.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
@@ -91,10 +90,7 @@ export async function searchX(params: Record<string, unknown>, deps: XSearchDeps
     const { posts, next } = await api.search(where, query, { ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}), next: mark?.[3] ?? null }, { purpose: 'search', most: limit });
     if (!deps.token) await connectorSignInWorked('x');
     // The posts are paid for already, so they come also where the names can't.
-    const users = posts.length ? await api.users(posts.map(p => p.author), { purpose: 'search' }).catch(error => {
-      if (error instanceof CollectorStoppedError) return new Map<string, XUser>();
-      throw error;
-    }) : new Map<string, XUser>();
+    const users = posts.length ? await api.users(posts.map(p => p.author), { purpose: 'search' }).catch(() => new Map<string, XUser>()) : new Map<string, XUser>();
     const { month, collect, search, dollars, limit: limit_usd, state } = usage.report();
     return {
       posts: posts.map(post => foundOf(post, users.get(post.author))),

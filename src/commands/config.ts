@@ -1002,8 +1002,8 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     // stderr, keeping stdout a bare value for scripts.
     if (key === 'mcp.publish_wakeshift') return (await import('./wakeshift.ts')).printWakeshiftGate();
     if (key === 'mcp.publish_x') {
-      console.log(String((await import('../core/x/key.ts')).xPublished()));
-      console.error('[config] source: whether a key for X is saved on this computer; neither plane is read for this gate (docs/guides/x.md)');
+      console.log(String(await (await import('../mcp/publish-gates.ts')).readPublishGate(engine, null, key)));
+      console.error('[config] source: on while a key for X is saved on this computer, unless it was set to false (docs/guides/x.md)');
       return;
     }
     const filePlane = ((await hostBrainSelected()) ? loadConfig() : null) as Record<string, unknown> | null;

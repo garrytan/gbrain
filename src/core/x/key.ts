@@ -21,7 +21,8 @@ export const xNotConnected = (): OperationError => opError('connector_auth_requi
 export function xOperationError(error: unknown): unknown {
   const message = error instanceof Error ? error.message.replace(/^x: /, 'X: ') : '';
   if (error instanceof CredentialError && error.code === 'vault_key_unavailable') return opError('connector_auth_required', `X could not be asked: ${SIGN_INS_LOCKED}.`, 'Tell the user. The key is saved and must not be entered again.', { docs: 'docs/guides/x.md#connect' });
-  if (error instanceof CollectorStoppedError) return opError('x_limit_reached', message, 'Tell the user. Nothing more is read until then, or until the owner changes the limit (--limit-usd, see the guide).', { docs: 'docs/guides/x.md#cost' });
+  if (error instanceof CollectorStoppedError) return opError('x_limit_reached', message, error.stop.reason === 'rate_limited' ? 'Tell the user. This is set at console.x.com; no setting of GBrain changes it.'
+    : 'Tell the user. It goes on by itself then. A limit in dollars is the owner\'s own, and --limit-usd changes it (see the guide).', { docs: 'docs/guides/x.md#cost' });
   if (error instanceof ConnectorRateLimitedError || error instanceof ConnectorRunLimitError) return opError('rate_limited', message, 'Ask again in a few minutes.', { retryable: true });
   if (error instanceof ConnectorAuthError) return opError('connector_auth_required', message, 'Ask the brain\'s owner to save the current Bearer Token of their app: gbrain connectors auth x --token -', { docs: 'docs/guides/x.md#connect' });
   if (error instanceof XArchiveRefusedError) return opError('connector_access_denied', message, 'Leave out since and until to search the last 7 days.', { docs: 'docs/guides/x.md#cost' });

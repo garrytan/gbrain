@@ -124,19 +124,50 @@ describe('search', () => {
     expect(await refused(searchX(params, deps(fake)))).toMatchObject({ code: 'invalid_params' });
     expect(fake.calls).toEqual([]);
   });
+
+  /** X as it is, but each request `isBroken` picks ends as `how` says. */
+  const breaking = (fake: FakeX, isBroken: (path: string) => boolean, how: () => Response) => ({ ...deps(fake), fetchImpl: (async (url: string, init: RequestInit) => (isBroken(new URL(url).pathname) ? how() : xFetch(fake)(url, init))) as never });
+  const breaks = (code: string) => () => { throw Object.assign(new Error('made up'), { code }); };
+
+  test('a computer without a network spends nothing of the limit, and an answer that breaks off counts', async () => {
+    const posts = () => usage().report().search.posts;
+    for (const code of ['EAI_AGAIN', 'ENOTFOUND', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH']) await refused(searchX({ query: 'brain', limit: 100 }, breaking(world(), () => true, breaks(code))));
+    expect(posts()).toBe(0);
+    await refused(searchX({ query: 'brain', limit: 100 }, breaking(world(), () => true, breaks('ECONNRESET'))));
+    expect(posts()).toBeGreaterThanOrEqual(100);
+  });
+
+  test.each([['a connection that breaks', breaks('ECONNRESET')], ['an error at X', () => new Response('', { status: 503 })]] as const)('%s at the names keeps the posts, which are paid for', async (_, how) => {
+    const fake = world();
+    fake.posts.push(xPost(NOW - DAY, ALICE, 'a brain'));
+    const answer = await searchX({ query: 'brain' }, breaking(fake, path => path === '/2/users', how));
+    expect(answer.posts).toMatchObject([{ text: 'a brain', author: null }]);
+  });
+
+  test('who used up the credit at X is sent there, and not to a limit that changes nothing', async () => {
+    const error = await refused(searchX({ query: 'brain' }, breaking(world(), () => true, () => xProblem('credits-depleted', 402))));
+    expect(error).toMatchObject({ code: 'x_limit_reached' });
+    expect(error.suggestion).toContain('console.x.com');
+    expect(error.suggestion).not.toContain('--limit-usd');
+  });
 });
 
 describe('the tool', () => {
   const home = <T>(run: () => Promise<T>) => withEnv({ HOME: dir, GBRAIN_HOME: dir, GBRAIN_CONNECTOR_X_TOKEN: undefined }, run);
 
   test('it is there once a key is saved, and not for a connection that only reads', async () => home(async () => {
-    const gate = () => readPublishGate({} as never, null, 'mcp.publish_x');
+    let row: string | null = null;
+    const gate = () => readPublishGate({ getConfig: async () => row } as never, null, 'mcp.publish_x');
     expect(await gate()).toBe(false);
     expect(await refused(operationsByName.x_search!.handler({} as never, { query: 'brain' }))).toMatchObject({ code: 'connector_auth_required' });
     const fetchImpl = async (url: string) => Response.json(url.endsWith('/2/usage/tweets') ? { data: { project_id: '77' } } : {});
     expect(await verifyAndSaveApiToken('x', KEY, { force: false, fetchImpl: fetchImpl as never })).toBe(true);
     expect(resolveApiToken('x')?.token).toBe(KEY);
     expect(await gate()).toBe(true);
+    // The owner keeps the key for collecting and stops agents from searching. A setting that can't be read doesn't spend his money.
+    row = 'false';
+    expect(await gate()).toBe(false);
+    expect(await readPublishGate({ getConfig: async () => { throw new Error('no answer'); } } as never, null, 'mcp.publish_x')).toBe(false);
     expect(operationsByName.x_search).toMatchObject({ scope: 'write', mutating: false });
   }));
 

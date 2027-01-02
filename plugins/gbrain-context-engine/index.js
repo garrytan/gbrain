@@ -72,6 +72,7 @@ var init_config_switches = __esm(() => {
     "cycle.standing_questions.refresh": paid("the nightly cycle pays your chat model to answer pinned questions again when their sources change"),
     "cycle.extract_atoms.enabled": paid("the nightly cycle pays your chat model to extract atoms", TRUE_ONLY),
     "dream.triage.enabled": paid("each night your chat model sorts new conversations"),
+    "mcp.publish_x": paid("agents may search X live, which X charges the owner of the key for"),
     "takes.auto_embed": paid("new takes are embedded with your embedding provider"),
     "dream.synthesize.enabled": paid("each night your chat model writes pages from new transcripts", { ...TRUE_ONLY, held: "unset" }),
     "dream.synthesize.conversation_pages": paid("imported conversations are also given to nightly synthesis, which pays your chat model", { ...TRUE_ONLY, any_case: "trimmed", held: "unset" }),

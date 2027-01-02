@@ -53,7 +53,8 @@ One page for each day with posts and one for each day with mentions:
 
 Each post has its time, its text in full, its link and its public numbers (replies, reposts, quotes, likes, bookmarks,
 views). What it answers stands before it, and what it quotes after it, with the name of whoever wrote it. The pages are
-private: only the brain's owner gets them, and what GBrain writes from them stays private too.
+private: only the brain's owner gets them, and what GBrain writes from them stays private too. So on a brain you already had,
+your agent finds them once it is connected as yours: `gbrain setup codex --as-owner` (or `claude-code`).
 
 After the first sync autopilot reads the account every 30 minutes.
 
@@ -71,7 +72,9 @@ After the first sync autopilot reads the account every 30 minutes.
 ## Search X live
 
 `x_search` (on the command line `gbrain x-search "<words>"`) asks X at that moment and **saves nothing**. Your agent sees
-the tool once a key is saved, unless its connection may only read.
+the tool once a key is saved, unless its connection may only read. An agent that was connected with a short list of tools
+doesn't: connect it again with `gbrain setup codex --surface full` (or `claude-code`). To keep the key for your own posts and
+stop agents from searching, run `gbrain config set mcp.publish_x false`.
 
 ```bash
 gbrain x-search 'acme-example -is:retweet lang:en' --limit 20
