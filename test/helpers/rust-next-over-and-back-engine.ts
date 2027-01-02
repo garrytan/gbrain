@@ -8,7 +8,7 @@
  * 3. Needs the built program: GBRAIN_TEST_RUST_NEXT_BIN is its absolute path. The brain is PGLite, or the empty database GBRAIN_TEST_COPY_DATABASE_URL names.
  * 4. No production seam: the commands run as their own processes.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect } from 'bun:test';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +21,8 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { privacyPartSql, readHonorAliases } from '../../src/core/search/private-visibility.ts';
 import { fillBrain, LONG_NUMBERS_SAID } from './brain-with-everything.ts';
+import { emptyDatabase } from './empty-database.ts';
+import { test } from './rust-next-part.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 const url = process.env.GBRAIN_TEST_COPY_DATABASE_URL;
@@ -57,11 +59,7 @@ async function brain(): Promise<string> {
   const home = join(root, `h${++homes}`);
   mkdirSync(join(home, '.gbrain'), { recursive: true });
   if (url) {
-    const engine = await open(home);
-    try {
-      await engine.executeRaw('DROP SCHEMA public CASCADE');
-      await engine.executeRaw('CREATE SCHEMA public');
-    } finally { await engine.disconnect(); }
+    await emptyDatabase(url);
     await inOld(home, async e => { await e.initSchema(); await fillBrain(e); });
   } else cpSync(filled, join(home, 'old'), { recursive: true });
   writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ ...(url ? { engine: 'postgres', database_url: url } : { engine: 'pglite', database_path: join(home, 'old') }), rust_next_bin: PROGRAM, search: { mode: 'balanced' } }));
@@ -461,7 +459,16 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
   // A PGLite brain is open to one process anyway, and a skipped test counts as one that didn't pass.
   if (url) test('only one command at a time moves a brain or brings it back, and another computer can\'t bring it back from a folder that it doesn\'t have', async () => {
     const home = await brain();
-    const two = await Promise.all([move(home), gbrain(home, ['engine', 'move', '--to', join(home, 'second'), '--leave-out', 'source-limits']), back(home)]);
+    // Whichever moves it goes on only when the other two have ended. A short move is over before the next one stops waiting for its turn.
+    const [waits, goes] = [join(home, 'waits'), join(home, 'goes')];
+    writeFileSync(waits, `#!/bin/bash\nwhile [ ! -e '${goes}' ]; do sleep 0.1; done\nexec '${PROGRAM}' "$@"\n`, { mode: 0o755 });
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ ...configOf(home), rust_next_bin: waits }));
+    let ended = 0;
+    const two = await Promise.all([move(home), gbrain(home, ['engine', 'move', '--to', join(home, 'second'), '--leave-out', 'source-limits']), back(home)].map(async said => {
+      const is = await said;
+      if (++ended === 2) writeFileSync(goes, '');
+      return is;
+    }));
     expect(two.map(r => r.code).sort(), JSON.stringify(two.map(r => r.err))).toEqual([0, 1, 1]);
     for (const { code, err } of two) if (code) expect(err).toMatch(/is running here|was begun before|wasn't moved, and it takes saves/);
     const dir = configOf(home).database_path as string;

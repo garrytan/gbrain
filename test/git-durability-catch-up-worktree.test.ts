@@ -8,6 +8,7 @@
  *     touches nothing where Git was not turned on;
  *   - a source that is archived or a read-only mirror is left out, and an archived one is caught up after its restore;
  *   - a checkout that is being handed over, or belongs to another computer, is left alone;
+ *   - a page that the owner was about to skip at the moment Git was turned on is committed too;
  *   - a source in another repository keeps its own setting and its own skipped pages.
  * Runs on PGLite and, with DATABASE_URL, on Postgres.
  */
@@ -20,6 +21,7 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { restoreSource, softDeleteSource } from '../src/core/destructive-guard.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { catchUpEnabledWorktrees } from '../src/core/persistence/git-durability-policy.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
@@ -201,6 +203,40 @@ for (const backend of testBackends()) describe(`[${backend}] turning Git on catc
       expect(await catchUpEnabledWorktrees(racing, localHostId())).toBe(0);
       expect(handedOver).toBe(true);
     }), 180_000);
+
+  test('Git is turned on after the owner read that it was off and before it recorded the page as skipped', () => twoSources(async brain => {
+    const { engine, root } = brain;
+    let applied: Record<string, any> | undefined;
+    installFaultHook(async point => { if (point === 'effect:git:mid' && !applied) { applied = {}; applied = await setting(engine, 'work', 'enable'); } });
+    try {
+      await save(brain, 'default', 'topics/alpha');
+      await waitFor(() => pushed(root).length > 0, { timeoutMs: 20_000, label: 'the page on the remote' });
+    } finally { installFaultHook(undefined); }
+    expect(applied).toMatchObject({ applied: true, queued_catch_up: 0 });
+    expect(pushed(root)).toEqual(['notes/topics/alpha.md']);
+  }), 180_000);
+
+  test('the owner records the page as skipped after the command looked what was skipped and before it turned Git on', () => twoSources(async brain => {
+    const { engine, root } = brain;
+    const skipped = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
+    installFaultHook(async point => { if (point === 'effect:git:mid') { reached.resolve(); await skipped.promise; } });
+    try {
+      const saved = save(brain, 'default', 'topics/alpha');
+      await reached.promise;
+      const racing = new Proxy(engine, { get(target, key) {
+        const value = Reflect.get(target, key);
+        if (key === 'transaction') return async (...args: unknown[]) => {
+          skipped.resolve();
+          await saved;
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+        return typeof value === 'function' ? value.bind(target) : value;
+      } });
+      expect(await setting(racing, 'work', 'enable')).toMatchObject({ applied: true, queued_catch_up: 1, catch_up: { planned: 1, paths: ['notes/topics/alpha.md'] } });
+    } finally { installFaultHook(undefined); skipped.resolve(); }
+    await settleManagedGitEffects(engine);
+    expect(pushed(root)).toEqual(['notes/topics/alpha.md']);
+  }), 180_000);
 
   test('a file edited by hand since does not hold back the other page of the same write', () => twoSources(async brain => {
     const { engine, ctx, root } = brain;

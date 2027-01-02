@@ -50,32 +50,44 @@ fn hidden(b: &Brain, round: usize) {
     b.indexes.flush().unwrap();
 }
 
-/// Runs `write` again and again while bob asks in every mode, until each reader has asked often enough. Alice may read the hidden pages.
+/// Runs `write` again and again while bob asks in every mode, until each reader has asked often enough and enough was written. Alice may read the hidden
+/// pages.
 fn while_asking(
     b: &Brain,
     write: impl Fn(usize),
     check: impl Fn(Mode, &gbrain_query::Answer) + Sync,
 ) {
     const ASKED: usize = 150;
+    const ROUNDS: usize = 20;
     let (left, failed) = (AtomicUsize::new(MODES.len()), AtomicBool::new(false));
+    let round = AtomicUsize::new(1);
     std::thread::scope(|s| {
         for mode in MODES {
-            let (left, failed, check) = (&left, &failed, &check);
+            let (left, failed, check, round) = (&left, &failed, &check, &round);
             s.spawn(move || {
                 let stop = Stop(left, failed);
-                for _ in 0..ASKED {
+                let mut asked = 0;
+                while asked < ASKED || round.load(SeqCst) <= ROUNDS && !failed.load(SeqCst) {
                     check(mode, &b.ask("bob", "robot arm", mode));
+                    asked += 1;
                 }
                 drop(stop);
             });
         }
-        let mut round = 1;
+        let _wrote = Written(&round);
         while left.load(SeqCst) > 0 {
-            write(round);
-            round += 1;
+            write(round.load(SeqCst));
+            round.fetch_add(1, SeqCst);
         }
-        assert!(failed.load(SeqCst) || round > 20, "only {round} rounds");
     });
+}
+
+/// How many rounds were written. Nobody waits for more of them once the writer has failed.
+struct Written<'a>(&'a AtomicUsize);
+impl Drop for Written<'_> {
+    fn drop(&mut self) {
+        self.0.store(usize::MAX, SeqCst);
+    }
 }
 
 /// Counts a reader out, also when its check fails.

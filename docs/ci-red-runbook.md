@@ -23,8 +23,8 @@ response: a repair PR whose body says `Fixes #<issue>`.
 
 ## Master-red reconciliation
 
-- **Which runs count:** completed push-to-master runs of Test and E2E Tests from
-  this repository. Pull-request, fork, other-branch and other-workflow push runs
+- **Which runs count:** completed push-to-master runs of Test, E2E Tests and
+  Rust Next Engine from this repository. Pull-request, fork, other-branch and other-workflow push runs
   are refused with a next step. Scheduled runs go to `nightly-red`.
 - **Order:** every watch reads that workflow's push runs and evaluates each run
   above the high-water mark (`evaluated`: run number, then attempt) in the newest

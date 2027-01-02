@@ -6,3 +6,8 @@ self-hosted-runner:
     - ubicloud-standard-16-ubuntu-2404
     - ubicloud-standard-30-ubuntu-2404
     - ubicloud-standard-4-arm-ubuntu-2404
+paths:
+  .github/workflows/rust-next.yml:
+    ignore:
+      # GitHub has known `queue` since May 2026; actionlint 1.7.12 doesn't yet.
+      - 'unexpected key "queue" for "concurrency" section'

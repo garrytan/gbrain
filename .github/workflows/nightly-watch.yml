@@ -10,8 +10,8 @@ name: Nightly watch
 #   previously failing job executed. Cells listed in
 #   .github/nightly-known-red.tsv keep the issue open with the `known-red`
 #   label instead of counting as green.
-# - Push-to-master runs of Test and E2E Tests (the allowlist below and in
-#   scripts/lib/master-red.ts) keep one `master-red` issue per workflow with
+# - Push-to-master runs of Test, E2E Tests and Rust Next Engine (the allowlist
+#   below and in scripts/lib/master-red.ts) keep one `master-red` issue per workflow with
 #   the suspect range (last green push SHA -> first red SHA + merged PRs).
 #   Every watch reconciles every unevaluated completed push run in
 #   (run_number, run_attempt) order, so a dropped pending watch loses nothing.
@@ -47,6 +47,7 @@ on:
     workflows:
       - Test
       - E2E Tests
+      - Rust Next Engine
       - Heavy Tests
       - Scale tier
       - Convergence nightly
@@ -86,7 +87,7 @@ jobs:
       (github.event.workflow_run.head_repository.full_name == github.repository &&
        (github.event.workflow_run.event == 'schedule' ||
         (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'master' &&
-         contains(fromJSON('["Test","E2E Tests"]'), github.event.workflow_run.name))))
+         contains(fromJSON('["Test","E2E Tests","Rust Next Engine"]'), github.event.workflow_run.name))))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

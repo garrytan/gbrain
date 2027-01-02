@@ -125,7 +125,7 @@ re-check, and a "Next step for the agent" block plus a JSON block.
 ## Master-red issues
 
 nightly-watch keeps one `master-red` issue per workflow (`Master red: Test`,
-`Master red: E2E Tests`) for push-to-master runs; scheduled runs stay in
+`Master red: E2E Tests`, `Master red: Rust Next Engine`) for push-to-master runs; scheduled runs stay in
 `nightly-red`. The body names each failing job, every failing test file with
 its `bun run test:stress` reproduce line, and the suspect range (last green
 push SHA, first red SHA, merged PRs). Labels, close rules and recovery steps:

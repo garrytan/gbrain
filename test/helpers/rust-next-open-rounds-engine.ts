@@ -19,6 +19,7 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { fillBrain } from './brain-with-everything.ts';
 import { changesOfAnyRow, type AnyChange } from './change-any-row.ts';
+import { emptyDatabase } from './empty-database.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 const url = process.env.GBRAIN_TEST_COPY_DATABASE_URL;
@@ -29,9 +30,9 @@ let engine: BrainEngine;
 
 describe.skipIf(!PROGRAM)('a brain is copied while everybody saves', () => {
   beforeAll(async () => {
+    if (url) await emptyDatabase(url);
     engine = url ? new PostgresEngine() : new PGLiteEngine();
     await engine.connect((url ? { engine: 'postgres', database_url: url } : { engine: 'pglite' }) as never);
-    if (url) { await engine.executeRaw('DROP SCHEMA public CASCADE'); await engine.executeRaw('CREATE SCHEMA public'); }
     await engine.initSchema();
     await fillBrain(engine);
     // Those can't be moved: test/helpers/rust-next-over-and-back-engine.ts.

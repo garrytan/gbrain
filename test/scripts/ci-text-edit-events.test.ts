@@ -40,7 +40,7 @@ describe('text edits leave the required checks alone', () => {
       'test.yml': ['typecheck', 'verify', 'gitleaks', 'dependency-audit', 'executed-receipts', 'stress-changed-tests'],
       'semgrep.yml': ['semgrep'],
       'harness-check.yml': ['keyless'],
-      'rust-addon-required.yml': ['rust-addon-required'],
+      'rust-next.yml': ['rust-addon-required'],
     };
     for (const [file, jobs] of Object.entries(required)) {
       const workflow = loadYaml(readFileSync(join(WORKFLOWS, file), 'utf8')) as { on: Record<string, { types?: string[] } | null>; jobs: Record<string, unknown> };

@@ -274,6 +274,43 @@ fn a_commit_of_the_owners_has_his_name_and_that_of_others_has_theirs() {
     clean(&repo);
 }
 
+/// A lock that is taken again at once often has the number of the file before, so that alone doesn't say that nobody let go of it.
+#[test]
+fn a_person_who_locks_a_reftable_again_and_again_keeps_each_lock() {
+    if !has_reftable() {
+        return;
+    }
+    let d = Dir::new("reftable-again");
+    let repo = d.0.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    start_as(&repo, "reftable");
+    let lock = repo.join(".git/reftable/tables.list.lock");
+    drop(Queue::open(&d.0, no_step()));
+    fs::write(repo.join(".git/gbrain/going"), "1".repeat(40)).unwrap();
+    let is_over = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let person = s.spawn(|| {
+            let mut taken = 0;
+            while !is_over.load(std::sync::atomic::Ordering::SeqCst) {
+                fs::write(&lock, "").unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                taken += usize::from(fs::remove_file(&lock).is_err());
+            }
+            taken
+        });
+        while !lock.exists() {}
+        let _ = Queue::open(&d.0, no_step()).repo.pass(
+            &[],
+            None,
+            |_| false,
+            |_, _| true,
+            Default::default(),
+        );
+        is_over.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(person.join().unwrap(), 0, "taken from him");
+    });
+}
+
 /// A reftable has one lock for all branches, and nothing in it says whose it is.
 #[test]
 fn a_reftable_left_locked_is_free_again_and_a_persons_lock_is_respected() {

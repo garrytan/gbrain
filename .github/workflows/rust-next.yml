@@ -3,51 +3,122 @@ name: Rust Next Engine
 # Validates the opt-in pure-safe `rust-next/stage1-integrated/` storage workspace on both
 # Linux (x86_64, with strace syscall durability verification) and Apple Silicon macOS
 # (`macos-26`, proving native `aarch64-apple-darwin` builds and live APFS `F_FULLFSYNC`
-# file+dir durability). Path-scoped so unrelated PRs never trigger these jobs.
+# file+dir durability), and moves whole brains to the engine and back on PGLite and Postgres.
+#
+# `rust-addon-required` is a required check of the `master` ruleset. It starts on every pull request, so it can't have a
+# path filter there: `scope` says whether the change touches one of the paths below, and only then do the long jobs run.
+# It passes when nothing of that kind changed, or when every long job succeeded on this commit; a job that is red,
+# skipped, cancelled, timed out or missing blocks (docs/ci-event-parity.md#rust-engine-gate).
 
 on:
   pull_request:
     branches: [master]
-    paths:
-      - 'rust-next/stage1-integrated/**'
-      - 'rust-next/Cargo.toml'
-      - 'src/cli/rust-next/**'
-      - 'src/core/rust-next/**'
-      - 'src/core/brain-copy/**'
-      - 'src/commands/engine-*.ts'
-      - 'test/rust-next-*.test.ts'
-      - 'test/helpers/rust-next-*.ts'
-      - '.github/workflows/rust-next.yml'
+  merge_group:
   push:
     branches: [master]
+    # The one list of what the long jobs test. `scope` reads it from here for a pull request.
     paths:
       - 'rust-next/stage1-integrated/**'
       - 'rust-next/Cargo.toml'
       - 'src/cli/rust-next/**'
+      - 'src/cli/commands/engine.ts'
       - 'src/core/rust-next/**'
       - 'src/core/brain-copy/**'
       - 'src/commands/engine-*.ts'
+      - 'src/cli/main.ts'
+      - 'src/commands/doctor/checks/rust-engine.ts'
+      - 'src/core/hardened-git.ts'
+      - 'docs/reference/engines-internals.md'
       - 'test/rust-next-*.test.ts'
       - 'test/helpers/rust-next-*.ts'
+      - 'test/helpers/brain-with-everything.ts'
+      - 'test/helpers/made-up-google.ts'
+      - 'test/helpers/empty-database.ts'
+      - 'test/helpers/asked-brain.ts'
+      - 'test/helpers/change-any-row.ts'
+      - 'test/fixtures/gbrain-yml/**'
+      - 'test/fixtures/withdrawal-files/**'
+      - 'scripts/require-executed-tests.ts'
+      - 'scripts/run-with-receipt.sh'
+      - 'scripts/rust-next-tests.ts'
       - '.github/workflows/rust-next.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A new push to a pull request stops its older run. On `master` the running one finishes, so a red job is always seen,
+# and only the newest one waits behind it.
 concurrency:
-  group: rust-next-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  group: rust-next-${{ github.event.pull_request.number || (github.event_name == 'push' && 'master') || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GIT_HTTP_LOW_SPEED_LIMIT: '1000'
   GIT_HTTP_LOW_SPEED_TIME: '40'
 
 jobs:
+  scope:
+    name: Does this change touch the Rust engine or the move to it?
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      needed: ${{ steps.scope.outputs.needed }}
+      mac: ${{ steps.scope.outputs.mac }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          fetch-depth: 2
+          sparse-checkout: .github/workflows
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          fetch-depth: 2
+          sparse-checkout: .github/workflows
+      - name: Compare the change with the paths of the push trigger
+        id: scope
+        shell: bash
+        env:
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          # Two Macs at most, whoever asks: each run takes one of two places.
+          echo "mac=$((GITHUB_RUN_NUMBER % 2))" >> "$GITHUB_OUTPUT"
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) base="$(git rev-parse --verify 'HEAD^1')"; git rev-parse --verify --quiet 'HEAD^2' > /dev/null ;;
+            merge_group) git fetch --quiet --depth=1 origin "$MERGE_GROUP_BASE"; base="$MERGE_GROUP_BASE" ;;
+            *) echo "needed=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
+          esac
+          # The list as it was and as it will be, so a change can't take itself off it.
+          paths=()
+          for commit in "$base" HEAD; do
+            list="$(git show "$commit:.github/workflows/rust-next.yml" | awk -F"'" '/^  [^ ]/ { push = /^  push:/ } push && /^      - \047/ { print $2 }')"
+            test -n "$list"
+            while IFS= read -r path; do paths+=(":(glob)$path"); done <<< "$list"
+          done
+          changed="$(git diff --name-only --no-renames "$base" HEAD -- "${paths[@]}")"
+          if [ -n "$changed" ]; then
+            printf 'The Rust jobs run, because this change touches:\n%s\n' "$changed"
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Nothing here touches the Rust engine or the move to it."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          fi
+
   linux-x86_64:
     name: Linux x86_64 pure-safe build, clippy, tests & strace durability
+    needs: scope
+    if: needs.scope.outputs.needed == 'true'
     # Undo without a commit: gh variable set LINUX_JOBS_ON_GITHUB --body true (docs/TESTING.md#ci-runner-capacity).
-    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'garrytan/gbrain') && 'ubicloud-standard-4-ubuntu-2404' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'garrytan/gbrain') && 'ubicloud-standard-16-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - id: checkout
@@ -118,53 +189,69 @@ jobs:
         working-directory: rust-next/stage1-integrated
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Run full release test suite (including Linux strace fsync durability proof)
-        working-directory: rust-next/stage1-integrated
-        run: |
-          cargo test --workspace --release --locked
-        env:
-          # Also cuts the power and fills the disk, on disks of its own.
-          GBRAIN_POWER: '1'
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
-      - name: Ask, save, embed and follow folders with the real engine through gbrain
+      - name: Compile every test program and the engine
         shell: bash
         run: |
           set -euo pipefail
+          ( cd rust-next/stage1-integrated && cargo test --workspace --release --locked --no-run )
           # The command from the guide, word for word.
           command="$(grep -E '^cargo build .* --bin gbrain-engine$' docs/reference/engines-internals.md)"
           test "$(wc -l <<< "$command")" = 1
           $command
-          export GBRAIN_TEST_RUST_NEXT_BIN="$GITHUB_WORKSPACE/rust-next/stage1-integrated/target/release/gbrain-engine"
-          bash scripts/run-with-receipt.sh rust-next query-engine -- bun test --timeout=600000 test/rust-next-query-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next save-engine -- bun test --timeout=600000 test/rust-next-save-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next embed-engine -- bun test --timeout=600000 test/rust-next-embed-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next sources-engine -- bun test --timeout=600000 test/rust-next-sources-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next auth-engine -- bun test --timeout=600000 test/rust-next-auth-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next chats-engine -- bun test --timeout=600000 test/rust-next-chats-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next google-engine -- bun test --timeout=600000 test/rust-next-google-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next autopilot-engine -- bun test --timeout=600000 test/rust-next-autopilot-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next hooks-engine -- bun test --timeout=600000 test/rust-next-hooks-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next doctor-engine -- bun test --timeout=600000 test/rust-next-doctor-engine.test.ts
+      # Most of them wait for a disk or for a program they started, so they run at the same time.
+      - name: Run the full release test suite (with the Linux strace fsync durability proof), and ask, save, embed and follow folders with the real engine through gbrain
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$LOGS"
+          parts=(rust query save embed sources auth chats google autopilot hooks doctor) pids=() failed=()
+          for part in "${parts[@]}"; do
+            while [ "$(jobs -rp | wc -l)" -ge "$(nproc)" ]; do sleep 1; done
+            if [ "$part" = rust ]; then command=(bun scripts/rust-next-tests.ts --only together)
+            else command=(bash scripts/run-with-receipt.sh rust-next "$part-engine" -- bun test --timeout=600000 "test/rust-next-$part-engine.test.ts"); fi
+            ( SECONDS=0; trap 'echo "$part: $SECONDS s"' EXIT; "${command[@]}" ) > "$LOGS/$part.log" 2>&1 &
+            pids+=("$!")
+          done
+          for i in "${!parts[@]}"; do
+            rc=0; wait "${pids[$i]}" || rc=$?
+            echo "::group::${parts[$i]} (exit $rc)"; cat "$LOGS/${parts[$i]}.log"; echo "::endgroup::"
+            [ "$rc" -eq 0 ] || failed+=("${parts[$i]}")
+          done
+          tail -qn 1 "$LOGS"/*.log
+          [ "${#failed[@]}" -eq 0 ] || { echo "::error::failed: ${failed[*]} (its log is in the group above)"; exit 1; }
           bun scripts/require-executed-tests.ts "$GBRAIN_TEST_RECEIPT_DIR" rust-next
         env:
+          # Also cuts the power and fills the disk, on disks of its own.
+          GBRAIN_POWER: '1'
+          GBRAIN_TEST_RUST_NEXT_BIN: ${{ github.workspace }}/rust-next/stage1-integrated/target/release/gbrain-engine
           GBRAIN_TEST_REQUIRE_RUST_NEXT: '1'
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          LOGS: ${{ runner.temp }}/logs
+      - name: Run the tests that need the machine to themselves
+        run: bun scripts/rust-next-tests.ts --only alone
 
   # Moves whole brains there and back, which takes as long as everything else together.
   linux-move:
     name: Linux x86_64 brains moved to the engine and back (${{ matrix.database }})
+    needs: scope
+    if: needs.scope.outputs.needed == 'true'
+    outputs:
+      pglite: ${{ steps.proof.outputs.pglite }}
+      postgres: ${{ steps.proof.outputs.postgres }}
     strategy:
       fail-fast: false
       matrix:
         database: [pglite, postgres]
+    # 16 vCPUs: the test runs as many of its groups at once as there are, each with its own database (test/helpers/rust-next-side-by-side.ts).
     # Undo without a commit: gh variable set LINUX_JOBS_ON_GITHUB --body true (docs/TESTING.md#ci-runner-capacity).
-    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'garrytan/gbrain') && 'ubicloud-standard-4-ubuntu-2404' || 'ubuntu-latest' }}
-    timeout-minutes: 60
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'garrytan/gbrain') && 'ubicloud-standard-16-ubuntu-2404' || 'ubuntu-latest' }}
+    timeout-minutes: 90
     services:
       postgres:
         image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
@@ -221,6 +308,17 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      # One transaction sets up a brain's whole schema, and a server with default settings has no room for the locks of many at once.
+      - name: Let the Postgres service hold as many brains at once as there are groups
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec "$SERVICE" psql -U postgres -v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET max_connections = 400' -c 'ALTER SYSTEM SET max_locks_per_transaction = 1024'
+          docker restart "$SERVICE"
+          for _ in $(seq 60); do docker exec "$SERVICE" pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
+          test "$(docker exec "$SERVICE" psql -U postgres -Atc 'SHOW max_locks_per_transaction')" = 1024
+        env:
+          SERVICE: ${{ job.services.postgres.id }}
       - name: Move brains to the real engine and back
         shell: bash
         run: |
@@ -237,12 +335,37 @@ jobs:
           GBRAIN_TEST_COPY_DATABASE_URL: ${{ matrix.database == 'postgres' && 'postgresql://postgres:postgres@localhost:5432/gbrain_test' || '' }}
           GBRAIN_TEST_REQUIRE_RUST_NEXT: '1'
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+      - name: Prove which database the brains were moved from
+        id: proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          # The server's own write log counts every database, those that the groups have dropped again too. A server that only
+          # started has about 25,000 records; one small migrated brain adds more than 15,000.
+          records="$(docker exec "$SERVICE" psql -U postgres -d postgres -Atc 'SELECT wal_records FROM pg_stat_wal')"
+          echo "$DATABASE: $records records are in the Postgres service's write log."
+          case "$DATABASE" in
+            postgres) test "$records" -gt 250000 ;;
+            pglite) test "$records" -lt 50000 ;;
+            *) exit 1 ;;
+          esac
+          echo "$DATABASE=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+        env:
+          DATABASE: ${{ matrix.database }}
+          SERVICE: ${{ job.services.postgres.id }}
 
   macos-26-arm64-fullfsync:
     name: macOS 26 arm64 build & F_FULLFSYNC file+dir runtime proof
+    needs: scope
+    if: needs.scope.outputs.needed == 'true'
+    # Each run waits for one of two places, so the other Macs stay free for releases.
+    concurrency:
+      group: rust-next-mac-${{ needs.scope.outputs.mac }}
+      queue: max
     runs-on: macos-26
     # Every save waits for the disk here, and the store's tests save many thousands of times.
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -295,7 +418,38 @@ jobs:
           out="$(cargo test --release --locked -p gbrain-wal --lib fs::macos_fullfsync_tests::macos_fullfsync_file_and_dir_durability -- --exact --nocapture)"
           printf '%s\n' "$out"
           grep -q 'test result: ok\. 1 passed; 0 failed' <<< "$out"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
       - name: Run full release test suite on macos-26
-        working-directory: rust-next/stage1-integrated
+        run: bun scripts/rust-next-tests.ts --at-once 8
+
+  rust-addon-required:
+    name: rust-addon-required
+    needs: [scope, linux-x86_64, linux-move, macos-26-arm64-fullfsync]
+    # GitHub counts a skipped required job as passed, so this one always runs.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every Rust job succeeded on this commit, or nothing here needs them
+        id: gate
+        shell: bash
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          cargo test --workspace --release --locked
+          set -euo pipefail
+          verdict="$(jq -r --arg sha "$GITHUB_SHA" '
+            . as $needs
+            | if .scope.result != "success" then "blocked: the job that looks for Rust changes is \(.scope.result // "missing")"
+              elif .scope.outputs.needed == "false" then "ok: nothing here touches the Rust engine or the move to it"
+              elif .scope.outputs.needed != "true" then "blocked: it is unknown whether this change touches the Rust engine"
+              else
+                [ (("linux-x86_64", "linux-move", "macos-26-arm64-fullfsync") | select($needs[.].result != "success") | "\(.) is \($needs[.].result // "missing")"),
+                  (("pglite", "postgres") | select($needs["linux-move"].outputs[.] != $sha) | "no proof that brains were moved from \(.) on \($sha)") ]
+                | if length == 0 then "ok: Linux, macOS and both moves succeeded on \($sha)" else "blocked: " + join("; ") end
+              end' <<< "$NEEDS")"
+          case "$verdict" in
+            "ok: "*) echo "$verdict" ;;
+            *) echo "::error::$verdict. Fix: open the red or missing job of this run; a new push or \"Re-run failed jobs\" runs it again. Docs: docs/ci-event-parity.md#rust-engine-gate"; exit 1 ;;
+          esac
