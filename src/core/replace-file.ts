@@ -147,7 +147,7 @@ export function replaceFile(path: string, staged: string | null, expected: strin
   swapFile(path, staged, expected, wrote);
   try {
     const place = placeOf(path), at = checkoutOf(place);
-    if (at) rememberWritten(at.git, relative(at.top, place).split(sep).join('/'), () => staged === null ? null : hash ?? hashFile(place));
+    if (at) rememberWritten(at.git, relative(at.top, place).split(sep).join('/'), () => staged === null ? null : hash ?? hashFile(place), expected);
   } catch { /* silent-read-ok: the file is in place; without the line the next update may take it for one that an earlier one left */ }
 }
 /** The same for what isn't gbrain's own text: it puts a file back as Git has it. */

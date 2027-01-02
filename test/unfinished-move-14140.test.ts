@@ -14,6 +14,7 @@ import { acquireCommitLock, commitAndPush, commitPathsLocked, pullShared, readPe
 import { moveKeepingLocalFiles } from '../src/core/git/fast-forward.ts';
 import { pullRepo, putBackUnfinished } from '../src/core/git-remote.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { sha256 } from '../src/core/persistence/digest.ts';
 import { refreshWorktree } from '../src/core/persistence/worktree-refresh.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { performSync } from '../src/commands/sync.ts';
@@ -915,6 +916,15 @@ for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) d
     if (!commits) commitPathsLocked(reader, ['a.md'], 'from gbrain', { lockWaitMs: 1000 });
     expect(read('a.md')).toBe(null);
     expect(git(reader, 'log', '--format=', '--name-status', '--no-merges', '-1', '--', 'a.md')).toBe('D\ta.md');
+  }), 120_000);
+
+  test('a save that gbrain takes back leaves the file to the next update', () => withKilled(async () => {
+    truncateSync(at('long.md'), 5_000);
+    const cut = read('long.md')!, saved = `${cut}More.\n`;
+    writePageFile(at('long.md'), saved, sha256(cut)); writePageFile(at('long.md'), cut, sha256(saved));
+    unlock();
+    await putBackUnfinished(reader, () => true);
+    expect(read('long.md')).toBe(files['long.md']);
   }), 120_000);
 
   test('an entry or a take goes into the whole note, not into what the update left of it', () => withKilled(async engine => {

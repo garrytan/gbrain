@@ -4,7 +4,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { rewriteFileSync } from '../atomic-write.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -123,11 +123,13 @@ export async function withSourceFilesystemLock<T>(engine: BrainEngine, path: str
   }
 }
 
-/** #14140: a note that a stopped update cut short is whole again before anything reads it to write into it. Where Git can't do that yet, the work goes on, and a commit of that note is refused. */
+/** #14140: a note that a stopped update cut short is whole again before anything reads it to write into it. Where Git can't do that yet, the work goes on as it did before. */
 export async function putBackFirst(folder: string): Promise<void> {
-  const at = checkoutOf(resolve(folder, '.git'));
-  if (!at || !isUpdateUnfinished(at.git)) return;
-  try { await (await import('../git/put-back.ts')).putBackUnfinished(at.top, () => false); } catch (error) { process.stderr.write(`[gbrain] ${(error as Error).message}\n`); }
+  try {
+    const at = checkoutOf(resolve(folder, '.git'));
+    if (!at || !isUpdateUnfinished(at.git) || existsSync(resolve(at.git, 'index.lock'))) return;
+    await (await import('../git/put-back.ts')).putBackUnfinished(at.top, () => false);
+  } catch (error) { process.stderr.write(`[gbrain] ${(error as Error).message}\n`); }
 }
 
 export function assertSourceFilePath(path: string): string {
