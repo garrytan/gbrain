@@ -26,7 +26,7 @@
  * a PGLite file that already grew (that needs VACUUM FULL).
  */
 import type { BrainEngine } from './engine.ts';
-import { AUDIT_LOG_OPERATIONS } from './mcp-usage.ts';
+import { AUDIT_LOG_OPERATIONS, IS_USE_SQL } from './mcp-usage.ts';
 import { CALLER_COLUMNS } from './request-caller.ts';
 import { isMissingSchemaObject } from './utils.ts';
 
@@ -100,9 +100,9 @@ WITH victims AS MATERIALIZED (
    FOR UPDATE SKIP LOCKED
 ), deleted AS (
   DELETE FROM mcp_request_log l USING victims v WHERE l.id = v.id
-  RETURNING l.token_name, l.created_at, l.operation <> 'refused' AS let_in
+  RETURNING l.token_name, l.created_at, l.${IS_USE_SQL} AS is_use
 ), agg AS (
-  SELECT COALESCE(token_name, '') AS token_name, count(*) FILTER (WHERE let_in)::bigint AS n, max(created_at) FILTER (WHERE let_in) AS used, max(created_at) AS newest
+  SELECT COALESCE(token_name, '') AS token_name, count(*) FILTER (WHERE is_use)::bigint AS n, max(created_at) FILTER (WHERE is_use) AS used, max(created_at) AS newest
     FROM deleted GROUP BY 1
 ), tallied AS (
   INSERT INTO mcp_request_log_rollup AS r (token_name, requests, last_used_at, pruned_through)
@@ -180,7 +180,7 @@ export async function runMcpLogRetention(engine: BrainEngine, opts: McpLogPruneO
  */
 export async function lifetimeUsage(engine: BrainEngine, tokenNames: string[]): Promise<Map<string, { requests: number; last_used_at: string | null }>> {
   if (tokenNames.length === 0) return new Map();
-  const kept = `SELECT token_name, count(*)::bigint AS n, max(created_at) AS newest FROM mcp_request_log WHERE token_name = ANY($1::text[]) AND operation <> 'refused' GROUP BY token_name`;
+  const kept = `SELECT token_name, count(*)::bigint AS n, max(created_at) AS newest FROM mcp_request_log WHERE token_name = ANY($1::text[]) AND ${IS_USE_SQL} GROUP BY token_name`;
   const rows = await engine.executeRaw<{ token_name: string; requests: string | number; last_used_at: unknown }>(
     (await rollupTablePresent(engine))
       ? `SELECT token_name, sum(n)::bigint AS requests, max(newest) AS last_used_at FROM (

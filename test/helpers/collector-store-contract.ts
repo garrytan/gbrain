@@ -1,7 +1,7 @@
 /** What every `CollectorStore` promises (`src/core/connectors/saving.ts`), run against each engine. */
 import { describe, expect, test } from 'bun:test';
 import { ConnectorAuthError, ConnectorRateLimitedError } from '../../src/core/connectors/client.ts';
-import { CollectorAccountTakenError, type CollectorPage, type CollectorSource, type CollectorStore } from '../../src/core/connectors/saving.ts';
+import { CollectorAccountTakenError, type CollectorEnd, type CollectorPage, type CollectorSource, type CollectorStore } from '../../src/core/connectors/saving.ts';
 
 export interface StoreUnderTest {
   /** `another: true`: a second process on the same brain. */
@@ -201,6 +201,29 @@ export function collectorStoreContract(name: string, make: () => StoreUnderTest)
       expect(await store.status(source)).toMatchObject({ lastGoodAt: good, lastRun: { stopped: { reason: 'cancelled' } } });
       expect(Object.keys(await t.pages(source))).toEqual(['posts/1']);
       await store.withAccount(source, async run => { expect(run.position<number>()).toBe(2); });
+    });
+
+    test('a run that only left older history is a good one, and the status says whether history is still read', async () => {
+      const t = make();
+      const { store, source } = await open(t);
+      const run = (end: CollectorEnd) => store.withAccount(source, async () => end);
+      const limited = { reason: 'rate_limited' as const, message: 'too many requests' };
+      expect((await store.status(source)).olderItems).toBeNull();
+      await run({ stopped: limited });
+      expect(await store.status(source)).toMatchObject({ lastGoodAt: null, olderItems: null });
+      await run({ stopped: limited, more: true });
+      expect(await store.status(source)).toMatchObject({ lastGoodAt: null, olderItems: 'loading' });
+      const upToDate = await run({ stopped: limited, more: true, upToDate: true });
+      expect(upToDate.stopped?.reason).toBe('rate_limited');
+      expect(await store.status(source)).toMatchObject({ lastGoodAt: upToDate.finishedAt, olderItems: 'loading', lastRun: { stopped: { reason: 'rate_limited' } } });
+      for (const end of [{ stopped: { reason: 'failing' as const, message: 'broken' }, more: true, upToDate: true }, { stopped: limited }]) {
+        await run(end);
+        expect(await store.status(source)).toMatchObject({ lastGoodAt: upToDate.finishedAt, olderItems: 'loading' });
+      }
+      await run({});
+      expect((await store.status(source)).olderItems).toBe('done');
+      await run({ stopped: limited, more: true });
+      expect((await store.status(source)).olderItems).toBe('done');
     });
 
     test('text is added once for each request ID', async () => {

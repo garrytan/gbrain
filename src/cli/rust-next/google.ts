@@ -31,7 +31,7 @@ import { parseMarkdown, serializeMarkdown } from '../../core/markdown.ts';
 import { OperationError, opError } from '../../core/ops/contract.ts';
 import { acquirePageLock } from '../../core/page-lock.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../../core/persistence/content-author-schema.ts';
-import { configThere, googleSettings, googleSettingsFile, ID_KEY, lacksHere, purgedItem, savedItems, type GoogleRun, type GoogleSettings, type GoogleSoFar, type Waiting } from '../../core/rust-next/google-settings.ts';
+import { GOOGLE_LIMIT, configThere, googleSettings, googleSettingsFile, ID_KEY, lacksHere, purgedItem, savedItems, type GoogleRun, type GoogleSettings, type GoogleSoFar, type Waiting } from '../../core/rust-next/google-settings.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { execFileSync } from '../../core/spawn.ts';
 import { massReconcileAllowed } from '../../core/sync-reconcile.ts';
@@ -477,10 +477,11 @@ async function readGoogle(gbrain: GBrainConfig, config: RustNextConfig, source: 
   for (const [name, take] of Object.entries({ gmail, contacts, calendar })) {
     if (!cfg.services.includes(name as GoogleService)) continue;
     inARow = 0;
-    try { await take(); } catch (e) { ran.errors[name] = isUsageLimit(e) ? 'Google takes no more requests for now. The rest is read next time.' : why(e); }
+    try { await take(); } catch (e) { ran.errors[name] = isUsageLimit(e) ? GOOGLE_LIMIT : why(e); }
   }
   ran.waiting = waiting.size;
   settings.last = ran;
+  if (Object.keys(ran.errors).length === 0) settings.good = ran.at;
   save();
   return ran;
 }
@@ -494,7 +495,12 @@ export async function syncGoogle(gbrain: GBrainConfig, config: RustNextConfig, s
   const nothing: GoogleRun = { at: new Date().toISOString(), saved: 0, deleted: 0, waiting: 0, failing: [], errors: {}, notes: [] };
   if (!lock) return { ...nothing, notes: ['Another run is reading Google for this source now.'] };
   const alive = setInterval(() => { void lock.refresh(); }, 60_000);
-  try { return await readGoogle(gbrain, config, source, root, full); } catch (e) { return { ...nothing, errors: { google: why(e) } }; } finally { clearInterval(alive); await lock.release(); }
+  try { return await readGoogle(gbrain, config, source, root, full); } catch (e) {
+    const ran = { ...nothing, errors: { google: why(e) } };
+    // Settings that can't be read are what went wrong then, and stay as they are.
+    try { const settings = googleSettings(config.dir, source); if (settings) keep(config.dir, source, { ...settings, last: ran }); } catch { /* `ran` says it */ }
+    return ran;
+  } finally { clearInterval(alive); await lock.release(); }
 }
 
 /** What a run did, or how a source stands, line by line. */
