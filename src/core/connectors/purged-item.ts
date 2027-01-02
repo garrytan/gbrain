@@ -101,6 +101,17 @@ export async function purgedPageOfChat(engine: BrainEngine, sourceId: string, pa
   return purge?.slug ?? null;
 }
 
+/** Whether a chat's pages were deleted here and none of it is left. The nightly cleanup erases a deleted page later; the owner's kept copy still has its name. */
+export async function deletedPageOfChat(engine: BrainEngine, sourceId: string, partId: string): Promise<boolean> {
+  const [, pages, hash] = CHAT_PAGE.exec(partId)!;
+  const label = pages!.slice(0, -'0123456789abcdef-p'.length);
+  const [row] = await engine.executeRaw<{ was: boolean }>(`SELECT NOT EXISTS (SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND starts_with(frontmatter->>'id', $2))
+    AND (EXISTS (SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL AND starts_with(frontmatter->>'id', $2))
+      OR EXISTS (SELECT 1 FROM kept_pages WHERE source_id=$1 AND restored_at IS NULL AND slug ~ $3 AND (slug !~ '^conversations/sessions/' OR slug ~ $4))) AS was`,
+  [sourceId, pages, `-${hash}(-p[0-9]+)?$`, `-${label}${hash}(-p[0-9]+)?$`]);
+  return row!.was;
+}
+
 /** The command that reads a connector's items again, also those that did not change. Without managed writes nothing makes Google mail do that. */
 export const readAllAgain = (sourceId: string, connector: string, managed: boolean) => connector === 'google' && managed ? `gbrain sync --source ${sourceId} --reset-checkpoint`
   : `gbrain sync --source ${sourceId} --full${connector === 'google' ? ' (an email thread comes back with its next message)' : ''}`;

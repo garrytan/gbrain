@@ -19,7 +19,7 @@
  *   GBRAIN_CONNECTOR_<PROVIDER>_COOKIE / _TOKEN
  */
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { atomicWriteFileSync, validateAtomicStagingPath } from '../atomic-write.ts';
@@ -85,6 +85,12 @@ function ensureDir(gbrainHome?: string): void {
 function writeCredentialAtomic(target: string, cred: ConnectorCredential, assertHeld: () => void, gbrainHome?: string): void {
   ensureDir(gbrainHome);
   atomicWriteFileSync(target, JSON.stringify(cred, null, 2) + '\n', { mode: 0o600, afterStagingFlush: assertHeld });
+}
+
+/** Where the readable file really is, when its name is a link. Another program may keep that one, so GBrain neither takes it over nor removes it, and names it. */
+function linkedFile(provider: CredentialProviderName, gbrainHome?: string): string | null {
+  const path = credentialPath(provider, gbrainHome);
+  try { return lstatSync(path).isSymbolicLink() ? realpathSync(path) : null; } catch { return null; } // silent-read-ok: no such file, or a link to none
 }
 
 function unlinkCredentialFile(target: string): boolean {
@@ -233,14 +239,16 @@ export function readableCopies(provider: CredentialProviderName, gbrainHome?: st
 }
 
 /** Why a readable copy is still there. `waiting`: its encrypted copy hasn't worked yet. */
-export type ReadableWhy = 'waiting' | 'not_taken_over' | 'other_key' | 'service_login' | 'older' | 'not_a_sign_in' | 'extra_copy';
+export type ReadableWhy = 'waiting' | 'not_taken_over' | 'other_key' | 'service_login' | 'older' | 'not_a_sign_in' | 'extra_copy' | 'linked';
 export interface ReadableSignIn { provider: CredentialProviderName; files: string[]; why: ReadableWhy }
 
 /** The sign-ins with a readable copy, and why each one stays. Meaningful once the vault is encrypted. */
 export function readableSignIns(gbrainHome?: string): ReadableSignIn[] {
-  return SIGN_IN_PROVIDERS.flatMap(provider => {
+  return SIGN_IN_PROVIDERS.flatMap((provider): ReadableSignIn[] => {
     const files = readableCopies(provider, gbrainHome);
     if (files.length === 0) return [];
+    const linked = linkedFile(provider, gbrainHome);
+    if (linked) return [{ provider, files: [linked, ...files.filter(path => path !== credentialPath(provider, gbrainHome))], why: 'linked' }];
     const { file, entry, from } = find(provider, DEFAULT_ACCOUNT, gbrainHome);
     const why: ReadableWhy = !file ? existsSync(credentialPath(provider, gbrainHome)) ? 'not_a_sign_in' : 'extra_copy'
       : from === 'vault' ? entry!.meta.replaces_file === digestOf(file) ? 'waiting' : 'older'
@@ -256,7 +264,7 @@ export function readableSignIns(gbrainHome?: string): ReadableSignIn[] {
  */
 export async function takeOverSignIn(provider: CredentialProviderName, gbrainHome?: string, backUp: (path: string) => Promise<unknown> = backUpStoredKey): Promise<void> {
   try {
-    if (readableCopies(provider, gbrainHome).length === 0) return;
+    if (readableCopies(provider, gbrainHome).length === 0 || linkedFile(provider, gbrainHome)) return;
     const vault = new FileVaultBackend(vaultPath(gbrainHome));
     if (!await vault.encrypted()) return;
     await withVaultLockAsync(credentialPath(provider, gbrainHome), async (assertHeld) => {
@@ -292,7 +300,7 @@ function removeStoppedWrites(provider: CredentialProviderName, assertHeld: () =>
 export async function connectorSignInWorked(provider: CredentialProviderName, account?: string, gbrainHome?: string): Promise<boolean> {
   try {
     const name = signInAccount(account), used = readFromVault.get(proofKey(provider, name, gbrainHome));
-    if (name !== DEFAULT_ACCOUNT || used === undefined || !existsSync(credentialPath(provider, gbrainHome))) return false;
+    if (name !== DEFAULT_ACCOUNT || used === undefined || !existsSync(credentialPath(provider, gbrainHome)) || linkedFile(provider, gbrainHome)) return false;
     const vault = new FileVaultBackend(vaultPath(gbrainHome));
     return await withVaultLockAsync(credentialPath(provider, gbrainHome), async (assertHeld) => {
       const file = readPlain(provider, gbrainHome), entry = await vault.get(idOf(provider, name)), saved = entry && fromEntry(entry);
@@ -427,7 +435,7 @@ export async function commitConnectorCredentialAsync(
       // Replaced by its owner, as the file always was by the next save.
       removeStoppedWrites(provider, assertHeld, gbrainHome);
       assertHeld();
-      unlinkCredentialFile(target);
+      if (!linkedFile(provider, gbrainHome)) unlinkCredentialFile(target);
     }
     return next;
   }, opts?.waitMs);

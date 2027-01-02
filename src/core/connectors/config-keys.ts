@@ -38,7 +38,7 @@ export const syncFloorMinKey = () => 'connectors.sync_floor_min';
 export const embedKickoffMinPagesKey = () => 'connectors.embed_kickoff_min_pages';
 export const doctorStaleHoursKey = () => 'connectors.doctor_stale_hours';
 
-/** One switch per service, for all its sign-ins. */
+/** One switch per service, for all its sign-ins; one with a name of its own joins with its first sync (`unattendedSource`). */
 export const autoSyncKey = (p: ConnectorProviderName) => `connectors.${p}.auto_sync`;
 export const authErrorAtKey = (p: ConnectorRef) => `connectors.${p}.auth_error_at`;
 
@@ -68,6 +68,25 @@ export async function readConnectorState(
   if (sourceId !== scheduled) return null;
   return (await engine.getConfig(legacyProviderKey(p, field))) || null;
 }
+
+/**
+ * The source an unattended sync of this sign-in writes to. One with a name of its own goes on where its last sync went,
+ * because the scheduled source can have other readers than this account's owner wants. Null: it was never synced, so its
+ * owner hasn't chosen yet.
+ */
+export async function unattendedSource(engine: BrainEngine, ref: ConnectorRef): Promise<string | null> {
+  if (!ref.includes(':')) return (await engine.getConfig(sourceIdKey())) || 'default';
+  const start = connectorSourceKey(ref, '', 'last_sync_at').slice(0, -'.last_sync_at'.length);
+  let last: { source: string; at: string } | null = null;
+  for (const key of await engine.listConfigKeys(start)) {
+    if (!key.endsWith('.last_sync_at')) continue;
+    const at = await engine.getConfig(key), source = key.slice(start.length, -'.last_sync_at'.length);
+    if (at && (!last || at > last.at)) last = { source, at };
+  }
+  return last?.source ?? null;
+}
+/** Said where an unattended sync leaves out a sign-in whose source isn't chosen yet. */
+export const sourceNotChosen = (ref: ConnectorRef): string => `it has no source yet. Sync it once, and later syncs go to the same source: gbrain connectors sync ${connectorRefArgs(ref).join(' ')} --source <id>`;
 
 /** Write a per-source stamp; the scheduled source retires the legacy scalar. */
 export async function writeConnectorState(

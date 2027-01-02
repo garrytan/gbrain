@@ -59,10 +59,19 @@ gbrain connectors logout chatgpt --account work
 ```
 
 Each has its own progress, unfinished conversations and "sign in again" mark.
-`auto_sync` covers all sign-ins of a service, and so does `sync --all`. Without
-`--account`, a command means the sign-in that has no name of its own; the
-`GBRAIN_CONNECTOR_*` variables replace only that one. All conversations of a
-service land in the same source, under `conversations/<provider>/`.
+Without `--account`, a command means the sign-in that has no name of its own; the
+`GBRAIN_CONNECTOR_*` variables replace only that one.
+
+Everyone who may read a source can read the conversations in it. To keep an
+account's conversations apart, name a source at its first sync:
+`gbrain connectors sync chatgpt --account work --source <id>`. Without `--source`
+they go to the same source as the others, under `conversations/<provider>/`.
+`auto_sync` and `sync --all` include a sign-in with a name only after that first
+sync, and use the source of its last sync.
+
+The first sync of a sign-in lists everything, and leaves out a conversation whose
+page was deleted from that source. The result says how many; `--full` brings them
+back.
 
 ### Headless lane (an agent without a terminal)
 

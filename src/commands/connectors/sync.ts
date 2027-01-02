@@ -20,7 +20,7 @@ import { isFailedConnectorSync, runConnectorSync } from '../../core/connectors/s
 import type { ConnectorSyncResult } from '../../core/connectors/sync.ts';
 import { connectorProviderNames, isConnectorProviderName } from '../../core/connectors/registry.ts';
 import { listConnectorAccounts, SIGN_INS_LOCKED, signInStatus } from '../../core/connectors/credentials.ts';
-import { autoSyncKey, connectorRef, isTruthy, sourceIdKey } from '../../core/connectors/config-keys.ts';
+import { autoSyncKey, connectorRef, connectorRefArgs, isTruthy, sourceIdKey, sourceNotChosen, unattendedSource } from '../../core/connectors/config-keys.ts';
 import { MAX_CONNECTOR_REQUESTS_PER_RUN } from '../../core/connectors/client.ts';
 import { parseDurationSeconds } from '../../core/sync-concurrency.ts';
 import type { ConnectorProviderName } from '../../core/connectors/types.ts';
@@ -103,7 +103,7 @@ export async function runConnectorSyncCmd(engine: BrainEngine, argv: string[], d
   const { provider, providerIndex, flags } = parseFlags(args);
 
   // Resolve the target provider set.
-  let targets: Array<{ provider: ConnectorProviderName; account?: string }>;
+  let targets: Array<{ provider: ConnectorProviderName; account?: string; sourceId?: string }>;
   if (flags.all) {
     if (account !== undefined) {
       throw syncUsageError('--all syncs every saved sign-in, so it takes no --account.', {
@@ -121,8 +121,15 @@ export async function runConnectorSyncCmd(engine: BrainEngine, argv: string[], d
     // #7515: --all is the scheduled form, so a provider whose owner turned auto_sync off is left alone.
     targets = [];
     for (const p of credentialed) {
-      if (isTruthy(await engine.getConfig(autoSyncKey(p)))) targets.push(...listConnectorAccounts(p).map(saved => ({ provider: p, account: saved.account })));
-      else console.error(`Skipped ${p}: connectors.${p}.auto_sync is off (\`gbrain connectors sync ${p}\` syncs it explicitly).`);
+      if (isTruthy(await engine.getConfig(autoSyncKey(p)))) {
+        for (const { account: name } of listConnectorAccounts(p)) {
+          const ref = connectorRef(p, name), last = await unattendedSource(engine, ref);
+          if (ref === p) targets.push({ provider: p, account: name });
+          else if (last === null) console.error(`Skipped ${ref}: ${sourceNotChosen(ref)}`);
+          else if (flags.source && flags.source !== last) console.error(`Skipped ${ref}: its conversations go to the source ${last}, not to ${flags.source}.`);
+          else targets.push({ provider: p, account: name, sourceId: last });
+        }
+      } else console.error(`Skipped ${p}: connectors.${p}.auto_sync is off (\`gbrain connectors sync ${p}\` syncs it explicitly).`);
     }
   } else if (isConnectorProviderName(provider)) {
     targets = [{ provider, account }];
@@ -134,11 +141,11 @@ export async function runConnectorSyncCmd(engine: BrainEngine, argv: string[], d
     });
   }
 
-  const sourceId = flags.source ?? (await engine.getConfig(sourceIdKey())) ?? 'default';
+  const scheduled = flags.source ?? (await engine.getConfig(sourceIdKey())) ?? 'default';
   const results: ConnectorSyncResult[] = [];
   const deadlineAt = flags.deadlineSec !== undefined ? Date.now() + flags.deadlineSec * 1000 : undefined;
 
-  for (const { provider: p, account: name } of targets) {
+  for (const { provider: p, account: name, sourceId = scheduled } of targets) {
     const ref = connectorRef(p, name);
     if (flags.background && !flags.dryRun) {
       const submitted = await submitBackground(engine, p, name, sourceId, flags);
@@ -210,5 +217,6 @@ function printResult(r: ConnectorSyncResult, sourceId: string): void {
       (r.embedKickoff !== 'none' && r.embedKickoff !== 'below_threshold' ? `  embed:${r.embedKickoff}` : ''),
   );
   if (i?.purged) console.log(`  ${i.purged} conversation(s) left out, because a page of theirs was purged (gbrain pages purges list --source ${sourceId}). To let one back in: gbrain pages unpurge <slug> --source ${sourceId}, then gbrain connectors sync ${r.provider} --source ${sourceId} --full`);
+  if (i?.deleted) console.log(`  ${i.deleted} conversation(s) left out, because their page was deleted from ${sourceId}. To bring them back, with all others: gbrain connectors sync ${connectorRefArgs(connectorRef(r.provider, r.account)).join(' ')} --source ${sourceId} --full`);
   if (r.hint) console.log(`  ${r.hint.split('\n')[0]}`);
 }

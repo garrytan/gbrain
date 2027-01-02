@@ -20,7 +20,7 @@ import {
   connectorRefArgs,
   isTruthy,
   readConnectorState,
-  sourceIdKey,
+  sourceIdKey, unattendedSource,
 } from '../../core/connectors/config-keys.ts';
 import { takeAccountFlag } from './account-flag.ts';
 import { fullSyncArgv, readFailedLedger, toolResultsNote } from '../../core/connectors/failed-ledger.ts';
@@ -53,9 +53,9 @@ export async function runConnectorStatus(engine: BrainEngine, argv: string[]): P
   }
 
   const rows = [];
-  const sourceId = (await engine.getConfig(sourceIdKey())) || 'default';
+  const scheduled = (await engine.getConfig(sourceIdKey())) || 'default';
   for (const { prov, name } of providers.flatMap(prov => prov ? (account === undefined ? connectorAccountNames(prov.name) : [account]).map(name => ({ prov, name })) : [])) {
-    const ref = connectorRef(prov.name, name);
+    const ref = connectorRef(prov.name, name), sourceId = await unattendedSource(engine, ref) ?? scheduled;
     const { resolved, problem } = signInStatus(prov.name, name);
     const ledger = await readFailedLedger(engine, ref, sourceId);
     const unresolved = Object.entries(ledger).map(([id, e]) => ({

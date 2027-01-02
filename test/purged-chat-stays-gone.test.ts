@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeContext } from '../src/cli/main.ts';
 import { fmtSummary } from '../src/commands/transcripts.ts';
-import { saveCredential } from '../src/core/connectors/credentials.ts';
+import { commitConnectorCredentialAsync, saveCredential } from '../src/core/connectors/credentials.ts';
 import { purgedPageOfChat } from '../src/core/connectors/purged-item.ts';
 import { runConnectorSync } from '../src/core/connectors/sync.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -25,6 +25,7 @@ import { connectTemplateBrain } from './helpers/brain-template.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 
 setDefaultTimeout(120_000);
 const SOURCE = 'chats', PRIVATE = 'the private detail';
@@ -176,5 +177,28 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await call('unpurge_page', { slug });
     await sync(true);
     expect((await live(`c-${n}x`))[0]!.body).toContain('Noon works.');
+  }));
+
+  for (const cleaned of [false, true]) test(`the first sync of another sign-in leaves out a deleted chat${cleaned ? ', also after the nightly cleanup' : ''}, and --full brings it back`, () => inHome(async () => {
+    const made = ['one', 'two'].map(name => ({ id: `d-${++n}`, title: `Chat ${name}`, createTime: T0 - 100, updateTime: T0, turns: [{ role: 'user' as const, text: `d-${n}x: ${name}` }, { role: 'assistant' as const, text: 'Understood.' }] }));
+    const handler = chatgptHandler(newFixtureState(made));
+    const sync = async (account?: string, full = false) => {
+      await commitConnectorCredentialAsync({ provider: 'chatgpt', ...(account ? { account } : {}), strategy: 'browser-session', cookie: 'sessionKey=fixture', savedAt: new Date(0).toISOString() });
+      return runConnectorSync(engine, { provider: 'chatgpt', ...(account ? { account } : {}), sourceId: SOURCE, full, ...(managed ? { context: await context() } : {}),
+        deps: { fetchImpl: async (url, init) => handler(new Request(url, init as RequestInit)), now: () => (T0 + 86_400) * 1000, sleep: () => Promise.resolve() } });
+    };
+    const [gone, kept] = made.map(chat => `${chat.id}x`) as [string, string], account = `later-${n}`;
+    await sync(`first-${n}`);
+    const slug = await slugOf(gone);
+    await call('delete_page', { slug, expected_revision: (await call('get_page', { slug })).revision });
+    if (cleaned) {
+      await purgeDeletedPagesCoordinated(engine, 0);
+      expect(await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2', [SOURCE, slug])).toEqual([]);
+    }
+    expect(await sync(account)).toMatchObject({ unresolved: 0, ingest: { deleted: 1, errored: 0 } });
+    expect(await live(gone)).toEqual([]);
+    expect(await live(kept)).toHaveLength(1);
+    await sync(account, true);
+    expect(await live(gone)).toHaveLength(1);
   }));
 });

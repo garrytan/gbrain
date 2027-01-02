@@ -23,7 +23,7 @@ import {
   connectorRef,
   isTruthy,
   readConnectorState,
-  sourceIdKey,
+  sourceIdKey, unattendedSource,
 } from '../connectors/config-keys.ts';
 import { isConnectorProviderName } from '../connectors/registry.ts';
 
@@ -54,9 +54,9 @@ const connectors_status: Operation = {
     const only = typeof p.provider === 'string' ? p.provider : undefined;
     const providers = connectorProviders.filter((prov) => !only || prov.name === only);
     const out = [];
-    const sourceId = (await ctx.engine.getConfig(sourceIdKey())) || 'default';
+    const scheduled = (await ctx.engine.getConfig(sourceIdKey())) || 'default';
     for (const { prov, account } of providers.flatMap(prov => connectorAccountNames(prov.name).map(account => ({ prov, account })))) {
-      const { resolved, problem } = signInStatus(prov.name, account), ref = connectorRef(prov.name, account);
+      const { resolved, problem } = signInStatus(prov.name, account), ref = connectorRef(prov.name, account), sourceId = await unattendedSource(ctx.engine, ref) ?? scheduled;
       out.push({
         provider: prov.name,
         account,

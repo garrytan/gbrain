@@ -2,6 +2,8 @@
 
 ### Added
 - Name the second sign-in: `gbrain connectors auth chatgpt --account work`. `sync`, `status` and `logout` take `--account` too, and `gbrain sources add --kind meetings` takes it to read with that key. Each sign-in keeps its own progress and its own "sign in again" mark.
+- You choose where an account's conversations go at its first sync, with `--source <id>`. `auto_sync` and `sync --all` include it after that, in the same source.
+- The first sync of a sign-in leaves out conversations whose page you deleted from that source, and says how many. `--full` brings them back.
 
 ### Fixed
 - On autopilot, a chat service that refused every sync (ChatGPT behind a bot check, for example) could keep the next one from ever syncing. Each sign-in now gets its own job.

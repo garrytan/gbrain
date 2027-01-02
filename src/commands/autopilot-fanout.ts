@@ -802,7 +802,8 @@ export async function maybeDispatchConnectorSyncs(
     authErrorAtKey,
     readConnectorState,
     syncFloorMinKey,
-    sourceIdKey,
+    unattendedSource,
+    sourceNotChosen,
     isTruthy,
     isConnectorSyncStale,
     DEFAULT_SYNC_FLOOR_MIN,
@@ -814,7 +815,6 @@ export async function maybeDispatchConnectorSyncs(
     const n = parseInt(floorCfg, 10);
     if (Number.isFinite(n) && n >= 1) floorMin = n;
   }
-  const sourceId = (await engine.getConfig(sourceIdKey())) || 'default';
   const dispatched: string[] = [];
 
   const saved: Array<{ provider: ConnectorProviderName; account: string; savedAt: string }> = [];
@@ -829,7 +829,12 @@ export async function maybeDispatchConnectorSyncs(
   }
 
   for (const { provider, account, savedAt } of saved) {
-    const ref = connectorRef(provider, account);
+    const ref = connectorRef(provider, account), sourceId = await unattendedSource(engine, ref);
+    if (sourceId === null) {
+      if (opts.jsonMode) emit(JSON.stringify({ event: 'connector_sync_skipped', provider, account, reason: 'no_source_yet' }));
+      else log(`[dispatch] skipped connector-sync ${ref}: ${sourceNotChosen(ref)}`);
+      continue;
+    }
     // A dead cookie stamps auth_error_at; skip until the user re-auths (a fresh
     // credential's savedAt will be newer than the stale error).
     const authErrorAt = await engine.getConfig(authErrorAtKey(ref));
