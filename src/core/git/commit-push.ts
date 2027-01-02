@@ -24,14 +24,14 @@
  * (#7010; the owner's Git effects publish this way). CLI-only; never exposed
  * over MCP (it pushes with host credentials).
  */
-import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { DEFAULT_SCAN_TIMEOUT_MS, rangeSecretRefusal, scanRange } from './range-secret-scan.ts';
 import { loadWorkspaceAllowlist } from '../secret-scan-allowlist.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
-import { assertNoneCutShort, clearUnfinished, hasUnfinishedMove, undoUnfinishedMove, unfinishedSince } from './unfinished-move.ts';
+import { assertNoneCutShort, clearUnfinished, hasUnfinishedMove, keepWritten, undoUnfinishedMove } from './unfinished-move.ts';
 import { blockedFiles, blockedReason, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
 import { lagBehind, lagOf, noteFetched, noteMoved, type Blocking, type Lag } from './behind.ts';
 import { cachedGitVersion, mergeTrees, type MergeTree } from './merge-trees.ts';
@@ -53,6 +53,8 @@ import { shellQuote, type Action, type Notice } from '../agent-output.ts';
 import { askSync, assertUpstreamKept, clearUpstreamReplaced, noteUpstream, pushesElsewhere, upstreamHeld } from './upstream-history.ts';
 import { onPushMode, redactUnpushed, spoolSealer, type RedactOutcome } from './redact-unpushed.ts';
 import { isSyncable } from '../sync.ts';
+import { sha256 } from '../persistence/digest.ts';
+import { hashFile } from '../persistence/large-file.ts';
 import { untrackAdmitted, untrackTargets, type UntrackPageVerdict } from './untrack-admission.ts';
 export { untrackAdmitted, untrackPageCandidates } from './untrack-admission.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
@@ -544,7 +546,10 @@ function stagePaths(root: string, rel: string[], before: string[], flagged: stri
     if (!specs.length) continue;
     const args = ['add', mode, '--', ...literalPathspecs(specs)];
     const add = indexCopy ? git(root, args, { env }) : withIndexRetry(root, args, 'git add', env);
-    if (add.code !== 0) throw opError('commit_paths_invalid', 'git add refused the given paths.', add.stderr.trim().slice(0, 300) || 'Check the paths exist or are tracked.');
+    if (add.code === 0) continue;
+    // A fatal error on paths Git knows isn't about the paths: a filter that can't start, or a folder of Git's that can't be written.
+    const code = specs !== unmatched && add.code === 128 ? 'git_unavailable' : 'commit_paths_invalid';
+    throw opError(code, 'git add refused the given paths.', add.stderr.trim().slice(0, 300) || 'Check the paths exist or are tracked.');
   }
   return sparse;
 }
@@ -697,11 +702,23 @@ function untrackPaths(root: string, rel: string[], message: string, scope: Commi
 
 // ── Pending write-through ───────────────────────────────────────────────────
 
-export interface PendingWriteThrough { path: string; since: string }
+/** `since`: listed first, `last`: listed last. `left`: what gbrain left in the file each time (`holds`); none when an older gbrain listed it. */
+export interface PendingWriteThrough { path: string; since: string; last: string; left: string[] }
 
-const PENDING_NOTED = new Set(['commit_lock_busy', 'git_index_locked', 'git_index_stale', 'git_unavailable', 'git_hook_refused', 'git_command_stopped', 'git_operation_in_progress', 'commit_paths_unmerged']);
+const PENDING_NOTED = new Set(['commit_lock_busy', 'git_index_locked', 'git_index_stale', 'git_unavailable', 'git_hook_refused', 'git_command_stopped', 'git_operation_in_progress', 'commit_paths_unmerged', 'storage_error']);
 
-function readPendingFile(file: string, into: Map<string, string>, wins = (since: string, known: string) => since < known): void {
+/** What a file of the checkout holds now, for the ledger: its hash, `gone`, or null when that can't be said (then it never counts as unchanged). */
+function holds(root: string, path: string): string | null {
+  try {
+    const stat = lstatSync(join(root, path), { throwIfNoEntry: false });
+    return !stat ? 'gone' : stat.isSymbolicLink() ? sha256(`link ${readlinkSync(join(root, path))}`) : stat.isFile() ? hashFile(join(root, path)) ?? 'gone' : null;
+  } catch { return null; } // silent-read-ok: a file that can't be read isn't committed for anyone
+}
+
+/** A ledger line is the time it was noted, a space and what the file held then, a tab, and the path as JSON. An older gbrain reads it too, and its own lines have no hash. */
+const pendingLine = (path: string, since: string, left: string | null) => `${since} ${left ?? 'unknown'}\t${JSON.stringify(path)}\n`;
+
+function readPendingFile(file: string, into: Map<string, PendingWriteThrough>): void {
   let text: string;
   try { text = readFileSync(file, 'utf8'); } catch { return; }
   for (const line of text.split('\n')) {
@@ -709,8 +726,13 @@ function readPendingFile(file: string, into: Map<string, string>, wins = (since:
     if (tab === -1) continue;
     let path: unknown;
     try { path = JSON.parse(line.slice(tab + 1)); } catch { continue; }
-    const since = line.slice(0, tab);
-    if (typeof path === 'string' && path && (!into.has(path) || wins(since, into.get(path)!))) into.set(path, since);
+    if (typeof path !== 'string' || !path) continue;
+    const [since, left] = line.slice(0, tab).split(' ') as [string, string | undefined];
+    const entry = into.get(path) ?? { path, since, last: since, left: [] };
+    if (since < entry.since) entry.since = since;
+    if (since > entry.last) entry.last = since;
+    if (left && !entry.left.includes(left)) entry.left.push(left);
+    into.set(path, entry);
   }
 }
 
@@ -718,39 +740,52 @@ function readPendingFile(file: string, into: Map<string, string>, wins = (since:
 export function readPendingWriteThrough(repo: string): PendingWriteThrough[] {
   try {
     const file = absGitPath(checkoutRoot(repo), PENDING_NAME);
-    const entries = new Map<string, string>();
+    const entries = new Map<string, PendingWriteThrough>();
     readPendingFile(file, entries);
     readPendingFile(`${file}.settle`, entries);
-    return [...entries].map(([path, since]) => ({ path, since })).sort((a, b) => a.since.localeCompare(b.since));
+    return [...entries.values()].sort((a, b) => a.since.localeCompare(b.since));
   } catch {
     return [];
   }
 }
 
-/** #14140: the listed files gbrain wrote after an update of the checkout stopped. One listed before that may hold what the update left, cut short. */
-function pendingSinceStop(root: string): string[] {
-  const stopped = unfinishedSince(root);
-  if (stopped === null) return [];
-  const file = absGitPath(root, PENDING_NAME), newest = new Map<string, string>();
-  for (const at of [`${file}.settle`, file]) readPendingFile(at, newest, (since, known) => since > known);
-  return [...newest].filter(([, since]) => Date.parse(since) > stopped).map(([path]) => path);
+/**
+ * Whether a listed file is still as gbrain left it. Any other content is somebody's own work, which no commit of gbrain's
+ * takes along. A line of an older gbrain says only when: then the file must not be newer, unless a stopped update wrote there.
+ */
+function asGbrainLeftIt(root: string, entry: PendingWriteThrough): boolean {
+  if (entry.left.length) { const now = holds(root, entry.path); return now !== null && entry.left.includes(now); }
+  const stat = lstatSync(join(root, entry.path), { throwIfNoEntry: false });
+  return !stat || stat.mtimeMs <= Date.parse(entry.last) + 2_000 || hasUnfinishedMove(root);
 }
 
 /** The pending ledger's files that still differ from HEAD (doctor's `dirty_age`); the others were committed since. */
 export function pendingWriteThroughStillDirty(repo: string): PendingWriteThrough[] {
   const pending = readPendingWriteThrough(repo);
   if (!pending.length) return [];
-  const dirty = dirtyPaths(checkoutRoot(repo), pending.map(e => e.path));
+  let dirty: Set<string>;
+  try { dirty = dirtyPaths(checkoutRoot(repo), pending.map(e => e.path)); } catch { return pending; }
   return pending.filter(e => dirty.has(e.path));
 }
 
 /**
  * Appends without the lock (O_APPEND), so a writer that could not get it still records its file. `root` is the checkout
  * root and `paths` are relative to it (`scopePaths`). The derived write-through also records each file right after writing
- * it (#8073), so a crash before its commit leaves the file for the next locked commit to sweep.
+ * it (#8073), so a crash before its commit leaves the file for the next locked commit to sweep. `left`: what gbrain left in each.
  */
-export function notePending(root: string, paths: string[]): void {
-  try { appendFileSync(absGitPath(root, PENDING_NAME), paths.map(p => `${new Date().toISOString()}\t${JSON.stringify(p)}\n`).join('')); } catch { /* best-effort */ }
+export function notePending(root: string, paths: string[], left = paths.map(p => holds(root, p))): void {
+  try { keepWritten(root, paths); } catch { /* silent-read-ok: best-effort, as below */ }
+  try { appendFileSync(absGitPath(root, PENDING_NAME), paths.map((p, i) => pendingLine(p, new Date().toISOString(), left[i]!)).join('')); } catch { /* best-effort */ }
+}
+
+/** A `pre-commit` hook that formats a file refuses the commit once. What it made of `paths`, which were as gbrain left them, counts as left by gbrain too. */
+function notingHook<T>(root: string, paths: string[], commit: () => T): T {
+  const before = paths.map(p => holds(root, p));
+  try { return commit(); } catch (e) {
+    const formatted = (e as { code?: string }).code === 'git_hook_refused' ? paths.filter((p, i) => before[i] !== holds(root, p)) : [];
+    if (formatted.length) notePending(root, formatted);
+    throw e;
+  }
 }
 
 /** Which of `paths` differ from HEAD in the index or the working tree. */
@@ -760,7 +795,9 @@ function dirtyPaths(root: string, paths: string[]): Set<string> {
     const specs = literalPathspecs(paths.slice(i, i + 500));
     // GST-2118: status is blind to an assume-unchanged or skip-worktree entry, so a flagged edit is read from HEAD.
     for (const { path } of flaggedChanges(root, git(root, ['ls-files', '-v', '-z', '--', ...specs]).stdout.split('\0').filter(Boolean))) out.add(path);
-    const entries = git(root, ['status', '--porcelain', '-z', '--untracked-files=all', '--', ...specs]).stdout.split('\0');
+    const status = git(root, ['status', '--porcelain', '-z', '--untracked-files=all', '--', ...specs]);
+    if (status.code !== 0) throw opError('git_unavailable', `git status failed in ${root}, so gbrain can't tell which files still wait for a commit.`, status.stderr.trim().slice(0, 300) || 'Run git status there and fix what it reports.');
+    const entries = status.stdout.split('\0');
     for (let j = 0; j < entries.length; j++) {
       if (entries[j].length < 4) continue;
       out.add(entries[j].slice(3));
@@ -770,18 +807,22 @@ function dirtyPaths(root: string, paths: string[]): Set<string> {
   return out;
 }
 
-/** Drop ledger entries whose file no longer differs from HEAD (the caller holds the commit lock). New lines appended meanwhile go to a fresh ledger file. */
+/** Those of `paths` that Git can store now: one whose own filter can't start, or whose text Git can't write, must not hold up the others. */
+const stageable = (root: string, paths: string[]) => paths.filter(p => !existsSync(join(root, p)) || git(root, ['hash-object', '-w', '--', p], { returnStopped: true, timeoutMs: 10_000 }).code === 0);
+
+/** Drop ledger entries whose file no longer differs from HEAD (the caller holds the commit lock); all stay while Git can't tell. New lines appended meanwhile go to a fresh ledger file. */
 export function settlePending(root: string): void {
   try {
     const file = absGitPath(root, PENDING_NAME);
     const settle = `${file}.settle`;
     const moved = `${file}.${process.pid}.tmp`;
     if (existsSync(file)) renameSync(file, moved);
-    const entries = new Map<string, string>();
+    const entries = new Map<string, PendingWriteThrough>();
     readPendingFile(settle, entries);
     readPendingFile(moved, entries);
     const dirty = (() => { try { return dirtyPaths(root, [...entries.keys()]); } catch { return null; } })();
-    const keep = [...entries].filter(([path]) => !dirty || dirty.has(path)).map(([path, since]) => `${since}\t${JSON.stringify(path)}\n`);
+    const keep = [...entries.values()].filter(({ path }) => !dirty || dirty.has(path))
+      .flatMap(({ path, since, last, left }) => left.length ? left.map(held => pendingLine(path, since, held)) : [...new Set([since, last])].map(at => `${at}\t${JSON.stringify(path)}\n`));
     if (keep.length) { writeFileSync(`${settle}.tmp`, keep.join('')); renameSync(`${settle}.tmp`, settle); }
     else rmSync(settle, { force: true });
     rmSync(moved, { force: true });
@@ -803,27 +844,31 @@ export function settlePending(root: string): void {
 export function commitPathsLocked(repo: string, rel: string[], message: string, opts: { lockWaitMs: number; beforeCommit?: () => void; noQueue?: boolean }): string | null {
   const root = checkoutRoot(repo);
   assertManagedFilesystemWrite(root);
-  assertNoOperationInProgress(root);
   const paths = scopePaths(root, rel, root);
   const own = relative(realpathSync(root), realpathSync(repo)).split('\\').join('/');
   const roots = [relativeEscapesRoot(own) ? '' : own];
+  // Only what gbrain has changed waits for a later commit: until `beforeCommit` ran, a file can be what a stopped update left, cut short.
+  const held = () => opts.noQueue ? [] : paths.map(p => holds(root, p));
+  let left = opts.beforeCommit ? null : held();
+  const note = (e: unknown) => { if (!opts.noQueue && left && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths, left); };
   let lock: CommitLock;
-  try { lock = acquireCommitLock(root, opts.lockWaitMs); } catch (e) {
-    if (!opts.noQueue && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
-    throw e;
-  }
+  try { assertNoOperationInProgress(root); lock = acquireCommitLock(root, opts.lockWaitMs); } catch (e) { note(e); throw e; }
   try {
-    if (opts.beforeCommit) { clearUnfinished(root, path => paths.includes(path)); opts.beforeCommit(); }
-    const written = [...paths, ...pendingSinceStop(root)];
-    assertNoneCutShort(root, paths, written);
-    const pending = withoutUnmergedPaths(root, [...dirtyPaths(root, readPendingWriteThrough(root).map(e => e.path).filter(p => !paths.includes(p) && insideSourceRoots(p, roots)))]);
-    const scope = { roots, lockPath: lock.lockPath, markHeld: false, written };
+    if (opts.beforeCommit) { clearUnfinished(root, path => paths.includes(path)); opts.beforeCommit(); left = held(); }
+    assertNoneCutShort(root, paths, paths);
+    const waiting = readPendingWriteThrough(root).filter(e => !paths.includes(e.path) && insideSourceRoots(e.path, roots) && asGbrainLeftIt(root, e)).map(e => e.path);
+    const pending = withoutUnmergedPaths(root, (() => { try { const dirty = dirtyPaths(root, waiting); return waiting.filter(p => dirty.has(p)); } catch { return []; } })());
+    const scope = { roots, lockPath: lock.lockPath, markHeld: false, written: paths };
+    const commitWith = (waiting: string[]) => notingHook(root, [...paths.filter((p, i) => left?.[i] && left[i] === holds(root, p)), ...waiting],
+      () => commitPaths(root, [...paths, ...waiting], waiting.length ? `${message} (+${waiting.length} pending write-through file(s))` : message, scope));
     let commit: ReturnType<typeof commitPaths>;
-    try {
-      commit = commitPaths(root, [...paths, ...pending], pending.length ? `${message} (+${pending.length} pending write-through file(s))` : message, scope);
-    } catch (e) {
+    try { commit = commitWith(pending); } catch (e) {
       if (!pending.length) throw e;
-      commit = commitPaths(root, paths, message, scope);
+      const ready = (e as { code?: string }).code === 'git_unavailable' ? stageable(root, pending) : [];
+      try { commit = commitWith(ready.length < pending.length ? ready : []); } catch (again) {
+        if (!ready.length || ready.length === pending.length) throw again;
+        commit = commitWith([]);
+      }
     }
     // GST-2118: a file git left out stays in the ledger, so doctor dirty_age reports it and --pending retries it loudly.
     const ownSkipped = commit.skipped.filter(s => paths.includes(s.path));
@@ -835,7 +880,7 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
     }
     return commit.sha;
   } catch (e) {
-    if (!opts.noQueue && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
+    note(e);
     throw e;
   } finally {
     lock.release();
@@ -1325,8 +1370,8 @@ function advanceWithLock(root: string, target: string, expectedHead: string, onl
     }
     return advanceLocked(root, target, expectedHead);
   } catch (e) {
-    // The push has landed; only the files here wait for what an earlier update left.
-    if (!(e instanceof OperationError) || e.code !== 'storage_error') throw e;
+    // The push has landed; only the files here wait, for what an earlier update left or for Git to be able to write them.
+    if (!(e instanceof OperationError) || !['storage_error', 'git_unavailable'].includes(e.code)) throw e;
     return { checkout: 'lagging', reason: `${e.message.replace(/ Nothing was changed\.$/, '')} ${e.suggestion ?? ''}`.trim() };
   } finally {
     lock.release();
@@ -1454,6 +1499,14 @@ function commitPathsOnly(root: string, opts: CommitPushOptions, where: string, r
   return { result: { outcome: committed ? 'committed_local' : 'nothing_to_commit', sha: committed, committed, branch, remote, paths: rel, integrated: 0, checkout: 'unchanged' }, skipped: commit.skipped };
 }
 
+/** The ledger's files `--pending` commits. Those somebody edited after gbrain did are left to them, and named. */
+function waitingPaths(root: string, roots: string[]): string[] {
+  const entries = readPendingWriteThrough(root).filter(e => insideSourceRoots(e.path, roots)), dirty = dirtyPaths(root, entries.map(e => e.path));
+  const open = entries.filter(e => dirty.has(e.path)), edited = open.filter(e => !asGbrainLeftIt(root, e)).map(e => e.path);
+  if (edited.length) process.stderr.write(`[gbrain] Not committed and not pushed, because they were edited after gbrain changed them: ${edited.slice(0, 20).join(', ')}${edited.length > 20 ? ', ...' : ''}. Once that edit is finished, run gbrain git commit-push -m "<message>" -- <file>.\n`);
+  return open.map(e => e.path).filter(path => !edited.includes(path));
+}
+
 export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
   const root = checkoutRoot(opts.repo);
   if (opts.keepCheckout && !opts.pushOnly) throw opError('commit_paths_invalid', 'keepCheckout publishes commits already on the branch; it commits nothing.', 'Use --push-only --keep-checkout.');
@@ -1464,9 +1517,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
   if (hasNoRemote(root)) return commitRemotelessPaths(root, opts);
   const cwd = opts.cwd ?? process.cwd();
   const roots = configuredSourceRoots(root);
-  const rel = opts.pushOnly ? [] : opts.pending
-    ? [...dirtyPaths(root, readPendingWriteThrough(root).map(e => e.path).filter(p => insideSourceRoots(p, roots)))]
-    : scopePaths(root, opts.paths ?? [], cwd);
+  let rel = opts.pushOnly || opts.pending ? [] : scopePaths(root, opts.paths ?? [], cwd);
   if (!opts.pushOnly && !opts.message?.trim()) {
     throw opError('commit_paths_invalid', 'A commit message is required.', 'Pass -m "<message>".');
   }
@@ -1482,8 +1533,17 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
     const lock = acquireCommitLock(root, opts.lockWaitMs);
     try {
       assertNoOperationInProgress(root);
-      if (rel.length) ({ sha: committed, skipped } = commitPaths(root, rel, opts.message!.trim(), { roots: opts.allowOutsideSourceRoot ? [''] : roots, lockPath: lock.lockPath, markHeld: true, bases: scopeBases(root, opts, rel), written: opts.pending ? pendingSinceStop(root) : opts.written ? rel : [],
-        ...(opts.assertAllowedPaths ? { assertAllowedPaths: opts.assertAllowedPaths } : {}), ...(opts.untrack ? { untrack: managed ? { dbOnly: managed, pages: opts.untrackPages } : 'any' as const } : {}) }));
+      if (opts.pending) rel = waitingPaths(root, roots);
+      const commit = (paths: string[]) => commitPaths(root, paths, opts.message!.trim(), { roots: opts.allowOutsideSourceRoot ? [''] : roots, lockPath: lock.lockPath, markHeld: true, bases: scopeBases(root, opts, rel), written: opts.written ? rel : [],
+        ...(opts.assertAllowedPaths ? { assertAllowedPaths: opts.assertAllowedPaths } : {}), ...(opts.untrack ? { untrack: managed ? { dbOnly: managed, pages: opts.untrackPages } : 'any' as const } : {}) });
+      if (rel.length) try { ({ sha: committed, skipped } = opts.pending ? notingHook(root, rel, () => commit(rel)) : commit(rel)); } catch (e) {
+        if (!opts.pending || (e as { code?: string }).code !== 'git_unavailable') throw e;
+        // What Git can store is committed and pushed; the rest stays on the list and is named at the end.
+        const ready = stageable(root, rel), why = (e as OperationError).suggestion ?? (e as Error).message;
+        if (ready.length === rel.length) throw e;
+        if (ready.length) ({ sha: committed, skipped } = commit(ready));
+        skipped = [...skipped, ...rel.filter(path => !ready.includes(path)).map(path => ({ path, reason: 'not_staged' as const, why }))];
+      }
       settlePending(root);
     } finally {
       lock.release();

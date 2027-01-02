@@ -227,7 +227,7 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
       const item = make();
       const s = await start(item, managed);
       await s.sync(() => item.say('zebracorn one'));
-      const file = join(s.dir, `${(await s.page()).slug}.md`), text = await withEnv({ GBRAIN_HOME: home }, () => typedDuring(file, () => s.sync(() => item.say('zebracorn two'))));
+      const file = join(s.dir, `${(await s.page()).slug}.md`), text = await withEnv({ GBRAIN_HOME: home }, () => typedDuring(file, () => s.sync(() => item.say('zebracorn two')), undefined, '600')); // the sync makes every Google page private to its owner
       expect(text).toContain('zebracorn two');
       expect(text.endsWith(TYPED_LATE)).toBe(true);
 

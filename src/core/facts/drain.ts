@@ -79,10 +79,10 @@ export type FactsDrainOwner = 'serve' | 'serve_http' | 'cycle';
 export type FactsDrainOutcome =
   | 'drained' | 'idle' | 'disabled' | 'not_applicable' | 'max_jobs' | 'deadline' | 'aborted'
   | 'no_key' | 'extraction_unavailable' | 'budget_exhausted' | 'daily_budget_exhausted' | 'job_over_budget'
-  | 'no_pricing' | 'provider_halted' | 'error';
+  | 'no_pricing' | 'provider_halted' | 'exclude_patterns_unreadable' | 'error';
 /** Outcomes that leave work queued for a reason the agent can act on. */
 export const FACTS_DRAIN_DEFERRALS: ReadonlySet<FactsDrainOutcome> = new Set([
-  'no_key', 'extraction_unavailable', 'budget_exhausted', 'daily_budget_exhausted', 'job_over_budget', 'no_pricing', 'provider_halted', 'error',
+  'no_key', 'extraction_unavailable', 'budget_exhausted', 'daily_budget_exhausted', 'job_over_budget', 'no_pricing', 'provider_halted', 'exclude_patterns_unreadable', 'error',
 ]);
 
 export interface FactsDrainRunRecord {
@@ -254,6 +254,12 @@ export async function factsDrainBacklog(engine: BrainEngine): Promise<FactsDrain
 
 const fmtUsd = (n: number) => `$${n < 0.1 ? n.toFixed(3) : n.toFixed(2)}`;
 const command = (argv: readonly string[]) => argv.join(' ');
+
+const EXCLUDE_LIST_FIX: Action = {
+  argv: ['gbrain', 'config', 'get', 'dream.synthesize.exclude_patterns'], consent: [], actor: 'agent', requires_exclusive: false,
+  why: 'Shows the saved list, which can\'t be read. Ask the user what should be left out, then write it as a JSON list with `gbrain config set`; the queued pages run on a later drain.',
+  verify: { argv: ['gbrain', 'doctor', '--only', 'facts_drain', '--json'] },
+};
 
 function keySetupFix(): Action {
   return {
@@ -519,6 +525,7 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
         await queue.deferJob(job.id, lockToken, `deferred (${thrown.reason}): ${thrown.message}`, thrown.retryInMs);
         result.deferred++;
         if (thrown.reason === 'no_key') { outcome = 'no_key'; stopReason = { reason: 'no_key', message: thrown.message, fix: keySetupFix() }; }
+        if (thrown.reason === 'exclude_patterns_unreadable') { outcome = thrown.reason; stopReason = { reason: thrown.reason, message: 'Your exclusion list (dream.synthesize.exclude_patterns) can\'t be read, so no page is sent to the model until it is set again; the queued pages wait.', fix: EXCLUDE_LIST_FIX }; }
       } else if (thrown instanceof RateLeaseUnavailableError) {
         await queue.deferJob(job.id, lockToken, `deferred (provider_halted): ${thrown.message}`, thrown.retryInMs ?? leaseFullBackoffMs());
         result.deferred++;

@@ -9,10 +9,10 @@
  * gbrain wrote, and on the paths that ran no hook before a file in the repository's own working tree: whoever can push
  * there could run code here. A verdict is all a hook gives: a change it makes to the index is dropped.
  */
-import { accessSync, chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, parse, relative, resolve, sep } from 'node:path';
-import { atomicStagingPath } from '../atomic-write.ts';
+import { atomicStagingPath, usableAs, writeInPlaceOf } from '../atomic-write.ts';
 import { execFileBounded } from '../bounded-child-exec.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { GIT_ENV, GIT_ENV_AUTH } from '../git-transport.ts';
@@ -155,12 +155,15 @@ const KEPT_REFS = 'refs/gbrain/hook-kept/';
 function kept(root: string, files: string[], dir: string): { putBack: () => string } {
   const copies = files.flatMap((path, i) => {
     try {
-      const { mode } = statSync(path), copy = join(dir, `file-${i}`);
+      const copy = join(dir, `file-${i}`);
       copyFileSync(path, copy, constants.COPYFILE_FICLONE);
-      return [{ path, copy, mode }];
+      // A hook can replace the file by a new one, so the copy remembers who may use it.
+      const fd = openSync(copy, 'r');
+      try { usableAs(path, fd); } finally { closeSync(fd); }
+      return [{ path, copy }];
     } catch { return []; }
   });
-  return { putBack: () => copies.flatMap(({ path, copy, mode }) => {
+  return { putBack: () => copies.flatMap(({ path, copy }) => {
     const rel = relative(root, path);
     const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000, env: gitChildEnv({ ...GIT_ENV }) }).toString().trim();
     const left = [` While it ran, ${rel} changed; gbrain left the file as it is now.`];
@@ -172,7 +175,8 @@ function kept(root: string, files: string[], dir: string): { putBack: () => stri
       git('update-ref', other = `${KEPT_REFS}${blob}`, blob);
     } catch { return left; } // silent-read-ok: a version that can't be kept is not replaced
     const staged = atomicStagingPath(path);
-    copyFileSync(copy, staged); chmodSync(staged, mode); renameSync(staged, path);
+    writeInPlaceOf(copy, staged, readFileSync(copy));
+    renameSync(staged, path);
     return [` While it ran, ${rel} changed; gbrain put the text it was saving back${other ? ` and kept the other version: git cat-file -p ${other}` : ''}.`];
   }).join('') };
 }

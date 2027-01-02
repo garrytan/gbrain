@@ -199,15 +199,18 @@ export async function loadLinkableEntities(
 /** A name as it is compared (#13604): its letters and digits in any script. By a-z and 0-9 alone a Cyrillic name was empty and matched nobody, itself included, and a mixed one was its Latin part, which other names share. */
 function normalizeMatchKey(text: string): string {
   // Before NFKC, which would write ™ as the letters tm. An emoji can end with a mark nobody sees.
-  const plain = text.replace(/[\p{Variation_Selector}\p{Me}]/gu, '').replace(/[\p{S}\p{No}]/gu, ' ');
+  const plain = text.replace(/[\p{Variation_Selector}\p{Me}]/gu, '').replace(/[\p{S}\p{No}\u02b0-\u02ff]/gu, ' ');
   return plain.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 }
 
+/** Scripts that, like Chinese and Japanese, have no spaces between words: a name in another script ends at their letters. */
+const UNSPACED = /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 const KATAKANA = /[\u30a0-\u30ff]/;
 
 /** Whether a phrase may end between these two characters: at a space or a sign, and in Chinese, Japanese and Korean text, which has no spaces, anywhere but inside a katakana word. */
 function wordEnds(inside: string, outside: string): boolean {
   if (!/[\p{L}\p{M}\p{N}]/u.test(outside)) return true;
+  if (UNSPACED.test(inside) !== UNSPACED.test(outside)) return true;
   return (hasCJK(inside) || hasCJK(outside)) && !(KATAKANA.test(inside) && KATAKANA.test(outside));
 }
 
@@ -233,6 +236,19 @@ export function matchesOwnerName(candidateName: string | null | undefined, owner
   if (!norm) return false;
   const ownerKeys = [owner.title, ...owner.aliases].map(normalizeMatchKey).filter(Boolean);
   return ownerKeys.some((k) => k === norm || (k.length >= (hasCJK(k) ? 3 : 4) && containsWholePhrase(norm, k)));
+}
+
+/**
+ * Whether the author of a feed the person added as their own is its owner: also by the Latin name a title has beside one in
+ * another script, `Анна Примерова (Anna Example)` or `山田例子 Reiko Example`. Nowhere else: what stands there can be a company
+ * or a city too, and the person would be linked to every episode that names it.
+ */
+export function ownFeedAuthorMatches(author: string | null | undefined, owner: ValidatedOwner): boolean {
+  const norm = normalizeMatchKey(author ?? '');
+  return matchesOwnerName(author, owner) || [owner.title, ...owner.aliases].some(name => {
+    const latin = normalizeMatchKey(name.replace(/[^\p{Script=Latin}\p{P}\s]/gu, ' '));
+    return latin.includes(' ') && containsWholePhrase(norm, latin);
+  });
 }
 
 export interface EntityMatcherIndex {

@@ -7,7 +7,7 @@ import { describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { serializePageToMarkdown } from '../../src/core/markdown.ts';
@@ -165,7 +165,9 @@ export function reverseWriteCases(id: string, phase: string, reverseWrite: Rever
         const realWrite = fs.writeFileSync;
         let landed = false;
         const staging = spyOn(fs, 'writeFileSync').mockImplementation(((path: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
-          if (!landed && String(path).startsWith(`${b.path}.`) && String(path).endsWith('.tmp')) { realWrite(b.path, edited); landed = true; }
+          const staged = typeof path === 'number' ? readdirSync(dirname(b.path)).some(name => name.startsWith(`${basename(b.path)}.`) && name.endsWith('.tmp'))
+            : String(path).startsWith(`${b.path}.`) && String(path).endsWith('.tmp');
+          if (!landed && staged) { realWrite(b.path, edited); landed = true; }
           return (realWrite as (...a: unknown[]) => void)(path, ...rest);
         }) as typeof fs.writeFileSync);
         let result: { written: number; held: string[] };

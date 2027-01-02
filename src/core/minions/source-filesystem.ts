@@ -4,14 +4,16 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { rewriteFileSync } from '../atomic-write.ts';
 import type { BrainEngine } from '../engine.ts';
+import { isUpdateUnfinished } from '../git/written-since-stop.ts';
 import { LockStolenError, LockUnavailableError, withRefreshingLock } from '../db-lock.ts';
 import { discoverGitRoot, discoverGitRootAsync } from '../sync-git.ts';
 import { authorityDigest, currentRemoteJobAuthority, currentJobSignal } from './submission-authority.ts';
 import { assertLegacyFilesystemWriter, assertManagedFilesystemWrite } from '../persistence/filesystem-guard.ts';
+import { checkoutOf } from '../replace-file.ts';
 
 /** `resolved` keeps the lock root each path resolved to when the lock was taken, so a nested check spawns no git. */
 const heldRoots = new AsyncLocalStorage<ReadonlyArray<{ root: string; active: boolean; resolved?: ReadonlyMap<string, string>; foreignManagedRead?: boolean }>>();
@@ -106,6 +108,7 @@ export async function withSourceFilesystemLock<T>(engine: BrainEngine, path: str
         return heldRoots.run(held, () => filesystemLeases.run([...(filesystemLeases.getStore() ?? []), lease], () => filesystemSignal.run(activeSignal, async () => {
           assertSourceFilesystemActive();
           try {
+            if (!foreignRead) await putBackFirst(pathRoot);
             const result = await fn();
             assertSourceFilesystemActive();
             return result;
@@ -118,6 +121,15 @@ export async function withSourceFilesystemLock<T>(engine: BrainEngine, path: str
       await delay(Math.min(50, Math.max(1, deadline - Date.now())), undefined, { signal });
     }
   }
+}
+
+/** #14140: a note that a stopped update cut short is whole again before anything reads it to write into it. Where Git can't do that yet, the work goes on as it did before. */
+export async function putBackFirst(folder: string): Promise<void> {
+  try {
+    const at = checkoutOf(resolve(folder, '.git'));
+    if (!at || !isUpdateUnfinished(at.git) || existsSync(resolve(at.git, 'index.lock'))) return;
+    await (await import('../git/put-back.ts')).putBackUnfinished(at.top, () => false);
+  } catch (error) { process.stderr.write(`[gbrain] ${(error as Error).message}\n`); }
 }
 
 export function assertSourceFilePath(path: string): string {

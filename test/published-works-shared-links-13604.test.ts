@@ -9,7 +9,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { parseFeedXml } from '../src/core/published-works/feed-parse.ts';
-import { buildEntityMatcherIndex, linkPublishedWork, matchesOwnerName, type LinkableEntity } from '../src/core/published-works/linker.ts';
+import { buildEntityMatcherIndex, linkPublishedWork, matchesOwnerName, ownFeedAuthorMatches, type LinkableEntity } from '../src/core/published-works/linker.ts';
 import { loadActivePublishedWorksSource } from '../src/core/published-works/lock.ts';
 import { parsePublishedWorksSourceConfig } from '../src/core/published-works/source-config.ts';
 import { loadPublishedWorksState, runPublishedWorksSync, savePublishedWorksState, writeDurableSuppressions } from '../src/core/published-works/sync.ts';
@@ -146,6 +146,33 @@ for (const backend of testBackends()) describe(`${backend}: feed items that shar
   }, 120_000);
 });
 
+for (const backend of testBackends()) test(`${backend}: a feed held for its owner's name comes in with the next sync once that name matches, also after a failed request`, async () => {
+  const { engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? requirePostgresTestDatabase() : undefined);
+  try {
+    const author = 'Анна Примерова', day = 86_400_000, start = Date.now() + day;
+    const owner = (aliases: string[]) => engine.putPage('people/anna', { type: 'person', title: 'Owner Example', compiled_truth: 'The owner.', timeline: '', frontmatter: { aliases } });
+    await owner([]);
+    await addSource(engine, { id: 'held', publishedWorks: { record: 'database', ownerSlug: 'default:people/anna', feeds: [FEED] } });
+    const cfg = parsePublishedWorksSourceConfig((await loadActivePublishedWorksSource(engine, 'held')).config, '');
+    const body = rss({ n: 2 }, { n: 1 }).replace('<channel>', `<channel><itunes:author xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">${author}</itunes:author>`);
+    let asked = 0, status = 200;
+    const http: HttpFetchFn = async ({ url }) => { asked++; return { status, statusText: '', ok: status === 200, url, headers: new Headers({ 'content-type': 'application/rss+xml' }), body: Buffer.from(status === 200 ? body : '') }; };
+    const sync = (n: number) => runPublishedWorksSync(engine, 'held', cfg, {}, { http, now: () => start + n * day });
+    const pages = async () => (await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id = 'held' AND deleted_at IS NULL`)).length;
+    for (let n = 0; n < 10; n++) await sync(n);
+    const before = asked;
+    await sync(10);
+    expect([asked, await pages()]).toEqual([before, 0]);
+    await owner([author]);
+    status = 500;
+    await sync(11);
+    expect([asked > before, await pages()]).toEqual([true, 0]);
+    status = 200;
+    await sync(12);
+    expect(await pages()).toBe(2);
+  } finally { await close(); }
+}, 180_000);
+
 describe('the key of a feed item', () => {
   const keys = (...episodes: Episode[]) => parseFeedXml(rss(...episodes), 'application/rss+xml', FEED).items;
   test('control: an item with a link of its own is keyed by it, and one listed twice is one work', () => {
@@ -173,11 +200,27 @@ describe('names in any script', () => {
       { origin: 'first_party', ownerRole: 'host', owner: null, index });
     return [...features, ...discusses];
   };
-  const isOwner = (name: string, title: string) => matchesOwnerName(name, { sourceId: 'default', slug: 'people/owner-example', title, aliases: [] });
+  const owner = (title: string) => ({ sourceId: 'default', slug: 'people/owner-example', title, aliases: [] });
+  const isOwner = (name: string, title: string) => matchesOwnerName(name, owner(title));
 
   test('an owner matches a feed that carries the same name, and no other', () => {
     for (const name of ['Анна Примерова', '山田例子', 'Νίκος Παράδειγμα', 'Ann Example']) expect(isOwner(name, name), name).toBe(true);
     expect(isOwner('Борис Образцов', 'Анна Примерова')).toBe(false);
+  });
+  test('a feed the person added as their own is theirs by either name of a title in two scripts, and not by a Latin part that is no name of its own', () => {
+    for (const [name, title] of [['Anna Example', 'Анна Примерова (Anna Example)'], ['Anna Example', 'Anna Example (Анна Примерова)'], ['Анна Примерова (Anna Example)', 'Анна Примерова'],
+      ['Reiko Example', '山田例子 Reiko Example'], ['คุยกับAnn Example', 'Ann Example'], ['Ke\u02bbala Example', "Ke'ala Example"]] as const) expect(ownFeedAuthorMatches(name, owner(title)), title).toBe(true);
+    for (const [name, title] of [['Example', 'Анна Example'], ['Beta', 'Ann Example (Beta)'], ['Boris Example', 'Анна Примерова (Anna Example)']] as const) expect(ownFeedAuthorMatches(name, owner(title)), title).toBe(false);
+  });
+  test('a company, city or topic in brackets after a name links nobody to the episodes that mention it', () => {
+    const index = buildEntityMatcherIndex([page('person', 'people/anna', 'Анна Примерова (Acme Robotics)'), page('person', 'people/reiko', '山田例子 (Berlin)'), page('person', 'people/ivan', 'Иван Образцов (Marketing)'),
+      page('person', 'people/john', 'John Sample (Widget Labs)'), page('person', 'people/boris', 'Борис Образцов'), page('company', 'companies/acme', 'Widget Works (startup)'), page('concept', 'concepts/summit', 'Summit (2026年)')]);
+    const named = (title: string, description = '') => { const links = linkPublishedWork({ work_key: 'k', display_url: 'https://show.example.com/1', title, published_at: '2026-06-01', subtype: 'podcast', description },
+      { origin: 'first_party', ownerRole: 'host', owner: null, index }); return [...links.features, ...links.discusses]; };
+    for (const title of ['How Acme Robotics builds arms', 'A weekend in Berlin', 'News from Widget Labs', 'How a startup reached the summit']) expect(named(title), title).toEqual([]);
+    expect(isOwner('Acme Robotics', 'Анна Примерова (Acme Robotics)')).toBe(false);
+    expect(named('Small shops', 'Ten ideas for better marketing.')).toEqual([]);
+    expect(named('Борис Образцов о книгах')).toEqual(['[[default:people/boris]]']);
   });
   test('people and companies named in an episode are linked by their whole name', () => {
     expect(links('Разговор: Анна Примерова')).toEqual(['[[default:people/anna]]']);

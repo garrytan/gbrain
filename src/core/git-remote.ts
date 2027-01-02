@@ -16,13 +16,14 @@ import { assertManagedFilesystemWrite } from './persistence/filesystem-guard.ts'
  * stderr warning at use site is the operator's signal.
  */
 import { execFileSync } from './spawn.ts';
-import { lstatSync, existsSync, readdirSync } from 'fs';
-import { dirname, isAbsolute, join } from 'path';
+import { lstatSync, existsSync, readdirSync, realpathSync, statSync } from 'fs';
+import { dirname, isAbsolute, join, relative, sep } from 'path';
 import { isInternalUrl } from './url-safety.ts';
 import { execFileBounded } from './bounded-child-exec.ts';
 import { gitChildEnv } from './git-env.ts';
 import { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, GIT_ENV, GIT_ENV_AUTH, durableSsrfFlags } from './git-transport.ts';
 export { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, buildGitEnv, GIT_ENV, GIT_ENV_AUTH, durableSsrfFlags } from './git-transport.ts';
+import { git } from './git/git-run.ts';
 import { inTurns } from './replace-file.ts';
 import { pullShared, acquireCommitLockAsync } from './git/commit-push.ts';
 import { noteFetched, noteMoved } from './git/behind.ts';
@@ -262,12 +263,21 @@ export async function pullRepo(repoPath: string, opts: { timeoutMs?: number; sig
 }
 
 /** Before a sync reads the checkout: put back what an update that stopped left, or refuse when one of the files `reads` names can't be written yet. */
-export async function putBackUnfinished(root: string, reads: (path: string) => boolean, signal?: AbortSignal): Promise<void> {
+export async function putBackUnfinished(root: string, reads: (path: string) => boolean, signal?: AbortSignal, orWait = false): Promise<void> {
   if (!hasUnfinishedMove(root)) return;
   let lock: { release(): Promise<void> };
-  // While the lock is taken, an update is under way rather than stopped, and its files aren't waited for.
-  try { lock = await acquireCommitLockAsync(root, 2_000, signal); } catch (e) { if ((e as { code?: string }).code !== 'commit_lock_busy') throw e; return; }
+  // While the lock is taken, an update is under way rather than stopped, and its files aren't waited for, unless the command changes them.
+  try { lock = await acquireCommitLockAsync(root, 2_000, signal); } catch (e) { if (orWait || (e as { code?: string }).code !== 'commit_lock_busy') throw e; return; }
   try { clearUnfinished(root, reads); } finally { await lock.release(); }
+}
+
+/** The same before a command changes notes at `path` (a file or a folder): a changed note is no longer recognized as cut short, and would be published so. */
+export async function putBackBeforeEdits(path: string, signal?: AbortSignal): Promise<void> {
+  if (!existsSync(path)) return;
+  const real = realpathSync.native(path), found = git(statSync(real).isDirectory() ? real : dirname(real), ['rev-parse', '--show-toplevel']);
+  if (found.code !== 0) return;
+  const top = found.stdout.replace(/\r?\n$/, ''), below = relative(realpathSync(top), real).split(sep).join('/');
+  await putBackUnfinished(top, file => /\.mdx?$/i.test(file) && (!below || file === below || file.startsWith(`${below}/`)), signal, true);
 }
 
 /**

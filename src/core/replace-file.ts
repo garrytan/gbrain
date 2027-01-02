@@ -18,12 +18,13 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { atomicWriteFileSync, mkdirPrivate, type AtomicWriteOpts } from './atomic-write.ts';
 import { gbrainPath } from './config.ts';
 import { filesOpenToWrite, isOpenElsewhere } from './custody/alone.ts';
 import { exchange, lockFile, moveToFree } from './custody/libc.ts';
 import { onNetworkDisk } from './custody/owner-only.ts';
+import { rememberWritten } from './git/written-since-stop.ts';
 import { publishFiles, withFilesystemPublication } from './persistence/filesystem-guard.ts';
 import { hashDescriptor, hashFile } from './persistence/large-file.ts';
 
@@ -67,13 +68,13 @@ const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code;
 export function placeOf(path: string): string {
   try { return join(realpathSync(dirname(path)), basename(path)); } catch { return resolve(path); } // silent-read-ok: a folder that is gone has no other name
 }
-/** The Git directory of the checkout a path is in. */
-function gitDirectory(path: string): string | null {
+/** The checkout a path is in: its top folder and its Git directory. */
+export function checkoutOf(path: string): { top: string; git: string } | null {
   for (let folder = dirname(resolve(path)); ; folder = dirname(folder)) {
     const git = join(folder, '.git'), stat = lstatSync(git, { throwIfNoEntry: false });
-    if (stat?.isDirectory()) return git;
+    if (stat?.isDirectory()) return { top: folder, git };
     const linked = stat?.isFile() ? /^gitdir: (.+)$/m.exec(readFileSync(git, 'utf8')) : null;
-    if (linked) return resolve(folder, linked[1]!.trim());
+    if (linked) return { top: folder, git: resolve(folder, linked[1]!.trim()) };
     if (dirname(folder) === folder) return null;
   }
 }
@@ -92,7 +93,7 @@ function holdingFolder(path: string): string {
   const notes = notesDirectory();
   mkdirPrivate(notes);
   if (isWithinReach(notes, dirname(path))) return notes;
-  const git = gitDirectory(path);
+  const git = checkoutOf(path)?.git;
   if (git && isWithinReach(git, dirname(path))) {
     const folder = join(git, 'gbrain', 'replaced');
     mkdirPrivate(folder, join(git, 'gbrain'));
@@ -142,6 +143,15 @@ function finish(id: string, note: Note): void {
  * folder is the caller's to know.
  */
 export function replaceFile(path: string, staged: string | null, expected: string | null, wrote?: string | null): void {
+  const hash = staged !== null && wrote ? wrote : null;
+  swapFile(path, staged, expected, wrote);
+  try {
+    const place = placeOf(path), at = checkoutOf(place);
+    if (at) rememberWritten(at.git, relative(at.top, place).split(sep).join('/'), () => staged === null ? null : hash ?? hashFile(place), expected);
+  } catch { /* silent-read-ok: the file is in place; without the line the next update may take it for one that an earlier one left */ }
+}
+/** The same for what isn't gbrain's own text: it puts a file back as Git has it. */
+export function swapFile(path: string, staged: string | null, expected: string | null, wrote?: string | null): void {
   const plain = () => { if (staged === null) remove(path); else renameSync(staged, path); };
   if (process.platform === 'win32') return plain();
   for (;;) {

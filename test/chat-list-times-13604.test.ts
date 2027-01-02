@@ -57,6 +57,20 @@ describe('a list item with a time in a chat is not a message header', () => {
     expect(detected(body)).toBe('bold-name-no-time');
   });
 
+  test('a chat with roles and no times keeps its messages when a text stands under every timed item', () => {
+    const items = ['Breakfast', 'Standup', 'Lunch with Alice', 'Dinner'].map((what, i) => `- **${what}** (${8 + i}:00)\n  Some words about it.`).join('\n');
+    for (const [me, it] of [['**You:** ', '**ChatGPT:** '], ['User: ', 'Assistant: '], ['## User\n\n', '## Assistant\n\n']]) {
+      const body = `${me}${DECISION}\n${it}Here it is.\n${items}\n${me}${BUDGET}\n${it}Booked.`;
+      const { messages, matched_pattern_id } = parseConversation(body, { fallbackDate: '2026-03-05' });
+      expect(messages).toHaveLength(4);
+      expect(messages.map(m => m.text).join(' ')).toContain('40,000');
+      expect(speakers(body)).not.toContain('Breakfast');
+      expect(detected(body)).toBe(matched_pattern_id!);
+    }
+    const block = '- **Alice Example** (Mon 11:18)\n  Hello.\n\n- **Bob Example** (Mon 11:20)\n  Thanks.';
+    expect(speakers(`System: export of 12 October\n\n${block}`)).toEqual(['Alice Example', 'Bob Example']);
+  });
+
   test('a meeting whose summary lists its chapters keeps the transcript', () => {
     expect(speakers('# Pricing review\n\n## Summary\n\nChapters:\n- **Pricing** (02:10)\n\n## Transcript\n\n**Alice Example** (00:00): Shall we start with the pricing?\n**Bob Example** (02:10): Yes, we keep the monthly plan.'))
       .toEqual(['Alice Example', 'Bob Example']);

@@ -462,11 +462,20 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
         }
       }
     }
+    if (flags.fix && flags.yes && !flags.dryRun) {
+      const { putBackBeforeEdits } = await import('../core/git/put-back.ts');
+      for (const { resolved } of roots) await putBackBeforeEdits(resolved);
+      const gone = roots.find(({ resolved }) => !existsSync(resolved));
+      if (gone) { usage(`path not found: ${gone.resolved}`); return; }
+      seen.clear();
+      for (const root of roots) root.files = collectFiles(root.resolved).filter(f => !seen.has(f) && !!seen.add(f));
+    }
     const backupRunId = makeFrontmatterBackupRunId();
     scanned = seen.size;
 
     for (const { resolved, files } of roots) {
       const brainRoot = findBrainRoot(resolved);
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- brainRoot is found above the path the local operator named on the command line; existence check only
       const inGit = existsSync(join(brainRoot, '.git'));
       for (const file of files) {
         const bytes = readFileSync(file);
@@ -774,6 +783,12 @@ async function runGenerate(args: string[]): Promise<void> {
 
   const rootPath = resolve(targetPath);
   if (doFix) assertNotOwnedRoot(rootPath, 'frontmatter generate --fix refuses');
+  if (doFix && !dryRun) await (await import('../core/git/put-back.ts')).putBackBeforeEdits(rootPath);
+  if (!existsSync(rootPath)) {
+    console.error(`error: path not found: ${targetPath}`);
+    setCliExitVerdict(1);
+    return;
+  }
   const isDir = statSync(rootPath).isDirectory();
   if (!isDir && !isMarkdownFilePath(rootPath)) {
     console.error(`error: frontmatter generation supports only .md and .mdx files: ${targetPath}`);

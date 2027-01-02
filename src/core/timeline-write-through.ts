@@ -1,3 +1,4 @@
+import { assertWholeNote } from './git/unfinished-move.ts';
 import { replaceFile } from './replace-file.ts';
 import { sha256 } from './persistence/digest.ts';
 import { bodyWriteChunkVersion } from './search/safe-chunks.ts';
@@ -48,7 +49,7 @@ import { assertInlineBody } from './page-body/page-shape.ts';
  * eventual-consistency contract as the facts fence lane.
  */
 
-import { existsSync, readFileSync, writeFileSync, unlinkSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync, readdirSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import type { BrainEngine } from './engine.ts';
 import { sanitizeForJsonb } from './batch-rows.ts';
@@ -59,7 +60,7 @@ import {
   type WriteThroughResult,
 } from './write-through.ts';
 import { withPageLock } from './page-lock.ts';
-import { atomicStagingPath } from './atomic-write.ts';
+import { atomicStagingPath, writeInPlaceOf } from './atomic-write.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesystemLock } from './minions/source-filesystem.ts';
 import { findTimelineSplitIndex } from './markdown.ts';
@@ -353,6 +354,7 @@ export async function writeTimelineEntryThrough(
         // point for file-only edits (facts fences, hand edits) the pages row
         // doesn't carry — never regenerate the whole file from the DB row.
         // Missing file → DB-only fallback rather than fabricating one.
+        assertWholeNote(filePath);
         if (!existsSync(filePath)) {
           return { handled: false, skipped: 'file_missing' };
         }
@@ -390,7 +392,7 @@ export async function writeTimelineEntryThrough(
         const tmpPath = atomicStagingPath(filePath);
         try {
           assertSourceFilesystemActive();
-          writeFileSync(tmpPath, afterText, 'utf8');
+          writeInPlaceOf(filePath, tmpPath, afterText);
           replaceFile(filePath, tmpPath, sha256(beforeText));
         } catch (writeErr) {
           try {
