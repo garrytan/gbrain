@@ -424,12 +424,18 @@ gbrain's own page writes (put_page, remember's facts fences, takes, timeline,
 `lint --fix`) commit their one file under the commit lock on a hardened
 checkout, waiting 2 seconds for it. They never commit without the lock, since
 that races the lock holder on the shared index. When another writer holds the
-lock longer, or git refuses the commit, the file is written but not committed,
-and gbrain notes it in a pending ledger next to the lock
-(`git rev-parse --git-path brain-writethrough-pending.log`). The next page
-write that gets the lock commits the pending files with its own, and
-`gbrain git commit-push --pending` commits and pushes them on demand.
-`gbrain doctor` reports pending files older than 30 minutes as `dirty_age`.
+lock longer, or git can't commit right then (an open merge, a filter that can't
+start, a folder of Git's that can't be written), the file is written but not
+committed, and gbrain notes it in a pending ledger next to the lock
+(`git rev-parse --git-path brain-writethrough-pending.log`), together with a
+hash of what it wrote. The next page write that gets the lock commits the
+pending files with its own, and `gbrain git commit-push --pending` commits and
+pushes them on demand. Both take a file only while it still holds what gbrain
+wrote: a page edited since is yours to commit, by name. `--pending` names it on
+stderr. `gbrain doctor` reports pending files older than 30 minutes as
+`dirty_age`, without those edited since. A file that git can't store doesn't
+hold up the others: they're committed and pushed, and `--pending` then fails
+`commit_paths_skipped` naming the one that's left.
 A file flagged assume-unchanged or skip-worktree that differs from HEAD stays
 in the ledger (git add skips or refuses it), and `--pending` then fails
 `commit_paths_skipped` naming it.

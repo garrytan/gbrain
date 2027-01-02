@@ -967,16 +967,6 @@ test('a note whose filter never starts does not hold up the others', async () =>
   expect(readPendingWriteThrough(reader).map(entry => entry.path)).toEqual(['stuck.md']);
 }, 60_000);
 
-test('a note that somebody committed meanwhile leaves the list, also while Git cannot read another one', () => {
-  git(reader, 'pull', '-q');
-  put(reader, 'one.md', 'One.\n'); put(reader, 'two.md', 'Two.\n'); git(reader, 'add', 'one.md', 'two.md'); git(reader, 'commit', '-qm', 'by a person');
-  notesFilter('no-such-program'); writeFileSync(join(reader, '.git', 'info', 'attributes'), 'a.md filter=notes\n');
-  writeFileSync(join(reader, '.git', 'brain-writethrough-pending.log'), ['a.md', 'one.md', 'two.md'].map(path => `${new Date().toISOString()}\t"${path}"\n`).join(''));
-  utimesSync(at('a.md'), 1, 1);
-  commitPathsLocked(reader, ['one.md'], 'from gbrain', { lockWaitMs: 1000 });
-  expect(readPendingWriteThrough(reader).map(entry => entry.path)).toEqual(['a.md']);
-}, 60_000);
-
 for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) {
   test(`${databaseUrl ? 'Postgres' : 'PGLite'}: a generated page that gbrain took back leaves no later edit of it to gbrain's next commit`, async () => {
     const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
@@ -996,8 +986,63 @@ for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) {
         notesFilter('cat'); put(reader, `${slug}.md`, mine); put(reader, 'pond.md', 'Pond.\n');
         commitPathsLocked(reader, ['pond.md'], 'from gbrain', { lockWaitMs: 1000 });
         expect(git(reader, 'show', '--format=', '--name-only', 'HEAD').trim()).toBe('pond.md');
-        expect([read(`${slug}.md`), readPendingWriteThrough(reader)]).toEqual([mine, []]);
+        expect(read(`${slug}.md`)).toBe(mine);
       });
     } finally { await disposePersistenceConsumer(engine); await close(); }
   }, 120_000);
 }
+
+/** A merge of a person's own, all but its commit. */
+const mergeOpen = () => {
+  const main = git(reader, 'branch', '--show-current').trim();
+  git(reader, 'checkout', '-qb', 'side'); put(reader, 'side.md', 'Side.\n'); git(reader, 'add', 'side.md'); git(reader, 'commit', '-qm', 'side');
+  git(reader, 'checkout', '-q', main); git(reader, 'merge', '-q', '--no-ff', '--no-commit', 'side');
+};
+const waits: Record<string, [() => void, () => void]> = {
+  'a merge is open': [mergeOpen, () => {}],
+  'another program holds the index': [() => writeFileSync(join(reader, '.git', 'index.lock'), ''), () => rmSync(join(reader, '.git', 'index.lock'))],
+};
+for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) for (const [why, [begin, end]] of Object.entries(waits)) for (const how of why === 'a merge is open' ? ['the next save', '--pending'] : ['the next save']) {
+  test(`${databaseUrl ? 'Postgres' : 'PGLite'}: of a page saved while ${why}, ${how} commits what gbrain left and nothing else`, async () => {
+    const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+    try {
+      await allowed(async () => {
+        const source = 'left-14140';
+        git(reader, 'pull', '-q'); hardened();
+        await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)`, [source, reader]);
+        const save = async (slug: string, text: string) => {
+          await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: text, timeline: '', frontmatter: {} }, { sourceId: source });
+          expect((await writePageThrough(engine, slug, { sourceId: source })).written).toBe(true);
+        };
+        begin(); await save('plan', 'A plan.'); await save('kept', 'Kept.'); await save('open', 'Open.'); end();
+        expect(readPendingWriteThrough(reader).map(entry => entry.path).sort()).toEqual(['kept.md', 'open.md', 'plan.md']);
+        git(reader, 'add', 'plan.md'); git(reader, 'commit', '-qm', 'by a person');
+        const plan = `${read('plan.md')}Not finished.\n`, open = `${read('open.md')}Not finished.\n`;
+        put(reader, 'plan.md', plan); put(reader, 'open.md', open);
+        if (how === 'the next save') { await save('pond', 'Pond.'); git(reader, 'push', '-q'); }
+        else commitAndPush({ repo: reader, cwd: reader, pending: true, message: 'what waited' });
+        expect([onRemote('plan.md'), onRemote('open.md'), onRemote('kept.md')]).toEqual([plan.replace('Not finished.\n', ''), null, expect.stringContaining('Kept.')]);
+        expect([read('plan.md'), read('open.md')]).toEqual([plan, open]);
+      });
+    } finally { await disposePersistenceConsumer(engine); await close(); }
+  }, 120_000);
+}
+
+const unstorable: Record<string, () => void> = {
+  'its line ends': () => { git(reader, 'config', 'core.autocrlf', 'input'); git(reader, 'config', 'core.safecrlf', 'true'); },
+  ...(process.getuid?.() ? { 'one closed folder of Git': () => mkdirSync(join(reader, '.git', 'objects', git(reader, 'hash-object', 'stuck.md').slice(0, 2)), { mode: 0o555 }) } : {}),
+};
+for (const [why, begin] of Object.entries(unstorable)) test(`a note that Git refuses to store for ${why} does not hold up the others`, async () => {
+  git(reader, 'pull', '-q');
+  put(reader, 'stuck.md', why === 'its line ends' ? 'Stuck.\r\nHere.\r\n' : `Stuck ${Array.from({ length: 999 }, (_, i) => i).find(i => { put(reader, 'stuck.md', `Stuck ${i}\n`); return !existsSync(join(reader, '.git', 'objects', git(reader, 'hash-object', 'stuck.md').slice(0, 2))); })}\n`);
+  begin();
+  const save = (path: string) => { put(reader, path, `${path} here.\n`); commitPathsLocked(reader, [path], 'from gbrain', { lockWaitMs: 1000 }); };
+  const pending = () => allowed(() => commitAndPush({ repo: reader, cwd: reader, pending: true, message: 'what waited' }));
+  expect(() => commitPathsLocked(reader, ['stuck.md'], 'from gbrain', { lockWaitMs: 1000 })).toThrow(expect.objectContaining({ code: 'git_unavailable' }));
+  writeFileSync(join(reader, '.git', 'index.lock'), ''); expect(() => save('one.md')).toThrow(); rmSync(join(reader, '.git', 'index.lock'));
+  save('two.md');
+  expect(git(reader, 'show', '--format=', '--name-only', 'HEAD').split('\n').filter(Boolean).sort()).toEqual(['one.md', 'two.md']);
+  await expect(pending()).rejects.toMatchObject({ code: 'commit_paths_skipped', message: expect.stringContaining('stuck.md') });
+  expect(['one.md', 'two.md', 'stuck.md'].map(onRemote)).toEqual(['one.md here.\n', 'two.md here.\n', null]);
+  expect(readPendingWriteThrough(reader).map(entry => entry.path)).toEqual(['stuck.md']);
+}, 60_000);
