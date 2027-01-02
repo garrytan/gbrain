@@ -272,6 +272,10 @@ class PersonRun {
         .filter(chat => this.settings.kinds.includes(chat.kind) && !this.settings.leaveOut.includes(chat.id))
         .sort((a, b) => SLACK_CHAT_KINDS.indexOf(a.kind) - SLACK_CHAT_KINDS.indexOf(b.kind));
       const listed = new Set(chats.map(chat => chat.id));
+      for (const { id } of chats) {
+        const at = this.chatPosition(id);
+        if (at.read_to === null || (at.recent && at.newest === null)) this.firstTime.add(id);
+      }
       for (const id of Object.keys(this.position.chats)) if (!listed.has(id)) await this.readWell(id);
       for (const { chat, day } of this.shelf.toldOf?.() ?? []) {
         if (!listed.has(chat)) { if (day === undefined) await this.shelf.readAgain?.(chat); continue; }
@@ -280,9 +284,8 @@ class PersonRun {
       }
       try {
         for (const chat of chats) {
+          if (this.position.chats[chat.id]?.recent || !this.isDue(chat)) continue;
           const at = this.chatPosition(chat.id);
-          if (at.read_to === null || (at.recent && at.newest === null)) this.firstTime.add(chat.id);
-          if (at.recent || !this.isDue(chat)) continue;
           // Otherwise nobody would look at the page of a day of which Slack shows nothing any more.
           if (at.read_to === null) for (const day of await this.shelf.days?.(chat.id) ?? []) at.days[day] ??= '';
           this.begin(at);
