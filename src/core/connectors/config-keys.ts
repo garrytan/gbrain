@@ -5,12 +5,22 @@
  * (registered in KNOWN_CONFIG_KEY_PREFIXES). No secrets here — credentials are
  * file-plane only. Sync progress (watermark, last sync, per-conversation
  * ledger) is keyed by (provider, source); see sync.ts for why it is NOT
- * op_checkpoint. The auth-error stamp stays per provider: it describes the
+ * op_checkpoint. The auth-error stamp stays per sign-in: it describes the
  * shared credential, not a source.
  */
 
 import type { BrainEngine } from '../engine.ts';
 import type { ConnectorProviderName } from './types.ts';
+
+/** One chat sign-in in config keys, locks and messages: `chatgpt`, or `chatgpt:work` for one with a name of its own. */
+export type ConnectorRef = ConnectorProviderName | `${ConnectorProviderName}:${string}`;
+export const connectorRef = (provider: ConnectorProviderName, account?: string): ConnectorRef =>
+  account === undefined || account === 'default' ? provider : `${provider}:${account}`;
+/** How a command names that sign-in. */
+export const connectorRefArgs = (ref: ConnectorRef): string[] => {
+  const at = ref.indexOf(':');
+  return at === -1 ? [ref] : [ref.slice(0, at), '--account', ref.slice(at + 1)];
+};
 
 /** Trailing gap-heal window behind the watermark, in days. */
 export const DEFAULT_WINDOW_DAYS = 7;
@@ -28,19 +38,20 @@ export const syncFloorMinKey = () => 'connectors.sync_floor_min';
 export const embedKickoffMinPagesKey = () => 'connectors.embed_kickoff_min_pages';
 export const doctorStaleHoursKey = () => 'connectors.doctor_stale_hours';
 
+/** One switch per service, for all its sign-ins. */
 export const autoSyncKey = (p: ConnectorProviderName) => `connectors.${p}.auto_sync`;
-export const authErrorAtKey = (p: ConnectorProviderName) => `connectors.${p}.auth_error_at`;
+export const authErrorAtKey = (p: ConnectorRef) => `connectors.${p}.auth_error_at`;
 
 export type ConnectorSourceField = 'watermark_iso' | 'last_sync_at' | 'synced' | 'failed' | 'list_error';
 /** Per-(provider, source) sync state. */
-export const connectorSourceKey = (p: ConnectorProviderName, sourceId: string, field: ConnectorSourceField) =>
+export const connectorSourceKey = (p: ConnectorRef, sourceId: string, field: ConnectorSourceField) =>
   `connectors.${p}.source.${sourceId}.${field}`;
-export const lastSyncAtKey = (p: ConnectorProviderName, sourceId: string) => connectorSourceKey(p, sourceId, 'last_sync_at');
-export const watermarkKey = (p: ConnectorProviderName, sourceId: string) => connectorSourceKey(p, sourceId, 'watermark_iso');
+export const lastSyncAtKey = (p: ConnectorRef, sourceId: string) => connectorSourceKey(p, sourceId, 'last_sync_at');
+export const watermarkKey = (p: ConnectorRef, sourceId: string) => connectorSourceKey(p, sourceId, 'watermark_iso');
 /** Why the last sync could not read the whole conversation list; empty once a listing completes. */
-export const listErrorKey = (p: ConnectorProviderName, sourceId: string) => connectorSourceKey(p, sourceId, 'list_error');
+export const listErrorKey = (p: ConnectorRef, sourceId: string) => connectorSourceKey(p, sourceId, 'list_error');
 /** Pre-per-source scalar; it can only have described the scheduled source. */
-const legacyProviderKey = (p: ConnectorProviderName, field: 'watermark_iso' | 'last_sync_at') => `connectors.${p}.${field}`;
+const legacyProviderKey = (p: ConnectorRef, field: 'watermark_iso' | 'last_sync_at') => `connectors.${p}.${field}`;
 
 /**
  * Read a per-source watermark / last-sync stamp. A legacy per-provider value
@@ -48,7 +59,7 @@ const legacyProviderKey = (p: ConnectorProviderName, field: 'watermark_iso' | 'l
  * 'default') and only until that source writes its own key.
  */
 export async function readConnectorState(
-  engine: BrainEngine, p: ConnectorProviderName, sourceId: string, field: 'watermark_iso' | 'last_sync_at',
+  engine: BrainEngine, p: ConnectorRef, sourceId: string, field: 'watermark_iso' | 'last_sync_at',
 ): Promise<string | null> {
   const own = await engine.getConfig(connectorSourceKey(p, sourceId, field));
   if (own) return own;
@@ -60,7 +71,7 @@ export async function readConnectorState(
 
 /** Write a per-source stamp; the scheduled source retires the legacy scalar. */
 export async function writeConnectorState(
-  engine: BrainEngine, p: ConnectorProviderName, sourceId: string, field: 'watermark_iso' | 'last_sync_at', value: string,
+  engine: BrainEngine, p: ConnectorRef, sourceId: string, field: 'watermark_iso' | 'last_sync_at', value: string,
 ): Promise<void> {
   await engine.setConfig(connectorSourceKey(p, sourceId, field), value);
   const scheduled = (await engine.getConfig(sourceIdKey())) || 'default';

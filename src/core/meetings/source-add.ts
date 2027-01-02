@@ -48,6 +48,7 @@ export function meetingsSourceConfig(opts: NonNullable<AddSourceMeetings>, choic
     ...(opts.lookbackDays !== undefined ? { m_lookback_days: opts.lookbackDays } : {}),
     ...(opts.transcript === 'full' ? { m_transcript: 'full' } : {}),
     ...(opts.tokenEnv ? { m_token_env: opts.tokenEnv } : {}),
+    ...(opts.account ? { m_account: opts.account } : {}),
     ...(opts.private ? { m_visibility: 'private' } : {}),
     ...(opts.syncIntervalMin !== undefined ? { sync_interval_min: Math.max(SYNC_INTERVAL_MIN_FLOOR, opts.syncIntervalMin) } : {}),
     // D7: meeting notes join unqualified reads only when the user asks (--federated).
@@ -65,6 +66,7 @@ export interface AddSourceMeetingsOpts {
   lookbackDays?: number;
   syncIntervalMin?: number;
   tokenEnv?: string;
+  account?: string;
   dir?: string;
   private: boolean;
 }

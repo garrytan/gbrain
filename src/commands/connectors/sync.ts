@@ -19,13 +19,14 @@ import { backgroundRequestKey, getCliOptions, cliOptsToProgressOptions } from '.
 import { isFailedConnectorSync, runConnectorSync } from '../../core/connectors/sync.ts';
 import type { ConnectorSyncResult } from '../../core/connectors/sync.ts';
 import { connectorProviderNames, isConnectorProviderName } from '../../core/connectors/registry.ts';
-import { loadCredential } from '../../core/connectors/credentials.ts';
-import { autoSyncKey, isTruthy, sourceIdKey } from '../../core/connectors/config-keys.ts';
+import { listConnectorAccounts, SIGN_INS_LOCKED, signInStatus } from '../../core/connectors/credentials.ts';
+import { autoSyncKey, connectorRef, isTruthy, sourceIdKey } from '../../core/connectors/config-keys.ts';
 import { MAX_CONNECTOR_REQUESTS_PER_RUN } from '../../core/connectors/client.ts';
 import { parseDurationSeconds } from '../../core/sync-concurrency.ts';
 import type { ConnectorProviderName } from '../../core/connectors/types.ts';
 import { flagValueError, intFlagValue } from '../../cli/flag-values.ts';
 import { usageError } from '../../cli/cli-error.ts';
+import { takeAccountFlag } from './account-flag.ts';
 
 interface SyncFlags {
   full: boolean;
@@ -75,7 +76,7 @@ function parseFlags(args: string[]): { provider: string; providerIndex: number; 
   return { provider, providerIndex, flags };
 }
 
-const SYNC_USAGE = 'gbrain connectors sync <chatgpt|claude>|--all [--full] [--dry-run] [--limit N] [--window-days N] [--max-requests N] [--deadline 30m] [--source id] [--embed] [--background] [--json]';
+const SYNC_USAGE = 'gbrain connectors sync <chatgpt|claude> [--account NAME]|--all [--full] [--dry-run] [--limit N] [--window-days N] [--max-requests N] [--deadline 30m] [--source id] [--embed] [--background] [--json]';
 
 /** Agent contract v1: usage errors are `invalid_params` (exit 2, one `--json` envelope) naming the usage and the fix. */
 function syncUsageError(message: string, fix: { argv: string[]; inputs: Array<{ name: string; how: string }> }) {
@@ -85,11 +86,12 @@ function syncUsageError(message: string, fix: { argv: string[]; inputs: Array<{ 
   });
 }
 
-export async function runConnectorSyncCmd(engine: BrainEngine, args: string[], dispatch: Pick<CliDispatchContext, 'makeContext'> = {}): Promise<void> {
-  if (args.includes('--help') || args.includes('-h')) {
+export async function runConnectorSyncCmd(engine: BrainEngine, argv: string[], dispatch: Pick<CliDispatchContext, 'makeContext'> = {}): Promise<void> {
+  if (argv.includes('--help') || argv.includes('-h')) {
     console.log(`Usage: ${SYNC_USAGE}`);
     return;
   }
+  const { rest: args, account } = takeAccountFlag(argv);
   const badSource = args.findIndex((arg, i) => arg === '--source' && (!args[i + 1] || args[i + 1].startsWith('-')));
   if (badSource !== -1) {
     const argv = ['gbrain', 'connectors', 'sync', ...args.slice(0, badSource + 1), '<SOURCE_ID>', ...args.slice(badSource + 1)];
@@ -101,23 +103,29 @@ export async function runConnectorSyncCmd(engine: BrainEngine, args: string[], d
   const { provider, providerIndex, flags } = parseFlags(args);
 
   // Resolve the target provider set.
-  let providers: ConnectorProviderName[];
+  let targets: Array<{ provider: ConnectorProviderName; account?: string }>;
   if (flags.all) {
-    // Only providers that have a credential (env or file) are worth syncing.
-    const credentialed = connectorProviderNames().filter((p) => loadCredential(p) !== null);
+    if (account !== undefined) {
+      throw syncUsageError('--all syncs every saved sign-in, so it takes no --account.', {
+        argv: ['gbrain', 'connectors', 'sync', '<PROVIDER>', '--account', account, ...args.filter(a => a !== '--all')],
+        inputs: [{ name: 'PROVIDER', how: `One of ${connectorProviderNames().join(', ')}, or drop --account to sync them all.` }],
+      });
+    }
+    // Only providers with a saved sign-in are worth syncing.
+    const credentialed = connectorProviderNames().filter((p) => listConnectorAccounts(p).length > 0);
     if (credentialed.length === 0) {
-      console.error('No connector credentials found. Run `gbrain connectors auth <provider>` first.');
+      console.error(connectorProviderNames().some(p => signInStatus(p).problem) ? `Nothing was synced: ${SIGN_INS_LOCKED}.` : 'No connector credentials found. Run `gbrain connectors auth <provider>` first.');
       setCliExitVerdict(1);
       return;
     }
     // #7515: --all is the scheduled form, so a provider whose owner turned auto_sync off is left alone.
-    providers = [];
+    targets = [];
     for (const p of credentialed) {
-      if (isTruthy(await engine.getConfig(autoSyncKey(p)))) providers.push(p);
+      if (isTruthy(await engine.getConfig(autoSyncKey(p)))) targets.push(...listConnectorAccounts(p).map(saved => ({ provider: p, account: saved.account })));
       else console.error(`Skipped ${p}: connectors.${p}.auto_sync is off (\`gbrain connectors sync ${p}\` syncs it explicitly).`);
     }
   } else if (isConnectorProviderName(provider)) {
-    providers = [provider];
+    targets = [{ provider, account }];
   } else {
     const names = connectorProviderNames();
     throw syncUsageError(provider ? `Unknown connector provider '${provider}'; expected ${names.join(', ')} or --all.` : `Name a connector provider (${names.join(', ')}) or pass --all.`, {
@@ -130,17 +138,19 @@ export async function runConnectorSyncCmd(engine: BrainEngine, args: string[], d
   const results: ConnectorSyncResult[] = [];
   const deadlineAt = flags.deadlineSec !== undefined ? Date.now() + flags.deadlineSec * 1000 : undefined;
 
-  for (const p of providers) {
+  for (const { provider: p, account: name } of targets) {
+    const ref = connectorRef(p, name);
     if (flags.background && !flags.dryRun) {
-      const submitted = await submitBackground(engine, p, sourceId, flags);
+      const submitted = await submitBackground(engine, p, name, sourceId, flags);
       if (submitted) continue; // job queued (Postgres); else fell through to inline
     }
     const reporter = createProgress(cliOptsToProgressOptions(getCliOptions()));
-    reporter.start(`connector.sync.${p}`);
+    reporter.start(`connector.sync.${ref}`);
     try {
       const r = await runConnectorSync(engine, {
         context: flags.dryRun ? undefined : await dispatch.makeContext?.(engine, { source: sourceId }),
         provider: p,
+        account: name,
         sourceId,
         full: flags.full,
         dryRun: flags.dryRun,
@@ -157,7 +167,7 @@ export async function runConnectorSyncCmd(engine: BrainEngine, args: string[], d
       if (!flags.json) printResult(r, sourceId);
     } catch (e) {
       reporter.finish();
-      console.error(`connector sync ${p} failed: ${e instanceof Error ? e.message : String(e)}`);
+      console.error(`connector sync ${ref} failed: ${e instanceof Error ? e.message : String(e)}`);
       setCliExitVerdict(1);
     }
   }
@@ -168,30 +178,32 @@ export async function runConnectorSyncCmd(engine: BrainEngine, args: string[], d
 async function submitBackground(
   engine: BrainEngine,
   provider: ConnectorProviderName,
+  account: string | undefined,
   sourceId: string,
   flags: SyncFlags,
 ): Promise<boolean> {
+  const ref = connectorRef(provider, account);
   if (engine.kind !== 'postgres') {
-    console.error(`(${provider}) --background needs Postgres (PGLite has no worker daemon); running inline.`);
+    console.error(`(${ref}) --background needs Postgres (PGLite has no worker daemon); running inline.`);
     return false;
   }
   const { MinionQueue } = await import('../../core/minions/queue.ts');
   const queue = new MinionQueue(engine);
   const data = {
-    provider, sourceId, full: flags.full, limit: flags.limit, windowDays: flags.windowDays, embed: flags.embed,
+    provider, ...(ref === provider ? {} : { account }), sourceId, full: flags.full, limit: flags.limit, windowDays: flags.windowDays, embed: flags.embed,
     maxRequests: flags.maxRequests, deadlineSec: flags.deadlineSec, explicit: !flags.all, requested: true,
   };
   const job = await queue.add('connector-sync', data, {
-    idempotency_key: await backgroundRequestKey(engine, `cli:connector-sync:${provider}`, data), max_attempts: 2,
+    idempotency_key: await backgroundRequestKey(engine, `cli:connector-sync:${ref}`, data), max_attempts: 2,
   });
-  console.log(`Queued connector-sync for ${provider} (job ${job.id}). Track with \`gbrain jobs get ${job.id}\`.`);
+  console.log(`Queued connector-sync for ${ref} (job ${job.id}). Track with \`gbrain jobs get ${job.id}\`.`);
   return true;
 }
 
 function printResult(r: ConnectorSyncResult, sourceId: string): void {
   const i = r.ingest;
   console.log(
-    `${r.provider}: ${r.status}` +
+    `${connectorRef(r.provider, r.account)}: ${r.status}` +
       `  listed=${r.listed} fetched=${r.fetched} errors=${r.fetchErrors}` +
       (i ? `  imported=${i.imported} skipped=${i.skipped} redactions=${i.redactions}` : '') +
       (r.watermarkAdvancedTo ? `  watermark→${r.watermarkAdvancedTo}` : '') +
