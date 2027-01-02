@@ -69,15 +69,23 @@ uses that source, until you name another. Before that, GBrain brings in nothing
 of it: `gbrain connectors sync` says what is missing, and `auto_sync` and
 `sync --all` leave it out.
 
-The choice belongs to the sign-in, not to its name. When you sign in again under
-the same name, or sign out first, name the source again; `gbrain connectors auth`
-prints the command with the one from before. Each computer that signs in under that
-name is a sign-in of its own, so name the source once on each. The first sync after
-that lists everything again. If two computers use one name for different accounts,
-give them different names: they share the progress of their syncs.
+**One name has one source in the whole brain.** Each computer that signs in under
+that name is asked for it once, and so is a computer where you sign in again, or
+sign out first. `gbrain connectors auth` prints the command with the source the name
+has now. The first sync after that lists everything again.
 
-On Postgres, each computer whose worker should sync such a sign-in needs this
-version of GBrain. An older worker leaves these jobs waiting.
+When you name another source on one computer, the conversations go there from then
+on. Every other computer signed in under that name stops, also in the middle of a
+sync, and brings in nothing of the account until you name its source there too.
+What is already in the old source stays there. If you use two accounts on two
+computers, give them different names: under one name they would take turns stopping
+each other.
+
+On Postgres, a background sync can be taken by the worker of any of your computers.
+So name the source on each computer that runs `gbrain jobs work`. Where it isn't
+named, the worker ends the job as `skipped` (`no_source_yet`), and nothing is brought
+in until a computer where it is named syncs. Each of these computers needs this
+version of GBrain; an older worker leaves the jobs waiting.
 
 The first sync of a sign-in lists everything, and leaves out a conversation whose
 page was deleted from that source. The result says how many; `--full` brings them
@@ -320,7 +328,8 @@ for a sign-in with a name (one at a time per sign-in).
 | `connectors.sync_floor_min` | `1440` | Scheduled-sync cadence floor (minutes). |
 | `connectors.embed_kickoff_min_pages` | `25` | Embed backfill after a run importing ≥ this many pages. |
 | `connectors.doctor_stale_hours` | `72` | `gbrain doctor` flags a stalled auto-sync past this. |
-| `connectors.<provider>:<name>.source_id.<sign-in>` | — | Source named for that one sign-in. Set by `connectors sync --account <name> --source <id>`, not by hand. |
+| `connectors.<provider>:<name>.last_source` | — | Source of that name for the whole brain, with an id of the choice. Set by `connectors sync --account <name> --source <id>`, not by hand. |
+| `connectors.<provider>:<name>.source_id.<sign-in>` | — | The choice named on that one sign-in. It counts only while it is the brain's. Set by the same command. |
 | `connectors.<p>.auto_sync` | off | Opt-in scheduled sync for a provider. |
 | `connectors.<p>.last_sync_at` | — | Stamped each run (staleness gate). |
 | `connectors.<p>.auth_error_at` | — | Stamped on a dead credential. |

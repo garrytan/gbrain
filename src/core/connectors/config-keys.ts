@@ -9,6 +9,7 @@
  * shared credential, not a source.
  */
 
+import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { loadCredential } from './credentials.ts';
 import type { ConnectorCredential, ConnectorProviderName } from './types.ts';
@@ -75,10 +76,14 @@ export async function readConnectorState(
   return (await engine.getConfig(legacyProviderKey(p, field))) || null;
 }
 
-/** The source that the owner named for one sign-in with a name of its own (`connectors sync --account <name> --source <id>`). Every computer on a brain has its own sign-in under one name, so each has its own key, and none writes over another's. */
-const ownSourceKey = (ref: ConnectorRef, signIn: string) => `connectors.${ref}.source_id.${signIn}`;
-/** The source named last under that name. Only said after a new sign-in, never used. */
-const lastSourceKey = (ref: ConnectorRef) => `connectors.${ref}.last_source`;
+/**
+ * Where the conversations under one name go: one choice for the whole brain, the source and an id of that choice. Every
+ * computer has its own sign-in under the name, and each keeps a copy of the choice its owner named there. A copy that isn't
+ * the brain's choice any more counts for nothing, so after a move no other computer goes on writing into the source that was left.
+ */
+const choiceKey = (ref: ConnectorRef) => `connectors.${ref}.last_source`;
+const confirmedKey = (ref: ConnectorRef, signIn: string) => `connectors.${ref}.source_id.${signIn}`;
+const sourceOfChoice = (choice: string) => choice.split(' ')[0]!;
 
 /** Which saved sign-in this is: another one under the same name, also the same account signed in again, has another mark. */
 export const signInMark = (cred: ConnectorCredential): string => `${cred.savedAt}.${cred.grantGeneration ?? 0}`;
@@ -97,24 +102,31 @@ export interface ChosenSource { sourceId: string; signIn?: string }
  */
 export async function chosenSource(engine: BrainEngine, ref: ConnectorRef): Promise<ChosenSource | null> {
   if (!ref.includes(':')) return { sourceId: (await engine.getConfig(sourceIdKey())) || 'default' };
-  const signIn = savedMark(ref), sourceId = signIn && await engine.getConfig(ownSourceKey(ref, signIn));
-  return signIn && sourceId ? { sourceId, signIn } : null;
+  const signIn = savedMark(ref), confirmed = signIn && await engine.getConfig(confirmedKey(ref, signIn));
+  return signIn && confirmed && confirmed === await engine.getConfig(choiceKey(ref)) ? { sourceId: sourceOfChoice(confirmed), signIn } : null;
 }
-/** The source named last under that name, for the one line that says so after a new sign-in. */
-export async function formerSource(engine: BrainEngine, ref: ConnectorRef): Promise<string | null> {
-  return ref.includes(':') ? (await engine.getConfig(lastSourceKey(ref))) || null : null;
+/** Where the conversations under that name go on this brain now, whichever computer its owner named it on. Only said, never used. */
+export async function sourceOfName(engine: BrainEngine, ref: ConnectorRef): Promise<string | null> {
+  const choice = ref.includes(':') ? await engine.getConfig(choiceKey(ref)) : null;
+  return choice ? sourceOfChoice(choice) : null;
 }
 export async function sourceOfSignIn(engine: BrainEngine, ref: ConnectorRef): Promise<string | null> {
   return (await chosenSource(engine, ref))?.sourceId ?? null;
 }
-/** Keeps the source its owner named, for the sign-in that is saved now. A name that no source has is not kept. */
-export async function chooseSourceOfSignIn(engine: BrainEngine, ref: ConnectorRef, sourceId: string): Promise<void> {
+/**
+ * Keeps the source its owner named, for the sign-in that is saved now. Another one than before is a new choice, which every
+ * other computer waits for its owner to name there too: true then. A name that no source has is not kept.
+ */
+export async function chooseSourceOfSignIn(engine: BrainEngine, ref: ConnectorRef, sourceId: string): Promise<boolean> {
   const signIn = ref.includes(':') ? savedMark(ref) : null;
-  if (signIn === null || !(await engine.executeRaw('SELECT 1 FROM sources WHERE id=$1', [sourceId])).length) return;
+  if (signIn === null || !(await engine.executeRaw('SELECT 1 FROM sources WHERE id=$1', [sourceId])).length) return false;
+  const before = await engine.getConfig(choiceKey(ref)), moved = !!before && sourceOfChoice(before) !== sourceId;
+  const choice = before && !moved ? before : `${sourceId} ${randomUUID()}`;
   // The progress in that source can be another account's, so what this sign-in brings in there first is its whole list.
-  if (await engine.getConfig(ownSourceKey(ref, signIn)) !== sourceId) await engine.setConfig(connectorSourceKey(ref, sourceId, 'watermark_iso'), '');
-  await engine.setConfig(ownSourceKey(ref, signIn), sourceId);
-  await engine.setConfig(lastSourceKey(ref), sourceId);
+  if (await engine.getConfig(confirmedKey(ref, signIn)) !== choice) await engine.setConfig(connectorSourceKey(ref, sourceId, 'watermark_iso'), '');
+  if (choice !== before) await engine.setConfig(choiceKey(ref), choice);
+  await engine.setConfig(confirmedKey(ref, signIn), choice);
+  return moved;
 }
 /** Said where a sync leaves out a sign-in whose source isn't chosen yet. */
 export const sourceNotChosen = (ref: ConnectorRef): string => `its source isn't chosen yet. Name it once, and every later sync uses it: gbrain connectors sync ${connectorRefArgs(ref).join(' ')} --source <id>`;

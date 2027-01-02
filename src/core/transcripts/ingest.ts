@@ -129,6 +129,8 @@ export interface TranscriptsIngestOpts {
    * direct importer is refused there. Without it the direct importer runs.
    */
   context?: OperationContext;
+  /** Asked before each session is saved. What it throws ends the file there. */
+  beforeSession?: () => Promise<void>;
   /** Leave out a session whose page was deleted from this source, for a caller nobody asked to bring one back. Off: an import saves it again. */
   leaveOutDeleted?: boolean;
   /** #12830: opt in to importing Codex guardian_review approval rollouts (skipped by default). */
@@ -384,6 +386,7 @@ export async function runTranscriptsIngest(
           break;
         }
 
+        await opts.beforeSession?.();
         const outcome: IngestSessionOutcome = {
           sessionId: session.unchecked?.safeId ?? session.meta.sessionId,
           harness: opts.provider ?? session.meta.harness,

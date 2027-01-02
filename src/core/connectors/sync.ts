@@ -66,6 +66,7 @@ import {
   DEFAULT_WINDOW_DAYS,
   readConnectorState,
   signInMark,
+  chosenSource,
   sourceNotChosen,
   writeConnectorState,
   type ConnectorRef,
@@ -516,6 +517,13 @@ export async function runConnectorSync(
       const stamp = `${new Date(now()).toISOString().replace(/[:.]/g, '-')}-b${bi}${spools++ ? `-${spools}` : ''}`;
       const spoolPath = writeSpool(opts.provider, convs, stamp);
       spoolPaths.push(spoolPath);
+      let stopped: unknown;
+      const stillChosen = async () => {
+        try {
+          const chosen = await chosenSource(engine, ref);
+          if (chosen?.sourceId !== sourceId || chosen.signIn !== opts.signIn) throw new Error(`Nothing more was synced: ${ref} no longer goes to ${sourceId}. Its owner named another source or signed in again meanwhile.`);
+        } catch (e) { stopped = e; throw e; }
+      };
       try {
         const r: TranscriptsIngestResult = await runIngest(engine, {
           paths: [spoolPath],
@@ -527,7 +535,10 @@ export async function runConnectorSync(
           asNew: [...opts.asNew ?? [], ...chosenAsNew(failed)],
           // A sign-in without progress lists everything, also what was deleted here after another one had brought it in.
           leaveOutDeleted: !opts.full && !watermark,
+          // Its owner can name another source while a long sync runs, also on another computer.
+          ...(ref !== opts.provider && opts.signIn !== undefined ? { beforeSession: stillChosen } : {}),
         });
+        if (stopped) throw stopped;
         base.alreadyThere += r.sessionsAlreadyThere ?? 0;
         base.continued += r.sessionsContinued ?? 0;
         importedTotal += r.pages.imported;

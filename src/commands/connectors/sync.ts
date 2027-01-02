@@ -20,7 +20,7 @@ import { isFailedConnectorSync, runConnectorSync } from '../../core/connectors/s
 import type { ConnectorSyncResult } from '../../core/connectors/sync.ts';
 import { connectorProviderNames, isConnectorProviderName } from '../../core/connectors/registry.ts';
 import { listConnectorAccounts, loadCredential, SIGN_INS_LOCKED, signInStatus } from '../../core/connectors/credentials.ts';
-import { autoSyncKey, chooseSourceOfSignIn, chosenSource, connectorRef, connectorRefArgs, isTruthy, sourceIdKey, sourceNotChosen, syncJobOf, type ChosenSource } from '../../core/connectors/config-keys.ts';
+import { autoSyncKey, chooseSourceOfSignIn, chosenSource, connectorRef, connectorRefArgs, isTruthy, sourceIdKey, sourceNotChosen, sourceOfName, syncJobOf, type ChosenSource } from '../../core/connectors/config-keys.ts';
 import { MAX_CONNECTOR_REQUESTS_PER_RUN } from '../../core/connectors/client.ts';
 import { parseDurationSeconds } from '../../core/sync-concurrency.ts';
 import type { ConnectorProviderName } from '../../core/connectors/types.ts';
@@ -145,10 +145,13 @@ export async function runConnectorSyncCmd(engine: BrainEngine, argv: string[], d
     const ref = connectorRef(provider, account);
     if (ref === provider) targets = [{ provider, account, sourceId: flags.source }];
     else {
-      if (flags.source && !flags.dryRun) await chooseSourceOfSignIn(engine, ref, flags.source);
+      if (flags.source && !flags.dryRun && await chooseSourceOfSignIn(engine, ref, flags.source)) {
+        console.error(`${ref} goes to ${flags.source} from now on. Another computer signed in under this name brings in nothing of it until you name its source there too.`);
+      }
       const chosen: ChosenSource | null = await chosenSource(engine, ref);
       if (!flags.dryRun && (!chosen || (flags.source && flags.source !== chosen.sourceId)) && loadCredential(provider, undefined, account)) {
-        console.error(`Nothing was synced: ${flags.source ? `there is no source ${flags.source} (gbrain sources list).` : `${ref}, ${sourceNotChosen(ref)}`}`);
+        const now = await sourceOfName(engine, ref), missing = flags.source && !(await engine.executeRaw('SELECT 1 FROM sources WHERE id=$1', [flags.source])).length;
+        console.error(`Nothing was synced: ${missing ? `there is no source ${flags.source} (gbrain sources list).` : `${ref}, ${sourceNotChosen(ref)}${now ? `. On this brain its conversations go to ${now} now.` : ''}`}`);
         if (flags.json) console.log(JSON.stringify({ results: [] }, null, 2));
         setCliExitVerdict(1);
         return;
