@@ -20,6 +20,7 @@ import { performSync } from '../src/commands/sync.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { deletePageThrough, writePageThrough } from '../src/core/write-through.ts';
 import { writePageFile } from '../src/core/replace-file.ts';
+import { addTakeToPage } from '../src/core/takes-write.ts';
 import { writeTimelineEntryThrough } from '../src/core/timeline-write-through.ts';
 import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
@@ -916,10 +917,15 @@ for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) d
     expect(git(reader, 'log', '--format=', '--name-status', '--no-merges', '-1', '--', 'a.md')).toBe('D\ta.md');
   }), 120_000);
 
-  test('an entry goes into the whole note, not into what the update left of it', () => withKilled(async engine => {
+  test('an entry or a take goes into the whole note, not into what the update left of it', () => withKilled(async engine => {
     unlock(); truncateSync(at('long.md'), 5_000);
     expect((await writeTimelineEntryThrough(engine, 'long', source, { date: '2026-12-30', source: 'test', summary: 'Planted bulbs.', detail: '' })).handled).toBe(true);
     expect(read('long.md')).toContain(LONG.trimEnd());
     expect(read('long.md')).toContain('Planted bulbs.');
+    writeFileSync(join(reader, '.git', 'gbrain-unfinished-move.json'), JSON.stringify({ from: head(), to: tip, own: ['long.md'] }));
+    put(reader, 'a.md', 'New te');
+    await addTakeToPage({ engine, slug: 'a', brainDir: reader, sourceId: source, allowList: null }, { claim: 'Tulips come back.', kind: 'take', holder: 'self' });
+    expect(read('a.md')).toContain('Old text.');
+    expect(read('a.md')).toContain('Tulips come back.');
   }), 120_000);
 });

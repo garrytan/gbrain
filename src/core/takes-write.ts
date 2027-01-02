@@ -39,6 +39,7 @@
 
 import { readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { putBackFirst } from './minions/source-filesystem.ts';
 import { writePageFile } from './replace-file.ts';
 import { sha256 } from './persistence/digest.ts';
 import type { BrainEngine, TakeBatchInput, TakeKind } from './engine.ts';
@@ -185,6 +186,7 @@ async function resolveTakesFilePath(
       })();
     // A null recorded path means a DB-born page. Keep the established slug path.
     const path = recordedPath ?? resolvePageFilePath(sourceLocalPath, slug, 'default');
+    await putBackFirst(sourceLocalPath);
     return { path, writeRoot: sourceLocalPath };
   }
   // #4473: a null brainDir (sync.repo_path unset) is only survivable when the
@@ -205,6 +207,7 @@ async function resolveTakesFilePath(
   const path = knownPath
     ? join(pageRoot, knownPath)
     : resolvePageFilePath(brainDir, slug, src);
+  await putBackFirst(brainDir);
   return { path, writeRoot: brainDir };
 }
 

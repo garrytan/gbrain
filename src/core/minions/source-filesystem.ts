@@ -124,10 +124,10 @@ export async function withSourceFilesystemLock<T>(engine: BrainEngine, path: str
 }
 
 /** #14140: a note that a stopped update cut short is whole again before anything reads it to write into it. Where Git can't do that yet, the work goes on, and a commit of that note is refused. */
-async function putBackFirst(root: string): Promise<void> {
-  const git = checkoutOf(resolve(root, '.git'))?.git;
-  if (!git || !isUpdateUnfinished(git)) return;
-  try { await (await import('../git/put-back.ts')).putBackUnfinished(root, () => false); } catch (error) { process.stderr.write(`[gbrain] ${(error as Error).message}\n`); }
+export async function putBackFirst(folder: string): Promise<void> {
+  const at = checkoutOf(resolve(folder, '.git'));
+  if (!at || !isUpdateUnfinished(at.git)) return;
+  try { await (await import('../git/put-back.ts')).putBackUnfinished(at.top, () => false); } catch (error) { process.stderr.write(`[gbrain] ${(error as Error).message}\n`); }
 }
 
 export function assertSourceFilePath(path: string): string {
