@@ -991,6 +991,29 @@ the same computer counts by itself; name any other one in `GBRAIN_HTTP_TRUST_PRO
 ([reverse-proxy trust](../../SECURITY.md#reverse-proxy-trust)). If every call says
 `this_computer`, the proxy does not pass the address on.
 
+## Which sources sync
+
+`GET /admin/api/sources`, with the admin sign-in, lists every source that isn't archived: `id`,
+`name`, `federated`, and how its sync is doing. It reads what the syncs stored and tries nothing
+itself, so it doesn't say that a sign-in would pass a test now.
+
+- `kind`: `google`, `slack`, `x`, `imessage`, `whatsapp`, `signal`, `git`, `folder`, `database` or
+  `other`. For Google, `services` has any of `mail`, `calendar` and `contacts`. `account` is the
+  account it reads, or null if GBrain doesn't know it.
+- `state`: `working`; `failing` (an error came after the last good sync); `late` (more than three
+  times `expected_every_seconds` have passed since the last good sync); `never_synced`; `off`
+  (sync is switched off for it); `unknown` (nothing syncs it).
+- `last_good_sync_at`: the last sync that ended well, also when it brought nothing new.
+  `newest_content_at`: the newest content in it, if GBrain knows that.
+- `older_items`, for a source that also reads an account's history back in time: `loading` while
+  there is more to read, `done` once it's all here, and null for every other source or while
+  GBrain can't say. A sync that saved everything new and only left history for later counts as good.
+- `last_error`: `at`, `code`, `message` and `what_helps`, only if it came after the last good
+  sync. The message is one of a few fixed sentences. What was recorded isn't shown, because it
+  can name a path or an address; `gbrain sources status` has the details.
+
+If another program fills a folder, `last_good_sync_at` only says that GBrain read the folder.
+
 ## Request log retention
 
 `gbrain serve --http` writes one `mcp_request_log` row per call, `tools/list`

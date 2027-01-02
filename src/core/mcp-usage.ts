@@ -65,6 +65,11 @@ export const AUDIT_LOG_OPERATIONS: ReadonlySet<string> = new Set(['surface_chang
 /** A call that was turned away before gbrain read what it asks for (src/mcp/request-log.ts). */
 export const REFUSED_CALL = 'refused';
 
+/** No use of a key: the start of a session and reading resources come along with a call, and a refused one was let in by no key. */
+export const NO_USE_CALLS = [REFUSED_CALL, 'initialize', 'resources/list', 'resources/read'] as const;
+/** For a WHERE: the calls that count as use of a key. */
+export const IS_USE_SQL = `operation NOT IN ('${NO_USE_CALLS.join("', '")}')`;
+
 /** JSON-RPC method / server-plane rows that are not operation calls. */
 export const NON_OP_LOG_ROWS: ReadonlySet<string> = new Set([
   'tools/list',
