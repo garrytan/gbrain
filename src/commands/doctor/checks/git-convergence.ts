@@ -27,6 +27,7 @@
  *
  * The same entry emits `tracked_ownership_marker` (#5186) for the same roots.
  */
+import { literalPathspecs } from '../../../core/git-env.ts';
 import { execFileSync } from '../../../core/spawn.ts';
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -106,8 +107,8 @@ function collectExplicitSkillFiles(root: string, prefix: string, explicitSpecs: 
   for (const spec of specSet) {
     if (!isRegularNonSymlinkFile(join(root, spec))) return false;
   }
-  const trackedOut = git(root, ['ls-files', '-z', '--', ...specSet], timedOut);
-  const listed = git(root, ['status', '--porcelain', '-uall', '-z', '--', ...specSet], timedOut);
+  const trackedOut = git(root, ['ls-files', '-z', '--', ...literalPathspecs([...specSet])], timedOut);
+  const listed = git(root, ['status', '--porcelain', '-uall', '-z', '--', ...literalPathspecs([...specSet])], timedOut);
   if (trackedOut === null || listed === null) return false;
   const trackedSet = new Set(trackedOut.split('\0').filter(Boolean));
   const untrackedSet = new Set<string>();

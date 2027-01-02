@@ -30,6 +30,7 @@
  *
  * A remote caller (`remote: true`) writes nothing here: no hold, marker, record or keep_db write; only the withheld record, which keeps pages.
  */
+import { literalPathspecs } from '../git-env.ts';
 import { committedSymlinks, danglingLink, keepCommittedLinks } from './sync-entry-fault.ts';
 import { VERSION } from '../../version.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -239,7 +240,7 @@ async function probeCommittedPathDirtiness(level: ShadowLevel, entry: ShadowPath
   }
   const [treeOut, idxOut] = await Promise.all([
     syncGitAsync(level.gitRoot, ['ls-tree', '-z', level.head, '--', entry.path]).catch(() => ''),
-    syncGitAsync(level.gitRoot, ['ls-files', '-s', '-z', '--', entry.path]).catch(() => ''),
+    syncGitAsync(level.gitRoot, ['ls-files', '-s', '-z', '--', ...literalPathspecs([entry.path])]).catch(() => ''),
   ]);
   const treeMatch = /^(\d{6}) (?:blob|commit) ([0-9a-f]{40,64})\t/.exec(treeOut);
   if (!treeMatch) return (entry.state.dirty = 'unknown');

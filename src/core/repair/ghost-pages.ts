@@ -39,6 +39,8 @@
  * pages are purged by the autopilot purge phase after 72 h; until then
  * `gbrain restore <slug> --force` undoes one page.
  */
+import { shellQuote } from '../agent-output.ts';
+import { quotedPathspec, shownPathspecs } from '../git-env.ts';
 import { existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -89,7 +91,7 @@ export const UNRESOLVABLE_NOTE = 'A page whose recorded file path names no file 
 /** The `unresolvable` detail every reader prints. */
 export const unresolvableDetail = (count: number, samples: UnresolvablePage[]) => ({ code: UNRESOLVABLE_PATH_CODE, count, samples, note: UNRESOLVABLE_NOTE, docs: DOCS });
 /** The exact restore command for one pack-member ghost. */
-export const skillPathRestore = (root: string | undefined, ghost: GhostPage) => `git -C ${root ?? '<source root>'} checkout -- ${ghost.path}`;
+export const skillPathRestore = (root: string | undefined, ghost: GhostPage) => `git -C ${root ? shellQuote([root]) : '<source root>'} checkout -- ${shellQuote(shownPathspecs([ghost.path]))}`;
 /** The `skill_paths` detail every reader prints. */
 export function skillPathDetail(root: string | undefined, ghosts: GhostPage[], count = ghosts.length) {
   const sample = ghosts.slice(0, SKILL_PATH_SAMPLE);
@@ -396,7 +398,7 @@ export function ghostKeptDetail(code: GhostKeptCode, ghost: GhostPage, root?: st
   if (code === NEVER_COMMITTED_CODE) return `file ${ghost.path} is gone and no commit ever held it, so page ${ghost.slug} holds the only copy of its content; not soft-deleted. `
     + `Write the file from the page with ${recreateFile(ghost)}, then commit it and sync the source, or keep the page as it is`;
   if (code === WORKTREE_ONLY_CODE) return `file ${ghost.path} is deleted in the working tree only: HEAD still holds it; not soft-deleted. `
-    + `Restore it with git -C '${root ?? '<source root>'}' checkout HEAD -- '${ghost.path}' and sync the source; if the removal is intended, commit the deletion, sync, then preview again`;
+    + `Restore it with git -C '${root ?? '<source root>'}' checkout HEAD -- ${quotedPathspec(ghost.path)} and sync the source; if the removal is intended, commit the deletion, sync, then preview again`;
   return `Git could not say which commit deleted ${ghost.path} (the source is not a Git checkout, its history is shallow, or the history read failed), so page ${ghost.slug} may hold the only copy of its content; not soft-deleted. `
     + `Write the file from the page with ${recreateFile(ghost)}; in a shallow clone, fetch the full history (git fetch --unshallow) and preview again; `
     + `in a folder that is not a Git checkout, delete the page by hand (gbrain delete ${ghost.slug}) if its removal is intended`;

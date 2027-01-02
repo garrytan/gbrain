@@ -80,7 +80,7 @@ import {
 import { scanTextStream } from './secret-scan-stream.ts';
 import { withoutRuleAllowed, type AllowlistProblem } from './secret-scan-allowlist.ts';
 import { shellQuote } from './mcp-registration.ts';
-import { gitChildEnv } from './git-env.ts';
+import { gitChildEnv, literalPathspecs } from './git-env.ts';
 import { recordCommit, recordIntent } from './git/commit-ledger.ts';
 import { askSync, assertUpstreamKept, clearUpstreamReplaced, noteUpstream, pushesElsewhere, upstreamHeld } from './git/upstream-history.ts';
 import { git as runGit } from './git/git-run.ts';
@@ -1152,7 +1152,7 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
       // of truth). `git rm --cached` un-adds without touching the disk file.
       const staged = listZ(root, ['diff', '--cached', '--name-only']);
       for (const p of staged.filter(denyMatch)) {
-        git(root, ['rm', '--cached', '-q', '--', p]);
+        git(root, ['rm', '--cached', '-q', '--', ...literalPathspecs([p])]);
         excludedUntracked.push(p);
         log(`excluded from commit (deny list): ${p}`);
       }

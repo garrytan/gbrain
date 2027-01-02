@@ -101,7 +101,7 @@ export function reportMalformedExcluded(excluded: readonly string[]): void {
   if (excluded.length === 0) return;
   console.error(
     `[gbrain import] ${excluded.length} file(s) skipped: malformed filename ` +
-    `(brackets/control chars; rename to import): ` +
+    `("](" or control characters; rename to import): ` +
     excluded.slice(0, 20).map(sanitizePathForDisplay).join(', ') +
     (excluded.length > 20 ? `, … (+${excluded.length - 20} more)` : ''),
   );

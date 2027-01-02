@@ -8,7 +8,6 @@ import { DELETE_BATCH_SIZE } from '../../core/engine-constants.ts';
 import { collectSyncableFiles } from '../import.ts';
 import {
   isSyncable,
-  isPoisonedPath,
   sanitizePathForDisplay,
   unsyncableReason,
   matchesAnyGlob,
@@ -421,7 +420,7 @@ async function fullSyncDryRun(engine: BrainEngine, syncScopeRoot: string, headCo
   if (dryRunMalformed.length > 0) {
     slog(
       `  ${dryRunMalformed.length} file(s) would be skipped: malformed filename ` +
-      `(brackets/control chars; rename to import): ` +
+      `("](" or control characters; rename to import): ` +
       dryRunMalformed.slice(0, 20).map(sanitizePathForDisplay).join(', ') +
       (dryRunMalformed.length > 20 ? `, … (+${dryRunMalformed.length - 20} more)` : ''),
     );
@@ -676,7 +675,7 @@ async function reconcileFullSyncDeletes(
     // whose source_path lives outside the subpath (e.g. from an earlier
     // root-level sync of this source) are out of this walk's sight and must
     // not be treated as stale.
-    // 'malformed-path' rows ARE reconcile-eligible: junk filenames (bracket /
+    // 'malformed-path' rows ARE reconcile-eligible: junk filenames (`](` /
     // control-char paths minted by misbehaving producers) can never be
     // re-imported, so their rows are permanent search pollution unless the
     // reconcile can sweep them. Strategy safety is preserved by classifier
@@ -685,10 +684,7 @@ async function reconcileFullSyncDeletes(
     // delete code pages. The #1433 metafile protection is likewise untouched.
     const reconcileEligible = (p: string): boolean =>
       isSyncable(p, reconcileSyncOpts) ||
-      // Only the poison signature is sweepable; bare-bracket markdown rows
-      // from pre-gate releases survive reconcile (their file still exists —
-      // deleting the row would be silent data loss; cross-model finding).
-      (unsyncableReason(p, reconcileSyncOpts) === 'malformed-path' && isPoisonedPath(p));
+      unsyncableReason(p, reconcileSyncOpts) === 'malformed-path';
     const inScope = (p: string) => (scopePrefix === '' || p.startsWith(scopePrefix)) && reconcileEligible(p);
     const rawPlan = planReconcileDeletes(
       rows,

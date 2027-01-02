@@ -129,7 +129,7 @@ export async function finishWithoutChanges(
     if (malformedSkipped.length > 0) {
       serr(
         `  ${malformedSkipped.length} file(s) skipped: malformed filename ` +
-        `(brackets/control chars; rename to import): ` +
+        `("](" or control characters; rename to import): ` +
         malformedSkipped.map(sanitizePathForDisplay).join(', '),
       );
     }
@@ -282,7 +282,7 @@ export async function finalizeIncrementalSync(
   if (malformedSkipped.length > 0) {
     serr(
       `\n  ${malformedSkipped.length} file(s) skipped: malformed filename ` +
-      `(brackets/control chars) — rename to import. Not counted as failures.`,
+      `("](" or control characters) — rename to import. Not counted as failures.`,
     );
   }
 

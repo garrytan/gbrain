@@ -140,7 +140,7 @@ export interface ImportResult {
   resealed?: { pendingChunks: number; pendingChars: number };
   /**
    * Machine-readable skip class for status='skipped' rows that must NOT be
-   * treated as failures. 'malformed_path' = the FILENAME contains bracket or
+   * treated as failures. 'malformed_path' = the FILENAME contains `](` or
    * control characters (never importable; rename the file) — sync counts these
    * in its malformed summary and keeps them OUT of failedFiles / the failure
    * ledger so they can never gate bookmark advancement. 'slug_collision' =
@@ -1081,7 +1081,7 @@ export async function importFromFile(
   // parsing (codex re-review P2: a control-char code path returned through
   // importCodeFile, and broken-YAML junk returned a parse error instead of
   // this informational skip). hasMalformedPathSegment is markdown-scoped for
-  // brackets, so legit bracketed code dirs (`app/[id]/`) still dispatch;
+  // `](`, so code dirs (`app/[id](.)/`) still dispatch;
   // control characters reject on every path. skip_reason marks this as
   // informational so sync's failure gate never counts it.
   if (hasMalformedPathSegment(relativePath)) {
@@ -1091,7 +1091,7 @@ export async function importFromFile(
       skip_reason: 'malformed_path',
       chunks: 0,
       error:
-        `Path "${relativePath}" contains bracket or control characters and ` +
+        `Path "${relativePath}" contains "](" or control characters and ` +
         `cannot be imported. Rename the file to import it.`,
     };
   }

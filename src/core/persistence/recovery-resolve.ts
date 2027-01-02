@@ -55,6 +55,8 @@
  * can finish a resolution this command started. The finished journal row is the resolution's audit entry; a terminal
  * receipt is never rewritten.
  */
+import { shellQuote } from '../agent-output.ts';
+import { shownPathspecs } from '../git-env.ts';
 import { chmodSync, closeSync, constants, copyFileSync, existsSync, fchmodSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -727,18 +729,18 @@ const sameIdentity = (row: WriteRequest | null, item: StuckRecovery) => {
 function strictKeptEdit(item: StuckRecovery, request: WriteRequest, checkout: string): { next: string; fix: Action } {
   const paths = item.files.map(file => file.relative);
   const sync = ['gbrain', 'sync', '--source', item.source_id, '--no-pull'];
-  const shown = paths.join(' ');
+  const shown = shellQuote(paths), restore = `git -C ${shellQuote([checkout])} restore -- ${shellQuote(shownPathspecs(paths))}`;
   const next = `The bytes on disk are kept and the write's publication was abandoned (request ${request.state}). Source ${item.source_id} is git-canonical, so Git is the parent: `
-    + `the kept bytes are an uncommitted edit at ${shown} in ${checkout}, and the page keeps its committed version until Git holds the edit. This command does not mark the page repaired. `
-    + `To publish the edit: gbrain git commit-push --path ${checkout} -m "<message>" -- ${shown}, then ${sync.join(' ')}. `
-    + `To discard it: git -C ${checkout} restore -- ${shown}, then ${sync.join(' ')}. `
-    + `Verify with git -C ${checkout} status --porcelain -- ${shown} (empty once it is committed or restored), then gbrain sync status --source ${item.source_id} --json.`;
+    + `the kept bytes are an uncommitted edit at ${paths.join(', ')} in ${checkout}, and the page keeps its committed version until Git holds the edit. This command does not mark the page repaired. `
+    + `To publish the edit: gbrain git commit-push --path ${shellQuote([checkout])} -m "<message>" -- ${shown}, then ${sync.join(' ')}. `
+    + `To discard it: ${restore}, then ${sync.join(' ')}. `
+    + `Verify with git -C ${shellQuote([checkout])} status --porcelain -- ${shellQuote(shownPathspecs(paths))} (empty once it is committed or restored), then gbrain sync status --source ${item.source_id} --json.`;
   return { next, fix: { ask_user: true, argv: ['gbrain', 'git', 'commit-push', '--path', checkout, '-m', '<MESSAGE>', '--', ...paths],
-    inputs: [{ name: 'MESSAGE', how: `A one-line commit message for the kept edit, once the user chooses to publish it. To discard it instead: git -C ${checkout} restore -- ${shown}, then ${sync.join(' ')}.` }],
+    inputs: [{ name: 'MESSAGE', how: `A one-line commit message for the kept edit, once the user chooses to publish it. To discard it instead: ${restore}, then ${sync.join(' ')}.` }],
     consent: [], actor: 'agent', requires_exclusive: false,
     why: 'Commits the kept edit, so Git holds it and the next sync imports it; whether to publish or discard it is the user\'s call.',
     user_message: `The edit to ${item.slug} in source ${item.source_id} is kept on disk but is not in Git yet. Publish it (commit it, then sync) or discard it (restore the committed version, then sync)?`,
-    verify: { argv: ['git', '-C', checkout, 'status', '--porcelain', '--', ...paths] },
+    verify: { argv: ['git', '-C', checkout, 'status', '--porcelain', '--', ...shownPathspecs(paths)] },
     then: { argv: sync, consent: [], actor: 'agent', requires_exclusive: false, why: 'Imports the committed edit, or settles the restored file, so the writes waiting on the source resume.',
       verify: { argv: ['gbrain', 'sync', 'status', '--source', item.source_id, '--json'] } } } };
 }

@@ -36,9 +36,9 @@ describe('#1433 — isSyncable / unsyncableReason are duals of one classifier', 
     { path: 'node_modules/foo/README.md', expected: 'pruned-dir', note: 'node_modules pruned' },
     // Poisoned-path incident class: markdown-link syntax as a literal filename.
     { path: '[atoms/foo.md](https:/example).md', expected: 'malformed-path', note: 'markdown-link-shaped junk filename rejected' },
-    { path: 'notes/[wip] draft.md', expected: 'malformed-path', note: 'bare bracket in MARKDOWN filename rejected' },
+    { path: 'notes/[wip] draft.md', expected: null, note: 'square brackets are a person\'s own naming (#14213)' },
     { path: 'notes/bell' + '\x07' + '.md', expected: 'malformed-path', note: 'control character in filename rejected' },
-    { path: 'docs/[locale]/guide.md', expected: 'malformed-path', note: 'bracket DIRECTORY segment above a markdown file rejected' },
+    { path: 'docs/[locale]/guide.md', expected: null, note: 'and so are they in a folder name (#14213)' },
     { path: 'notes/meeting (1).md', expected: null, note: 'parens are legitimate filename characters — deliberately allowed' },
     { path: 'people/alice.txt](x', expected: 'strategy', note: 'strategy check wins before malformed-path (classifier ordering keeps reconcile strategy-safe)' },
   ];
@@ -81,8 +81,9 @@ describe('#1433 — isSyncable / unsyncableReason are duals of one classifier', 
     // Same path under the default markdown strategy is a STRATEGY rejection
     // (ordering: strategy classifies first), never malformed-path.
     expect(unsyncableReason('app/[id]/page.tsx')).toBe('strategy');
-    // A markdown file under a bracket dir is malformed even in code/auto lanes.
-    expect(unsyncableReason('app/[id]/README.md', { strategy: 'auto' })).toBe('malformed-path');
+    // A markdown file under a bracket dir is judged like any other (#14213).
+    expect(unsyncableReason('app/[id]/README.md', { strategy: 'auto' })).toBe('metafile');
+    expect(unsyncableReason('app/[id](junk).md', { strategy: 'auto' })).toBe('malformed-path');
   });
 
   test('isPoisonedPath: only the injection signature is sweepable', () => {

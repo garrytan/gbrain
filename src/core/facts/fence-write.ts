@@ -68,7 +68,7 @@ import { withPageTierKept } from '../trust/fence-append.ts';
 import { recordTaintEdges } from '../trust/taint.ts';
 import { recordFlaggedRow, type GatedRowDecision } from '../write-gate-store.ts';
 import type { TaintInput, WriteTrust } from '../trust/tier.ts';
-import { gitChildEnv } from '../git-env.ts';
+import { gitChildEnv, literalPathspecs } from '../git-env.ts';
 import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
 import { refuseRuleFactTarget } from '../rules/admission.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
@@ -242,7 +242,7 @@ export function gitPathState(repoPath: string, filePath: string): FactFenceGitPa
     if (!rel || relativeEscapesRoot(rel)) return 'unknown';
     const status = execFileSync(
       'git',
-      ['-C', repoPath, 'status', '--porcelain=v1', '--untracked-files=all', '--', rel],
+      ['-C', repoPath, 'status', '--porcelain=v1', '--untracked-files=all', '--', ...literalPathspecs([rel])],
       { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv() },
     );
     const lines = status.split('\n').filter((l) => l.length > 0);

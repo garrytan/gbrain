@@ -324,7 +324,7 @@ export async function importStreamedMarkdownFile(engine: BrainEngine, filePath: 
   stat: { size: number; mtimeMs: number; birthtime: Date; mtime: Date }, policy: PageBodyPolicy): Promise<ImportResult> {
   if (hasMalformedPathSegment(relativePath)) {
     return { slug: '', status: 'skipped', skip_reason: 'malformed_path', chunks: 0,
-      error: `Path "${relativePath}" contains bracket or control characters and cannot be imported. Rename the file to import it.` };
+      error: `Path "${relativePath}" contains "](" or control characters and cannot be imported. Rename the file to import it.` };
   }
   if (!opts.coordinated) await assertUnmanagedCanonicalWriter(engine, 'direct content import', { sourceId: opts.sourceId ?? 'default' });
   const expectedSlug = slugifyPath(relativePath);

@@ -10,7 +10,7 @@
  * here either; both are `needs_human` with the reason.
  */
 import { execFileSync } from '../spawn.ts';
-import { GIT_READ_ENV, gitChildEnv } from '../git-env.ts';
+import { GIT_READ_ENV, gitChildEnv, literalPathspecs } from '../git-env.ts';
 import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { ParsedPage } from '../import-file.ts';
@@ -57,7 +57,7 @@ export interface CommitEvidence { committed_at: string | null; uncommitted: bool
 export function fileCommitEvidence(root: string, path: string): CommitEvidence {
   const git = (args: string[]) => execFileSync('git', ['-C', root, ...args], { env: gitChildEnv(GIT_READ_ENV), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   try {
-    return { committed_at: git(['log', '-1', '--format=%cI', 'HEAD', '--', path]) || null, uncommitted: git(['status', '--porcelain', '--', path]) !== '' };
+    return { committed_at: git(['log', '-1', '--format=%cI', 'HEAD', '--', ...literalPathspecs([path])]) || null, uncommitted: git(['status', '--porcelain', '--', ...literalPathspecs([path])]) !== '' };
   } catch { return { committed_at: null, uncommitted: false }; }
 }
 
@@ -85,12 +85,12 @@ export function fileCommitEvidenceBatch(root: string, paths: readonly string[]):
     const prefix = git(['rev-parse', '--show-prefix']).trim();
     const byTop = new Map(paths.map(path => [prefix + path, { committed_at: null as string | null, uncommitted: false }]));
     let at: string | null = null;
-    for (const line of git(['log', '--format=%x01%cI', '--name-only', 'HEAD', '--', ...paths]).split('\n')) {
+    for (const line of git(['log', '--format=%x01%cI', '--name-only', 'HEAD', '--', ...literalPathspecs(paths)]).split('\n')) {
       if (line.startsWith('\u0001')) { at = line.slice(1).trim() || null; continue; }
       const entry = byTop.get(line);
       if (entry && entry.committed_at === null) entry.committed_at = at;
     }
-    for (const record of git(['status', '--porcelain', '-z', '--', ...paths]).split('\0')) {
+    for (const record of git(['status', '--porcelain', '-z', '--', ...literalPathspecs(paths)]).split('\0')) {
       const entry = record.length > 3 ? byTop.get(record.slice(3)) : undefined;
       if (entry) entry.uncommitted = true;
     }

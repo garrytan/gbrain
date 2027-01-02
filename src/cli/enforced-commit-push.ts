@@ -5,6 +5,7 @@
  * files) must map to a source the member reads, must not be an access policy file, must not be a page the member cannot
  * read or a new page under a folder rule it does not satisfy, and its access and privacy labels must equal those at HEAD.
  */
+import { literalPathspecs } from '../core/git-env.ts';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { execFileSync } from '../core/spawn.ts';
@@ -56,7 +57,7 @@ export async function checkEnforcedCommitPush(engine: BrainEngine, args: readonl
     for (const rel of scopePaths(repo, named, cwd)) {
       const abs = join(repo, rel);
       if (existsSync(abs) && statSync(abs).isDirectory()) {
-        const out = gitOut(repo, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', rel]) ?? '';
+        const out = gitOut(repo, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', ...literalPathspecs([rel])]) ?? '';
         const parts = out.split('\0').filter(Boolean);
         for (let i = 0; i < parts.length; i++) {
           const entry = parts[i]!;
