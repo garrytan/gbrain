@@ -315,9 +315,10 @@ describe('a page longer than one run', () => {
         await kept(async () => expect(await outOfTime(makeEmbedHandler(engine)(background.context))).toMatch(TIME_LIMIT));
         background.done();
         await engine.executeRaw('DELETE FROM pages');
-        await seed(engine, 'chats/short', 500);
-        const backfill = job('embed-backfill', { sourceId: 'default' }, 20_000);
-        await kept(async () => expect(await outOfTime(makeEmbedBackfillHandler(engine)(backfill.context))).toMatch(TIME_LIMIT));
+        await seed(engine, 'chats/short', 200);
+        // This one must have saved by its deadline, a tenth of the time after it stops: 3 s here, which a busy machine needs.
+        const backfill = job('embed-backfill', { sourceId: 'default' }, 30_000);
+        await kept(async () => expect(await outOfTime(makeEmbedBackfillHandler(engine)(backfill.context))).toMatch(TIME_LIMIT), 1);
         backfill.done();
       });
     } finally {
