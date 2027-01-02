@@ -12,12 +12,14 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rustNextConfig } from '../../src/cli/rust-next/client.ts';
+import { RustCollectorStore } from '../../src/cli/rust-next/collector-store.ts';
 import { runRustNextSources, runRustNextSync, sourceStates } from '../../src/cli/rust-next/sources.ts';
 import { rustEngineEntry } from '../../src/commands/doctor/checks/rust-engine.ts';
 import type { Check } from '../../src/commands/doctor.ts';
 import type { GBrainConfig } from '../../src/core/config.ts';
 import { currentExitCode, setStdoutCapture, setCliExitVerdict } from '../../src/core/cli-force-exit.ts';
 import { ConnectorAuthError, ConnectorRateLimitedError } from '../../src/core/connectors/client.ts';
+import { OperationError } from '../../src/core/ops/contract.ts';
 import { COLLECTORS, type ListedCollector } from '../../src/core/connectors/collectors.ts';
 import type { Collector, CollectorRun } from '../../src/core/connectors/saving.ts';
 import { pageOf } from './collector-store-contract.ts';
@@ -47,7 +49,11 @@ describe.skipIf(!PROGRAM)('the commands for a collector on the rust-next engine'
       await run.savePage(pageOf(String((last ?? 0) + 1), `The frobnitz ${(last ?? 0) + 1}`));
       await run.keep((last ?? 0) + 1);
     },
-    setup: { flags: ['account', 'start'], spec: async ({ account, ...settings }) => ({ account: { service: 'post', id: `id-${account}`, label: `@${account}` }, ownerOnly: true, settings }) },
+    setup: {
+      flags: ['account', 'start'],
+      spec: async ({ account, ...settings }) => ({ account: { service: 'post', id: `id-${account}`, label: `@${account}` }, ownerOnly: true, settings }),
+      checkChange: (now, wanted) => { if (now.start !== wanted.start) throw new OperationError('invalid_params', 'post stays at its start.', 'Nothing was changed.'); },
+    },
   };
   const homeBefore = process.env.GBRAIN_HOME;
   const listed = COLLECTORS as Record<string, ListedCollector>;
@@ -96,6 +102,22 @@ describe.skipIf(!PROGRAM)('the commands for a collector on the rust-next engine'
     expect(await doctor()).toContain('mine: not read yet');
   }, 60_000);
 
+  test('what its collector refuses to change can change until it has a page', async () => {
+    await sources('add', 'early', '--kind', 'post', '--account', 'bob', '--start', '2025');
+    const settings = () => JSON.parse(readFileSync(join(dir, 'collectors', 'early.json'), 'utf8')).settings;
+    const store = new RustCollectorStore(config);
+    await store.withAccount(await store.source('early'), async () => {
+      await expect(sources('add', 'early', '--kind', 'post', '--account', 'bob', '--start', '2026')).rejects.toThrow('post stays at its start.');
+    });
+    expect(settings()).toEqual({ start: '2025' });
+    expect(await sources('add', 'early', '--kind', 'post', '--account', 'bob', '--start', '2026')).toContain('has the new settings');
+    expect(settings()).toEqual({ start: '2026' });
+    await sync('--source', 'early');
+    await expect(sources('add', 'early', '--kind', 'post', '--account', 'bob', '--start', '2027')).rejects.toThrow('post stays at its start.');
+    expect(settings()).toEqual({ start: '2026' });
+    begun.length = 0;
+  }, 60_000);
+
   test('sync reads it when it is due, at once when it is named, and from the start with --full', async () => {
     expect(await sync()).toContain('post: 1 saved, 0 deleted');
     expect(await sync()).toContain('To read it now: gbrain sync --source mine');
@@ -131,10 +153,10 @@ describe.skipIf(!PROGRAM)('the commands for a collector on the rust-next engine'
     const file = join(dir, 'collectors', 'broken.json'), whole = readFileSync(file, 'utf8');
     writeFileSync(file, whole.slice(0, 20));
     try {
-      expect(await sync('--source', 'mine')).toContain('mine: post: 1 saved, 0 deleted');
+      expect(await sync('--source', 'mine')).toMatch(/^mine: .*\n {2}post: \d saved, 0 deleted\n$/);
       expect(currentExitCode()).toBe(0);
       const all = await sync('--full');
-      expect(all).toContain('mine: post: ');
+      expect(all).toMatch(/post: \d saved, 0 deleted/);
       expect(all).toContain('broken.json can\'t be read, so nothing new was read for broken.');
       expect(currentExitCode()).toBe(1);
       expect(Object.fromEntries((await sourceStates(rustNextConfig(config))).map(({ id, state }) => [id, state]))).toMatchObject({ mine: 'working', broken: 'failing' });
