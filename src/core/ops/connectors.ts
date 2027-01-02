@@ -117,6 +117,7 @@ const connector_sync: Operation = {
       provider,
       account,
       ...(chosen ?? { sourceId: ctx.sourceId, signIn: null }),
+      context: dryRun ? undefined : ctx,
       full: p.full === true,
       dryRun,
       limit: typeof p.limit === 'number' ? p.limit : undefined,

@@ -6,7 +6,8 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown } from '../markdown.ts';
-import { endsInHashOf, isPageOfItem, isSurelyPageOfItem, ITEM_IDS, itemIds, keptPageSql, onceConnectorTextSql, pagesNamingItem } from './owner-labels.ts';
+import { CHAT_ID_IN_TEXT, chatIdsIn, partNames, partOf, uuidOf } from '../transcripts/chat-id.ts';
+import { endsInHashOf, isPageOfItem, isSurelyPageOfItem, ITEM_IDS, itemBeforeSql, itemIds, keptPageSql, onceConnectorTextSql, pagesNamingItem } from './owner-labels.ts';
 
 const MARK = 'item:';
 const sha256Hex = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -21,8 +22,8 @@ export async function wasHere(engine: BrainEngine, sourceId: string, item: Recor
   return row!.was;
 }
 
-type LivePage = Parameters<typeof isPageOfItem>[0] & { made_at: number };
-const pageSql = `SELECT slug, type, title, frontmatter, EXTRACT(EPOCH FROM created_at)::float8 AS made_at, ${keptPageSql('pages')} AS kept,
+type LivePage = Parameters<typeof isPageOfItem>[0] & { made_at: number; /** Some of its versions are gone, so they don't tell any more who made it. */ has_gap: boolean };
+const pageSql = `SELECT slug, type, title, frontmatter, EXTRACT(EPOCH FROM created_at)::float8 AS made_at, version_history_gap_at IS NOT NULL AS has_gap, ${keptPageSql('pages')} AS kept,
   ${onceConnectorTextSql('pages')} AS text FROM pages`;
 
 /** The live pages that name the item, not counting page `except`. `sure`: it is the one that the item's sync writes on, so a purge of another page doesn't keep the item out. */
@@ -35,6 +36,26 @@ async function pagesNaming(engine: BrainEngine, sourceId: string, item: Record<s
 }
 
 /**
+ * The provider's ids of the chats a page may hold: every one in its name, header and text, so that none comes back. A page
+ * that the importer wrote holds one chat; its text only mentions others.
+ */
+async function chatsOf(engine: BrainEngine, sourceId: string, pageId: number, page: LivePage): Promise<string[]> {
+  const named = chatIdsIn(`${page.slug} ${JSON.stringify(page.frontmatter ?? {})}`);
+  if ((page.frontmatter as Record<string, unknown> | null)?.transcript_import) return named;
+  const chats = new Set([...named, ...await linkedChats(engine, [pageId])]), { base, number } = partOf(page.slug);
+  if (named.length || !number) return [...chats];
+  // A later part of a page that some program split may name its chat only on the first one, and mention others.
+  const first = await engine.executeRaw<{ id: number; slug: string; frontmatter: unknown }>('SELECT id, slug, frontmatter FROM pages WHERE source_id=$1 AND slug = ANY($2::text[])', [sourceId, [base, ...partNames(base, 1)]]);
+  return [...new Set([...chats, ...first.flatMap(({ slug, frontmatter }) => chatIdsIn(`${slug} ${JSON.stringify(frontmatter ?? {})}`)), ...await linkedChats(engine, first.map(({ id }) => Number(id)))])];
+}
+
+/** The chats that the pages' text links to. */
+const linkedChats = async (engine: BrainEngine, pageIds: readonly number[]): Promise<string[]> => (await engine.executeRaw<{ cid: string }>(`SELECT DISTINCT lower(m[1]) AS cid FROM (
+    SELECT COALESCE(compiled_truth, '') || ' ' || COALESCE(timeline, '') AS text FROM pages WHERE id = ANY($1::bigint[])
+    UNION ALL SELECT convert_from(t.body, 'UTF8') FROM page_body_manifest b JOIN page_segment_texts t ON t.source_id = b.source_id AND t.sha256 = b.sha256 WHERE b.page_id = ANY($1::bigint[]) AND b.staging_id IS NULL AND b.gen_to IS NULL
+  ) body, regexp_matches(body.text, '${CHAT_ID_IN_TEXT}', 'gi') m`, [pageIds])).map(({ cid }) => cid);
+
+/**
  * What a purge keeps about the item its page was made for, to store beside the hashes of the page's text. The first mark
  * is the purge's own and says that it looked: without another one its page's name keeps no item out.
  */
@@ -44,9 +65,14 @@ export async function purgedItemMarks(tx: BrainEngine, sourceId: string, pageId:
   if (!page) return marks;
   const { id } = (page.frontmatter ?? {}) as Record<string, unknown>;
   if (typeof id === 'string' && CHAT_PAGE.test(id)) marks.push(`${MARK}${id}`);
-  for (const item of itemIds((page.frontmatter ?? {}) as Record<string, unknown>)) {
-    if (isPageOfItem(page, item) && !(await pagesNaming(tx, sourceId, item, pageId)).some(other => other.sure)) marks.push(markOf(item));
+  for (const chat of await chatsOf(tx, sourceId, pageId, page)) marks.push(markOf({ chat }));
+  const header = (page.frontmatter ?? {}) as Record<string, unknown>, items = itemIds(header).filter(item => isPageOfItem(page, item) || page.has_gap && 'collector_item' in item);
+  // One that was saved without the line of its header names no item any more: its versions do.
+  if (!ITEM_IDS.some(key => typeof header[key] === 'string')) for (const key of ITEM_IDS) {
+    const [was] = await tx.executeRaw<{ item: string }>(itemBeforeSql(key, '$1', page.has_gap ? 'gap' : 'hint'), [pageId]);
+    if (was) items.push({ [key]: was.item });
   }
+  for (const item of items) if (!(await pagesNaming(tx, sourceId, item, pageId)).some(other => other.sure)) marks.push(markOf(item));
   return marks;
 }
 
@@ -104,6 +130,20 @@ export async function purgedPageOfChat(engine: BrainEngine, sourceId: string, pa
         THEN substr(g.content_hash, ${MARK.length + 1}) ELSE $2 || COALESCE(substring(g.slug from '-p([0-9]+)$'), '1') END)
     ORDER BY g.purged_at DESC, g.slug LIMIT 1`, [sourceId, pages, `-${hash}(-p[0-9]+)?$`, `-${label}${hash}(-p[0-9]+)?$`]);
   return purge?.slug ?? null;
+}
+
+/**
+ * The purged page about a chat that keeps it out of the brain wherever that page was, also one that another program wrote,
+ * or null. A whole page of the chat in this source goes on getting its messages; one with only what the purged page
+ * lacked (`rest`) stays as it is, because what was purged would come back on it.
+ */
+export async function purgedCopyOfChat(engine: BrainEngine, sourceId: string, partId: string, sessionId: string): Promise<{ slug: string; source_id: string } | null> {
+  const chat = uuidOf(sessionId);
+  if (!chat) return null;
+  const [purge] = await engine.executeRaw<{ slug: string; source_id: string }>(`SELECT slug, source_id FROM page_purges WHERE content_hash=$1 AND source_id IN (SELECT id FROM sources)
+      AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=$2 AND p.deleted_at IS NULL AND p.frontmatter->>'id'=$3 AND p.frontmatter->'transcript_import'->>'rest' IS DISTINCT FROM 'true')
+    ORDER BY purged_at DESC LIMIT 1`, [markOf({ chat }), sourceId, partId]);
+  return purge ?? null;
 }
 
 /** Whether a chat's pages were deleted here and none of it is left. The nightly cleanup erases a deleted page later; the owner's kept copy still has its header. */
