@@ -11,6 +11,7 @@ import { MERGE_PRECONDITION_PARAMS, WRITE_REQUEST_PARAM, WRITE_WAIT_PARAM } from
 
 import { opError, type Operation, type OperationContext } from './contract.ts';
 import { opTransport } from './op-fix.ts';
+import { noticeMissingPage } from './missing-page.ts';
 import { localFederatedScope, parseSourceIdParam, readPolicyOpts } from './context.ts';
 import { resolvePreferredPageSnapshot } from './get-page-twin.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
@@ -163,6 +164,7 @@ const get_timeline: Operation = {
       ...(limit !== undefined ? { limit } : {}),
       eligibility,
     });
+    await noticeMissingPage(ctx, entries, targetSlug, scope);
     const stamped = await withScopedEngineRead(ctx.engine, scope, tx => stampRowTrust(tx, 'timeline_entries', entries, e => (e as { id: number }).id));
     return quoteTimelineRows(ctx, targetSlug, stamped, scope);
   },
