@@ -135,6 +135,8 @@ export interface WritePageThroughOpts {
   deferCommit?: boolean;
   /** GST-2468: the exact file to write instead of the page rendered from its row (a label-only write keeps the file's own bytes). Inline pages only. */
   fileText?: string;
+  /** The header of a file that is there stays as its person wrote it; only the lines that the page changes are new. */
+  keepsHeader?: boolean;
 }
 
 export function withNoRepoWriteThroughWarning<T extends { written: boolean; skipped?: string; warning?: string }>(result: T, sourceId: string, operation = 'put_page'): T {
@@ -518,7 +520,8 @@ export async function writePageThrough(
     const rendered = segmented ? null : opts.fileText ?? serializePageToMarkdown(writtenPage, await engine.getTags(slug, { sourceId }), {
       frontmatterOverrides: opts.frontmatterOverrides,
     });
-    const md = rendered !== null && existsSync(filePath) ? (await import('./persistence/kept-frontmatter.ts')).withFileDigits(readFileSync(filePath, 'utf-8'), rendered) : rendered;
+    const headers = rendered !== null && existsSync(filePath) ? await import('./persistence/kept-frontmatter.ts') : null;
+    const md = headers ? opts.keepsHeader ? headers.keepFrontmatter(slug, readFileSync(filePath, 'utf-8'), rendered!) : headers.withFileDigits(readFileSync(filePath, 'utf-8'), rendered!) : rendered;
     // A segmented body alone over the cap is refused before its segments are streamed to measure the file.
     const overByBody = segmented && Number((writtenPage as { body_bytes?: number | string | null }).body_bytes ?? 0) > PUSH_SCAN_MAX_FILE_BYTES;
     const streamed = segmented && !overByBody ? await segmentedPageFile(engine, slug, sourceId) : null;

@@ -976,4 +976,3 @@ src/core/connectors/owner-labels.ts	isContactRender	field	NONE	the text of a fil
 src/core/connectors/saving-brain.ts	BrainRun.page	call:serializePageToMarkdown	INLINE	gives a collector the page its item has, whole: it comes from storedConnectorPage, which returns the whole body of a segmented page as strings
 src/core/connectors/saving-brain.ts	BrainRun.keepForNotes	call:serializePageToMarkdown	INLINE	the title and day of a page whose item is gone, never the stored body; storedConnectorPage read the page whole
 src/core/google/own-text.ts	hasOwnText	field	STREAM	the two pages as storedConnectorPage read them, which puts a segmented one together first
-src/core/google/google-source.ts	retierPrivatePages	call:serializePageToMarkdown	STREAM	the page as storedConnectorPage read it, which puts a segmented one together first

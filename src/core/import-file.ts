@@ -86,6 +86,7 @@ import type { PageBodyPolicy } from './page-body/limits.ts';
 import { assertOriginUnclaimed, isOriginClaimRefusal } from './persistence/origin-guard.ts';
 import { fileBodyMatchesStored, readStoredBody } from './facts/file-body-guard.ts';
 import { purgedRowsAsSent, type PurgedRows } from './facts/purge-overlay.ts';
+import { keepItemLines } from './connectors/owner-labels.ts';
 import { keepLeftOutLabels } from './persistence/label-edit.ts';
 import { currentEngineScope, needsEngineScope, runInEngineScope, withEngineScope } from './engine-scope.ts';
 
@@ -244,7 +245,7 @@ export async function importFromContent(
     existingSnapshot?: import('./page-state/types.ts').PageSnapshot | null;
     /** Internal canonical metadata, after protected-body overlays and before hashing. */
     prepareFrontmatter?: (page: ParsedPage) => void;
-    /** The content is a page write, not a file: what it leaves out about who reads the page stays (keepLeftOutLabels). */
+    /** The content is a page write, not a file: what it leaves out about who reads the page stays (keepLeftOutLabels), and so does what names its item (keepItemLines). */
     replacesPage?: boolean;
     noEmbed?: boolean;
     sourceId?: string;
@@ -520,7 +521,10 @@ export async function importFromContent(
     // (parsedPage.tags was sorted by the old inline `.sort()` mutation).
     const suppliedTrustMarker = parsed.frontmatter.trust_tier; // CEO-21: the no-op check also reads the caller's own marker
     if (parsed.type === 'household' || existing?.type === 'household' || existing?.frontmatter?.household_role !== undefined || parsed.frontmatter.household_role !== undefined) await (await import('./household/placement.ts')).householdWriteAdmission(engine, sourceId ?? 'default', slug, parsed, existing, opts.remote !== false, opts.householdOwner); if (parsed.type === 'rule' || existing?.type === 'rule') (await import('./rules/admission.ts')).ruleWriteAdmission(slug, parsed, existing);
-    if (opts.replacesPage && existing && !existing.deleted_at) keepLeftOutLabels(parsed, existing.frontmatter);
+    if (opts.replacesPage && existing && !existing.deleted_at) {
+      keepLeftOutLabels(parsed, existing.frontmatter);
+      await keepItemLines(engine, existing, parsed.frontmatter);
+    }
     if (opts.prepare) opts.prepareFrontmatter?.(parsed);
     parsed.tags.sort();
     const hash = contentHash({

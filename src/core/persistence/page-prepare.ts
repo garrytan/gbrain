@@ -127,6 +127,7 @@ import { fenceRepairCommit, keptFrontmatterCommit, withNoteOf } from './effect-m
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 import { POLICY_KEYS } from './reconcile-additive.ts';
 import { assertNumbersKept, keepFrontmatter, withFileDigits } from './kept-frontmatter.ts';
+import { itemLinesOf, withItemLines } from '../connectors/owner-labels.ts';
 import { keepLeftOutLabels, labelEditRefused, readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
@@ -1406,6 +1407,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   let heldLabels: HeldPrivacyLabels | null = null;
   const replacesWhole = ['put_page', 'capture', 'revert_version'].includes(row.operation) && p.kind !== 'managed_maintenance_page' && !!snapshot && !snapshot.page.deleted_at;
   let leftOutLabels: string[] = [];
+  const itemLines = replacesWhole ? await itemLinesOf(engine, snapshot!.page) : {};
   const defaultSourceWriter = row.operation === 'restore_page' || row.operation === 'revert_version' ? null : await defaultSourceMemberWriter(engine, row.authority), defaultSourceOwner = await defaultSourceWriterIsOwner(engine, defaultSourceWriter) || await defaultSourceWriterFolderShared(engine, row.authority, row.source_id, row.slug, defaultSourceWriter), ownerRewrite = ['put_page', 'capture', 'edit_page', 'append_page'].includes(row.operation) ? await ownerRewriteOf(engine, row.authority, row.source_id, row.slug, row.operation === 'put_page' || row.operation === 'capture') : null;
   // The apply diet: the publisher's locked read of row.slug is the import base, and one read after the
   // last page write serves the read-back check, the seal, the core notice and the receipt (as sync does).
@@ -1432,6 +1434,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       suppliedTrustMarker = page.frontmatter.trust_tier;
       if (labelGuard) heldLabels = holdPrivacyLabels(page.frontmatter, snapshot?.page.frontmatter, labelGuard);
       if (replacesWhole) leftOutLabels = keepLeftOutLabels(page, snapshot!.page.frontmatter, !row.authority.remote);
+      withItemLines(page.frontmatter, itemLines);
       stampPageTrustMarker(row, page.frontmatter, trust, storedTier, snapshot?.page.frontmatter);
       defaultSourceWriterReaders(isTeamRuleSlug(row.slug) ? null : defaultSourceWriter, page.frontmatter, snapshot?.page, defaultSourceOwner, ownerRewrite);
       admitPolicyFrontmatter(row.authority.remote, row.slug, page, snapshot?.page.type); admitRuleFrontmatter(row.authority.remote, row.slug, page, snapshot?.page.type);

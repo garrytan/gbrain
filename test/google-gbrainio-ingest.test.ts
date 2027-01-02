@@ -1,7 +1,8 @@
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { gbrainioRunner, type GbrainioRun, type GbrainioRunResult } from '../src/core/google/gbrainio-gmail.ts';
 import { classifyConnectorError } from '../src/core/connectors/item-holds.ts';
@@ -10,10 +11,17 @@ import { connectorAtomExclusionSql } from '../src/core/cycle/connector-atoms.ts'
 import { connectorIdentity } from '../src/core/persistence/connector-identity.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { wholeBodySnapshot } from '../src/core/persistence/segmented-apply.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { importFile } from '../src/core/import-file.ts';
+import { runImport } from '../src/commands/import.ts';
+import { runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
+import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { createConnectorFixture, options, settleConnectorWrites, sourceCheckpoint } from './helpers/connector-fixture.ts';
+
+const PRIVATE_PAGE_MARKS = { visibility: 'private', facts_backstop: false, extract_atoms: false, conversation_parseable: false };
 
 const { engines, env, source, boundSource, setup, teardown } = createConnectorFixture();
 beforeAll(setup, 120_000);
@@ -194,6 +202,195 @@ for (const managed of [true, false]) test(`gbrain.io source: a grown private-sen
       expect([after.page.compiled_truth, after.page.timeline]).toEqual([mine.page.compiled_truth, mine.page.timeline]);
       expect(await all()).toEqual(before);
     }
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+  }
+}), 180_000);
+
+for (const managed of [true, false]) for (const [what, slug, purged, strip, byHand = false] of [
+  ['beside a purged page of the mail', 'emails/my-copy', true, false],
+  ['in another folder', 'notes/deal-email', false, false],
+  ["without the thread's id", 'notes/deal-email', false, true],
+  ['that is long, in another folder', 'notes/long-email', true, false],
+  ['whose file was changed by hand', 'notes/deal-email', false, false, true],
+  ['beside it, whose file was changed by hand,', 'emails/my-copy', false, false, true],
+] as const) test(`gbrain.io source: a grown private-senders list makes your own page with the mail ${what} private and leaves it otherwise, managed writes ${managed ? 'on' : 'off'}`, async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const file = privateList(['nobody@elsewhere.example.invalid']);
+    const config = gbrainioConfig({ g_private_senders_file: file });
+    const f = await (managed ? boundSource : source)(engine, config);
+    if (!managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    const cfg = parseGoogleSourceConfig(config, f.dir);
+    fakeGbrainio(MAIL.map((m) => ({ ...m })));
+    await runGoogleSync(engine, f.id, cfg, options);
+    await settleConnectorWrites(engine, f.id);
+    const all = async () => (await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug', [f.id])).map((r) => r.slug);
+    const thread = (await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND frontmatter->>'thread_id'='b2b2b2b2b2b2b200'", [f.id]))[0]!.slug;
+    const { page, tags, revision } = (await engine.readPageSnapshot(thread, { sourceId: f.id }))!;
+    const ctx = { engine, sourceId: f.id, config: { engine: engine.kind }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never;
+    const words = slug === 'notes/long-email' ? Array.from({ length: 24_000 }, (_, i) => `My own words, line ${i}, about what we said that day.`).join('\n\n') : 'My own words.';
+    const text = serializePageToMarkdown(page, tags).trim();
+    await submitPageMutation(ctx, { operation: 'put_page', params: { slug, content: `${strip ? text.replace(/^thread_id:.*\n/m, '') : text}\n\n${words}\n\n<!-- timeline -->\n\n- **2026-12-01** | Called back.\n` } } as never);
+    if (purged) await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: thread, purge: true, expected_revision: revision } } as never);
+    await settleConnectorWrites(engine, f.id);
+    const row = async () => {
+      const { page } = (await wholeBodySnapshot(engine, await engine.readPageSnapshot(slug, { sourceId: f.id }), 'test'))!;
+      const [{ trust_tier }] = await engine.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE id=$1', [page.id]) as [{ trust_tier: string }];
+      return { text: page.compiled_truth, timeline: page.timeline, trust_tier, marks: Object.keys(PRIVATE_PAGE_MARKS).map(key => page.frontmatter[key]) };
+    };
+    const onDisk = join(f.dir, `${slug}.md`), mine = await row(), before = await all();
+    if (byHand) {
+      const { page, tags } = (await engine.readPageSnapshot(slug, { sourceId: f.id }))!;
+      mkdirSync(dirname(onDisk), { recursive: true });
+      writeFileSync(onDisk, `${existsSync(onDisk) ? readFileSync(onDisk, 'utf8') : serializePageToMarkdown(page, tags)}\nBy hand.\n`);
+    }
+    expect([mine.marks[0], mine.text.includes(words), before.includes(thread)]).toEqual([undefined, true, !purged]);
+    writeFileSync(file, 'nobody@elsewhere.example.invalid\nstranger@example.invalid\n');
+    for (let run = 0; run < 2; run++) {
+      expect((await runGoogleSync(engine, f.id, cfg, options)).status).not.toBe('partial');
+      if (!byHand) await settleConnectorWrites(engine, f.id);
+      expect(await row()).toEqual({ ...mine, marks: Object.values(PRIVATE_PAGE_MARKS) });
+      expect(await all()).toEqual(before);
+      expect(readFileSync(onDisk, 'utf8').includes('visibility: private')).toBe(!byHand);
+      expect(readFileSync(onDisk, 'utf8').includes('By hand.')).toBe(byHand);
+    }
+    // The edit comes in, with a header that says nothing of the marks.
+    if (byHand) await runImport(engine, [f.dir, '--no-embed'], { sourceId: f.id });
+    for (let run = 0; byHand && run < 2; run++) {
+      expect((await runGoogleSync(engine, f.id, cfg, options)).status).not.toBe('partial');
+      expect(await row()).toMatchObject({ text: expect.stringContaining(words), marks: Object.values(PRIVATE_PAGE_MARKS) });
+      for (const words of ['visibility: private', 'extract_atoms: false', 'By hand.']) expect(readFileSync(onDisk, 'utf8')).toContain(words);
+    }
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+  }
+}), 180_000);
+
+for (const why of ['a read-only mirror', 'sync.write_through off']) test(`gbrain.io source: your own page is private again after an import where gbrain may not write its file, ${why}`, async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const file = privateList(['nobody@elsewhere.example.invalid']);
+    const config = gbrainioConfig({ g_private_senders_file: file });
+    const f = await source(engine, config);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    const cfg = parseGoogleSourceConfig(config, f.dir), onDisk = join(f.dir, 'notes/call.md');
+    fakeGbrainio(MAIL.map((m) => ({ ...m })));
+    await runGoogleSync(engine, f.id, cfg, options);
+    mkdirSync(dirname(onDisk), { recursive: true });
+    writeFileSync(onDisk, '---\ntype: note\ntitle: Call\nparticipants: [stranger@example.invalid]\n---\n\nMy own words.\n');
+    const bring = () => runImport(engine, [f.dir, '--no-embed'], { sourceId: f.id });
+    await bring();
+    if (why === 'a read-only mirror') await engine.executeRaw(`UPDATE sources SET config = config || '{"mirror_read_only": true}'::jsonb WHERE id=$1`, [f.id]);
+    else await engine.setConfig('sync.write_through', 'false');
+    _resetWriteThroughCacheForTest();
+    try {
+      writeFileSync(file, 'nobody@elsewhere.example.invalid\nstranger@example.invalid\n');
+      for (const words of ['By hand.', 'Once more.']) {
+        await runGoogleSync(engine, f.id, cfg, options);
+        appendFileSync(onDisk, `\n${words}\n`);
+        const mine = readFileSync(onDisk, 'utf8');
+        await bring();
+        await runGoogleSync(engine, f.id, cfg, options);
+        const page = (await engine.getPage('notes/call', { sourceId: f.id }))!;
+        expect(page.frontmatter).toMatchObject(PRIVATE_PAGE_MARKS);
+        expect([page.compiled_truth.includes(words), readFileSync(onDisk, 'utf8') === mine]).toEqual([true, true]);
+      }
+    } finally {
+      await engine.unsetConfig('sync.write_through');
+      _resetWriteThroughCacheForTest();
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    }
+  }
+}), 180_000);
+
+for (const managed of [true, false]) for (const slug of ['emails/my-copy', 'notes/deal-email']) for (const before of [false, true]) test(`gbrain.io source: no model reads your own page ${slug} with a private sender's mail${before ? ', which one read before' : ''}, managed writes ${managed ? 'on' : 'off'}`, async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const file = privateList(['nobody@elsewhere.example.invalid']);
+    const config = gbrainioConfig({ g_private_senders_file: file });
+    const f = await (managed ? boundSource : source)(engine, config);
+    if (!managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    const cfg = parseGoogleSourceConfig(config, f.dir);
+    fakeGbrainio(MAIL.map((m) => ({ ...m })));
+    await runGoogleSync(engine, f.id, cfg, options);
+    await settleConnectorWrites(engine, f.id);
+    const thread = (await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND frontmatter->>'thread_id'='a1a1a1a1a1a1a100'", [f.id]))[0]!.slug;
+    const { page, tags } = (await engine.readPageSnapshot(thread, { sourceId: f.id }))!;
+    const ctx = { engine, sourceId: f.id, config: { engine: engine.kind }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never;
+    const write = async (words: string) => {
+      const now = await engine.readPageSnapshot(slug, { sourceId: f.id }), text = now ? serializePageToMarkdown(now.page, now.tags) : serializePageToMarkdown(page, tags);
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug, content: `${text.trim()}\n\n${words.repeat(20)}\n`, ...(now ? { expected_revision: now.revision } : {}) } } as never);
+      await settleConnectorWrites(engine, f.id);
+    };
+    const read: string[] = [];
+    const nightly = async () => {
+      read.length = 0;
+      await runPhaseExtractAtoms(engine, { sourceId: f.id, _transcripts: [], _chat: async (asked) => {
+        read.push(JSON.stringify(asked.messages));
+        return { text: JSON.stringify([{ title: `Atom ${read.length}`, atom_type: 'insight', body: read.at(-1)!.includes('peer@example.invalid') ? 'quokka' : 'wombat' }]), blocks: [], stopReason: 'end', usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'test:stub', providerId: 'test' };
+      } });
+      await settleConnectorWrites(engine, f.id);
+      return read.filter((asked) => asked.includes('peer@example.invalid')).length;
+    };
+    await write('My own words about this one. ');
+    if (before) expect(await nightly()).toBeGreaterThan(0);
+    writeFileSync(file, 'nobody@elsewhere.example.invalid\npeer@example.invalid\n');
+    await runGoogleSync(engine, f.id, cfg, options);
+    await settleConnectorWrites(engine, f.id);
+    expect(await nightly()).toBe(0);
+    await write('And some more words. ');
+    expect(await nightly()).toBe(0);
+    const atoms = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND type='atom' AND frontmatter->>'source_slug'=$2", [f.id, slug]);
+    expect(atoms.length).toBe(before ? 1 : 0);
+    const auth = { token: 't', clientId: 'agent-example', scopes: ['read'], sourceId: f.id, allowedSources: [f.id] };
+    for (const [name, params] of [...atoms.map((atom) => ['get_page', { slug: atom.slug }]), ['list_pages', { limit: 100 }], ['search', { query: 'quokka' }]] as [string, Record<string, unknown>][]) {
+      const shown = JSON.stringify(await dispatchToolCall(engine, name, params, { remote: true, sourceId: f.id, transport: 'http', auth, config: { engine: engine.kind } } as never));
+      for (const atom of atoms) expect(shown).not.toContain(`"${atom.slug}`);
+      expect(shown).not.toContain('quokka');
+    }
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+  }
+}), 180_000);
+
+for (const managed of [true, false]) test(`gbrain.io source: a page that becomes private keeps the header its person wrote in the file, managed writes ${managed ? 'on' : 'off'}`, async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const file = privateList(['nobody@elsewhere.example.invalid']);
+    const config = gbrainioConfig({ g_private_senders_file: file });
+    const f = await (managed ? boundSource : source)(engine, config);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    const head = '---\n# ask Alice before this goes to the board\ntitle: "Call with the stranger"\ntype: note\nparticipants: [stranger@example.invalid, owner@example.invalid]   # from my phone\nbudget: 1_200\ncode: 007\nstatus: \'open\'\n';
+    const text = `${head}---\n\nMy own words.\n`, onDisk = join(f.dir, 'notes/call.md');
+    mkdirSync(dirname(onDisk), { recursive: true });
+    writeFileSync(onDisk, text);
+    expect((await importFile(engine, onDisk, 'notes/call.md', { sourceId: f.id, noEmbed: true })).status).toBe('imported');
+    if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const cfg = parseGoogleSourceConfig(config, f.dir);
+    fakeGbrainio(MAIL.map((m) => ({ ...m })));
+    await runGoogleSync(engine, f.id, cfg, options);
+    await settleConnectorWrites(engine, f.id);
+    writeFileSync(file, 'nobody@elsewhere.example.invalid\nstranger@example.invalid\n');
+    await runGoogleSync(engine, f.id, cfg, options);
+    await settleConnectorWrites(engine, f.id);
+    expect((await engine.getPage('notes/call', { sourceId: f.id }))!.frontmatter.visibility).toBe('private');
+    const now = readFileSync(onDisk, 'utf8');
+    expect(now.startsWith(head)).toBe(true);
+    expect(now.slice(head.length)).toMatch(/^(?:trust_tier: \w+\n)?visibility: private\nextract_atoms: false\nfacts_backstop: false\nconversation_parseable: false\n(?:trust_tier: \w+\n)?---\n\nMy own words\.\n$/);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+  }
+}), 180_000);
+
+for (const managed of [true, false]) test(`gbrain.io source: a grown private-senders list makes your own page private that can't be saved under its name, managed writes ${managed ? 'on' : 'off'}`, async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const file = privateList(['nobody@elsewhere.example.invalid']);
+    const config = gbrainioConfig({ g_private_senders_file: file });
+    const f = await (managed ? boundSource : source)(engine, config);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    // From before the names of pages were lower case.
+    await engine.executeRaw(`INSERT INTO pages(source_id, slug, type, title, compiled_truth, frontmatter) VALUES($1, 'notes/Deal-Email', 'note', 'Deal', 'My own words.', '{"participants":["stranger@example.invalid"]}'::jsonb)`, [f.id]);
+    if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const cfg = parseGoogleSourceConfig(config, f.dir);
+    fakeGbrainio(MAIL.map((m) => ({ ...m })));
+    await runGoogleSync(engine, f.id, cfg, options);
+    await settleConnectorWrites(engine, f.id);
+    writeFileSync(file, 'nobody@elsewhere.example.invalid\nstranger@example.invalid\n');
+    await runGoogleSync(engine, f.id, cfg, options);
+    expect(await engine.executeRaw("SELECT compiled_truth AS text, frontmatter->>'visibility' AS visibility FROM pages WHERE source_id=$1 AND slug='notes/Deal-Email'", [f.id])).toEqual([{ text: 'My own words.', visibility: 'private' }]);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
   }
 }), 180_000);

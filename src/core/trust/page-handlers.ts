@@ -66,7 +66,7 @@ import { normalizeClaimWhitespace, parseFactsFenceFor } from '../facts-fence.ts'
 import { storedClaimOrigin } from '../facts/claim-origin.ts';
 import { noteFactRow } from '../facts/fence-in-place.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { materializedPage } from '../persistence/segmented-apply.ts';
+import { materializedPage, wholeBodySnapshot } from '../persistence/segmented-apply.ts';
 import { withPageTierKept } from './fence-append.ts';
 
 /** The journaled operation that publishes an owner page action on a managed brain. */
@@ -193,6 +193,8 @@ export interface PageActionInput {
   proposal?: { id: number; from?: 'pending' | 'accepted'; to: 'accepted' | 'rejected' | 'undone'; after: Record<string, unknown> };
   /** GST-2518: privacy labels the action writes with the page (null removes a key). */
   labels?: Record<string, unknown>;
+  /** On a checkout without managed writes the page's file gets the change too. */
+  inFile?: boolean;
   /** The remote context of a memory_confirm caller (managed admission authority); local CLI otherwise. */
   ctx?: OperationContext;
 }
@@ -270,8 +272,8 @@ export const repairedMarker = (tier: TrustTier): TrustTier | null => compareTrus
 
 const ACTION_NAMES: Record<OwnerPageIntent['mode'], string> = { confirm: 'its confirmation', revert: 'the revert', repair_marker: 'the marker repair', restore_provenance: 'the provenance restore',
   write_labels: 'the label change', claim_origin: 'the confirmation of its fact' };
-/** GST-2518: the keys an owner page intent may write as labels. */
-const LABEL_KEYS = ['visibility', 'access', 'confidentiality', 'readable_by'];
+/** GST-2518: the keys an owner page intent may write as labels; the last three keep a page from being read by a model. */
+const LABEL_KEYS = ['visibility', 'access', 'confidentiality', 'readable_by', 'facts_backstop', 'extract_atoms', 'conversation_parseable'];
 
 /**
  * GST-2518: writes `input.labels` on the page at the revision the owner saw, with the page at most at `tier` and its
@@ -285,7 +287,7 @@ export async function writePageLabels(engine: BrainEngine, input: PageActionInpu
   if (state.revision !== input.expectedRevision) throw changedSincePreview(ref, ACTION_NAMES.write_labels);
   const tier = minTrust(input.tier, state.tier);
   await publishOwnerPage(engine, input, { mode: 'write_labels', expected_revision: input.expectedRevision, via: input.confirmation.via, proposal: input.proposal,
-    labels: input.labels, tier }, markdownWithoutMarker(state.snapshot, repairedMarker(tier), input.labels), tier);
+    labels: input.labels, tier }, markdownWithoutMarker((await wholeBodySnapshot(engine, state.snapshot, 'label change'))!, repairedMarker(tier), input.labels), tier);
   return { status: 'restored', ref, tier, prior_tier: state.tier };
 }
 /** Owner page modes only the trusted local CLI may run. */
@@ -412,7 +414,7 @@ async function publishOwnerPage(engine: BrainEngine, input: PageActionInput, int
   const trust = ownerTrust(tier, intent.mode, intent.via);
   // A repair mode (or a changed claim note) on an unmanaged checkout renders the repaired row to the page's file in the same transaction, so a
   // re-read of the checkout does not undo it; a file holding an edit the database lacks refuses the page instead.
-  const file = FILE_MODES.includes(intent.mode) ? await ownerRepairFile(engine, input.sourceId, input.slug) : null;
+  const file = input.inFile || FILE_MODES.includes(intent.mode) ? await ownerRepairFile(engine, input.sourceId, input.slug) : null;
   if (file && !file.ok) {
     if (file.reason === 'file_database_drift') throw changedSincePreview(pageRef(input.sourceId, input.slug), ACTION_NAMES[intent.mode]);
     throw opError('unavailable', `The page file of ${pageRef(input.sourceId, input.slug)} cannot be written (${file.reason}); nothing was changed.`,
@@ -434,7 +436,7 @@ async function publishOwnerPage(engine: BrainEngine, input: PageActionInput, int
         await (intent.mode === 'claim_origin' ? withPageTierKept(tx, input, write) : write());
         if (prior) await recordAgentPageLowering(tx, { operation: TRUST_OWNER_PAGE_OPERATION, source_id: input.sourceId, slug: input.slug }, { tier: prior.tier, revision: prior.revision }, PROVENANCE_PROPOSER);
         if (writeThrough && file?.ok && file.target) {
-          const written = await writeThrough.writePageThrough(tx, input.slug, { sourceId: input.sourceId, expectedFileBytes: file.target.expectedFileBytes, ...(typeof file.target.expectedFileBytes === 'string' ? { fileText: inFile?.(file.target.expectedFileBytes) } : {}) });
+          const written = await writeThrough.writePageThrough(tx, input.slug, { sourceId: input.sourceId, expectedFileBytes: file.target.expectedFileBytes, ...(input.inFile ? { keepsHeader: true } : {}), ...(typeof file.target.expectedFileBytes === 'string' ? { fileText: inFile?.(file.target.expectedFileBytes) } : {}) });
           if (written.skipped === 'file_changed') throw changedSincePreview(pageRef(input.sourceId, input.slug), ACTION_NAMES[intent.mode]);
           if (!written.written) {
             throw opError('unavailable', `The page file of ${pageRef(input.sourceId, input.slug)} could not be written (${written.skipped ?? written.error}); nothing was changed.`,
@@ -563,7 +565,7 @@ export async function prepareTrustOwnerPageMutation(engine: BrainEngine, row: Wr
   } else if (intent.mode === 'restore_provenance') ({ content, tier } = await plannedProvenanceRestore(engine, state, intent));
   else if (intent.mode === 'write_labels') {
     tier = minTrust(intent.tier!, state.tier);
-    content = markdownWithoutMarker(state.snapshot, repairedMarker(tier), intent.labels);
+    content = markdownWithoutMarker((await wholeBodySnapshot(engine, state.snapshot, 'label change'))!, repairedMarker(tier), intent.labels);
   } else if (intent.mode === 'claim_origin') {
     const noted = await claimOriginMarkdown(engine, state, intent.fact_ids!);
     if (noted === null) throw changedSincePreview(ref, ACTION_NAMES.claim_origin);

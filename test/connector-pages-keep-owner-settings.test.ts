@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -17,10 +17,14 @@ import { parseAppleContactsSourceConfig } from '../src/core/apple-contacts/sourc
 import { withLabels, withStoredLabels } from '../src/core/connectors/owner-labels.ts';
 import { parseGitHubSourceConfig, runGitHubSync } from '../src/core/github-source.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
+import { importFromContent } from '../src/core/import-file.ts';
 import { parseMarkdown } from '../src/core/markdown.ts';
 import { runMeetingsSync } from '../src/core/meetings/meetings-source.ts';
 import { firefliesProvider } from '../src/core/meetings/providers/fireflies.ts';
 import { parseMeetingsSourceConfig } from '../src/core/meetings/source-config.ts';
+import { materializeSegmentedBody } from '../src/core/page-body/ingest.ts';
+import { readPageBodyPolicy } from '../src/core/page-body/limits.ts';
+import { importStreamedMarkdownFile } from '../src/core/page-body/streamed-import.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
@@ -248,7 +252,7 @@ function registerSuite(backend: TestBackend) {
       });
       const agentReads = async (page: { slug: string; text: string }) => (await call('get_page', { slug: page.slug }, true)).text.includes(page.text);
       /** The owner edits the page's header. */
-      const save = async (name: 'put_page' | 'edit_page', slug: string, change: (content: string) => Record<string, unknown>) => {
+      const save = async (name: 'put_page' | 'capture' | 'revert_version' | 'edit_page', slug: string, change: (content: string) => Record<string, unknown>) => {
         const page = JSON.parse((await call('get_page', { slug, include_content: true }, false)).text) as { revision: string; content: string };
         const saved = await call(name, { slug, expected_revision: page.revision, ...change(page.content) }, false);
         expect(saved.isError ? saved.text : '').toBe('');
@@ -307,7 +311,7 @@ function registerSuite(backend: TestBackend) {
         });
         return { name, ask, reads: async (page: { slug: string; text: string }) => (await ask('get_page', { slug: page.slug })).includes(page.text) };
       };
-      return { id, dir, provider, behind, update, sync, pages, call, agentReads, set, unset, store, remove, restore, clear, own, member };
+      return { id, dir, provider, behind, update, sync, pages, call, agentReads, save, set, unset, store, remove, restore, clear, own, member };
     }
 
     for (const [name, make] of Object.entries(providers)) {
@@ -590,8 +594,8 @@ function registerSuite(backend: TestBackend) {
     for (const managed of [true, false]) {
       const on = `managed writes ${managed ? 'on' : 'off'}`;
       const idLine = (page: { frontmatter: Record<string, unknown> }) => {
-        const key = ['google_contact_id', 'event_id', 'thread_id', 'apple_contact_id', 'meeting_id'].find(k => page.frontmatter[k])!;
-        return `${key}: ${JSON.stringify(page.frontmatter[key])}`;
+        const key = ['google_contact_id', 'event_id', 'thread_id', 'apple_contact_id', 'meeting_id'].find(k => page.frontmatter[k]);
+        return key === undefined ? '' : `${key}: ${JSON.stringify(page.frontmatter[key])}`;
       };
 
       for (const name of ['gmail', 'calendar', 'google contacts', 'apple contacts', 'meetings']) {
@@ -621,6 +625,150 @@ function registerSuite(backend: TestBackend) {
           } finally { provider.stop?.(); }
         }, 180_000);
       }
+
+      const anew = '---\ntype: note\ntitle: My notes\nvisibility: private\n---\n\nMy own words.\n';
+      const long = `${anew}\n${'A line of a long transcript.\n\n'.repeat(40_000)}`;
+      type Started = Awaited<ReturnType<typeof start>>;
+      /** The item gets other text and another name; every page of the source then. */
+      const afterMove = async (s: Started, stays = false) => {
+        await s.sync(() => { s.provider.say('zebracorn after'); if (!stays) s.provider.move!(); });
+        const live = await engine.executeRaw<{ id: number; slug: string; frontmatter: Record<string, unknown>; body_storage: string; compiled_truth: string }>(
+          'SELECT id, slug, frontmatter, body_storage, compiled_truth FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [s.id]);
+        return Promise.all(live.map(async ({ id, slug, frontmatter, body_storage, compiled_truth }) => {
+          const text = body_storage === 'segmented' ? (await materializeSegmentedBody(engine, Number(id), s.id)).compiled_truth : compiled_truth;
+          return { visibility: frontmatter.visibility, item: idLine({ frontmatter }), others: !(await s.call('get_page', { slug }, true)).isError, news: text.includes('zebracorn after'), words: text.includes('My own words.') };
+        }));
+      };
+      /** What was written anew is the owner's own; the item's news goes to a page beside it that is as private. */
+      const expectBothPrivate = async (s: Started, page: { frontmatter: Record<string, unknown> }) => {
+        const pages = (await afterMove(s)).sort((a, b) => Number(a.news) - Number(b.news));
+        expect(pages).toEqual([{ visibility: 'private', item: '', others: false, news: false, words: true }, { visibility: 'private', item: idLine(page), others: false, news: true, words: false }]);
+      };
+
+      /** Nobody recorded who made the source's pages. */
+      const asFromOldVersion = (s: Started) => async (tx: Pick<BrainEngine, 'executeRaw'>) => {
+        await tx.executeRaw('UPDATE page_versions SET write_origin=NULL WHERE page_id IN (SELECT id FROM pages WHERE source_id=$1)', [s.id]);
+        await tx.executeRaw('UPDATE pages SET write_origin=NULL, content_author=NULL, content_author_hash=NULL WHERE source_id=$1', [s.id]);
+      };
+      for (const [name, type] of [['gmail', 'email'], ['calendar', 'note'], ['google contacts', 'person']] as const) for (const recorded of [true, false]) {
+        test(`${name}: an item has no open page when its owner writes it anew${recorded ? '' : ' and nobody recorded who made it'}, ${on}`, async () => {
+          const s = await start(providers[name]!(home), managed);
+          const page = await s.update();
+          if (!recorded) await s.behind(asFromOldVersion(s));
+          await s.save('put_page', page.slug, () => ({ content: anew.replace('type: note', `type: ${type}`) }));
+          if (recorded) return expectBothPrivate(s, page);
+          const pages = await afterMove(s);
+          expect({ open: pages.filter(p => p.visibility !== 'private' || p.others), news: pages.some(p => p.news), words: pages.some(p => p.words) }).toEqual({ open: [], news: true, words: true });
+        }, 180_000);
+      }
+
+      const ways: Record<string, (s: Started, slug: string) => Promise<unknown>> = {
+        capture: (s, slug) => s.save('capture', slug, () => ({ content: anew })),
+        'a put_page of more than a megabyte': (s, slug) => s.save('put_page', slug, () => ({ content: long })),
+        'an earlier version without the line': async (s, slug) => {
+          const { frontmatter } = (await engine.getPage(slug, { sourceId: s.id }))!;
+          await s.unset(slug, 'event_id');
+          await s.save('put_page', slug, () => ({ content: anew }));
+          await s.set(slug, 'event_id', frontmatter.event_id);
+          const [version] = await engine.executeRaw<{ id: number }>(`SELECT v.id FROM page_versions v JOIN pages p ON p.id=v.page_id
+            WHERE p.source_id=$1 AND p.slug=$2 AND NOT v.frontmatter ? 'event_id' AND v.compiled_truth LIKE '%My own words.%' ORDER BY v.id DESC LIMIT 1`, [s.id, slug]);
+          await s.save('revert_version', slug, () => ({ version_id: Number(version!.id) }));
+        },
+        ...(managed ? {} : {
+          'a text that comes in on its own': async (s: Started, slug: string) => {
+            expect((await importFromContent(engine, slug, anew, { sourceId: s.id, noEmbed: true, replacesPage: true })).status).toBe('imported');
+          },
+          'a text too long for memory': async (s: Started, slug: string) => {
+            const file = join(home, `${s.id}.md`);
+            writeFileSync(file, long);
+            await engine.setConfig('write_gate.external_mode', 'off');
+            try {
+              const done = await importStreamedMarkdownFile(engine, file, `${slug}.md`, { sourceId: s.id, inferFrontmatter: false, noEmbed: true, content: {} }, statSync(file), await readPageBodyPolicy(engine));
+              expect(done.error ?? done.status).toBe('imported');
+            } finally { await engine.unsetConfig('write_gate.external_mode'); }
+          },
+        }),
+      };
+      for (const [way, write] of Object.entries(ways)) test(`calendar: an event has no open page when ${way} replaces it, ${on}`, async () => {
+        const s = await start(providers.calendar!(home), managed);
+        const page = await s.update();
+        await write(s, page.slug);
+        await expectBothPrivate(s, page);
+      }, 180_000);
+
+      for (const [what, lines] of [['names a meeting instead', 'meeting_id: m-example\n'], ['says that it was no page of an item', 'was_page_of: ""\n'], ['leaves the id empty', 'google_contact_id: ""\n']] as const) for (const then of ['', ' and then deleted', ' and then deleted while the contact keeps its name'])
+        test(`google contacts: the contact's next page is private when its private page was written anew twice${then} and the text ${what}, ${on}`, async () => {
+          const s = await start(providers['google contacts']!(home), managed);
+          const page = await s.update();
+          for (const words of ['First words.', 'My own words.']) await s.save('put_page', page.slug, () => ({ content: anew.replace('visibility: private\n', `visibility: private\n${lines}`).replace('My own words.', words) }));
+          if (then) await s.remove(page.slug);
+          const next = (await afterMove(s, then.endsWith('name'))).filter(p => p.news);
+          expect(next).toEqual(next.map(p => ({ ...p, visibility: 'private', others: false })));
+          if (!then) expect(next).toHaveLength(1);
+        }, 180_000);
+
+      const purge = async (s: Started, slug: string) => {
+        const { revision } = JSON.parse((await s.call('get_page', { slug }, false)).text) as { revision: string };
+        const purged = await s.call('delete_page', { slug, purge: true, expected_revision: revision }, false);
+        expect(purged.isError ? purged.text : '').toBe('');
+      };
+      for (const from of ['the sync', 'an old version']) test(`google contacts: a contact stays out when its page from ${from} was written anew and then purged, ${on}`, async () => {
+        const s = await start(providers['google contacts']!(home), managed);
+        const page = await s.update();
+        if (from !== 'the sync') await s.behind(asFromOldVersion(s));
+        await s.save('put_page', page.slug, () => ({ content: anew }));
+        await purge(s, page.slug);
+        expect(await afterMove(s)).toEqual([]);
+      }, 180_000);
+
+      test(`google contacts: a contact's page written anew still counts when a copy of it is purged, ${on}`, async () => {
+        const s = await start(providers['google contacts']!(home), managed);
+        const page = await s.update();
+        await s.save('put_page', page.slug, () => ({ content: anew }));
+        const { frontmatter } = (await engine.getPage(page.slug, { sourceId: s.id }))!;
+        await s.save('put_page', 'notes/my-copy', () => ({ content: anew.replace('visibility: private\n', `visibility: private\nwas_page_of: ${JSON.stringify(frontmatter.was_page_of)}\n`) }));
+        await purge(s, 'notes/my-copy');
+        expect((await afterMove(s)).filter(p => p.news)).toMatchObject([{ visibility: 'private' }]);
+      }, 180_000);
+
+      for (const name of ['google contacts', 'apple contacts']) for (const way of ['put_page', 'capture'] as const) for (const news of [false, true]) {
+        test(`${name}: what its owner wrote anew with ${way} stays when the item${news ? ' has news and then' : ''} goes at the provider, ${on}`, async () => {
+          const provider = providers[name]!(home);
+          try {
+            const s = await start(provider, managed);
+            const page = await s.update();
+            await s.save(way, page.slug, () => ({ content: anew.replace('visibility: private\n', '') }));
+            if (news) await s.sync(() => provider.say('zebracorn after'));
+            await s.sync(() => provider.gone!(true));
+            const left = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%My own words.%'", [s.id]);
+            expect(left.map(row => row.slug)).toEqual([page.slug]);
+          } finally { provider.stop?.(); }
+        }, 180_000);
+      }
+
+      test(`github: an issue keeps one page when its owner writes it anew and the repository gets another name, ${on}`, async () => {
+        const fake = fakeGitHub();
+        fake.issues.push({ number: 1, title: 'Example issue', body: 'zebracorn', updated_at: new Date(NOW + HOUR).toISOString() });
+        let repo = fake.repo;
+        const s = await start({ config: githubConfig, say: () => {}, sync: (engine, id, config, dir) =>
+          runGitHubSync(engine, id, parseGitHubSourceConfig({ ...config, gh_repos: repo }, dir)!, options, githubHoldsFetch(fake) as never) }, managed);
+        await s.sync();
+        for (const page of ['1', 'index']) await s.save('put_page', `gh/${repo}/${page}`, () => ({ content: anew }));
+        fake.repo = repo = 'acme-example/app-two';
+        await s.behind(tx => tx.executeRaw("UPDATE sources SET config=jsonb_set(config, '{gh_repos}', to_jsonb($2::text)) WHERE id=$1", [s.id, repo]));
+        await s.sync();
+        for (const page of ['1', 'index']) expect((await engine.getPage(`gh/${repo}/${page}`, { sourceId: s.id }))!.frontmatter).toMatchObject({ visibility: 'private' });
+      }, 180_000);
+
+      test(`calendar: somebody's own page about an event names it only while its text says so, and a page says another event when told to, ${on}`, async () => {
+        const s = await start(providers.calendar!(home), managed);
+        const page = await s.update();
+        await s.own('notes/my-prep', idLine(page), 'quokka one');
+        await s.save('put_page', 'notes/my-prep', () => ({ content: anew }));
+        expect((await engine.getPage('notes/my-prep', { sourceId: s.id }))!.frontmatter.event_id).toBeUndefined();
+        await s.save('put_page', page.slug, () => ({ content: anew.replace('type: note', 'type: note\nevent_id: evt00000000000002') }));
+        expect((await engine.getPage(page.slug, { sourceId: s.id }))!.frontmatter.event_id).toBe('evt00000000000002');
+      }, 180_000);
 
       test(`calendar: a page made over a connection never names the readers of an event, ${on}`, async () => {
         const s = await start(providers.calendar!(home), managed);

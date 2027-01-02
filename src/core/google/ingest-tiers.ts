@@ -144,6 +144,11 @@ export async function classifyThreadTier(
   return 'record';
 }
 
+/** What the header of every page with a private sender's mail says: only the owner gets it, and no model reads it. */
+export const PRIVATE_PAGE_MARKS = { visibility: 'private', facts_backstop: false, extract_atoms: false, conversation_parseable: false };
+/** Whether a page's header says so. */
+export const hasPrivatePageMarks = (frontmatter: Record<string, unknown>): boolean => Object.entries(PRIVATE_PAGE_MARKS).every(([key, value]) => String(frontmatter[key]) === String(value));
+
 /** Adds the tier's frontmatter lines; record and private pages opt out of every model read. */
 export function applyTierFrontmatter(markdown: string, tier: Exclude<IngestTier, 'none'>): string {
   const match = /^---\n([\s\S]*?)\n---(\n|$)/.exec(markdown);
