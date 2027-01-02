@@ -372,6 +372,31 @@ for (const backend of testBackends()) describe(backend, () => {
     await staysGone(b, ['night', 'edit', 'night', 'sync']);
   }, holdingBrain(holdingPage));
 
+  for (const how of ['forget', 'purge'] as const) scenario(`${how} once more ends a repetition about somebody without a page that an edit gave a fact of its own before`, async b => {
+    const { own, copy } = await repeated(b);
+    await b.forgottenBefore();
+    await b.byHand(b.text().replace(`| 1 | ${TEA} |`, `| 1 | ~~${TEA}~~ |`));
+    await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+      await tx.executeRaw('UPDATE facts SET row_num=NULL WHERE id=$1', [copy]);
+      await tx.executeRaw(`INSERT INTO facts(source_id,entity_slug,fact,kind,visibility,notability,confidence,source,source_markdown_slug,row_num,trust_tier,write_origin)
+        SELECT source_id,entity_slug,fact,kind,'world',notability,confidence,source,$2,2,trust_tier,write_origin FROM facts WHERE id=$1`, [copy, HOLDING]);
+    }, TEST_WRITE_ATTRIBUTION));
+    expect((await b.live()).map(f => f.visibility)).toEqual(['world']);
+    await b[how](own);
+    expect(await b.asked()).toEqual([]);
+    await staysGone(b, ['night', 'edit', 'night', 'sync']);
+    b.who = CHARLIE;
+    expect(await b.told({ visibility: 'world', fact: 'Charlie Example has a blue kettle' })).toBe('inserted');
+  }, holdingBrain(holdingPage));
+
+  scenario('a fact about somebody without a page that was repeated is taken back for everyone too, and saying it again is refused', async b => {
+    const { own } = await repeated(b);
+    await b.forget(own);
+    expect(await b.withdrawn()).toEqual(['private', 'world']);
+    await expect(b.told({ content_origin: 'user_said' }, b.guest)).rejects.toThrow('fact_withdrawn');
+    await staysGone(b, ['night', 'edit', 'night']);
+  }, holdingBrain(holdingPage));
+
   for (const how of ['forget', 'purge'] as const) scenario(`${how} takes a repetition along whose row still has the name from before the person had a page`, async b => {
     const { own } = await repeated(b);
     await settleManagedGitEffects(b.engine);

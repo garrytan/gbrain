@@ -323,9 +323,10 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       await held?.validate?.(tx);
     },
     apply: async (tx, preimage) => {
+      const before = held ? await planFactWithdrawal(tx, id, sourceId, worldOnly, ownPage ? undefined : excludePrivate, ownPage) : null;
       if (held) await held.apply(tx, preimage ?? null);
       // Even an expired-only legacy fact acquires a ledger row (forget_fact then finishes failed), so a stale import cannot reactivate it.
-      const publication = { withdrawnAt, expectedSlugs: plan.slugs };
+      const publication = { withdrawnAt, expectedSlugs: plan.slugs, plan: before };
       const commitMeta: { subject?: string; visibility?: string; expiredIds?: number[] } = {};
       const commit = await recordFactWithdrawal(tx, id, sourceId, worldOnly, ownPage
         ? { requestId: row.id, semanticReview: false, memberPage: ownPage, publication, commitMeta }

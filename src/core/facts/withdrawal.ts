@@ -158,7 +158,9 @@ export async function recordFactWithdrawal(
      * Nothing is locked, batched or queued here; the ledger row carries the timestamp the files were struck with, and
      * a discovery that no longer finds exactly `expectedSlugs` refuses `revision_conflict` so the request prepares again.
      */
-    publication?: { withdrawnAt: string; expectedSlugs: readonly string[] };
+    publication?: { withdrawnAt: string; expectedSlugs: readonly string[];
+      /** Planned in this transaction before a holding page's rows were struck, when its text still said what the repetition was told as. */
+      plan?: FactWithdrawalPlan | null };
     /** The withdrawal was made elsewhere and read from Git (withdrawal-files.ts): its own subject and time count, never what this fact would give. */
     loaded?: { subject: string; withdrawnAt: string } } = {},
 ): Promise<WithdrawalCommit> {
@@ -168,7 +170,7 @@ export async function recordFactWithdrawal(
     // A managed caller takes this EXCLUSIVE source lock before authority,
     // counters and request rows. Repeating an already-held lock is safe.
     if (!opts.publication) await tx.executeRaw('SELECT id FROM sources WHERE id=$1 FOR UPDATE', [sourceId]);
-    const plan = await planFactWithdrawal(tx, id, sourceId, worldOnly, opts.excludePrivate, opts.memberPage, opts.loaded?.subject);
+    const plan = opts.publication?.plan ?? await planFactWithdrawal(tx, id, sourceId, worldOnly, opts.excludePrivate, opts.memberPage, opts.loaded?.subject);
     if (!plan) {
       if (opts.commitMeta) { opts.commitMeta.found = false; opts.commitMeta.expiredIds = []; }
       return { withdrawn: false, pages: [] };
