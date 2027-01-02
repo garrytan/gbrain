@@ -11,6 +11,9 @@
  * costs one history read and no reply reads; `--full` rebuilds every day.
  * After the window, the next one starts `lookbackDays` before the boundary, so
  * edits, deletions and new replies to threads started in the lookback converge.
+ * A day of which Slack dropped messages by age keeps its page as it was
+ * (aging.ts): its page is compared with what Slack shows before it is
+ * replaced or deleted.
  * A reply to a thread that started before the lookback is not seen (a disclosed
  * coverage limit); a reply also sent to the channel is.
  *
@@ -42,8 +45,9 @@ import {
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { slugifyPath } from '../sync.ts';
 import { VERSION } from '../../version.ts';
+import { oldestGone, SlackAging } from './aging.ts';
 import { SlackChannelUnavailableError, slackApi, type SlackApi } from './client.ts';
-import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPagePath } from './render.ts';
+import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPageEntries, slackPagePath } from './render.ts';
 import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSourceConfig, SlackUser } from './types.ts';
 
 /** The user list is re-read when a message names a user it lacks, or once this old. */
@@ -56,8 +60,11 @@ export interface SlackChannelState {
   window: CoverageWindow | null;
   name: string;
   private: boolean;
-  /** Days published in the lookback horizon: the page path and the fingerprint it was rendered from. */
-  days: Record<string, { path: string; fp: string }>;
+  /**
+   * Days published in the lookback horizon: the page path and the fingerprint it was rendered from. `aged`: Slack
+   * dropped messages of it by age, so its page stays as it is.
+   */
+  days: Record<string, { path: string; fp: string; aged?: true }>;
   /** Days that failed before they were ever published and are not held yet; retried on later runs once outside lookback. */
   retry_days?: string[];
 }
@@ -211,11 +218,26 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     for (const id of ids) state.users[id] = listing.get(id) ?? state.users[id] ?? { name: id, deleted: false, bot: false };
   };
 
+  const aging = new SlackAging(api, runStart, signal);
+  /** Whether Slack dropped messages by age that the day's page has: then it stays, and isn't looked at again without `--full`. */
+  const keepAged = async (channelId: string, day: string, shown: SlackMessage[], fp: string): Promise<boolean> => {
+    const { days } = state.channels[channelId]!;
+    const path = days[day]?.path ?? slackPagePath(channelId, day);
+    const page = await storedConnectorPage(engine, sourceId, slugifyPath(path), 'slack aged day');
+    const entries = page ? slackPageEntries(`${page.compiled_truth}\n${page.timeline ?? ''}`) : [];
+    // A page that can't be compared counts as missing something from the start of its day.
+    const gone = entries.length ? oldestGone(entries, shown) : page || days[day] ? slackDayStartMs(day, cfg.timezone) : null;
+    if (gone === null || !await aging.isAged(channelId, gone)) return false;
+    days[day] = { path, fp, aged: true };
+    return true;
+  };
+
   const publishDay = async (info: SlackChannelInfo, day: string, messages: SlackMessage[], fp: string) => {
     const replies = new Map<string, SlackMessage[]>();
     for (const m of messages) {
       if ((m.reply_count ?? 0) > 0 && m.subtype !== 'thread_broadcast') replies.set(m.ts, await api!.replies(info.id, m.ts, signal));
     }
+    if (await keepAged(info.id, day, [...messages, ...[...replies.values()].flat().filter(r => r.subtype !== 'thread_broadcast')], fp)) return;
     await ensureUsers([...messages, ...[...replies.values()].flat()]);
     const relPath = slackPagePath(info.id, day);
     await publishConnectorPage(ctx, {
@@ -231,6 +253,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
 
   const deleteDay = async (channelId: string, day: string) => {
     const entry = state.channels[channelId]!.days[day];
+    if (await keepAged(channelId, day, [], entry?.fp ?? '')) return;
     await deleteConnectorPage(ctx, entry?.path ?? slackPagePath(channelId, day), `slack(${sourceId}): ${channelId} ${day} has no messages upstream`,
       'the Slack day was deleted upstream');
     delete state.channels[channelId]!.days[day];
@@ -298,12 +321,12 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       const key = `${channelId}/${day}`;
       if (!holds.shouldAttempt(key) || slackDayStartMs(day, cfg.timezone) < from) continue;
       const fp = slackDayFingerprint({ channel: info, messages, privateOnly: cfg.privateOnly });
-      if (!opts.full && ch.days[day]?.fp === fp) continue;
+      if (!opts.full && (ch.days[day]?.fp === fp || ch.days[day]?.aged)) continue;
       if (!await handle(key, () => publishDay(info, day, messages, fp), slugifyPath(slackPagePath(channelId, day)))) failedDays.add(day);
     }
     for (const day of Object.keys(ch.days)) {
       const start = slackDayStartMs(day, cfg.timezone);
-      if (byDay.has(day) || start < from || start >= to) continue;
+      if (byDay.has(day) || start < from || start >= to || (!opts.full && ch.days[day]!.aged)) continue;
       await handle(`${channelId}/${day}`, () => deleteDay(channelId, day), slugifyPath(ch.days[day]!.path));
     }
     // Days held by an earlier run, or failed before having a page, and now outside the window are read again on their own.

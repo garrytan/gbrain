@@ -60,15 +60,39 @@ test('managed: the days of a channel that becomes private are private, also whil
     await managedSource(engine, 'slack-managed-hidden', config);
     const cfg = parseSlackSourceConfig(config, '');
     const fake = workspace(), channel = fake.channels[0]!;
+    channel.messages.push({ ts: slackTs(NOW - 40 * DAY), user: 'UALICE0001', text: 'Before the history window.' });
     const sync = async () => { await runSlackSync(engine, 'slack-managed-hidden', cfg, options, { api: api(fake) }); await settleConnectorWrites(engine, 'slack-managed-hidden'); };
     await sync();
-    channel.messages = channel.messages.slice(0, 1);
+    channel.messages.splice(1, 1);
     await sync();
     expect((await livePages(engine, 'slack-managed-hidden')).map(r => r.visibility)).toEqual([null]);
     expect(await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL', ['slack-managed-hidden'])).toHaveLength(1);
     channel.isPrivate = true;
     await sync();
     expect((await livePages(engine, 'slack-managed-hidden')).map(r => r.visibility)).toEqual(['private']);
+  }
+}), 120_000);
+
+test('managed: a workspace that deletes its messages by age keeps the pages, those of a part of a day too', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const config = { kind: 'slack', s_channels: 'CGENERAL01', s_record: 'database', federated: false };
+    await managedSource(engine, 'slack-managed-aged', config);
+    const cfg = parseSlackSourceConfig(config, '');
+    const fake = workspace(), [dayOne, dayTwo] = fake.channels[0]!.messages;
+    const sync = async () => { await runSlackSync(engine, 'slack-managed-aged', cfg, options, { api: api(fake) }); await settleConnectorWrites(engine, 'slack-managed-aged'); };
+    const bodies = () => engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug', ['slack-managed-aged']);
+    dayTwo!.replies = [{ ts: slackTs(NOW - DAY - 3_600_000), user: 'UALICE0001', text: 'A reply.' }];
+    await sync();
+    const before = await bodies();
+    expect(before).toHaveLength(2);
+    Object.assign(dayTwo!, { subtype: 'tombstone', text: 'This message was deleted.' });
+    await sync();
+    expect(await bodies()).toEqual(before);
+    fake.channels[0]!.messages = [dayOne!];
+    await sync();
+    expect(await bodies()).toEqual(before);
+    await sync();
+    expect(await bodies()).toEqual(before);
   }
 }), 120_000);
 
