@@ -17,8 +17,10 @@ import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { pendingConnectorResult, withConnectorSync } from '../src/core/persistence/connector-sync.ts';
+import { connectorWaitBudget, pendingConnectorResult, withConnectorSync } from '../src/core/persistence/connector-sync.ts';
 import { publishConnectorPage, type PublishSummary } from '../src/core/connectors/api-source.ts';
+import { OWN_TEXT_BEGIN, OWN_TEXT_END, OWN_TEXT_HEADING } from '../src/core/google/own-text-section.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 import { slackApi } from '../src/core/slack/client.ts';
 import { runSlackSync } from '../src/core/slack/slack-source.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
@@ -402,6 +404,23 @@ for (const kind of testBackends()) describe(`facts a person owns (${kind})`, () 
       await sync({ full: true });
       expect([...await copies(EARLY), ...await copies(LATE)]).toEqual(facts);
       expect(prompts).toHaveLength(sent);
+    });
+
+    for (const pending of managed ? [false, true] : [false]) scenario(`${brain}: so does one with the owner's notes, a table and a private mark${pending ? ', when the save is still on its way' : ''}`, async () => {
+      const { id, channel, sync, copies, raw } = await slackBrain(managed, { entityPage });
+      channel.messages.push({ ...say(0, EARLY), ts: slackTs(MORNING - 2 * DAY, 1) });
+      await sync();
+      const facts = await copies(EARLY);
+      expect(facts).toHaveLength(1);
+      const added = `\n\n${OWN_TEXT_HEADING}\n\n${OWN_TEXT_BEGIN}\nI called her about it.\n${OWN_TEXT_END}\n\n## Takes\n\n${TAKES_FENCE_BEGIN}\n| # | claim | kind | who | weight | since | source |\n|---|---|---|---|---|---|---|\n| 1 | She will sign. | bet | alice-example | 0.6 | 2026-06 | chat |\n${TAKES_FENCE_END}`;
+      await raw(`UPDATE pages SET frontmatter=(frontmatter-'slack_ids')||'{"visibility":"private"}', compiled_truth=compiled_truth||$$${added}$$, content_hash='from before' WHERE source_id=$1 AND type='slack'`);
+      const wait = connectorWaitBudget.ms;
+      if (pending) connectorWaitBudget.ms = 0;
+      try { await sync({ full: true }); } finally { connectorWaitBudget.ms = wait; }
+      const [page] = await engine.executeRaw<{ body: string; ids: string | null }>(`SELECT compiled_truth AS body, frontmatter->>'slack_ids' AS ids FROM pages WHERE source_id=$1 AND type='slack'`, [id]);
+      expect(page!.ids).toBeTruthy();
+      for (const text of ['I called her about it.', 'She will sign.']) expect(page!.body).toContain(text);
+      expect(await copies(EARLY)).toEqual(facts);
     });
 
     scenario(`${brain}: a confirmation that arrives while the fact is being retired is kept`, async () => {

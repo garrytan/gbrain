@@ -31,6 +31,7 @@ import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { canHandOver, carryItemAdditions, carryStoredFences, keptApart, storedConnectorPage } from './fence-carry.ts';
 import type { ConnectorKind } from '../persistence/connector-kinds.ts';
 import { markRendered, renderWithOwnText } from '../google/own-text.ts';
+import { withoutOwnText } from '../google/own-text-section.ts';
 import { hasHeaderComment } from './header-comment.ts';
 import { withStoredLabels } from './owner-labels.ts';
 import { purgedItemSkipped, purgedPageOfItem } from './purged-item.ts';
@@ -41,6 +42,7 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { FACTS_PAGES_PER_RUN, offerTaken, openOwedFacts, settleOwedFacts, type OwedFacts } from '../facts/owed.ts';
 import { newestFactIdSql, type OwedRetirement } from '../engine-sql/facts-owed.ts';
+import { stripManagedFencesForExtraction } from '../facts/durable-coverage.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
@@ -355,8 +357,12 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let created: boolean;
   let retire: OwedRetirement | undefined;
   let keepsFacts = false;
-  type Read = Pick<Page, 'type' | 'frontmatter' | 'compiled_truth' | 'timeline'>;
-  const isSameReading = (a: Read, b: Read) => a.compiled_truth === b.compiled_truth && a.timeline === b.timeline && isPrivacyDerivationPrivate(a) === isPrivacyDerivationPrivate(b);
+  /** Without what the brain and its owner added, which the save keeps: a page stays private when it was. */
+  const isReadAlready = (stored: Page) => {
+    const textOf = (body: string) => withoutOwnText(stripManagedFencesForExtraction(body.replace(/\r\n?/g, '\n'))).trim();
+    const shown = parseMarkdown(page.markdown, relPath);
+    return textOf(stored.compiled_truth) === textOf(shown.compiled_truth) && (isPrivacyDerivationPrivate(stored) || !isPrivacyDerivationPrivate(shown));
+  };
   const purged = managed ? null : await purgedPageOfItem(engine, sourceId, markdown, slug);
   if (purged) {
     process.stderr.write(`[${ctx.tag}] ${purgedItemSkipped(sourceId, slug, purged, ctx.tag, false)}\n`);
@@ -367,10 +373,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const before = page.factsFollowText ? await managed.page(slug) : null;
     const result = await managed.importMarkdown(relPath, markdown);
     status = result.status; created = result.created;
-    if (before && status === 'imported') {
-      const after = result.pending ? parseMarkdown(markdown, relPath) : await managed.page(slug);
-      keepsFacts = !!after && isSameReading(before, after);
-    }
+    keepsFacts = !!before && isReadAlready(before);
     summary.chunksCreated += result.chunks;
   } else if (ctx.stagedGit) {
     const existing = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} staged connector publish`);
@@ -469,8 +472,8 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     let content_author: string | null = `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`;
     // Published works keep edited text by a rule of their own (published-works/).
     if (ctx.tag !== 'published-works') ({ markdown, content_author } = await renderWithOwnText(engine, ctx.tag as ConnectorKind, sourceId, slug, relPath, existing, markdown, leftFor));
-    const written = parseMarkdown(markdown, relPath), isPrivate = isPrivacyDerivationPrivate(written);
-    keepsFacts = !!page.factsFollowText && !!existing && isSameReading(existing, written);
+    const isPrivate = isPrivacyDerivationPrivate(parseMarkdown(markdown, relPath));
+    keepsFacts = !!page.factsFollowText && !!existing && isReadAlready(existing);
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
       if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
