@@ -1059,6 +1059,16 @@ async function reconcileGmailDeletes(
   }
   // The list can come back empty or cut off, so no page goes until Google, asked for its thread alone, has it no longer.
   const signal = deps.opts.signal ? { signal: deps.opts.signal } : {};
+  // Another account has none of these threads, so it can't say that they are gone.
+  if (!rows.some((r) => liveThreads.has(r.item))) {
+    const { emailAddress } = await gmail.getProfile(signal);
+    if (emailAddress.toLowerCase() !== deps.cfg.account.toLowerCase()) {
+      const line = `the sign-in is for another Google account than ${deps.cfg.account}, so no email page was removed`;
+      deps.log(`[google] ${line}`);
+      markPartial(summary, line);
+      return;
+    }
+  }
   const there = new Set<string>(), gone = new Set<string>();
   const ask = async (threadId: string): Promise<void> => {
     const thread = await gmail.getThread(threadId, deps.cfg.account, signal).catch((e: unknown) => {

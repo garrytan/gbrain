@@ -98,6 +98,8 @@ interface FakeGoogle {
   failThreads: Set<string>;
   /** getThread → 404 for these ids (deleted between listing and fetch). */
   vanishedThreads: Set<string>;
+  /** The account that the sign-in is for, when it isn't the source's. */
+  profileEmail?: string;
   /** Mail threads and events that Google has and its lists don't name: an empty or cut-off answer. */
   unlisted: Set<string>;
   contacts: unknown[];
@@ -162,7 +164,7 @@ function buildFetch(fx: FakeGoogle): FetchImpl {
     }
 
     if (u.pathname.endsWith('/users/me/profile')) {
-      return json({ emailAddress: 'a@example.com', historyId: fx.profileHistoryId });
+      return json({ emailAddress: fx.profileEmail ?? 'a@example.com', historyId: fx.profileHistoryId });
     }
 
     if (u.pathname.endsWith('/users/me/messages')) {
@@ -587,6 +589,22 @@ describe('gmail --full with an empty or cut-off list', () => {
       expect(await waiting()).toEqual(ids.slice(2));
     });
   }, 60_000);
+
+  test('a sign-in for another account takes nothing', async () => {
+    await withMail(async ({ dir, fx, vault, mails, ids }) => {
+      fx.messages = [];
+      fx.profileEmail = 'b@example.com';
+      const { result, err } = await capturedStderr(() => sweep(dir, fx, vault, { full: true }));
+      expect([result.status, result.deleted]).toEqual(['partial', 0]);
+      expect(err).toContain('the sign-in is for another Google account than a@example.com, so no email page was removed');
+      expect(await emailSlugs()).toHaveLength(6);
+      expect(await waiting()).toEqual(ids);
+      fx.messages = [mails[0]!];
+      fx.profileEmail = undefined;
+      expect((await sweep(dir, fx, vault, { full: true })).deleted).toBe(5);
+      expect(await waiting()).toEqual([ids[0]!]);
+    });
+  });
 
   test('closes a waiting entry whose page an earlier run took, once the mail is gone', async () => {
     await withMail(async ({ dir, fx, vault, mails, ids }) => {
@@ -1422,6 +1440,17 @@ describe('calendar window (#5442)', () => {
       const result = await sweep(dir, fx, vault, { full: true }, 'calendar');
       expect([result.status === 'partial', result.deleted]).toEqual([false, 3]);
       expect([...(await calendarPages()).keys()].sort()).toEqual(['kept_4', 'kept_5', 'kept_6']);
+    });
+  });
+
+  test('--full with a cut-off list keeps an event that has moved into the window from past its end', async () => {
+    await withCalendarSource(async ({ dir, fx, vault }) => {
+      fx.calendarEvents = [meeting('came_closer', 70), meeting('still_far', 75)];
+      expect((await sweep(dir, fx, vault, {}, 'calendar', { cfg: { g_future_days: 90 } })).added).toBe(2);
+      fx.calendarEvents = [meeting('came_closer', 10), meeting('still_far', 75)];
+      fx.unlisted = new Set(['came_closer', 'still_far']);
+      await sweep(dir, fx, vault, { full: true }, 'calendar', { cfg: { g_future_days: 60 } });
+      expect([...(await calendarPages()).keys()]).toEqual(['came_closer']);
     });
   });
 

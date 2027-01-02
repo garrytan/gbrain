@@ -602,11 +602,11 @@ async function reconcileCalendarWindow(deps: GoogleSyncDeps, calendar: CalendarC
     markPartial(summary, `mass-delete guard refused ${stale.length} calendar deletes`);
     return;
   }
-  // The list can come back empty or cut off, so each event that it had to name is asked for alone before its page goes.
+  // The list can come back empty or cut off, so each event is asked for alone before its page goes.
   const gone: string[] = [], there: CalendarEventData[] = [];
   for (const page of stale) {
     if (deps.opts.signal?.aborted) return;
-    const ev = range.startsInside(page.start_iso) ? await calendar.getEvent(deps.cfg.account, deps.cfg.calendarId, page.event_id, deps.opts.signal ? { signal: deps.opts.signal } : {}) : null;
+    const ev = await calendar.getEvent(deps.cfg.account, deps.cfg.calendarId, page.event_id, deps.opts.signal ? { signal: deps.opts.signal } : {});
     if (ev && ev.status !== 'cancelled') there.push(ev);
     else gone.push(page.source_path);
   }
