@@ -465,8 +465,10 @@ for f in "${files[@]}"; do
     # passed 180 s with its third test in flight).
     # connector-pages-keep-owner-settings-postgres: 135 cases, each with a sync into a real schema and Git (~200 s on a
     # 2-core stress runner, every case passing when 180 s cut it off).
+    # sharing-contract-postgres: 14 cases of 10-16 s, each with a real schema (163 s on a good runner; a slower one was cut off
+    # at 180 s in the last case, with the 13 before it passing).
     # shadow-seed-pieces: two arms (direct and pgbouncer) of 2-30 s deadline stalls (~140 s on 8 cores).
-    */shadow-seed-pieces.test.ts|*/connector-pages-keep-owner-settings-postgres.test.ts|*/source-retire-batched-postgres.test.ts|*/large-pages-export.test.ts|*/skills.test.ts|*/serve-http-multi-agent.test.ts|*/graduation-cli*.test.ts|*/graduation-crash-*.test.ts|*/graduation-faults.test.ts|*/graduation-copy.test.ts|*/graduation-legacy-copy.test.ts) file_timeout=$((file_timeout * 4)) ;;
+    */sharing-contract-postgres.test.ts|*/shadow-seed-pieces.test.ts|*/connector-pages-keep-owner-settings-postgres.test.ts|*/source-retire-batched-postgres.test.ts|*/large-pages-export.test.ts|*/skills.test.ts|*/serve-http-multi-agent.test.ts|*/graduation-cli*.test.ts|*/graduation-crash-*.test.ts|*/graduation-faults.test.ts|*/graduation-copy.test.ts|*/graduation-legacy-copy.test.ts) file_timeout=$((file_timeout * 4)) ;;
   esac
   if command -v gtimeout >/dev/null 2>&1; then
     TIMEOUT_CMD="gtimeout $file_timeout"
