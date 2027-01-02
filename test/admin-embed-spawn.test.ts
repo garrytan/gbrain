@@ -24,7 +24,7 @@
  * a TCP port and reads/writes a tmpdir.
  */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import type { Subprocess } from 'bun';
@@ -210,6 +210,25 @@ describe('admin embed E2E — /admin served from embedded manifest (v0.36.1.x #1
     // client-side routing takes over.
     expect(html).toContain('GBrain Admin');
     expect(html).toContain('<div id="root">');
+  }, 90_000);
+
+  test('GET /admin/assets/* is brotli-compressed with immutable cache', async () => {
+    // Derive the current hashed entry asset from the committed build.
+    const indexHtml = readFileSync(join(REPO, 'admin/dist/index.html'), 'utf8');
+    const assetPath = /src="(\/admin\/assets\/[^"]+\.js)"/.exec(indexHtml)![1]!;
+    const rawSize = readFileSync(join(REPO, 'admin/dist', assetPath.slice('/admin/'.length))).length;
+    const res = await fetch(`http://127.0.0.1:${server.port}${assetPath}`, {
+      headers: { 'Accept-Encoding': 'gzip, br' },
+      signal: AbortSignal.timeout(5000),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-encoding')).toBe('br');
+    expect(res.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(res.headers.get('vary') ?? '').toMatch(/Accept-Encoding/i);
+    const body = new Uint8Array(await res.arrayBuffer());
+    // fetch transparently decodes the br body; the decoded bundle is the
+    // committed admin/dist file, not a truncated/partial response.
+    expect(body.byteLength).toBe(rawSize);
   }, 90_000);
 
   test('GET /admin/api/stats (API route) is NOT swallowed by the SPA fallback — returns auth challenge', async () => {

@@ -1536,7 +1536,7 @@
         },
         {
           "handlers": [
-            "serveStatic"
+            "adminStaticWithCompression"
           ],
           "method": "use",
           "path": "/admin"
@@ -3164,7 +3164,7 @@
         },
         {
           "handlers": [
-            "serveStatic"
+            "adminStaticWithCompression"
           ],
           "method": "use",
           "path": "/admin"
