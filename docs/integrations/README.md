@@ -35,6 +35,7 @@ These are integration recipes your agent can set up for you. Run
 | [x-to-brain](../../recipes/x-to-brain.md) | Sense | — | Twitter timeline, mentions, keyword monitoring with deletion detection | 15 min |
 | [calendar-to-brain](../../recipes/calendar-to-brain.md) | Sense | credential-gateway | Google Calendar events become searchable daily brain pages | 20 min |
 | [meeting-sync](../../recipes/meeting-sync.md) | Sense | — | Circleback meeting transcripts auto-import with attendee propagation | 15 min |
+| [linear-to-brain](../../recipes/linear-to-brain.md) | Sense | — | Linear issues and decisions become brain pages via hosted MCP, no custom sync script | 10 min |
 
 ### Manual Integration Guides
 
