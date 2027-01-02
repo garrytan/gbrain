@@ -26,7 +26,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
-import { renderFactsTable, type ParsedFact } from '../facts-fence.ts';
+import { holdingSlugSql, renderFactsTable, type ParsedFact } from '../facts-fence.ts';
 import { claimOriginTier } from '../facts/claim-origin.ts';
 import { dropFactFenceRowsByNumber } from '../facts/purge-overlay.ts';
 import { withdrawalFenceBlocks } from '../facts/withdrawal-overlay.ts';
@@ -270,14 +270,15 @@ export function heldNarrowerByClaimSql(sourceId: string, slug: string, claim: st
     AND ${heldNarrowerAdmitExclusionSql('hc')} AND ${heldStatesSql('hc', claim, partial)})`;
 }
 
-export function heldWorldEligibleClaimSql(sourceId: string, slug: string, claim: string, partial = 'false'): string {
-  return `EXISTS (SELECT 1 FROM facts hw WHERE ${heldPageSql('hw', sourceId, slug)} AND hw.visibility = 'world' AND (hw.valid_until IS NULL OR hw.valid_until > now()) AND ${projectionEligibleSql('facts', 'hw', undefined)} AND ${factOriginAllowedInSourceSql('hw', { requireUnrestrictedEntity: true })} AND ${heldStatesSql('hw', claim, partial)})`;
+/** A fact for everyone in these words opens the row. On a holding page it opens its own row only (`rowNum`, negative where it isn't known): another row there can say the same of somebody else. */
+export function heldWorldEligibleClaimSql(sourceId: string, slug: string, rowNum: string, claim: string, partial = 'false'): string {
+  return `EXISTS (SELECT 1 FROM facts hw WHERE ${heldPageSql('hw', sourceId, slug)} AND hw.visibility = 'world' AND (NOT ${holdingSlugSql('hw.source_markdown_slug')} OR ${rowNum} < 0 OR hw.row_num = ${rowNum}) AND (hw.valid_until IS NULL OR hw.valid_until > now()) AND ${projectionEligibleSql('facts', 'hw', undefined)} AND ${factOriginAllowedInSourceSql('hw', { requireUnrestrictedEntity: true })} AND ${heldStatesSql('hw', claim, partial)})`;
 }
 
 export function heldRowSql(sourceId: string, slug: string, rowNum: string, claim: string, partial = 'false'): string {
   return `(${heldNarrowerByRowSql(sourceId, slug, rowNum)}
     OR (${heldNarrowerByClaimSql(sourceId, slug, claim, partial)}
-      AND NOT ${heldWorldEligibleClaimSql(sourceId, slug, claim, partial)}))`;
+      AND NOT ${heldWorldEligibleClaimSql(sourceId, slug, rowNum, claim, partial)}))`;
 }
 
 const OVERLAY_SQL = (held: boolean, hideHeld = false) => `WITH incoming AS MATERIALIZED (

@@ -125,6 +125,8 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
   return { labels, fact, fact_hash, subject, expired: expired === true, existing, affected, slugs };
 }
 
+export type FactWithdrawalPlan = NonNullable<Awaited<ReturnType<typeof planFactWithdrawal>>>;
+
 /** A question whether to open a private fact for everyone ends with the fact. */
 async function closeWideningQuestions(tx: BrainEngine, sourceId: string, fact: string, subject: string): Promise<void> {
   const [schema] = await tx.executeRaw<{ present: boolean }>("SELECT pg_catalog.to_regclass('public.trust_proposals') IS NOT NULL AS present");

@@ -73,6 +73,7 @@ import { discardAnswersOfClaim } from '../ai/batch/ledger.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamRows, derivedStreamSlugs, redactCarryingFields, redactPurgedKeys, registerLiveCarriers, registerVersionCarriers, sourceHasBeliefEvents,
   type LedgerPurgeReport } from '../belief/purge.ts';
+import { holdingSlugSql, isHoldingSlug } from '../facts-fence.ts';
 import { deletePurgedMirroredTimelineEntries, hasQueuedPurgeWork, listMirroredEntryRecords, makePurgeWorkDue, listPurgeMirroredTimelineEntries, listRecordedPurges, lockTimelineForPurge, readCreatedTimes, readPageIdBySlug, refreshPurgedTimelinePageSearchVectors, type PurgeMirroredTimelineEntry } from '../engine-sql/facts-purge.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 
@@ -235,7 +236,7 @@ export async function planFactPurge(engine: BrainEngine, target: PurgeTarget, al
   const discovered = await discoverWithdrawalTargets(engine, target.source_id,
     labels.map(visibility => ({ visibility, fact_hash: target.fact_hash, subject, claim: target.fact }))).catch(withdrawalDiscoveryFailure);
   const known = new Set(discovered.map(p => p.page_id));
-  // The purge writes its tombstone for the page that holds each of these facts too, so what that page loses is planned with the rest.
+  // The purge takes these facts out of the page that holds them too, so what that page loses is planned with the rest.
   const holders = (await engine.executeRaw<{ page_id: number }>(`SELECT DISTINCT p.id AS page_id FROM facts f JOIN pages p ON p.source_id=f.source_id AND p.slug=f.source_markdown_slug
     WHERE f.id=ANY($1::bigint[]) AND ${ownPageSubjectSql('f')}`, [factIds])).map(row => Number(row.page_id));
   const extra = [...new Set([...takes.map(t => t.page_id), ...holders])].filter(id => !known.has(id));
@@ -318,7 +319,7 @@ async function unstoredTableRows(engine: BrainEngine, target: PurgeTarget, plan:
     const inScope = plan.subject === '*' || plan.subject === page;
     const all = tableRows(text), left = await dropPurgedFenceRows(engine, target.source_id, text, page), stays = left === text ? all : tableRows(left);
     const goes = (kind: 'facts' | 'takes', row: TableRow) => stays !== all && !stays[kind].some(s => same(s) === same(row));
-    const facts = all.facts.filter(f => ((inScope || holding.has(page)) && plan.labels.some(label => label === f.visibility)) || goes('facts', f));
+    const facts = all.facts.filter(f => ((inScope || holding.has(page) && (!isHoldingSlug(page) || f.entity === plan.subject)) && plan.labels.some(label => label === f.visibility)) || goes('facts', f));
     const takes = all.takes.filter(t => inScope || goes('takes', t));
     const found: Array<[PurgeStatement, boolean]> = [...facts.map((f): [PurgeStatement, boolean] => [{ store: `${kept}facts_table` as const, ...id, about: f.entity ?? null, page, row: f.rowNum, date: f.validFrom || null, text: f.claim }, goes('facts', f)]),
       ...takes.map((t): [PurgeStatement, boolean] => [{ store: `${kept}takes_table` as const, ...id, about: null, page, row: t.rowNum, date: t.sinceDate || null, text: t.claim }, goes('takes', t)])];
@@ -808,10 +809,11 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       await tx.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason)
         SELECT $1,label,$3,$4,$5::uuid,$6,$7 FROM unnest($2::text[]) AS label ON CONFLICT DO NOTHING`,
       [p.sourceId, plan.labels, plan.subject, current.fact_hash, admitted.id, `${principal.kind}:${principal.id}`, p.reason]);
-      // GST-2492: a fact held on a page for another entity (ownPageSubjectSql) is purged from that page as well.
+      // GST-2492: a fact held on a page for another entity (ownPageSubjectSql) is purged from that page as well. A row of a holding page names
+      // its entity, so the tombstone above finds it there; one for that page would take what is told of somebody else in the same words.
       if (plan.subject !== '*') await tx.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason)
         SELECT DISTINCT $1::text,label,f.source_markdown_slug,$3::text,$4::uuid,$5::text,$6::text FROM facts f CROSS JOIN unnest($2::text[]) AS label
-          WHERE f.id=ANY($7::bigint[]) AND f.source_id=$1 AND ${ownPageSubjectSql('f')} ON CONFLICT DO NOTHING`,
+          WHERE f.id=ANY($7::bigint[]) AND f.source_id=$1 AND ${ownPageSubjectSql('f')} AND NOT ${holdingSlugSql('f.source_markdown_slug')} ON CONFLICT DO NOTHING`,
       [p.sourceId, plan.labels, current.fact_hash, admitted.id, `${principal.kind}:${principal.id}`, p.reason, plan.factIds]);
       await tx.executeRaw(`INSERT INTO take_purges(source_id,subject,claim_hash,request_id) VALUES ($1,$2,$3,$4::uuid) ON CONFLICT DO NOTHING`,
         [p.sourceId, plan.subject, current.fact_hash, admitted.id]);

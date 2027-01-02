@@ -24,14 +24,20 @@ const KARIN = 'people/karin-example', TEA = 'Karin Example likes tea';
 const row = (n: number, visibility: string) => `| ${n} | ${TEA} | fact | 1.0 | ${visibility} | medium |  |  | chat |  |`;
 const page = ['---', 'title: Karin Example', 'type: person', '---', 'Short.', '', '## Facts', '', '<!--- gbrain:facts:begin -->', '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
   `|${'---|'.repeat(10)}`, row(1, 'private'), '<!--- gbrain:facts:end -->', ''].join('\n');
+/** The page that holds facts about people without a page of their own. */
+const HOLDING = 'memory/unattributed', ALICE = 'people/alice-example', CHARLIE = 'people/charlie-example';
+const heldRow = (n: number, visibility: string, who: string) => `${row(n, visibility)} ${who} |`;
+const holdingPage = page.replace('Karin Example', 'Unattributed').replace('type: person', 'type: note').replace('| context |', '| context | entity |').replace('|---|', '|---|---|').replace(row(1, 'private'), heldRow(1, 'private', ALICE));
 afterEach(() => resetGateway());
 
 class Brain {
   constructor(readonly engine: BrainEngine, readonly ctx: OperationContext, readonly root: string) {}
   get guest(): OperationContext { return { ...this.ctx, remote: true, takesHoldersAllowList: ['world'] }; }
-  get file() { return join(this.root, `${KARIN}.md`); }
+  slug = KARIN;
+  who = KARIN;
+  get file() { return join(this.root, `${this.slug}.md`); }
   op = (name: string, params: Json, ctx = this.ctx) => operationsByName[name]!.handler(ctx, { ...(operationsByName[name]!.mutating ? { request_id: randomUUID() } : {}), ...params }) as Promise<Json>;
-  told = async (params: Json, ctx = this.ctx) => (await this.op('remember', { entity: KARIN, fact: TEA, kind: 'preference', provenance: 'chat', ...params }, ctx)).status as string;
+  told = async (params: Json, ctx = this.ctx) => (await this.op('remember', { entity: this.who, fact: TEA, kind: 'preference', provenance: 'chat', ...params }, ctx)).status as string;
   forget = async (id: number) => { await settleManagedGitEffects(this.engine); await this.op('forget', { id: String(id) }); await settleManagedGitEffects(this.engine); };
   purge = async (id: number) => {
     await settleManagedGitEffects(this.engine);
@@ -39,14 +45,14 @@ class Brain {
     await this.op('purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision });
     await settleManagedGitEffects(this.engine);
   };
-  facts = async () => (await this.engine.executeRaw<{ id: number; visibility: string; live: boolean }>('SELECT id, visibility, expired_at IS NULL AS live FROM facts WHERE fact=$1 ORDER BY id', [TEA])).map(f => ({ ...f, id: Number(f.id) }));
+  facts = async () => (await this.engine.executeRaw<{ id: number; visibility: string; live: boolean; who: string }>('SELECT id, visibility, expired_at IS NULL AS live, entity_slug AS who FROM facts WHERE fact=$1 ORDER BY id', [TEA])).map(f => ({ ...f, id: Number(f.id) }));
   live = async () => (await this.facts()).filter(f => f.live);
   asked = async () => (await this.engine.executeRaw<{ id: number }>("SELECT id FROM trust_proposals WHERE status='pending'")).map(p => Number(p.id));
   withdrawn = async () => (await this.engine.executeRaw<{ visibility: string }>('SELECT visibility FROM fact_withdrawals ORDER BY visibility')).map(w => w.visibility);
   /** The reads that give another reader these words. */
   shown = async () => {
     const found: string[] = [];
-    for (const [name, params] of [['get_page', { slug: KARIN }], ['search', { query: 'Karin tea' }], ['recall', { entity: KARIN }], ['get_versions', { slug: KARIN, include_body: true }]] as const) {
+    for (const [name, params] of [['get_page', { slug: this.slug }], ['search', { query: 'Karin tea' }], ['recall', { entity: this.who }], ['get_versions', { slug: this.slug, include_body: true }]] as const) {
       if (JSON.stringify(await this.op(name, params, this.guest)).includes(TEA)) found.push(name);
     }
     return found;
@@ -83,10 +89,10 @@ class Brain {
 }
 
 for (const backend of testBackends()) describe(backend, () => {
-  const scenario = (name: string, run: (b: Brain) => Promise<void>) => test(name, () => managedBrain(async ({ engine, ctx, root }) => {
+  const scenario = (name: string, run: (b: Brain) => Promise<void>, first: (b: Brain) => Promise<void> = b => b.byHand(page)) => test(name, () => managedBrain(async ({ engine, ctx, root }) => {
     await engine.setConfig('embedding_disabled', 'true');
     const b = new Brain(engine, ctx, root);
-    await b.byHand(page);
+    await first(b);
     await run(b);
   }, { databaseUrl: backend === 'postgres' ? process.env.DATABASE_URL : undefined, setup: ({ root }) => { writeFileSync(join(root, 'README.md'), 'Example.\n'); durableGitRepo(root, ['README.md']); } }), 120_000);
 
@@ -205,5 +211,38 @@ for (const backend of testBackends()) describe(backend, () => {
     await b.byHand(b.text().replace('<!--- gbrain:facts:end -->', `${row(3, 'world')}\n<!--- gbrain:facts:end -->`));
     await b.purge(own);
     for (const step of ['night', 'edit', 'night'] as const) { await b[step](); expect(await b.shown()).toContain('recall'); }
+  });
+
+  for (const how of ['forget', 'purge'] as const) scenario(`${how} of a private fact about somebody without a page takes its repetition along, and nothing that is told of somebody else`, async b => {
+    const { own } = await repeated(b);
+    b.who = CHARLIE;
+    expect(await b.told({ visibility: 'world' })).toBe('inserted');
+    await settleManagedGitEffects(b.engine);
+    const charlies = (await b.live()).filter(f => f.who === CHARLIE);
+    expect(charlies.map(f => f.visibility)).toEqual(['world']);
+    const onlyCharlies = async () => {
+      expect(await b.live()).toEqual(charlies);
+      const said = async (name: string, params: Json) => JSON.stringify(await b.op(name, params, b.guest));
+      expect(await said('recall', { entity: CHARLIE })).toContain(TEA);
+      expect(await said('recall', { entity: ALICE })).not.toContain(TEA);
+      for (const read of [await said('get_page', { slug: HOLDING }), await said('get_versions', { slug: HOLDING, include_body: true }), await said('search', { query: 'Karin tea' })]) expect(read).not.toContain(ALICE);
+      expect(await said('get_page', { slug: HOLDING })).toContain(CHARLIE);
+      const rows = b.text().split('\n').filter(line => line.includes(`| ${TEA} |`));
+      expect(rows.map(line => line.includes(CHARLIE))).toEqual([true]);
+    };
+    await b[how](own);
+    expect(await b.asked()).toEqual([]);
+    await onlyCharlies();
+    for (const step of ['edit', 'night', 'sync', 'edit', 'night'] as const) { await b[step](); await onlyCharlies(); }
+    if (how === 'forget') return;
+    expect((await b.facts()).map(f => f.who)).toEqual([CHARLIE]);
+    const versions = await b.engine.executeRaw<{ text: string }>("SELECT v.compiled_truth || COALESCE(v.timeline, '') AS text FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.slug=$1", [HOLDING]);
+    expect(versions.filter(v => v.text.includes(ALICE))).toEqual([]);
+    expect(versions.some(v => v.text.includes(CHARLIE))).toBe(true);
+  }, async b => {
+    await b.engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
+    b.slug = HOLDING;
+    b.who = ALICE;
+    await b.byHand(holdingPage);
   });
 });

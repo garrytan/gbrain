@@ -78,7 +78,7 @@ export async function listHeldFenceCells(raw: EngineRawRead, keys: readonly Held
   if (needWorld.length) {
     const world = renderFragment(sqlFragment`SELECT DISTINCT k.source_id, k.slug, k.row_num, k.claim
       FROM unnest(${needWorld.map(k => k.source_id)}::text[], ${needWorld.map(k => k.slug)}::text[], ${needWorld.map(k => k.row_num)}::int[], ${needWorld.map(k => k.claim)}::text[], ${needWorld.map(k => k.partial)}::text[]) AS k(source_id, slug, row_num, claim, partial)
-      WHERE NOT ${trustedSql(heldWorldEligibleClaimSql('k.source_id', 'k.slug', 'k.claim', "k.partial = 't'"))}`);
+      WHERE NOT ${trustedSql(heldWorldEligibleClaimSql('k.source_id', 'k.slug', 'k.row_num', 'k.claim', "k.partial = 't'"))}`);
     const held = await raw<{ source_id: string; slug: string; row_num: number | string; claim: string }>(world.text, world.params, { jitOff: true });
     for (const r of held) add(r);
   }
@@ -151,15 +151,15 @@ export async function readFenceOverlayRows(raw: EngineRawRead, page: { sourceId:
       else if (r.by_claim === true) narrowerByClaim.add(idx);
     }
   }
-  let worldClaims = new Set<string>();
+  let opened = new Set<number>();
   if (narrowerByClaim.size) {
-    const needWorldClaims = [...new Set([...narrowerByClaim].map(idx => incoming[idx]!.claim))];
+    const needWorld = [...narrowerByClaim];
     const world = renderFragment(sqlFragment`WITH v AS MATERIALIZED (SELECT ${page.sourceId}::text AS source_id, ${page.slug}::text AS slug)
-      SELECT c.claim FROM unnest(${needWorldClaims}::text[]) AS c(claim)
+      SELECT c.idx FROM unnest(${needWorld}::int[], ${needWorld.map(idx => incoming[idx]!.row_num)}::int[], ${needWorld.map(idx => incoming[idx]!.claim)}::text[]) AS c(idx, row_num, claim)
       CROSS JOIN v
-      WHERE ${trustedSql(heldWorldEligibleClaimSql('v.source_id', 'v.slug', 'c.claim'))}`);
-    const worldRows = await raw<{ claim: string }>(world.text, world.params, { jitOff: true });
-    worldClaims = new Set(worldRows.map(r => r.claim));
+      WHERE ${trustedSql(heldWorldEligibleClaimSql('v.source_id', 'v.slug', 'c.row_num', 'c.claim'))}`);
+    const worldRows = await raw<{ idx: number | string }>(world.text, world.params, { jitOff: true });
+    opened = new Set(worldRows.map(r => Number(r.idx)));
   }
   return rows.map((r, idx) => ({
     row_num: Number(r.row_num),
@@ -168,7 +168,7 @@ export async function readFenceOverlayRows(raw: EngineRawRead, page: { sourceId:
     row_flagged: r.row_flagged,
     purged: r.purged === true,
     held: r.held === true,
-    narrower: narrowerByRow.has(idx) || (narrowerByClaim.has(idx) && !worldClaims.has(incoming[idx]!.claim)),
+    narrower: narrowerByRow.has(idx) || (narrowerByClaim.has(idx) && !opened.has(idx)),
   }));
 }
 

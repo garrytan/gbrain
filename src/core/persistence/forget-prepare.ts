@@ -21,7 +21,7 @@ import { verbError } from '../ops/contract.ts';
 import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { planFactWithdrawal, recordFactWithdrawal, withdrawnLabels, withdrawsOtherFacts } from '../facts/withdrawal.ts';
+import { planFactWithdrawal, type FactWithdrawalPlan, recordFactWithdrawal, withdrawnLabels, withdrawsOtherFacts } from '../facts/withdrawal.ts';
 import { rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { projectionEligibleSql, WITHDRAWALS_READABLE_SQL, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
@@ -43,7 +43,7 @@ import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { storedMemberCallerAccess, storedOwnerSpeaksForItself } from './page-visibility.ts';
 import type { CompanionPage, PageMutationFile, PreparedMutation } from './coordinator.ts';
 import type { WriteAuthority, WriteRequest } from './model.ts';
-import { isHoldingSlug } from '../facts-fence.ts';
+import { isHoldingSlug, parseFactsFenceFor } from '../facts-fence.ts';
 import { prepareFenceRowRetirement } from '../facts/fence-fact-append.ts';
 
 interface ForgetTarget { id: number; entity_slug: string | null; trust_tier?: string | null }
@@ -216,6 +216,16 @@ export async function readForgetTarget(engine: BrainEngine, id: number, sourceId
   return fact ?? null;
 }
 
+/** The active rows of a holding page that say, of `entity`, what `plan` takes back under the labels it takes it back for. */
+async function otherHeldRows(engine: BrainEngine, own: PageSnapshot, entity: string, plan: Pick<FactWithdrawalPlan, 'labels' | 'fact_hash'>): Promise<number[]> {
+  const facts = await engine.executeRaw<{ row_num: number; fact: string }>(`SELECT row_num,fact FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND entity_slug=$3
+    AND visibility=ANY($4::text[]) AND gbrain_fact_fingerprint(fact)=$5 AND row_num IS NOT NULL`, [own.page.source_id, own.page.slug, entity, plan.labels, plan.fact_hash]);
+  if (facts.length < 2) return [];
+  const page = await materializedPage(engine, own.page);
+  const rows = [page.compiled_truth, page.timeline ?? ''].flatMap(text => parseFactsFenceFor(text, { slug: page.slug }).facts).filter(f => f.active && f.entity === entity);
+  return rows.filter(f => facts.some(fact => Number(fact.row_num) === f.rowNum && fact.fact === f.claim)).map(f => f.rowNum);
+}
+
 export async function prepareForgetMutation(engine: BrainEngine, row: WriteRequest, _config: GBrainConfig, signal?: AbortSignal): Promise<PreparedMutation> {
   signal?.throwIfAborted();
   const p = row.intent ?? {};
@@ -273,9 +283,10 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
   if ((own?.page.id ?? null) !== row.page_id) throw pageIdentityError(own != null || row.page_id === null, 'The page of the forgotten fact was deleted or recreated.');
   // GST-2492: a fact held on a holding page for an entity with no page is struck at its own row, in the file and the
   // page, so a rebuild from Git does not bring it back; the claim-wide strike would also reach other entities' rows there.
+  // The rows of the other facts this withdrawal ends about that entity are struck with it.
   const held = isHoldingSlug(row.slug) && fact.source_markdown_slug === row.slug && fact.entity_slug !== null && fact.row_num !== null
     && plan.subject !== '*' && own && !own.page.deleted_at && row.worktree_id
-    ? await prepareFenceRowRetirement(engine, row, _config, row.slug, { rowNum: Number(fact.row_num), note: 'memory withdrawn', validUntil: new Date(withdrawnAt), forgotten: true, multiPageTargets }, signal)
+    ? await prepareFenceRowRetirement(engine, row, _config, row.slug, { rowNum: [Number(fact.row_num), ...await otherHeldRows(engine, own, fact.entity_slug, plan)], note: 'memory withdrawn', validUntil: new Date(withdrawnAt), forgotten: true, multiPageTargets }, signal)
     : null;
   const file = held ? held.file : await strike(row.slug, own);
   const companions: CompanionPage[] = [];
