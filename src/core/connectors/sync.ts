@@ -594,7 +594,7 @@ export async function runConnectorSync(
             if (!retryIds.has(stub.id)) blockingFailures++;
             continue;
           }
-          if (session?.statuses.includes('imported')) {
+          if (session?.statuses?.includes('imported')) {
             base.saved++;
             if (!session.olderPage && preview.get(stub.id)?.state === 'continued') base.wentOn++;
           }

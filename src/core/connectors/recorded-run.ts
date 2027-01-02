@@ -7,7 +7,7 @@
  * `running` without a fresh beat was cut off. Stopping goes through a second key, because the run may be in another process.
  */
 import { randomUUID } from 'node:crypto';
-import { LockStolenError, tryAcquireDbLock, type DbLockHandle } from '../db-lock.ts';
+import { inspectLock, isLockHolderLive, LockStolenError, tryAcquireDbLock, type DbLockHandle } from '../db-lock.ts';
 import type { BrainEngine } from '../engine.ts';
 import { redactCredentialText } from '../creds/redact.ts';
 import { backgroundContext } from '../persistence/background-context.ts';
@@ -65,9 +65,17 @@ export async function readRun(engine: BrainEngine, ref: ConnectorRef, sourceId: 
   return { ...run, state: 'interrupted', step: null, finished_at: run.beat_at, message: 'GBrain was restarted during this run. What was saved stays; start it again and it goes on from there.' };
 }
 
-export async function stopRun(engine: BrainEngine, ref: ConnectorRef, sourceId: string): Promise<void> {
+/** False when a sync is running that keeps no record, such as one in a terminal: only who started it can stop it. */
+export async function stopRun(engine: BrainEngine, ref: ConnectorRef, sourceId: string): Promise<boolean> {
   const run = await readRun(engine, ref, sourceId);
   if (run?.state === 'running') await engine.setConfig(connectorSourceKey(ref, sourceId, 'stop_run'), run.id);
+  else if (await syncsElsewhere(engine, ref)) return false;
+  return true;
+}
+
+async function syncsElsewhere(engine: BrainEngine, ref: ConnectorRef): Promise<boolean> {
+  const held = await inspectLock(engine, connectorSyncLockId(ref));
+  return held !== null && isLockHolderLive(held, CONNECTOR_SYNC_LOCK_MIN);
 }
 
 export interface StartRunOpts {

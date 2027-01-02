@@ -74,7 +74,10 @@ export function mountConversations(app: Express, deps: ConversationsDeps): void 
     if (!isConnectorProviderName(name)) throw refuse('CONNECTION_NOT_FOUND', 'GBrain can\'t import conversations from this service.');
     return name;
   };
-  const busy = (provider: ConnectorProviderName) => refuse('CONVERSATIONS_BUSY', `GBrain is reading ${SERVICE_NAME[provider]} right now. Wait until that is done, or stop it.`);
+  const elsewhere = (provider: ConnectorProviderName) => refuse('CONVERSATIONS_BUSY', `An import from ${SERVICE_NAME[provider]} is running that wasn't started here. Wait until that is done, or stop it where it was started.`);
+  const busy = async (provider: ConnectorProviderName) => (await readRun(engine, provider, await importSource(engine)))?.state === 'running'
+    ? refuse('CONVERSATIONS_BUSY', `GBrain is reading ${SERVICE_NAME[provider]} right now. Wait until that is done, or stop it.`)
+    : elsewhere(provider);
 
   const answer = (run: (req: Request, body: Body) => Promise<unknown>, reads = false): RequestHandler => async (req, res) => {
     const correlationId = String(res.locals.correlationId ?? randomUUID());
@@ -97,13 +100,13 @@ export function mountConversations(app: Express, deps: ConversationsDeps): void 
     if (problem) throw refuse('VAULT_KEY_UNAVAILABLE', `GBrain can't open the saved sign-ins right now, so it didn't ask ${SERVICE_NAME[provider]}.`);
     if (!resolved) throw refuse('CONNECTION_NOT_FOUND', `${SERVICE_NAME[provider]} isn't connected yet. Connect it first.`);
     const started = await startRun(engine, { provider, sourceId: await importSource(engine), kind, deps: deps.sync, log: deps.log });
-    if (!started) throw busy(provider);
+    if (!started) throw await busy(provider);
     return { run: shown(started.run) };
   }));
 
   app.post('/admin/api/v1/conversations/:provider/stop', requireAdmin, connectionsLimit, guardMutation, answer(async req => {
     const provider = providerOf(req);
-    await stopRun(engine, provider, await importSource(engine));
+    if (!await stopRun(engine, provider, await importSource(engine))) throw elsewhere(provider);
     return service(provider);
   }));
 
@@ -111,7 +114,7 @@ export function mountConversations(app: Express, deps: ConversationsDeps): void 
     const provider = providerOf(req), same = ids(body, 'same'), asNew = ids(body, 'as_new');
     if (same.some(id => asNew.includes(id))) throw refuse('INVALID_REQUEST', 'A conversation can\'t be in both lists.');
     const lock = await tryAcquireDbLock(engine, connectorSyncLockId(provider), DECIDE_LOCK_MIN);
-    if (!lock) throw busy(provider);
+    if (!lock) throw await busy(provider);
     try { await keepChoices(engine, provider, await importSource(engine), same, asNew); } finally { await lock.release(); }
     return service(provider);
   }));
