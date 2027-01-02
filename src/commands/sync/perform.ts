@@ -433,10 +433,13 @@ interface OwnerSlice { maxPages: number; maxMs: number; totalMs?: number; timeou
 /**
  * One slice of a `gbrain sync` handed to the process that holds the brain (persistence/sync-administration.ts). The slice that
  * ends the run does what `performSync` does after a managed sync, once; a slice that stops before the end does none of it.
+ * A source that a connector fills has no checkout to import, so its slice is one run of the connector, as in `performSync`.
  */
 export async function performOwnerSlice(engine: BrainEngine, opts: SyncOpts, slice: OwnerSlice): Promise<SyncResult> {
   const sourceId = opts.sourceId ?? 'default', deadlineAtMs = Date.now() + (slice.totalMs ?? OWNER_SLICE_MS);
-  const result = await performManagedBranch(engine, { ...opts, deadlineAtMs }, slice);
+  const connector = await mayBeConnectorSource(engine, opts)
+    ? await runConnectorSync(engine, { ...opts, signal: AbortSignal.any([AbortSignal.timeout(deadlineAtMs - Date.now()), ...(opts.signal ? [opts.signal] : [])]) }, true) : null;
+  const result = connector ?? await performManagedBranch(engine, { ...opts, deadlineAtMs }, slice);
   if (opts.dryRun || opts.signal?.aborted || result.status === 'partial' || Date.now() >= deadlineAtMs || await classifyOnly(engine)) return result;
   await withReadDeadline(deadlineAtMs, async () => syncIdentityDecisions(engine, sourceId, serr, slice.syncedAt ? await updatedSince(engine, sourceId, slice.syncedAt, []) : 'all'), opts.signal);
   const kept = await keptFilesNoticeIn(engine, sourceId);

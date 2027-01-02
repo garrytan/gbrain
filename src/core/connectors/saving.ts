@@ -174,6 +174,11 @@ export interface CollectorRun {
    * pending. It has what the owner added, and the header lines the store writes; `savePage` takes it back with those.
    */
   page(item: string): Promise<string | null>;
+  /**
+   * Adds text at the end of an item's page, and makes the page when there is none. It answers once the text is in, so a
+   * message may be acknowledged after `saved` or `unchanged`. An item is written by `savePage` or by `addText`, not by
+   * both, and one page stays under about 1 MB: go on in a second one.
+   */
   addText(addition: CollectorAddition): Promise<PageSaved>;
   outcome(requestId: string): Promise<AdditionOutcome>;
   deletePage(item: string, proof: DeletionProof): Promise<PageDeleted>;

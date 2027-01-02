@@ -1,6 +1,7 @@
 /** `gbrain sources` and `gbrain sync` on the opt-in rust-next engine: the Git repositories a brain follows. The engine reads and lists them; this reads the arguments. */
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { collectorToAdd } from '../../commands/sources-add-collector.ts';
 import { runAttach, runDetach } from '../../commands/sources-dry-run.ts';
 import { setCliExitVerdict, writeJsonDocument } from '../../core/cli-force-exit.ts';
 import { getCliOptions } from '../../core/cli-options.ts';
@@ -250,6 +251,8 @@ export async function runRustNextSources(gbrain: GBrainConfig, args: string[]): 
   const config = rustNextConfig(gbrain);
   if (sub === 'list') return list(config, rest);
   if (sub === 'status') return status(config, rest);
+  const collector = collectorToAdd(args);
+  if (collector) throw rustNextRefusal(`sources of the kind ${collector}`);
   if (sub === 'add' && rest.some(a => a.split('=')[0] === '--kind')) return (await import('./google.ts')).addGoogle(config, rest, await all(config));
   if (sub === 'add') return add(gbrain, config, rest);
   if (['archive', 'restore', 'federate', 'unfederate'].includes(sub)) return change(config, sub, rest);

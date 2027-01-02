@@ -9,16 +9,21 @@ import { isDeepStrictEqual } from 'node:util';
 import type { SyncOpts } from '../../commands/sync.ts';
 import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
+import { loadConfig } from '../config.ts';
 import { fenceLockRow, LockStolenError, LockUnavailableError, withRefreshingLock, type DbLockHandle } from '../db-lock.ts';
 import type { BrainEngine } from '../engine.ts';
 import { retireFactsFromPage } from '../facts/retire.ts';
+import { markRendered } from '../google/own-text.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { connectorStateKey } from '../persistence/connector-state.ts';
-import { ConnectorWaitBudgetStop, withConnectorSync, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
-import { getWriteRequestById } from '../persistence/journal.ts';
+import { connectorWaitBudget, ConnectorWaitBudgetStop, withConnectorSync, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
+import { getWriteRequest, getWriteRequestById } from '../persistence/journal.ts';
 import { TERMINAL_STATES } from '../persistence/model.ts';
-import { OperationError } from '../ops/contract.ts';
+import { admitPageAppend } from '../persistence/page-append.ts';
+import { initializeLocalPersistence, requestPrincipalForContext } from '../persistence/page-mutations.ts';
+import { isTerminalWriteState, isWriteRequestId } from '../persistence/types.ts';
+import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { isRetryableConnError } from '../retry-matcher.ts';
 import { addSource } from '../sources-ops.ts';
 import { slugifyPath } from '../sync.ts';
@@ -37,7 +42,7 @@ import { pagesNamingItem, withLabels } from './owner-labels.ts';
 import { purgedPageOfItem } from './purged-item.ts';
 import {
   CollectorAccountTakenError, collectorStopOf, CollectorStoppedError, pageProblem, putAside,
-  type AsideItem, type CollectorAccount, type CollectorEnd, type CollectorPage, type CollectorRun, type CollectorRunResult, type CollectorSettings, type CollectorSource,
+  type AdditionOutcome, type AsideItem, type CollectorAccount, type CollectorAddition, type CollectorEnd, type CollectorPage, type CollectorRun, type CollectorRunResult, type CollectorSettings, type CollectorSource,
   type CollectorSourceSpec, type CollectorStatus, type CollectorStop, type CollectorStore, type DeletionProof, type PageDeleted, type PageSaved, type SavedItem,
 } from './saving.ts';
 
@@ -45,6 +50,7 @@ export const COLLECTOR_STATE_OP = 'collector-state';
 /** Positions are written out this often during a run, and at its end. */
 const WRITE_OUT_MS = 10_000;
 const OPEN_WAIT_MS = 10_000;
+const SILENT = { info() {}, warn() {}, error() {} };
 const LOST: CollectorStop = { reason: 'lock_lost', message: 'Another run took over this account.' };
 
 type RunOptions = Omit<SyncOpts, 'signal' | 'sourceId'>;
@@ -290,7 +296,6 @@ class BrainRun {
       this.last = next;
       return next;
     };
-    const later = async (): Promise<never> => { throw new Error('Adding text to a page is not there yet on this engine.'); };
     return {
       source: this.source,
       signal: this.signal,
@@ -306,8 +311,8 @@ class BrainRun {
       }),
       savePage: page => queued(() => this.savePage(page)),
       page: item => queued(() => this.page(item)),
-      addText: later,
-      outcome: later,
+      addText: addition => queued(() => this.addText(addition)),
+      outcome: requestId => queued(() => this.outcomeOf(requestId)),
       deletePage: (item, proof) => queued(() => this.takeAway(item, proof)),
       items: part => this.items(part),
       setAside: (item, error) => queued(async () => {
@@ -351,7 +356,7 @@ class BrainRun {
   }
 
   /** Runs one item's write. An error about this item alone sets it aside; any other ends the run. */
-  private async attempt<T>(item: { item: string; part?: string }, slug: string, write: () => Promise<T>): Promise<T | (PageSaved & { status: 'refused' })> {
+  private async attempt<T>(item: { item: string; part?: string }, slug: string | undefined, write: () => Promise<T>): Promise<T | (PageSaved & { status: 'refused' })> {
     try { return await write(); } catch (error) {
       const { scope, code, message } = classifyConnectorError(error);
       if (collectorStopOf(error, this.signal) || scope !== 'item' || isRetryableConnError(error)) throw error;
@@ -425,6 +430,66 @@ class BrainRun {
       if (saved.status !== 'pending') { this.forget(page.item); result[saved.status as 'saved' | 'unchanged']++; }
       return saved;
     });
+  }
+
+  /** As the owner's own machine, which is what the journal takes appended text from. The text stays the connector's: an append never raises what a page is trusted with. */
+  private get owner(): OperationContext {
+    return { engine: this.engine, config: loadConfig() ?? { engine: this.engine.kind }, logger: SILENT, dryRun: false, remote: false, sourceId: this.row.id };
+  }
+
+  private async outcomeOf(requestId: string): Promise<AdditionOutcome> {
+    if (!isWriteRequestId(requestId)) throw new TypeError('The request ID of an addition is a UUID.');
+    await initializeLocalPersistence(this.owner);
+    const row = await getWriteRequest(this.engine, await requestPrincipalForContext(this.owner), requestId);
+    return !row || row.source_id !== this.row.id ? 'none' : row.state === 'committed' ? 'committed' : isTerminalWriteState(row.state) ? 'ended' : 'pending';
+  }
+
+  /**
+   * The head is saved as a page of its own first, then the text goes onto it through the write journal, which adds it
+   * once for its request ID. It returns only when the text is in or turned down, so that no position passes it.
+   */
+  private async addText({ head, text, requestId, ...of }: CollectorAddition): Promise<PageSaved> {
+    await this.check();
+    const earlier = await this.outcomeOf(requestId);
+    await this.supersede(of.item);
+    const { result, summary } = this.outcome;
+    let page = await this.ownPage(of.item);
+    if (earlier === 'committed') {
+      if (page) await markRendered(this.engine, COLLECTOR_KIND, this.row.id, page.slug);
+      this.forget(of.item);
+      result.unchanged++;
+      return { status: 'unchanged', slug: page?.slug ?? slugifyPath(of.path) };
+    }
+    const made = !page;
+    if (!page || of.private && !await this.isPrivate(page.slug)) {
+      const saved = await this.savePage({ ...of, markdown: page ? (await this.page(of.item))! : head });
+      if (!('slug' in saved) || saved.status === 'exists') return saved;
+      await this.supersede(of.item);
+      page = await this.ownPage(of.item);
+      if (!page) return this.refuse(of, 'write_failed', 'The brain accepted the page and then could not write it.');
+    }
+    const { slug } = page;
+    return this.attempt(of, undefined, async (): Promise<PageSaved> => {
+      for (const until = Date.now() + connectorWaitBudget.ms; ;) {
+        await this.check();
+        let error: unknown;
+        try { await admitPageAppend(this.owner, { slug, source_id: this.row.id, text: sanitizeForJsonb(text), request_id: requestId, region: 'truth' }); } catch (thrown) { error = thrown; }
+        const became = await this.outcomeOf(requestId);
+        if (became === 'committed') break;
+        if (became !== 'pending') throw error ?? new OperationError('write_failed', 'The brain did not add the text.', 'It is tried again under a new request ID.');
+        if (Date.now() > until) throw new ConnectorWaitBudgetStop();
+      }
+      await markRendered(this.engine, COLLECTOR_KIND, this.row.id, slug);
+      this.forget(of.item);
+      // The journal looks for facts in what it added and makes it searchable.
+      summary.pagesAffected = summary.pagesAffected.filter(affected => affected !== slug);
+      if (!made) { result.saved++; summary.modified++; }
+      return { status: 'saved', slug };
+    });
+  }
+
+  private async isPrivate(slug: string): Promise<boolean> {
+    return (await this.engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL AND frontmatter->>'visibility' = 'private'`, [this.row.id, slug])).length > 0;
   }
 
   private async ownPage(item: string): Promise<{ slug: string } | undefined> {
