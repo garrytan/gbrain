@@ -14,9 +14,10 @@ import { keyInConfigFile } from '../core/ai/provider-env.ts';
 import { otherKeyInUseNotice, providerKeyReport, savedKeyWarning } from '../core/ai/saved-key-report.ts';
 import { ALL_SAVED_KEY_PROVIDERS, isProviderKeyId, savedKeyId, SAVED_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
 import { DEFAULT_GITHUB_TOKEN_ENV, type RepoAccess } from '../core/github-saved-key.ts';
-import { setGitHubSource, withGitHubSources } from './serve-http-connections-github.ts';
+import { setGitHubSource, sourcesOnce, withGitHubSources } from './serve-http-connections-github.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { ConnectorClient, probeFailure, type ConnectorFetch } from '../core/connectors/client.ts';
+import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import {
   commitConnectorCredentialAsync,
   connectorSignInWorked,
@@ -364,11 +365,12 @@ export class ConnectionsService {
     return out.sort((a, b) => a.credential_id.localeCompare(b.credential_id));
   }
 
-  /** Every provider the page can offer, with the key each one uses now. */
+  /** Every provider the page can offer, with the key each one uses now. The brain is asked for its settings once and for its sources once, not for each provider: with a busy database the page waited for every one of them. */
   async listProviders(filter?: { provider?: string; store?: ConnectionStore }): Promise<ProviderRow[]> {
-    const rows = await Promise.all(PROVIDER_NAMES
+    const read = () => Promise.all(PROVIDER_NAMES
       .filter(([provider]) => (!filter?.provider || filter.provider === provider) && (!filter?.store || (filter.store === 'connector') === isConnectorStoreProvider(provider)))
       .map(([provider]) => this.providerRow(provider)));
+    const rows = await (this.engine ? withRequestConfigSnapshot(this.engine, read) : read());
     return rows.filter((row): row is ProviderRow => row !== null);
   }
 
@@ -412,7 +414,7 @@ export class ConnectionsService {
     const field = OWN_KEY_FIELDS[provider];
     if (!this.engine || !field) return [];
     try {
-      return (await loadAllSources(this.engine)).flatMap((s) => {
+      return (await sourcesOnce(this.engine)).flatMap((s) => {
         const cfg = parseSourceConfig(s.config);
         const name = cfg[field.key];
         return !s.archived && typeof name === 'string' && name.trim() && name !== ACCOUNT_NEEDS_NEWER_GBRAIN && !(provider === 'github' && name === DEFAULT_GITHUB_TOKEN_ENV) && (!field.provider || (cfg.m_provider ?? provider) === provider) ? [{ source_id: s.id, env_var_name: name.trim() }] : [];

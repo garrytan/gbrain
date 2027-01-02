@@ -1,6 +1,6 @@
 //! A brain's store and the log in front of it. A save is confirmed once the log has it on disk; the store's file catches up twice a second.
 
-use crate::beside::{self, AllWaiting, Beside, Held, has_left, took};
+use crate::beside::{self, AllWaiting, Beside, Held, left_in_git, took};
 use crate::disk::Io;
 use crate::files::{self, Head, OnDisk, Pages, Went};
 use crate::follow::{Commit, File, Followed};
@@ -10,7 +10,7 @@ use crate::store::{Error, Reader, Result, Snapshot, Store, WriteTables, Writer, 
 use crate::withdrawals::FOLDER;
 use redb::Durability;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex};
@@ -236,8 +236,9 @@ fn apply(w: &mut Writer, (request, at, change): &Logged, payload: &str) -> Resul
 fn saves_of(waiting: &AllWaiting, h: &Head) -> HashMap<String, u64> {
     let mut all = HashMap::new();
     let ours = (waiting.iter()).filter(|(_, w)| w.held.is_none() && w.saving.source == h.source);
+    let landed: HashSet<&String> = h.saves.iter().map(|s| &s.id).collect();
     for (lsn, w) in ours {
-        let is_in = h.saves.iter().any(|s| s.id == w.saving.save.id);
+        let is_in = landed.contains(&w.saving.save.id);
         for f in &w.saving.save.files {
             for path in std::iter::once(&f.path).chain(&f.from) {
                 let n = all.entry(path.clone()).or_insert(1);
@@ -250,7 +251,9 @@ fn saves_of(waiting: &AllWaiting, h: &Head) -> HashMap<String, u64> {
 
 /// Otherwise a page could go on showing a save that is in Git no more, or never was.
 fn has_all_of(s: &Saving, files: &[OnDisk]) -> Result<()> {
-    let there: HashSet<&String> = files.iter().map(|f| &f.path).collect();
+    has_all(s, &files.iter().map(|f| &f.path).collect())
+}
+fn has_all(s: &Saving, there: &HashSet<&String>) -> Result<()> {
     match files::on_disk(s).iter().find(|f| !there.contains(&f.path)) {
         Some(f) => refuse(format!(
             "file_missing: {} was saved, and nobody says how Git has it",
@@ -299,9 +302,13 @@ impl Inner {
             && (is_purge || self.store.snapshot()?.only_here > self.beside_has.load(SeqCst))
         {
             // What it said, or is private from then on, is known beside the store too, also if the store is lost.
+            let now = self.store.snapshot()?.applied;
             let _one = self.checkpointing.lock().unwrap();
-            self.write_beside(to)
-                .inspect_err(|_| self.stopped.store(true, SeqCst))?;
+            // Somebody who waited as well may have written it along.
+            if self.beside_has.load(SeqCst) < now {
+                self.write_beside(to)
+                    .inspect_err(|_| self.stopped.store(true, SeqCst))?;
+            }
         }
         if is_purge {
             answer["still_in"] = STILL_IN.as_slice().into();
@@ -544,19 +551,28 @@ impl Inner {
         all.write_new(to, &self.store.io)
     }
 
-    /// This save waits for Git, and these files of it are in folders that are kept out of it by now. So it stays here for good, and what it withdraws with it,
-    /// also if another save is about those files one day.
-    pub fn keep_out(&self, id: &str, paths: &[String]) -> Result<()> {
+    /// These saves wait for Git, by their ids, and these files of them are in folders that are kept out of it by now. So they stay here for good, and what such
+    /// a save withdraws with them, also if another save is about those files one day.
+    pub fn keep_out(&self, files: &BTreeMap<String, Vec<String>>) -> Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
         self.with_git(|s| {
             s.with_git(|w, _| {
                 let mut waiting = self.waiting.lock().unwrap();
-                let Some((_, it)) = waiting.iter_mut().find(|w| w.1.saving.save.id == id) else {
+                let those: Vec<(u64, &Vec<String>)> = (waiting.iter())
+                    .filter_map(|(n, w)| Some((*n, files.get(&w.saving.save.id)?)))
+                    .collect();
+                if those.is_empty() {
                     return Ok(None);
-                };
-                let it = Arc::make_mut(&mut it.saving);
-                let withdrawn: Vec<String> = it.save.files.iter().map(|f| &f.path).filter(|p| p.starts_with(FOLDER)).cloned().collect();
-                it.beside.extend(withdrawn);
-                it.beside.extend_from_slice(paths);
+                }
+                for (n, paths) in those {
+                    let Some(it) = waiting.get_mut(&n) else { continue };
+                    let it = Arc::make_mut(&mut it.saving);
+                    let withdrawn: Vec<String> = it.save.files.iter().map(|f| &f.path).filter(|p| p.starts_with(FOLDER)).cloned().collect();
+                    it.beside.extend(withdrawn);
+                    it.beside.extend_from_slice(paths);
+                }
                 w.only_here()?;
                 Ok(Some(Vec::new()))
             })
@@ -609,11 +625,13 @@ impl Inner {
         let Some(pages) = self.store.pages.clone() else {
             return refuse("no_files_here: this brain doesn't follow Git");
         };
-        let landed = |w: &beside::Waiting| h.saves.iter().any(|s| s.id == w.saving.save.id);
+        let landed: HashSet<&String> = h.saves.iter().map(|s| &s.id).collect();
+        let landed = |w: &beside::Waiting| landed.contains(&w.saving.save.id);
+        let there = h.files.iter().map(|f| &f.path).collect();
         // Without `since`, they were given before.
         let waiting = self.waiting(&h.source);
         for w in waiting.values().filter(|w| h.since.is_some() && landed(w)) {
-            has_all_of(&w.saving, &h.files)?;
+            has_all(&w.saving, &there)?;
         }
         let mut read = self.read_from_git(&*pages, h);
         self.with_git(|s| {
@@ -632,8 +650,9 @@ impl Inner {
     fn read_from_git(&self, pages: &dyn Pages, h: &Head) -> Vec<files::Read> {
         let mut read = files::read(pages, &h.source, &h.files);
         let waiting = self.waiting.lock().unwrap();
-        let left = h.files.iter().filter(|f| has_left(&waiting, h, f));
-        let left: HashSet<&String> = left.map(|f| &f.path).collect();
+        let gone = left_in_git(&waiting, h);
+        let is_left = |f: &&OnDisk| f.bytes.as_deref().is_some_and(|b| gone.contains(&(f.path.as_str(), b)));
+        let left: HashSet<&String> = h.files.iter().filter(is_left).map(|f| &f.path).collect();
         read.retain(|r| !left.contains(&r.path));
         read
     }
@@ -793,6 +812,68 @@ mod tests {
     }
     fn left(e: &Engine) -> Vec<String> {
         e.waiting("s").into_values().map(|w| w.saving.save.id.clone()).collect()
+    }
+
+    /// As after a move in which agents went on saving: nobody can save while the files of such a commit are read.
+    #[test]
+    fn one_commit_with_thousands_of_saves_is_read_at_once() {
+        let dir = std::env::temp_dir().join(format!("gbrain-many-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let o = Options { every: None, pages: Some(Arc::new(Plain)), ..Options::default() };
+        Rebuild::begin(&dir, &o).unwrap().unwrap().finish().unwrap();
+        let e = Engine::with(&dir, &o).unwrap();
+        let mut h = Head { source: "s".into(), ..Head::default() };
+        for n in 0..6000 {
+            let (id, path) = (format!("save-{n}"), format!("page-{n}.md"));
+            let file = File { path: path.clone(), bytes: Some(Bytes(b"text".to_vec())), base: Base::Nothing, from: None };
+            let who = Who { name: "gbrain".into(), email: String::new() };
+            let save = Save { id: id.clone(), files: vec![file], who, with: String::new(), why: String::new(), at: 1, settles: Vec::new(), asked: String::new() };
+            let waits = beside::Waiting { at: 1, held: None, saving: Arc::new(Saving::new("s", save)) };
+            e.waiting.lock().unwrap().insert(n, waits);
+            h.saves.push(gbrain_git::InGit { id, asked: String::new(), commit: "one".into() });
+            h.files.push(OnDisk { path, bytes: Some(b"text".to_vec()), ..OnDisk::default() });
+        }
+        let began = std::time::Instant::now();
+        assert_eq!(e.read_from_git(&Plain, &h).len(), 6000);
+        assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
+        e.waiting.lock().unwrap().clear();
+        drop(e);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Purges that wait for each other are written beside the store together, and none is answered before its own is there.
+    #[test]
+    fn a_purge_is_beside_the_store_once_it_is_answered() {
+        let dir = std::env::temp_dir().join(format!("gbrain-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let o = Options { every: None, pages: Some(Arc::new(Plain)), ..Options::default() };
+        Rebuild::begin(&dir, &o).unwrap().unwrap().finish().unwrap();
+        let e = Engine::with(&dir, &o).unwrap();
+        e.commit(&Change::PutSource(Source { id: "s".into(), ..Source::default() }), None).unwrap();
+        let save = |id: &str, path: &str, is_purge: bool| {
+            let text = (!is_purge).then(|| Bytes(b"text".to_vec()));
+            let file = File { path: path.into(), bytes: text, base: Base::Nothing, from: None };
+            let who = Who { name: "gbrain".into(), email: String::new() };
+            let save = Save { id: id.into(), files: vec![file], who, with: String::new(), why: String::new(), at: 1, settles: Vec::new(), asked: String::new() };
+            let purges = is_purge.then(|| path.to_string()).into_iter().collect();
+            e.commit(&Change::Save(Saving { purges, ..Saving::new("s", save) }), None).unwrap();
+        };
+        std::thread::scope(|all| {
+            for who in 0..8 {
+                let (save, to) = (&save, e.beside.as_deref().unwrap());
+                all.spawn(move || {
+                    for n in 0..20 {
+                        let (id, path) = (format!("purge-{who}-{n}"), format!("page-{who}-{n}.md"));
+                        save(&format!("open-{who}-{n}"), &path, false);
+                        save(&id, &path, true);
+                        let there = Beside::read(to).unwrap().unwrap();
+                        assert!(there.waiting.values().any(|w| w.saving.save.id == id), "{id}");
+                    }
+                });
+            }
+        });
+        drop(e);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// What an older version left behind: it noted the commit of a save that came with a copy, and the save still waited.

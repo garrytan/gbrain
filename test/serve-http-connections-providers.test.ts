@@ -97,6 +97,20 @@ describe('GET /admin/api/v1/connections providers', () => {
     });
   });
 
+  test('asks the brain two questions, however many providers and sources there are', async () => {
+    await withEnv(clean({ OPENAI_API_KEY: OTHER, ANTHROPIC_API_KEY: OTHER }), async () => {
+      start();
+      await reconfigureGatewayWithEngine(engine);
+      const held = engine as unknown as { _db: typeof engine.db }, db = held._db, asked: string[] = [];
+      held._db = new Proxy(db, { get: (_, name) => name === 'query' ? (sql: string, ...more: unknown[]) => { asked.push(/FROM (\w+)/.exec(sql)?.[1] ?? sql); return db.query(sql, ...more as []); } : Reflect.get(db, name) });
+      try {
+        const { rows } = await list();
+        expect(rows.openai!.spending_limits).not.toEqual([]);
+        expect(asked.sort()).toEqual(['config', 'sources']);
+      } finally { held._db = db; }
+    });
+  });
+
   test('shows a limit the owner changed or lifted', async () => {
     await withEnv(clean(), async () => {
       start();

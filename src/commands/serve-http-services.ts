@@ -19,6 +19,7 @@ import { OperationError } from '../core/ops/contract.ts';
 import { assertAccount, brainFor, editRules, InputError, readRules, slotOf, UNENCRYPTED_WARNING, type ServiceRules } from '../service-connect/grants.ts';
 import { keepLastUsed, readLastUsed } from '../service-connect/last-used.ts';
 import { logout, saveKey, startLogin } from '../service-connect/login.ts';
+import { toolList } from '../service-connect/reading.ts';
 import { withoutSecret, withService } from '../service-connect/runtime.ts';
 import { CONNECTIONS_API_VERSION, hashSessionId } from './serve-http-connections-service.ts';
 
@@ -105,7 +106,7 @@ export function mountAdminServices(app: Express, deps: Deps): void {
     const name = param(req, 'name');
     return { name, account, url: urlOf(readRules(), name) };
   };
-  const toolsOf = (service: ReturnType<typeof at>) => withService(vault(), service, async (_client, found, secret) => withoutSecret(found.map(t => ({ name: t.name, read_only: t.annotations?.readOnlyHint === true })), secret));
+  const toolsOf = (service: ReturnType<typeof at>) => withService(vault(), service, async (_client, found, secret) => withoutSecret(toolList(service.url, found), secret));
 
   app.get('/admin/api/v1/services', requireAdmin, connectionsLimit, answer(async req => {
     const rules = readRules();
