@@ -11,6 +11,7 @@ import {
   splitCJKQueryTerms,
   stripKoreanParticle,
   cjkMatchTerms,
+  chineseQuestionWords,
 } from '../src/core/cjk.ts';
 
 describe('hasCJK', () => {
@@ -203,4 +204,48 @@ describe('cjkMatchTerms (#6666)', () => {
     expect(cjkMatchTerms('혈당 혈당에서 수치')).toEqual(['혈당', '수치']);
     expect(cjkMatchTerms('席位 升级')).toEqual(['席位', '升级']);
   });
+});
+
+test('chineseQuestionWords returns at most six distinct literal words, never single characters (#13824)', () => {
+  const q = '请问华为手机、外壳、屏幕、电池、保修、维修、门店和预约分别如何处理？';
+  const words = chineseQuestionWords(q);
+  expect(words).toContain('华为');
+  expect(new Set(words).size).toBe(6);
+  expect(words.every(w => w.length >= 2 && q.includes(w))).toBe(true);
+  expect(chineseQuestionWords('王小明在哪里工作')).toEqual(['王小明', '工作']);
+  expect(chineseQuestionWords('利率何时降至1.5％？')).toContain('1.5％');
+  expect(chineseQuestionWords('预算'.repeat(130) + '？')).toEqual([]);
+});
+
+test('chineseQuestionWords leaves names, quotes, operators and other scripts alone', () => {
+  for (const literal of ['王小明', '年度预算表', '答えは何ですか？', '회의時間？', '预算 OR 人事？', '“项目复盘？”', '＂项目复盘？＂', '什么？']) {
+    expect(chineseQuestionWords(literal)).toEqual([]);
+  }
+});
+
+test('chineseQuestionWords keeps connecting characters inside words and recognizes 多久', () => {
+  const cases: Array<[string, string[]]> = [
+    ['目的地是哪里？', ['目的地']],
+    ['是否开放？', ['是否', '开放']],
+    ['现在的汇率是多少', ['现在', '汇率']],
+    ['北京到上海的高铁要多久', ['北京', '上海', '高铁']],
+    ['快递需要多久', ['快递']],
+    ['这次旅行的目的地是哪里？', ['目的地', '这次', '旅行']],
+    ['目的地是否开放？', ['目的地', '开放']],
+    ['现在的公园门票多少钱', ['公园', '门票']],
+    ['是否可以退货', ['可以', '退货']],
+    ['会议是用什么语言？', ['会议', '语言']],
+    ['它的发现者是谁？', ['发现者']],
+    ['有机农业是谁发起的？', ['有机', '农业', '发起']],
+    ['是否有货？', ['是否', '有货']],
+    ['現在有貨嗎？', ['現在', '有貨']],
+    ['现在呢？', []],
+    ['库存还有多少？', ['库存']],
+    ['零件有着什么缺陷？', ['零件', '缺陷']],
+    ['服务费是多少', ['服务费']],
+    ['增长20%的原因是什么', ['20%', '增长', '原因']],
+  ];
+  for (const [query, expected] of cases) {
+    expect([query, chineseQuestionWords(query)]).toEqual([query, expected]);
+  }
 });

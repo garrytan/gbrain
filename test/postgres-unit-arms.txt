@@ -103,6 +103,7 @@ test/chronicle-backfill-max-usd.test.ts
 test/chronicle-pre-upgrade-renames.test.ts
 test/chronicle-raised-event-limit-14952.test.ts
 test/chronicle-rename-bindings-13022.test.ts
+test/cjk-chinese-questions.test.ts
 test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
 test/claim-lease-holder-only-6712.test.ts

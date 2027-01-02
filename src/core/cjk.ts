@@ -290,3 +290,77 @@ export function cjkMatchAlternatives(query: string): Array<{ terms: string[]; ph
 export function cjkMatchTerms(query: string): string[] {
   return Array.from(new Set(cjkMatchGroups(query).flat()));
 }
+
+let zhSegmenter: Intl.Segmenter | undefined;
+// A question mark is optional in chat. Also recognize a request like 告诉我明天的会议时间.
+const ZH_QUESTION = /[?？]|[为為]?[什甚][么麼](?:[时時]候)?|怎[么麼样樣]|如何|(?:[还還]有)?多少|(?:需?要)?多久|哪一?[个個里裡些天年月位家儿兒次种種]|哪一|何[时時地处處]|[为為]何|[几幾][点點年月天日]|[谁誰]|[吗嗎哪呢](?=[?？]?$)|^(?:[请請][问問]|告[诉訴]我|[查找搜]一下)/u;
+
+const ZH_PARTICLE = /[了的在是有与及于於到被把]/u;
+const ZH_MODIFIER = /^(?:是否|[现現]在)$/u;
+
+/** A note about 现在 alone cannot answer 现在的汇率是多少. */
+export function chineseQuestionAnchors(words: string[]): string[] {
+  return words.filter(word => !ZH_MODIFIER.test(word));
+}
+
+function chineseRuns(text: string, segmenter: Intl.Segmenter): string[] {
+  if (!ZH_PARTICLE.test(text)) return [text];
+  const runs: string[] = [];
+  let start = 0;
+  // Protect compounds before splitting on connectors. An internal 的 in
+  // 目的地 belongs to the word. At an edge ICU also joins particles to
+  // adjacent words (它的, 是用), which would count them toward the minimum.
+  for (const { segment, index } of segmenter.segment(text)) {
+    const modifier = segment === '是否' || (index === 0 && ZH_MODIFIER.test(segment));
+    const subject = index === 0 && /^[有到在]./u.test(segment);
+    const compound = ZH_PARTICLE.test(segment.slice(1, -1));
+    if (!modifier && !subject && !compound) continue;
+    if (!modifier && ZH_PARTICLE.test(segment.at(-1)!)) continue;
+    runs.push(...text.slice(start, index).split(ZH_PARTICLE), segment);
+    start = index + segment.length;
+  }
+  const tail = text.slice(start);
+  // ICU splits the short predicate in 是否有货 and 是否到货 into single characters.
+  if (/^[还還]?[有到在][一-鿿]$/u.test(tail) && !ZH_PARTICLE.test(tail.at(-1)!)) runs.push(tail.slice(-2));
+  else runs.push(...tail.split(ZH_PARTICLE));
+  return runs;
+}
+
+/**
+ * #13824: only relax a single unquoted Chinese question. Return literal
+ * substrings so the retry always includes the strict hits. Bound the number
+ * of scans and never search for a single character or expand a bare name.
+ */
+export function chineseQuestionWords(query: string): string[] {
+  if (query.length > 256 || !/[一-鿿]/u.test(query)
+    || /[\s"“”＂_\\/:\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(query)) return [];
+  const parts = query.split(ZH_QUESTION);
+  if (parts.length === 1 && !query.startsWith('是否')) return [];
+  const words = new Set<string>();
+  zhSegmenter ??= new Intl.Segmenter('zh', { granularity: 'word' });
+  const segmenter = zhSegmenter;
+  // Keep percentages intact so 20% cannot pick up 200 in the substring scan.
+  const runs = parts.flatMap(part => part.split(/(\d+(?:\.\d+)?[%％])|[^一-鿿a-zA-Z0-9]/u))
+    .filter(Boolean).flatMap(run => chineseRuns(run, segmenter));
+  for (const run of runs) {
+    if (!run || run.length < 2) continue;
+    // A short name is one vote. Counting both 服务费 and 服务 would
+    // let a page match the two-word floor with just one mention.
+    if (run.length <= 3 || /[%％]$/.test(run)) {
+      words.add(run);
+      continue;
+    }
+    // Keep adjacent singletons together when ICU splits an unfamiliar word (复盘).
+    let previous = '';
+    for (const { segment } of segmenter.segment(run)) {
+      if (segment.length > 1) words.add(segment);
+      else if (previous) words.add(previous + segment);
+      previous = segment.length === 1 ? segment : '';
+    }
+  }
+  const terms = [...words].sort((a, b) => b.length - a.length);
+  const anchors = chineseQuestionAnchors(terms);
+  // With one subject, 现在 can break a tie between two rates. With more,
+  // 现在 + 公园 must not outrank 公园 + 门票. Never retry on modifiers alone.
+  return (anchors.length === 1 ? terms : anchors).slice(0, 6);
+}
