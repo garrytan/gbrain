@@ -56,6 +56,7 @@ describe('the count', () => {
     fake.add('OpenAI', 'gbrain/openai', K1); await start(); fake.calls = [];
     for (let i = 0; i < 300; i++) { expect(await key()).toBe(K1); passes(60_000); }
     expect(fake.calls).toEqual([]);
+    // test-reads-source-ok[structural]: a second caller of 1Password's library would spend the daily limit uncounted, and no run of today's code can show a caller added later.
     const uses = (what: RegExp) => readdirSync('src', { recursive: true }).map(String).filter(file => file.endsWith('.ts') && what.test(readFileSync(join('src', file), 'utf8'))).sort();
     expect(uses(/['"]@1password\/sdk['"]/)).toEqual(['core/creds/onepassword-client.ts']);
     expect(uses(/creds\/onepassword-client\.ts['"]|\.\/onepassword-client\.ts['"]/)).toEqual(['core/creds/onepassword-server.ts', 'core/creds/onepassword.ts']);
