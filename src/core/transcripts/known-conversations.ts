@@ -17,7 +17,7 @@ import { bodyLines } from '../page-body/segment-lines.ts';
 import { folderRestrictedSql, privateSnapshotFilterFragment } from '../search/private-visibility.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { heldMessages, heldTurns, holdsBeginning, pageWords, type ComparableMessage } from './same-conversation.ts';
-import { CHAT_ID, CHAT_ID_IN_TEXT, chatIdsIn, uuidOf } from './chat-id.ts';
+import { CHAT_ID, CHAT_ID_IN_TEXT, chatIdsIn, partNames, partOf, uuidOf } from './chat-id.ts';
 import { transcriptPartId, type RedactedSession } from './render.ts';
 import { pageTurns } from './saved-page.ts';
 import { joinParts, turnOf } from './saved-turns.ts';
@@ -140,31 +140,24 @@ const carriesOther = (known: KnownConversations, page: FoundPage, id: string | n
   [...known.ids.get(page.id) ?? []].some(other => other !== id && !mentioned.has(other));
 
 async function pageText(engine: BrainEngine, page: FoundPage): Promise<string> {
-  if (!page.segmented) { const { truth, timeline } = await inlineRegions(engine, page.id); return `${truth}\n${timeline}`; }
+  if (!page.segmented) { const { truth, timeline } = await inlineRegions(engine, page.id); return timeline ? `${truth}\n---\n${timeline}` : truth; }
   const parts: string[] = [];
   for await (const lines of bodyLines(engine, { id: page.id, slug: page.slug, source_id: page.source_id })) parts.push(lines.join('\n'));
   return parts.join('\n');
 }
 
-/** A page's place among the parts of one that some program split: `chat`, `chat-p2`, `chat-part-2`. `chat-2` can be another chat. */
-function partOf({ slug }: PageRef): { base: string; number: number } {
-  const m = /^(.*[^-_/])[-_]p(?:art)?[-_]?(\d{1,3})$/.exec(slug);
-  return m ? { base: m[1]!, number: Number(m[2]) } : { base: slug, number: 0 };
-}
-
 const PART_NUMBERS = 30;
 /** The page with the other parts of it, in their order. One that carries another chat's id is none. */
 async function withParts(engine: BrainEngine, known: KnownConversations, page: FoundPage, id: string | null, mentioned: ReadonlySet<string>): Promise<FoundPage[]> {
-  const { base } = partOf(page), found = new Map([[page.slug, page]]);
+  const { base } = partOf(page.slug), found = new Map([[page.slug, page]]);
   for (let from = 1, more = true; more; from += PART_NUMBERS) {
-    const numbers = Array.from({ length: PART_NUMBERS }, (_, i) => String(from + i)).flatMap(n => [n, ...(n.length < 2 ? [`0${n}`] : [])]);
-    const names = numbers.flatMap(n => ['-', '_'].flatMap(sep => ['p', 'p-', 'p_', 'part', 'part-', 'part_'].map(word => `${base}${sep}${word}${n}`)));
+    const names = Array.from({ length: PART_NUMBERS }, (_, i) => partNames(base, from + i)).flat();
     const parts = await pagesWhere(engine, 'p.source_id = $1 AND p.slug = ANY($2::text[])', [page.source_id, from === 1 ? [base, ...names] : names]);
     await readLinks(engine, known, parts);
     for (const part of parts) if (!carriesOther(known, part, id, mentioned)) found.set(part.slug, part);
-    more = parts.some(part => partOf(part).number >= from);
+    more = parts.some(part => partOf(part.slug).number >= from);
   }
-  return [...found.values()].sort((a, b) => partOf(a).number - partOf(b).number || (a.slug < b.slug ? -1 : 1));
+  return [...found.values()].sort((a, b) => partOf(a.slug).number - partOf(b.slug).number || (a.slug < b.slug ? -1 : 1));
 }
 
 interface Compared { held: boolean[]; /** The pages that hold something of the chat. */ pages: FoundPage[]; /** They go on with turns of another chat. */ others: boolean }
@@ -214,29 +207,32 @@ export async function findConversation(engine: BrainEngine, known: KnownConversa
   const its = (page: FoundPage) => isOwn(page, session.meta.harness, session.meta.sessionId);
   const near = (pages: FoundPage[]) => pages.filter(page => page.source_id !== sourceId || !its(page)).sort((a, b) => Number(b.source_id === sourceId) - Number(a.source_id === sourceId));
 
-  const sure: Compared[] = [], seen = new Set<number>();
+  const sure: Compared[] = [], looked: Compared[] = [], about: FoundPage[] = [], seen = new Set<number>();
   let maybe: PageRef | null = null;
   const look = async (pages: readonly FoundPage[], counts: (compared: Compared) => boolean): Promise<Compared> => {
     for (const page of pages) seen.add(page.id);
     const compared = await compare(engine, pages, messages, its);
-    if (counts(compared)) sure.push(compared);
+    (counts(compared) ? sure : looked).push(compared);
     return compared;
   };
   const holds = (compared: Compared) => holdsChat(compared, messages);
 
-  const named = near(await pagesById(engine, id ? known.named.get(id) ?? [] : [])), all = new Map<number, FoundPage>();
+  const named = near(await pagesById(engine, id ? known.named.get(id) ?? [] : []));
   for (const page of named) {
     if (seen.has(page.id)) continue;
     const parts = near(await withParts(engine, known, page, id, mentioned));
-    for (const part of parts) all.set(part.id, part);
+    about.push(...parts);
     await look(parts, holds);
   }
-  // Another program may name the parts of a chat in some other way.
-  const lacksSome = messages.some((_, i) => !sure.some(({ held }) => held[i]));
-  if (lacksSome && all.size > 1) await look([...all.values()], holds);
+  // A page of it that begins later, as another program names the parts of a chat in some other way.
+  if (sure.length) sure.push(...looked.filter(({ held }) => held.includes(true)));
   if (!sure.length && named.length) maybe = ref(named[0]!);
   for (const page of near(await pagesById(engine, id ? known.linked.get(id) ?? [] : []))) {
-    if (!seen.has(page.id)) await look(near(await withParts(engine, known, page, id, mentioned)), holds);
+    if (seen.has(page.id)) continue;
+    const parts = near(await withParts(engine, known, page, id, mentioned));
+    const { held } = await look(parts, holds), count = held.filter(Boolean).length;
+    if (count) about.push(...parts);
+    if (count >= 2 && count * 2 >= held.lastIndexOf(true) + 1) maybe ??= ref(page);
   }
 
   const start = session.meta.startedAt || sent.find(m => m.timestamp)?.timestamp;
@@ -255,5 +251,5 @@ export async function findConversation(engine: BrainEngine, known: KnownConversa
   }
   if (!sure.length) return maybe && { state: MAYBE_SAME, page: maybe };
   const missing = messages.map((_, i) => !sure.some(({ held }) => held[i]));
-  return { state: missing.includes(true) ? 'continued' : 'same', page: ref(sure[0]!.pages[0]!), missing, labels: closingLabels(sure.flatMap(one => one.pages)) };
+  return { state: missing.includes(true) ? 'continued' : 'same', page: ref(sure[0]!.pages[0]!), missing, labels: closingLabels([...about, ...sure.flatMap(one => one.pages)]) };
 }

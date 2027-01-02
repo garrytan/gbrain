@@ -62,6 +62,7 @@ import { keepLeftOutLabels } from '../persistence/label-edit.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { canonicalJson } from '../remediation-step.ts';
 import { isDeepStrictEqual } from 'node:util';
+import { isMessage } from './same-conversation.ts';
 import { fileHasTimes, TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, transcriptFullId, type FileDiagnostics, type ParsedSession, type TranscriptAdapter, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { isCodexGuardianIncluded } from './codex.ts';
 import { detectAdapter, type DetectResult } from './detect.ts';
@@ -489,7 +490,7 @@ export async function runTranscriptsIngest(
             // the first N eligible sessions — an upper bound on what the write
             // path would import.
             newWorkSessions++;
-          } else if (await importSession(engine, opts, { coordinator, items, path, session, redacted, rendered, rest: rest && { page: rest.page, labels: rest.labels }, savedSlug: stored.savedSlug, outcome, result })) {
+          } else if (await importSession(engine, opts, { coordinator, items, path, session, redacted, rendered, rest: rest && { page: rest.page, labels: rest.labels }, wasRest: stored.rest, savedSlug: stored.savedSlug, outcome, result })) {
             newWorkSessions++;
           }
           if (outcome.pending) {
@@ -578,7 +579,7 @@ const BEGINNING = 20;
 function messagesToKeep(redacted: RedactedSession, missing: readonly boolean[], onPage: readonly SavedTurn[], origin?: readonly number[]): boolean[] {
   const left = new Map<string, number>(), keyOf = (turn: SavedTurn) => `${turn.label}\u0000${turn.text}`;
   for (const turn of onPage) left.set(keyOf(turn), (left.get(keyOf(turn)) ?? 0) + 1);
-  const begun = (m: TranscriptMessage) => { const turn = turnOf(m, m.text); return onPage.some(one => one.label === turn.label && one.text.length >= BEGINNING && one.text.length < turn.text.length && turn.text.startsWith(one.text)); };
+  const begun = (m: TranscriptMessage) => { const turn = turnOf(m, m.text); return turn.text.length > BEGINNING && onPage.some((one, at) => one.label === turn.label && one.text !== turn.text && isMessage(onPage, at, turn.text, BEGINNING) !== null); };
   const keep = missing.map((lacks, i) => lacks || origin?.[i] === -1 || begun(redacted.session.messages[i]!)), keys = redacted.session.messages.map(m => keyOf(turnOf(m, m.text)));
   const counts = (i: number) => { const n = left.get(keys[i]!) ?? 0; left.set(keys[i]!, n - 1); return n > 0; };
   keep.forEach((kept, i) => { if (kept) counts(i); });
@@ -618,9 +619,9 @@ function setRestNote(parts: readonly RenderedPart[], note: string | null): void 
  */
 async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, run: {
   coordinator: OperationContext | null; items: ItemRun; path: string; session: ParsedSession; redacted: RedactedSession;
-  rendered: RenderSessionResult; rest: { page: PageRef; labels: Record<string, unknown> } | null; savedSlug: string | null; outcome: IngestSessionOutcome; result: TranscriptsIngestResult;
+  rendered: RenderSessionResult; rest: { page: PageRef; labels: Record<string, unknown> } | null; wasRest: boolean; savedSlug: string | null; outcome: IngestSessionOutcome; result: TranscriptsIngestResult;
 }): Promise<boolean> {
-  const { coordinator, items, path, session, redacted, rendered, rest, savedSlug, outcome, result } = run;
+  const { coordinator, items, path, session, redacted, rendered, rest, wasRest, savedSlug, outcome, result } = run;
   if (!coordinator) await releaseOwnerFacts(engine, opts.sourceId ?? 'default', rendered.parts);
   const sourceKind = `transcript:${outcome.harness}`;
   // The RESOLVED base slug: identity dedup can resolve part 1 to an
@@ -634,7 +635,7 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
   await keepPartSettings(engine, opts.sourceId, rendered.parts, await staleParts(engine, opts.sourceId, resolvedBaseSlug, rendered.parts.length));
   // What the older page keeps from others, this one does too.
   for (const part of rest ? rendered.parts : []) if (keepLeftOutLabels({ type: 'conversation', frontmatter: part.frontmatter }, rest!.labels).length) part.content = renderPartContent(part.frontmatter, part.body);
-  setRestNote(rendered.parts, rest && restNote(rest.page, opts.sourceId ?? 'default', Object.entries(rest.labels).every(([label, value]) => isDeepStrictEqual(rendered.parts[0]!.frontmatter[label], value))));
+  if (rest || wasRest) setRestNote(rendered.parts, rest && restNote(rest.page, opts.sourceId ?? 'default', Object.entries(rest.labels).every(([label, value]) => isDeepStrictEqual(rendered.parts[0]!.frontmatter[label], value))));
   for (const part of rendered.parts) {
     let r: { slug: string; status: 'imported' | 'skipped' | 'error' };
     try {

@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown } from '../markdown.ts';
-import { CHAT_ID_IN_TEXT, chatIdsIn, uuidOf } from '../transcripts/chat-id.ts';
+import { CHAT_ID_IN_TEXT, chatIdsIn, partNames, partOf, uuidOf } from '../transcripts/chat-id.ts';
 import { endsInHashOf, isPageOfItem, isSurelyPageOfItem, ITEM_IDS, itemIds, keptPageSql, onceConnectorTextSql, pagesNamingItem } from './owner-labels.ts';
 
 const MARK = 'item:';
@@ -39,14 +39,18 @@ async function pagesNaming(engine: BrainEngine, sourceId: string, item: Record<s
  * The provider's ids of the chats a page may hold: every one in its name, header and text, so that none comes back. A page
  * that the importer wrote holds one chat; its text only mentions others.
  */
-async function chatsOf(engine: BrainEngine, pageId: number, page: LivePage): Promise<string[]> {
+async function chatsOf(engine: BrainEngine, sourceId: string, pageId: number, page: LivePage): Promise<string[]> {
   const named = chatIdsIn(`${page.slug} ${JSON.stringify(page.frontmatter ?? {})}`);
   if ((page.frontmatter as Record<string, unknown> | null)?.transcript_import) return named;
   const linked = await engine.executeRaw<{ cid: string }>(`SELECT DISTINCT lower(m[1]) AS cid FROM (
       SELECT COALESCE(compiled_truth, '') || ' ' || COALESCE(timeline, '') AS text FROM pages WHERE id=$1
       UNION ALL SELECT convert_from(t.body, 'UTF8') FROM page_body_manifest b JOIN page_segment_texts t ON t.source_id = b.source_id AND t.sha256 = b.sha256 WHERE b.page_id=$1 AND b.staging_id IS NULL AND b.gen_to IS NULL
     ) body, regexp_matches(body.text, '${CHAT_ID_IN_TEXT}', 'gi') m`, [pageId]);
-  return [...new Set([...named, ...linked.map(({ cid }) => cid)])];
+  const chats = new Set([...named, ...linked.map(({ cid }) => cid)]), { base, number } = partOf(page.slug);
+  if (chats.size || !number) return [...chats];
+  // A later part of a page that some program split may name its chat only on the first one.
+  const first = await engine.executeRaw<{ slug: string; frontmatter: unknown }>('SELECT slug, frontmatter FROM pages WHERE source_id=$1 AND slug = ANY($2::text[])', [sourceId, [base, ...partNames(base, 1)]]);
+  return chatIdsIn(JSON.stringify(first));
 }
 
 /**
@@ -59,7 +63,7 @@ export async function purgedItemMarks(tx: BrainEngine, sourceId: string, pageId:
   if (!page) return marks;
   const { id } = (page.frontmatter ?? {}) as Record<string, unknown>;
   if (typeof id === 'string' && CHAT_PAGE.test(id)) marks.push(`${MARK}${id}`);
-  for (const chat of await chatsOf(tx, pageId, page)) marks.push(markOf({ chat }));
+  for (const chat of await chatsOf(tx, sourceId, pageId, page)) marks.push(markOf({ chat }));
   for (const item of itemIds((page.frontmatter ?? {}) as Record<string, unknown>)) {
     if (isPageOfItem(page, item) && !(await pagesNaming(tx, sourceId, item, pageId)).some(other => other.sure)) marks.push(markOf(item));
   }

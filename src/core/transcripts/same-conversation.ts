@@ -14,10 +14,10 @@ const BETWEEN = 2;
 const LENGTHS = [200, 20, 0];
 
 /** Marks that ChatGPT puts where a source is cited; programs leave them out or write a link there. */
-const SOURCE_MARK = /【[^】\n]{0,200}】|\uE200[^\uE201\n]{0,400}\uE201|\bcite(?:turn\d+[a-z]+\d+)+|:contentReference\[oaicite:\d+\]\{index=\d+\}/;
+const SOURCE_MARK = /【[^】†\n]{0,40}†[^】\n]{0,200}】|\uE200[^\uE201\n]{0,400}\uE201|\bcite(?:turn\d+[a-z]+\d+)+|:contentReference\[oaicite:\d+\]\{index=\d+\}/;
 const EMPHASIS = /(^|[\s([{"'“‘])(\*{1,3}|_{1,3}|`+)(?=\S)(.+?)(?<=\S)\2(?=$|[\s.,:;!?)\]}"'”’])/g;
-/** One line as it is compared. A rule between two sections says nothing. */
-const key = (line: string): string => line.normalize('NFC').replace(/[\s\u200b\ufeff]+/g, ' ').trim().replace(EMPHASIS, '$1$3').replace(EMPHASIS, '$1$3').replace(/^-{3,}$/, '');
+/** One line as it is compared. */
+const key = (line: string): string => line.normalize('NFC').replace(/[\s\u200b\ufeff]+/g, ' ').trim().replace(EMPHASIS, '$1$3').replace(EMPHASIS, '$1$3');
 
 export interface ComparableMessage { role: TranscriptMessage['role']; /** The message as saved and as sent: a page may have either. */ texts: readonly string[] }
 
@@ -99,27 +99,40 @@ function* placesOf({ lines, heads }: PageWords, said: readonly Said[], from: num
   }
 }
 
-/** What stays the same in one speaker's labels: a time or a number in them doesn't. */
+/** What stays the same in one speaker's labels: numbers and the words of a time don't. */
 function labelKey(label: string): string {
-  const digit = label.search(/\d/), words = label.match(/\p{L}+/gu) ?? [];
-  return digit < 0 ? label : `${(/\p{L}/u.test(label.slice(0, digit)) ? words[0] : words.at(-1)) ?? ''}#`;
+  if (!/\d/.test(label)) return label;
+  const name = label.slice(0, label.search(/[\d([]/)).trim(), rest = label.slice(name.length);
+  return `${name || rest.match(/\p{L}+/gu)?.at(-1) || ''} ${rest.replace(/\d+/g, '#').replace(/[\p{L}\s]+/gu, '')}`;
 }
 /** Right behind the message before, without a name. */
 const NO_LABEL = '';
 
 export interface Held { /** Where the page has each message, in the chat's order, or null. */ spans: Array<Span | null>; /** The page goes on with turns that aren't this chat's. */ others: boolean }
 
-/** What the turns of gbrain's own pages hold of the chat, in its order. A long message can be several turns there. */
-export function heldTurns(turns: readonly { text: string }[], messages: readonly ComparableMessage[]): boolean[] {
-  const dense = (text: string) => text.replace(/\s+/g, ''), said = turns.map(({ text }) => dense(text));
+/** gbrain's own pages have a message from this length on in several blocks, each of them a turn. */
+const BLOCKS = 5_000;
+const dense = (text: string) => text.replace(/\s+/g, '');
+
+/** The turn is the message, or it and those behind it of the same speaker are its blocks. `begun`: also when they are only its beginning. */
+export function isMessage(turns: readonly { label: string; text: string }[], at: number, message: string, begun = 0): number | null {
+  const whole = dense(message);
+  let text = '';
+  for (let to = at; to < turns.length && turns[to]!.label === turns[at]!.label && (to === at || whole.length >= BLOCKS); to++) {
+    text += dense(turns[to]!.text);
+    if (text === whole || begun && text.length >= begun && whole.startsWith(text)) return to + 1;
+    if (!whole.startsWith(text)) break;
+  }
+  return null;
+}
+
+/** What the turns of gbrain's own pages hold of the chat, in its order. */
+export function heldTurns(turns: readonly { label: string; text: string }[], messages: readonly ComparableMessage[]): boolean[] {
   let cursor = 0;
   return messages.map(({ texts }) => {
-    const ways = texts.map(dense).filter(Boolean);
-    for (let from = cursor; from < said.length; from++) {
-      for (let to = from + 1, text = said[from]!; ways.some(way => way.startsWith(text)); text += said[to++] ?? '') {
-        if (ways.includes(text)) { cursor = to; return true; }
-        if (to >= said.length) break;
-      }
+    for (let at = cursor; at < turns.length; at++) for (const text of texts) {
+      const end = dense(text) ? isMessage(turns, at, text) : null;
+      if (end !== null) { cursor = end; return true; }
     }
     return false;
   });
@@ -187,10 +200,10 @@ export function heldMessages(page: PageWords, messages: readonly ComparableMessa
     const covered = new Set<number>();
     for (const span of spans) if (span) for (let line = span.start - (span.label === null && span.start ? 1 : 0); line < span.end; line++) covered.add(line);
     const names = [...labels.values()];
-    for (let line = first.end; line < lines.length && !others; line++) {
+    for (let line = 0; line < lines.length && !others; line++) {
       if (covered.has(line)) continue;
       const { full } = lines[line]!;
-      others = names.includes(NO_LABEL) || names.includes(labelKey(full)) || headsOf(full, false, line).some(head => head.label !== null && names.includes(`:${labelKey(head.label)}`));
+      others = line >= first.end && names.includes(NO_LABEL) || names.includes(labelKey(full)) || headsOf(full, false, line).some(head => head.label !== null && names.includes(`:${labelKey(head.label)}`));
     }
   }
   return { spans, others };
