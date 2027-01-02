@@ -281,6 +281,40 @@ describe('the source of a sign-in with a name', () => {
     expect(await captured(() => runConnectorStatus(engine, ['chatgpt']))).toContain('source: own');
   })));
 
+  test('is kept for each computer that signed in under that name', () => inHome(() => withChatgpt({ 'fake-work': talk('work-talk', 1), 'fake-home': talk('home-talk', 2) }, async deps => {
+    for (const id of ['apart', 'own']) await addSource(id);
+    await engine.setConfig(autoSyncKey('chatgpt'), 'true');
+    const second = mkdtempSync(join(tmpdir(), 'gbrain-second-computer-'));
+    const there = <T>(run: () => Promise<T>) => withEnv({ GBRAIN_HOME: second }, run);
+    const signIn = (accessToken: string, savedAt: string) => commitConnectorCredentialAsync({ provider: 'chatgpt', account: 'work', strategy: 'browser-session', accessToken, savedAt });
+    const sync = syncing(deps), job = { provider: 'chatgpt', account: 'work', sourceId: 'apart', explicit: true };
+    try {
+      await signIn('fake-work', '2027-01-01T00:00:00.000Z');
+      await there(() => signIn('fake-work', '2027-01-01T00:05:00.000Z'));
+      await sync('chatgpt', '--account', 'work', '--source', 'apart');
+      expect(await there(() => sync('chatgpt', '--account', 'work'))).toContain("its source isn't chosen yet");
+      await there(() => sync('chatgpt', '--account', 'work', '--source', 'apart'));
+      for (const at of [inHome, there]) {
+        expect(await at(() => sourceOfSignIn(engine, 'chatgpt:work'))).toBe('apart');
+        expect(await at(() => sync('chatgpt', '--account', 'work'))).not.toContain('Nothing was synced');
+        expect(await at(() => handle(job, deps))).not.toMatchObject({ status: 'skipped' });
+      }
+      for (const [slot, at] of [['1', inHome], ['2', there]] as const) {
+        await engine.executeRaw("UPDATE config SET value='2026-01-01T00:00:00.000Z' WHERE key LIKE 'connectors.%last_sync_at'");
+        expect((await at(() => tick(slot))).dispatched).toEqual(['chatgpt:work']);
+        await engine.executeRaw('DELETE FROM minion_jobs');
+      }
+
+      // Another account under the same name on the second computer: each goes where its own owner said.
+      await there(() => signIn('fake-home', '2027-01-01T00:10:00.000Z'));
+      expect(await there(() => handle(job, deps))).toMatchObject({ status: 'skipped', reason: 'no_source_yet' });
+      await there(() => sync('chatgpt', '--account', 'work', '--source', 'own'));
+      await there(() => handle(job, deps));
+      await sync('chatgpt', '--account', 'work');
+      expect(await pages()).toEqual(['apart work-talk', 'own home-talk']);
+    } finally { rmSync(second, { recursive: true, force: true }); }
+  })));
+
   test('stays when only what is known about the sign-in changes', () => inHome(async () => {
     await addSource('apart');
     const saved = await save('work', 'fake-work');
