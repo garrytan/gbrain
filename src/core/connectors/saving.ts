@@ -299,6 +299,8 @@ export function pageProblem(page: Pick<CollectorPage, 'item' | 'path' | 'part'>)
 /** One service's collector. It is listed in `collectors.ts`, and `gbrain sync` and autopilot run it on every engine. */
 export interface Collector {
   service: string;
+  /** False: the service can't be read again, so a full sync keeps the position. */
+  rereads?: false;
   /** Reads what is new and hands it to `run`. What the owner chose is in `run.source.settings`. */
   collect(run: CollectorRun): Promise<CollectorEnd | void>;
   /** How an owner adds a source with `gbrain sources add <id> --kind <service>`. */

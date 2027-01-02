@@ -18,6 +18,7 @@ export async function runCollectorSync(engine: BrainEngine, sourceId: string, co
     'Run gbrain upgrade, then gbrain sync --source ' + sourceId + '.');
   const collector = await listed.load();
   const { signal: cancel, deadlineAtMs, ...options } = opts;
+  if (collector.rereads === false) options.full = false;
   const signals = [...(cancel ? [cancel] : []), ...(deadlineAtMs === undefined ? [] : [AbortSignal.timeout(Math.max(0, deadlineAtMs - Date.now()))])];
   const signal = signals.length ? AbortSignal.any(signals) : undefined;
   const { result, summary, failure, deferred } = await new BrainCollectorStore(engine, options).run(sourceId, run => collector.collect(run), signal);

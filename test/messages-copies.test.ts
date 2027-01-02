@@ -1,16 +1,17 @@
 /** A brain or a message file put back to an older copy, a page or a source the owner removed: no message is lost, and none is doubled without need. */
 import { Database } from 'bun:sqlite';
-import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { noteStart } from '../src/core/messages/gap.ts';
 import { chatKey } from '../src/core/messages/page.ts';
+import { messagesReport } from '../src/core/messages/report.ts';
 import { openQueue, type MessageQueue } from '../src/core/messages/queue.ts';
-import { RETRY_MS } from '../src/core/messages/save.ts';
+import { RETRY_MS, saveWaiting } from '../src/core/messages/save.ts';
 import { finishRun, messageConnection, startRun, turnOn } from '../src/core/messages/status.ts';
-import { accountIn, messageCollector } from '../src/core/messages/source.ts';
-import { memoryBrain, message, saveInto, times } from './helpers/message-brain.ts';
+import { accountIn, claimQueue, messageCollector, messageSource } from '../src/core/messages/source.ts';
+import { memoryBrain, message, saveInto, sourcesMade, times } from './helpers/message-brain.ts';
 
 const DAY = 86_400_000;
 let root: string;
@@ -39,14 +40,266 @@ test('a brain put back to an older copy gets what it lost from the message file,
   expect(queue.unsavedCount()).toBe(0);
 });
 
-test('another brain, or one put back to before the link, gets everything the message file still has', async () => {
-  queue.receive([message({ text: 'one' }), message({ text: 'two', chat: 'chat-b@example' })]);
+const DAY_PAGE = `${chatKey('whatsapp', 'chat-a@example')}/2026-12-20`;
+
+test('another brain, or one put back to before the link, gets what arrives from then on, and the rest only if its owner says so', async () => {
+  turnOn(queue, '…9999');
+  const other = (chat: string) => `${chatKey('whatsapp', chat)}/2026-12-20`;
+  queue.receive(['on a page', 'deleted', 'purged'].map(text => message({ text, chat: `${text}@example` })), 1000);
+  await brain.save(queue);
+  await brain.delete(other('deleted@example'));
+  brain.store.removeForGood(brain.source, other('purged@example'));
+  await brain.save(queue);
+  queue.receive([message({ text: 'not saved yet' })], 2000);
+
+  const first = brain;
+  brain = memoryBrain();
+  await claimQueue(queue, sourcesMade(brain.store));
+  queue.set('taken', JSON.stringify({ ...JSON.parse(queue.get('taken')!), at: 5000 }));
+  // Its server starts once more before the first save.
+  await claimQueue(queue, sourcesMade(brain.store));
+  queue.receive([message({ text: 'new' })], 6000);
+  for (let i = 0; i < 3; i++) await brain.save(queue);
+  expectOnce('new');
+  expect(brain.text()).not.toMatch(/on a page|deleted|purged|not saved yet/);
+  expect(messageConnection(queue)).toMatchObject({ unsaved_messages: 0, possible_gap: null, kept_back: { until: new Date(5000).toISOString(), messages: 2 } });
+  expect(messagesReport(root, Date.now()).linked[0]).toContain('gbrain config set messages.whatsapp.pages_from 2000-01-01T00:00:00Z');
+
+  const all = { pagesFrom: '1970-01-01T00:00:00.000Z' };
+  for (let i = 0; i < 2; i++) await brain.save(queue, all);
+  expectOnce('on a page', 'not saved yet', 'new');
+  expect(brain.text()).not.toMatch(/deleted|purged/);
+  expect(messagesReport(root, Date.now()).linked[0]).not.toContain('began to save it');
+
+  // Back to the first brain: it has its own pages still, and gets what comes from then on.
+  brain = first;
+  queue.receive([message({ text: 'only the second has it' })], Date.now() - 60_000);
+  await claimQueue(queue, sourcesMade(brain.store));
+  queue.receive([message({ text: 'back again' })], Date.now() + 1000);
+  for (let i = 0; i < 2; i++) await brain.save(queue);
+  expectOnce('on a page', 'back again');
+  expect(brain.text()).not.toMatch(/: deleted|: purged|only the second has it/);
+});
+
+test('messages that a brain never got to save stay off another one too', async () => {
+  await claimQueue(queue, sourcesMade(brain.store));
+  queue.receive([message({ text: 'for the first' })], 1000);
+  brain = memoryBrain();
+  await claimQueue(queue, sourcesMade(brain.store));
+  queue.receive([message({ text: 'new' })], Date.now() + 1000);
+  for (let i = 0; i < 2; i++) await brain.save(queue);
+  expectOnce('new');
+  expect(brain.text()).not.toContain('for the first');
+});
+
+test('a brain that takes the messages over begins with its own time, not with the one of a brain before it', async () => {
+  await claimQueue(queue, sourcesMade(brain.store));
+  await claimQueue(queue, sourcesMade(memoryBrain().store));
+  queue.set('taken', JSON.stringify({ ...JSON.parse(queue.get('taken')!), at: 5000 }));
+  queue.receive([message({ text: 'for the second' })], 6000);
+  brain = memoryBrain();
+  await claimQueue(queue, sourcesMade(brain.store));
+  queue.receive([message({ text: 'for the third' })], Date.now() + 1000);
+  await brain.save(queue);
+  expectOnce('for the third');
+  expect(brain.text()).not.toContain('for the second');
+});
+
+test('a page over 1 MB that nobody removed takes what is sent late, also after an older file was put back', async () => {
+  turnOn(queue, '…9999');
+  queue.receive([message({ text: 'one' })]);
+  const older = copyFile();
+  await brain.save(queue);
+  await brain.write(DAY_PAGE, before => before.replace('\n---\n', `\n---\n\n${'x'.repeat(1024 * 1024)}\n`));
+  putBack(older);
+  for (let i = 0; i < 2; i++) await brain.save(queue);
+  queue.receive([message({ text: 'late' })]);
+  for (let i = 0; i < 2; i++) await brain.save(queue);
+  expectOnce('one', 'late');
+  expect(messageConnection(queue).possible_gap).toBeNull();
+  expect(queue.removed().size).toBe(0);
+});
+
+test('a day deleted long after it was saved stays off too, with a new message file and once the brain has cleaned up', async () => {
+  const gone = message({ text: 'gone' });
+  queue.receive([gone]);
+  await brain.save(queue, { now: () => Date.now() - 40 * DAY });
+  await queue.forgetSaved();
+  await brain.delete(DAY_PAGE);
+  await brain.save(queue);
+  const cleaned = brain.store.backup() as Map<string, { deleted: Map<string, string> }>;
+  for (const own of cleaned.values()) own.deleted.clear();
+  brain.store.restore(cleaned);
+  queue.close();
+  rmSync(join(root, 'whatsapp'), { recursive: true });
+  queue = openQueue('whatsapp', root);
+  queue.receive([gone]);
+  for (let i = 0; i < 2; i++) await brain.save(queue);
+  expect(brain.text()).not.toContain('gone');
+  expect(messageConnection(queue).possible_gap).toEqual({ from: gone.sentAt, to: gone.sentAt });
+});
+
+test('with many pages the removed ones are looked for every hour', async () => {
+  queue.receive([message({ text: 'gone' })]);
+  await brain.save(queue);
+  await brain.save(queue);
+  queue.set('looked', JSON.stringify({ at: Date.now() - 30 * 60_000, pages: 501 }));
+  await brain.delete(DAY_PAGE);
+  await brain.save(queue);
+  expect(queue.removed().size).toBe(0);
+  await brain.save(queue, { now: () => Date.now() + 31 * 60_000 });
+  expect([...queue.removed()]).toEqual([DAY_PAGE]);
+});
+
+test('a brain put back to between the link and its first save gets everything', async () => {
+  const sources = sourcesMade(brain.store);
+  await claimQueue(queue, sources);
+  const claim = queue.get('claim')!;
+  queue.receive([message({ text: 'one' })]);
   await brain.save(queue);
   brain = memoryBrain();
+  await sourcesMade(brain.store).add(claim);
+  await claimQueue(queue, sourcesMade(brain.store));
+  for (let i = 0; i < 2; i++) await brain.save(queue);
+  expectOnce('one');
+});
+
+describe.each(['deleted', 'removed for good'])('a day that was %s', how => {
+  const remove = async (item: string) => { if (how === 'deleted') await brain.delete(item); else brain.store.removeForGood(brain.source, item); };
+
+  test('stays off when the brain is put back to before it, and the other days come back', async () => {
+    queue.receive([message({ text: 'older', sentAt: '2026-12-18T10:00:00Z' })]);
+    await brain.save(queue);
+    const older = brain.store.backup();
+    queue.receive([message({ text: 'gone' }), message({ text: 'lost', sentAt: '2026-12-19T10:00:00Z' })]);
+    await brain.save(queue);
+    await remove(DAY_PAGE);
+    await brain.save(queue);
+    brain.store.restore(older);
+    for (const text of ['new', 'newer']) {
+      queue.receive([message({ text })]);
+      for (let i = 0; i < 2; i++) await brain.save(queue);
+    }
+    expectOnce('older', 'lost', 'new', 'newer');
+    expect(brain.text()).not.toContain('gone');
+    expect(messageConnection(queue).possible_gap).toBeNull();
+  });
+
+  test.each(['put back', 'new'])('stays off with the message file %s, and a message that may have been on it is named', async file => {
+    const gone = message({ text: 'gone' });
+    const waited = message({ text: 'never on a page' });
+    const other = message({ text: 'other day', sentAt: '2026-12-19T10:00:00Z' });
+    queue.receive([gone, waited, other]);
+    const older = copyFile();
+    await brain.save(queue);
+    await remove(DAY_PAGE);
+    await brain.save(queue);
+    if (file === 'put back') putBack(older);
+    else {
+      queue.close();
+      rmSync(join(root, 'whatsapp'), { recursive: true });
+      queue = openQueue('whatsapp', root);
+      queue.receive([gone, waited, other]);
+    }
+    for (let i = 0; i < 2; i++) await brain.save(queue);
+    expect(brain.text()).not.toMatch(/gone|never on a page/);
+    expect(messageConnection(queue)).toMatchObject({ unsaved_messages: 0, possible_gap: { from: gone.sentAt, to: waited.sentAt } });
+    queue.receive([message({ text: 'later', sentAt: new Date(Date.now() + 60_000).toISOString() })]);
+    for (let i = 0; i < 2; i++) await brain.save(queue);
+    expectOnce('other day', 'later');
+  });
+
+  test.each([false, true])('stays off when the brain lost its position and the message file is an older one, with a sync first: %p', async syncs => {
+    await brain.save(queue);
+    queue.receive([message({ text: 'gone' })]);
+    const older = copyFile();
+    await brain.save(queue);
+    await remove(DAY_PAGE);
+    await brain.save(queue);
+    putBack(older);
+    const { queueId } = queue;
+    queue.set('account', '15550009999');
+    queue.set('brain', 'brain-a');
+    // As a file from the middle of the first save has it.
+    queue.set('first_save', '1');
+    await brain.store.withAccount(brain.source, async run => { await run.keep(null); });
+    if (syncs) await brain.store.withAccount(brain.source, run => messageCollector('whatsapp', root).collect(run));
+    for (let i = 0; i < 2; i++) await brain.save(queue);
+    expect(queue.queueId).not.toBe(queueId);
+    expect(brain.pages()).toEqual([]);
+    expect(messageConnection(queue)).toMatchObject({ unsaved_messages: 0, possible_gap: { from: expect.any(String) } });
+    queue.receive([message({ text: 'other day', sentAt: '2026-12-28T10:00:00Z' })]);
+    await brain.save(queue);
+    expectOnce('other day');
+  });
+
+  test('goes on beside the page for what is sent after the older file was put back', async () => {
+    const today = () => new Date().toISOString();
+    queue.receive([message({ text: 'gone', sentAt: today() })]);
+    const older = copyFile();
+    await brain.save(queue);
+    await remove(`${chatKey('whatsapp', 'chat-a@example')}/${today().slice(0, 10)}`);
+    await brain.save(queue);
+    putBack(older);
+    await brain.save(queue);
+    queue.receive([message({ text: 'later', sentAt: today() })]);
+    for (let i = 0; i < 2; i++) await brain.save(queue);
+    expectOnce('later');
+    expect(brain.text()).not.toContain('gone');
+  });
+});
+
+test('a server that gives the messages away while it notes whose they are, or makes their source, changes nothing more in their file', async () => {
+  queue.receive([message({ text: 'of the first brain' })]);
+  await claimQueue(queue, sourcesMade(brain.store));
+  await brain.save(queue);
+  const whose = () => ['claim', 'source', 'taken', 'moved'].map(key => queue.get(key));
+  const before = whose();
+  const other = memoryBrain();
+  const list = sourcesMade(other.store);
+  for (const work of [
+    (signal: AbortSignal, sources: typeof list) => claimQueue(queue, sources, signal),
+    (signal: AbortSignal, sources: typeof list) => messageSource(other.store, queue, '15550009999', { name: 'brain-a', sources, signal }, {}).then(() => {}),
+  ]) {
+    const over = new AbortController();
+    await work(over.signal, { has: list.has, add: async made => { await list.add(made); over.abort(); } }).catch(() => {});
+    expect(over.signal.aborted).toBe(true);
+    expect(whose()).toEqual(before);
+  }
+});
+
+test('a save that is over while the brain still answers changes nothing more in the message file', async () => {
+  queue.receive([message({ text: 'of the first brain' })]);
+  await claimQueue(queue, sourcesMade(brain.store));
+  await brain.save(queue);
+  const other = memoryBrain();
+  const over = new AbortController();
+  await brain.store.withAccount(brain.source, run => saveWaiting(queue, { ...run, items: async function* () {
+    over.abort();
+    await saveInto(other.store, queue);
+    yield* [];
+  } }, { timezone: 'UTC', allGroups: true, pagesFrom: '2026-01-01T00:00:00Z' }).then(() => {}), { signal: over.signal });
+  expect(queue.get('moved')).not.toBeNull();
+  for (let i = 0; i < 2; i++) await other.save(queue);
+  expect(other.pages()).toEqual([]);
+  expect(messageConnection(queue)).toMatchObject({ kept_back: { messages: 1 } });
+});
+
+test('a deleted day that the owner restores takes its messages again', async () => {
+  queue.receive([message({ text: 'one' })]);
+  await brain.save(queue);
+  const page = brain.pages()[0]!;
+  await brain.delete(DAY_PAGE);
+  await brain.save(queue);
+  await brain.store.withAccount(brain.source, async run => { await run.savePage({ ...page, path: `${page.slug}.md` }); });
+  queue.receive([message({ text: 'two' })]);
+  await brain.save(queue);
+  const older = brain.store.backup();
   queue.receive([message({ text: 'three' })]);
+  await brain.save(queue);
+  brain.store.restore(older);
   for (let i = 0; i < 2; i++) await brain.save(queue);
   expectOnce('one', 'two', 'three');
-  expect(messageConnection(queue).possible_gap).toBeNull();
 });
 
 test('a brain that forgot its receipts and kept its pages gets nothing twice', async () => {

@@ -272,7 +272,8 @@ per-transcript synthesis subagents. The dials:
   Pages that already existed are checked only on the sentences this run
   added. The off switch is the incident escape hatch; telemetry lands in
   `details.synthesis.quote_verify`.
-- `cycle.propose_takes.types` (default unset = every page type) — a JSON array
+- `cycle.propose_takes.types` (default unset = every page type, without the
+  chats and posts a collector saves, such as WhatsApp) — a JSON array
   of page types the `propose_takes` phase may scan, for example
   `gbrain config set cycle.propose_takes.types '["meeting","analysis"]'`.
   Pages of other types (machine-written lanes, `note` scratch pages) are
