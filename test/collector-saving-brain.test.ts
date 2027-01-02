@@ -119,6 +119,14 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(left['notes/about-2']).toContain('My notes on two.');
     });
 
+    test('a page whose path has capitals is deleted too', async () => {
+      const { store, source } = await open();
+      await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'One.', { path: 'posts/CGENERAL01/One.md' })); });
+      expect(Object.keys(await pages(source))).toEqual(['posts/cgeneral01/one']);
+      await store.withAccount(source, async run => { expect((await run.deletePage('1', 'service_deleted')).status).toMatch(/deleted|pending/); });
+      expect(await pages(source)).toEqual({});
+    });
+
     test('a page the owner made private stays private when its item changes', async () => {
       const { store, source } = await open();
       await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'One.', { private: false })); });
@@ -128,6 +136,28 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       await store.withAccount(source, async run => { expect((await run.savePage(pageOf('1', 'One, edited.', { private: false }))).status).toBe('saved'); });
       expect((await header(source, 'posts/1'))!.visibility).toBe('private');
       expect((await pages(source))['posts/1']).toContain('One, edited.');
+    });
+
+    test('a note the owner wrote is there once, however often its page is read, added to and saved', async () => {
+      const { store, source } = await open();
+      const times = (text: string, part: string) => text.split(part).length - 1;
+      const edit = async (change: (text: string) => string) => {
+        const { page, revision } = (await engine.readPageSnapshot('posts/1', { sourceId: source.id }))!;
+        await write(source, 'put_page', { slug: 'posts/1', expected_revision: revision, content: `---\n${Object.entries({ type: 'note', title: page.title, ...page.frontmatter }).map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join('\n')}\n---\n\n${change(page.compiled_truth!)}\n` });
+      };
+      await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'First line.\n\nSecond line.')); });
+      await edit(text => text.replace('First line.', 'First line.\n\nMy own remark.\n\nIt has two parts.'));
+      for (const n of [1, 2, 3]) await store.withAccount(source, async run => {
+        expect((await run.savePage(pageOf('1', '', { markdown: `${(await run.page('1'))!.trimEnd()}\n\nUpdate ${n}.\n` }))).status).toBe('saved');
+        expect((await run.savePage(pageOf('1', '', { markdown: (await run.page('1'))! }))).status).toBe('unchanged');
+      });
+      await edit(text => text.replace('Second line.', 'Second line.\n\nAnother remark.'));
+      for (const n of [4, 5]) await store.withAccount(source, async run => { await run.savePage(pageOf('1', '', { markdown: `${(await run.page('1'))!.trimEnd()}\n\nUpdate ${n}.\n` })); });
+      const text = (await pages(source))['posts/1']!;
+      for (const part of ['First line.', 'Second line.', 'My own remark.', 'It has two parts.', 'Another remark.', 'Update 1.', 'Update 5.', '## Notes added to this page']) expect([part, times(text, part)]).toEqual([part, 1]);
+      await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'All new.')); });
+      const anew = (await pages(source))['posts/1']!;
+      for (const [part, n] of [['All new.', 1], ['First line.', 0], ['My own remark.', 1], ['Another remark.', 1]] as const) expect([part, times(anew, part)]).toEqual([part, n]);
     });
 
     test('only the owner reads a source that is his alone, from its first page on', async () => {

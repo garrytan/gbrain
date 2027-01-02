@@ -171,6 +171,9 @@ async function readState(engine: BrainEngine, { id, incarnation }: SourceRow): P
   return row?.completed_keys?.[0] ?? { version: 1, source_id: id, incarnation, aside: [], last_run: null, last_good_at: null };
 }
 
+/** The path a page was saved with, whose letters can be larger than its slug's. */
+const pathOf = ({ slug, source_path }: { slug: string; source_path: string | null }) => source_path && slugifyPath(source_path) === slug ? source_path : `${slug}.md`;
+
 /** The page with the lines that name its item in the header, or null when its header can't take them. */
 function withItem(page: CollectorPage, service: string): string | null {
   const parsed = parseMarkdown(page.markdown, page.path);
@@ -399,7 +402,7 @@ class BrainRun {
       if (await purgedPageOfItem(engine, id, markdown, wanted)) { this.forget(page.item); return { status: 'removed_by_owner' }; }
       const own = (await pagesNamingItem(engine, id, 'collector_item', page.item)).filter(known => known.own);
       const there = own.find(known => known.live) ?? own[0];
-      const path = !there ? page.path : there.source_path && slugifyPath(there.source_path) === there.slug ? there.source_path : `${there.slug}.md`;
+      const path = there ? pathOf(there) : page.path;
       const slug = slugifyPath(path);
       if (!there && (await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2', [id, slug])).length)
         return this.refuse(page, 'path_taken', `The page ${slug} shows something else.`);
@@ -427,7 +430,7 @@ class BrainRun {
     });
   }
 
-  private async ownPage(item: string): Promise<{ slug: string } | undefined> {
+  private async ownPage(item: string): Promise<{ slug: string; source_path: string | null } | undefined> {
     const find = async () => (await pagesNamingItem(this.engine, this.row.id, 'collector_item', item)).find(page => page.own && page.live);
     const page = await find();
     if (page && !this.managed?.pendingSlugs().has(page.slug)) return page;
@@ -453,7 +456,7 @@ class BrainRun {
     if (!page) { this.forget(item); return { status: 'absent' }; }
     const { slug } = page;
     return this.attempt({ item }, slug, async (): Promise<PageDeleted> => {
-      await deleteConnectorPage(this.ctx, `${slug}.md`, '', `the item was deleted at ${this.source.account.service}`);
+      await deleteConnectorPage(this.ctx, pathOf(page), '', `the item was deleted at ${this.source.account.service}`);
       if (this.managed?.pendingSlugs().has(slug)) { this.open.set(item, { slug }); return { status: 'pending', slug }; }
       this.forget(item);
       this.outcome.result.deleted++;
