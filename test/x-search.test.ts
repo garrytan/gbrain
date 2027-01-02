@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runRustNextCommand, commandTools } from '../src/cli/rust-next/save.ts';
 import { verifyAndSaveApiToken } from '../src/commands/connectors/auth-token.ts';
 import { validateCommandFlags } from '../src/cli/flag-validation.ts';
 import { resolveApiToken } from '../src/core/connectors/credentials.ts';
@@ -130,18 +129,15 @@ describe('search', () => {
 describe('the tool', () => {
   const home = <T>(run: () => Promise<T>) => withEnv({ HOME: dir, GBRAIN_HOME: dir, GBRAIN_CONNECTOR_X_TOKEN: undefined }, run);
 
-  test('it is there once a key is saved, on every engine, and not for a key that only reads', async () => home(async () => {
-    const offered = () => commandTools({}).some(t => t.name === 'x_search');
+  test('it is there once a key is saved, and not for a connection that only reads', async () => home(async () => {
     const gate = () => readPublishGate({} as never, null, 'mcp.publish_x');
-    expect([offered(), await gate()]).toEqual([false, false]);
+    expect(await gate()).toBe(false);
     expect(await refused(operationsByName.x_search!.handler({} as never, { query: 'brain' }))).toMatchObject({ code: 'connector_auth_required' });
     const fetchImpl = async (url: string) => Response.json(url.endsWith('/2/usage/tweets') ? { data: { project_id: '77' } } : {});
     expect(await verifyAndSaveApiToken('x', KEY, { force: false, fetchImpl: fetchImpl as never })).toBe(true);
     expect(resolveApiToken('x')?.token).toBe(KEY);
-    expect([offered(), await gate()]).toEqual([true, true]);
-    expect(commandTools({ read_only: true }).some(t => t.name === 'x_search')).toBe(false);
+    expect(await gate()).toBe(true);
     expect(operationsByName.x_search).toMatchObject({ scope: 'write', mutating: false });
-    expect(await refused(runRustNextCommand({} as never, { local: true }, { read_only: true }, 'x_search', { query: 'brain' }))).toMatchObject({ code: 'permission_denied' });
   }));
 
   test('a key X refuses is not saved', async () => home(async () => {
@@ -151,16 +147,14 @@ describe('the tool', () => {
     expect(await verifyAndSaveApiToken('x', KEY, { force: false, fetchImpl: async () => xProblem('client-forbidden', 403) })).toBe(true);
   }));
 
-  test('the same answer from the operation and from the Rust engine', async () => home(async () => {
+  test('the tool answers a remote agent', async () => home(async () => {
     const fake = world(), before = globalThis.fetch;
     fake.posts.push(xPost(Date.now() - DAY, ALICE, 'a brain'));
     globalThis.fetch = xFetch(fake) as never;
     try {
       await withEnv({ GBRAIN_CONNECTOR_X_TOKEN: KEY }, async () => {
         const one = await operationsByName.x_search!.handler({ remote: true } as never, { query: 'brain' }) as Record<string, unknown>;
-        const two = await runRustNextCommand({} as never, { member: 'alice-example' }, {}, 'x_search', { query: 'brain' });
         expect(one.posts).toMatchObject([{ text: 'a brain', author: { handle: 'alice_example' } }]);
-        expect(two.posts).toEqual(one.posts);
       });
     } finally { globalThis.fetch = before; }
   }));

@@ -7,7 +7,11 @@ search X live. It only reads: nothing here can post, like or send.
 **Say to your agent:** *"What did I post about batteries last spring, and how did it do?"*
 **Say to your agent:** *"What are people on X saying about acme-example today?"*
 
-Bookmarks and direct messages aren't read. On the Rust engine the search works, and keeping posts and mentions isn't there yet.
+Bookmarks and direct messages aren't read.
+
+**X needs a brain on PGLite or Postgres.** On the Rust engine neither keeping posts and mentions nor the search is there yet: the
+commands say so and change nothing. If you move a brain that already keeps posts to the Rust engine, its pages come along,
+nothing new is saved, and `gbrain doctor` says so until you go back or archive the source.
 
 ## Connect
 

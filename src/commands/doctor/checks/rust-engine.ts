@@ -11,6 +11,7 @@ import type { Went } from '../../../cli/rust-next/autopilot.ts';
 import type { GoogleRun } from '../../../core/rust-next/google-settings.ts';
 import { aboutBackups } from '../../../core/rust-next/backup-settings.ts';
 import { isRustNext } from '../../../core/rust-next/kind.ts';
+import { COLLECTOR_KIND } from '../../../core/connectors/collector-config.ts';
 
 /** The timer runs every five minutes; after this long it stands still. */
 const STILL_MS = 3 * 3_600_000;
@@ -42,12 +43,24 @@ function aboutBackup(config: GBrainConfig, dir: string, last: Went | undefined):
   }
 }
 
+/** Sources that came with a moved brain and that a collector filled there. None runs on this engine yet, and a sync says nothing about them. */
+export async function notCollectedHere(sources: ReadonlyArray<{ id: string }>, configThen: (id: string) => Promise<Record<string, unknown>>): Promise<string[]> {
+  const says: string[] = [];
+  for (const { id } of sources) {
+    let was: Record<string, unknown>;
+    try { was = await configThen(id); } catch (e) { return [...says, `${id}: whether something has to be collected for it can't be read: ${(e as Error).message}`]; }
+    const { kind, service } = was;
+    if (kind === COLLECTOR_KIND) says.push(`${id}: nothing new from ${service} is saved here, because the Rust engine doesn't collect from it yet. Its pages stay. gbrain engine back takes you back to the old brain, which reads what came since. gbrain sources archive ${id} ends this reminder and hides its pages from search`);
+  }
+  return says;
+}
+
 async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = entryChecks(ctx);
   const config = rustNextDoctorConfig(ctx);
   // The `connection` check says it when the engine wasn't asked or doesn't answer.
   if (!config || ctx.fastMode) return checks;
-  const [{ rustNextConfig, converse }, { all: allSources, notAddedHere, uncommitted, troubles }, { modelOf, lastRun }, { lastRounds }, { archiveState }, { googleSettings, linkedGoogle }] = await Promise.all([
+  const [{ rustNextConfig, converse, ask }, { all: allSources, notAddedHere, uncommitted, troubles }, { modelOf, lastRun }, { lastRounds }, { archiveState }, { googleSettings, linkedGoogle, configThere }] = await Promise.all([
     import('../../../cli/rust-next/client.ts'), import('../../../cli/rust-next/sources.ts'), import('../../../cli/rust-next/embed.ts'), import('../../../cli/rust-next/autopilot.ts'), import('../../../cli/rust-next/archive.ts'), import('../../../core/rust-next/google-settings.ts'),
   ]);
 
@@ -105,6 +118,10 @@ async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
       return ran ? [...Object.entries(ran.errors).map(([what, text]) => `${id}: ${what} failed: ${text}`), ...(ran.failing.length ? [`${id}: ${ran.failing.length} items can't be saved, such as ${ran.failing[0]!.item}: ${ran.failing[0]!.why}`] : [])] : [`${id}: not read yet`];
     }),
     ...(await notAddedHere(config, rustNextConfig(config), sources)).map(({ id, says }) => `${id}: ${says}`),
+    ...await notCollectedHere(sources, async id => {
+      const { was } = (await ask(rustNextConfig(config), { op: 'filled', source: id, of: [] })).filled as { was: { config?: unknown } | null };
+      return configThere(was?.config);
+    }),
     ...noChats,
     ...(chats?.failed ? [`${chats.failed} days of chats couldn't be saved at ${chats.at}`] : []),
   ];

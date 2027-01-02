@@ -25,7 +25,6 @@ const COMMANDS = [
   '`remember`',
   '`correct`',
   '`forget`',
-  '`x-search`',
   '`embed`',
   '`pages move`',
   '`sync`',

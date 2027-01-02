@@ -9,7 +9,6 @@ import { ask, rustNextConfig } from './client.ts';
 import type { Caller } from './query.ts';
 import { WHOLE_TEXT_RESULT_CHARS } from '../../core/search/answer-size.ts';
 import { RULE_TEXT_MAX } from '../../core/rules/record.ts';
-import { xPublished } from '../../core/x/key.ts';
 
 /** What the owner has written down for a key: its name, the source it writes to, and whether it only reads. `program` is what its user runs. */
 export interface Key { name?: string; source?: string; read_only?: boolean; program?: string }
@@ -68,15 +67,11 @@ const COMMANDS: Array<{ name: string; reads?: true; saver?: true; whole?: true; 
   { name: 'forget', required: ['fact_id'], description: 'Withdraw a fact. The page and Git\'s history keep it, struck out.', properties: { fact_id: text('The id that remember or recall gave. It is new after a brain is rebuilt.'), id: text('The same as fact_id.'), reason, request_id } },
   { name: 'get_write_request', reads: true, whole: true, required: ['request_id'], description: 'What became of a save: whether it is in Git yet, or waits to be merged.', properties: { request_id: text('The one you sent, or the one of a conflict.') } },
   { name: 'list_write_conflicts', reads: true, description: 'Saves that Git had another version for. Git\'s counts until somebody merges the two: save the merged page, then whoever made the held save, or the source\'s owner, cancels it.', properties: { source_id } },
-  { name: 'x_search', reads: true, saver: true, required: ['query'], description: 'Search public posts on X (Twitter) live, newest first, for what people say there now. Each call costs the brain\'s owner money at X (about $0.005 a post and $0.01 an author), and saves nothing.', properties: {
-    query: text('Words, or X operators: from:alice_example, to:, "exact words", -is:retweet, lang:en, OR.'), limit: { type: 'integer', description: 'Most posts, 10 to 100. Default 20.' },
-    since: text('From this day or time (UTC). Older than 7 days needs archive access at X.'), until: text('Up to this day, or before this time (UTC).'), cursor: text('next_cursor of the last answer, with the same query.'),
-  } },
   { name: 'cancel_write_request', required: ['request_id'], description: 'Give up a save of yours that waits to be merged, because Git\'s version is right or both are merged now. Its text is nowhere else after that. In a source that is yours, also one that somebody else made.', properties: { request_id: text('The one in list_write_conflicts.'), reason } },
 ];
 const READS = COMMANDS.filter(c => c.reads).map(c => c.name);
 /** Made of several commands of the engine, in everyday.ts. */
-const MADE_HERE = ['capture', 'correct', 'memory_conversation_mode', 'x_search'];
+const MADE_HERE = ['capture', 'correct', 'memory_conversation_mode'];
 /** The `request_id` of all others names an earlier save. `move_page` is no tool: only `gbrain pages move` has it, on the brain's own machine. */
 const SAVES = [...COMMANDS.filter(c => !c.reads && !['cancel_write_request', 'correct'].includes(c.name)).map(c => c.name), 'move_page'];
 
@@ -84,8 +79,7 @@ export const isCommand = (name: string) => COMMANDS.some(c => c.name === name);
 export const isRead = (name: string) => READS.includes(name);
 
 export function commandTools(key: Key) {
-  const hasX = xPublished();
-  return COMMANDS.filter(c => (!key.read_only || (c.reads && !c.saver)) && (c.name !== 'x_search' || hasX)).map(({ name, reads, whole, description, properties, required = [] }) => ({
+  return COMMANDS.filter(c => !key.read_only || (c.reads && !c.saver)).map(({ name, reads, whole, description, properties, required = [] }) => ({
     name, description, inputSchema: { type: 'object' as const, additionalProperties: false, properties, required },
     annotations: reads ? { readOnlyHint: true } : { readOnlyHint: false, destructiveHint: ['put_page', 'delete_page', 'cancel_write_request'].includes(name), idempotentHint: true },
     ...(whole ? { _meta: { 'anthropic/maxResultSizeChars': WHOLE_TEXT_RESULT_CHARS } } : {}),
