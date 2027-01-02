@@ -42,7 +42,7 @@ export async function readPublishGate(
   if (host) {
     if (!host() || key !== 'mcp.publish_x') return host();
     // Each search costs the owner money, so a row that can't be read counts as his "off".
-    try { return onOffWord(await engine.getConfig(key)) !== false; } catch { return false; } // silent-read-ok: off is the closed answer
+    try { return onOffWord(await engine.getConfig('mcp.publish_x')) !== false; } catch { return false; } // silent-read-ok: off is the closed answer
   }
   let dbVal: string | null = null;
   let readFailed = false;
