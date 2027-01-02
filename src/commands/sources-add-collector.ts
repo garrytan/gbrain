@@ -59,9 +59,12 @@ export async function runCollectorAdd(service: string, args: readonly string[], 
   if (dryRun) return say({ dry_run: true, ...shown, settings: spec.settings ?? {} }, `Dry run: the source ${id} would read the ${who}. Nothing was made.`);
   const make = async (): Promise<CollectorAdded> => {
     const { addCollectorSource, addToStore } = await import('../core/connectors/collector-add.ts');
-    if (isRustNext(config)) return addToStore(new (await import('../cli/rust-next/collector-store.ts')).RustCollectorStore(config), spec);
+    if (isRustNext(config)) {
+      const store = new (await import('../cli/rust-next/collector-store.ts')).RustCollectorStore(config);
+      return addToStore(store, spec, (source, settings) => store.configureEmpty(source, settings), collectors);
+    }
     const delegated = await maybeDelegateLocalAdministration('collector_add', { spec }, config, { timeoutMs: getCliOptions().timeoutMs ?? undefined });
-    return delegated.handled ? delegated.result as unknown as CollectorAdded : addCollectorSource(await getEngine!(), spec);
+    return delegated.handled ? delegated.result as unknown as CollectorAdded : addCollectorSource(await getEngine!(), spec, collectors);
   };
   const { source, created, changed } = await make();
   await say({ ...shown, owner_only: source.ownerOnly, settings: source.settings, created, changed },

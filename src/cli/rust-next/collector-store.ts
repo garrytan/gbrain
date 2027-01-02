@@ -110,6 +110,16 @@ export class RustCollectorStore implements CollectorStore {
     return this.source(id);
   }
 
+  /** The same while it has no page and no run is about to make one. Otherwise null, and nothing is changed. */
+  async configureEmpty(source: CollectorSource, settings: CollectorSettings): Promise<CollectorSource | null> {
+    const lock = await acquirePageLock(collectorLockName(source.account), { lockRoot: collectorsDir(this.config.dir) });
+    if (!lock) return null;
+    try {
+      const { all, isLost } = openCollectorItems(this.config.dir, source.id);
+      return all.size || isLost ? null : await this.configure(source, settings);
+    } finally { await lock.release(); }
+  }
+
   async status({ id }: CollectorSource): Promise<CollectorStatus> {
     await this.source(id);
     const { last_good_at: lastGoodAt, last_run: lastRun } = collectorState(this.config.dir, id);
