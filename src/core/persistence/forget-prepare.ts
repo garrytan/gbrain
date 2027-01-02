@@ -216,14 +216,19 @@ export async function readForgetTarget(engine: BrainEngine, id: number, sourceId
   return fact ?? null;
 }
 
-/** The active rows of a holding page that say, of `entity`, what `plan` takes back under the labels it takes it back for. */
+/**
+ * The active rows of a holding page that say, of `entity`, what `plan` takes back under the labels it takes it back for: the rows of the facts it ends,
+ * and those whose fact has lost its number. A row can still have a bare name from before its fact was moved to the entity's page (unbackedEntitySql).
+ */
 async function otherHeldRows(engine: BrainEngine, own: PageSnapshot, entity: string, plan: Pick<FactWithdrawalPlan, 'labels' | 'fact_hash'>): Promise<number[]> {
-  const facts = await engine.executeRaw<{ row_num: number; fact: string }>(`SELECT row_num,fact FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND entity_slug=$3
-    AND visibility=ANY($4::text[]) AND gbrain_fact_fingerprint(fact)=$5 AND row_num IS NOT NULL`, [own.page.source_id, own.page.slug, entity, plan.labels, plan.fact_hash]);
-  if (facts.length < 2) return [];
   const page = await materializedPage(engine, own.page);
-  const rows = [page.compiled_truth, page.timeline ?? ''].flatMap(text => parseFactsFenceFor(text, { slug: page.slug }).facts).filter(f => f.active && f.entity === entity);
-  return rows.filter(f => facts.some(fact => Number(fact.row_num) === f.rowNum && fact.fact === f.claim)).map(f => f.rowNum);
+  const rows = [page.compiled_truth, page.timeline ?? ''].flatMap(text => parseFactsFenceFor(text, { slug: page.slug }).facts).filter(f => f.active && f.entity != null);
+  if (rows.length < 2) return [];
+  const found = await engine.executeRaw<{ row_num: number }>(`SELECT r.row_num FROM jsonb_to_recordset($3::text::jsonb) AS r(row_num integer, claim text, visibility text, entity_slug text)
+    WHERE gbrain_fact_fingerprint(r.claim)=$5 AND (r.entity_slug=$4 OR ${unbackedEntitySql('r', '$1')}) AND (r.visibility=ANY($6::text[]) OR EXISTS (SELECT 1 FROM facts f
+      WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.row_num=r.row_num AND f.fact=r.claim AND f.entity_slug=$4 AND f.visibility=ANY($6::text[])))`,
+  [own.page.source_id, own.page.slug, JSON.stringify(rows.map(f => ({ row_num: f.rowNum, claim: f.claim, visibility: f.visibility, entity_slug: f.entity }))), entity, plan.fact_hash, plan.labels]);
+  return found.map(f => Number(f.row_num));
 }
 
 export async function prepareForgetMutation(engine: BrainEngine, row: WriteRequest, _config: GBrainConfig, signal?: AbortSignal): Promise<PreparedMutation> {

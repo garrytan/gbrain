@@ -13,8 +13,12 @@ import { purgeLinesFromDatabase, purgeMirrorPath, readPurgeRecord } from '../src
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { dropHeldFenceRows } from '../src/core/eligibility/stamp.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { extractFactsFromFenceText } from '../src/core/facts/extract-from-fence.ts';
+import { parseFactsFenceFor } from '../src/core/facts-fence.ts';
+import { factFenceItems, factPreimages, factRetireItem } from '../src/core/generations/adapters/fact-rows.ts';
+import { FACT_FENCE_KIND, publishFenceGeneration, readFenceBlocks } from '../src/core/generations/fence.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
-import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { withCoordinatedWrite, withTrustPromotion } from '../src/core/persistence/context.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { askToWiden } from '../src/core/trust/fence-guard.ts';
 import { decideTrustProposal } from '../src/core/trust/proposals.ts';
@@ -88,8 +92,18 @@ class Brain {
   forgottenBefore = async () => {
     await settleManagedGitEffects(this.engine);
     await this.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
-      await tx.executeRaw("INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at) VALUES ('default','private',$1,gbrain_fact_fingerprint($2),now())", [KARIN, TEA]);
+      await tx.executeRaw("INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at) VALUES ('default','private',$1,gbrain_fact_fingerprint($2),now())", [this.who, TEA]);
       await tx.executeRaw("UPDATE facts SET expired_at=now(), valid_until=now() WHERE fact=$1 AND visibility='private'", [TEA]);
+    }, TEST_WRITE_ATTRIBUTION));
+  };
+  /** What the nightly run of 0.60.897.0 did with a later row in the words of an earlier private one. */
+  nightOf897 = async (id: number) => {
+    await settleManagedGitEffects(this.engine);
+    await this.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+      const stored = (await tx.getPage(this.slug, { sourceId: 'default' }))!, retire = await factPreimages(tx, 'default', [id]);
+      const rows = extractFactsFromFenceText(parseFactsFenceFor(this.text(), { slug: this.slug }).facts, this.slug, 'default').filter(f => f.row_num !== 2);
+      expect((await publishFenceGeneration(tx, { kind: FACT_FENCE_KIND, sourceId: 'default', slug: this.slug, read: readFenceBlocks(stored, 'facts'), writer: 'extract_facts', items: factFenceItems(rows), retire: retire.map(factRetireItem) })).state).not.toBe('held');
+      await tx.expireAndDetachFact('default', id);
     }, TEST_WRITE_ATTRIBUTION));
   };
 }
@@ -274,15 +288,34 @@ for (const backend of testBackends()) describe(backend, () => {
     await check();
   }, holdingBrain(holdingPage));
 
-  scenario('a purge takes a repetition along whose row still has the name from before the person had a page', async b => {
+  for (const how of ['forget', 'purge'] as const) for (const before of ['forgotten', 'ended by an older night'] as const) scenario(`${how} takes a repetition along that was ${before} before, though the owner confirmed the same of somebody else`, async b => {
+    const { own, copy } = await repeated(b);
+    if (before === 'forgotten') await b.forgottenBefore();
+    b.who = CHARLIE;
+    expect(await b.told({ visibility: 'world' })).toBe('inserted');
+    const charlies = (await b.live()).filter(f => f.who === CHARLIE);
+    expect(charlies).toHaveLength(1);
+    await settleManagedGitEffects(b.engine);
+    await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw("UPDATE facts SET trust_tier='user_confirmed' WHERE id=$1", [charlies[0]!.id])), TEST_WRITE_ATTRIBUTION));
+    if (before !== 'forgotten') await b.nightOf897(copy);
+    await b[how](own);
+    for (const step of ['night', 'edit', 'night', 'sync'] as const) {
+      expect(await b.live()).toEqual(charlies);
+      expect(b.text().split('\n').filter(line => line.includes(`| ${TEA} |`)).map(line => line.includes(CHARLIE))).toEqual([true]);
+      for (const [name, params] of [['get_page', { slug: HOLDING }], ['recall', { entity: ALICE }], ['search', { query: 'Karin tea' }]] as const) expect(JSON.stringify(await b.op(name, params, b.guest))).not.toContain(name === 'recall' ? TEA : ALICE);
+      await b[step]();
+    }
+  }, holdingBrain(holdingPage));
+
+  for (const how of ['forget', 'purge'] as const) scenario(`${how} takes a repetition along whose row still has the name from before the person had a page`, async b => {
     const { own } = await repeated(b);
     await settleManagedGitEffects(b.engine);
     await b.byHand(b.text().split('\n').map(line => line.startsWith('| 2 |') ? line.replace(ALICE, 'alice-example') : line).join('\n'));
     await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw("UPDATE facts SET entity_slug=$1 WHERE entity_slug='alice-example'", [ALICE]), TEST_WRITE_ATTRIBUTION));
-    await b.purge(own);
+    await b[how](own);
     for (const step of ['night', 'edit', 'night', 'sync'] as const) {
-      expect(await b.facts()).toEqual([]);
-      expect(b.text()).not.toContain(TEA);
+      expect(how === 'purge' ? await b.facts() : await b.live()).toEqual([]);
+      expect(b.text()).not.toContain(how === 'purge' ? TEA : `| ${TEA} |`);
       expect(await b.shown()).toEqual([]);
       await b[step]();
     }

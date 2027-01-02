@@ -55,7 +55,7 @@ import { OWNER_ONLY_READ_MODE_FN, ownerOnlyForm, ownerOnlySourceSql, ownerOnlyTi
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { restoreFactRow, type FactPreimage } from '../generations/adapters/fact-rows.ts';
 import { readFenceBlocks, type FenceBlocks } from '../generations/fence.ts';
-import { parseFactsFenceFor } from '../facts-fence.ts';
+import { holdingSlugSql, parseFactsFenceFor } from '../facts-fence.ts';
 
 
 type FenceFact = NewFact & { row_num: number; claim_origin?: ClaimOrigin };
@@ -80,7 +80,7 @@ export interface EndedHold { id: number; slug: string; row_num: number; fact: st
  * The held facts of a source (or of one page) that ended without an answer from the owner. Before 0.60.898.0 the nightly
  * reconcile ended one as a repeat of a private fact with the same words, and its fence row still says `world`. The record
  * of that end names the row, so another row with the same words is never taken for it. Nor is a row somebody deleted or changed
- * and wrote again (rowStayed), and no fact counts once the owner has opened one in its words. `opened` names a fact only when
+ * and wrote again (rowStayed), and no fact counts once the owner has opened one in its words (on a holding page: of the same entity). `opened` names a fact only when
  * that private fact is still active, the row was saved again after the end, and nobody on the brain's own machine has saved it since.
  */
 export const endedHolds = (db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug?: string): Promise<EndedHold[]> => findEndedHolds(db, sourceId, slug ?? null);
@@ -100,6 +100,7 @@ async function findEndedHolds(db: Pick<BrainEngine, 'executeRaw'>, sourceId: str
     WHERE c.source_id = $1 AND ($2::text IS NULL OR c.source_markdown_slug = $2) AND c.expired_at IS NOT NULL AND c.superseded_by IS NULL
       AND c.visibility <> 'world' AND r.row_num IS NOT NULL AND ${ids ? `c.id = ANY($3::bigint[]) AND ${askedToWidenSql('c')}` : `c.row_num IS NULL AND r.preimage->>'expired_at' IS NULL AND ${unansweredSql('c')}`}
       AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = c.source_id AND w.source_markdown_slug = c.source_markdown_slug AND w.fact = c.fact
+        AND (NOT ${holdingSlugSql('c.source_markdown_slug')} OR w.entity_slug IS NOT DISTINCT FROM c.entity_slug)
         AND w.visibility = 'world' AND w.trust_tier = 'user_confirmed' AND (w.expired_at IS NULL OR w.expired_at > c.expired_at))
     ORDER BY c.source_markdown_slug, r.row_num, c.id DESC`, [sourceId, slug, ...(ids ? [[...ids]] : [])]);
   const holds: EndedHold[] = [];
@@ -161,7 +162,7 @@ export async function heldRowSaysWorld(db: Pick<BrainEngine, 'executeRaw'>, sour
     if (read?.state !== 'parsed') continue;
     const words = new Set(world.map(f => f.fact));
     const rows = [read.blocks.body, read.blocks.timeline].flatMap(block => block === null ? [] : parseFactsFenceFor(block, { slug }).facts).filter(f => f.active && f.visibility === 'world' && words.has(f.claim));
-    if ((await rowsOpenBefore(db, sourceId, slug, rows.map(f => ({ row_num: f.rowNum, fact: f.claim })))).length) return false;
+    if ((await rowsOpenBefore(db, sourceId, slug, rows.map(f => ({ row_num: f.rowNum, fact: f.claim })), world.map(f => f.id))).length) return false;
   }
   return true;
 }
@@ -215,14 +216,14 @@ export async function restatedPrivateRows(tx: BrainEngine, sourceId: string, slu
 /**
  * Of `rows`, the numbers of those whose fact was open for everyone when it ended while the row stayed (rowStayed). A narrower
  * fact in the same words with a question to widen it speaks against a row when it had the same row, or when it had ended
- * before somebody less trusted than the owner's page saved the open fact.
+ * before somebody less trusted than the owner's page saved the open fact. With `among`, only these facts are looked at.
  */
-export async function rowsOpenBefore(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, rows: ReadonlyArray<{ row_num: number; fact: string }>): Promise<number[]> {
+export async function rowsOpenBefore(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, rows: ReadonlyArray<{ row_num: number; fact: string }>, among?: readonly number[]): Promise<number[]> {
   if (!rows.length) return [];
   const retired = (f: string) => `derived_generation_items i WHERE i.item_key = 'fact:' || ${f}.id AND i.action = 'retired'`;
   const found = await db.executeRaw<{ row_num: number; fact: string; generation: number; ended: string }>(`SELECT DISTINCT ON (r.row_num) r.row_num, r.fact, o.generation_id AS generation, w.expired_at::text AS ended
     FROM jsonb_to_recordset($3::text::jsonb) AS r(row_num integer, fact text)
-    JOIN facts w ON w.source_id = $1 AND w.source_markdown_slug = $2 AND w.fact = r.fact AND w.expired_at IS NOT NULL
+    JOIN facts w ON w.source_id = $1 AND w.source_markdown_slug = $2 AND w.fact = r.fact AND w.expired_at IS NOT NULL${among ? ' AND w.id = ANY($4::bigint[])' : ''}
     CROSS JOIN LATERAL (SELECT i.generation_id, i.preimage FROM ${retired('w')} ORDER BY i.generation_id DESC LIMIT 1) o
     WHERE (o.preimage->>'row_num')::integer = r.row_num AND o.preimage->>'visibility' = 'world' AND o.preimage->>'expired_at' IS NULL
       AND NOT EXISTS (SELECT 1 FROM facts c JOIN trust_proposals tp ON tp.related_table = 'facts' AND tp.related_id = c.id AND tp.before_state->'visibility' IS NOT NULL
@@ -230,7 +231,7 @@ export async function rowsOpenBefore(db: Pick<BrainEngine, 'executeRaw'>, source
           AND (c.row_num = r.row_num OR EXISTS (SELECT 1 FROM ${retired('c')} AND (i.preimage->>'row_num')::integer = r.row_num)
             OR c.row_num IS NULL AND NOT EXISTS (SELECT 1 FROM ${retired('c')})
             OR ${trustRankSql('w.trust_tier')} < ${trustRankSql("'operator_curated'")} AND EXISTS (SELECT 1 FROM derived_generations g, ${retired('c')} AND g.id = i.generation_id AND g.created_at <= w.created_at)))
-    ORDER BY r.row_num, w.id DESC`, [sourceId, slug, JSON.stringify(rows.map(r => ({ row_num: r.row_num, fact: r.fact })))]);
+    ORDER BY r.row_num, w.id DESC`, [sourceId, slug, JSON.stringify(rows.map(r => ({ row_num: r.row_num, fact: r.fact }))), ...(among ? [[...among]] : [])]);
   const open: number[] = [];
   for (const row of found) if (await rowStayed(db, sourceId, { slug, row_num: Number(row.row_num), fact: row.fact }, Number(row.generation), row.ended)) open.push(Number(row.row_num));
   return open;

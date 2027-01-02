@@ -6129,7 +6129,7 @@ function stripFactsFence(body, opts = {}) {
   }
   return out + (truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt));
 }
-var UNATTRIBUTED_MEMORY_SLUG = "memory/unattributed", isHoldingSlug = (slug) => slug === UNATTRIBUTED_MEMORY_SLUG || typeof slug === "string" && slug.endsWith(`/${UNATTRIBUTED_MEMORY_SLUG}`), folderHoldingSlug = (entity) => entity.includes("/") ? `${entity.slice(0, entity.lastIndexOf("/"))}/${UNATTRIBUTED_MEMORY_SLUG}` : UNATTRIBUTED_MEMORY_SLUG, readsEntity = (opts) => opts?.reader === true || isHoldingSlug(opts?.slug), FACTS_FENCE_BEGIN = "<!--- gbrain:facts:begin -->", FACTS_FENCE_END = "<!--- gbrain:facts:end -->", ATTRIBUTION_VALUES, KIND_VALUES, VISIBILITY_VALUES, NOTABILITY_VALUES, NUMERIC_CELL_RE, MAGNITUDE, FACTS_FENCE_COLUMNS, HOLDING_FACTS_COLUMNS, FACTS_OPTIONAL_COLUMNS, SUPERSEDED_BY_CONTEXT_RE, PARSE_CACHE_LIMIT = 8, PARSE_CACHE_MAX_CHARS, parseCache, cachedChars = 0, tableParses = 0, FACTS_PAIR;
+var UNATTRIBUTED_MEMORY_SLUG = "memory/unattributed", isHoldingSlug = (slug) => slug === UNATTRIBUTED_MEMORY_SLUG || typeof slug === "string" && slug.endsWith(`/${UNATTRIBUTED_MEMORY_SLUG}`), holdingSlugSql = (column) => `(${column} = '${UNATTRIBUTED_MEMORY_SLUG}' OR ${column} LIKE '%/${UNATTRIBUTED_MEMORY_SLUG}')`, folderHoldingSlug = (entity) => entity.includes("/") ? `${entity.slice(0, entity.lastIndexOf("/"))}/${UNATTRIBUTED_MEMORY_SLUG}` : UNATTRIBUTED_MEMORY_SLUG, readsEntity = (opts) => opts?.reader === true || isHoldingSlug(opts?.slug), FACTS_FENCE_BEGIN = "<!--- gbrain:facts:begin -->", FACTS_FENCE_END = "<!--- gbrain:facts:end -->", ATTRIBUTION_VALUES, KIND_VALUES, VISIBILITY_VALUES, NOTABILITY_VALUES, NUMERIC_CELL_RE, MAGNITUDE, FACTS_FENCE_COLUMNS, HOLDING_FACTS_COLUMNS, FACTS_OPTIONAL_COLUMNS, SUPERSEDED_BY_CONTEXT_RE, PARSE_CACHE_LIMIT = 8, PARSE_CACHE_MAX_CHARS, parseCache, cachedChars = 0, tableParses = 0, FACTS_PAIR;
 var init_facts_fence = __esm(() => {
   init_fence_shared();
   init_fence_scan();
@@ -9625,7 +9625,7 @@ function contestedRefSql(table, alias) {
       AND ((elig_tp.target_table = '${table}' AND elig_tp.target_id = ${alias}.id) OR (elig_tp.related_table = '${table}' AND elig_tp.related_id = ${alias}.id))
     ORDER BY elig_tp.id LIMIT 1)`;
 }
-var ACTIVATION_REASON_FAMILIES, ACTIVATION_TIER_CEILING = "agent_written", tierListSql = (tiers) => tiers.map((t) => `'${t}'`).join(","), quarantined = (pageAlias) => `(COALESCE(${pageAlias}.frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}')`, WITHDRAWALS_READABLE_SQL, ANY_WITHDRAWAL_SQL = "EXISTS (SELECT 1 FROM fact_withdrawals elig_fw_any LIMIT 1)", ANY_DELETED_PAGE_SQL = "EXISTS (SELECT 1 FROM pages elig_dany WHERE elig_dany.deleted_at IS NOT NULL LIMIT 1)", ANY_QUARANTINED_PAGE_SQL, ANY_REDERIVE_SQL = "EXISTS (SELECT 1 FROM needs_rederive elig_nr_any LIMIT 1)", REDERIVE_READABLE_SQL = `(NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE'))))`;
+var ACTIVATION_REASON_FAMILIES, ACTIVATION_TIER_CEILING = "agent_written", tierListSql = (tiers) => tiers.map((t) => `'${t}'`).join(","), quarantined = (pageAlias) => `(COALESCE(${pageAlias}.frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}')`, WITHDRAWALS_READABLE_SQL, ANY_WITHDRAWAL_SQL = "EXISTS (SELECT 1 FROM fact_withdrawals elig_fw_any LIMIT 1)", ANY_DELETED_PAGE_SQL = "EXISTS (SELECT 1 FROM pages elig_dany WHERE elig_dany.deleted_at IS NOT NULL LIMIT 1)", ANY_QUARANTINED_PAGE_SQL, ANY_REDERIVE_SQL = "EXISTS (SELECT 1 FROM needs_rederive elig_nr_any LIMIT 1)", factWithdrawnSql = (alias) => `(NOT ${WITHDRAWALS_READABLE_SQL} OR EXISTS (${factWithdrawnArmSql(alias)}))`, REDERIVE_READABLE_SQL = `(NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE'))))`;
 var init_sql = __esm(() => {
   init_quarantine();
   init_purge_schema();
@@ -12711,6 +12711,7 @@ var init_purge_overlay = __esm(() => {
   init_fence_shared();
   init_takes_fence();
   init_withdrawal_overlay();
+  init_withdrawal_schema();
 });
 
 // src/core/page-state/transactions.ts
@@ -15423,9 +15424,10 @@ function factPagesOpenSql(f) {
   return `NOT COALESCE(${factOnMemberPageSql(f)} OR ${factPageReasons(f).map(([, condition]) => `(${condition})`).join(" OR ")}, false)`;
 }
 var transcriptLanesSql = (f) => `(${f}.source LIKE 'cli:extract-conversation-facts%' OR ${f}.source IN ('hook:writeback', 'hook:compact', 'sweep:corpus')
-  OR ${f}.source LIKE 'transcript:%' OR ${f}.source LIKE 'connector:%')`, unpagedFactSql = (f) => `(${f}.source_markdown_slug IS NULL OR ${transcriptLanesSql(f)})`, anyPrivatePage = (f, slug, alias) => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${derivationPrivateSql(alias)})`, livePage = (f, slug, alias, extra = "true") => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${alias}.deleted_at IS NULL AND ${extra})`, INPUTS_READ_COMPLETE_SQL, endedWithoutInputSql = (f, states) => `(${f}.expired_at IS NOT NULL AND ${f}.row_num IS NOT NULL AND ${f}.visibility = 'private' AND ${states} AND ${factInputGoneSql(f)})`;
+  OR ${f}.source LIKE 'transcript:%' OR ${f}.source LIKE 'connector:%')`, unpagedFactSql = (f) => `(${f}.source_markdown_slug IS NULL OR ${transcriptLanesSql(f)})`, anyPrivatePage = (f, slug, alias) => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${derivationPrivateSql(alias)})`, livePage = (f, slug, alias, extra = "true") => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${alias}.deleted_at IS NULL AND ${extra})`, INPUTS_READ_COMPLETE_SQL, endedWithoutInputSql = (f, states) => `(${f}.expired_at IS NOT NULL AND ${f}.visibility = 'private' AND ${states} AND ((${f}.row_num IS NOT NULL AND ${factInputGoneSql(f)}) OR ${factWithdrawnSql(f)}))`;
 var init_private_fact_pages = __esm(() => {
   init_principals();
+  init_sql();
   init_quarantine();
   init_private_visibility();
   init_provenance_slug_sql();
@@ -15557,13 +15559,13 @@ function heldNarrowerByClaimSql(sourceId, slug, claim, partial = "false") {
   return `EXISTS (SELECT 1 FROM facts hc WHERE hc.source_id = ${sourceId} AND hc.source_markdown_slug = ${slug} AND (hc.expired_at IS NULL OR ${endedWithoutInputSql("hc", heldStatesSql("hc", claim, partial))})
     AND ${heldNarrowerAdmitExclusionSql("hc")} AND ${heldStatesSql("hc", claim, partial)})`;
 }
-function heldWorldEligibleClaimSql(sourceId, slug, claim, partial = "false") {
-  return `EXISTS (SELECT 1 FROM facts hw WHERE ${heldPageSql("hw", sourceId, slug)} AND hw.visibility = 'world' AND (hw.valid_until IS NULL OR hw.valid_until > now()) AND ${projectionEligibleSql("facts", "hw", undefined)} AND ${factOriginAllowedInSourceSql("hw", { requireUnrestrictedEntity: true })} AND ${heldStatesSql("hw", claim, partial)})`;
+function heldWorldEligibleClaimSql(sourceId, slug, claim, partial = "false", entity = "NULL::text") {
+  return `EXISTS (SELECT 1 FROM facts hw WHERE ${heldPageSql("hw", sourceId, slug)} AND hw.visibility = 'world' AND (NOT ${holdingSlugSql("hw.source_markdown_slug")} OR hw.entity_slug IS NOT DISTINCT FROM ${entity}) AND (hw.valid_until IS NULL OR hw.valid_until > now()) AND ${projectionEligibleSql("facts", "hw", undefined)} AND ${factOriginAllowedInSourceSql("hw", { requireUnrestrictedEntity: true })} AND ${heldStatesSql("hw", claim, partial)})`;
 }
-function heldRowSql(sourceId, slug, rowNum, claim, partial = "false") {
+function heldRowSql(sourceId, slug, rowNum, claim, partial = "false", entity = "NULL::text") {
   return `(${heldNarrowerByRowSql(sourceId, slug, rowNum)}
     OR (${heldNarrowerByClaimSql(sourceId, slug, claim, partial)}
-      AND NOT ${heldWorldEligibleClaimSql(sourceId, slug, claim, partial)}))`;
+      AND NOT ${heldWorldEligibleClaimSql(sourceId, slug, claim, partial, entity)}))`;
 }
 async function loadFenceChunkOverlay(engine, page, opts = {}) {
   const rows = [...worldFenceRows(page.compiled_truth), ...worldFenceRows(page.timeline)];
@@ -15574,6 +15576,7 @@ async function loadFenceChunkOverlay(engine, page, opts = {}) {
     row_num: row.rowNum,
     claim: row.claim,
     visibility: row.visibility,
+    entity: row.entity ?? null,
     fp: fingerprint ? fingerprint(fenceRowHoldTexts(row)) : null
   }));
   const found = await engine.readFenceOverlayRows({ sourceId: page.sourceId, slug: page.slug }, incoming, { hideHeld: opts.hideHeld === true });
@@ -15606,7 +15609,7 @@ async function heldRowsForCaller(engine, remote, page) {
   return worldOnlyFacts(remote) ? (await loadFenceChunkOverlay(engine, page, { hideHeld: true }))?.held : undefined;
 }
 var FENCE_TRUST_ORIGIN = "facts-fence", MARKERS, pendingRows, gateHoldFingerprint = (texts) => holdFingerprint("fact", texts), factHoldFingerprint, heldPageSql = (a, sourceId, slug) => `${a}.source_id = ${sourceId} AND ${a}.source_markdown_slug = ${slug} AND ${a}.expired_at IS NULL`, heldNarrowerSql = (a, sourceId, slug) => `${heldPageSql(a, sourceId, slug)} AND ${heldNarrowerAdmitExclusionSql(a)}`, heldStatesSql = (a, claim, partial = "false") => `(CASE WHEN ${partial} THEN strpos(${a}.fact, ${claim}) > 0 ELSE ${a}.fact = ${claim} END)`, OVERLAY_SQL = (held, hideHeld = false) => `WITH incoming AS MATERIALIZED (
-    SELECT i.row_num, i.claim, i.visibility, i.fp FROM jsonb_to_recordset($3::text::jsonb) AS i(row_num integer, claim text, visibility text, fp text))
+    SELECT i.row_num, i.claim, i.visibility, i.fp, i.entity FROM jsonb_to_recordset($3::text::jsonb) AS i(row_num integer, claim text, visibility text, fp text, entity text))
   SELECT incoming.row_num,
     (SELECT p.trust_tier FROM pages p WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NULL LIMIT 1) AS page_tier,
     (SELECT f.trust_tier FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.row_num=incoming.row_num
@@ -15617,7 +15620,7 @@ var FENCE_TRUST_ORIGIN = "facts-fence", MARKERS, pendingRows, gateHoldFingerprin
       AND fp.fact_hash=gbrain_fact_fingerprint(incoming.claim) AND (fp.subject='*' OR fp.subject=$2)) AS purged,
     ${held ? `EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.kind='fact' AND h.source_id=$1
       AND h.status='held' AND h.fingerprint=incoming.fp AND ${holdAppliesToPageSql("h", "(SELECT p.id FROM pages p WHERE p.source_id=$1 AND p.slug=$2)", "$2")})` : "false"} AS held,
-    ${hideHeld ? heldRowSql("$1", "$2", "incoming.row_num", "incoming.claim") : "false"} AS narrower
+    ${hideHeld ? heldRowSql("$1", "$2", "incoming.row_num", "incoming.claim", "false", "incoming.entity") : "false"} AS narrower
   FROM incoming`, OVERLAY_SQL_WITH_HOLDS, OVERLAY_SQL_WITHOUT_HOLDS, BODY_EXCERPT_LINK_SOURCES;
 var init_fence_overlay = __esm(() => {
   init_facts_fence();
@@ -22857,16 +22860,16 @@ var init_cli_reads_ops_part6a = __esm(() => {
 async function listHeldFenceCells(raw, keys) {
   if (!keys.length)
     return [];
-  const pre = renderFragment(sqlFragment`SELECT DISTINCT k.source_id, k.slug, k.row_num, k.claim, k.partial
-      FROM unnest(${keys.map((k) => k.sourceId)}::text[], ${keys.map((k) => k.slug)}::text[], ${keys.map((k) => k.rowNum)}::int[], ${keys.map((k) => k.claim)}::text[], ${keys.map((k) => k.partial ? "t" : "f")}::text[]) AS k(source_id, slug, row_num, claim, partial)
+  const pre = renderFragment(sqlFragment`SELECT DISTINCT k.source_id, k.slug, k.row_num, k.claim, k.partial, k.entity
+      FROM unnest(${keys.map((k) => k.sourceId)}::text[], ${keys.map((k) => k.slug)}::text[], ${keys.map((k) => k.rowNum)}::int[], ${keys.map((k) => k.claim)}::text[], ${keys.map((k) => k.partial ? "t" : "f")}::text[], ${keys.map((k) => k.entity ?? null)}::text[]) AS k(source_id, slug, row_num, claim, partial, entity)
       WHERE EXISTS (SELECT 1 FROM facts hn WHERE hn.source_id = k.source_id AND hn.source_markdown_slug = k.slug AND hn.visibility <> 'world'
         AND CASE WHEN hn.expired_at IS NULL THEN hn.row_num = k.row_num OR ${trustedSql(CELL_STATES_SQL("hn", "k"))} ELSE ${trustedSql(endedWithoutInputSql("hn", CELL_STATES_SQL("hn", "k")))} END)`);
   const cands = await raw(pre.text, pre.params);
   if (!cands.length)
     return [];
   const narrowed = renderFragment(sqlFragment`WITH cands AS MATERIALIZED (
-        SELECT k.source_id, k.slug, k.row_num, k.claim, k.partial
-        FROM unnest(${cands.map((k) => k.source_id)}::text[], ${cands.map((k) => k.slug)}::text[], ${cands.map((k) => Number(k.row_num))}::int[], ${cands.map((k) => k.claim)}::text[], ${cands.map((k) => k.partial)}::text[]) AS k(source_id, slug, row_num, claim, partial)
+        SELECT k.source_id, k.slug, k.row_num, k.claim, k.partial, k.entity
+        FROM unnest(${cands.map((k) => k.source_id)}::text[], ${cands.map((k) => k.slug)}::text[], ${cands.map((k) => Number(k.row_num))}::int[], ${cands.map((k) => k.claim)}::text[], ${cands.map((k) => k.partial)}::text[], ${cands.map((k) => k.entity)}::text[]) AS k(source_id, slug, row_num, claim, partial, entity)
       ),
       narrower_facts AS MATERIALIZED (
         SELECT f.source_id, f.source_markdown_slug AS slug, CASE WHEN f.expired_at IS NULL THEN f.row_num END AS row_num, f.fact
@@ -22875,7 +22878,7 @@ async function listHeldFenceCells(raw, keys) {
           AND (f.expired_at IS NULL OR ${trustedSql(endedWithoutInputSql("f", `EXISTS (SELECT 1 FROM cands c WHERE c.source_id = f.source_id AND c.slug = f.source_markdown_slug AND ${CELL_STATES_SQL("f", "c")})`))})
           AND ${trustedSql(heldNarrowerAdmitExclusionSql("f"))}
       )
-      SELECT c.source_id, c.slug, c.row_num, c.claim, c.partial,
+      SELECT c.source_id, c.slug, c.row_num, c.claim, c.partial, c.entity,
         EXISTS (SELECT 1 FROM narrower_facts nf WHERE nf.source_id = c.source_id AND nf.slug = c.slug AND nf.row_num = c.row_num) AS by_row,
         EXISTS (SELECT 1 FROM narrower_facts nf WHERE nf.source_id = c.source_id AND nf.slug = c.slug AND (CASE WHEN c.partial = 't' THEN strpos(nf.fact, c.claim) > 0 ELSE nf.fact = c.claim END)) AS by_claim
       FROM cands c`);
@@ -22884,23 +22887,23 @@ async function listHeldFenceCells(raw, keys) {
   const seen = new Set;
   const add = (r) => {
     const rowNum = Number(r.row_num);
-    const key = `${r.source_id}\x00${r.slug}\x00${rowNum}\x00${r.claim}`;
+    const key = `${r.source_id}\x00${r.slug}\x00${rowNum}\x00${r.claim}\x00${r.entity ?? ""}`;
     if (seen.has(key))
       return;
     seen.add(key);
-    out.push({ source_id: r.source_id, slug: r.slug, row_num: rowNum, claim: r.claim });
+    out.push({ source_id: r.source_id, slug: r.slug, row_num: rowNum, claim: r.claim, ...r.entity === null ? {} : { entity: r.entity } });
   };
   const needWorld = [];
   for (const r of rows) {
     if (r.by_row === true)
       add(r);
     else if (r.by_claim === true)
-      needWorld.push({ source_id: r.source_id, slug: r.slug, row_num: Number(r.row_num), claim: r.claim, partial: r.partial });
+      needWorld.push({ source_id: r.source_id, slug: r.slug, row_num: Number(r.row_num), claim: r.claim, partial: r.partial, entity: r.entity });
   }
   if (needWorld.length) {
-    const world = renderFragment(sqlFragment`SELECT DISTINCT k.source_id, k.slug, k.row_num, k.claim
-      FROM unnest(${needWorld.map((k) => k.source_id)}::text[], ${needWorld.map((k) => k.slug)}::text[], ${needWorld.map((k) => k.row_num)}::int[], ${needWorld.map((k) => k.claim)}::text[], ${needWorld.map((k) => k.partial)}::text[]) AS k(source_id, slug, row_num, claim, partial)
-      WHERE NOT ${trustedSql(heldWorldEligibleClaimSql("k.source_id", "k.slug", "k.claim", "k.partial = 't'"))}`);
+    const world = renderFragment(sqlFragment`SELECT DISTINCT k.source_id, k.slug, k.row_num, k.claim, k.entity
+      FROM unnest(${needWorld.map((k) => k.source_id)}::text[], ${needWorld.map((k) => k.slug)}::text[], ${needWorld.map((k) => k.row_num)}::int[], ${needWorld.map((k) => k.claim)}::text[], ${needWorld.map((k) => k.partial)}::text[], ${needWorld.map((k) => k.entity)}::text[]) AS k(source_id, slug, row_num, claim, partial, entity)
+      WHERE NOT ${trustedSql(heldWorldEligibleClaimSql("k.source_id", "k.slug", "k.claim", "k.partial = 't'", "k.entity"))}`);
     const held = await raw(world.text, world.params, { jitOff: true });
     for (const r of held)
       add(r);
@@ -22955,15 +22958,15 @@ async function readFenceOverlayRows(raw, page, incoming, opts) {
         narrowerByClaim.add(idx);
     }
   }
-  let worldClaims = new Set;
+  let opened = new Set;
   if (narrowerByClaim.size) {
-    const needWorldClaims = [...new Set([...narrowerByClaim].map((idx) => incoming[idx].claim))];
+    const needWorld = [...narrowerByClaim];
     const world = renderFragment(sqlFragment`WITH v AS MATERIALIZED (SELECT ${page.sourceId}::text AS source_id, ${page.slug}::text AS slug)
-      SELECT c.claim FROM unnest(${needWorldClaims}::text[]) AS c(claim)
+      SELECT c.idx FROM unnest(${needWorld}::int[], ${needWorld.map((idx) => incoming[idx].claim)}::text[], ${needWorld.map((idx) => incoming[idx].entity ?? null)}::text[]) AS c(idx, claim, entity)
       CROSS JOIN v
-      WHERE ${trustedSql(heldWorldEligibleClaimSql("v.source_id", "v.slug", "c.claim"))}`);
+      WHERE ${trustedSql(heldWorldEligibleClaimSql("v.source_id", "v.slug", "c.claim", "false", "c.entity"))}`);
     const worldRows = await raw(world.text, world.params, { jitOff: true });
-    worldClaims = new Set(worldRows.map((r) => r.claim));
+    opened = new Set(worldRows.map((r) => Number(r.idx)));
   }
   return rows.map((r, idx) => ({
     row_num: Number(r.row_num),
@@ -22972,7 +22975,7 @@ async function readFenceOverlayRows(raw, page, incoming, opts) {
     row_flagged: r.row_flagged,
     purged: r.purged === true,
     held: r.held === true,
-    narrower: narrowerByRow.has(idx) || narrowerByClaim.has(idx) && !worldClaims.has(incoming[idx].claim)
+    narrower: narrowerByRow.has(idx) || narrowerByClaim.has(idx) && !opened.has(idx)
   }));
 }
 var CELL_STATES_SQL = (f, k) => `(CASE WHEN ${k}.partial = 't' THEN strpos(${f}.fact, ${k}.claim) > 0 ELSE ${f}.fact = ${k}.claim END)`;
