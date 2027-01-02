@@ -201,8 +201,12 @@ export async function toMessages(wire: WireMessage, directory: Directory, bailey
 /** What is kept of an arrival beside its text: the stanza it came in, or what Baileys read of it. `me` is the owner as he was then. */
 export type Arrival = { me: { id: string; lid?: string } } & ({ stanza: Stanza } | { wire: WireMessage });
 
-/** Reads one arrival: a message, the messages the phone sends when it's linked, or one it sent again on request. */
-export async function readArrival(arrival: { raw: string; plain: Uint8Array | null; receivedAt: number }, directory: Directory, baileys: BaileysRead, downloads: unknown = {}): Promise<ChatMessage[]> {
+/**
+ * Reads one arrival: a message, the messages the phone sends when it's linked, or one it sent again on request.
+ * `fetched` runs the download of a part of the history and may give it up.
+ */
+export async function readArrival(arrival: { raw: string; plain: Uint8Array | null; receivedAt: number }, directory: Directory, baileys: BaileysRead,
+  fetched: <T>(download: (signal?: AbortSignal) => Promise<T>) => Promise<T> = download => download()): Promise<ChatMessage[]> {
   const raw = JSON.parse(arrival.raw) as Arrival;
   const { me } = raw;
   if (!arrival.plain) throw new Error('This arrival holds no message.');
@@ -215,7 +219,10 @@ export async function readArrival(arrival: { raw: string; plain: Uint8Array | nu
   // Only the owner's own phone may hand over the history or a message again.
   const own = fullMessage.key.fromMe ? baileys.normalizeMessageContent(fullMessage.message)?.protocolMessage : undefined;
   if (own?.historySyncNotification) {
-    const history = await baileys.downloadAndProcessHistorySyncNotification(own.historySyncNotification, downloads).catch((error: unknown) => {
+    const part = own.historySyncNotification;
+    const read = (signal?: AbortSignal) => baileys.downloadAndProcessHistorySyncNotification(part, { signal });
+    // A small part comes along in the message itself.
+    const history = await (part.initialHistBootstrapInlinePayload?.length ? read() : fetched(read)).catch((error: unknown) => {
       // Only the server's name: the rest of the address opens the file.
       const reason = (error instanceof Error ? error.message : String(error)).replace(/https?:\/\/([^\s/]+)\S*/g, '$1');
       throw new Error(`${HISTORY_UNREAD} (${reason}).`);
@@ -225,13 +232,13 @@ export async function readArrival(arrival: { raw: string; plain: Uint8Array | nu
       const name = contact.name ?? contact.notify;
       if (contact.id && name) directory.rename(baileys.jidNormalizedUser(contact.id), name, !!contact.name);
     }
-    const read = (await Promise.all(history.messages.map(async wire => {
+    const said = (await Promise.all(history.messages.map(async wire => {
       baileys.cleanMessage(wire, me.id, lid);
       return toMessages(wire, directory, baileys, arrival.receivedAt, [me.id, lid]);
     }))).flat();
     // The newest comes first there, so messages of one second would be the wrong way round.
-    const back = read.reduce((n, { chat, sentAt }, at) => n + (read[at - 1]?.chat !== chat ? 0 : Math.sign(Date.parse(read[at - 1]!.sentAt) - Date.parse(sentAt))), 0);
-    return back > 0 ? read.reverse() : read;
+    const back = said.reduce((n, { chat, sentAt }, at) => n + (said[at - 1]?.chat !== chat ? 0 : Math.sign(Date.parse(said[at - 1]!.sentAt) - Date.parse(sentAt))), 0);
+    return back > 0 ? said.reverse() : said;
   }
   const answers = own?.peerDataOperationRequestResponseMessage?.peerDataOperationResult as Array<{ placeholderMessageResendResponse?: { webMessageInfoBytes?: Uint8Array } }> | undefined;
   if (answers) {
