@@ -44,6 +44,8 @@
  * bounds how long the rows may be held. Only those two statements changed in both Postgres entries; same positions, same order.
  * #11880: the publication locks the counters after the page and its file, right before its effects, so the two statements that create and
  * lock the counter rows moved there; the completion names the columns it returns, without the intent. No other statement changed or moved.
+ * #15236: the fence guard's locked fact read also takes the repetition of a private fact that waits for the owner. Both entries were re-captured with
+ * CAPTURE_FOLD_NOOP=1 on both engines and differ only in that statement; same position, same order.
  * CAPTURE_FOLD_NOOP=1 rewrites the fixture for the engine under test (only ever from the pre-hook commit).
  */
 import { describe, expect, test } from 'bun:test';
