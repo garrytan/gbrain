@@ -11,6 +11,8 @@ import { BrainCollectorStore, COLLECTOR_STATE_OP } from '../src/core/connectors/
 import type { CollectorSettings } from '../src/core/connectors/saving.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
+import { connectorWaitBudget } from '../src/core/persistence/connector-sync.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -141,6 +143,40 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op=$1 AND completed_keys->0->>'source_id'=$2`, [COLLECTOR_STATE_OP, source.id]);
     expect((await store.status(source)).lastRun).toBeNull();
     await expect(later()).rejects.toMatchObject({ code: 'invalid_params' });
+  });
+
+  here('before the first page both can, also after a run that found nothing or failed, and the next run goes by them', async () => {
+    const fake = workspace(), [dm] = fake.channels, words = dm!.messages;
+    dm!.messages = [];
+    const { source, sync, pages } = await added(fake, { timezone: 'UTC', start: new Date(NOW - 30 * DAY).toISOString() });
+    const change = (settings: CollectorSettings) => addCollectorSource(engine, { ...source, sourceId: source.id, settings }, { slack: { everyMinutes: 15, load: async () => slackCollector } });
+    await sync();
+    dm!.messages = [...words, say(NOW - 5 * DAY, 'Too early.'), say(Date.parse('2026-06-13T18:00:00Z'), 'Sunday in Tokyo.')];
+    fake.refuse = method => method === 'conversations.history' ? 'channel_not_found' : undefined;
+    await sync(HOUR);
+    expect(await change({ timezone: 'Asia/Tokyo', start: NOW - 3 * DAY })).toMatchObject({ changed: true });
+    fake.refuse = undefined;
+    await sync(DAY);
+    const before = await pages();
+    expect(Object.keys(before)).toEqual(['slack/dalice0001/2026-06-14']);
+    expect(before['slack/dalice0001/2026-06-14']).toContain('Sunday in Tokyo.');
+    await sync(DAY + HOUR, { full: true });
+    expect(await pages()).toEqual(before);
+    await expect(change({ timezone: 'UTC' })).rejects.toMatchObject({ code: 'invalid_params' });
+  });
+
+  if (managed) here('nor can they while its first page is accepted and not yet written', async () => {
+    const { source, sync, pages } = await added(workspace(say(NOW - HOUR, 'Late.')));
+    const gate = Promise.withResolvers<void>(), before = connectorWaitBudget.ms;
+    connectorWaitBudget.ms = 1_500;
+    installFaultHook(async point => { if (point === 'consumer:preparing') await gate.promise; });
+    try {
+      await sync();
+      expect(await pages()).toEqual({});
+      await expect(addCollectorSource(engine, { ...source, sourceId: source.id, settings: { start: NOW - 2 * HOUR } }, { slack: { everyMinutes: 15, load: async () => slackCollector } })).rejects.toMatchObject({ code: 'invalid_params' });
+    } finally { installFaultHook(undefined); gate.resolve(); connectorWaitBudget.ms = before; }
+    await sync(HOUR);
+    expect(Object.keys(await pages())).toHaveLength(2);
   });
 
   here('what couldn\'t be read isn\'t counted as missing any more once everything was read again', async () => {

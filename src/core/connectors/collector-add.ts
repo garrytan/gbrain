@@ -10,6 +10,10 @@ import { CollectorAccountTakenError, type CollectorSource, type CollectorSourceS
 
 export interface CollectorAdded { source: CollectorSource; created: boolean; changed: boolean }
 
+/** Also one that a managed brain accepted and has yet to write. */
+const hasPages = async (engine: BrainEngine, id: string) => (await engine.executeRaw(`SELECT 1 FROM sources WHERE id = $1 AND (EXISTS (SELECT 1 FROM pages WHERE source_id = $1)
+  OR EXISTS (SELECT 1 FROM persistence_requests WHERE source_id = $1 AND (state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL)))`, [id])).length > 0;
+
 export async function addCollectorSource(engine: BrainEngine, spec: CollectorSourceSpec, collectors: Readonly<Record<string, ListedCollector>> = COLLECTORS): Promise<CollectorAdded> {
   const { account: { service, id } } = spec;
   const store = new BrainCollectorStore(engine);
@@ -22,8 +26,7 @@ export async function addCollectorSource(engine: BrainEngine, spec: CollectorSou
     const setup = changed && Object.hasOwn(collectors, service) ? (await collectors[service]!.load()).setup : undefined;
     try { setup?.checkChange?.(source.settings, settings); } catch (refused) {
       // Before the first page every change is fine, unless a run is about to make one.
-      const configured = await withRefreshingLock(engine, collectorLockId(source.account), async () =>
-        (await store.status(source)).lastRun || (await engine.executeRaw('SELECT 1 FROM pages WHERE source_id = $1 LIMIT 1', [source.id])).length ? null : store.configure(source, settings))
+      const configured = await withRefreshingLock(engine, collectorLockId(source.account), async () => await hasPages(engine, source.id) ? null : store.configure(source, settings))
         .catch((error: unknown) => { if (error instanceof LockUnavailableError) return null; throw error; });
       if (!configured) throw refused;
       return { source: configured, created: !known, changed };

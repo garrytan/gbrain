@@ -62,7 +62,7 @@ const PEOPLE_MAX_AGE_MS = 7 * DAY;
 const SAVE_POSITION_EVERY_MS = 30_000;
 
 export interface SlackPersonSettings {
-  /** The IANA zone whose midnight starts a page. It stays what it was in the first run. */
+  /** The IANA zone whose midnight starts a page. It stays what it was for the first page. */
   timezone: string;
   /** Epoch ms; nothing older is loaded. Null: everything Slack still has. It can be moved back later, which loads what lies between; a later one changes nothing, unless the position is gone (`checkChange` refuses it). */
   start: number | null;
@@ -111,6 +111,8 @@ export interface SlackPersonPosition {
   people: Record<string, SlackUser & { at: number }>;
   /** How many steps for `recent` there were. */
   turns: number;
+  /** A page was saved. Until then another time zone or a later start begins anew. */
+  has_pages?: true;
   /** The last run ended before it was through with the older history's part. */
   older_waits?: boolean;
 }
@@ -215,6 +217,9 @@ export async function readSlackAsPerson(api: SlackApi, shelf: SlackShelf, settin
     throw new SlackPersonMismatchError('connector_account_changed', wrong.team !== who.team
       ? 'slack: this token belongs to another workspace than the one these pages came from' : 'slack: this token belongs to another person than the one these pages came from');
   }
+  if (!position.has_pages && position.account && (position.timezone !== settings.timezone || (settings.start ?? 0) > (position.start ?? 0))) {
+    Object.assign(position, { timezone: settings.timezone, start: settings.start, chats: {} });
+  }
   const moved = position.start !== undefined && position.start !== null && (settings.start === null || settings.start < position.start) ? position.start : null;
   if (!position.account || moved !== null) {
     // Before the first page, so that a run that breaks off can't be continued with somebody else's token.
@@ -263,7 +268,7 @@ class PersonRun {
       for (const { chat, day } of this.shelf.toldOf?.() ?? []) {
         if (!listed.has(chat)) { if (day === undefined) await this.shelf.readAgain?.(chat); continue; }
         const at = this.chatPosition(chat);
-        if (day === undefined) at.failed ??= 'recent'; else (at.again ??= {})[day] ??= this.runStart;
+        if (day === undefined) at.failed = at.failed === 'older' && at.older.length ? 'older' : 'recent'; else (at.again ??= {})[day] ??= this.runStart;
       }
       try {
         for (const chat of chats) if (!this.position.chats[chat.id]?.recent && this.isDue(chat)) this.begin(this.chatPosition(chat.id));
@@ -535,6 +540,7 @@ class PersonRun {
       const markdown = connectorRender(renderSlackDay({ channel: info, day, timezone: this.settings.timezone, account: this.account, messages, replies,
         users: this.position.people, privateOnly: true, skip: this.settings.skip, aged }), { path, slack_channel_id: info.id });
       if (await this.shelf.savePage({ path, markdown, chat: info.id, day })) this.result.saved++;
+      this.position.has_pages = true;
     }, { day });
     if (!isSaved) { (at.again ??= {})[day] = this.runStart + AGAIN_EVERY_MS; return; }
     this.settled(at, day);

@@ -906,6 +906,26 @@ describe('when a page cannot be saved', () => {
       expect(broken.stopped?.reason).toBe(asked === 5 ? 'failing' : undefined);
     }
   });
+
+  test('a conversation that was read to its end isn\'t called missing for ever when the run stops before it says so', async () => {
+    const fake = workspace(), told = new Set<string>();
+    let isOver = false;
+    const s = shelf({ setAside: async (_error, chat) => { told.add(chat); }, toldOf: () => [...told].map(chat => ({ chat })),
+      readAgain: async chat => { if (isOver) throw Object.assign(new Error('over'), { name: 'AbortError' }); told.delete(chat); } });
+    const id = fake.channels[0]!.id;
+    fake.refuse = (method, channel) => method === 'conversations.history' && channel === id ? 'access_denied' : undefined;
+    await run(fake, s);
+    expect([...told]).toEqual([id]);
+    fake.refuse = undefined;
+    const position = (await s.position())!;
+    Object.assign(position.chats[id]!, { recent: null, older: [], failed: 'older', failed_until: 0 });
+    await s.savePosition(position);
+    isOver = true;
+    await run(fake, s, { now: NOW + DAY }).catch(() => {});
+    isOver = false;
+    for (const days of [1, 2]) await run(fake, s, { now: NOW + days * DAY + HOUR });
+    expect([...told]).toEqual([]);
+  });
 });
 
 describe('names and what a run says', () => {
