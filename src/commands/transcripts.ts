@@ -384,7 +384,7 @@ export function fmtSummary(r: TranscriptsIngestResult, sourceId = 'default'): st
   if (partly.length) lines.push(...unmatchedLines(partly.map(s => ({ id: s.sessionId, title: s.title, page: s.olderPage!, messages: s.unmatched! }))));
   if (r.sessionsUndecided) {
     const waiting = r.files.flatMap(f => f.sessions).filter(s => ownerDecides(s.code));
-    lines.push(`not saved: ${waiting.length} chat(s), because an older page may be the same one or its new messages can't go there (gbrain may not write to it, or others could read them). To save one on a page of its own as well, import again with --as-new <ID,ID>:`,
+    lines.push(`not saved: ${waiting.length} chat(s), because an older page may be the same one or its new messages can't go there (gbrain may not write to it, others could read them, or it holds other chats too). To save one on a page of its own as well, import again with --as-new <ID,ID>:`,
       ...waiting.slice(0, UNDECIDED_NAMED).map(s => `  ${s.sessionId}${s.title ? ` "${s.title}"` : ''}${s.olderPage ? ` and ${s.olderPage.slug} (source ${s.olderPage.source_id})` : ''}`),
       ...(waiting.length > UNDECIDED_NAMED ? [`  and ${waiting.length - UNDECIDED_NAMED} more (--json lists them all)`] : []));
   }
