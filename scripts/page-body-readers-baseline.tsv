@@ -62,7 +62,8 @@ src/core/facts/backstop.ts	exclusionOfPageWrite	field	INLINE	#13603: the text ha
 src/core/facts/filed-facts.ts	prose	field	INLINE	tells whether the text an automatic fact came from is gone; goneAutomaticFacts returns before it when either body was not read whole (bodyUnread), so a segmented page retires no fact
 src/core/google/own-text.ts	lastRender	field	SEGW	the saved version with the connector's last render; a segmented one is read with materializeSegmentedBody
 src/core/google/own-text.ts	lastRender	sql	SEGW	the saved version with the connector's last render; body_storage and body_generation come along, and a segmented one is read with materializeSegmentedBody
-src/core/google/own-text.ts	pageAsRendered	field	SEGW	the page its caller read whole with storedConnectorPage, or lastRender's text, which reads a segmented version with materializeSegmentedBody
+src/core/google/own-text.ts	asRendered	field	SEGW	the page its caller read whole with storedConnectorPage, or lastRender's text, which reads a segmented version with materializeSegmentedBody
+src/core/google/own-text.ts	renderedParts	field	NONE	a page or version from the Rust engine's answer, or a parsed render, always whole; no row of pages is read
 src/core/google/own-text.ts	renderBelow	sql	META	only hashes of the page and its saved versions, to find the one a revert went back to; a segmented one counts as different from all others
 src/core/google/own-text.ts	ownTextOf	field	SEGW	the stored page a render replaces; a segmented one is read with materializeSegmentedBody
 src/core/google/own-text.ts	renderWithOwnText	call:serializePageToMarkdown	INLINE	the body of the parsed render with its notes, never the stored body; ownTextOf reads a stored segmented page with materializeSegmentedBody
@@ -84,6 +85,12 @@ src/cli/page-render.ts	formatGetPage	field	STREAM
 src/cli/rust-next/archive.ts	chatDays	field	NONE	the body and timeline that parseMarkdown gives back for a page from the Rust engine's answer, always whole; no row of pages is read
 src/cli/rust-next/google.ts	pagesOf	call:serializeMarkdown	INLINE	the new render with the notes of the page it replaces; the Rust engine has no segmented pages
 src/cli/rust-next/google.ts	pagesOf	field	INLINE	the body of the new render, for the page it is saved to; the Rust engine has no segmented pages
+src/cli/rust-next/collector-store.ts	same	field	NONE	the parsed texts of two pages; from parseMarkdown or the Rust engine's answer, always whole, and no row of pages is read
+src/cli/rust-next/collector-store.ts	textOf	call:serializeMarkdown	NONE	a parsed page, for the text it is saved with; from parseMarkdown or the Rust engine's answer, always whole, and no row of pages is read
+src/cli/rust-next/collector-store.ts	textOf	field	NONE	a parsed page, for the text it is saved with; from parseMarkdown or the Rust engine's answer, always whole, and no row of pages is read
+src/cli/rust-next/collector-store.ts	RustRun.lastMade	field	NONE	what a page says and said; from parseMarkdown or the Rust engine's answer, always whole, and no row of pages is read
+src/cli/rust-next/collector-store.ts	RustRun.withTheirs	field	NONE	the new render with the notes of the page it replaces; from parseMarkdown or the Rust engine's answer, always whole, and no row of pages is read
+src/cli/rust-next/collector-store.ts	RustRun.addText	field	NONE	the page with the added text; from parseMarkdown or the Rust engine's answer, always whole, and no row of pages is read
 src/commands/brainstorm.ts	runBrainstormCli	call:serializeMarkdown	SEGW	
 src/commands/brainstorm.ts	withLabels	call:serializeMarkdown	NONE	not a stored page body: the markdown of an idea page this save just composed
 src/commands/brainstorm.ts	withLabels	field	NONE	not a stored page body: the markdown of an idea page this save just composed

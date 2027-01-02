@@ -4,10 +4,11 @@ use crate::brain::{Brain, SOURCES, keep, listed};
 use crate::records::Records;
 use gbrain_records::access::is_id;
 use gbrain_records::load::COPIED_AT;
-use gbrain_records::rows::{Change, Source, Version};
-use gbrain_records::store::{Error, Result};
+use gbrain_records::rows::{Body, Change, Page, Source, Version};
+use gbrain_records::store::{Called, Error, Result};
 use gbrain_sources::{Place, Push};
 use serde_json::{Value, json};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
@@ -169,20 +170,37 @@ impl Brain {
         let now = self.records.store().snapshot()?;
         hashes.iter().map(|h| now.unchecked().is_purged(source, h)).collect()
     }
-    /// What the page said before, the newest first, without the `back` newest: about 4 MB at once, and in `next` how many are known then, if there are more.
+    /// What the page said before, the newest first, and then what deleted ones of its name did: one that is brought back begins without its versions. Without the
+    /// `back` newest: about 4 MB at once, and in `next` how many are known then, if there are more.
     pub fn saved_text(&self, source: &str, slug: &str, back: usize) -> Result<Value> {
         let now = self.records.store().snapshot()?;
         let Some(page) = now.unchecked().page_meant(source, slug, true)? else {
             return Ok(json!({ "texts": [], "next": null }));
         };
-        let versions = now.unchecked().children::<Version>(page)?;
-        let (mut texts, mut room) = (Vec::new(), 4 << 20);
-        for (_, v) in versions.iter().rev().skip(back) {
-            if room == 0 {
-                return Ok(json!({ "next": back + texts.len(), "texts": texts }));
+        let mut gone = Vec::new();
+        for (id, _) in now.unchecked().called(source, slug)?.into_iter().filter(|(id, how)| *how == Called::Deleted && *id != page) {
+            gone.extend(now.unchecked().get::<Page>(id, 0)?.map(|p| (p.updated_lsn, id, p)));
+        }
+        gone.sort_by_key(|(at, id, _)| Reverse((*at, *id)));
+        let (mut texts, mut room, mut skip) = (Vec::new(), 4 << 20, back);
+        for (id, was) in std::iter::once((page, None)).chain(gone.into_iter().map(|(_, id, p)| (id, Some(p)))) {
+            let last = match was {
+                Some(p) => now.unchecked().get::<Body>(id, 0)?.map(|b| (p.title, p.frontmatter, b.truth, true)),
+                None => None,
+            };
+            let versions = now.unchecked().children::<Version>(id)?;
+            let versions = versions.into_iter().rev().map(|(_, v)| (v.was_deleted(), v)).map(|(deleted, v)| (v.title, v.frontmatter, v.truth, deleted));
+            for (title, frontmatter, truth, deleted) in last.into_iter().chain(versions) {
+                if skip > 0 {
+                    skip -= 1;
+                    continue;
+                }
+                if room == 0 {
+                    return Ok(json!({ "next": back + texts.len(), "texts": texts }));
+                }
+                room = usize::saturating_sub(room, truth.len());
+                texts.push(json!({ "title": title, "frontmatter": frontmatter, "truth": truth, "deleted": deleted }));
             }
-            room = usize::saturating_sub(room, v.truth.len());
-            texts.push(json!({ "title": v.title, "frontmatter": v.frontmatter, "truth": v.truth, "deleted": v.was_deleted() }));
         }
         Ok(json!({ "texts": texts, "next": null }))
     }

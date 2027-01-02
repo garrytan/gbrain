@@ -303,6 +303,11 @@ fn what_a_page_of_a_service_said_before_is_there_and_once_purged_its_item_is_kno
     }
     let texts = |back| brain.saved_text("s", "post", back).unwrap()["texts"].as_array().unwrap().iter().map(|t| t["truth"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     assert_eq!((texts(0), texts(1)), (vec!["second".to_owned(), "first".into()], vec!["first".to_owned()]));
+    // One that was deleted and is brought back is a new page, and what the deleted one said comes after its own.
+    brain.save(&Change::DeletePage { source: "s".into(), slug: "post".into(), at: "2026-01-02T00:00:00Z".into() }, &Embeddings::new()).unwrap();
+    save("post", "fourth", "connector:collector");
+    assert_eq!((texts(0), texts(2)), (["third", "second", "first"].map(str::to_owned).to_vec(), vec!["first".to_owned()]));
+    assert_eq!(brain.saved_text("s", "post", 0).unwrap()["texts"][0]["deleted"], true);
     assert_eq!(brain.saved_text("s", "nothing", 0).unwrap(), json!({ "texts": [], "next": null }));
 
     // The hash of {"collector_item":"post/1"}. A page that somebody else wrote with that line stands for no item.

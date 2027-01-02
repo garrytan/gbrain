@@ -166,6 +166,7 @@ class RustRun {
     let fault: { error: unknown } | null = null;
     try {
       if (this.items.isLost) this.items.fill((await this.namingItems()).map(({ slug, item, part }) => ({ item, slug, ...(part === undefined ? {} : { part }), made: [] })));
+      await this.takeBack();
       const end = await work(this.face());
       await this.last.catch(() => undefined);
       result.more = end?.more ?? false;
@@ -244,9 +245,9 @@ class RustRun {
     if (this.signal.aborted) throw new CollectorStoppedError(collectorStopOf(null, this.signal)!);
   }
 
-  private putAside({ item, part }: Of, code: string, message: string): void {
+  private putAside({ item, part }: Of, code: string, message: string): AsideItem {
     const clean = (text: string) => sanitizeForJsonb(text.slice(0, 500));
-    putAside(this.aside, { item: clean(item), ...(part === undefined ? {} : { part: clean(part) }) }, clean(code), clean(message), Date.now());
+    return putAside(this.aside, { item: clean(item), ...(part === undefined ? {} : { part: clean(part) }) }, clean(code), clean(message), Date.now());
   }
   private refuse(of: Of, code: string, message: string): Refused {
     this.result.refused++;
@@ -267,10 +268,12 @@ class RustRun {
   private readonly run: Run = (command, params) => runRustNextCommand(this.gbrain, { local: true }, { program: 'gbrain', source: this.source.id }, command, { ...params, source_id: this.source.id });
   /** A write is known by its ID alone. */
   private ofWrite(command: string, request_id: string): Promise<Params> { return runRustNextCommand(this.gbrain, { local: true }, { program: 'gbrain', source: this.source.id }, command, { request_id }); }
+  /** What Git says of a write, and how one of an item is told from an addition to its page. */
+  private reason(isText = false): string { return `${isText ? 'Text from' : 'From'} ${this.source.account.service}`; }
   /** Writes only while the account is this run's. */
   private write(command: string, params: Params): Promise<Saved> {
     this.check();
-    return this.run(command, { reason: `From ${this.source.account.service}`, ...params }) as Promise<Saved>;
+    return this.run(command, { reason: this.reason(), ...params }) as Promise<Saved>;
   }
   private async get(slug: string): Promise<StoredPage | null> {
     try { return await this.run('get_page', { slug, include_content: true, include_deleted: true }) as unknown as StoredPage; } catch (error) {
@@ -327,7 +330,10 @@ class RustRun {
     this.items.set({ item, slug, ...(part === undefined ? {} : { part }), made: [...(before?.made ?? []).filter(old => !isDeepStrictEqual(old, made)), made].slice(-MADE_MOST) });
   }
 
-  /** What the collector last wrote on this page, as far as it is still known: of the page itself, or else of the newest version that has its text. */
+  /**
+   * What the collector wrote on this page, as far as it is still known: of the page itself, or else of the version that leaves the least for somebody
+   * else's, the newest of those. After a conflict in Git the page goes on from an older one than the last.
+   */
   private async lastMade(page: StoredPage, is: ParsedMarkdown, item: string, render?: ParsedMarkdown): Promise<{ sure: true; text: ParsedMarkdown } | null> {
     const made = this.items.all.get(item)?.made ?? [];
     if (!made.length) return null;
@@ -343,11 +349,14 @@ class RustRun {
     };
     const here = of(is);
     if (here) return here;
+    let best: { found: { sure: true; text: ParsedMarkdown }; theirs: number } | null = null, more = MADE_MOST * 4;
     for await (const { title, frontmatter, truth } of this.savedTexts(page.slug)) {
       const found = of({ title, compiled_truth: truth, frontmatter });
-      if (found) return found;
+      const theirs = found && ownTextBeside(is, found.text, found).join('\n').length;
+      if (found && theirs !== null && (!best || theirs < best.theirs)) best = { found, theirs };
+      if (best && (best.theirs === 0 || --more <= 0)) break;
     }
-    return null;
+    return best?.found ?? null;
   }
 
   /** The new text with what somebody else has on the page. The engine keeps the tables of facts and takes itself. */
@@ -400,7 +409,7 @@ class RustRun {
       const id = requestId ?? randomUUID();
       let saved: Saved;
       try {
-        saved = await this.write('put_page', { slug: name, content: textOf(text), request_id: id, allow_shrink: true, allow_empty: true, ...(page ? { expected_revision: page.revision } : {}) });
+        saved = await this.write('put_page', { slug: name, content: textOf(text), request_id: id, reason: this.reason(of.isText), allow_shrink: true, allow_empty: true, ...(page ? { expected_revision: page.revision } : {}) });
       } catch (error) {
         if (!isConflict(error) || tries >= TRIES) throw error;
         continue;
@@ -430,6 +439,19 @@ class RustRun {
     this.state.given_up = [...(this.state.given_up ?? []), requestId].slice(-GIVEN_UP_MOST);
     this.writeOut();
     await this.ofWrite('cancel_write_request', requestId);
+  }
+
+  /** What Git kept out after the save was answered: the item is asked for again in this run. An addition stays, for its collector asks what became of it. */
+  private async takeBack(): Promise<void> {
+    const { conflicts } = await this.run('list_write_conflicts', {}) as unknown as { conflicts: Array<{ request_id: string; reason: string; pages: Array<{ held: string | null; before: string | null }> }> };
+    for (const { request_id, pages } of conflicts.filter(({ reason }) => reason === this.reason())) {
+      const of = pages.map(({ held, before }) => parseMarkdown(held ?? before ?? '').frontmatter).find(header => isByConnector(header) && typeof header.collector_item === 'string');
+      if (!of) continue;
+      this.check();
+      this.putAside({ item: of.collector_item as string, ...(typeof of.collector_part === 'string' ? { part: of.collector_part } : {}) }, 'write_conflict', IN_CONFLICT).tryAgainAt = Date.now();
+      this.writeOut();
+      await this.ofWrite('cancel_write_request', request_id);
+    }
   }
 
   private async outcomeOf(requestId: string): Promise<AdditionOutcome> {

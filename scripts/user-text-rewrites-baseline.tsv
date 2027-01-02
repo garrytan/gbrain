@@ -60,6 +60,7 @@ src/core/post-upgrade-notice.ts	text_rewrite	1	own state: gbrain writes this fil
 src/core/postgres-engine.ts	page_erase	2	engine: the storage method itself
 src/core/repair/url-clone-fences.ts	text_rewrite	1	to move: step 6 (notes changed by the nightly cycle and repairs)
 src/core/repo-visibility.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/rust-next/collector-settings.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
 src/core/setup/brain-first.ts	text_rewrite	4	to move: step 4 (another tool's settings, skills, hooks or instruction file)
 src/core/setup/cursor-skill-pins.ts	text_rewrite	3	to move: step 4 (another tool's settings, skills, hooks or instruction file)
 src/core/setup/hermes-skill-pins.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)

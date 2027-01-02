@@ -8,7 +8,7 @@ use gbrain_records::store::Result;
 use gbrain_save::commands::Key;
 use gbrain_sources::Place;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::DirBuilderExt;
@@ -49,10 +49,12 @@ pub fn go_on(there: &Path, old: Option<&Brain>, is_same: bool, at: &Path) -> Res
         let (at, there) = (at.join(COLLECTORS), there.join(COLLECTORS));
         // A source that the backup lacks would be made anew by these.
         if sources.iter().any(|s| format!("{}.json", s.source) == name.to_string_lossy()) {
-            for name in [name.clone(), Path::new(&name).with_extension("items").into()] {
-                if let Some(text) = read(&there.join(&name))? {
-                    write(&at, &name, &text)?;
-                }
+            if let Some(text) = read(&there.join(&name))? {
+                write(&at, &name, &text)?;
+            }
+            let items: OsString = Path::new(&name).with_extension("items").into();
+            if let Some(now) = read(&there.join(&items))? {
+                write(&at, &items, &both(&read(&at.join(&items))?.unwrap_or_default(), &now))?;
             }
         }
     }
@@ -71,6 +73,27 @@ pub fn go_on(there: &Path, old: Option<&Brain>, is_same: bool, at: &Path) -> Res
         write(at, NAMES.as_ref(), &all)?;
     }
     Ok(())
+}
+/// The items of both files, each as it is now. A page that no repository has says again what it said then, so the texts of then stay known as the
+/// collector's own. The last one of each is at the end: the first to go are the others.
+fn both(then: &[u8], now: &[u8]) -> Vec<u8> {
+    let items = |text: &[u8]| -> BTreeMap<String, Value> {
+        let all = String::from_utf8_lossy(text).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>();
+        all.into_iter().filter_map(|i| Some((i["item"].as_str()?.to_owned(), i))).collect()
+    };
+    let made = |item: &Value| item["made"].as_array().cloned().unwrap_or_default();
+    let mut all = items(then);
+    for (name, mut item) in items(now) {
+        if let Some(was) = all.get(&name) {
+            let (mut old, mut new) = (made(was), made(&item));
+            let last = [old.pop(), new.pop()];
+            old.extend(new.into_iter().chain(last.into_iter().flatten()));
+            let known = old.iter().enumerate().filter(|(i, one)| !old[i + 1..].contains(one)).map(|(_, one)| one.clone());
+            item["made"] = known.collect();
+        }
+        all.insert(name, item);
+    }
+    all.values().flat_map(|item| format!("{item}\n").into_bytes()).collect()
 }
 /// Whether the page isn't there any more, or another one of the same day. If that can't be told, it counts as there: a chat that comes back can be deleted
 /// again, and one that is never saved again is lost.

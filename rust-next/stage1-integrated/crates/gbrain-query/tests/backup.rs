@@ -1115,7 +1115,7 @@ fn files_beside_the_store_go_on_from_the_living_brain() {
     write("google/team.json", r#"{"config":{"g_account":"a@example.com"},"gmail":{"history":"5"},"waiting":[]}"#);
     write("collectors/team.json", r#"{"settings":{}}"#);
     write("collectors/team.state", r#"{"reached":5}"#);
-    write("collectors/team.items", "one\n");
+    write("collectors/team.items", "{\"item\":\"1\",\"made\":[1,2],\"slug\":\"a\"}\n{\"item\":\"3\",\"made\":[9],\"slug\":\"c\"}\n");
     write("collectors/account.lock", "1\n");
     said(d, &["backup", "brain", "--to", "kept"]);
 
@@ -1133,7 +1133,7 @@ fn files_beside_the_store_go_on_from_the_living_brain() {
     write("google/team.json", r#"{"config":{"g_account":"a@example.com","g_history_days":30},"redact_credentials":true,"gmail":{"history":"9"},"waiting":[1]}"#);
     write("collectors/team.json", r#"{"settings":{"start":"2026"}}"#);
     write("collectors/team.state", r#"{"reached":9}"#);
-    write("collectors/team.items", "one\ntwo\n");
+    write("collectors/team.items", "{\"item\":\"1\",\"made\":[3,4,5],\"slug\":\"b\"}\n{\"item\":\"2\",\"made\":[8],\"slug\":\"d\"}\n{\"item\":\"2\",\"ma");
     for name in ["collectors/news.json", "collectors/news.state", "collectors/news.items", "collectors/since.json", "collectors/since.state"] {
         write(name, "{}");
     }
@@ -1146,8 +1146,10 @@ fn files_beside_the_store_go_on_from_the_living_brain() {
     assert_eq!(json_of("google/team.json"), json!({ "config": { "g_account": "a@example.com", "g_history_days": 30 }, "redact_credentials": true, "gmail": { "history": "5" }, "waiting": [] }));
     // What was linked since reads everything again, and a source that the backup doesn't have stays away.
     assert_eq!((json_of("google/news.json"), d.join("brain/google/since.json").exists()), (json!({ "config": { "g_account": "b@example.com" } }), false));
-    // How far it was read is from the backup. Which page is which item's is from the brain that lives, so no item gets a second page.
-    assert_eq!(["json", "state", "items"].map(|end| read(&format!("collectors/team.{end}"))), [r#"{"settings":{"start":"2026"}}"#, r#"{"reached":5}"#, "one\ntwo\n"]);
+    // How far it was read is from the backup. Which page is which item's is from the brain that lives, so no item gets a second page. The texts that
+    // the service gave are known from both.
+    let items = "{\"item\":\"1\",\"made\":[1,3,4,2,5],\"slug\":\"b\"}\n{\"item\":\"2\",\"made\":[8],\"slug\":\"d\"}\n{\"item\":\"3\",\"made\":[9],\"slug\":\"c\"}\n";
+    assert_eq!(["json", "state", "items"].map(|end| read(&format!("collectors/team.{end}"))), [r#"{"settings":{"start":"2026"}}"#, r#"{"reached":5}"#, items]);
     let mut all: Vec<_> = std::fs::read_dir(d.join("brain/collectors")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
     all.sort();
     assert_eq!(all, ["news.items", "news.json", "team.items", "team.json", "team.state"]);
