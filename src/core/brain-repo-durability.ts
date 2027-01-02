@@ -1109,7 +1109,7 @@ function headSha(repoPath: string): string {
 function pullDetail(o: PullOutcome): { status: StepStatus; detail: string } {
   switch (o.status) {
     case 'up_to_date': return { status: 'ok', detail: 'already up to date with origin' };
-    case 'advanced': return { status: 'fixed', detail: `advanced ${o.from.slice(0, 7)}→${o.to.slice(0, 7)}` };
+    case 'advanced': return { status: 'fixed', detail: `advanced ${o.from.slice(0, 7)}→${o.to.slice(0, 7)}${o.detail ? `; ${o.detail}` : ''}` };
     case 'skipped_dirty': return o.detail ? { status: 'needs_attention', detail: `pull skipped: ${o.detail}` } : { status: 'skipped', detail: 'working tree dirty — pull skipped (in-progress edits preserved)' };
     case 'skipped_busy': return { status: 'skipped', detail: 'another writer holds the commit lock — pull skipped; the next run catches up' };
     case 'blocked':

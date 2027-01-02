@@ -25,7 +25,7 @@ import { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, GIT_ENV, GIT_ENV_AUTH, durab
 export { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, buildGitEnv, GIT_ENV, GIT_ENV_AUTH, durableSsrfFlags } from './git-transport.ts';
 import { inTurns } from './replace-file.ts';
 import { pullShared, acquireCommitLockAsync } from './git/commit-push.ts';
-import { ageMs, CATCH_UP_MS, lagText } from './git/behind.ts';
+import { ageMs, CATCH_UP_MS, lagText, mergedText } from './git/behind.ts';
 import { adoptSameContent, blockedFiles, blockedNextStep, blockedReason, FAST_FORWARD, holdMovedPages, sparseRefusal, type BlockedFiles } from './git/fast-forward.ts';
 
 export type RemoteUrlErrorCode =
@@ -613,7 +613,8 @@ function rebaseInProgress(repoPath: string): boolean {
 
 export type PullOutcome =
   | { status: 'up_to_date' }
-  | { status: 'advanced'; from: string; to: string }
+  /** `detail`: the local edits that were merged with the new version on the way. */
+  | { status: 'advanced'; from: string; to: string; detail?: string }
   /** `detail`: the files in the way, once the checkout has been behind for an hour. */
   | { status: 'skipped_dirty'; detail?: string }
   | { status: 'skipped_busy' }
@@ -658,7 +659,7 @@ export function divergenceSafePull(
   assertManagedFilesystemWrite(repoPath);
   try {
     const r = pullShared(repoPath, { requireClean: true, remoteBranch: branch, fetchTimeoutMs: opts.timeoutMs ?? 300_000 });
-    if (r.status === 'advanced') return { status: 'advanced', from: r.from!, to: r.to! };
+    if (r.status === 'advanced') return { status: 'advanced', from: r.from!, to: r.to!, ...(r.merged_edits ? { detail: mergedText(r.merged_edits) } : {}) };
     if (r.status === 'lagging' && r.blocked_files?.local_only.length) {
       return { status: 'blocked', blocked: r.blocked_files, detail: `pull on ${branch} did not move ${repoPath}: ${r.reason}. ${blockedNextStep(r.blocked_files)}` };
     }

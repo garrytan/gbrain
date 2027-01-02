@@ -1260,6 +1260,7 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
           reason: pull.detail,
         });
       }
+      if (pull.status === 'advanced' && pull.detail) log(pull.detail);
       if (pull.status === 'blocked') log(`WARN: ${pull.detail} Pushing the committed HEAD anyway`);
       if (pull.status === 'skipped_dirty') {
         log(`WARN: tree re-dirtied mid-run — pull skipped; pushing the committed HEAD anyway${pull.detail ? `. ${pull.detail}` : ''}`);

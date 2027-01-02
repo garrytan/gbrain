@@ -9,7 +9,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -18,6 +18,7 @@ import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { gitWriterEntry } from '../src/commands/doctor/checks/git-writer.ts';
 import { divergenceSafePull, pullRepo } from '../src/core/git-remote.ts';
 import { lastPushStatusOf } from '../src/core/brain-repo-durability.ts';
+import { moveOverEdits } from '../src/core/git/merge-edits.ts';
 import { reconcileCheckout } from '../src/core/git/reconcile.ts';
 import { refreshWorktree } from '../src/core/persistence/worktree-refresh.ts';
 import { pathologicalArms } from './pathological/harness.ts';
@@ -163,7 +164,8 @@ describe('a checkout that stays behind says why', () => {
     expect(r.blocked_files).toEqual({ local_only: ['note.md'], edited: expect.arrayContaining(['merges.md', 'conflict.md', 'gone-there.md', 'gone-here.md']) });
     expect({ status: c.status(), head: c.head(), objects: objects() }).toEqual(before);
     const { err } = cli(c, '--pull');
-    expect(err).toContain(`1 file has local edits that merge with the incoming version: merges.md. Commit it (gbrain git commit-push --path ${c.here} -m 'Local edits' -- merges.md)`);
+    expect(err).toContain(`1 file has local edits that merge with the incoming version: merges.md. Nothing to do: gbrain merges it by itself`);
+    expect(err).toContain(`To have it now, commit it (gbrain git commit-push --path ${c.here} -m 'Local edits' -- merges.md).`);
     expect(err).toContain('1 file was changed here and on the remote in the same place: conflict.md.');
     expect(err).toContain('1 file was deleted here and changed on the remote: gone-here.md.');
     expect(err).toContain('Move or rename note.md, or delete it');
@@ -219,6 +221,101 @@ describe('a checkout that stays behind says why', () => {
     expect({ code: r.code, status: doc.status, behind: doc.behind.commits, files: doc.blocking.map((b: { path: string }) => b.path).sort(), blocked: doc.blocked_files, notice: doc.notices?.[0]?.code })
       .toEqual({ code: 0, status: 'skipped_dirty', behind: 1, files: ['conflict.md', 'gone-here.md', 'gone-there.md', 'merges.md', 'note.md'], blocked: undefined, notice: 'checkout_behind' });
   }, 60_000);
+});
+
+/** Local edits in `files` beside incoming ones in the same files, all saved ten minutes ago. */
+function editedHere(hoursAgo: number, files: string[] = ['a.md'], more: (here: string) => void = () => {}) {
+  const c = checkout({ ...Object.fromEntries(files.map(p => [p, text()])), 'conflict.md': text() }, there => { for (const p of [...files, 'conflict.md']) put(there, p, text({ 2: 'theirs' })); }, hoursAgo);
+  for (const p of files) put(c.here, p, text({ 11: 'mine' }));
+  more(c.here);
+  const then = new Date(Date.now() - 600_000);
+  for (const p of [...files, 'conflict.md']) utimesSync(join(c.here, p), then, then);
+  return c;
+}
+const BOTH = text({ 2: 'theirs', 11: 'mine' }), MINE = text({ 11: 'mine' });
+/** Everything a run that changes nothing leaves as it was. */
+const state = (c: Checkout, ...files: string[]) => ({ head: c.head(), status: c.status(), index: git(c.here, 'ls-files', '-s', '-v'), files: files.map(p => read(c.here, p)), refs: git(c.here, 'for-each-ref', 'refs/gbrain') });
+
+describe('local edits that merge no longer keep a checkout behind', () => {
+  test('each edit ends up on top of the new version, still not committed, a staged one still staged; every file is named and its old version can be read back', () => {
+    const c = editedHere(2, ['a.md', 'deep/b c.md', 'ünï.md'], here => git(here, 'add', 'deep/b c.md'));
+    const r = cli(c, '--pull', '--json'), doc = JSON.parse(r.out);
+    expect({ code: r.code, status: doc.status, head: c.head(), dirty: git(c.here, '-c', 'core.quotePath=false', 'status', '--porcelain').split('\n') }).toEqual({ code: 0, status: 'advanced', head: c.tip, dirty: [' M a.md', 'M  "deep/b c.md"', ' M ünï.md'] });
+    for (const p of ['a.md', 'deep/b c.md', 'ünï.md']) expect([read(c.here, p), git(c.here, 'show', `${doc.merged_edits.backup}:${p}`)]).toEqual([BOTH, MINE.trimEnd()]);
+    expect(doc.merged_edits.files.sort()).toEqual(['a.md', 'deep/b c.md', 'ünï.md']);
+    expect(git(c.here, 'ls-remote', 'origin')).not.toContain('gbrain/backup');
+    expect(cli(editedHere(2), '--pull').err).toContain('merged the local edits in 1 file with the new version from the remote: a.md. They are still not committed.');
+  }, 90_000);
+
+  test('the cron and the reconcile behind gbrain\'s own schedule do the same, and say so', async () => {
+    await withEnv(ENV, async () => {
+      const cron = editedHere(2);
+      expect(divergenceSafePull(cron.here, 'main')).toMatchObject({ status: 'advanced', to: cron.tip, detail: expect.stringContaining('a.md') });
+      expect({ state: read(cron.here, 'a.md'), status: cron.status() }).toEqual({ state: BOTH, status: ' M a.md' });
+      const own = editedHere(2);
+      expect(await reconcileCheckout(own.here, { publish: true })).toMatchObject({ status: 'fast_forwarded', merged_edits: { files: ['a.md'] } });
+      expect({ state: read(own.here, 'a.md'), status: own.status(), head: own.head() }).toEqual({ state: BOTH, status: ' M a.md', head: own.tip });
+    });
+  }, 90_000);
+
+  test('a push of another file leaves a checkout past the edits too, and does not publish them', () => {
+    const c = editedHere(2);
+    put(c.here, 'mine.md', 'mine\n');
+    const doc = JSON.parse(cli(c, '-m', 'Mine', '--json', '--', 'mine.md').out);
+    expect({ outcome: doc.outcome, checkout: doc.checkout, merged: doc.merged_edits.files, here: read(c.here, 'a.md'), status: c.status() }).toEqual({ outcome: 'pushed', checkout: 'advanced', merged: ['a.md'], here: BOTH, status: ' M a.md' });
+    expect(git(c.here, 'show', 'origin/main:a.md')).toBe(text({ 2: 'theirs' }).trimEnd());
+  }, 60_000);
+
+  test('nothing at all changes while the checkout is less than an hour behind, beside a conflict, or right after a file was saved; the last wait ends after 6 hours', () => {
+    const early = editedHere(0), beside = editedHere(20, ['a.md'], here => put(here, 'conflict.md', text({ 2: 'mine' }))), busy = editedHere(3), long = editedHere(7);
+    for (const c of [busy, long]) put(c.here, 'a.md', MINE);
+    for (const [c, kinds] of [[early, ['merges']], [beside, ['conflicts', 'merges']], [busy, ['merges']]] as const) {
+      git(c.here, 'fetch', '-q');
+      const before = state(c, 'a.md', 'conflict.md'), doc = pull(c);
+      expect({ status: doc.status, kinds: doc.blocking.map((b: { kind: string }) => b.kind).sort(), merged: doc.merged_edits }).toEqual({ status: 'lagging', kinds: [...kinds], merged: undefined });
+      expect(state(c, 'a.md', 'conflict.md')).toEqual(before);
+    }
+    const asked = pull(beside).notices[0].user_message;
+    expect(asked).toContain('conflict.md');
+    expect(asked).toContain('1 more merges without a question once that is settled.');
+    expect({ status: pull(long).status, here: read(long.here, 'a.md') }).toEqual({ status: 'advanced', here: BOTH });
+  }, 120_000);
+
+  test('a move that Git refuses after the merge puts every file and the index back', () => {
+    const c = editedHere(2, ['a.md', 'b.md'], here => git(here, 'add', 'b.md'));
+    git(c.here, 'fetch', '-q');
+    const before = state(c, 'a.md', 'b.md');
+    let seen: string[] = [];
+    expect(moveOverEdits(c.here, c.tip, ['a.md', 'b.md'], () => { seen = [read(c.here, 'a.md'), read(c.here, 'b.md')]; return { code: 1, stdout: '', stderr: 'refused' }; })).toBeNull();
+    expect({ seen, after: state(c, 'a.md', 'b.md') }).toEqual({ seen: [BOTH, BOTH], after: before });
+  }, 60_000);
+
+  test('a run that is killed between the merge and the move loses nothing, and the next one finishes', () => {
+    const c = editedHere(2);
+    git(c.here, 'fetch', '-q');
+    const code = `const { moveOverEdits } = await import(${JSON.stringify(join(REPO, 'src/core/git/merge-edits.ts'))}); moveOverEdits(${JSON.stringify(c.here)}, ${JSON.stringify(c.tip)}, ['a.md'], () => process.kill(process.pid, 'SIGKILL'));`;
+    spawnSync(process.execPath, ['-e', code], { env: { ...process.env, ...ENV } as NodeJS.ProcessEnv });
+    expect({ head: c.head(), here: read(c.here, 'a.md') }).toEqual({ head: c.before, here: BOTH });
+    const then = new Date(Date.now() - 600_000); utimesSync(join(c.here, 'a.md'), then, then);
+    expect({ status: pull(c).status, head: c.head(), here: read(c.here, 'a.md'), dirty: c.status() }).toEqual({ status: 'advanced', head: c.tip, here: BOTH, dirty: ' M a.md' });
+  }, 60_000);
+
+  test('what gbrain can\'t write back exactly stays with its owner: another mode, a second name, another staged version, mixed line endings, a hidden mark, a filter of their own', () => {
+    const cases: Record<string, (here: string) => void> = {
+      mode: here => chmodSync(join(here, 'a.md'), 0o755),
+      link: here => linkSync(join(here, 'a.md'), join(here, 'second.md')),
+      staged: here => { put(here, 'a.md', text({ 7: 'staged' })); git(here, 'add', 'a.md'); put(here, 'a.md', MINE); },
+      endings: here => { git(here, 'config', 'core.autocrlf', 'input'); put(here, 'a.md', MINE.replace('line 7\n', 'line 7\r\n')); },
+      hidden: here => git(here, 'update-index', '--assume-unchanged', 'a.md'),
+      filter: here => { put(here, '.git/info/attributes', '*.md filter=own\n'); git(here, 'config', 'filter.own.clean', 'grep -v secret'); put(here, 'a.md', `${MINE}secret\n`); },
+    };
+    for (const [name, change] of Object.entries(cases)) {
+      const c = editedHere(2, ['a.md'], change);
+      git(c.here, 'fetch', '-q');
+      const before = state(c, 'a.md'), doc = pull(c);
+      expect({ name, status: doc.status, kind: doc.blocking[0].kind === 'merges', after: state(c, 'a.md') }).toEqual({ name, status: 'lagging', kind: false, after: before });
+    }
+  }, 120_000);
 });
 
 /** One incoming edit of a.md; here, an edit of another file and, with `blocked`, a different edit of a.md. */

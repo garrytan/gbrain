@@ -17,6 +17,7 @@ import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { CHILD_ENV, resolveChildCliInvocation } from '../minions/job-isolation.ts';
 import type { Notice } from '../agent-output.ts';
 import type { Blocking } from './behind.ts';
+import type { MergedEdits } from './merge-edits.ts';
 import type { Behind, BlockedFiles } from './fast-forward.ts';
 import { refusedBefore } from './user-hooks.ts';
 import { upstreamBeforeFetch, upstreamRewrite, type GitRead } from './upstream-history.ts';
@@ -33,6 +34,7 @@ export interface CheckoutReconcile {
   blocked_files?: BlockedFiles;
   /** `lagging`: how far behind, each file in the way with its next step, and the question for the user once it has lasted (behind.ts). */
   lag?: Behind; blocking?: Blocking[]; notices?: Notice[];
+  merged_edits?: MergedEdits;
   /** Local commits were left unpublished because automatic publishing is off; the upstream's were still brought in. */
   held?: true;
 }
@@ -128,6 +130,7 @@ export async function commitPushChild(root: string, args: string[], timeoutMs = 
 }
 
 const blockedOf = (doc: Record<string, unknown>) => ({
+  ...(doc.merged_edits ? { merged_edits: doc.merged_edits as MergedEdits } : {}),
   ...(doc.blocked_files ? { blocked_files: doc.blocked_files as BlockedFiles } : {}), ...(doc.behind ? { lag: doc.behind as Behind } : {}),
   ...(doc.blocking ? { blocking: doc.blocking as Blocking[] } : {}), ...(doc.notices ? { notices: doc.notices as Notice[] } : {}),
 });
@@ -160,8 +163,8 @@ async function reconcileLocked(root: string, opts: ReconcileCheckoutOptions): Pr
     if (!ahead || held) {
       const pulled = await commitPushChild(root, ['--pull'], opts.childTimeoutMs);
       if (pulled.status === 'lagging') return { root, status: 'lagging', ahead, behind, sha: target, ...(held ? { held: true as const } : {}), ...(typeof pulled.reason === 'string' ? { reason: pulled.reason } : {}), ...blockedOf(pulled) };
-      if (held) return { ...unpublished, ...(pulled.status === 'advanced' ? { integrated: behind, held: true } : {}) };
-      return { root, status: pulled.status === 'advanced' ? 'fast_forwarded' : 'in_sync', ahead, behind, sha: typeof pulled.to === 'string' ? pulled.to : target };
+      if (held) return { ...unpublished, ...(pulled.status === 'advanced' ? { integrated: behind, held: true } : {}), ...blockedOf(pulled) };
+      return { root, status: pulled.status === 'advanced' ? 'fast_forwarded' : 'in_sync', ahead, behind, sha: typeof pulled.to === 'string' ? pulled.to : target, ...blockedOf(pulled) };
     }
     try {
       const pushed = await commitPushChild(root, ['--push-only', '--scan-secrets', '--expect-remote', target], opts.childTimeoutMs);

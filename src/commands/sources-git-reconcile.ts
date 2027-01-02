@@ -13,7 +13,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { assertNotRefused, reconcileCheckout, fetchLevel, gitReader, withReconcileLock, type CheckoutReconcile, type CheckoutReconcileStatus } from '../core/git/reconcile.ts';
-import { lagText } from '../core/git/behind.ts';
+import { lagText, mergedText } from '../core/git/behind.ts';
 import { CRASH_SIGNALS } from '../core/git/git-run.ts';
 import { isTruthy } from '../core/connectors/config-keys.ts';
 import { existsSync, realpathSync } from 'node:fs';
@@ -36,7 +36,7 @@ export type SourceReconcileStatus = CheckoutReconcileStatus | 'needs_user' | 'fa
 
 export interface SourceReconcile {
   sources: string[]; root: string; managed: boolean; status: SourceReconcileStatus; ahead: number; behind: number;
-  blocked_files?: CheckoutReconcile['blocked_files']; lag?: CheckoutReconcile['lag']; blocking?: CheckoutReconcile['blocking']; notices?: CheckoutReconcile['notices'];
+  blocked_files?: CheckoutReconcile['blocked_files']; lag?: CheckoutReconcile['lag']; blocking?: CheckoutReconcile['blocking']; merged_edits?: CheckoutReconcile['merged_edits']; notices?: CheckoutReconcile['notices'];
   sha?: string; integrated?: number; reason?: string; refresh_id?: string | null; held?: true;
   /** GST-2250: the sources with `sources.auto_reconcile.source.<id>` false, whose local commits are never published here. */
   publish_off?: string[];
@@ -181,6 +181,6 @@ export async function runSourcesReconcile(engine: BrainEngine, args: string[]): 
   const results = await reconcileSources(engine, options);
   const exit = results.some(r => r.status === 'needs_user' || r.blocked_files?.local_only.length) ? 1 : results.some(r => r.status === 'failed') ? 4 : 0;
   if (json) console.log(JSON.stringify({ results, exit }, null, 2));
-  else for (const r of results) console.log(`${reconcileLine(r)}${r.publish_off && r.status !== 'unpublished' ? ` (automatic publishing is off for ${r.publish_off.join(', ')})` : ''}`);
+  else for (const r of results) console.log(`${reconcileLine(r)}${r.merged_edits ? `; ${mergedText(r.merged_edits)}` : ''}${r.publish_off && r.status !== 'unpublished' ? ` (automatic publishing is off for ${r.publish_off.join(', ')})` : ''}`);
   if (exit) setCliExitVerdict(exit);
 }

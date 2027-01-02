@@ -157,13 +157,13 @@ export async function finishRedactions(engine: BrainEngine, root: string): Promi
   return out;
 }
 
-/** Deletes `refs/gbrain/backup/redact-<utc>-*` refs older than BACKUP_KEEP_DAYS in the checkout holding `root`. */
+/** Deletes `refs/gbrain/backup/redact-<utc>-*` and `merged-<utc>-*` (merge-edits.ts) refs older than BACKUP_KEEP_DAYS in the checkout holding `root`. */
 export function pruneBackupRefs(root: string, now = Date.now()): number {
   const git = (args: string[]) => execFileSync('git', ['-C', root, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000, env: gitChildEnv({ LC_ALL: 'C' }) }).toString();
   let deleted = 0;
   for (const line of git(['for-each-ref', '--format', '%(refname) %(objectname)', BACKUP_REF_PREFIX]).split('\n').filter(Boolean)) {
     const [ref, sha] = line.split(' ');
-    const m = /redact-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-/.exec(ref!);
+    const m = /(?:redact|merged)-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-/.exec(ref!);
     if (!m || now - Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!, +m[6]!) < BACKUP_KEEP_DAYS * 86_400_000) continue;
     try { git(['update-ref', '-d', ref!, sha!]); deleted++; } catch { /* moved or gone */ }
   }

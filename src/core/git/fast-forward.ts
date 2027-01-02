@@ -51,12 +51,12 @@ function trackedAmong(top: string, paths: string[]): Set<string> {
   return new Set(chunks(paths).flatMap(some => git(top, ['ls-files', '-z', '--', ...literalPathspecs(some)]).stdout.split('\0')));
 }
 
-interface Entry { mode: string; oid: string }
+export interface Entry { mode: string; oid: string }
 /** What a commit holds at those of `paths` that are files (or links) in it. */
-export function entriesAt(top: string, commit: string, paths: string[]): Map<string, Entry> {
+export function entriesAt(top: string, commit: string, paths: string[], env?: NodeJS.ProcessEnv): Map<string, Entry> {
   const found = new Map<string, Entry>();
   for (const some of chunks(paths)) {
-    for (const line of git(top, ['ls-tree', '-z', '--full-tree', commit, '--', ...some]).stdout.split('\0')) {
+    for (const line of git(top, ['ls-tree', '-z', '--full-tree', commit, '--', ...some], { env }).stdout.split('\0')) {
       const m = /^(\d+) blob ([0-9a-f]+)\t([\s\S]+)$/.exec(line);
       if (m) found.set(m[3]!, { mode: m[1]!, oid: m[2]! });
     }
@@ -103,7 +103,7 @@ function sameAsIncoming(top: string, paths: string[], target: string): Map<strin
 }
 
 /** `ls-files -s` lines by path; a path in a merge conflict has several, so none is kept for it. */
-function stagedAt(top: string, paths: string[]): Map<string, Entry | null> {
+export function stagedAt(top: string, paths: string[]): Map<string, Entry | null> {
   const staged = new Map<string, Entry | null>();
   for (const line of chunks(paths).flatMap(some => indexEntries(top, some))) {
     const m = /^(\d+) ([0-9a-f]+) (\d)\t([\s\S]+)$/.exec(line);
@@ -112,7 +112,7 @@ function stagedAt(top: string, paths: string[]): Map<string, Entry | null> {
   return staged;
 }
 
-const sameEntry = (a: Entry | null | undefined, b: Entry | undefined) => !!a && !!b && a.mode === b.mode && a.oid === b.oid;
+export const sameEntry = (a: Entry | null | undefined, b: Entry | undefined) => !!a && !!b && a.mode === b.mode && a.oid === b.oid;
 
 /**
  * Those of `paths` where the move has nothing to write and nothing to lose, as index records: the file, in Git or not,

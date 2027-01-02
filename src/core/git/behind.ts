@@ -3,15 +3,15 @@
  * the move and the next step for each, and, once it has lasted for hours, a question their agent passes on. Reading only:
  * no file, index entry or object of the checkout is written.
  */
-import { lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { cliRenderContext, noticeBlock, renderNotice, shellQuote, type Action, type Notice } from '../agent-output.ts';
+import { cliRenderContext, noticeBlock, renderNotice, shellQuote, type Notice } from '../agent-output.ts';
 import { behindTarget, blockedNextStep, entriesAt, nameFiles, occupiedAt, staysBehind, topOf, wouldBlock, type Behind, type BlockedFiles } from './fast-forward.ts';
 import { GIT_READ_ENV, literalPathspecs } from '../git-env.ts';
 import { git, gitOk } from './git-run.ts';
 import { absGitPath } from './index-restore.ts';
-import { mergeTrees } from './merge-trees.ts';
+import { planMerge, type MergedEdits } from './merge-edits.ts';
 import { credentialRefusal } from './push-credential.ts';
 import { ownRemoteTransportFlags } from '../git-transport.ts';
 
@@ -24,10 +24,10 @@ export const BEHIND_ASK_MS = 6 * HOUR_MS;
 export const BEHIND_LIMIT_MS = 12 * HOUR_MS;
 
 /**
- * Why a file is in the way. `untracked`: on this machine only. `merges`: its local edits merge with the incoming version.
+ * Why a file is in the way. `untracked`: on this machine only. `merges`: its local edits merge with the incoming version, and gbrain does that itself once nothing else is in the way.
  * `conflicts`: both changed the same lines. `removed_upstream`: edited here, gone on the remote. `removed_here`: deleted
  * here, changed on the remote. `staged`: what is staged for it is neither what is on disk nor what was last committed, so one
- * of the two is lost unless somebody looks. `edited`: edited here, and whether it merges could not be worked out.
+ * of the two is lost unless somebody looks. `edited`: edited here, and gbrain can't merge it itself.
  */
 export type BlockKind = 'untracked' | 'staged' | 'merges' | 'conflicts' | 'removed_upstream' | 'removed_here' | 'edited';
 export interface Blocking { path: string; kind: BlockKind; next: string }
@@ -37,19 +37,12 @@ export interface Lag { behind: Behind; blocked_files?: BlockedFiles; blocking?: 
 const KINDS: readonly BlockKind[] = ['merges', 'conflicts', 'removed_upstream', 'removed_here', 'staged', 'edited', 'untracked'];
 const isGone = (path: string) => { try { lstatSync(path); return false; } catch { return true; } };
 
-/** Those of `paths` whose local version and the incoming one cannot be merged, tried in memory with an index and an object store of their own; null when git could not say. */
-function conflictsOf(top: string, paths: string[], target: string): Set<string> | null {
+/** What becomes of each of `paths` when its local version meets the incoming one, tried in memory with an object store of its own; null when git could not say. */
+function tryMerge(top: string, paths: string[], target: string): ReturnType<typeof planMerge> | null {
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-behind-'));
   try {
-    mkdirSync(join(dir, 'objects'));
-    const objects = { GIT_OBJECT_DIRECTORY: join(dir, 'objects'), GIT_ALTERNATE_OBJECT_DIRECTORIES: absGitPath(top, 'objects') };
-    const env = { ...objects, GIT_INDEX_FILE: join(dir, 'index') };
-    gitOk(top, ['read-tree', 'HEAD'], 'read-tree', { env });
-    gitOk(top, ['update-index', '--add', '--remove', '-z', '--stdin'], 'update-index', { env, input: paths.map(p => `${p}\0`).join('') });
-    const tree = gitOk(top, ['write-tree'], 'write-tree', { env });
-    const edits = gitOk(top, ['-c', 'user.name=gbrain', '-c', 'user.email=gbrain@localhost', 'commit-tree', '--no-gpg-sign', tree, '-p', 'HEAD', '-m', 'local edits'], 'commit-tree', { env });
-    return new Set(mergeTrees(top, edits, target, undefined, objects).conflicts);
-  } catch {
+    return planMerge(top, paths, target, { GIT_OBJECT_DIRECTORY: dir, GIT_ALTERNATE_OBJECT_DIRECTORIES: absGitPath(top, 'objects') });
+  } catch { // silent-read-ok: the files are then named as edited, without a word on whether they merge
     return null;
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -67,7 +60,8 @@ function nextStep(top: string, kind: BlockKind, paths: string[]): string {
   const discard = `${shellQuote(['git', '-C', top, 'restore', '--source=HEAD', '--staged', '--worktree', '--', ...some.map(literal)])}${rest}`;
   switch (kind) {
     case 'untracked': return `Move or rename ${nameFiles(paths)}, or delete ${it} if you do not need ${it}; the incoming ${one ? 'file then takes' : 'files then take'} that path.`;
-    case 'merges': case 'edited': return `Commit ${it} (${commit}), or throw the local edits away (${discard}).`;
+    case 'merges': return `Nothing to do: gbrain merges ${it} by itself once the checkout has been behind for an hour and nothing else is in the way, and ${one ? 'the edit stays' : 'the edits stay'} uncommitted. To have it now, commit ${it} (${commit}).`;
+    case 'edited': return `Commit ${it} (${commit}), or throw the local edits away (${discard}).`;
     case 'staged': return `Compare the two versions first (${shellQuote(['git', '-C', top, 'diff', '--', ...some.map(literal)])}${rest} shows what the file on disk changes in the staged one). Committing ${it} (${commit}) saves the version on disk and drops the staged one.`;
     case 'conflicts': return `Commit ${it} (${commit}); gbrain then shows both versions and asks which one wins. Or throw the local edits away (${discard}).`;
     case 'removed_upstream': return `To keep ${it}, commit ${it} (${commit}) and choose "ours" when gbrain asks. To let ${it} go, throw the local edits away (${discard}).`;
@@ -94,8 +88,8 @@ export function explainBlocked(root: string, blocked: BlockedFiles, target: stri
   const swapped = new Map(blocked.edited.flatMap(p => { const at = occupiedAt(top, p); return at && (at !== p || lstatSync(join(top, p)).isDirectory()) ? [[p, at] as const] : []; }));
   const edited = blocked.edited.filter(p => !swapped.has(p)), local = [...new Set([...blocked.local_only, ...swapped.values()])];
   const contested = edited.filter(p => incoming.has(p) && !isGone(join(top, p)));
-  const conflicts = contested.length ? conflictsOf(top, contested, target) : null;
-  const kindOf = (p: string): BlockKind => onDisk.has(p) && inIndex.has(p) ? 'staged' : isGone(join(top, p)) ? 'removed_here' : !incoming.has(p) ? 'removed_upstream' : !conflicts ? 'edited' : conflicts.has(p) ? 'conflicts' : 'merges';
+  const tried = contested.length ? tryMerge(top, contested, target) : null;
+  const kindOf = (p: string): BlockKind => onDisk.has(p) && inIndex.has(p) ? 'staged' : isGone(join(top, p)) ? 'removed_here' : !incoming.has(p) ? 'removed_upstream' : tried?.conflicts.has(p) ? 'conflicts' : tried?.files.has(p) ? 'merges' : 'edited';
   return [...edited.map(path => ({ path, kind: kindOf(path) })), ...local.map(path => ({ path, kind: 'untracked' as const }))]
     .map(({ path, kind }) => ({ path, kind, next: nextStep(top, kind, [path]) }));
 }
@@ -117,19 +111,9 @@ export function ageText(ms: number): string {
   return `${n} ${unit}${n === 1 ? '' : 's'}`;
 }
 
-/** The step that fits most of the files: commit what can be committed, else look at what differs. */
-function blockedFix(top: string, blocking: Blocking[], user_message: string): Action {
-  const commit = blocking.filter(b => b.kind === 'merges').map(b => b.path);
-  const shared = { ask_user: true as const, consent: [], actor: 'user' as const, requires_exclusive: false, docs: 'docs/guides/shared-checkout-git.md#checkout_behind', user_message,
-    verify: { argv: ['gbrain', 'doctor', '--only', 'checkout_lagging', '--json'] } };
-  return commit.length && commit.length <= 20
-    ? { ...shared, argv: ['gbrain', 'git', 'commit-push', '--path', top, '-m', 'Local edits', '--', ...commit], why: `Commits ${commit.length} ${commit.length === 1 ? 'file' : 'files'} whose local edits merge with the incoming version. Only the user can say whether they should be on the remote.` }
-    : { ...shared, argv: ['git', '-C', top, 'status', '--short'], why: 'Read-only: lists what differs here. Only the user can say which version of each file stays.' };
-}
-
-/** The question for the user once files have kept a checkout behind for BEHIND_ASK_MS; null before that. */
-export function behindNotice(root: string, behind: Behind, blocking: Blocking[], now = Date.now()): Notice | null {
-  const age = ageMs(behind, now);
+/** The question for the user once files only they can decide about have kept a checkout behind for BEHIND_ASK_MS; null before that. */
+export function behindNotice(root: string, behind: Behind, all: Blocking[], now = Date.now()): Notice | null {
+  const age = ageMs(behind, now), blocking = all.filter(b => b.kind !== 'merges'), merging = all.length - blocking.length;
   if (!blocking.length || age < BEHIND_ASK_MS) return null;
   const top = topOf(root), files = `${blocking.length} ${blocking.length === 1 ? 'file' : 'files'}`;
   const late = age >= BEHIND_LIMIT_MS;
@@ -138,10 +122,11 @@ export function behindNotice(root: string, behind: Behind, blocking: Blocking[],
     const paths = blocking.filter(b => b.kind === kind).map(b => b.path), more = paths.length - 5;
     return paths.length ? [`${paths.length} ${WHAT[kind][paths.length === 1 ? 0 : 1]} (${paths.slice(0, 5).join(', ')}${more > 0 ? ` and ${more} more` : ''}).`] : [];
   });
-  const user_message = `${late ? `${top} is out of date: it` : `The folder ${top}`} has been missing changes from its remote for ${ageText(age)}${late ? ', and everything that reads it sees old versions' : ''}. It cannot catch up by itself, because gbrain never overwrites a file that was changed here: ${sorted.join(' ')} `
+  const user_message = `${late ? `${top} is out of date: it` : `The folder ${top}`} has been missing changes from its remote for ${ageText(age)}${late ? ', and everything that reads it sees old versions' : ''}. It cannot catch up by itself, because gbrain never overwrites a file that was changed here: ${sorted.join(' ')}${merging ? ` ${merging} more ${merging === 1 ? 'merges' : 'merge'} without a question once that is settled.` : ''} `
     + `${one ? 'Should I save this change to the remote' : 'For each of them, should I save the change made here to the remote'}, or may I throw it away and take the remote's version?`;
   return { code: 'checkout_behind', kind: 'ask', dedupe_key: top, why: `${top} is ${behind.commits} ${behind.commits === 1 ? 'commit' : 'commits'} behind its remote for ${ageText(age)}${late ? ` (the limit is ${BEHIND_LIMIT_MS / HOUR_MS} hours)` : ''}; ${files} ${blocking.length === 1 ? 'is' : 'are'} in the way.`,
-    fix: blockedFix(top, blocking, user_message), user_message };
+    user_message, fix: { ask_user: true, consent: [], actor: 'user', requires_exclusive: false, argv: ['git', '-C', top, 'status', '--short'], why: 'Read-only: lists what differs here. Only the user can say which version of each file stays.',
+      docs: 'docs/guides/shared-checkout-git.md#checkout_behind', user_message, verify: { argv: ['gbrain', 'doctor', '--only', 'checkout_lagging', '--json'] } } };
 }
 
 /** What to report for a checkout that did not move to `target` because of `blocked`. */
@@ -166,6 +151,10 @@ export function lagText(root: string, lag: Partial<Lag>, then: string): string {
   const lines = blocking.length ? blockingLines(root, blocking) : [blockedNextStep(files)];
   return [staysBehind(files, lag.behind!), ...lines.map(line => `\n  - ${line}`), `\n${then}`].join('');
 }
+
+/** What a run that merged local edits says: every file, and where its version from before is. */
+export const mergedText = ({ files, backup }: MergedEdits): string =>
+  `merged the local edits in ${files.length} ${files.length === 1 ? 'file' : 'files'} with the new version from the remote: ${files.join(', ')}. They are still not committed. As they were before, for 7 days: git show ${shellQuote([`${backup}:<file>`])}`;
 
 /** The question for the user, as the CLI prints it. */
 export const askText = (notices: Notice[] | undefined): string =>

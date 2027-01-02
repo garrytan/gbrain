@@ -183,7 +183,7 @@ export async function runPull(engine: BrainEngine | null, args: string[]): Promi
   const outcome = divergenceSafePull(repoPath, branch, { strategy: pullStrategy });
   switch (outcome.status) {
     case 'up_to_date': console.log(`up to date (${branch})`); break;
-    case 'advanced': console.log(`advanced ${outcome.from.slice(0, 7)}→${outcome.to.slice(0, 7)} (${branch})`); break;
+    case 'advanced': console.log(`advanced ${outcome.from.slice(0, 7)}→${outcome.to.slice(0, 7)} (${branch})${outcome.detail ? `; ${outcome.detail}` : ''}`); break;
     case 'skipped_dirty': (outcome.detail ? console.error : console.log)(`skipped — working tree dirty (${branch})${outcome.detail ? `. ${outcome.detail}` : ''}`); break;
     case 'skipped_busy': console.log(`skipped — another writer holds the commit lock (${branch})`); break;
     case 'blocked':

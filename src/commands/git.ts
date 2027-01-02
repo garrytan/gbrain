@@ -35,7 +35,7 @@ import { managedFilesystemRootFor, refreshVerifiedLegacyManagedRoots, staleEnclo
 import { rangeSecretRefusal, scanRange } from '../core/git/range-secret-scan.ts';
 import { canonicalFilesystemPath, checkoutGitMetadata, managedRootMarkerFor, registeredManagedRootRecords, type RegisteredManagedRootRecord } from '../core/persistence/root-registry.ts';
 import { git } from '../core/git/git-run.ts';
-import { askText, lagText } from '../core/git/behind.ts';
+import { askText, lagText, mergedText } from '../core/git/behind.ts';
 import { CHECKOUT_BLOCKED_EXIT_CODE } from '../core/exit-codes.ts';
 import { findCanonicalDuplicateOrigins, hasBrainGitConfig, overlappingProtectedPaths, protectedBrainSubtreesForDuplicates, unpushedCommitsTouchingSubtrees, type DuplicateOriginMatch } from '../core/git/remote-origin.ts';
 
@@ -591,6 +591,7 @@ export async function runGit(args: string[]): Promise<number> {
       emit(json, { ...r, repo }, r.status === 'advanced' ? `advanced ${r.from!.slice(0, 7)}→${r.to!.slice(0, 7)}${r.merged ? ' (merged)' : ''}`
         : r.status === 'lagging' ? `not advanced: ${r.reason}` : r.status === 'skipped_dirty' ? 'skipped: the checkout has local edits (--require-clean)' : r.status.replace('_', ' '));
       const blocked = !!r.blocked_files?.local_only.length;
+      if (r.merged_edits && !json) process.stderr.write(`[gbrain notice] ${mergedText(r.merged_edits)}\n`);
       if (r.status === 'lagging' && !json) process.stderr.write(`[gbrain notice] checkout not advanced: ${r.reason}. ${r.blocked_files ? lagText(repo, r, 'Then rerun --pull.') : 'Rerun --pull to try again.'}\n`);
       if (r.status === 'skipped_dirty' && r.blocking && !json) process.stderr.write(`[gbrain notice] checkout not advanced. ${lagText(repo, r, `Then run gbrain git commit-push --pull --path ${repo}.`)}\n`);
       if (!json) process.stderr.write(askText(r.notices));
@@ -644,6 +645,7 @@ export async function runGit(args: string[]): Promise<number> {
       process.stderr.write(`[gbrain notice] kept this machine's version of ${result.superseded_remote_paths.join(', ')}: the remote held a version this checkout had already replaced. See docs/guides/shared-checkout-git.md#conflicts.\n`);
     }
     const blocked = !!result.blocked_files?.local_only.length;
+    if (result.merged_edits && !json) process.stderr.write(`[gbrain notice] ${mergedText(result.merged_edits)}\n`);
     if (result.outcome === 'pushed_checkout_lagging' && !json) {
       process.stderr.write(`[gbrain notice] the push landed but this checkout was not advanced: ${result.lagging_reason}. ${result.blocking || result.blocked_files ? lagText(repo, result, 'Then run gbrain git commit-push --pull.') : 'The next commit-push or --pull tries again.'}\n${askText(result.notices)}`);
     }
