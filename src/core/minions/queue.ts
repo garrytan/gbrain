@@ -23,6 +23,7 @@ import * as jobsAdmission from '../engine-sql/jobs.ts';
 import { interruptBackfills, REMOVED_BACKFILL_SPEND } from '../engine-sql/embed-backfill-spend.ts';
 import { keepRemovedBackfillSpend } from '../embed-backfill-spend.ts';
 import { withSubmitterLabel } from './job-insight.ts';
+import { applyKilledChildPolicy } from './killed-child-policy.ts';
 import { adoptSpendAuthorization, legacyDefaultClaimSetSql, legacyDefaultClaimParams, type SpendAuthorization } from './spend-authorization.ts';
 import { validateAttachment } from './attachments.ts';
 import { giveBackHeldSynthesis, HELD_SYNTHESIS_QUEUE, NOT_AWAITING_HANDOFF } from '../engine-sql/held-synthesis.ts';
@@ -1303,9 +1304,9 @@ export class MinionQueue {
    * parent before touching the child), so the reapers can never deadlock
    * against a concurrent failJob/completeJob.
    *
-   * Emits child_done(outcome) to each non-terminal parent's inbox, then flips
-   * any 'waiting-children' parent whose last open child we just killed back
-   * to 'waiting'.
+   * Emits child_done(outcome) to each non-terminal parent's inbox, applies each
+   * child's on_child_fail like failJob (killed-child-policy.ts), then flips any
+   * 'waiting-children' parent left with no open child back to 'waiting'.
    */
   private async killJobs(
     tx: Pick<BrainEngine, 'executeRaw'>,
@@ -1338,6 +1339,7 @@ export class MinionQueue {
       );
     }
 
+    await applyKilledChildPolicy(tx, rows, errorText);
     // Unblock any aggregator parents whose last open child we just killed.
     for (const parentId of [...parentIds].sort((a, b) => a - b)) {
       await tx.executeRaw(

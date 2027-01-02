@@ -45,7 +45,9 @@ test('stall-exhausted child → child_done(dead) in parent inbox + parent unbloc
   await engine.executeRaw(
     `UPDATE minion_jobs SET status = 'waiting-children' WHERE id = $1`, [parent.id],
   );
-  const child = await queue.add('child', {}, { parent_job_id: parent.id, max_stalled: 1 });
+  // An aggregator child: 'continue' wakes the parent. The default
+  // 'fail_parent' fails it instead (test/queue-killed-child-policy.test.ts).
+  const child = await queue.add('child', {}, { parent_job_id: parent.id, max_stalled: 1, on_child_fail: 'continue' });
 
   // Claim the child, then expire its lock so the stall sweep sees it; with
   // max_stalled=1 the first stall dead-letters it.
@@ -104,7 +106,7 @@ test('all three reapers route through the shared kill tail with their own outcom
   // handleTimeouts → outcome 'timeout', error 'timeout exceeded'
   const p1 = await queue.add('agg1', {});
   await engine.executeRaw(`UPDATE minion_jobs SET status = 'waiting-children' WHERE id = $1`, [p1.id]);
-  const c1 = await queue.add('c1', {}, { parent_job_id: p1.id });
+  const c1 = await queue.add('c1', {}, { parent_job_id: p1.id, on_child_fail: 'continue' });
   await queue.claim('t1', 30_000, 'default', ['c1', 'agg1']);
   await engine.executeRaw(
     `UPDATE minion_jobs SET timeout_at = now() - interval '1 second', lock_until = now() + interval '1 minute' WHERE id = $1`, [c1.id],
@@ -114,7 +116,7 @@ test('all three reapers route through the shared kill tail with their own outcom
   // handleWallClockTimeouts → outcome 'timeout', error 'wall-clock timeout exceeded'
   const p2 = await queue.add('agg2', {});
   await engine.executeRaw(`UPDATE minion_jobs SET status = 'waiting-children' WHERE id = $1`, [p2.id]);
-  const c2 = await queue.add('c2', {}, { parent_job_id: p2.id });
+  const c2 = await queue.add('c2', {}, { parent_job_id: p2.id, on_child_fail: 'continue' });
   await queue.claim('t2', 30_000, 'default', ['c2', 'agg2']);
   await engine.executeRaw(
     `UPDATE minion_jobs SET started_at = now() - interval '2 hours' WHERE id = $1`, [c2.id],
