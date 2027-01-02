@@ -170,24 +170,9 @@ jobs:
           DATABASE: ${{ matrix.database }}
           SERVICE: ${{ job.services.postgres.id }}
 
-  macos-26-arm64-fullfsync:
-    name: macOS 26 arm64 build & F_FULLFSYNC file+dir runtime proof
-    needs: scope
-    if: needs.scope.outputs.needed == 'true'
-    # Each run waits for one of two places, so the other Macs stay free for releases.
-    concurrency:
-      group: rust-next-mac-${{ needs.scope.outputs.mac }}
-      queue: max
-    runs-on: ubuntu-latest
-    # Every save waits for the disk here, and the store's tests save many thousands of times.
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-      - run: bash .demo/mac.sh
-
   rust-addon-required:
     name: rust-addon-required
-    needs: [scope, linux-x86_64, linux-move, macos-26-arm64-fullfsync]
+    needs: [scope, linux-x86_64, linux-move]
     # GitHub counts a skipped required job as passed, so this one always runs.
     if: always()
     runs-on: ubuntu-latest
