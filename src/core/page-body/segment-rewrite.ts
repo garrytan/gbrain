@@ -170,7 +170,8 @@ export interface LiveFenceRewrite {
  * is not authorship, so the page keeps its trust tier; a soft-deleted page
  * stays deleted. Null when no fence changed (nothing is written).
  */
-export async function rewriteLiveSegmentedFences(tx: BrainEngine, pageId: number, transform: FenceTransform): Promise<LiveFenceRewrite | null> {
+export async function rewriteLiveSegmentedFences(tx: BrainEngine, pageId: number, transform: FenceTransform,
+  opts: { createVersion?: boolean } = {}): Promise<LiveFenceRewrite | null> {
   const [page] = await tx.executeRaw<{ id: number; slug: string; source_id: string; title: string; type: string; page_kind: string; frontmatter: JsonObject | null;
     body_generation: number | string; body_bytes: number | string; body_flags: JsonObject | null; body_storage: string; deleted_at: string | null; tags: string[];
     contextual_retrieval_mode: string | null; corpus_generation: string | null }>(`SELECT p.id,p.slug,p.source_id,p.title,
@@ -183,6 +184,7 @@ export async function rewriteLiveSegmentedFences(tx: BrainEngine, pageId: number
   await assertGenerationTiles(tx, pageId, generation, rows, Number(page.body_bytes));
   const units = await changedUnits(tx, sourceId, rows, transform);
   if (!units.length) return null;
+  if (opts.createVersion) await tx.createVersion(slug, { sourceId });
   const prepared = await prepareSegmentedBody(tx, { sourceId, slug, title: page.title, type: page.type, frontmatter, tags: page.tags,
     live: { id: pageId, generation, storage: 'segmented', title: page.title, type: page.type, flags: page.body_flags },
     truth: rewrittenRegion(tx, sourceId, rows, units, 'truth'), timeline: rewrittenRegion(tx, sourceId, rows, units, 'timeline'),

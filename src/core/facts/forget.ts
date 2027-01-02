@@ -279,7 +279,7 @@ export async function forgetFactInFence(
       if (!first || !regions.includes(at.region) || !fence.includes(FENCE_BEGIN)) return fence;
       first = false;
       return endRow(fence, row.row_num!, strikeRow) ?? fence;
-    }));
+    }, { createVersion: true }));
   };
   let mirrorWarning: string | undefined;
   // `fileKept`: the page's file stays as it is, so a row the file rewrite couldn't end below the marker isn't ended here alone.
