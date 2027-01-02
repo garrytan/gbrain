@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { acquireCommitLock, commitAndPush, pullShared } from '../src/core/git/commit-push.ts';
+import { acquireCommitLock, commitAndPush, commitPathsLocked, pullShared, readPendingWriteThrough } from '../src/core/git/commit-push.ts';
 import { moveKeepingLocalFiles } from '../src/core/git/fast-forward.ts';
 import { pullRepo, putBackUnfinished } from '../src/core/git-remote.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -761,10 +761,8 @@ const onRemote = (path: string) => { const shown = spawnSync('git', ['-C', join(
 /** An update was killed, and Git cannot start the filter it needs to say what was left. */
 const filterGone = () => { git(reader, 'fetch', '-q'); noteOfKilled(); store('no-such-program'); git(reader, 'config', 'filter.store.clean', 'no-such-program'); utimesSync(at('z.bin'), 1, 1); };
 
-const filterOfNotes = (command: string) => { writeFileSync(join(reader, '.git', 'info', 'attributes'), '*.md filter=notes\n'); for (const [key, value] of [['clean', command], ['smudge', 'cat'], ['required', 'true']]) git(reader, 'config', `filter.notes.${key}`, value!); };
 const obstacles = {
   'the filter of its attachments cannot start': [filterGone, () => store('cat')],
-  'the filter of its notes cannot start': [() => filterOfNotes('no-such-program'), () => filterOfNotes('cat')],
   'a merge is open': [() => writeFileSync(join(reader, '.git', 'MERGE_HEAD'), `${head()}\n`), () => rmSync(join(reader, '.git', 'MERGE_HEAD'))],
 } as const;
 for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) for (const [why, [begin, end]] of Object.entries(obstacles)) {
@@ -800,4 +798,20 @@ console.log(JSON.stringify(readPendingWriteThrough(${JSON.stringify(reader)})));
   store('cat');
   await allowed(() => pullShared(reader));
   expect(read('long.md')).toBe(incoming['long.md']);
+}, 60_000);
+
+test('the list of files to commit stays while Git cannot read the state of the folder, and holds up no other commit', async () => {
+  put(reader, 'a.md', 'New note.\n'); put(reader, 'mine.md', 'Mine.\n');
+  writeFileSync(join(reader, '.git', 'brain-writethrough-pending.log'), `${new Date().toISOString()}\t"a.md"\n`);
+  writeFileSync(join(reader, '.git', 'info', 'attributes'), 'a.md filter=notes\n');
+  git(reader, 'config', 'filter.notes.clean', 'no-such-program'); git(reader, 'config', 'filter.notes.required', 'true');
+  const pending = () => allowed(() => commitAndPush({ repo: reader, cwd: reader, pending: true, message: 'what waited' }));
+  await expect(pending()).rejects.toThrow('git status failed');
+  expect(commitPathsLocked(reader, ['mine.md'], 'from gbrain', { lockWaitMs: 1000 })).toBe(head());
+  expect(git(reader, 'show', 'HEAD:a.md')).toBe('Old text.');
+  expect(readPendingWriteThrough(reader).map(entry => entry.path)).toEqual(['a.md']);
+  git(reader, 'config', 'filter.notes.clean', 'cat');
+  await pending();
+  expect(git(reader, 'show', 'HEAD:a.md')).toBe('New note.');
+  expect(readPendingWriteThrough(reader)).toEqual([]);
 }, 60_000);

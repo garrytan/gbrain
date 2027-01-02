@@ -693,6 +693,8 @@ function untrackPaths(root: string, rel: string[], message: string, scope: Commi
 
 export interface PendingWriteThrough { path: string; since: string }
 
+const PENDING_NOTED = new Set(['commit_lock_busy', 'git_index_locked', 'git_index_stale', 'git_unavailable', 'git_hook_refused', 'git_command_stopped', 'git_operation_in_progress', 'commit_paths_unmerged', 'storage_error']);
+
 function readPendingFile(file: string, into: Map<string, string>, wins = (since: string, known: string) => since < known): void {
   let text: string;
   try { text = readFileSync(file, 'utf8'); } catch { return; }
@@ -803,14 +805,15 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
   const roots = [relativeEscapesRoot(own) ? '' : own];
   // Only what gbrain has changed waits for a later commit: until `beforeCommit` ran, a file can be what a stopped update left, cut short.
   let changed = !opts.beforeCommit;
-  const note = () => { if (!opts.noQueue && changed) notePending(root, paths); };
+  const note = (e: unknown) => { if (!opts.noQueue && changed && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths); };
   let lock: CommitLock;
-  try { assertNoOperationInProgress(root); lock = acquireCommitLock(root, opts.lockWaitMs); } catch (e) { note(); throw e; }
+  try { assertNoOperationInProgress(root); lock = acquireCommitLock(root, opts.lockWaitMs); } catch (e) { note(e); throw e; }
   try {
     if (opts.beforeCommit) { clearUnfinished(root, path => paths.includes(path)); opts.beforeCommit(); changed = true; }
     const written = [...paths, ...pendingSinceStop(root)];
     assertNoneCutShort(root, paths, written);
-    const pending = withoutUnmergedPaths(root, [...dirtyPaths(root, readPendingWriteThrough(root).map(e => e.path).filter(p => !paths.includes(p) && insideSourceRoots(p, roots)))]);
+    const waiting = readPendingWriteThrough(root).map(e => e.path).filter(p => !paths.includes(p) && insideSourceRoots(p, roots));
+    const pending = withoutUnmergedPaths(root, (() => { try { return [...dirtyPaths(root, waiting)]; } catch { return []; } })());
     const scope = { roots, lockPath: lock.lockPath, markHeld: false, written };
     let commit: ReturnType<typeof commitPaths>;
     try {
@@ -829,7 +832,7 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
     }
     return commit.sha;
   } catch (e) {
-    note();
+    note(e);
     throw e;
   } finally {
     lock.release();
