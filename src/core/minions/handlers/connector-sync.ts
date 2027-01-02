@@ -24,7 +24,7 @@ import type { MinionJobContext } from '../types.ts';
 import { runConnectorSync } from '../../connectors/sync.ts';
 import type { ConnectorSyncDeps } from '../../connectors/sync.ts';
 import { isConnectorProviderName } from '../../connectors/registry.ts';
-import { signInAccount } from '../../connectors/credentials.ts';
+import { savedSignIn, signInAccount } from '../../connectors/credentials.ts';
 import { autoSyncKey, chosenSource, connectorRef, isTruthy } from '../../connectors/config-keys.ts';
 import type { ConnectorProviderName } from '../../connectors/types.ts';
 
@@ -90,11 +90,11 @@ export function makeConnectorSyncHandler(engine: BrainEngine, deps: ConnectorSyn
       }
       // Its owner may have named another source, or signed in again, since it was queued.
       const chosen = ref === params.provider ? { sourceId: params.sourceId } : await chosenSource(engine, ref);
-      if (chosen === null) return { status: 'skipped', reason: 'no_source_yet', provider: params.provider, ...named };
+      if (chosen === null && savedSignIn(params.provider, params.account)) return { status: 'skipped', reason: 'no_source_yet', provider: params.provider, ...named };
       const result = await runConnectorSync(engine, {
         provider: params.provider,
         account: params.account,
-        ...chosen,
+        ...(chosen ?? { sourceId: params.sourceId, signIn: null }), // nobody is signed in under that name, and the sync says so
         full: params.full,
         limit: params.limit,
         windowDays: params.windowDays,

@@ -3,7 +3,7 @@
  * its own error, and one that always fails doesn't keep the others from syncing. Made-up keys; no network.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { maybeDispatchConnectorSyncs } from '../src/commands/autopilot-fanout.ts';
@@ -313,6 +313,20 @@ describe('the source of a sign-in with a name', () => {
       await sync('chatgpt', '--account', 'work');
       expect(await pages()).toEqual(['apart work-talk', 'own home-talk']);
     } finally { rmSync(second, { recursive: true, force: true }); }
+  })));
+
+  test('a job says when its sign-in is gone or cannot be opened, and not that the source is missing', () => inHome(() => withChatgpt({ 'fake-work': talk('work-talk', 1) }, async deps => {
+    await addSource('apart');
+    await save('work', 'fake-work');
+    await chooseSourceOfSignIn(engine, 'chatgpt:work', 'apart');
+    const job = { provider: 'chatgpt', account: 'work', sourceId: 'apart', explicit: true }, vault = join(home, '.gbrain', 'credentials.json'), saved = readFileSync(vault, 'utf8');
+    writeFileSync(vault, '{"key_id":"unknown');
+    await expect(handle(job, deps)).rejects.toMatchObject({ code: 'vault_key_unavailable' });
+    writeFileSync(vault, saved);
+    expect(await handle(job, deps)).toMatchObject({ status: 'success', fetched: 1 });
+    await captured(() => runConnectorLogout(['chatgpt', '--account', 'work']));
+    expect(await handle(job, deps)).toMatchObject({ status: 'auth_required', hint: expect.stringContaining('--account work') });
+    expect(await pages()).toEqual(['apart work-talk']);
   })));
 
   test('stays when only what is known about the sign-in changes', () => inHome(async () => {
