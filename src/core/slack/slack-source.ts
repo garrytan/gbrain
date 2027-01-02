@@ -63,9 +63,10 @@ export interface SlackChannelState {
   private: boolean;
   /**
    * Days published in the lookback horizon: the page path and the fingerprint it was rendered from. `aged`: Slack
-   * dropped messages of it by age, so its page stays when Slack shows nothing of it any more.
+   * dropped messages of it by age, so its page stays when Slack shows nothing of it any more. `sent`: the threads of its
+   * replies that were also sent to the channel, which a page from an earlier version doesn't name.
    */
-  days: Record<string, { path: string; fp: string; aged?: true }>;
+  days: Record<string, { path: string; fp: string; aged?: true; sent?: Record<string, string> }>;
   /** Days that failed before they were ever published and are not held yet; retried on later runs once outside lookback. */
   retry_days?: string[];
 }
@@ -243,17 +244,20 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     // It may have come after this run made the channel's pages private.
     if ((cfg.privateOnly || state.channels[channelId]!.private) && page.frontmatter?.visibility !== 'private') await makeDayPrivate(channelId, day);
     const start = slackDayStartMs(day, cfg.timezone);
-    // An agent that saves the page leaves out its header, and with it which messages these are.
-    const ids = page.frontmatter?.slack_ids ?? (await pageAsRendered(engine, page, 'slack')).frontmatter.slack_ids;
-    const stored = slackStoredMessages({ text: page.compiled_truth, ids }, start, slackDayMessages({ ...shown, users: state.users, skip: cfg.skip }));
+    // The page as it was made: an agent that saves it leaves out its header, and with it which messages these are.
+    const made = await pageAsRendered(engine, page, 'slack'), sent = Object.entries(state.channels[channelId]!.days[day]?.sent ?? {});
+    const stored = slackStoredMessages({ text: made.compiled_truth, ids: made.frontmatter.slack_ids }, start, slackDayMessages({ ...shown, users: state.users, skip: cfg.skip }));
+    for (const m of stored) if (m.thread && Number(m.thread) === 0) {
+      const [ts, thread] = sent.find(([ts]) => Math.floor(Number(ts) / 60) === Math.floor(Number(m.ts) / 60) && !stored.some(is => is.ts === ts)) ?? [];
+      if (ts) Object.assign(m, { ts, thread });
+    }
     // A page that someone else made where the day's page goes, without the day's header, gives way to what Slack shows.
     const mayHaveSome = page.frontmatter?.slack_channel_id === channelId || !shown.messages.length;
     if (!stored.length) return mayHaveSome && await aging.isAged(channelId, start) ? null : [];
     const aged = await aging.agedOut(channelId, stored, [...shown.messages, ...[...shown.replies.values()].flat()]);
-    // What somebody took off the page or corrected there while Slack answered stays that way.
-    const now = aged.length ? await read() : page;
-    if (now?.compiled_truth === page.compiled_truth) return aged;
-    const still = slackStandingLines(now?.compiled_truth ?? '', stored), left = slackStillThere(aged, still);
+    if (!aged.length) return [];
+    // What somebody took off the page or corrected there stays that way, also when it was while Slack answered.
+    const now = await read(), still = slackStandingLines(now?.compiled_truth ?? '', stored), left = slackStillThere(aged, still);
     return now && !left.length && !still.size && !shown.messages.length ? null : left;
   };
 
@@ -343,7 +347,8 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       const key = `${channelId}/${day}`;
       if (!holds.shouldAttempt(key) || slackDayStartMs(day, cfg.timezone) < from) continue;
       const fp = slackDayFingerprint({ channel: info, messages, privateOnly: cfg.privateOnly });
-      if (!opts.full && ch.days[day]?.fp === fp) continue;
+      const known = ch.days[day], sent = messages.flatMap(m => m.subtype === 'thread_broadcast' && m.thread_ts ? [[m.ts, m.thread_ts]] : []);
+      if (!opts.full && known?.fp === fp) { if (sent.length) known.sent = Object.fromEntries(sent); continue; }
       if (!await handle(key, () => publishDay(info, day, messages, fp), slugifyPath(slackPagePath(channelId, day)))) failedDays.add(day);
     }
     for (const day of Object.keys(ch.days)) {

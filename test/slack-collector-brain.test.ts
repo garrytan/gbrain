@@ -10,6 +10,7 @@ import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
 import { BrainCollectorStore, COLLECTOR_STATE_OP } from '../src/core/connectors/saving-brain.ts';
 import type { CollectorSettings } from '../src/core/connectors/saving.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { listOwedFactsSql } from '../src/core/engine-sql/facts-owed.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
 import { connectorWaitBudget } from '../src/core/persistence/connector-sync.ts';
@@ -17,6 +18,10 @@ import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { discoverExtractablePages } from '../src/core/cycle/extract-atoms.ts';
+import { isChronicleEligible } from '../src/core/chronicle/eligibility.ts';
+import { ALLOWED_TYPES, conversationFactsEligibleSql, pageTypesForAllowed } from '../src/core/facts/conversation-types.ts';
+import { isFactsBackstopEligible } from '../src/core/facts/eligibility.ts';
 import { upsertFactRow } from '../src/core/facts-fence.ts';
 import { collectSlackPerson, slackCollector } from '../src/core/slack/collector.ts';
 import { slackPersonSpec } from '../src/core/slack/person-add.ts';
@@ -90,6 +95,32 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(row!.n).toBe(0);
     const stored = JSON.stringify([await engine.executeRaw('SELECT config FROM sources'), await engine.executeRaw('SELECT * FROM op_checkpoints')]);
     expect(stored).not.toMatch(/name-texample\d+-key/);
+  });
+
+  here('no model is paid to read a page: not when it is saved or changes, not in the nightly reading, not for atoms', async () => {
+    const long = 'The pilot with Acme starts on February 3, and Widget Co wants forty seats to begin with. '.repeat(8);
+    const fake = workspace(say(NOW - 2 * DAY, long), say(NOW - HOUR, long));
+    const { source, sync, pages } = await added(fake);
+    const facts = { noExtract: false, noEmbed: true };
+    const queued = async () => (await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM minion_jobs WHERE data->>'sourceId'=$1`, [source.id]))[0]!.n;
+    await sync(0, facts);
+    fake.channels[1]!.messages.push(say(NOW, 'One more for today.'));
+    await sync(HOUR, facts);
+    expect(JSON.stringify(await pages())).toContain('One more for today.');
+    expect(await queued()).toBe(0);
+    expect(await listOwedFactsSql(engine, source.id, 50)).toEqual([]);
+
+    const readers = async () => {
+      const stored = await Promise.all(Object.keys(await pages()).filter(slug => slug.includes('general')).map(async slug => (await engine.getPage(slug, { sourceId: source.id }))!));
+      expect(stored).toHaveLength(2);
+      return { saved: stored.filter(page => isFactsBackstopEligible(page.slug, page).ok).length, chronicle: stored.filter(page => isChronicleEligible({ ...page, body: page.compiled_truth }).ok).length,
+        atoms: (await discoverExtractablePages(engine, source.id)).length,
+        nightly: (await engine.executeRaw(`SELECT slug FROM pages p WHERE p.source_id=$2 AND p.slug LIKE '%general%' AND ${conversationFactsEligibleSql('p', '$1', false)}`, [pageTypesForAllowed(ALLOWED_TYPES), source.id])).length };
+    };
+    expect(await readers()).toEqual({ saved: 0, chronicle: 0, atoms: 0, nightly: 0 });
+    if (managed) return;
+    await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter - 'facts_backstop' - 'extract_atoms' - 'conversation_parseable' WHERE source_id=$1`, [source.id]);
+    expect(await readers()).toEqual({ saved: 2, chronicle: 0, atoms: 2, nightly: 2 });
   });
 
   here('with a start nothing older is read, and moved back later what lies between comes in', async () => {

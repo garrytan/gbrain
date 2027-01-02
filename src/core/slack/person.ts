@@ -252,6 +252,8 @@ class PersonRun {
   private failures = 0;
   private readonly aging: SlackAging;
   private positionSavedAt: number;
+  /** Conversations nobody has read before. They are loaded at half the pace. */
+  private readonly firstTime = new Set<string>();
   /** What `byDay` left out of the days it made last. Who skips something later keeps what the pages have of it. */
   private skipped: SlackMessage[] = [];
 
@@ -270,6 +272,10 @@ class PersonRun {
         .filter(chat => this.settings.kinds.includes(chat.kind) && !this.settings.leaveOut.includes(chat.id))
         .sort((a, b) => SLACK_CHAT_KINDS.indexOf(a.kind) - SLACK_CHAT_KINDS.indexOf(b.kind));
       const listed = new Set(chats.map(chat => chat.id));
+      for (const { id } of chats) {
+        const at = this.chatPosition(id);
+        if (at.read_to === null || (at.recent && at.newest === null)) this.firstTime.add(id);
+      }
       for (const id of Object.keys(this.position.chats)) if (!listed.has(id)) await this.readWell(id);
       for (const { chat, day } of this.shelf.toldOf?.() ?? []) {
         if (!listed.has(chat)) { if (day === undefined) await this.shelf.readAgain?.(chat); continue; }
@@ -361,6 +367,7 @@ class PersonRun {
       looked.add(next.id);
       const span = at.recent!;
       const { to } = span;
+      this.api.takeTime(this.firstTime.has(next.id));
       const isRead = await this.attempt(next.id, async () => { if (await this.step(next, at, span)) at.recent = null; }, 'recent').finally(() => {
         // Without progress, because the run was over, it keeps its turn.
         if (span.to !== to) at.turn = ++this.position.turns;
@@ -374,6 +381,7 @@ class PersonRun {
   /** Older history for a while, always in the conversation that has come back least far, then the days set aside. */
   private async readOlder(chats: readonly SlackChat[]): Promise<void> {
     const until = this.now() + HISTORY_MS;
+    this.api.takeTime(true);
     const open = new Map(chats.filter(chat => this.position.chats[chat.id]?.older.length && !this.isWaiting(chat)).map(chat => [chat.id, chat]));
     const to = (chat: SlackChat) => this.chatPosition(chat.id).older[0]!.to;
     while (open.size > 0 && this.now() < until) {
@@ -541,8 +549,12 @@ class PersonRun {
     span.to = this.startOf(day);
   }
 
-  /** The days set aside, each read by itself and the longest waiting first. */
+  /**
+   * The days set aside, each read by itself and the longest waiting first. At the full pace: one a run ended in has more
+   * threads than fit into a run at half of it.
+   */
   private async tryAgain(chats: readonly SlackChat[]): Promise<void> {
+    this.api.takeTime(false);
     const days = chats.flatMap(chat => Object.entries(this.position.chats[chat.id]?.again ?? {}).map(([day, due]) => ({ chat, day, due })))
       .filter(({ due }) => due <= this.runStart).sort((a, b) => a.due - b.due);
     for (const { chat, day } of days) {

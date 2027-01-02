@@ -322,6 +322,50 @@ describe('where it starts and where it goes on', () => {
     expect(s.pages.get(page('DALICE0001', 100))).toContain('DALICE0001 100.0');
   });
 
+  test('the first load asks Slack at half the pace, and new messages at the full one', async () => {
+    const fake = long(40);
+    fake.channels.push({ id: 'DSILENT001', name: '', with: 'UBOB000001', messages: [] });
+    const s = shelf();
+    let clock = NOW;
+    const sync = async () => {
+      const from = clock, before = fake.calls.length, gaps: number[] = [];
+      const api = client(fake, NOW, { minDelayMs: undefined, now: () => clock, sleep: async ms => { gaps.push(ms); clock += ms; } });
+      const result = await readSlackAsPerson(api, s, SETTINGS, { now: () => clock });
+      return { result, gaps, calls: fake.calls.length - before, took: clock - from };
+    };
+    const first = await sync();
+    expect(first.result).toMatchObject({ moreHistory: false, stopped: null });
+    expect(first.calls).toBeGreaterThan(20);
+    // Signing in and listing the conversations come before the load.
+    expect(first.gaps.filter(ms => ms !== 2400).length).toBeLessThanOrEqual(2);
+    clock += 4 * HOUR;
+    for (const chat of fake.channels.slice(0, 2)) chat.messages.push(say(clock - 60_000, 'Something new.'));
+    const second = await sync();
+    expect(second.result).toMatchObject({ read: 3, saved: 2 });
+    expect([...new Set(second.gaps)]).toEqual([1200]);
+  });
+
+  test('a day whose threads do not fit into a run at half the pace is read at the full one', async () => {
+    for (const isLoaded of [false, true]) {
+      const fake = long(isLoaded ? 2 : 20, 1);
+      const s = shelf();
+      let clock = NOW;
+      const sync = () => readSlackAsPerson(client(fake, NOW, { minDelayMs: undefined, now: () => clock, sleep: async ms => { clock += ms; }, deadlineAt: clock + 600_000 }),
+        s, SETTINGS, { now: () => clock });
+      if (isLoaded) { await sync(); clock = at(-1, 12); }
+      const busy = isLoaded ? 0 : 1;
+      for (const chat of fake.channels) {
+        for (let i = 0; i < 300; i++) {
+          const when = at(busy, 8) + i * 10_000;
+          chat.messages.push(say(when, `Question ${i}`, { replies: [say(when + 5000, `Answer ${i}`)] }));
+        }
+      }
+      let runs = 0;
+      for (let more = true; more; clock += 900_000) { more = (await sync()).moreHistory; expect(++runs).toBeLessThan(20); }
+      for (const chat of fake.channels) expect(s.pages.get(page(chat.id, busy))).toContain('Answer 299');
+    }
+  });
+
   test('a run that ends within a step of older history has come day by day', async () => {
     const fake = long(30, 1);
     fake.pageSize = 999;

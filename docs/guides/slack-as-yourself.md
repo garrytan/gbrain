@@ -110,11 +110,22 @@ New messages come first, then the history, the newest first. A large workspace
 takes many syncs, because Slack allows about one request a second. A conversation
 without a message for two weeks is looked at every three hours.
 
+**No model is paid to take facts out of these pages.** They are saved and
+searchable, also by meaning, which costs only their embeddings. Facts and ideas
+aren't read out of them, neither when a page changes nor at night: a busy
+workspace changes hundreds of pages a day, and each change would be another paid
+read. Each page says so in its header (`facts_backstop`, `extract_atoms` and
+`conversation_parseable` are `false`).
+
 **Edits and deletions are followed** for 7 days at every sync, and for 60 days
 once a day. A reply to a thread older than 60 days isn't found.
 
 **If a day or a conversation can't be read or saved,** such as a day over 2 MB,
 the sync says so, goes on with the rest and tries that one again later.
+
+**The first load and the history leave room for your other programs.** They go at
+half the speed Slack allows, because Slack counts everything that uses the same app
+in a workspace together.
 
 **Pages stay when Slack only stops showing something:** you left a conversation
 or the workspace, the token was revoked, a free plan shows only the last 90 days,

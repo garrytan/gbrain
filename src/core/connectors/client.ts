@@ -145,7 +145,7 @@ export interface ConnectorClientOpts {
   /** Epoch ms after which no request (or retry wait) starts. */
   deadlineAt?: number;
   /** Polite spacing between requests, ms. Default 700. */
-  minDelayMs?: number;
+  minDelayMs?: number | (() => number);
   /** User-Agent header. Default: a desktop browser (chat providers); official APIs pass an honest gbrain agent. */
   userAgent?: string;
   /** Per-request budget covering headers and body, ms; a stalled request fails `network` (timeout). Default: none. */
@@ -195,7 +195,7 @@ export class ConnectorClient {
   private readonly maxRequests: number;
   private readonly deadlineAt?: number;
   private requests = 0;
-  private readonly minDelayMs: number;
+  private readonly minDelayMs: () => number;
   private readonly fetchImpl: ConnectorFetch;
   private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly now: () => number;
@@ -213,7 +213,8 @@ export class ConnectorClient {
     this.refresh = opts.refresh;
     this.maxRequests = Math.min(opts.maxRequests ?? MAX_CONNECTOR_REQUESTS_PER_RUN, MAX_CONNECTOR_REQUESTS_PER_RUN);
     this.deadlineAt = opts.deadlineAt;
-    this.minDelayMs = opts.minDelayMs ?? 700;
+    const delay = opts.minDelayMs ?? 700;
+    this.minDelayMs = typeof delay === 'function' ? delay : () => delay;
     this.fetchImpl = opts.fetchImpl ?? (fetch as unknown as ConnectorFetch);
     this.sleep = opts.sleep ?? defaultSleep;
     this.now = opts.now ?? Date.now;
@@ -248,8 +249,9 @@ export class ConnectorClient {
   /** Cooperative pacing so we stay a polite client. */
   private async pace(signal?: AbortSignal): Promise<void> {
     const since = this.now() - this.lastRequestAt;
-    if (this.lastRequestAt !== 0 && since < this.minDelayMs) {
-      await this.sleep(this.minDelayMs - since, signal);
+    const delay = this.minDelayMs();
+    if (this.lastRequestAt !== 0 && since < delay) {
+      await this.sleep(delay - since, signal);
     }
     this.lastRequestAt = this.now();
   }

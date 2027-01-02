@@ -674,14 +674,52 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
     }
   });
 
+  test('a note, an empty line or other line ends on a page take nothing off it when Slack drops a part of the day', async () => {
+    const lines = ['Agenda for Friday:', '- Budget is 4200 euro', '- Keys are with Dora', 'See you on Friday.', 'Back at four.'];
+    for (const isHeaderKept of [true, false]) for (const edit of [(text: string) => text.replace('- Budget', '\nBob checks this.\n\n- Budget'), (text: string) => text.replace('- Budget', '\n- Budget'), (text: string) => text.replace(/\n/g, '\r\n')]) {
+      const { fake, id, body, sync } = await saved([said(at(2, 9), lines.slice(0, 3).join('\n')), said(at(2, 10), lines[3]!), said(at(2, 16), lines[4]!)]);
+      await onPage(id, 2, text => { const at = isHeaderKept ? 0 : text.indexOf('# #general'); return text.slice(0, at) + edit(text.slice(at)); });
+      const hasNote = (await body(2))!.includes('Bob checks this.');
+      fake.hiddenBefore = at(2, 15) / 1000;
+      for (const full of [false, true]) {
+        await sync(4 * 24, full);
+        for (const line of [...lines, ...hasNote ? ['Bob checks this.'] : []]) expect((await body(2))!.split(line)).toHaveLength(2);
+      }
+    }
+  });
+
+  test('what somebody took off a page or corrected before Slack drops a part of the day stays so', async () => {
+    const day = [said(at(2, 9), 'The door code is 4471.'), said(at(2, 10), 'The gate code is 1234.'), said(at(2, 11), 'Thanks.'), said(at(2, 16), 'Back at four.')];
+    const { fake, id, body, sync } = await saved(day);
+    await onPage(id, 2, text => text.replace(/^.*4471.*\n/m, '').replace('1234', '9900'));
+    fake.hiddenBefore = at(2, 15) / 1000;
+    for (const full of [false, true]) {
+      await sync(4 * 24, full);
+      const now = (await body(2))!;
+      expect(['4471', '1234', '9900', 'Thanks.', 'Back at four.'].map(words => now.split(words).length - 1)).toEqual([0, 0, 1, 1, 1]);
+    }
+  });
+
+  test('an upgrade brings nothing back that somebody took off a page, nor a page they deleted', async () => {
+    const thread = said(at(2, 8), 'The thread begins.');
+    const sent = { ...said(at(2, 10), 'See you there.', 'UBOB000001'), subtype: 'thread_broadcast', thread_ts: thread.ts };
+    for (const edit of ['message', 'page'] as const) {
+      const { id, body, sync } = await saved([{ ...thread, replies: [sent] }, said(at(2, 9), 'The door code is 4471.'), sent], true);
+      await onPage(id, 2, edit === 'page' ? 'delete' : text => text.replace(/^.*4471.*\n/m, ''));
+      for (const hours of [1, 2, 25]) {
+        await sync(hours);
+        const now = await body(2);
+        if (edit === 'page') expect(now).toBeUndefined(); else { expect(now).toContain('See you there.'); expect(now).not.toContain('4471'); }
+      }
+    }
+  });
+
   for (const how of ['an agent saved without its header', 'is from before the upgrade'] as const) test(`what people delete, edit or write under a new name leaves a page that ${how}`, async () => {
     const isOld = how === 'is from before the upgrade', note = 'The supplier confirmed by phone.';
     const first = said(at(4, 8) + 25_000, 'The gate code is 4471.'), thread = said(at(3, 9), 'The thread begins.'), other = said(NOW - 2 * HOUR, 'Good morning.');
     const sent = { ...said(NOW - HOUR / 2, 'The door code is 4471.', 'UBOB000001'), subtype: 'thread_broadcast', thread_ts: thread.ts };
     const prepared = async () => {
       const page = await saved([first, { ...thread, replies: [sent] }, other, sent], isOld);
-      // The version before didn't know the day by today's fingerprint.
-      if (isOld) await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys = regexp_replace(completed_keys::text, '"fp": *"[0-9a-f]+"', '"fp": "before"', 'g')::jsonb WHERE op=$1`, [CONNECTOR_DB_CURSOR_OP]);
       for (const day of isOld ? [] : [0, 4]) {
         await onPage(page.id, day, text => `${text.slice(text.indexOf('# #general'))}\n\n${note}`);
         expect((await engine.getPage(daySlug('CGENERAL01', day), { sourceId: page.id }))!.frontmatter.slack_ids).toBeUndefined();
