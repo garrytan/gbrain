@@ -40,7 +40,7 @@ import { classifyConnectorError } from '../connectors/item-holds.ts';
 import { SlackAging, type SlackPageMessage } from './aging.ts';
 import { CollectorStoppedError, type CollectorStop } from '../connectors/saving.ts';
 import { SlackScopeMissingError, type SlackApi, type SlackHistoryPage } from './client.ts';
-import { forwardedMessages, markOf, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayMessages, slackDayStartMs, slackPagePath, slackPlaceOf, slackStandingLines, slackStoredMessages } from './render.ts';
+import { forwardedMessages, isSlackPlace, markOf, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayMessages, slackDayStartMs, slackPagePath, slackPlaceOf, slackStandingLines, slackStoredMessages } from './render.ts';
 import { SLACK_CHAT_KINDS, type SlackAccount, type SlackChannelInfo, type SlackChat, type SlackChatKind, type SlackMessage, type SlackSkippable, type SlackUser } from './types.ts';
 
 const HOUR = 3_600_000;
@@ -453,7 +453,7 @@ class PersonRun {
     const out = kept.flatMap(m => {
       const there = still.get(m.ts), mark = m.mark ?? markOf(m);
       // An answer is found and aged by the message above it, so that one keeps its place.
-      if (!there || m.isPlace && m.mark) return answered.has(m.ts) ? [slackPlaceOf(m)] : [];
+      if (!there || isSlackPlace(m, there)) return answered.has(m.ts) ? [slackPlaceOf(m)] : [];
       const isCorrected = markOf({ lines: there }) !== mark, since = isCorrected ? undefined : left.get(m.ts)?.lines;
       return [since ? { ...m, lines: since, mark: undefined } : { ...m, lines: there, mark }];
     });

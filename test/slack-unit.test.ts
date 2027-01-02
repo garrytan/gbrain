@@ -11,7 +11,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { classifySlackBody, slackApi, SlackApiError, SlackChannelUnavailableError, SlackShapeDriftError } from '../src/core/slack/client.ts';
-import { renderSlackDay, slackDayFingerprint, slackDayKey, slackDayMessages, slackDayStartMs, slackStoredMessages, slackText, SlackPageTooLargeError, type SlackDayInput } from '../src/core/slack/render.ts';
+import { isSlackPlace, renderSlackDay, slackDayFingerprint, slackDayKey, slackDayMessages, slackDayStartMs, slackPlaceOf, slackStandingLines, slackStoredMessages, slackText, SlackPageTooLargeError, type SlackDayInput } from '../src/core/slack/render.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
 import { preflightSlackAdd, slackSourceConfig } from '../src/core/slack/source-add.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError } from '../src/core/connectors/client.ts';
@@ -133,6 +133,35 @@ describe('Slack day page render', () => {
     const less = read(text.replace(`${shown[first + 1]!.lines[0]}\n`, ''));
     expect(less.map(m => m.ts)).toEqual(shown.filter((_, i) => i !== first + 1).map(m => m.ts));
     expect(lines(less)).toEqual(lines(shown.filter((_, i) => i !== first + 1)));
+  });
+
+  test('the place of a message that was taken off reads as a message again, and a text somebody wrote there isn\'t taken for it', () => {
+    const [m, r] = slackDayMessages(input({ messages: [{ ts: ts(9), user: 'UALICE0001', text: 'Ready?\nAt nine.', reply_count: 1 }], replies: new Map([[ts(9), [{ ts: ts(10), user: 'UBOB000001', text: 'Yes.' }]]]) }));
+    for (const of of [m!, r!, { ...m!, lines: [m!.lines[0]!.replace(' Ready?', '')] }]) {
+      const place = slackPlaceOf(of), page = renderSlackDay(input({ messages: [], replies: new Map(), aged: [place] }));
+      const [back] = slackStoredMessages({ text: page.split('\n---\n')[1]!, ids: /^slack_ids: (.*)$/m.exec(page)![1] }, slackDayStartMs(day, 'UTC'), []);
+      expect(back).toMatchObject({ ts: of.ts, isPlace: true, mark: place.mark! });
+      expect([isSlackPlace(back!, back!.lines), isSlackPlace(back!, [`${m!.lines[0]} Asked about the deploy.`]), isSlackPlace({ ...back!, mark: undefined }, back!.lines)]).toEqual([true, false, false]);
+    }
+  });
+
+  test('each line that somebody left or corrected on a page is found with its message, and one that was taken off isn\'t', () => {
+    for (let seed = 1, state = 1; seed <= 400; seed++) {
+      const upTo = (n: number) => { state = state * 48_271 % 2_147_483_647; return state % n; };
+      const messages = Array.from({ length: 2 + upTo(5) }, (_, i) => ({ ts: ts(9, Math.floor(i / 2), i * 5), user: upTo(2) ? 'UALICE0001' : 'UBOB000001',
+        text: [`Topic ${i} of ${seed} is ready`, ...Array.from({ length: upTo(3) }, (_, n) => upTo(3) ? `Detail ${n} for ${i}.` : 'Thanks!')].join('\n') }));
+      const made = slackDayMessages(input({ messages, replies: new Map() })), left = new Map<string, string[]>();
+      let edit = 4;
+      for (const m of made) {
+        // Of two next to each other that both lost lines, nothing tells whose a line is that both had.
+        edit = [2, 4].includes(edit) ? upTo(5) : 4;
+        const [first, ...rest] = m.lines;
+        const now = edit === 0 ? [] : edit === 1 ? rest : edit === 2 ? [first!.replace('ready', 'late'), ...rest] : edit === 3 ? [first!] : m.lines;
+        if (now.length) left.set(m.ts, edit === 1 ? [first!.replace(/Topic.*/, '').trimEnd(), ...rest] : now);
+      }
+      const page = `# #general\n\n**Channel:** #general\n\n${made.flatMap(m => (left.get(m.ts) ?? []).filter(line => !/\):$/.test(line))).join('\n')}\n\n## Notes added to this page\n\n<!--- gbrain:own-text:begin -->\nThanks!\n<!--- gbrain:own-text:end -->`;
+      expect({ seed, found: [...slackStandingLines(page, made)].sort() }).toEqual({ seed, found: [...left].sort() });
+    }
   });
 
   const share = (over: Record<string, unknown> = {}) => ({ is_share: true, is_msg_unfurl: true, author_id: 'UDORA00001', author_name: 'Dora Example', text: 'Contract signed.\nRenewal on 15 April.',
