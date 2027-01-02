@@ -468,6 +468,7 @@ export async function sweepCalendar(
     state.calendar_sync_token = null;
   }
   const deltaToken = deps.opts.full ? null : state.calendar_sync_token;
+  const { calendar_sync_token, calendar_id, calendar_horizon_ms } = state;
   let wholeWindow = deltaToken === null;
   let result;
   try {
@@ -520,7 +521,8 @@ export async function sweepCalendar(
   if (tally.outside > 0) {
     deps.log(`[google] calendar: ${tally.outside} listed event(s) outside the sync window (${deps.cfg.historyDays} days back, ${range.futureDays} ahead) were not imported`);
   }
-  if (deps.opts.full) await reconcileCalendarWindow(deps, calendar, new Set(result.events.map(ev => ev.id)), range, sweepCtx, tally);
+  // A list that isn't whole may leave out new events too. Only the earlier token still names those.
+  if (deps.opts.full && !await reconcileCalendarWindow(deps, calendar, new Set(result.events.map(ev => ev.id)), range, sweepCtx, tally)) Object.assign(state, { calendar_sync_token, calendar_id, calendar_horizon_ms });
 }
 
 /**
@@ -588,30 +590,41 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
  * horizon (#5442: a windowed list never names those). Nothing before the
  * floor qualifies. More than 200 at once needs GBRAIN_ALLOW_MASS_RECONCILE,
  * and a refusal aborts the whole cleanup and marks the run partial.
+ * False when the list wasn't the whole calendar of the source's account.
  */
 async function reconcileCalendarWindow(deps: GoogleSyncDeps, calendar: CalendarClient, listedIds: ReadonlySet<string>, range: CalendarSyncWindow,
-  ctx: CalendarSweepCtx, tally: { outside: number; blocked: number }): Promise<void> {
+  ctx: CalendarSweepCtx, tally: { outside: number; blocked: number }): Promise<boolean> {
   const { summary } = ctx;
   const pages = (await pagesNamingItem(deps.engine, deps.sourceId, 'event_id')).filter(page => page.own && page.live && page.slug.startsWith('calendar/')
     && (page.source_path !== null || deps.managed)).map(page => ({ source_path: page.source_path ?? `${page.slug}.md`, event_id: page.item, start_iso: page.frontmatter.start == null ? null : String(page.frontmatter.start) }));
   const stale = staleCalendarPages(pages, listedIds, range);
-  if (stale.length === 0) return;
+  if (stale.length === 0) return true;
   const { massReconcileAllowed } = await import('../../commands/sync.ts');
   if (stale.length > 200 && !massReconcileAllowed()) {
     deps.log(`[google] mass-delete guard refused ${stale.length} deletes for source ${deps.sourceId}`);
     markPartial(summary, `mass-delete guard refused ${stale.length} calendar deletes`);
-    return;
+    return true;
   }
   // The list can come back empty or cut off, so each event is asked for alone before its page goes.
+  const signal = deps.opts.signal ? { signal: deps.opts.signal } : {};
   const gone: string[] = [], there: CalendarEventData[] = [];
+  let asked = false;
   for (const page of stale) {
-    if (deps.opts.signal?.aborted) return;
-    const ev = await calendar.getEvent(deps.cfg.account, deps.cfg.calendarId, page.event_id, deps.opts.signal ? { signal: deps.opts.signal } : {});
+    if (deps.opts.signal?.aborted) return false;
+    const ev = await calendar.getEvent(deps.cfg.account, deps.cfg.calendarId, page.event_id, signal);
+    // Another account has none of these events, so it can't say that they are gone.
+    if (!ev && !asked && !(asked = await calendar.isCalendarOf(deps.cfg.account, deps.cfg.calendarId, signal))) {
+      const line = `the sign-in doesn't read this calendar of ${deps.cfg.account}, so no calendar page was removed`;
+      deps.log(`[google] ${line}`);
+      markPartial(summary, line);
+      return false;
+    }
     if (ev && ev.status !== 'cancelled') there.push(ev);
     else gone.push(page.source_path);
   }
   const leftOut = there.filter(ev => range.side(ev.startIso, ev.endIso) === 'inside').length;
   if (leftOut > 0) reportShortList(deps, summary, 'Google Calendar', leftOut);
-  if (!await applyCalendarList(deps, there, range, ctx, tally)) return;
+  if (!await applyCalendarList(deps, there, range, ctx, tally)) return false;
   for (const relPath of gone) await deletePageByRelPath(deps, relPath, summary);
+  return leftOut === 0;
 }

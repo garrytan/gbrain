@@ -231,6 +231,8 @@ function buildFetch(fx: FakeGoogle): FetchImpl {
       fx.calendarWindowedLists++;
       return json({ items: (fx.calendarEvents as Array<{ id: string }>).filter((e) => !fx.unlisted.has(e.id)), nextSyncToken: `cal-sync-w${fx.calendarWindowedLists}` });
     }
+    const calendarMatch = u.pathname.match(/\/calendars\/([^/]+)$/);
+    if (calendarMatch) return json({ id: calendarMatch[1] === 'primary' ? fx.profileEmail ?? 'a@example.com' : decodeURIComponent(calendarMatch[1]!) });
     const eventMatch = u.pathname.match(/\/calendars\/[^/]+\/events\/([^/]+)$/);
     if (eventMatch) {
       const event = (fx.calendarEvents as Array<{ id: string }>).find((e) => e.id === decodeURIComponent(eventMatch[1]!));
@@ -1442,6 +1444,40 @@ describe('calendar window (#5442)', () => {
       const result = await sweep(dir, fx, vault, { full: true }, 'calendar');
       expect([result.status === 'partial', result.deleted]).toEqual([false, 3]);
       expect([...(await calendarPages()).keys()].sort()).toEqual(['kept_4', 'kept_5', 'kept_6']);
+    });
+  });
+
+  for (const [with_, others] of [['no events', []], ['a meeting that both are in', [1]]] as const) test(`--full with a sign-in for another account that has ${with_} keeps the calendar pages`, async () => {
+    await withCalendarSource(async ({ dir, fx, vault }) => {
+      const mine = [1, 2, 3].map((day) => meeting(`mine_${day}`, day));
+      fx.calendarEvents = mine;
+      await sweep(dir, fx, vault, {}, 'calendar');
+      Object.assign(fx, { calendarEvents: others.map((day) => mine[day - 1]!), profileEmail: 'b@example.com' });
+      const { result, err } = await capturedStderr(() => sweep(dir, fx, vault, { full: true }, 'calendar'));
+      expect([result.status, result.deleted]).toEqual(['partial', 0]);
+      expect(err).toContain("the sign-in doesn't read this calendar of a@example.com, so no calendar page was removed");
+      expect((await calendarPages()).size).toBe(3);
+      Object.assign(fx, { calendarEvents: [mine[2]!], profileEmail: undefined });
+      expect((await sweep(dir, fx, vault, { full: true }, 'calendar')).deleted).toBe(2);
+    });
+  });
+
+  test('a meeting that --full finds in no cut-off list comes in with the next sync', async () => {
+    await withCalendarSource(async ({ dir, fx, vault }) => {
+      const events = [1, 2, 3, 4].map((day) => meeting(`there_${day}`, day));
+      fx.calendarEvents = events;
+      await sweep(dir, fx, vault, {}, 'calendar');
+      const { calendar_sync_token, calendar_horizon_ms } = readGoogleState(dir);
+      fx.calendarEvents = [...events, meeting('new', 5)];
+      fx.unlisted = new Set(['there_3', 'there_4', 'new']);
+      expect((await sweep(dir, fx, vault, { full: true }, 'calendar')).status).toBe('partial');
+      expect(readGoogleState(dir)).toMatchObject({ calendar_sync_token, calendar_horizon_ms });
+      fx.calendarDelta = [meeting('new', 5)];
+      await sweep(dir, fx, vault, {}, 'calendar');
+      expect([...(await calendarPages()).keys()].sort()).toEqual(['new', 'there_1', 'there_2', 'there_3', 'there_4']);
+      fx.unlisted = new Set();
+      await sweep(dir, fx, vault, { full: true }, 'calendar');
+      expect(readGoogleState(dir).calendar_sync_token).not.toBe(calendar_sync_token);
     });
   });
 
