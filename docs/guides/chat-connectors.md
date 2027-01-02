@@ -46,6 +46,33 @@ prints the usage).
 `gbrain connectors status` shows credential provenance/expiry and sync state
 (never the secret). `gbrain connectors logout <provider>` removes a credential.
 
+### Several sign-ins of one service
+
+Give each further sign-in a name with `--account`, for example a second ChatGPT
+for work:
+
+```bash
+gbrain connectors auth chatgpt --account work --cookie -
+gbrain connectors sync chatgpt --account work
+gbrain connectors status chatgpt                 # lists every sign-in, as chatgpt and chatgpt:work
+gbrain connectors logout chatgpt --account work
+```
+
+Each has its own progress, unfinished conversations and "sign in again" mark.
+Without `--account`, a command means the sign-in that has no name of its own; the
+`GBRAIN_CONNECTOR_*` variables replace only that one.
+
+Everyone who may read a source can read the conversations in it. To keep an
+account's conversations apart, name its source once:
+`gbrain connectors sync chatgpt --account work --source <id>`. Every later sync of
+that sign-in uses it, until you name another. If you never name one, they go to
+the same source as the others, under `conversations/<provider>/`, and `auto_sync`
+and `sync --all` leave that sign-in out.
+
+The first sync of a sign-in lists everything, and leaves out a conversation whose
+page was deleted from that source. The result says how many; `--full` brings them
+back.
+
 ### Headless lane (an agent without a terminal)
 
 The credential is the user's own browser session, so an agent cannot sign in
@@ -75,7 +102,7 @@ lane (`gbrain transcripts ingest <export-file>`). Verify with
 ## How it works
 
 ```
-  cookie/token (~/.gbrain/connectors/<p>.json, 0600)
+  cookie/token (~/.gbrain, encrypted once you set that up)
         │
         ▼
   ConnectorClient ── list (metadata, newest-first, stop at watermark−7d)
@@ -227,7 +254,7 @@ while the job waited. Only an explicit `gbrain connectors sync <provider>`
 (inline or `--background`) syncs a provider with `auto_sync` off.
 
 On PGLite (the default engine, no worker daemon) sync runs inline; on Postgres,
-`--background` submits a `connector-sync` minion job (single-flight per provider).
+`--background` submits a `connector-sync` minion job (one at a time per sign-in).
 
 ## Config keys
 
@@ -237,10 +264,13 @@ On PGLite (the default engine, no worker daemon) sync runs inline; on Postgres,
 | `connectors.sync_floor_min` | `1440` | Scheduled-sync cadence floor (minutes). |
 | `connectors.embed_kickoff_min_pages` | `25` | Embed backfill after a run importing ≥ this many pages. |
 | `connectors.doctor_stale_hours` | `72` | `gbrain doctor` flags a stalled auto-sync past this. |
+| `connectors.<provider>:<name>.source_id` | — | Source of a sign-in with a name. Set by `connectors sync --account <name> --source <id>`. |
 | `connectors.<p>.auto_sync` | off | Opt-in scheduled sync for a provider. |
 | `connectors.<p>.last_sync_at` | — | Stamped each run (staleness gate). |
 | `connectors.<p>.auth_error_at` | — | Stamped on a dead credential. |
 | `connectors.<p>.watermark_iso` | — | Incremental watermark. |
+
+For a sign-in with a name, `<p>` is `<provider>:<name>` in the last three keys.
 
 Env override for a credential (incident escape hatch):
 `GBRAIN_CONNECTOR_<PROVIDER>_COOKIE` / `_TOKEN`.
@@ -248,8 +278,9 @@ Env override for a credential (incident escape hatch):
 ## Security & posture
 
 - Credentials are session cookies / tokens — password-equivalent. They live
-  file-plane at `~/.gbrain/connectors/<provider>.json` (0600, dir 0700), never in
-  the DB, `sources.config`, the config planes, or any op payload. The only
+  at `~/.gbrain/connectors/<provider>.json` (0600, dir 0700), or
+  [encrypted](credential-vault.md#connector-sign-ins) in
+  `~/.gbrain/credentials.json` once encryption is on, and never in the DB, `sources.config`, the config planes, or any op payload. The only
   network egress is to the provider's own host.
 - Transcripts are redacted (secret patterns) before any page is written, exactly
   as the export-file lane does; the spool is 0600 and pruned after ingest.
@@ -323,5 +354,5 @@ the export-file lane (`conversation-archive`) — it always works.
 ## v2 roadmap
 
 Perplexity live client (+ a native `perplexity` transcript adapter), an advisor
-collector for connector health, multi-account per provider, attachment/image
+collector for connector health, attachment/image
 capture, export-ZIP auto-unwrap, and a nightly spec-target drift probe.

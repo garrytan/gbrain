@@ -22,10 +22,10 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
-import { connectorSourceKey } from './config-keys.ts';
+import { connectorRefArgs, connectorSourceKey, type ConnectorRef } from './config-keys.ts';
 import { TOOL_RESULTS_MISSING } from '../libraries/session-mark.ts';
 import { HOLD_BACKOFF_MS, HOLD_DAILY_MS } from './item-holds.ts';
-import type { ConnectorProviderName, ConversationStub } from './types.ts';
+import type { ConversationStub } from './types.ts';
 
 /** Failed fetches or ingests at one updatedAt before a conversation is quarantined. */
 export const QUARANTINE_ATTEMPTS = 3;
@@ -148,7 +148,7 @@ export function planConnectorFetch(input: {
   return { listed: listed.slice(0, take), retries, capped: take < listed.length, skippedUnchanged, waiting, held };
 }
 
-export async function readFailedLedger(engine: BrainEngine, provider: ConnectorProviderName, sourceId: string): Promise<FailedLedger> {
+export async function readFailedLedger(engine: BrainEngine, provider: ConnectorRef, sourceId: string): Promise<FailedLedger> {
   const raw = await engine.getConfig(connectorSourceKey(provider, sourceId, 'failed'));
   if (!raw) return {};
   try {
@@ -160,5 +160,5 @@ export async function readFailedLedger(engine: BrainEngine, provider: ConnectorP
 }
 
 /** The full-repair command a held or pruned failure needs (it re-downloads the whole history; ask first). */
-export const fullSyncArgv = (provider: ConnectorProviderName, sourceId: string): string[] =>
-  ['gbrain', 'connectors', 'sync', provider, '--full', '--source', sourceId];
+export const fullSyncArgv = (ref: ConnectorRef, sourceId: string): string[] =>
+  ['gbrain', 'connectors', 'sync', ...connectorRefArgs(ref), '--full', '--source', sourceId];

@@ -19,6 +19,7 @@ import { parseSocksProxy } from '../apple-contacts/source-config.ts';
 import { directFetch, HelperNotOursError } from './direct-fetch.ts';
 import { readBounded } from './helper-client.ts';
 import { appleContactsError, APPLE_CONTACTS_RETRY_DELAYS_MS } from './contacts-client.ts';
+import { tokenOfTakenOverFile } from '../connectors/credentials.ts';
 import { sendKeyPairFromSeed, signSendRequest } from './send-sign.ts';
 import type { AppleContactsSourceConfig } from '../apple-contacts/types.ts';
 
@@ -83,6 +84,8 @@ export function readOwnerKey(path: string): { keyName: string; privateKey: KeyOb
 export function readWriteToken(path: string): string {
   const refuse = (why: string) => appleContactsError('apple_contacts_write_token_file', 'Apple Contacts fills: ' + why + ' Nothing was changed.',
     'Write the helper\'s write:contacts:enrich token as {"accessToken":"..."} to a chmod 600 file and run: gbrain config set apple_contacts.write_token_file <path>');
+  const taken = tokenOfTakenOverFile(path);
+  if (taken) return taken;
   let token: unknown;
   try { token = (JSON.parse(safeFile(path, 'write token file', refuse)) as { accessToken?: unknown }).accessToken; } catch (error) { if ((error as { code?: string }).code) throw error; }
   if (typeof token !== 'string' || !/^[\x21-\x7e]{8,4096}$/.test(token)) throw refuse('the write token file does not hold an accessToken string.');

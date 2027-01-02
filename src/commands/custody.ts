@@ -40,6 +40,7 @@ import { shellPath, visible } from '../core/custody/shown.ts';
 import { refuseTypedKeys } from '../core/custody/typed-key.ts';
 import { CREDENTIAL_TYPES, type CredentialType } from '../core/custody/types.ts';
 import { requireUnnamed } from '../core/custody/unnamed.ts';
+import { readableSignInNotices } from '../core/connectors/sign-in-custody.ts';
 import { mayNeedStoredKey, savedKeysProblem } from '../core/creds/vault-custody.ts';
 import { SAVED_KEYS_ID } from '../core/creds/vault-seal.ts';
 import { CredentialError } from '../core/creds/errors.ts';
@@ -282,6 +283,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const { storage, notices } = await placeNow(run), findings = await examineStore(custodyDirs(), storage);
     const saved = await savedKeysProblem(credentialsPath());
     if (saved) notices.push(saved);
+    notices.push(...await readableSignInNotices());
     for (const { code, message } of notices) findings.push({ code, id: null, path: null, line: null, fix: message, snippet: null });
     return { result: { ok: findings.length === 0, findings }, text: findings.length === 0 ? ['No problems found.'] : findings.flatMap(item => [`${item.code}${item.id ? ` (${item.id})` : ''}`, `  fix: ${item.fix}`]), exit: findings.length === 0 ? 0 : 1 };
   },
