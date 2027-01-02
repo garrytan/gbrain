@@ -505,6 +505,69 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
     }
   });
 
+  test('a day that lost only a part by age still follows what people delete from it', async () => {
+    const thread = said(at(5, 9), 'The thread begins.'), between = said(at(3, 9), 'In between.'), other = said(at(0, 10), 'Sent by mistake.');
+    const sent = { ...said(at(0, 9), 'For everyone.'), subtype: 'thread_broadcast', thread_ts: thread.ts };
+    const { channel, body, sync } = await saved([{ ...thread, replies: [sent] }, between, sent, other]);
+    channel.messages = [between, other];
+    await sync(1);
+    expect(await body(0)).toContain('For everyone.');
+    channel.messages = [between];
+    await sync(2);
+    expect(await body(0)).toContain('For everyone.');
+    expect(await body(0)).not.toContain('Sent by mistake.');
+  });
+
+  test('a message of a minute\'s last moment, an empty card at the end of a page, and one that quotes what Slack shows for a deleted one age out like any other', async () => {
+    const card = (when: number, more: Partial<FakeSlack['channels'][number]['messages'][number]> = {}) => ({ ts: slackTs(when), bot_id: 'BTRACKER01', bot_profile: { name: 'Tracker' }, subtype: 'bot_message', text: '', ...more });
+    const last = { ...said(at(2, 9), 'At the last moment.'), ts: `${at(2, 9) / 1000 - 1}.999600` };
+    const first = await saved([last, said(at(2, 9) + 20_000, 'Right after.'), said(at(2, 12), 'At noon.')]);
+    let before = await first.body(2);
+    first.fake.hiddenBefore = at(2, 11) / 1000;
+    await first.sync(1);
+    expect(await first.body(2)).toBe(before!);
+
+    const thread = said(at(5, 9), 'The thread begins.'), between = said(at(3, 9), 'In between.');
+    for (const isOld of [false, true]) {
+      const sent = card(at(1, 10), { subtype: 'thread_broadcast', thread_ts: thread.ts });
+      const end = await saved([{ ...thread, replies: [sent] }, between, said(at(1, 9), 'Something else.'), sent], isOld);
+      before = await end.body(1);
+      end.channel.messages = [between, said(at(1, 9), 'Something else.')];
+      await end.sync(1);
+      expect(await end.body(1)).toBe(before!);
+    }
+
+    const quote = { ...said(at(2, 9), 'Why does it say _(message deleted)_'), replies: [said(at(2, 10), 'No idea.', 'UBOB000001')] };
+    const quoted = await saved([quote]);
+    before = await quoted.body(2);
+    quoted.channel.messages = [{ ...quote, ...gone }];
+    await quoted.sync(1);
+    expect(await quoted.body(2)).toBe(before!);
+  });
+
+  test('a line that somebody took out of a page or put into it doesn\'t cost another message of the same minute', async () => {
+    const thread = said(at(5, 9), 'The thread begins.'), between = said(at(3, 9), 'In between.'), one = said(at(1, 10) + 5_000, 'One.');
+    const sent = { ...said(at(1, 10) + 40_000, 'For everyone.'), subtype: 'thread_broadcast', thread_ts: thread.ts };
+    const edit = (id: string, from: string, to: string) => engine.executeRaw(`UPDATE pages SET compiled_truth = replace(compiled_truth, $2, $3) WHERE source_id=$1`, [id, from, to]);
+    const line = `**Alice Example** (${dayOf(1)} 10:00 AM): One.`;
+    const out = await saved([{ ...thread, replies: [sent] }, between, one, sent]);
+    await edit(out.id, `${line}\n`, '');
+    out.channel.messages = [between, one];
+    await out.sync(1);
+    expect(await out.body(1)).toContain('For everyone.');
+    expect(await out.body(1)).toContain(line);
+
+    for (const added of [`**Agent Example** (${dayOf(1)} 10:00 AM): A note.`, line]) {
+      const put = await saved([one, said(at(1, 11), 'Two.')]);
+      await edit(put.id, line, `${added}\n${line}`);
+      put.fake.hiddenBefore = (at(1, 10) + 30_000) / 1000;
+      await put.sync(23);
+      const [messages] = (await put.body(1))!.split('\n## Notes added to this page');
+      expect(messages!.split(line).length - 1).toBe(1);
+      expect(messages).toContain('Two.');
+    }
+  });
+
   test('a message quoted in notes on a page isn\'t taken for one that is missing', async () => {
     const fake = workspace();
     fake.channels = fake.channels.slice(0, 1);

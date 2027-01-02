@@ -240,7 +240,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     // It may have come after this run made the channel's pages private.
     if ((cfg.privateOnly || state.channels[channelId]!.private) && page.frontmatter?.visibility !== 'private') await makeDayPrivate(channelId, day);
     const start = slackDayStartMs(day, cfg.timezone);
-    const stored = slackStoredMessages(page, start, slackDayMessages({ ...shown, users: state.users, skip: cfg.skip }));
+    const stored = slackStoredMessages({ text: page.compiled_truth, ids: page.frontmatter.slack_ids }, start, slackDayMessages({ ...shown, users: state.users, skip: cfg.skip }));
     if (!stored.length) return await aging.isAged(channelId, start) ? null : [];
     return aging.agedOut(channelId, stored, [...shown.messages, ...[...shown.replies.values()].flat()]);
   };
@@ -254,7 +254,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     await ensureUsers([...messages, ...[...replies.values()].flat()]);
     const aged = await agedOut(info.id, day, { messages, replies });
     const relPath = slackPagePath(info.id, day);
-    const done = { path: relPath, fp, ...(aged?.length === 0 ? {} : { aged: true as const }) };
+    const done = { path: relPath, fp, ...(messages.length ? {} : { aged: true as const }) };
     if (!aged) { days[day] = done; return; }
     if (!messages.length && !aged.length) {
       await deleteConnectorPage(ctx, days[day]?.path ?? relPath, `slack(${sourceId}): ${info.id} ${day} has no messages upstream`, 'the Slack day was deleted upstream');

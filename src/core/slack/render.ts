@@ -227,69 +227,53 @@ export function slackDayMessages(input: Pick<SlackDayInput, 'messages' | 'replie
   return out;
 }
 
-/** Each reply belongs to the message above it. */
-function answering<M extends SlackPageMessage>(messages: M[]): M[] {
-  let parent: M | null = null;
+/**
+ * The messages on a stored day page, without what others wrote on it. The page's header has their ids in the same order, so
+ * the lines of a minute take the ids of that minute; a line of a minute without one isn't Slack's. Where their numbers differ,
+ * because somebody took a line out or put one in, and on a page from before the ids, a message takes the id of the one in
+ * `shown` that says the same. One that stays without is taken for the first of its minute, which keeps it when in doubt.
+ */
+export function slackStoredMessages(page: { text: string; ids: unknown }, dayStart: number, shown: readonly SlackPageMessage[]): SlackPageMessage[] {
+  interface Line extends SlackPageMessage { minute: number }
+  const stored: Line[] = [];
+  let open: Line | null = null;
+  for (const line of withoutOwnText(page.text).split('\n')) {
+    const [, , day, hour, minute, half, words = ''] = MESSAGE_RE.exec(line) ?? [];
+    if (day !== undefined && !words.startsWith(FORWARD)) {
+      // A page's last line loses the space at its end.
+      const said = `${words} `, marker = [BROADCAST, REPLY].find(mark => said.startsWith(mark)) ?? '';
+      open = { ts: '', minute: Date.parse(`${day}T${String(Number(hour) % 12 + (half === 'P' ? 12 : 0)).padStart(2, '0')}:${minute}:00Z`),
+        isPlace: said.slice(marker.length).trim() === DELETED, isReply: marker === REPLY, thread: marker === BROADCAST ? '0' : null, parent: null, lines: [line] };
+      stored.push(open);
+    } else if (!line.trim()) open = null;
+    else open?.lines.push(line);
+  }
+  const minuteOf = (ts: string) => Math.floor(tsMs(ts) / 60_000) * 60_000;
+  const ids = typeof page.ids !== 'string' ? null
+    : Map.groupBy(page.ids.split(' ').map(word => word.split('@')).map(([ts, thread]) => ({ ts: longId(ts!), thread: thread ? longId(thread) : null })), id => minuteOf(id.ts));
+  const now = Map.groupBy(shown, m => minuteOf(m.ts)), taken = new Set(shown.map(m => m.ts));
+  const text = (m: SlackPageMessage) => m.lines.join('\n').trimEnd();
+  const own = new Set<Line>();
+  for (const [minute, all] of Map.groupBy(stored, m => m.minute)) {
+    const has = ids?.get(minute);
+    // Slack puts nothing on a day that is older than it.
+    if (ids ? !has : minute < Math.floor(dayStart / 60_000) * 60_000) continue;
+    let spare = has ? all.length - has.length : 0;
+    const lines = all.filter((m, i) => !(spare > 0 && all.slice(0, i).some(o => text(o) === text(m)) && spare--));
+    const are = [...now.get(minute) ?? []];
+    let first = minute * 1000;
+    for (const [i, m] of lines.entries()) {
+      const at = are.findIndex(is => text(is) === text(m));
+      const is = has?.length === lines.length ? has[i] : at < 0 ? undefined : are.splice(at, 1)[0];
+      if (is) { m.ts = is.ts; if (m.thread !== null) m.thread = is.thread ?? '0'; }
+      else { do m.ts = (first++ / 1e6).toFixed(6); while (taken.has(m.ts)); }
+    }
+    for (const m of lines) own.add(m);
+  }
+  let parent: Line | null = null;
+  const messages = stored.filter(m => own.has(m));
   for (const m of messages) if (m.isReply) m.parent = parent; else parent = m;
   return messages;
-}
-
-/**
- * The messages on a stored day page, without what others wrote on it. Each gets the id the header has for its minute; a line
- * that looks like a message and has none isn't Slack's. On a page from before the ids, a message takes that of the one in
- * `shown` it can only be, and otherwise one that Slack has no more.
- */
-export function slackStoredMessages(page: { compiled_truth: string; frontmatter?: Record<string, unknown> | null }, dayStart: number, shown: readonly SlackPageMessage[]): SlackPageMessage[] {
-  interface Line extends SlackPageMessage { minute: number; speaker: string; said: string }
-  const parse = (lines: readonly string[]): Line[] => {
-    const found: Line[] = [];
-    let open: Line | null = null;
-    for (const line of lines) {
-      const [, speaker, day, hour, minute, half, said = ''] = MESSAGE_RE.exec(line) ?? [];
-      if (speaker !== undefined && !said.startsWith(FORWARD)) {
-        const isBroadcast = said.startsWith(BROADCAST), isReply = !isBroadcast && said.startsWith(REPLY);
-        open = { ts: '', minute: Date.parse(`${day}T${String(Number(hour) % 12 + (half === 'P' ? 12 : 0)).padStart(2, '0')}:${minute}:00Z`), isPlace: said.endsWith(DELETED), isReply,
-          thread: isBroadcast ? '0' : null, parent: null, speaker, said: said.trim(), lines: [line] };
-        found.push(open);
-      } else if (!line.trim()) open = null;
-      else if (open) { open.lines.push(line); open.said += `\n${line}`; }
-    }
-    return found;
-  };
-  const stored = parse(withoutOwnText(page.compiled_truth).split('\n'));
-  const minuteOf = (ts: string) => Math.floor(Math.round(Number(ts) * 1e6) / 60e6) * 60_000;
-  const ids = page.frontmatter?.slack_ids;
-  if (typeof ids === 'string') {
-    const byMinute = Map.groupBy(ids.split(' ').map(word => word.split('@')).map(([ts, thread]) => ({ ts: longId(ts!), thread })), id => minuteOf(id.ts));
-    return answering(stored.filter(m => {
-      const id = byMinute.get(m.minute)?.shift();
-      if (!id) return false;
-      m.ts = id.ts;
-      if (m.thread !== null && id.thread) m.thread = longId(id.thread);
-      return true;
-    }));
-  }
-  const now = Map.groupBy(shown.map(m => ({ ...parse(m.lines)[0]!, ts: m.ts, thread: m.thread })), m => m.minute);
-  // Slack puts nothing on a day that is older than it.
-  const own = stored.filter(m => m.minute >= Math.floor(dayStart / 60_000) * 60_000);
-  for (const [minute, all] of Map.groupBy(own, m => m.minute)) {
-    let were = all, are = now.get(minute) ?? [];
-    const pair = (isSame: (was: Line, is: Line) => boolean, isSure = false) => {
-      for (const was of were) {
-        const is = are.filter(m => isSame(was, m));
-        if (!is.length || !isSure && (is.length > 1 || were.filter(m => isSame(m, is[0]!)).length > 1)) continue;
-        Object.assign(was, { ts: is[0]!.ts, thread: is[0]!.thread });
-        are = are.filter(m => m !== is[0]);
-      }
-      were = were.filter(m => !m.ts);
-    };
-    pair((was, is) => was.said === is.said && was.speaker === is.speaker, true);
-    pair((was, is) => was.said === is.said);
-    pair((was, is) => was.speaker === is.speaker && was.isReply === is.isReply && !was.isPlace && !is.isPlace);
-    pair((was, is) => was.isReply === is.isReply && !was.isPlace && is.isPlace);
-    were.forEach((m, i) => { m.ts = ((minute * 1000 + i + 1) / 1e6).toFixed(6); });
-  }
-  return answering(own);
 }
 
 export function renderSlackDay(input: SlackDayInput): string {
