@@ -800,18 +800,19 @@ console.log(JSON.stringify(readPendingWriteThrough(${JSON.stringify(reader)})));
   expect(read('long.md')).toBe(incoming['long.md']);
 }, 60_000);
 
-test('the list of files to commit stays while Git cannot read the state of the folder, and holds up no other commit', async () => {
+test('the list of files to commit stays and grows while Git cannot read the state of the folder, and is committed later', async () => {
+  git(reader, 'pull', '-q');
   put(reader, 'a.md', 'New note.\n'); put(reader, 'mine.md', 'Mine.\n');
   writeFileSync(join(reader, '.git', 'brain-writethrough-pending.log'), `${new Date().toISOString()}\t"a.md"\n`);
   writeFileSync(join(reader, '.git', 'info', 'attributes'), 'a.md filter=notes\n');
   git(reader, 'config', 'filter.notes.clean', 'no-such-program'); git(reader, 'config', 'filter.notes.required', 'true');
   const pending = () => allowed(() => commitAndPush({ repo: reader, cwd: reader, pending: true, message: 'what waited' }));
   await expect(pending()).rejects.toThrow('git status failed');
-  expect(commitPathsLocked(reader, ['mine.md'], 'from gbrain', { lockWaitMs: 1000 })).toBe(head());
-  expect(git(reader, 'show', 'HEAD:a.md')).toBe('Old text.');
-  expect(readPendingWriteThrough(reader).map(entry => entry.path)).toEqual(['a.md']);
+  rmSync(at('other.md'));
+  for (const path of ['mine.md', 'other.md']) expect(() => commitPathsLocked(reader, [path], 'from gbrain', { lockWaitMs: 1000 })).toThrow(expect.objectContaining({ code: 'git_unavailable' }));
+  expect(readPendingWriteThrough(reader).map(entry => entry.path).sort()).toEqual(['a.md', 'mine.md', 'other.md']);
   git(reader, 'config', 'filter.notes.clean', 'cat');
   await pending();
-  expect(git(reader, 'show', 'HEAD:a.md')).toBe('New note.');
+  expect([onRemote('a.md'), onRemote('mine.md'), onRemote('other.md')]).toEqual(['New note.\n', 'Mine.\n', null]);
   expect(readPendingWriteThrough(reader)).toEqual([]);
 }, 60_000);

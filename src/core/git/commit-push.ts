@@ -538,7 +538,10 @@ function stagePaths(root: string, rel: string[], before: string[], flagged: stri
     if (!specs.length) continue;
     const args = ['add', mode, '--', ...literalPathspecs(specs)];
     const add = indexCopy ? git(root, args, { env }) : withIndexRetry(root, args, 'git add', env);
-    if (add.code !== 0) throw opError('commit_paths_invalid', 'git add refused the given paths.', add.stderr.trim().slice(0, 300) || 'Check the paths exist or are tracked.');
+    if (add.code === 0) continue;
+    // A filter that can't start stops every `git add`: that isn't about these paths.
+    const code = git(root, ['status', '--porcelain', '--untracked-files=no'], { env }).code === 0 ? 'commit_paths_invalid' : 'git_unavailable';
+    throw opError(code, 'git add refused the given paths.', add.stderr.trim().slice(0, 300) || 'Check the paths exist or are tracked.');
   }
   return sparse;
 }
