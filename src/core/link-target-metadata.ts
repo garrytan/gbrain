@@ -20,7 +20,7 @@ import {
   isVanishedSocketError,
   quotesPath,
 } from './retry-matcher.ts';
-import { isAbortedTransaction } from './rust-engine/store-errors.ts';
+import { isAbortedTransaction } from './engine-errors.ts';
 import { slugifyPath, slugifySegment } from './sync.ts';
 import { isMissingSchemaObject, normalizeSlug } from './utils.ts';
 
@@ -70,15 +70,10 @@ function isInterruptedLinkReadError(candidate: unknown, includeStatementTimeout:
     || err?.code === 'statement_deadline'
     || err?.code === 'writer_pool_capacity'
     || err?.code === 'owner_unavailable'
-    || err?.code === 'owner_busy'
     || err?.code === 'timeout'
     || err?.code === 'cancelled'
     || err?.code === 'response_too_large'
-    || err?.code === 'owner_ipc_protocol'
-    || err?.code === 'owner_ipc_peer_refused'
     || err?.code === 'engine_closed'
-    || err?.code === 'rust_store_locked'
-    || err?.code === 'rust_store_unreadable'
     || err?.code === 'internal_error'
     || err?.code === 'pglite_busy'
     || err?.code === 'pglite_closing'
@@ -167,7 +162,7 @@ export function createLinkTargetMetadataLoader(engine: BrainEngine, maxCacheEntr
       trimCache(chunk.length);
       let rows: ReflexPageRow[];
       try {
-        rows = await engine.readReflexPages({ sourceIds: [sourceId], privacy: 'none' }, { kind: 'slugs', slugs: chunk });
+        rows = await engine.readReflexPages({ sourceIds: [sourceId], privacy: 'none' }, { kind: 'slugs', slugs: chunk, bodies: false });
       } catch (error) {
         rethrowInterruptedLinkRead(error);
         if (!isUnsupportedBatchMetadataError(error)) throw error;
@@ -261,11 +256,12 @@ export function bodyLookup(ref: EntityRef, globalBasename: boolean, pageRelative
 }
 
 export async function preloadBodyTargets(batch: ResolverBatchHooks, passes: EntityRef[][], inWindow: (idx: number) => boolean,
-  lookupFor: (ref: EntityRef, pass: number) => BodyLookup | undefined) {
+  lookupFor: (ref: EntityRef, pass: number) => BodyLookup | undefined, pause: () => Promise<void>) {
   const lookups = new Map<EntityRef, BodyLookup>();
   const slugs = new Set<string>();
   for (const [pass, refs] of passes.entries()) for (const ref of refs) {
     if (!inWindow(ref.index!) || ref.sameDir) continue;
+    await pause();
     const lookup = lookupFor(ref, pass);
     if (!lookup) continue;
     lookups.set(ref, lookup);

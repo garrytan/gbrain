@@ -14,6 +14,8 @@ triggers:
   - "donations"
   - "build a tracker"
   - "data dig"
+  - "keep a running table of"
+  - "turn these into a ledger"
 tools:
   - search
   - query
@@ -26,6 +28,8 @@ tools:
 mutating: true
 when_to_use: "Use when the user asks: \"research\", \"track\", \"extract from email\", \"investor updates\", \"donations\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # Data Research
 

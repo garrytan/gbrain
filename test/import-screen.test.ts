@@ -102,7 +102,7 @@ describe('the screen and every publication path agree', () => {
   });
 
   test('a content-sanity reject disposition refuses as content_rejected; quarantine does not', () => {
-    const sanity = (junkDisposition: 'reject' | 'quarantine'): ImportSanityConfig => ({ cs: {}, disabled: false, extraLiterals: [], junkDisposition });
+    const sanity = (junkDisposition: 'reject' | 'quarantine'): ImportSanityConfig => ({ cs: { junk_disposition: junkDisposition }, disabled: false, extraLiterals: [], junkDisposition });
     const junk = doc('title: Just a moment...', 'Cloudflare Ray ID: abc123');
     const rejected = screenImportContent({ content: junk, path: 'notes/page.md', sanity: sanity('reject') });
     expect(rejected).toMatchObject({ status: 'refused', refusal: { code: 'content_rejected' } });

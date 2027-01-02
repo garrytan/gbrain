@@ -2,10 +2,11 @@
  * Pure SQL expressions locating the origin page(s) a fact was derived from,
  * independent of the page it is currently filed on (`source_markdown_slug`).
  *
- * Kept dependency-free so eligibility predicates, private-visibility filters,
+ * Kept free of other imports than the key directories, so eligibility predicates, private-visibility filters,
  * private-fact-pages checks, and read-only diagnostics can all share one
  * canonical provenance expression without circular imports.
  */
+import { isRenamedKeySql, oldKeySql } from '../entities/basename-dirs.ts';
 
 /**
  * Fail-closed RLS catalog guard for a table: when row-level security is active
@@ -61,6 +62,9 @@ export const FACT_REDERIVE_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(['nee
 /** Fail-closed RLS catalog guard covering access policy tables in one scan (rejects RESTRICTIVE policies). */
 export const ACCESS_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(['access_rules', 'access_pending_coverage', 'access_policy_state'], 'elig_ac');
 
+/** The `source` values whose facts name their page as the first word of `context`. */
+export const CONTEXT_PROVENANCE_SOURCES_SQL = "'mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts'";
+
 /**
  * The page slug a fact records as its extraction origin (distinct from the
  * page holding it): the page-write session (`put_page:<slug>`, `sync:<slug>`),
@@ -69,9 +73,17 @@ export const ACCESS_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(['access_rul
  * Uses pure prefix/suffix string operations so scans avoid per-row regex cost.
  */
 export function factProvenanceSlugSql(f: string): string {
-  const raw = `COALESCE(CASE WHEN starts_with(${f}.source_session, 'put_page:') THEN substr(${f}.source_session, 10) WHEN starts_with(${f}.source_session, 'sync:') THEN substr(${f}.source_session, 6) END, CASE WHEN ${f}.source IN ('mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts') THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END)`;
+  const raw = `COALESCE(CASE WHEN starts_with(${f}.source_session, 'put_page:') THEN substr(${f}.source_session, 10) WHEN starts_with(${f}.source_session, 'sync:') THEN substr(${f}.source_session, 6) END, CASE WHEN ${f}.source IN (${CONTEXT_PROVENANCE_SOURCES_SQL}) THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END)`;
   return `NULLIF(regexp_replace(${raw}, '\\.md$', ''), '')`;
 }
+
+/** The input a fact records for page id `id` (text), when that page went and the fact's own label doesn't keep it from those who could not read the page: a fact on a member's own page, or a `world` one that may not become `private`. No page has such a key. */
+export const closedInputKeySql = (id: string): string => `('~closed:' || ${id})`;
+/** Fact `f` came from a page that its member, or some reader, could not read and that is gone now (`closedInputKeySql`). */
+export const cameFromClosedPageSql = (f: string): string => `EXISTS (SELECT 1 FROM derivation_inputs closed_di
+    WHERE closed_di.derived_table = 'facts' AND closed_di.derived_id = ${f}.id::text AND closed_di.input_table = 'pages' AND starts_with(closed_di.input_id, '~closed:'))`;
+/** `world` fact `f` stays with the owner: the page it came from was not open to everyone, and its label could not say so when that page went (gone-page-readers.ts). */
+export const sharedFromClosedPageSql = (f: string): string => `(${f}.visibility = 'world' AND ${cameFromClosedPageSql(f)})`;
 
 /** Fast-path guard: true when any fact has a recorded page derivation input. */
 export function factDerivationInputPagesExistSql(alias = 'elig_di_any'): string {
@@ -236,4 +248,11 @@ export function factProvenanceOriginRuledSql(factAlias: string, opts: Provenance
   const renamedAliasDenied = `SELECT 1 FROM slug_aliases pr_rna WHERE EXISTS (SELECT 1 FROM slug_aliases pr_rna_any LIMIT 1) AND pr_rna.source_id = ${factAlias}.source_id AND pr_rna.alias_slug = ${prov} AND ${slugOriginDeniedSql(factAlias, 'pr_rna.canonical_slug', opts)}`;
   const renamedHistDenied = `SELECT 1 FROM slug_rename_history pr_rnh WHERE EXISTS (SELECT 1 FROM slug_rename_history pr_rnh_any LIMIT 1) AND pr_rnh.source_id = ${factAlias}.source_id AND pr_rnh.old_slug = ${prov} AND ${slugOriginDeniedSql(factAlias, 'pr_rnh.new_slug', opts)}`;
   return ` AND NOT (NOT ${RENAME_TABLES_READABLE_SQL} OR NOT ${ACCESS_TABLES_READABLE_SQL} OR (SELECT gbrain_access_state_unreadable()) OR ${directProv} OR ${directHolding} OR EXISTS (${renamedAliasDenied} UNION ALL ${renamedHistDenied}))`;
+}
+
+/** Whether a folder rule outside `satisfiedArraySql` or a pending prefix covers `f.entity_slug`, or the key that name had before (GST-7207). */
+export function factKeyRuledSql(f: string, satisfiedArraySql: string): string {
+  const ruled = (key: string) => `NOT COALESCE(gbrain_access_folder_rules(${f}.source_id, ${key}) <@ ${satisfiedArraySql}, true) OR gbrain_access_pending_covers(${f}.source_id, ${key})`;
+  const key = `${f}.entity_slug`;
+  return `${ruled(key)} OR CASE WHEN ${isRenamedKeySql(key)} THEN ${ruled(oldKeySql(key))} ELSE FALSE END`;
 }

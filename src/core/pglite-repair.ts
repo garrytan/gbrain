@@ -4,7 +4,7 @@
  * Wraps the pg_resetwal port (`pglite-resetwal.ts`) with everything that makes
  * it safe to run automatically from `PGLiteEngine.connect()`:
  *
- *   validate (read-only, fail-closed) → back up (rename, not copy) →
+ *   validate (read-only, fail-closed) → back up (copy the whole folder) →
  *   resetWal → retry create() once → restore on failure.
  *
  * Safety posture (eng-review 1A/2A/3A/4A + codex round):
@@ -12,13 +12,17 @@
  *    acquisition (dead-PID or corrupt-lock-file reap — the only reaps that
  *    exist post-#2348) refuses with `'possibly-live-writer'`; this module
  *    never force-removes `.gbrain-lock`.
- *  - Backup is a whole-`pg_wal/`-directory rename into a sibling dir (O(1),
- *    zero extra disk — a real brain's pg_wal is ~144MB and a copy would
- *    transiently double it, ENOSPC-ing exactly on disk-pressure machines);
- *    only the 8KB `global/pg_control` is copied (it is mutated in place).
- *  - Restore never deletes anything and never leaves the dir without a valid
- *    pg_control: control is restored first (atomic tmp+rename), then the reset
- *    pg_wal is renamed ASIDE into the backup dir and the original renamed back.
+ *  - Backup is the whole old folder in a sibling dir (#14037): what the repair
+ *    can't read, and what later writes change, is still there. It is a copy (a
+ *    clone that takes no space where the file system can, as on macOS), made
+ *    under another name and renamed when it is complete. No room for the copy:
+ *    no repair, and the folder stays as it was.
+ *  - `RESETTING_MARKER` names that copy in the dir while the repair, or a
+ *    restore, changes files there. A run that finds it puts the whole copy back
+ *    first, so a kill at any moment starts the repair over from the old folder.
+ *  - Restore makes the dir equal to the copy again, file by file (tmp+rename, so
+ *    pg_control is never missing or half written). The copy stays whole, and the
+ *    reset pg_wal is renamed ASIDE into it.
  *  - A cooldown sidecar + episode-scoped backups bound the reconnect loops
  *    (autopilot ~10s tick under launchd KeepAlive; minion supervisor): repeated
  *    attempts inside one corruption episode reuse the episode's first backup
@@ -35,11 +39,12 @@
  */
 import {
   existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync,
-  mkdirSync, rmSync, renameSync,
+  mkdirSync, rmSync, renameSync, constants, copyFileSync, openSync, closeSync, fsyncSync, readlinkSync, symlinkSync, type Dirent,
 } from 'node:fs';
 import { readFile, rename } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { resetWal, writeFileAtomicSynced, WalResetUnsupportedError, PG_CONTROL_FILE_SIZE, isWalSegmentName } from './pglite-resetwal.ts';
+import { flushDirectory } from './fs-durable.ts';
+import { firstLostTransaction, resetWal, writeFileAtomicSynced, WalResetUnsupportedError, PG_CONTROL_FILE_SIZE, isWalSegmentName } from './pglite-resetwal.ts';
 import { msSinceLastReap, isProcessAlive } from './pglite-lock.ts';
 
 // A recent reap on this data dir — by ANY process — means a holder that may
@@ -53,6 +58,14 @@ const SIDECAR_SUFFIX = '.wal-repair-attempt.json';
 const MAX_SIDECAR_ATTEMPTS = 10;
 const KEEP_EPISODES = 3;
 const DEFAULT_COOLDOWN_SECONDS = 3600;
+/** How far past the last checkpoint the new log starts (1 TB of 16 million TB): the old one's end is unknown, or was behind the data after a repair by an older version. */
+const SKIPPED_WAL_SEGMENTS = 65536n;
+/** In the data dir from the reset until its indexes are rebuilt: one finished step per line (pglite-repair-rebuild.ts). */
+export const REBUILD_MARKER = '.wal-repair-rebuild';
+/** Starts the marker's first line: the first transaction whose outcome is lost, and the copy of the old folder. */
+export const LOST_FROM = 'lost from ';
+/** In the data dir while a repair changes its files: the name of the complete copy beside it. */
+const RESETTING_MARKER = '.wal-repair-resetting';
 
 export interface WalRepairReceipt {
   dataDir: string;
@@ -60,7 +73,7 @@ export interface WalRepairReceipt {
   backupPath: string;
   /** Relative paths preserved in the backup (e.g. 'pg_wal/', 'postmaster.pid', 'global/pg_control'). */
   backedUpFiles: string[];
-  /** True when this attempt reused an open episode's existing backup. */
+  /** Always false: every repair takes its own backup. Kept for readers of `pglite-repair --json`. */
   reusedEpisodeBackup: boolean;
   resetSegment: string;
   timelineId: number;
@@ -130,14 +143,20 @@ interface RepairSidecar {
   /** The open episode's (first) backup dir — the pre-damage forensic state. */
   episodeBackupPath: string | null;
   attempts: Array<{ ts: number; outcome: 'repaired' | 'failed'; backupPath: string | null }>;
+  /** Read from beside the data dir: it may be about another folder that was at this path. Never stored. */
+  sibling?: true;
 }
 
 /**
- * Durable repair-failed marker: a sibling `<dataDir>.repair-failed.json`
- * (never inside the data dir). Written when automatic WAL repair failed (or a
- * recently failed attempt put it on cooldown); while it exists
- * `PGLiteEngine.connect()` refuses before the lock or PGLite touch the data
- * dir, so no command keeps writing pg_wal/pg_subtrans into a damaged brain.
+ * Durable repair-failed marker: `.repair-failed.json` inside the data dir.
+ * Written when automatic WAL repair failed (or a recently failed attempt put
+ * it on cooldown); while it exists `PGLiteEngine.connect()` refuses before the
+ * lock or PGLite touch the data dir, so no command keeps writing
+ * pg_wal/pg_subtrans into a damaged brain. It is in the folder so that it goes
+ * wherever the damaged brain goes (moved, copied, to another disk), and a
+ * backup or a new brain at the same path opens (#13387). Older versions wrote
+ * a sibling `<dataDir>.repair-failed.json`, still the place when the folder
+ * can't be written; that one refuses whatever folder is there.
  * Cleared only by a completed `gbrain pglite-repair` (consented) or
  * `gbrain reinit-pglite`.
  */
@@ -155,6 +174,7 @@ export interface RepairFailedMarker {
   detail?: string;
 }
 
+/** The marker beside the data dir (an older version's, or the folder was not writable). */
 export function repairFailedMarkerPath(dataDir: string): string {
   return `${resolve(dataDir)}${REPAIR_FAILED_SUFFIX}`;
 }
@@ -175,9 +195,16 @@ function repairFailedMarkerCandidatePaths(dataDir: string): string[] {
   return [...paths];
 }
 
+/** In a folder that was created while a marker of another folder was beside it: that marker's text. It doesn't apply to this folder. */
+const OTHER_FOLDER_MARKER = '.gbrain-other-folder-repair-failed.json';
+
 function resolveExistingRepairFailedMarkerPath(dataDir: string): string | null {
+  let other: string | null = null;
+  try { other = readFileSync(join(resolve(dataDir), OTHER_FOLDER_MARKER), 'utf-8'); } catch { /* none */ } // silent-read-ok: without it every marker applies
   for (const candidate of repairFailedMarkerCandidatePaths(dataDir)) {
-    if (existsSync(candidate)) return candidate;
+    if (!existsSync(candidate)) continue;
+    try { if (other !== null && basename(candidate) !== REPAIR_FAILED_SUFFIX && readFileSync(candidate, 'utf-8') === other) continue; } catch { /* unreadable */ } // silent-read-ok: a marker that can't be read applies
+    return candidate;
   }
   return null;
 }
@@ -199,12 +226,40 @@ export function readRepairFailedMarker(dataDir: string): RepairFailedMarker | nu
   }
 }
 
-export function writeRepairFailedMarker(dataDir: string, marker: RepairFailedMarker): void {
+/**
+ * The marker an open of `dataDir` refuses on. A marker beside the folder is about a folder that was there: with nothing there,
+ * a new brain may be created. Once this process holds the lock (`locked`) and the folder it created is still empty, the new
+ * folder notes that the marker isn't about it. The marker stays, so the damaged folder is refused when it is put back.
+ */
+export function repairFailedMarkerForOpen(dataDir: string, locked = false): RepairFailedMarker | null {
+  const path = resolveExistingRepairFailedMarkerPath(dataDir);
+  if (!path) return null;
+  const folder = resolve(dataDir);
   try {
-    const tmp = `${repairFailedMarkerPath(dataDir)}.tmp-${process.pid}`;
-    writeFileSync(tmp, JSON.stringify(marker), { mode: 0o644 });
-    renameSync(tmp, repairFailedMarkerPath(dataDir));
-  } catch { /* best-effort: the open still fails with the repair error */ }
+    if (!locked) { readFileSync(path); if (folderIsAbsent(folder)) return null; }
+    else if (readdirSync(folder).every(name => name === '.gbrain-lock')) writeFileSync(join(folder, OTHER_FOLDER_MARKER), readFileSync(path));
+  } catch { // silent-read-ok: a marker that can't be read or noted keeps refusing
+  }
+  return readRepairFailedMarker(dataDir);
+}
+
+/** Nothing at all at `path`; a link whose disk is not connected is something. */
+function folderIsAbsent(path: string): boolean {
+  try { lstatSync(path); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT'; } // silent-read-ok: any other error keeps the refusal
+}
+
+export function writeRepairFailedMarker(dataDir: string, marker: RepairFailedMarker): void {
+  if (!writeRepairState(join(resolve(dataDir), REPAIR_FAILED_SUFFIX), marker)) writeRepairState(repairFailedMarkerPath(dataDir), marker);
+}
+
+/** Atomic: a torn write must not read as no state. Best-effort: a failed write must never block recovery. */
+function writeRepairState(path: string, state: object): boolean {
+  try {
+    const tmp = `${path}.tmp-${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(state), { mode: 0o644 });
+    renameSync(tmp, path);
+    return true;
+  } catch { return false; }
 }
 
 /**
@@ -225,13 +280,15 @@ export function clearRepairFailedMarker(dataDir: string): void {
   }
 }
 
-function sidecarPath(dataDir: string): string {
-  return `${dataDir}${SIDECAR_SUFFIX}`;
-}
+/** The attempts file is in the data dir, so a brain never inherits the attempts of another one that was at its path (#13387). */
+const sidecarPath = (dataDir: string): string => join(resolve(dataDir), SIDECAR_SUFFIX);
+/** Where older versions wrote it, maybe about another folder that was there. It is read and never changed: its open episode's backups stay. */
+const siblingSidecarPath = (dataDir: string): string => `${resolve(dataDir)}${SIDECAR_SUFFIX}`;
 
-export function readRepairSidecar(dataDir: string): RepairSidecar {
+function readSidecarFile(path: string): RepairSidecar | null | 'unreadable' {
+  if (!existsSync(path)) return null;
   try {
-    const raw = JSON.parse(readFileSync(sidecarPath(dataDir), 'utf-8')) as Partial<RepairSidecar>;
+    const raw = JSON.parse(readFileSync(path, 'utf-8')) as Partial<RepairSidecar>;
     return {
       episodeStartedAt: typeof raw.episodeStartedAt === 'number' ? raw.episodeStartedAt : null,
       episodeBackupPath: typeof raw.episodeBackupPath === 'string' ? raw.episodeBackupPath : null,
@@ -242,21 +299,35 @@ export function readRepairSidecar(dataDir: string): RepairSidecar {
           )
         : [],
     };
-  } catch {
-    return { episodeStartedAt: null, episodeBackupPath: null, attempts: [] };
-  }
+  } catch { return 'unreadable'; }
 }
 
-function writeRepairSidecar(dataDir: string, sidecar: RepairSidecar): void {
-  try {
-    // Atomic tmp+rename: a kill/power-loss mid-write must not truncate the
-    // sidecar to invalid JSON (readRepairSidecar would then silently reset the
-    // episode/cooldown state — codex review). rename is atomic; a torn tmp is
-    // discarded on the next write.
-    const tmp = `${sidecarPath(dataDir)}.tmp-${process.pid}`;
-    writeFileSync(tmp, JSON.stringify(sidecar), { mode: 0o644 });
-    renameSync(tmp, sidecarPath(dataDir));
-  } catch { /* best-effort — a sidecar write failure must never block recovery */ }
+/** The folder's own attempts; before it has any, the ones an older version wrote beside it (cooldown and open episode only). */
+export function readRepairSidecar(dataDir: string): RepairSidecar {
+  const own = readSidecarFile(sidecarPath(dataDir));
+  const read = own ?? readSidecarFile(siblingSidecarPath(dataDir));
+  if (!read || read === 'unreadable') return { episodeStartedAt: null, episodeBackupPath: null, attempts: [] };
+  return own ? read : { ...read, attempts: read.attempts.map(a => ({ ...a, backupPath: null })), sibling: true };
+}
+
+function writeRepairSidecar(dataDir: string, { sibling: _, ...sidecar }: RepairSidecar): void {
+  writeRepairState(sidecarPath(dataDir), sidecar);
+}
+
+/** In every repair backup until the repaired folder has opened, so that cleaning up for another folder at its path keeps it. */
+const UNRESOLVED_BACKUP = '.unresolved';
+
+/** For keeping a backup its name is enough: the backups are all beside the brain folder, and the recorded path may be relative or go through a link. */
+const backupNames = (paths: Array<string | null | undefined>): Set<string> => new Set(paths.flatMap(p => typeof p === 'string' ? [basename(p)] : []));
+
+const realPath = (path: string): string => { try { return realpathSync(path); } catch { return resolve(path); } }; // silent-read-ok: a path that is gone matches nothing on disk
+
+/** The folder has opened: its backups count as ordinary old ones again. By full path: after a move, another folder's backup may have the same name. */
+function resolveBackups(dataDir: string, sidecar: RepairSidecar): void {
+  const resolved = new Set([sidecar.episodeBackupPath, ...sidecar.attempts.map(a => a.backupPath)].flatMap(p => typeof p === 'string' ? [realPath(p)] : []));
+  for (const dir of listRepairBackups(dataDir)) {
+    try { if (resolved.has(realPath(dir))) rmSync(join(dir, UNRESOLVED_BACKUP), { force: true }); } catch { /* best-effort: it stays longer */ }
+  }
 }
 
 /**
@@ -282,6 +353,7 @@ export function recordRepairAttempt(
   opts?: { closeEpisode?: boolean },
 ): void {
   const sidecar = readRepairSidecar(dataDir);
+  if (sidecar.sibling) sidecar.episodeStartedAt = sidecar.episodeBackupPath = null; // maybe another folder's episode
   sidecar.attempts.push({ ts: Date.now(), outcome, backupPath });
   if (sidecar.attempts.length > MAX_SIDECAR_ATTEMPTS) {
     sidecar.attempts = sidecar.attempts.slice(-MAX_SIDECAR_ATTEMPTS);
@@ -297,14 +369,18 @@ export function recordRepairAttempt(
     ) {
       sidecar.episodeBackupPath = backupPath;
     }
-  } else if (opts?.closeEpisode !== false) {
-    sidecar.episodeStartedAt = null;
-    sidecar.episodeBackupPath = null;
   }
+  if (outcome === 'repaired' && opts?.closeEpisode !== false) closeEpisode(dataDir, sidecar);
+  else writeRepairSidecar(dataDir, sidecar);
+}
+
+function closeEpisode(dataDir: string, sidecar: RepairSidecar, prune = true): void {
+  const first = sidecar.episodeBackupPath;
+  if (!sidecar.sibling) resolveBackups(dataDir, sidecar);
+  sidecar.episodeStartedAt = null;
+  sidecar.episodeBackupPath = null;
   writeRepairSidecar(dataDir, sidecar);
-  if (outcome === 'repaired' && opts?.closeEpisode !== false) {
-    pruneRepairBackups(dataDir);
-  }
+  if (prune) pruneRepairBackups(dataDir, first);
 }
 
 /**
@@ -314,16 +390,12 @@ export function recordRepairAttempt(
  * episode backup could be reused over much newer data). Cheap no-op when no
  * sidecar exists. Called by PGLiteEngine.connect() on every non-repaired
  * success and by the seam's 'repaired' arm via recordRepairAttempt.
+ * `prune: false` (an open nobody asked for) deletes no older backup.
  */
-export function closeRepairEpisodeIfOpen(dataDir: string): void {
+export function closeRepairEpisodeIfOpen(dataDir: string, prune = true): void {
   try {
-    if (!existsSync(sidecarPath(dataDir))) return;
     const sidecar = readRepairSidecar(dataDir);
-    if (sidecar.episodeStartedAt === null) return;
-    sidecar.episodeStartedAt = null;
-    sidecar.episodeBackupPath = null;
-    writeRepairSidecar(dataDir, sidecar);
-    pruneRepairBackups(dataDir);
+    if (sidecar.episodeStartedAt !== null) closeEpisode(dataDir, sidecar, prune);
   } catch { /* best-effort */ }
 }
 
@@ -377,8 +449,8 @@ export function repairCooldownActive(dataDir: string): { active: boolean; detail
 /** Sibling `*.wal-repair-backup-*` dirs for this data dir, newest first. */
 export function listRepairBackups(dataDir: string): string[] {
   try {
-    const parent = dirname(dataDir);
-    const prefix = `${basename(dataDir)}${BACKUP_DIR_MARKER}`;
+    const parent = dirname(resolve(dataDir));
+    const prefix = `${basename(resolve(dataDir))}${BACKUP_DIR_MARKER}`;
     return readdirSync(parent)
       .filter((name) => name.startsWith(prefix))
       .sort()
@@ -390,16 +462,18 @@ export function listRepairBackups(dataDir: string): string[] {
 }
 
 /**
- * Keep the newest KEEP_EPISODES backups; never prune the open episode's backup.
+ * Keep the newest KEEP_EPISODES backups and `alsoKeep` (the first backup of the episode that just closed: the state before
+ * the damage). Never prune the backup of an unresolved repair, of this folder or of another one that was at its path.
  * Runs only after a successful repair (episode close) — never mid-incident.
  */
-export function pruneRepairBackups(dataDir: string): void {
-  const sidecar = readRepairSidecar(dataDir);
+export function pruneRepairBackups(dataDir: string, alsoKeep: string | null = null): void {
+  const own = readSidecarFile(sidecarPath(dataDir)), sibling = readSidecarFile(siblingSidecarPath(dataDir));
+  if (own === 'unreadable' || sibling === 'unreadable') return; // unknown which backups are still needed
   const backups = listRepairBackups(dataDir); // newest first
-  const keep = new Set(backups.slice(0, KEEP_EPISODES));
-  if (sidecar.episodeBackupPath) keep.add(sidecar.episodeBackupPath);
+  const keep = backupNames([...backups.slice(0, KEEP_EPISODES), alsoKeep, own?.episodeBackupPath,
+    ...(sibling?.episodeStartedAt != null ? [sibling.episodeBackupPath, ...sibling.attempts.map(a => a.backupPath)] : [])]);
   for (const dir of backups) {
-    if (!keep.has(dir)) {
+    if (!keep.has(basename(dir)) && !existsSync(join(dir, UNRESOLVED_BACKUP))) {
       try { rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
     }
   }
@@ -429,7 +503,7 @@ export function validateWalRepairTarget(dataDir: string): WalRepairValidation {
   if (!existsSync(dataDir)) return { ok: false, reason: 'missing-dir', detail: `${dataDir} does not exist` };
   if (
     isSymlink(dataDir) ||
-    isSymlink(join(dataDir, 'pg_wal')) ||
+    ['pg_wal', 'pg_xact', 'pg_multixact'].some(name => isSymlink(join(dataDir, name))) ||
     // `global/` itself must be checked too: lstat on global/pg_control follows
     // the INTERMEDIATE symlink, so a symlinked global/ would pass and surgery
     // would write a forged pg_control through it into a foreign directory
@@ -437,7 +511,7 @@ export function validateWalRepairTarget(dataDir: string): WalRepairValidation {
     isSymlink(join(dataDir, 'global')) ||
     isSymlink(join(dataDir, 'global', 'pg_control'))
   ) {
-    return { ok: false, reason: 'not-pglite-layout', detail: 'data dir, pg_wal, global, or pg_control is a symlink — refusing to run rename-based repair through symlinks' };
+    return { ok: false, reason: 'not-pglite-layout', detail: 'data dir, pg_wal, pg_xact, pg_multixact, global, or pg_control is a symlink — refusing to run rename-based repair through symlinks' };
   }
   let pgVersion: string;
   try {
@@ -520,6 +594,8 @@ export function inspectPgliteDataDir(dataDir: string): PgliteDirDiagnosis {
   if (!validation.ok) {
     return { ...base, verdict: 'unsupported-layout', detail: validation.detail };
   }
+  const cutShort = cutShortRepairBackup(dataDir);
+  if (cutShort) return { ...base, verdict: 'wal-corruption-likely', detail: `a repair was cut short; the next command that opens the brain starts it over from the copy at ${cutShort}` };
   if (base.postmasterPid || sidecar.episodeStartedAt !== null) {
     return {
       ...base,
@@ -532,142 +608,132 @@ export function inspectPgliteDataDir(dataDir: string): PgliteDirDiagnosis {
   return { ...base, verdict: 'looks-healthy', detail: 'layout validates; no unclean-shutdown markers on disk' };
 }
 
+/** The complete copy of the old folder, when a repair or a restore of `dataDir` was cut short: the files there are half changed. */
+export function cutShortRepairBackup(dataDir: string): string | null {
+  let name: string;
+  try { name = readFileSync(join(dataDir, RESETTING_MARKER), 'utf-8'); } catch { return null; } // silent-read-ok: no repair was running
+  const backup = join(dirname(resolve(dataDir)), basename(name));
+  return name.includes(BACKUP_DIR_MARKER) && existsSync(join(backup, 'PG_VERSION')) && !isSymlink(backup) ? backup : null;
+}
+
 /**
- * Mechanical repair: (backup unless reusing an episode backup) → resetWal.
- * Backup = rename the ENTIRE pg_wal/ dir + postmaster.pid into the backup dir
- * (covers archive_status/summaries too — restore is truly byte-identical) and
- * COPY the 8KB pg_control. If resetWal throws after the backup was taken, a
- * best-effort restore runs before the error propagates — this function never
- * leaves the dir backed-up-but-unrepaired without attempting to put it back.
+ * Mechanical repair: copy the whole folder (#14037), then resetWal. Every
+ * repair takes its own backup, so no WAL is ever removed without a copy
+ * (#13387): an earlier backup says nothing about what is in the dir now,
+ * because another folder or a healthy open by any version may have come since.
+ * The one exception is a repair that was cut short: it starts over from the
+ * copy it made. If resetWal throws, a best-effort restore runs before the error
+ * propagates.
  */
-export async function repairPgliteWal(
-  dataDir: string,
-  opts?: { reuseBackupPath?: string },
-): Promise<WalRepairReceipt> {
+export async function repairPgliteWal(path: string): Promise<WalRepairReceipt> {
+  const dataDir = resolve(path);
   const validation = validateWalRepairTarget(dataDir);
   if (!validation.ok) {
     throw new WalResetUnsupportedError(`refusing repair: ${validation.detail}`);
   }
-
-  // Defense-in-depth (security + red-team reviews): the reuse path comes from
-  // the user-writable sidecar JSON — only honor it when it is a real,
-  // non-symlink, traversal-free sibling backup dir of THIS data dir that
-  // STILL CONTAINS pg_wal (a restore MOVES pg_wal back out, gutting the
-  // backup; reusing a gutted backup would let resetWal unlink the only
-  // surviving WAL copy in place). Anything else gets a fresh backup.
-  const safeReusePath =
-    opts?.reuseBackupPath &&
-    opts.reuseBackupPath.startsWith(`${dataDir}${BACKUP_DIR_MARKER}`) &&
-    !opts.reuseBackupPath.includes('..') &&
-    existsSync(opts.reuseBackupPath) &&
-    !isSymlink(opts.reuseBackupPath) &&
-    existsSync(join(opts.reuseBackupPath, 'pg_wal')) &&
-    !isSymlink(join(opts.reuseBackupPath, 'pg_wal'))
-      ? opts.reuseBackupPath
-      : undefined;
-  const backedUpFiles: string[] = [];
-  const reusedEpisodeBackup = !!safeReusePath;
-
-  let backupPath: string;
-  if (reusedEpisodeBackup) {
-    // Episode reuse: the open episode's backup still holds pg_wal (enforced by
-    // safeReusePath — a restore MOVES pg_wal back out and guts the backup; a
-    // gutted backup must never be reused or resetWal would unlink the only
-    // surviving WAL copy in place). resetWal's own deletion loops clear the
-    // current segments.
-    backupPath = safeReusePath!;
-  } else {
-    // Fresh backup dir: mkdir with recursive:false and fail-closed on
-    // collision (red-team: a predictable pre-existing dir or symlink-to-dir
-    // would silently receive the renames, and restore would later read
-    // pg_control bytes back OUT of it). Retry with a suffix, then verify we
-    // created a real directory.
-    backupPath = `${dataDir}${BACKUP_DIR_MARKER}${Date.now()}`;
-    for (let attempt = 0; ; attempt++) {
-      try {
-        mkdirSync(backupPath, { recursive: false });
-        break;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code === 'EEXIST' && attempt < 5) {
-          backupPath = `${dataDir}${BACKUP_DIR_MARKER}${Date.now()}-${attempt + 1}`;
-          continue;
-        }
-        throw err;
-      }
-    }
-    if (isSymlink(backupPath) || !statSync(backupPath).isDirectory()) {
-      throw new WalResetUnsupportedError(`backup path ${backupPath} is not a real directory`);
-    }
-  }
-  // Track whether the backup dir received anything, so refusal paths can prune
-  // an empty leftover (adversarial review F11: doctor would otherwise inventory
-  // an empty `<dataDir>.wal-repair-backup-*` as a real backup).
-  const pruneEmptyBackup = () => {
-    if (reusedEpisodeBackup) return;
-    try { if (readdirSync(backupPath).length === 0) rmSync(backupPath, { recursive: true, force: true }); } catch { /* best-effort */ }
-  };
-
+  const cutShort = cutShortRepairBackup(dataDir);
+  const backupPath = cutShort ?? copyWholeFolder(dataDir);
   const receipt: WalRepairReceipt = {
     dataDir,
     backupPath,
-    backedUpFiles,
-    reusedEpisodeBackup,
+    backedUpFiles: [...existsSync(join(backupPath, 'pg_wal')) ? ['pg_wal/'] : [], ...existsSync(join(backupPath, 'postmaster.pid')) ? ['postmaster.pid'] : [], 'global/pg_control'],
+    reusedEpisodeBackup: false,
     resetSegment: '',
     timelineId: 0,
     walSegSize: 0,
     repairedAt: new Date().toISOString(),
   };
-
-  if (!reusedEpisodeBackup) {
-    // Backup phase. Once the FIRST rename lands, any failure here must run a
-    // restore and surface via WalRepairError — a generic throw would read as
-    // "dir never touched" while pg_wal is actually sitting in the backup dir
-    // (red-team finding).
-    let backupStarted = false;
-    try {
-      const walDir = join(dataDir, 'pg_wal');
-      if (existsSync(walDir)) {
-        await rename(walDir, join(backupPath, 'pg_wal'));
-        backupStarted = true;
-        backedUpFiles.push('pg_wal/');
-      }
-      const pidFile = join(dataDir, 'postmaster.pid');
-      if (existsSync(pidFile)) {
-        await rename(pidFile, join(backupPath, 'postmaster.pid'));
-        backupStarted = true;
-        backedUpFiles.push('postmaster.pid');
-      }
-      const control = await readFile(join(dataDir, 'global', 'pg_control'));
-      await writeFileAtomicSynced(backupPath, 'pg_control', Buffer.from(control));
-      backedUpFiles.push('global/pg_control');
-    } catch (err) {
-      if (!backupStarted) { pruneEmptyBackup(); throw err; } // dir genuinely untouched
-      const restore = await restoreWalBackup(receipt);
-      throw new WalRepairError(String((err as Error)?.message ?? err), receipt, restore);
-    }
-  }
-
   try {
-    const result = await resetWal(dataDir);
+    if (cutShort) await putBack(dataDir, backupPath);
+    await writeFileAtomicSynced(dataDir, RESETTING_MARKER, Buffer.from(basename(backupPath)));
+    writeFileSync(join(dataDir, REBUILD_MARKER), `${LOST_FROM}${firstLostTransaction(dataDir)}\t${backupPath}\n`);
+    const result = await resetWal(dataDir, { skipSegments: SKIPPED_WAL_SEGMENTS });
+    removeResettingMarker(dataDir);
     receipt.resetSegment = result.resetSegment;
     receipt.timelineId = result.timelineId;
     receipt.walSegSize = result.walSegSize;
   } catch (err) {
-    // Best-effort restore — never leave backed-up-but-unrepaired. The result
-    // is THREADED OUT via WalRepairError so callers can report `restored`
-    // honestly (review finding: discarding it let 'failed-restored' lie).
+    // The result is THREADED OUT via WalRepairError so callers can report
+    // `restored` honestly (review finding: discarding it let 'failed-restored' lie).
     const restore = await restoreWalBackup(receipt);
     throw new WalRepairError(String((err as Error)?.message ?? err), receipt, restore);
   }
   return receipt;
 }
 
+/** Synced: if a power cut brought the marker back, the copy would replace what was saved since. */
+function removeResettingMarker(dataDir: string): void {
+  rmSync(join(dataDir, RESETTING_MARKER), { force: true });
+  flushDirectory(dataDir, { bestEffort: true });
+}
+
+/** Copied under another name first: a copy cut short is never taken for a backup. */
+function copyWholeFolder(dataDir: string): string {
+  const copying = `${dataDir}.wal-repair-copying`;
+  try {
+    rmSync(copying, { recursive: true, force: true }); // from a repair that was cut short
+    copyTree(dataDir, copying, new Set(['.gbrain-lock', RESETTING_MARKER]));
+    copyFileSync(join(dataDir, 'global', 'pg_control'), join(copying, 'pg_control'));
+    writeFileSync(join(copying, UNRESOLVED_BACKUP), '');
+    // A name that is taken (even by a link) is never written into.
+    let backupPath = `${dataDir}${BACKUP_DIR_MARKER}${Date.now()}`;
+    for (let attempt = 1; !folderIsAbsent(backupPath); attempt++) backupPath = `${dataDir}${BACKUP_DIR_MARKER}${Date.now()}-${attempt}`;
+    renameSync(copying, backupPath);
+    return backupPath;
+  } catch (error) {
+    try { rmSync(copying, { recursive: true, force: true }); } catch { /* best-effort: the next repair removes it */ }
+    const full = ['ENOSPC', 'EDQUOT'].includes((error as NodeJS.ErrnoException)?.code ?? '');
+    throw new BackupCopyError(`before a repair gbrain copies the whole brain folder, and ${full ? 'the disk has no room for the copy. Make room and run the command again' : 'that failed'}. The brain is as it was. (${String((error as Error)?.message ?? error)})`);
+  }
+}
+
+/** A `gbrain serve` that was killed leaves its sockets in the brain folder. They hold nothing and can't be copied. */
+const holdsData = (entry: Dirent): boolean => entry.isFile() || entry.isDirectory() || entry.isSymbolicLink();
+
+/** Copies a folder with everything in it but `skip`. Each file is written under another name, synced and renamed, so one that is there already is whole at every moment. */
+function copyTree(from: string, to: string, skip = new Set<string>()): void {
+  mkdirSync(to, { recursive: true, mode: statSync(from).mode & 0o777 });
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    if (skip.has(entry.name) || !holdsData(entry)) continue;
+    const source = join(from, entry.name), target = join(to, entry.name), partial = `${target}.wal-repair-new`;
+    if (entry.isDirectory()) { copyTree(source, target); continue; }
+    rmSync(partial, { force: true });
+    if (entry.isSymbolicLink()) symlinkSync(readlinkSync(source), partial);
+    else {
+      copyFileSync(source, partial, constants.COPYFILE_FICLONE);
+      const file = openSync(partial, 'r+');
+      try { fsyncSync(file); } finally { closeSync(file); }
+    }
+    renameSync(partial, target);
+  }
+}
+
+/** Removes what `copy` does not have. */
+function removeOthers(dir: string, copy: string, keep = new Set<string>()): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (keep.has(entry.name) || !holdsData(entry)) continue;
+    if (!existsSync(join(copy, entry.name))) rmSync(join(dir, entry.name), { recursive: true, force: true });
+    else if (entry.isDirectory()) removeOthers(join(dir, entry.name), join(copy, entry.name));
+  }
+}
+
+/** Makes the brain folder what it was before the repair. Cut short, the next repair does it again: the marker is there until the end. */
+async function putBack(dataDir: string, backupPath: string): Promise<void> {
+  await writeFileAtomicSynced(dataDir, RESETTING_MARKER, Buffer.from(basename(backupPath)));
+  const walDir = join(dataDir, 'pg_wal');
+  if (existsSync(walDir)) renameSync(walDir, join(backupPath, `pg_wal.reset-aside-${Date.now()}`));
+  removeOthers(dataDir, backupPath, new Set(['.gbrain-lock', RESETTING_MARKER]));
+  // postmaster.pid is of a process that is gone.
+  const ours = readdirSync(backupPath).filter(name => /^(pg_wal\.reset-aside-.*|pg_control|postmaster\.pid)$/.test(name));
+  copyTree(backupPath, dataDir, new Set([...ours, UNRESOLVED_BACKUP]));
+  removeResettingMarker(dataDir);
+}
+
+/** The copy that comes before a repair could not be made: nothing was changed. */
+export class BackupCopyError extends Error {}
+
 /**
- * Put the data dir back to the backed-up state. Overwrite order (eng-review
- * 3A): pg_control FIRST (atomic tmp+rename — no instant leaves the dir without
- * a valid control file), then the pg_wal dir swap (reset dir renamed ASIDE
- * into the backup dir — nothing is ever deleted during restore), postmaster.pid
- * deliberately NOT restored (it was stale by definition). Mtime guard
+ * Put the data dir back to the backed-up state (`putBack`). Mtime guard
  * (eng-review 1A): refuses when the current pg_wal contains segments newer
  * than the backup that this repair did not write — a live writer advanced the
  * dir; renaming it away would destroy real WAL.
@@ -690,7 +756,7 @@ export async function restoreWalBackup(receipt: WalRepairReceipt): Promise<Resto
 
     // Mtime guard: any foreign WAL segment newer than this repair's start?
     const backupTs = Date.parse(receipt.repairedAt);
-    if (existsSync(walDir)) {
+    if (receipt.resetSegment && existsSync(walDir)) { // before that only this process wrote there
       for (const f of readdirSync(walDir)) {
         if (!isWalSegmentName(f) || f === receipt.resetSegment) continue;
         try {
@@ -705,26 +771,12 @@ export async function restoreWalBackup(receipt: WalRepairReceipt): Promise<Resto
       }
     }
 
-    if (existsSync(backupControl)) {
-      const control = await readFile(backupControl);
-      await writeFileAtomicSynced(join(dataDir, 'global'), 'pg_control', Buffer.from(control));
-      steps.push('pg_control restored');
-    }
-
-    if (existsSync(backupWal)) {
-      if (existsSync(walDir)) {
-        const aside = join(backupPath, `pg_wal.reset-aside-${Date.now()}`);
-        await rename(walDir, aside);
-        steps.push(`reset pg_wal set aside at ${aside}`);
-      }
-      await rename(backupWal, walDir);
-      steps.push('pg_wal restored');
-    }
-    if (steps.length === 0) {
-      // A missing/empty backup means nothing was put back — never claim
-      // restoration that did not happen (the 'failed-not-restored' honesty arm).
+    if (!existsSync(join(backupPath, 'PG_VERSION'))) {
+      // Nothing was put back — never claim restoration that did not happen (the 'failed-not-restored' honesty arm).
       return { restored: false, steps, detail: `nothing to restore from backup at ${backupPath} (missing or empty)` };
     }
+    await putBack(dataDir, backupPath);
+    steps.push('the whole folder restored');
     return { restored: true, steps };
   } catch (err) {
     return {
@@ -737,8 +789,7 @@ export async function restoreWalBackup(receipt: WalRepairReceipt): Promise<Resto
 
 /**
  * The engine seam. NEVER throws. Gates (in order): kill-switch → live-writer
- * (reaped lock) → layout validation → cooldown. Then: repair (reusing the open
- * episode's backup when present) → retry create() ONCE → on failure, restore
+ * (reaped lock) → layout validation → cooldown. Then: repair → retry create() ONCE → on failure, restore
  * and record. Prints a repair-start stderr line the instant surgery begins so
  * a timeout-killed attempt is self-explaining (eng-review 4A).
  */
@@ -789,24 +840,16 @@ export async function attemptWalRepairAndRetry<T>(
     try {
       process.stderr.write(
         `gbrain: PGLite failed to open ${dataDir} — attempting automatic WAL repair ` +
-        `(backup at ${dataDir}${BACKUP_DIR_MARKER}*). If this command times out, run ` +
-        `\`gbrain pglite-repair\` to finish. Disable auto-repair with GBRAIN_PGLITE_WAL_REPAIR=off.\n`,
+        `(a copy of the whole folder goes to ${dataDir}${BACKUP_DIR_MARKER}*). If this command is cut short, ` +
+        `run it again to finish. GBRAIN_PGLITE_WAL_REPAIR=off turns this off; \`gbrain pglite-repair\` then repairs it when you want.\n`,
       );
     } catch { /* EPIPE under a closed-pipe daemon parent must not read as surgery failure */ }
 
-    const sidecar = readRepairSidecar(dataDir);
-    // Stale-episode bound (red-team): an episode left open for a long time
-    // means the pinned backup may predate real data — take a fresh backup.
-    const episodeFresh =
-      sidecar.episodeStartedAt !== null &&
-      Date.now() - sidecar.episodeStartedAt >= 0 &&
-      Date.now() - sidecar.episodeStartedAt < 24 * 3600 * 1000;
     let receipt: WalRepairReceipt;
     try {
-      receipt = await repairPgliteWal(dataDir, {
-        reuseBackupPath: episodeFresh ? sidecar.episodeBackupPath ?? undefined : undefined,
-      });
+      receipt = await repairPgliteWal(dataDir);
     } catch (err) {
+      if (err instanceof BackupCopyError) return { status: 'skipped', reason: 'validation-failed', detail: err.message };
       if (err instanceof WalRepairError) {
         // Reset failed AFTER the backup was taken; report the best-effort
         // restore's REAL outcome (hardcoding restored:true here made the
@@ -822,7 +865,7 @@ export async function attemptWalRepairAndRetry<T>(
       }
       // Pre-backup refusal (validation) — the dir was never touched, so there
       // is nothing to restore and `restored: true` reads as "dir intact".
-      recordRepairAttempt(dataDir, 'failed', sidecar.episodeBackupPath);
+      recordRepairAttempt(dataDir, 'failed', null);
       return {
         status: 'failed',
         receipt: null,

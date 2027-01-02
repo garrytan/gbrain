@@ -43,22 +43,23 @@ and prints it. In CI, each red job's step summary lists the failing tests with a
 ## CI runner capacity
 
 High-concurrency validation suites use ephemeral Ubicloud runners pinned to
-Ubuntu 24.04. Jobs with secrets or write access, releases and forks use
-GitHub-hosted `ubuntu-latest`; the repository variable
-`LINUX_JOBS_ON_GITHUB=true` returns the other small jobs there. The Ubicloud
+Ubuntu 24.04. Releases, forks and jobs with secrets or write access use
+GitHub-hosted `ubuntu-latest`, except own-branch `keyless` and Fix-wave
+closeout. `LINUX_JOBS_ON_GITHUB=true` returns the small jobs there (cancel and
+re-run one that already waits). The Ubicloud
 Managed Runners GitHub App needs access to this repository and active billing;
 runner labels alone do not grant access. No job gets an
 Ubicloud API token.
 
 | Workload | Runner | Capacity |
 | --- | --- | --- |
-| PgBouncer/RLS deployment matrix, unit shards, slow and eval jobs, BrainBench, admin browser, shared-skills compatibility, read latency, native Linux cells, OpenClaw startup, JSONB parity, PR serial pool, E2E backend matrix, Tier 2 and coverage reports; upgrade cells, TLA+, convergence, `rust-next`, `linux-addon` | `ubicloud-standard-4-ubuntu-2404` | 4 vCPU, 16 GB RAM |
-| Coverage serial pool, `verify`, E2E graduation, PGLite crash robot, scale tier, trusted Rust `checks`, `addon` Linux + `shadow-follow`/`-pg` | `ubicloud-standard-8-ubuntu-2404` | 8 vCPU, 32 GB RAM |
+| PgBouncer/RLS deployment matrix, unit shards, slow and eval jobs, BrainBench, admin browser, shared-skills compatibility, read latency, native Linux cells, OpenClaw startup, JSONB parity, PR serial pool, E2E backend matrix, Tier 2 and coverage reports; TLA+, convergence, `rust-next` | `ubicloud-standard-4-ubuntu-2404` | 4 vCPU, 16 GB RAM |
+| Coverage serial pool, `verify`, E2E graduation, PGLite crash robot, scale tier | `ubicloud-standard-8-ubuntu-2404` | 8 vCPU, 32 GB RAM |
 | E2E Tier 1 (its CLI `init` spawns exceed their timeouts on 4 vCPUs), production soak cells (the 601k-page Postgres search speed gate needs 16 vCPUs to stay under 3 s p95), label-gated and nightly heavy-tests jobs | `ubicloud-standard-16-ubuntu-2404` | 16 vCPU, 64 GB RAM |
 | Label-gated heavy test suite | `ubicloud-standard-30-ubuntu-2404` | 30 vCPU, 120 GB RAM |
 | Native ARM64 glibc and musl tests | `ubicloud-standard-4-arm-ubuntu-2404` | 4 vCPU |
-| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks, security regressions; own-branch Semgrep, Scale plan; actionlint, README, short Rust jobs | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
-| Jobs with secrets or write access, watchers, soak plan, forks | `ubuntu-latest` | GitHub-hosted |
+| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks, security regressions; own-branch Semgrep, Scale plan, `contributor-gate`, `keyless`, closeout; actionlint, README | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
+| Other jobs with secrets or write access, watchers, soak plan, forks | `ubuntu-latest` | GitHub-hosted |
 
 macOS and Windows matrices stay on GitHub-hosted runners. Release building and
 publishing also stay unchanged. The pinned upstream OSV reusable workflow does
@@ -85,70 +86,6 @@ comes first, vCPU-minutes second.
 `test/scripts/ci-runner-routing.test.ts` pins capacity and platform routing;
 `.github/actionlint.yaml` declares the exact custom runner labels.
 
-### Rust master preservation
-
-`contributor-gate` (`fix-wave-gate.yml`) runs this check on `pull_request_target`
-to master. Its YAML and checker come from master. The job fetches candidate
-objects as data and never checks out or executes candidate code.
-It uses only read-only permissions and no secrets or package installation.
-
-The workflow selects matching Rust branches or the checker's explicit Rust paths and engine-wiring set.
-For addon code, selection covers files matching `src/commands/rust-*` or directly importing
-`src/core/rust-engine/addon-loader.ts`. The checker computes direct literal importers from committed
-candidate, merge-base and current-master blobs, including type imports, dynamic imports, re-exports, `require` and `require.resolve` calls; it never executes them.
-Scanning master also selects deleted or renamed importers and removed imports. Each side's committed
-`tsconfig.json` supplies `compilerOptions.paths` and `baseUrl`, including `@/*` to `src/*`.
-Exact and single-wildcard aliases resolve before loader matching. Only absent, `.` or `./` baseUrl is supported; other values and unsupported paths shapes fail closed with named errors. Non-object config or compilerOptions also fails closed. `tsconfig.json` is read as JSONC (comments and trailing commas allowed); invalid JSONC/config fails closed.
-Named limit: tsconfig `extends` is not resolved. Nonliteral imports and transitive-only importers are outside this bounded rule.
-Quoted and backtick literal paths count. Literal loader spellings normalize `.ts`, `.js`, no extension and `/index` forms before matching.
-Named limit: the `$&` and `$1` alias fixtures run end to end, but path normalization drops the affected segment, so they cannot tell split/join expansion from `String.replace` token expansion.
-Named limit: a single- or double-quoted path that contains a backtick is cut at the backtick, so an alias importer of that form can skip selection. Backtick path support added this gap.
-Named limit: a template path with an interpolated segment before `/../` can normalize to the loader and select an unrelated PR (fails safe).
-An import path that holds a backslash escape or a line continuation selects inspection, because this text match does not decode escapes.
-Named limit: comments between `import`/`from` and the quoted path can bypass this text-based selector.
-Named limit: a byte-identical move (same mode and blob at a path the other tree lacks) is not an undo and passes. Moves match one to one among paths the PR touched, so one new copy cannot excuse two removed paths, and a master file the branch merely lacks is no move source. A split into several files, an edited move, a deleted duplicate, an empty file and a deliberate delete stay flagged as `UNLISTED_DELETION`. To record an intended delete, land a row in master's `scripts/master-preserved-allowlist.json` first (candidate rows are ignored after rollout): `{"path":"<path>","masterBlob":"<git rev-parse origin/master:<path>>","masterMode":"100644","headBlob":null,"headMode":null,"masterCommit":"<a master commit at or after the path's last change>","reason":"<why>"}`. The row expires once master changes the path again.
-Old content or an old mode restored alone is reported against the commits that changed it.
-Named limit: moves are not judged by destination, so a byte-identical move of `package.json` or a workflow passes; review must catch it.
-Named limit: a master change does not rerun the check on an unchanged PR head; merging current master before landing reruns it.
-Named limit: master history is read into one 128 MiB buffer; past that, selected PRs fail closed until the cap is raised.
-The checker compares the merge-base-to-head file list for plain branch names. With criss-cross history (several best merge bases) it routes on what merging the candidate would change in master (`git merge-tree`, every conflicted path included), so an unselected PR still passes; a selected one fails closed with `multiple_merge_bases`.
-Other files, including transitive-only addon importers, are outside scope. This is a named limit unless another selector matches.
-Conservative import text matches can select comments or strings; this can cause extra inspection, not execution.
-Unselected PRs report success without content inspection. Making the base check required is a separate repository setting.
-
-`bun scripts/check-master-preserved.ts` fetches master and inspects committed Git
-trees. It validates merge-base and cut-plan history, then compares differing paths
-against all master history, including merged branches and rename sources. Only paths changed by the candidate after its merge-base are inspected. Untouched
-files pass even when the branch is behind master. A real new Rust edit to a shared file
-passes without requiring exact equality with master. A stale copy of an older
-master blob fails, and the output names the undone master commits and paths.
-
-The base workflow reads the checker from `origin/master` and treats the PR tree
-only as Git data. It executes the checker outside the checkout with environment-file
-loading disabled. The base workflow has no bootstrap route and fails if its checker is absent.
-
-Exceptions come from master's `scripts/master-preserved-allowlist.json`, not from
-the candidate. Each entry names `path`, `masterBlob`, `masterMode`, `headBlob`,
-`headMode` and `reason`. Both committed entries must match. An exception is inactive
-when master changes its bound path entry. Every exception names a `masterCommit`; a row whose commit is not
-an ancestor of master approves nothing and prints `IGNORED_EXCEPTION`. A stale-copy exception covers only the
-undone master commits its rows name, one row per `REVERTED` commit. A deletion or modified-resurrection exception
-lasts only while master leaves the path unchanged after its `masterCommit`; a later restore of the same pair
-does not reactivate it, even when a later merge picks a side that hid the change. Expiry counts every commit
-that changed the path after `masterCommit` and merges only where they differ from every parent; an older side
-commit that touched the path also expires it. Merges count only for what they change against their first parent, so unrelated merges
-keep approvals valid. A merge that kept its first parent over side content still counts as undone when a candidate copies that side content. A deletion needs explicit null `headBlob` and `headMode` values. Reason-only exceptions
-and wildcard paths are invalid.
-Known limit: reusing a renamed source can reject novel destination content.
-Use the existing exact exception mechanism or merge master plainly to clear it.
-
-Unlisted missing files fail as `UNLISTED_DELETION`; stale copies print `STALE_COPY`.
-Missing history, failed fetches and invalid trusted policies fail closed.
-
-Run the focused tests with
-`bun test test/scripts/check-master-preserved.test.ts test/scripts/rust-master-preserved-workflow.test.ts`.
-The script header documents the shared entry point for cut tools.
-
 ### Event parity
 
 Every test file and Bun cell runs on each push to master, nightly, on manual
@@ -158,6 +95,14 @@ merge needs `full-suite` and `e2e-full-suite` from a full run on its head
 Each narrower PR behavior is a named exception whose comment names the run
 covering it (`test/scripts/ci-pr-scope.test.ts` fails on an unclassified one).
 Table, audit rule and cost: [docs/ci-event-parity.md](ci-event-parity.md).
+
+Pushes to `master` run one at a time: the running run finishes, one more waits,
+and a newer push replaces the waiting one. A replaced run shows as cancelled
+with no jobs, which means "not run": the next run that starts tests a tree that
+contains its commit, so "is `master` green" is the newest run that wasn't
+cancelled. Release commits and re-runs keep their own runs
+([release CI gate](RELEASING.md#release-ci-gate)). The gitleaks job therefore
+scans a master push back to the last release tag.
 
 The `changes` job classifies a pull request's changed files with
 `scripts/ci-native-scope.sh`: native lock sources, the native toolchain, IPC,
@@ -192,6 +137,33 @@ legacy test configuration; ordinary resets preserve that identity.
 Shared-skills suites, the old-binary compatibility job and the lifecycle benchmark are described in
 [scripts/shared-skills/README.md](../scripts/shared-skills/README.md#tests-and-ci).
 
+#### Fast pass first on a manual full run
+
+A full-profile manual run of `test.yml` — the dispatch `full-ci.yml` sends and
+the one a developer fires to offload the suite — starts with a fast pass: the
+unit files whose mined shard weight is under 2,000 ms run first, 16 shards at
+once, and the expensive lanes (the unit shards, serial, the slow lanes,
+BrainBench, the admin browser tests and the PostgreSQL arms) wait for that pass
+to succeed. The file set comes from the frozen `shard-weights` artifact the unit
+shards already partition with (`scripts/ci-fast-pass.ts`), so a new file with no
+weight is not fast, and missing weights or an empty selection run nothing and
+let the full suite start, saying so in the job summary.
+
+Nothing is skipped. The unit shards still run every file, so coverage, the
+executed-test receipts and the required-test checks are unchanged; the fast pass
+is an earlier copy of the same files. A red fast pass stops the expensive lanes
+and the run ends red: `test-status`, `full-suite` and `unit-suite-gate` all fail,
+and each fast pass shard's job summary names the tests that failed and says the
+full suite was not started. To see every failure in one run instead, dispatch
+with `full_after_fast_failure=true` (off by default), which skips the fast pass.
+A shard that stopped before its tests (a checkout that stalled twice) stops the
+run the same way: `gh run rerun <run> --failed` runs that shard again and then
+the lanes that waited for it.
+Only a full-profile dispatch does this: pull requests, pushes, the merge queue,
+the nightly and the diagnostic dispatches start their lanes as before.
+[docs/ci-event-parity.md](ci-event-parity.md#fast-pass-first) has the numbers and
+the classification.
+
 ### Executed-test receipts
 
 A green job proves only that nothing failed; receipts prove which tests ran.
@@ -213,10 +185,10 @@ cells that run one lane and file (the OpenClaw versions) stay separate
 identities. `bun run test` writes receipts to `.context/test-receipts/` by
 default, cleared per run.
 
-`bun run verify` records each check as pass, fail, timeout or skip in
-`<log dir>/outcomes.tsv` and in a JUnit receipt. A check that skips itself
-prints `GBRAIN_CHECK_SKIPPED: <reason>` and exits 0; the recorder counts it as
-a skip, never a pass. Verify keeps its per-check logs when a check fails.
+`bun run verify` records each check as pass, [shown](ci-guards.md#shown-checks), fail, timeout or skip in
+`<log dir>/outcomes.tsv` and a JUnit receipt. A check that skips itself
+prints `GBRAIN_CHECK_SKIPPED: <reason>` and exits 0; that counts as
+a skip, never a pass. Verify keeps its logs when a check fails.
 
 `scripts/ci-executed-counts.ts` is the ledger. It accounts for every executed
 test by identity, (lane, file, test name, backend arm); repeated names inside
@@ -357,14 +329,15 @@ imports it (`registerPostgresTests`), a `tests/heavy/` script that names it,
 or a row in `scripts/e2e-backend-matrix.txt`. Unit-lane files with no other
 Postgres owner are listed in `test/postgres-unit-arms.txt`, read by
 `persistence-validation.yml`'s `unit-postgres-arms` job, the
-[race hunt](#race-hunt) and the lane guard. That job repeats a file's PGLite
+[race hunt](#race-hunt) and the lane guard. In that job each file gets its own
+copy of a migrated database, so no file sees what another left. The job repeats a file's PGLite
 side only if a test could compare engines (`scripts/postgres-side-files.ts`).
 `bun run check:postgres-lanes` (in `verify`) fails on an arm with no lane or a
 bad row; its `ALLOWLIST` names each arm left out on purpose, with a reason
 and TODO.
 ### Stress gate
 
-`stress-changed-tests` (in `test-status`) runs each touched test file 10x on fresh databases; local twin `bun run test:stress`. Details: [scripts/stress/README.md](../scripts/stress/README.md).
+`stress-changed-tests` (in `test-status`) runs each touched test file once per pull-request push on fresh databases. The [READY check](../scripts/stress/README.md#ready-check) runs them 10x, plus 60 minutes of related tests, before a merge. Local twin: `bun run test:stress`. Details: [scripts/stress/README.md](../scripts/stress/README.md).
 
 ### Race hunt
 
@@ -523,7 +496,7 @@ array in `scripts/run-verify-parallel.sh` is the single execution list
 `check:no-legacy-getconnection`). The guard REGISTRY is `scripts/guards-manifest.tsv` (see "Guard registry and
 self-test" below).
 
-`bun run typecheck` ([heap ceiling](operations/verify-and-nightly-e2e.md#typecheck-heap)) uses TypeScript's native incremental analysis in
+`bun run typecheck` ([compiler and memory](operations/verify-and-nightly-e2e.md#typecheck-compiler-and-memory)) uses TypeScript 7's incremental analysis in
 `node_modules/.cache/gbrain-typecheck.tsbuildinfo`. Every invocation still runs
 the compiler; source, root-file, configuration and dependency changes invalidate
 the affected analysis, and cached diagnostics remain failures. CI's `typecheck`
@@ -622,35 +595,6 @@ above, and each E2E file keeps a PGLite arm in the unit lane.
 - SQL text: `test/engine-sql-sql-text.test.ts` goldens must stay byte-identical
   after a conversion; only `sql-text/_driver.json` moves (tagged ->
   `runUnsafe`).
-
-### Rust parity arm (opt-in)
-
-Every `test/engine-parity/` file can add a Rust engine to its arms, next to PGLite and (with `DATABASE_URL`) Postgres.
-Without the flag the suite runs as before, on PGLite and (with `DATABASE_URL`) Postgres.
-
-```bash
-bun run rust:build                                              # writes the addon under rust/target/addon
-GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; run each file in its own process, as CI does
-```
-
-- The flag must be exactly `1`. With it set and no addon, the run fails instead of skipping. Point
-  `GBRAIN_TEST_RUST_ENGINE_ADDON` at another addon file to use one you built elsewhere (`bunfig.toml` strips
-  `GBRAIN_RUST_ENGINE_ADDON` from a test run, so that name does nothing here).
-- A case that reaches a member or an option the Rust engine refuses must end on the typed `engine_capability_missing`
-  refusal. Every other case must return what PGLite returns.
-- A case that differs on purpose gets a row in `test/rust-expected-divergence/<family>.tsv` (parity file, case name,
-  normaliser from `DIVERGENCE_NORMALIZERS` in `test/engine-parity/rust-arm.ts`, reason). Rust must still return a value, both
-  answers must be equal after the normaliser, and when the case starts to match PGLite the run fails until the row is
-  removed. A thrown error never passes. `search.tsv` is empty today.
-- Rules: `test/engine-parity/rust-arm.ts` header; what the engine serves and refuses: `docs/ENGINES.md` ("What a Rust
-  brain serves now").
-- CLI parity: `test/rust-cli-parity.serial.test.ts` runs each read command through the real CLI on a PGLite brain and on
-  a brain whose config says `engine: 'rust'`, both filled from `test/fixtures/rust-cli-parity-brain/`. A command ends
-  `equal`, `refused` with the typed `engine_capability_missing`, or `diverged` (another answer or an untyped error),
-  and only `diverged` fails. It needs the addon from `bun run rust:build` and skips without it;
-  `GBRAIN_TEST_REQUIRE_RUST_ADDON=1` makes a missing addon an error, which the Rust engine workflow sets for this test,
-  `test/rust-cli-source-target.test.ts` and `test/rust-engine-private-reads.test.ts` (the page, link, timeline and
-  keyword-count reads under `excludePrivate` on a real Rust store, which the shadow compares).
 
 ### Native writer locks
 
@@ -756,12 +700,8 @@ usage and flags are in its [README](../scripts/pglite-checkpoint-harness/README.
 
 `.github/workflows/macos-validation.yml` runs on GitHub-hosted `macos-26` (typecheck:
 `macos-26-intel`) nightly, on manual dispatch, and on pull requests that carry the
-`macos-validation` label. A dispatch runs both jobs only when its open pull
-request's (or PR-less `gbrain-train/*` shadow branch's) diff can change macOS
-behavior (`scripts/ci-macos-scope.sh`, the same
-filter as `test.yml`'s darwin cells) or when it sets the `macos` input
-(`gh workflow run macos-validation.yml --ref <branch> -f macos=true`), so a
-pure-TypeScript change leaves GitHub's five shared macOS runners to master. It
+`macos-validation` label; merge trains and pushes don't wait for it
+([why](ci-event-parity.md#macos-runners)). It
 uses no secrets; the validation job has a 90-minute cap and the typecheck job a
 30-minute one (`scripts/ci-typecheck.sh` bounds each `tsc` attempt to
 1500 seconds inside a 27-minute step timeout, since the runner has no
@@ -776,8 +716,7 @@ tag (#5286). It also runs the bash 3.2 parse guard under the
 runner's `/bin/bash`, then `bun run verify` (#5810), so a script or guard that
 only works under bash 4 or later fails there. Maintainers with triage or write access apply the label; an
 outside contributor whose change touches macOS-specific persistence, locking
-or release code asks for it in the pull request. Scheduled and dispatched runs
-use the default branch's workflow file, so the label is the way to get this
+or release code asks for it in the pull request. The label, or a dispatch on the branch, is the way to get this
 evidence for a change before it merges. `test.yml`'s security matrix,
 `release.yml`'s darwin build and `native-locks.yml`'s darwin cells pin
 `macos-26` / `macos-26-intel`, not `macos-latest`.
@@ -789,7 +728,7 @@ per-file pools, and up to 32 selected E2E workers (`MAX_E2E_WORKERS` in `scripts
 run once before setup; the resulting file lists are frozen and executed against
 separate Postgres services. An explicit empty selection launches no tests;
 selection errors, failed workers, cancellations, and unexpected skips fail the
-existing aggregate checks. Nightly full-corpus E2E uses four independent
+existing aggregate checks. Nightly full-corpus E2E uses six independent
 Postgres jobs with the same weighted partitioner and one fresh Bun process per
 file, sequential within each job. It does not use the selected-E2E exclusion
 list: default discovery includes every `test/e2e/*.test.ts` and
@@ -839,7 +778,7 @@ Selected E2E direct-only run would duplicate it), persistence-validation.yml, th
 `openclaw-skill-resolver` job (it needs the OpenClaw CLI) and the live-key lanes.
 `test/scripts/e2e-wiring.test.ts` requires every excluded file to have a named
 owner. Locally, `ci:local:diff` and `ci:ubicloud:diff` run gitleaks and
-`scripts/ci-doc-checks.sh` (llms freshness, the Rust engine status page, KEY_FILES
+`scripts/ci-doc-checks.sh` (llms freshness, KEY_FILES
 byte caps, README growth, documented paths, skill references, privacy guards) on a doc-only diff and the full gate
 otherwise.
 
@@ -1164,7 +1103,7 @@ creates its own `COVERAGE_DIR` and refuses an existing one, so a rerun needs a
 new path and cannot inherit another run's output. A green lane writes
 `$COVERAGE_DIR/lane-manifest.json` (`{lane, sha, lcovCount, complete}`); a red
 run writes none, which merging treats as an incomplete lane. E2E lanes
-(`e2e-1` to `e2e-4`, or `e2e` unsharded) also write `executed-files.txt`, and
+(`e2e-1` to `e2e-6`, or `e2e` unsharded) also write `executed-files.txt`, and
 `run-e2e.sh` counts a file complete only with a fresh parent-owned JUnit report
 whose testcase counts match the console totals. Skip-only files emit no LCOV,
 so execution-file counts and LCOV counts are different measures. `run-e2e.sh`
@@ -1179,10 +1118,10 @@ them.
 `fullCorpus` is the nightly (or manual `full_corpus=true`) set in `e2e.yml`:
 `coverage-full-{unit,serial,slow,e2e}` plus `coverage-full-report`, every lane
 re-run with coverage inside that workflow including full E2E discovery across
-four isolated Postgres workers, kept as the `coverage-full-merged` trend
+six isolated Postgres workers, kept as the `coverage-full-merged` trend
 artifact. A manual full run has its own concurrency group; dispatch `e2e.yml`
 with `full_corpus=true` to measure a branch before the next schedule.
-Full-profile `e2e-status` validates the four same-commit receipts against the
+Full-profile `e2e-status` validates the six same-commit receipts against the
 exact expected partitions with `scripts/verify-nightly-e2e.ts`: missing
 artifacts, duplicates, wrong commits, omitted or repeated files, failures and
 cancellations cannot report complete execution, and the report refuses to
@@ -1446,11 +1385,11 @@ consumer suites:
   Bun's `--timeout` in `run-unit-shard.sh`.
 - `brain-template.ts` — disk-backed PGLite brains cloned from one initialized
   template per process and embedding shape (about 1s instead of about 3s of
-  migration replay). The template is captured right after `initSchema` with no
-  source, writer or physical-root reservation, nothing outside the data
-  directory is copied, and each clone regenerates its brain identity. Use it
-  for fixtures that need any initialized disk brain; tests of `gbrain init` or
-  migrations keep a real `initSchema` on an empty directory.
+  migration replay). Only the data directory is copied, right after
+  `initSchema`, and each clone gets its own brain identity. Tests of
+  `gbrain init` or migrations keep a real `initSchema` on an empty directory.
+- `postgres-template.ts` — the migrated PostgreSQL database that `isolatedPersistencePostgres`
+  copies per test. A test of the migrations uses `encodedPostgres` and `initSchema`.
 - `git-fixture.ts` — `makeGitFixture(dir)`: build-once git repo +
   `reset()`/`commitAll()` between tests, replacing per-test `git init` chains.
 - `fs-perms.ts` — `permsEnforced()` / `crontabAvailable()` probes: some hosts

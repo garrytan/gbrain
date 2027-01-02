@@ -6,7 +6,9 @@ import type { OrchestratorOpts } from './types.ts';
 import { exportDatabaseContent } from '../../core/shared-skills/migration-export.ts';
 import { PgliteBusyError } from '../../core/pglite-lock.ts';
 import { shellQuote } from '../../core/agent-output.ts';
-import { MIGRATION_OPT_OUT_KEYS } from '../../core/migration-ledger.ts';
+import { indexCompletedEntries, MIGRATION_OPT_OUT_KEYS, statusForVersion, trailingPartialCount } from '../../core/migration-ledger.ts';
+import { appendCompletedMigration, type CompletedMigrationEntry } from '../../core/preferences.ts';
+import { OperationError } from '../../core/ops/contract.ts';
 import { sharedSkillsHostWork } from '../../core/shared-skills/migration-host-work.ts';
 
 export const SHARED_CONTENT_MIGRATION_VERSION = '0.53.0';
@@ -48,6 +50,31 @@ async function inspectWithHostWork(dryRun: boolean, exportOptions?: Orchestrator
   } finally { await close(); }
 }
 
+/** What versions before the repair recorded, without a next step, when a run was refused for its own lease. A refusal recorded since names one. */
+const REFUSED_FOR_OWN_LEASE = [
+  'Managed activation requires all older writers and maintenance jobs to be stopped.',
+  'Stop and exclude older canonical writers and direct-file skill servers before enabling shared skill publication.',
+];
+
+/**
+ * Un-wedge 0.53.0 on Postgres when every partial run behind the wedge ended in that refusal: the run waited for its own
+ * lease, which no longer counts (legacy-locks.ts). Writes one `retry` marker and says so. Should another writer really
+ * be at work, the runs after it record the refusal with its next step, so this never clears a wedge twice.
+ */
+export function clearOwnLeaseWedge(completed: readonly CompletedMigrationEntry[]): boolean {
+  const byVersion = indexCompletedEntries([...completed]);
+  if (loadConfig()?.engine !== 'postgres' || statusForVersion(SHARED_CONTENT_MIGRATION_VERSION, byVersion) !== 'wedged') return false;
+  const history = byVersion.get(SHARED_CONTENT_MIGRATION_VERSION) ?? [];
+  const refused = (entry: CompletedMigrationEntry) => {
+    const failed = (entry.phases ?? []).filter(phase => phase.status === 'failed');
+    return failed.length > 0 && failed.every(phase => REFUSED_FOR_OWN_LEASE.includes(phase.detail ?? ''));
+  };
+  if (!history.slice(history.length - trailingPartialCount(history)).every(refused)) return false;
+  appendCompletedMigration({ version: SHARED_CONTENT_MIGRATION_VERSION, status: 'retry', reason: 'refused_for_own_lease' });
+  console.error('Cleared the v0.53.0 wedge: every partial run was refused because of the lease of the run itself. This version leaves that one out, so the migration runs again now.');
+  return true;
+}
+
 export const sharedContentMigration: Migration = {
   version: SHARED_CONTENT_MIGRATION_VERSION,
   featurePitch: {
@@ -86,7 +113,7 @@ export const sharedContentMigration: Migration = {
     } catch (error) {
       if (error instanceof PgliteBusyError) throw error;
       return { version: SHARED_CONTENT_MIGRATION_VERSION, status: 'partial', phases: [{ name: 'content-checkpoints', status: 'failed',
-        detail: error instanceof Error ? error.message : 'Content migration failed.' }] };
+        detail: !(error instanceof Error) ? 'Content migration failed.' : error instanceof OperationError && error.suggestion ? `${error.message} ${error.suggestion}` : error.message }] };
     }
   },
 };

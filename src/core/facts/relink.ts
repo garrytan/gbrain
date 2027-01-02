@@ -21,6 +21,7 @@ import { estimateModelTokens, judgeBatch, MODEL_BATCH_SIZE, type ModelVerdict, t
 import { relinkFactHash, submitRelinkGroup, type RelinkIntentFact } from './relink-publish.ts';
 import { segmentedOverCeiling } from '../persistence/segmented-apply.ts';
 import { factOriginAllowedInSourceSql, readersSourcedFactSql } from '../access/member-facts.ts';
+import { keptOutOfGitSql } from './private-fact-pages.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
@@ -109,6 +110,7 @@ export async function loadRelinkCandidates(engine: BrainEngine, opts: RelinkOpti
         AND ${projectionEligibleSql('facts', 'facts', undefined)}
         AND NOT ${readersSourcedFactSql('facts')}
         AND ${factOriginAllowedInSourceSql('facts')}
+        AND NOT ${keptOutOfGitSql('facts')}
         AND id > $2 AND ($3::timestamptz IS NULL OR created_at >= $3::timestamptz)
       ORDER BY id LIMIT $4`,
     [opts.sourceId, opts.afterId ?? 0, opts.since ? opts.since.toISOString() : null, limit + 1],
@@ -354,10 +356,12 @@ async function modelVerdicts(engine: BrainEngine, sourceId: string, ids: number[
   return new Map(rows.map(r => [Number(r.fact_id), r.outcome]));
 }
 
+/** Only while the fact is still unlinked, under its lock: a link another run saved meanwhile keeps its `linked` record (#14961). */
 async function recordModelVerdict(engine: BrainEngine, sourceId: string, factId: number, outcome: string, model: string, runId: string): Promise<void> {
   await engine.executeRaw(
     `INSERT INTO fact_relink_attempts (source_id, fact_id, outcome, reason, tier, model, target_slug, run_id, attempted_at)
-     VALUES ($1, $2, $3, $3, 'model', $4, NULL, $5, now())
+     SELECT source_id, id, $3, $3, 'model', $4, NULL, $5, now() FROM facts
+      WHERE source_id = $1 AND id = $2::bigint AND entity_slug IS NULL AND expired_at IS NULL FOR UPDATE
      ON CONFLICT (source_id, fact_id) DO UPDATE SET outcome = EXCLUDED.outcome, reason = EXCLUDED.reason, tier = 'model',
        model = EXCLUDED.model, target_slug = NULL, run_id = EXCLUDED.run_id, attempted_at = EXCLUDED.attempted_at`,
     [sourceId, factId, outcome, model, runId]);

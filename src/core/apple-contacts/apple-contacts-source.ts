@@ -40,13 +40,17 @@ import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { abortsManagedRun, ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
+import { isContactRender, pagesNamingItem, type NamingPage } from '../connectors/owner-labels.ts';
 import { afterConnectorPublish, connectorDryRunResult, deleteConnectorPage, publishConnectorPage, runScoped, type ConnectorPublishCtx, type PublishSummary } from '../connectors/api-source.ts';
 import { slugifyPath } from '../sync.ts';
 import { decidedSets } from '../entities/identity-decisions.ts';
 import type { IdentityMemberRef } from '../engine-sql/identity-decisions.ts';
-import { applyContactPage } from '../contact-page-apply.ts';
+import { canHandOver } from '../connectors/fence-carry.ts';
+import { carryContextFacts } from '../persistence/context-facts.ts';
+import { applyContactPage, hiddenPageKept, ownerOfLeftPage, recordContactMove } from '../contact-page-apply.ts';
 import { listEntityIdentities } from '../entity-identity.ts';
 import { parsePhoneCountryCode, PHONE_COUNTRY_CODE_CONFIG_KEY } from '../phone-key.ts';
+import { takenOverFileWorked } from '../connectors/credentials.ts';
 import { appleContactsError, appleContactsHelper, AppleContactsCursorExpiredError, AppleContactsShapeDriftError, readAppleContactsToken, type AppleContactsHelper } from '../apple/contacts-client.ts';
 import { appleBaseSlug, appleContactFingerprint, appleContactRender, appleTombstoneSlugs, renderAppleContactPage } from './render.ts';
 import { APPLE_CONTACTS_LINK_ORIGIN, decidedDifferent, exactPersonMatches, linkContactPage, readIdentityReviews, unlinkContact, writeIdentityReviews, type IdentityReview } from './identity-match.ts';
@@ -122,6 +126,9 @@ export async function runAppleContactsSync(engine: BrainEngine, sourceId: string
   return result;
 }
 
+/** A live page this source made for a contact, not somebody's own page that names one. */
+const isOwnPage = (page: NamingPage) => page.own && page.live && page.source_path !== null;
+
 async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContactsSourceConfig, opts: SyncOpts,
   managed: ManagedConnectorSync | null, deps: AppleContactsSyncDeps): Promise<SyncResult> {
   const now = deps.now ?? Date.now;
@@ -142,7 +149,6 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
   const holds = await ConnectorHoldSession.open(engine, sourceId, managed, emptyState(), state.item_holds, { full: opts.full });
   const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Apple Contacts', tag: APPLE_CONTACTS_KIND, record: cfg.record, dir: cfg.dir, gated: true };
   const reviews = new Map((await readIdentityReviews(engine, sourceId)).map(r => [r.contact_id, r]));
-  let apart: IdentityMemberRef[][] | undefined;
   const holders = await readPersonFactHolders(engine, sourceId);
   /** Contacts whose person-page facts this run decides: contact id → the person page it may write (null: none). */
   const factTargets = new Map<string, { person: { source_id: string; slug: string }; fields: PersonFields } | null>();
@@ -153,7 +159,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
   const pending = new Set(pendingRow.ids);
   const persistPending = (held: HeldDeletes | null) => writePendingDeletes(engine, sourceId, [...pending].sort(), held);
   const floor: { refusal: OperationError | null } = { refusal: null };
-  let blocked = false;
+  let blocked = false, apart: IdentityMemberRef[][] | undefined;
 
   const save = async (final: boolean) => {
     if (managed) { await managed.saveState(state, final && summary.status === 'synced'); return; }
@@ -161,31 +167,34 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       counts: { added: summary.added, modified: summary.modified, deleted: summary.deleted, failed: summary.failedFiles, identity_reviews: [...reviews.values()].filter(r => !r.decided).length } } : undefined);
   };
 
-  const ownerOf = async (relPath: string): Promise<string | null> => {
+  const ownerOf = async (relPath: string, contactId: string, naming: readonly NamingPage[]): Promise<string | null> => {
     const slug = slugifyPath(relPath);
+    if (naming.some(page => page.slug === slug && !page.own)) return `a page of somebody's own`;
     const page = managed ? await managed.page(slug) : await engine.getPage(slug, { sourceId });
     if (page) return typeof page.frontmatter?.[APPLE_CONTACT_ID_KEY] === 'string' ? page.frontmatter[APPLE_CONTACT_ID_KEY] as string : 'hand-authored';
     if (cfg.record === 'git' && cfg.dir && existsSync(join(cfg.dir, relPath))) {
-      return readFileSync(join(cfg.dir, relPath), 'utf8').match(/^apple_contact_id:\s*"([^"]+)"/m)?.[1] ?? 'hand-authored';
+      const text = readFileSync(join(cfg.dir, relPath), 'utf8'), id = text.match(/^apple_contact_id:\s*"([^"]+)"/m)?.[1];
+      return id === contactId && !isContactRender(text, APPLE_CONTACT_ID_KEY) ? `a page of somebody's own` : id ?? 'hand-authored';
     }
-    return null;
+    return ownerOfLeftPage(engine, sourceId, relPath, APPLE_CONTACT_ID_KEY, contactId);
   };
-  const existingPath = async (id: string) => (await engine.executeRaw<{ source_path: string | null }>(
-    `SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'${APPLE_CONTACT_ID_KEY}'=$2 LIMIT 1`, [sourceId, id]))[0]?.source_path ?? null;
-  const ownedContacts = async () => new Set((await engine.executeRaw<{ id: string }>(
-    `SELECT frontmatter->>'${APPLE_CONTACT_ID_KEY}' AS id FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter ? '${APPLE_CONTACT_ID_KEY}'`, [sourceId])).map(r => r.id));
+  const existingPath = async (id: string) => (await pagesNamingItem(engine, sourceId, APPLE_CONTACT_ID_KEY, id)).find(isOwnPage)?.source_path ?? null;
+  const ownedContacts = async () => new Set((await pagesNamingItem(engine, sourceId, APPLE_CONTACT_ID_KEY)).filter(isOwnPage).map(page => page.item));
 
   const unlinkOurs = async (slug: string) => {
     const current = (await listEntityIdentities(engine, { slug, slugSourceId: sourceId })).find(m => m.slug === slug && m.source_id === sourceId);
     if (current?.established_by === APPLE_CONTACTS_LINK_ORIGIN) await unlinkContact(engine, current.entity_id, slug, sourceId);
   };
-  const removePage = async (relPath: string) => {
-    await unlinkOurs(slugifyPath(relPath));
-    await deleteConnectorPage(ctx, relPath, `apple-contacts(${sourceId}): remove ${relPath}`, 'the contact was deleted in Apple Contacts', { soft: true });
+  const removePage = async (relPath: string, movedTo?: string) => {
+    if (!movedTo || await canHandOver(engine, sourceId, slugifyPath(relPath), movedTo)) await unlinkOurs(slugifyPath(relPath));
+    await deleteConnectorPage(ctx, relPath, `apple-contacts(${sourceId}): remove ${relPath}`, 'the contact was deleted in Apple Contacts', movedTo);
   };
-  const io = (id: string, render: ReturnType<typeof appleContactRender> | null, onWrite: (relPath: string) => void) => ({
-    existingPath: () => existingPath(id),
-    owner: ownerOf,
+  const io = (id: string, render: ReturnType<typeof appleContactRender> | null, onWrite: (relPath: string) => void, naming: NamingPage[] = []) => ({
+    existingPath: async () => {
+      naming = await pagesNamingItem(engine, sourceId, APPLE_CONTACT_ID_KEY, id);
+      return naming.find(isOwnPage)?.source_path ?? null;
+    },
+    owner: (relPath: string) => ownerOf(relPath, id, naming),
     baseSlug: () => (render ? appleBaseSlug(render, cfg.contactsDir) : null),
     tombstoneSlugs: () => appleTombstoneSlugs(id, cfg.contactsDir),
     render: (disambiguate: boolean) => (render ? renderAppleContactPage(render, disambiguate, cfg.contactsDir) : null),
@@ -199,7 +208,9 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       onWrite(relPath);
       return slug;
     },
+    moved: async (oldSlug: string, newSlug: string) => { if (await canHandOver(engine, sourceId, oldSlug, newSlug)) await recordContactMove(engine, sourceId, oldSlug, newSlug, tx => carryContextFacts(tx, sourceId, oldSlug, newSlug)); apart = undefined; },
     remove: removePage,
+    setApart: async (named: string, slug: string) => { const line = await hiddenPageKept(engine, sourceId, named, slug); if (line) log(`[apple-contacts] ${line}`); },
     skippedHandAuthored: (relPath: string) => log(`[apple-contacts] skipping hand-authored ${relPath}`),
     applied: () => {},
   });
@@ -269,6 +280,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       if (pages >= MAX_SNAPSHOT_PAGES) throw appleContactsError('apple_contacts_helper_error', `The Apple Contacts snapshot for ${sourceId} ran past ${MAX_SNAPSHOT_PAGES} pages. Nothing was written.`,
         'Report this with gbrain doctor --json; the helper may be returning the same page again.');
       const page = await helper.changes(cursor, signal);
+      await takenOverFileWorked(cfg.tokenFile);
       for (const item of page.items) items.set(item.id, item);
       meta = page.meta;
       cursor = page.meta.nextCursor;
@@ -308,6 +320,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
         state.cursor = null;
         return snapshot();
       }
+      await takenOverFileWorked(cfg.tokenFile);
       for (const change of page.items) {
         if (change.op === 'upsert') { await handle(change); continue; }
         // A deletion is recorded, not applied: the run's deletions pass the delete floor together at the end.
@@ -351,10 +364,9 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     // Reviews and deferred person-page facts this run did not reach are decided again from the contact page itself.
     for (const id of new Set([...reviews.keys(), ...deferred])) {
       if (touched.has(id)) continue;
-      const [page] = await engine.executeRaw<{ slug: string; frontmatter: Record<string, unknown> }>(
-        `SELECT slug, frontmatter FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'${APPLE_CONTACT_ID_KEY}'=$2 LIMIT 1`, [sourceId, id]);
+      const page = (await pagesNamingItem(engine, sourceId, APPLE_CONTACT_ID_KEY, id)).find(isOwnPage);
       if (!page) { reviews.delete(id); factTargets.set(id, null); continue; }
-      const fm = typeof page.frontmatter === 'string' ? JSON.parse(page.frontmatter) as Record<string, unknown> : page.frontmatter;
+      const fm = page.frontmatter;
       const list = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []);
       await decideIdentity(id, page.slug, list(fm.emails), list(fm.phones), { company: typeof fm.company === 'string' ? fm.company : null,
         jobTitle: typeof fm.role === 'string' ? fm.role : null, groups: list(fm.tags) });

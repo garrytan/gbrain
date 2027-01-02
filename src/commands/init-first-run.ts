@@ -25,10 +25,12 @@ import type { BrainEngine } from '../core/engine.ts';
 import { resolveGbrainBin } from '../core/gbrain-bin.ts';
 import { configReadiness, embeddingEnablement, harnessWiringEntry } from '../core/readiness.ts';
 import type { SearchMode } from '../core/search/mode.ts';
+import { localSetupRecords } from '../core/setup/local-receipts.ts';
 import { costMatrixSentence, OPENAI_COST_MATRIX_MODELS } from '../core/search/mode-advice.ts';
 import type { McpSurface } from '../mcp/surface.ts';
 import { awaitingAnswer } from '../core/telemetry/client.ts';
 import { telemetryEndpoint } from '../core/telemetry/endpoint.ts';
+import { usageCountsState } from './usage-counts.ts';
 import { missingHarnessFirstRunLead } from './setup-harness-binary.ts';
 
 export interface InitFirstRunInputs {
@@ -68,7 +70,7 @@ export function archiveLine(state: 'on' | 'offered', embedding: boolean): string
   return 'Conversation archive: on. gbrain keeps one redacted page per conversation per day from your agent sessions (Claude Code, Codex, OpenClaw, Hermes, Grok) '
     + 'in the conversations source, written by the maintenance pass. '
     + (embedding
-      ? 'New days are embedded like any new page (unattended upkeep caps that at maintenance.embed_daily_usd); older history is keyword-only until you approve its cost (gbrain embed --held --dry-run). '
+      ? 'New days are embedded like any new page (unattended upkeep caps that at maintenance.embed_daily_usd); older history follows by itself while all of it costs at most $5 (or sync.cost_gate_min_usd, if you set it), and above that you are asked first (see the cost: gbrain embed --held --dry-run). '
       : 'Without an embedding key nothing leaves this machine. ')
     + 'Turn off: gbrain transcripts archive off.';
 }
@@ -322,7 +324,7 @@ export async function firstRunBundle(engine: BrainEngine, searchMode: { mode: Se
   return buildInitFirstRunNotices({
     searchMode, config: loadConfig(), writeback: await writebackAskApplies(engine), skillsScaffold: initSkillsScaffold(), surface, upkeep: { embedding },
     ...(archiveState ? { archive: { state: archiveState, embedding } } : {}),
-    telemetry: awaitingAnswer() && telemetryEndpoint() !== null,
+    telemetry: awaitingAnswer() && telemetryEndpoint() !== null && !usageCountsState(),
   });
 }
 
@@ -331,6 +333,13 @@ export function firstRunJson(bundle: Notice[]): { notices?: unknown[]; contract_
   const notices = bundle.map(n => renderNotice(n, cliRenderContext()));
   return { ...(notices.length ? { notices } : {}), contract_version: 1 };
 }
+
+/**
+ * The readiness fix repairs one MCP entry, so it says --no-hooks. A first setup is the one the guides teach, with hooks;
+ * where setup ran before, the fix carries the hooks choice its receipt recorded and stays as it is.
+ */
+const firstSetup = (argv: string[]): string[] =>
+  argv[1] === 'setup' && !localSetupRecords().some((r) => r.harness === argv[2] && r.status === 'installed') ? argv.filter((a) => a !== '--no-hooks') : argv;
 
 /**
  * The harness registration line for init's quickstart: the readiness
@@ -342,7 +351,7 @@ export function firstRunJson(bundle: Notice[]): { notices?: unknown[]; contract_
 export function harnessRegistrationCommand(surface?: McpSurface): string | null {
   const cfg = loadConfig();
   const detected = cfg ? configReadiness(cfg, { transport: 'cli', ...(surface ? { surface } : {}) }).entries.find(e => e.capability === 'harness_wiring')?.fix : undefined;
-  if (detected?.argv) return shellQuote(detected.argv);
+  if (detected?.argv) return shellQuote(firstSetup(detected.argv));
   const claude = harnessWiringEntry({ transport: 'cli', harnesses: ['claude-code'], lockOwner: null, gbrainBin: resolveGbrainBin(), ...(surface ? { surface } : {}) }).fix;
-  return claude?.argv ? shellQuote(claude.argv) : null;
+  return claude?.argv ? shellQuote(firstSetup(claude.argv)) : null;
 }

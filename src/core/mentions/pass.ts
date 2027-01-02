@@ -34,12 +34,17 @@
  *      generations and each page's content revision are unchanged since the
  *      scan read them (conditional publish), so an edit or a gazetteer change
  *      during the scan leaves the page due. Only plain mention rows are
- *      touched; `typed_ner` rows stay.
+ *      touched; `typed_ner` rows stay (one stored before links were marked gets its mark, closed-mark.ts).
  *   6. Status row (also written when a step throws or the pass is aborted:
  *      state `failed` with the step and error): state, pending pages (mention-due pages plus linkable
  *      entity pages with stale derived aliases, counted when the pass ends
  *      or its deadline stops it), last pass, generation. `coverage` on
  *      entity cards and get_backlinks reads it.
+ *
+ * Archived sources are skipped: their names are not entries, their pages are not scanned, and a link from an active page
+ * into one is neither dropped nor counted as covering an active page's mention. Under cross-source linking the archived
+ * set is part of the policy fingerprint, so archiving or restoring a source makes every page due again. One pass reads the
+ * set once and names, scanned pages and droppable links all follow it, so a restore during the pass drops nothing (#11441).
  *
  * MENTION_EXTRACTOR_VERSION is separate from LINK_EXTRACTOR_VERSION_TS, so a
  * gazetteer change never reruns link or timeline extraction.
@@ -68,7 +73,7 @@ import { commitRuns, derivationScope, keyDigest, planRuns, readRuns, SegmentDeri
 import { canonicalJson } from '../belief/keys.ts';
 import { beliefCoveredSources, unmanagedBeliefPoint } from '../belief/projection-point.ts';
 import { classifyItemFailure } from '../item-failure.ts';
-import { linkableTypesFor, loadSourcePack, parseNameList, readMentionPolicy, type MentionPolicy, type PackTypes } from './policy.ts';
+import { activeSourceIds, linkableTypesFor, loadSourcePack, parseNameList, readMentionPolicy, type MentionPolicy, type PackTypes } from './policy.ts';
 import { deriveEntityAliases, type DerivedAlias } from './aliases.ts';
 import { normalizeAliasList } from '../search/alias-normalize.ts';
 import { withCoordinatedWrite } from '../persistence/context.ts';
@@ -76,7 +81,9 @@ import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 
 import { rethrowIfAborted } from '../abort-check.ts';
-import { ALIAS_DERIVATION_VERSION, MENTION_EXTRACTOR_VERSION } from './versions.ts';
+import { closedMark, closedRank, holdsClosedRowsSql, holdsUnmarkedSql, isBodyLink, isDatedLink, LINKS_MARKED_SINCE_SQL } from '../closed-mark.ts';
+import { closedMarkAt, closedRanges, closesTheRest } from '../closed-text.ts';
+import { ALIAS_DERIVATION_VERSION, MARKING_MENTION_VERSION, MENTION_EXTRACTOR_VERSION } from './versions.ts';
 
 export { ALIAS_DERIVATION_VERSION, MENTION_EXTRACTOR_VERSION };
 
@@ -122,11 +129,12 @@ export interface MentionPassOpts {
 
 const DUE_PREDICATE = `(s.page_id IS NULL OR s.mention_revision IS DISTINCT FROM p.knowledge_revision OR s.mention_version IS DISTINCT FROM $2)`;
 
-/** Mention-due live pages, per source (or one source). */
+/** Mention-due live pages of active sources, over all of them or in one source. */
 export async function countMentionDuePages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId?: string): Promise<number> {
   const rows = await engine.executeRaw<{ n: number }>(
     `SELECT count(*)::int AS n FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
-      WHERE p.deleted_at IS NULL AND ($1::text IS NULL OR p.source_id = $1) AND ${DUE_PREDICATE}`,
+      WHERE p.deleted_at IS NULL AND ($1::text IS NULL OR p.source_id = $1) AND ${DUE_PREDICATE}
+        AND p.source_id NOT IN (SELECT id FROM sources WHERE archived)`,
     [sourceId ?? null, MENTION_EXTRACTOR_VERSION]);
   return Number(rows[0]?.n ?? 0);
 }
@@ -159,21 +167,25 @@ export function splitStoredFingerprint(stored: string | null | undefined): { has
   return at < 0 ? { hash: stored, versions: null } : { hash: stored.slice(0, at), versions: stored.slice(at + 1) };
 }
 
-async function sourcesInScope(engine: BrainEngine, sourceId?: string): Promise<string[]> {
-  if (sourceId) return [sourceId];
-  return (await engine.listMentionSourceIds()).map(r => r.id);
+/** The active sources a pass covers (one, or all of them), and every archived source. */
+async function mentionSourceScope(engine: BrainEngine, sourceId?: string): Promise<{ sources: string[]; active: string[]; archived: string[] }> {
+  const [live, all] = await Promise.all([activeSourceIds(engine), engine.listMentionSourceIds().then(rows => rows.map(r => r.id))]);
+  const active = all.filter(id => live.has(id));
+  return { sources: sourceId ? active.filter(id => id === sourceId) : active, active, archived: all.filter(id => !live.has(id)) };
 }
 
 /**
  * Stable mention policy fingerprint. Omits `allow` when empty so brains without
  * `mentions.allow` keep their pre-upgrade hash and avoid an unbatched full-corpus
- * rescan on upgrade (GST-5451).
+ * rescan on upgrade (GST-5451); omits `archived` likewise when no source is archived
+ * or names never cross sources.
  */
-export function policyFingerprint(types: string[], crossSource: boolean, policy: MentionPolicy): string {
+export function policyFingerprint(types: string[], crossSource: boolean, policy: MentionPolicy, archived: readonly string[] = []): string {
   const allow = [...(policy.allow ?? [])].map(n => n.toLowerCase()).sort();
   return createHash('sha256').update(JSON.stringify({
     types, crossSource, ignore: [...policy.ignore].map(n => n.toLowerCase()).sort(),
     ...(allow.length ? { allow } : {}),
+    ...(crossSource && archived.length ? { archived: [...archived].sort() } : {}),
     aliasDeny: [...policy.aliasDeny].map(n => n.toLowerCase()).sort(), multiword: policy.multiwordAliases, siblings: policy.siblingMerge,
   })).digest('hex').slice(0, 16);
 }
@@ -279,10 +291,28 @@ async function disableSource(engine: BrainEngine, managed: boolean, sourceId: st
 }
 
 interface DuePage { id: number; slug: string; source_id: string; revision: string; title: string | null; type: string | null;
-  compiled_truth: string | null; timeline: string | null; mention_ignore: unknown; frontmatter?: Record<string, unknown> | null; body_storage?: string }
+  compiled_truth: string | null; timeline: string | null; mention_ignore: unknown; frontmatter?: Record<string, unknown> | null; body_storage?: string; unmarked?: boolean; links_behind?: boolean; closed_rows?: boolean; first_marking?: boolean }
 
-/** What one run of a segmented body holds for the mention pass: its UTF-16 length and each target's first mention in it (offset run-local). */
-interface MentionRunOutput { chars: number; mentions: Mention[] }
+/** Each target's mention among the blocks added so far: the first one, or the one from the most open text (closed-text.ts). */
+class PageMentionSet {
+  readonly found = new Map<string, Mention>();
+  private closedRegion: string | null = null;
+  /** `region` names the block's page region: a table marker that nothing closes closes the rest of it. */
+  add(mentions: Mention[], at: number, region = '', closes = false): void {
+    for (const mention of mentions) {
+      const m = region && this.closedRegion === region ? { ...mention, origin_field: 'closed_text' as const } : mention;
+      const key = `${m.source_id}\0${m.slug}`, prior = this.found.get(key);
+      if (!prior || closedRank(m.origin_field) < closedRank(prior.origin_field)) this.found.set(key, { ...m, offset: m.offset + at });
+    }
+    if (closes) this.closedRegion = region;
+  }
+}
+
+/**
+ * What one run of a segmented body holds for the mention pass: its UTF-16 length, each target's mention in it (offset
+ * run-local) and whether a table marker in it is never closed.
+ */
+interface MentionRunOutput { chars: number; mentions: Mention[]; closesTheRest?: boolean }
 
 const gazetteerDigests = new WeakMap<Gazetteer, string>();
 
@@ -307,18 +337,16 @@ async function segmentedRunMentions(engine: BrainEngine, p: { id: number; slug: 
   if (!scope) return null;
   const inputs = { extractor: MENTION_EXTRACTOR_VERSION, gazetteer: gazetteerDigest(gazetteer), opts, separator: '\n\n' };
   const plan = await planRuns<MentionRunOutput>(engine, 'mentions', scope, () => inputs);
-  const fresh = new Map(plan.todo.map(run => [run.index, { chars: 0, mentions: [] as Mention[], seen: new Set<string>() }]));
+  const fresh = new Map(plan.todo.map(run => [run.index, { chars: 0, set: new PageMentionSet(), closes: false }]));
   await readRuns(engine, scope, new Set(fresh.keys()), (run, block) => {
     const out = run && fresh.get(run.index);
     if (!out) return;
-    for (const m of findMentionedEntities(block.text, gazetteer, opts)) {
-      if (out.seen.has(`${m.source_id}\0${m.slug}`)) continue;
-      out.seen.add(`${m.source_id}\0${m.slug}`);
-      out.mentions.push(detachedValue({ ...m, offset: m.offset + out.chars }));
-    }
+    const closes = closesTheRest(block.text);
+    out.set.add(detachedValue(findMentionedEntities(block.text, gazetteer, opts)), out.chars, run.region, closes);
+    out.closes ||= closes;
     out.chars += block.text.length;
   }, { separator: '\n\n' });
-  const outputs = new Map([...fresh].map(([index, { chars, mentions }]) => [index, { chars, mentions }]));
+  const outputs = new Map([...fresh].map(([index, { chars, set, closes }]): [number, MentionRunOutput] => [index, { chars, mentions: [...set.found.values()], ...(closes ? { closesTheRest: true } : {}) }]));
   await commitRuns(engine, 'mentions', scope, outputs, () => inputs);
   return scope.runs.map(run => ({ run, output: outputs.get(run.index) ?? plan.current.get(run.index)! }));
 }
@@ -333,27 +361,24 @@ export async function pageMentions(engine: BrainEngine,
   if (p.body_storage !== 'segmented') {
     return (p.title || p.compiled_truth || p.timeline) ? findMentionedEntities(`${p.title ?? ''}\n\n${p.compiled_truth ?? ''}\n\n${p.timeline ?? ''}`, gazetteer, opts) : [];
   }
-  const found = new Map<string, Mention>();
-  const add = (mentions: Mention[], at: number) => {
-    for (const m of mentions) if (!found.has(`${m.source_id}\0${m.slug}`)) found.set(`${m.source_id}\0${m.slug}`, { ...m, offset: m.offset + at });
-  };
-  add(findMentionedEntities(p.title ?? '', gazetteer, opts), 0);
+  const set = new PageMentionSet();
+  set.add(findMentionedEntities(p.title ?? '', gazetteer, opts), 0);
   const base = (p.title ?? '').length + 2;
   const runs = await segmentedRunMentions(engine, p, gazetteer, opts).catch(error => {
     if (error instanceof SegmentDerivationRaced) return null;
     throw error;
   });
   if (!runs) {
-    for await (const block of bodyBlocks(engine, p, { separator: '\n\n' })) add(findMentionedEntities(block.text, gazetteer, opts), base + block.at);
-    return [...found.values()];
+    for await (const block of bodyBlocks(engine, p, { separator: '\n\n' })) set.add(findMentionedEntities(block.text, gazetteer, opts), base + block.at, block.region ?? '', closesTheRest(block.text));
+    return [...set.found.values()];
   }
   let at = base;
   for (const { run, output } of runs) {
     if (run.region === 'timeline' && (run.index === 0 || runs[run.index - 1]!.run.region === 'truth')) at += 2;
-    add(output.mentions, at);
+    set.add(output.mentions, at, run.region, output.closesTheRest);
     at += output.chars;
   }
-  return [...found.values()];
+  return [...set.found.values()];
 }
 
 /** Alias derivation options from the mention policy (`mentions.alias_deny`, `mentions.multiword_aliases`). */
@@ -709,23 +734,65 @@ async function saveAllEntries(
   return unsaved;
 }
 
-async function readGenerations(engine: Pick<BrainEngine, 'executeRaw'>, sourceIds: string[], lock: boolean): Promise<Map<string, string>> {
-  const rows = await engine.executeRaw<{ source_id: string; generation: string }>(
-    `SELECT source_id, generation::text AS generation FROM mention_index_status WHERE source_id = ANY($1::text[])${lock ? ' FOR SHARE' : ''}`,
+interface SourceGeneration { generation: string; policyHash: string | null }
+
+async function readGenerations(engine: Pick<BrainEngine, 'executeRaw'>, sourceIds: string[], lock: boolean): Promise<Map<string, SourceGeneration>> {
+  const rows = await engine.executeRaw<{ source_id: string; generation: string; policy_fingerprint: string | null }>(
+    `SELECT source_id, generation::text AS generation, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])${lock ? ' FOR SHARE' : ''}`,
     [sourceIds]);
-  return new Map(rows.map(r => [r.source_id, r.generation]));
+  return new Map(rows.map(r => [r.source_id, { generation: r.generation, policyHash: splitStoredFingerprint(r.policy_fingerprint).hash }]));
 }
 
-function sameGenerations(a: Map<string, string>, b: Map<string, string>): boolean {
+function sameGenerations(a: Map<string, SourceGeneration>, b: Map<string, SourceGeneration>): boolean {
   if (a.size !== b.size) return false;
-  for (const [k, v] of a) if (b.get(k) !== v) return false;
+  for (const [k, v] of a) if (b.get(k)?.generation !== v.generation) return false;
   return true;
 }
 
+/** The closed places of the text that pageMentions scans for an inline page. */
+const inlineClosedRanges = (p: DuePage) => closedRanges(`${p.title ?? ''}\n\n${p.compiled_truth ?? ''}\n\n${p.timeline ?? ''}`);
+
+/** Whether some of a page's text is closed; a segmented page tells by its rows and by the mentions found in it. */
+const holdsClosedText = (p: DuePage, found: readonly Mention[]) => p.body_storage === 'segmented'
+  ? p.closed_rows === true || found.some(m => closedRank(m.origin_field)) : inlineClosedRanges(p).length > 0;
+
+/**
+ * Makes link extraction read a page again whose links were stored before they said which closed text states them
+ * (closed-mark.ts), when it holds such text; a segmented page's is not looked for. All other pages keep their links.
+ */
+async function readAgainWhatIsClosed(engine: BrainEngine, managed: boolean, sourceId: string, pages: DuePage[]): Promise<void> {
+  const ids = pages.filter(p => p.unmarked && (p.body_storage === 'segmented' || inlineClosedRanges(p).length)).map(p => Number(p.id));
+  if (!ids.length) return;
+  await aliasWrite(engine, managed, sourceId, tx => tx.executeRaw(
+    `WITH due AS (SELECT id FROM pages WHERE id = ANY($1::int[]) AND links_extracted_at < ${LINKS_MARKED_SINCE_SQL} ORDER BY id FOR NO KEY UPDATE)
+     UPDATE pages SET links_extracted_at = NULL FROM due WHERE pages.id = due.id`, [ids]));
+}
+
+/** Marks (in place) those of a page's stored mentions whose first place is closed text, or that its text no longer names while it holds such text; returns them. */
+function markKept<T extends { from_page_id: number; to_slug: string; to_source_id: string; origin_field: string | null }>(rows: T[], pages: DuePage[], found: ReadonlyMap<number, Mention[]>): T[] {
+  const byPage = Map.groupBy(rows, r => Number(r.from_page_id));
+  return pages.flatMap(p => {
+    const own = byPage.get(Number(p.id));
+    if (!own) return [];
+    const mentions = found.get(Number(p.id))!;
+    if (!holdsClosedText(p, mentions)) return [];
+    const closed = p.body_storage === 'segmented' ? [] : inlineClosedRanges(p);
+    return own.filter(r => {
+      const m = mentions.find(m => m.source_id === r.to_source_id && m.slug === r.to_slug);
+      const mark = m ? m.origin_field ?? closedMarkAt(closed, m.offset) : 'closed_text';
+      if (mark) r.origin_field = mark;
+      return mark !== undefined;
+    });
+  });
+}
+
 /** Reconcile due pages of one source; returns counts and whether a gazetteer change stopped it. */
-async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer: Gazetteer, genSources: string[], allowCrossSource: boolean,
+async function reconcileSource(engine: BrainEngine, managed: boolean, sourceId: string, gazetteer: Gazetteer, active: string[], fingerprint: string, allowCrossSource: boolean,
   opts: MentionPassOpts, deadline: number, result: MentionPassResult): Promise<void> {
+  const genSources = allowCrossSource ? active : [sourceId];
   const generations = await readGenerations(engine, genSources, false);
+  // Another pass has stored a newer policy or archived set: the names read here are not the ones its generation stands for. A later change fails the check at publish.
+  if (generations.get(sourceId)?.policyHash !== fingerprint) return;
   let after = 0;
   for (;;) {
     rethrowIfAborted(opts.signal, 'mention pass aborted');
@@ -734,7 +801,9 @@ async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer:
     if (remainingBudget <= 0) return;
     const pages = await engine.executeRaw<DuePage>(
       `SELECT p.id, p.slug, p.source_id, p.knowledge_revision::text AS revision, p.title, p.type, p.compiled_truth, p.timeline,
-              p.frontmatter->'mention_ignore' AS mention_ignore, p.body_storage
+              p.frontmatter->'mention_ignore' AS mention_ignore, p.body_storage,
+              ${holdsUnmarkedSql('p')} AS unmarked, p.links_extracted_at IS NULL OR p.links_extracted_at < p.updated_at AS links_behind,
+              p.body_storage = 'segmented' AND ${holdsClosedRowsSql('p')} AS closed_rows, s.mention_version IS NULL OR s.mention_version < ${MARKING_MENTION_VERSION} AS first_marking
          FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
         WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.id > $3 AND ${DUE_PREDICATE}
         ORDER BY p.id LIMIT $4`, [sourceId, MENTION_EXTRACTOR_VERSION, after, Math.min(RECONCILE_BATCH, remainingBudget)]);
@@ -757,6 +826,7 @@ async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer:
       }
     }
     if (!readable.length) continue;
+    await readAgainWhatIsClosed(engine, managed, sourceId, readable);
     await opts.beforePublish?.(readable.map(p => Number(p.id)));
     // #7031: on a belief-covered source the link changes are an unmanaged projection point, like derived links; the
     // page keys are locked first, as every publisher locks them before the page rows.
@@ -771,30 +841,49 @@ async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer:
         [readable.map(p => p.id)])).map(r => [Number(r.id), r.revision]));
       const fresh = readable.filter(p => current.get(Number(p.id)) === p.revision);
       if (!fresh.length) return { fresh: 0, created: 0, removed: 0 };
-      const rows = await tx.executeRaw<{ id: number; from_page_id: number; to_slug: string; to_source_id: string; plain: boolean }>(
-        `SELECT l.id, l.from_page_id, t.slug AS to_slug, t.source_id AS to_source_id,
-                (l.link_source = 'mentions' AND (l.link_kind IS NULL OR l.link_kind = 'plain')) AS plain
-           FROM links l JOIN pages t ON t.id = l.to_page_id WHERE l.from_page_id = ANY($1::int[])`,
-        [fresh.map(p => p.id)]);
+      const every = await tx.executeRaw<{ id: number; from_page_id: number; to_slug: string; to_source_id: string; plain: boolean; active: boolean; before_marks: boolean | null; body: boolean; dated: boolean | null; origin_field: string | null }>(
+        `SELECT l.id, l.from_page_id, t.slug AS to_slug, t.source_id AS to_source_id, l.origin_field, t.source_id = ANY($2::text[]) AS active,
+                (l.link_source = 'mentions' AND (l.link_kind IS NULL OR l.link_kind = 'plain')) AS plain,
+                ${isBodyLink('l')} AS body, ${isDatedLink('l')} AND l.created_at < ${LINKS_MARKED_SINCE_SQL} AS dated, l.link_source = 'mentions' AND l.created_at < ${LINKS_MARKED_SINCE_SQL} AS before_marks
+           FROM links l JOIN pages t ON t.id = l.to_page_id
+          WHERE l.from_page_id = ANY($1::int[])`,
+        [fresh.map(p => p.id), active]);
+      // This pass doesn't write typed mentions and those of an archived source again, so the ones from before the marks get theirs here.
+      const marked = markKept(every.filter(r => r.before_marks && !(r.plain && r.active) && !closedRank(r.origin_field)), fresh.filter(p => p.first_marking), found);
+      const rows = every.filter(r => r.active);
       const existing = rows.filter(r => r.plain);
       // One link per page pair: a pair another producer already links (markdown, frontmatter, typed_ner, manual) gets no plain mention.
       // A cross-source mention is also covered by an explicit link to the same slug in any source (the resolver may pick another twin).
-      const covered = new Set(rows.filter(r => !r.plain).flatMap(r => [`${r.from_page_id}\0${r.to_source_id}\0${r.to_slug}`, `${r.from_page_id}\0*\0${r.to_slug}`]));
+      // A link from closed text covers only a mention that isn't from more open text (closed-text.ts). So does one without a mark that link extraction has yet to read, or never reads, on a page with such text.
+      const besideClosed = new Map(fresh.filter(p => holdsClosedText(p, found.get(Number(p.id)) ?? [])).map(p => [Number(p.id), p]));
+      const rankOf = (r: (typeof rows)[number]) => {
+        const p = besideClosed.get(Number(r.from_page_id));
+        return p && (r.dated || r.body && (p.unmarked || p.links_behind)) ? closedRank('closed_text') : closedRank(r.origin_field);
+      };
+      const coverRank = new Map<string, number>();
+      for (const r of rows) if (!r.plain) for (const key of [`${r.from_page_id}\0${r.to_source_id}\0${r.to_slug}`, `${r.from_page_id}\0*\0${r.to_slug}`]) {
+        coverRank.set(key, Math.min(coverRank.get(key) ?? Infinity, rankOf(r)));
+      }
+      const covered = (key: string, m: Mention) => (coverRank.get(key) ?? Infinity) <= closedRank(m.origin_field);
+      const wantKey = (pageId: number, m: Mention) => `${pageId}\0${m.source_id}\0${m.slug}\0${m.origin_field ?? ''}`;
+      const haveKey = (r: (typeof rows)[number]) => `${r.from_page_id}\0${r.to_source_id}\0${r.to_slug}\0${closedMark(r.origin_field) ?? ''}`;
       const pageSource = new Map(fresh.map(p => [Number(p.id), p.source_id]));
       const want = new Set(fresh.flatMap(p => (found.get(Number(p.id)) ?? [])
-        .filter(m => !covered.has(`${p.id}\0${m.source_id}\0${m.slug}`) && !(m.source_id !== pageSource.get(Number(p.id)) && covered.has(`${p.id}\0*\0${m.slug}`)))
-        .map(m => `${p.id}\0${m.source_id}\0${m.slug}`)));
-      const have = new Set(existing.map(r => `${r.from_page_id}\0${r.to_source_id}\0${r.to_slug}`));
-      const drop = existing.filter(r => !want.has(`${r.from_page_id}\0${r.to_source_id}\0${r.to_slug}`)).map(r => Number(r.id));
+        .filter(m => !covered(`${p.id}\0${m.source_id}\0${m.slug}`, m) && !(m.source_id !== pageSource.get(Number(p.id)) && covered(`${p.id}\0*\0${m.slug}`, m)))
+        .map(m => wantKey(p.id, m))));
+      const have = new Set(existing.map(haveKey));
+      const drop = existing.filter(r => !want.has(haveKey(r))).map(r => Number(r.id));
       const add: LinkBatchInput[] = fresh.flatMap(p => (found.get(Number(p.id)) ?? [])
-        .filter(m => want.has(`${p.id}\0${m.source_id}\0${m.slug}`) && !have.has(`${p.id}\0${m.source_id}\0${m.slug}`))
+        .filter(m => want.has(wantKey(p.id, m)) && !have.has(wantKey(p.id, m)))
         .map(m => ({ from_slug: p.slug, to_slug: m.slug, link_type: 'mentions', link_source: 'mentions', context: m.name,
-          from_source_id: p.source_id, to_source_id: m.source_id })));
+          from_source_id: p.source_id, to_source_id: m.source_id, origin_field: m.origin_field })));
       const write = async () => {
+        if (marked.length) await tx.executeRaw('UPDATE links l SET origin_field = v.mark FROM unnest($1::int[], $2::text[]) AS v(id, mark) WHERE l.id = v.id',
+          [marked.map(r => Number(r.id)), marked.map(r => r.origin_field)]);
         if (drop.length) await tx.executeRaw('DELETE FROM links WHERE id = ANY($1::int[])', [drop]);
         return add.length ? await tx.addLinksBatch(add, { auditSite: 'extract.mentions' }) : 0; // gbrain-allow-direct-insert: mention pass — reconciling write of the scan's own plain mention rows
       };
-      const dropped = new Set(existing.filter(r => drop.includes(Number(r.id))).map(r => Number(r.from_page_id)));
+      const dropped = new Set(existing.filter(r => drop.includes(Number(r.id))).concat(marked).map(r => Number(r.from_page_id)));
       const changed = fresh.filter(p => dropped.has(Number(p.id))).map(p => p.slug).concat(add.map(link => link.from_slug));
       if (journaled && changed.length) beliefs = unmanagedBeliefPoint(sourceId, changed, 'mention_pass');
       const created = beliefs ? await beliefs.run(tx, write) : await write();
@@ -803,7 +892,7 @@ async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer:
          SELECT id, $1, rev::uuid, $4, $5::bigint, now() FROM unnest($2::int[], $3::text[]) AS x(id, rev)
          ON CONFLICT (page_id) DO UPDATE SET mention_revision = EXCLUDED.mention_revision, mention_version = EXCLUDED.mention_version,
            mention_generation = EXCLUDED.mention_generation, mentions_scanned_at = EXCLUDED.mentions_scanned_at`,
-        [sourceId, fresh.map(p => p.id), fresh.map(p => p.revision), MENTION_EXTRACTOR_VERSION, generations.get(sourceId) ?? '0']);
+        [sourceId, fresh.map(p => p.id), fresh.map(p => p.revision), MENTION_EXTRACTOR_VERSION, generations.get(sourceId)?.generation ?? '0']);
       return { fresh: fresh.length, created, removed: drop.length };
     });
     await beliefs?.commit(engine);
@@ -825,7 +914,8 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
   const deadline = opts.deadline ?? Infinity;
   const passStart = new Date().toISOString();
   const policy = await readMentionPolicy(engine);
-  const sources = await sourcesInScope(engine, opts.sourceId);
+  const { sources, active, archived } = await mentionSourceScope(engine, opts.sourceId);
+  if (!sources.length) return result;
   const managed = await managedPersistenceEnabled(engine);
   if (!policy.enabled) {
     const status = new Map((await engine.executeRaw<{ source_id: string; state: string }>(
@@ -851,14 +941,15 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
   let gazetteer: Gazetteer;
   try {
     for (const sourceId of sources) types.set(sourceId, linkableTypesFor(await loadSourcePack(engine, sourceId, { strict: true }), policy));
-    gazetteer = await buildGazetteer(engine, { policy, strict: true });
+    gazetteer = await buildGazetteer(engine, { policy, strict: true, sources: new Set(active) });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     for (const sourceId of sources) await writeStatus(engine, sourceId, { state: 'failed', error: message });
     return { ...result, state: 'failed', error: message, remaining: await countMentionDuePages(engine, opts.sourceId) };
   }
-  const allSources = allowCrossSource ? (await sourcesInScope(engine)) : [];
-  const fingerprints = new Map<string, string>(sources.map(s => [s, policyFingerprint(types.get(s)!, allowCrossSource, policy)]));
+  // A changed name list also makes archived pages due: they are scanned after a restore.
+  const allSources = allowCrossSource ? [...active, ...archived] : [];
+  const fingerprints = new Map<string, string>(sources.map(s => [s, policyFingerprint(types.get(s)!, allowCrossSource, policy, archived)]));
   const stored = new Map((await engine.executeRaw<{ source_id: string; policy_fingerprint: string | null }>(
     'SELECT source_id, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])', [sources]))
     .map(r => [r.source_id, r.policy_fingerprint]));
@@ -884,7 +975,7 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
     }
     // Aliases may have changed: the gazetteer the reconcile uses is built after the refresh.
     if (result.aliasPages > 0) {
-      try { gazetteer = await buildGazetteer(engine, { policy, strict: true }); }
+      try { gazetteer = await buildGazetteer(engine, { policy, strict: true, sources: new Set(active) }); }
       catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         for (const sourceId of sources) await writeStatus(engine, sourceId, { state: 'failed', error: message });
@@ -897,7 +988,7 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
     step = 'reconcile';
     for (const sourceId of sources) {
       current = sourceId;
-      await reconcileSource(engine, sourceId, gazetteer, allowCrossSource ? allSources : [sourceId], allowCrossSource, opts, deadline, result);
+      await reconcileSource(engine, managed, sourceId, gazetteer, active, fingerprints.get(sourceId)!, allowCrossSource, opts, deadline, result);
       const pending = await countIndexDuePages(engine, sourceId, types.get(sourceId)!);
       result.remaining += pending;
       // A source whose name list is still unsaved stays pending and keeps its last completed pass time.

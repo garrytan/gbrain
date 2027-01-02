@@ -8,8 +8,9 @@
  * 600k-path tree costs its map and one chunk.
  */
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, type BigIntStats } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { createReadStream, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, type BigIntStats } from 'node:fs';
+import { open } from 'node:fs/promises';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { configDir } from '../config.ts';
 import { HISTORY_LOG_OPTIONS, hardenedGitStream, hardenedStreamComplete, NulRecordSplitter, type HardenedGitStreamResult } from '../hardened-git.ts';
 import { gitBlobOid, sha256 } from './digest.ts';
@@ -19,7 +20,8 @@ import { loopYield, type LoopYield } from './sync-yield.ts';
 
 export type Dp = 'clean' | 'clean_eol' | 'clean_lfs' | 'modified' | 'deleted' | 'staged' | 'untracked' | 'unknown';
 export interface GitTreeEntry { mode: string; oid: string }
-export interface GitIndexEntry extends GitTreeEntry { stage: number }
+/** `hidden`: the entry carries the skip-worktree bit, so Git counts it as unchanged with no file on disk (a sparse checkout). */
+export interface GitIndexEntry extends GitTreeEntry { stage: number; hidden?: true }
 export interface GitRenameHint { from: string; to: string; oid: string }
 export interface DirtinessProbe { dp: Dp; rawOid: string | null; rawSha256: string | null }
 
@@ -171,11 +173,12 @@ export async function readTreeChanges(gitRoot: string, from: string, to: string,
 /** `X`: the index (never the worktree), keyed by Git-root-relative path; a conflicted path keeps its highest stage. */
 export async function readIndexLevel(gitRoot: string, shared?: LoopYield, signal?: AbortSignal): Promise<Map<string, GitIndexEntry>> {
   const index = new Map<string, GitIndexEntry>();
-  await readRecords(gitRoot, ['ls-files', '-s', '-z'], 'ls-files', record => {
-    const fields = headerFields(record);
+  await readRecords(gitRoot, ['ls-files', '-s', '-v', '-z'], 'ls-files', record => {
+    const tag = String.fromCharCode(record[0] ?? 0);
+    const fields = record[1] === 32 && /[A-Za-z]/.test(tag) ? headerFields(record.subarray(2)) : null;
     if (!fields || !OID.test(fields.a) || !/^[0-3]$/.test(fields.b)) throw malformed('ls-files', record.toString('utf8'));
     const stage = Number(fields.b);
-    if ((index.get(fields.path)?.stage ?? -1) < stage) index.set(fields.path, { mode: fields.mode, oid: fields.a, stage });
+    if ((index.get(fields.path)?.stage ?? -1) < stage) index.set(fields.path, { mode: fields.mode, oid: fields.a, stage, ...(tag === 'S' || tag === 's' ? { hidden: true as const } : {}) });
   }, shared, signal);
   return index;
 }
@@ -210,6 +213,25 @@ export async function readIndexDelta(gitRoot: string, tree: Map<string, GitTreeE
     else if (indexed.stage !== 0 || indexed.oid !== committed.oid || indexed.mode !== committed.mode) whole.set(path, indexed);
   }
   return whole;
+}
+
+/** Git's rename pairs from `commit` to the index (never the worktree, so no clean filter runs), the new path to the old one. */
+export async function readStagedRenames(gitRoot: string, commit: string, shared?: LoopYield, signal?: AbortSignal): Promise<Map<string, string>> {
+  const renames = new Map<string, string>();
+  let status: string | null = null, from: string | null = null;
+  await readRecords(gitRoot, ['diff-index', '--cached', '-M', '-z', commit], 'diff-index', bytes => {
+    const record = bytes.toString('utf8');
+    if (status === null) {
+      if (!record.startsWith(':')) throw malformed('diff-index', record);
+      status = record.split(' ')[4] ?? '';
+      return;
+    }
+    if (status.startsWith('R') && from === null) { from = record; return; }
+    if (from !== null) renames.set(record, from);
+    status = null; from = null;
+  }, shared, signal);
+  if (status !== null) throw new SyncTreeReadIncomplete('diff-index', 'a status record had no path');
+  return renames;
 }
 
 /**
@@ -417,10 +439,12 @@ interface ReadFile { path: string; sha256: string; localOid: string; foldedOid: 
  * for this root and Git root starts from the ones the last process saved (`cleanProbeFile`), each still checked against
  * the path's lstat key and tree entry, and saves its own when they changed (at most once a minute per root). A file that
  * is missing, unreadable, for another root or with any malformed entry is ignored whole. With `verify` every reused probe
- * is read and hashed anyway, and `verify` gets the reused count and the first path whose fresh probe differs.
+ * is read and hashed anyway, and `verify` gets the reused count and the first path whose fresh probe differs. `stats` are
+ * the caller's own `workingStatKey`s of these paths, taken just before: they save the second lstat of each path, and a
+ * file is still vouched only when a stat after its read equals the one from before it.
  */
 export async function probeDirtiness(root: string, gitRoot: string, paths: string[], tree: Map<string, GitTreeEntry>,
-  index: Map<string, GitIndexEntry>, opts: { batch?: number; working?: boolean; step?: LoopYield; persist?: boolean; verify?: (reused: number, differs: string | null) => void } = {}): Promise<Map<string, DirtinessProbe>> {
+  index: Map<string, GitIndexEntry>, opts: { batch?: number; working?: boolean; step?: LoopYield; persist?: boolean; stats?: ReadonlyMap<string, string>; verify?: (reused: number, differs: string | null) => void } = {}): Promise<Map<string, DirtinessProbe>> {
   const batch = Math.max(1, opts.batch ?? 2000);
   const results = new Map<string, DirtinessProbe>();
   const firstOid = tree.values().next().value?.oid ?? index.values().next().value?.oid ?? '';
@@ -430,10 +454,11 @@ export async function probeDirtiness(root: string, gitRoot: string, paths: strin
   try { realRoot = realpathSync.native(root); realGitRoot = realpathSync.native(gitRoot); } catch {}
   const step = opts.step ?? loopYield();
   const cleanKey = !opts.working && realRoot !== null && realGitRoot !== null ? `${realRoot}\0${realGitRoot}` : null;
-  const vouched = cleanKey === null ? null : new Map(cleanProbes.get(cleanKey) ?? (opts.persist ? loadCleanProbes(cleanKey) : undefined));
+  const vouched = cleanKey === null ? null : new Map(cleanProbes.get(cleanKey) ?? (opts.persist ? await loadCleanProbes(cleanKey, step) : undefined));
   const checked = new Map<string, DirtinessProbe>();
   let touched = false;
   const racyFrom = vouched ? racyFloor(realGitRoot!) : 0n;
+  const knownStat = (path: string): string | null => { const seen = opts.stats?.get(path); return seen !== undefined && STAT_KEY.test(seen) ? seen : statAt(realGitRoot!, path); };
   for (let start = 0; start < paths.length; start += batch) {
     const decided = new Map<string, Dp | null>();
     const read: ReadFile[] = [];
@@ -446,8 +471,7 @@ export async function probeDirtiness(root: string, gitRoot: string, paths: strin
         : !committed || !indexed || indexed.oid !== committed.oid || indexed.mode !== committed.mode || indexed.stage !== 0 ? 'staged' : null;
       let bytes: Buffer | null = null;
       let unreadable = realRoot === null || realGitRoot === null;
-      const sourcePath = unreadable ? '' : relative(realRoot!, join(realGitRoot!, path)).split(sep).join('/');
-      const statKey = vouched && dp === null && !unreadable ? statAt(realGitRoot!, path) : null;
+      const statKey = vouched && dp === null && !unreadable ? knownStat(path) : null;
       const prior = statKey && statKey !== ABSENT ? vouched!.get(path) : undefined;
       const signature = `${statKey}|${committed?.oid}|${committed?.mode}|`;
       if (prior?.startsWith(signature)) {
@@ -456,6 +480,7 @@ export async function probeDirtiness(root: string, gitRoot: string, paths: strin
         checked.set(path, kept);
       }
       if (vouched?.delete(path)) touched = true;
+      const sourcePath = unreadable ? '' : relative(realRoot!, join(realGitRoot!, path)).split(sep).join('/');
       if (!unreadable) { try { bytes = readSyncFile(root, sourcePath); } catch { unreadable = true; } }
       if ((dp === null || opts.working) && !unreadable && bytes === null) dp = 'deleted';
       const hashable = bytes !== null && !path.includes('\n') && !path.startsWith('"');
@@ -484,7 +509,7 @@ export async function probeDirtiness(root: string, gitRoot: string, paths: strin
       const executableMatches = file.executable === (committed.mode === '100755');
       if (rawOid === committed.oid) {
         settle(executableMatches ? 'clean' : 'unknown');
-        if (executableMatches && file.statKey && vouched!.size < WORKING_STAT_CACHE_MAX_ENTRIES && statAt(realGitRoot!, file.path) === file.statKey
+        if (executableMatches && file.statKey && vouched!.size < CLEAN_PROBES_MAX_ENTRIES && statAt(realGitRoot!, file.path) === file.statKey
           && file.statKey.split(':').slice(5).every(ns => BigInt(ns) < racyFrom)) { vouched!.set(file.path, `${file.statKey}|${committed.oid}|${committed.mode}|${file.sha256}`); touched = true; }
         continue;
       }
@@ -509,7 +534,7 @@ export async function probeDirtiness(root: string, gitRoot: string, paths: strin
     cleanProbes.delete(cleanKey);
     cleanProbes.set(cleanKey, vouched!);
     while (cleanProbes.size > WORKING_STAT_CACHES_REMEMBERED) cleanProbes.delete(cleanProbes.keys().next().value!);
-    if (opts.persist && touched && Date.now() - (cleanProbesSavedAt.get(cleanKey) ?? -Infinity) >= CLEAN_PROBE_SAVE_EVERY_MS) saveCleanProbes(cleanKey, vouched!);
+    if (opts.persist && touched && Date.now() - (cleanProbesSavedAt.get(cleanKey) ?? -Infinity) >= CLEAN_PROBE_SAVE_EVERY_MS) await saveCleanProbes(cleanKey, vouched!, step);
   }
   if (opts.verify) {
     const differs = [...checked].find(([path, kept]) => JSON.stringify(results.get(path)) !== JSON.stringify(kept));
@@ -522,6 +547,14 @@ export async function probeDirtiness(root: string, gitRoot: string, paths: strin
 const cleanProbes = new Map<string, Map<string, string>>();
 const cleanProbesSavedAt = new Map<string, number>();
 const CLEAN_PROBE_SAVE_EVERY_MS = 60_000;
+/**
+ * Entries one root and Git root keep, about 200 bytes each. A candidate past the bound is read and hashed by every round: at
+ * 100,000, a source with 150,000 pages the database is ahead of (or no import record proves) read 50,000 files each time.
+ */
+const CLEAN_PROBES_MAX_ENTRIES = 600_000;
+const CLEAN_PROBE_SLICE = 1 << 18;
+/** A save writes every few milliseconds, so a file untouched this long has no writer. */
+const CLEAN_PROBE_UNFINISHED_MS = 60 * 60_000;
 const CLEAN_PROBE = /^\d+:\d+:\d+:\d+:\d+:\d+:\d+\|[0-9a-f]{40}(?:[0-9a-f]{24})?\|\d{6}\|[0-9a-f]{64}$/;
 
 /** Where `persist` keeps the vouched probes of one root and Git root (`key`): this machine's gbrain home, never the brain. */
@@ -529,24 +562,82 @@ export function cleanProbeFile(key: string): string {
   return join(configDir(), 'persistence', 'clean-probes', `${sha256(key).slice(0, 32)}.json`);
 }
 
-function loadCleanProbes(key: string): Map<string, string> | undefined {
-  try {
-    const doc = JSON.parse(readFileSync(cleanProbeFile(key), 'utf8')) as { v?: unknown; key?: unknown; entries?: unknown };
-    if (doc.v !== 1 || doc.key !== key || !doc.entries || typeof doc.entries !== 'object' || Array.isArray(doc.entries)) return undefined;
-    const list = Object.entries(doc.entries as Record<string, unknown>);
-    if (list.length > WORKING_STAT_CACHE_MAX_ENTRIES || !list.every(([, entry]) => typeof entry === 'string' && CLEAN_PROBE.test(entry))) return undefined;
-    return new Map(list as Array<[string, string]>);
-  } catch { return undefined; }
+/** Adds the entries of one JSON object to `probes`; false when one is malformed or there are too many. */
+function addCleanProbes(probes: Map<string, string>, entries: unknown): boolean {
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return false;
+  for (const [path, entry] of Object.entries(entries)) {
+    if (typeof entry !== 'string' || !CLEAN_PROBE.test(entry) || probes.size >= CLEAN_PROBES_MAX_ENTRIES) return false;
+    probes.set(path, entry);
+  }
+  return true;
 }
 
-function saveCleanProbes(key: string, probes: Map<string, string>): void {
-  const file = cleanProbeFile(key), staged = `${file}.${randomUUID()}.tmp`;
+/** Reads what `saveCleanProbes` wrote, a slice of whole lines at a time, or nothing when any of it is not as written. */
+async function loadCleanProbes(key: string, step: LoopYield): Promise<Map<string, string> | undefined> {
+  const probes = new Map<string, string>(), file = cleanProbeFile(key), head = cleanProbeHead(key);
+  let rest = '', started = false, first = true;
+  const { pause, passOnStop } = stopThrough(step);
   try {
-    mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 });
-    writeFileSync(staged, JSON.stringify({ v: 1, key, entries: Object.fromEntries(probes) }), { mode: 0o600 });
+    for await (const chunk of createReadStream(file, { encoding: 'utf8', highWaterMark: CLEAN_PROBE_SLICE })) {
+      if (step.over()) await pause();
+      rest += chunk as string;
+      if (!started) {
+        const end = rest.indexOf('\n');
+        if (end < 0) continue;
+        if (rest.slice(0, end) !== head) return undefined;
+        rest = rest.slice(end + 1);
+        started = true;
+      }
+      const end = rest.lastIndexOf('\n,');
+      if (end < 0) continue;
+      if (!addCleanProbes(probes, JSON.parse(`{${rest.slice(first ? 0 : 1, end)}}`))) return undefined;
+      rest = rest.slice(end + 1);
+      first = false;
+    }
+    if (started) return rest.endsWith('\n}}') && addCleanProbes(probes, JSON.parse(`{${rest.slice(first ? 0 : 1, -3)}}`)) ? probes : undefined;
+    // Up to 0.60.897.0 the document was one line of at most 100,000 entries.
+    const doc = JSON.parse(rest) as { v?: unknown; key?: unknown; entries?: unknown };
+    return doc.v === 1 && doc.key === key && addCleanProbes(probes, doc.entries) ? probes : undefined;
+  } catch { passOnStop(); return undefined; }
+}
+
+/** `step`'s pause for code that shrugs off a file it cannot read or write: `passOnStop` in its catch throws the error a pause ended with (the pass has to stop). */
+function stopThrough(step: LoopYield): { pause(): Promise<void>; passOnStop(): void } {
+  let stop: { error: unknown } | undefined;
+  return {
+    pause: async () => { try { await step.pause(); } catch (error) { stop = { error }; throw error; } },
+    passOnStop: () => { if (stop) throw stop.error; },
+  };
+}
+
+const cleanProbeHead = (key: string): string => `{"v":1,"key":${JSON.stringify(key)},"entries":{`;
+
+/**
+ * One JSON document with a line per entry, so it is written and read in slices: a large source's is tens of megabytes, too
+ * much for one stretch. A process that ends halfway leaves its unfinished file behind; a later save removes it.
+ */
+async function saveCleanProbes(key: string, probes: ReadonlyMap<string, string>, step: LoopYield): Promise<void> {
+  const file = cleanProbeFile(key), dir = dirname(file), staged = `${file}.${randomUUID()}.tmp`;
+  const { pause, passOnStop } = stopThrough(step);
+  cleanProbesSavedAt.set(key, Date.now());
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    for (const name of readdirSync(dir)) {
+      if (name.endsWith('.tmp') && Date.now() - (statSync(join(dir, name), { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > CLEAN_PROBE_UNFINISHED_MS) rmSync(join(dir, name), { force: true });
+    }
+    const out = await open(staged, 'wx', 0o600);
+    try {
+      let slice = `${cleanProbeHead(key)}\n`, first = true;
+      for (const [path, entry] of probes) {
+        slice += `${first ? '' : ','}${JSON.stringify(path)}:${JSON.stringify(entry)}\n`;
+        first = false;
+        if (slice.length >= CLEAN_PROBE_SLICE) { await out.write(slice); slice = ''; }
+        if (step.due()) await pause();
+      }
+      await out.write(`${slice}}}`);
+    } finally { await out.close(); }
     renameSync(staged, file);
-    cleanProbesSavedAt.set(key, Date.now());
-  } catch { rmSync(staged, { force: true }); }
+  } catch { rmSync(staged, { force: true }); passOnStop(); }
 }
 
 /** Tests: forget this process's vouched probes and save times, as a new process starts. */
@@ -587,12 +678,14 @@ async function readAttributes(gitRoot: string, paths: string[]): Promise<Map<str
 /**
  * The working stat cache (design v3.2 §2.1, Git's freshness contract). Each
  * Git-root-relative path maps to the `lstat` key `dev:ino:mode:uid:size:mtime_ns:ctime_ns`
- * it had when its bytes were hashed, or `absent`. A user can restore `mtime` but
+ * it had when its bytes were hashed, `absent`, or `hidden` (no file, and the
+ * index marks the path skip-worktree). A user can restore `mtime` but
  * not `ctime`, so a same-size, same-inode edit still changes the key. Plain JSON;
  * entries are self-contained, so two caches of one root merge by spreading
- * their entries.
+ * their entries. `unvouched` lists the paths the read saw but wrote no entry
+ * for: they read as changed even once they are gone (#8527).
  */
-export interface WorkingStatCache { v: 1; root: string; entries: Record<string, string> }
+export interface WorkingStatCache { v: 1; root: string; entries: Record<string, string>; unvouched: string[] }
 
 const WORKING_RACY_WINDOW_NS = 2_000_000_000n;
 
@@ -616,7 +709,7 @@ function racyFloor(gitRoot: string): bigint {
 }
 const WORKING_HASH_ATTEMPTS = 3;
 const WORKING_STAT_CACHES_REMEMBERED = 64;
-const ABSENT = 'absent';
+const ABSENT = 'absent', HIDDEN = 'hidden';
 const STAT_KEY = /^\d+:\d+:\d+:\d+:\d+:\d+:\d+$/;
 /** Entries a cache keeps (by path order); a path beyond the bound reads as changed [estimated]. */
 export const WORKING_STAT_CACHE_MAX_ENTRIES = 100_000;
@@ -627,10 +720,19 @@ export function workingStatKey(stats: Pick<BigIntStats, 'dev' | 'ino' | 'mode' |
   return [stats.dev, stats.ino, stats.mode, stats.uid, stats.size, stats.mtimeNs, stats.ctimeNs].join(':');
 }
 
+/** Whether the index marks a path skip-worktree. */
+const isHidden = (index: ReadonlyMap<string, GitIndexEntry> | undefined, path: string): boolean => index?.get(path)?.hidden === true;
+
 /** `absent` for a path nothing backs, its key, or null for any other stat failure (uncertain). */
 function statAt(root: string, path: string): string | null {
   try { return workingStatKey(lstatSync(join(root, path), { bigint: true })); }
   catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? ABSENT : null; }
+}
+
+/** `statAt`, with a path nothing backs told apart by its skip-worktree bit: setting or clearing the bit alone is a change. */
+function levelStatAt(root: string, path: string, index: ReadonlyMap<string, GitIndexEntry> | undefined): string | null {
+  const key = statAt(root, path);
+  return key === ABSENT && isHidden(index, path) ? HIDDEN : key;
 }
 
 function rootStill(root: string): boolean {
@@ -643,20 +745,20 @@ function rootStill(root: string): boolean {
  * hold (new, racy when hashed, past the bound), a stat that fails or has no
  * `ctime`, and every path when there is no cache or its root moved. Uncertainty is
  * never "no change". Returns the changed paths, sorted, and the cache without
- * them.
+ * their entries.
  */
-export function workingChanged(cache: WorkingStatCache | null, paths: Iterable<string>): { changed: string[]; cache: WorkingStatCache | null } {
+export function workingChanged(cache: WorkingStatCache | null, paths: Iterable<string>, index?: ReadonlyMap<string, GitIndexEntry>): { changed: string[]; cache: WorkingStatCache | null } {
   const all = new Set(paths);
   if (!cache || !rootStill(cache.root)) return { changed: [...all].sort(), cache: null };
-  for (const path of Object.keys(cache.entries)) all.add(path);
+  for (const path of [...Object.keys(cache.entries), ...cache.unvouched]) all.add(path);
   const changed: string[] = [];
   const entries: Record<string, string> = {};
   for (const path of [...all].sort()) {
     const entry = cache.entries[path];
-    if (entry !== undefined && statAt(cache.root, path) === entry) entries[path] = entry;
+    if (entry !== undefined && levelStatAt(cache.root, path, index) === entry) entries[path] = entry;
     else changed.push(path);
   }
-  return { changed, cache: { v: 1, root: cache.root, entries } };
+  return { changed, cache: { v: 1, root: cache.root, entries, unvouched: changed } };
 }
 
 /**
@@ -668,14 +770,16 @@ export function workingChanged(cache: WorkingStatCache | null, paths: Iterable<s
  * `mtime` and `ctime` are older than 2 s before that attempt began, by the earlier of
  * the process's and the filesystem's clocks (`racyFloor`; a racy entry is
  * left out, so the next pass rehashes it), and only for a probe with a level
- * (raw bytes read, or `deleted` with nothing at the path). `afterHash` runs between
+ * (raw bytes read, or nothing at the path). A regular file of `tree` that the index marks
+ * skip-worktree and no file backs is `clean`: Git still has it, unchanged, so its
+ * level is the committed blob. `afterHash` runs between
  * the hash and the re-stat (tests inject an edit there).
  */
 export async function hashWorkingLevel(root: string, gitRoot: string, paths: string[], tree: Map<string, GitTreeEntry>,
-  opts: { batch?: number; maxEntries?: number; afterHash?: (paths: string[]) => void | Promise<void> } = {}): Promise<{ probes: Map<string, DirtinessProbe>; cache: WorkingStatCache | null }> {
+  opts: { batch?: number; maxEntries?: number; index?: ReadonlyMap<string, GitIndexEntry>; afterHash?: (paths: string[]) => void | Promise<void> } = {}): Promise<{ probes: Map<string, DirtinessProbe>; cache: WorkingStatCache | null }> {
   let realGitRoot: string | null = null;
   try { realGitRoot = realpathSync.native(gitRoot); } catch {}
-  const statOf = (path: string) => (realGitRoot === null ? null : statAt(realGitRoot, path));
+  const statOf = (path: string) => (realGitRoot === null ? null : levelStatAt(realGitRoot, path, opts.index));
   const probes = new Map<string, DirtinessProbe>();
   const entries = new Map<string, string>();
   let pending = [...new Set(paths)];
@@ -686,30 +790,33 @@ export async function hashWorkingLevel(root: string, gitRoot: string, paths: str
     await opts.afterHash?.(pending);
     const moved: string[] = [];
     for (const path of pending) {
-      const probe = probed.get(path)!;
-      probes.set(path, probe);
       const key = before.get(path)!;
+      let probe = probed.get(path)!;
+      if (key === HIDDEN && probe.dp === 'deleted' && REGULAR_MODES.has(tree.get(path)?.mode ?? '')) probe = { ...probe, dp: 'clean' };
+      probes.set(path, probe);
       if (statOf(path) !== key) { moved.push(path); continue; }
       if (key === null) continue;
-      const [mtimeNs = '0', ctimeNs = '0'] = key === ABSENT ? [] : key.split(':').slice(5);
-      const vouched = key === ABSENT ? probe.dp === 'deleted' : probe.rawOid !== null && BigInt(mtimeNs) < racyFrom && BigInt(ctimeNs) < racyFrom;
+      const [mtimeNs = '0', ctimeNs = '0'] = key === ABSENT || key === HIDDEN ? [] : key.split(':').slice(5);
+      const vouched = key === ABSENT || key === HIDDEN ? probe.rawSha256 === null && (probe.dp === 'deleted' || probe.dp === 'clean') : probe.rawOid !== null && BigInt(mtimeNs) < racyFrom && BigInt(ctimeNs) < racyFrom;
       if (vouched) entries.set(path, key);
     }
     pending = moved;
   }
   if (realGitRoot === null) return { probes, cache: null };
   const kept = [...entries.keys()].sort().slice(0, Math.max(0, opts.maxEntries ?? WORKING_STAT_CACHE_MAX_ENTRIES));
-  return { probes, cache: { v: 1, root: realGitRoot, entries: Object.fromEntries(kept.map(path => [path, entries.get(path)!])) } };
+  return { probes, cache: { v: 1, root: realGitRoot, entries: Object.fromEntries(kept.map(path => [path, entries.get(path)!])),
+    unvouched: [...probes.keys()].filter(path => !entries.has(path)) } };
 }
 
 /** A serialized cache (a pass row's copy), or null for anything that is not one; null reads as "everything changed". */
 export function parseWorkingStatCache(value: unknown): WorkingStatCache | null {
   if (!value || typeof value !== 'object') return null;
-  const { v, root, entries } = value as Record<string, unknown>;
-  if (v !== 1 || typeof root !== 'string' || !entries || typeof entries !== 'object' || Array.isArray(entries)) return null;
+  const { v, root, entries, unvouched } = value as Record<string, unknown>;
+  if (v !== 1 || typeof root !== 'string' || !entries || typeof entries !== 'object' || Array.isArray(entries)
+    || !Array.isArray(unvouched) || !unvouched.every(path => typeof path === 'string')) return null;
   const list = Object.entries(entries as Record<string, unknown>);
-  if (list.length > WORKING_STAT_CACHE_MAX_ENTRIES || !list.every(([, key]) => typeof key === 'string' && (key === ABSENT || STAT_KEY.test(key)))) return null;
-  return { v: 1, root, entries: Object.fromEntries(list) as Record<string, string> };
+  if (list.length > WORKING_STAT_CACHE_MAX_ENTRIES || !list.every(([, key]) => typeof key === 'string' && (key === ABSENT || key === HIDDEN || STAT_KEY.test(key)))) return null;
+  return { v: 1, root, entries: Object.fromEntries(list) as Record<string, string>, unvouched };
 }
 
 const rememberedCaches = new Map<string, WorkingStatCache>();

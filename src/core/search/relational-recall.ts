@@ -46,7 +46,7 @@ import { parseRelationalPlan } from './relational-plan.ts';
 import { chainStoredEdge, LINK_SIGNATURES, presentEdgeContext, resolveChainAnchors, runRelationalChain, type ChainAnchor, type ChainDiagnostics, type ChainStatus, type RelationalChainRow } from './relational-chain.ts';
 import { worldLinkContexts } from '../eligibility/fence-overlay.ts';
 import { chunkGenerationProbe, chunkManifestReads, protectedBodyFilter, protectedTakesFilter, requiresSafeChunks, safeChunksFilter } from './safe-chunks.ts';
-import { ownerOnlyTakeAllowedSql, ownerWidened, privatePagesFilterForCaller } from './private-visibility.ts';
+import { closedLinkFilterForCaller, ownerOnlyTakeAllowedSql, ownerWidened, privatePagesFilterForCaller } from './private-visibility.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { takeHitRowToHit } from '../utils.ts';
@@ -727,7 +727,8 @@ function originCutoffFilterSql(
 ): string {
   const filter = pageReadFilter(originAlias, policy, params, true);
   const boundSql = temporalBoundsClause(originAlias, upperOnlyBounds(bounds), params);
-  return `EXISTS (SELECT 1 FROM (SELECT id, source_id, slug, type, title, deleted_at, frontmatter, trust_tier, effective_date, updated_at, created_at, page_readers, folder_rule_ids, body_storage, body_generation, text_projection_revision, knowledge_revision, chunker_version, body_flags FROM pages WHERE id = COALESCE(${linkAlias}.origin_page_id, ${linkAlias}.from_page_id) OFFSET 0) ${originAlias} WHERE ${filter}${boundSql})`;
+  const closed = policy?.excludePrivate && linkAlias !== 'dn' ? ` AND ${closedLinkFilterForCaller(linkAlias)}` : '';
+  return `EXISTS (SELECT 1 FROM (SELECT id, source_id, slug, type, title, deleted_at, frontmatter, trust_tier, effective_date, updated_at, created_at, page_readers, folder_rule_ids, body_storage, body_generation, text_projection_revision, knowledge_revision, chunker_version, body_flags FROM pages WHERE id = COALESCE(${linkAlias}.origin_page_id, ${linkAlias}.from_page_id) OFFSET 0) ${originAlias} WHERE ${filter}${boundSql})${closed}`;
 }
 
 function linkTemporalSql(
@@ -894,7 +895,7 @@ async function cutoffChainHop(
   const inBranch = branch('to_page_id', 'i');
   const nb = pageReadFilter('nb', policy, params, true) + temporalBoundsClause('nb', upperBounds, params);
   const dgOrigin = originCutoffFilterSql('dn', 'dg', policy, bounds, params);
-  const degreeLive = linkTemporalSql('dl', opts.temporal, bounds, opts.excludePrivate, params);
+  const degreeLive = `${linkTemporalSql('dl', opts.temporal, bounds, opts.excludePrivate, params)}${opts.excludePrivate ? ` AND ${closedLinkFilterForCaller('dl')}` : ''}`;
   const ev = pageReadFilter('ev', policy, params, true) + temporalBoundsClause('ev', upperBounds, params);
   const textGate = !requiresSafeChunks(policy) ? ''
     : !ownerWidened() ? `AND ${safeChunksFilter('ev')} AND NOT ${protectedBodyFilter('ev')}`

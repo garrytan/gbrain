@@ -198,7 +198,7 @@ describe('readClientOpUsageWithCoverage (request-log retention)', () => {
   });
 
   test('audit rows are named once: the prune exemption and the usage hygiene read the same set', () => {
-    expect([...AUDIT_LOG_OPERATIONS].sort()).toEqual(['access_admin', 'memory_setting_change', 'surface_change']);
+    expect([...AUDIT_LOG_OPERATIONS].sort()).toEqual(['access_admin', 'memory_setting_change', 'saved_key', 'surface_change']);
     for (const op of AUDIT_LOG_OPERATIONS) expect(NON_OP_LOG_ROWS.has(op)).toBe(true);
   });
 });

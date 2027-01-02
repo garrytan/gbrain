@@ -5,20 +5,20 @@
  *   - Runs against a known-well-skilled file (publish.ts) and produces a
  *     result object with score > 0.
  *   - --json emits parseable JSON with the expected shape.
- *   - --recent runs without crashing and returns an array of results.
+ *   - --recent audits the recently changed source files and no others.
  *   - A bogus target path reports required gaps (missing code file, etc.).
  */
 
 import { describe, test, expect } from 'bun:test';
-import { join } from 'path';
+import { dirname, join } from 'path';
 
 const REPO = join(__dirname, '..');
 const SCRIPT = join(REPO, 'scripts', 'skillify-check.ts');
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 
-async function run(args: string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+async function run(args: string[], cwd: string = REPO): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const child = Bun.spawn([process.execPath, 'run', SCRIPT, ...args], {
-    stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', cwd: REPO,
+    stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', cwd,
   });
   const timer = setTimeout(() => child.kill('SIGKILL'), 30_000);
   try {
@@ -68,16 +68,32 @@ describe('skillify-check CLI', () => {
     }
   });
 
-  test('--recent produces JSON with results for recent files', async () => {
-    const result = await run(['--recent', '--json']);
-    expect([0, 1]).toContain(result.exitCode);
-    // --recent may find zero files on a cold clone; either way JSON must parse.
-    const parsed = JSON.parse(result.stdout);
-    expect(Array.isArray(parsed)).toBe(true);
-    // If any results returned, they must have the expected shape.
-    if (parsed.length > 0) {
-      expect(typeof parsed[0].score).toBe('number');
-      expect(typeof parsed[0].recommendation).toBe('string');
+  // Its own project: on a fresh checkout every file of this repository is recent, and auditing them all outran the 30 s limit.
+  test('--recent audits exactly the source files changed in the last 7 days', async () => {
+    const project = realpathSync(mkdtempSync(join(tmpdir(), 'skillify-recent-')));
+    try {
+      const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+      const write = (path: string, modified?: Date) => {
+        mkdirSync(dirname(join(project, path)), { recursive: true });
+        writeFileSync(join(project, path), '');
+        if (modified) utimesSync(join(project, path), modified, modified);
+      };
+      const recent = ['scripts/fresh.py', 'src/commands/fresh.ts', 'src/core/fresh.mjs'];
+      for (const path of recent) write(path);
+      for (const path of ['scripts/stale.py', 'src/commands/stale.ts', 'src/core/stale.mjs']) write(path, old);
+      write('package.json');
+      write('src/core/fresh.md');
+
+      const result = await run(['--recent', '--json'], project);
+      expect([0, 1]).toContain(result.exitCode);
+      const parsed = JSON.parse(result.stdout);
+      expect(parsed.map((r: { path: string }) => r.path).sort()).toEqual(recent.map(path => join(project, path)));
+      for (const r of parsed) {
+        expect(typeof r.score).toBe('number');
+        expect(typeof r.recommendation).toBe('string');
+      }
+    } finally {
+      rmSync(project, { recursive: true, force: true });
     }
   });
 
@@ -111,7 +127,7 @@ describe('skillify-check CLI', () => {
 // check-resolvable wiring (per plan-eng-review — no silent pass on missing binary)
 // ---------------------------------------------------------------------------
 
-import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'fs';
+import { mkdtempSync, writeFileSync, chmodSync, rmSync, mkdirSync, utimesSync, realpathSync } from 'fs';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
 import { afterEach } from 'bun:test';

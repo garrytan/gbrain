@@ -1,4 +1,5 @@
-/** Engine-free CLI routing to the process that already owns a PGLite brain (and, for administration, a Rust brain). */
+/** Engine-free CLI routing to the process that already owns a PGLite brain. */
+import { assertPreviewNamed } from './purge-params.ts';
 import { randomUUID } from 'node:crypto';
 import { hookSessionCwd } from '../session-cwd.ts';
 import { readFileSync } from 'node:fs';
@@ -17,12 +18,14 @@ import { isWriteRequestId } from './types.ts';
 import {
   isPersistenceIpcMutation, isPersistenceIpcOperation, isPersistenceIpcRegistration,
   persistenceSocketPathForConfig, requestPersistenceCapabilities, requestPersistenceOperation,
-  PersistenceIpcTransportError, type PersistenceIpcCapabilities, type PersistenceIpcRegistration,
-  requestPersistenceAdministration, ownerAdministers, PERSISTENCE_IPC_READ_EXTENSIONS, PERSISTENCE_META_KEY, PERSISTENCE_ROOM_MARKED_KEY, PERSISTENCE_ROOM_MAX_CHARS,
+  PERSISTENCE_IPC_TIMEOUT_MS, PersistenceIpcTransportError, type PersistenceIpcCapabilities, type PersistenceIpcRegistration, type PersistenceIpcRequest,
+  listenerCapacity, requestPersistenceAdministration, ownerAdministers, readUsesProvider, LOCAL_CLI_OWNER_OPERATIONS, PERSISTENCE_IPC_READ_EXTENSIONS, PERSISTENCE_META_KEY, PERSISTENCE_ROOM_MARKED_KEY, PERSISTENCE_ROOM_MAX_CHARS,
 } from './ipc.ts';
 import type { PersistenceAdminOperation } from './admin-contract.ts';
-import { currentCliWriteWait, replayWhilePending, writeExchangeBudget } from './write-wait.ts';
+import type { BehaviorEnvDifference } from '../cli-socket/identity.ts';
+import { currentCliWriteWait, refusedAttempt, replayWhilePending, writeExchangeBudget } from './write-wait.ts';
 import { persistenceResidentOwner } from './resident-owner.ts';
+import { noteResolvedBrain } from '../fix-routing.ts';
 
 function noDiscoveryPath(message: string, holder: LockHolderInfo, brainId?: string): OperationError {
   const who = holder.pid ? `process ${holder.pid}${holder.subcommand ? ` (gbrain ${holder.subcommand})` : ''}` : 'another process';
@@ -31,11 +34,34 @@ function noDiscoveryPath(message: string, holder: LockHolderInfo, brainId?: stri
     { fix: readFix('Shows the brain\'s lock holder and persistence state, read-only.', { argv: ['gbrain', 'doctor', ...(brainId ? ['--brain', brainId] : []), '--json'] }) });
 }
 
+/**
+ * #12508: the serve must not answer this read, and the engine path cannot either (the serve holds the lock), so the refusal
+ * names the variables that differ and how to run the read without stopping the user's agent. Never a value.
+ */
+function readEnvRefusal(operation: string, holder: LockHolderInfo, differences: readonly BehaviorEnvDifference[]): OperationError {
+  const list = (names: string[]) => names.join(', ');
+  const shellOnly = differences.filter(d => d.inCli && !d.inServe).map(d => d.name);
+  const serveOnly = differences.filter(d => d.inServe && !d.inCli).map(d => d.name);
+  const changed = differences.filter(d => d.inServe && d.inCli).map(d => d.name);
+  const how = [
+    ...(shellOnly.length ? [`${list(shellOnly)} ${shellOnly.length > 1 ? 'are' : 'is'} set in this shell only: run the command without ${shellOnly.length > 1 ? 'them' : 'it'} (env ${shellOnly.map(name => `-u ${name}`).join(' ')} gbrain ...)`] : []),
+    ...(serveOnly.length ? [`${list(serveOnly)} ${serveOnly.length > 1 ? 'are' : 'is'} set for the serve only: set ${serveOnly.length > 1 ? 'them' : 'it'} in this shell too`] : []),
+    ...(changed.length ? [`${list(changed)} ${changed.length > 1 ? 'have' : 'has'} a different value in each: use the serve's value here`] : []),
+  ].join('. ');
+  return opError('pglite_busy', `The running gbrain serve${holder.pid ? ` (PID ${holder.pid})` : ''} holds this brain, and ${operation} could answer differently there: ${list(differences.map(d => d.name))} differ${differences.length > 1 ? '' : 's'} between this shell and that server.`,
+    `${how}. Or call the ${operation} tool on the connected gbrain MCP server, which answers with the server's own settings. There is no need to stop the server.${operation === 'search' ? ' A search with match set to keyword uses no provider, so provider keys may differ.' : ''}`,
+    { reason: 'live_serve', detail: `read_env_differs=${differences.map(d => d.name).join(',')}`, retryable: false, docs: 'docs/ENGINES.md#pglite-live-serve' });
+}
+
 /** Whether the running serve's own published policy says enforcement is off. Read without opening the brain, for a serve too old to check a call itself; a missing, stale or unreadable copy says nothing, and neither does the host brain's copy about a mounted brain. */
 async function servedPolicyNotEnforced(): Promise<boolean> {
   const served = (await import('../policy/served.ts')).readServedFile();
   return served.state === 'ok' && !served.snapshot.enforcement.unverified && served.snapshot.enforcement.mode !== 'enforced';
 }
+
+const mountFor = (brainId: string, mounts: readonly MountEntry[]) => mounts.find(m => m.id === brainId) ?? mounts.find(m => m.alias === brainId);
+/** The mount id `brainId` selects, the name gbrain prints for that brain. */
+export const mountIdOf = (brainId: string, mounts: readonly MountEntry[]): string => mountFor(brainId, mounts)?.id ?? brainId;
 
 /** The brain axis must be resolved before inspecting any host lock/socket. */
 export function persistenceConfigForBrain(
@@ -44,7 +70,7 @@ export function persistenceConfigForBrain(
   mounts: readonly MountEntry[],
 ): GBrainConfig | null {
   if (brainId === 'host') return hostConfig;
-  const mount = mounts.find(candidate => candidate.id === brainId || candidate.alias === brainId);
+  const mount = mountFor(brainId, mounts);
   if (!mount || mount.enabled === false) {
     throw opError('invalid_params', `Brain '${brainId}' is not an enabled mount.`,
       'Pass --brain host or the id or alias of an enabled mount (`gbrain mounts list --json` shows them); re-enabling a disabled mount is the user\'s call.',
@@ -88,10 +114,11 @@ export function readPersistenceCliRegistration(brainId: string): PersistenceIpcR
 
 /**
  * `room`: the owner's marks for the room the request named (GBRA-498); absent when the owner predates room marks.
- * `meta`: a read's degraded stamp and rendered notices (G8); absent when the owner predates them.
+ * `room.call_notices`: the call's own rendered notices beside those marks (#12387).
+ * `meta`: a call's degraded stamp and rendered notices (G8; writes since #12387); absent when the owner predates them.
  */
 export type LocalDelegationResult = { handled: false }
-  | { handled: true; result: unknown; room?: { meta: unknown; notices: unknown[] }; meta?: Record<string, unknown> };
+  | { handled: true; result: unknown; room?: { meta: unknown; notices: unknown[]; call_notices?: unknown }; meta?: Record<string, unknown> };
 
 function delegatedResult(result: unknown, roomSent: boolean, metaSent = false): LocalDelegationResult {
   const withMeta = metaSent && result !== null && typeof result === 'object' && !Array.isArray(result)
@@ -101,28 +128,31 @@ function delegatedResult(result: unknown, roomSent: boolean, metaSent = false): 
     return { handled: true, result: withMeta.result, meta };
   }
   const marked = roomSent && result !== null && typeof result === 'object' && !Array.isArray(result)
-    ? (result as Record<string, unknown>)[PERSISTENCE_ROOM_MARKED_KEY] as { result?: unknown; meta?: unknown; notices?: unknown } | undefined : undefined;
+    ? (result as Record<string, unknown>)[PERSISTENCE_ROOM_MARKED_KEY] as { result?: unknown; meta?: unknown; notices?: unknown; call_notices?: unknown } | undefined : undefined;
   if (!marked || typeof marked !== 'object') return { handled: true, result };
-  return { handled: true, result: marked.result, room: { meta: marked.meta, notices: Array.isArray(marked.notices) ? marked.notices : [] } };
+  return { handled: true, result: marked.result, room: { meta: marked.meta, notices: Array.isArray(marked.notices) ? marked.notices : [], call_notices: marked.call_notices } };
 }
 
 /** How long a caller waits for a serve that already holds the datastore to bind its owner socket. */
 export const OWNER_STARTUP_WAIT_MS = 3_000;
+/** How long a caller waits for a busy serve's first answer, unless its own deadline is shorter. PGLite runs a statement on the serve's only thread, so during a long one it answers nobody; a serve that is gone closes the connection at once. */
+export const OWNER_BUSY_WAIT_MS = 60_000;
 
 /**
  * The resident owner's capabilities. A `gbrain serve` takes the datastore lock before it binds its persistence
  * socket (the MCP handshake sits in between), so a call that lands in that window finds a serve holder and no
  * socket. That is an owner starting, not an owner gone: the probe is repeated for a bounded wait while the same
  * serve still holds the lock; a holder that is not a serve, a released lock or any answer other than "no socket"
- * ends the wait at once. Never falls through to the engine path.
+ * ends the wait at once. A serve in the middle of a long statement is given `OWNER_BUSY_WAIT_MS` to answer (#12324).
+ * Never falls through to the engine path.
  */
 async function residentOwnerCapabilities(socketPath: string, reinspect: () => LockHolderInfo | Promise<LockHolderInfo>, holder: LockHolderInfo,
-  startupWaitMs = OWNER_STARTUP_WAIT_MS): Promise<PersistenceIpcCapabilities> {
+  startupWaitMs = OWNER_STARTUP_WAIT_MS, timeoutMs = OWNER_BUSY_WAIT_MS): Promise<PersistenceIpcCapabilities> {
   const deadline = Date.now() + startupWaitMs;
   for (;;) {
-    try { return await requestPersistenceCapabilities(socketPath); }
+    try { return await requestPersistenceCapabilities(socketPath, holder.serve === true ? Math.min(timeoutMs, OWNER_BUSY_WAIT_MS) : undefined); }
     catch (error) {
-      const starting = error instanceof PersistenceIpcTransportError && !error.sent && holder.serve === true && Date.now() < deadline;
+      const starting = error instanceof PersistenceIpcTransportError && !error.timedOut && holder.serve === true && Date.now() < deadline;
       if (!starting) throw error;
       await new Promise(resolve => setTimeout(resolve, 100));
       const again = await reinspect();
@@ -131,18 +161,33 @@ async function residentOwnerCapabilities(socketPath: string, reinspect: () => Lo
   }
 }
 
+/** Marks a read whose own deadline passed unanswered. A write keeps "outcome unknown": it may still commit. */
+function atReadDeadline(error: unknown, operation: string, timeoutMs = PERSISTENCE_IPC_TIMEOUT_MS): unknown {
+  if (error instanceof PersistenceIpcTransportError && (error.timedOut || error.deadlinePassed) && !isPersistenceIpcMutation(operation)) error.readDeadlineMs = timeoutMs;
+  return error;
+}
+
+/** `atReadDeadline` for a wait on a busy serve: a caller's deadline past `OWNER_BUSY_WAIT_MS` has not passed when that wait ends. */
+export function atCallerDeadline(error: unknown, operation: string, timeoutMs: number | undefined): unknown {
+  return timeoutMs !== undefined && timeoutMs <= OWNER_BUSY_WAIT_MS ? atReadDeadline(error, operation, timeoutMs) : error;
+}
+
 /** Administration uses a separate CLI-only envelope and never manufactures a new credential. */
 export async function maybeDelegateLocalAdministration(
   operation: PersistenceAdminOperation, params: Record<string, unknown>, config: GBrainConfig,
   options: { timeoutMs?: number; startupWaitMs?: number } = {},
 ): Promise<LocalDelegationResult> {
-  // A PGLite lock holder, or a Rust serve owner whose engine reports `persistence_journal` and answers its
-  // persistence socket (resident-owner.ts); any other owner leaves the command to the engine path.
+  return namingRequest(params.request_id, false, () => delegateAdministration(operation, params, config, options));
+}
+
+async function delegateAdministration(operation: PersistenceAdminOperation, params: Record<string, unknown>, config: GBrainConfig,
+  options: { timeoutMs?: number; startupWaitMs?: number }): Promise<LocalDelegationResult> {
+  // The PGLite brain's lock holder; no holder leaves the command to the engine path.
   const owner = await persistenceResidentOwner(config);
   if (!owner) return { handled: false };
   const { holder, socketPath } = owner;
   if (!socketPath) throw noDiscoveryPath('The PGLite owner has no persistence discovery path.', holder);
-  const capability = await residentOwnerCapabilities(socketPath, owner.inspect, holder, options.startupWaitMs);
+  const capability = await residentOwnerCapabilities(socketPath, owner.inspect, holder, options.startupWaitMs, options.timeoutMs);
   if (!ownerAdministers(capability, operation)) throw new OperationError('owner_unavailable',
     'The running owner does not support this local administration command.', 'Upgrade and restart the owner before administering this brain.');
   const registration = readPersistenceCliRegistration(capability.brain_id);
@@ -177,20 +222,43 @@ function pgliteDatabasePath(config: GBrainConfig | null): string | null {
   return config?.engine === 'pglite' && typeof config.database_path === 'string' && !config.database_url && inspectPgliteDatabasePath(config.database_path) === null ? config.database_path.trim() : null;
 }
 
+interface LocalOperationOptions { brain?: string | null; source?: string | null; cwd?: string; timeoutMs?: number; writeWaitMs?: number; startupWaitMs?: number; room?: string;
+    /** Throw the named refusal when a serve's settings differ from this shell's, instead of falling through to an engine open that must fail. */
+    refuseEnvMismatch?: boolean;
+    /** The caller accepts the serve's provider settings, as a client connected to that serve does. Settings that change which pages a read sees must still agree. */
+    serveProviders?: boolean;
+    /** The caller has just made up `params.request_id`: nothing was sent under it yet, so a refusal proves the write was never admitted. */
+    newRequestId?: boolean }
+
 export async function maybeDelegateLocalOperation(
   operation: string,
   params: Record<string, unknown>,
   hostConfig: GBrainConfig | null,
-  options: { brain?: string | null; source?: string | null; cwd?: string; timeoutMs?: number; writeWaitMs?: number; startupWaitMs?: number; room?: string } = {},
+  options: LocalOperationOptions = {},
 ): Promise<LocalDelegationResult> {
   if (!isPersistenceIpcOperation(operation)) return { handled: false };
-  if (isPersistenceIpcMutation(operation)) {
-    params.request_id = parseWriteRequestId(params.request_id) ?? randomUUID();
-  }
+  const run = () => delegateOperation(operation, params, hostConfig, options);
+  if (!isPersistenceIpcMutation(operation)) return LOCAL_CLI_OWNER_OPERATIONS.has(operation) ? namingRequest(params.request_id, false, run) : run();
+  const neverSent = params.request_id === undefined || options.newRequestId === true;
+  const requestId = params.request_id = parseWriteRequestId(params.request_id) ?? randomUUID();
+  return namingRequest(requestId, neverSent, run);
+}
+
+/** #12507: a full listener's refusal says what it means for the request ID the caller sent, also when it came before the request was built. */
+async function namingRequest<T>(requestId: unknown, neverSent: boolean, run: () => Promise<T>): Promise<T> {
+  try { return await run(); }
+  catch (error) { throw refusedAttempt(error) && typeof requestId === 'string' ? listenerCapacity(requestId, neverSent) : error; }
+}
+
+async function delegateOperation(operation: PersistenceIpcRequest['operation'], params: Record<string, unknown>, hostConfig: GBrainConfig | null, options: LocalOperationOptions): Promise<LocalDelegationResult> {
   const cwd = options.cwd ?? process.cwd();
   const brainId = resolveBrainId(options.brain, cwd);
   let config: GBrainConfig | null;
-  try { config = persistenceConfigForBrain(hostConfig, brainId, brainId === 'host' ? [] : loadMounts()); }
+  try {
+    const mounts = brainId === 'host' ? [] : loadMounts();
+    noteResolvedBrain(mountIdOf(brainId, mounts));
+    config = persistenceConfigForBrain(hostConfig, brainId, mounts);
+  }
   catch (error) {
     // known_names never falls back to opening the brain beside a serve: the config error is the answer.
     if (PERSISTENCE_IPC_READ_EXTENSIONS.includes(operation) && operation !== 'known_names') return { handled: false };
@@ -220,23 +288,29 @@ export async function maybeDelegateLocalOperation(
   // These belong to the CLI context/renderer, not the operation schema.
   if (sourceInParams) delete wireParams.source;
   delete wireParams.json;
+  // An owner from before purges needed a revision would still take `force` for one (ops/pages.ts).
+  if (operation === 'delete_page' && wireParams.purge === true) delete wireParams.force;
+  const started = Date.now();
+  /** What is left of the caller's deadline once the owner has answered. */
+  const remainingMs = () => options.timeoutMs === undefined ? undefined : Math.max(1, options.timeoutMs - (Date.now() - started));
   let capability: PersistenceIpcCapabilities;
-  try { capability = await residentOwnerCapabilities(socketPath, () => inspectLockHolder(pglitePath), holder, options.startupWaitMs); }
+  try { capability = await residentOwnerCapabilities(socketPath, () => inspectLockHolder(pglitePath), holder, options.startupWaitMs, options.timeoutMs); }
   catch (error) {
     // A holder that is not a serve and answers no owner socket is another
     // command (concurrent CLI call) or an unverifiable pre-kernel legacy lock:
     // the engine path waits for or diagnoses its lock (C-3 legacy_owner_unverified).
-    if (error instanceof PersistenceIpcTransportError && !error.sent && holder.serve !== true) return { handled: false };
-    throw error;
+    if (error instanceof PersistenceIpcTransportError && !error.timedOut && holder.serve !== true) return { handled: false };
+    throw atCallerDeadline(error, operation, options.timeoutMs);
   }
   if (!capability.operations.includes(operation) && !capability.read_extensions?.includes(operation)) {
     throw new OperationError('owner_unavailable', `The running persistence owner does not support '${operation}'.`,
       'Upgrade and restart the owner, then retry with the same request ID.');
   }
-  // G8: a read whose answer depends on settings the serve does not share stays with the engine path, as the warm CLI socket refuses it.
+  // G8: a read whose answer depends on settings the serve does not share never runs there, as the warm CLI socket refuses it.
   if (capability.read_env && PERSISTENCE_IPC_READ_EXTENSIONS.includes(operation)) {
-    const { behaviorEnv, behaviorEnvMismatch } = await import('../cli-socket/identity.ts');
+    const { behaviorEnv, behaviorEnvDifferences } = await import('../cli-socket/identity.ts');
     const env = behaviorEnv(process.env);
+    const refuseMismatch = options.refuseEnvMismatch === true && holder.serve === true;
     // known_names reads no model or embedding setting; only which pages are people (the schema pack) must agree.
     if (operation === 'known_names') {
       if (capability.read_env.values.GBRAIN_SCHEMA_PACK !== env.values.GBRAIN_SCHEMA_PACK) {
@@ -252,9 +326,20 @@ export async function maybeDelegateLocalOperation(
         wireParams.collapse_aliases === true &&
         capability.read_env.values.GBRAIN_SCHEMA_PACK !== env.values.GBRAIN_SCHEMA_PACK
       ) {
-        return { handled: false };
+        if (!refuseMismatch) return { handled: false };
+        throw readEnvRefusal(operation, holder, behaviorEnvDifferences(capability.read_env, env).filter(d => d.name === 'GBRAIN_SCHEMA_PACK'));
       }
-    } else if (behaviorEnvMismatch(capability.read_env, env) !== null) return { handled: false };
+    } else {
+      const differences = behaviorEnvDifferences(capability.read_env, env, { providers: options.serveProviders !== true && readUsesProvider(operation, wireParams) });
+      if (differences.length > 0) {
+        if (!refuseMismatch) return { handled: false };
+        throw readEnvRefusal(operation, holder, differences);
+      }
+    }
+  }
+  // An owner from before a fact purge needed the revision of its preview would delete on the token alone.
+  if (operation === 'purge_fact' && !capability.purge_revision && params.dry_run !== true && params.status !== true && params.match === undefined) {
+    assertPreviewNamed(params, String(params.id), typeof params.source_id === 'string' ? ['--source', params.source_id] : []);
   }
   const registration = readPersistenceCliRegistration(capability.brain_id);
   const roomSent = options.room !== undefined && options.room.length <= PERSISTENCE_ROOM_MAX_CHARS && capability.room === true;
@@ -264,25 +349,26 @@ export async function maybeDelegateLocalOperation(
     throw new OperationError('owner_unavailable', `The running persistence owner predates agent policy enforcement, so it cannot check this agent's ${operation} against the owner's policy; nothing ran.`,
       'Restart gbrain serve on this gbrain release, then retry the same call.');
   }
+  const metaSent = !roomSent && capability.meta === true;
   if (!capability.saved_rules && (operation === 'forget' || operation === 'purge_fact') && !(brainId === 'host' && await servedPolicyNotEnforced())) {
     throw new OperationError('owner_unavailable', `The running persistence owner predates the owner check for saved rules, so it runs ${operation} only while its published policy says enforcement is off; nothing ran.`,
       'Restart gbrain serve on this gbrain release, then retry the same call.');
   }
   const request = { version: 1 as const, kind: 'operation' as const, brain_id: capability.brain_id,
     operation, params: wireParams, registration, routing: { source, cwd }, ...(roomSent ? { room: options.room } : {}),
-    ...(marker && capability.agent_marker ? { agent_marker: marker } : {}) };
+    ...(marker && capability.agent_marker ? { agent_marker: marker } : {}), ...(metaSent ? { with_meta: true as const } : {}) };
   if (!isPersistenceIpcMutation(operation)) {
-    const metaSent = !roomSent && capability.meta === true;
-    return delegatedResult(await requestPersistenceOperation(socketPath, metaSent ? { ...request, with_meta: true as const } : request, options.timeoutMs), roomSent, metaSent);
+    return delegatedResult(await requestPersistenceOperation(socketPath, request, remainingMs())
+      .catch((error: unknown) => { throw atReadDeadline(error, operation, options.timeoutMs); }), roomSent, metaSent);
   }
   // #5232: the owner waits the caller's wait within one transport deadline; an
   // owner without `write_wait` waits its own bound and the replay keeps the rest.
   const waitMs = options.writeWaitMs ?? currentCliWriteWait().waitMs;
   const deadline = Date.now() + waitMs;
   const result = await replayWhilePending(() => {
-    const budget = writeExchangeBudget(Math.max(0, deadline - Date.now()), options.timeoutMs);
+    const budget = writeExchangeBudget(Math.max(0, deadline - Date.now()), remainingMs());
     return requestPersistenceOperation(socketPath,
       capability.write_wait ? { ...request, write_wait_ms: budget.waitMs } : request, budget.timeoutMs);
   }, waitMs);
-  return delegatedResult(result, roomSent);
+  return delegatedResult(result, roomSent, metaSent);
 }

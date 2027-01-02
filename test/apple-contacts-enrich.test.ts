@@ -6,6 +6,8 @@
  * a card only when switched on and only for a Google Contacts entry matching one person page, never touches a card linked to two people, and its
  * record holds no email or phone. Every name and address is a placeholder; nothing talks to a real Mac.
  */
+import { renderPersonPage } from '../src/core/google/google-render.ts';
+import { parseMarkdown } from '../src/core/markdown.ts';
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -182,5 +184,17 @@ describe('apple contacts enrichment (repo-less brain)', () => {
     await person('contacts/twin-only', 'Twin Only', { google_contact_id: 'people/contacts/twin-only', emails: ['twin@example.invalid', 'twin.alt@example.invalid'] }, 'google-a');
     const adds = (await proposeEnrichment(engine, sourceId, '1')).filter(p => p.change.op === 'add_value').map(p => p.change.id + ' ' + p.change.value);
     expect(adds.sort()).toEqual(['c-alice (555) 555-0123', 'c-alice alice.work@example.invalid']);
+  });
+
+  test("what Google's sync once wrote on a page of somebody's own goes on no card, and what is on its own page does", async () => {
+    const byGoogle = (slug: string) => engine.executeRaw(`UPDATE pages SET write_origin='{"channel":"connector:google"}' WHERE source_id='google-a' AND slug=$1`, [slug]);
+    await person('people/my-alice', 'Alice Example', { google_contact_id: 'people/a9', emails: ['alice@example.invalid', 'alice.gone@example.invalid'] }, 'google-a');
+    const contact = { resourceName: 'people/a9', displayName: 'Alice Example', emails: ['alice@example.invalid', 'alice.now@example.invalid'], phones: [], organization: null, title: null, groups: [], deleted: false };
+    const { compiled_truth, title, frontmatter } = parseMarkdown(renderPersonPage(contact, false)!.markdown);
+    await engine.putPage('people/alice-example', { type: 'person', title, compiled_truth, timeline: '', frontmatter } as never, { sourceId: 'google-a' } as never);
+    for (const slug of ['people/my-alice', 'people/alice-example']) await byGoogle(slug);
+    const values = (await proposeEnrichment(engine, sourceId, '1')).map(p => p.change.value);
+    expect(values).toContain('alice.now@example.invalid');
+    expect(values).not.toContain('alice.gone@example.invalid');
   });
 });

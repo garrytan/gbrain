@@ -125,7 +125,7 @@ The run ends in exactly one outcome:
 
 | Outcome | Exit | Meaning | What to do |
 | --- | --- | --- | --- |
-| `synced` | 0 | The pass converged and stamped (a company-brain source: the cursor reached its target). When another writer kept committing, the pass may stamp the newest commit it fully settled instead of `HEAD`; `gbrain sync status` then reads `pass_unfinished` with `convergence.stamped_behind` until the next sync imports the rest. A pass at a selection other than the configured one adds `selection_scoped` and does not advance `last_commit`; a pass that held files a person must decide adds `held_needs_human` (their count in `held_needs_human`). | Nothing; held files wait on a person (`gbrain sync status --source <id>`). |
+| `synced` | 0 | The pass converged and stamped (a company-brain source: the cursor reached its target). When another writer kept committing, the pass may stamp the newest commit it fully settled instead of `HEAD`; `gbrain sync status` then reads `pass_unfinished` with `convergence.stamped_behind` until the next sync imports the rest. A pass at a selection other than the configured one adds `selection_scoped` and does not advance `last_commit`; after a GBrain update that has files read again, `pass.reread.left` counts the unchanged files later syncs still read; a pass that held files a person must decide adds `held_needs_human` (their count in `held_needs_human`). | Nothing; held files wait on a person (`gbrain sync status --source <id>`). |
 | `resumable` | 0 | A deadline, `--timeout` or Ctrl-C stopped it; accepted writes are intact. | Rerun `next.command`; safe in a loop. |
 | `resumable` / `terminated` | 143 (129 for SIGHUP) | A SIGTERM or SIGHUP (an outer `timeout`, a supervisor stop, a closed terminal) reached `gbrain sync` during a managed pass, which recorded its stop first; accepted writes are intact. A second signal, or a run still saving the pass 3 s after the handler starts, exits as before and leaves the pass open (`gbrain sync status` reads `pass_interrupted`); a run that saved the pass but is still printing its result then exits without it, and the pass reads `pass_terminated`; on PGLite the handler can start tens of seconds after the signal, so a supervisor that kills the process sooner leaves the pass open the same way. | Rerun `next.command`; either way the plain sync resumes it. |
 | `resumable` / `not_converged` | 0 | The pass used its four rounds while another writer kept changing the level; everything it admitted stands. | Rerun `next.command`. After three in a row `next` is a report (`gbrain doctor --json`), not another sync. |
@@ -173,11 +173,20 @@ process, another source, a failed pass, a read older than 10
 minutes, a change over a quarter of the tree or source (and over 2,000), counts
 that do not add up, a wide transaction-id span, pathspec characters in scope,
 or any error. Holds, markers, open work and the Git level are read every round.
-Clean probes persist on disk, so a new process rehashes only files
-whose stat or tree entry moved. `gbrain config set sync.level_reuse false`
+Clean probes persist on disk (up to 600,000 per checkout), so a new process
+rehashes only files whose stat or tree entry moved. `gbrain config set sync.level_reuse false`
 turns all three off.
 `GBRAIN_SYNC_LEVEL_REUSE_VERIFY=1` also reads whole and fails the pass on any
 difference (tests and the nightly freshness cell).
+
+### Sync beside searches
+
+A `serve` answers requests and runs the sync in one process. While it answers
+one, the sync works in stretches of about 5 ms and rests four times as long
+after each, so a search is held up little and the sync takes longer. With no
+request running, or one that has waited 30 seconds for something else, the
+sync runs at full speed. Reading the links of changed and stale pages after a
+sync gives way in the same manner; a page save's own links do not wait.
 
 ### Sync config keys
 
@@ -380,6 +389,13 @@ tree once; it deletes or rewrites nothing else. A meta file whose frontmatter
 `slug: acme-example`, in `projects/acme-example/index.md`) stays skipped, since the slug conflicts with
 its path; remove the `slug:` line to make it a page (#7341).
 
+To keep folders out on every sync, set `sync.exclude` to one value, a list
+separated by commas: `gbrain config set sync.exclude 'private/,drafts/**'`.
+Paths start at the source's root, so `private/`, `/private/` and `./private/**`
+mean the same folder, and a JSON list (`["private/","drafts/"]`) works too. Pages
+imported before you excluded their folder stay in the brain and are no longer
+updated; delete the ones you don't want with `gbrain delete <slug>`.
+
 A dot-directory you deliberately keep content in (say `.decisions/`) or a
 retired/staging path under `atoms/` (say `atoms/_culled/**`) can be
 waived back in with `--include-hidden '<glob>'` on `gbrain sync` — the glob
@@ -388,7 +404,7 @@ names exactly which hidden paths to admit
 stays pruned, and vendored/generated exclusions are never waived. The flag
 scopes a single sync invocation and cannot combine with `--all`; to make the
 waiver hold on every path — `sync --all`, autopilot, the dream cycle — persist
-it as the `sync.include_hidden` config key (same dialect as `sync.exclude`; a
+it as the `sync.include_hidden` config key (globs separated by commas; a
 trailing `/` means the whole subtree). Unset admits nothing, and a per-call
 flag unions with the persisted list rather than replacing it. One remaining
 bound: for dot-directories, neither form reaches a non-git directory's
@@ -414,6 +430,20 @@ and refuses `revision_conflict` if that page changed after the sync admitted
 it; the Git projection is the sync's own commit. Keep `frontmatter.id` as it
 is; a changed id is a different page.
 
+A file renamed onto the name of a page that is already there takes along what
+hangs on its old page: facts, takes, links, open loops, saved versions and the
+rest go to the page that stays (#13241). That includes a file moved over another
+page's own file, when its content is unchanged. Nothing moves when the two pages
+have different readers (`access_differs`). On a managed source nothing moves
+either when sync did not import the file at the new name, for example because it
+holds it (`target_not_imported`), or when more than one file or old page has that
+text (`several_files`). The old page then keeps its records past the cleanup, and
+the pair is listed under `identity_downgrades` with that reason.
+
+When the file is renamed back, the records go home with it. After a `git revert`,
+which brings both files back, they stay on the page they joined, and the sync
+says so once (`page_back_without_records`).
+
 Git reports a move that also changed the file as a similarity guess (`R087`),
 and two template-shaped files moved in one commit can be paired the wrong way
 round (#6729). So sync keeps the page identity across an inexact rename only
@@ -431,8 +461,9 @@ until the pair gets a disposition; there is no time limit, so a pair can still
 be repaired later. Each pair names its remedy, `gbrain repair rename-identity
 --source <id> --slug <new-slug>`: preview it, and after the user agrees apply it
 to carry the old page's identity (history, links, facts) onto the new page, or
-add `--close` to release the hold without carrying it. On a managed source only
-`--close` is available (`managed_remedy_unavailable`). See
+add `--close` to release the hold without carrying it. On a managed source
+(`managed_remedy_unavailable`), and when the new page has other readers
+(`rename_readers_differ`), only `--close` is available. See
 [rename identity](repair.md#rename-identity). Restoring the old page also
 settles the pair: run
 `gbrain restore <old-slug> --source-id <id> --force` (it then lives beside the
@@ -471,6 +502,28 @@ content match an existing page resolves to that page (`duplicate`: the receipt
 names the existing slug), and the same id with different content indexes both
 pages (`shared_id`). There is no `rename_page` operation; a write-side rename
 would need the moved file as evidence, which is what the sync route provides.
+
+### A file that lost most of its Timeline
+
+A file counts as it is, also when it comes back without most of its `## Timeline`,
+for example because an agent read only the start of a long page and wrote that
+back. When a file takes at least ten entries off its page and leaves fewer than
+half of them, the sync says so once (`timeline_cut_by_file`): which page, how many
+entries went, and the command that brings the page back. `gbrain doctor` names the
+page under `timeline_cut_by_file` for 30 days, as long as its Timeline is still
+that short. Smaller edits and corrected dates say nothing. This covers managed
+sources, Git checkouts and plain folders; not files over 24 MiB.
+
+The command is an ordinary `gbrain revert`. It puts back the whole text from
+before the file came in, in the page's file too, so what was written into the
+file since then goes into the page's history. It is refused once the page has
+changed again; `gbrain doctor` then prints it with the new revision. In a
+read-only mirror, whose files GBrain never writes, and for a page over 1 MiB there
+is no such command. There the notice says to put the file from before back, from
+its repository's history or a backup, and to sync: the page follows its file.
+
+A `gbrain put` that takes entries off a page answers with the same command, under
+`timeline_rows_removed.bring_back`.
 
 ### Sync is Idempotent — and Resumable
 
@@ -648,6 +701,12 @@ vars — incident-time escape hatches, not everyday knobs.
    untracked — unignored scratch files and secrets included — so review
    `git status` first. Gitignored files stay excluded either way (use
    `--include-gitignored` for those).
+   If you later discard uncommitted text a sync has read (`git checkout`,
+   `git reset`), the next sync brings that page back to the committed text,
+   unless the page was changed in the brain since. The page of a file that was
+   never committed stays when the file is gone; sync names it once, and
+   `gbrain delete <slug>` removes it. A sync that was killed before it could
+   note what it read is the exception: run `gbrain sync --full` once.
 
 8. **A managed brain pulls only through `gbrain sources refresh`.** Managed
    sync never pulls (the CLI implies `--no-pull`) and a cycle asked to
@@ -673,9 +732,10 @@ vars — incident-time escape hatches, not everyday knobs.
    `sources.refresh_sync_budget_ms` (default 300000; `GBRAIN_REFRESH_SYNC_BUDGET_MS`),
    and each member gets an equal share of what is left, so a scheduled run
    never holds the refresh lock much longer than that and one stalled source
-   cannot starve the others. A member that ran out of time is `deferred`:
-   the run reports `sync_deferred`, the refresh still completes (writes to
-   the checkout are admitted again) and the next
+   cannot starve the others. A member that ran out of time, or that another
+   sync is importing at that moment, is `deferred`: the run reports
+   `sync_deferred`, the refresh still completes (writes to the checkout are
+   admitted again) and the next
    `gbrain sources refresh <source-id>` or sync continues from the member's
    last commit. When a refresh was abandoned or rolled back first and a member
    then stays behind, `refresh_status` still says how the refresh itself ended.
@@ -727,7 +787,7 @@ vars — incident-time escape hatches, not everyday knobs.
    secret, otherwise it pushes
    the local commits merged with the upstream in memory, the same publish as
    `gbrain git commit-push --push-only --keep-checkout` run as a child process
-   with `--scan-secrets` (it skips the checkout's pre-push hook), and fast-forwards
+   with `--scan-secrets` (your own [`pre-push` hook](shared-checkout-git.md#your-own-hooks) can refuse it), and fast-forwards
    to the merge. It never moves the checkout to merge, a conflicting file refuses
    `integrate_conflict` naming it with nothing pushed (with `gbrain.quarantine`
    on, the remote's version is published, this machine's is kept under
@@ -823,6 +883,21 @@ whose program or log files are on that volume (it exits 78, `EX_CONFIG`). For
 such a brain the job starts the wrapper through `/bin/bash` and logs to
 `~/Library/Logs/gbrain/<label>.log` and `.err`. Re-run `--install` to move
 an existing job onto this layout.
+
+When the cycle runs in autopilot's own process (a PGLite brain, or `--inline`),
+that log gets a line about once a minute: the step, how many files or pages are
+done, and how long the run has taken. If a step finishes nothing for five
+minutes, the line says so. If it says that the process has not answered, and
+the line repeats, the process is frozen and ignores a normal stop. You can end
+it with the `kill -9` the line names; the next start continues from the files
+already finished. After an hour autopilot ends the frozen process itself, and
+launchd or systemd starts it again. It doesn't do that while the files of a
+PGLite brain still change or while the brain builds or cleans up a table or an
+index. After three freezes in a row at the same step, autopilot stays off and
+`gbrain doctor` and `gbrain autopilot --status` say so.
+After `gbrain autopilot resume`, launchd, systemd or cron starts it again (without
+one of them, run `gbrain autopilot`). A newer gbrain version tries again by itself.
+Each single progress event still goes to stderr (`autopilot.err`).
 
 `gbrain autopilot --status [--json]` prints the brain's job name, suffix,
 install-id path, wrapper path and log path (`job` in `--json`). `--status`

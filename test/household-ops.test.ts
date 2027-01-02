@@ -78,13 +78,6 @@ describe('household_due on the synthetic household', () => {
 });
 
 describe('household_add refusals', () => {
-  test('an account number in a field refuses with account_number_key and writes nothing', async () => {
-    const err = await call('household_add', { kind: 'bill', title: 'Card 4111 1111 1111 1111', due: '2026-12-09' }).catch(e => e);
-    expect(err.code).toBe('account_number_key');
-    const err2 = await call('household_add', { kind: 'bill', title: 'Utility', note: 'acct 000123456789', due: '2026-12-09' }).catch(e => e);
-    expect(err2.code).toBe('account_number_key');
-  });
-
   test('a second record with the same slug refuses with household_exists', async () => {
     const err = await call('household_add', { kind: 'bill', title: 'Water bill', due: '2026-12-28' }).catch(e => e);
     expect(err.code).toBe('household_exists');
@@ -223,12 +216,24 @@ describe('one write admission on every path, and writes that keep their state (H
     expect((await engine.getPage('household/plan'))!.type).not.toBe('household');
   });
 
-  test('a full account number in a record\'s body is refused on a plain put_page (outside#3)', async () => {
-    const add = await call('household_add', { kind: 'bill', title: 'Gas bill', due: '2026-12-15' });
+  test('a number in a record is saved as written: added, marked, edited or imported (#13982)', async () => {
+    const add = await call('household_add', { kind: 'bill', title: 'Card 4111 1111 1111 1111', note: 'acct 000123456789', due: '2026-12-15' });
+    await call('household_mark', { slug: add.slug, event: 'paid', on: AS_OF, note: 'confirmation 5550123456' });
     const page = await call('get_page', { slug: add.slug, include_content: true });
-    const err = await call('put_page', { slug: add.slug, expected_revision: page.revision, content: String(page.content) + '\n\nPay from acct 000123456789.\n' }).catch(caught);
-    expect(err.code).toBe('account_number_key');
-    expect((await engine.getPage(add.slug))!.compiled_truth).not.toContain('000123456789');
+    expect(page.title).toBe('Card 4111 1111 1111 1111');
+    expect(JSON.stringify(page)).toContain('000123456789');
+    expect(JSON.stringify(page)).toContain('5550123456');
+    await call('put_page', { slug: add.slug, expected_revision: page.revision, content: String(page.content) + '\n\nPay from acct 000987654321.\n' });
+    expect(JSON.stringify(await call('get_page', { slug: add.slug, include_content: true }))).toContain('000987654321');
+
+    const { loadActivePackForEngine } = await import('../src/core/schema-pack/engine-resolution.ts');
+    const resolved = await loadActivePackForEngine(engine, { remote: false, sourceId: 'default' });
+    const text = 'Ask the front desk, 5550123456, for a morning slot.';
+    await importFromContent(engine, 'household/health/dentist-example', `---\ntype: household\nkind: appointment\ntitle: Dentist example\ncadence: 6m\nlast_done: '2026-06-10'\naccount_number: 123456789012\n---\n\n${text}`, { sourceId: 'default', sourcePath: 'household/health/dentist-example.md', activePack: { page_types: resolved.manifest.page_types }, remote: false });
+    expect((await engine.getPage('household/health/dentist-example'))!.compiled_truth).toContain(text);
+    const due = await call('household_due', { as_of: AS_OF, include: 'all', limit: 100, window_days: 366 });
+    expect(due.items.map((i: any) => i.title)).toContain('Dentist example');
+    expect(due.invalid ?? []).toEqual([]);
   });
 
   test('a large household file through the streamed import is held, never stored without admission (outside#1)', async () => {

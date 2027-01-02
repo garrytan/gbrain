@@ -3,10 +3,8 @@
  * recoverPublication, journal.ts prepareRecovery, clearResolvedRecovery and markRecovering, page-prepare.ts, ownership.ts
  * guardOwnership, effect-journal.ts and staging.ts upgradeRecoveryStaging).
  *
- * - `publicationJournalStore` (BrainEngine) returns narrow reads and writes with the row shapes those files decide on, so
- *   the checks, the refusals and their texts stay in the persistence files and a Rust brain hands them the same store
- *   over its own records (src/core/rust-engine/store-members/publication-journal.ts). Called on a transaction engine,
- *   every call runs in that transaction; called on the engine, each call is its own statement.
+ * Called on a transaction engine, every call runs in that transaction; called on the engine, each call is its own
+ *   statement.
  * - A conditional write answers whether it changed the row (`boolean`) or returns the changed row (`null` when the
  *   conditions held for none). A counter release below zero refuses, as the CHECK (>= 0) does.
  * - The row locks (`FOR SHARE`, `FOR UPDATE`) are the persistence files' ordering on Postgres and PGLite; a store that

@@ -47,6 +47,7 @@ import { operationsByName, type OperationContext } from '../src/core/operations.
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { withoutLoadSentence } from './helpers/plugin-skill-copy.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const SKILL_DIR = join(ROOT, 'skills', 'daily-task-manager');
@@ -57,7 +58,7 @@ const BODY_CAP_BYTES = 4096;
 const SKILL_SIZE_CAP_BYTES = 16_384;
 const CLI_INLINE_HARDENING_CAP_BYTES = 32_768;
 
-const PINNED_BM25_FM_SHA256 = '673230f31a57525e21702d70c90bbb12df9e2a059511572d39bdc6fff72b95a0';
+const PINNED_BM25_FM_SHA256 = 'ecce001e41a6613b9c487826637cfcc9aaa16ed65768561751b9542b4564e763';
 const PINNED_BOUND_BODY_SHA256 = '8d28dd37f6603a2048d5e23bb93487915bf1e0afa677203cffcf90a9ccbb3e25';
 
 const scratch: string[] = [];
@@ -501,7 +502,7 @@ describe('GST-6858 (SR-16): daily-task-manager read-only Load vs authorized init
       join(ROOT, 'plugin', 'skills', 'daily-task-manager'),
       join(ROOT, 'plugin-variants', 'gbrain-daily', 'skills', 'daily-task-manager'),
     ]) {
-      const mirrorSkill = readFileSync(join(mirrorBase, 'SKILL.md'), 'utf8');
+      const mirrorSkill = withoutLoadSentence(readFileSync(join(mirrorBase, 'SKILL.md'), 'utf8'));
       const mirrorHardening = readFileSync(join(mirrorBase, 'hardening.md'), 'utf8');
       expect(parseSkillFrontmatter(mirrorSkill)?.hardening_docs).toEqual(['hardening.md']);
       expect(bodyAfterFrontmatter(mirrorSkill)).toBe(bodyAfterFrontmatter(srcSkill));

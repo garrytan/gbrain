@@ -52,6 +52,7 @@
  * the deletion stands) and `--prefer file` by importing the file's bytes through the managed file repair (the tombstone is
  * restored, or a new page created; a marker stays for sync to retire). The preview lists each page's action verb.
  */
+import { timelineRowsToRemove, type TimelineRowsRemoved } from '../persistence/canonical-projections.ts';
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
@@ -66,6 +67,7 @@ import { matchesRepairPath } from './path-glob.ts';
 import { shellQuote } from '../agent-output.ts';
 import { commitPushCommand } from '../git/commit-push.ts';
 import type { ParsedPage } from '../import-file.ts';
+import { missingFromFile } from '../ops/kept-copies-hint.ts';
 import { digest, sha256, stableJson } from '../persistence/digest.ts';
 import { currentVerifiedLocalWriter, readLocalWriter, withVerifiedLocalRegistration } from '../persistence/identity.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
@@ -114,6 +116,8 @@ export interface ArtifactPage { slug: string; prefer: DriftSide; class?: DriftCl
   file_appended?: true;
   /** How many lines of the side the repair overwrites the result does not carry (`linesNotCarried`, both sides rendered alike). */
   lost_lines: number;
+  /** Timeline entries of the page that the file lacks and the apply removes. */
+  timeline_removed?: TimelineRowsRemoved;
   /** GST-2579: database wins writes over a file edit gbrain never imported or wrote; only an exact --slug selection keeps such a page, and its apply needs consent. */
   discards?: UnimportedFile }
 /** #6712 wave: a page whose canonical file is gone from the last commit, resolved `--prefer file`: soft-delete exactly that page. */
@@ -534,6 +538,8 @@ async function refuseForeignOrigin(engine: BrainEngine, sourceId: string, slug: 
     { detail: 'origin_conflict', fix: originTwinsFix(sourceId) });
 }
 
+const removedEntries = ({ count, earliest, latest }: TimelineRowsRemoved) => `removes ${count} Timeline ${count === 1 ? 'entry' : 'entries'} that the file lacks (dated ${earliest === latest ? earliest : `${earliest} to ${latest}`})`;
+
 /**
  * One drifted page resolved with `prefer` winning, as a ready reconcile preview: the preferred side's decisions over
  * reconcile's protections, the size check, and the exceptions. Throws `invalid_params` when a path still needs a
@@ -553,7 +559,7 @@ export async function prepareDriftPage(engine: BrainEngine, sourceId: string, sl
   const decisions = preferSideDecisions(state.file, database, prefer);
   await assertReconcileRevision(engine, state.snapshot, sourceId, slug);
   const discards = prefer === 'database' && discardedFilePaths(state.file, database, decisions).length ? await unimportedFile(engine, state) : null;
-  const prepared = await prepareReconcileResult(engine, state, decisions);
+  const prepared = await prepareReconcileResult(engine, state, decisions, { screening: true });
   if (prepared.conflicts.length || !prepared.ready) throw opError('invalid_params', 'Some paths still need a decision.',
     `Preview ${slug} with gbrain sources reconcile ${sourceId} ${slug} --brain host --preview --out <file> and resolve it there.`);
   // GBRA-133: file wins keeps the file's bytes and only appends protected parts; a result that needs a re-render refuses here.
@@ -570,8 +576,9 @@ export async function prepareDriftPage(engine: BrainEngine, sourceId: string, sl
   }
   const rendered = (page: ParsedPage) => serializePageToMarkdown({ ...state.snapshot.page, ...page }, page.tags);
   const lost_lines = opts.fileGone ? 0 : linesNotCarried(rendered(prefer === 'database' ? file : database), rendered(prepared.result));
+  const timeline_removed = prefer === 'file' && !opts.fileGone ? await timelineRowsToRemove(engine, prepared.result, state.snapshot, slug, 'editing') : null;
   return { slug, prefer, adopt_slug_path: adopt, exceptions: driftExceptions(prepared.result, prefer === 'file' ? file : database), result: prepared.result, preview, lost_lines,
-    ...(opts.fileGone ? { file_gone: true as const } : {}), ...(appends ? { file_appended: true as const } : {}), ...(discards ? { discards } : {}) };
+    ...(opts.fileGone ? { file_gone: true as const } : {}), ...(appends ? { file_appended: true as const } : {}), ...(discards ? { discards } : {}), ...(timeline_removed ? { timeline_removed } : {}) };
 }
 
 /**
@@ -620,7 +627,7 @@ async function deletedPage(engine: BrainEngine, sourceId: string, target: HeldTa
   const { hold, state } = target;
   if (mirror && prefer === 'database' && hold.meta.keep_deleted) return { skip: 'mirror_keep_deleted',
     detail: `the user already kept this deletion (${hold.meta.keep_deleted.decided_at}); the hold is carried (mirror_keep_deleted) until the upstream edits ${hold.path} again` };
-  const live = await readDeletedDriftTarget(engine, sourceId, { path: hold.path, sourcePath: hold.source_path, pageId: hold.page_id });
+  const live = await readDeletedDriftTarget(engine, sourceId, { path: hold.path, sourcePath: hold.source_path, pageId: hold.page_id, slug: hold.slug ?? resolveSlugForPath(hold.source_path) });
   if ('changed' in live) return { skip: `resolved_${live.changed}`, detail: DELETED_CHANGES[live.changed] };
   if (live.state !== state) return { skip: 'state_changed', detail: `it is ${live.state} now; preview it with ${shellQuote(heldDriftPreviewArgv(sourceId, 'deleted', live.state, prefer, hold.path))}` };
   const slug = live.tombstone?.slug ?? hold.slug ?? resolveSlugForPath(hold.source_path);
@@ -640,7 +647,10 @@ async function deletedPage(engine: BrainEngine, sourceId: string, target: HeldTa
     ...await repairScreenConfig(engine, sourceId) });
   if (publication.status !== 'ready') throw opError('invalid_params', `${hold.path} does not import as written (${publication.status === 'refused' ? publication.refusal.code : 'it would store a canonical overlay'}).`,
     `Nothing changed. Fix the file, commit it and sync, or preview --prefer database to keep the deletion: ${shellQuote(heldDriftPreviewArgv(sourceId, 'deleted', state, 'database', hold.path))}`);
-  return { page: { slug, prefer, exceptions: [], import_file: { ...pin, result_digest: publication.digest } }, detail };
+  const lost = pin.page_id !== null ? await missingFromFile(engine, sourceId, slug, content) : null;
+  const leaves = lost ? `; the deleted page has ${lost} that this file hasn't. To bring it back as it was instead, move the file out of the folder and run gbrain restore ${slug} --source-id ${sourceId}`
+    : pin.page_id === null ? `; the nightly cleanup keeps a copy of each page it erases, which can hold more than this file (facts saved after its commit): look with gbrain pages kept ${slug} before you import it` : '';
+  return { page: { slug, prefer, exceptions: [], import_file: { ...pin, result_digest: publication.digest } }, detail: detail + leaves };
 }
 
 const KEEP_DELETED_VERB = 'keep the deletion and record it on the hold (the read-only mirror keeps its file)';
@@ -657,7 +667,7 @@ async function applyKeepDeleted(ctx: OperationContext, page: ApprovedPage, artif
       fix: repreviewFix(page, heldDriftPreviewArgv(page.source_id, 'deleted', pin.state, 'database', pin.path)) } });
   if (!await sourceMirrorReadOnly(ctx.engine, page.source_id)) return changed('the source is no longer a read-only mirror');
   await asLocalCli(ctx.engine, () => authorizeReconcileGrant(ctx.engine, page.source_id, page.slug));
-  try { await assertDeletedPin(ctx.engine, page.source_id, pin); } catch (error) {
+  try { await assertDeletedPin(ctx.engine, page.source_id, pin, page.slug); } catch (error) {
     if (error instanceof OperationError && error.code === 'changed_since_preview') return changed(error.message);
     throw error;
   }
@@ -669,8 +679,8 @@ async function applyKeepDeleted(ctx: OperationContext, page: ApprovedPage, artif
 }
 
 /** #6712 PR 4b: the deleted-side pin as the preview hash and the publication read it again. */
-async function assertDeletedPin(engine: BrainEngine, sourceId: string, pin: DeletedDriftPin): Promise<DeletedDriftTarget> {
-  const live = await readDeletedDriftTarget(engine, sourceId, { path: pin.path, sourcePath: pin.source_path, pageId: pin.page_id });
+async function assertDeletedPin(engine: BrainEngine, sourceId: string, pin: DeletedDriftPin, slug: string): Promise<DeletedDriftTarget> {
+  const live = await readDeletedDriftTarget(engine, sourceId, { path: pin.path, sourcePath: pin.source_path, pageId: pin.page_id, slug });
   const why = 'changed' in live ? DELETED_CHANGES[live.changed] : live.state !== pin.state ? `it is ${live.state} now`
     : live.raw_file_hash !== pin.raw_file_hash ? 'the file bytes changed'
     : (live.tombstone?.page_id ?? null) !== pin.page_id || (live.tombstone?.revision ?? null) !== pin.revision ? 'the deleted page changed'
@@ -694,9 +704,9 @@ export async function prepareDriftFileRemoval(engine: BrainEngine, row: WriteReq
     throw opError('invalid_params', 'The file-drift removal intent does not name its held file.',
       `Request ${row.request_id} in source ${row.source_id} does not name the held file it removes, so nothing changed. Preview the repair again with gbrain repair file-drift --source ${row.source_id} --held --side deleted.`);
   }
-  const live = await assertDeletedPin(engine, row.source_id, pin);
+  const live = await assertDeletedPin(engine, row.source_id, pin, row.slug);
   return { observedRevision: pin.revision, file: { root: live.root, path: live.path, content: null, expectedBeforeHash: pin.raw_file_hash },
-    validate: async tx => { await assertDeletedPin(tx, row.source_id, pin); },
+    validate: async tx => { await assertDeletedPin(tx, row.source_id, pin, row.slug); },
     apply: async tx => ({ status: 'file_removed', slug: row.slug, source_id: row.source_id, path: pin.path, state: pin.state,
       hold_cleared: await clearGitHold(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, path: pin.path, observedAt: pin.observed_at }) }) };
 }
@@ -753,14 +763,14 @@ async function applyDeletedSide(ctx: OperationContext, page: ApprovedPage, artif
     }
     const pin = 'remove_file' in artifact ? artifact.remove_file : artifact.import_file;
     if ('remove_file' in artifact) {
-      await assertDeletedPin(ctx.engine, page.source_id, pin);
+      await assertDeletedPin(ctx.engine, page.source_id, pin, page.slug);
       const authority = await maintenancePreflight(ctx.engine, page.source_id);
       if (!authority) throw opError('owner_unavailable', 'Removing a held file needs the managed write path.',
         `Managed persistence is off for this brain, so ${pin.path} was not removed. Held file-drift pages exist only on managed sources; check the source with gbrain sources status ${page.source_id} --json.`);
       await submitMaintenanceIntent(ctx.engine, authority, artifact.slug, { kind: FILE_DRIFT_REMOVE_INTENT, expected_revision: pin.revision,
         ...(pin.page_id !== null ? { deleted_page: true } : {}), target: pin }, requestId);
     } else {
-      const live = await assertDeletedPin(ctx.engine, page.source_id, pin);
+      const live = await assertDeletedPin(ctx.engine, page.source_id, pin, page.slug);
       await asLocalCli(ctx.engine, () => submitManagedFileRepair(ctx, { sourceId: page.source_id, requestId, slug: artifact.slug, path: pin.path, sourcePath: pin.source_path,
         content: live.raw.toString('utf8'), beforeHash: pin.raw_file_hash, resultDigest: artifact.import_file.result_digest, ...(pin.revision ? { expected_revision: pin.revision } : {}),
         noEmbed: !embed, holdObservedAt: pin.observed_at }));
@@ -868,7 +878,8 @@ async function compareSelection(engine: BrainEngine, sourceId: string, opts: Rep
   const nextCursor = remaining > 0 && windowed > 0 ? heldCursor(held!.targets[windowed - 1]!.hold.path) : undefined;
   if (remaining > 0) residuals.after_window = remaining;
   const filesNewer = pages.filter(page => page.would === 'prefer_file').length;
-  const next = [...(filesNewer ? [mirror ? `${filesNewer} page(s) have a newer file; ${mirrorDriftRoute(sourceId, opts.side)}`
+  const agreed = [...new Set(pages.flatMap(page => page.would === 'release_hold' && page.side && page.side !== 'deleted' ? [page.side] : []))];
+  const next = [...agreed.map(side => `Pages held on side ${side} agree with their file. Preview their release: ${previewCommand(sourceId, { ...opts, side, prefer: 'file' })}`), ...(filesNewer ? [mirror ? `${filesNewer} page(s) have a newer file; ${mirrorDriftRoute(sourceId, opts.side)}`
       : `Preview the file side for the ${filesNewer} page(s) whose file is newer: ${previewCommand(sourceId, { ...opts, prefer: 'file' })} (pages newer than their file are left held, kept_newer_page)`] : []),
     ...(nextCursor ? [`Compare the next window: ${shellQuote(compareArgv(sourceId, { ...opts, cursor: nextCursor }).slice(0, -1))}`] : [])];
   return { items: [], residuals, listing, ...(held ? { complete: remaining === 0 } : {}), details: { compare: true, writes: 'none',
@@ -1064,7 +1075,8 @@ export const fileDriftRepair: RepairHandler = {
           pages.push(page);
           listing.push({ item: `${sourceId}:${slug}`, class: `prefer_${opts.prefer}`,
             detail: `${page.discards ? `discards ${unimportedFileText(page.discards)}; ` : ''}${page.exceptions.length ? `kept: ${[...new Set(page.exceptions.map(e => e.reason))].join(', ')}` : 'exactly the preferred side'}${page.adopt_slug_path ? '; adopts the file at its slug path' : ''}`
-              + (page.lost_lines ? `; drops ${page.lost_lines} line(s) the ${opts.prefer === 'database' ? 'file' : 'page'} holds` : '') });
+              + (page.lost_lines ? `; drops ${page.lost_lines} line(s) the ${opts.prefer === 'database' ? 'file' : 'page'} holds` : '')
+              + (page.timeline_removed ? `; ${removedEntries(page.timeline_removed)}, which gbrain sources reconcile ${sourceId} ${slug} can keep` : '') });
         } catch (error) {
           if (!(error instanceof OperationError) || ['owner_unavailable', 'writer_registration_required'].includes(error.code)) throw error;
           count(`refused_${error.code}`);
@@ -1101,6 +1113,8 @@ export const fileDriftRepair: RepairHandler = {
     const losing = pages.flatMap(page => 'preview' in page && page.lost_lines ? [page] : []);
     const lostLines = losing.reduce((sum, page) => sum + page.lost_lines, 0);
     if (lostLines) warnings.push(`The apply drops ${lostLines} line(s) the ${opts.prefer === 'database' ? 'files' : 'pages'} it overwrites hold and the result does not carry, across ${losing.length} page(s); details.pages[].lost_lines counts each. Read them before agreeing.`);
+    const cut = pages.flatMap(page => 'preview' in page && page.timeline_removed ? [page] : []);
+    if (cut.length) warnings.push(`Taking the file removes Timeline entries that only the page has: ${cut.slice(0, 5).map(page => `${page.slug} (${page.timeline_removed!.count})`).join(', ')}${cut.length > 5 ? ` and ${cut.length - 5} more pages` : ''}; details.pages[].timeline_removed gives the dates. gbrain sources reconcile can keep them, page by page.`);
     const releases = pages.filter(page => 'release_hold' in page).length;
     if (releases) warnings.push(`The apply only schedules a re-screen of ${releases} held file(s) whose page and file agree; the next sync (gbrain sync --source ${sourceId}) releases each that still agrees.`);
     let undoneBySync: { recreated: number; removed: number } | null = null;
@@ -1143,7 +1157,7 @@ export const fileDriftRepair: RepairHandler = {
           : 'import_file' in page ? { slug: page.slug, action: 'import_file', state: page.import_file.state, path: page.import_file.path, verb: fileDriftActionVerb('deleted', page.import_file.state, 'file'), exceptions: page.exceptions, result_digest: page.import_file.result_digest }
           : { slug: page.slug, ...(page.file_gone ? { action: 'recreate_file' } : {}), ...(page.class ? { class: page.class } : {}),
             verb: page.file_gone ? fileDriftActionVerb('deleted', 'file_gone', 'database') : fileDriftActionVerb('both', undefined, page.prefer),
-            adopt_slug_path: page.adopt_slug_path, exceptions: page.exceptions, result_digest: page.preview.result_digest, lost_lines: page.lost_lines, ...(page.discards ? { discards: page.discards } : {}) }),
+            adopt_slug_path: page.adopt_slug_path, exceptions: page.exceptions, result_digest: page.preview.result_digest, lost_lines: page.lost_lines, ...(page.discards ? { discards: page.discards } : {}), ...(page.timeline_removed ? { timeline_removed: page.timeline_removed } : {}) }),
           ...(provenanceOf.get(page.slug) ? { provenance: provenanceOf.get(page.slug) } : {}) })),
         protections: 'Protected metadata stays as the database holds it, tags are the union of both sides, and protected takes and private fact rows are kept; exceptions lists each page\'s.' } };
   },

@@ -10,6 +10,7 @@ import { opError } from './contract.ts';
 import { hostFix, readFix } from './op-fix.ts';
 import { validateFilename, validatePageSlug, validateUploadPath } from './context.ts';
 import { privatePagesFilterForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { attachedMark, recordUpload, takeBackUpload } from '../persistence/stored-files.ts';
 import { legacySpellings } from './slug-params.ts';
 import { hookSessionCwd } from '../session-cwd.ts';
 import { embeddedSettingsRecord, isEmbeddedEngine } from '../embedded-engine.ts';
@@ -18,9 +19,9 @@ import {
   ensureUnboundOwnerClaimed,
   FILES_OWNERSHIP_UPSERT_WHERE_SQL,
   inspectFileUploadOwnership,
-  isStoragePathUnrecorded,
   normalizeFileHash,
   readActivePageId,
+  readRecordedFile,
   releaseUnboundOwnerClaim,
   storagePathConcurrentClaimError,
   storagePathExistsError,
@@ -151,6 +152,7 @@ const file_upload: Operation = {
       pageSlug,
       targetPageId,
       filename,
+      hash,
       remote: strict,
     });
     if (ownership.kind === 'conflict') throw ownership.error;
@@ -195,8 +197,8 @@ const file_upload: Operation = {
       // classify on it) and merge metadata on conflict so legacy `{}` rows
       // heal on their next content change. Real object via executeRawJsonb —
       // never a JSON string into ::jsonb (#2339).
-      written = await executeRawJsonb(
-        ctx.engine,
+      written = await recordUpload(ctx.engine, storage, { path: storagePath, hash, replaces: !exclusive }, tx => executeRawJsonb(
+        tx,
         `INSERT INTO files (page_slug, filename, storage_path, mime_type, size_bytes, content_hash, source_id, page_id, metadata)
          VALUES (COALESCE((SELECT p.slug FROM pages p WHERE p.id = $8 AND p.deleted_at IS NULL FOR SHARE), $1), $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
          ON CONFLICT (storage_path) DO UPDATE SET
@@ -210,17 +212,13 @@ const file_upload: Operation = {
          WHERE ${FILES_OWNERSHIP_UPSERT_WHERE_SQL}
          RETURNING 1`,
         [pageSlug, filename, storagePath, mimeType, stat.size, hash, sourceId, targetPageId],
-        [embedded?.metadata ?? { storage: (ctx.config.storage as { backend: string }).backend }],
-      );
+        [{ ...(embedded?.metadata ?? { storage: (ctx.config.storage as { backend: string }).backend }), ...attachedMark(ownership.kind === 'owned' ? ownership.row : null, hash, uploadedNewObject) }],
+      ));
     } catch (dbErr) {
       await releaseUnboundOwnerClaim(ctx.engine, claimRollback);
       rethrowCapabilityRefusal(dbErr);
       // Rollback only a brand-new exclusive object that no concurrent adopter recorded in files.
-      if (uploadedNewObject && await isStoragePathUnrecorded(ctx.engine, storagePath)) {
-        try {
-          await storage.delete(storagePath);
-        } catch { /* best effort cleanup */ }
-      }
+      if (uploadedNewObject) await takeBackUpload(ctx.engine, storage, storagePath, hash);
       throw dbErr;
     }
     if (!written.length) {
@@ -351,6 +349,7 @@ const file_register: Operation = {
     if (owned[0]!.n > 0) throw opError('invalid_params', `${storagePath} is already registered to a different page, filename or source.`,
       'A registration never moves an existing row. Register under a path no other row uses. Nothing was recorded.');
     if (ctx.dryRun) return { dry_run: true, action: 'file_register', storage_path: storagePath };
+    const registered = await readRecordedFile(ctx.engine, storagePath);
     const { hashStoredObject } = await import('../storage.ts');
     let stored: { size: number; sha256: string } | null;
     try { stored = await storage.exists(storagePath) ? await hashStoredObject(storage, storagePath) : null; }
@@ -359,7 +358,7 @@ const file_register: Operation = {
     if (stored.size !== size || stored.sha256 !== hash) throw opError('storage_error', `The object at ${storagePath} does not match size_bytes and content_hash, so no row was recorded.`,
       'Register the size and SHA-256 of the bytes actually stored at that path.');
     const { executeRawJsonb, FILES_METADATA_MERGE_SQL } = await import('../sql-query.ts');
-    const written = await executeRawJsonb(ctx.engine,
+    const written = await recordUpload(ctx.engine, storage, { path: storagePath, hash, replaces: false }, tx => executeRawJsonb(tx,
       `INSERT INTO files (page_slug, filename, storage_path, mime_type, size_bytes, content_hash, source_id, page_id, metadata)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
        ON CONFLICT (storage_path) DO UPDATE SET
@@ -371,7 +370,7 @@ const file_register: Operation = {
          AND files.source_id IS NOT DISTINCT FROM EXCLUDED.source_id AND files.page_id IS NOT DISTINCT FROM EXCLUDED.page_id
        RETURNING 1`,
       [pageSlug, filename, storagePath, (p.mime_type as string | undefined) ?? null, size, hash, sourceId, pageId],
-      [metadata]);
+      [{ ...metadata, ...attachedMark(registered, hash, true) }]));
     if (!written.length) throw opError('invalid_params', `${storagePath} was registered to a different page, filename or source meanwhile.`, 'Nothing was recorded.');
     return { status: 'registered', storage_path: storagePath, size_bytes: size };
   },

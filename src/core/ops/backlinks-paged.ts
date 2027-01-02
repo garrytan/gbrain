@@ -21,6 +21,7 @@ import {
 import { mentionCoverageNotice, readMentionCoverage, type MentionCoverage } from '../mentions/coverage.ts';
 import { readEntityReferencesConfig, readRowPageStatus } from '../entity-references-config.ts';
 import { visiblePageTypes } from './stats-by.ts';
+import { howManyFit, LISTING_AROUND_BYTES, listingBytes } from '../search/answer-size.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 
 export interface BacklinkPage {
@@ -129,7 +130,12 @@ export async function readBacklinkPage(ctx: OperationContext, p: Record<string, 
   const recordMetadata = type !== undefined && canonicalRecordTypes((await readEntityReferencesConfig(ctx.engine)).recordTypes, resolved.scope.pack)
     .includes(canonicalTypeOf(type, resolved.scope.pack));
   const pageStatus = !recordMetadata && await readRowPageStatus(ctx.engine);
-  return { ...await readReferrerPage(ctx.engine, resolved.scope, { type, limit, cursor, recordMetadata, pageStatus }), coverage };
+  const read = (rows: number) => readReferrerPage(ctx.engine, resolved.scope, { type, limit: rows, cursor, recordMetadata, pageStatus });
+  const page = await read(limit);
+  // #13137: rows that no agent's client would show wait for the next page.
+  const most = await listingBytes(ctx);
+  const fit = most === null ? page.rows.length : howManyFit(page.rows, most - LISTING_AROUND_BYTES);
+  return { ...fit < page.rows.length ? await read(fit) : page, coverage };
 }
 
 /**
@@ -138,11 +144,14 @@ export async function readBacklinkPage(ctx: OperationContext, p: Record<string, 
  * own `status` (the relationship's temporal state) and the `status` input
  * filter are unchanged.
  */
-export async function withLinkPageStatus(ctx: OperationContext, policy: () => Promise<PageReadPolicy>, links: Link[]): Promise<Array<Link & { page_status?: string }>> {
-  if (!links.length || !(await readRowPageStatus(ctx.engine))) return links;
-  const excludePrivate = (await policy()).excludePrivate === true;
-  const status = await readPageStatusByRef(ctx.engine, links.map(l => ({ source_id: l.from_source_id, slug: l.from_slug })), { excludePrivate })
+export async function readLinkPageStatus(ctx: OperationContext, policy: PageReadPolicy, links: Link[]): Promise<Map<string, string>> {
+  if (!links.length || !(await readRowPageStatus(ctx.engine))) return new Map();
+  return readPageStatusByRef(ctx.engine, links.map(l => ({ source_id: l.from_source_id, slug: l.from_slug })), { excludePrivate: policy.excludePrivate === true })
     .catch(() => new Map<string, string>());
+}
+
+/** Puts each referring page's status from `readLinkPageStatus` on its link row. */
+export function withLinkPageStatus(status: Map<string, string>, links: Link[]): Array<Link & { page_status?: string }> {
   return links.map(l => {
     const value = status.get(`${l.from_source_id}:${l.from_slug}`);
     return value ? { ...l, page_status: value } : l;

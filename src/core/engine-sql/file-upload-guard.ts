@@ -22,6 +22,8 @@ export interface FileUploadOwnerRow {
   filename: string;
   content_hash: string;
   storage_lane: string | null;
+  /** The folders in which `gbrain files sync` found these bytes (name and a hash of the path), the last one first; null when it did not store them. */
+  sync_folders?: string[] | null;
   owner_page_slug: string | null;
   owner_page_deleted_at: unknown;
   slug_page_id: number | null;
@@ -34,6 +36,8 @@ export interface FileUploadTarget {
   pageSlug: string | null;
   targetPageId: number | null;
   filename: string;
+  /** SHA-256 of the bytes about to be stored: a page may store the same bytes again where a copy still needs them. Without it they count as other bytes. */
+  hash?: string;
   /** True for untrusted/remote callers: suppresses other pages' slugs and source names in errors. */
   remote: boolean;
 }
@@ -54,6 +58,7 @@ const FILE_UPLOAD_OWNER_SQL = `SELECT
   f.filename,
   f.content_hash,
   f.metadata->>'storage' AS storage_lane,
+  CASE WHEN f.metadata->>'sync_hash' = regexp_replace(f.content_hash, '^sha256:', '') THEN f.metadata->'sync_folders' END AS sync_folders,
   p.slug AS owner_page_slug,
   p.deleted_at AS owner_page_deleted_at,
   slug_p.id AS slug_page_id,
@@ -140,11 +145,24 @@ export function normalizeFileHash(hash: string): string {
   return hash.replace(/^sha256:/, '');
 }
 
-export function storagePathExistsError(storagePath: string): OperationError {
+/** The row recorded for a storage path, whichever page has it. */
+export async function readRecordedFile(engine: Pick<BrainEngine, 'executeRaw'>, storagePath: string): Promise<{ content_hash: string } | null> {
+  return (await engine.executeRaw<{ content_hash: string }>('SELECT content_hash FROM files WHERE storage_path = $1', [storagePath]))[0] ?? null;
+}
+
+export function storagePathExistsError(storagePath: string, removeCommand?: string): OperationError {
   return opError(
     'invalid_params',
     `${storagePath} already exists in storage and is not owned by this page, so nothing was uploaded.`,
-    UPLOAD_CONFLICT_SUGGESTION,
+    removeCommand ? `${UPLOAD_CONFLICT_SUGGESTION} If that stored file is no longer needed, delete it first: ${removeCommand}` : UPLOAD_CONFLICT_SUGGESTION,
+  );
+}
+
+function keptCopyFileError(target: FileUploadTarget): OperationError {
+  return target.remote ? storagePathExistsError(target.storagePath) : opError(
+    'invalid_params',
+    `${target.storagePath} is still needed by the kept copy of a deleted page (gbrain pages kept), so nothing was uploaded.`,
+    'Upload under a different filename, or bring that page back first.',
   );
 }
 
@@ -253,9 +271,64 @@ export function classifyFileUploadOwnership(row: FileUploadOwnerRow | null, targ
     : { kind: 'conflict', row, error: fileUploadOwnerConflictError(row, target) };
 }
 
+/** Whether this login can see the kept copies of deleted pages, and change them; null where the database has none. */
+export async function keptCopyRights(exec: RawExec): Promise<{ readable: boolean; writable: boolean } | null> {
+  return (await exec.executeRaw<{ readable: boolean; writable: boolean }>(`SELECT has_table_privilege(t, 'SELECT') AND NOT row_security_active(t) AS readable,
+    has_table_privilege(t, 'SELECT') AND has_table_privilege(t, 'UPDATE') AND NOT row_security_active(t) AS writable FROM to_regclass('kept_page_rows') AS t WHERE t IS NOT NULL`))[0] ?? null;
+}
+
+/** A login that can't see the copies gets a no for a page's file: overwriting it could lose the last one. A database from before the copies has none. */
+async function keptCopyNeeds(exec: RawExec, row: FileUploadOwnerRow, storagePath: string): Promise<boolean> {
+  const table = await keptCopyRights(exec);
+  if (!table?.readable) return table !== null && row.page_slug !== null;
+  return (await exec.executeRaw(`SELECT 1 FROM kept_page_rows WHERE tbl = 'files' AND data->>'storage_path' = $1 LIMIT 1`, [storagePath])).length > 0;
+}
+
+/** A kept copy needs the bytes at this path and they are not the ones about to be stored. A copy that was brought back no longer counts, unless that stopped halfway. */
+async function copyNeedsOtherBytes(exec: RawExec, target: FileUploadTarget): Promise<boolean> {
+  const table = await keptCopyRights(exec);
+  if (!table?.readable) return false;
+  return (await exec.executeRaw(`SELECT 1 FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE r.tbl = 'files' AND r.data->>'storage_path' = $1
+    AND regexp_replace(COALESCE(r.data->>'content_hash', ''), '^sha256:', '') <> $2 AND (k.restored_at IS NULL
+      OR EXISTS (SELECT 1 FROM pages h WHERE h.id = k.page_id AND h.source_id = k.source_id AND h.deleted_at = k.restored_at)) LIMIT 1`,
+    [target.storagePath, normalizeFileHash(target.hash ?? '')])).length > 0;
+}
+
 export async function inspectFileUploadOwnership(exec: RawExec, target: FileUploadTarget): Promise<FileUploadOwnership> {
   const row = await readFileUploadOwner(exec, target.storagePath);
-  return classifyFileUploadOwnership(row, target);
+  const owner = classifyFileUploadOwnership(row, target);
+  // Without a write owner the row outlives its erased page, and the owner's copy of that page still needs the stored file.
+  if (row && owner.kind === 'owned' && row.page_id === null && await keptCopyNeeds(exec, row, target.storagePath)) {
+    return { kind: 'conflict', row, error: storagePathExistsError(target.storagePath) };
+  }
+  if (row && owner.kind === 'owned' && row.page_id !== null && await copyNeedsOtherBytes(exec, target)) {
+    return { kind: 'conflict', row, error: keptCopyFileError(target) };
+  }
+  return owner;
+}
+
+/**
+ * #14055: `files sync` stores a file under its path inside the synced folder, so the same path in two folders is one stored
+ * object. Other bytes are replaced only by a folder that held the stored ones, or with `replace` (--yes). A row that names no
+ * folder (an upload, or a sync by an older gbrain) gets one from the first sync that finds the same bytes.
+ */
+export async function inspectSyncedFile(exec: RawExec, target: FileUploadTarget & { hash: string }, sync: { syncFolder: string; replace: boolean }): Promise<FileUploadOwnership> {
+  const ownership = await inspectFileUploadOwnership(exec, target);
+  if (ownership.kind !== 'owned' || sync.replace || normalizeFileHash(ownership.row.content_hash) === target.hash) return ownership;
+  const from = ownership.row.sync_folders ?? [];
+  if (from.includes(sync.syncFolder)) return ownership;
+  return { kind: 'conflict', row: ownership.row, error: opError('invalid_params',
+    `the file stored under this name is a different one${from.length ? `, synced from another folder (${from[0]})` : ', and nothing says it came from this folder'}, so it was kept and this one was not uploaded. `
+      + 'To keep both, rename this file or put it into a subfolder. To replace the stored one, for example after moving or editing this folder, run the sync again with --yes.',
+    'Ask the user which file to keep. A replaced file cannot be brought back from storage.') };
+}
+
+/** The folder holds the stored bytes, so a later edit there is an edit of this file. */
+export async function recordSyncFolder(exec: RawExec, row: FileUploadOwnerRow, file: { storagePath: string; syncFolder: string; hash: string }): Promise<void> {
+  const folders = row.sync_folders ?? [];
+  if (folders.includes(file.syncFolder)) return;
+  await exec.executeRaw(`UPDATE files SET metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || jsonb_build_object('sync_folders', $2::text::jsonb, 'sync_hash', $3::text)
+    WHERE storage_path = $1 AND content_hash = $4`, [file.storagePath, JSON.stringify([file.syncFolder, ...folders].slice(0, 20)), file.hash, row.content_hash]);
 }
 
 export async function claimUnboundFileOwner(

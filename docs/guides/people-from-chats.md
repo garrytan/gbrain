@@ -59,6 +59,13 @@ decision you reverse with `gbrain dedupe undo <decision id>`. A verdict about pr
 names no one. If an earlier verdict for the same name is already committed to git, a database-only one refuses
 (`people_verdict_refused`); undo the committed one first.
 
+## When a chat grows after a promote
+
+A chat that gets another message is read again. Its facts about the promoted name go to the same page, also in other
+words, when every fact of that name in the chat had been moved there. They stay without a page when only some had been
+moved, when you marked the name as two people, when the promote was undone, when an assistant said the line, and when
+the fact is shared but the page is private. Promote the name again with `--into <page>` to move what belongs there.
+
 ## Undo
 
 ```bash
@@ -94,4 +101,6 @@ ones included, and for which sources, and records your consent to exactly that. 
 recreated source sends nothing until you turn it on again, and turning it off stops a run that is already going
 before its next call. Guest sources are never included. Spend is capped at $0.25 a day
 (`cycle.synthesize_people.max_daily_cost_usd`). Pick the model with `cycle.synthesize_people.model`.
+An answer the step cannot read is bought at most three times for the same notes; the candidate is then held and the step
+reports `warn`. A held candidate is asked about again when its notes change or when you turn the check on again.
 `cycle.synthesize_people.route batch` asks for the batch lane, which this build does not have, so the step skips.

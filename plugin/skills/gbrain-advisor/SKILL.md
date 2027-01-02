@@ -12,11 +12,17 @@ triggers:
   - "gbrain advisor"
   - "advise me on my brain"
   - "weekly brain checkup"
+  - "how can I use gbrain better"
+  - "get more from gbrain"
+  - "review how I use gbrain"
+  - "which improvements matter most"
 tools:
   - advisor
 mutating: false
 when_to_use: "Use when the user asks: \"what should I do to get more out of gbrain\", \"is my brain set up right\", \"gbrain advisor\", \"advise me on my brain\", \"weekly brain checkup\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # gbrain Advisor
 

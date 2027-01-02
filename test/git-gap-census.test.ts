@@ -95,6 +95,13 @@ for (const backend of testBackends()) describe(`git-gap census (git-canonical G1
     expect(compareInlineExportFile(Buffer.from(text.replace('validate: false\n', '')), 'cmp/page.md', snapshot)).toEqual({ state: 'equal' });
   });
 
+  test('a file that sync reads by quoting a value compares like any other', async () => {
+    await engine.putPage('cmp/reply', { type: 'note', title: 'Re: lunch', compiled_truth: 'We meet at noon.', timeline: '' });
+    const snapshot = await snapshotOf('cmp/reply'), file = (title: string) => Buffer.from(`---\ntitle: ${title}\ntype: note\n---\nWe meet at noon.\n`);
+    expect(compareInlineExportFile(file('Re: lunch'), 'cmp/reply.md', snapshot)).toEqual({ state: 'equal' });
+    expect(compareInlineExportFile(file('Re: dinner'), 'cmp/reply.md', snapshot)).toEqual({ state: 'differs', paths: ['/title'] });
+  });
+
   test('a forgotten fact renders withdrawn, and a file still showing it active differs', async () => {
     await engine.putPage('forget/inline', { type: 'note', title: 'Inline', compiled_truth: renderFactsTable([fact('Forgotten synthetic claim')]), timeline: '' });
     const before = await rendered('forget/inline');
@@ -225,6 +232,22 @@ for (const backend of testBackends()) describe(`git-gap census (git-canonical G1
     await engine.executeRaw("UPDATE sources SET config=jsonb_build_object('mirror_read_only',true) WHERE id='default'");
     expect((await censusGitGap(engine, 'default', { sample: 0 })).declared.mirror_source).toBe(13);
   }, 120000);
+
+  test('a committed file is ignored only once it was taken out of the index, also in a folder of the repository', async () => {
+    const repo = tempDir('git-gap-tracked-'), root = join(repo, 'brain');
+    git(repo, 'init', '-q');
+    await engine.putPage('notes/kept', { type: 'note', title: 'Kept', compiled_truth: 'Kept.', timeline: '' });
+    await engine.putPage('notes/taken-out', { type: 'note', title: 'Taken out', compiled_truth: 'Taken out.', timeline: '' });
+    await engine.putPage('notes/new', { type: 'note', title: 'New', compiled_truth: 'New.', timeline: '' });
+    for (const slug of ['notes/kept', 'notes/taken-out']) put(root, `${slug}.md`, await rendered(slug));
+    commitAll(repo, 'init');
+    put(repo, '.gitignore', 'brain/notes/\n');
+    await useCheckout(root);
+    const states = async () => { const found: Record<string, string> = {}; await censusGitGap(engine, 'default', { sample: 0, collect: p => { found[p.slug] = p.declared ?? p.state; } }); return found; };
+    expect(await states()).toEqual({ 'notes/kept': 'equal', 'notes/taken-out': 'equal', 'notes/new': 'git_ignored' });
+    git(repo, 'rm', '-q', '--cached', 'brain/notes/taken-out.md');
+    expect(await states()).toEqual({ 'notes/kept': 'equal', 'notes/taken-out': 'git_ignored', 'notes/new': 'git_ignored' });
+  }, 60000);
 
   test('#7618: in the conversion plan, a batch with a page beyond a symlink is classified, not refused', async () => {
     const root = tempDir('git-gap-census-symlink-');

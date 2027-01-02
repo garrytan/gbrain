@@ -56,7 +56,9 @@ names it in `source_id`.
 
 Most sources are a Git checkout (`local_path`) plus the pages gbrain derived
 from it. The files are the record people read, review and clone; the
-database is an index that gbrain can rebuild from them. How tightly the
+database holds an index of them that gbrain can rebuild. It also holds
+[things no file has](../guides/where-your-memory-lives.md#only-in-the-database),
+so it needs its own backup. How tightly the
 database follows Git depends on the source:
 
 | Source | Where the record is | How the database follows |

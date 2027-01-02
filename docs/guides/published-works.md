@@ -55,6 +55,14 @@ gbrain works add https://acme-example.com/essays/shipping-fast --source my-works
 gbrain works refresh media/essay/2026-03-14-shipping-fast-abcd1234 --source my-works
 ```
 
+### What a later sync or refresh changes on a saved page
+
+- **Text you edited stays.** Once the words of a page differ from what GBrain saved there, no sync, `works add`, `works import` or `works refresh` replaces them. Frontmatter, spacing, facts and takes, links added with `gbrain link`, the timeline and an attached transcript don't count as edits: the page keeps following its feed, and facts, takes, links, timeline and transcript are carried over. (Frontmatter such as the title comes from the feed.) When a newer version arrives for an edited page, the sync names the page once for that version (`keptEdited` in `--json`). To take GBrain's version instead, run `gbrain works refresh <slug> --source my-works --replace-edited`. `gbrain history <slug>` keeps the edited text, and text you bring back with `gbrain revert` stays. On a page an earlier GBrain saved, nothing may show whether somebody edited it: GBrain then takes the newer version, keeps the earlier text in the history and names the page in the output.
+- **An article keeps its full text.** A feed entry with no text, or only the first part of it, updates the title and description and leaves the saved `## Content`. Text fetched from the article's own page is also kept over any shorter feed text. If the author really cut the post, run `gbrain works refresh <slug>`.
+- **Guests, topics and tags from an import file stay**, joined with the feed's own, until the next import of that row.
+- **Captions that arrive late are picked up.** A video saved without captions is asked for them again 1, 6, 24, 72 and 168 hours after the previous request, at most 10 videos per sync, and then left alone. Captions start no AI work.
+- **Character sets:** feeds and article pages in ISO-8859-1, Windows-1252 and other declared character sets are read as such. Pages saved with `�` in place of accented letters are corrected by the next sync or refresh that fetches them.
+
 Batch-import historical archives (`urls`, `jsonl`, or `csv`) with resumable SHA-256 checkpoints:
 
 ```bash
@@ -79,10 +87,17 @@ gbrain works attach-transcript <slug> --source my-works --file ./episode.vtt
 
 (`gbrain works transcript` is an alias for `attach-transcript`.) The normalized transcript is stored inside a GBrain-owned fence (`<!-- gbrain:owner-transcript:start -->`) with `transcript_status: owner_attached`. It survives deleting the local file and takes precedence over provider captions across future retitled re-syncs.
 
+## Who Is Speaking
+
+A transcript that names its speakers (WebVTT `<v Name>` voices, or the podcast namespace's JSON format) is stored as one `Name: words` paragraph per turn. In such a file, words without a name are stored under `Unknown speaker`, never under the owner's name. When a feed offers several transcripts, one in a format that can name speakers is used before SubRip or plain text. Most YouTube captions and SubRip files name nobody; their text is stored as one unattributed paragraph.
+
+Transcripts stored before gbrain kept the names are not changed by an ordinary sync. `gbrain works list --source my-works --json` shows which works have a transcript (`transcript_status`); `gbrain sync --source my-works --full` reads the published ones again, and a file you attached must be attached again. The catalog never extracts facts from its pages. If you ran fact or atom extraction on them yourself, run it again after the transcripts are corrected.
+
 ## Authorship, Shared Channels & Adoption
 
 - **Solo feeds (`--ownership solo`):** Feed-level author metadata is checked against your `--owner-slug` page's title and aliases. Mismatches hold the feed (`feed_author_mismatch`) instead of miscrediting third-party content as `first_party`.
 - **Shared multi-host channels (`--ownership shared`):** Passing or guest mentions in titles/descriptions never auto-stamp `first_party` or `hosted_by`. First-party attribution requires an owner-curated playlist, unambiguous structured role metadata (`<podcast:person role="host">`), or explicit confirmation via `gbrain works confirm-role <slug> --source my-works --role host`. Unstructured `--match-host` matches queue in `gbrain works status --candidates`.
+- **Items that share a link:** When a feed gives several items one link (the show's home page in every episode, or one page with an anchor per entry), each item is told apart by its own id and gets its own page. Such a page has no address of its own, so `gbrain works refresh` leaves it to the feed's next sync.
 - **Pre-existing manual pages:** Matching URLs in another source default to `--on-existing skip` (surfaced as adoption candidates in `gbrain works status`). Use `--on-existing alias` or `gbrain works adopt <source>:<slug>` to link without overwriting manual notes.
 
 ## Privacy, Secret Isolation & Retraction

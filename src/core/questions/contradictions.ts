@@ -18,7 +18,7 @@ import type { PinRow } from './store.ts';
 import { PINNED_QUESTION_MARKER } from './identity.ts';
 import { canonicalClaimAttribute, entityNames, headingMatchesEntity, mentionsValue, pageParagraphs, paragraphAnchor, paragraphHeadingStacks, textClaims, type TextClaim } from '../paragraphs.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
-import { privateFactFilterForReader, privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { closedLinkFilterForCaller, privateFactFilterForReader, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 
 export const MAX_CANDIDATE_PAGES = 50;
@@ -111,7 +111,7 @@ export async function findContradictions(engine: BrainEngine, pin: Pick<PinRow, 
        AND p.type NOT IN ('question', 'synthesis') AND NOT (p.frontmatter ? '${PINNED_QUESTION_MARKER}') AND ${quarantineFilterFragment('p')}
        AND ($3::text IS NULL OR p.slug LIKE $3 OR p.slug = ANY($5::text[]))
        AND (p.slug = ANY($5::text[]) OR p.compiled_truth ~* $4
-         OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = ANY($6::integer[])))
+         OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = ANY($6::integer[])${opts.gated ? ` AND ${closedLinkFilterForCaller('l')}` : ''}))
        ${opts.gated ? `AND ${privatePagesFilterForCaller('p')}` : ''}
      ORDER BY p.updated_at DESC, p.id DESC LIMIT ${MAX_CANDIDATE_PAGES}`,
     [pin.source_id, pin.watermark_at, prefix, pattern, [...entitySlugs], entities.flatMap(e => (e.id === null ? [] : [e.id]))]);

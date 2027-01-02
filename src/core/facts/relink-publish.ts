@@ -14,9 +14,10 @@
  * Each fact's whole row is pinned by hash at admission. Preparation and the
  * locked validation classify every pinned fact the same way or the request
  * is refused as `revision_conflict`. An exact duplicate of an active fact on
- * the page (or of an earlier fact in the same request) is retired the way
- * phantom merge retires duplicates: moved to the entity, expired and
- * detached, never deleted. Relink never supersedes anything; similar facts
+ * the page (or of an earlier fact in the same request) that also says its
+ * dates and typed claim (restatement.ts) is retired the way phantom merge
+ * retires duplicates: moved to the entity, expired and detached, never
+ * deleted. Relink never supersedes anything; similar facts
  * stay active for the conflict sweep, which the request queues in the same
  * transaction.
  */
@@ -25,6 +26,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
+import { isConnectorPage } from './connector-pages.ts';
 import { factsFenceSection, formatFenceDate, parseFactsFence, upsertFactRow } from '../facts-fence.ts';
 import { withHeldFactsFence } from './unfenced-facts.ts';
 import { digest } from '../persistence/digest.ts';
@@ -33,6 +35,9 @@ import type { WriteRequest } from '../persistence/model.ts';
 import { readFacts, type FactSnapshot } from '../persistence/prepared-maintenance.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 import { decideSingleFact } from './single-prepare.ts';
+import { carryRestatements } from './derivation-inputs.ts';
+import { isExtractedSource } from './audit-sources.ts';
+import { figureDate, savedDetails, saysAllOf, type SavedFact } from './restatement.ts';
 import { isFactWithdrawn } from './withdrawal.ts';
 import { appendContextNote } from './subject-infer.ts';
 import { normalizeTargetFences } from '../fence-repair/import-step.ts';
@@ -41,6 +46,7 @@ import { pageFencesNormalized } from '../fence-repair/report.ts';
 import { segmentedOverCeiling, wholeBodySnapshot } from '../persistence/segmented-apply.ts';
 import { withPendingFenceRows } from '../eligibility/fence-overlay.ts';
 import { isTrustTier, minTrust, type TrustTier } from '../trust/tier.ts';
+import { storedClaimOrigin, type ClaimOrigin } from './claim-origin.ts';
 
 export const RELINK_OPERATION = 'relink_facts';
 
@@ -49,7 +55,8 @@ export interface RelinkIntentFact { id: number; hash: string; tier: string; mode
 export interface RelinkIntent { kind: 'relink_facts'; run_id: string; queue_conflict: boolean; facts: RelinkIntentFact[] }
 
 export interface RelinkGroupOutcome {
-  linked: Array<{ id: number; row_num: number }>;
+  /** `row_num` null: the page is one a connector writes, so the fact names it and its Facts table is left alone. */
+  linked: Array<{ id: number; row_num: number | null }>;
   deduped: Array<{ id: number; duplicate_of: number }>;
   skipped: Array<{ id: number; reason: RelinkSkipReason }>;
   queued: number;
@@ -63,12 +70,12 @@ export function relinkFactHash(snapshot: FactSnapshot): string {
 export type RelinkSkipReason = 'revision_conflict' | 'withdrawn' | 'claim_unfenceable' | 'visibility_conflict';
 
 type Classified =
-  | { id: number; action: 'link'; value: Record<string, unknown>; trustTier?: TrustTier; flagged?: boolean }
+  | { id: number; action: 'link'; value: Record<string, unknown>; origin?: ClaimOrigin; trustTier?: TrustTier; flagged?: boolean }
   | { id: number; action: 'retire'; duplicateOf: number }
   | { id: number; action: 'skip'; reason: RelinkSkipReason };
 
 /** The fence cell a relinked row renders as. */
-function fenceRow(v: Record<string, unknown>, rowNum: number, context: string) {
+function fenceRow(v: Record<string, unknown>, rowNum: number, context: string, origin?: ClaimOrigin) {
   return {
     rowNum, claim: String(v.fact), kind: v.kind as never, confidence: Number(v.confidence ?? 1),
     visibility: v.visibility as never, notability: (v.notability ?? 'medium') as never,
@@ -80,6 +87,7 @@ function fenceRow(v: Record<string, unknown>, rowNum: number, context: string) {
     ...(v.claim_value != null ? { claimValue: Number(v.claim_value) } : {}),
     ...(v.claim_unit ? { claimUnit: String(v.claim_unit) } : {}),
     ...(v.claim_period ? { claimPeriod: String(v.claim_period) } : {}),
+    ...(origin ? { origin } : {}),
     ...(v.attributed_to === 'user' || v.attributed_to === 'assistant' || v.attributed_to === 'other' ? { attributedTo: v.attributed_to as 'user' | 'assistant' | 'other' } : {}),
   };
 }
@@ -101,9 +109,9 @@ function fenceInstant(value: unknown): string | null {
  * a cell cannot hold) would be expired and re-inserted as a different fact, or
  * have its dates rounded, by the page projection, so it is never moved.
  */
-function roundTrips(v: Record<string, unknown>, context: string): boolean {
+function roundTrips(v: Record<string, unknown>, context: string, origin?: ClaimOrigin): boolean {
   if (v.valid_from != null && fenceInstant(v.valid_from) === null || v.valid_until != null && fenceInstant(v.valid_until) === null) return false;
-  const parsed = parseFactsFence(upsertFactRow('', fenceRow(v, 1, context)).body);
+  const parsed = parseFactsFence(upsertFactRow('', fenceRow(v, 1, context, origin)).body);
   const cell = parsed.facts[0];
   return parsed.warnings.length === 0 && parsed.facts.length === 1 && cell!.active && cell!.claim === String(v.fact)
     && cell!.visibility === v.visibility && (cell!.context ?? '') === context;
@@ -115,9 +123,12 @@ function isActiveUnlinked(v: Record<string, unknown>, now: number): boolean {
 }
 
 async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent, lock: boolean): Promise<Classified[]> {
+  const inDatabase = await isConnectorPage(db, row.source_id, row.slug);
   const current = await readFacts(db, row.source_id, intent.facts.map(f => f.id), lock, 'target', row.slug);
+  const savedAt = new Map((await db.executeRaw<{ id: number | string; created_at: Date | string }>('SELECT id, created_at FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[])', [row.source_id, intent.facts.map(f => f.id)]))
+    .map(r => [Number(r.id), r.created_at]));
   const now = Date.now();
-  const seen = new Map<string, { id: number; visibility: string }>();
+  const seen = new Map<string, Array<{ id: number; visibility: string; saved: SavedFact }>>();
   const out: Classified[] = [];
   for (const f of intent.facts) {
     const snap = current.find(c => c.id === f.id);
@@ -127,7 +138,8 @@ async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent
     }
     const v = snap.value;
     const visibility = v.visibility as 'private' | 'world';
-    if (!roundTrips(v, appendContextNote(v.context as string | null, f.note))) {
+    const origin = storedClaimOrigin(snap);
+    if (!inDatabase && !roundTrips(v, appendContextNote(v.context as string | null, f.note), origin)) {
       out.push({ id: f.id, action: 'skip', reason: 'claim_unfenceable' });
       continue;
     }
@@ -135,12 +147,14 @@ async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent
       out.push({ id: f.id, action: 'skip', reason: 'withdrawn' });
       continue;
     }
-    // The page projection indexes one active fence row per (claim, source), whatever
+    // The page projection indexes one active fence row per (claim, source, dates, typed claim), whatever
     // its visibility; a second one would be expired right after it was linked.
-    const [same] = await db.executeRaw<{ id: number | string; visibility: string }>(
-      `SELECT id, visibility FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL
-         AND expired_at IS NULL AND fact=$3 AND source IS NOT DISTINCT FROM $4 ORDER BY id LIMIT 1`,
-      [row.source_id, row.slug, String(v.fact), v.source ?? null]);
+    const saved = { ...v, created_at: savedAt.get(f.id)! } as unknown as SavedFact;
+    const extracted = isExtractedSource(v.source as string | null);
+    const same = (await db.executeRaw<SavedFact & { id: number | string; visibility: string }>(
+      `SELECT id, visibility, fact, valid_from, valid_until, created_at, claim_metric, claim_value, claim_unit, claim_period FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL
+         AND expired_at IS NULL AND fact=$3 AND source IS NOT DISTINCT FROM $4 ORDER BY id`,
+      [row.source_id, row.slug, String(v.fact), v.source ?? null])).find(r => extracted || saysAllOf(r, saved));
     if (same) {
       out.push(same.visibility === visibility ? { id: f.id, action: 'retire', duplicateOf: Number(same.id) }
         : { id: f.id, action: 'skip', reason: 'visibility_conflict' });
@@ -160,20 +174,20 @@ async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent
       }
     }
     const exact = await decideSingleFact(db, row.source_id,
-      { entity_slug: row.slug, fact: String(v.fact), kind: v.kind as never, visibility }, null);
+      { entity_slug: row.slug, fact: String(v.fact), kind: v.kind as never, visibility, ...(extracted ? {} : { stated: savedDetails(saved) }) }, null, null, null, { dropOnly: true });
     if (exact.status === 'duplicate' && exact.candidate) {
       out.push({ id: f.id, action: 'retire', duplicateOf: Number(exact.candidate.id) });
       continue;
     }
     const key = JSON.stringify([String(v.fact), v.source ?? null]);
-    const earlier = seen.get(key);
+    const earlier = seen.get(key)?.find(e => extracted || saysAllOf(e.saved, saved));
     if (earlier !== undefined) {
       out.push(earlier.visibility === visibility ? { id: f.id, action: 'retire', duplicateOf: earlier.id }
         : { id: f.id, action: 'skip', reason: 'visibility_conflict' });
       continue;
     }
-    seen.set(key, { id: f.id, visibility });
-    out.push({ id: f.id, action: 'link', value: v, ...(isTrustTier(snap.trust_tier) ? { trustTier: snap.trust_tier } : {}), ...(snap.flagged ? { flagged: true } : {}) });
+    seen.set(key, [...(seen.get(key) ?? []), { id: f.id, visibility, saved }]);
+    out.push({ id: f.id, action: 'link', value: { ...v, valid_from: v.valid_from ?? figureDate(saved, saved.created_at, saved.valid_until) }, ...(origin ? { origin } : {}), ...(isTrustTier(snap.trust_tier) ? { trustTier: snap.trust_tier } : {}), ...(snap.flagged ? { flagged: true } : {}) });
   }
   return out;
 }
@@ -199,12 +213,13 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
   const planned = await classify(engine, row, intent, false);
   const byId = new Map(intent.facts.map(f => [f.id, f]));
   const links = planned.filter((c): c is Extract<Classified, { action: 'link' }> => c.action === 'link');
+  const fencedLinks = await isConnectorPage(engine, row.source_id, row.slug) ? [] : links;
 
   let body = snapshot.page.compiled_truth;
   let timeline = snapshot.page.timeline;
   let normalized: Record<string, unknown> = {};
   const rowNums = new Map<number, number>();
-  if (links.length) {
+  if (fencedLinks.length) {
     // #6188 (D20): Tier 1 normalizes the entity's stored fence in this write; a residual refuses typed `target_fence_malformed`.
     const target = await normalizeTargetFences(engine, { sourceId: row.source_id, slug: row.slug, kind: 'facts', page: snapshot.page });
     ({ compiled_truth: body, timeline } = await withHeldFactsFence(engine, row.source_id, row.slug, { compiled_truth: target.page.compiled_truth, timeline: target.page.timeline }));
@@ -214,20 +229,20 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
     const fenced = { compiled_truth: body, timeline: timeline ?? '' };
     const max = await engine.maxFenceRowNum(row.source_id, row.slug);
     let next = Math.max(max, 0, ...[fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFence(text).facts.map(f => f.rowNum))) + 1;
-    for (const link of links) {
+    for (const link of fencedLinks) {
       const v = link.value;
       const rowNum = next++;
       rowNums.set(link.id, rowNum);
       // #6385 R12: a fence that does not parse cleanly refuses typed (`fence_malformed` below) instead of losing rows.
       fenced[section] = refuseUnparsedRewrite(fenced, row.slug, row.source_id,
-        () => upsertFactRow(fenced[section], fenceRow(v, rowNum, appendContextNote(v.context as string | null, byId.get(link.id)!.note))).body);
+        () => upsertFactRow(fenced[section], fenceRow(v, rowNum, appendContextNote(v.context as string | null, byId.get(link.id)!.note), link.origin)).body);
     }
     ({ compiled_truth: body, timeline } = fenced);
   }
   const pendingNums: number[] = [];
   let pendingTier: TrustTier | null = null;
   let pendingUnconfirmed = false;
-  for (const link of links) {
+  for (const link of fencedLinks) {
     if (link.trustTier && link.trustTier !== 'user_confirmed') {
       pendingNums.push(rowNums.get(link.id)!);
       pendingTier = pendingTier ? minTrust(pendingTier, link.trustTier) : link.trustTier;
@@ -237,7 +252,7 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
   const prepareRelinkPage = async () => (await import('../persistence/page-prepare.ts')).preparePageMutation(engine, { ...row, intent: {
     content: serializePageToMarkdown({ ...snapshot.page, compiled_truth: body, timeline }, snapshot.tags), expected_revision: observedRevision, force: false,
   } }, config);
-  const page = links.length
+  const page = fencedLinks.length
     ? await (pendingNums.length && pendingTier
       ? withPendingFenceRows({ sourceId: row.source_id, slug: row.slug, rowNums: pendingNums, tier: pendingTier, unconfirmed: pendingUnconfirmed }, prepareRelinkPage)
       : prepareRelinkPage())
@@ -258,9 +273,11 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
     for (const c of planned) {
       const f = byId.get(c.id)!;
       if (c.action === 'link') {
-        const rowNum = rowNums.get(c.id)!;
-        const moved = await tx.placeRelinkedFact(row.source_id, { factId: c.id, action: 'link', slug: row.slug,
-          rowNum, context: appendContextNote(c.value.context as string | null, f.note) });
+        const rowNum = rowNums.get(c.id) ?? null;
+        const context = appendContextNote(c.value.context as string | null, f.note);
+        const moved = rowNum !== null ? await tx.placeRelinkedFact(row.source_id, { factId: c.id, action: 'link', slug: row.slug, rowNum, context })
+          : (await tx.executeRaw(`UPDATE facts SET entity_slug=$3, context=$4 WHERE source_id=$1 AND id=$2 AND entity_slug IS NULL AND row_num IS NULL
+              AND source_markdown_slug IS NULL AND expired_at IS NULL RETURNING id`, [row.source_id, c.id, row.slug, context])).length === 1;
         if (!moved) throw changed('A relinked fact was moved by another writer.');
         outcome.linked.push({ id: c.id, row_num: rowNum });
       } else if (c.action === 'retire') {
@@ -268,6 +285,7 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
         const retired = await tx.placeRelinkedFact(row.source_id, { factId: c.id, action: 'retire', slug: row.slug,
           context: appendContextNote(current?.context ?? null, `${f.note} (duplicate of #${c.duplicateOf})`) });
         if (!retired) throw changed('A relinked fact was moved by another writer.');
+        if (c.duplicateOf != null) await carryRestatements(tx, row.source_id, [{ from: c.id, to: Number(c.duplicateOf) }]);
         outcome.deduped.push({ id: c.id, duplicate_of: c.duplicateOf });
       } else {
         outcome.skipped.push({ id: c.id, reason: c.reason });

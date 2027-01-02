@@ -27,7 +27,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { GBrainConfig } from '../../config.ts';
 import type { IdentityDecisionsRead, IdentityMemberRef } from '../../engine-sql/identity-decisions.ts';
 import { listEntityIdentities } from '../../entity-identity.ts';
-import { canonicalOf, committedDecisions, decidedSets, decisionId, forgetDecisions, identityHome, memberKey, recordDecisions, storeMismatch,
+import { apartNow, canonicalOf, committedDecisions, decidedSets, decisionId, forgetDecisions, freeEntityId, identityHome, memberKey, recordDecisions, storeMismatch,
   unpublishableMembers, type DecisionInput, type RecordResult } from '../identity-decisions.ts';
 import { classifyPairs, type ClassifiedPair } from './classes.ts';
 import { exaSettings } from './exa.ts';
@@ -96,7 +96,7 @@ export async function planAutoLinks(engine: BrainEngine, opts: { sourceId?: stri
     }
     if (home && (await unpublishableMembers(engine, home.sourceId, [{ members }])).some(b => b !== null)) { aside('not_publishable'); continue; }
     const decision = decisionId(members);
-    links.push({ pair: p.id, class: cls, decision, members, entity_id: `person-${decision}`, canonical: await canonicalOf(engine, members, home?.sourceId ?? null) });
+    links.push({ pair: p.id, class: cls, decision, members, entity_id: await freeEntityId(engine, `person-${decision}`, members), canonical: await canonicalOf(engine, members, home?.sourceId ?? null) });
   }
   return { switches, links, collapses, set_aside: setAside };
 }
@@ -165,16 +165,19 @@ async function stillCollapsible(engine: BrainEngine, c: CollapsePlan): Promise<b
   const home = await identityHome(engine);
   const keys = members.map(memberKey);
   const ids = new Set([decisionId(members), ...members.map(m => decisionId([m]))]);
-  return ![...(await engine.listIdentityDecisions()).decisions, ...(home ? await committedDecisions(home, ids) : [])].some(d => {
+  const decisions = (await engine.listIdentityDecisions()).decisions;
+  const read = new Map(decisions.map(d => [d.decision_id, d.git_blob]));
+  const unread = (home ? await committedDecisions(home, ids) : []).filter(d => read.get(d.decision_id) !== d.git_blob);
+  return ![...decisions.filter(d => !d.overruled).map(d => ({ verdict: d.verdict, pages: apartNow(d) })), ...unread.map(d => ({ verdict: d.verdict, pages: d.members }))].some(d => {
     if (d.verdict !== 'different') return false;
-    const set = new Set(d.members.map(memberKey));
+    const set = new Set(d.pages.map(memberKey));
     return set.size === 1 ? keys.some(k => set.has(k)) : keys.every(k => set.has(k));
   });
 }
 
 /** The automatic links recorded at or after `since` (epoch ms), newest first; one class when named. */
 export function autoLinksSince(read: IdentityDecisionsRead, since: number, cls?: AutoClass) {
-  return read.decisions.filter(d => d.verdict === 'same' && d.decided_by.startsWith(AUTO_DECIDED_BY)
+  return read.decisions.filter(d => d.verdict === 'same' && !d.overruled && d.decided_by.startsWith(AUTO_DECIDED_BY)
     && (!cls || d.decided_by === `${AUTO_DECIDED_BY}${cls}`) && Date.parse(d.decided_at) >= since)
     .sort((a, b) => (a.decided_at < b.decided_at ? 1 : a.decided_at > b.decided_at ? -1 : 0));
 }

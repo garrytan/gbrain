@@ -71,12 +71,15 @@ import { emptySessionSourceRouting, keepSessionSourceTranscripts, withSessionSou
 import { serializeMarkdown } from '../markdown.ts';
 import { buildExtractedAtomFrontmatter, extractorOwnedAtomSql, isExtractorOwnedAtom, isUserDeletedTombstone, shouldSkipUserDeletedAtom } from '../persistence/atom-preservation.ts';
 import { deriveTrust } from '../trust/taint.ts';
-import { DEFAULT_EXTRACT_MAX_INPUT_CHARS, extractAtomsInput, inputTruncatedLine, recordPartialDisposition, releasePartialDispositions, resolveExtractAtomsInputCap, stampTranscriptTombstone, type ExtractAtomsInput, type ExtractAtomsItem } from './extract-atoms-input.ts';
+import { clipLongMessages } from '../google/google-render.ts';
+import { commitTranscriptPlan, DEFAULT_EXTRACT_MAX_INPUT_CHARS, extractAtomsInput, inputTruncatedLine, recordPartialDisposition, readTranscriptWatermark, releasePartialDispositions, resolveExtractAtomsInputCap, stampTranscriptTombstone, type ExtractAtomsInput, type ExtractAtomsItem } from './extract-atoms-input.ts';
 import { commitExtractionPlan, readPageWatermark } from '../extraction-watermark.ts';
 import { claudeCliSelfSessionIds } from '../ai/providers/claude-cli-scratch.ts';
 import { BudgetExhausted, BudgetTracker, loadPricingOverrides } from '../budget/budget-tracker.ts';
 import type { MaintenanceWriteWait } from '../persistence/maintenance-wait.ts';
+import { checkoutRefreshWait } from '../persistence/refresh-hold.ts';
 import { connectorAtomExclusionSql } from './connector-atoms.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { SOURCE_ATOM_OPT_OUT_SQL, SOURCE_ATOM_OPTED_OUT_SQL, sourceAtomPolicySkip } from './source-atom-policy.ts';
 import { resolveExtractAtomsCostGate, resolveEmbedModelForCostGate, settleExtractAtomsCostGate } from './extract-atoms-cost-gate.ts';
 import { writeReceipt } from '../extract/receipt-writer.ts';
@@ -98,15 +101,18 @@ import { effectiveVisibility, folderRestricted } from '../search/private-visibil
 import { OperationError } from '../ops/contract.ts';
 import { isOpPageSlug } from '../ops/context.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
+import { textExclusionOrReason, type TextExclusion } from './exclude-patterns.ts';
 import { atomBatchAnswered, atomBatchApplied, atomBatchChat, atomBatchKeepsTranscript, atomBatchDetails, atomBatchOrigin, atomBatchSummary, discoverAroundAtomBatches, openAtomBatchLane, startAtomBatchRun, submitAtomBatch } from './extract-atoms-batch-route.ts';
 import type { BatchLaneDeps } from '../ai/batch/lane.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
-import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, renamedPrivateReofferSql, reuseUnchangedAtoms, scanStillCurrentSql, currentPageInput, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
+import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, renamedPrivateReofferSql, reuseUnchangedAtoms, storedAtomVisibility, scanStillCurrentSql, currentPageInput, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { atomGenerationOrigin, atomInputPin, heldAtomInputExclusionSql, publishManagedAtomsWithRename, publishUnmanagedAtoms, resolveTranscriptAtomSlug, resolveTranscriptKeys, retireOnEmptyRescan, retireRenamedOriginAtoms, transcriptRoot } from './extract-atoms-generation.ts';
 import { currentHoldIds, heldForInput } from '../generations/publish.ts';
 import { ATOM_TYPES, ATOMS_RESPONSE_SCHEMA } from './extract-atoms-schema.ts';
 import { parseAtomsOutcome } from './extract-atoms-parse.ts';
+import { readTypedPage } from '../transcripts/pasted-turns.ts';
+import { sanitizeRemoteBody } from '../remote-body.ts';
 export { parseAtomsOutcome, parseAtomsResponse, type AtomsParseOutcome } from './extract-atoms-parse.ts';
 
 const DEFAULT_BUDGET_USD = 0.3;
@@ -144,6 +150,8 @@ const LEGACY_EXTRACTABLE_TYPES = [
 const SYNTHESIS_OUTPUT_TYPES = new Set<string>(['atom', 'concept']);
 
 const PAGE_DISCOVERY_BUDGET = 50;
+/** The most pages one discovery query reads while it looks past excluded ones. */
+const EXCLUDED_WINDOW_MAX = 800;
 const MIN_PAGE_CHARS_FOR_EXTRACTION = 500;
 /** `compiled_truth` has >= `param` characters: octet_length reads a TOASTed size from its header and a character is
  *  1-4 bytes, so only bodies of param..4x param bytes are decompressed (length() decompressed all: 1.3 s at 50k). */
@@ -421,31 +429,40 @@ export async function discoverExtractablePages(
   sourceId: string,
   affectedSlugs?: string[],
   limit: number = PAGE_DISCOVERY_BUDGET,
-  opts: { signal?: AbortSignal; stopSignal?: AbortSignal } = {},
+  opts: { signal?: AbortSignal; stopSignal?: AbortSignal; excludes?: TextExclusion } = {},
 ): Promise<AtomPageInput[]> {
   const hasFilter = Array.isArray(affectedSlugs) && affectedSlugs.length > 0;
   const connectorExclusion = await connectorAtomExclusionSql(engine);
   const cols = `p.id, p.knowledge_revision, (SELECT s.incarnation FROM sources s WHERE s.id=p.source_id) AS source_incarnation, p.slug, p.content_hash, EXTRACT(EPOCH FROM p.updated_at)::double precision AS updated_ms`;
-  const where = `p.source_id = $1 AND p.type = ANY($2::text[]) AND p.deleted_at IS NULL AND p.content_hash IS NOT NULL
+  const where = `p.source_id = $1 AND p.type = ANY($2::text[]) AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND p.content_hash IS NOT NULL
       AND COALESCE(p.frontmatter->>'imported_from', '') <> 'markdown-greenfield' AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
       ${RAW_SOURCE_HOLDER_EXCLUSION_SQL} AND ${minCompiledTruthChars('$3')}
       AND ((TRUE ${MANAGED_ATOM_DISCOVERY_SQL} ${PAGE_SCAN_STATE_EXCLUSION_SQL} ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${renamedPrivateReofferSql()})
-      ${connectorExclusion} ${SOURCE_ATOM_OPT_OUT_SQL} ${heldAtomInputExclusionSql('$5')} ${hasFilter ? 'AND p.slug = ANY($6::text[])' : ''}`;
+      ${connectorExclusion} ${SOURCE_ATOM_OPT_OUT_SQL} ${heldAtomInputExclusionSql('$5')} AND NOT (p.id = ANY($6::bigint[])) ${hasFilter ? 'AND p.slug = ANY($7::text[])' : ''}`;
   // #10486: two bounded LIMIT subqueries interleave newest and oldest pages without starving older backlog or scanning with ROW_NUMBER().
   const sql = `SELECT * FROM ((SELECT ${cols}, 0 AS side FROM pages p WHERE ${where} ORDER BY p.updated_at DESC, p.id DESC LIMIT (($4::int + 1) / 2))
     UNION ALL
     (SELECT ${cols}, 1 AS side FROM pages p WHERE ${where} ORDER BY p.updated_at ASC, p.id ASC LIMIT ($4::int / 2))) u LIMIT $4`;
   try {
-    const params: unknown[] = [sourceId, await resolveExtractableTypes(), MIN_PAGE_CHARS_FOR_EXTRACTION, limit, await currentHoldIds(engine, 'atom')];
-    if (hasFilter) params.push(affectedSlugs);
-    const raw = await engine.executeRaw<{ id: number; knowledge_revision: string; source_incarnation: string; slug: string; content_hash: string; updated_ms: number; side: number }>(sql, params);
-    const newest = raw.filter(r => Number(r.side) === 0).sort((a, b) => Number(b.updated_ms) - Number(a.updated_ms) || Number(b.id) - Number(a.id));
-    const oldest = raw.filter(r => Number(r.side) === 1).sort((a, b) => Number(a.updated_ms) - Number(b.updated_ms) || Number(a.id) - Number(b.id));
-    const seen = new Set<number>(), rows: typeof raw = [];
-    for (let i = 0; i < Math.max(newest.length, oldest.length) && rows.length < limit; i++) {
-      for (const r of [newest[i], oldest[i]]) if (r && !seen.has(Number(r.id)) && rows.length < limit) { seen.add(Number(r.id)); rows.push(r); }
+    const types = await resolveExtractableTypes(), held = await currentHoldIds(engine, 'atom');
+    // #13603: a page the person excluded takes no place in the window, so the pages behind it are still reached.
+    const read: number[] = [], pages: AtomPageInput[] = [];
+    for (let window = limit; ; window = Math.min(window * 2, Math.max(limit, EXCLUDED_WINDOW_MAX))) {
+      const params: unknown[] = [sourceId, types, MIN_PAGE_CHARS_FOR_EXTRACTION, window, held, read];
+      if (hasFilter) params.push(affectedSlugs);
+      const raw = await engine.executeRaw<{ id: number; knowledge_revision: string; source_incarnation: string; slug: string; content_hash: string; updated_ms: number; side: number }>(sql, params);
+      const newest = raw.filter(r => Number(r.side) === 0).sort((a, b) => Number(b.updated_ms) - Number(a.updated_ms) || Number(b.id) - Number(a.id));
+      const oldest = raw.filter(r => Number(r.side) === 1).sort((a, b) => Number(a.updated_ms) - Number(b.updated_ms) || Number(a.id) - Number(b.id));
+      const seen = new Set<number>(), rows: typeof raw = [];
+      for (let i = 0; i < Math.max(newest.length, oldest.length) && rows.length < window; i++) {
+        for (const r of [newest[i], oldest[i]]) if (r && !seen.has(Number(r.id)) && rows.length < window) { seen.add(Number(r.id)); rows.push(r); }
+      }
+      const inputs = await canonicalPageInputs(engine, sourceId, rows, opts);
+      const kept = opts.excludes ? inputs.filter(page => !opts.excludes!(page.content)) : inputs;
+      pages.push(...kept.slice(0, limit - pages.length));
+      if (kept.length === inputs.length || pages.length >= limit || raw.length < window || opts.signal?.aborted || opts.stopSignal?.aborted) return pages;
+      read.push(...seen);
     }
-    return await canonicalPageInputs(engine, sourceId, rows, opts);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[extract_atoms] page-discovery query failed: ${msg}`);
@@ -687,9 +704,11 @@ export async function runPhaseExtractAtoms(
   const sourceId = opts.sourceId ?? 'default';
   const guestSkip = await (await import('../guests/derived.ts')).guestSourceSkip(engine, 'extract_atoms', sourceId);
   if (guestSkip) return { phase: 'extract_atoms', status: 'skipped', duration_ms: 0, summary: `extract_atoms: ${guestSkip.summary}`, details: guestSkip.details };
-  const policySkip = await sourceAtomPolicySkip(engine, sourceId);
+  const policySkip = await sourceAtomPolicySkip(engine, sourceId, { replayOnly: opts.batchReplayOnly });
   if (policySkip) return { phase: 'extract_atoms', status: 'skipped', duration_ms: 0, summary: `extract_atoms: ${policySkip.summary}`, details: policySkip.details };
   if (await (await import('../storage-manifest/door.ts')).isStorageManifestSource(engine, sourceId)) return { phase: 'extract_atoms', status: 'skipped', duration_ms: 0, summary: `extract_atoms: source ${sourceId} is the storage shelf, which holds archive records, not pages to extract atoms from`, details: { reason: 'storage_manifest_source' } };
+  const exclusion = await textExclusionOrReason(engine);
+  if ('reason' in exclusion) return { phase: 'extract_atoms', status: 'fail', duration_ms: 0, summary: `extract_atoms: ${exclusion.message}`, details: { reason: exclusion.reason }, error: { class: 'ConfigError', code: exclusion.reason, message: exclusion.message } };
   const chat = opts._chat ?? gatewayChat;
   const batchRun = await startAtomBatchRun(engine, sourceId, { dryRun: opts.dryRun || opts._managedRetry !== undefined, replayOnly: opts.batchReplayOnly, deps: opts._batchDeps, signal: opts.signal }); // #9820: an explicit retry reruns the model now
   const managed = await managedAtomSession(engine, sourceId, opts._managedRetry, opts.attempt?.writeWait, opts.signal);
@@ -742,6 +761,10 @@ export async function runPhaseExtractAtoms(
     }
   }
 
+  const transcriptsFound = transcripts.length;
+  transcripts = transcripts.filter(t => !exclusion.excludes(t.content));
+  const transcriptsExcluded = transcriptsFound - transcripts.length;
+
   // #6503: the input cap is read before discovery so the partial dispositions
   // a raised cap supersedes are released and their items offered in this run.
   const maxInputChars = await resolveExtractAtomsInputCap(engine);
@@ -752,11 +775,11 @@ export async function runPhaseExtractAtoms(
   //     deliberately (transcript-only regression tests).
   let pages: AtomPageInput[];
   if (opts._pages !== undefined) {
-    pages = await Promise.all(opts._pages.map(async page => ({
+    pages = await Promise.all(opts._pages.filter(page => !exclusion.excludes(page.content)).map(async page => ({
       ...page, identity: await readAtomPageIdentity(engine, sourceId, page),
     })));
   } else {
-    pages = await discoverAroundAtomBatches(batchRun, (slugs, limit) => discoverExtractablePages(engine, sourceId, slugs, limit, { signal: opts.signal, stopSignal: opts.stopSignal }),
+    pages = await discoverAroundAtomBatches(batchRun, (slugs, limit) => discoverExtractablePages(engine, sourceId, slugs, limit, { signal: opts.signal, stopSignal: opts.stopSignal, excludes: exclusion.excludes }),
       opts.affectedSlugs, await resolvePageDiscoveryLimit(engine)); // #9820: stored batch answers first; pages still in a batch skip the window
   }
 
@@ -999,9 +1022,10 @@ export async function runPhaseExtractAtoms(
   async function stampAtomsScanHash(item: AtomPageInput, inputSha256?: string): Promise<void> {
     await writeAtomPageState(engine, sourceId, item, 'complete', inputSha256);
   }
-  /** Large pages A7: a page's watermark moves past the text this item read once its writes committed (a pending batch keeps the old one). */
+  /** Large pages A7: the watermark of a page or a saved session moves past the text this item read once its writes committed (a pending batch keeps the old one). */
   async function commitAtomsWatermark(item: ExtractAtomsItem, input: ExtractAtomsInput, published: readonly { state: string }[]): Promise<void> {
     if (item.kind === 'page' && item.identity && input.plan && published.every(receipt => receipt.state === 'committed')) await commitExtractionPlan(engine, item.identity.pageId, input.plan);
+    if (item.kind === 'transcript' && input.plan && published.every(receipt => receipt.state === 'committed')) await commitTranscriptPlan(engine, sourceId, item, input.plan);
     await atomBatchApplied(batchRun, item, published); // #9820: a replayed batch answer is consumed here
   }
 
@@ -1071,6 +1095,7 @@ export async function runPhaseExtractAtoms(
     }
   }
 
+  const refresh = managed && !opts.dryRun ? checkoutRefreshWait(engine, sourceId, 'atom extraction', { signal: opts.signal, onWait: maybeYield }) : null;
   let stoppedEarly = false;
   await withBudgetTracker(budgetTracker, async () => {
   for (let item of work) {
@@ -1081,6 +1106,7 @@ export async function runPhaseExtractAtoms(
       else pagesSkipped++;
       continue;
     }
+    const refreshing = await refresh?.(); if (refreshing) { failures.push({ source: item.kind === 'transcript' ? item.filePath : item.slug, error: `stopping phase: ${refreshing.message} [transient — retried next run]` }); break; } // #13967: asked before the page is read
     if (item.kind === 'page') { const current = await currentPageInput(engine, sourceId, item, opts); if (!current) continue; item = current; } // GST-4061
 
     const originLabel = item.kind === 'transcript' ? item.filePath : item.slug;
@@ -1091,14 +1117,16 @@ export async function runPhaseExtractAtoms(
     // disposition instead of a completion stamp (extract-atoms-input.ts).
     let origin: AtomOrigin | null = null;
     try {
-      const omitRows = item.kind === 'page' ? await heldRowsForCaller(engine, true, { sourceId, slug: item.slug, compiled_truth: item.content }) : undefined;
+      const sourcePage = item.kind === 'page' ? await engine.getPage(item.slug, { sourceId }) : null;
+      const mailThread = sourcePage?.type === 'email' && typeof sourcePage.frontmatter?.thread_id === 'string';
+      const typed = item.kind === 'page' ? await readTypedPage(engine, { slug: item.slug, source_id: sourceId }, item.content) : item.content;
+      const omitRows = item.kind === 'page' ? await heldRowsForCaller(engine, true, { sourceId, slug: item.slug, compiled_truth: typed }) : undefined;
       const input = item.kind === 'page'
-        ? extractAtomsInput(item, maxInputChars, (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored, omitRows)
-        : extractAtomsInput(item, maxInputChars);
-      const { promptContent, truncated } = input;
+        ? extractAtomsInput({ ...item, content: typed }, maxInputChars, (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored, omitRows, mailThread ? clipLongMessages : undefined)
+        : extractAtomsInput(item, maxInputChars, await readTranscriptWatermark(engine, sourceId, item));
+      const { promptContent } = input, truncated = input.truncated || (typed !== item.content && sanitizeRemoteBody(typed, { keepMaterializedMarkers: true }) !== typed); // #13335: a table there may be typed text between two quoted markers the paste kept apart
       origin = managed ? { ...await readAtomOrigin(engine, managed, item), ...(truncated ? { partialInputChars: maxInputChars } : {}),
         ...(item.kind === 'page' && !truncated && input.inputSha256 ? { inputSha256: input.inputSha256 } : {}) } : null;
-      const sourcePage = item.kind === 'page' ? await engine.getPage(item.slug, { sourceId }) : null;
       const contentDate = await (item.kind === 'page' ? atomSourceDate(engine, sourcePage) : transcriptAtomSourceDate(engine, item.content, sourceDate(item.filePath, ''))); // #6720, #7268: captured with the input, before inference
       const visibility = origin?.visibility ?? effectiveVisibility(item.kind === 'transcript' ? { kind: 'transcript' } // #5525
         : { kind: 'page', page: sourcePage && { ...sourcePage, folder_restricted: await folderRestricted(engine, sourceId, item.slug) } });
@@ -1208,6 +1236,7 @@ export async function runPhaseExtractAtoms(
         const originTrust = atoms.length
           ? (await deriveTrust(engine, item.kind === 'page' ? [{ table: 'pages', sourceId, slug: item.slug }] : [], { channel: 'derive:atoms' })).trust
           : undefined;
+        const storedVisibility = item.kind === 'page' && visibility !== 'private' ? await storedAtomVisibility(engine, sourceId, item) : undefined;
         for (const atom of atoms) {
           const slug =
             item.kind === 'page'
@@ -1262,6 +1291,7 @@ export async function runPhaseExtractAtoms(
           const atomFrontmatter = await buildExtractedAtomFrontmatter(engine, sourceId, slug, {
             atom, originFrontmatter, contentDate, hash16, visibility, managed: Boolean(origin), quoteFields, writeTrust: originTrust,
           });
+          if (storedVisibility?.(slug, atom.title) === 'private') atomFrontmatter.visibility = 'private';
           const md = serializeMarkdown(atomFrontmatter, atom.body, '', { type: 'atom', title: atom.title, tags: [] });
           const heldVis = visibility !== 'private' && atomFrontmatter.visibility === 'private' ? visibility : undefined;
           if (managed) managedAtoms.push({ slug, content: md, links: [], ...(heldVis ? { requestedVisibility: heldVis } : {}) });
@@ -1456,6 +1486,7 @@ export async function runPhaseExtractAtoms(
       pages_total: pages.length,
       pages_skipped_budget: pagesSkipped,
       duplicates_skipped: duplicatesSkipped,
+      ...(transcriptsExcluded > 0 ? { transcripts_excluded: transcriptsExcluded } : {}),
       write_pending: writesPending,
       held_failed: heldFailed,
       input_truncated: inputTruncated,

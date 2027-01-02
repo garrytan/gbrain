@@ -29,6 +29,12 @@ import { ALL_SOURCES } from '../source-id.ts';
 import { ownerOnlyTakeAllowedSql, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { keepRoomEvidence } from '../access/room.ts';
 
+/** The rows of a get_page answer: one page, or each of many with the source they share. */
+function pagesRead(result: unknown): unknown[] {
+  const r = result as { pages?: unknown; source_id?: unknown } | null;
+  return Array.isArray(r?.pages) ? r.pages.map(page => ({ source_id: r.source_id, ...page as object })) : [result];
+}
+
 /** Result pages whose takes D2 checks: the page a get_page read returned, or the first distinct pages of a search/query. */
 const HIDDEN_TAKES_PAGE_CAP = 3;
 
@@ -41,7 +47,7 @@ const HIDDEN_TAKES_PAGE_CAP = 3;
  */
 export async function takesHiddenFromResult(ctx: OperationContext, op: string, result: unknown): Promise<{ pages: string[]; count: number } | null> {
   if (ctx.remote === false) return null;
-  const rows = op === 'get_page' ? [result] : (op === 'search' || op === 'query') && Array.isArray(result) ? result : [];
+  const rows = op === 'get_page' ? pagesRead(result) : (op === 'search' || op === 'query') && Array.isArray(result) ? result : [];
   const pages = new Map<string, string | undefined>();
   for (const row of rows) {
     if (pages.size >= HIDDEN_TAKES_PAGE_CAP) break;
@@ -339,6 +345,7 @@ const think: Operation = {
     anchor: { type: 'string', description: 'Pull the entity subgraph around this slug' },
     rounds: { type: 'number', description: 'Multi-pass: 1 (default). Round-loop scaffolding is in place; gap-driven retrieval ships in v0.29.' },
     save: { type: 'boolean', description: 'Persist a synthesis page (local-CLI only; ignored for MCP)' },
+    visibility: { type: 'string', enum: ['private'], description: 'With a local save: only the owner reads the page.' },
     take: { type: 'boolean', description: 'Append a take row to the anchor page (requires anchor)' },
     model: { type: 'string', description: 'Model override (alias or full id). Falls through models.think → models.default → GBRAIN_MODEL → opus. Remote callers get the host think model unless the host lists this one in think.remote_models.' },
     since: { type: 'string', description: 'Start of temporal window (YYYY-MM-DD or YYYY-MM). Omit both bounds and a question naming one explicit date (2026-09-15, 2026-09, September 2026) is bounded to it; the result says window_source.' },
@@ -354,6 +361,9 @@ const think: Operation = {
     // Codex P1 #7 + privacy: remote and --as preview callers cannot persist.
     const safeSave = remoteRead ? false : Boolean(p.save);
     const safeTake = remoteRead ? false : Boolean(p.take);
+    const { privateSaveRequested } = await import('../trust/page-write.ts');
+    const privatePage = privateSaveRequested(p.visibility as string | undefined, 'visibility');
+    if (privatePage && !remoteRead && !safeSave) throw opError('invalid_params', 'visibility needs save: true, because only a saved page has a visibility.', 'Add save: true, or leave visibility out.');
     // v0.40.2.0: thread source-scope scalars + remote flag for trajectory
     // injection. `sourceScopeOpts(ctx)` returns the federated array (when
     // present) OR the scalar; we pass both through to runThink which
@@ -412,6 +422,7 @@ const think: Operation = {
         // '__all__' is a read scope, not a write destination: an unscoped save keeps the default source.
         sourceId: ctx.sourceId === ALL_SOURCES ? undefined : ctx.sourceId,
         ...(thinkScope.allowedSources ? { allowedSources: thinkScope.allowedSources } : {}),
+        ...(privatePage ? { private: true } : {}),
       }).catch(pendingWarning('SAVE_PENDING'));
       savedSlug = persisted?.slug;
       evidenceInserted = persisted?.evidenceInserted ?? 0;

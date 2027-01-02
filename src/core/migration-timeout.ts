@@ -36,11 +36,24 @@ export interface MigrationTimeoutRecord {
   /** Idle-in-transaction sessions older than five minutes when the last attempt failed; they may or may not hold locks on the table. */
   idle_pids: number[];
   at: string;
+  /** The index whose online build ran into the connection's own limit, which `--statement-timeout` does not reach. */
+  index?: string;
+}
+
+/** What to do when an online index build hit the pool's limit: gbrain knew no address that keeps a session. */
+export const DIRECT_CONNECTION_STEP = 'Set GBRAIN_DIRECT_DATABASE_URL to the database\'s direct or session-pooler address (usually port 5432), where the build has no time limit, then run gbrain apply-migrations --yes';
+
+export class IndexBuildTimeoutError extends Error {
+  readonly code = '57014';
+  constructor(readonly index: string, cause: unknown) {
+    super(`Building ${index} ran into the time limit of the pooled database connection, or of the database itself. --statement-timeout does not change that limit. ${DIRECT_CONNECTION_STEP}.`, { cause });
+    this.name = 'IndexBuildTimeoutError';
+  }
 }
 
 /** Best effort: a failing database must not hide the migration error being reported. */
-export async function recordMigrationTimeout(engine: BrainEngine, m: { version: number; name: string }, batched: boolean, idlePids: number[]): Promise<void> {
-  const record: MigrationTimeoutRecord = { version: m.version, name: m.name, batched, idle_pids: idlePids, at: new Date().toISOString() };
+export async function recordMigrationTimeout(engine: BrainEngine, m: { version: number; name: string }, batched: boolean, idlePids: number[], index?: string): Promise<void> {
+  const record: MigrationTimeoutRecord = { version: m.version, name: m.name, batched, idle_pids: idlePids, at: new Date().toISOString(), ...(index ? { index } : {}) };
   await engine.setConfig(MIGRATION_TIMEOUT_KEY, JSON.stringify(record)).catch(() => {});
 }
 

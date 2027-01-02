@@ -9,10 +9,12 @@ import {
   main,
   renderCliReferenceMarkdown,
 } from '../scripts/generate-cli-reference.ts';
+import { expectCleanOrShown } from './helpers/check-shown.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '..');
 const SURFACE_PATH = join(REPO_ROOT, MANIFEST);
-const DOC_PATH = join(REPO_ROOT, CLI_REFERENCE_PATH);
+/** The reference as it would be generated now; the committed copy is only compared by the freshness check. */
+const renderNow = async () => renderCliReferenceMarkdown(JSON.parse(readFileSync(SURFACE_PATH, 'utf8')) as PublicSurface, await loadCliMetadata(REPO_ROOT));
 
 const tempDirs: string[] = [];
 function makeTmpDir(): string {
@@ -29,22 +31,14 @@ afterEach(() => {
 });
 
 describe('docs/CLI_REFERENCE.md generator', () => {
-  test('committed CLI_REFERENCE.md is fresh and matches public-surface.json', async () => {
+  test('committed CLI_REFERENCE.md is compared with a fresh render of public-surface.json', () => {
     expect(existsSync(SURFACE_PATH)).toBe(true);
-    expect(existsSync(DOC_PATH)).toBe(true);
-
-    const surface = JSON.parse(readFileSync(SURFACE_PATH, 'utf8')) as PublicSurface;
-    const metadata = await loadCliMetadata(REPO_ROOT);
-    const expected = renderCliReferenceMarkdown(surface, metadata);
-    const actual = readFileSync(DOC_PATH, 'utf8');
-
-    expect(actual).toBe(expected);
-    expect(await main(['--check'], REPO_ROOT)).toBe(0);
+    expectCleanOrShown(['bun', 'scripts/generate-cli-reference.ts', '--check']);
   });
 
-  test('every contracted command, flag, and JSON field appears in docs/CLI_REFERENCE.md', () => {
+  test('every contracted command, flag, and JSON field appears in docs/CLI_REFERENCE.md', async () => {
     const surface = JSON.parse(readFileSync(SURFACE_PATH, 'utf8')) as PublicSurface;
-    const doc = readFileSync(DOC_PATH, 'utf8');
+    const doc = await renderNow();
 
     for (const cmd of surface['cli-command']) {
       expect(doc).toContain(`| \`${cmd}\` |`);
@@ -69,14 +63,32 @@ describe('docs/CLI_REFERENCE.md generator', () => {
         expect(doc).toContain(`| \`${field.slice(0, idx)}\` | \`${field.slice(idx + 1)}\` |`);
       }
     }
-    expect(doc).toContain(`**${surface['cli-command'].length} commands**`);
-    expect(doc).toContain(`**${surface['cli-flag'].length} flags**`);
-    expect(doc).toContain(`**${surface['config-key'].length} config keys**`);
-    expect(doc).toContain(`**${Object.keys(surface['exit-code']).length} registered error exit codes**`);
+    for (const key of surface['config-key']) {
+      if (key.includes('.')) expect(doc).toContain(`| \`${key.slice(0, key.indexOf('.'))}.*\` |`);
+    }
+    for (const num of new Set(Object.values(surface['exit-code']))) expect(doc).toContain(`\n| ${num} | \``);
   });
 
-  test('top-help summaries cover wrapped, single-space, and hidden-op commands without raw JS escapes', () => {
-    const doc = readFileSync(DOC_PATH, 'utf8');
+  test('two pull requests that each add a flag, a config key and an error code merge without a conflict or a wrong total', async () => {
+    const surface = JSON.parse(readFileSync(SURFACE_PATH, 'utf8')) as PublicSurface;
+    const metadata = await loadCliMetadata(REPO_ROOT);
+    const render = (...added: Array<{ flag: string; key: string; error: string }>) => renderCliReferenceMarkdown({
+      ...surface,
+      'cli-flag': [...surface['cli-flag'], ...added.map((a) => a.flag)],
+      'config-key': [...surface['config-key'], ...added.map((a) => a.key)],
+      'exit-code': { ...surface['exit-code'], ...Object.fromEntries(added.map((a) => [a.error, 1])) },
+    }, metadata);
+    const one = { flag: 'gbrain anomalies --zz-one', key: 'search.zz_one', error: 'zz_one' };
+    const two = { flag: 'gbrain whoami --zz-two', key: 'search.zz_two', error: 'zz_two' };
+    const dir = makeTmpDir();
+    for (const [name, text] of [['base', render()], ['one', render(one)], ['two', render(two)]]) writeFileSync(join(dir, name), text);
+    const merged = Bun.spawnSync(['git', 'merge-file', '-p', 'one', 'base', 'two'], { cwd: dir });
+    expect(merged.exitCode).toBe(0);
+    expect(merged.stdout.toString()).toBe(render(one, two));
+  });
+
+  test('top-help summaries cover wrapped, single-space, and hidden-op commands without raw JS escapes', async () => {
+    const doc = await renderNow();
     expect(doc).not.toContain('\\`');
     for (const cmd of [
       'gbrain setup',

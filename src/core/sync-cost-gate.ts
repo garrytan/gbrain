@@ -3,10 +3,11 @@
  * Peeled out of src/commands/sync.ts (containment sprint C13-C14) as a pure
  * move — see that file for the command surface that drives this gate.
  */
-import { readFileSync, statSync } from 'fs';
+import { readFileSync, realpathSync, statSync } from 'fs';
 import { join } from 'path';
-import { promptYesNo } from './confirm-prompt.ts';
+import { ASK_ABOVE_KEY, askAboveFor, askAboveUsd, askToSpend, type AskToSpendOpts } from './ask-above.ts';
 import type { BrainEngine } from './engine.ts';
+import { isInteractive } from './interaction.ts';
 import { collectSyncableFiles } from '../commands/import.ts';
 import { DEFAULT_METAFILE_PAGES_MODE, isSyncable, readMetafilePagesMode, type MetafilePagesMode } from './sync.ts';
 import { diskMetafileHeads, metafilePagePredicate } from './sync-metafile-pages.ts';
@@ -38,7 +39,7 @@ import {
   embedBackfillManualDrainCommand,
   type EmbedBackfillWorkerSurface,
 } from './minions/embed-backfill-admission.ts';
-import { git, hasOriginRemote, isDetachedHead, unique } from './sync-git.ts';
+import { discoverGitRoot, git, gitRelativePath, hasOriginRemote, isDetachedHead, unique } from './sync-git.ts';
 import { readManagedMode } from './persistence/managed-mode.ts';
 
 /**
@@ -112,18 +113,48 @@ function estimateLanguageTokens(localPath: string, strategy: 'markdown' | 'code'
   return { tokens, files };
 }
 
-/** Sum tokens for an explicit set of repo-relative paths read at live working-tree content. */
-function estimateDeltaTokens(localPath: string, relPaths: string[]): number {
+/** The byte sizes of the files `commit` holds in the source's folder, by their path in that folder; empty when Git can't list them. */
+function committedSizes(localPath: string, commit: string): Map<string, number> {
+  const sizes = new Map<string, number>();
+  try {
+    // `<mode> <type> <object> <size>\t<path>`. No protocol: the size of a blob a partial clone lacks isn't worth a fetch.
+    for (const entry of git(localPath, ['ls-tree', '-r', '-l', '-z', commit], ['protocol.allow=never'], undefined, { silenceStderr: true }).split('\0')) {
+      const tab = entry.indexOf('\t');
+      const size = Number(entry.slice(0, tab).split(/\s+/)[3]);
+      if (tab > 0 && Number.isFinite(size)) sizes.set(entry.slice(tab + 1), size);
+    }
+  } catch { /* silent-read-ok: the estimate then reads the working tree alone, as it did before #13782 */ }
+  return sizes;
+}
+
+/**
+ * Tokens of the changed files a sync to `commit` imports. The gate runs before the pull, so a file whose working copy is
+ * missing or has another size is priced from its size in `commit`, at 4 bytes a token; any other file from its text.
+ * `commit` is null for a detached source, which imports its working tree. Git names changed files from the root of the
+ * repository, and untracked ones from the source's folder (#13782).
+ */
+function estimateDeltaTokens(localPath: string, relPaths: string[], commit: string | null): number {
+  if (!relPaths.length) return 0;
+  const inRepo = gitRelativePath(realpathSync(discoverGitRoot(localPath)), realpathSync(localPath));
+  const folder = inRepo ? `${inRepo}/` : '';
+  const committed = commit === null ? new Map<string, number>() : committedSizes(localPath, commit);
   let tokens = 0;
   for (const rel of relPaths) {
+    if (!rel.startsWith(folder) && commit !== null) continue; // another folder of the same repository
+    const path = rel.startsWith(folder) ? rel.slice(folder.length) : rel;
+    let size = committed.get(path);
+    let text: string | null = null;
     try {
-      const full = join(localPath, rel);
-      const stat = statSync(full);
-      if (stat.size > 5_000_000) continue; // skip large binaries (matches tree walk)
-      tokens += estimateTokens(readFileSync(full, 'utf-8'));
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- `path` is a file Git lists in the source's own folder, read only to count its tokens
+      const full = join(localPath, path);
+      const onDisk = statSync(full).size;
+      size ??= onDisk;
+      if (size === onDisk && size <= 5_000_000) text = readFileSync(full, 'utf-8');
     } catch {
-      // Listed in the diff but unreadable (e.g. since deleted) → 0, like the tree walk.
+      // Not in the working tree: priced by its committed size, or 0 when the commit lacks it too (e.g. since deleted).
     }
+    if (size === undefined || size > 5_000_000) continue; // skip large binaries (matches tree walk)
+    tokens += text === null ? Math.ceil(size / 4) : estimateTokens(text);
   }
   return tokens;
 }
@@ -217,7 +248,7 @@ export interface InlineEstimate {
  *        commits are caught up imports nothing). kind: unchanged
  *   4. last_commit === null (first sync)      → full-tree CEILING. kind: ceiling_first_sync
  *   5. computeSyncDelta ok                    → price added∪modified∪renamed.to
- *        (syncable, live working-tree content); deletes cost 0. kind: delta
+ *        (syncable, as the target commit holds them); deletes cost 0. kind: delta
  *   6. computeSyncDelta unavailable           → full-tree CEILING. kind: ceiling_git_unavailable
  *
  * The delta rung routes through the SAME `computeSyncDelta` the executor uses
@@ -325,7 +356,7 @@ export function estimateInlineNewTokens(
       ...delta.manifest.modified.filter(p => isSyncable(p, syncOpts)),
       ...delta.manifest.renamed.filter(r => isSyncable(r.to, syncOpts)).map(r => r.to),
     ]);
-    tokens += estimateDeltaTokens(localPath, changedPaths);
+    tokens += estimateDeltaTokens(localPath, changedPaths, resolved.detached ? null : resolved.target);
     changedSources++;
     hadDelta = true;
   }
@@ -333,26 +364,6 @@ export function estimateInlineNewTokens(
   const estimateKind: EstimateKind =
     hadCeiling && hadDelta ? 'mixed' : hadCeiling ? 'ceiling' : hadDelta ? 'delta' : 'unchanged';
   return { tokens, changedSources, unchangedSources, estimateKind, ceilingReasons };
-}
-
-/**
- * Resolve the inline-path cost-gate floor in USD. Config key
- * `sync.cost_gate_min_usd` (DB plane), default $0.50. Below this estimate
- * the inline gate proceeds without blocking. Fail-open to the default on a
- * missing/invalid value or a config-read error (the gate must never crash
- * the sync). Accepts 0 (an operator can set the floor to $0 to make the
- * gate block on any nonzero inline cost).
- */
-async function resolveCostGateFloorUsd(engine: BrainEngine): Promise<number> {
-  try {
-    const raw = await engine.getConfig('sync.cost_gate_min_usd');
-    // v0.42.42.0 (#2139): `0` keeps meaning "block on any nonzero spend"
-    // (allowZero); `off`/`unlimited`/`none` → Infinity so the gate never
-    // blocks (`costUsd > Infinity` is always false).
-    return parseUsdLimit(raw, 0.5, { allowZero: true });
-  } catch {
-    return 0.5;
-  }
 }
 
 /**
@@ -418,6 +429,8 @@ interface CostGateContext {
   workerSurface: EmbedBackfillWorkerSurface;
   /** Submission policy; distinct from whether the runtime has a worker. */
   autoSubmitEnabled: boolean;
+  /** Default: the terminal. */
+  readLine?: AskToSpendOpts['readLine'];
 }
 
 /**
@@ -447,7 +460,7 @@ function manualDrainCommands(sources: CostGateSource[]): string[] {
  *   - deferred mode → FYI only, never blocks (backfill cap is the money gate).
  *   - inline + below floor → proceed quietly.
  *   - inline + spend.posture=tokenmax → informational, proceed inline.
- *   - inline + above floor + TTY → [y/N] prompt.
+ *   - inline + above floor + TTY → a question ([y/N], or yes and don't ask again).
  *   - inline + above floor + non-TTY/--json → AUTO-DEFER embeds to capped
  *     backfill jobs, exit 0 (NEVER exit 2 — the wedged-cron fix). Caller sets
  *     effectiveNoEmbed and enqueues the backfill.
@@ -472,13 +485,15 @@ export async function runInlineCostGate(
     // D9: signature is null when the gateway is unconfigured — fall back to
     // NULL-embedding-only staleness rather than filtering on a bogus stamp.
     const staleSig = currentEmbeddingSignature();
-    staleChars = await engine.sumStaleChunkChars(staleSig ? { signature: staleSig } : {});
+    // A sync of one source embeds that source's backlog at most; for several this is the whole brain's, an upper bound.
+    const only = sources.length === 1 ? sources[0]!.sourceId : undefined;
+    staleChars = await engine.sumStaleChunkChars({ ...(staleSig ? { signature: staleSig } : {}), ...(only ? { sourceId: only } : {}) });
   } catch {
     staleChars = 0;
   }
   const staleCostUsd = estimateCostFromChars(staleChars, currentEmbeddingPricePerMTok());
   const embeddingModelName = getEmbeddingModelName();
-  const floorUsd = await resolveCostGateFloorUsd(engine);
+  const floorUsd = await askAboveUsd(engine);
   const posture = await resolveSpendPosture(engine);
 
   if (mode === 'deferred') {
@@ -610,13 +625,14 @@ export async function runInlineCostGate(
   }
 
   if (shouldBlockSync(costUsd, floorUsd, mode, posture)) {
-    const isTTY = Boolean(process.stdout.isTTY) && Boolean(process.stdin.isTTY);
-    if (isTTY && !jsonOut) {
+    if (isInteractive() && !jsonOut) {
       // Interactive TTY: prompt [y/N].
       console.log(previewMsg + searchModeHint);
-      const answer = await promptYesNo('Proceed? [y/N] ');
-      if (!answer) {
-        console.log('Cancelled.');
+      const { stopAsking } = await askAboveFor(engine);
+      const answer = await askToSpend('Proceed?', { stopAsking, readLine: ctx.readLine });
+      if (answer !== 'yes') {
+        console.log(answer === 'no' ? 'Cancelled.'
+          : `Nobody answered, so nothing was synced. Pass --yes, or stop these questions with: gbrain config set ${ASK_ABOVE_KEY} off`);
         return { action: 'stop' };
       }
       return { action: 'proceed', autoDeferEmbeds: false };

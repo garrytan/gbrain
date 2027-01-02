@@ -166,11 +166,14 @@ async function previewRules(engine: BrainEngine, sourceId: string, store: Access
   // A narrowing applies at once, so the held facts it covers leave their holding page in the same apply. The preview runs
   // the apply's own planner (planHeldMoves, every holding page), with the desired rules deciding a page-less entity's home.
   const { planHeldMoves, holdingHome } = await import('../core/facts/held-fact-move.ts');
+  const { oldKey } = await import('../core/entities/name-key.ts');
   const covers = (slug: string) => cls.target.some(rule => ruleCovers(slug, rule.prefix));
   const desiredHome = async (key: string) => {
     const now = await holdingHome(engine, sourceId, key);
     if (!now || ('refused' in now && now.refused === 'access_unreadable')) return now;
-    if (cls.target.some(rule => rule.prefix === key)) return { refused: 'page_rule' as const };
+    const before = oldKey(key), names = (slug: string) => cls.target.some(rule => rule.prefix === slug);
+    if (before && names(before)) return { refused: 'page_rule' as const, page: before };
+    if (names(key)) return { refused: 'page_rule' as const };
     return { slug: covers(key) ? folderHoldingSlug(key) : UNATTRIBUTED_MEMORY_SLUG };
   };
   const plan = await planHeldMoves(engine, sourceId, { home: desiredHome, hidden: covers });
@@ -503,6 +506,7 @@ async function applyCmd(engine: BrainEngine, args: string[], json: boolean): Pro
       ...(p.widening.length ? p.widening.flatMap(w => [changeLine(w.change),
         w.lineage ? `    ${w.pages} page(s) under it stay kept to its readers, but their derived pages and facts stop being kept to them${w.sample.length ? `: ${w.sample.slice(0, 5).join(', ')}${w.pages > 5 ? ', ...' : ''}` : ''}`
           : `    ${w.pages} page(s) gain readers${w.sample.length ? `: ${w.sample.slice(0, 5).join(', ')}${w.pages > 5 ? ', ...' : ''}` : ''}`,
+        ...(w.deleted ? [`    ${w.deleted} of them deleted: if you restore one, it comes back as open as the rest`] : []),
         w.lineage ? '    Gaining access to those derived pages and facts: whoever reads them (a summary of a raw-only page reads like any other page)'
           : `    Gaining access: ${w.gains === 'every_source_reader' ? 'every caller entitled to the source, unbound credentials included' : w.gains.join(', ') || 'no enabled member'}`])
         : ['  Nothing is held: the applied rules already match.']),

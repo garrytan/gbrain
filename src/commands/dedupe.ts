@@ -24,7 +24,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { DUPLICATE_KINDS, entityPagesOf, findTypedDuplicateGroups, type DuplicateEvidence, type DuplicateGroup, type DuplicateKind, type DuplicateResult, type EntityKind, type EntityPage } from '../core/entities/duplicates.ts';
 import { autoLinkCompanies } from '../core/entities/company-auto-link.ts';
-import { canonicalOf, decidedSets, decisionId, fillDecisionEvidence, forgetDecisions, identityHome, reconcileDecisions, recordDecisions, unpublishableMembers, type DecisionInput, type RecordResult } from '../core/entities/identity-decisions.ts';
+import { apartNow, canonicalOf, decidedSets, decisionId, fillDecisionEvidence, forgetDecisions, identityHome, membersNow, reconcileDecisions, recordDecisions, unpublishableMembers, type DecisionInput, type RecordResult } from '../core/entities/identity-decisions.ts';
 import type { IdentityDecisionsRead, IdentityMemberRef } from '../core/engine-sql/identity-decisions.ts';
 import { identityIdsForPages, isEntityId, listEntityIdentities, validateEntityId } from '../core/entity-identity.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
@@ -38,6 +38,7 @@ import { AUTO_CLASSES, AUTO_DECIDED_BY, CORRECTS_PREFIX, applyAutoLinks, autoLin
 import { loadConfig } from '../core/config.ts';
 import { listCollapses, undoCollapse, type CollapseOutcome } from '../core/entities/evidence/collapse.ts';
 import { PAIR_CLASSES, parsePairClass } from '../core/entities/evidence/combine.ts';
+import { savedKeyNote, savedServiceKey } from '../core/ai/saved-provider-keys.ts';
 import { EXA_SWITCH_KEY, exaSettings } from '../core/entities/evidence/exa.ts';
 
 const CONTACT_LINK_ORIGINS: string[] = [APPLE_CONTACTS_LINK_ORIGIN, GOOGLE_CONTACTS_LINK_ORIGIN];
@@ -108,8 +109,8 @@ undo <id>...        remove the decisions with these ids (gbrain dedupe decide pr
 classes             count the pairs of person pages by class and by what would happen to them, from the evidence:
                     shared ids, emails and phones (C1 to C7), your email pages (E1, E3, E4) and chat pages (M1 to M3);
                     changes nothing
-  --exa             also search the web (Exa) for pairs that would otherwise wait: needs EXA_API_KEY and
-                    ${EXA_SWITCH_KEY} on; sends only a name plus one work clue (company, job title or company-site
+  --exa             also search the web (Exa) for pairs that would otherwise wait: needs EXA_API_KEY or a
+                    saved Exa key, and ${EXA_SWITCH_KEY} on; sends only a name plus one work clue (company, job title or company-site
                     label), never for a private, family or minor page; cached, and capped per run and in total
   --dry-run         with --exa: count the queries a run would send and their cost; sends nothing
 sample              a seeded random sample of one class's pairs with their evidence, for labelling; changes nothing
@@ -425,9 +426,9 @@ async function runConfirm(engine: BrainEngine, args: string[]): Promise<void> {
     }
     if (f.join && chosen.length) {
       const joined = [...(await listEntityIdentities(engine, { entityId: f.join })).map(m => memberText(m)), ...chosen.flatMap(g => g.members.map(memberText))];
-      const rejected = read.decisions.find(d => d.verdict === 'different' && d.members.filter(m => joined.includes(memberText(m))).length > 1);
+      const rejected = read.decisions.find(d => d.verdict === 'different' && !d.overruled && membersNow(d).filter(m => joined.includes(memberText(m))).length > 1);
       if (rejected) {
-        const pair = rejected.members.filter(m => joined.includes(memberText(m))).slice(0, 2).map(memberText);
+        const pair = membersNow(rejected).filter(m => joined.includes(memberText(m))).slice(0, 2).map(memberText);
         throw notConfirmable(chosen[0]!, 'rejected_pair', `with --join ${f.join} would put ${pair.join(' and ')} in one identity, but they are recorded as different people or companies (decision ${rejected.decision_id})`);
       }
       entityFor = () => f.join!;
@@ -461,7 +462,7 @@ async function runReject(engine: BrainEngine, args: string[]): Promise<void> {
   if (!f) return;
   if (!f.ids.length) { console.error(`gbrain dedupe reject: name at least one group id.\n\n${HELP}`); setCliExitVerdict(2); return; }
   const { result, read } = await scan(engine);
-  const same = read.decisions.filter(d => d.verdict === 'same');
+  const same = read.decisions.filter(d => d.verdict === 'same' && !d.overruled);
   const decisions: DecisionInput[] = [];
   const collapsed = new Map((await listCollapses(engine)).map(c => [c.collapse, c]));
   const uncollapse = [...new Set(f.ids)].filter(id => collapsed.has(id)).map(id => collapsed.get(id)!);
@@ -476,9 +477,9 @@ async function runReject(engine: BrainEngine, args: string[]): Promise<void> {
     const person = linked.find(m => m.canonical) ?? linked.find(m => !contacts.includes(m));
     const auto = (linked.some(m => m.established_by === 'dedupe:auto') ? linked.filter(m => m.established_by === 'dedupe:auto')
       : contacts.length && person ? [person, ...contacts] : []).map(m => ({ source_id: m.source_id, slug: m.slug }));
-    const members = confirmed.length ? confirmed.map(d => ({ members: d.members, group_id: d.group_id ?? id,
+    const members = confirmed.length ? confirmed.map(d => ({ members: apartNow(d), group_id: d.group_id ?? id,
       decided_by: d.decided_by.startsWith(AUTO_DECIDED_BY) ? `${CORRECTS_PREFIX}${d.decided_by}` : DECIDED_BY }))
-      : [result.groups.find(g => g.id === id)?.members ?? read.decisions.find(d => d.group_id === id)?.members ?? (auto.length > 1 ? auto : undefined)]
+      : [result.groups.find(g => g.id === id)?.members ?? read.decisions.filter(d => d.group_id === id).map(apartNow)[0] ?? (auto.length > 1 ? auto : undefined)]
         .filter((m): m is IdentityMemberRef[] => !!m).map(m => ({ members: m, group_id: id, decided_by: DECIDED_BY }));
     if (!members.length) throw unknownGroup(id);
     for (const m of members) decisions.push({ verdict: 'different', members: m.members, group_id: m.group_id, entity_id: null, canonical: null, decided_by: m.decided_by });
@@ -489,9 +490,9 @@ async function runReject(engine: BrainEngine, args: string[]): Promise<void> {
   const undone = new Set(decisions.map(d => decisionId(d.members)));
   for (const d of decisions) {
     const keys = new Set(d.members.map(memberText));
-    const other = same.find(s => !undone.has(s.decision_id) && s.members.some(m => keys.has(memberText(m))));
+    const other = same.find(s => !undone.has(decisionId(apartNow(s))) && membersNow(s).some(m => keys.has(memberText(m))));
     if (!other) continue;
-    const member = other.members.find(m => keys.has(memberText(m)))!;
+    const member = membersNow(other).find(m => keys.has(memberText(m)))!;
     const both = [...new Set([...f.ids, other.entity_id!])];
     throw opError('identity_member_in_other_group',
       `gbrain dedupe reject: ${memberText(member)} of ${d.group_id} is in the group you confirmed as one person (${other.entity_id}); nothing was written.`,
@@ -657,7 +658,7 @@ async function runUndo(engine: BrainEngine, args: string[]): Promise<void> {
   if (await identityLinksOn(engine)) {
     const google = new Set((await engine.listAllSources()).filter(s => parseSourceConfig(s.config).kind === 'google').map(s => s.id));
     const bySource = new Map<string, string[]>();
-    for (const m of before.flatMap(d => d.members)) if (google.has(m.source_id)) bySource.set(m.source_id, [...bySource.get(m.source_id) ?? [], m.slug]);
+    for (const m of before.flatMap(membersNow)) if (google.has(m.source_id)) bySource.set(m.source_id, [...bySource.get(m.source_id) ?? [], m.slug]);
     for (const [sourceId, slugs] of bySource) await linkGoogleContacts(engine, sourceId, { apply: true, slugs });
   }
   if (f.json) {
@@ -747,8 +748,8 @@ async function runClasses(engine: BrainEngine, cmd: 'classes' | 'sample', args: 
     const live = autoClass === 'C7'
       ? (await collapsesSince(engine, from)).map(c => ({ decision: c.collapse, members: [{ source_id: c.source_id, slug: c.retired }, { source_id: c.source_id, slug: c.canonical }],
         decided_at: c.at, reject: `gbrain dedupe reject ${c.collapse}` }))
-      : autoLinksSince(read, from, autoClass).map(d => ({ decision: d.decision_id, members: d.members, entity_id: d.entity_id, decided_at: d.decided_at, reject: `gbrain dedupe reject ${d.entity_id}` }));
-    const corrected = correctionsSince(read, from, autoClass).map(d => ({ decision: d.decision_id, members: d.members, decided_at: d.decided_at, corrected: true as const }));
+      : autoLinksSince(read, from, autoClass).map(d => ({ decision: d.decision_id, members: membersNow(d), entity_id: d.entity_id, decided_at: d.decided_at, reject: `gbrain dedupe reject ${d.entity_id}` }));
+    const corrected = correctionsSince(read, from, autoClass).map(d => ({ decision: d.decision_id, members: membersNow(d), decided_at: d.decided_at, corrected: true as const }));
     const recent = [...live, ...corrected].sort((a, b) => (a.decision < b.decision ? -1 : a.decision > b.decision ? 1 : 0));
     const links = seededPick(recent, n ?? 20, seed);
     if (json) { console.log(JSON.stringify({ class: autoClass, since_hours: since / 3_600_000, n: n ?? 20, seed, total: recent.length, corrected: corrected.length, links }, null, 2)); return; }
@@ -763,14 +764,15 @@ async function runClasses(engine: BrainEngine, cmd: 'classes' | 'sample', args: 
   if (cmd === 'sample' && !pairClass) return usage(`pass --class with one of ${PAIR_CLASSES.join(', ')}`);
   const opts: ClassifyOptions = { ...(sourceId ? { sourceId } : {}) };
   if (exa) {
-    const settings = await exaSettings(engine, process.env);
+    const apiKey = () => process.env.EXA_API_KEY?.trim() || savedServiceKey('exa'); // read for every query, so a stopped key sends no more
+    const settings = await exaSettings(engine, { EXA_API_KEY: apiKey() ?? undefined });
     if (!dryRun && (!settings.enabled || !settings.hasKey)) {
-      throw opError('dedupe_exa_off', `gbrain dedupe ${cmd} --exa: web search is off on this brain (${[!settings.hasKey ? 'EXA_API_KEY is not set' : '', !settings.enabled ? `${EXA_SWITCH_KEY} is not on` : ''].filter(Boolean).join(', ')}); nothing was sent.`,
-        `Count the queries and their cost first with gbrain dedupe ${cmd} --exa --dry-run, then set EXA_API_KEY and run gbrain config set ${EXA_SWITCH_KEY} on.`,
+      throw opError('dedupe_exa_off', `gbrain dedupe ${cmd} --exa: web search is off on this brain (${[!settings.hasKey ? 'EXA_API_KEY is not set' : '', !settings.enabled ? `${EXA_SWITCH_KEY} is not on` : ''].filter(Boolean).join(', ')}); nothing was sent.${settings.hasKey ? '' : savedKeyNote('EXA_API_KEY')}`,
+        `Count the queries and their cost first with gbrain dedupe ${cmd} --exa --dry-run, then set EXA_API_KEY or save an Exa key and run gbrain config set ${EXA_SWITCH_KEY} on.`,
         { fix: { argv: ['gbrain', 'dedupe', 'classes', '--exa', '--dry-run', '--json'], consent: [], actor: 'agent', requires_exclusive: false,
           why: 'Counts the queries a web search would send and what they would cost; sends nothing.' } });
     }
-    opts.exa = dryRun ? { mode: 'dry_run', settings } : { mode: 'live', settings, apiKey: process.env.EXA_API_KEY!.trim() };
+    opts.exa = dryRun ? { mode: 'dry_run', settings } : { mode: 'live', settings, apiKey };
   }
   const { report, pairs } = await classifyPairs(engine, opts);
   if (cmd === 'sample') {

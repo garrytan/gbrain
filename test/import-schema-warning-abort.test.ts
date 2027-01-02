@@ -50,7 +50,7 @@ test('an import cancelled after its last page does not read getStats for the sch
   const controller = new AbortController();
   const { calls, view } = spied(controller);
   await withEnv({ GBRAIN_HOME: mkdtempSync(join(tmpdir(), 'gbrain-home-')) }, () =>
-    withRequestSignal(controller.signal, () => runImport(view, [importDir(), '--no-embed', '--json'])));
+    withRequestSignal(controller.signal, () => runImport(view, [importDir(), '--no-embed', '--json', '--fresh'])));
   expect(controller.signal.aborted).toBe(true);
   expect(calls.getStats).toBe(0);
 });
@@ -58,6 +58,6 @@ test('an import cancelled after its last page does not read getStats for the sch
 test('an uncancelled import still reads getStats once for the schema warning', async () => {
   const { calls, view } = spied(null);
   await withEnv({ GBRAIN_HOME: mkdtempSync(join(tmpdir(), 'gbrain-home-')) }, () =>
-    runImport(view, [importDir(), '--no-embed', '--json']));
+    runImport(view, [importDir(), '--no-embed', '--json', '--fresh']));
   expect(calls.getStats).toBe(1);
 });

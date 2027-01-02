@@ -29,6 +29,9 @@ function reference(s: SyncPathState): SyncClass {
   const rest = referenceAfterHold(s);
   if (!s.hold) return rest;
   if (s.level !== null && (rest === 'matched' || rest === 'import')) return 'held';
+  // #14929: a drift hold whose page was written since is checked again wherever the file did not move, unless the database copy is meant to win.
+  const keepDbWrite = s.keepDb && !s.attested && s.record?.revision != null && s.mode === 'committed' && s.dirty === 'clean';
+  if (s.hold.pageWritten && !s.openWork && (rest === 'adopt' || (rest === 'db_ahead' && !keepDbWrite)) && !s.dbOnly) return 'drift';
   const dirtySettled = (s.tree !== null && !!s.record?.blobOids.includes(s.tree)) || (s.diskOid !== null && !!s.record?.blobOids.includes(s.diskOid)) || s.published;
   const spellingSettled = s.spelling === 'legacy' && !(s.retried && !s.hold);
   return SETTLED.has(rest) || (rest === 'dirty' && dirtySettled) || (rest === 'spelling' && spellingSettled) ? 'held' : rest;
@@ -69,7 +72,11 @@ function referenceAfterHold(s: SyncPathState): SyncClass {
     case 'FdP': case 'Fdp': {
       if (adoptable) return 'adopt';
       const keepDbWrite = !s.attested && s.record?.revision != null && s.keepDb && s.mode === 'committed' && s.dirty === 'clean';
-      return s.hold?.retried && !keepDbWrite && !s.attested && !s.dbOnly ? 'drift' : 'db_ahead';
+      if (s.hold?.retried && !keepDbWrite && !s.attested && !s.dbOnly) return 'drift';
+      // #13300: the page's own last write was in this file, and the clean checkout has the last imported bytes back.
+      const writtenHash = s.dbOnly ? null : s.attested?.hash ?? null;
+      const undone = writtenHash !== null && s.levelSha256 !== null && s.levelSha256 !== writtenHash && s.mode === 'committed' && (CLEAN.has(s.dirty) || s.dirty === 'deleted');
+      return undone ? 'drift' : 'db_ahead';
     }
     case 'fDP': case 'fdP': return adoptable ? 'adopt' : 'import';
     case 'fdp':
@@ -97,6 +104,11 @@ describe('rows (v3.2 §2.3)', () => {
     ['1 a retried database-ahead hold over a pending door write stands (the database copy waits for its Git publish)', { hold: { atLevel: true, rescreenDue: false, retried: true }, page: { live: true, revision: 'R2', originMatches: true }, attested: { hash: null, arm1: false } }, 'held', true],
     ['1 a retried database-ahead hold on a storage.db_only page stands (the database is canonical)', { hold: { atLevel: true, rescreenDue: false, retried: true }, page: { live: true, revision: 'R2', originMatches: true }, dbOnly: true }, 'held', true],
     ['1 a re-screen-due database-ahead hold nobody asked to re-screen stands', { hold: { atLevel: true, rescreenDue: true, retried: false }, page: { live: true, revision: 'R2', originMatches: true } }, 'held', true],
+    ['1 #14929 a drift hold whose page was written since re-runs as database-side drift over a file back at its last import', { hold: { atLevel: false, rescreenDue: false, retried: false, moved: true, pageWritten: true }, page: { live: true, revision: 'R2', originMatches: true } }, 'drift', false],
+    ['1 #14929 so does one whose page is the attested publication of that file', { hold: { atLevel: false, rescreenDue: false, retried: false, moved: true, pageWritten: true }, page: { live: true, revision: 'R2', originMatches: true }, attested: { hash: sha('A'), arm1: false } }, 'drift', false],
+    ['1 #14929 such a hold on a storage.db_only page stands (the database is canonical)', { hold: { atLevel: false, rescreenDue: false, retried: false, moved: true, pageWritten: true }, page: { live: true, revision: 'R2', originMatches: true }, dbOnly: true }, 'held', true],
+    ['1 #14929 such a hold on a storage.keep_db page stands', { hold: { atLevel: false, rescreenDue: false, retried: false, moved: true, pageWritten: true }, page: { live: true, revision: 'R2', originMatches: true }, keepDb: true }, 'held', true],
+    ['1 #14929 such a hold stands while the page has open work', { hold: { atLevel: false, rescreenDue: false, retried: false, moved: true, pageWritten: true }, page: { live: true, revision: 'R2', originMatches: true }, openWork: true }, 'held', true],
     ['2 spelling', { spelling: true }, 'spelling', false],
     ['3 untracked: committed, not in T, no live page', { tree: null, level: null, page: null, record: null }, 'untracked', true],
     ['4 kept: live, committed, absent from T, file present', { tree: null, level: null, present: true, dirty: null }, 'kept', true],
@@ -130,6 +142,9 @@ describe('rows (v3.2 §2.3)', () => {
     ['11 dirty unknown is never clean', { tree: 'B', level: 'B', dirty: 'unknown', diskOid: null }, 'dirty', false],
     ['11 dirty, published', { tree: 'B', level: 'B', dirty: 'staged', diskOid: 'C', published: true }, 'dirty', true],
     ['12 matched', {}, 'matched', true],
+    ['12 #13300 a write undone in its own file is held, not kept', { page: { live: true, revision: 'R2', originMatches: true }, attested: { hash: sha('B'), arm1: false } }, 'drift', false],
+    ['12 #13300 the same page while its write is still open waits for it', { page: { live: true, revision: 'R2', originMatches: true }, attested: { hash: sha('B'), arm1: false }, openWork: true }, 'drift', false],
+    ['12 #13300 the same page over uncommitted bytes', { page: { live: true, revision: 'R2', originMatches: true }, attested: { hash: sha('B'), arm1: false }, dirty: 'modified' }, 'dirty', true],
     ['13 adopt by hash', { tree: 'B', level: 'B', levelSha256: 'h', attested: { hash: 'h', arm1: false } }, 'adopt', true],
     ['13 adopt by revision (arm 1, pre-PR 0 record)', { record: { blobOids: ['A'], revision: null, parserSame: true }, attested: { hash: null, arm1: true } }, 'adopt', true],
     ['14 reparse: parser changed on fileSame ∧ dbSame', { record: { blobOids: ['A'], revision: 'R1', parserSame: false } }, 'reparse', false],
@@ -201,6 +216,7 @@ const stateArb: fc.Arbitrary<SyncPathState> = fc.record({
   attested: fc.constantFrom<SyncPathState['attested']>(null, { hash: sha('A'), arm1: false }, { hash: sha('B'), arm1: false }, { hash: null, arm1: true }),
   published: fc.boolean(),
   hold: fc.constantFrom<SyncPathState['hold']>(null, { atLevel: true, rescreenDue: false, retried: false }, { atLevel: false, rescreenDue: false, retried: false },
+    { atLevel: false, rescreenDue: false, retried: false, moved: true, pageWritten: true },
     { atLevel: true, rescreenDue: true, retried: false }, { atLevel: true, rescreenDue: false, retried: true }, { atLevel: true, rescreenDue: false, retried: false, deletionSide: true }),
   marker: fc.constantFrom<SyncPathState['marker']>(null, { kind: 'deleted', blobOids: ['A'] }, { kind: 'deleted', blobOids: [] }, { kind: 'legacy', blobOids: ['A'] }, { kind: 'legacy', blobOids: ['A'], deletion: 'req-1' }),
   baseline: fc.constantFrom<string | null>(null, 'A', 'B'),

@@ -62,7 +62,7 @@ function brain(e: BrainEngine) {
     purge: async (id: number, on = ctx()) => {
       const dry = await operationsByName.purge_fact!.handler(on, { id, dry_run: true }) as Record<string, unknown>;
       const confirm = JSON.stringify(dry).match(/"confirm\w*":"([0-9a-f]{8})"/)![1];
-      await operationsByName.purge_fact!.handler(on, { id, confirm, request_id: randomUUID() });
+      await operationsByName.purge_fact!.handler(on, { id, confirm, expected_revision: dry.expected_revision, request_id: randomUUID() });
     },
   };
 }

@@ -11,6 +11,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { recordedMarkSql } from '../closed-mark.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../page-size-policy.ts';
 
 export interface RawPage {
@@ -36,6 +37,8 @@ export interface RawEndpoint { id: number; slug: string; source_id: string; inca
 export interface RawLink {
   id: number; from: RawEndpoint; to: RawEndpoint; origin: RawEndpoint | null; link_type: string; link_source: string | null;
   context: string; origin_field: string | null; link_kind: string | null; resolution_type: string | null; assertion_tense: string | null;
+  /** Its mark when only closed text states it (closed-mark.ts), null when open. */
+  mark: string | null;
 }
 export interface RawTransition {
   id: number; from: RawEndpoint; to: RawEndpoint; origin: RawEndpoint | null; link_type: string; kind: string;
@@ -147,7 +150,7 @@ SELECT p.id, p.slug, p.deleted_at IS NOT NULL AS deleted, p.knowledge_revision::
         EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'takes' AND nr.derived_id = k.id::text) AS needs_rederive
       FROM takes k CROSS JOIN LATERAL (SELECT ${TEXT_HASH('k.claim')} AS th) h WHERE k.page_id = ANY(${PAGE_IDS})`)} AS takes,
     ${part(2, `SELECT l.id, l.from_page_id AS f, l.to_page_id AS t, l.origin_page_id AS o,
-        l.link_type, l.link_source, l.context, l.origin_field, l.link_kind, l.resolution_type, l.assertion_tense
+        l.link_type, l.link_source, l.context, l.origin_field, l.link_kind, l.resolution_type, l.assertion_tense, ${recordedMarkSql('l')} AS mark
       FROM (${OWNED_ROWS('links', PAGE_IDS)}) l`)} AS links,
     ${part(3, `SELECT x.id, x.from_page_id AS f, x.to_page_id AS t, x.origin_page_id AS o,
         x.link_type, x.kind, x.occurred_on::text AS occurred_on, x.date_precision, x.producer, x.line_hash
@@ -183,7 +186,7 @@ SELECT p.id, p.slug, p.source_id, s.incarnation::text AS incarnation FROM pages 
     links: links ? links.map(r => ({ id: Number(r.id), from: endpoint(r.f)!, to: endpoint(r.t)!, origin: endpoint(r.o), link_type: String(r.link_type),
       link_source: (r.link_source as string | null) ?? null, context: String(r.context ?? ''), origin_field: (r.origin_field as string | null) ?? null,
       link_kind: (r.link_kind as string | null) ?? null, resolution_type: (r.resolution_type as string | null) ?? null,
-      assertion_tense: (r.assertion_tense as string | null) ?? null }))
+      assertion_tense: (r.assertion_tense as string | null) ?? null, mark: (r.mark as string | null) ?? null }))
       : known!.links.map(l => ({ ...l, from: endpoint(l.from.id)!, to: endpoint(l.to.id)!, origin: endpoint(l.origin?.id) })),
     transitions: transitions ? transitions.map(r => ({ id: Number(r.id), from: endpoint(r.f)!, to: endpoint(r.t)!, origin: endpoint(r.o),
       link_type: String(r.link_type), kind: String(r.kind), occurred_on: String(r.occurred_on), date_precision: String(r.date_precision),

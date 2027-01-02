@@ -12,18 +12,30 @@
  *
  * Every surface names the remedy per pair (`identityRemedy`): the preview `gbrain repair rename-identity --source <id>
  * --slug <new>`, its apply with the plan hash (destructive consent), and what releases the purge hold. On a managed brain
- * carrying identity is unavailable (`managed_remedy_unavailable`), so the remedy there is `--close`.
+ * carrying identity is unavailable (`managed_remedy_unavailable`), and so it is for a pair whose new page has other readers
+ * (`rename_readers_differ`); the remedy there is `--close`.
  */
+import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
+import { noteBelief } from './belief/ledger.ts';
+import { beliefTransaction } from './belief/writers.ts';
+import { dropRekeyDuplicates } from './facts/ontology-rekey.ts';
+import { keptOutOfGitSql } from './facts/private-fact-pages.ts';
+import { chunkGenerationFilter } from './search/safe-chunks.ts';
+import { maintenanceAttribution, withWriteAttribution } from './persistence/attribution.ts';
+import { withCoordinatedWrite, withTrustKeep } from './persistence/context.ts';
+import { wholeBodySnapshot } from './persistence/segmented-apply.ts';
 import { isConnectorSourceKind } from './persistence/connector-identity.ts';
 import { getWorktreeBinding } from './persistence/ownership.ts';
 import { readDatabaseOnlyActivatedSources } from './persistence/unbound-source.ts';
 import { readManagedMode } from './persistence/managed-mode.ts';
 import { previewHash } from './persistence/preview-approval.ts';
+import { keepsReaders, pageReaders } from './persistence/same-readers.ts';
 import { canonicalOriginPage, pickCanonicalOrigin } from './persistence/origin-guard.ts';
 import { resolveSlugForPath, type DowngradedRename, type RenameDowngradeReason } from './sync.ts';
 export { IDENTITY_DOWNGRADE_OP, identityDowngradeOpen, identityDowngradePurgeHold } from './engine-sql/identity-downgrade-purge-hold.ts';
 import { IDENTITY_DOWNGRADE_OP, identityDowngradeOpen } from './engine-sql/identity-downgrade-purge-hold.ts';
+import { rowIdOfText } from './engine-sql/text-row-id.ts';
 
 
 export interface IdentityDowngrade extends DowngradedRename {
@@ -32,6 +44,8 @@ export interface IdentityDowngrade extends DowngradedRename {
   old_slug: string; old_page_id: number; new_slug: string | null;
   /** What stays on the old slug: facts keyed to it, links from or to it, and its free-text aliases. */
   facts: number; links: number; aliases: number;
+  /** Facts that no file holds and that went along to the new slug (`moveKeptOutFacts`). */
+  facts_moved?: number;
   /** When the old page was soft-deleted (ISO), and that `deleted_at` exactly as Postgres printed it (the open test). */
   recorded_at: string; old_deleted_at: string;
   /** Set when the pair is remedied or closed without merging; the record is then closed. */
@@ -62,8 +76,48 @@ const REASON_TEXT: Record<RenameDowngradeReason, string> = {
   title_not_unique: 'their shared title is not unique',
   slug_not_unique: 'their shared slug: line is not unique',
   no_identity_signal: 'no frontmatter id, slug: or title matches',
+  access_differs: 'the page already at the new name has other readers',
+  target_not_imported: 'the file at the new name was not imported into the page already there',
+  several_files: 'more than one file or old page has the same text',
 };
+/** With these reasons the old page keeps all it has: its facts do not follow the text either. */
+const FACTS_STAY: ReadonlySet<RenameDowngradeReason> = new Set(['id_conflict', 'access_differs', 'target_not_imported', 'several_files']);
 export const identityDowngradeReasonText = (reason: RenameDowngradeReason): string => REASON_TEXT[reason];
+
+/** A shorter line (`Team: Platform`) says too little about whose page it is on. */
+const OWN_LINE_CHARS = 20;
+
+const bodyLines = (page: { compiled_truth: string; timeline?: string | null }): Set<string> =>
+  new Set(`${page.compiled_truth}\n${page.timeline ?? ''}`.split('\n').filter(line => line.trim()));
+
+/**
+ * A fact about a page goes with the page's text when its row is in the file. One that no file holds because it came from a
+ * private page (`keptOutOfGitSql`) has no row to go by, so it goes only when all of the old text, its title heading aside, is
+ * in the new page and a line of it is on no other page of the source. A new file about somebody else may share a heading
+ * or a line with the old one; then the facts stay. Returns how many went.
+ */
+async function moveKeptOutFacts(engine: BrainEngine, sourceId: string, oldSlug: string, newSlug: string): Promise<number> {
+  const moving = `f.source_id = $1 AND f.entity_slug = $2 AND f.source_markdown_slug IS NULL AND ${keptOutOfGitSql('f')}`;
+  if (!(await engine.executeRaw(`SELECT 1 FROM facts f WHERE ${moving} LIMIT 1`, [sourceId, oldSlug])).length) return 0;
+  const read = async (slug: string) => wholeBodySnapshot(engine, await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }), 'renamed page read');
+  const [old, fresh] = [await read(oldSlug), await read(newSlug)];
+  if (!old || !fresh || fresh.page.deleted_at) return 0;
+  const now = bodyLines(fresh.page);
+  const text = [...bodyLines(old.page)].filter(line => !line.startsWith('# '));
+  if (!text.every(line => now.has(line))) return 0;
+  const own = await engine.executeRaw(`SELECT 1 FROM unnest($4::text[]) AS l(line) WHERE NOT EXISTS (SELECT 1 FROM content_chunks c JOIN pages p ON p.id = c.page_id
+      WHERE p.source_id = $1 AND p.id NOT IN ($2, $3) AND ${chunkGenerationFilter('p', 'c')} AND strpos(c.chunk_text, l.line) > 0) LIMIT 1`,
+  [sourceId, old.page.id, fresh.page.id, text.filter(line => line.length >= OWN_LINE_CHARS)]);
+  if (!own.length) return 0;
+  const attribution = await maintenanceAttribution(engine);
+  const managed = await readManagedMode(engine);
+  return beliefTransaction(engine, { sourceId, slugs: [oldSlug, newSlug], op: 'sync_rename', remote: false, publicationId: randomUUID() }, tx => withTrustKeep(tx, ['facts'], async () => {
+    await dropRekeyDuplicates(tx, sourceId, { where: `f.entity_slug = $2 AND ${moving}`, entity: '$3::text', sms: 'f.source_markdown_slug', params: [oldSlug, newSlug] });
+    const ids = (await tx.executeRaw<{ id: number | string }>(`UPDATE facts f SET entity_slug = $3 WHERE ${moving} RETURNING f.id`, [sourceId, oldSlug, newSlug])).map(row => Number(row.id));
+    noteBelief({ kind: 'transferred', fromSlug: oldSlug, table: 'facts', ids });
+    return ids.length;
+  }), (tx, run) => managed ? withCoordinatedWrite(tx, [sourceId], run, attribution) : withWriteAttribution(tx, attribution, run));
+}
 
 /**
  * Records the downgraded pairs of a finished sync (paths in the source's origin form). A pair whose old page is not
@@ -79,6 +133,8 @@ export async function recordIdentityDowngrades(engine: BrainEngine, sourceId: st
     if (!old) continue;
     const owner = await canonicalOriginPage(engine, sourceId, pair.to);
     const fresh = owner && !('ambiguous' in owner) ? owner : null;
+    // A move that fails leaves the facts where they are, and the count below says so.
+    const moved = fresh && !FACTS_STAY.has(pair.reason) ? await moveKeptOutFacts(engine, sourceId, old.slug, fresh.slug).catch(() => 0) : 0;
     const [counts] = await engine.executeRaw<{ facts: number | string; links: number | string; aliases: number | string }>(`SELECT
         (SELECT count(*) FROM facts WHERE source_id = $1 AND entity_slug = $2) AS facts,
         (SELECT count(*) FROM links WHERE from_page_id = $3 OR to_page_id = $3) AS links,
@@ -86,7 +142,7 @@ export async function recordIdentityDowngrades(engine: BrainEngine, sourceId: st
     const recorded = new Date(old.deleted_at);
     const record: IdentityDowngrade = { source_id: sourceId, from: pair.from, to: pair.to, similarity: pair.similarity, reason: pair.reason, ...(pair.read ? { read: pair.read } : {}),
       old_slug: old.slug, old_page_id: Number(old.id), new_slug: fresh?.slug ?? null,
-      facts: Number(counts?.facts ?? 0), links: Number(counts?.links ?? 0), aliases: Number(counts?.aliases ?? 0),
+      facts: Number(counts?.facts ?? 0), ...(moved ? { facts_moved: moved } : {}), links: Number(counts?.links ?? 0), aliases: Number(counts?.aliases ?? 0),
       recorded_at: recorded.toISOString(), old_deleted_at: old.deleted_at };
     await engine.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at) VALUES ($1, $2, $3::text::jsonb, now())
       ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()`,
@@ -102,7 +158,7 @@ export async function recordIdentityDowngrades(engine: BrainEngine, sourceId: st
  */
 export async function listIdentityDowngrades(engine: RestoreProbeEngine, sourceIds?: readonly string[]): Promise<IdentityDowngrade[]> {
   const rows = await engine.executeRaw<{ record: IdentityDowngrade | string; new_slugs: string[] | null }>(
-    `SELECT dg.completed_keys->0 AS record, np.slugs AS new_slugs FROM op_checkpoints dg JOIN pages p ON p.id::text = dg.fingerprint
+    `SELECT dg.completed_keys->0 AS record, np.slugs AS new_slugs FROM op_checkpoints dg JOIN pages p ON p.id = ${rowIdOfText('dg.fingerprint')}
       LEFT JOIN LATERAL (SELECT array_agg(slug ORDER BY slug) AS slugs FROM pages WHERE source_id = p.source_id AND deleted_at IS NULL AND source_path = dg.completed_keys->0->>'to') np ON true
       WHERE dg.op = $1 AND p.deleted_at IS NOT NULL AND ${identityDowngradeOpen('p')}
         AND p.source_id = dg.completed_keys->0->>'source_id' AND ($2::text[] IS NULL OR p.source_id = ANY($2::text[]))
@@ -122,6 +178,8 @@ export type IdentityRemedyDisposition = 'carry' | 'close';
 export const IDENTITY_HOLD_RELEASE = 'the remedy carries or closes the pair, or the old page is restored or purged';
 /** A carry is a classic-source maintenance transaction; on a managed brain the remedy can only close the pair. */
 export const MANAGED_REMEDY_UNAVAILABLE = 'managed_remedy_unavailable';
+/** The new page has readers the old one doesn't have, who would get what the old page holds. */
+export const RENAME_READERS_DIFFER = 'rename_readers_differ';
 
 /** One page side of a pair as the remedy binds it: id, slug, revision and whether it is soft-deleted. */
 export interface IdentityRemedySide { page_id: number; slug: string; revision: string; deleted: boolean }
@@ -130,8 +188,8 @@ export interface IdentityRemedySide { page_id: number; slug: string; revision: s
 export interface IdentityRemedy {
   /** `carry`, or `close` when the new file did not import or carrying is unavailable. */
   disposition: IdentityRemedyDisposition;
-  /** `managed_remedy_unavailable` on a managed brain (the pair can only be closed there), else null. */
-  carry_unavailable: typeof MANAGED_REMEDY_UNAVAILABLE | null;
+  /** Why the pair can only be closed: a managed brain, or a new page with other readers; else null. */
+  carry_unavailable: typeof MANAGED_REMEDY_UNAVAILABLE | typeof RENAME_READERS_DIFFER | null;
   plan_hash: string; preview_argv: string[]; argv: string[]; consent: ['destructive'];
   hold_releases: string;
 }
@@ -164,12 +222,21 @@ export function renameIdentityPreviewArgv(record: Pick<IdentityDowngrade, 'sourc
     ...(opts.from || !record.new_slug ? ['--from', record.old_slug] : []), ...(opts.close ? ['--close'] : [])];
 }
 
+/** Whether the records of both pages may go onto one page with the new page's readers, with nobody reading more of them afterwards. */
+export async function joinKeepsReaders(engine: Pick<BrainEngine, 'executeRaw'>, oldId: number, newId: number): Promise<boolean> {
+  const [old, fresh] = await pageReaders(engine, oldId, newId);
+  return keepsReaders(old, fresh) && keepsReaders(fresh, fresh);
+}
+
 /** The remedy one pair names: its preview, the apply bound to the current plan hash, consent, and the hold release. */
 export async function identityRemedy(engine: Pick<BrainEngine, 'executeRaw'>, record: IdentityDowngrade, opts: { from?: boolean; managed?: boolean } = {}): Promise<IdentityRemedy> {
-  const close = !!opts.managed || !record.new_slug;
-  const plan_hash = previewHash(await identityRemedyParts(engine, record, close ? 'close' : 'carry'));
+  const carry = await identityRemedyParts(engine, record, 'carry');
+  const carry_unavailable = !record.new_slug ? null : opts.managed ? MANAGED_REMEDY_UNAVAILABLE
+    : carry.old && carry.new && !await joinKeepsReaders(engine, carry.old.page_id, carry.new.page_id) ? RENAME_READERS_DIFFER : null;
+  const close = !record.new_slug || !!carry_unavailable;
+  const plan_hash = previewHash(close ? await identityRemedyParts(engine, record, 'close') : carry);
   const preview_argv = renameIdentityPreviewArgv(record, { from: opts.from, close });
-  return { disposition: close ? 'close' : 'carry', carry_unavailable: opts.managed && record.new_slug ? MANAGED_REMEDY_UNAVAILABLE : null,
+  return { disposition: close ? 'close' : 'carry', carry_unavailable,
     plan_hash, preview_argv, argv: [...preview_argv, '--apply', '--expect', plan_hash, '--yes'], consent: ['destructive'], hold_releases: IDENTITY_HOLD_RELEASE };
 }
 
@@ -227,10 +294,14 @@ export const identityRestoreArgv = (record: Pick<IdentityDowngrade, 'source_id' 
 /** The read-only listing of a source's open records. */
 export const identityStatusArgv = (sourceId: string): string[] => ['gbrain', 'sync', 'status', '--source', sourceId, '--json'];
 
+/** Why a pair can only be closed, for the report line and doctor. */
+export const carryUnavailableText = (reason: NonNullable<IdentityRemedy['carry_unavailable']>): string =>
+  reason === RENAME_READERS_DIFFER ? 'would show the old page\'s records to other readers' : 'is unavailable on a managed source';
+
 /** What the remedy of one pair does, for the report line and doctor. */
 export function remedyAction(record: IdentityDowngradeEntry): string {
   if (record.remedy.disposition === 'carry') return `Carry ${record.old_slug}'s identity onto ${record.new_slug} (asks the user first: destructive)`;
-  if (record.remedy.carry_unavailable) return `Carrying ${record.old_slug}'s identity onto ${record.new_slug} is unavailable on a managed source (${record.remedy.carry_unavailable}); `
+  if (record.remedy.carry_unavailable) return `Carrying ${record.old_slug}'s identity onto ${record.new_slug} ${carryUnavailableText(record.remedy.carry_unavailable)} (${record.remedy.carry_unavailable}); `
     + 'release the purge hold without carrying it (asks the user first: destructive)';
   return 'Release the purge hold (asks the user first: destructive)';
 }
@@ -240,7 +311,7 @@ export function identityDowngradeLines(records: readonly IdentityDowngradeEntry[
   if (!records.length) return [];
   return [
     ...records.flatMap(record => [`  Identity not kept: ${record.from} -> ${record.to} (git similarity ${record.similarity}%; ${REASON_TEXT[record.reason]}). `
-      + `${record.facts} fact(s), ${record.links} link(s) and ${record.aliases} alias(es) stay on the soft-deleted ${record.old_slug}; `
+      + `${record.facts} fact(s), ${record.links} link(s) and ${record.aliases} alias(es) stay on the soft-deleted ${record.old_slug}${record.facts_moved ? `, and ${record.facts_moved} fact(s) taken from a private page went along` : ''}; `
       + `${record.new_slug ? `${record.new_slug} starts fresh.` : 'the new file did not import.'} The purge holds ${record.old_slug} until ${record.remedy.hold_releases}.`,
     `    ${remedyAction(record)}: preview ${record.remedy.preview_argv.join(' ')}, then apply ${record.remedy.argv.join(' ')}`
       + (record.restore_available === false ? '' : `; or keep ${record.old_slug} as its own page: ${identityRestoreArgv(record).join(' ')}`)]),

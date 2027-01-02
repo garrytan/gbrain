@@ -12,7 +12,8 @@
  * - on a provider that bills nothing (#6847), `--slugs <slug> --source <id>
  *   --max-usd 1` and `--held --source <id> --max-usd 1` embed every chunk and
  *   leave the row `open` with $0 spent (was: the hold reprinted, nothing
- *   embedded); `--yes` alone still leaves it held; doctor's `partial_embedding`
+ *   embedded); `--slugs ... --yes` alone still leaves it held, while `--held
+ *   --source <id> --yes` approves for the listing's own amount; doctor's `partial_embedding`
  *   fix and the hold line `meterPageBatch` prints, executed verbatim, release
  *   the hold, and the fix's verify then shows held 0 and capped 0 for that
  *   source while the other source stays held;
@@ -60,16 +61,17 @@ describe('a provider that bills nothing (ollama)', () => {
   }, 120_000);
   afterEach(() => brain.cleanup());
 
-  test('embed --stale reports budget_limited and names the approval, never as a failure', async () => {
+  test('embed --stale reports budget_limited and names the approval of a hold that stays, never as a failure', async () => {
+    await withBrain(brain, engine => engine.executeRaw("UPDATE page_embedding_budget SET reason = 'call_import'"));
     const run = await gbrain(brain, ['embed', '--stale', '--json']);
     expect(run.exitCode, run.stderr).toBe(0);
     const doc = json(run.stdout);
     expect(doc.failures).toBe(0);
-    expect(doc.budget_limited).toMatchObject({ held: 2, capped: 0, held_reasons: { upgrade_backfill: 2 }, pending_chunks: 5 });
+    expect(doc.budget_limited).toMatchObject({ held: 2, capped: 0, held_reasons: { call_import: 2 }, pending_chunks: 5 });
     expect(doc.budget_limited.by_source.map((s: { source_id: string }) => s.source_id)).toEqual(['default', 'alpha']);
     expect(doc.budget_limited.fix.argv.slice(0, 7)).toEqual(['gbrain', ...argvOf(approve('default', '0.01'))]);
     expect(doc.budget_limited.fix).toMatchObject({ consent: [], next: 'ask_user' });
-    expect(run.stderr).toContain('2 large page(s) have chunks waiting for embedding approval (2 held: upgrade_backfill); those chunks are keyword-only until approved.');
+    expect(run.stderr).toContain('2 large page(s) have chunks waiting for embedding approval (2 held: call_import); those chunks are keyword-only until approved.');
     expect(run.stderr).toContain(approve('alpha', '0.01'));
     expect((await budgetRows(brain)).map(r => [r.slug, r.state, r.embedded])).toEqual([['archive/day-a', 'held', 0], ['archive/day-b', 'held', 0]]);
   }, 120_000);
@@ -102,6 +104,25 @@ describe('a provider that bills nothing (ollama)', () => {
     const held = await gbrain(brain, ['embed', '--held', '--source', 'alpha', '--max-usd', '1']);
     expect(held.exitCode, held.stderr).toBe(0);
     expect(await row(brain, 'archive/day-b')).toMatchObject({ state: 'open', embedded: 2, spent_usd: 0 });
+  }, 120_000);
+
+  test('--held --yes releases the listed pages of one source; an amount nobody can read releases nothing', async () => {
+    const bad = await gbrain(brain, ['embed', '--held', '--source', 'alpha', '--yes', '--max-usd', '1,50']);
+    expect(bad.exitCode, bad.stderr).toBe(2);
+    expect(bad.stderr).toContain("--max-usd must be an amount in USD above 0; got '1,50'");
+    const unscoped = await gbrain(brain, ['embed', '--held', '--yes']);
+    expect(unscoped.exitCode, unscoped.stderr).toBe(2);
+    expect((await budgetRows(brain)).map(r => [r.state, r.embedded])).toEqual([['held', 0], ['held', 0]]);
+    const run = await gbrain(brain, ['embed', '--held', '--source', 'alpha', '--yes']);
+    expect(run.exitCode, run.stderr).toBe(0);
+    expect(run.stdout).toContain('Approved without an amount: releasing 1 page(s) for about $0.0');
+    expect((await budgetRows(brain)).map(r => [r.slug, r.state, r.embedded])).toEqual([['archive/day-a', 'held', 0], ['archive/day-b', 'open', 2]]);
+  }, 180_000);
+
+  for (const flag of ['--max-usd', '--max-cost', '--max-cost-usd']) test(`--held --yes ${flag} off releases the listed pages, each with a limit of its own`, async () => {
+    const run = await gbrain(brain, ['embed', '--held', '--source', 'alpha', '--yes', flag, 'off']);
+    expect(run.exitCode, run.stderr).toBe(0);
+    expect((await budgetRows(brain)).map(r => [r.slug, r.state, r.embedded])).toEqual([['archive/day-a', 'held', 0], ['archive/day-b', 'open', 2]]);
   }, 120_000);
 
   test('doctor\'s fix and the meterPageBatch hold line, executed verbatim, release the hold; the verify shows held 0 and capped 0', async () => {
@@ -159,7 +180,7 @@ describe('a paid provider on dense text (one token per character)', () => {
   test('doctor\'s printed approve finishes the page within its N; the verify shows held 0', async () => {
     const found = await partial(brain);
     const fix = found.fix!;
-    expect(fix.consent).toEqual(['paid', 'egress']);
+    expect(fix.consent).toEqual(['paid']);
     const n = Number(fix.argv[fix.argv.indexOf('--max-usd') + 1]);
     expect(n).toBeGreaterThanOrEqual(found.details!.by_source[0]!.est_usd * 1.5);
     const run = await gbrain(brain, argvOf(fix.command));
@@ -167,6 +188,22 @@ describe('a paid provider on dense text (one token per character)', () => {
     expect(await row(brain, 'archive/dense')).toMatchObject({ state: 'open', embedded: CHUNKS });
     expect(dense.tokens * 0.13 / 1e6).toBeLessThanOrEqual(n);
     expect(await verify(brain, fix)).toMatchObject({ held: 0, capped: 0 });
+  }, 240_000);
+
+  test('--held asks with the listing\'s estimate, and --yes finishes the page', async () => {
+    const { est_usd, max_usd } = (await partial(brain)).details!.by_source[0]!;
+    const listed = json((await gbrain(brain, ['embed', '--held', '--dry-run', '--json'])).stdout);
+    expect(listed.pages.map((page: { est_usd: number }) => page.est_usd)).toEqual([listed.sources[0].est_usd]);
+    const asked = await gbrain(brain, ['embed', '--held', '--source', 'default', '--json']);
+    expect(asked.exitCode, asked.stderr).toBe(3);
+    expect(json(asked.stdout).est_usd).toBeCloseTo(est_usd, 9);
+    expect(json(asked.stdout).user_message).toContain('1 large page(s) in source default');
+    expect(dense.calls).toBe(0);
+    const run = await gbrain(brain, argvOf(json(asked.stdout).fix.command));
+    expect(run.exitCode, run.stderr).toBe(0);
+    expect(run.stdout + run.stderr).toContain(`for about $${est_usd.toFixed(2)}. Each page keeps a limit of its own.`);
+    expect(await row(brain, 'archive/dense')).toMatchObject({ state: 'open', embedded: CHUNKS });
+    expect(dense.tokens * 0.13 / 1e6).toBeLessThanOrEqual(max_usd);
   }, 240_000);
 
   test('the same run with N = the estimate stops at its cap with chunks left', async () => {

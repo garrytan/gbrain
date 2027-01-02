@@ -35,10 +35,11 @@
  * argument and lazy-imports the resolver.
  */
 
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, type Dirent } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, type Dirent } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { pruneDir } from '../sync.ts';
+import { breakStaleLock, corpusLockText, isOwnMark, replaceFile } from './corpus-marks.ts';
 import {
   CORPUS_UNRESOLVED_STAMP,
   SESSION_SOURCE_LOCK_SUFFIX,
@@ -52,6 +53,8 @@ import {
   sessionSourceFileName,
 } from './corpus-segments.ts';
 import { hookSessionCwd } from '../session-cwd.ts';
+import { showedPrivateNotes } from './private-notes-mark.ts';
+import { speakerOf } from './session-speaker.ts';
 
 export type SessionSourceTier = 'env' | 'dotfile' | 'serve' | 'engine' | 'operator';
 
@@ -68,6 +71,8 @@ export interface SessionSourceRecord {
   resolved_at: string | null;
   /** `sources.incarnation` bound at the first engine-side resolution. */
   source_incarnation: string | null;
+  /** The owner's private notes were shown in the session (private-notes-mark.ts), so the facts taken from it are private. */
+  private_notes?: true;
 }
 
 const LOCK_ATTEMPTS = 40;
@@ -119,13 +124,12 @@ function updateSessionSource(
   let locked = false;
   for (let i = 0; i < LOCK_ATTEMPTS && !locked; i++) {
     try {
-      writeFileSync(lock, `${process.pid}\n`, { flag: 'wx', mode: 0o600 });
+      writeFileSync(lock, corpusLockText(), { flag: 'wx', mode: 0o600 });
       locked = true;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return readSessionSource(spoolDir, sessionId);
       try {
-        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) rmSync(lock, { force: true });
-        else sleepSync(LOCK_RETRY_MS);
+        if (Date.now() - statSync(lock).mtimeMs <= LOCK_STALE_MS || !breakStaleLock(lock)) sleepSync(LOCK_RETRY_MS);
       } catch { /* lock vanished: retry */ }
     }
   }
@@ -134,9 +138,8 @@ function updateSessionSource(
     const cur = readSessionSource(spoolDir, sessionId);
     const proposed = next(cur);
     if (!proposed) return cur;
-    const tmp = `${path}.tmp-${process.pid}`;
-    writeFileSync(tmp, JSON.stringify(proposed) + '\n', { mode: 0o600 });
-    renameSync(tmp, path);
+    if (!cur && !isOwnMark(path)) return null; // the user's own file has this name
+    replaceFile(path, JSON.stringify(proposed) + '\n');
     return proposed;
   } catch {
     return readSessionSource(spoolDir, sessionId);
@@ -231,6 +234,23 @@ function bindIncarnation(spoolDir: string, sessionId: string, sourceId: string, 
     cur && cur.source_id === sourceId && cur.source_incarnation === null ? { ...cur, source_incarnation: incarnation } : null);
 }
 
+/** Records that the owner's private notes were shown in the session of this transcript. False when they were and that can't be recorded: nothing of it may be kept then. */
+export function recordPrivateNotes(spoolDir: string, sessionId: string, harness: string, transcript: string | undefined): boolean {
+  if (readSessionSource(spoolDir, sessionId)?.private_notes || !showedPrivateNotes(harness, transcript)) return true;
+  return updateSessionSource(spoolDir, sessionId, (cur) => ({ ...(cur ?? freshRecord(sessionId, null, harness)), private_notes: true }))?.private_notes === true;
+}
+
+/** Whether a corpus file, in the spool or beside it, is of a session in which the owner's private notes were shown. */
+export function corpusFilePrivate(full: string): boolean {
+  const dir = dirname(full), session = corpusFileSessionId(basename(full));
+  return [dir, corpusSpoolDir(dir)].some((spool) => readSessionSource(spool, session)?.private_notes === true);
+}
+
+/** What the facts of a corpus file take over from its session, as a pipeline-context spread: an agent speaker, and that they are private. */
+export const factsOfSession = (full: string): { speaker?: { principal: string }; visibility?: 'private' } => ({
+  ...speakerOf(full), ...(corpusFilePrivate(full) ? { visibility: 'private' as const } : {}),
+});
+
 export type CorpusFileLocation = 'spool' | 'legacy';
 
 export type CorpusSourceHold =
@@ -309,6 +329,22 @@ export async function resolveCorpusFileSource(
     if (bound !== incarnation) return { ok: false, reason: 'corpus_source_incarnation_changed' };
   }
   return { ok: true, sourceId: candidate, incarnation, via };
+}
+
+/**
+ * Whether `corpusDir` is gbrain's own default folder under `gbrainHome`, the only one a cleanup may delete old files from
+ * (#13401). A folder the user chose, or one that a link leads to, holds their files too, and neither a name nor a
+ * session record proves who wrote a file, so nothing there is deleted by age.
+ */
+export function isOwnCorpusFolder(corpusDir: string, gbrainHome: string): boolean {
+  const own = join('transcripts', 'corpus');
+  const spool = corpusSpoolDir(corpusDir);
+  return isOwnFolder(corpusDir, gbrainHome, own) && (!existsSync(spool) || isOwnFolder(spool, gbrainHome, corpusSpoolDir(own)));
+}
+
+/** Whether `dir` really is `<gbrainHome>/<path>`, with no link below the home. False when it can't be read. */
+export function isOwnFolder(dir: string, gbrainHome: string, path: string): boolean {
+  try { return realpathSync(dir) === join(realpathSync(gbrainHome), path); } catch { return false; }
 }
 
 export interface CorpusSourceHolds {

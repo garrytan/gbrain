@@ -26,7 +26,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { MinionQueue } from '../src/core/minions/queue.ts';
@@ -52,7 +52,7 @@ import { runRemediate } from '../src/commands/doctor/remediate.ts';
 import { approvedRemediateArgs } from './helpers/remediate-approval.ts';
 import { AUTO_REPAIR_REGISTRY } from '../src/core/repair/registry.ts';
 import { capture } from './helpers/wave-scenarios.ts';
-import { createConnectorFixture, contact, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { asOwnPages, createConnectorFixture, contact, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { addThread, fakeGmail, gmailFetch } from './helpers/connector-holds-fixture.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -78,7 +78,7 @@ test('X1: an upgrade from v178 builds the request indexes; managed working-tree 
     await engine.setConfig('version', '178');
     expect(await runMigrations(engine)).toEqual({ applied: LATEST_VERSION - 178, current: LATEST_VERSION });
     // #6511/#6757/#7649: the online-built set is the checkpoint pair, the purge slug index, the request-id index, the claims' foreground-commit index and the failed-writes replay-id and slug-sequence indexes (#8707), #10605's created and committed-seen indexes, and v345's pass and atom-run indexes.
-    expect((await readRequestIndexStates(engine)).map(index => index.state)).toEqual(['valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid']);
+    expect((await readRequestIndexStates(engine)).map(index => index.state)).toEqual(['valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid']);
     expect((await requestIndexesCheck(engine)).status).toBe('ok');
 
     const id = `x1-${randomUUID().slice(0, 8)}`, root = join(home, id);
@@ -94,6 +94,8 @@ test('X1: an upgrade from v178 builds the request indexes; managed working-tree 
     });
     const opts = { sourceId: id, noPull: true, noEmbed: true, noExtract: true, workingTree: true };
     for (let run = 0; run < 3; run++) {
+      // A dirty file edited seconds ago gives a full answer; on a slow machine an older one reads `up_to_date`.
+      utimesSync(join(root, 'hand.md'), new Date(), new Date());
       const result = await performManagedSync(engine, opts);
       await disposePersistenceConsumer(engine);
       expect(['first_sync', 'synced']).toContain(result.status);
@@ -126,7 +128,7 @@ test('X4: the v0.32.2 facts adoption on a connector page publishes above the tim
       `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, source, confidence)
        VALUES ($1, $2, 'Adopt example prefers email', 'fact', 'world', 'high', 'from a call', '2026-02-03T00:00:00Z', 'mcp:put_page', 0.9) RETURNING id`, [f.id, slug]));
 
-    const phase = await v0_32_2.phaseBFenceFacts(engine, { yes: true, dryRun: false, noAutopilotInstall: true });
+    const phase = await asOwnPages(engine, f.id, () => v0_32_2.phaseBFenceFacts(engine, { yes: true, dryRun: false, noAutopilotInstall: true }));
     await disposePersistenceConsumer(engine);
     expect(phase).toMatchObject({ name: 'fence_facts', status: 'complete' });
     const [row] = await engine.executeRaw<{ row_num: number | null; expired_at: string | null }>('SELECT row_num, expired_at FROM facts WHERE id=$1', [factId]);
@@ -230,7 +232,7 @@ test('X11: the remediation run reaches every new repair kind, runs the free ones
     const byKind = Object.fromEntries(run.repairs.map((r: { kind: string }) => [r.kind, r]));
     expect(byKind['request-indexes']).toMatchObject({ status: 'completed' });
     expect(byKind['orphan-bindings']).toMatchObject({ status: 'completed' });
-    expect((await readRequestIndexStates(engine)).map(index => index.state)).toEqual(['valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid']);
+    expect((await readRequestIndexStates(engine)).map(index => index.state)).toEqual(['valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid', 'valid']);
     expect(await engine.executeRaw("SELECT 1 FROM persistence_source_bindings WHERE source_id='x11-orphan'")).toEqual([]);
     const replanned = (await planRepairSteps(engine, { noEmbed: true })).map(step => step.kind);
     expect(replanned).not.toContain('request-indexes');

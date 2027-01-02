@@ -29,6 +29,21 @@
  * identity check already sent (credential_hash added, columns reordered); same row, same FOR SHARE, same order. Both entries
  * were re-captured with CAPTURE_FOLD_NOOP=1 and differ only in that statement. GST-4037 rewrites put_page's provenance
  * update one-for-one so a managed rewrite keeps the stored `ingested_at` (a CASE on a sixth parameter); same statement, same order.
+ * The timeline detail refresh is the typed updateTimelineDetails, which leaves out an entry linked to a purged fact (as does the
+ * canonical timeline insert); same statements, same order, re-captured with CAPTURE_FOLD_NOOP=1.
+ * The fence guard's locked fact read (trust/fence-guard.ts) also keeps a row a guess may not end (guessKeepsFactSql). Both entries were
+ * re-captured with CAPTURE_FOLD_NOOP=1 and differ only in that statement; same position, same order.
+ * The page's facts are read locked and in id order, and the fence guard's locked read also keeps a private row that came from a page no longer
+ * there (factInputGoneSql). Both entries were re-captured with CAPTURE_FOLD_NOOP=1 and differ only in those two statements; same positions, same order.
+ * #7671 (a copied or restored folder): the worktree binding read also returns who took the folder last, and the pass's page read and its
+ * confirm read also look at the record of a deleted page an older folder brought back. Both entries were re-captured with
+ * CAPTURE_FOLD_NOOP=1 and differ only in those three statements; same positions, same order.
+ * #12181: the read of the fence trend names the column it orders by, so a text alias of the same name can't take its place. Only the end of
+ * that statement changed in both entries; same position, same order.
+ * #14793: on Postgres the publication's opening statement marks its idle bound as its own, and the statement that creates missing counter rows also
+ * bounds how long the rows may be held. Only those two statements changed in both Postgres entries; same positions, same order.
+ * #11880: the publication locks the counters after the page and its file, right before its effects, so the two statements that create and
+ * lock the counter rows moved there; the completion names the columns it returns, without the intent. No other statement changed or moved.
  * CAPTURE_FOLD_NOOP=1 rewrites the fixture for the engine under test (only ever from the pre-hook commit).
  */
 import { describe, expect, test } from 'bun:test';

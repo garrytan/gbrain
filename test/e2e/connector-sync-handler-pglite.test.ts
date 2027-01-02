@@ -3,6 +3,7 @@
  * single-flight lock (already_in_progress, not a throw), terminal auth_required
  * returned (not thrown), and lock released so a later job proceeds.
  */
+import { JobDeferredError } from '../../src/core/minions/errors.ts';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -79,6 +80,19 @@ describe('connector-sync handler', () => {
       const handler = makeConnectorSyncHandler(engine);
       const r = (await handler(fakeJob({ provider: 'chatgpt', sourceId: 'default' }))) as { status: string };
       expect(r.status).toBe('already_in_progress');
+    } finally {
+      await held!.release();
+    }
+  });
+
+  test('a sync someone asked for waits for the running one instead of completing without its work', async () => {
+    const held = await tryAcquireDbLock(engine, connectorSyncLockId('chatgpt'), 5);
+    try {
+      for (const asked of [{ explicit: true }, { explicit: false, requested: true }]) {
+        const waiting = await makeConnectorSyncHandler(engine)(fakeJob({ provider: 'chatgpt', sourceId: 'default', full: true, embed: true, ...asked })).then(() => null, (e: unknown) => e as JobDeferredError);
+        expect(waiting).toBeInstanceOf(JobDeferredError);
+        expect(waiting!.retryInMs).toBe(60_000);
+      }
     } finally {
       await held!.release();
     }

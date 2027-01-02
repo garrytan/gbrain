@@ -4,8 +4,8 @@ import { isQuarantined } from '../quarantine.ts';
 import { prepareAutomaticLinks } from './links-preparation.ts';
 import { preparationConfigView } from './config-snapshot.ts';
 import { withCoordinatedWrite } from './context.ts';
-import { yieldToEventLoop } from './journal.ts';
 import { maintenanceAttribution } from './attribution.ts';
+import { turnYield } from './sync-yield.ts';
 import { storedCanonicalTimeline, unrecordedCanonicalTimeline } from './canonical-projections.ts';
 import { runMentionPass, type MentionPassResult } from '../mentions/pass.ts';
 import { formatMentionSummary, linkPhaseDeadline, mentionJsonFields, previewMentionPass } from '../mentions/stale.ts';
@@ -22,6 +22,8 @@ export interface ManagedLinkExtraction { pages: number; created: number; removed
   attendance_skipped?: number;
   /** The mention pass (absent when the caller ran links only, as sync does). */
   mentions?: MentionPassResult; mention_due?: number; mention_last_pass_at?: string | null;
+  /** Pages the run took up, those that need no links (gone or quarantined since) included. */
+  reached?: number;
   limit?: number; selected_stale_pages?: number; selected_mention_due_pages?: number;
   /** #6803 (D3): the terminal counts (`gbrain extract --stale` only; sync's tail does not read them). */
   counts?: StaleExtractionCounts;
@@ -85,7 +87,7 @@ export function formatManagedStaleExtraction(result: ManagedLinkExtraction, dryR
 const changedSkips = (result: ManagedLinkExtraction) => result.skipped - (result.attendance_skipped ?? 0);
 
 /** The failure lines of a run: each listed page with its code and state, then each source the breaker stopped, each with its fix. */
-function formatLinkFailures(result: ManagedLinkExtraction): string {
+export function formatLinkFailures(result: Pick<ManagedLinkExtraction, 'failed' | 'failures' | 'systemic'>): string {
   const lines = (result.failures ?? []).map(f => `\n  ${f.source_id}:${f.slug}: ${f.code} (${f.held ? 'held; fix the page, then run' : f.class === 'content' ? `failed ${f.attempts} run(s); retried by` : 'transient; retried by'} ${f.fix.argv!.join(' ')}): ${f.message}`);
   const head = result.failed ? `\n${result.failed} page(s) failed link extraction and stay stale${result.failed > lines.length ? ` (first ${lines.length} listed)` : ''}; the other pages were derived:` : '';
   const systemic = (result.systemic ?? []).map(s => `\nSource ${s.source_id} stopped (${s.code}, most often ${s.reason}): ${s.message}`);
@@ -117,7 +119,7 @@ export const MANAGED_LINK_EXTRACTION_WIDTH = 4;
  * coordinated transaction, insert-only. This is the one managed extraction
  * path: sync, `extract --stale` (every caller of extractStaleFromDB) and the
  * PGLite owner delegation all run it, in the process that owns the brain.
- * Each page yields to the event loop when it finishes: PGLite statements
+ * The reading gives way to requests being answered (sync-yield.ts) and every page yields when it finishes: PGLite statements
  * resolve as one microtask chain, so a long drain would otherwise hold every
  * timer and in-process request until its last page.
  */
@@ -130,6 +132,7 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
     : opts.timeBudgetMs === undefined ? Infinity : startMs + opts.timeBudgetMs;
   const maxPages = opts.maxPages ?? Infinity;
   const done = new Set<string>();
+  const pace = turnYield();
   const attribution = await maintenanceAttribution(engine);
   // #5984: every page's link preparation reads the same config; one read answers them for this run. The watermark
   // comes from the same read, so a page is stamped against the line-grammar generation it was prepared under;
@@ -142,7 +145,8 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
     const snapshot = await engine.readPageSnapshot(slug, { sourceId });
     if (!snapshot || isQuarantined(snapshot.page.frontmatter)) return;
     read.revision = snapshot.revision;
-    const prepared = await prepareAutomaticLinks(settings, slug, snapshot.page, sourceId);
+    const prepared = await prepareAutomaticLinks(settings, slug, snapshot.page, sourceId, false, pace);
+    if (prepared.unfinished) throw prepared.unfinished;
     const canonical = await storedCanonicalTimeline(engine, snapshot.page, slug);
     const outcome = await engine.transaction(async tx => withCoordinatedWrite(tx, [sourceId], async () => {
       await tx.lockPageKeys(prepared.pageKeys);
@@ -200,7 +204,7 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
         try {
           await derive(slug, sourceId, stamp, read);
           run.succeed();
-          await yieldToEventLoop();
+          await pace.pause();
         } catch (error) {
           try { failed.push({ ...run.fail(`${sourceId}:${slug}`, error), slug, source_id: sourceId, revision: read.revision, order }); } catch (stopped) {
             if (stopped !== error && !opts.sourceId) tripped.set(sourceId, stopped as OperationError);
@@ -239,6 +243,7 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
   }
   if (tripped.size) result.systemic = [...tripped].map(([sourceId, error]) => ({ source_id: sourceId, code: error.code, reason: error.reason ?? null,
     message: error.message, fix: linkExtractionRetryFix(sourceId, false) }));
+  result.reached = started;
   result.remaining = await engine.countStalePagesForExtraction({ sourceId: opts.sourceId, versionTs, held: 'exclude' });
   if (withMentions && !opts.signal?.aborted) {
     const mentionBudget = opts.maxPages !== undefined && !opts.slugs?.length ? Math.max(0, opts.maxPages - started) : undefined;

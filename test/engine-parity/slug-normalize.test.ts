@@ -2,8 +2,7 @@
  * BrainEngine parity — slugs in one normal form: lowercase, then Unicode NFC (normalizeSlug, src/core/utils.ts).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: on every engine arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with
- *    GBRAIN_TEST_RUST_ARM=1), `putPage` stores a decomposed (NFD) slug in NFC, get_page answers a capitalised
+ *  - Contract: on every engine arm (PGLite always; Postgres with DATABASE_URL), `putPage` stores a decomposed (NFD) slug in NFC, get_page answers a capitalised
  *    or decomposed spelling of a stored slug with that page, and the shared link extractor turns an NFD
  *    wikilink into the NFC slug the engine stored. A put_page by the exact decomposed spelling a page is still
  *    stored under is refused with the same text (detail legacy_slug_spelling); nothing moves and no twin appears. A
@@ -45,7 +44,6 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { operationsByName, type OperationContext } from '../../src/core/operations.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { extractPageLinks } from '../../src/core/link-extraction.ts';
-import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
 import { randomUUID } from 'node:crypto';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { runTakes } from '../../src/commands/takes.ts';
@@ -64,26 +62,6 @@ const NFD_ZOE = 'people/zoë-example';
 const LEGACY_REFUSAL = (stored: string, composed: string) => `Page ${stored} is stored under an older decomposed Unicode spelling of its name, so a put by that spelling is refused and nothing was changed. `
   + `To move the page to the normal spelling ${composed}, preview gbrain repair slug-spelling --source default, then run the apply command it prints after the owner agrees; until then the page cannot be replaced by put.`;
 const AMBIGUOUS_REFUSAL = (asked: string, decomposed: string, composed: string) => `The slug "${asked}" is ambiguous: this brain stores two pages whose slugs read the same, "${decomposed}" (decomposed, with capitals) and "${composed}" (composed, with capitals), and "${asked}" is neither of them exactly.`;
-// A Rust write ends on the first store member the engine does not serve. readPersistenceBrainId (import part A) and the
-// local writer row (import part B) are served now, so a write next meets a raw SQL read (for put_page, the admission read
-// of the source row, ADMISSION_SOURCE_SQL in persistence/page-mutations.ts), which import part E serves.
-const RUST_JOURNAL_STOP =
-  "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.";
-const RUST_RAW_SQL_STOP =
-  "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.";
-const RUST_RESOLVE_ALIAS_STOP =
-  "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.";
-
-/**
- * The Rust store keeps every slug in its normal form (lowercase, then NFC, as `validate_slug` writes it), so it cannot hold
- * a page under an older decomposed or capitalised spelling (named stop, docs/designs/RUST_ENGINE.md row 50). A case that
- * needs such a page stores it, checks the store kept the normal form, and stops on the typed refusal. Owner: lane 1 (pages).
- */
-async function rustLegacySpellingStop(engine: BrainEngine, stored: string, title: string): Promise<never> {
-  const page = await engine.putPage(stored, { type: 'note', title, compiled_truth: 'Old.', timeline: '' });
-  expect(page.slug).toBe(stored.toLowerCase().normalize('NFC'));
-  throw capabilityMissing('pages', 'a page under an older decomposed or capitalised slug spelling (the Rust store keeps every slug in normal form)', 'partial');
-}
 
 function ctx(engine: BrainEngine): OperationContext {
   return { engine, config: { engine: engine.kind, embedding_disabled: true } as never, remote: false, sourceId: 'default',
@@ -91,7 +69,7 @@ function ctx(engine: BrainEngine): OperationContext {
 }
 
 describe('engine parity: slug normal form', () => {
-  parityTest('get_page reads a capitalised or decomposed spelling of the stored slug', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('get_page reads a capitalised or decomposed spelling of the stored slug', { methods: ['putPage', 'readPageSnapshot'] }, async (engine) => {
     await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Alice.', timeline: '' });
     await engine.putPage(NFC_CAFE, { type: 'note', title: 'Cafe', compiled_truth: 'Coffee.', timeline: '' });
     const reads = [];
@@ -100,7 +78,6 @@ describe('engine parity: slug normal form', () => {
         const page = await operationsByName.get_page!.handler(ctx(engine), { slug: asked }) as { slug: string; title: string };
         reads.push({ asked, slug: page.slug, title: page.title });
       } catch (e) {
-        if (backend === 'rust') expect((e as Error).message).toBe(RUST_RESOLVE_ALIAS_STOP);
         throw e;
       }
     }
@@ -108,7 +85,7 @@ describe('engine parity: slug normal form', () => {
     return reads;
   });
 
-  parityTest('pages-01: a page written once opens by a mixed-case and by a decomposed-accent spelling of its slug, with the same page on every arm', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('pages-01: a page written once opens by a mixed-case and by a decomposed-accent spelling of its slug, with the same page on every arm', { methods: ['putPage', 'readPageSnapshot'] }, async (engine) => {
     await engine.putPage('people/charlie-example', { type: 'person', title: 'Charlie Example', compiled_truth: 'Charlie.', timeline: '' });
     await engine.putPage('places/caf\u00e9-example', { type: 'note', title: 'Cafe Example', compiled_truth: 'Coffee.', timeline: '' });
     const reads: Array<{ asked: string; slug: string; title: string }> = [];
@@ -117,9 +94,6 @@ describe('engine parity: slug normal form', () => {
         const page = await operationsByName.get_page!.handler(ctx(engine), { slug: asked }) as { slug: string; title: string };
         reads.push({ asked, slug: page.slug, title: page.title });
       } catch (e) {
-        // The Rust adapter resolves the alias now, so the arm stops one caller later: the get_page op's first raw-SQL
-        // statement, a typed refusal; it never refuses the read itself.
-        if (backend === 'rust') expect((e as Error).message).toBe(RUST_RESOLVE_ALIAS_STOP);
         throw e;
       }
     }
@@ -138,15 +112,12 @@ describe('engine parity: slug normal form', () => {
     expect({ stored: stored.slug, targets, found: found?.slug ?? null }).toEqual({ stored: NFC_ZOE, targets: [NFC_ZOE], found: NFC_ZOE });
     return { stored: stored.slug, targets, found: found?.slug ?? null };
   });
-  parityTest('a put by the stored decomposed spelling of a page is refused with the same text, and nothing changes', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('a put by the stored decomposed spelling of a page is refused with the same text, and nothing changes', { methods: ['putPage', 'readPageSnapshot'] }, async (engine) => {
     const stored = 'notes/legacy-cafe\u0301';
     const composed = 'notes/legacy-caf\u00e9';
     // A page written before writes composed slugs: the TS engines compose, so the row is moved back to the old spelling.
-    if (backend === 'rust') await rustLegacySpellingStop(engine, stored, 'Legacy');
-    else {
-      await engine.putPage(composed, { type: 'note', title: 'Legacy', compiled_truth: 'Old.', timeline: '' });
-      await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, composed]);
-    }
+    await engine.putPage(composed, { type: 'note', title: 'Legacy', compiled_truth: 'Old.', timeline: '' });
+    await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, composed]);
     const before = await engine.readPageSnapshot(stored, { sourceId: 'default', includeDeleted: true });
     const answers: Array<{ code: unknown; detail: unknown; message: string }> = [];
     for (const extra of [{}, { expected_revision: before!.revision }]) {
@@ -164,7 +135,7 @@ describe('engine parity: slug normal form', () => {
     expect(result).toEqual({ answers: [refusal, refusal], unchanged: true, twin: null });
     return result;
   });
-  parityTest('two pages stored under spellings of one slug: a read that finds neither exactly is refused with both named, byte for byte', { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
+  parityTest('two pages stored under spellings of one slug: a read that finds neither exactly is refused with both named, byte for byte', { methods: ['putPage', 'getPage'] }, async (engine) => {
     const nfd = 'Notes/Ambig-Cafe\u0301';
     const nfc = 'Notes/Ambig-Caf\u00e9';
     const asked = 'notes/ambig-cafe\u0301';
@@ -174,7 +145,6 @@ describe('engine parity: slug normal form', () => {
       await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [slug, 'notes/ambig-seed']);
     };
     try { await store(nfd, 'Decomposed'); await store(nfc, 'Composed'); } catch (e) {
-      if (backend === 'rust') expect((e as Error).message).toBe(RUST_RAW_SQL_STOP);
       throw e;
     }
     let answer: { code: unknown; detail: unknown; message: string };
@@ -187,20 +157,16 @@ describe('engine parity: slug normal form', () => {
     expect(answer).toEqual({ code: 'invalid_params', detail: 'ambiguous_slug', message: AMBIGUOUS_REFUSAL(asked, nfd, nfc) });
     return answer;
   });
-  parityTest('delete_page by the stored decomposed spelling soft-deletes that row in place, with no composed twin', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('delete_page by the stored decomposed spelling soft-deletes that row in place, with no composed twin', { methods: ['putPage', 'readPageSnapshot'] }, async (engine) => {
     const stored = 'notes/del-cafe\u0301';
     const composed = 'notes/del-caf\u00e9';
-    if (backend === 'rust') await rustLegacySpellingStop(engine, stored, 'Delete me');
-    else {
-      await engine.putPage(composed, { type: 'note', title: 'Delete me', compiled_truth: 'Old.', timeline: '' });
-      await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, composed]);
-    }
+    await engine.putPage(composed, { type: 'note', title: 'Delete me', compiled_truth: 'Old.', timeline: '' });
+    await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, composed]);
     const before = await engine.readPageSnapshot(stored, { sourceId: 'default', includeDeleted: true });
     let out: { slug: string; status: string; noop: boolean };
     try {
       out = await operationsByName.delete_page!.handler(ctx(engine), { slug: stored, expected_revision: before!.revision, request_id: randomUUID() }) as typeof out;
     } catch (e) {
-      if (backend === 'rust') { expect((e as Error).message).toBe(RUST_JOURNAL_STOP); throw e; }
       throw e;
     }
     const after = await engine.readPageSnapshot(stored, { sourceId: 'default', includeDeleted: true });
@@ -209,21 +175,17 @@ describe('engine parity: slug normal form', () => {
     expect(result).toEqual({ slug: stored, status: 'soft_deleted', noop: false, deletedInPlace: true, twin: null });
     return result;
   });
-  parityTest('restore_page by the stored decomposed spelling restores the row delete_page soft-deleted by it, with no composed twin', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('restore_page by the stored decomposed spelling restores the row delete_page soft-deleted by it, with no composed twin', { methods: ['putPage', 'readPageSnapshot'] }, async (engine) => {
     const stored = 'notes/res-cafe\u0301';
     const composed = 'notes/res-caf\u00e9';
-    if (backend === 'rust') await rustLegacySpellingStop(engine, stored, 'Restore me');
-    else {
-      await engine.putPage(composed, { type: 'note', title: 'Restore me', compiled_truth: 'Old.', timeline: '' });
-      await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, composed]);
-    }
+    await engine.putPage(composed, { type: 'note', title: 'Restore me', compiled_truth: 'Old.', timeline: '' });
+    await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, composed]);
     const revision = async () => (await engine.readPageSnapshot(stored, { sourceId: 'default', includeDeleted: true }))!.revision;
     let out: { slug: string };
     try {
       await operationsByName.delete_page!.handler(ctx(engine), { slug: stored, expected_revision: await revision(), request_id: randomUUID() });
       out = await operationsByName.restore_page!.handler(ctx(engine), { slug: stored, expected_revision: await revision(), request_id: randomUUID() }) as typeof out;
     } catch (e) {
-      if (backend === 'rust') { expect((e as Error).message).toBe(RUST_JOURNAL_STOP); throw e; }
       throw e;
     }
     const after = await engine.readPageSnapshot(stored, { sourceId: 'default', includeDeleted: true });
@@ -232,7 +194,7 @@ describe('engine parity: slug normal form', () => {
     expect(result).toEqual({ slug: stored, restoredInPlace: true, twin: null });
     return result;
   });
-  parityTest('ontology_propose and takes horizon set by a stored decomposed spelling act on that page, not on its composed look-alike', { methods: ['putPage', 'addTakesBatch'] }, async (engine, backend) => {
+  parityTest('ontology_propose and takes horizon set by a stored decomposed spelling act on that page, not on its composed look-alike', { methods: ['putPage', 'addTakesBatch'] }, async (engine) => {
     const stored = 'people/look-zoe\u0308';
     const composed = 'people/look-zo\u00eb';
     try {
@@ -256,19 +218,15 @@ describe('engine parity: slug normal form', () => {
       expect(result).toEqual({ facts: [stored], horizons: [stored] });
       return result;
     } catch (e) {
-      if (backend === 'rust') { expect((e as Error).message).toBe(RUST_RAW_SQL_STOP); throw e; }
       throw e;
     }
   });
-  parityTest('add_tag, remove_tag, add_timeline_entry, edit_page and append_page by the stored decomposed spelling change that row in place, with no composed twin', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('add_tag, remove_tag, add_timeline_entry, edit_page and append_page by the stored decomposed spelling change that row in place, with no composed twin', { methods: ['putPage', 'readPageSnapshot'] }, async (engine) => {
     const stored = 'notes/write-cafe\u0301';
     const composed = 'notes/write-caf\u00e9';
-    if (backend === 'rust') await rustLegacySpellingStop(engine, stored, 'Write');
-    else {
-      await engine.putPage(composed, { type: 'note', title: 'Write', compiled_truth: 'Body.', timeline: '' });
-      await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, composed]);
-      await engine.executeRaw('UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = $1', [stored]);
-    }
+    await engine.putPage(composed, { type: 'note', title: 'Write', compiled_truth: 'Body.', timeline: '' });
+    await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, composed]);
+    await engine.executeRaw('UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = $1', [stored]);
     const revision = async () => (await engine.readPageSnapshot(stored, { sourceId: 'default' }))!.revision;
     const outputs: Array<{ op: string; slug: unknown; status: unknown; noop: unknown }> = [];
     const run = async (op: string, params: Record<string, unknown>) => {
@@ -276,7 +234,6 @@ describe('engine parity: slug normal form', () => {
         const out = await operationsByName[op]!.handler(ctx(engine), { slug: stored, ...params }) as { slug?: unknown; status?: unknown; noop?: unknown };
         outputs.push({ op, slug: out.slug, status: out.status, noop: out.noop });
       } catch (e) {
-        if (backend === 'rust') expect((e as Error).message).toBe(RUST_JOURNAL_STOP);
         throw e;
       }
     };
@@ -301,15 +258,12 @@ describe('engine parity: slug normal form', () => {
       rows: [stored], tags: ['added'], timeline: ['added entry'], changed: true, appended: true });
     return result;
   });
-  parityTest('every write by the exact spelling of a capital-stored page changes that row in place, with no lowercase twin (the merge base answered page_not_found)', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('every write by the exact spelling of a capital-stored page changes that row in place, with no lowercase twin (the merge base answered page_not_found)', { methods: ['putPage', 'readPageSnapshot'] }, async (engine) => {
     const stored = 'Notes/Write-Cap';
     const lower = 'notes/write-cap';
-    if (backend === 'rust') await engine.putPage(stored, { type: 'note', title: 'Cap', compiled_truth: 'Body.', timeline: '' });
-    else {
-      await engine.putPage(lower, { type: 'note', title: 'Cap', compiled_truth: 'Body.', timeline: '' });
-      await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, lower]);
-      await engine.executeRaw('UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = $1', [stored]);
-    }
+    await engine.putPage(lower, { type: 'note', title: 'Cap', compiled_truth: 'Body.', timeline: '' });
+    await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, lower]);
+    await engine.executeRaw('UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = $1', [stored]);
     const revision = async () => (await engine.readPageSnapshot(stored, { sourceId: 'default', includeDeleted: true }))!.revision;
     const outputs: Array<{ op: string; slug: unknown }> = [];
     const run = async (op: string, params: Record<string, unknown>) => {
@@ -317,7 +271,6 @@ describe('engine parity: slug normal form', () => {
         const out = await operationsByName[op]!.handler(ctx(engine), { slug: stored, ...params }) as { slug?: unknown };
         outputs.push({ op, slug: out.slug });
       } catch (e) {
-        if (backend === 'rust') expect((e as Error).message).toBe(RUST_JOURNAL_STOP);
         throw e;
       }
     };
@@ -335,15 +288,12 @@ describe('engine parity: slug normal form', () => {
     return result;
   });
 
-  parityTest('a put by the stored decomposed spelling is refused even when its composed twin exists, and neither page changes', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('a put by the stored decomposed spelling is refused even when its composed twin exists, and neither page changes', { methods: ['putPage', 'readPageSnapshot'] }, async (engine) => {
     const stored = 'notes/twin-cafe\u0301';
     const composed = 'notes/twin-caf\u00e9';
-    if (backend === 'rust') await rustLegacySpellingStop(engine, stored, 'Legacy');
-    else {
-      await engine.putPage(composed, { type: 'note', title: 'Legacy', compiled_truth: 'Old.', timeline: '' });
-      await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, composed]);
-      await engine.putPage(composed, { type: 'note', title: 'Twin', compiled_truth: 'Twin.', timeline: '' });
-    }
+    await engine.putPage(composed, { type: 'note', title: 'Legacy', compiled_truth: 'Old.', timeline: '' });
+    await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, composed]);
+    await engine.putPage(composed, { type: 'note', title: 'Twin', compiled_truth: 'Twin.', timeline: '' });
     const read = async (slug: string) => (await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true }))!;
     const before = { stored: (await read(stored)).revision, composed: (await read(composed)).revision };
     let answer: { code: unknown; detail: unknown; message: string };
@@ -357,20 +307,19 @@ describe('engine parity: slug normal form', () => {
     expect(result).toEqual({ answer: { code: 'invalid_params', detail: 'legacy_slug_spelling', message: LEGACY_REFUSAL(stored, composed) }, unchanged: true });
     return result;
   });
-  parityTest('a stored spelling that normalizeSlug maps to the asked slug answers it, including a capital that lowercases to two characters', { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
+  parityTest('a stored spelling that normalizeSlug maps to the asked slug answers it, including a capital that lowercases to two characters', { methods: ['putPage', 'getPage'] }, async (engine) => {
     const stored = 'Unicode/CAF\u00c9-\u0130';
     try {
       await engine.putPage('unicode/seed', { type: 'note', title: 'Expansion', compiled_truth: 'Body.', timeline: '' });
       await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, 'unicode/seed']);
     } catch (e) {
-      if (backend === 'rust') expect((e as Error).message).toBe(RUST_RAW_SQL_STOP);
       throw e;
     }
     const page = await operationsByName.get_page!.handler(ctx(engine), { slug: 'unicode/cafe\u0301-i\u0307' }) as { slug: string; title: string };
     expect({ slug: page.slug, title: page.title }).toEqual({ slug: stored, title: 'Expansion' });
     return { slug: page.slug, title: page.title };
   });
-  parityTest('rows of another source never use up the candidates the readable source holds: two readable spellings are ambiguous, byte for byte', { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
+  parityTest('rows of another source never use up the candidates the readable source holds: two readable spellings are ambiguous, byte for byte', { methods: ['putPage', 'getPage'] }, async (engine) => {
     const spell = (bits: number) => 'f7/' + [...'abcdefgh'].map((c, i) => (bits >> i) & 1 ? c.toUpperCase() : c).join('');
     const put = async (slug: string, sourceId: string) => {
       await engine.putPage('f7/seed', { type: 'note', title: slug, compiled_truth: 'Body.', timeline: '' }, { sourceId });
@@ -382,7 +331,6 @@ describe('engine parity: slug normal form', () => {
       await put(spell(128), 'default');
       await put(spell(255), 'default');
     } catch (e) {
-      if (backend === 'rust') expect((e as Error).message).toBe(RUST_RAW_SQL_STOP);
       throw e;
     }
     let answer: { code: unknown; detail: unknown; named: boolean };

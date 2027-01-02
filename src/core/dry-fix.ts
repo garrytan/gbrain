@@ -13,7 +13,8 @@
  * Dry-run mode returns proposed edits without writing to disk.
  */
 
-import { readFileSync, writeFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync } from 'fs';
+import { rewriteFileSync } from './atomic-write.ts';
 import { join } from 'path';
 import { assertLegacySkillFilesystemWrite, confinedSkillChildWrite } from './skillpack/writer-guard.ts';
 import {
@@ -363,10 +364,10 @@ export function findInsertionLine(content: string): number {
   const lines = content.split('\n');
   let cursor = 0;
 
-  // Step 1: Skip leading frontmatter fence if present.
-  if (lines[0] === '---') {
+  // Step 1: Skip leading frontmatter fence if present, whatever the file's line endings (#13380).
+  if (/^\uFEFF?---\s*$/.test(lines[0]!)) {
     for (let i = 1; i < lines.length; i++) {
-      if (lines[i] === '---') {
+      if (/^---\s*$/.test(lines[i]!)) {
         cursor = i + 1;
         break;
       }
@@ -386,7 +387,8 @@ export function findInsertionLine(content: string): number {
       cursor < lines.length &&
       lines[cursor].trim() !== '' &&
       !/^##+\s+/.test(lines[cursor]) &&
-      !/^---\s*$/.test(lines[cursor])
+      !/^---\s*$/.test(lines[cursor]) &&
+      !/^ {0,3}(?:```|~~~)/.test(lines[cursor])
     ) {
       cursor++;
     }
@@ -456,7 +458,8 @@ function attemptInsertFix(
   // structure readable.
   const before = lines.slice(0, insertAt);
   const after = lines.slice(insertAt);
-  const inserted = [...before, mrp.callout, '', ...after];
+  const cr = content.includes('\r\n') ? '\r' : '';
+  const inserted = [...before, mrp.callout + cr, cr, ...after];
   let next = inserted.join('\n');
   if (content.endsWith('\n') && !next.endsWith('\n')) {
     next += '\n';
@@ -473,7 +476,7 @@ function attemptInsertFix(
 
   assertLegacySkillFilesystemWrite(skillPath);
   try {
-    writeFileSync(skillPath, next, 'utf-8');
+    rewriteFileSync(skillPath, next);
   } catch {
     return { ...base, status: 'error', reason: 'write_error' };
   }
@@ -581,7 +584,7 @@ function attemptFix(
 
   assertLegacySkillFilesystemWrite(skillPath);
   try {
-    writeFileSync(skillPath, next, 'utf-8');
+    rewriteFileSync(skillPath, next);
   } catch {
     return { ...base, status: 'error', reason: 'write_error' };
   }

@@ -16,9 +16,11 @@
  * Only a brain-wide local CLI run (no --only, no --source, not remote) reads or
  * writes these rows; writing is best-effort and never fails the run.
  */
+import { switchWord } from '../../core/config-switches.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { isReadOnlyEngine } from '../../core/read-only-state.ts';
 import type { Check } from '../doctor.ts';
+import { isBudgetUnknown } from './budget.ts';
 import type { DoctorContext, DoctorEntry } from './context.ts';
 
 export const LAST_KNOWN_OP = 'doctor-last-known';
@@ -79,7 +81,7 @@ export async function readLastKnown(engine: BrainEngine): Promise<Map<string, La
 /** Store the entries this run finished (best-effort: a read-only role or an old schema just keeps the previous results). */
 export async function writeLastKnown(engine: BrainEngine, outcomes: readonly EntryOutcome[], now = Date.now()): Promise<void> {
   if (isReadOnlyEngine(engine)) return;
-  const rows = outcomes.filter(o => o.state === 'done').map(o => ({ entry: o.entry.name,
+  const rows = outcomes.filter(o => o.state === 'done' && !o.entry.unrecorded).map(o => ({ entry: o.entry.name,
     value: { checks: o.checks.filter(c => c.details?.last_known === undefined), measured_at: new Date(now).toISOString(), elapsed_ms: o.elapsed_ms,
       emits: [...o.entry.emits] } satisfies LastKnownEntry }));
   if (!rows.length) return;
@@ -109,7 +111,7 @@ export function lastKnownCheck(check: Check, measuredAt: string, reason: 'not_in
 
 /**
  * Apply the last known results to a finished run: an entry that expired or was not run at this tier reports its
- * last known checks when they are fresh; otherwise its checks are listed in one `doctor_last_known` warning (and an
+ * last known checks when they are fresh (never for a check this run measured before the entry expired, #14701); otherwise its checks are listed in one `doctor_last_known` warning (and an
  * expired entry keeps its unknown checks). Returns the checks to report and the entries a refresh should measure.
  */
 export function applyLastKnown(checks: Check[], outcomes: readonly EntryOutcome[], cache: ReadonlyMap<string, LastKnownEntry>, now = Date.now()): { checks: Check[]; stale: EntryOutcome[]; refresh: string[] } {
@@ -125,10 +127,11 @@ export function applyLastKnown(checks: Check[], outcomes: readonly EntryOutcome[
     if (last && age <= LAST_KNOWN_MAX_AGE_MS) {
       // GST-1209 follow-up: a check the recorded result never covered keeps this run's unknown (expired) or is named unmeasured (not run).
       const covered = new Set(last.emits ?? last.checks.map(c => c.name));
+      const measured = new Set(outcome.checks.filter(c => !isBudgetUnknown(c)).map(c => c.name));
       const uncovered = outcome.entry.emits.filter(name => !covered.has(name));
-      if (outcome.state === 'expired') for (const name of outcome.entry.emits) if (covered.has(name)) replaced.add(name);
+      if (outcome.state === 'expired') for (const name of outcome.entry.emits) if (covered.has(name) && !measured.has(name)) replaced.add(name);
       if (outcome.state === 'not_run' && uncovered.length) stale.push({ ...outcome, entry: { ...outcome.entry, emits: uncovered } });
-      served.push(...last.checks.filter(c => outcome.entry.emits.includes(c.name)).map(c => lastKnownCheck(c, last.measured_at, outcome.state === 'expired' ? 'budget' : 'not_in_tier', now)));
+      served.push(...last.checks.filter(c => outcome.entry.emits.includes(c.name) && !measured.has(c.name)).map(c => lastKnownCheck(c, last.measured_at, outcome.state === 'expired' ? 'budget' : 'not_in_tier', now)));
     } else if (outcome.state === 'not_run') {
       stale.push(outcome);
     }
@@ -154,7 +157,7 @@ export function unmeasuredCheck(stale: readonly EntryOutcome[], cache: ReadonlyM
 /** Queue one background refresh (deduplicated per hour); null when it cannot be queued or `doctor.background_refresh` is false. */
 export async function queueRefresh(engine: BrainEngine, now = Date.now()): Promise<{ id: number } | null> {
   try {
-    if ((await bounded(engine.getConfig(BACKGROUND_REFRESH_KEY)))?.trim().toLowerCase() === 'false') return null;
+    if (switchWord(BACKGROUND_REFRESH_KEY, await bounded(engine.getConfig(BACKGROUND_REFRESH_KEY))) === false) return null;
     const { MinionQueue } = await import('../../core/minions/queue.ts');
     const slot = new Date(now).toISOString().slice(0, 13);
     const job = await bounded(new MinionQueue(engine).add(REFRESH_JOB, {}, { queue: 'default', idempotency_key: `${REFRESH_JOB}:${slot}`, max_attempts: 1, timeout_ms: REFRESH_TIMEOUT_MS, priority: REFRESH_PRIORITY, maxWaiting: 1 }));

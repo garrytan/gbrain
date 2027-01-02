@@ -7,8 +7,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-export function test(name: string, fn: () => void | Promise<unknown>): void {
-  testRaw(name, fn, 120_000);
+export function test(name: string, fn: () => void | Promise<unknown>, timeoutMs = 120_000): void {
+  testRaw(name, fn, timeoutMs);
 }
 
 export const REPO_ROOT = resolve(import.meta.dir, '..', '..');

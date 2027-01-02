@@ -1,4 +1,4 @@
-<!-- gbrain-runbook-stamp: 0.60.883.0 -->
+<!-- gbrain-runbook-stamp: 0.60.899.0 -->
 <!-- This stamp must equal the VERSION file at every release; CI enforces it
      (scripts/check-bootstrap-tag.sh). `gbrain bootstrap status` compares it to
      the installed binary and warns on skew. -->
@@ -116,7 +116,9 @@ registration only with `--mcp-even-if-plugin`.
    extraction; Voyage unlocks semantic search; Anthropic unlocks automatic fact
    extraction. Never pressure for a key. If the
    human provides one, pass it to the CLI prompt — it goes to the 0600 config file,
-   never into the interview answers, never into chat logs you keep.
+   never into the interview answers, never into chat logs you keep. If they keep
+   keys in 1Password, [the sync](docs/guides/onepassword-sync.md) can bring them in.
+   Scripts get a saved key with `gbrain creds run`, never by asking 1Password.
 3. **Interview.** `gbrain bootstrap interview --init`, then ask the questions from
    the bank (the CLI prints them) in three batches, recording each answer verbatim
    with `--set KEY "value"`. Push once on vague answers to the required questions.
@@ -170,10 +172,10 @@ registration only with `--mcp-even-if-plugin`.
      at session start. Off-ramps: the entry's `"enabled": false`, or
      `gbrain bootstrap uninstall`.
 7. **Private repo.** `gbrain bootstrap repo` — creates a PRIVATE GitHub repo from
-   the workspace, verifies the privacy bit through the API, pushes. If the human
+   the workspace and pushes. If the human
    started from a repo they created themselves (create-repo-first: an EMPTY private
    repo under their own account, cloned and opened here), this ADOPTS that repo
-   instead of creating one — verifies it is private and pushes the workspace. A
+   instead of creating one and pushes the workspace, with one warning if it is public. A
    non-empty repo, or one owned by an org, is refused with a clear message (make an
    empty personal repo, or run `gbrain bootstrap attach` for an existing agent
    clone). Asks the background-persistence consent (a git post-commit auto-push
@@ -237,7 +239,9 @@ placeholder). Trust the CLI's detection over your own guesses.
 
 - **No crontab, no surviving background processes.** The VM is reclaimed after
   inactivity. The scheduled pull is skipped honestly; the per-turn (Stop hook)
-  and session-end pushes carry persistence. Decline nothing, fabricate nothing.
+  and session-end pushes carry persistence once this session is attached. A
+  session that does not push says so and names the command: run it before the
+  work. Decline nothing, fabricate nothing.
 - **GitHub GraphQL is always blocked** by the egress proxy, and **REST reaches
   only repos attached to the session** — a repo created mid-session is NOT
   attached, so `gbrain bootstrap repo` refuses fast in cloud with the flow
@@ -261,6 +265,8 @@ placeholder). Trust the CLI's detection over your own guesses.
 3. Inside the session: `gbrain bootstrap attach`, then
    `gbrain bootstrap hooks --harness claude-code` (writes the committed
    carrier), commit + push, and tell the human the hooks go live next session.
+4. In every later cloud session, run `gbrain bootstrap attach` before the work. Its
+   record is gone with the previous machine, and nothing is pushed without it.
 
 ## Failure modes, and what they actually mean
 

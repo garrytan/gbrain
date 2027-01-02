@@ -50,7 +50,7 @@ export interface SyncResult {
   embedded: number;
   embedDeferralReason?: 'large_sync'; /** GST-3452: a partial connector run stopped at a provider usage or rate limit; beside a `reason` (writer_pending, timeout) its writes were still pending. */ stopped_on?: 'usage_limit';
   pagesAffected: string[]; /** #5867: a Google sweep's loops_extract enqueue (sweep plus managed catch-up). */ loops_enqueue?: { enqueued: number; deferred: number; skipped_reason: string | null };
-  /** count of parse failures (Bug 9) */ failedFiles?: number; /** a partial connector run's causes, one line each (Google sweeps) */ partial_causes?: string[];
+  /** count of parse failures (Bug 9) */ failedFiles?: number; /** a partial connector run's causes, one line each (Google sweeps) */ partial_causes?: string[]; /** #13269: Gmail messages this run cut to fit their thread page. */ messages_truncated?: number;
   /**
    * #3875: code breakdown of the blocking failures (set on
    * `blocked_by_failures` only). Lets printSyncResult (and --json consumers)
@@ -76,8 +76,6 @@ export interface SyncResult {
   tail?: Omit<import('../core/persistence/sync-tail.ts').SyncTailReport, 'links'>;
   /** GBRA-217: the pass's change-reason notices (a failed or capped trailer scan, a secret in a pushed trailer) and its count of skipped malformed trailers. */
   reason_notices?: import('../core/agent-output.ts').Notice[];
-  /** GST-2462: the run's one `privacy_label_ignored` notice, counting by value the pages it wrote whose privacy label gbrain ignores. */
-  privacy_label_notice?: import('../core/agent-output.ts').Notice;
   reason_trailers_malformed?: number;
   /** #5459 (P4.5): live pages a `--full` tree walk kept because their file is in the working tree and their import provenance is the working tree or unknown. */
   working_tree_kept?: number;
@@ -118,7 +116,7 @@ export interface SyncResult {
    * cron operators can disambiguate timeout vs pull-timeout in monitoring; connector item failures / early stop exit 1 (isFailedPartial).
    */
   filesImported?: number;
-  reason?: 'timeout' | 'pull_timeout' | 'pull_failed' | 'behind_other_host' | 'stall_timeout' | 'checkpoint_unavailable' | 'unreadable_paths' | 'writer_pending' | 'writer_yield' | 'connector_item_failures' | 'connector_partial' | 'drain_lease_held' | import('../core/persistence/sync-pass-row.ts').PassResultReason; pullFailed?: boolean;
+  reason?: 'timeout' | 'pull_timeout' | 'pull_failed' | 'behind_other_host' | 'stall_timeout' | 'checkpoint_unavailable' | 'unreadable_paths' | 'rename_unclear' | 'writer_pending' | 'writer_yield' | 'connector_item_failures' | 'connector_partial' | 'drain_lease_held' | import('../core/persistence/sync-pass-row.ts').PassResultReason; pullFailed?: boolean;
   /** #6712 PR 4b: the live pass behind this result (`PassResultSummary`); `reconcile` is a remote caller's `reconcile_host_required` detail (design §5). */
   pass?: import('../core/persistence/sync-pass-row.ts').PassResultSummary;
   reconcile?: import('../core/persistence/sync-pass-apply.ts').RemoteReconcile;
@@ -139,7 +137,7 @@ export interface SyncResult {
   /** #5984: managed cursor position (`index` of `total` manifest entries) and its active drain window. */
   managedCursor?: { index: number; total: number; progress?: import('../core/persistence/sync-run.ts').CursorProgress };
   /** Fix wave 4: connector items held after repeated item-scoped failures (not blocking freshness). */
-  connectorHolds?: { held: number; newly_held: number; retry_command: string; status_command: string };
+  connectorHolds?: { held: number; newly_held: number; retry_command: string; status_command: string }; /** #13360: saved works left as somebody edited them although a newer version arrived; each is named once per version. */ keptEdited?: string[];
   /**
    * #5988 Git holds: files held this run instead of blocking (detail capped at
    * `GBRAIN_SYNC_HOLD_CAP`), their count (#7199: how many wait on a person), the source's outstanding total and the

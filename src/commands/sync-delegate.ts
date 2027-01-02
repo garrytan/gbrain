@@ -47,13 +47,14 @@
 
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { currentExitSignal, flushThenExit, setCliExitSignal } from '../core/cli-force-exit.ts';
 import { serr } from '../core/console-prefix.ts';
-import { engineLabel, hookServeOwner, hookServeStillHolds, localBrainEngine, type LocalBrainEngine } from '../core/persistence/resident-owner.ts';
+import { hookServeOwner, hookServeStillHolds, localBrainDir } from '../core/persistence/resident-owner.ts';
+import { SyncInterrupted } from '../core/persistence/sync-stop-class.ts';
 import {
   IPC_UNAVAILABLE,
-  hookResolveSocketForConfig,
+  hookIpcForConfig,
   readIpcSecret,
-  readIpcSecretForConfig,
   requestSyncAbort,
   requestSyncNudge,
   requestSyncStart,
@@ -185,7 +186,7 @@ function remediation(pid: number, extra?: string): string {
  * (delegated to a live serve, or politely refused with the exit verdict set);
  * false falls through to the normal connectEngine path unchanged.
  */
-export async function maybeDelegateSyncToServe(dataDir: string, args: string[], engine: LocalBrainEngine = 'pglite'): Promise<boolean> {
+export async function maybeDelegateSyncToServe(dataDir: string, args: string[]): Promise<boolean> {
   // 0. Explicit opt-outs.
   if (args.includes('--no-delegate') || process.env.GBRAIN_SYNC_NO_DELEGATE === '1') return false;
   // 1. Mounts never delegate — the socket/secret/lock all belong to the HOST
@@ -195,15 +196,15 @@ export async function maybeDelegateSyncToServe(dataDir: string, args: string[], 
     const { getCliOptions } = await import('../core/cli-options.ts');
     if (resolveBrainId(getCliOptions().brain) !== 'host') return false;
   } catch { return false; /* resolver trouble → normal connectEngine path fails closed */ }
-  // 2. Holder probe (read-only; never reaps). A Rust serve counts once its hook socket exists (resident-owner.ts).
-  const holder = await hookServeOwner(engine, dataDir);
+  // 2. Holder probe (read-only; never reaps).
+  const holder = hookServeOwner(dataDir);
   if (!holder || !holder.serve) return false;
 
   // 3. Argv gate (default-deny).
   const parsed = parseDelegatedSyncArgs(args);
   if (!parsed.ok) {
     serr(
-      `[sync] a live \`gbrain serve\` (PID ${holder.pid}) holds this ${engineLabel(engine)} brain, and ` +
+      `[sync] a live \`gbrain serve\` (PID ${holder.pid}) holds this PGLite brain, and ` +
       `\`${parsed.refused}\` isn't supported through serve-delegated sync. ` +
       remediation(holder.pid),
     );
@@ -237,7 +238,7 @@ export async function maybeDelegateSyncToServe(dataDir: string, args: string[], 
   const secret = readIpcSecret(dataDir);
   if (!existsSync(sock) || !secret) {
     serr(
-      `[sync] a live \`gbrain serve\` (PID ${holder.pid}) holds this ${engineLabel(engine)} brain's ` +
+      `[sync] a live \`gbrain serve\` (PID ${holder.pid}) holds this PGLite brain's ` +
       `single-writer lock but exposes no sync IPC (older gbrain, \`serve --http\`, or ` +
       `GBRAIN_SERVE_SYNC_IPC=0). ` + remediation(holder.pid, 'If that serve runs an older gbrain, restart it on this version.'),
     );
@@ -257,7 +258,7 @@ export async function maybeDelegateSyncToServe(dataDir: string, args: string[], 
     // Race: the serve may have died between probe and connect — or it started
     // the job and the ack was lost. Re-probe; alive → ONE retry with the SAME
     // token (busy/attach semantics make it safe), dead → normal path.
-    if (!(await hookServeStillHolds(engine, dataDir))) return false;
+    if (!hookServeStillHolds(dataDir)) return false;
     start = await requestSyncStart(sock, { secret, clientToken, options });
     if (start === IPC_UNAVAILABLE) {
       serr(
@@ -303,14 +304,14 @@ export async function maybeDelegateSyncToServe(dataDir: string, args: string[], 
     serr(`[sync] attached to an already-completed delegated sync (job ${jobId}).`);
   } else {
     serr(
-      `[sync] live \`gbrain serve\` (PID ${holder.pid}) holds the ${engineLabel(engine)} lock — delegating ` +
+      `[sync] live \`gbrain serve\` (PID ${holder.pid}) holds the PGLite lock — delegating ` +
       `the sync through it (job ${jobId}; Ctrl-C aborts, progress is checkpointed).`,
     );
   }
 
   const polled = await pollDelegatedJob({
     sock, secret, jobId, pid: holder.pid,
-    alive: () => hookServeStillHolds(engine, dataDir),
+    alive: () => hookServeStillHolds(dataDir),
   });
   if (polled.kind === 'lost') { await setVerdict(1); return true; }
   if (polled.kind === 'failed') {
@@ -324,6 +325,7 @@ export async function maybeDelegateSyncToServe(dataDir: string, args: string[], 
     return true;
   }
   await printDelegatedResult(polled.result, options, { args, sourceId: polled.status.sourceId ?? sourceId ?? 'default', json: args.includes('--json') });
+  if (currentExitSignal() === 'SIGINT') await setVerdict(130);
   return true;
 }
 
@@ -385,8 +387,9 @@ type PolledJob =
  * progress, stall and lanes lines) or, for a legacy job, phase changes and
  * banked counts. `signal` (the caller's deadline or interrupt) and Ctrl-C both
  * send sync_abort once and keep polling until the serve settles the typed
- * partial; a second Ctrl-C exits without waiting. `alive` tells a busy serve
- * (transient poll timeouts) from a dead one.
+ * partial; a second Ctrl-C exits without waiting. Either way the CLI ends by
+ * SIGINT (#12712). `alive` tells a busy serve (transient poll timeouts) from a
+ * dead one.
  */
 async function pollDelegatedJob(ctx: {
   sock: string;
@@ -409,15 +412,19 @@ async function pollDelegatedJob(ctx: {
     serr(`[sync] ${why} — aborting the delegated sync (progress is checkpointed; re-run to resume).`);
     void requestSyncAbort(sock, { secret, jobId });
   };
+  const interrupted = () => ctx.signal?.reason instanceof SyncInterrupted;
+  // The caller's own Ctrl-C handler aborts `signal` before this one runs, so an abort under way does not make this the second press.
+  let presses = interrupted() ? 1 : 0;
   const onSigint = () => {
-    if (abortRequested) process.exit(130);
+    if (++presses > 1) return flushThenExit(130);
+    if (!ctx.signal) setCliExitSignal('SIGINT'); // a caller with a signal sets its own (sync/run.ts sigintStop)
     abort('Ctrl-C');
     serr('[sync] Ctrl-C again to exit without waiting.');
-    process.once('SIGINT', onSigint);
   };
-  process.once('SIGINT', onSigint);
-  const onAbort = () => abort('deadline reached');
-  ctx.signal?.addEventListener('abort', onAbort, { once: true });
+  process.on('SIGINT', onSigint);
+  const onAbort = () => abort(interrupted() ? 'Ctrl-C' : 'deadline reached');
+  if (ctx.signal?.aborted) onAbort(); // it fired while the serve was accepting the job
+  else ctx.signal?.addEventListener('abort', onAbort, { once: true });
 
   const crashHint = () =>
     serr(
@@ -503,12 +510,14 @@ async function printDelegatedResult(wire: WireSyncResult, options: DelegatedSync
   const { getCliOptions } = await import('../core/cli-options.ts');
   const resume = syncResumeCommand(ctx.args.filter(a => a !== '--json'), getCliOptions().brain);
   for (const line of formatDrainSummary(result, resume, ctx.sourceId)) human.write(line + '\n');
-  if (ctx.json) {
+  const { printTailNotice, syncTailJsonFields } = await import('./sync/run.ts');
+  if (!ctx.json) printTailNotice(result);
+  else {
     // The single-source envelope the in-process `--json` path emits (#4888: stdout carries that one document).
     const { buildSingleSyncJsonEnvelope } = await import('../core/sync-embed-backfill.ts');
     const { writeStdoutFinal } = await import('../core/cli-force-exit.ts');
     await writeStdoutFinal(JSON.stringify({ ...buildSingleSyncJsonEnvelope(ctx.sourceId, result),
-      ...(result.managedWrite ? { managed_write: result.managedWrite } : {}), ...drainJsonFields(result, resume, ctx.sourceId) }) + '\n');
+      ...(result.managedWrite ? { managed_write: result.managedWrite } : {}), ...drainJsonFields(result, resume, ctx.sourceId), ...syncTailJsonFields(result) }) + '\n');
   }
   // Mirror runSync's verdict rule (#3068): a pull_failed partial will not
   // self-heal — exit non-zero so cron sees the wedge. #5984: a blocked drain too.
@@ -608,7 +617,7 @@ export async function maybeDelegateManagedSyncToServe(engine: BrainEngine, args:
   }
   // 4. Socket + secret: the serve bound to this source, else the legacy URL-keyed socket.
   const { sock, secret } = deps.socket ? await deps.socket(sourceId)
-    : { sock: await hookResolveSocketForConfig(cfg, sourceId, { delegation: true }), secret: readIpcSecretForConfig(cfg) };
+    : await hookIpcForConfig(cfg, sourceId, { delegation: true }).then(ipc => ({ sock: ipc?.socket ?? null, secret: ipc?.secret ?? null }));
   if (!sock || !existsSync(sock) || !secret) {
     return own('no_socket', fallbackLine(pid, 'the running gbrain serve exposes no sync IPC socket (older gbrain, or GBRAIN_SERVE_SYNC_IPC=0 on the serve)', false,
       sameBuild ? `That serve already runs this gbrain version (v${VERSION}), so restarting it changes nothing here: unset GBRAIN_SERVE_SYNC_IPC=0 on the serve, or read its log for why its sync IPC did not start.` : undefined));
@@ -695,8 +704,8 @@ function pick<T extends object, K extends keyof T>(source: T, keys: readonly K[]
  * The owner-delegated sync paths in cli/main.ts skip `sync trigger`, which they would refuse as an unknown sync option.
  */
 export async function maybeTriggerThroughServe(config: { engine?: string; database_path?: string; database_url?: string } | null, args: string[]): Promise<boolean> {
-  const engine = localBrainEngine(config);
-  if (!engine || args.includes('--help') || args.includes('-h')) return false;
+  const dataDir = localBrainDir(config);
+  if (!dataDir || args.includes('--help') || args.includes('-h')) return false;
   try {
     const { resolveBrainId } = await import('../core/brain-resolver.ts');
     const { getCliOptions } = await import('../core/cli-options.ts');
@@ -704,15 +713,14 @@ export async function maybeTriggerThroughServe(config: { engine?: string; databa
   } catch { // silent-read-ok: fail closed so connectEngine() surfaces the brain/mounts error instead of delegating to host
     return false;
   }
-  const dataDir = config!.database_path!;
   const sourceId = args.find((a, i) => args[i - 1] === '--source');
   if (!sourceId) return false;
-  const holder = await hookServeOwner(engine, dataDir);
+  const holder = hookServeOwner(dataDir);
   if (!holder || !holder.serve) return false;
   const json = args.includes('--json');
   const sock = resolveSocketPath(dataDir);
   const secret = readIpcSecret(dataDir);
-  const refuse = async (why: string) => { serr(`[sync trigger] a live gbrain serve (PID ${holder.pid}) holds this ${engineLabel(engine)} brain and ${why} ` + remediation(holder.pid, '')); await setVerdict(1); return true; };
+  const refuse = async (why: string) => { serr(`[sync trigger] a live gbrain serve (PID ${holder.pid}) holds this PGLite brain and ${why} ` + remediation(holder.pid, '')); await setVerdict(1); return true; };
   if (!existsSync(sock) || !secret) return refuse('exposes no sync IPC (older gbrain, serve --http, or GBRAIN_SERVE_SYNC_IPC=0).');
   const r = await requestSyncNudge(sock, { secret, version: SYNC_NUDGE_VERSION, sourceId, requestedBy: 'sync_trigger' });
   if (r === IPC_UNAVAILABLE) return refuse('is not answering its IPC socket.');

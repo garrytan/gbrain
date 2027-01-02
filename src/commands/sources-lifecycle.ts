@@ -11,6 +11,8 @@ import { runPersistenceAdministration } from '../core/persistence/administration
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
 import { assertTopologyCommitted } from '../core/persistence/managed-sources.ts';
 import { parseSourceLifecycleArgs, type ParsedSourceLifecycle } from './sources-lifecycle-args.ts';
+import { collectorToAdd } from '../core/connectors/collectors.ts';
+import { runCollectorAdd } from './sources-add-collector.ts';
 import { reportPersistenceCliError } from './persistence-delegate.ts';
 import { adminHostConfig } from './persistence-admin.ts';
 import type { AddSourceOpts } from '../core/sources-ops.ts';
@@ -21,9 +23,10 @@ export const SOURCE_LIFECYCLE_HELP = `Managed source administration:
   gbrain sources restore <id> [--no-federate]
   gbrain sources remove <id> --confirm-destructive
   gbrain sources purge <archived-id> --confirm-destructive
-  gbrain sources set-path <id> <verified-directory>
+  gbrain sources set-path <id> [<directory>]   (after a copy, restore or move: this folder holds the source's files;
+                                               without a directory, the recorded one)
   gbrain sources set-path <id> --clear   (connector sources, or any relative local_path: clear it)
-  gbrain sources reclone <id>
+  gbrain sources reclone <id>   (deletes the old checkout with files Git ignores, such as .env; refuses while other work exists only there)
 
 All commands accept --request-id <uuid>, --expected-incarnation <uuid>, --dry-run,
 --brain <id>, and --json. Retain the returned request ID across retries. Rebind
@@ -59,6 +62,8 @@ export async function executeSourceLifecycle(engine: BrainEngine, parsed: Parsed
 async function addOutcome(result: Record<string, unknown>, parsed?: ParsedSourceLifecycle, engine?: BrainEngine): Promise<Record<string, unknown>> {
   const options = parsed?.operation === 'source_add' ? parsed.params.options as AddSourceOpts | undefined : undefined;
   if (!options || result.dry_run === true || result.state !== 'committed') return result;
+  const syncOff = (await import('../core/sync-policy.ts')).automaticSyncLine(options.id, result.config);
+  if (syncOff) console.error(syncOff);
   let federated = (result.config as Record<string, unknown> | undefined)?.federated;
   if (federated === undefined && engine) {
     const rows = await engine.executeRaw<{ f: unknown }>(`SELECT config->'federated' AS f FROM sources WHERE id = $1`, [options.id]).catch(() => []);
@@ -77,8 +82,12 @@ async function addOutcome(result: Record<string, unknown>, parsed?: ParsedSource
   return notices ? { ...result, notices } : result;
 }
 
+/** The managed answer to `sources archive` and its preview: what formatSoftDelete says without managed writes. */
+const archiveKeepsData = (id: string): string => `The text stays stored until someone deletes the source for good. Restore: gbrain sources restore ${id}. Delete for good: gbrain sources purge ${id} --confirm-destructive`;
+
 async function render(result: Record<string, unknown>, parsed?: ParsedSourceLifecycle, engine?: BrainEngine): Promise<void> {
   result = await addOutcome(result, parsed, engine);
+  if (parsed?.params.action === 'archive' && (result.dry_run === true || result.state === 'committed')) result = { ...result, data_kept: archiveKeepsData(String(parsed.params.source_id)) };
   await writeStdoutFinal(JSON.stringify(result, null, 2) + '\n');
   if (result.dry_run !== true) {
     try { assertTopologyCommitted(result); }
@@ -95,15 +104,20 @@ export async function runConnectedSourceLifecycle(engine: BrainEngine, args: str
 }
 
 export async function runSourceLifecycleCli(args: string[], getEngine: () => Promise<BrainEngine>): Promise<void> {
-  if (args.some(arg => arg === '--help' || arg === '-h')) { console.log(SOURCE_LIFECYCLE_HELP); return; }
+  const collector = collectorToAdd(args);
+  if (!collector && args.some(arg => arg === '--help' || arg === '-h')) { console.log(SOURCE_LIFECYCLE_HELP); return; }
   try {
+    const configOf = (brain?: string) => {
+      const brainId = resolveBrainId(brain ?? getCliOptions().brain);
+      return adminHostConfig(persistenceConfigForBrain(brainId === 'host' ? loadConfig() : null, brainId, brainId === 'host' ? [] : loadMounts()), brainId,
+        'Source administration', `sources ${args[0] ?? ''}`.trim());
+    };
+    if (collector) { await runCollectorAdd(collector, args, configOf(), getEngine); return; }
     let parsed: ParsedSourceLifecycle | undefined;
     let parseError: unknown;
     try { parsed = parseSourceLifecycleArgs(args); } catch (error) { parseError = error; }
     // Global CLI routing has already consumed --brain; parsing retains it for direct callers too.
-    const brainId = resolveBrainId(parsed?.brain ?? getCliOptions().brain);
-    const config = adminHostConfig(persistenceConfigForBrain(brainId === 'host' ? loadConfig() : null, brainId, brainId === 'host' ? [] : loadMounts()), brainId,
-      'Source administration', `sources ${args[0] ?? ''}`.trim());
+    const config = configOf(parsed?.brain);
     if (args[0] === 'set-path' && args.includes('--clear')) {
       const { runSetPath } = await import('./sources-set-path.ts');
       await runSetPath(await getEngine(), args.slice(1));

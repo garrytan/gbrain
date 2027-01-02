@@ -1,14 +1,7 @@
 ---
 name: blog-ingest
 version: 1.0.0
-description: |
-  Feed and whole-publication ingestion: turn an entire blog, newsletter, or
-  RSS/Atom archive into brain source pages. Covers feed discovery, pagination
-  walking, normalization to a common article shape, canonical-URL dedup,
-  idempotent re-runs, 429 pacing, and empty-husk repair. This is the
-  PUBLICATION-scope skill — a single article URL routes to idea-ingest
-  instead. Per-article enrichment hands off to the brain-ingest-gate skill;
-  public posts only (gated content is skipped, never worked around).
+description: Save a whole blog, newsletter or RSS feed into the brain, every post once, and fill gaps on a rerun. Use for a publication, not a single article. Public posts only.
 triggers:
   - "ingest this publication"
   - "ingest this whole blog"
@@ -18,6 +11,8 @@ triggers:
   - "backfill this blog"
   - "walk this RSS feed"
   - "ingest every post from"
+  - "older posts missing from this feed"
+  - "save every issue of this newsletter"
 mutating: true
 writes_pages: true
 writes_to:
@@ -25,6 +20,8 @@ writes_to:
   - projects/
 when_to_use: "Use when the user asks: \"ingest this publication\", \"ingest this whole blog\", \"ingest this feed\", \"ingest this newsletter archive\", \"save this whole substack\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # blog-ingest — Feed & Whole-Publication Ingestion
 

@@ -65,7 +65,7 @@ export const DEFAULT_TRANSIENT_TTL = '3d';
 
 /** #5671: the consequence + fix shared by `bootstrap harness` and doctor when
  * an explicit private default meets remote (MCP/HTTP) readers — remote reads
- * are world-only (ops/facts.ts honors include_private for ctx.remote===false). */
+ * are world-only unless the credential reads as the brain owner. */
 export const PRIVATE_DEFAULT_REMOTE_CONSEQUENCE =
   'remote sessions read world-visible facts only, so they cannot recall or forget the private facts they save ' +
   '(extract_facts, the writeback backstop and the ambient instructions all write private here). ' +
@@ -325,10 +325,14 @@ export const WRITEBACK_RESTART_AFTER_OFF: readonly string[] = Object.freeze([
   'any OpenClaw gateway hosting the gbrain context engine (compaction rungs 2 and 3)',
 ]);
 
+/** Told when writeback is turned off, and when it is turned on again after an off. */
+export const WRITEBACK_OPEN_SESSION_NOTE = 'A session is saved when it is closed or compacted. If you turn writeback back on before that, what was said in that session while it was off is read too: close the session first.';
+
 /** What `gbrain config set memory.auto_writeback off` tells the operator. */
 export function writebackOffMessage(): string[] {
   return [
     'Ambient writeback off. Stopped: Stop-hook turn capture, the compaction harvest (PreCompact segments and OpenClaw compactions) and SessionEnd transcript extraction. Session text banked from now on is retired, never extracted later, even if writeback is turned back on.',
+    WRITEBACK_OPEN_SESSION_NOTE,
     'Not stopped: facts already saved, explicit remember / extract_facts calls, and fact extraction from pages written on purpose.',
     `Enforcement is incomplete until workers started on an older gbrain restart: ${WRITEBACK_RESTART_AFTER_OFF.join('; ')}.`,
     'Review facts these lanes already saved: `gbrain recall --since 30d --limit 500 --json` (rows whose source is hook:compact, hook:writeback or sweep:corpus); forget one only with the user\'s agreement: `gbrain forget <fact-id>`.',

@@ -14,12 +14,18 @@ concept-provenance links), reports progress on stderr, lists one window
 ```bash
 gbrain repair visibility --class facts        # one class: facts, events, aliases or lineage
 gbrain repair visibility --class facts --apply --expect <hash>   # exactly that window
+gbrain repair visibility --class other-source                    # open facts about pages that are private in another source; only when named
 gbrain repair visibility --slug notes/a-example                  # make named pages private (repeatable)
 gbrain repair visibility --slug notes/a-example --apply --expect <hash>
 gbrain repair visibility --slug notes/a-example --readers alice-example,group:team-a   # set who reads it
 gbrain repair visibility --slugs-file pages.txt --readers alice-example --apply --expect <hash>
 gbrain repair visibility --slug notes/a-example --readers none   # remove readable_by
 ```
+
+`--class other-source` lists open facts whose own source has no page for their
+entity while another source has a private one. A fact somebody opened on purpose
+looks the same, so read the list before you apply it. The other previews, `gbrain
+doctor` and a bare `--apply` leave these facts out.
 
 Every visibility write is label-only: the page keeps its trust tier, files no
 `lower_page` proposal, and its file changes only on the `visibility` line (a fact
@@ -187,8 +193,8 @@ work behind exits 0, so scripts should also check `results[].complete`.
 | Kind | Doctor check that points here | What it does | Left alone and counted |
 | --- | --- | --- | --- |
 | `timeline` | `timeline_history` | Re-saves each page with its current body through a revision-bound `put_page`. The save writes each database-only timeline entry back into the page as a bullet preceded by `<!-- gbrain:materialized v1 <hash> -->`. | `kept_unrenderable_rows`: entries that would change if written as a bullet (for example an empty source). They stay in the database. |
-| `visibility` | `derived_visibility` | Stamps an explicit `visibility` on extracted atoms and synthesized concepts. An atom takes its origin page's visibility, and becomes `private` when a rename moved its origin to a private page; transcript atoms and atoms whose origin is gone become `private`; a concept takes the strictest visibility of its input atoms. A concept input found only through an atom's `concepts:` list counts as private. Atoms are repaired before concepts. It never loosens an explicit value: `private` stays `private`, and `world` can only become `private`. A missing value is stamped with the origin's value, which is `world` when the origin page is public. | `concepts_without_lineage`: concepts whose inputs cannot be found. One with no visibility is stamped `private` (what remote readers already treat it as), so the doctor warning clears; an explicit value stays as it is. `atoms_origin_gone_to_private` counts atoms made private because their origin page no longer exists. |
-| `request-indexes` | `persistence_request_indexes` | Creates a missing request-table index (the managed sync checkpoint pair, the purge slug index, the dream postprocess request-id index, the write claims' foreground-commit index, the failed-writes replay and page-sequence indexes, the gate evidence read's `persistence_requests_created` and `persistence_requests_committed_seen`, the sync tail's `persistence_requests_pass` and the atom batch read's `persistence_requests_atom_run`), or drops an INVALID one (left by an interrupted concurrent build) and rebuilds it, on a brain whose schema version is already current. Postgres builds each index `CONCURRENTLY`, one at a time, so writes continue; PGLite builds inline. It changes no user data, takes no journal admission and runs brain-wide (`--source` does not narrow it). See [managed sync request indexes](#request-indexes). | `building`: an index another session is still building; it is never dropped. |
+| `visibility` | `derived_visibility` | Stamps an explicit `visibility` on extracted atoms and synthesized concepts. An atom takes its origin page's visibility, and becomes `private` when a rename moved its origin to a private page; transcript atoms and atoms whose origin is gone become `private`; a concept takes the strictest visibility of its input atoms. A Life Chronicle event becomes `private` when its source page, or a page a rename moved that page to, is private. A concept input found only through an atom's `concepts:` list counts as private. Atoms are repaired before concepts. It never loosens an explicit value: `private` stays `private`, and `world` can only become `private`. A missing value is stamped with the origin's value, which is `world` when the origin page is public. | `concepts_without_lineage`: concepts whose inputs cannot be found. One with no visibility is stamped `private` (what remote readers already treat it as), so the doctor warning clears; an explicit value stays as it is. `atoms_origin_gone_to_private` counts atoms made private because their origin page no longer exists. |
+| `request-indexes` | `persistence_request_indexes` | Creates a missing request-table index (the managed sync checkpoint pair, the purge slug index, the dream postprocess request-id index, the write claims' foreground-commit index, the failed-writes replay and page-sequence indexes, the gate evidence read's `persistence_requests_created` and `persistence_requests_committed_seen`, the sync tail's `persistence_requests_pass` the atom batch read's `persistence_requests_atom_run`, a page save's `persistence_requests_remembered_fact` and the refused writes' `persistence_requests_refused`), or drops an INVALID one (left by an interrupted concurrent build) and rebuilds it, on a brain whose schema version is already current. Postgres builds each index `CONCURRENTLY`, one at a time, so writes continue; PGLite builds inline. It changes no user data, takes no journal admission and runs brain-wide (`--source` does not narrow it). See [managed sync request indexes](#request-indexes). | `building`: an index another session is still building; it is never dropped. |
 | `connector-fences` | none (a `connector_fence_below_timeline` refusal names it) | Moves a facts or takes fence that sits below the timeline sentinel of a Google or GitHub page into the page body through a revision-bound `put_page`, so the connector's next re-render carries the fence instead of refusing. Then re-attempt the held item with `gbrain sources retry-held <source>`. | `kept_ambiguous_pages`: pages whose fences are duplicated, unbalanced or unparseable. Move the fence by hand: read the page, place the fence above the `<!-- timeline -->` line, and save it with the current `expected_revision`. |
 | `take-supersession` | none | Rebuilds `takes.superseded_by` for supersession chains written before the pointer moved onto the old fence row (#5886). Each struck take is linked to the row that replaced it only from evidence: a committed `takes_supersede` receipt, a stored `superseded_by`, or a row carrying the old `superseded by #<own row>` pointer with exactly one possible predecessor. The pointer is written onto the old row (`<source>; superseded by #N`) and stale self-pointers are dropped through a revision-bound `put_page`; a page whose fence is already right but whose stored pointers differ is reprojected without a page write. See [take supersession](#take-supersession). | `ambiguous_pages` / `ambiguous_rows`: pages where a new row has two or more possible predecessors, or where evidence conflicts. The preview lists each with its candidates and the manual edit; nothing on them changes. `unparsed_pages`: pages whose takes fence does not parse cleanly. |
 | `accepted-takes` | none | Explicit-only, preview-bound. Restores takes that accepting a held strike-through or kind change removed on v0.60.253.0 (`gbrain trust confirm tp<id>` ran a `takes_remove` instead of applying the change). It restores only what the records prove: the accepted proposal, the `takes_remove` receipt bound to it, the page version that receipt archived (the row the accept should have applied) and the reservation row still holding its number. `--apply --expect <hash>` republishes each page with that row through a revision-bound `put_page`. See [accepted takes](#accepted-takes). | `version_missing` (the archived version was pruned), `row_number_in_use` (the number holds a take again), `page_missing`, `fence_unreadable`. A grade or resolution the database alone held is not in any record and is not restored. |
@@ -212,7 +218,7 @@ work behind exits 0, so scripts should also check `results[].complete`.
 | `rows-behind` | `sync_rows_behind_checkpoint` | Explicit-only, preview-bound. Re-imports live pages of a managed source whose row holds an older version of its file than the sync checkpoint (`sources.last_commit`) says was imported, with no hold (#8071), from the file as committed at the checkpoint, through the managed file repair (no file is written). A file whose import is refused, or that is over the sync read bound, is held with that code instead. `--source <id>`, then `--apply --expect <hash>`. See [rows behind the checkpoint](#rows-behind). | Rows with no import record (`excluded:unproven`, joined with `--include-ambiguous`; one whose older version equals its committed file, so the database moved since, never joins: `excluded:database_moved`, nor one whose page and file both moved: `excluded:both_moved`), rows with an uncommitted working-tree edit (`excluded:worktree_differs`), rows whose import would keep page data the file does not carry (`excluded:import_overlay`); rows that moved after the preview (`changed_since_preview`). |
 | `receipt-compaction` | `persistence_capacity` (terminal bytes) | Explicit-only, preview-bound, destructive consent. Compacts terminal write receipts now instead of on the idle maintenance tick (#6696): the intent and error message are dropped, the outcome, error code and detail stay, and the unused reservation returns to the receipt-bytes counters. `--older-than <72h\|30d>` is floored at the configured retention unless `--force`; committed receipts only unless `--include-failures`. No admission, so it runs at a full cap. See [receipt compaction](#receipt-compaction). | `failures_kept`: failed, conflict and cancelled receipts left without `--include-failures`. Receipts of a run whose sync cursor is still open, and the newest sync receipt of each worktree, are never listed. |
 | `aliases` | `dangling_aliases` (orphaned rows) | Explicit-only. Deletes free-text page aliases and slug redirects whose target page has no row at all (a page purged before purge removed its aliases, #6619, or a hard-deleted page), each target rechecked under its page lock; a coordinated maintenance write on a managed brain. A redirect from an old name of a page that still exists is never touched. See [aliases](#aliases). | `soft_deleted_target`: aliases of a soft-deleted page, kept for `gbrain restore` and removed when the page is purged. |
-| `rename-identity` | `rename_identity_downgrades` | Explicit-only, preview-bound, destructive consent. For an inexact Git rename that sync split into a delete plus an add (#6729): carries the old page's identity (id, version history, timeline, links, facts, aliases, attachments) onto the new slug, imports the new file onto it as an edit and retires the provisional page; or, with `--close`, settles the pair and moves nothing. `--slug <new-slug>` (and `--from <old-slug>`) names one pair; `--apply --expect <hash> --yes`. See [rename identity](#rename-identity). | `fact_rows_collide` (a fence row of the old page the new file does not keep with the same claim); `managed_remedy_unavailable` (a carry on a managed source; `--close` is the remedy there); pages changed after the preview (`changed_since_preview`). |
+| `rename-identity` | `rename_identity_downgrades` | Explicit-only, preview-bound, destructive consent. For an inexact Git rename that sync split into a delete plus an add (#6729): carries the old page's identity (id, version history, timeline, links, facts, aliases, attachments) onto the new slug, imports the new file onto it as an edit and retires the provisional page; or, with `--close`, settles the pair and moves nothing. `--slug <new-slug>` (and `--from <old-slug>`) names one pair; `--apply --expect <hash> --yes`. See [rename identity](#rename-identity). | `fact_rows_collide` (a fence row of the old page the new file does not keep with the same claim); `rename_readers_differ` (the new page has other readers); `managed_remedy_unavailable` (a carry on a managed source; `--close` is the remedy there); pages changed after the preview (`changed_since_preview`). |
 | `slug-spelling` | `legacy_slug_spellings` | Explicit-only, preview-bound, destructive consent. Moves pages stored under an older spelling of their name (capitals, or decomposed Unicode) to the normal slug, keeping each page's id, versions, tags, timeline, links, facts and attachments; the old spelling keeps resolving through an alias. `--source <id>` previews, `--apply --expect <hash> --yes` moves. See [slug spelling](#slug-spelling). | `slug_spelling_collision` (a page already holds the normal slug); `rename_file_first` (the page's file is not at the normal path); `managed_remedy_unavailable` (managed brain: a person is needed); `writer_coordinator_required` (row-level security applies to any table of the brain for the role; nothing is written); `slug_spelling_encoding` (the database encoding is not UTF8); pages changed after the preview (`changed_since_preview`). |
 | `overwritten-edits` | `sync_overwritten_db_edits` | Explicit-only, preview-bound. Restores database edits that an incremental managed sync replaced with a committed file edit and no `file_drift` hold (#6712, fixed by #6887). It restores only what the records prove: a database-only revision (its receipt published no file) archived by a managed-sync import that wrote different content, with no later revision holding the edit again. The preview diffs the live page against the edit; `--apply --expect <hash>` reverts each page to that version through a revision-bound, database-only `revert_version` and holds the committed file `file_drift` when it differs. See [overwritten edits](#overwritten-edits). | `unknown_*` findings (no persistence outcome on the writer's receipt, the import's content no longer readable, a segmented version), listed but not restored; pages that moved after the preview (`changed_since_preview`). |
 | `provenance` | `provenance_stamp_drift` | Explicit-only, preview-bound, destructive. Restores provenance stamps and lowering markers that remote writes removed before #7892, and stamps the stored tier as the marker on classified pages whose file would re-read higher (#7918). Only lowers; a lowered page files a `lower_page` proposal. See [provenance](#provenance). | The owner's own edits (`local`), pages a later local write also changed (`needs_review`), pages whose file sync holds (`held`), unattributed writes without `--include-ambiguous`; pages that moved after the preview (`preview_changed`). |
@@ -221,6 +227,7 @@ work behind exits 0, so scripts should also check `results[].complete`.
 | `segmented-mirror` | none (doctor does not read segmented files; run the preview once if the brain ran a version before v0.60.299.0) | Explicit-only, preview-bound, destructive consent. Rewrites the canonical file of a page stored in segments that an older binary's withdrawal mirror passed by (`page_body_segmented`), so the file still holds a row `forget`, `forget_fact` or `purge_fact` removed from the database. The file becomes the page's canonical render (`gbrain export`'s bytes), written by the withdrawal mirror and committed by its Git effect. See [segmented mirror](#segmented-mirror). | `file_database_drift`: the file also differs from the database for another reason; it is listed held and never rewritten. `not_owner_host`: the preview ran off the source's owner host and read none of its files. |
 | `segmented-tiling` | `segmented_tiling` | Explicit-only, preview-bound, trusted local CLI on the owner host. Republishes, from the file Git holds at HEAD, each live page stored in segments whose live generation's rows do not cover its body (every read of it refuses `page_body_rows_unreadable` and a managed sync holds its file). `--source <id>` (`--slug <slug>` narrows), then `--apply --expect <hash>`. See [segmented tiling](#segmented-tiling). | Pages with no file, a file HEAD does not hold or one over `pages.max_bytes`, a file another sync hold withholds or one the next sync's import screen would hold (listed `held`); pages that changed after the preview (`changed_since_preview`). A source with no Git checkout, a repo-less brain included, refuses (`not_a_git_repo`) once it holds a damaged page; with none the preview lists nothing. |
 | `secret-spans` | none (the operator names the pages) | Explicit-only, preview-bound, trusted local CLI. Replaces the credentials the secret scanner finds in the database copies of the named pages with `<REDACTED:rule>` markers and changes nothing else: title, frontmatter values (never keys), the body (inline or segmented), timeline, fact, take and link rows, raw data; chunks holding a value are rebuilt. Database only: no file write, no Git commit, and a sync hold stays. `--source <id> --slug <slug>... [--rules <list>]`, then `--apply --expect <hash>`. See [secret spans](#secret-spans). | `clean` (no match), `refused` (`page_not_found`, `page_kind_unsupported`, `page_too_large`, `proof_failed`, `fact_value_unsupported`, `timeline_rows_collide`); pages that moved after the preview (`preview_changed`, `changed_since_preview`). |
+| `long-numbers` | none (run the preview once if the brain ran a version before v0.60.896.0) | Explicit-only, preview-bound, trusted local CLI. Puts back the last digits of long numbers in frontmatter (post, tweet and chat IDs) that older versions rounded, only where the page's file, an older version of the page, or its name, address or text still holds the whole number. `[--source <id>] [--class other-page\|restore]`, then `--apply --expect <hash>`. See [long numbers](#long-numbers). | `nothing_found`, `places_disagree`, `several_fit`, `too_short`, `right_as_its_name`, `other_page`: listed, never changed. `uncommitted_edits`, `file_says_otherwise`, `file_unreadable`, `files_elsewhere`, `files_read_only`: the file needs a person or another host first. `changed_since_preview`: preview again. |
 
 Timeline rows that an earlier version of a page produced and its current text
 no longer has are removals, not history, so `timeline` neither counts nor
@@ -320,7 +327,9 @@ reads to find replay attempts and the later requests of a page. It also builds
 (migration v344, the segmented-storage gate evidence read), and
 `persistence_requests_pass` and `persistence_requests_atom_run` (migration
 v345), which a managed sync's last step and the atom upkeep's batch reads use
-to find their rows without scanning every receipt of the source. When that lookup, or a postprocess request
+to find their rows without scanning every receipt of the source, and
+`persistence_requests_remembered_fact` and `persistence_requests_refused`
+(migration v367), which a page save and the list of refused writes use. When that lookup, or a postprocess request
 read, still hits the statement timeout, the synthesis pass is deferred rather
 than failed: the phase warns `postprocessing deferred`, the pages stay
 unstamped, and the next pass finishes them without another synthesis call. After
@@ -595,9 +604,10 @@ results stay incomplete until every queued page is sealed. That activation
 (migration 153) keeps a Markdown or code page indexed at or after the
 safe-chunk fence in search from its old index until its own rebuild, when the
 page has no facts or takes fence, no private-key text and no quarantine marker
-and has not changed since; every other queued page stays out of search until
-it is sealed. Every queued row
-falls in exactly one class, and doctor `text_projection_readiness` counts each
+and has not changed since. A page queued again at its current revision, because
+a row of its facts fence changed state, also stays in search with the index it
+has. Every other queued page stays out of search until it is sealed. Every
+queued row falls in exactly one class, and doctor `text_projection_readiness` counts each
 one (counts only, never page names):
 
 | Class | What it is | What seals it |
@@ -1153,14 +1163,27 @@ process dies mid-publication, the owner's recovery pass restores the prior
 bytes or finishes the write. When the file matches neither the recorded prior
 nor the published bytes (usually a hand edit made while the write was
 publishing), recovery refuses to overwrite it: the request stays `recovering`
-with `unexpected_file_bytes`, no write on that worktree is claimed, and the
-resident writer re-checks it every 30 seconds without progress. A sync queued
-behind it stops at once with
+with `unexpected_file_bytes` and no write on that worktree is claimed. A sync
+queued behind it stops at once with
 [`drain_stalled`, `cause: head_blocked`](../guides/write-refusals.md#head-blocked),
 naming the file and this command. Do not delete the file to unblock it.
 
-`gbrain repair stuck-recovery` is the sanctioned exit. Run it on the host that
-owns the source.
+A write of one page settles without anyone. The writer re-checks it every 30
+seconds and gives it back: at once when Git's HEAD holds the file exactly as it
+is on disk (or its deletion), otherwise when the file has not changed for two
+minutes. Giving back is the `--keep disk` choice below: the file stays as it
+is, both versions and the write's own text go to the backup directory, and the
+request ends `conflict` with `source_changed`. The next sync imports a
+committed file. Put the file back as it was within those two minutes and the
+write is finished instead. On a brain with managed writing off, `gbrain sync` does
+this, and waits the two minutes after a commit too. A staging file beside the page that a crash cut
+short is removed after the same two minutes, and the write runs again.
+
+`gbrain repair stuck-recovery` is the exit for everything else (a write of
+several pages, a shared-skill bundle, a withdrawal mirror), and for choosing
+`--keep prior` sooner. Doctor's `persistence_write_stall` names a write that is
+unfinished for more than five minutes. Run the command on the host that owns
+the source.
 
 ```bash
 gbrain repair stuck-recovery --source notes                    # preview: each blocked file, its diff, the choices
@@ -1177,7 +1200,18 @@ recovery whose file matches neither recorded version. For each file it prints th
 `deleted on disk`), what recovery sees, and a private diff written under
 `~/.gbrain/backups/stuck-recovery/<request>/` with the exact `diff -u`
 command that reproduces it. It prints only the choices available for every
-listed record. The hash binds each record's identity, each file's disk bytes
+listed record.
+
+The same directory keeps what the write was given: `write.json` is the whole
+request (for an `edit_page`, the text to replace and its replacement; for a
+restored version, only which one), and `write.md` the page text, when the
+request had one. The preview prints the path, or says that an upload's text
+could not be read back whole; `write.partial.md` then holds what was readable, with
+each gap marked.
+A withdrawal mirror has no such text. A backup file you change is kept as
+`<name>.changed-<hash>` when the repair writes that name again.
+
+The hash binds each record's identity, each file's disk bytes
 and the page's database revision, so an edit or a page write after the
 preview refuses the apply with `preview_changed`.
 
@@ -1200,10 +1234,16 @@ prior` refuses with
 `--keep disk` keeps a damaged copy in the backup directory (`0.prior-stage`)
 and removes it from the checkout.
 
-The choice is the user's: there is no default `--keep`, the kind never runs
+The choice in this command is the user's: there is no default `--keep`, the kind never runs
 from `--all`, `gbrain doctor --remediate` or a remediation step, and a
 non-interactive apply without `--yes` exits 3 with the consent payload and
 changes nothing. The backups never authorize an apply by themselves.
+
+A write that ends here is not on the page, and once its receipt is compacted
+only the backup directory still holds what it was given. The item's `next` and
+`write_text_path` name the file, or say that the text could not be read back.
+Show it to the user; to put the text on the page after all, save it again.
+Backups are never removed automatically.
 
 What a choice does depends on the request's state:
 
@@ -1527,13 +1567,16 @@ its event page, fact rows held by the page or naming it with no holding page,
 take rows, the context of its outgoing links and every string value of its raw
 data. A value found by a rule in one place is also replaced where it appears
 bare elsewhere on the same page (an echo). A key glued to an existing marker is
-replaced too, and text that is already only markers is left alone, so a second
-preview of an applied page is empty.
+replaced too. A marker itself is never changed, also by a second run with more
+rules, so `gbrain secrets restore` can still put every original back. Text that
+only stands beside a key inside one match (the `@` in `https://user:<key>@`)
+goes with it there and is not looked for anywhere else.
 
 The preview lists each page with its spans per rule and, for each changed
 field, the first 64 bits of its old and new SHA-256 and a hash of the span
-offsets. It never prints a value. It also counts the retained page versions,
-which are kept as history and not rewritten. A page is `refused`, and nothing
+offsets. It never prints a value. It also counts the retained page versions. A
+version stored whole gets the same markers for the values found on the live
+page; a version of a segmented page is not rewritten. A page is `refused`, and nothing
 on it changes, when it does not exist, is a code or image page, has a segmented
 body over 24 MiB, when the planned spans and the scanner's own redaction of the
 text disagree (`proof_failed`), when an ontology fact's resolved value holds a
@@ -1554,8 +1597,9 @@ with the write, where a resumed apply finds it for the next 7 days, and
 appended to the `secret-spans` audit log, and the apply re-scans each
 page and reports any match left (`residual`, expected 0).
 
-There is no undo: the old value is gone from the live copies. Page versions,
-write receipts and Git history are kept and still hold it. On a brain with a
+The originals are in the [secret store](../guides/secret-store.md), and
+`gbrain secrets restore <id>` puts one back. Versions of a segmented page,
+write receipts and Git history are kept as they were and still hold it. On a brain with a
 repository, redact the file too: a later import of the unredacted file (a full
 sync, `gbrain repair file-drift --prefer file`, an edit) writes the value back
 into the database. It runs only from
@@ -1821,6 +1865,7 @@ commands a person uses to decide it:
 | `twin_slug_path_occupied` | A file sits at the twin's own slug path (`<twin-slug>.md`), which the twin's purge would compare or remove. Rename or remove it, sync, preview again. |
 | `twin_has_withdrawals` | Claims were forgotten on the twin. Forget the same claims on the legacy page first, or retire the twin by hand. |
 | `legacy_records_file_uri` | The legacy page records a file URI of its own; reconcile it first. |
+| `access_differs` | The two pages differ in who may read them (`readable_by`, a folder rule or the privacy label). Give both the same readers, then preview again. |
 | `twin_evidence_conflicts` | The twin holds a link, relationship date, timeline entry or raw data row that the legacy page holds differently, so the merge would lose it. Make them agree, or retire the twin by hand, then preview again. |
 
 The apply needs the user's consent: without `--yes` a terminal asks, and a
@@ -1830,12 +1875,12 @@ the same in one transaction):
 
 1. The legacy page records the file. It keeps its id, slug, links, timeline,
    versions and aliases.
-2. The twin merge `gbrain repair origin-twins` uses (#6948) moves the twin's
-   links in every role and their dated transitions (links between the two
-   pages stay on the twin), timeline rows, raw data, attachments, user-added
-   tags, slug aliases and facts other pages assert about it to the legacy page;
-   an exact duplicate of a legacy row is dropped, and a differing one makes the
-   pair a `twin_evidence_conflicts` decision. The twin's slug becomes an alias of the legacy page, so
+2. The twin merge `gbrain repair origin-twins` uses (#6948) moves everything
+   that hangs on the twin to the legacy page: links in every role and their
+   dates, facts, takes with their outcomes, open loops, timeline rows, raw data,
+   attachments, tags someone added, aliases and saved versions. An exact
+   duplicate of a legacy row stays one row, and a differing link, date, timeline
+   entry or raw data row makes the pair a `twin_evidence_conflicts` decision. The twin's slug becomes an alias of the legacy page, so
    `[[notes/foo-bar]]` and `gbrain get notes/foo-bar` keep resolving.
 3. The twin's sync import record moves to the legacy page, so the next
    `gbrain sync --source <id>` finds the file and the page unchanged: no new
@@ -1854,9 +1899,8 @@ upgrade (a park another gbrain version wrote is retried once) and is purged then
 
 The legacy page keeps its slug: that is also the slug sync gives a never-forked
 file whose legacy page it takes over (#6727), and the folded slug resolves to it
-through the alias. The twin's import-owned tags, chunks, versions and the facts and takes its
-own body projects stay with the twin (the legacy page has the same ones, from
-the same content). Restoring the twin brings back a page that records no file;
+through the alias. The twin's own text, import-owned tags and chunks
+stay with the twin (the legacy page has the same ones, from the same content). Restoring the twin brings back a page that records no file;
 what moved stays on the legacy page.
 
 Each pair is checked again before its request, in preparation and under the
@@ -1924,9 +1968,10 @@ The preview lists each group with its pages, ids, revisions and verdict, using t
   slug-keyed fact withdrawals or purges or a file other than this one at its own slug path (a raw-stem twin such as
   `notes/example-` names this very file, #10648), and no other page holds a
   manual link, relationship date, timeline entry or raw payload that differs from the canonical page's. The apply
-  merges each other page into the canonical one. Links in every role, link transitions, timeline rows, raw data,
-  attachments, user-added tags, free-text aliases and facts other pages assert move to it; an exact duplicate, or a link
-  re-derived from the shared body, is dropped. The twin's slug becomes an alias. The twin forgets the file, is marked
+  merges each other page into the canonical one. Everything that hangs on the other page moves to it: links in every role and
+  their dates, facts, takes with their outcomes, open loops, timeline rows, raw data, attachments, tags someone added,
+  free-text aliases, saved versions and held writes. A row both pages hold stays one. Two different facts or takes under
+  one row number both stay, one of them with a new number. The twin's slug becomes an alias. The twin forgets the file, is marked
   `origin_twin` and is soft-deleted (the file is untouched), and the 72 h retention purge removes it database-only.
   Its receipt (`origin_twin_resolved`) lists every frontmatter key of the twin the canonical page lacks or holds
   differently, with the twin's value, plus the restore command. The canonical page's frontmatter comes from the file,
@@ -1982,6 +2027,11 @@ timeline, each in order, its type, its tags and every frontmatter key except `sl
 `named_contained`). A page edited in the database after a proven move folds the same way when the moved page holds that
 edit. A move whose lines changed stays held.
 
+A sync that withheld these pages' deletion keeps the ones this repair leaves, and names them, until each is joined or
+deleted by hand with `gbrain delete <slug>` (`deletes_withheld` with `trip: moved_files` in `gbrain sync status --source <id> --json`). So a repair
+that stops halfway loses nothing. To join a page whose lines changed, add the old lines to the moved file for now, commit,
+sync and preview again; the lines can come out again afterwards.
+
 Exactly one live page may descend from that content. The file name only explains a page with no candidate unless the
 moved page holds every line, as above, and a matching frontmatter `id` alone never pairs two pages. Every other page whose file
 is gone is listed with why it is kept: `several_candidates`, `shared_survivor` (two or more old pages deleted with the
@@ -2000,12 +2050,12 @@ its type, tags and frontmatter; usually sync has not imported that commit: sync 
 
 The apply re-checks the proof and both pages under their keys, then folds each pair in one write (a coordinated
 `managed_maintenance_fold_moved_page` maintenance write on a managed source, one maintenance transaction otherwise): the
-old page's links in every role, relationship dates, timeline rows, raw data, attachments, user tags, free-text aliases,
-facts other pages assert and saved versions move to the moved page, its slug becomes an alias (`get_page` and links
+old page's links in every role, relationship dates, facts, takes, open loops, timeline rows, raw data, attachments, tags
+someone added, free-text aliases and saved versions move to the moved page, its slug becomes an alias (`get_page` and links
 by the old slug reach the moved page), its `file_gone` hold is cleared, and it is marked `origin_twin` and soft-deleted.
 No file is written. Each page gets a receipt (`moved_page_folded`) with the move commit, the blob and the restore
 command: `gbrain restore <old-slug>` within 72 h brings back its own text as a database-only page, and the alias then
-stops answering for it; references and versions moved to the moved page stay there. The apply refuses
+stops answering for it; what moved to the moved page stays there. The apply refuses
 [`moved_pages_mass_fold_refused`](../guides/error-codes.md#moved_pages_mass_fold_refused) when its folds would soft-delete more
 than half of the source's file-backed pages, unless `GBRAIN_ALLOW_MASS_RECONCILE=1`. A source with no checkout (a
 repo-less source) has no file that could move, so the preview lists nothing.
@@ -2069,6 +2119,14 @@ with the new row's fence fields. Anything else refuses
 [`fact_rows_collide`](../guides/error-codes.md#fact_rows_collide) before writing, naming
 the rows: give each old claim its own row in the new file, commit, sync and
 preview again, or take another route.
+
+After a carry, whoever may read the new page reads what the old page held. So a
+carry onto a page with other readers refuses
+[`rename_readers_differ`](../guides/error-codes.md#rename_readers_differ), and the
+sync report, `sync status` and doctor don't offer it. An old page that everyone
+could read can be carried onto any page, unless the brain has a labelled-only
+member. To join two such pages, give the new page the readers the old one had,
+sync and preview again. Otherwise restore the old page as its own page.
 
 A carry runs on classic sources only. On a managed source page tables change
 only through coordinated publications, so carrying is unavailable there
@@ -2358,7 +2416,13 @@ once to an instant the preview and apply carry), `--key <owner>`
   added are versioned and retired (`retired_by: generation-restore`). A key with
   an atom edited since, or one whose preimage is missing (segmented, too large,
   or purged), is refused whole and listed `refused`; the apply exits incomplete
-  and nothing of that key changes.
+  and nothing of that key changes. The preview names what comes back and what
+  would end. With `--since` (the command doctor `generation_retirements`
+  prints) it lists only keys that lost something: a key whose last change only
+  added items is left alone, and so is one a restore already answered, so a
+  second run finds nothing. The dream summary, think synthesis, drift report and
+  consolidation kinds never retire an item, so for them `--since` lists what was
+  overwritten.
 - `--mode release-held` publishes a held result once: `shrunk`, `valve` and
   `attempts_exhausted` when a retained proposal and live origin page exist,
   `oversize` after `generations.max_items` was raised. `no_proof`,
@@ -2381,6 +2445,8 @@ once to an instant the preview and apply carry), `--key <owner>`
   `gbrain delete <slug>` if you don't want it. The release is refused when an
   edited page sits where the only new atom would go, and when the atoms' origin
   page changed after the hold (the next extraction reads it again).
+  A held Chronicle result of an older version of its page can't be released; the
+  next Chronicle run drops it once the page as it is now has been judged.
   A retired page's file stays (`file_holds`) when it holds an unsynced, staged
   or uncommitted edit, and the next sync brings that page back; it stays too when
   the source is not a Git checkout.
@@ -2408,7 +2474,29 @@ before running the apply. Managed brains keep their coordinator path for now.
 
 Facts and takes fences, consolidation chains and extracted facts publish the
 same way (`--kind fact_fence`, `take_fence`, `consolidation`,
-`extracted_facts`; key `page:<slug>` for a fence). A fence restore writes the
+`extracted_facts`; key `page:<slug>` for a fence).
+
+For the facts and takes tables, `--since` brings back only the lost rows. It
+adds them to the table as it is now and never ends a row, so facts saved since,
+also the ones `remember` saved between two edits, stay. Not restored: a row
+whose claim is on the page again, a withdrawn, purged, superseded or removed
+one, and a row reworded in place. Reworded rows are counted (`reworded`).
+
+By default only facts that ended because the page's own table stood in a code
+block come back, and only while that block still has them as they were: nobody
+removed or changed those. Other edits of the page don't matter. The preview
+lists every other lost row as `ambiguous`, with the day it ended and the row
+that has the same words struck out: a fact the page has since corrected, struck
+out, ended or left out (also in a new table outside the block, when that one has
+another of the lost facts again), a row that a save left out of a table it kept, or a
+table that may have been a quoted example. GBrain can't tell whether somebody
+meant that. Show the names to the user;
+`--include-ambiguous --since 30d --key page:<slug>` brings back the lost rows of
+one page. A restored row gets no more trust than it had; a take, whose earlier
+trust is in no record, comes back at the lowest tier.
+
+`--key`, `--generation` and `--run` without `--since` undo a page's last table
+change whole: rows it added end, named in the preview. That restore writes the
 earlier fence block into the page as it is now, through a guarded page write
 that leaves the rest of the page alone; it works on managed brains too, and a
 fence edited since is refused. A consolidation restore reopens the chain's
@@ -2417,7 +2505,14 @@ fence edited since is refused. A consolidation restore reopens the chain's
 Life Chronicle events publish the same way (`--kind chronicle-event`, key
 `depth:<slug>`): a restore brings back the events a re-judgment or a deleted
 depth page retired, with their timeline rows on the depth page, and it runs on
-managed brains as one coordinated request.
+managed brains as one coordinated request. It cannot bring back events an earlier
+release retired because their page was renamed: the apply can refuse with
+`generation_live_conflict` and writes nothing. To extract them again, change the
+renamed page's text and sync. A recent page runs in the next Chronicle phase,
+usually for one paid chat call. A page older than `chronicle.auto_recent_days`
+(default 30) also needs a
+[previewed, paid backfill](../guides/life-chronicle.md#history-backfill-on-request)
+after the sync.
 
 Dream synthesis outputs publish as a generation per transcript (`--kind
 synthesis`, key `transcript:<root>/<path>`): a complete re-synthesis retires an
@@ -2566,7 +2661,7 @@ ledger line only for a page write that landed, so a page that declined under
 them has no record, and the first preview after the upgrade lists it like a
 page not tried yet. If five or more such pages head the window, that apply
 stops once with `item_failures_systemic` after its first batch, which is at
-most one admission window (up to 64 pages, fewer when the writer's
+most one admission window (up to 8 pages, fewer when the writer's
 outstanding-request cap is low). Nothing is written to the declined pages; the
 pages of that batch after them that published stay published and are counted
 in the result. Every page of the batch sent for writing got its intent line
@@ -2666,8 +2761,15 @@ write locks the pages the fact names and checks it again, so a page made
 private while the apply waits keeps its facts private. A fenced row has its
 table cell set to `world` by the same label-only write the other privacy
 repairs use, in the table where it sits, above or below the timeline
-sentinel. A fact the apply could not open is reported `fact_left_private`
-with the reason, never as applied.
+sentinel. So has a transcript lane's fact that a page's table states: opened
+only in the database, the page's next save would close it again. If an older
+version opened facts of that kind and they are private again, preview and
+apply that class once more. When such a table can't be edited (it doesn't
+parse, or the page is stored in segments), the fact changes in the database
+only, and the preview names the page. At most 100 rows of one page change per write, so
+other saves get in between; preview again if an older version's preview
+stopped on a big page. A fact the apply could not open is reported
+`fact_left_private` with the reason, never as applied.
 
 The command refuses remote callers and any CLI running under
 `GBRAIN_ENFORCED_MEMBER`, and it never runs from `gbrain repair --all`,
@@ -2935,6 +3037,71 @@ text to `[purged]`, the value a purge
 writes; anything else is reported as `changed_since_preview` and kept. Pages,
 files and Git history are not changed; a commit message keeps its text, as
 after any purge. Running the preview again after the apply finds nothing.
+
+<a id="conversation-run"></a>
+### Take back what a conversation extraction saved
+
+`gbrain extract-conversation-facts` prints, when it starts and when it ends,
+the command that takes back everything that run saves. Use it when the model
+turned out to be a bad choice, or the facts are not what you wanted.
+
+**Say to your agent:** *"Take back what last night's conversation extraction
+saved. Show me first what goes and what stays."*
+
+```bash
+gbrain repair conversation-run --since 2026-12-30T08:00:00.000Z --until 2026-12-30T14:10:07.112Z   # preview; changes no fact
+gbrain repair conversation-run --since <time> --until <time> --apply --expect <hash> --yes          # the command the preview prints
+gbrain repair conversation-run --undo <id>                                                          # preview of putting it back
+```
+
+`--since` also takes an age (`6h`, `2d`). Without `--until` the preview takes
+the present and prints it in the apply command. `--source <id>` limits it to
+one source, `--model <model>` to the facts one model read (recorded since this
+command exists). It makes no model calls. A run is only its time: an extraction that ran
+beside it, such as the nightly one, is taken back too, so check the
+conversations in the preview.
+
+- **What goes:** the facts the extraction saved in that time. They are expired,
+  not deleted. No page, file or take changes.
+- **What comes back:** an older fact the run had replaced, also one that an
+  earlier run saved. To take back several runs that read the same conversations,
+  give one `--since` that covers them all.
+- **What stays gone:** an older fact whose sentence was forgotten, corrected or
+  struck out in a facts table since the run started, by anyone and about anyone
+  in that source, and an open one whose sentence was made private since. The
+  preview counts these as `not_given_back` and lists each with the reason. An
+  older fact that says the same in other words does come back.
+- **What stays private:** an older fact that was open to your other agents until
+  the run made it private. The preview counts these as `made_private` and lists
+  them; the warning gives the `gbrain repair open-facts` command that opens
+  them again, for the ids you put in a file. Older gbrain versions did not record
+  it, so what their runs made private is not listed.
+- **What stays, counted by reason:** a fact you confirmed or edited, one a newer
+  fact replaced, one that replaced another fact, one an open loop points at,
+  one a saved page was written from, and one an older gbrain made a take from
+  (gbrain no longer does). A fact that changed after the preview stays too.
+- **The conversations count as unread again.** The next extraction reads them,
+  and pays for them, again, and may save the same facts. Facts that stayed but
+  that you did not confirm are replaced when their conversation is read again,
+  as in any new reading. A finished conversation is read again whole. A very
+  long one that is read in sections, and one still being read, is read again
+  only where this extraction read it; a section where it found nothing can stay
+  read when a later extraction or `--model` is involved.
+- **Not restored:** the facts of a conversation whose page was purged; those of
+  one that is only deleted wait for its restore. Also a fact another part of
+  gbrain did not save because the run had already saved the same one. The run's report page under `extracts/`
+  stays.
+
+A stopped apply goes on when you run the same command again within 7 days. A
+batch of conversations that can't be changed stays whole: the result stops with
+`steps_left` and names it, and the same command does what is left.
+
+An undo restores the group as it was, except a fact you forgot or corrected
+since and a conversation that was read again since. An older fact that came back and that
+you confirmed or built on since stays too. What the run had read counts as
+read again, so nothing is paid for twice, unless an extraction read part of
+the conversation in between: then only that newer reading counts. Two
+take-backs of the same conversation are undone in reverse order.
 
 <a id="conversation-labels"></a>
 ### Conversation labels
@@ -3261,6 +3428,27 @@ gained a page, lost its target or whose facts changed since the preview reports
 the target is merged rather than copied. It writes the database only; no page is
 rewritten.
 
+`old_slug_reused` lists facts of a slug that two pages have had
+(`people/robert-example` was renamed, then someone else's page took that slug),
+and facts under an old slug whose page was deleted and written again. Nothing
+records which page such a fact is about, so gbrain writes it to neither, keeps it
+active and never moves it. The line gives the fact ids and a page they may be
+about, and says how many an older version already wrote into that page's Facts
+table. Ask the user which page each fact is about:
+
+- **The page it is listed under:** save it there again with
+  `remember --replaces <fact id>`, reworded to name who it is about. The new fact
+  goes into the page's file and the old one is superseded in the same write.
+  Without the rewording `remember` answers that the fact is a duplicate and
+  nothing changes; do not forget the fact then, it is the only copy.
+- **Another page:** save it under that page, check that the reply gives another
+  fact id, then `forget` the old id.
+
+gbrain never moves a fact by its name on its own (#13121): a page that appears
+later may be about someone else of that name. `gbrain doctor` (`fence_integrity`)
+counts the facts a page answers to now and names this repair. After the apply, the
+next maintenance cycle writes the moved facts into the pages' files.
+
 <a id="facts-home"></a>
 ### Facts of a strict source with no Git home
 
@@ -3295,6 +3483,7 @@ The preview puts each fact in one group:
 | `held_fact_unmovable` | Nothing: a held row whose page cannot take it, with the reason. `entity_ambiguous` names the pages a bare name could mean; save the fact again with the page slug and forget the held one. |
 | `held_over_30_days` | Nothing: a held row whose entity still has no page after 30 days, with the nearest existing page gbrain finds. |
 | `fenced_page_missing` | Nothing: a row of a page that was deleted. Restore the page or purge it. |
+| `private_origin` | Nothing: the fact, or the one it corrects, was taken from a private page, which this source keeps out of Git. It stays in the database only. |
 | `ontology_observation` | Nothing: an ontology observation belongs to its entity's ontology and has no Facts row. |
 
 The apply writes exactly the facts the preview listed. A hash that no longer
@@ -3309,12 +3498,10 @@ nothing and says why, because its database keeps such facts by design.
 
 Before this release, when two typed facts stated the same metric, unit and
 period for the same effective time (an amount and its correction recorded on
-one day, or one statement stored twice), the dream `consolidate` phase still
+one day, or one statement stored twice), the dream `consolidate` phase
 merged them: the take kept the higher-confidence statement and the other got
 a `valid_until` equal to its own `valid_from`, a zero-length validity that
-quietly marked a real fact superseded (#6023). The phase now leaves such a
-cluster unchanged and reports it under `details.same_instant_clusters` with a
-next step. `gbrain repair consolidate-ties` finds the facts an earlier run
+quietly marked a real fact superseded (#6023). The phase is gone. `gbrain repair consolidate-ties` finds the facts an earlier run
 closed this way and reopens them. It is explicit-only and preview-bound, and it
 never runs on upgrade.
 
@@ -3363,7 +3550,10 @@ gbrain repair duplicate-facts --apply --expect <hash> --yes
 
 A group is the active facts of one source, visibility and speaker whose text
 normalizes to the same fingerprint (the rule `forget` uses: case, punctuation
-and runs of whitespace do not matter). The row in a page's Facts table is kept (the
+and runs of whitespace do not matter), and that state no other date, end date or
+figure than the kept row: the same sentence about two months is two facts and
+is never listed. A date gbrain's own extraction gave an untyped fact does not
+count. The row in a page's Facts table is kept (the
 oldest one if several are), else the oldest row; every other copy gets
 `expired_at` and `superseded_by` pointing at it, so it leaves recall but is not
 deleted or withdrawn, and the claim can be saved again. Groups whose copies all
@@ -3490,7 +3680,7 @@ candidate one class:
 | `already_written` | A later request with the same intent committed, or an earlier apply replayed it. | Kept. |
 | `duplicate` | A later request with the same intent exists; that one is the candidate. | Kept. |
 | `superseded` | A later write or delete of the page committed or is pending; for `put_page`, also a later failed `put_page` (newer content) or a page changed since the caller read it. | Kept; re-issue by hand if still wanted. |
-| `unpinned_target` | A `remember` saved unattributed; replaying would infer its subject again and could pick another page. | Kept. Re-issue it with an explicit `entity` if it is still wanted. |
+| `unpinned_target` | A `remember` saved unattributed; replaying would infer its subject again and could pick another page. Or a fact kept on a member's own page, which only that member's own call saves. | Kept. Re-issue it with an explicit `entity`, or have the member save it again, if it is still wanted. |
 | `file_database_drift` | Its last replay hit `source_changed` and the file still differs from the database. | Kept until the file matches again (a reconcile that writes only the file counts) or the page changes; reconcile it first. |
 | `producer_owned` | gbrain produced it (sync or file import, reconcile, relink, maintenance page, job), or it is a caller's `forget`, which is not replayed. | Kept. The preview prints the command that produces it again from current content (sync: `gbrain sync --source <id> --no-pull`). A refused `forget` says `resubmit:`: nothing produces it again, so read the fact and submit the forget again with a new request_id if it is still wanted. A refused fact extraction (`extract_facts`, including one refused `revision_conflict` because another write moved, replaced or deleted its entity page) keeps its extracted facts: when its page write's facts-absorb job is dead and can recover them, the row says `recover: gbrain facts retry-dead --reset 'facts-absorb:write:<id>'` (the retried job re-admits the retained facts at the page's current revision without a model call); while that job still runs it says `pending:`; otherwise (the extraction has no page write or its job completed or is gone, the entity page was replaced, the page was written again since or the job would skip its page write for another reason, the follow-up batches were refused as well, or the extraction also holds refusals of another kind, such as a sibling refused for a held file) it says `re-extract:` with the `extract_facts` call to make (one model call), or `not recoverable:` when the entity page of a page write's extraction was deleted. A fact request a later request of the same extraction committed is not listed. |
 
@@ -3598,7 +3788,10 @@ working fence reproduces the file byte for byte. Any other difference is
 named with its class (`non_fence_edit`, `unparsed_fence`, `staged_change`,
 `deleted`, `not_in_head`, `unreadable_checkout`) and the file is left alone; resolve it in the clone (keep
 the edit upstream, or discard it with `git checkout -- <path>`), then preview
-again. A file whose HEAD bytes would not import as its page is listed under the
+again. `gbrain lint --fix` and the dream cycle of older releases also repaired
+pages in such a clone (#13794): look at `git diff -- <path>` there first,
+because the file can hold an edit of yours as well. Current releases only
+report lint findings in a clone gbrain owns or a read-only mirror. A file whose HEAD bytes would not import as its page is listed under the
 hold's code (`visibility_noncanonical` for a `Visibility: private` that page privacy
 does not read): apply keeps its rows database-only and restores the file from
 HEAD so the clone can pull the upstream fix, but does not import HEAD, reports
@@ -4249,7 +4442,7 @@ must not retry a refused write. Hold codes and their fixes are in
 
 **Say to your agent:** *"Sync says some files in my notes source are held.
 Show me what is wrong with each one and what gbrain would change, then fix the
-safe ones."* or *"After the upgrade my notes source was blocked by one broken
+ones I agree to."* or *"After the upgrade my notes source was blocked by one broken
 file. Get it syncing again."*
 
 The session below is real output (volatile ids, hashes and times shown as
@@ -4293,31 +4486,29 @@ gbrain older than v0.60.47.0 blocks the source on the first file it refuses.
    Most holds re-screen on the next sync by themselves (the file changed or was deleted, or a newer gbrain can read it): gbrain sync --source notes --no-pull
    ```
 
-4. Preview, pass 1 (safe changes only). Nothing is written. The safe class
-   only quotes values exactly as gbrain already reads them; the two held files
-   need an interpretation, so they are listed as not selected and the preview
-   names the `--include-ambiguous` pass.
+4. Preview. Nothing is written. Each repair here would change a line somebody
+   wrote, so the preview shows every such line, selects none of the files and
+   names the `--include-ambiguous` preview that selects them for approval.
 
    ```console
    $ gbrain repair frontmatter --source notes
-   safe: notes:notes/roundup.md (Quoted the value of "author" at line 3 (value unchanged))
+   interpretive_pending: notes:notes/roundup.md (Quoted the value of "author" at line 3 (value unchanged))
    interpretive_pending: notes:notes/digest.md (Kept the later "title" (line 4) and dropped the earlier one (line 2))
    interpretive_pending: notes:notes/standup.md (Folded the unquoted lines after "title" (line 2) into its value)
-   classes: safe=1, interpretive=0, interpretive (needs --include-ambiguous)=2, needs_review=0
+   classes: safe=0, interpretive=0, interpretive (left alone; changes your lines, needs --include-ambiguous)=3, needs_review=0
    -author: acme-example (citing fund-a) (original: https://example.com/post/1)
    +author: "acme-example (citing fund-a) (original: https://example.com/post/1)"
-   next: gbrain repair frontmatter --source notes --apply --expect <hash> --yes (asks the user first: destructive)
    next: gbrain repair frontmatter --source notes --include-ambiguous
    ```
 
-5. Preview, pass 2, with the interpretations. Show the user each diff. Here the
-   user approves the folded standup title and wants to look at the digest
+5. Show the user each diff, then select the ones they agree to. Here the user
+   approves the quoted author and the folded standup title and wants to look at the digest
    later, so the preview skips it; `--only` and `--skip` are bound into the
    hash. After the user agrees, apply exactly that preview.
 
    ```console
    $ gbrain repair frontmatter --source notes --include-ambiguous --skip notes/digest.md
-   classes: safe=1, interpretive=1, interpretive (needs --include-ambiguous)=0, needs_review=0
+   classes: safe=0, interpretive=2, interpretive (left alone; changes your lines, needs --include-ambiguous)=0, needs_review=0
    -title: Standup with acme-example
    -the team agreed to ship on Friday
    +title: "Standup with acme-example\nthe team agreed to ship on Friday"
@@ -4519,14 +4710,14 @@ body that begins with its own frontmatter block, or a title derived from the
 slug although the file names one. It is explicit-only and preview-bound.
 
 **Say to your agent:** *"Some files in my notes source are held. Show me what
-gbrain would change in each one, then fix the safe ones."* The agent runs
-`gbrain repair frontmatter --source <id>` and, after you agree, the printed
-apply command.
+gbrain would change in each one, then fix the ones I agree to."* The agent runs
+`gbrain repair frontmatter --source <id>`, shows you every line it would change
+and, after you agree, runs the preview with `--include-ambiguous` and the apply
+command it prints.
 
 ```bash
-gbrain repair frontmatter --source <id>                          # pass 1: safe changes, one sample diff per class
-gbrain repair frontmatter --source <id> --apply --expect <hash> --yes
-gbrain repair frontmatter --source <id> --include-ambiguous --diff   # pass 2: every interpretation, per file
+gbrain repair frontmatter --source <id>                          # shows every line a repair would change; writes nothing
+gbrain repair frontmatter --source <id> --include-ambiguous      # selects those changes for approval
 gbrain repair frontmatter --source <id> --include-ambiguous --only notes/a.md --apply --expect <hash> --yes
 ```
 
@@ -4534,8 +4725,8 @@ Each file gets one minimal line change in one class:
 
 | Class | Changes | Default |
 | --- | --- | --- |
-| `safe` | Quote a value exactly as gbrain already reads it, strip NUL bytes, swap the outer quotes of a nested quoted value. Every parsed value stays the same. | Included. |
-| `interpretive` | Fold unquoted continuation lines into the value above, keep the later of a duplicated key, quote an unclosed `[`/`{` or a `#`-leading title, insert a missing closing `---`, remove a `slug:` line that names another page, re-import a page from its file, re-bind a held rename to the old page's current revision. | Only with `--include-ambiguous`. |
+| `safe` | Changes no line of the file and no header value of its saved page: add a missing `slug:` line, or import a held file as it is now. | Included. |
+| `interpretive` | Changes a line somebody wrote, or a header value of the saved page (named in the preview): quote a value, strip NUL bytes, swap the outer quotes of a nested quoted value, fold unquoted continuation lines into the value above, keep the later of a duplicated key, quote an unclosed `[`/`{` or a `#`-leading title, insert a missing closing `---`, remove a `slug:` line that names another page, re-import a page from its file, re-bind a held rename to the old page's current revision. | Shown and left alone. Selected only with `--include-ambiguous`, once you agree. |
 | `needs_review` | No rule fixes it (mis-indented YAML, a protected key such as `visibility`, an import that would keep page data the file does not carry, a file over the [page size limit](../guides/memory-boundaries.md#large-page-limits)). | Never written. The preview names the exact manual fix. |
 
 A file held for something other than its frontmatter (a `file_drift` hold of a
@@ -4551,9 +4742,9 @@ only by case and name one page (`notes/Standup.md` and `notes/standup.md`), held
 not: importing one would pick a spelling. Frontmatter repair never imports
 any of these.
 
-Two passes: when interpretive candidates exist, the safe preview's
-`next_actions` carry both the safe apply and the `--include-ambiguous` preview.
-Review each interpretation in the full diff, then approve all of them or only
+When interpretive candidates exist, the default preview's `next_actions` carry
+the `--include-ambiguous` preview, plus the apply of any safe change.
+Review each change in its diff, then approve all of them or only
 some with `--only`/`--skip`; a file left out stays held and unchanged.
 
 Every change must leave a file that parses strictly and earns no hold. The
@@ -4872,8 +5063,9 @@ remediation run and the replay of a restore a previous `extractor-facts` apply l
 A write that is accepted but still pending when its wait ends does not stop the run while a consumer
 on this host is publishing (#6543). The run keeps the receipt, leaves its saved position before that
 item, and admits the remaining items without a per-item wait. At most half the principal's
-outstanding-request cap (`persistence.limits.principal_outstanding`, at most 64) stays unresolved at
-once; past that the run waits for earlier receipts first. All receipts settle against one shared wait:
+outstanding-request cap (`persistence.limits.principal_outstanding`, at most 8) stays unresolved at
+once; past that the run waits for earlier receipts first. So a page somebody saves while a repair runs
+waits for at most that many of its pages. All receipts settle against one shared wait:
 the run gives up only when nothing it admitted has published for the write wait. A preview-bound kind
 (`--expect`) settles every earlier receipt before its last item, so its approved set is kept until
 every admitted item is accounted for. When the run still stops, `pending` lists the receipts (item and
@@ -5323,10 +5515,73 @@ runs through the host and lists only world beliefs on pages visible now
 
 Each heading below is the `docs` anchor a refusal carries.
 
+<a id="long-numbers"></a>
+### Long numbers that lost their last digits
+
+Older versions read a long number in a page's frontmatter, such as
+`tweet_id: 1871234567890123456`, as an ordinary JavaScript number. Those hold
+about 16 digits, so the page kept `1871234567890123500`. Newer versions keep
+every digit, but they can't bring back one that is already gone. This repair
+does, where the whole number still exists:
+
+```bash
+gbrain repair long-numbers [--source <id>]                         # preview: nothing changes
+gbrain repair long-numbers [--source <id>] --apply --expect <hash>  # exactly that preview
+```
+
+**It never guesses.** A number is put back only if it rounds to exactly the
+stored one and every place that holds such a number names the same one. The
+places are the same field of the page's file, the same field in an older commit
+of that file or an older kept version of the page, and the page's own name,
+address and text. Another field that is itself an ID doesn't count, and a place
+in a list counts only if the older list was the same. Two IDs can round to the
+same number, so when more than one fits, the number stays as it is. Everything
+else stays as it is too and is listed:
+
+| Outcome | What it means |
+|---|---|
+| `put_back` | The whole number was found; `--apply` writes it. |
+| `other_page` | Only another page of the same source holds a matching number. Look at those with `--class other-page`, which has its own preview and hash. |
+| `places_disagree` | Two places name two different numbers, or an older list with other items had a number that fits as well and the page's file doesn't say which one stayed. |
+| `several_fit` | The same rounded number stands more than once in a list, and a name, address, text or another page holds a whole one. It doesn't say which of them it means. Or an older list with other items held several numbers that fit. |
+| `right_as_its_name` | The page's name has the same digits, so the stored number is probably right. |
+| `too_short` | The page's file has the rounded number too, and the number is so short that a neighbor of it, such as the one before in a series, would look the same. |
+| `nothing_found` | No place holds the whole number. The service it came from, or an original export, may. |
+| `uncommitted_edits` | Someone changed the file and didn't commit it. Commit it and preview again. |
+| `file_says_otherwise` | The file holds a different number, or writes it in a way this repair won't edit. |
+| `files_elsewhere`, `files_read_only`, `file_unreadable` | The file can't be corrected from this computer. |
+
+The preview prints the counts for each source and field, and the path of a list
+with every number, what it becomes and where it was found.
+
+**What a run changes.** Only the digits: in the file first, then in the database.
+GBrain commits the files it manages, up to 1,000 pages in one commit; in a folder
+that you commit yourself, the edits wait for your commit. A read-only mirror's
+files are never written. Pages keep their date, author, privacy, links and
+embeddings, nothing is sent to a model, and no page is read again afterwards.
+Other saves go on between the batches. A page saved after the preview is skipped
+(`changed_since_preview`).
+
+**Stopping.** A run can be stopped at any time. The same `--apply` command goes
+on where it was. A new preview works too.
+
+**Undoing.** Every applied number is in a ledger,
+`~/.gbrain/repair/long-numbers/<brain>.jsonl`, with the digits before and after.
+This takes everything in it back, except numbers that changed since:
+
+```bash
+gbrain repair long-numbers --class restore                         # preview
+gbrain repair long-numbers --class restore --apply --expect <hash>
+```
+
+What a run wrote is also in the older versions of the page from then on. A later
+preview doesn't count it there as a place that holds the number.
+
+
 ### Explicit-only repair kinds
 
 `google-file-modes`, `stale-atoms`, `extractor-facts`, `unwithdrawn-facts`, `captured-facts`, `agent-session-facts`,
-`loop-facts`, `ontology-facts`, `file-drift`, `missing-tables`, `segmented-mirror` and `secret-spans` run only when named: `gbrain repair <kind>` previews, and
+`loop-facts`, `ontology-facts`, `file-drift`, `missing-tables`, `segmented-mirror`, `long-numbers` and `secret-spans` run only when named: `gbrain repair <kind>` previews, and
 `gbrain repair <kind> --apply` applies (every kind but `google-file-modes`
 also needs `--expect <hash>`, so it applies exactly the previewed set; `google-file-modes` re-checks each file's owner,
 type and mode at apply time). They are excluded everywhere else:
@@ -5345,7 +5600,8 @@ type and mode at apply time). They are excluded everywhere else:
 
 `open-facts` is not in these lists: its preview needs `--source` and
 `--created-before`, which only you can name, so no listed command would run
-as printed.
+as printed. `conversation-run` is left out for the same reason: it needs
+`--since`, which the extraction prints.
 
 A remediation step or any other runner that reaches an explicit-only kind
 without its name refuses with `explicit_kind_required`. A build that does not
@@ -5527,8 +5783,9 @@ persistence owner's resident projection rebuild (`gbrain serve` or autopilot);
 an `embed` or `import` run can be one too. Nothing was installed by the losing
 command, and the newer projection is kept. `detail` names what changed:
 `text_projection_revision` (the page was sealed), `chunk_digest` (its chunk
-set changed) or `indexing_context` (the embedding column, model, chunker
-version or another indexing input changed).
+set changed), `indexing_context` (the embedding column, model, chunker
+version or another indexing input changed) or `fence_overlay` (a row of the
+page's facts fence changed state).
 
 Callers that install a projection re-read the page and prepare again up to
 three times before reporting this code. To recover, re-run the same command;
@@ -5654,7 +5911,7 @@ the install check found:
   `shell-hooks-allowlist.json`).
 - `hook_failed`: the Claude Code or Codex hook command exited non-zero, or the
   Hermes one did with the PATH of Hermes's gateway service. A Hermes hook written
-  by 0.60.877.0 to 0.60.881.0 looks for `bun` on that PATH, which has no
+  by 0.60.877.0 to 0.60.882.0 looks for `bun` on that PATH, which has no
   `~/.bun/bin`. Upgrading gbrain does not change an installed hook; run `fix.argv`
   once. If you had pasted that hook under your own `hooks:` section, setup prints
   the new entry instead; put it in place of the old one.
@@ -5666,6 +5923,14 @@ the install check found:
 
 For Hermes, `gbrain doctor` can also show `unverified`, without a warning: the
 hook was edited, so gbrain did not run it.
+
+With several Hermes homes, `gbrain doctor` checks each one this brain has set up,
+and also the current one (`HERMES_HOME`, else `~/.hermes`) when it holds a gbrain
+hook this brain did not write. `details.turn_hooks` has one entry per home, with
+the `config.yaml` it read as `source`. A repair for a home other than the current
+one starts with `env HERMES_HOME=<that home>`; run it as printed. Doctor does not
+search the disk: for a home it does not list, run it with `HERMES_HOME` set to that
+home.
 
 Run `fix.argv` (it re-runs the install that writes the hook), then check
 with the harness's own command:
@@ -5791,6 +6056,23 @@ own pages, and its `fix` is the next step this connection can actually take:
 
 A fix never names a call the connection cannot make: read-only access,
 operator pins, the grant's snapshot and `GBRAIN_MCP_FORCE_SURFACE` all hold.
+
+### Tool not listed
+
+`tool_not_listed` (info): a `fix`, a suggestion or a notice in this result
+names a tool that this stdio session serves but leaves off `tools/list` (a
+server started with `--advertise`, as the Claude Code plugin and
+`gbrain setup claude-code` do). Claude Code calls only listed tools, so the
+notice gives the call that adds it: `request_tools {"tools":["<name>"]}`.
+
+- Only gbrain's own guidance counts. A page, title or fact that mentions a tool
+  name adds nothing.
+- One result carries at most one of these notices, and each tool is named once
+  per session. It is left out when `request_tools` is not callable, and it never
+  names a tool this connection may not use.
+- A successful result carries it as an extra text block and in
+  `_meta.gbrain_notices`; an error carries it in the envelope's `notices`.
+- `gbrain notices mute tool_not_listed` turns it off.
 
 <a id="identity-backfill"></a>
 ## Identity backfill

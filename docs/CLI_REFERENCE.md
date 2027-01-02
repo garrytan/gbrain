@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **282 commands**, **811 flags**, **4 `--json` fields**, **604 config keys**, and **1059 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): commands, flags, `--json` fields, config keys and registered error exit codes (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -77,11 +77,12 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain conflicts` | `--limit`, `--slug`, `--source-id` | Zero-LLM conflict view of one entity: attributes where notes or facts give 2+ values, newest first with page#paragraph or fact citations. |
 | `gbrain connect` | — | Wire Claude Code to a remote gbrain (bearer token) |
 | `gbrain connectors` | — | Run `gbrain connectors --help`. |
-| `gbrain context-pack` | `--at-risk`, `--budget-tokens`, `--counterparty`, `--entities`, `--entity-refs`, `--include-private`, `--include-quarantined`, `--include-rules`, `--intent`, `--min-trust`, `--prefer-source-id`, `--profile`, `--project`, `--session-id`, `--since`, `--source-id` | Core memory, cards, threads, facts (max 8 entities, zero LLM). |
+| `gbrain context-pack` | `--at-risk`, `--budget-tokens`, `--counterparty`, `--entities`, `--entity-refs`, `--include-private`, `--include-quarantined`, `--include-rules`, `--intent`, `--min-trust`, `--prefer-source-id`, `--prior-context`, `--profile`, `--project`, `--session-id`, `--since`, `--source-id`, `--source-ids`, `--window` | Core memory, cards, threads, facts (max 8 entities, zero LLM). |
 | `gbrain conversation-parser` | — | Run `gbrain conversation-parser --help`. |
 | `gbrain core` | — | Subcommands: list, show, status, add, remove — Always-loaded core memory (also diff\|ack\|init\|suggest) |
 | `gbrain correct` | — | Save the user's correction as a standing rule and fix the fact |
-| `gbrain creds` | — | Subcommands: list, set, status, use, remove, export, +1 more — Generic credential vault (redacted output; encrypted bundles) |
+| `gbrain creds` | — | Subcommands: list, set, status, use, remove, export, +4 more — Generic credential vault (redacted output; encrypted bundles; keys from a 1Password vault) |
+| `gbrain custody` | — | Subcommands: init, put, get, backup, restore — Encrypted SSH keys and secret files, with backups one recovery key opens |
 
 ### D
 
@@ -104,11 +105,10 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | --- | --- | --- |
 | `gbrain edge-proposals` | — | Run `gbrain edge-proposals --help`. |
 | `gbrain edges-backfill` | — | Run `gbrain edges-backfill --help`. |
-| `gbrain edit` | `--edits`, `--expected-revision`, `--reason`, `--refuse-lowering`, `--request-id`, `--section`, `--slug`, `--source-id`, `--within` | Partial edit: prefer this over put_page for small changes. |
+| `gbrain edit` | `--edits`, `--expected-revision`, `--reason`, `--refuse-lowering`, `--request-id`, `--section`, `--slug`, `--source-id`, `--wait-ms`, `--within` | Small changes: prefer this over put_page. |
 | `gbrain embed` | — | Generate/refresh embeddings |
 | `gbrain embeddings` | — | Subcommands: enable, prewarm. |
-| `gbrain engine` | — | Subcommands: status, swap. |
-| `gbrain enrich` | — | Run `gbrain enrich --help`. |
+| `gbrain engine` | — | Subcommands: status — Which engine + URL source, engine-free |
 | `gbrain entity` | `--include-meta`, `--name`, `--names`, `--prefer-source-id`, `--source-id`, `--variants` | Entity card, zero LLM. |
 | `gbrain entity-identity-link` | `--canonical`, `--confidence`, `--entity-id`, `--slug`, `--source-id` | Link a page into a cross-source entity identity group (v1 manual-only; no auto-matching). |
 | `gbrain entity-identity-list` | `--entity-id`, `--slug` | List cross-source entity identity groups and their member pages. |
@@ -132,7 +132,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain features` | — | Scan usage + recommend unused features |
 | `gbrain feedback` | — | retrieval feedback: learned page weights; rate answers with gbrain rate |
 | `gbrain fetch` | `--id`, `--include-quarantined`, `--min-trust` | Fetch the full text of one search result by its opaque, source-qualified `id` (OpenAI deep-research contract: the search/fetch pair). |
-| `gbrain files` | — | Subcommands: list, upload, upload-raw, signed-url, sync, verify. |
+| `gbrain files` | — | Subcommands: list, upload, upload-raw, signed-url, sync, remove, +1 more. |
 | `gbrain find` | `--limit`, `--pattern`, `--source-id`, `--type`, `--types` | Find pages by name or path (what ls/find would answer), sorted by slug. |
 | `gbrain find-contradictions` | `--limit`, `--min-trust`, `--severity`, `--slug` | Return suspected-contradiction findings from the most recent `gbrain eval suspected-contradictions` probe run, optionally filtered by slug and/or severity. |
 | `gbrain find-trajectory` | `--entity-slug`, `--kind`, `--limit`, `--metric`, `--since`, `--until` | Return the chronological claim trajectory for an entity (typed metric values over time, plus auto-detected regressions and narrative drift). |
@@ -145,7 +145,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 
 | Command | Flags | Summary |
 | --- | --- | --- |
-| `gbrain get` | `--around-chunk-id`, `--as-of`, `--body`, `--bytes`, `--content-only`, `--context`, `--context-lines`, `--cursor`, `--fuzzy`, `--grammar-diagnostics`, `--grep`, `--include-content`, `--include-deleted`, `--include-quarantined`, `--include-timeline-entries`, `--known-as-of`, `--lines`, `--max-bytes`, `--min-trust`, `--outline-from`, `--section`, `--slug`, `--source-id`, `--view` | Read a page; `section`/`grep` reads one part. |
+| `gbrain get` | `--around-chunk-id`, `--as-of`, `--body`, `--bytes`, `--content-only`, `--context`, `--context-lines`, `--cursor`, `--fuzzy`, `--grammar-diagnostics`, `--grep`, `--include-content`, `--include-deleted`, `--include-quarantined`, `--include-timeline-entries`, `--known-as-of`, `--lines`, `--max-bytes`, `--min-trust`, `--outline-from`, `--section`, `--slug`, `--source-id`, `--view` | Read a page, or many in one call; `section`/`grep` reads one part of each. |
 | `gbrain get_links` | `--all`, `--all-sources`, `--as-of`, `--cursor`, `--during`, `--limit`, `--link-type`, `--slug`, `--source-id`, `--status` | Alias for `gbrain links`. List a page's outgoing links (typed edges to other pages). |
 | `gbrain git` | — | Subcommands: commit-push — Commit + push only those paths in a shared checkout (lock, in-memory merge, no rebase/stash); --pull, --push-only |
 | `gbrain google` | — | Subcommands: setup, connect, status, disconnect. |
@@ -157,7 +157,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 
 | Command | Flags | Summary |
 | --- | --- | --- |
-| `gbrain health` | — | Brain health dashboard (embed coverage, stale pages, orphans) — remote callers see counters confined to their source grant. |
+| `gbrain health` | — | Brain health dashboard (embed coverage, stale pages, orphans) — remote callers see counters over the sources they can read, listed in `counted_sources`. |
 | `gbrain history` | `--diff`, `--include-body`, `--known-as-of`, `--limit`, `--slug`, `--source-id` | Page version history, newest snapshot first: metadata only (id, snapshot_at, title, type, tags, frontmatter) for the newest 20 versions by default. |
 | `gbrain hook` | — | Run `gbrain hook --help`. |
 | `gbrain household` | — | Subcommands: due, add, mark, list — Bills, supplies, birthdays and school dates: what is at risk at home |
@@ -168,7 +168,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | --- | --- | --- |
 | `gbrain identity` | — | Who gbrain takes the owner to be, and the signals behind it |
 | `gbrain imessage-attachment` | — | The text of one iMessage attachment, by id, through GBrain Helper; off by default |
-| `gbrain import` | `--allow-noncanonical-root`, `--calls`, `--convert-documents`, `--fresh`, `--include-gitignored`, `--json`, `--log-noop`, `--no-embed`, `--prefix`, `--slug`, `--source`, `--source-id`, `--workers` | Import a directory (or one file) of markdown into the brain. |
+| `gbrain import` | `--allow-noncanonical-root`, `--calls`, `--convert-documents`, `--exclude`, `--fresh`, `--include-gitignored`, `--json`, `--log-noop`, `--no-embed`, `--prefix`, `--slug`, `--source`, `--source-id`, `--workers` | Import a directory (or one file) of markdown into the brain. |
 | `gbrain init` | — | Create brain (PGLite default, no server) |
 | `gbrain integrations` | — | Manage integration recipes (senses + reflexes) |
 | `gbrain integrity` | — | Run `gbrain integrity --help`. |
@@ -203,7 +203,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain link-sources` | — | Link provenances (e.g. markdown, manual) with their edge counts. |
 | `gbrain links` | `--all`, `--all-sources`, `--as-of`, `--cursor`, `--during`, `--limit`, `--link-type`, `--slug`, `--source-id`, `--status` | List a page's outgoing links (typed edges to other pages). |
 | `gbrain lint` | — | Catch LLM artifacts, placeholder dates, bad frontmatter |
-| `gbrain list` | `--include-deleted`, `--limit`, `--offset`, `--slug-prefix`, `--sort`, `--source-id`, `--source-ids`, `--tag`, `--type`, `--updated-after`, `--updated-after-slug`, `--where` | List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. |
+| `gbrain list` | `--include-deleted`, `--limit`, `--offset`, `--slug-prefix`, `--sort`, `--source-id`, `--source-ids`, `--tag`, `--type`, `--updated-after`, `--updated-after-slug`, `--updated-after-source-id`, `--where` | List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. |
 | `gbrain loops` | — | Subcommands: list, show, done, drop, mute — Inspect and manage open loops (mute sender <email>) |
 | `gbrain lsd` | — | Lateral Synaptic Drift: inverted-judge brainstorm |
 
@@ -257,6 +257,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain providers` | — | Run `gbrain providers --help`. |
 | `gbrain prune-skill-revisions` | `--source-id` | Prune one bounded batch of expired shared-skill history. |
 | `gbrain publish` | — | Shareable HTML (strips private data, optional AES-256) |
+| `gbrain purchase-status` | `--purchase-id` | Where a purchase you asked for stands: waiting, confirmed by the shop, refused, at the bank, or not sure. |
 | `gbrain put` | `--allow-empty`, `--allow-shrink`, `--content`, `--content-origin`, `--drop-timeline`, `--expected-revision`, `--force`, `--ingested-via`, `--reason`, `--refuse-lowering`, `--request-id`, `--slug`, `--source-id`, `--source-kind`, `--source-uri`, `--wait-ms` | Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. |
 | `gbrain put-pages` | `--pages`, `--refuse-lowering`, `--request-id`, `--source-id`, `--wait-ms` | Write up to 50 complete Markdown pages (8 MB total) in one call; use instead of put_page for more than 3 pages. |
 | `gbrain put-skill` | `--description`, `--expected-revision`, `--files`, `--name`, `--pack-id`, `--private`, `--request-id`, `--requirements`, `--source-id`, `--source-incarnation`, `--triggers` | Publish a complete file-canonical skill revision with CAS and a durable receipt. |
@@ -266,7 +267,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | Command | Flags | Summary |
 | --- | --- | --- |
 | `gbrain quarantine` | — | Run `gbrain quarantine --help`. |
-| `gbrain query` | `--adaptive-return`, `--autocut`, `--cross-modal`, `--detail`, `--embedding-column`, `--expand`, `--explain`, `--explain-target`, `--fields`, `--image`, `--image-mime`, `--include-libraries`, `--include-meta`, `--lang`, `--libraries`, `--library-pins`, `--limit`, `--min-trust`, `--mode`, `--near-symbol`, `--offset`, `--query`, `--recency`, `--relational`, `--return-unit`, `--return-window`, `--salience`, `--since`, `--snippet-chars`, `--source-id`, `--source-ids`, `--symbol-kind`, `--token-budget`, `--types`, `--until`, `--walk-depth`, `--where` | Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows. |
+| `gbrain query` | `--adaptive-return`, `--autocut`, `--cross-modal`, `--cursor`, `--detail`, `--embedding-column`, `--expand`, `--explain`, `--explain-target`, `--fields`, `--image`, `--image-mime`, `--include-libraries`, `--include-meta`, `--lang`, `--libraries`, `--library-pins`, `--limit`, `--min-trust`, `--mode`, `--near-symbol`, `--offset`, `--query`, `--recency`, `--relational`, `--return-unit`, `--return-window`, `--salience`, `--since`, `--snippet-chars`, `--source-id`, `--source-ids`, `--symbol-kind`, `--token-budget`, `--types`, `--until`, `--walk-depth`, `--where` | Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows. |
 | `gbrain questions` | — | Subcommands: pin, list, status, refresh, unpin — Pinned questions: cited answers kept current (owner-private) |
 
 ### R
@@ -280,15 +281,16 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain reindex` | — | Run `gbrain reindex --help`. |
 | `gbrain reindex-code` | — | Explicit code-page reindex (v0.20.0; --force re-chunks unchanged pages) |
 | `gbrain reindex-frontmatter` | — | Run `gbrain reindex-frontmatter --help`. |
-| `gbrain reindex-search-vector` | — | Recreate FTS triggers + backfill under $GBRAIN_FTS_LANGUAGE (default 'english') |
+| `gbrain reindex-search-vector` | — | Recreate FTS triggers + backfill under $GBRAIN_FTS_LANGUAGE (default: the brain's) |
 | `gbrain reinit-pglite` | — | Run `gbrain reinit-pglite --help`. |
 | `gbrain relay` | — | Standalone isolated MCP relay surfaces (v1 & v2) |
-| `gbrain remember` | `--claim-metric`, `--claim-period`, `--claim-unit`, `--claim-value`, `--content-origin`, `--entity`, `--expected-revision`, `--facet`, `--fact`, `--force`, `--infer-entity`, `--items`, `--kind`, `--promote-from-library`, `--provenance`, `--replaces`, `--request-id`, `--share`, `--source-id`, `--ttl`, `--valid-from`, `--visibility` | Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. |
+| `gbrain remember` | `--claim-metric`, `--claim-period`, `--claim-unit`, `--claim-value`, `--content-origin`, `--entity`, `--expected-revision`, `--facet`, `--fact`, `--force`, `--infer-entity`, `--items`, `--kind`, `--promote-from-library`, `--provenance`, `--replaces`, `--request-id`, `--share`, `--source-id`, `--ttl`, `--valid-from`, `--visibility`, `--wait-ms` | Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. |
 | `gbrain remote` | — | Run `gbrain remote --help`. |
 | `gbrain repair` | — | Preview/apply residual repairs (timeline, visibility, safe-chunks) |
 | `gbrain repair-jsonb` | — | Run `gbrain repair-jsonb --help`. |
 | `gbrain report` | — | Save timestamped report to brain/reports/ |
 | `gbrain repos` | — | DEPRECATED alias for 'sources' (v0.19.0) |
+| `gbrain request-purchase` | `--card-choice`, `--currency`, `--item`, `--next-button`, `--pay-button`, `--total`, `--url` | Ask the owner to pay for one thing with the card saved in GBrain. |
 | `gbrain resolvers` | — | Run `gbrain resolvers --help`. |
 | `gbrain restore` | `--detach`, `--expected-revision`, `--force`, `--request-id`, `--slug`, `--source-id` | Restore a soft-deleted page (clear deleted_at) and re-create its markdown file on disk (the counterpart to delete_page removing it; the result write_through field reports the outcome). |
 | `gbrain retain-skill-revision` | `--hours`, `--name`, `--pack-id`, `--revision`, `--source-id`, `--source-incarnation` | Pin an exact shared-skill revision for up to 24 hours under a bounded operator quota. |
@@ -309,6 +311,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain secrets` | — | Subcommands: list, reveal, restore, key — Originals that redaction replaced with markers (encrypted store) |
 | `gbrain self-upgrade` | — | Run `gbrain self-upgrade --help`. |
 | `gbrain serve` | `--access`, `--advertise`, `--bind`, `--cli-socket`, `--enable-dcr`, `--enable-dcr-insecure`, `--fail-fast`, `--http`, `--log-full-params`, `--port`, `--print-admin-token`, `--public-url`, `--source-guard`, `--stdio-idle-timeout`, `--stdio-member`, `--suppress-bootstrap-token`, `--surface`, `--token-ttl` | Run the MCP server: stdio by default, or OAuth 2.1 HTTP with --http. |
+| `gbrain services` | — | Subcommands: add, login, allow, list, serve — Connect a service once and choose which agents may read it (also deny\|logout\|remove\|tools\|allow-unencrypted) |
 | `gbrain set-skill-policy` | `--expected-policy-epoch`, `--policy`, `--source-id` | Explicitly approve a versioned shared-skill disclosure and follow policy. |
 | `gbrain setup` | `--skill-loading` | Subcommands: claude-code, codex, verify. |
 | `gbrain since` | `--date`, `--kind`, `--limit` | Life Chronicle: events + timeline entries on or after a date, optionally filtered by event kind. |
@@ -354,7 +357,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain skills-loop` | — | Run `gbrain skills-loop --help`. |
 | `gbrain smoke-test` | — | Run `gbrain smoke-test --help`. |
 | `gbrain sources` | — | Subcommands: list, add, remove, archive, restore, archived, +2 more. |
-| `gbrain stats` | `--by`, `--collapse-aliases`, `--since` | Brain statistics (page count, chunk count, etc.) — remote callers see counters confined to their source grant. |
+| `gbrain stats` | `--by`, `--collapse-aliases`, `--since` | Brain statistics (page count, chunk count, etc.) — remote callers see counters over the sources they can read, listed in counted_sources. |
 | `gbrain status` | `--deadline-ms`, `--delete`, `--enable`, `--fast`, `--funnel`, `--json`, `--section` | One-screen operational snapshot: sync, cycle, locks, workers, queue and autopilot. |
 | `gbrain storage` | — | Subcommands: status — Storage tier status and health |
 | `gbrain storage-find` | `--limit`, `--query`, `--status`, `--store` | Find archived items on the storage shelf (files moved to B2, Supabase Storage, S3 and similar) by a plain phrase, such as "the October Gmail dataset". |
@@ -381,7 +384,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain telemetry` | — | Opt-in usage telemetry: off unless you say yes; show prints what is sent |
 | `gbrain think` | — | Multi-hop cited synthesis across pages + takes + graph |
 | `gbrain timeline` | `--after`, `--before`, `--limit`, `--min-trust`, `--since`, `--slug`, `--source-id`, `--source-ids`, `--until` | Get timeline entries for a page, optionally filtered by date window. |
-| `gbrain timeline-add` | `--date`, `--detail`, `--expected-revision`, `--force`, `--request-id`, `--slug`, `--source`, `--summary` | Append a dated timeline entry (replays no-op; Timeline section needs no call). |
+| `gbrain timeline-add` | `--date`, `--detail`, `--expected-revision`, `--force`, `--request-id`, `--slug`, `--source`, `--summary`, `--wait-ms` | Append a dated timeline entry (replays no-op; Timeline section needs no call). |
 | `gbrain transcripts` | — | v0.46: import & audit agent session logs (local-only) |
 | `gbrain trust` | — | Run `gbrain trust --help`. |
 
@@ -428,120 +431,121 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 
 ## Config key namespaces
 
-All 604 contracted configuration keys grouped by namespace (read/write via `gbrain config get <key>` and `gbrain config set <key> <value>`; full list in [`docs/contracts/public-surface.json`](contracts/public-surface.json)).
+Namespaces of the contracted configuration keys (read/write via `gbrain config get <key>` and `gbrain config set <key> <value>`; full list in [`docs/contracts/public-surface.json`](contracts/public-surface.json)).
 
-| Namespace | Keys |
-| --- | ---: |
-| (top-level) | 47 |
-| `access.*` | 6 |
-| `agent.*` | 7 |
-| `ai.*` | 2 |
-| `apple.*` | 1 |
-| `apple_contacts.*` | 6 |
-| `autopilot.*` | 1 |
-| `backup.*` | 3 |
-| `brain.*` | 2 |
-| `chronicle.*` | 6 |
-| `consent.*` | 2 |
-| `content_sanity.*` | 8 |
-| `context.*` | 5 |
-| `conversation_parser.*` | 1 |
-| `cycle.*` | 20 |
-| `dedupe.*` | 3 |
-| `derive.*` | 1 |
-| `doctor.*` | 4 |
-| `dream.*` | 40 |
-| `embed.*` | 6 |
-| `emotional_weight.*` | 2 |
-| `entity.*` | 4 |
-| `entity_identity.*` | 1 |
-| `episodes.*` | 5 |
-| `eval.*` | 2 |
-| `extraction.*` | 1 |
-| `facts.*` | 21 |
-| `feedback.*` | 9 |
-| `fences.*` | 5 |
-| `fts.*` | 1 |
-| `generations.*` | 6 |
-| `google.*` | 1 |
-| `google_contacts.*` | 1 |
-| `health.*` | 1 |
-| `hooks.*` | 1 |
-| `identity.*` | 1 |
-| `import.*` | 2 |
-| `ingestion.*` | 5 |
-| `integrations.*` | 1 |
-| `learning.*` | 1 |
-| `ledger.*` | 1 |
-| `libraries.*` | 6 |
-| `line_grammar.*` | 3 |
-| `link_resolution.*` | 2 |
-| `loops.*` | 5 |
-| `maintenance.*` | 2 |
-| `mcp.*` | 15 |
-| `memory.*` | 10 |
-| `memory_moment.*` | 5 |
-| `mentions.*` | 9 |
-| `migrate.*` | 1 |
-| `models.*` | 25 |
-| `oauth.*` | 2 |
-| `orphans.*` | 2 |
-| `pages.*` | 3 |
-| `people.*` | 3 |
-| `persistence.*` | 45 |
-| `planner.*` | 2 |
-| `pricing.*` | 1 |
-| `proposals.*` | 6 |
-| `propose.*` | 8 |
-| `purge.*` | 1 |
-| `push.*` | 1 |
-| `put_page.*` | 1 |
-| `recall.*` | 3 |
-| `rules.*` | 1 |
-| `schema.*` | 1 |
-| `search.*` | 99 |
-| `secrets.*` | 2 |
-| `self_upgrade.*` | 11 |
-| `serve.*` | 2 |
-| `shared_skills.*` | 5 |
-| `skillopt.*` | 4 |
-| `skillpack.*` | 1 |
-| `skills.*` | 10 |
-| `sources.*` | 4 |
-| `spend.*` | 1 |
-| `storage.*` | 1 |
-| `sync.*` | 27 |
-| `takes.*` | 3 |
-| `think.*` | 6 |
-| `transcripts.*` | 10 |
-| `trust.*` | 2 |
-| `value.*` | 1 |
-| `versions.*` | 2 |
-| `visibility.*` | 1 |
-| `wanted_pages.*` | 2 |
-| `write_gate.*` | 3 |
-| `writer.*` | 1 |
+| Namespace |
+| --- |
+| (top-level) |
+| `access.*` |
+| `agent.*` |
+| `ai.*` |
+| `apple.*` |
+| `apple_contacts.*` |
+| `autopilot.*` |
+| `backup.*` |
+| `brain.*` |
+| `chronicle.*` |
+| `consent.*` |
+| `content_sanity.*` |
+| `context.*` |
+| `conversation_parser.*` |
+| `cycle.*` |
+| `dedupe.*` |
+| `derive.*` |
+| `doctor.*` |
+| `dream.*` |
+| `embed.*` |
+| `emotional_weight.*` |
+| `entity.*` |
+| `entity_identity.*` |
+| `episodes.*` |
+| `eval.*` |
+| `extraction.*` |
+| `facts.*` |
+| `feedback.*` |
+| `fences.*` |
+| `fts.*` |
+| `generations.*` |
+| `google.*` |
+| `google_contacts.*` |
+| `gskills.*` |
+| `health.*` |
+| `hooks.*` |
+| `identity.*` |
+| `import.*` |
+| `ingestion.*` |
+| `integrations.*` |
+| `learning.*` |
+| `ledger.*` |
+| `libraries.*` |
+| `line_grammar.*` |
+| `link_resolution.*` |
+| `loops.*` |
+| `maintenance.*` |
+| `mcp.*` |
+| `memory.*` |
+| `memory_moment.*` |
+| `mentions.*` |
+| `migrate.*` |
+| `models.*` |
+| `oauth.*` |
+| `orphans.*` |
+| `pages.*` |
+| `people.*` |
+| `persistence.*` |
+| `planner.*` |
+| `pricing.*` |
+| `proposals.*` |
+| `propose.*` |
+| `purge.*` |
+| `push.*` |
+| `put_page.*` |
+| `recall.*` |
+| `rules.*` |
+| `schema.*` |
+| `search.*` |
+| `secrets.*` |
+| `self_upgrade.*` |
+| `serve.*` |
+| `shared_skills.*` |
+| `skillopt.*` |
+| `skillpack.*` |
+| `skills.*` |
+| `sources.*` |
+| `spend.*` |
+| `storage.*` |
+| `sync.*` |
+| `takes.*` |
+| `think.*` |
+| `transcripts.*` |
+| `trust.*` |
+| `value.*` |
+| `versions.*` |
+| `visibility.*` |
+| `wanted_pages.*` |
+| `write_gate.*` |
+| `writer.*` |
 
 ## Exit codes
 
-Summary of all 1059 registered error codes in [`docs/contracts/public-surface.json`](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.
+Summary of the registered error codes in [`docs/contracts/public-surface.json`](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.
 
-| Exit code | Count | Registered codes |
-| ---: | ---: | --- |
-| 0 | 3 | `maintenance_disabled`, `maintenance_owned_by_autopilot`, `maintenance_owned_by_serve` |
-| 1 | 967 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable`, +962 more |
-| 2 | 40 | `creds_already_exists`, `creds_env_missing`, `creds_input_invalid`, `creds_secret_empty`, `creds_stdin_tty`, +35 more |
-| 3 | 26 | `access_labelled_only_owner`, `bulk_purge_aborted`, `confirmation_required`, `downgrade_blocked_deferred_writes`, `enforced_member_refused`, +21 more |
-| 4 | 1 | `push_unconfirmed` |
-| 10 | 1 | `write_pending` |
-| 11 | 6 | `atom_drain_incomplete`, `episodes_partial`, `generation_fenced`, `generation_live_conflict`, `graduation_drain_timeout`, `library_index_interrupted` |
-| 12 | 4 | `maintenance_backpressure`, `write_capacity_backpressure`, `write_quota_exhausted`, `write_quota_insufficient` |
-| 13 | 1 | `pending_verify` |
-| 14 | 1 | `bootstrap_cleanup_pending` |
-| 16 | 1 | `host_upgrade_required` |
-| 17 | 1 | `doctor_alert_act` |
-| 18 | 1 | `doctor_alert_unknown` |
-| 69 | 1 | `serve_unhealthy_exit` |
-| 75 | 2 | `graduation_in_progress`, `migrations_running` |
-| 124 | 1 | `timeout` |
-| 130 | 2 | `interrupted`, `seed_interrupted` |
+| Exit code | Registered codes |
+| ---: | --- |
+| 0 | `maintenance_disabled`, `maintenance_owned_by_autopilot`, `maintenance_owned_by_serve` |
+| 1 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable` and more |
+| 2 | `creds_already_exists`, `creds_env_missing`, `creds_input_invalid`, `creds_key_missing`, `creds_secret_empty` and more |
+| 3 | `access_labelled_only_owner`, `bulk_purge_aborted`, `confirmation_required`, `creds_key_refused`, `custody_unprotected_loss` and more |
+| 4 | `push_unconfirmed` |
+| 10 | `write_pending` |
+| 11 | `atom_drain_incomplete`, `episodes_partial`, `generation_fenced`, `generation_live_conflict`, `graduation_drain_timeout`, `library_index_interrupted` |
+| 12 | `maintenance_backpressure`, `write_capacity_backpressure`, `write_quota_exhausted`, `write_quota_insufficient` |
+| 13 | `pending_verify` |
+| 14 | `bootstrap_cleanup_pending` |
+| 16 | `host_upgrade_required` |
+| 17 | `doctor_alert_act` |
+| 18 | `doctor_alert_unknown` |
+| 69 | `serve_unhealthy_exit` |
+| 75 | `graduation_in_progress`, `migrations_running` |
+| 124 | `timeout` |
+| 130 | `interrupted`, `seed_interrupted` |

@@ -82,6 +82,7 @@ const extract_entities: Operation = {
         `Nothing was written. Split the input into pieces of at most ${MAX_EXTRACT_TEXT_CHARS} characters and call extract_entities once per piece.`,
       );
     }
+    ctx.emitNotice?.((await import('../announced-removals.ts')).removalNotice('extract_entities'));
     if (ctx.dryRun) return { dry_run: true, action: 'extract_entities', trusted };
     const { extractEntities, enrichEntities } = await import('../enrichment-service.ts');
     const found = extractEntities(text);

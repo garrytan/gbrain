@@ -132,7 +132,7 @@ export async function listIncompleteSyncReceipts(engine: Pick<BrainEngine, 'exec
   const ranges = settled?.ranges ?? [];
   const rows = await engine.executeRaw<{ internal_id: string; request_id: string; slug: string; state: string; code: string | null; index: number | null; recovery: boolean }>(
     `SELECT r.id::text AS internal_id, r.request_id::text AS request_id, r.slug, r.state, r.error_code AS code, (r.intent->>'index')::int AS index, r.recovery IS NOT NULL AS recovery
-      FROM persistence_requests r WHERE r.id::text IN (SELECT id FROM (${incompleteSyncReceiptSql(20)}) blockers) ORDER BY r.sequence LIMIT 20`,
+      FROM persistence_requests r WHERE r.id IN (SELECT id::uuid FROM (${incompleteSyncReceiptSql(20)}) blockers) ORDER BY r.sequence LIMIT 20`,
     [worktreeId, runId, superseded, ranges.map(range => range[0]), ranges.map(range => range[1])]);
   return rows;
 }

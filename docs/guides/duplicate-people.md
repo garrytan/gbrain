@@ -70,7 +70,7 @@ hide speakers and make a group chat look one-to-one, so a part is never used.
 
 ## Web search (Exa)
 
-Web search is off unless you set `EXA_API_KEY` and turn it on with `gbrain config set dedupe.exa on`. When it is
+Web search is off unless you set `EXA_API_KEY`, or save an Exa key with `gbrain creds set exa`, and turn it on with `gbrain config set dedupe.exa on`. When it is
 on, for pairs that would otherwise wait, Exa (a paid web search service) receives each page's name and one work clue.
 The usual company or job title comes first. If both are missing, GBrain checks the frontmatter fields
 `current_company`, `org`, `affiliation`, `works_at` and `headline` in that order. Next it tries `domain` and `website`,
@@ -122,8 +122,9 @@ joins only classes that passed a labelled sample, today C2 and C7:
   mailboxes on the same domain, organization or release GitHub accounts, and LinkedIn company/organization URLs route
   to C6 and never collapse. The newer page gets `merged_into: <the older page's slug>` and a `dedupe_collapse` record
   (recording `store: git` or `store: database` so undo updates the matching store); the older page gets the newer one's
-  title and aliases in `aliases`. Lookups, links, search and mentions follow `merged_into`, and the newer page keeps
-  its body: nothing is deleted or renamed. With an owned git repository (when write-through is enabled), both files
+  title and aliases in `aliases`. Lookups, links, search and mentions follow `merged_into`, `recall` and the entity card show the facts of both pages, and the newer page keeps
+  its body: nothing is deleted or renamed. A `merged_into` you wrote in your own notes joins the facts too; one that an
+  agent wrote over MCP only redirects the name. With an owned git repository (when write-through is enabled), both files
   change in one commit (its parent is the backup); without an owned git repository, on a `--db-only` brain, or with
   `sync.write_through` off, both pages are updated in the database through page history (`gbrain revert` works too),
   never rewriting unbound Markdown files on disk. A read-only or remote-owned source and a file with edits not
@@ -142,7 +143,8 @@ repository, in the database otherwise) with `decided_by: dedupe:auto:<class>`. E
 plan you previewed never writes over a reject, an `--off` or a page edit that landed after it. So:
 
 - `gbrain dedupe reject <identity id or collapse id>` takes back one link or collapse and marks the pair as different
-  people for good, even after a page is renamed or moved; the reject is recorded as a correction of the class;
+  people for good, even after a page is renamed or moved; the reject is recorded as a correction of the class. A new
+  page that takes the old name is judged on its own;
 - `gbrain dedupe undo <decision or collapse id>` takes back one without a verdict (the next `--apply` can do it again);
 - `gbrain dedupe auto --off <class>` stops a class and takes back everything it did; `--on <class>` starts it again;
 - `gbrain doctor` prints the last 24 hours of automatic links and collapses by class, with the reject commands

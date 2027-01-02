@@ -15,7 +15,6 @@ import { makeChronicleExtractHandler } from '../core/minions/handlers/chronicle-
 import { makeCyclePhaseHandler } from '../core/minions/handlers/cycle-phase.ts';
 import { makeEmbedCatchUpHandler } from '../core/minions/handlers/embed-catch-up.ts';
 import { makeEmbedHandler } from '../core/minions/handlers/embed.ts';
-import { makeEnrichHandler } from '../core/minions/handlers/enrich.ts';
 import { makeExtractAtomsDrainHandler } from '../core/minions/handlers/extract-atoms-drain.ts';
 import { makeExtractConversationFactsHandler } from '../core/minions/handlers/extract-conversation-facts.ts';
 import { makeExtractNerHandler } from '../core/minions/handlers/extract-ner.ts';
@@ -104,13 +103,11 @@ export async function refreshGatewayForJob(engine: BrainEngine): Promise<void> {
 export const GATEWAY_REFRESH_JOB_NAMES = new Set([
   'embed',
   'extract-conversation-facts',
-  'enrich',
   'facts-absorb',
   'contextual_reindex_per_chunk',
   'autopilot-cycle',
   'synthesize',
   'patterns',
-  'consolidate',
   'extract_facts',
   'extract-atoms-drain',
   'embed-backfill',
@@ -164,7 +161,7 @@ USAGE
                             [--backoff-jitter 0..1] [--timeout-ms Nms]
                             [--lock-duration-ms Nms]
                             [--idempotency-key K] [--queue Q] [--dry-run]
-                            [--yes] [--max-usd USD|off]  (enrich, subagent: paid)
+                            [--yes] [--max-usd USD|off]  (subagent: paid)
                             [--redact-secrets]   (shell only; scrubs inherit
                                                   values from stdout/stderr)
   gbrain jobs list [--status S] [--queue Q] [--limit N] [--json]
@@ -546,7 +543,8 @@ export async function registerBuiltinHandlers(
   registerBuiltinJob(worker, engine, 'extract-conversation-facts', makeExtractConversationFactsHandler(engine));
   registerBuiltinJob(worker, engine, 'chronicle_extract', makeChronicleExtractHandler(engine));
   registerBuiltinJob(worker, engine, 'loops_extract', makeLoopsExtractHandler(engine));
-  registerBuiltinJob(worker, engine, 'enrich', makeEnrichHandler(engine));
+  // Filling thin pages is gone: a job an older version queued finishes here without doing anything, instead of waiting forever.
+  worker.register('enrich', async () => ({ status: 'skipped', reason: 'feature_removed' }));
   worker.register('lint-fix', makeLintFixHandler(engine));
   worker.register('integrity-auto', integrityAutoHandler);
   worker.register('sync-retry-failed', makeSyncRetryFailedHandler(engine));
@@ -604,7 +602,7 @@ export async function registerBuiltinHandlers(
   // IngestionEvent payloads from the daemon's dispatcher (file-watcher,
   // inbox-folder, cron-scheduler sources) and from serve --http's
   // POST /ingest route (webhook source). Routes through importFromContent
-  // to land as a brain page under inbox/YYYY-MM-DD-<hash6> (or the
+  // to land as a brain page under inbox/YYYY-MM-DD-<hash16> (or the
   // caller-provided slug).
   // ============================================================
   const { makeIngestCaptureHandler } = await import('../core/minions/handlers/ingest-capture.ts');
@@ -614,8 +612,8 @@ export async function registerBuiltinHandlers(
   // v0.36+ brain-health-100 wave: 11 new handlers for autonomous
   // remediation via `gbrain doctor --remediate` and autopilot.
   //
-  // PROTECTED via PROTECTED_JOB_NAMES (D11): synthesize, patterns,
-  // consolidate — they internally submit `subagent` jobs with
+  // PROTECTED via PROTECTED_JOB_NAMES (D11): synthesize and
+  // patterns — they internally submit `subagent` jobs with
   // allowProtectedSubmit=true, so they CAN spend Anthropic credits.
   // Open handlers (DB writes only): reindex, repair-jsonb, orphans,
   // integrity, purge, extract_facts, resolve_symbol_edges,
@@ -633,7 +631,7 @@ export async function registerBuiltinHandlers(
   // PROTECTED — internally spawn subagent children
   registerBuiltinJob(worker, engine, 'synthesize', makeCyclePhaseHandler(engine, 'synthesize'));
   registerBuiltinJob(worker, engine, 'patterns', makeCyclePhaseHandler(engine, 'patterns'));
-  registerBuiltinJob(worker, engine, 'consolidate', makeCyclePhaseHandler(engine, 'consolidate'));
+  worker.register('consolidate', async () => ({ phase: 'consolidate', status: 'skipped', reason: 'phase_removed' }));
 
   // Open — DB writes only, no LLM spend
   registerBuiltinJob(worker, engine, 'extract_facts', makeCyclePhaseHandler(engine, 'extract_facts'));

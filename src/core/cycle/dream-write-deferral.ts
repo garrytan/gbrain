@@ -89,7 +89,8 @@ function parseDeferrals(raw: string | null | undefined): Record<string, DreamWri
 const entryKey = (phase: string, sourceId: string) => `${phase}:${sourceId}`;
 
 export async function readDreamWriteDeferrals(engine: Pick<BrainEngine, 'getConfig'>): Promise<DreamWriteDeferral[]> {
-  return Object.values(parseDeferrals(await engine.getConfig(DREAM_WRITE_DEFERRALS_KEY)));
+  // The consolidate step is gone, so nothing settles an entry it left behind.
+  return Object.values(parseDeferrals(await engine.getConfig(DREAM_WRITE_DEFERRALS_KEY))).filter(entry => entry.phase !== 'consolidate');
 }
 
 /** Lock the deferral map for one read-modify-write; `mutate` returns the audit rows to write with it. */

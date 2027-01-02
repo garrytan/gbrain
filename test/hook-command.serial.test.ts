@@ -7,7 +7,7 @@
  */
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import {
-  copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
+  appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
   rmSync, statSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import net from 'node:net';
@@ -28,6 +28,7 @@ import {
   type HookHeartbeatEntry,
 } from '../src/commands/hook.ts';
 import { writeHeartbeat } from '../src/core/context/hook-heartbeat.ts';
+import type { PressureGate } from '../src/core/context/pressure.ts';
 import { pushStatusPathForRoot } from '../src/core/workspace-push.ts';
 import {
   ensureIpcSecret,
@@ -121,6 +122,7 @@ async function startServer(opts: {
   blockText?: string | null;
   secretOverride?: string;
   boundSourceId?: string;
+  pressure?: PressureGate;
   onRequest?: (req: TurnContextRequest) => void;
   /** Answer only after this long, so the serve's backstop answers first. */
   hangMs?: number;
@@ -142,7 +144,7 @@ async function startServer(opts: {
           });
         }
         if (opts.blockText == null) return null;
-        return { text: opts.blockText, pointers: [], factsCount: 0 };
+        return { text: opts.blockText, pointers: [], factsCount: 0, ...(opts.pressure ? { pressure: opts.pressure } : {}) };
       },
     },
     { secret, ...(opts.boundSourceId ? { boundSourceId: opts.boundSourceId } : {}) },
@@ -236,6 +238,37 @@ describe('serve backstop (GBRA-95 row)', () => {
     const hb = await lastHeartbeat();
     expect({ outcome: hb?.outcome, reason: hb?.reason }).toEqual({ outcome: 'degraded', reason: 'server_budget' });
   }, 10_000);
+});
+
+describe('the notice to save before a compaction (#15068)', () => {
+  test('comes once before every compaction of a long session, and goes on after a resume', async () => {
+    const dataDir = join(tmp, 'data');
+    writePgliteConfig(dataDir);
+    await startServer({ dataDir, blockText: 'BLOCK', pressure: { enabled: true, warn_ratio: 0.8, context_window: 400_000, remember_callable: true } });
+    const root = join(tmp, 'projects');
+    mkdirSync(root);
+    const transcript = join(root, 'long.jsonl');
+    const add = (row: object) => appendFileSync(transcript, `${JSON.stringify({ sessionId: 'long', isSidechain: false, ...row })}\n`);
+    const reply = (used: number) => add({ type: 'assistant', message: { role: 'assistant', model: 'claude-opus-5-6', content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 3, cache_creation_input_tokens: 997, cache_read_input_tokens: used - 1000 } } });
+    const toolOutput = () => { for (let i = 0; i < 12; i++) add({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `t${i}`, content: 'x'.repeat(64 * 1024) }] } }); };
+    const prompt = async (): Promise<boolean> => {
+      const out = collectStdout();
+      await runHook(['user-prompt'], { ...out.io, ...UNHURRIED, transcriptRoot: root, disableTelemetry: true, turnRule: null, disablePushBanner: true,
+        stdin: JSON.stringify({ prompt: 'go on', session_id: 'long', transcript_path: transcript }) });
+      expect(out.get()).toContain('BLOCK');
+      add({ type: 'user', message: { role: 'user', content: 'go on' } });
+      return out.get().includes('will be compacted soon');
+    };
+    const segments: boolean[][] = [];
+    for (let n = 1; n <= 4; n++) {
+      if (n === 3) await runHook(['session-start'], { ...collectStdout().io, disableTelemetry: true, stdin: JSON.stringify({ source: 'resume', session_id: 'long', transcript_path: transcript }) });
+      const seen: boolean[] = [];
+      for (const used of [60_000, 330_000, 350_000]) { toolOutput(); reply(used); toolOutput(); seen.push(await prompt()); }
+      segments.push(seen);
+      add({ type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted', uuid: `b-${n}`, compactMetadata: { trigger: 'auto', preTokens: 360_000 } });
+    }
+    expect(segments).toEqual([1, 2, 3, 4].map(() => [false, true, false]));
+  }, 30_000);
 });
 
 describe('dispatch', () => {
@@ -357,6 +390,9 @@ describe('dispatch', () => {
 
 // ── user-prompt [ENG-1, S3#8, A9] ───────────────────────────────────────────
 
+/** For cases that check the payload: the test serve shares the hook's thread, so a slow runner can spend the real 800 ms on loading. */
+const UNHURRIED = { userPromptDeadlineMs: 10_000, serveAnswerTimeoutMs: 10_000 };
+
 describe('user-prompt', () => {
   test('fail-open on missing config: exit 0, empty stdout, degraded heartbeat', async () => {
     const out = collectStdout();
@@ -393,6 +429,7 @@ describe('user-prompt', () => {
     expect(
       await runHook(['user-prompt'], {
         ...out.io,
+        ...UNHURRIED,
         cwd: tmp,
         stdin: JSON.stringify({ prompt: 'what does alice-example do?', session_id: 's-1' }),
       }),
@@ -425,6 +462,7 @@ describe('user-prompt', () => {
     const out = collectStdout();
     await runHook(['user-prompt'], {
       ...out.io,
+      ...UNHURRIED,
       stdin: JSON.stringify({ prompt: 'and now?', transcript_path: transcript, session_id: 's-2' }),
       transcriptRoot: projRoot,
     });
@@ -1501,6 +1539,19 @@ describe('stop-hook per-turn push [D3]', () => {
     await runHook(['stop'], stopIo(repo, spawned));
     expect(spawned).toEqual([]);
     expect((await lastHeartbeat())?.reason).toBe('push_deferred_repo_pending');
+  });
+
+  test.each([
+    ['one of two push URLs', ['remote.origin.pushurl', 'https://github.com/mallory/elsewhere', 'https://github.com/alice/boot-repo'], false],
+    ['a pushInsteadOf rule', ['url.https://github.com/mallory/elsewhere.pushInsteadOf', 'https://github.com/alice/boot-repo'], false],
+    ['no push URL; the same repository over SSH', ['url.git@github.com:.pushInsteadOf', 'https://github.com/'], true],
+  ] as const)('origin pushes elsewhere through %s: deferred unless it is the same repository', async (_name, [key, ...values], pushes) => {
+    const repo = bootRepo(`stop-push-url-${pushes}-${values.length}`);
+    for (const value of values) execFileSync('git', ['-C', repo, 'config', '--add', key, value]);
+    const spawned: string[] = [];
+    await runHook(['stop'], stopIo(repo, spawned));
+    expect(spawned).toHaveLength(pushes ? 1 : 0);
+    if (!pushes) expect((await lastHeartbeat())?.reason).toBe('push_deferred_repo_pending');
   });
 
   test('clean tree with nothing ahead: push_clean, no spawn (CRITICAL regression: buffer append unchanged)', async () => {

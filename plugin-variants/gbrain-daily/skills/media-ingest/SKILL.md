@@ -19,6 +19,23 @@ triggers:
   - "ingest it into my brain"
   - "what's in this screenshot"
   - "check out this repo"
+  - "file these photos"
+  - "photo of the whiteboard"
+  - "transcribe this photo"
+  - "transcribe the label in the photo"
+  - "notes from the photos I uploaded"
+  - "keep these scans"
+  - "keep this recording"
+  - "add this video to my library"
+  - "add this documentary to my library"
+  - "I took a photo"
+  - "I snapped a photo of"
+  - "I scanned a document"
+  - "I recorded a clip"
+  - "photographed my handwriting"
+  - "keep the picture"
+  - "keep the PDF attached"
+  - "uploaded a video"
 tools:
   - search
   - query
@@ -36,6 +53,8 @@ writes_to:
   - sources/
 when_to_use: "Use when the user asks: \"watch this video\", \"process this YouTube link\", \"ingest this YouTube channel\", \"ingest this playlist\", \"ingest all videos from\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # Media Ingest Skill
 
@@ -78,6 +97,8 @@ Every mention of a person or company with a brain page MUST create a back-link.
 | Book PDF | Extract text, identify chapters/sections |
 | Screenshot/image | OCR via vision model, extract text and entities |
 | GitHub repo | Clone, read README + key files, summarize architecture |
+
+Whether to trust a repository is for you and the user to decide. If it comes from someone the user doesn't know, check with them before you open it or run anything in it.
 
 ### Phase 2: Upload raw source
 

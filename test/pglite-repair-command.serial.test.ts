@@ -170,6 +170,7 @@ describe('gbrain pglite-repair — dry-run is strictly read-only', () => {
     // Read-only: no backup dirs, no sidecar, nothing added or removed.
     expect(backupDirsBeside(dir)).toEqual([]);
     expect(existsSync(`${dir}.wal-repair-attempt.json`)).toBe(false);
+    expect(existsSync(join(dir, '.wal-repair-attempt.json'))).toBe(false);
     expect(readdirSync(parent).sort()).toEqual(parentBefore);
     expect(readdirSync(dir).sort()).toEqual(dirBefore);
     expect(existsSync(join(dir, 'postmaster.pid'))).toBe(true);
@@ -243,6 +244,7 @@ describe('gbrain pglite-repair — refusals (validate before lock, never mkdir a
     // Refused BEFORE repair: no backup dir, no sidecar.
     expect(backupDirsBeside(dir)).toEqual([]);
     expect(existsSync(`${dir}.wal-repair-attempt.json`)).toBe(false);
+    expect(existsSync(join(dir, '.wal-repair-attempt.json'))).toBe(false);
   });
 
   test('6. reaped (dead-PID) lock: exit 1, refused_reaped_lock', async () => {
@@ -274,6 +276,7 @@ describe('gbrain pglite-repair — refusals (validate before lock, never mkdir a
     // Refused BEFORE repair: no backup dir, no sidecar.
     expect(backupDirsBeside(dir)).toEqual([]);
     expect(existsSync(`${dir}.wal-repair-attempt.json`)).toBe(false);
+    expect(existsSync(join(dir, '.wal-repair-attempt.json'))).toBe(false);
   }, 30_000);
 
   test('7. live serve holder: exit 1, refused_locked names the PID', async () => {
@@ -337,6 +340,7 @@ describe('gbrain pglite-repair — TTY + config gates', () => {
     // Refused BEFORE any surgery: no backup dir, no sidecar.
     expect(backupDirsBeside(dir)).toEqual([]);
     expect(existsSync(`${dir}.wal-repair-attempt.json`)).toBe(false);
+    expect(existsSync(join(dir, '.wal-repair-attempt.json'))).toBe(false);
   });
 
   test('9. interactive "y" answer proceeds with repair (#4318 close-before-resolve race)', async () => {
@@ -443,7 +447,8 @@ describe('gbrain pglite-repair — the happy path (real PGLite)', () => {
     expect(receipt.reset_segment).toMatch(/^[0-9A-F]{24}$/);
     expect(existsSync(receipt.backup_path)).toBe(true);
     expect(existsSync(join(receipt.backup_path, 'pg_wal'))).toBe(true);
-    expect(receipt.restore_command).toContain(`${receipt.backup_path}/pg_wal`);
+    expect(receipt.restore_command).toBe(`mv ${dir} ${dir}.repaired && mv ${receipt.backup_path} ${dir}`);
+    expect(existsSync(join(receipt.backup_path, 'base'))).toBe(true); // the whole folder, so the swap is a complete undo
 
     // 4) The repaired dir opens WITHOUT auto-repair firing, data intact.
     const engine2 = new PGLiteEngine();

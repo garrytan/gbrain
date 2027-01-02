@@ -1230,7 +1230,7 @@
           "chunk_id": 90,
           "chunk_index": 0,
           "page_id": 46,
-          "score": 0.8226886841449679,
+          "score": 0.5334598786976997,
           "slug": "companies/acme-example",
           "source_id": "default"
         },
@@ -1238,7 +1238,7 @@
           "chunk_id": 58,
           "chunk_index": 0,
           "page_id": 30,
-          "score": 0.7321916112956884,
+          "score": 0.44762778658144076,
           "slug": "concepts/graph-example-29",
           "source_id": "team-example"
         },
@@ -1246,7 +1246,7 @@
           "chunk_id": 82,
           "chunk_index": 0,
           "page_id": 42,
-          "score": 0.7214389231236454,
+          "score": 0.44139198451597306,
           "slug": "concepts/graph-example-41",
           "source_id": "team-example"
         },
@@ -1254,7 +1254,7 @@
           "chunk_id": 10,
           "chunk_index": 0,
           "page_id": 6,
-          "score": 0.7110222548246383,
+          "score": 0.4353510496327109,
           "slug": "concepts/graph-example-5",
           "source_id": "team-example"
         },
@@ -1262,7 +1262,7 @@
           "chunk_id": 34,
           "chunk_index": 0,
           "page_id": 18,
-          "score": 0.7009261009784845,
+          "score": 0.4294959912510482,
           "slug": "concepts/graph-example-17",
           "source_id": "team-example"
         },
@@ -1270,7 +1270,7 @@
           "chunk_id": 22,
           "chunk_index": 0,
           "page_id": 12,
-          "score": 0.6911358911882747,
+          "score": 0.42381835888095104,
           "slug": "companies/graph-example-11",
           "source_id": "team-example"
         },
@@ -1278,7 +1278,7 @@
           "chunk_id": 46,
           "chunk_index": 0,
           "page_id": 24,
-          "score": 0.6816379264664294,
+          "score": 0.41831020807414043,
           "slug": "companies/graph-example-23",
           "source_id": "team-example"
         },
@@ -1286,7 +1286,7 @@
           "chunk_id": 70,
           "chunk_index": 0,
           "page_id": 36,
-          "score": 0.6724193136481676,
+          "score": 0.41296406170282424,
           "slug": "companies/graph-example-35",
           "source_id": "team-example"
         },
@@ -1294,7 +1294,7 @@
           "chunk_id": 76,
           "chunk_index": 0,
           "page_id": 39,
-          "score": 0.6624042648717162,
+          "score": 0.40670923396905895,
           "slug": "people/quantum-example-38",
           "source_id": "team-example"
         },
@@ -1302,7 +1302,7 @@
           "chunk_id": 4,
           "chunk_index": 0,
           "page_id": 3,
-          "score": 0.6537086094965212,
+          "score": 0.40166636474961603,
           "slug": "people/quantum-example-2",
           "source_id": "team-example"
         },
@@ -1310,7 +1310,7 @@
           "chunk_id": 28,
           "chunk_index": 0,
           "page_id": 15,
-          "score": 0.6452579052711691,
+          "score": 0.3967655512953471,
           "slug": "people/quantum-example-14",
           "source_id": "team-example"
         },
@@ -1318,7 +1318,7 @@
           "chunk_id": 52,
           "chunk_index": 0,
           "page_id": 27,
-          "score": 0.6370419428298545,
+          "score": 0.3920008715481411,
           "slug": "people/quantum-example-26",
           "source_id": "team-example"
         },
@@ -1326,7 +1326,7 @@
           "chunk_id": 16,
           "chunk_index": 0,
           "page_id": 9,
-          "score": 0.630483564550746,
+          "score": 0.3887992202728917,
           "slug": "notes/quantum-example-8",
           "source_id": "team-example"
         },
@@ -1334,7 +1334,7 @@
           "chunk_id": 40,
           "chunk_index": 0,
           "page_id": 21,
-          "score": 0.6212761770640888,
+          "score": 0.38285783743863794,
           "slug": "notes/quantum-example-20",
           "source_id": "team-example"
         },
@@ -1342,7 +1342,7 @@
           "chunk_id": 64,
           "chunk_index": 0,
           "page_id": 33,
-          "score": 0.6137086094965212,
+          "score": 0.37846918106607635,
           "slug": "notes/quantum-example-32",
           "source_id": "team-example"
         },
@@ -1350,7 +1350,7 @@
           "chunk_id": 94,
           "chunk_index": 0,
           "page_id": 50,
-          "score": 0.5699520877445674,
+          "score": 0.33780791495136536,
           "slug": "concepts/knowledge-graph-zh-team",
           "source_id": "team-example"
         },
@@ -1358,7 +1358,7 @@
           "chunk_id": 13,
           "chunk_index": 0,
           "page_id": 7,
-          "score": 0.5508956174307346,
+          "score": 0.3217663040244572,
           "slug": "people/widget-example-6",
           "source_id": "default"
         },
@@ -1366,7 +1366,7 @@
           "chunk_id": 37,
           "chunk_index": 0,
           "page_id": 19,
-          "score": 0.5439026104377275,
+          "score": 0.3177108523315307,
           "slug": "people/widget-example-18",
           "source_id": "default"
         },
@@ -1374,7 +1374,7 @@
           "chunk_id": 61,
           "chunk_index": 0,
           "page_id": 31,
-          "score": 0.5370866415964423,
+          "score": 0.3137580703017162,
           "slug": "people/widget-example-30",
           "source_id": "default"
         },
@@ -1382,7 +1382,7 @@
           "chunk_id": 85,
           "chunk_index": 0,
           "page_id": 43,
-          "score": 0.5304410719761891,
+          "score": 0.30990410782264716,
           "slug": "people/widget-example-42",
           "source_id": "default"
         },
@@ -1390,7 +1390,7 @@
           "chunk_id": 25,
           "chunk_index": 0,
           "page_id": 13,
-          "score": 0.5239595904947076,
+          "score": 0.3061453049109624,
           "slug": "notes/widget-example-12",
           "source_id": "default"
         },
@@ -1398,7 +1398,7 @@
           "chunk_id": 49,
           "chunk_index": 0,
           "page_id": 25,
-          "score": 0.5176361939274087,
+          "score": 0.302478180119075,
           "slug": "notes/widget-example-24",
           "source_id": "default"
         },
@@ -1406,7 +1406,7 @@
           "chunk_id": 73,
           "chunk_index": 0,
           "page_id": 37,
-          "score": 0.5114651683617313,
+          "score": 0.2988994197800041,
           "slug": "notes/widget-example-36",
           "source_id": "default"
         },
@@ -1414,7 +1414,7 @@
           "chunk_id": 1,
           "chunk_index": 0,
           "page_id": 1,
-          "score": 0.5051149571990993,
+          "score": 0.29507975324334496,
           "slug": "notes/widget-example-0",
           "source_id": "default"
         }
@@ -1432,7 +1432,7 @@
           "chunk_id": 90,
           "chunk_index": 0,
           "page_id": 46,
-          "score": 0.8226886841449679,
+          "score": 0.5334598786976997,
           "slug": "companies/acme-example",
           "source_id": "default"
         },
@@ -1440,7 +1440,7 @@
           "chunk_id": 58,
           "chunk_index": 0,
           "page_id": 30,
-          "score": 0.7321916112956884,
+          "score": 0.44762778658144076,
           "slug": "concepts/graph-example-29",
           "source_id": "team-example"
         },
@@ -1448,7 +1448,7 @@
           "chunk_id": 82,
           "chunk_index": 0,
           "page_id": 42,
-          "score": 0.7214389231236454,
+          "score": 0.44139198451597306,
           "slug": "concepts/graph-example-41",
           "source_id": "team-example"
         },
@@ -1456,7 +1456,7 @@
           "chunk_id": 10,
           "chunk_index": 0,
           "page_id": 6,
-          "score": 0.7110222548246383,
+          "score": 0.4353510496327109,
           "slug": "concepts/graph-example-5",
           "source_id": "team-example"
         },
@@ -1464,7 +1464,7 @@
           "chunk_id": 34,
           "chunk_index": 0,
           "page_id": 18,
-          "score": 0.7009261009784845,
+          "score": 0.4294959912510482,
           "slug": "concepts/graph-example-17",
           "source_id": "team-example"
         },
@@ -1472,7 +1472,7 @@
           "chunk_id": 22,
           "chunk_index": 0,
           "page_id": 12,
-          "score": 0.6911358911882747,
+          "score": 0.42381835888095104,
           "slug": "companies/graph-example-11",
           "source_id": "team-example"
         },
@@ -1480,7 +1480,7 @@
           "chunk_id": 46,
           "chunk_index": 0,
           "page_id": 24,
-          "score": 0.6816379264664294,
+          "score": 0.41831020807414043,
           "slug": "companies/graph-example-23",
           "source_id": "team-example"
         },
@@ -1488,7 +1488,7 @@
           "chunk_id": 70,
           "chunk_index": 0,
           "page_id": 36,
-          "score": 0.6724193136481676,
+          "score": 0.41296406170282424,
           "slug": "companies/graph-example-35",
           "source_id": "team-example"
         },
@@ -1496,7 +1496,7 @@
           "chunk_id": 76,
           "chunk_index": 0,
           "page_id": 39,
-          "score": 0.6624042648717162,
+          "score": 0.40670923396905895,
           "slug": "people/quantum-example-38",
           "source_id": "team-example"
         },
@@ -1504,7 +1504,7 @@
           "chunk_id": 4,
           "chunk_index": 0,
           "page_id": 3,
-          "score": 0.6537086094965212,
+          "score": 0.40166636474961603,
           "slug": "people/quantum-example-2",
           "source_id": "team-example"
         },
@@ -1512,7 +1512,7 @@
           "chunk_id": 28,
           "chunk_index": 0,
           "page_id": 15,
-          "score": 0.6452579052711691,
+          "score": 0.3967655512953471,
           "slug": "people/quantum-example-14",
           "source_id": "team-example"
         },
@@ -1520,7 +1520,7 @@
           "chunk_id": 52,
           "chunk_index": 0,
           "page_id": 27,
-          "score": 0.6370419428298545,
+          "score": 0.3920008715481411,
           "slug": "people/quantum-example-26",
           "source_id": "team-example"
         },
@@ -1528,7 +1528,7 @@
           "chunk_id": 16,
           "chunk_index": 0,
           "page_id": 9,
-          "score": 0.630483564550746,
+          "score": 0.3887992202728917,
           "slug": "notes/quantum-example-8",
           "source_id": "team-example"
         },
@@ -1536,7 +1536,7 @@
           "chunk_id": 40,
           "chunk_index": 0,
           "page_id": 21,
-          "score": 0.6212761770640888,
+          "score": 0.38285783743863794,
           "slug": "notes/quantum-example-20",
           "source_id": "team-example"
         },
@@ -1544,7 +1544,7 @@
           "chunk_id": 64,
           "chunk_index": 0,
           "page_id": 33,
-          "score": 0.6137086094965212,
+          "score": 0.37846918106607635,
           "slug": "notes/quantum-example-32",
           "source_id": "team-example"
         },
@@ -1552,7 +1552,7 @@
           "chunk_id": 94,
           "chunk_index": 0,
           "page_id": 50,
-          "score": 0.5699520877445674,
+          "score": 0.33780791495136536,
           "slug": "concepts/knowledge-graph-zh-team",
           "source_id": "team-example"
         },
@@ -1560,7 +1560,7 @@
           "chunk_id": 13,
           "chunk_index": 0,
           "page_id": 7,
-          "score": 0.5508956174307346,
+          "score": 0.3217663040244572,
           "slug": "people/widget-example-6",
           "source_id": "default"
         },
@@ -1568,7 +1568,7 @@
           "chunk_id": 37,
           "chunk_index": 0,
           "page_id": 19,
-          "score": 0.5439026104377275,
+          "score": 0.3177108523315307,
           "slug": "people/widget-example-18",
           "source_id": "default"
         },
@@ -1576,7 +1576,7 @@
           "chunk_id": 61,
           "chunk_index": 0,
           "page_id": 31,
-          "score": 0.5370866415964423,
+          "score": 0.3137580703017162,
           "slug": "people/widget-example-30",
           "source_id": "default"
         },
@@ -1584,7 +1584,7 @@
           "chunk_id": 85,
           "chunk_index": 0,
           "page_id": 43,
-          "score": 0.5304410719761891,
+          "score": 0.30990410782264716,
           "slug": "people/widget-example-42",
           "source_id": "default"
         },
@@ -1592,7 +1592,7 @@
           "chunk_id": 25,
           "chunk_index": 0,
           "page_id": 13,
-          "score": 0.5239595904947076,
+          "score": 0.3061453049109624,
           "slug": "notes/widget-example-12",
           "source_id": "default"
         },
@@ -1600,7 +1600,7 @@
           "chunk_id": 49,
           "chunk_index": 0,
           "page_id": 25,
-          "score": 0.5176361939274087,
+          "score": 0.302478180119075,
           "slug": "notes/widget-example-24",
           "source_id": "default"
         },
@@ -1608,7 +1608,7 @@
           "chunk_id": 73,
           "chunk_index": 0,
           "page_id": 37,
-          "score": 0.5114651683617313,
+          "score": 0.2988994197800041,
           "slug": "notes/widget-example-36",
           "source_id": "default"
         },
@@ -1616,7 +1616,7 @@
           "chunk_id": 1,
           "chunk_index": 0,
           "page_id": 1,
-          "score": 0.5051149571990993,
+          "score": 0.29507975324334496,
           "slug": "notes/widget-example-0",
           "source_id": "default"
         }
@@ -1634,7 +1634,7 @@
           "chunk_id": 90,
           "chunk_index": 0,
           "page_id": 46,
-          "score": 0.8226886841449679,
+          "score": 0.5334598786976997,
           "slug": "companies/acme-example",
           "source_id": "default"
         },
@@ -1642,7 +1642,7 @@
           "chunk_id": 58,
           "chunk_index": 0,
           "page_id": 30,
-          "score": 0.7321916112956884,
+          "score": 0.44762778658144076,
           "slug": "concepts/graph-example-29",
           "source_id": "team-example"
         },
@@ -1650,7 +1650,7 @@
           "chunk_id": 82,
           "chunk_index": 0,
           "page_id": 42,
-          "score": 0.7214389231236454,
+          "score": 0.44139198451597306,
           "slug": "concepts/graph-example-41",
           "source_id": "team-example"
         },
@@ -1658,7 +1658,7 @@
           "chunk_id": 10,
           "chunk_index": 0,
           "page_id": 6,
-          "score": 0.7110222548246383,
+          "score": 0.4353510496327109,
           "slug": "concepts/graph-example-5",
           "source_id": "team-example"
         },
@@ -1666,7 +1666,7 @@
           "chunk_id": 34,
           "chunk_index": 0,
           "page_id": 18,
-          "score": 0.7009261009784845,
+          "score": 0.4294959912510482,
           "slug": "concepts/graph-example-17",
           "source_id": "team-example"
         },
@@ -1674,7 +1674,7 @@
           "chunk_id": 22,
           "chunk_index": 0,
           "page_id": 12,
-          "score": 0.6911358911882747,
+          "score": 0.42381835888095104,
           "slug": "companies/graph-example-11",
           "source_id": "team-example"
         },
@@ -1682,7 +1682,7 @@
           "chunk_id": 46,
           "chunk_index": 0,
           "page_id": 24,
-          "score": 0.6816379264664294,
+          "score": 0.41831020807414043,
           "slug": "companies/graph-example-23",
           "source_id": "team-example"
         },
@@ -1690,7 +1690,7 @@
           "chunk_id": 70,
           "chunk_index": 0,
           "page_id": 36,
-          "score": 0.6724193136481676,
+          "score": 0.41296406170282424,
           "slug": "companies/graph-example-35",
           "source_id": "team-example"
         },
@@ -1698,7 +1698,7 @@
           "chunk_id": 76,
           "chunk_index": 0,
           "page_id": 39,
-          "score": 0.6624042648717162,
+          "score": 0.40670923396905895,
           "slug": "people/quantum-example-38",
           "source_id": "team-example"
         },
@@ -1706,7 +1706,7 @@
           "chunk_id": 4,
           "chunk_index": 0,
           "page_id": 3,
-          "score": 0.6537086094965212,
+          "score": 0.40166636474961603,
           "slug": "people/quantum-example-2",
           "source_id": "team-example"
         },
@@ -1714,7 +1714,7 @@
           "chunk_id": 28,
           "chunk_index": 0,
           "page_id": 15,
-          "score": 0.6452579052711691,
+          "score": 0.3967655512953471,
           "slug": "people/quantum-example-14",
           "source_id": "team-example"
         },
@@ -1722,7 +1722,7 @@
           "chunk_id": 52,
           "chunk_index": 0,
           "page_id": 27,
-          "score": 0.6370419428298545,
+          "score": 0.3920008715481411,
           "slug": "people/quantum-example-26",
           "source_id": "team-example"
         },
@@ -1730,7 +1730,7 @@
           "chunk_id": 16,
           "chunk_index": 0,
           "page_id": 9,
-          "score": 0.630483564550746,
+          "score": 0.3887992202728917,
           "slug": "notes/quantum-example-8",
           "source_id": "team-example"
         },
@@ -1738,7 +1738,7 @@
           "chunk_id": 40,
           "chunk_index": 0,
           "page_id": 21,
-          "score": 0.6212761770640888,
+          "score": 0.38285783743863794,
           "slug": "notes/quantum-example-20",
           "source_id": "team-example"
         },
@@ -1746,7 +1746,7 @@
           "chunk_id": 64,
           "chunk_index": 0,
           "page_id": 33,
-          "score": 0.6137086094965212,
+          "score": 0.37846918106607635,
           "slug": "notes/quantum-example-32",
           "source_id": "team-example"
         },
@@ -1754,7 +1754,7 @@
           "chunk_id": 94,
           "chunk_index": 0,
           "page_id": 50,
-          "score": 0.5699520877445674,
+          "score": 0.33780791495136536,
           "slug": "concepts/knowledge-graph-zh-team",
           "source_id": "team-example"
         },
@@ -1762,7 +1762,7 @@
           "chunk_id": 13,
           "chunk_index": 0,
           "page_id": 7,
-          "score": 0.5508956174307346,
+          "score": 0.3217663040244572,
           "slug": "people/widget-example-6",
           "source_id": "default"
         },
@@ -1770,7 +1770,7 @@
           "chunk_id": 37,
           "chunk_index": 0,
           "page_id": 19,
-          "score": 0.5439026104377275,
+          "score": 0.3177108523315307,
           "slug": "people/widget-example-18",
           "source_id": "default"
         },
@@ -1778,7 +1778,7 @@
           "chunk_id": 61,
           "chunk_index": 0,
           "page_id": 31,
-          "score": 0.5370866415964423,
+          "score": 0.3137580703017162,
           "slug": "people/widget-example-30",
           "source_id": "default"
         },
@@ -1786,7 +1786,7 @@
           "chunk_id": 85,
           "chunk_index": 0,
           "page_id": 43,
-          "score": 0.5304410719761891,
+          "score": 0.30990410782264716,
           "slug": "people/widget-example-42",
           "source_id": "default"
         },
@@ -1794,7 +1794,7 @@
           "chunk_id": 25,
           "chunk_index": 0,
           "page_id": 13,
-          "score": 0.5239595904947076,
+          "score": 0.3061453049109624,
           "slug": "notes/widget-example-12",
           "source_id": "default"
         },
@@ -1802,7 +1802,7 @@
           "chunk_id": 49,
           "chunk_index": 0,
           "page_id": 25,
-          "score": 0.5176361939274087,
+          "score": 0.302478180119075,
           "slug": "notes/widget-example-24",
           "source_id": "default"
         },
@@ -1810,7 +1810,7 @@
           "chunk_id": 73,
           "chunk_index": 0,
           "page_id": 37,
-          "score": 0.5114651683617313,
+          "score": 0.2988994197800041,
           "slug": "notes/widget-example-36",
           "source_id": "default"
         },
@@ -1818,7 +1818,7 @@
           "chunk_id": 1,
           "chunk_index": 0,
           "page_id": 1,
-          "score": 0.5051149571990993,
+          "score": 0.29507975324334496,
           "slug": "notes/widget-example-0",
           "source_id": "default"
         }
@@ -2027,10 +2027,18 @@
           "source_id": "default"
         },
         {
+          "chunk_id": 91,
+          "chunk_index": 0,
+          "page_id": 47,
+          "score": 0.6414283380060184,
+          "slug": "notes/garden-news-latest",
+          "source_id": "default"
+        },
+        {
           "chunk_id": 11,
           "chunk_index": 1,
           "page_id": 6,
-          "score": 0.6340502797043277,
+          "score": 0.6253546275304147,
           "slug": "concepts/graph-example-5",
           "source_id": "team-example"
         },
@@ -2038,7 +2046,7 @@
           "chunk_id": 35,
           "chunk_index": 1,
           "page_id": 18,
-          "score": 0.6253546275304147,
+          "score": 0.6169039233050626,
           "slug": "concepts/graph-example-17",
           "source_id": "team-example"
         },
@@ -2046,7 +2054,7 @@
           "chunk_id": 59,
           "chunk_index": 1,
           "page_id": 30,
-          "score": 0.6169039233050626,
+          "score": 0.608687960863748,
           "slug": "concepts/graph-example-29",
           "source_id": "team-example"
         },
@@ -2054,17 +2062,9 @@
           "chunk_id": 83,
           "chunk_index": 1,
           "page_id": 42,
-          "score": 0.608687960863748,
+          "score": 0.6006970932838394,
           "slug": "concepts/graph-example-41",
           "source_id": "team-example"
-        },
-        {
-          "chunk_id": 91,
-          "chunk_index": 0,
-          "page_id": 47,
-          "score": 0.60807515158553,
-          "slug": "notes/garden-news-latest",
-          "source_id": "default"
         },
         {
           "chunk_id": 23,
@@ -2115,18 +2115,10 @@
           "source_id": "team-example"
         },
         {
-          "chunk_id": 6,
-          "chunk_index": 2,
-          "page_id": 3,
-          "score": 0.5466224989778548,
-          "slug": "people/quantum-example-2",
-          "source_id": "team-example"
-        },
-        {
           "chunk_id": 18,
           "chunk_index": 2,
           "page_id": 9,
-          "score": 0.5420978432580738,
+          "score": 0.5485793247395552,
           "slug": "notes/quantum-example-8",
           "source_id": "team-example"
         },
@@ -2134,7 +2126,7 @@
           "chunk_id": 42,
           "chunk_index": 2,
           "page_id": 21,
-          "score": 0.5351618899805428,
+          "score": 0.5414852865478419,
           "slug": "notes/quantum-example-20",
           "source_id": "team-example"
         },
@@ -2142,8 +2134,16 @@
           "chunk_id": 66,
           "chunk_index": 2,
           "page_id": 33,
-          "score": 0.5289908644148655,
+          "score": 0.5351618899805428,
           "slug": "notes/quantum-example-32",
+          "source_id": "team-example"
+        },
+        {
+          "chunk_id": 6,
+          "chunk_index": 2,
+          "page_id": 3,
+          "score": 0.527646595363397,
+          "slug": "people/quantum-example-2",
           "source_id": "team-example"
         },
         {
@@ -2229,10 +2229,18 @@
           "source_id": "default"
         },
         {
+          "chunk_id": 91,
+          "chunk_index": 0,
+          "page_id": 47,
+          "score": 0.6414283380060184,
+          "slug": "notes/garden-news-latest",
+          "source_id": "default"
+        },
+        {
           "chunk_id": 11,
           "chunk_index": 1,
           "page_id": 6,
-          "score": 0.6340502797043277,
+          "score": 0.6253546275304147,
           "slug": "concepts/graph-example-5",
           "source_id": "team-example"
         },
@@ -2240,7 +2248,7 @@
           "chunk_id": 35,
           "chunk_index": 1,
           "page_id": 18,
-          "score": 0.6253546275304147,
+          "score": 0.6169039233050626,
           "slug": "concepts/graph-example-17",
           "source_id": "team-example"
         },
@@ -2248,7 +2256,7 @@
           "chunk_id": 59,
           "chunk_index": 1,
           "page_id": 30,
-          "score": 0.6169039233050626,
+          "score": 0.608687960863748,
           "slug": "concepts/graph-example-29",
           "source_id": "team-example"
         },
@@ -2256,17 +2264,9 @@
           "chunk_id": 83,
           "chunk_index": 1,
           "page_id": 42,
-          "score": 0.608687960863748,
+          "score": 0.6006970932838394,
           "slug": "concepts/graph-example-41",
           "source_id": "team-example"
-        },
-        {
-          "chunk_id": 91,
-          "chunk_index": 0,
-          "page_id": 47,
-          "score": 0.60807515158553,
-          "slug": "notes/garden-news-latest",
-          "source_id": "default"
         },
         {
           "chunk_id": 23,
@@ -2317,18 +2317,10 @@
           "source_id": "team-example"
         },
         {
-          "chunk_id": 6,
-          "chunk_index": 2,
-          "page_id": 3,
-          "score": 0.5466224989778548,
-          "slug": "people/quantum-example-2",
-          "source_id": "team-example"
-        },
-        {
           "chunk_id": 18,
           "chunk_index": 2,
           "page_id": 9,
-          "score": 0.5420978432580738,
+          "score": 0.5485793247395552,
           "slug": "notes/quantum-example-8",
           "source_id": "team-example"
         },
@@ -2336,7 +2328,7 @@
           "chunk_id": 42,
           "chunk_index": 2,
           "page_id": 21,
-          "score": 0.5351618899805428,
+          "score": 0.5414852865478419,
           "slug": "notes/quantum-example-20",
           "source_id": "team-example"
         },
@@ -2344,8 +2336,16 @@
           "chunk_id": 66,
           "chunk_index": 2,
           "page_id": 33,
-          "score": 0.5289908644148655,
+          "score": 0.5351618899805428,
           "slug": "notes/quantum-example-32",
+          "source_id": "team-example"
+        },
+        {
+          "chunk_id": 6,
+          "chunk_index": 2,
+          "page_id": 3,
+          "score": 0.527646595363397,
+          "slug": "people/quantum-example-2",
           "source_id": "team-example"
         },
         {
@@ -2431,10 +2431,18 @@
           "source_id": "default"
         },
         {
+          "chunk_id": 91,
+          "chunk_index": 0,
+          "page_id": 47,
+          "score": 0.6414283380060184,
+          "slug": "notes/garden-news-latest",
+          "source_id": "default"
+        },
+        {
           "chunk_id": 11,
           "chunk_index": 1,
           "page_id": 6,
-          "score": 0.6340502797043277,
+          "score": 0.6253546275304147,
           "slug": "concepts/graph-example-5",
           "source_id": "team-example"
         },
@@ -2442,7 +2450,7 @@
           "chunk_id": 35,
           "chunk_index": 1,
           "page_id": 18,
-          "score": 0.6253546275304147,
+          "score": 0.6169039233050626,
           "slug": "concepts/graph-example-17",
           "source_id": "team-example"
         },
@@ -2450,7 +2458,7 @@
           "chunk_id": 59,
           "chunk_index": 1,
           "page_id": 30,
-          "score": 0.6169039233050626,
+          "score": 0.608687960863748,
           "slug": "concepts/graph-example-29",
           "source_id": "team-example"
         },
@@ -2458,17 +2466,9 @@
           "chunk_id": 83,
           "chunk_index": 1,
           "page_id": 42,
-          "score": 0.608687960863748,
+          "score": 0.6006970932838394,
           "slug": "concepts/graph-example-41",
           "source_id": "team-example"
-        },
-        {
-          "chunk_id": 91,
-          "chunk_index": 0,
-          "page_id": 47,
-          "score": 0.60807515158553,
-          "slug": "notes/garden-news-latest",
-          "source_id": "default"
         },
         {
           "chunk_id": 23,
@@ -2519,18 +2519,10 @@
           "source_id": "team-example"
         },
         {
-          "chunk_id": 6,
-          "chunk_index": 2,
-          "page_id": 3,
-          "score": 0.5466224989778548,
-          "slug": "people/quantum-example-2",
-          "source_id": "team-example"
-        },
-        {
           "chunk_id": 18,
           "chunk_index": 2,
           "page_id": 9,
-          "score": 0.5420978432580738,
+          "score": 0.5485793247395552,
           "slug": "notes/quantum-example-8",
           "source_id": "team-example"
         },
@@ -2538,7 +2530,7 @@
           "chunk_id": 42,
           "chunk_index": 2,
           "page_id": 21,
-          "score": 0.5351618899805428,
+          "score": 0.5414852865478419,
           "slug": "notes/quantum-example-20",
           "source_id": "team-example"
         },
@@ -2546,8 +2538,16 @@
           "chunk_id": 66,
           "chunk_index": 2,
           "page_id": 33,
-          "score": 0.5289908644148655,
+          "score": 0.5351618899805428,
           "slug": "notes/quantum-example-32",
+          "source_id": "team-example"
+        },
+        {
+          "chunk_id": 6,
+          "chunk_index": 2,
+          "page_id": 3,
+          "score": 0.527646595363397,
+          "slug": "people/quantum-example-2",
           "source_id": "team-example"
         },
         {

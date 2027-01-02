@@ -61,7 +61,7 @@ const LOCK_RETRY_ATTEMPTS = 3;
  * Guarded table creation: skips touching `content_chunks` completely on re-runs
  * when `chunk_fts` already exists (zero ShareRowExclusiveLock on re-run).
  */
-// engine-sql-ok: Postgres-only chunk_fts projection DDL (absent on PGLite and Rust)
+// engine-sql-ok: Postgres-only chunk_fts projection DDL
 export const CREATE_CHUNK_FTS_TABLE_SQL = `DO $chunk_fts_tbl$
 BEGIN
   IF pg_catalog.to_regclass('chunk_fts') IS NULL THEN
@@ -84,7 +84,7 @@ END $chunk_fts_tbl$;`;
  * `COMPRESSION lz4` with `pglz` fallback) only when not already applied,
  * avoiding `AccessExclusiveLock` on populated re-runs (#5227).
  */
-// engine-sql-ok: Postgres-only STORAGE MAIN / lz4 compression DDL (absent on PGLite and Rust)
+// engine-sql-ok: Postgres-only STORAGE MAIN / lz4 compression DDL
 export const ENSURE_CHUNK_FTS_STORAGE_SQL = `DO $chunk_fts_storage$
 DECLARE
   cur_storage "char";
@@ -120,7 +120,7 @@ END $chunk_fts_storage$;`;
  *    revoke non-owner grants on `chunk_fts`, drop cloned permissive policies,
  *    and skip grant copying so roles safely fall back to `content_chunks`.
  */
-// engine-sql-ok: Postgres-only fail-closed RLS/grant bootstrap DDL for chunk_fts (absent on PGLite and Rust)
+// engine-sql-ok: Postgres-only fail-closed RLS/grant bootstrap DDL for chunk_fts
 export const ENSURE_CHUNK_FTS_RLS_AND_GRANTS_SQL = `-- chunk-visibility-ok: DDL/grant/RLS bootstrap on chunk_fts; reads only pg_catalog, never chunk rows
 DO $chunk_fts_rls$
 DECLARE

@@ -8,12 +8,10 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
 // Leaf module (no flag surface of its own) — see that file for why this
 // isn't imported from extract-conversation-facts.ts directly (#4135).
-import { ALLOWED_TYPES, conversationFactsEligibleSql, pageTypesForAllowed, isConversationFactsEligiblePage, requireParseableConversationFlag } from '../../../core/facts/conversation-types.ts';
+import { CONVERSATION_FACTS_TYPES_KEY, configuredConversationTypes, conversationFactsEligibleSql, pageTypesForAllowed, isConversationFactsEligiblePage, requireParseableConversationFlag } from '../../../core/facts/conversation-types.ts';
 import { checkError } from '../check-fix.ts';
+import { activeConversationPauses } from '../../conversation-facts-pauses.ts';
 import { PASS_FLOOR_THRESHOLD, PASS_MEAN_THRESHOLD } from '../../../core/cross-modal-eval/aggregate.ts';
-import { CHUNK_FTS_NON_MODE_CONFIG_KEYS } from '../../../core/search/chunk-fts-config.ts';
-import { VECTOR_HALFVEC_NON_MODE_CONFIG_KEYS } from '../../../core/search/vector-halfvec-index.ts';
-import { VECTOR_BOUNDED_FALLBACK_KEY } from '../../../core/search/vector-fallback-admission.ts';
 
 /**
  * v0.32.3 [CDX-20]: surface mode + per-key override drift.
@@ -28,12 +26,9 @@ import { VECTOR_BOUNDED_FALLBACK_KEY } from '../../../core/search/vector-fallbac
 export async function checkSearchMode(engine: BrainEngine): Promise<Check> {
   try {
     const mode = await engine.getConfig('search.mode');
-    const overrides = await engine.listConfigKeys('search.');
-    // Exclude search.mode itself + the upgrade-notice state key from the
-    // override roster — they aren't knobs.
-    const overrideKeys = overrides.filter(k => k !== 'search.mode' && k !== 'search.mode_upgrade_notice_shown' && k !== 'search.mode_source' && k !== VECTOR_BOUNDED_FALLBACK_KEY && !CHUNK_FTS_NON_MODE_CONFIG_KEYS.has(k) && !VECTOR_HALFVEC_NON_MODE_CONFIG_KEYS.has(k));
-
     const { loadSearchModeConfig, resolveSearchMode } = await import('../../../core/search/mode.ts');
+    const { searchModeOverrides } = await import('../../../core/search/mode-overrides.ts');
+    const overrideKeys = searchModeOverrides(await engine.listConfigKeys('search.'));
     const loaded = await loadSearchModeConfig(engine);
     const resetReranker = resolveSearchMode({ mode: loaded.mode }).reranker_model;
     const context = !mode
@@ -638,26 +633,7 @@ export async function computeConversationFactsBacklogCheck(
       };
     }
 
-    // Resolve types from same key as cycle phase + CLI default.
-    const typesRaw = await engine.getConfig(
-      'cycle.conversation_facts_backfill.types',
-    );
-    // Default mirrors ALLOWED_TYPES — the single source of truth for the
-    // conversation-facts type allowlist (#4135).
-    let types: string[] = [...ALLOWED_TYPES];
-    if (typesRaw) {
-      try {
-        const parsed = JSON.parse(typesRaw);
-        if (Array.isArray(parsed)) {
-          const filtered = parsed.filter(
-            (t): t is string => typeof t === 'string',
-          );
-          if (filtered.length > 0) types = filtered;
-        }
-      } catch {
-        // fall through to default
-      }
-    }
+    const types = configuredConversationTypes(await engine.getConfig(CONVERSATION_FACTS_TYPES_KEY));
 
     // #5330: the extractor's eligibility rule (aliases + conversation_parseable), not type alone.
     const concreteTypes = pageTypesForAllowed(types as Parameters<typeof pageTypesForAllowed>[0]);
@@ -666,8 +642,10 @@ export async function computeConversationFactsBacklogCheck(
     const noiseCfg = await resolveNoiseScrubberConfig(engine);
     const excludeCron = noiseCfg.mode === 'on' && noiseCfg.extractCronJobs.kind !== 'all';
     const allowCronJobs = noiseCfg.extractCronJobs.kind === 'allowlist' ? [...noiseCfg.extractCronJobs.jobs] : [];
+    const pauses = new Set(await activeConversationPauses(engine));
     const rows = await engine.executeRaw<{
       backlog: string | number;
+      paused: string | number;
       completed: string | number;
       non_extractable: string | number;
     }>(
@@ -675,6 +653,7 @@ export async function computeConversationFactsBacklogCheck(
          SELECT
            p.source_id,
            p.slug,
+           p.id = ANY($4::bigint[]) AS paused,
            MAX(CASE WHEN f.source = 'cli:extract-conversation-facts:terminal:v2' THEN 1 ELSE 0 END) AS completed,
            MAX(CASE WHEN f.source = 'cli:extract-conversation-facts:non-extractable:v2' THEN 1 ELSE 0 END) AS non_extractable
          FROM pages p
@@ -694,17 +673,19 @@ export async function computeConversationFactsBacklogCheck(
            AND ${cronExcludedPageSql('p', '$2', '$3')}
            AND COALESCE(BTRIM(p.frontmatter->>'raw_transcript'), '') = ''
            AND p.content_hash IS NOT NULL
-         GROUP BY p.source_id, p.slug
+         GROUP BY p.source_id, p.slug, p.id
        )
        SELECT
-         COALESCE(SUM(CASE WHEN completed = 0 AND non_extractable = 0 THEN 1 ELSE 0 END), 0) AS backlog,
-         COALESCE(SUM(completed), 0) AS completed,
-         COALESCE(SUM(CASE WHEN completed = 0 THEN non_extractable ELSE 0 END), 0) AS non_extractable
+         COALESCE(SUM(CASE WHEN completed = 0 AND non_extractable = 0 AND NOT paused THEN 1 ELSE 0 END), 0) AS backlog,
+         COUNT(*) FILTER (WHERE paused) AS paused,
+         COALESCE(SUM(completed) FILTER (WHERE NOT paused), 0) AS completed,
+         COALESCE(SUM(CASE WHEN completed = 0 AND NOT paused THEN non_extractable ELSE 0 END), 0) AS non_extractable
        FROM outcomes`,
-      [concreteTypes, excludeCron, allowCronJobs],
+      [concreteTypes, excludeCron, allowCronJobs, [...pauses]],
     );
 
     let backlog = Number(rows[0]?.backlog ?? 0);
+    let paused = Number(rows[0]?.paused ?? 0);
     let completed = Number(rows[0]?.completed ?? 0);
     let nonExtractable = Number(rows[0]?.non_extractable ?? 0);
 
@@ -752,7 +733,8 @@ export async function computeConversationFactsBacklogCheck(
             );
             for (const page of verifyInProcess) {
               const outcome = outcomes.get(page.slug);
-              if (outcome === 'complete') completed++;
+              if (pauses.has(page.id)) paused++;
+              else if (outcome === 'complete') completed++;
               else if (outcome === 'non_extractable') nonExtractable++;
               else backlog++;
             }
@@ -763,12 +745,14 @@ export async function computeConversationFactsBacklogCheck(
       }
     }
 
+    const pausedDetails = paused ? { retry_paused: paused, retry_check: 'extraction_input_truncated' } : {};
     if (backlog === 0) {
       return {
         name,
         status: 'ok',
-        message: 'all eligible pages have fresh durable extraction outcomes',
+        message: paused ? `${paused} unfinished page(s) paused; see extraction_input_truncated` : 'all eligible pages have fresh durable extraction outcomes',
         details: {
+          ...pausedDetails,
           backlog,
           completed,
           scanned_not_extractable: nonExtractable,
@@ -784,8 +768,9 @@ export async function computeConversationFactsBacklogCheck(
       return {
         name,
         status: 'warn',
-        message: `${backlog} eligible pages without extraction. Fix: ${fixHint}`,
+        message: `${backlog} eligible pages without an extraction outcome. See which of them can be extracted (free): gbrain extract-conversation-facts --dry-run. Extract them: ${fixHint}. A page with no parseable speaker turns is skipped and stays in this count, and so does one that dream.synthesize.exclude_patterns leaves out.`,
         details: {
+          ...pausedDetails,
           backlog,
           completed,
           scanned_not_extractable: nonExtractable,
@@ -801,6 +786,7 @@ export async function computeConversationFactsBacklogCheck(
       status: 'ok',
       message: `${backlog} eligible page(s) below warn threshold (>10)`,
       details: {
+        ...pausedDetails,
         backlog,
         completed,
         scanned_not_extractable: nonExtractable,

@@ -255,12 +255,12 @@ function shapeFilters(opts: SearchOpts | undefined, params: unknown[]): { extraF
   }
   if (opts?.afterDate) {
     params.push(opts.afterDate);
-    extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+    extraFilter += ` AND COALESCE(p.effective_date, p.updated_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
   }
   if (opts?.beforeDate) {
     params.push(opts.beforeDate);
     beforeDateParam = `$${params.length}::text::timestamptz`;
-    extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
+    extraFilter += ` AND COALESCE(p.effective_date, p.updated_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
   }
   // v0.34.1 (#861 — P0 leak seal): source-isolation on the CJK fallback path.
   if (opts?.sourceIds && opts.sourceIds.length > 0) {

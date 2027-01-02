@@ -38,8 +38,10 @@ import { managedPersistenceEnabled } from './persistence/ownership.ts';
  * out of the confine.
  */
 
-import { existsSync, mkdirSync, renameSync, rmSync, lstatSync, realpathSync } from 'fs';
+import { existsSync, mkdirSync, renameSync, rmdirSync, rmSync, lstatSync, realpathSync } from 'fs';
 import { join, dirname, basename, isAbsolute, resolve as resolvePath } from 'path';
+import { loadAllSources } from './sources-load.ts';
+import { backupForRemote, formatBackup, type BackupStillOn, type RemoteBackup } from './backup-still-on.ts';
 import { canonicalizePathWithAncestors, isHostAbsolutePath, isPathContained, msysToNativePath } from './path-confine.ts';
 import { mkdirPrivate } from './atomic-write.ts';
 import { randomBytes } from 'crypto';
@@ -47,6 +49,9 @@ import type { BrainEngine } from './engine.ts';
 import {
   parseRemoteUrl,
   cloneRepo,
+  detectDefaultBranch,
+  isRepoTopLevel,
+  recordedOriginUrl,
   validateRepoState,
   inGitCheckout,
   hasTrackedContent,
@@ -73,6 +78,7 @@ import {
 } from './url-clone.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from './source-config-sql.ts';
 import { hookSessionCwd } from './session-cwd.ts';
+import { hasSyncedCommit } from './synced-history.ts';
 
 // ── Errors ──────────────────────────────────────────────────────────────────
 
@@ -89,6 +95,7 @@ export type SourceOpErrorCode =
   | 'clone_dir_outside_gbrain'
   | 'symlink_escape'
   | 'unmanaged_path'
+  | 'clone_kept'
   | 'not_a_git_repo';
 
 export class SourceOpError extends Error {
@@ -251,6 +258,8 @@ export interface AddSourceOpts {
   appleContacts?: import('./apple-contacts/source-add.ts').AddSourceAppleContactsOpts;
   /** Register a published-works catalog source (deterministic zero-AI public catalog). See src/core/published-works/. */
   publishedWorks?: import('./published-works/source-add.ts').AddSourcePublishedWorksOpts;
+  /** Register the source of one account that a collector reads. Only `CollectorStore.openSource` passes it. */
+  collector?: import('./connectors/collector-config.ts').AddSourceCollectorOpts;
 }
 
 export interface RemoveSourceOpts {
@@ -391,9 +400,47 @@ export function unownedHint(
     `Source "${src.id}" has config.remote_url set but local_path ${path} is not a clone ` +
     `gbrain created and is not a usable git repo (state: ${state}). gbrain will NOT ` +
     `re-clone over it (it is your working tree, not a gbrain-managed mirror). Restore the ` +
-    `directory yourself, or remove + re-add the source with --url to let gbrain manage the ` +
-    `clone.`
+    `directory yourself, then sync again. Don't remove the source to fix this: that deletes ` +
+    `its pages and facts.`
   );
+}
+
+/** Clone states with no repository left in place; in every other state there is a clone to keep (#13585). */
+export function cloneIsGone(state: RepoState): boolean {
+  return state === 'missing' || state === 'no-git' || state === 'not-a-dir';
+}
+
+/**
+ * Why gbrain keeps a clone it can't use, and the command that repairs it.
+ * Shared by `gbrain sync` and `gbrain sources restore`. Never names the
+ * removal of the source, which deletes its pages and facts for good.
+ */
+export function keptCloneHint(src: Pick<SourceRow, 'id' | 'local_path' | 'config'>, path: string, state: RepoState, remoteUrl: string): string {
+  const { id } = src;
+  const at = shellQuote(path);
+  const url = shellQuote(remoteUrl);
+  const again = `gbrain sync --source ${id}`;
+  const startOver = isOwnedClone(src)
+    ? ` To start over from ${remoteUrl} instead, move that folder somewhere else and run ${again}: gbrain then clones it again.` : '';
+  if (!isRepoTopLevel(path)) {
+    return `Source "${id}": Git can't read the clone at ${path}, so gbrain doesn't sync it. The clone is kept as it is. See what Git says:\n` +
+      `  git -C ${at} status\n${startOver.trim()}`;
+  }
+  if (state === 'url-drift' && recordedOriginUrl(path) === remoteUrl) {
+    return `Source "${id}": a url.<base>.insteadOf rule in your Git settings sends ${remoteUrl} to another repository, another host or an address gbrain doesn't use, ` +
+      `so gbrain doesn't sync the clone at ${path}. The clone is kept as it is. Correct the rule and run ${again}.`;
+  }
+  if (state === 'url-drift') {
+    return `Source "${id}": origin of the clone at ${path} isn't ${remoteUrl}, so gbrain doesn't sync it. The clone is kept as it is. ` +
+      `If it's a clone of the same repository, set the address back:\n` +
+      `  git -C ${at} remote set-url origin ${url}\n` +
+      `and run ${again}. To push to another address, set only that one: git -C ${at} remote set-url --push origin <address>.${startOver}`;
+  }
+  return `Source "${id}": the clone at ${path} has no origin, so gbrain doesn't sync it. The clone is kept as it is. Add it again:\n` +
+    `  git -C ${at} remote add origin ${url}\n` +
+    `  git -C ${at} fetch origin\n` +
+    `  git -C ${at} branch -u ${shellQuote(`origin/${detectDefaultBranch(path)}`)}\n` +
+    `and run ${again}.${startOver}`;
 }
 
 // ── addSource ───────────────────────────────────────────────────────────────
@@ -461,7 +508,14 @@ export async function assertNoOverlappingPath(
  * pages into --dir, inside a Git checkout that no other source covers (a nested
  * root would import every page twice).
  */
-async function insertApiSource(engine: BrainEngine, opts: AddSourceOpts, kind: 'meetings' | 'slack' | 'imessage' | 'apple-contacts' | 'published-works'): Promise<void> {
+async function insertApiSource(engine: BrainEngine, opts: AddSourceOpts, kind: 'meetings' | 'slack' | 'imessage' | 'apple-contacts' | 'published-works' | 'collector'): Promise<void> {
+  if (kind === 'collector') {
+    const { collectorSourceConfig } = await import('./connectors/collector-config.ts');
+    await engine.executeRaw('INSERT INTO sources (id, name, local_path, config) VALUES ($1, $2, NULL, $3::text::jsonb)',
+      [opts.id, opts.name ?? opts.id, JSON.stringify(collectorSourceConfig(opts.collector!, opts.federated))]);
+    if (opts.collector!.ownerOnly) await ensureOwnerOnlyMarkTriggersAtRun(engine, true);
+    return;
+  }
   if (kind === 'imessage') {
     const { imessageSourceConfig } = await import('./imessage/source-add.ts');
     await engine.executeRaw('INSERT INTO sources (id, name, local_path, config) VALUES ($1, $2, NULL, $3::text::jsonb)',
@@ -510,7 +564,7 @@ async function assertAddLocalPathClear(
   await assertNoOverlappingPath(engine, opts.id, finalPath);
   if (
     hasRemoteUrl || opts.force ||
-    opts.github || opts.google || opts.meetings || opts.slack || opts.imessage || opts.appleContacts || opts.publishedWorks
+    opts.github || opts.google || opts.meetings || opts.slack || opts.imessage || opts.appleContacts || opts.publishedWorks || opts.collector
   ) return;
   const { findPriorDirectoryImport, duplicateImportErrorText } = await import('./duplicate-import-check.ts');
   const priorImports = await findPriorDirectoryImport(engine, finalPath, opts.id);
@@ -583,7 +637,7 @@ export async function addSource(
     !!opts.localPath &&
     !opts.remoteUrl &&
     !opts.github &&
-    !opts.google && !opts.meetings && !opts.slack && !opts.imessage && !opts.appleContacts && !opts.publishedWorks;
+    !opts.google && !opts.meetings && !opts.slack && !opts.imessage && !opts.appleContacts && !opts.publishedWorks && !opts.collector;
   if (existing.length > 0 && !attachPath) {
     const pathNote = existing[0]!.local_path
       ? ` with local_path ${existing[0]!.local_path}`
@@ -758,8 +812,8 @@ export async function addSource(
            VALUES ($1, $2, $3, $4::text::jsonb)`,
       [opts.id, displayName, finalPath, JSON.stringify(config)],
     );
-  } else if (opts.meetings || opts.slack || opts.imessage || opts.appleContacts || opts.publishedWorks) {
-    await insertApiSource(engine, opts, opts.publishedWorks ? 'published-works' : opts.appleContacts ? 'apple-contacts' : opts.imessage ? 'imessage' : opts.slack ? 'slack' : 'meetings');
+  } else if (opts.meetings || opts.slack || opts.imessage || opts.appleContacts || opts.publishedWorks || opts.collector) {
+    await insertApiSource(engine, opts, opts.collector ? 'collector' : opts.publishedWorks ? 'published-works' : opts.appleContacts ? 'apple-contacts' : opts.imessage ? 'imessage' : opts.slack ? 'slack' : 'meetings');
   } else {
     // ── Path B: --path or no path (existing behavior, pre-v0.28) ─────────
     // #2707: only validate when the path actually exists — a not-yet-created
@@ -987,12 +1041,16 @@ export async function listSources(
 export interface RemoveResult {
   id: string;
   pages_deleted: number;
+  /** Kept copies of deleted pages that go with the source. Only the owner knows of them, so a remote caller never gets this. */
+  kept_copies_deleted?: number;
   clone_removed: boolean;
   clone_path: string | null;
   /** #7646: why a gbrain-managed clone was left on disk (`relative_path`: its stored path names no fixed directory). */
   clone_skipped_reason?: 'relative_path';
   /** GST-3022: chat-day files under .gbrain-owned/<id>/ the removal takes out in one commit (or keeps, with keepStorage). */
   owned_files?: number;
+  /** #13111: the source is gone, but commits in its repository are still pushed (or gbrain could not tell). */
+  backup_still_on?: BackupStillOn | RemoteBackup;
   episode_blocked?: boolean;
   episode_enrollments?: SourceEpisodeEnrollment[];
   episode_remedy?: string;
@@ -1026,7 +1084,7 @@ export async function removeSource(
   if(await managedPersistenceEnabled(engine)){
     const {runManagedSourceLifecycle}=await import('./persistence/source-lifecycle.ts');
     const result=await runManagedSourceLifecycle(engine,{operation:'remove',sourceId:opts.id,confirmDestructive:opts.confirmDestructive||opts.yes,
-      dryRun:opts.dryRun,requestId:opts.requestId,expectedIncarnation:opts.expectedIncarnation});
+      dryRun:opts.dryRun,requestId:opts.requestId,expectedIncarnation:opts.expectedIncarnation,...(opts.keepStorage?{keepStorage:true}:{})});
     if(!opts.dryRun)(await import('./persistence/managed-sources.ts')).assertTopologyCommitted(result);
     return {id:opts.id,pages_deleted:Number(result.pages_deleted??0),clone_removed:false,
       clone_path:typeof result.local_path==='string'?result.local_path:typeof result.path==='string'?result.path:null,dryRun:opts.dryRun===true};
@@ -1038,6 +1096,8 @@ export async function removeSource(
   }
 
   const pageCount = await countAllPages(engine, opts.id);
+  const keptCount = await (await import('./persistence/kept-pages.ts')).countKeptPages(engine, opts.id);
+  const keptCopies = keptCount > 0 && opts.remote === false ? { kept_copies_deleted: keptCount } : {};
   const ownedFiles = await (await import('./owned-folder/remove.ts')).previewOwnedRemoval(engine, opts.id);
   const episodeEnrollments = await inspectSourceEpisodeEnrollments(engine, opts.id);
 
@@ -1045,6 +1105,7 @@ export async function removeSource(
     return {
       id: opts.id,
       pages_deleted: pageCount,
+      ...keptCopies,
       clone_removed: false,
       clone_path: src.local_path,
       ...(ownedFiles ? { owned_files: ownedFiles } : {}),
@@ -1064,10 +1125,12 @@ export async function removeSource(
     throw episodeEnrolledError(opts.id, episodeEnrollments, { operation: 'remove' });
   }
 
-  if (pageCount > 0 && !opts.confirmDestructive && !opts.yes) {
+  // A remote caller is always asked: being asked only for some sources without pages would tell it that they hold kept copies.
+  if ((pageCount > 0 || keptCount > 0 || opts.remote === true) && !opts.confirmDestructive && !opts.yes) {
+    const holds = [...(pageCount > 0 ? [`${pageCount} pages`] : []), ...(keptCopies.kept_copies_deleted ? [`${keptCount} kept copies of deleted pages`] : [])].join(' and ');
     throw new SourceOpError(
       'protected_id',
-      `Refusing to remove source "${opts.id}" with ${pageCount} pages without --confirm-destructive or --yes.`,
+      `Refusing to remove source "${opts.id}"${holds ? ` with ${holds}` : ''} without --confirm-destructive or --yes.`,
     );
   }
 
@@ -1103,12 +1166,21 @@ export async function removeSource(
     engine,
     { sourceId: opts.id, operation: 'remove', holder: 'unmanaged:sources-ops' },
     (claim) => import('./owned-folder/remove.ts').then(({ removeOwnedFolderThen }) =>
-      removeOwnedFolderThen(engine, opts.id, { keep: opts.keepStorage, existingClaim: claim }, (activeClaim) => deleteSourceRow(engine, opts.id, { claim: activeClaim }))),
+      removeOwnedFolderThen(engine, opts.id, { keep: opts.keepStorage, existingClaim: claim }, (activeClaim) => deleteSourceRow(engine, opts.id, { claim: activeClaim, keepStorage: opts.keepStorage }))),
   );
 
-  if (deleted && opts.remote === false) {
-    const { teardownDeletedSourceDurability } = await import('./brain-repo-durability.ts');
-    await teardownDeletedSourceDurability(opts.id, src.local_path);
+  let backup: RemoveResult['backup_still_on'];
+  if (deleted) {
+    const { backupStillOn, rememberBackup, teardownDeletedSourceDurability } = await import('./brain-repo-durability.ts');
+    const knownSources = await loadAllSources(engine, { includeArchived: true });
+    if (opts.remote === false) {
+      const left = await teardownDeletedSourceDurability(opts.id, src.local_path, undefined, knownSources);
+      if (left) { console.error(formatBackup(left)); backup = left; }
+    } else {
+      // A remote caller never changes the host's repository, and learns nothing about its other sources (#13111).
+      const found = backupStillOn(src.local_path, opts.id, { knownSources });
+      if (found) { rememberBackup(found); backup = backupForRemote(found) ?? undefined; }
+    }
   }
 
   if (cloneSkippedReason === 'relative_path' && src.local_path) {
@@ -1144,10 +1216,12 @@ export async function removeSource(
   return {
     id: opts.id,
     pages_deleted: pageCount,
+    ...keptCopies,
     clone_removed: cloneRemoved,
     clone_path: src.local_path,
     ...(ownedFiles ? { owned_files: ownedFiles } : {}),
     ...(cloneSkippedReason ? { clone_skipped_reason: cloneSkippedReason } : {}),
+    ...(backup ? { backup_still_on: backup } : {}),
     dryRun: false,
   };
 }
@@ -1210,7 +1284,9 @@ export function lfsDownloadsOff(config: unknown): boolean {
  * Re-clone a source's remote_url into its local_path if the clone is
  * missing on disk. Used by `gbrain sources restore` after an operator
  * autopurged $GBRAIN_HOME/clones/. Idempotent: returns false (didn't clone)
- * if the clone is already there.
+ * if the clone is already there. A clone that is there but can't be used
+ * (another `origin`, none, or unreadable Git data) may hold unpushed work, so
+ * it's kept and `clone_kept` names the repair (#13585).
  *
  * Throws SourceOpError on clone failure. Does NOT touch the DB row.
  */
@@ -1224,7 +1300,11 @@ export async function recloneIfMissing(
     const remoteUrl=getRemoteUrl(src.config);
     if(!remoteUrl||!src.local_path)return false;
     const binding=await (await import('./persistence/ownership.ts')).getWorktreeBinding(engine,id);
-    if(binding?.local_path&&existsSync(binding.local_path)&&validateRepoState(binding.local_path,remoteUrl)==='healthy')return false;
+    if(binding?.local_path&&existsSync(binding.local_path)){
+      const state=validateRepoState(binding.local_path,remoteUrl);
+      if(state==='healthy')return false;
+      if(!cloneIsGone(state))throw new SourceOpError('clone_kept',keptCloneHint(src,binding.local_path,state,remoteUrl));
+    }
     const {runManagedSourceLifecycle}=await import('./persistence/source-lifecycle.ts');
     const result=await runManagedSourceLifecycle(engine,{operation:'reclone',sourceId:id});
     (await import('./persistence/managed-sources.ts')).assertTopologyCommitted(result);return true;
@@ -1259,6 +1339,7 @@ export async function recloneIfMissing(
   if (!isOwnedClone(src) || !isInsideManagedClonesDir(targetPath)) {
     throw new SourceOpError('unmanaged_path', unownedHint(src, state));
   }
+  if (!cloneIsGone(state)) throw new SourceOpError('clone_kept', keptCloneHint(src, targetPath, state, remoteUrl));
 
   // EXDEV-safe atomic reclone. Clone into a SIBLING temp of targetPath inside
   // the managed clones directory, then swap: move old aside → move new in →
@@ -1277,6 +1358,8 @@ export async function recloneIfMissing(
     }
     throw e;
   }
+  // #13778: the next sync diffs from the commit last synced, which a clone one commit deep may lack.
+  if (src.last_commit) await hasSyncedCommit(tempDir, src.last_commit, id);
 
   // TOCTOU re-check immediately before the destructive move: reject any
   // symlink leaf swapped in after the entry check and re-confirm canonicalized
@@ -1291,6 +1374,13 @@ export async function recloneIfMissing(
   if (!isOwnedClone(src) || !isInsideManagedClonesDir(targetPath)) {
     rmSync(tempDir, { recursive: true, force: true });
     throw new SourceOpError('unmanaged_path', unownedHint(src, state));
+  }
+  const arrived = validateRepoState(targetPath, remoteUrl);
+  if (!cloneIsGone(arrived)) {
+    // Someone put a clone back while this one was downloading: theirs stays.
+    rmSync(tempDir, { recursive: true, force: true });
+    if (arrived === 'healthy') return false;
+    throw new SourceOpError('clone_kept', keptCloneHint(src, targetPath, arrived, remoteUrl));
   }
   let aside: string | null = null;
   try {
@@ -1328,13 +1418,12 @@ export async function recloneIfMissing(
       e,
     );
   }
-  // Final defense-in-depth containment check before recursive deletion:
-  // recloneIfMissing must NEVER rmSync outside GBrain's managed clones dir.
+  // What stood there may be the only copy of an edited file, so only an empty folder is removed; anything else stays aside.
   if (aside) {
-    if (isInsideManagedClonesDir(aside) && !isSymlinkLeaf(aside)) {
-      rmSync(aside, { recursive: true, force: true });
-    } else {
-      console.warn(`[gbrain] WARN: retained old checkout at ${aside}: failed post-swap managed-clones containment check.`);
+    try {
+      rmdirSync(aside);
+    } catch {
+      console.warn(`[gbrain] What was at ${targetPath} had no Git repository but wasn't empty. It's kept at ${aside}. Delete it once you've checked it.`);
     }
   }
   return true;

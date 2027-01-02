@@ -15,6 +15,13 @@ triggers:
   - "what is my current version of"
   - "show reversals in my thinking about"
   - "where did this idea come from"
+  - "when did I change my mind about"
+  - "when did I first have this idea"
+  - "when did I drop the idea"
+  - "how my thinking shifted"
+  - "how my approach evolved"
+  - "trace my thoughts on"
+  - "when did I switch to"
 tools:
   - search
   - query
@@ -26,6 +33,8 @@ tools:
 mutating: false
 when_to_use: "Use when the user asks: \"idea lineage\", \"trace the lineage of this idea\", \"how my thinking about\", \"how has my thinking about\", \"current version of this idea\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # idea-lineage - Single-Idea Evolution Through the Brain
 

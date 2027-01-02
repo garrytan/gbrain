@@ -247,6 +247,7 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   memory_conversation_mode: { mode: 'all' },
   household_add: { kind: 'supply', title: 'Sweep supply', cadence: '7d' },
   correct: { rule: 'Sweep rule: call the sweep page by its title.', scope: 'team' },
+  save_scoped_correction: { correction: 'Prepare the sweep digest as a draft only.', provenance: 'sweep chat' },
   household_mark: { slug: 'household/supplies/sweep-missing', event: 'bought' },
 };
 
@@ -258,7 +259,7 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
 const COORDINATED_WRITES = new Set(['put_page', 'put_pages', 'capture', 'delete_page', 'restore_page', 'revert_version', 'edit_page', 'append_page',
   'remember', 'forget', 'add_tag', 'remove_tag', 'add_timeline_entry',
   'takes_add', 'takes_update', 'takes_supersede', 'takes_resolve',
-  'get_write_request', 'list_write_requests', 'cancel_write_request', 'household_add', 'household_mark', 'correct']);
+  'get_write_request', 'list_write_requests', 'cancel_write_request', 'household_add', 'household_mark', 'correct', 'save_scoped_correction']);
 
 const EXPECTED_BY_SHAPE: Record<string, Partial<Record<Shape, Outcome>>> = {
   whoami: { scalar: 'error', federated: 'ok' },
@@ -296,6 +297,9 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   library_cite: 'error',
   // GST-2988: no token in the sweep holds the by-name reveal grant, so the op refuses.
   reveal_secret: 'error',
+  // Card payments: no card is saved here, so a request is refused, and the list of this connection's own purchases is empty.
+  request_purchase: 'error',
+  purchase_status: 'ok',
   search: 'data',
   search_exact: 'data',
   query: 'data',
@@ -483,6 +487,8 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   at_risk: 'ok',
   // C2: an unbound credential's rule is saved proposed (the owner approves it), so the call succeeds.
   correct: 'ok',
+  // Remote callers only ever propose a private correction, so the call succeeds and shows it to no agent.
+  save_scoped_correction: 'ok',
   household_mark: 'error',
   loops_mute: 'error',
   loops_unmute: 'error',

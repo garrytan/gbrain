@@ -23,14 +23,19 @@ import { abortsManagedRun, type ConnectorHoldSession } from '../connectors/conne
 import { classifyConnectorError } from '../connectors/item-holds.ts';
 import { assertConnectorIdentity } from '../connectors/connector-text.ts';
 import { classifyItemFailure } from '../item-failure.ts';
-import { applyContactPage } from '../contact-page-apply.ts';
+import { applyContactPage, hiddenPageKept, ownerOfLeftPage, recordContactMove } from '../contact-page-apply.ts';
 import { slugifyPath } from '../sync.ts';
 
 import { CALENDAR_HORIZON_DAYS, CalendarSyncWindow, planCalendarPage, staleCalendarPages } from './calendar-window.ts';
+import { wasHere } from '../connectors/purged-item.ts';
+import { idAtGoogle, withFirstIds } from './contact-ids.ts';
 import { CalendarClient, calendarUnreadableStatus, CONTACT_PERSON_FIELDS, GoogleCursorExpiredError, GoogleSyncTokenRejectedError, PeopleClient } from './google-clients.ts';
 import { calendarRelPath, contactIdSlug, personSlugFromContact, renderCalendarEventPage, renderPersonPage } from './google-render.ts';
 import { contactHoldKey, DEFAULT_CALENDAR_ID, eventHoldKey, type CalendarEventData, type ContactData, type GoogleSourceState } from './types.ts';
+import { carryContextFacts } from '../persistence/context-facts.ts';
+import { canHandOver, keptApart } from '../connectors/fence-carry.ts';
 import { deletePageByRelPath, importRendered, markPartial, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
+import { isContactRender, pagesNamingItem, type NamingPage } from '../connectors/owner-labels.ts';
 import { readIdentityReviews } from '../apple-contacts/identity-match.ts';
 import { identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage, type ContactLinkCounts } from './contact-identity.ts';
 
@@ -181,7 +186,17 @@ async function sweepContactList(
   // A re-list that passed a failing contact not yet held stays blocked until it ends, so its sync token is never saved.
   let blocked = relist?.blocked === true;
   // One listed batch through the holds; false when the run was aborted part-way.
-  const apply = async (contacts: ContactData[], target: Set<string> = touched): Promise<boolean> => {
+  const apply = async (listedNow: ContactData[], target: Set<string> = touched): Promise<boolean> => {
+    const { contacts, later, isNew } = await withFirstIds(listedNow, state.contact_ids, async id => {
+      const pages = (await pagesNamingItem(deps.engine, deps.sourceId, 'google_contact_id', id)).filter(page => page.own && page.live);
+      if (pages.length) return pages.some(page => page.frontmatter.visibility === 'private') ? 3 : 2;
+      return await wasHere(deps.engine, deps.sourceId, { google_contact_id: id }) ? 1 : 0;
+    });
+    if (isNew) {
+      // Google may not say them again.
+      state.contact_ids = later;
+      await checkpoint();
+    }
     groupNames ??= contacts.some((c) => !c.deleted && c.groups.length > 0) ? await resolveContactGroups(deps, people, state) : null;
     const ctx = sweep(target);
     for (const c of contacts) {
@@ -250,8 +265,8 @@ async function sweepContactList(
     if (deps.opts.signal?.aborted) return null;
     await throughHolds(deps, summary, holds, { key, version: null, title: null }, async () => {
       const resourceName = key.slice(prefix.length);
-      const c = await people.getContact(resourceName, signal)
-        ?? { resourceName, displayName: null, emails: [], phones: [], organization: null, title: null, groups: [], deleted: true };
+      const now = await people.getContact(idAtGoogle(state.contact_ids, resourceName), signal);
+      const c = now ? { ...now, resourceName } : { resourceName, displayName: null, emails: [], phones: [], organization: null, title: null, groups: [], deleted: true };
       await applyContact(deps, c, sweep());
     });
   }
@@ -286,9 +301,14 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
   // The id-keyed lookup, ownership, collision and staged-rename rules are shared with the apple-contacts source
   // (contact-page-apply.ts); the id lookup mirrors the calendar sweep's event_id keying.
   let existing: string | null = null;
+  let naming: NamingPage[] = [];
   await applyContactPage(c.resourceName, !!c.deleted, {
-    existingPath: async () => (existing = await contactPageRelPathByContactId(deps, c.resourceName)),
-    owner: (relPath) => contactOwner(deps, relPath),
+    existingPath: async () => {
+      naming = await pagesNamingItem(deps.engine, deps.sourceId, 'google_contact_id', c.resourceName);
+      return (existing = ownPagePath(deps, naming));
+    },
+    // Somebody's own page that names the contact is another's: the contact gets a page beside it, and keeps to that.
+    owner: async (relPath) => naming.some(page => page.slug === slugifyPath(relPath) && !page.own) ? `a page of somebody's own` : contactOwner(deps, relPath, c.resourceName),
     baseSlug: () => personSlugFromContact(c, false, contactsDir),
     tombstoneSlugs: () => [personSlugFromContact(c, false, contactsDir), personSlugFromContact(c, true, contactsDir), contactIdSlug(c.resourceName, contactsDir)],
     render: (collides) => renderPersonPage(
@@ -304,9 +324,15 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
       if (landed !== null && (sweep.summary.pagesAffected.length > affectedBefore || renamed || deps.managed?.pendingSlugs?.().has(landed))) sweep.touched.add(landed);
       return landed;
     },
-    remove: async (relPath) => {
+    moved: async (oldSlug, newSlug) => { if (await canHandOver(deps.engine, deps.sourceId, oldSlug, newSlug)) await recordContactMove(deps.engine, deps.sourceId, oldSlug, newSlug, tx => carryContextFacts(tx, deps.sourceId, oldSlug, newSlug)); },
+    remove: async (relPath, movedTo) => {
+      if (movedTo && !await canHandOver(deps.engine, deps.sourceId, slugifyPath(relPath), movedTo)) { deps.log(keptApart('google', slugifyPath(relPath), movedTo)); return; }
       await unlinkGoogleContactPage(deps.engine, deps.sourceId, slugifyPath(relPath));
-      await deletePageByRelPath(deps, relPath, sweep.summary);
+      await deletePageByRelPath(deps, relPath, sweep.summary, movedTo);
+    },
+    setApart: async (named, slug) => {
+      const line = await storedSlug(deps, slug) && await hiddenPageKept(deps.engine, deps.sourceId, named, slug);
+      if (line) deps.log(`[google] ${line}`);
     },
     skippedHandAuthored: (relPath) => deps.log(`[google] skipping hand-authored ${relPath}`),
     applied: () => deps.tick(`contact ${c.resourceName}`),
@@ -327,17 +353,18 @@ async function storedSlug(deps: GoogleSyncDeps, slug: string | null): Promise<st
  * Ownership is keyed on google_contact_id, not path alone: a page owned by
  * a DIFFERENT contact (name collision — two "John Smith"s) must neither be
  * rewritten nor deleted; the colliding contact gets a disambiguated slug.
+ * So is the name of a page another contact left (`ownerOfLeftPage`).
  */
-async function contactOwner(deps: GoogleSyncDeps, relPath: string): Promise<string | null> {
-  if (deps.managed) {
-    const page = await deps.managed.page(relPath.replace(/\.md$/, ''));
-    if (!page) return null;
-    return typeof page.frontmatter.google_contact_id === 'string' ? page.frontmatter.google_contact_id : 'hand-authored';
-  }
+async function contactOwner(deps: GoogleSyncDeps, relPath: string, contactId: string): Promise<string | null> {
+  const left = () => ownerOfLeftPage(deps.engine, deps.sourceId, relPath, 'google_contact_id', contactId);
+  const page = deps.managed ? await deps.managed.page(relPath.replace(/\.md$/, '')) : await deps.engine.getPage(slugifyPath(relPath), { sourceId: deps.sourceId });
+  if (page) return typeof page.frontmatter.google_contact_id === 'string' ? page.frontmatter.google_contact_id : 'hand-authored';
+  if (deps.managed) return left();
   const filePath = join(deps.cfg.dir, relPath);
-  if (!existsSync(filePath)) return null;
-  const m = readFileSync(filePath, 'utf-8').match(/^google_contact_id:\s*"([^"]+)"/m);
-  return m ? m[1] : 'hand-authored';
+  if (!existsSync(filePath)) return left();
+  const text = readFileSync(filePath, 'utf-8'), m = text.match(/^google_contact_id:\s*(["']?)([^"'\s]+)\1\s*$/m);
+  if (!m) return 'hand-authored';
+  return m[2] !== contactId || isContactRender(text, 'google_contact_id') ? m[2]! : `a page of somebody's own`;
 }
 
 /**
@@ -407,45 +434,15 @@ async function resolveContactGroups(
   }
 }
 
-/** Existing calendar page's source_path for an event id, or null. */
-/** Existing person page's source_path for a google contact id, or null. */
-async function contactPageRelPathByContactId(
-  deps: GoogleSyncDeps,
-  resourceName: string,
-): Promise<string | null> {
-  try {
-    const rows = await deps.engine.executeRaw<{ source_path: string | null }>(
-      `SELECT source_path FROM pages
-       WHERE source_id = $1 AND deleted_at IS NULL
-         AND frontmatter->>'google_contact_id' = $2
-       LIMIT 1`,
-      [deps.sourceId, resourceName],
-    );
-    return rows[0]?.source_path ?? null;
-  } catch (error) {
-    if (deps.managed) throw error;
-    return null;
-  }
-}
+/** The path of the live page a sweep made for an item (a managed page kept out of Git has no source_path), or null. A page of somebody's own that names the item is not the item's. */
+const ownPagePath = (deps: GoogleSyncDeps, pages: NamingPage[], folder = ''): string | null => {
+  const page = pages.find(one => one.own && one.live && (one.source_path !== null || deps.managed) && one.slug.startsWith(folder));
+  return page ? page.source_path ?? `${page.slug}.md` : null;
+};
 
-async function calendarPageRelPathByEventId(
-  deps: GoogleSyncDeps,
-  eventId: string,
-): Promise<string | null> {
-  try {
-    const rows = await deps.engine.executeRaw<{ source_path: string | null }>(
-      `SELECT source_path FROM pages
-       WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'calendar/%'
-         AND frontmatter->>'event_id' = $2
-       LIMIT 1`,
-      [deps.sourceId, eventId],
-    );
-    return rows[0]?.source_path ?? null;
-  } catch (error) {
-    if (deps.managed) throw error;
-    return null;
-  }
-}
+/** Existing calendar page's path for an event id, or null. */
+const calendarPageRelPathByEventId = async (deps: GoogleSyncDeps, eventId: string): Promise<string | null> =>
+  ownPagePath(deps, await pagesNamingItem(deps.engine, deps.sourceId, 'event_id', eventId), 'calendar/');
 
 export async function sweepCalendar(
   deps: GoogleSyncDeps,
@@ -579,7 +576,7 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
   const legacyPage = /^\d{4}-\d{2}-\d{2}/.test(ev.startIso) ? renderCalendarEventPage(ev, { includeEventDate: false }) : null;
   const landed = await importRendered(deps, page.relPath, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs, {}, legacyPage?.markdown);
   if (change.retireAfter && landed !== null && landed !== slugifyPath(change.retireAfter) && await storedSlug(deps, landed) !== null) {
-    await deletePageByRelPath(deps, change.retireAfter, ctx.summary);
+    await deletePageByRelPath(deps, change.retireAfter, ctx.summary, landed);
   }
   deps.tick(`event ${ev.id}`);
 }
@@ -594,12 +591,9 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
  */
 async function reconcileCalendarWindow(deps: GoogleSyncDeps, listedIds: ReadonlySet<string>, range: CalendarSyncWindow,
   summary: GoogleSyncSummary): Promise<void> {
-  const pages = await deps.engine.executeRaw<{ source_path: string | null; event_id: string | null; start_iso: string | null }>(
-    `SELECT source_path, frontmatter->>'event_id' AS event_id, frontmatter->>'start' AS start_iso FROM pages
-      WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'calendar/%' AND frontmatter->>'event_id' IS NOT NULL`,
-    [deps.sourceId],
-  );
-  const gone = staleCalendarPages(pages, listedIds, range).flatMap(page => page.source_path === null ? [] : [page.source_path]);
+  const pages = (await pagesNamingItem(deps.engine, deps.sourceId, 'event_id')).filter(page => page.own && page.live && page.slug.startsWith('calendar/')
+    && (page.source_path !== null || deps.managed)).map(page => ({ source_path: page.source_path ?? `${page.slug}.md`, event_id: page.item, start_iso: page.frontmatter.start == null ? null : String(page.frontmatter.start) }));
+  const gone = staleCalendarPages(pages, listedIds, range).map(page => page.source_path);
   if (gone.length === 0) return;
   const { massReconcileAllowed } = await import('../../commands/sync.ts');
   if (gone.length > 200 && !massReconcileAllowed()) {

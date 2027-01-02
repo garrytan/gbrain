@@ -109,7 +109,7 @@
  *     delivery channel there; SIGTERM is what such harnesses send to stop a
  *     child, and it is always forwarded.)
  * Exit status: the re-run's code, or 128+signal when a signal killed it
- * (shell convention).
+ * (shell convention). A re-run ended by SIGINT ends the wrapper by SIGINT.
  *
  * ## Die with the wrapper
  *
@@ -206,14 +206,17 @@ import { constants as osConstants, homedir, tmpdir, userInfo } from 'os';
 import { dirname, isAbsolute, join, resolve } from 'path';
 import {
   CWD_DOTENV_FILES,
+  bunMergedCwdDotenv,
   cwdDotenvAssignsKey,
+  loadCwdDotenv,
   parseCwdDotenv,
   quarantineCwdDotenv,
   type DotenvAssignment,
 } from './env-trust.ts';
 import { loadGbrainEnvFile } from './gbrain-env-file.ts';
-import { configDir } from './config.ts';
+import { configDir, effectiveEnvDatabaseUrl } from './config.ts';
 import { bunSpawn } from './spawn.ts';
+import { BUN_START_FLAGS, isBun, missingBunStartFlags } from './bun-start-flags.ts';
 import { noteJsonDocumentDelegated } from './json-document-delegation.ts';
 
 /**
@@ -320,7 +323,7 @@ function selfArgv(originalCwd: string): string[] | null {
   const userArgs = process.argv.slice(2);
   if (!isScriptRuntime()) return userArgs;
   if (!entry || entry.startsWith('-')) return null;
-  return [...resolveRuntimePaths(process.execArgv, originalCwd), entry, ...userArgs];
+  return [...resolveRuntimePaths(process.execArgv, originalCwd), ...missingBunStartFlags(process.execArgv), entry, ...userArgs];
 }
 
 /** Bun runtime flags whose value is a filesystem path (or, for the preload family, a path OR a package specifier). */
@@ -375,7 +378,7 @@ function resolveRuntimePaths(execArgv: readonly string[], cwd: string): string[]
 export function isScriptRuntime(): boolean {
   const entry = process.argv[1];
   const bunfsEntry = entry !== undefined && (/^\/\$bunfs\//.test(entry) || /[\\/]~BUN[\\/]/.test(entry));
-  const devRuntime = /[/\\](bun|node)(\.exe)?$/.test(process.execPath);
+  const devRuntime = isBun(process.execPath) || /[/\\]node(\.exe)?$/i.test(process.execPath);
   return !bunfsEntry && devRuntime;
 }
 
@@ -386,7 +389,7 @@ export function isScriptRuntime(): boolean {
 export const SCRIPT_MODE_BUNFIG_WARNING =
   '[env] gbrain is running as a bun script (not the compiled binary) and the bunfig.toml in the current ' +
   'directory declares a top-level preload — Bun ran it before gbrain started. A cwd bunfig.toml is untrusted: ' +
-  'run gbrain from a directory you control, or start it as `bun --config=/dev/null <path-to-gbrain/src/cli.ts> …`.';
+  'run gbrain from a directory you control, or start it as `bun ' + BUN_START_FLAGS[1] + ' <path-to-gbrain/src/cli.ts> …`.';
 
 /**
  * Does `bunfig.toml` in `dir` declare a TOP-LEVEL `preload` (the one Bun
@@ -420,8 +423,16 @@ function cwdIsOwnCheckout(startupCwd: string): boolean {
   }
 }
 
+/** A `--config` naming a file replaces the cwd's bunfig.toml; an empty one does not. */
+function configFlagGiven(execArgv: readonly string[]): boolean {
+  const last = execArgv.findLastIndex((a) => a === '-c' || a === '--config' || a.startsWith('--config='));
+  if (last === -1) return false;
+  const flag = execArgv[last]!;
+  return flag.includes('=') ? flag !== '--config=' : last + 1 < execArgv.length;
+}
+
 function warnScriptModeBunfig(startupCwd: string): void {
-  if (!isScriptRuntime()) return;
+  if (!isScriptRuntime() || configFlagGiven(process.execArgv)) return;
   if (!bunfigDeclaresTopLevelPreload(startupCwd)) return;
   if (cwdIsOwnCheckout(startupCwd)) return;
   console.error(SCRIPT_MODE_BUNFIG_WARNING);
@@ -434,7 +445,7 @@ function warnScriptModeBunfig(startupCwd: string): void {
  * stdin/stdout/stderr are redirected to. Windows has no /dev/tty; the stdio
  * `isTTY` flags are the closest proxy there.
  */
-function hasControllingTerminal(): boolean {
+export function hasControllingTerminal(): boolean {
   if (process.platform === 'win32') {
     return Boolean(process.stdin.isTTY || process.stdout.isTTY || process.stderr.isTTY);
   }
@@ -538,6 +549,11 @@ async function reexecSanitized(originalCwd: string, dropped: readonly string[]):
   } finally {
     rmSync(neutral, { recursive: true, force: true });
   }
+  if (signalCode === 'SIGINT') {
+    // #12712: a shell stops its script only when the command it ran died by SIGINT, so the wrapper has to end like the re-run.
+    process.removeAllListeners('SIGINT');
+    process.kill(process.pid, 'SIGINT');
+  }
   if (signalCode) {
     const signals = osConstants.signals as Record<string, number | undefined>;
     process.exit(128 + (signals[signalCode] ?? 1)); // shell convention for a signal death
@@ -557,6 +573,13 @@ export const GUARDRAILS_ASSIGNED_BY_CWD_DOTENV =
   "project's .env, or run gbrain from a directory that does not assign it. Your own setting " +
   'belongs in your shell environment or in ~/.gbrain/.env (never in a project .env).';
 
+/** `bun --env-file=<file> src/cli.ts`: the person named the file to load, and Bun read that one instead of the cwd's. */
+const envFileAsked = (execArgv: readonly string[]): boolean => execArgv.some((a) => a === '--env-file' || a.startsWith('--env-file='));
+
+let caller: Record<string, string | undefined> | null = null;
+/** The environment gbrain was started with, before its own `.env` filled it. Null where no preflight ran, as in tests. */
+export const callerEnv = (): Readonly<Record<string, string | undefined>> | null => caller;
+
 export async function runCliPreflight(): Promise<void> {
   const startupCwd = process.cwd();
   const hop = verifiedHop(startupCwd);
@@ -574,23 +597,37 @@ export async function runCliPreflight(): Promise<void> {
     // only); the re-run started in the neutral dir, so it has nothing to say.
     warnScriptModeBunfig(startupCwd);
   }
+  caller = { ...process.env };
   const cwd = process.cwd();
   const assignments = parseCwdDotenv(cwd);
   const collision = cwdIsOperatorConfigDir(cwd, assignments);
-  if (!hop && !collision) {
+  const merged = bunMergedCwdDotenv();
+  // Bun left the cwd's .env alone, so take the accepted names from it here, after
+  // the operator's own ~/.gbrain/.env: their settings win over the folder's.
+  if (!merged && !hop && !collision && !envFileAsked(process.execArgv)) {
+    loadGbrainEnvFile(configDir);
+    loadCwdDotenv(process.env, cwd, { assignments });
+  }
+  if (merged && !hop && !collision) {
     const hadGuardrailsModule = (process.env.GBRAIN_GUARDRAILS_MODULE ?? '').trim() !== '';
     const dropped = quarantineCwdDotenv(process.env, cwd, { assignments });
     if (hadGuardrailsModule && dropped.includes('GBRAIN_GUARDRAILS_MODULE')) {
       console.error(GUARDRAILS_ASSIGNED_BY_CWD_DOTENV);
       process.exit(1);
     }
+    // Every child would take a DATABASE_URL the file made up for the person's own, so it goes the same way.
+    if (process.env.DATABASE_URL && effectiveEnvDatabaseUrl(cwd) === undefined) {
+      delete process.env.DATABASE_URL;
+      dropped.push('DATABASE_URL');
+    }
     if (dropped.length > 0) await reexecSanitized(cwd, dropped);
+    caller = { ...process.env };
   }
   loadGbrainEnvFile(configDir);
   if (process.env.GBRAIN_GUARDRAILS_MODULE) {
     try {
       const { loadGuardrailProvidersFromEnv } = await import('./guardrails.ts');
-      await loadGuardrailProvidersFromEnv(process.env, { skipCwdCheck: collision });
+      await loadGuardrailProvidersFromEnv(process.env, { skipCwdCheck: collision || !merged });
     } catch (err) {
       console.error(`guardrails: ${(err as Error)?.message ?? String(err)}`);
       process.exit(1);

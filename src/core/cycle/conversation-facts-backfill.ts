@@ -50,6 +50,7 @@ import {
   loadPricingOverrides,
 } from '../budget/budget-tracker.ts';
 import { withBudgetTracker } from '../ai/gateway.ts';
+import { withAIAttribution } from '../ai/invocation-guard.ts';
 import { listSources } from '../sources-ops.ts';
 import {
   runExtractConversationFactsCore,
@@ -58,9 +59,10 @@ import {
   type ExtractConversationFactsResult,
 } from '../../commands/extract-conversation-facts.ts';
 // The type allowlist comes straight from the canonical leaf module (same
-// binding extract-conversation-facts.ts re-exports) so this phase is part of
-// the drift-guarded set in test/conversation-facts-type-allowlist-drift.test.ts.
-import { ALLOWED_TYPES, type AllowedType } from '../facts/conversation-types.ts';
+// binding extract-conversation-facts.ts re-exports) so this phase
+// extracts every allowed type.
+import { configuredConversationTypes, type AllowedType } from '../facts/conversation-types.ts';
+import type { RetryCounts } from '../facts/conversation-retry.ts';
 import { mergeBudgetCutResultCounts, type BudgetCutPage } from '../facts/conversation-page-progress.ts';
 import { conversationFactsCostCap } from '../facts/conversation-budget.ts';
 import { noPricingMessage } from '../budget/no-pricing.ts';
@@ -142,23 +144,6 @@ export async function loadCfg(engine: BrainEngine): Promise<ResolvedConfig> {
     return Number.isFinite(n) && n >= 0 ? n : fallback;
   };
 
-  let types: AllowedType[] = [...ALLOWED_TYPES];
-  if (typesRaw) {
-    try {
-      const parsed = JSON.parse(typesRaw);
-      if (Array.isArray(parsed)) {
-        const filtered = parsed
-          .filter((t): t is string => typeof t === 'string')
-          .filter((t): t is AllowedType =>
-            (ALLOWED_TYPES as readonly string[]).includes(t),
-          );
-        if (filtered.length > 0) types = filtered;
-      }
-    } catch {
-      // fall through to default
-    }
-  }
-
   // v0.41.15.0 (D9): integer-positive parse for workers config key.
   const parsedWorkers = (() => {
     if (workersRaw == null) return 1;
@@ -175,7 +160,7 @@ export async function loadCfg(engine: BrainEngine): Promise<ResolvedConfig> {
     explicitCostCap: maxCost !== null || maxTotalCost !== null,
     maxWalltimeMin: parseFloatOrDefault(maxWall, 20),
     maxTotalWalltimeMin: parseFloatOrDefault(maxTotalWall, 30),
-    types,
+    types: configuredConversationTypes(typesRaw),
     workers: parsedWorkers,
   };
 }
@@ -212,10 +197,7 @@ export async function runPhaseConversationFactsBackfill(
   const maxTotalWalltimeMs = cfg.maxTotalWalltimeMin * 60_000;
   const maxWalltimeMs = cfg.maxWalltimeMin * 60_000;
 
-  const { withoutGuestSources } = await import('../guests/derived.ts');
-  const listed = await withoutGuestSources(engine, 'conversation_facts_backfill', await listSources(engine), src => src.id);
-  const excluded = listed.filter(src => cfg.excludeSources.includes(src.id)).map(src => src.id);
-  const sources = listed.filter(src => !excluded.includes(src.id));
+  const { sources, excluded } = await conversationFactsSources(engine, cfg.excludeSources);
   if (sources.length === 0) {
     return {
       phase: 'conversation_facts_backfill',
@@ -294,7 +276,7 @@ export async function runPhaseConversationFactsBackfill(
       let interrupted: ExtractConversationFactsResult | null = null;
       const committed = () => interrupted ?? zeroResult();
       try {
-        const result = await withBudgetTracker(tracker, () =>
+        const result = await withAIAttribution({ source_id: src.id }, () => withBudgetTracker(tracker, () =>
           runExtractConversationFactsCore(engine, {
             sourceId: src.id,
             types: cfg.types,
@@ -307,7 +289,7 @@ export async function runPhaseConversationFactsBackfill(
             workers: cfg.workers,
             onInterrupted: partial => { interrupted = partial; },
           }, controller.signal),
-        );
+        ));
         perSourceResults[src.id] = result;
         // #3627: per-source exhaustion (cost or the tracker's runtime cap)
         // is recorded and the loop CONTINUES — the next source gets its own
@@ -419,13 +401,15 @@ export async function runPhaseConversationFactsBackfill(
     totals.resolution_errors += r.resolution_errors;
   }
 
+  const pauses = sumRetryPauses(Object.values(perSourceResults));
   const anyError = Object.values(perSourceResults).some(
     (r) => r.error || r.pages_failed > 0 || r.budget_reason === 'no_pricing',
   );
-  const status = anyError ? 'warn' : 'ok';
+  const status = anyError || pauses.pages_retry_paused ? 'warn' : 'ok';
   const noPricing = [...new Map(Object.values(perSourceResults)
     .flatMap((r) => r.budget_pricing ? [[r.budget_pricing.model, r.budget_pricing] as const] : [])).values()];
   const summary = `${totals.facts_inserted} facts inserted across ${totals.sources_processed}/${sources.length} sources, ~$${totalSpent.toFixed(4)} spent` +
+    (pauses.retry_paused_pages.length ? `. ${pauses.pages_retry_paused} newly paused, ${pauses.pages_skipped_retry_paused} paused and skipped` : '') +
     (totals.pages_pending ? `. ${totals.pages_pending} page(s) accepted and still publishing; their facts commit after this run and are not counted here` : '') +
     (totals.pages_partial ? `. ${totals.pages_partial} page(s) saved partial segment progress and will resume on the next run` : '') +
     noPricing.map((g) => `. ${noPricingMessage(g)}`).join('') + notOwnedNote(sourcesNotOwned)
@@ -453,6 +437,7 @@ export async function runPhaseConversationFactsBackfill(
       windows_declined: totals.windows_declined,
       facts_inserted: totals.facts_inserted,
       pages_pending: totals.pages_pending,
+      ...pauses,
       pages_partial: totals.pages_partial,
       ...(budgetCut.budget_cut_pages?.length ? { budget_cut_pages: budgetCut.budget_cut_pages } : {}),
       fallback_slugify_count: totals.fallback_slugify_count,
@@ -475,6 +460,22 @@ export async function runPhaseConversationFactsBackfill(
       per_source: perSourceResults,
     },
   };
+}
+
+function sumRetryPauses(results: RetryCounts[]) {
+  return {
+    pages_retry_paused: results.reduce((n, r) => n + (r.pages_retry_paused ?? 0), 0),
+    pages_skipped_retry_paused: results.reduce((n, r) => n + (r.pages_skipped_retry_paused ?? 0), 0),
+    retry_paused_pages: results.flatMap(r => r.retry_paused_pages ?? []).slice(0, 50),
+  };
+}
+
+/** The sources a run that names none may read: neither guest sources nor those `exclude_sources` leaves out (read here unless given). */
+export async function conversationFactsSources(engine: BrainEngine, exclude?: string[]) {
+  const leftOut = exclude ?? parseSourceList(await engine.getConfig(`${CFG_PREFIX}.exclude_sources`));
+  const { withoutGuestSources } = await import('../guests/derived.ts');
+  const listed = await withoutGuestSources(engine, 'conversation_facts_backfill', await listSources(engine), src => src.id);
+  return { sources: listed.filter(src => !leftOut.includes(src.id)), excluded: listed.filter(src => leftOut.includes(src.id)).map(src => src.id) };
 }
 
 /** `exclude_sources`: a JSON array of source ids or a comma-separated list; anything else excludes nothing. */

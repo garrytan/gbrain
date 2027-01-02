@@ -10,7 +10,7 @@ User guides: `docs/guides/agent-policy.md`, `docs/guides/action-ledger.md`. Advi
 
 - `src/core/policy/visible-text.ts` — `visibleText` prints characters without a shape of their own as `\n`, `\t`, `\r` or `\u{hex}`, so two texts never print the same: `confirmOnTerminal` puts every summary line through it, and so does the text output of `gbrain policy` (`visibleJson` for `--json`). `unprintable` is what the fence parser refuses. Pinned by `test/policy-rule-text.test.ts`.
 
-- `src/core/policy/table.ts` — The decision table: `requiresApproval({decision, verb, mode, rule})` is the one place requires_approval is computed (ask always; allow and deny for `APPROVAL_VERBS` unless an allow rule says approval none; none for `NO_POLICY_ASK_VERBS`, only `APPROVAL_VERBS` in host mode). Pure; no caller assertion enters it.
+- `src/core/policy/table.ts` — The decision table: `requiresApproval({decision, verb, mode, rule})` is the one place requires_approval is computed (ask always; allow and deny for `APPROVAL_VERBS` unless an allow rule says approval none; none only in enforced mode, for `NO_POLICY_ASK_VERBS`). Pure; no caller assertion enters it.
 
 - `src/core/policy/enforcement.ts` — The mode (advisory, enforced, host) in reserved config `policy.enforcement` as `{mode, proof}`; the proof digest binds the exact mode. A missing value reads advisory; a stored value that does not verify reads `unverified` (`policy_upgrade_reapproval`): a claimed enforced or unreadable mode stays enforced (check.ts `failClosed` asks for every verb), a claimed advisory or host mode keeps it, and `unverifiedFix` names `gbrain policy enforce <mode>`. `setEnforcement` needs a terminal code or an owner-session proof and rewrites an unverified record even when the mode is the same.
 
@@ -38,9 +38,10 @@ User guides: `docs/guides/agent-policy.md`, `docs/guides/action-ledger.md`. Advi
 
 - `src/core/ops/policy.ts` — `policy_check`, `agent_policy` and `capabilities` (served / listed / granted / callable per op through `hiddenToolRoute`; a callable-but-unlisted op gets a discovery line and never a regrant).
 
+- `src/core/policy/restate.ts` — What `allow|ask|deny` replaces (#13485): `restates` compares verb, merchant, recipient, currency and window, never ids; `placeRule` gives the rule a free id, puts the narrower of two allows in one tier first, and returns the new rules, what was replaced and one note per kind of rule that still answers beside it (looser, stricter, above the limit, after a used-up budget, a limit it goes past), for each merchant and recipient the new rule covers; `leftoverRules` finds pairs an earlier version left, for `policy show` and `policy_valid`. Pinned by `test/policy-rule-replaces.test.ts`.
 - `src/commands/policy.ts` — `gbrain policy` (init, show, allow [--no-approval], ask, deny, edit, accept, enforce, approve, check, presets, status). The owner session's `POST /admin/api/policy/enforce` and `/approve` live in `serve-http-access.ts`. CLI-only, refused on thin clients and enforced members.
 
-- `src/commands/doctor/checks/policy-valid.ts` — `policy_valid`: warns on malformed, unapproved or changed_outside_gbrain with the next step.
+- `src/commands/doctor/checks/policy-valid.ts` — `policy_valid`: warns on malformed, unapproved or changed_outside_gbrain with the next step, and with a count when an earlier rule still answers beside the one that restates it.
 
 - `src/core/policy/tool-map.ts` — The tool map in reserved config `policy.tool_map` (owner proof bound to its digest; an unverified record reads as the default plus its own entries, so an edit adds gates and removes none): tool-name globs to a verb, an input matcher with a fixed `contains` string for shell entries, and JSON-pointer extractors for amount, currency and merchant. `matchToolCall` never maps gbrain's own MCP tools; `prefilterLines` is the shell prefilter's map.
 
@@ -52,6 +53,7 @@ User guides: `docs/guides/agent-policy.md`, `docs/guides/action-ledger.md`. Advi
 - `src/core/policy/post-spool.ts` — `spoolPost` keeps a post-tool call serve did not answer (`policy/post-spool.jsonl`, 4 MB cap); `replayPostSpool` (each serve publisher tick) settles it through the same post handler, idempotent by `tool_use_id`.
 - `src/commands/policy-setup.ts` — `gbrain policy setup --harness` (policy, hooks, enforcement, served; each idempotent; protection active, restart, needs_retrust or not_active) and `gbrain policy test` (`previewPreTool`, read-only).
 - `src/commands/doctor/checks/policy-hook.ts` — `policy_hook_missing` / `policy_hook_silent`: while enforced, each Claude Code or Codex install here has the hook and ran it in the last 7 days (`policyHookHealth`, the prefilter's `seen-<harness>` mark).
+- `src/core/setup/policy-hook-removal.ts` — takes one gbrain folder's policy hooks out on `gbrain setup <harness> --remove` and `gbrain bootstrap uninstall` (#13626); they stay while another setup connection uses the folder or `served.json` says `enforced`.
 - `src/core/setup/policy-hook.ts` — The POSIX prefilter (`prefilter.sh`, which starts gbrain only when a map glob and hint match) and the Claude Code and Codex writers: one PreToolUse and one PostToolUse group, marker `policy-hook-v1`, Codex trust entries owned by their hash (the command never changes with the map, so trust survives a map change); `inspectPolicyHook` answers active, missing, partial, needs_retrust or unreadable. OpenClaw's `before_tool_call` gate lives in `openclaw-skill-plugin-code.ts`.
 
 - `src/commands/doctor/checks/policy-served.ts` — `policy_served_mismatch`: `served.json` against the approvals, or missing, stale or untrusted on an enforced brain.

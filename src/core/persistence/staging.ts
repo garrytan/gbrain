@@ -1,7 +1,8 @@
-import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, renameSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { atomicStagingPath, validateAtomicStagingPath } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
+import { replaceFile } from '../replace-file.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { sha256 } from './digest.ts';
@@ -11,6 +12,11 @@ import { beforeStageCopyPath, hashDescriptor, streamingStagePath, validateBefore
 import { declarePersistenceProtocol } from './protocol.ts';
 import { assertRecoveryVersion } from './recovery-version.ts';
 
+/**
+ * #6841: how long a file recovery cannot account for must stay unchanged before recovery settles it without a person: an
+ * edit of the page's file (recovery-resolve.ts `giveBackCutOffWrite`) or a staging file a kill cut short (below).
+ */
+export const CUT_OFF_QUIET_MS = 120_000;
 export interface RecoveryStagingFile { path: string; hash: string; bytes: number }
 /**
  * `before` (model.ts): the staged copy of a prior canonical file over the single-string ceiling,
@@ -91,8 +97,28 @@ function removeUnread(path: string): void {
 }
 
 /**
- * Called under the owner lock. Partial/unknown stages are preserved, never guessed, with two exceptions that hold no
- * bytes recovery needs: a before stage's copy still under its temporary name (`beforeStageCopyPath`: the copy was never
+ * Removes, unread, a publication or restoration stage a kill or a power cut left incomplete: a regular file with one link,
+ * at most its recorded length, unchanged for `CUT_OFF_QUIET_MS`. Its name is random and reserved by the record, it was never
+ * renamed into place, and what it was to hold is still in the request or the record. Returns whether it removed one.
+ */
+function removeCutOffStage(stage: RecoveryStagingFile): boolean {
+  const leaf = statIfPresent(stage.path);
+  if (!leaf?.isFile() || leaf.nlink !== 1 || leaf.size > stage.bytes || Date.now() - leaf.ctimeMs < CUT_OFF_QUIET_MS) return false;
+  unlinkSync(stage.path);
+  return true;
+}
+
+/** Removes a stage that holds its recorded bytes, or one that was cut off when `mayBeCutOff`. */
+function removeVerifiedStage(stage: RecoveryStagingFile, mayBeCutOff: boolean): void {
+  try { withVerifiedStage(stage, () => unlinkSync(stage.path)); }
+  catch (error) {
+    if (!mayBeCutOff || !(error instanceof OperationError) || error.code !== 'unexpected_staging_bytes' || !removeCutOffStage(stage)) throw error;
+  }
+}
+
+/**
+ * Called under the owner lock. Partial/unknown stages are preserved, never guessed, until they are quiet
+ * (`removeCutOffStage`), with two exceptions that hold no bytes recovery needs: a before stage's copy still under its temporary name (`beforeStageCopyPath`: the copy was never
  * renamed, so publication never started) is always removed, and `priorIntact` (the canonical file still holds the
  * recorded prior bytes, `beforeHash`) removes the before stage itself unread, so a copy a crash cut short at the stage's
  * name (a binary that copied in place) cannot block the worktree. `keepBefore`: a live request's recovery keeps the
@@ -107,7 +133,7 @@ export function cleanupRecoveryStaging(record: StagedRecovery, opts: { keepBefor
       if (opts.keepBefore) continue;
       if (opts.priorIntact) { removeUnread(stage.path); continue; }
     }
-    withVerifiedStage(stage, () => unlinkSync(stage.path));
+    removeVerifiedStage(stage, stage !== before);
     flushParent(stage.path);
   }
 }
@@ -116,13 +142,15 @@ export function cleanupRecoveryStaging(record: StagedRecovery, opts: { keepBefor
  * Recovery's restoration of a file record whose prior is staged (`staging.before`, a prior over the single-string
  * ceiling): the verified copy of the prior file is renamed over the canonical
  * path with its recorded mode. A missing copy refuses (`unexpected_staging_bytes`): the bytes cannot be guessed.
+ * `beforeRename` runs once the copy is verified, right before the rename, and stops it by throwing. `expected`: see replace-file.ts.
  */
-export function restoreBeforeStage(record: StagedRecovery & { mode: number | null }, boundary?: (phase: 'file_replaced' | 'directory_flushed') => void): void {
+export function restoreBeforeStage(record: StagedRecovery & { mode: number | null }, expected: string | null, boundary?: (phase: 'file_replaced' | 'directory_flushed') => void, beforeRename?: () => void): void {
   const stage = record.staging?.before;
   if (!stage || !stages(record).includes(stage)) throw blocked();
   const restored = withVerifiedStage(stage, fd => {
     if (record.mode !== null) fchmodSync(fd, record.mode);
-    renameSync(stage.path, record.path);
+    beforeRename?.();
+    replaceFile(record.path, stage.path, expected, stage.hash);
   });
   if (!restored) throw blocked();
   boundary?.('file_replaced');
@@ -144,10 +172,10 @@ export function discardStreamingStage(record: StagedRecovery): void {
  * the page's segments, is renamed over the canonical path. A missing stage refuses (`unexpected_staging_bytes`).
  * `beforeRename` runs once the stage is verified, right before the rename, and stops it by throwing.
  */
-export function publishStreamedStage(record: StagedRecovery, beforeRename?: () => void): void {
+export function publishStreamedStage(record: StagedRecovery, expected: string | null, beforeRename?: () => void): void {
   const stage = record.staging?.publication;
   if (!stage || !stages(record).includes(stage)) throw blocked();
-  if (!withVerifiedStage(stage, () => { beforeRename?.(); renameSync(stage.path, record.path); })) throw blocked();
+  if (!withVerifiedStage(stage, () => { beforeRename?.(); replaceFile(record.path, stage.path, expected, stage.hash); })) throw blocked();
   flushDirectory(dirname(record.path));
 }
 

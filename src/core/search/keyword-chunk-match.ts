@@ -38,6 +38,11 @@ export const KEYWORD_RANK_CANDIDATES = 50_000;
  * bound keeps the memory this can use per statement small.
  */
 export const KEYWORD_STATEMENT_SETTINGS = { work_mem: '32MB' } as const;
+/**
+ * The same for a statement nobody waits for as long as for the keyword step: the count beside it and the re-run after
+ * a timeout. Read-ahead for those would fill the disk queue in which the reads of a search then wait.
+ */
+export const KEYWORD_BACKGROUND_SETTINGS = { ...KEYWORD_STATEMENT_SETTINGS, effective_io_concurrency: '0' } as const;
 
 /**
  * The display columns of the keyword statement's ranked chunks, joined by key
@@ -72,20 +77,63 @@ export const KEYWORD_RANKED_ROWS_CTE = `ranked_rows AS (
           FROM pages pg WHERE pg.id = rc.page_id LIMIT 1) p
       )`;
 
-export function buildKeywordChunkMatch(ftsLang: string, excludePrivate: boolean | undefined): { from: string; match: string; modality: string } {
-  const tsq = `websearch_to_tsquery('${ftsLang}', $1)`;
-  if (!excludePrivate) return { from: 'content_chunks cc', match: `cc.search_vector @@ ${tsq}`, modality: `AND cc.modality = 'text'` };
+/**
+ * Which words of an any-word retry each returned row's passage holds, as `words_held`, and its page's title, as `title_words`.
+ * `rankParam` is the retry's full OR text (`a OR b OR c`), whatever narrower text it matched with. Read only for the
+ * rows that leave the statement, so its cost follows the answer's size, never the number of matches
+ * (search/keyword-or-rarity.ts turns it into the order and the vote). A strict run has no such words and skips it.
+ */
+export function wordsHeldSql(ftsLang: string, rankParam: string | null, rows: string): { cte: string; column: string } {
+  if (!rankParam) return { cte: '', column: '' };
   return {
-    // chunk-visibility-ok: the outer search statement applies buildVisibilityClause(..., { chunkAlias: 'cc' }) to the generation columns this subquery projects
-    from: `(
+    cte: `,
+       asked_words AS MATERIALIZED (
+        SELECT u.word, websearch_to_tsquery('${ftsLang}', u.word) AS q FROM unnest(string_to_array(${rankParam}, ' OR ')) AS u(word)
+      )`,
+    // chunk-visibility-ok: reads by id the words of rows the statement already returns under its visibility clause
+    column: `, ARRAY(SELECT a.word FROM content_chunks hc JOIN asked_words a ON numnode(a.q) > 0 AND hc.search_vector @@ a.q WHERE hc.id = ${rows}.chunk_id) AS words_held,
+        ARRAY(SELECT a.word FROM (SELECT to_tsvector('${ftsLang}', COALESCE(${rows}.title, '')) AS words LIMIT 1) t JOIN asked_words a ON numnode(a.q) > 0 AND t.words @@ a.q) AS title_words`,
+  };
+}
+
+/**
+ * Every matching chunk with its page under all filters: the candidates of a search the chunk-driven form below does not
+ * serve. `dates` are the statement's date clauses on `p`, `narrowing` its type, frontmatter and source clauses, and
+ * `pageFilters` everything a page must pass, those included.
+ *
+ * For a remote caller the match runs behind a fence, with the dates inside it: the planner starts from the words or from
+ * the pages, whichever are fewer. Left outside, a month read every matching chunk of the brain to keep a few. Only a
+ * match inside the dates has its page looked up, and the caller's bound stops the scan; joined, the planner ran the
+ * visibility clause on every dated page first, so a year cost more than no dates at all.
+ */
+export function keywordPageJoinSql(ftsLang: string, c: {
+  excludePrivate?: boolean; score: string; dates: string; narrowing: string; chunkFilters: string; pageFilters: string;
+}): string {
+  const tsq = `websearch_to_tsquery('${ftsLang}', $1)`;
+  const head = `SELECT p.id AS page_id, cc.id AS chunk_id, ${c.score} AS score`;
+  const joined = (from: string, match: string) => `${head}
+        FROM ${from}
+        JOIN pages p ON p.id = cc.page_id
+        JOIN sources s ON s.id = p.source_id
+        WHERE ${match} ${c.chunkFilters} ${c.pageFilters}`;
+  if (!c.excludePrivate) return joined('content_chunks cc', `cc.search_vector @@ ${tsq} AND cc.modality = 'text'`);
+  // chunk-visibility-ok: pageFilters carries buildVisibilityClause(..., { chunkAlias: 'cc' }) on the generation columns this subquery projects
+  const fenced = (filter = '') => `(
           SELECT id, page_id, chunk_index, chunk_text, chunk_source, search_vector, language, symbol_type, body_generation, occurrence_id
           FROM content_chunks
-          WHERE search_vector @@ ${tsq} AND modality = 'text'
+          WHERE search_vector @@ ${tsq} AND modality = 'text'${filter}
           OFFSET 0
-        ) cc`,
-    match: 'true',
-    modality: '',
-  };
+        )`;
+  if (!c.dates.trim()) return joined(`${fenced()} cc`, 'true');
+  return `${head}
+        FROM ${fenced(` AND page_id IN (SELECT p.id FROM pages p WHERE true ${c.dates} ${c.narrowing})`)} cc
+        CROSS JOIN LATERAL (
+          SELECT p.id, p.slug, p.frontmatter
+          FROM pages p JOIN sources s ON s.id = p.source_id
+          WHERE p.id = cc.page_id ${c.pageFilters}
+          LIMIT 1
+        ) p
+        WHERE true ${c.chunkFilters}`;
 }
 
 /**

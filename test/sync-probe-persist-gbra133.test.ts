@@ -8,10 +8,10 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { __resetCleanProbesForTests, cleanProbeFile, probeDirtiness, readIndexLevel, readTreeLevel } from '../src/core/persistence/sync-git-stream.ts';
+import { dirname, join } from 'node:path';
+import { __resetCleanProbesForTests, cleanProbeFile, probeDirtiness, readIndexLevel, readTreeLevel, workingStatKey } from '../src/core/persistence/sync-git-stream.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const dirs: string[] = [];
@@ -96,6 +96,90 @@ describe('GBRA-133 wave 4: vouched clean probes outlive the process with persist
     utimesSync(join(root, 'a.md'), past, past);
     __resetCleanProbesForTests();
     expect((await probeDirtiness(root, root, ['a.md'], tree, index, { persist: true })).get('a.md')).toEqual({ dp: 'modified', rawOid: blobOid('alpha two\n'), rawSha256: sha256('alpha two\n') });
+  }), 30_000);
+
+  test('more than 100,000 vouched probes are kept, loaded and added to, so no candidate is read again each round', () => withEnv({ GBRAIN_HOME: temp('gbrain-home-') }, async () => {
+    const r = await vouchedRepo({ 'a.md': 'alpha\n', 'b.md': 'bravo\n' });
+    __resetCleanProbesForTests();
+    await probeDirtiness(r.root, r.root, ['a.md'], r.tree, r.index, { persist: true });
+    const saved = JSON.parse(readFileSync(r.file, 'utf8')) as { v: number; key: string; entries: Record<string, string> };
+    const others = Object.fromEntries(Array.from({ length: 100_001 }, (_, i) => [`other/${i}.md`, saved.entries['a.md']!]));
+    writeFileSync(r.file, JSON.stringify({ ...saved, entries: { ...others, ...saved.entries } }));
+    expect((await r.fresh({ persist: true })).get('b.md')?.dp).toBe('clean');
+    expect(Object.keys((JSON.parse(readFileSync(r.file, 'utf8')) as typeof saved).entries).length).toBe(100_003);
+    const again = await withoutGit(r.root, () => r.fresh({ persist: true }));
+    expect([again.get('a.md')?.dp, again.get('b.md')?.dp]).toEqual(['clean', 'clean']);
+  }), 30_000);
+
+  test('a saved list is read in slices with a turn for other work in between, and holds what was saved', () => withEnv({ GBRAIN_HOME: temp('gbrain-home-') }, async () => {
+    const r = await vouchedRepo({ 'a.md': 'alpha\n', 'b.md': 'bravo\n' });
+    __resetCleanProbesForTests();
+    await probeDirtiness(r.root, r.root, ['a.md'], r.tree, r.index, { persist: true });
+    const saved = JSON.parse(readFileSync(r.file, 'utf8')) as { v: number; key: string; entries: Record<string, string> };
+    const names = Array.from({ length: 50_000 }, (_, i) => `other/${i} "é",\n}}.md`);
+    writeFileSync(r.file, JSON.stringify({ ...saved, entries: { ...Object.fromEntries(names.map(name => [name, saved.entries['a.md']!])), ...saved.entries } }));
+    await r.fresh({ persist: true });
+    const written = JSON.parse(readFileSync(r.file, 'utf8')) as typeof saved;
+    expect(Object.keys(written.entries).sort()).toEqual([...names, 'a.md', 'b.md'].sort());
+    let pauses = 0;
+    const step = { due: () => false, over: () => true, pause: async () => { pauses++; } };
+    expect((await withoutGit(r.root, () => r.fresh({ persist: true, step }))).get('a.md')?.dp).toBe('clean');
+    expect(pauses).toBeGreaterThan(20);
+    writeFileSync(join(r.root, 'b.md'), 'edited\n');
+    await r.fresh({ persist: true });
+    const { 'b.md': _, ...kept } = written.entries;
+    expect((JSON.parse(readFileSync(r.file, 'utf8')) as typeof saved).entries).toEqual(kept);
+  }), 30_000);
+
+  // Reported on #15104: the stop was taken for an unreadable list, and the call then saved a list of only its own few files.
+  test('a stop at a pause while the list is read or saved ends the call and leaves the saved list as it was', () => withEnv({ GBRAIN_HOME: temp('gbrain-home-') }, async () => {
+    const r = await vouchedRepo({ 'a.md': 'alpha\n', 'b.md': 'bravo\n' });
+    await r.fresh({ persist: true });
+    const saved = JSON.parse(readFileSync(r.file, 'utf8')) as { entries: Record<string, string> };
+    const entry = saved.entries['a.md']!, text = JSON.stringify({ ...saved, entries: { ...Object.fromEntries(Array.from({ length: 5_000 }, (_, i) => [`other/${i}.md`, entry])), 'a.md': entry } });
+    writeFileSync(r.file, text);
+    const stopAt = (ask: 'over' | 'due') => ({ over: () => ask === 'over', due: () => ask === 'due' && existsSync(dirname(r.file)) && readdirSync(dirname(r.file)).some(name => name.endsWith('.tmp')),
+      pause: async () => { throw new Error('the lease is lost'); } });
+    for (const ask of ['over', 'due'] as const) {
+      await expect(r.fresh({ persist: true, step: stopAt(ask) })).rejects.toThrow('the lease is lost');
+      expect(readFileSync(r.file, 'utf8')).toBe(text);
+      expect(readdirSync(dirname(r.file)).filter(name => name.endsWith('.tmp'))).toEqual([]);
+    }
+  }), 30_000);
+
+  test('a saved list cut short or changed in any line is ignored whole', () => withEnv({ GBRAIN_HOME: temp('gbrain-home-') }, async () => {
+    const r = await vouchedRepo({ 'a.md': 'alpha\n', 'b.md': 'bravo\n' });
+    await r.fresh({ persist: true });
+    const text = readFileSync(r.file, 'utf8'), lines = text.split('\n');
+    expect(lines.length).toBe(4);
+    const reused = async (content: string) => { writeFileSync(r.file, content); return (await withoutGit(r.root, () => r.fresh({ persist: true }))).get('a.md')?.dp; };
+    expect(await reused(text)).toBe('clean');
+    for (const broken of [text.slice(0, -1), text.slice(0, -3), lines.slice(0, 2).join('\n'), lines.slice(0, 1).join('\n'), `${text}\n`,
+      [lines[0], lines[1], ',"b.md":"not a probe"', lines[3]].join('\n'), [lines[0], lines[1], lines[2]!.slice(1), lines[3]].join('\n'),
+      [lines[0]!.replace('"key":"', '"key":"/another'), ...lines.slice(1)].join('\n')]) expect(await reused(broken)).toBe('unknown');
+  }), 30_000);
+
+  test('an unfinished file left by a process that ended while saving is removed by a later save', () => withEnv({ GBRAIN_HOME: temp('gbrain-home-') }, async () => {
+    const r = await vouchedRepo({ 'a.md': 'alpha\n' });
+    mkdirSync(dirname(r.file), { recursive: true });
+    const left = `${r.file}.left.tmp`, writing = `${r.file}.writing.tmp`, hoursAgo = Date.now() / 1000 - 2 * 3600;
+    for (const path of [left, writing]) writeFileSync(path, '{');
+    utimesSync(left, hoursAgo, hoursAgo);
+    await r.fresh({ persist: true });
+    expect([existsSync(r.file), existsSync(left), existsSync(writing)]).toEqual([true, false, true]);
+  }), 30_000);
+
+  test('a stat the caller took before an edit neither reuses the old probe nor vouches the new one', () => withEnv({ GBRAIN_HOME: temp('gbrain-home-') }, async () => {
+    const r = await vouchedRepo({ 'a.md': 'alpha\n', 'b.md': 'bravo\n' });
+    const stats = () => new Map(r.paths.map(path => [path, workingStatKey(lstatSync(join(r.root, path), { bigint: true }))!]));
+    const before = stats();
+    writeFileSync(join(r.root, 'a.md'), 'alpha\n');
+    await sleep(RACY_WAIT_MS);
+    expect((await r.fresh({ persist: true, stats: before })).get('a.md')?.dp).toBe('clean');
+    expect(Object.keys((JSON.parse(readFileSync(r.file, 'utf8')) as { entries: object }).entries)).toEqual(['b.md']);
+    expect((await withoutGit(r.root, () => r.fresh({ persist: true, stats: stats() }))).get('b.md')?.dp).toBe('clean');
+    writeFileSync(join(r.root, 'b.md'), 'edited\n');
+    expect((await r.fresh({ persist: true, stats: stats() })).get('b.md')).toEqual({ dp: 'modified', rawOid: blobOid('edited\n'), rawSha256: sha256('edited\n') });
   }), 30_000);
 
   test('verify reads every reused probe and names the first that differs (a saved hash that is not the file)', () => withEnv({ GBRAIN_HOME: temp('gbrain-home-') }, async () => {

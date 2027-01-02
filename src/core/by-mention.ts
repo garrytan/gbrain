@@ -48,6 +48,8 @@ import { isShortCode } from './mentions/short-codes.ts';
 import { isNoisySingleWordName } from './mentions/common-words.ts';
 import { HANDLE_FRONTMATTER_KEYS } from './mentions/handle-keys.ts';
 import { bodyBlocks } from './page-body/segment-blocks.ts';
+import { blankClosed, closedRanges } from './closed-text.ts';
+import type { ClosedMark } from './closed-mark.ts';
 import { OperationError } from './ops/contract.ts';
 import { retiredPageSql } from './entities/resolve.ts';
 
@@ -200,6 +202,8 @@ export interface Mention {
   matchLength?: number;
   /** Matched surface text in the body (preserves alias wording). */
   matchedText?: string;
+  /** Set when only closed text names the target: the most open place that does (closed-text.ts), stored as the link's `origin_field`. */
+  origin_field?: ClosedMark;
 }
 
 /** A name the gazetteer dropped, with the reason (read by `extract mentions --explain`). */
@@ -221,6 +225,8 @@ export interface BuildGazetteerOpts {
   strict?: boolean;
   /** Collects every dropped name with its reason. */
   dropped?: DroppedName[];
+  /** The sources to read names from; absent: every active source. A caller that also decides which links to drop passes the set it decides by. */
+  sources?: ReadonlySet<string>;
 }
 
 export interface FindMentionsOpts {
@@ -538,7 +544,10 @@ export async function buildGazetteer(
   const policy = opts.policy ?? await readMentionPolicy(engine);
   const dropped = opts.dropped;
   const drop = (d: DroppedName) => { dropped?.push(d); };
-  const sources = await engine.executeRaw<{ id: string }>('SELECT DISTINCT source_id AS id FROM pages WHERE deleted_at IS NULL', []);
+  // Only these sources get a type set below, so `linkable` drops an archived source's titles and aliases (#11441).
+  const sources = (await engine.executeRaw<{ id: string; archived: boolean | null }>(
+    `SELECT DISTINCT p.source_id AS id, s.archived FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.deleted_at IS NULL`, []))
+    .filter(s => opts.sources ? opts.sources.has(s.id) : s.archived !== true);
   const typesBySource = new Map<string, Set<string>>();
   const packBySource = new Map<string, PackTypes | null>();
   for (const { id } of sources) {
@@ -1099,7 +1108,16 @@ export function findMentionedEntities(
   opts: FindMentionsOpts,
 ): Mention[] {
   if (!text || gazetteer.size === 0) return [];
-  return findMentionedEntitiesInPrepared(prepareMentionScan(text), gazetteer, opts);
+  const found = findMentionedEntitiesInPrepared(prepareMentionScan(text), gazetteer, opts);
+  const closed = found.length ? closedRanges(text) : [];
+  if (!closed.length) return found;
+  const named = (blanked: string) => new Set(findMentionedEntitiesInPrepared(prepareMentionScan(blanked), gazetteer, opts).map(m => `${m.source_id}\0${m.slug}`));
+  const open = named(blankClosed(text, closed));
+  const readable = named(blankClosed(text, closed, 'closed_text'));
+  return found.map(m => {
+    const target = `${m.source_id}\0${m.slug}`;
+    return open.has(target) ? m : { ...m, origin_field: readable.has(target) ? 'private_fact' as const : 'closed_text' as const };
+  });
 }
 
 export function findMentionedEntitiesInPrepared(
@@ -1245,7 +1263,14 @@ export interface StaleMention {
   kind: string;
   /** `link_type` as stored (a verb on typed_ner rows), which `gbrain unlink --link-type` must name. */
   link_type: string;
+  /** Source of each end; absent means `default`. */
+  from_source_id?: string;
+  to_source_id?: string;
 }
+
+/** Links that start or end in an archived source are kept for its restore, so they are never stale. */
+const ACTIVE_ENDS_SQL = `EXISTS (SELECT 1 FROM pages t JOIN sources ts ON ts.id = t.source_id WHERE t.id = l.to_page_id AND ts.archived IS NOT TRUE)
+        AND EXISTS (SELECT 1 FROM sources fs WHERE fs.id = p.source_id AND fs.archived IS NOT TRUE)`;
 
 /**
  * Mentions of a segmented page: the title, then each stored block, as the mention pass reads a body it cannot reuse
@@ -1318,7 +1343,8 @@ export async function scanStaleMentions(
        FROM links l
        JOIN pages p ON p.id = l.from_page_id
       WHERE l.link_source = 'mentions'
-        AND p.deleted_at IS NULL`,
+        AND p.deleted_at IS NULL
+        AND ${ACTIVE_ENDS_SQL}`,
     [],
   );
   const totalPagesWithMentions = totalRow[0]?.count ?? 0;
@@ -1346,7 +1372,7 @@ export async function scanStaleMentions(
         WHERE p.deleted_at IS NULL
           AND EXISTS (
             SELECT 1 FROM links l
-             WHERE l.from_page_id = p.id AND l.link_source = 'mentions'
+             WHERE l.from_page_id = p.id AND l.link_source = 'mentions' AND ${ACTIVE_ENDS_SQL}
           )
         ORDER BY p.slug
         LIMIT $1
@@ -1375,6 +1401,7 @@ export async function scanStaleMentions(
        JOIN scanned s ON s.id = l.from_page_id
        JOIN pages f ON f.id = l.from_page_id
        JOIN pages t ON t.id = l.to_page_id
+       JOIN sources ts ON ts.id = t.source_id AND ts.archived IS NOT TRUE
       WHERE l.link_source = 'mentions'
       ORDER BY f.slug, t.slug`,
     [limit],
@@ -1411,7 +1438,9 @@ export async function scanStaleMentions(
       const kind = row.link_kind ?? 'plain';
       staleByKind[kind] = (staleByKind[kind] ?? 0) + 1;
       if (examples.length < STALE_MENTIONS_MAX_EXAMPLES) {
-        examples.push({ from: page.slug, to: row.to_slug, kind, link_type: row.link_type });
+        const toSourceId = row.to_source_id ?? 'default';
+        examples.push({ from: page.slug, to: row.to_slug, kind, link_type: row.link_type,
+          ...(fromSourceId === 'default' ? {} : { from_source_id: fromSourceId }), ...(toSourceId === 'default' ? {} : { to_source_id: toSourceId }) });
       }
     }
   }

@@ -43,8 +43,9 @@
 import { homedir } from 'os';
 import { join } from 'path';
 import { execFileSync } from '../core/spawn.ts';
-import { type BenchmarkEngineKind, brainRecycler, createBenchmarkBrain, LME_BRAIN_RECYCLE_EVERY, openFirstBenchmarkBrain, parseBenchmarkEngineKind, resetTables } from '../eval/longmemeval/harness.ts';
+import { brainRecycler, createBenchmarkBrain, LME_BRAIN_RECYCLE_EVERY, resetTables } from '../eval/longmemeval/harness.ts';
 export { LME_BRAIN_RECYCLE_EVERY };
+import { frontierJudgeFor, frontierModel } from '../core/eval/frontier-models.ts';
 import { haystackToPages, normalizeSessions } from '../eval/longmemeval/adapter.ts';
 import {
   generateAnswer,
@@ -52,12 +53,11 @@ import {
   rawSessionId,
   readerConfigHash,
   renderRetrievedAsHypothesis,
-  resolveReaderConfig,
+  resolveReaderConfig, withThinkingRoom,
   type ReaderConfig,
 } from '../eval/longmemeval/reader.ts';
 import { recordPostSearchTelemetry } from '../eval/longmemeval/sanitize.ts';
 import {
-  DEFAULT_JUDGE_MODEL,
   JUDGE_MAX_TOKENS,
   JUDGE_METHODOLOGY_NOTE,
   JUDGE_PROMPT_VERSION,
@@ -168,8 +168,6 @@ type FloorMetric = 'recall_all' | 'recall_any';
 
 interface ParsedArgs {
   help: boolean;
-  /** `--engine pglite|rust`: the engine the benchmark brain is built on (default pglite). */
-  engine: BenchmarkEngineKind;
   datasetPath?: string;
   limit?: number;
   model?: string;
@@ -205,7 +203,7 @@ interface ParsedArgs {
   record: boolean;
   /** `--judge`: LLM-judge each answer (implies --by-type: qa_accuracy lands on the summary line). */
   judge: boolean;
-  judgeModel: string;
+  judgeModel: string; // empty until the reader is known, then frontierJudgeFor(reader) unless --judge-model named one
   /** Judge spend cap in USD; null = `--max-usd off`. */
   maxUsd: number | null;
   yes: boolean;
@@ -239,15 +237,11 @@ function parseOnOff(flag: string, v: string): boolean {
  * surface and the help text can never drift from the parser.
  */
 const LME_FLAGS: LmeFlag[] = [
-  { name: '--engine', arg: 'pglite|rust', help: [
-      'Engine the benchmark brain is built on (default: pglite, in memory). rust needs the',
-      'Rust engine addon; without it the run stops with rust_engine_addon_missing.'],
-    apply: (o, v) => { o.engine = parseBenchmarkEngineKind('--engine', v); } },
   { name: '--limit', arg: 'N', help: ['Run only the first N questions (after --question-ids filtering).'],
     apply: (o, v) => { o.limit = Number(v); if (!Number.isInteger(o.limit) || o.limit < 1) throw new Error(`--limit must be a positive integer (got: ${v})`); } },
   { name: '--model', arg: 'M', help: ['Override answer-generation model (default: resolveModel).'],
     apply: (o, v) => { o.model = v; } },
-  { name: '--reader-mode', arg: 'direct|notes', help: ['Reader instruction: notes (default, 1024 tokens) extracts evidence before a concise answer; direct preserves the prior prompt (512 tokens).'],
+  { name: '--reader-mode', arg: 'direct|notes', help: ['Reader instruction: notes (default, 1024 tokens, or 4096 for a reader that always thinks) extracts evidence before a concise answer; direct preserves the prior prompt (512 tokens).'],
     apply: (o, v) => { o.readerMode = v; resolveReaderConfig({ mode: v }); } },
   { name: '--reader-max-tokens', arg: 'N', help: ['Override the reader output budget (positive integer; use 512 to reproduce the original notes treatment).'],
     apply: (o, v) => { o.readerMaxTokens = Number(v); resolveReaderConfig({ maxTokens: o.readerMaxTokens }); } },
@@ -370,14 +364,14 @@ const LME_FLAGS: LmeFlag[] = [
     apply: (o) => { o.record = true; } },
   { name: '--judge', help: [
       'LLM-judge each answer against the gold with the official LongMemEval',
-      `evaluate_qa.py prompts (temperature 0, max_tokens ${JUDGE_MAX_TOKENS}). Implies --by-type:`,
+      `evaluate_qa.py prompts (lowest thinking, max_tokens ${JUDGE_MAX_TOKENS} or more). Implies --by-type:`,
       'the summary line gains a qa_accuracy block whose headline scores judge',
       'errors as incorrect. Incompatible with --retrieval-only. With',
       '--resume-from FILE: judge-only backfill of rows lacking a settled verdict',
       '(no reader call; rows with judge_error are re-judged), then qa_accuracy',
       'is rebuilt from ALL rows and FILE is rewritten with the judged rows.'],
     apply: (o) => { o.judge = true; o.byType = true; } },
-  { name: '--judge-model', arg: 'M', help: [`Judge model (default: ${DEFAULT_JUDGE_MODEL}, the official scorer's model).`],
+  { name: '--judge-model', arg: 'M', help: [`Judge model (default: ${frontierModel('openai/frontier')}, or ${frontierModel('anthropic/opus')} when the reader is an OpenAI model).`],
     apply: (o, v) => { o.judgeModel = normalizeModelId(v, 'openai'); } },
   { name: '--max-usd', arg: 'N|off', help: [
       'Cap on JUDGE spend only, in USD (default: 5) — the reader / extractor',
@@ -411,7 +405,6 @@ const LME_FLAGS: LmeFlag[] = [
 function parseArgs(args: string[]): ParsedArgs {
   const out: ParsedArgs = {
     help: false,
-    engine: 'pglite',
     retrievalOnly: false,
     keywordOnly: false,
     expansion: false,
@@ -426,7 +419,7 @@ function parseArgs(args: string[]): ParsedArgs {
     capturePool: false,
     record: false,
     judge: false,
-    judgeModel: DEFAULT_JUDGE_MODEL,
+    judgeModel: '',
     maxUsd: 5,
     yes: false,
     judgeConcurrency: 1,
@@ -615,7 +608,6 @@ function resolvePins(opts: ParsedArgs, runOpts: RunOpts, trajectoryEnabled: bool
     top_k: opts.topK,
     trajectory: trajectoryEnabled,
     ...(searchPins ? { search_pins: searchPins } : {}),
-    ...(opts.engine === 'rust' ? { engine: 'rust' as const } : {}),
     ...(opts.evalPoolDepth ? { eval_pool_depth: opts.evalPoolDepth } : {}), ...(decide ? { decide: decide.runConfig } : {}),
     ...retrievalArms.armPins(opts.arms), ...viaOperation.viaOperationPins(opts.viaOp),
   };
@@ -717,8 +709,10 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
     cliFlag: opts.model,
     configKey: 'models.eval.longmemeval',
     envVar: 'GBRAIN_MODEL',
-    fallback: 'sonnet',
+    fallback: frontierModel('anthropic/sonnet'),
   });
+  opts.judgeModel ||= frontierJudgeFor(model);
+  if (opts.readerMaxTokens === undefined) readerConfig = withThinkingRoom(readerConfig, model);
   const extractorModel = trajectoryEnabled
     ? await resolveModel(null, {
         cliFlag: runOpts.extractorModel,
@@ -1209,7 +1203,7 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
     const emitter = makeEmitter(opts.outputPath, appendOutput);
     // #5092: a harness-owned brain is replaced on a fixed cadence (see brainRecycler).
     const brains = brainRecycler(engine, runOpts.engine ? 0 : (runOpts.brainRecycleEvery ?? LME_BRAIN_RECYCLE_EVERY),
-      runOpts.createBrain ?? (() => createBenchmarkBrain(opts.engine)), configureBrain);
+      runOpts.createBrain ?? createBenchmarkBrain, configureBrain);
     progress.start('eval.longmemeval', backfill.length + questions.length);
     try {
       // Judge-only backfill first (prior rows, no reader call), then re-emit
@@ -1322,8 +1316,7 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
     // Caller owns engine lifecycle (typically a test beforeAll/afterAll).
     await work(runOpts.engine);
   } else {
-    const first = await openFirstBenchmarkBrain(runOpts.createBrain ?? (() => createBenchmarkBrain(opts.engine)), 'longmemeval');
-    if (!first) return fail(2);
+    const first = await (runOpts.createBrain ?? createBenchmarkBrain)();
     try {
       await work(first);
     } finally {

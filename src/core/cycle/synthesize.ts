@@ -1,4 +1,6 @@
+import { readSwitch, switchWord } from '../config-switches.ts';
 import { observationDateLine, observationDateRule } from '../ai/date-grounding.ts';
+import { isSpendHookStop } from '../spend-hook/setting.ts';
 import { isConsumerDateGroundingOn } from '../facts/extract.ts';
 import { maintenancePreflight, publishMaintenancePage, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { reportFileHolds, reverseWriteDreamRefs, writeDreamPageFile } from './derived-write-through.ts';
@@ -72,6 +74,7 @@ import { isQueueQuotaExceededError } from '../minions/admission.ts';
 import { waitForCompletionRenewing, TimeoutError } from '../minions/wait-for-completion.ts';
 import type { MinionJobInput, SubagentHandlerData } from '../minions/types.ts';
 import { resolveMaxOutputTokens } from '../minions/handlers/subagent.ts';
+import { DREAM_TRIAGE_SWITCH, paidStepOff } from '../paid-step-switch.ts';
 import { BudgetMeter, buildBatchSubmitEstimate, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from './budget-meter.ts';
 import { runSubagentsInline, runDrainRenewalTick, percentile, INLINE_LOCK_MS } from './inline-drain.ts';
 import { buildManifestContext, buildLinkManifest, type ManifestContext } from './link-manifest.ts';
@@ -80,8 +83,10 @@ import { throwIfAborted } from '../abort-check.ts';
 import { stampDreamProvenance, summaryProvenanceLines } from './dream-provenance.ts';
 import { activateSynthesisGenerations } from './synthesize-generations.ts';
 import { summaryDerivation, withTranscriptTaint } from './dream-taint.ts';
+import { closedSlugs, privateTranscripts, withPrivateSources } from './dream-visibility.ts';
 import { DREAM_SUMMARY_KIND, publishSinglePage } from '../generations/adapters/single-page.ts';
-import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewTranscripts, partitionCompletedSynthesis, resynthesisHold, resynthesisHoldSuffix } from './synthesize-completion.ts';
+import { adoptHeldChild, childrenWithoutOutcome, drainPastRefresh, heldSynthesis, refreshPutOff, resumeHeldSynthesis, withRefreshHold } from './synthesize-held.ts';
+import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewTranscripts, partitionCompletedSynthesis, resynthesisHold, resynthesisHoldSuffix, synthV2ChunkSuffixes } from './synthesize-completion.ts';
 
 // Re-exports: the drain was peeled to inline-drain.ts (dream-wave C7), the
 // allow-list loader to filing-rules.ts (#2397); patterns.ts and the
@@ -89,13 +94,15 @@ import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewT
 export { runSubagentsInline, runDrainRenewalTick };
 import { loadAllowedSlugPrefixes } from './filing-rules.ts';
 export { loadAllowedSlugPrefixes };
-import { DEFAULT_EXCLUDE_PATTERNS, type DiscoveredTranscript, conversationPagesOptedIn, conversationPagesNotConsumed, parseTranscriptDate, withTranscriptSeats } from './transcript-discovery.ts';
+import { earlierTurnsBlock, synthesisText } from './repeated-turns.ts';
+import { type DiscoveredTranscript, conversationPagesOptedIn, conversationPagesNotConsumed, parseTranscriptDate, withTranscriptSeats } from './transcript-discovery.ts';
 import { discoverSynthesisCandidates, previewSynthesisCandidates } from './synthesize-discovery.ts';
 import { loadStorageConfig, isDbOnly } from '../storage-config.ts';
 import { serializeMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import type { Page, PageType } from '../types.ts';
 import { safeSplitIndex, truncateUtf8 } from '../text-safe.ts';
 import { PAGE_SLUG_SEG } from '../cjk.ts';
+import { charLimitForTokens, estimateTokens } from '../search/token-budget.ts';
 import { withChatPhase, estimateChatCostUsd } from '../ai/chat-usage.ts';
 import { verifyAndRepairDreamPages, normForGrounding, readVerifyEpoch, loadChildWriteEpochs, isDreamOwnedPage, type QuoteVerifyStats, type TranscriptForVerify } from './synthesize-verify.ts';
 import { loadDreamBreaker, synthBreakerRefusal } from './dream-breaker.ts';
@@ -104,6 +111,8 @@ import { OperationError } from '../ops/contract.ts';
 import { isRetryableConnError } from '../retry-matcher.ts';
 import { backoffUntil, recordUnreliableTriage, responseDiagnostic, triageBackoffDetails, TRIAGE_UNRELIABLE_BACKOFF, VerdictCacheWrites, type TriageDiagnostic, type VerdictCacheFailure } from './triage-backoff.ts';
 import { resolveGroundingDecide } from './grounding-decide.ts';
+import { loadExcludePatterns } from './exclude-patterns.ts';
+import { pastedTextRule } from '../transcripts/pasted-turns.ts';
 import { passesTriageGate, rescueConfigOf, DEFAULT_RESCUE_FLOOR, DEFAULT_RESCUE_MIN_SEGMENTS, DEFAULT_RESCUE_CONTENT_TYPES, DEFAULT_RESCUE_CONFIG, type RescueConfig, type RescueVerdictLike } from './triage-rescue.ts';
 
 // Slug grammar from validatePageSlug — shared via PAGE_SLUG_SEG (#738).
@@ -232,8 +241,9 @@ function warnUnknownModelOnce(model: string): void {
 // ── Hash-deterministic transcript chunker (D9) ────────────────────────
 
 /**
- * Split content into chunks at most maxChars long, picking boundaries via a
- * 3-tier ladder lifted from PR #748:
+ * Split content into chunks at most maxChars long and at most the tokens that
+ * budget stands for (maxChars / CHARS_PER_TOKEN, by estimateTokens; #12685).
+ * Boundaries come from a 3-tier ladder lifted from PR #748:
  *   1. `## Topic:` separators (matches the daily-aggregated transcript shape)
  *   2. `---` markdown HR markers
  *   3. nearest `\n` newline
@@ -262,26 +272,25 @@ function submitFailedReason(e: unknown): string {
 export function splitTranscriptByBudget(
   content: string,
   contentHash: string,
-  maxChars: number,
+  maxChars: number, maxTokens = Math.ceil(maxChars / CHARS_PER_TOKEN),
 ): string[] {
   if (maxChars <= 0) {
     throw new Error(`splitTranscriptByBudget: maxChars must be > 0, got ${maxChars}`);
   }
-  if (content.length <= maxChars) return [content];
-
   const hashInt = parseHashOffset(contentHash);
-  // Jitter window is the next 10% of budget after the 50% midpoint.
-  const jitterRange = Math.max(1, Math.floor(maxChars * 0.1));
-  const searchStart = Math.floor(maxChars * 0.5) + (hashInt % jitterRange);
-
   const out: string[] = [];
   let remaining = content;
-  while (remaining.length > maxChars) {
-    const split = findBoundary(remaining, maxChars, searchStart);
+  for (;;) {
+    const limit = charLimitForTokens(remaining, maxChars, maxTokens);
+    if (remaining.length <= limit) break;
+    // Jitter window is the next 10% of budget after the 50% midpoint.
+    const jitterRange = Math.max(1, Math.floor(limit * 0.1));
+    const searchStart = Math.floor(limit * 0.5) + (hashInt % jitterRange);
+    const split = findBoundary(remaining, limit, searchStart) || (remaining.codePointAt(0)! > 0xffff ? 2 : 1);
     out.push(remaining.slice(0, split));
     remaining = remaining.slice(split);
   }
-  if (remaining.length > 0) out.push(remaining);
+  if (remaining.length > 0 || !out.length) out.push(remaining);
   return out;
 }
 
@@ -524,6 +533,35 @@ async function runPhaseSynthesizeInner(
     const priorContradictionsBlock = await loadPriorContradictionsBlock(engine);
 
     const transcripts = await discoverSynthesisCandidates(engine, opts, config, routing, dirname(buildDreamSummarySlug(config.outputRoot, 'x')), sinceMs);
+    const queue = new MinionQueue(engine);
+    // #2050: children drain inline on BOTH engines (see runSubagentsInline),
+    // so give them a private per-run queue: the inline drain must never claim
+    // unrelated 'default'-queue jobs, and a 'default'-queue worker must never
+    // claim a child this parent is about to run itself.
+    const childQueueName = `dream-inline-${Date.now()}-${randomUUID().slice(0, 8)}`;
+    ownedPrivateQueue = { queue, name: childQueueName };
+    const privateQueueOwnerToken = randomUUID();
+    // Rolling 10-min lease renewed every ≤30s from the drain loop (idle polls,
+    // claim iterations, per-child keepalive) and the post-drain chunked wait —
+    // a crashed run's queue becomes lease-recoverable within ~10 minutes
+    // instead of a wait-timeout-sized horizon. The whole wrapper (lease AND
+    // cycle-lock refresh) is 30s-throttled so 1-5s polls cost one UPDATE per
+    // half-minute, not per poll; the cycle lock's 5-min TTL is ample at 30s.
+    const renewPrivateQueueLease = queue.makeThrottledLeaseRenewer(
+      childQueueName, privateQueueOwnerToken, opts.yieldDuringPhase,
+    );
+    // #13989: a refresh of this source's checkout refuses every save, so the run waits for it before it pays, once.
+    let stopped: Error | undefined; // the spending hook's stop, from any drain of this run
+    const drainChildren = async (concurrency: number) => {
+      const drained = await runSubagentsInline(engine, queue, childQueueName, renewPrivateQueueLease,
+        undefined, undefined, concurrency, opts.deadlineAtMs ?? null, opts.signal ?? null);
+      stopped ??= drained?.stopped;
+      return drained;
+    };
+    const held = maintenance && !discoveryOnly ? heldSynthesis(engine, maintenance, drainChildren,
+      { ...opts, queueName: childQueueName, ownerToken: privateQueueOwnerToken, renew: renewPrivateQueueLease }) : null;
+    const stillHeld = held && await resumeHeldSynthesis(held, explicitTarget ? transcripts.map(t => t.filePath) : null);
+    if (stillHeld) return await refreshPutOff(stillHeld, held, { transcripts_discovered: transcripts.length });
     if (transcripts.length === 0 || discoveryOnly) {
       return previewFloor ? await previewSynthesisCandidates(engine, transcripts, opts.sourceId ?? 'default', since)
         : noCandidates('no transcripts to process', { transcripts_discovered: 0 });
@@ -541,6 +579,9 @@ async function runPhaseSynthesizeInner(
     const { completed, retainedSkips, successfulV2Keys, synthesisIdentity } = await partitionCompletedSynthesis(engine, transcripts, opts.sourceId ?? 'default', maintenance, opts.dryRun);
     const synthesisState = { candidates: transcripts.length - completed.size, already_synthesized: completed.size };
     if (synthesisState.candidates === 0 && !maintenance && !opts.dryRun) return noNewTranscripts(engine, transcripts, { retainedSkips, successfulV2Keys, synthesisIdentity });
+    const refreshing = held && synthesisState.candidates > 0 ? await held.wait() : null;
+    if (held && refreshing) return await refreshPutOff(refreshing, held, { transcripts_discovered: transcripts.length });
+    const triageOff = await paidStepOff(engine, DREAM_TRIAGE_SWITCH);
     const pass = await runTriagePass(engine, transcripts.filter(t => !completed.has(t.filePath)), {
       model: config.triage.model,
       maxChars: config.triage.maxChars,
@@ -549,7 +590,7 @@ async function runPhaseSynthesizeInner(
       concurrency: config.triage.concurrency,
       maxMs: config.triage.maxMs, now: opts.triageNow,
       signal: opts.signal,
-      rescue: rescueConfigOf(config.triage), decide: await resolveTriageDecide(engine),
+      rescue: rescueConfigOf(config.triage), decide: triageOff ? undefined : await resolveTriageDecide(engine), off: triageOff,
     }, opts.yieldDuringPhase);
     pass.reports.push(...transcripts.filter(t => completed.has(t.filePath)).map(t => ({ filePath: t.filePath,
       worth: true, score: null, content_type: null, cached: true, reasons: ['retained_completed_output'] })));
@@ -575,7 +616,7 @@ async function runPhaseSynthesizeInner(
       judged: pass.judged,
       cache_hits: pass.cacheHits,
       unreliable: pass.unreliable,
-      deferred: pass.deferred, ...triageBackoffDetails(pass.backoff), ...(pass.verdictCacheFailures.length ? { verdict_cache_failures: pass.verdictCacheFailures } : {}),
+      deferred: pass.deferred, ...(triageOff ? { disabled: true, enable_hint: `gbrain config set ${DREAM_TRIAGE_SWITCH} true` } : {}), ...triageBackoffDetails(pass.backoff), ...(pass.verdictCacheFailures.length ? { verdict_cache_failures: pass.verdictCacheFailures } : {}),
       degraded: degradedCount,
       below_threshold: pass.reports.filter(r => r.score !== null && !r.worth).length,
       // F6 spend visibility: judge-call tokens for this pass's cache MISSES
@@ -594,7 +635,7 @@ async function runPhaseSynthesizeInner(
     };
     // 3A: a time-boxed cold pass must never read as mass rejection.
     const deferralSuffix = (pass.deferred > 0
-      ? ` (${pass.deferred} not yet triaged — time budget; re-run or use dream retriage)`
+      ? triageOff ? ` (${pass.deferred} not sorted: ${DREAM_TRIAGE_SWITCH} is off)` : ` (${pass.deferred} not yet triaged — time budget; re-run or use dream retriage)`
       : '') + (pass.backoff > 0 ? ` (${pass.backoff} in unreliable-verdict backoff — dream retriage --force re-judges)` : '');
 
     // Dry-run stops here: the triage pass ran (scores cached), but no
@@ -654,6 +695,7 @@ async function runPhaseSynthesizeInner(
     // same universe the oneshot validator probes. Best-effort: a failure
     // here degrades to the manifest-less prompt.
     const cycleSourceId = opts.sourceId ?? 'default';
+    const privatePaths = await privateTranscripts(engine, worthProcessing, { missing: 'private' });
     let manifestCtx: ManifestContext | null = null;
     if (config.linkManifest) {
       try {
@@ -663,23 +705,6 @@ async function runPhaseSynthesizeInner(
       }
     }
 
-    const queue = new MinionQueue(engine);
-    // #2050: children drain inline on BOTH engines (see runSubagentsInline),
-    // so give them a private per-run queue: the inline drain must never claim
-    // unrelated 'default'-queue jobs, and a 'default'-queue worker must never
-    // claim a child this parent is about to run itself.
-    const childQueueName = `dream-inline-${Date.now()}-${randomUUID().slice(0, 8)}`;
-    ownedPrivateQueue = { queue, name: childQueueName };
-    const privateQueueOwnerToken = randomUUID();
-    // Rolling 10-min lease renewed every ≤30s from the drain loop (idle polls,
-    // claim iterations, per-child keepalive) and the post-drain chunked wait —
-    // a crashed run's queue becomes lease-recoverable within ~10 minutes
-    // instead of a wait-timeout-sized horizon. The whole wrapper (lease AND
-    // cycle-lock refresh) is 30s-throttled so 1-5s polls cost one UPDATE per
-    // half-minute, not per poll; the cycle lock's 5-min TTL is ample at 30s.
-    const renewPrivateQueueLease = queue.makeThrottledLeaseRenewer(
-      childQueueName, privateQueueOwnerToken, opts.yieldDuringPhase,
-    );
     // Grounding scope: pages created from here on are this run's own and are
     // verified whole; older pages are verified on their newly written units.
     const verifySince = await readVerifyEpoch(engine);
@@ -778,7 +803,7 @@ async function runPhaseSynthesizeInner(
           for (const job of completedChildren?.get(t.filePath) ?? []) {
             children.push({ id: job.id, origin: 'reattached' });
             jobRawSource.set(job.id, t.filePath);
-            const chunk = job.idempotency_key.match(/:c(\d+)of\d+$/);
+            const chunk = job.idempotency_key.match(/:c(\d+)of\d+(?:t\d+)?$/);
             if (chunk) chunkInfo.set(job.id, { idx: Number(chunk[1]), hash6 });
           }
           continue;
@@ -794,7 +819,9 @@ async function runPhaseSynthesizeInner(
 
       const refusal = resynthesisHeld(t.filePath, hash16, synthesisIdentity) || breaker && synthBreakerRefusal(breaker, { synthesisIdentity, sourceId: cycleSourceId, filePath: t.filePath, hash16 });
       if (refusal) { process.stderr.write(`[dream] ${t.basename}: ${refusal}\n`); skipReports.push({ filePath: t.filePath, reason: refusal }); continue; }
-      const chunks = splitTranscriptByBudget(t.content, t.contentHash, maxCharsPerChunk);
+      const text = synthesisText(t, maxCharsPerChunk);
+      const chunks = splitTranscriptByBudget(text, t.contentHash, maxCharsPerChunk);
+      const chunkSuffixes = synthV2ChunkSuffixes(chunks, splitTranscriptByBudget(text, t.contentHash, maxCharsPerChunk, Infinity));
 
       // D5 cap hit: log + skip; do NOT write to dream_verdicts. Closes the
       // poison-pill class — next cycle re-attempts under whatever budget
@@ -820,9 +847,8 @@ async function runPhaseSynthesizeInner(
       // and must not be stranded for the rest of the 24h window.
       if (capActive && submittedToday + chunks.length > dailyCap) {
         const fileKeys = chunks.length > 1
-          ? chunks.map((_, i) =>
-              `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}` +
-              `:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}:c${i}of${chunks.length}`)
+          ? chunkSuffixes.map(suffix =>
+              `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}${suffix}`)
           : [`dream:synth-v2:${encodeURIComponent(synthesisIdentity)}` +
               `:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}`];
         let existingKeys = 0;
@@ -862,13 +888,13 @@ async function runPhaseSynthesizeInner(
       const triageVerdict = pass.byPath.get(t.filePath);
       // #4216: per-transcript LINK CANDIDATES manifest (zero-embed; entities/
       // segment notes come from the cached triage verdict).
-      let manifestBlock = '';
+      let manifestBlock = '', candidates: string[] = [];
       if (manifestCtx) {
         const manifest = await buildLinkManifest(
           engine, manifestCtx, triageVerdict, t.basename,
-          { outputRoot: config.outputRoot, sourceId: cycleSourceId },
+          { outputRoot: config.outputRoot, sourceId: cycleSourceId, openOnly: !privatePaths.has(t.filePath) },
         );
-        manifestBlock = manifest.block;
+        [manifestBlock, candidates] = [manifest.block, manifest.slugs];
       }
       // Fresh (non-coalesced) chunk submissions for THIS transcript — rolled
       // back if a later chunk hits the admission quota, so a transcript never
@@ -895,13 +921,13 @@ async function runPhaseSynthesizeInner(
         config.originalsPrefix,
         config.mode,
         summaryDate,
-        config.attributionRules, config.dateGrounding,
+        config.attributionRules, config.dateGrounding, pastedTextRule(t.content, chunks, i, config.attributionRules ? 9 : 8),
       ));
       // One atomic check for the whole chunk set, priced per request so aggregate tokens never trigger long_prompt.
       const callsPerChild = config.mode === 'agentic' ? config.maxTurns : 1;
       const spend = synthMeter.check(buildBatchSubmitEstimate(
         subagentModel,
-        prompts.map(p => ({ estimatedInputTokens: Math.ceil(p.length / 4), maxOutputTokens: childMaxOutputTokens, calls: callsPerChild })),
+        prompts.map(p => ({ estimatedInputTokens: estimateTokens(p), maxOutputTokens: childMaxOutputTokens, calls: callsPerChild })),
         `synthesize:${basename(t.filePath)}`,
       ));
       if (!spend.allowed) {
@@ -924,6 +950,7 @@ async function runPhaseSynthesizeInner(
             : t.contentHash.slice(0, 6),
           oneshot_task_prefixes: [config.reflectionsPrefix, config.originalsPrefix], // #6160: oneshot task shapes
           ...(maintenance ? { dream_output: { raw_source: t.filePath, transcript_hash: t.contentHash, cycle_date: summaryDate, quote_verify: config.quoteVerify, ...(t.seat ? { seat: t.seat } : {}) } } : {}), // GBRA-60
+          made_from: { transcript: t.filePath, candidates }, ...(privatePaths.has(t.filePath) ? { private_output: true } : {}),
           require_writes: true, ...(t.corpusSource ? { corpus_source: t.corpusSource } : {}), // #7850: re-resolved when the child runs
           // #1586: scope every child tool call to the cycle's resolved source
           // so put_page writes land there instead of the hardcoded 'default'.
@@ -936,7 +963,7 @@ async function runPhaseSynthesizeInner(
           `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}` +
           `:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}`;
         const idempotency_key = isChunked
-          ? `${synthesisKey}:c${i}of${chunks.length}`
+          ? `${synthesisKey}${chunkSuffixes[i]}`
           : synthesisKey;
         // #4168 red-team: the phase is a FAN-OUT and children drain
         // sequentially with claim-time-anchored kill switches, so a single
@@ -995,18 +1022,18 @@ async function runPhaseSynthesizeInner(
         // Self-heal (#4152 C1): an idempotency-coalesced row still `waiting`
         // in a FOREIGN dream-inline-* queue was stranded by a previously
         // killed/timed-out run — no worker will ever claim it, and waiting on
-        // it burns the full subagentWaitTimeoutMs. Cancel (releases the key
-        // slot per queue.add's dead/cancelled rule) and re-add into THIS
-        // run's live queue. CX1 guard: only queues older than the liveness
-        // grace are provably dead — a young foreign queue may belong to a
-        // concurrently running cycle whose drain will claim the row.
+        // it burns the full subagentWaitTimeoutMs. Adopt a held one (#13989);
+        // cancel others (frees the key) and re-add into THIS run's queue. CX1:
+        // only a queue older than the liveness grace is provably dead — a young
+        // one may belong to a running cycle whose drain will claim the row.
         const foreignQueueAge = child.coalesced === true
           && child.status === 'waiting'
           && typeof child.queue === 'string'
           && child.queue !== childQueueName
           ? dreamInlineQueueAgeMs(child.queue)
           : null;
-        if (foreignQueueAge !== null && foreignQueueAge > DREAM_INLINE_LIVE_GRACE_MS) {
+        const stranded = foreignQueueAge !== null && foreignQueueAge > DREAM_INLINE_LIVE_GRACE_MS;
+        if (!(held && child.coalesced === true && await adoptHeldChild(held, child, stranded)) && stranded) {
           const cancelled = await queue.cancelJob(child.id);
           if (cancelled) {
             child = await queue.add(
@@ -1055,20 +1082,17 @@ async function runPhaseSynthesizeInner(
       effectiveConcurrency = 1;
     }
     const drainStartedAt = Date.now();
-    await runSubagentsInline(
-      engine, queue, childQueueName, renewPrivateQueueLease,
-      undefined, undefined, effectiveConcurrency, opts.deadlineAtMs ?? null,
-      opts.signal ?? null,
-    );
+    const refreshHold = held ? await drainPastRefresh(held, effectiveConcurrency) : await drainChildren(effectiveConcurrency).then(() => null);
     // Captured HERE: everything after this line (waiters, collection,
     // provenance, reverse-writes, backfill) is post-drain phase work and must
     // not inflate the #4194 drain observability number.
     const drainMs = Date.now() - drainStartedAt;
 
+    const refreshHeldIds = await childrenWithoutOutcome(engine, childQueueName, refreshHold ?? stopped ?? null, children.map(c => c.id));
     // #4168 adversarial: children the deadline-gated drain never claimed
     // would strand in this per-run private queue forever (no worker claims
     // it). Cancel them and defer their transcripts to the next cycle.
-    if (opts.deadlineAtMs != null) {
+    if (opts.deadlineAtMs != null && !refreshHold) {
       const stillWaiting = await engine.executeRaw<{ id: number }>(
         `SELECT id FROM minion_jobs WHERE queue = $1 AND status IN ('waiting', 'delayed')`,
         [childQueueName],
@@ -1087,6 +1111,7 @@ async function runPhaseSynthesizeInner(
     const childOutcomes: Array<{ jobId: number; status: string; turns?: number; synth_mode_used?: string; fallback_reason?: string }> = [];
     const prunedReattachedPaths = new Set<string>();
     for (const { id: jobId, origin } of children) {
+      if (refreshHeldIds.has(jobId)) { childOutcomes.push({ jobId, status: 'refresh_held' }); continue; }
       try {
         // #4168: bound each wait by remaining parent budget (floored at 1s so already-terminal children still resolve).
         const remainingParentMs = opts.deadlineAtMs != null
@@ -1126,7 +1151,9 @@ async function runPhaseSynthesizeInner(
       if (!survivingSources.has(filePath)) skipReports.push({ filePath, reason: 'reattach_pruned' });
     }
     const childIds = childOutcomes.map(outcome => outcome.jobId);
+    if (held && refreshHold && refreshHeldIds.size === childIds.length) return await refreshPutOff(refreshHold, held, { transcripts_discovered: transcripts.length });
     if (childIds.length === 0) return noSynthesisResult();
+    if (stopped && !childOutcomes.some(o => o.status === 'completed')) return skipped('spend_hook', stopped.message);
 
     // Collect slugs from put_page tool executions across the children
     // (codex finding #2: deterministic provenance, NOT pages.updated_at).
@@ -1155,7 +1182,7 @@ async function runPhaseSynthesizeInner(
     const grounding = config.quoteVerify ? await resolveGroundingDecide(engine) : undefined;
     if (maintenance) {
       const processed = await postprocessManagedSynthesis(engine, maintenance, writtenRefs, childIds, jobRawSource,
-        worthProcessing, { cycleDate: summaryDate, quoteVerify: config.quoteVerify, sinceByTranscript, signal: opts.signal, grounding, committedOutputs, meetingTranscriptsDir: config.meetingTranscriptsDir });
+        worthProcessing, { cycleDate: summaryDate, quoteVerify: config.quoteVerify, sinceByTranscript, signal: opts.signal, grounding, committedOutputs, privatePaths, meetingTranscriptsDir: config.meetingTranscriptsDir });
       [writtenRefs, finalizedRefs, summaryExcludedSlugs] = [processed.writtenRefs, processed.finalizedRefs, processed.summaryExcludedSlugs ?? new Set<string>()];
       [publishPending, postprocessConflicts, postprocessDeferral] = [processed.pending, processed.conflicts, processed.deferral];
       quoteVerifyStats = config.quoteVerify ? processed.stats : null;
@@ -1170,7 +1197,7 @@ async function runPhaseSynthesizeInner(
       }
     }
 
-    if (!maintenance) writtenRefs = await withTranscriptTaint(engine, writtenRefs, worthProcessing, config.meetingTranscriptsDir);
+    if (!maintenance) writtenRefs = await withPrivateSources(engine, await withTranscriptTaint(engine, writtenRefs, worthProcessing, config.meetingTranscriptsDir), worthProcessing, privatePaths);
     if (!maintenance) await stampDreamProvenance(engine, writtenRefs, summaryDate, opts.signal);
     if (!maintenance) for (const r of finalizedRefs) if (await isNonPublicOutput(engine, r.source_id, r.slug)) summaryExcludedSlugs.add(r.slug);
 
@@ -1359,12 +1386,12 @@ async function runPhaseSynthesizeInner(
     // deferred 8 of 10 must not report "10 synthesized".
     const submittedTranscripts = Math.max(
       0,
-      worthProcessing.length - skipReports.length - budgetExhaustedDeferrals.length,
+      worthProcessing.length - skipReports.length - budgetExhaustedDeferrals.length - new Set([...refreshHeldIds].map(id => jobRawSource.get(id))).size,
     );
     const turnsSamples = childOutcomes.filter(
       (o): o is { jobId: number; status: string; turns: number } => typeof o.turns === 'number',
     );
-    return reportFileHolds(withPostprocessConflicts(postprocessConflicts, withPublishPending(publishPending, ok(`${submittedTranscripts} transcript(s) synthesized in ${(ms / 1000).toFixed(1)}s${resynthesisHoldSuffix(skipReports)}${deferralSuffix}`, {
+    return await withRefreshHold(refreshHold, held, reportFileHolds(withPostprocessConflicts(postprocessConflicts, withPublishPending(publishPending, ok(`${submittedTranscripts} transcript(s) synthesized in ${(ms / 1000).toFixed(1)}s${resynthesisHoldSuffix(skipReports)}${deferralSuffix}`, {
       transcripts_discovered: transcripts.length,
       transcripts_processed: submittedTranscripts,
       pages_written: writtenSlugs.length,
@@ -1432,8 +1459,9 @@ async function runPhaseSynthesizeInner(
         // child counters + triage pass usage). cost_usd null when unpriced.
         spend: spendBlock,
       },
-    }), postprocessDeferral)), fileHolds, 'page');
+    }), postprocessDeferral)), fileHolds, 'page'));
   } catch (e) {
+    if (isSpendHookStop(e)) throw e;
     return failed(makeError('InternalError', 'SYNTH_PHASE_FAIL', e instanceof Error ? (e.message || 'synthesize phase threw') : String(e),
       e instanceof OperationError ? e.suggestion : undefined), e instanceof OperationError ? { error_code: e.code } : {});
   } finally {
@@ -1626,13 +1654,13 @@ export async function loadDreamNamespaces(
 }
 
 export async function loadSynthConfig(engine: BrainEngine): Promise<SynthConfig> {
-  const enabledRaw = await engine.getConfig('dream.synthesize.enabled');
+  const enabledSetting = switchWord('dream.synthesize.enabled', await engine.getConfig('dream.synthesize.enabled'));
   const corpusDir = await engine.getConfig('dream.synthesize.session_corpus_dir');
   // v2: enabled defaults to true when corpus dir is configured, false otherwise.
   // Explicit enabled=false still wins for pausing synthesis without removing corpus config.
-  const enabled = enabledRaw === 'false' ? false : (enabledRaw === 'true' || !!corpusDir || await conversationPagesOptedIn(engine));
+  const enabled = enabledSetting ?? (!!corpusDir || await conversationPagesOptedIn(engine));
   const meetingTranscriptsDir = await engine.getConfig('dream.synthesize.meeting_transcripts_dir');
-  const excludeStr = await engine.getConfig('dream.synthesize.exclude_patterns');
+  const excludePatterns = await loadExcludePatterns(engine);
   // v0.28: resolveModel() unifies CLI flag > new key > deprecated key > models.default > env > fallback
   const { resolveModel, resolveAlias } = await import('../model-config.ts');
   const model = await resolveModel(engine, {
@@ -1702,12 +1730,10 @@ export async function loadSynthConfig(engine: BrainEngine): Promise<SynthConfig>
   // misconfigured pool can never self-starve the provider bucket.
   const inlineConcurrency = Math.max(1, Math.min(8,
     Math.floor(await getNumberConfig(engine, 'dream.synthesize.inline_concurrency', 1)) || 1));
-  // #4216: manifest default ON; only an explicit 'false'/'0'/'off' disables.
-  const linkManifestRaw = (await engine.getConfig('dream.synthesize.link_manifest'))?.trim().toLowerCase();
-  const linkManifest = !(linkManifestRaw === 'false' || linkManifestRaw === '0' || linkManifestRaw === 'off');
+  // #4216: manifest default ON; only an explicit off word disables.
+  const linkManifest = await readSwitch(engine, 'dream.synthesize.link_manifest', true);
   // F1b kill switch (same off-spelling contract as link_manifest).
-  const quoteVerifyRaw = (await engine.getConfig('dream.synthesize.quote_verify'))?.trim().toLowerCase();
-  const quoteVerify = !(quoteVerifyRaw === 'false' || quoteVerifyRaw === '0' || quoteVerifyRaw === 'off');
+  const quoteVerify = await readSwitch(engine, 'dream.synthesize.quote_verify', true);
   // #4216: mode default 'oneshot' (D1=A). loadOutputRoot pattern: unknown
   // values warn to stderr and fall back to the default rather than failing.
   const modeRaw = (await engine.getConfig('dream.synthesize.mode'))?.trim().toLowerCase();
@@ -1715,14 +1741,6 @@ export async function loadSynthConfig(engine: BrainEngine): Promise<SynthConfig>
   if (modeRaw === 'agentic') synthMode = 'agentic';
   else if (modeRaw && modeRaw !== 'oneshot') {
     process.stderr.write(`[dream] dream.synthesize.mode "${modeRaw}" is not 'oneshot' | 'agentic'; using 'oneshot'.\n`);
-  }
-
-  let excludePatterns: string[] = [...DEFAULT_EXCLUDE_PATTERNS];
-  if (excludeStr) {
-    try {
-      const parsed = JSON.parse(excludeStr);
-      if (Array.isArray(parsed)) excludePatterns = parsed.filter(p => typeof p === 'string');
-    } catch { /* keep default */ }
   }
 
   // D1: max_prompt_tokens floored at MIN_PROMPT_TOKENS; null → use model lookup.
@@ -1768,7 +1786,7 @@ export async function loadSynthConfig(engine: BrainEngine): Promise<SynthConfig>
     maxSubmissionsPerSourcePerDay,
     budgetUsd: parseBudgetUsd(await engine.getConfig('dream.synthesize.budget_usd'), DEFAULT_SYNTH_BUDGET_USD),
     allowUnpriced: await loadAllowUnpriced(engine),
-    attributionRules: (await engine.getConfig('dream.synthesize.attribution_rules'))?.trim() === 'true',
+    attributionRules: await readSwitch(engine, 'dream.synthesize.attribution_rules', false),
     dateGrounding: await isConsumerDateGroundingOn(engine, 'synthesis'),
     cooldownHours,
     maxPromptTokens,
@@ -2084,7 +2102,7 @@ export async function judgeSignificance(
   opts: { maxChars?: number; maxTokens?: number; signal?: AbortSignal } = {},
 ): Promise<TriageResult> {
   const maxChars = Math.max(1000, opts.maxChars ?? DEFAULT_TRIAGE_MAX_CHARS);
-  const { text: trimmed, sampledPct } = buildTriageSample(t.content, maxChars);
+  const { text: trimmed, sampledPct } = buildTriageSample(t.unread ?? t.content, maxChars);
 
   // Score bands are NON-OVERLAPPING with no gaps (outside-voice C7). The
   // score is an ordinal salience rating, not a calibrated probability;
@@ -2125,7 +2143,7 @@ Quote verbatim; never paraphrase inside "quote".`;
       model: verdictModel,
       max_tokens: opts.maxTokens ?? DEFAULT_TRIAGE_MAX_TOKENS,
       system: sys,
-      messages: [{ role: 'user', content: `Transcript ${t.basename}:\n\n${trimmed}` }],
+      messages: [{ role: 'user', content: `${earlierTurnsBlock(t)}Transcript ${t.basename}:\n\n${trimmed}` }],
     }, { signal: opts.signal });
   } catch (err) {
     throwIfAborted(opts.signal, '[dream] significance judge');
@@ -2254,14 +2272,14 @@ export interface ParsedSynthV2Key {
 }
 
 /**
- * Parse a `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>]`
+ * Parse a `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>[t<split>]]`
  * idempotency key. Returns null on anything outside the grammar (including
  * malformed percent-encoding) — retriage treats unparseable keys as
  * unmatched, never cancels on a guess. Lives next to the producer above so
  * the grammar can't drift.
  */
 export function parseSynthV2Key(key: string): ParsedSynthV2Key | null {
-  const m = /^dream:synth-v2:([^:]*):filename:([^:]*):([0-9a-f]{16})(?::c(\d+)of(\d+))?$/.exec(key);
+  const m = /^dream:synth-v2:([^:]*):filename:([^:]*):([0-9a-f]{16})(?::c(\d+)of(\d+)(?:t\d+)?)?$/.exec(key);
   if (!m) return null;
   try {
     const source = decodeURIComponent(m[1]);
@@ -2372,6 +2390,8 @@ export interface TriagePassCfg {
   rescue?: RescueConfig;
   /** System One S7 (triage-decide.ts); undefined when the slot is off. */
   decide?: TriageDecide;
+  /** `dream.triage.enabled false`: stored verdicts still count, and no conversation without one is judged. */
+  off?: boolean;
 }
 
 export interface TriageFileReport {
@@ -2472,7 +2492,7 @@ export async function runTriagePass(
 
   let cursor = 0;
   let abortError: unknown = null;
-  let stopped = false;
+  let stopped = cfg.off === true;
   const verdictCache = new VerdictCacheWrites();
 
   // Coarse single-flight lock-renewal tick (at most every 30s).
@@ -2554,7 +2574,7 @@ export async function runTriagePass(
         worth: false,
         score: null,
         content_type: null,
-        reasons: ['triage deferred: dream.triage.max_ms budget reached'],
+        reasons: [cfg.off ? 'not sorted: sorting is off (dream.triage.enabled)' : 'triage deferred: dream.triage.max_ms budget reached'],
         cached: false,
         deferred: true,
       };
@@ -2750,12 +2770,15 @@ async function loadPriorContradictionsBlock(engine: BrainEngine): Promise<string
         b: { slug: string };
       }>;
     }> | undefined) ?? [];
-    const findings: Array<{ severity: string; axis: string; a: string; b: string }> = [];
+    const all: Array<{ severity: string; axis: string; a: string; b: string }> = [];
     for (const q of perQuery) {
       for (const c of q.contradictions) {
-        findings.push({ severity: c.severity, axis: c.axis, a: c.a.slug, b: c.b.slug });
+        all.push({ severity: c.severity, axis: c.axis, a: c.a.slug, b: c.b.slug });
       }
     }
+    // The block goes into every child's prompt, so it names no page that some reader doesn't get.
+    const closed = await closedSlugs(engine, all.flatMap(f => [f.a, f.b]));
+    const findings = all.filter(f => !closed.has(f.a) && !closed.has(f.b));
     if (findings.length === 0) return '';
     // Sort by severity DESC (high first); take top 5 to keep prompt bounded.
     const rank: Record<string, number> = { high: 3, medium: 2, low: 1 };
@@ -2854,7 +2877,7 @@ function buildSynthesisPrompt(
   attributionRules = false,
   // extraction.date_grounding: the transcript's own date is the observation date;
   // the cycle date is never used to resolve relative references.
-  dateGrounding = false,
+  dateGrounding = false, pasteRule = '', // pasteRule: pastedTextRule (#13335)
 ): string {
   const dateHint = t.inferredDate ?? cycleDate;
   const dateContextLine = !dateGrounding
@@ -2906,7 +2929,7 @@ OUTPUT POLICY (ALL of these are required)
 5. Self-contained opening: begin every new page's body with a 2-3 sentence summary that a reader unfamiliar with this transcript could understand on its own, before any quotes or detail. Do not assume the reader has the source conversation for context.
 6. Preserve concrete facts: carry the specific numbers, dates, dollar amounts, names, and who-decided-what OF the salient content you write about, exactly as the transcript states them. Do not add routine logistics for their own sake.
 7. Ground every claim in the transcript. Attribute speculation as speculation ("the user wondered whether..."), and never state a completion state or outcome the transcript does not show.${attributionRules ? `
-${SYNTH_ATTRIBUTION_RULE}` : ''}
+${SYNTH_ATTRIBUTION_RULE}` : ''}${pasteRule}
 
 TASKS
 A. Reflections (self-knowledge, pattern recognition, emotional processing):
@@ -2921,7 +2944,7 @@ C. People mentions: ${mode === 'agentic'
 
 D. If nothing in this transcript meets the bar (significance filter already passed but the content is still routine), return without writing anything.
 
-TRANSCRIPT (${transcriptHeader})
+${earlierTurnsBlock(t)}TRANSCRIPT (${transcriptHeader})
 <transcript>
 ${chunkText.replace(/<\/transcript/gi, '<\\/transcript')}
 </transcript>
@@ -3165,9 +3188,9 @@ async function writeSummaryPage(
     }
   }
 
-  const fileWriteRaw = (await engine.getConfig('dream.synthesize.summary_file_write'))?.trim().toLowerCase();
+  const fileWrite = await readSwitch(engine, 'dream.synthesize.summary_file_write', true);
   const noCheckout = brainDir === null && !maintenance?.binding;
-  const fileWriteEnabled = !(noCheckout || fileWriteRaw === 'false' || fileWriteRaw === '0' || fileWriteRaw === 'off');
+  const fileWriteEnabled = !noCheckout && fileWrite;
   let dbOnlyTier = false;
   if (fileWriteEnabled && brainDir !== null) {
     try {

@@ -24,6 +24,7 @@
  *   re-import projects, so the reconciler keeps it) with the caller's embedding and session. The caller's
  *   PreparedMutation carries `snapshot.revision` as its observedRevision: the coordinator re-checks it under the page
  *   lock, so the cell read here is the cell at publication.
+ * On a page a connector writes, and with `databaseOnly`, `append` writes no row: the fact goes to the facts table alone (connector-pages.ts).
  */
 import type { BrainEngine, NewFact } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
@@ -46,6 +47,7 @@ import { chooseBodyStorage, readPageBodyPolicy } from '../page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { effectiveBytesBlock } from '../import-screen.ts';
 import { EMBED_SKIP_KEY } from '../embed-skip.ts';
+import { trimBody } from '../trim-body.ts';
 import { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } from './withdrawal.ts';
 import { prepareSegmentedSpliceMutation } from '../persistence/page-append.ts';
 import type { BodyReplacement, SplicePage } from '../page-body/splice.ts';
@@ -70,6 +72,8 @@ import { fenceRowOf, withHeldFactsFence, type FenceRowInput } from './unfenced-f
 import { rewriteVersionBodies } from './purge.ts';
 import { carriesClaimSql, claimNeedles } from './purge-verify.ts';
 import { dropFactsFenceRows, withdrawnFact } from './withdrawal-overlay.ts';
+import { isConnectorPage } from './connector-pages.ts';
+import { claimOriginOf, type ClaimOrigin } from './claim-origin.ts';
 
 /**
  * @internal The forced probe of the segmented remember cost test (test/large-pages/remember-cost.test.ts): every fence
@@ -110,8 +114,10 @@ export type FenceFactAppendInput = {
   pendingTier: TrustTier;
   /** GST-5715 (Loop 3 #5): true when this remember also retires a companion page's holding row. */
   multiPageTargets?: boolean;
+  /** The fact belongs in no file: no row, as for a page a connector writes. */
+  databaseOnly?: boolean;
 } & (
-  | { mode?: 'append'; supersede?: { rowNum: number; validUntil: Date | null };
+  | { mode?: 'append'; supersede?: ReadonlyArray<{ rowNum: number; validUntil: Date | null }>;
       /** GST-2875: the facts row is stored at this visibility while its cell keeps the fact's (a widening the owner decides). */ storedVisibility?: string }
   | { mode: 'index-existing'; rowNum: number }
 );
@@ -119,8 +125,8 @@ export type FenceFactAppendInput = {
 export interface FenceFactAppend {
   /** The page write callers compose into their PreparedMutation (file, exclusiveSources, validate); null in index-existing. */
   prepared: PreparedMutation | null;
-  /** The fence row the fact is indexed from. */
-  rowNum: number;
+  /** The fence row the fact is indexed from; null for a fact that goes to the facts table only (`databaseOnly`, or about a page a connector writes). */
+  rowNum: number | null;
   /** `{ fences_normalized }` for the receipt when this write normalized the stored fence; empty otherwise. */
   fencesNormalized: Record<string, unknown>;
   /** In the publication transaction: the page write (its tier kept, #5575 ENG-1), then the facts row at `rowNum`. */
@@ -132,6 +138,12 @@ export function requestReceiptFix(row: WriteRequest): Action {
   return row.principal_kind === 'local_cli'
     ? readFix(`Reads request ${row.request_id}'s durable receipt: its state and outcome, read-only.`, { argv: ['gbrain', 'write-request', '--', row.request_id] })
     : readFix(`Shows source ${row.source_id}'s writer and requests in flight, including ${row.request_id}, read-only.`, { argv: ['gbrain', 'sources', 'writer', 'status', '--source', row.source_id, '--json'] });
+}
+
+function pageMovedDuringAppend(row: WriteRequest): OperationError {
+  return opError('revision_conflict', 'The entity page changed during preparation.',
+    `Another write changed ${row.slug} in source ${row.source_id} while request ${row.request_id} was prepared, so it did not save. Check that request's receipt; once it shows conflict, nothing was saved and submitting it again is safe.`,
+    { fix: requestReceiptFix(row) });
 }
 
 /** In the publication transaction, after the page row: the facts row at `rowNum` of the request's page. */
@@ -146,10 +158,10 @@ async function insertFenceFactRow(tx: BrainEngine, row: WriteRequest, rowNum: nu
     { fix: requestReceiptFix(row) });
 }
 
-/** One fact as its fence cell at `rowNum` (`fenceRowOf`, the one renderer); on a holding page a held fact names its entity (GST-2492). */
-function fenceCellFor(fact: FenceFactAppendInput['fact'], rowNum: number, slug: string): ReturnType<typeof fenceRowOf> {
+/** One fact as its fence cell at `rowNum` (`fenceRowOf`, the one renderer), with who made the claim (claim-origin.ts); on a holding page a held fact names its entity (GST-2492). */
+function fenceCellFor(fact: FenceFactAppendInput['fact'], rowNum: number, slug: string, origin: ClaimOrigin | undefined): ReturnType<typeof fenceRowOf> {
   const entity = isHoldingSlug(slug) && fact.entity_slug ? { entity: fact.entity_slug } : {};
-  return { ...entity, ...fenceRowOf({ kind: (fact.kind ?? 'fact') as FenceRowInput['kind'], visibility: fact.visibility ?? 'private', context: fact.context ?? null, valid_from: fact.valid_from,
+  return { ...entity, ...(origin ? { origin } : {}), ...fenceRowOf({ kind: (fact.kind ?? 'fact') as FenceRowInput['kind'], visibility: fact.visibility ?? 'private', context: fact.context ?? null, valid_from: fact.valid_from,
     valid_until: fact.valid_until ?? null, source: fact.source, claim_metric: fact.claim_metric ?? null, claim_value: fact.claim_value ?? null,
     claim_unit: fact.claim_unit ?? null, claim_period: fact.claim_period ?? null, attributed_to: fact.attributed_to ?? null,
     notability: fact.notability ?? null, confidence: fact.confidence ?? null }, rowNum, fact.fact) };
@@ -167,7 +179,7 @@ export async function prepareFenceFactCreate(engine: BrainEngine, row: WriteRequ
   const indexedMax = await engine.maxFenceRowNum(row.source_id, row.slug);
   const rowNum = indexedMax + 1;
   const { expected_revision: _ignored, ...intent } = row.intent ?? {};
-  const content = `${input.frontmatter}\n${upsertFactRow(`${input.heading}\n`, fenceCellFor(input.fact, rowNum, row.slug)).body}`;
+  const content = `${input.frontmatter}\n${upsertFactRow(`${input.heading}\n`, fenceCellFor(input.fact, rowNum, row.slug, claimOriginOf(input.pendingTier, row.intent?.content_origin))).body}`;
   const prepared = await withPendingFenceRows({ ...page, rowNums: [rowNum], tier: input.pendingTier },
     () => preparePageMutation(engine, { ...row, intent: { ...intent, content, force: false } }, config, undefined, signal, { unprojected: true, ...(input.multiPageTargets ? { multiPageTargets: true } : {}) }));
   if (prepared.observedRevision !== null) {
@@ -216,6 +228,18 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
     return { prepared: null, rowNum, fencesNormalized: {}, apply: async tx => ({ id: await insert(tx, rowNum, indexed) }) };
   }
 
+  if (input.databaseOnly || snapshot && await isConnectorPage(engine, row.source_id, row.slug)) {
+    // The page's text stays as it is, except that the row this fact replaces is struck in the table that holds it.
+    const struck = input.supersede?.length ? await prepareFenceRowRetirement(engine, row, config, row.slug,
+      { rowNum: input.supersede.map(old => old.rowNum), note: 'superseded', validUntil: input.supersede[0]!.validUntil, ownPage: true }, signal) : null;
+    if (struck && struck.observedRevision !== snapshot?.revision) throw pageMovedDuringAppend(row);
+    return { prepared: struck?.mutation ?? null, rowNum: null, fencesNormalized: {}, apply: async tx => {
+      const pageReceipt = struck ? await withPageTierKept(tx, page, () => struck.mutation.apply(tx)) : undefined;
+      const stored = await tx.insertFact({ ...fact, valid_from: fact.valid_from ?? pageDate, ...(input.storedVisibility ? { visibility: input.storedVisibility as NewFact['visibility'] } : {}) }, { source_id: row.source_id }); // gbrain-allow-direct-insert: coordinator publication of a fact about a page a connector writes, which takes no fact rows, or of one that belongs in no file
+      return { id: stored.id, ...(pageReceipt ? { pageReceipt } : {}) };
+    } };
+  }
+
   // #6188 (D20): the stored fence is normalized in this same write; a residual refuses typed `target_fence_malformed`.
   const target = snapshot ? await normalizeTargetFences(engine, { sourceId: row.source_id, slug: row.slug, kind: 'facts', page: base })
     : { page: { compiled_truth: '', timeline: '' }, fixes: [] };
@@ -227,7 +251,7 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
   const section = factsFenceSection(target.page);
   const fenced = { compiled_truth: target.page.compiled_truth, timeline: target.page.timeline ?? '' };
   const rowNum = Math.max(indexedMax, ...[fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, page).facts.map(f => f.rowNum))) + 1;
-  const cell = fenceCellFor(fact, rowNum, row.slug);
+  const cell = fenceCellFor(fact, rowNum, row.slug, claimOriginOf(input.pendingTier, row.intent?.content_origin));
   const unfenced = snapshot ? (await withHeldFactsFence(engine, row.source_id, row.slug, fenced))[section] : fenced[section];
   // #6385 R12: an entity fence that does not parse cleanly refuses typed instead of losing the rows it skipped.
   // A person's own text in its table refuses it too, except on a holding page: the caller never named that page, and one line there would stop every save (#13031).
@@ -236,11 +260,11 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
     if (!besideText) return { ...fenced, [section]: upsertFactRow(unfenced, cell, page).body };
     const editor = factRowEditor({ ...fenced, [section]: unfenced, slug: row.slug }, section);
     editor.append({ ...cell, rowNum });
-    if (input.supersede) editor.strike(input.supersede.rowNum, rowNum, input.supersede.validUntil ? formatFenceDate(input.supersede.validUntil) : undefined);
+    for (const old of input.supersede ?? []) editor.strike(old.rowNum, rowNum, old.validUntil ? formatFenceDate(old.validUntil) : undefined);
     const { compiled_truth, timeline } = editor.page();
     return { compiled_truth, timeline };
   });
-  if (input.supersede && !besideText) next = refuseUnparsedRewrite(target.page, row.slug, row.source_id, () => strikeFactRowInPage({ ...next, slug: row.slug }, input.supersede!.rowNum, rowNum, input.supersede!.validUntil ? formatFenceDate(input.supersede!.validUntil) : undefined));
+  if (!besideText) for (const old of input.supersede ?? []) next = refuseUnparsedRewrite(target.page, row.slug, row.source_id, () => strikeFactRowInPage({ ...next, slug: row.slug }, old.rowNum, rowNum, old.validUntil ? formatFenceDate(old.validUntil) : undefined));
   const clearHold = snapshot !== null && readFenceBlocks(next, 'facts').state === 'parsed';
   const content = serializePageToMarkdown({ ...base, ...next }, snapshot?.tags ?? []);
   // The canonical parser/chunker and durable filesystem publication; the CAS binds this render to the snapshot.
@@ -251,7 +275,7 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
   // preparation budget and was lost; it remains for a splice that declines. The spliced regions are the ones that path
   // stores: trimmed, with rows withdrawn kept struck and purged rows dropped, as its import does.
   const spliced = snapshot && isSegmentedPage(snapshot.page) && !fenceAppendProbe.wholeBody ? await withPendingFenceRows(pending, async () => {
-    const region = async (text: string) => (await preserveWithdrawnFenceRows(engine, row.source_id, text, row.slug)).trim();
+    const region = async (text: string) => trimBody(await preserveWithdrawnFenceRows(engine, row.source_id, text, row.slug));
     const stored = { compiled_truth: await region(next.compiled_truth), timeline: await region(next.timeline) };
     // The splice skips what only that path's import decides, so it declines where the import would decide otherwise:
     // household and rule admission, inline storage under the current writer policy, the single-string page ceiling,
@@ -280,11 +304,7 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
   const prepared = spliced ?? await withPendingFenceRows(pending,
     () => preparePageMutation(engine, { ...row, ...(snapshot && rememberAcceptsPageCreatedSince(row, snapshot) ? { page_id: snapshot.page.id } : {}),
       intent: { ...row.intent, content, ...(snapshot ? { expected_revision: snapshot.revision } : {}), force: false } }, config, undefined, signal, { unprojected: true, ...(input.multiPageTargets ? { multiPageTargets: true } : {}) }));
-  if (prepared.observedRevision !== (snapshot?.revision ?? null)) {
-    throw opError('revision_conflict', 'The entity page changed during preparation.',
-      `Another write changed ${row.slug} in source ${row.source_id} while request ${row.request_id} was prepared, so it did not save. Check that request's receipt; once it shows conflict, nothing was saved and submitting it again is safe.`,
-      { fix: requestReceiptFix(row) });
-  }
+  if (prepared.observedRevision !== (snapshot?.revision ?? null)) throw pageMovedDuringAppend(row);
   return { prepared, rowNum, fencesNormalized, apply: async tx => {
     const pageReceipt = await withPageTierKept(tx, page, () => prepared.apply(tx));
     if (clearHold && !prepared.noop) await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId: row.source_id, ownerKey: fenceOwnerKey(row.slug) });
@@ -347,7 +367,8 @@ export async function assertFileBackedRetirementWorktree(
  * row is gone (nothing in a file to strike). The page write is prepared unprojected, as remember's own is.
  */
 export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, slug: string,
-  retire: { rowNum: number | readonly number[]; note: string; validUntil: Date | null; forgotten?: boolean; remove?: boolean; drop?: readonly HeldDrop[]; multiPageTargets?: boolean; facts?: ReadonlyArray<IndexedFact & { row_num: number | null }> }, signal?: AbortSignal):
+  retire: { rowNum: number | readonly number[]; note: string; validUntil: Date | null; forgotten?: boolean; remove?: boolean; drop?: readonly HeldDrop[]; multiPageTargets?: boolean; facts?: ReadonlyArray<IndexedFact & { row_num: number | null }>;
+    /** The page is the request's own, whose authority was decided at admission. */ ownPage?: boolean }, signal?: AbortSignal):
   Promise<(CompanionPage & { mutation: PreparedMutation }) | null> {
   const retired = new Set([retire.rowNum].flat()), drop = new Set((retire.drop ?? []).map(d => d.row_num));
   const snapshot = await engine.readPageSnapshot(slug, { sourceId: row.source_id, includeDeleted: true });
@@ -357,7 +378,10 @@ export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteR
   // #6188 / #6385 R12, as the append: the stored fence is normalized first and a residual refuses typed instead of losing the rows it skipped.
   const target = await normalizeTargetFences(engine, { sourceId: row.source_id, slug, kind: 'facts', page: base });
   const fenced = { compiled_truth: target.page.compiled_truth, timeline: target.page.timeline ?? '' };
-  const section = (['compiled_truth', 'timeline'] as const).find(key => parseFactsFenceFor(fenced[key], { slug }).facts.some(f => (retired.has(f.rowNum) && f.active) || (drop.has(f.rowNum) && !f.active)));
+  // Both sides of the timeline marker can use one number (#13338), so the section that holds a named fact comes first.
+  const holds = (f: ParsedFact) => (retire.facts ?? []).some(fact => fact.row_num === f.rowNum && rowHoldsFact(f, fact, slug));
+  const sectionWith = (wanted: (f: ParsedFact) => boolean) => (['compiled_truth', 'timeline'] as const).find(key => parseFactsFenceFor(fenced[key], { slug }).facts.some(wanted));
+  const section = sectionWith(f => f.active && holds(f)) ?? sectionWith(f => (retired.has(f.rowNum) && f.active) || (drop.has(f.rowNum) && !f.active));
   if (!section) return null;
   const parsed = parseFactsFenceFor(fenced[section], { slug });
   for (const planned of retire.drop ?? []) {
@@ -368,7 +392,7 @@ export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteR
         { fix: requestReceiptFix(row as WriteRequest) });
     }
   }
-  await assertFileBackedRetirementWorktree(engine, row, slug, snapshot.page.source_path);
+  if (!retire.ownPage) await assertFileBackedRetirementWorktree(engine, row, slug, snapshot.page.source_path);
   const until = retire.validUntil ? formatFenceDate(retire.validUntil) : undefined;
   // #13277: a connector names the `facts` it ends. A row that has since taken the number of one is not that fact, and is
   // not ended.

@@ -40,11 +40,11 @@ import { FILE_DRIFT_VERSION, type GitHoldMeta, type GitHoldRecord, type PageWrit
 import { classifyTerminal } from './terminal-classify.ts';
 import { VERSION } from '../../version.ts';
 import { concurrentWriteHold, concurrentWriteProof } from './sync-concurrent-write.ts';
-import { KEEP_DISK_ABANDONED_PREFIX } from './verb-errors.ts';
+import { keptDiskMessage } from './verb-errors.ts';
 
 export { HOLD_ATTEMPTS_NEEDS_HUMAN } from './sync-fault-class.ts';
 
-type HoldEntry = Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'action' | 'driftHistoryUnread'>;
+type HoldEntry = Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'undoneFrom' | 'action' | 'driftHistoryUnread'>;
 
 /**
  * The working-tree bytes of `path` when they are exactly what HEAD commits for it (their blob id equals
@@ -115,7 +115,7 @@ export function dependentHold(entry: HoldEntry, slug: string, pageId: number | n
     message: `${entry.path} changes page ${slug}, which ${predecessor.path} changes earlier in the same sync, and ${predecessor.path} is held (${predecessor.code}); this file waits on it and the next sync after that hold clears imports it.`,
     upstream_version: typeof intent.content === 'string' ? sha256(intent.content) : null,
     meta: { recovery_version: RECOVERY_VERSION, ...(typeof intent.blobOid === 'string' ? { blob_oid: intent.blobOid } : {}), ...(entry.working ? { working: true } : {}),
-      ...(rename ? { rename_from: rename } : {}), ...(entry.action === 'delete' ? { deleted: true as const } : {}), blocked_on: predecessor.path } };
+      ...(rename ? { rename_from: rename } : {}), ...(entry.undoneFrom ? { undone_from: entry.undoneFrom } : {}), ...(entry.action === 'delete' ? { deleted: true as const } : {}), blocked_on: predecessor.path } };
 }
 
 /**
@@ -134,7 +134,7 @@ function base(entry: HoldEntry, slug: string, pageId: number | null, code: 'conc
   const rename: SyncRename | undefined = entry.renameFrom ?? entry.renameHeld;
   return { path: entry.path, source_path: entry.sourcePath, slug, page_id: pageId, code, message, upstream_version: content === null ? null : sha256(content),
     meta: { recovery_version: RECOVERY_VERSION, ...(blobOid ? { blob_oid: blobOid } : {}), ...(entry.working ? { working: true } : {}),
-      ...(rename ? { rename_from: rename } : {}), ...(entry.action === 'delete' ? { deleted: true as const } : {}), ...meta } };
+      ...(rename ? { rename_from: rename } : {}), ...(entry.undoneFrom ? { undone_from: entry.undoneFrom } : {}), ...(entry.action === 'delete' ? { deleted: true as const } : {}), ...meta } };
 }
 
 /**
@@ -145,7 +145,7 @@ function base(entry: HoldEntry, slug: string, pageId: number | null, code: 'conc
  * page revision changes.
  */
 export function fileDriftHold(entry: HoldEntry, slug: string, pageId: number | null, intent: Pick<SyncIntent, 'content' | 'blobOid'>,
-  observed: { sides: 'database' | 'both' | 'unknown'; revision: string | null; proof: PageChangeProof | null; sharedOrigin: boolean; baseline?: string | null }): HeldEntry {
+  observed: { sides: 'database' | 'both' | 'unknown'; revision: string | null; proof: PageChangeProof | null; sharedOrigin: boolean; baseline?: string | null; differs?: string[] }): HeldEntry {
   const by = observed.proof ? `${observed.proof.operation} request ${observed.proof.request_id} wrote page ${slug} straight to the database` : `page ${slug} changed in the database`;
   const file = observed.sides === 'database' ? 'its file did not change in Git' : 'its file changed too';
   // GBRA-133: with no import record and no database write on record, nothing shows the database side changed.
@@ -153,11 +153,14 @@ export function fileDriftHold(entry: HoldEntry, slug: string, pageId: number | n
   const held = observed.sides === 'unknown' && !observed.proof
     ? `page ${slug} differs from its file and has no import record to tell whether the file or the database changed; the page also ${observed.baseline ? 'differs from the file at the last synced commit' : 'has no file at the last synced commit to compare with'}`
     : `${by} since the file was last imported and ${observed.sides === 'unknown' ? 'there is no import record to tell whether the file changed too' : file}`;
+  // #14544: `repair file-drift` can read the same page and file as equal, so the hold says what sync saw. Names only, never values.
+  const differs = (observed.differs ?? []).slice(0, 12).map(name => name.slice(0, 60));
   return base(entry, slug, pageId, 'file_drift',
-    `${entry.path}: ${held}, so sync held the import instead of overwriting the database version; the rest of the source synced.`,
+    `${entry.path}: ${held}, so sync held the import instead of overwriting the database version; the rest of the source synced.${differs.length ? ` Sync read a difference in: ${differs.join(', ')}.` : ''}`,
     intent.content ?? null, intent.blobOid, { sides: observed.sides, drift_version: FILE_DRIFT_VERSION, ...(entry.driftHistoryUnread ? { history_unread: true as const } : {}), ...(observed.sides !== 'database' ? { side: observed.sides } : {}), ...(observed.revision ? { page_revision: observed.revision } : {}),
       ...(observed.proof ? { competing_request_id: observed.proof.request_id, competing_operation: observed.proof.operation } : {}),
-      ...(observed.sharedOrigin ? { shared_origin: true as const } : {}) });
+      ...(observed.sharedOrigin ? { shared_origin: true as const } : {}),
+      ...(differs.length ? { differs } : {}) });
 }
 
 /**
@@ -224,7 +227,7 @@ export function pinnedWorktreeConflict(done: Pick<WriteRequest, 'state' | 'error
 export function fileChangedAfterAdmission(done: Pick<WriteRequest, 'state' | 'error_code' | 'error_message'>): boolean {
   return done.state !== 'committed' && done.error_code === 'source_changed'
     && (['The imported file changed after sync admission.', 'The canonical file changed after preparation.', 'The canonical file changed during preparation.'].includes(done.error_message ?? '')
-      || (done.error_message ?? '').startsWith(KEEP_DISK_ABANDONED_PREFIX));
+      || keptDiskMessage(done.error_message));
 }
 
 /** The message of a held deletion refused because HEAD moved past the commit its move check read (sync-prepare.ts). */

@@ -6,6 +6,7 @@
  *   - --budget-usd with model not in pricing.ts → fail-closed BEFORE any call
  */
 import { describe, test, expect, beforeAll, afterAll, afterEach } from 'bun:test';
+import { frontierModel } from '../src/core/eval/frontier-models.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { checkJudgePanelQuorum, DEFAULT_MODEL_PANEL, runEval } from '../src/core/takes-quality-eval/runner.ts';
@@ -61,28 +62,13 @@ describe('runner boundaries — pre-LLM (no API calls fire)', () => {
   });
 
   test('--budget-usd null with unknown model → does NOT pre-flight pricing (allowed; cost may be unknown)', async () => {
-    // Without --budget-usd, the runner doesn't need exact pricing — it
-    // estimates best-effort and prints what it knows. Unknown model just
-    // contributes 0 to cost_usd. The runner shouldn't pre-flight error.
-    //
-    // We can't actually call the unknown model (provider lookup would fail)
-    // so we test the negative: pre-flight does NOT fire when budgetUsd is null.
-    // The actual call would error at gateway level, separate from pricing.
-    //
-    // Verify by checking that the error (if any) is NOT the no_pricing
-    // refusal — it should be a provider-resolve error.
-    try {
-      await runEval(engine, {
-        models: ['unknown:gpt-99'],
-        budgetUsd: null,
-        limit: 1,
-      });
-    } catch (e) {
-      // If the call reached the gateway, the error message should be
-      // about provider/recipe, NOT pricing.
-      const msg = (e as Error).message;
-      expect(msg).not.toContain('no pricing for chat model');
-    }
+    await engine.putPage('test/no-budget', { type: 'note', title: 't', compiled_truth: 'b', frontmatter: {} });
+    const [page] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'test/no-budget'`);
+    await engine.addTakesBatch([{ page_id: page!.id, row_num: 1, claim: 'uncapped claim', kind: 'take', holder: 'world', weight: 0.5 }]);
+    // Without a cap no price is needed: the judge is tried, and only its missing provider stops the run.
+    const { receipt, budgetAborted } = await runEval(engine, { models: ['unknown:gpt-99'], budgetUsd: null, limit: 1 });
+    expect({ verdict: receipt.verdict, budgetAborted }).toEqual({ verdict: 'inconclusive', budgetAborted: false });
+    expect(receipt.errors?.map(e => e.modelId)).toEqual(['unknown:gpt-99']);
   });
 
   test('default panel with only 1 usable provider (OpenAI + Anthropic, no Google/DeepSeek) returns zero-call inconclusive receipt BEFORE any paid call', async () => {
@@ -290,7 +276,7 @@ describe('runner boundaries — pre-LLM (no API calls fire)', () => {
     });
     const res = checkJudgePanelQuorum(DEFAULT_MODEL_PANEL);
     expect(res.ok).toBe(true);
-    expect(res.usable).toEqual(['google:gemini-4-neon', 'anthropic:claude-opus-5-5']);
+    expect(res.usable).toEqual([frontierModel('google/frontier'), frontierModel('anthropic/opus')]);
     expect(res.unavailable).toEqual(['deepseek:deepseek-v4-pro']);
   });
 });

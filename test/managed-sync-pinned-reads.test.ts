@@ -124,7 +124,10 @@ async function dump(e: BrainEngine, root: string): Promise<Record<string, string
     if (typeof value === 'string') {
       const text = value.replaceAll(root, '<root>');
       if (UUID.test(text)) return `<uuid:${key}>`;
-      if (TIMESTAMP.test(text) && !/[T ]00:00:00(\.0+)?([+-]00(:00)?|Z)?$/.test(text)) return '<time>';
+      // A run timestamp that lands exactly on midnight UTC (legacy_markers_at is a plain Date, so it can) is still a
+      // timestamp: the arms of one run must not differ only because it crossed 00:00. A date-like fixture value
+      // without a time of day is never touched.
+      if (TIMESTAMP.test(text) && (!/[T ]00:00:00(\.0+)?([+-]00(:00)?|Z)?$/.test(text) || key.endsWith('_at') || key === 'at')) return '<time>';
       return text;
     }
     return value;
@@ -254,12 +257,11 @@ const backends: Array<[string, () => Promise<{ engine: BrainEngine; close: () =>
 ];
 
 for (const [backend, open] of backends) {
-  test(`${backend}: windowed pinned reads leave the same rows as per-entry reads, with far fewer Git processes`, async () => {
-    if (backend === 'postgres' && !process.env.DATABASE_URL) return;
+  test.skipIf(backend === 'postgres' && !process.env.DATABASE_URL)(`${backend}: windowed pinned reads leave the same rows as per-entry reads, with far fewer Git processes`, async () => {
     const results = [];
     for (const arm of ARMS) {
       const result = await runArm(backend, arm, open);
-      if (!result) return;
+      if (!result) throw new Error(`${backend} arm ${arm.name} was stopped at the test deadline`);
       results.push(result);
     }
     const [legacy, ...windowed] = results;
@@ -306,8 +308,7 @@ for (const [backend, open] of backends) {
  * started the window at its own index, so the head missed it and listed it again (2).
  */
 for (const [backend, open] of backends) {
-  test(`${backend}: a delta round over existing pages lists its pinned tree once (the prescreen seeds the window)`, async () => {
-    if (backend === 'postgres' && !process.env.DATABASE_URL) return;
+  test.skipIf(backend === 'postgres' && !process.env.DATABASE_URL)(`${backend}: a delta round over existing pages lists its pinned tree once (the prescreen seeds the window)`, async () => {
     const dir = join(home, `${backend}-seeded`), root = join(dir, 'repo');
     mkdirSync(root, { recursive: true }); git(root, 'init', '-q');
     const note = (i: number, body: string) => `---\ntitle: Seeded ${i}\ntype: note\n---\n${body}\n`;
@@ -335,8 +336,7 @@ for (const [backend, open] of backends) {
   }, 120_000);
 }
 
-test('the entries of one aligned block share a pinned window whichever of them reads first', async () => {
-  if (process.platform === 'win32') return;
+test.skipIf(process.platform === 'win32')('the entries of one aligned block share a pinned window whichever of them reads first', async () => {
   const dir = join(home, 'block'), root = join(dir, 'repo');
   mkdirSync(root, { recursive: true }); git(root, 'init', '-q');
   write(root, { ...Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`vault/notes/b${pad(i)}.md`, `---\ntitle: Block ${i}\n---\nBody ${i}.\n`])), 'outside/readme.md': '# Not in the source\n' }); commit(root);

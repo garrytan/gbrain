@@ -28,8 +28,16 @@ export async function previewMentionPass(engine: BrainEngine, sourceId?: string)
     readMentionPolicy(engine).then(async policy => {
       let due = 0;
       if (policy.enabled) {
-        const sources = sourceId ? [sourceId] : (await engine.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id')).map(r => r.id);
-        for (const id of sources) due += await countIndexDuePages(engine, id, linkableTypesFor(await loadSourcePack(engine, id), policy));
+        const count = async (id: string) => countIndexDuePages(engine, id, linkableTypesFor(await loadSourcePack(engine, id), policy));
+        if (sourceId !== undefined) {
+          // GBRA-133: whether the source is archived is read alongside its count, not before it.
+          const [[source], n] = await Promise.all([
+            engine.executeRaw<{ archived: boolean | null }>('SELECT archived FROM sources WHERE id = $1', [sourceId]), count(sourceId)]);
+          due = !source || source.archived ? 0 : n;
+        } else {
+          const sources = await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id');
+          for (const { id } of sources) due += await count(id);
+        }
       }
       return { policy, due };
     })]);

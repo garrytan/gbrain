@@ -35,37 +35,9 @@ import { segmentedReadDocument } from '../page-window/segmented.ts';
 import { getVersionsKnownAsOf, KNOWN_AS_OF_PARAM, VERSIONS_DIFF_PARAM } from './known-as-of.ts';
 import type { GetVersionsOpts, PageVersionRows } from '../page-state/version-types.ts';
 import { scopedRawRead } from './scoped-raw-read.ts';
-import { STATS_BY_PARAMS, statsBy, wantsStatsBy } from './stats-by.ts';
+import { countedSources, diagnosticScope } from './stats.ts';
 
 // --- Admin ---
-
-/**
- * #4592: the #4433 ladder, shared by the three diagnostic aggregates
- * (get_stats / get_health / get_brain_identity). Trusted local CLI keeps the
- * brain-wide view; every remote caller is confined to sourceScopeOpts(ctx)
- * (federated array > scalar > the unmatchable __all__ sentinel, which
- * fail-closes to zeros). Aggregates leak by subtraction, so they scope like
- * reads.
- */
-function diagnosticScope(ctx: OperationContext): { sourceId?: string; sourceIds?: string[] } {
-  return !appliesRemoteReadPolicy(ctx.remote) ? {} : ctx.remote === false ? localFederatedScope(ctx) : sourceScopeOpts(ctx);
-}
-
-const get_stats: Operation = {
-  name: 'get_stats',
-  mutating: false,
-  idempotent: true,
-  outputRedaction: 'no_stored_text',
-  description: 'Brain statistics (page count, chunk count, etc.) — remote callers see counters confined to their source grant. ' +
-    'Pass by (source, type or source,type), since or collapse_aliases for live page counts per group instead, with distinct-slug totals so cross-source twins are not double counted.',
-  params: STATS_BY_PARAMS,
-  handler: async (ctx, p) => {
-    if (wantsStatsBy(p)) return statsBy(ctx, p, diagnosticScope(ctx));
-    return ctx.engine.getStats(diagnosticScope(ctx));
-  },
-  scope: 'admin',
-  cliHints: { name: 'stats' },
-};
 
 /**
  * GBRA-431: most_connected names pages, so a remote caller sees only the ones its get_page would show (a live page
@@ -86,7 +58,7 @@ const get_health: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: 'no_stored_text',
-  description: 'Brain health dashboard (embed coverage, stale pages, orphans) — remote callers see counters confined to their source grant. Includes a `migrations {pending, pending_fresh_install, partial, wedged, skipped_future}` block from the host migration ledger so remote agents can detect wedged/outstanding host migrations without shelling into the brain host (pending_fresh_install = setup a new brain has not run yet, not a broken upgrade). `computed_at` is when the counters were read: a repeat call within `health.cache_ttl_ms` (default 30000; env GBRAIN_HEALTH_CACHE_TTL_MS; 0 disables) with no page or config change returns the memoized numbers.',
+  description: 'Brain health dashboard (embed coverage, stale pages, orphans) — remote callers see counters over the sources they can read, listed in `counted_sources`. Includes a `migrations {pending, pending_fresh_install, partial, wedged, skipped_future}` block from the host migration ledger so remote agents can detect wedged/outstanding host migrations without shelling into the brain host (pending_fresh_install = setup a new brain has not run yet, not a broken upgrade). `computed_at` is when the counters were read: a repeat call within `health.cache_ttl_ms` (default 30000; env GBRAIN_HEALTH_CACHE_TTL_MS; 0 disables) with no page or config change returns the memoized numbers.',
   params: {},
   handler: async (ctx) => {
     // The `migrations` block below stays GLOBAL for scoped callers by
@@ -118,7 +90,7 @@ const get_health: Operation = {
     } catch {
       migrations = { error: 'ledger_unreadable' };
     }
-    return { ...health, most_connected: await visibleMostConnected(ctx, scope, health.most_connected), migrations };
+    return { ...health, most_connected: await visibleMostConnected(ctx, scope, health.most_connected), migrations, ...countedSources(scope) };
   },
   scope: 'admin',
   cliHints: { name: 'health' },
@@ -142,12 +114,13 @@ const get_brain_identity: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: 'no_stored_text',
-  description: 'Brain identity + counters for thin-client banner — remote callers see counters confined to their source grant. Returns version, engine kind, page/chunk counts and capabilities (large_pages_v1: windowed get_page; known_names_v1: the known_names op). Read-scope.',
+  description: 'Brain identity + counters for thin-client banner — remote callers see counters over the sources they can read, listed in counted_sources. Returns version, engine kind, page/chunk counts and capabilities (large_pages_v1: windowed get_page; known_names_v1: the known_names op). Read-scope.',
   params: {},
   handler: async (ctx) => {
     // #4592: read-scope + unscoped counters made this op the quiet third
     // aggregate leak (the issue named only stats/health). Same ladder.
-    const stats = await ctx.engine.getStats(diagnosticScope(ctx));
+    const scope = diagnosticScope(ctx);
+    const stats = await ctx.engine.getStats(scope);
     // v0.42 self-upgrade: surface a pending update on the thin-client banner
     // (bonus channel; the CLI stderr marker + `gbrain self-upgrade` are the
     // load-bearing surface). Cache-read-only, no network, fail-open.
@@ -170,6 +143,7 @@ const get_brain_identity: Operation = {
       engine: ctx.engine.kind,
       page_count: stats.page_count,
       chunk_count: stats.chunk_count,
+      ...countedSources(scope),
       last_sync_iso: null as string | null,
       update_available,
       latest_version,
@@ -398,7 +372,7 @@ const revert_version: Operation = {
   name: 'revert_version',
   idempotent: true,
   outputRedaction: 'no_stored_text',
-  description: 'Restore a page to an earlier version from its history (a new revision; history is kept). Use when an edit must be undone. Needs write scope. On a revision conflict: re-read the page with get_page and resubmit with its revision.',
+  description: 'Restore a page to an earlier version from its history (a new revision; history is kept). Facts, takes, links and timeline lines saved since stay (saved_since_kept names them). Use when an edit must be undone. Needs write scope. On a revision conflict: re-read the page with get_page and resubmit with its revision.',
   params: {
     ...PAGE_MUTATION_PARAMS,
     slug: { type: 'string', required: true, description: 'Slug of the page to revert.' },
@@ -484,6 +458,6 @@ const get_brain_health: Operation = {
 
 // Ops in EXACTLY the canonical `operations` array order.
 export const adminOperations: Operation[] = [
-  get_stats, get_health, run_doctor, get_brain_health, get_versions, revert_version,
+  get_health, run_doctor, get_brain_health, get_versions, revert_version,
   get_brain_identity, quarantine_list,
 ];

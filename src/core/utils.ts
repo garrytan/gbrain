@@ -1,12 +1,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'crypto';
 import type { Page, PageInput, PageType, Chunk, SearchResult, StalePageRow } from './types.ts';
+import { WORD_VOTE } from './search/word-vote.ts';
 import type { Take, TakeKind, TakeHit } from './engine.ts';
 import type { StaleTakeRow } from './takes-row-types.ts';
 // Leaf modules (no imports) — safe here without a cycle. Single source of
 // truth for the hash-ephemeral frontmatter keys shared with the importer.
 import { QUARANTINE_KEY, CONTENT_FLAG_KEY } from './quarantine.ts';
 import { EMBED_SKIP_KEY } from './embed-skip.ts';
+import { withoutIndentation } from './trim-body.ts';
 import { guardSegmentedBody } from './page-body/page-shape.ts';
 import type { BodyStorage } from './page-body/types.ts';
 
@@ -140,6 +142,10 @@ export const HASH_EPHEMERAL_FRONTMATTER_KEYS: readonly string[] = [
  * and the `tags` key, and tags* is `page.tags ?? frontmatter.tags` sorted
  * (importer parity: parseMarkdown hoists tags out of frontmatter; putPage
  * callers usually leave them inside — both now hash identically).
+ *
+ * The indentation of a region's first line isn't in the hash (#11933): gbrain once stored pages without it, and the hash of
+ * such a page, a purged one's included, has to stay the hash of its file. Where that indentation matters, compare it
+ * too (trim-body.ts `sameStart`).
  */
 export function contentHash(page: PageInput): string {
   const { frontmatter, tags } = contentHashFrontmatterAndTags(page);
@@ -147,8 +153,8 @@ export function contentHash(page: PageInput): string {
     .update(JSON.stringify({
       title: page.title,
       type: page.type,
-      compiled_truth: page.compiled_truth,
-      timeline: page.timeline || '',
+      compiled_truth: page.compiled_truth && withoutIndentation(page.compiled_truth),
+      timeline: withoutIndentation(page.timeline || ''),
       frontmatter,
       tags,
     }))
@@ -490,9 +496,25 @@ export function warnOncePerProcess(key: string, message: string): void {
   console.warn(message);
 }
 
+const WARN_AGAIN_AFTER_MS = 60_000;
+const _warnedLast = new Map<string, { at: number; held: number }>();
+
+/**
+ * A failure line for a log that has to show failures over time: `key` prints at most once a minute, and the next line
+ * says how many it held back. A warm CLI socket request keeps its own once-set (setWarnOnceScope).
+ */
+export function warnOncePerMinute(key: string, message: string, now: number = Date.now()): void {
+  if (warnOnceScope?.()) return warnOncePerProcess(key, message);
+  const last = _warnedLast.get(key);
+  if (last && now - last.at < WARN_AGAIN_AFTER_MS) { last.held += 1; return; }
+  _warnedLast.set(key, { at: now, held: 0 });
+  console.warn(last?.held ? `${message} (and ${last.held} more since the last line)` : message);
+}
+
 /** @internal test seam */
 export function _resetWarnOnceForTests(): void {
   _warnedKeys.clear();
+  _warnedLast.clear();
 }
 
 let _tryParseEmbeddingWarned = false;
@@ -602,6 +624,8 @@ export function rowToSearchResult(row: Record<string, unknown>): SearchResult {
   if (typeof row.source_id === 'string') {
     result.source_id = row.source_id;
   }
+  const wordVote = (row as { [WORD_VOTE]?: number })[WORD_VOTE];
+  if (wordVote !== undefined) Object.assign(result, { [WORD_VOTE]: wordVote });
   applyEffectiveDate(result, row);
   if (typeof row.message_id === 'string' && row.message_id.trim().length > 0) {
     result.message_id = row.message_id;

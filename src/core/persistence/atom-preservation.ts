@@ -59,6 +59,11 @@ function isEffectivelyPrivateAtomFrontmatter(fm: Record<string, unknown>): boole
   return vis === 'private' || vis === '';
 }
 
+/** True when a live atom's visibility is the one a re-extraction from a page of `pageVisibility` would leave on it. */
+export function atomVisibilityCurrent(pageVisibility: string, atomVisibility: string | null): boolean {
+  return (pageVisibility === 'world') === (atomVisibility === 'world') || atomVisibility === 'private';
+}
+
 function isPrivateAliasValue(key: string, value: unknown): boolean {
   const allowed = PRIVACY_ALIASES[key];
   return Boolean(allowed && typeof value === 'string' && allowed.includes(asciiLower(value.trim())));
@@ -79,9 +84,8 @@ function hasDerivedFrom(fm: Record<string, unknown>): boolean {
 /**
  * True when an existing extractor-owned atom carries its own independent privacy restriction
  * (privacy alias, pinned_question, non-Model-C readable_by, or private/unstamped visibility paired
- * with explicit lineage or editorial curation). A plain extractor atom carrying only inherited
- * `visibility: private` without atom-level ACL/curation markers follows its source page only when
- * the derivation's write tier is at or above its authoritative guard tier.
+ * with explicit lineage or editorial curation). A plain `visibility: private` is not one of these, but
+ * an extraction keeps it too (preserveAtomFrontmatter): only a person or their agent opens the atom.
  */
 function hasExplicitAtomPrivacyRestriction(fm: Record<string, unknown>): boolean {
   const vis = normalizedVisibility(fm);
@@ -408,7 +412,7 @@ export function preserveAtomFrontmatter(
   const prev = asRecord(existing);
   let changed = false;
 
-  if ((hasExplicitAtomPrivacyRestriction(prev) || (opts.guardedPrivate === true && isEffectivelyPrivateAtomFrontmatter(prev))) && incoming.visibility !== 'private') {
+  if ((normalizedVisibility(prev) === 'private' || hasExplicitAtomPrivacyRestriction(prev) || (opts.guardedPrivate === true && isEffectivelyPrivateAtomFrontmatter(prev))) && incoming.visibility !== 'private') {
     incoming.visibility = 'private';
     changed = true;
   }

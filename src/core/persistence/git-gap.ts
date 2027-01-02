@@ -3,7 +3,7 @@
  * (`gbrain sources git-gap`, commands/sources-git-gap.ts) and doctor `db_ahead_of_git` share. The one predicate for which
  * pages may have a tracked file (`declaredDatabaseOnly`), the equality contract between a page's export view
  * (readExportPage, so fact withdrawals are overlaid) and a committed blob, and filter-free reads of HEAD and the working
- * tree. Git runs only as hardened plumbing (`ls-tree`, `cat-file --batch`, `check-ignore`, `rev-parse`), which never runs
+ * tree. Git runs only as hardened plumbing (`ls-tree`, `cat-file --batch`, `check-ignore`, `diff-index`, `rev-parse`), which never runs
  * a repository's clean/smudge filter or textconv; the working tree is hashed here, never through `git status` or `git diff`.
  * Nothing here writes.
  */
@@ -15,11 +15,12 @@ import type { Page } from '../types.ts';
 import { hardenedGitStream, hardenedGitSync, HISTORY_LOG_OPTIONS, NulRecordSplitter } from '../hardened-git.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { exportBodyLedger, readExportPages, readExportWithdrawals, segmentedExportHead, segmentedExportMarkdown, type ExportSnapshot, type ExportWithdrawal } from '../export-snapshot.ts';
-import { parseMarkdown } from '../markdown.ts';
+import { classifyImportHold, parseMarkdown } from '../markdown.ts';
 import { isPrivacyDerivationPrivate, isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { alignWithStored } from './align-stored.ts';
+import { keepStoredFlushStart } from '../trim-body.ts';
 import { digest } from './digest.ts';
-import { isDeclaredReason, isNeverFiledDerivedPage } from './git-declared.ts';
+import { isDeclaredReason, isNeverFiledDerivedPage, isPrivacyClass } from './git-declared.ts';
 import { classifyDrift } from './reconcile-additive.ts';
 import { contentCanonical } from './reconcile-merge.ts';
 import { reconcileFileReading } from './reconcile-state.ts';
@@ -33,11 +34,12 @@ export type DeclaredClass = typeof DECLARED_CLASSES[number];
 
 /**
  * What decides a declared class beyond the page itself: whether the source is a read-only mirror (sourceMirrorReadOnly),
+ * whether it is someone's private source (access/private-source.ts), where the privacy classes do not apply,
  * whether the whole source is database-only (G7a: no checkout, so every write is unbound and outside strict mode), whether
  * a slug sits under a `storage.db_only` dir (isSourceDbOnlySlug, which refuses an invalid gbrain.yml) and the paths the
  * checkout's Git ignores.
  */
-export interface GitHomePolicy { mirror: boolean; databaseOnlySource?: boolean; dbOnly: (slug: string) => boolean; ignored: ReadonlySet<string> }
+export interface GitHomePolicy { mirror: boolean; databaseOnlySource?: boolean; privateSource?: boolean; dbOnly: (slug: string) => boolean; ignored: ReadonlySet<string> }
 
 /**
  * Why a page may not have a tracked file, or null when it may. gbrain never writes a read-only mirror's checkout (#5409);
@@ -51,13 +53,17 @@ export function declaredDatabaseOnly(page: { slug: string; type?: string | null;
   lineage_private?: boolean; source_path?: string | null; source_uri?: string | null; withheld_source_path?: string | null }, relativePath: string | null, policy: GitHomePolicy): DeclaredClass | null {
   if (policy.mirror) return 'mirror_source';
   if (policy.databaseOnlySource) return 'database_only_source';
-  if (isPrivacyPrivatePage(page)) return 'private';
-  if (isPrivacyDerivationPrivate(page)) return 'alias_private';
-  if (page.lineage_private) return 'lineage_private';
+  if (!policy.privateSource) {
+    if (isPrivacyPrivatePage(page)) return 'private';
+    if (isPrivacyDerivationPrivate(page)) return 'alias_private';
+    if (page.lineage_private) return 'lineage_private';
+  }
+  const withheld = policy.privateSource && isPrivacyClass(page.database_only_reason);
   // G7a (git-declared.ts): a strict publication stamps the class it declared; one whose cause is gone (an origin turned
   // public, `visibility.honor_aliases` off, the ignore rule removed) keeps it until the page is written again.
-  if (isDeclaredReason(page.database_only_reason)) return page.database_only_reason;
-  if (page.database_only_reason) return 'database_only';
+  // In a private source a privacy stamp is stale the same way, and the page may have its file now.
+  if (isDeclaredReason(page.database_only_reason) && !withheld) return page.database_only_reason;
+  if (page.database_only_reason && !withheld) return 'database_only';
   if (policy.dbOnly(page.slug)) return 'db_only_prefix';
   if (isNeverFiledDerivedPage(page.slug, page)) return 'derive_folder';
   if (relativePath !== null && policy.ignored.has(relativePath)) return 'git_ignored';
@@ -95,6 +101,22 @@ export async function ignoredPaths(root: string, relativePaths: string[]): Promi
     if (!await settle(relativePaths.slice(start, start + IGNORE_CHUNK))) return null;
   }
   return status;
+}
+
+/** What HEAD has and the index doesn't, by its path in the repository: its ignore rules count, and for the rest of HEAD they don't. */
+export async function stagedDeletions(root: string, head: HeadTree): Promise<Set<string>> {
+  const gone = new Set<string>(), splitter = new NulRecordSplitter();
+  if (!head.commit) return gone;
+  let change = '';
+  const result = await hardenedGitStream(root, ['diff-index', '--cached', '-z', head.commit, '--'], { timeoutMs: 120_000, maxBytes: 256 * 1024 * 1024, onChunk: chunk => {
+    for (const record of splitter.push(chunk)) {
+      if (!change) { change = record.toString('utf8'); continue; }
+      if (change.endsWith(' D')) gone.add(record.toString('utf8'));
+      change = '';
+    }
+  } });
+  // Without an answer Git is asked about every path.
+  return result.ok ? gone : new Set(head.blobs.keys());
 }
 
 /** One `git check-ignore` call: the ignored paths among `paths` (exit 1 means none), 'timeout', or null when Git refused it. */
@@ -150,9 +172,11 @@ function canonicalFile(raw: Buffer, importPath: string, page: ExportSnapshot['pa
   if (!Buffer.from(text).equals(raw)) return { state: 'unparseable', reason: 'not_utf8' };
   const reading = reconcileFileReading(text, importPath, page);
   const parsed = parseMarkdown(reading.content, `${page.slug}.md`, { validate: true, expectedSlug: page.slug });
-  if (parsed.errors?.some(e => !['MISSING_OPEN', 'EMPTY_FRONTMATTER'].includes(e.code))) return { state: 'unparseable', reason: 'frontmatter' };
+  // What sync reads, such as `title: Re: lunch`, is no broken file.
+  if (classifyImportHold(parsed)?.code === 'invalid_frontmatter') return { state: 'unparseable', reason: 'frontmatter' };
   if (parsed.slug !== page.slug) return { state: 'differs', paths: ['/slug'] };
   alignWithStored(parsed, page, reading.inferred, retypeStamp);
+  keepStoredFlushStart(parsed, page);
   return { state: 'parsed', canonical: contentCanonical(parsed, parsed.tags) };
 }
 
@@ -275,7 +299,7 @@ export async function worktreeBlobOid(path: string, format: ObjectFormat): Promi
     size = stat.size;
   } catch { return null; }
   const hash = createHash(format).update(`blob ${size}\0`);
-  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  try { for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; throw e; }
   return hash.digest('hex');
 }
 
@@ -325,7 +349,7 @@ const PATHSPEC_LIMIT = 32;
  * is the cheaper one; a path with CR or LF cannot be an LF-delimited stdin record. Either walks the whole scope instead.
  * Null when Git could not answer.
  */
-export async function readPathHistory(root: string, tip: string, scope: string, interest: ReadonlySet<string>, depth = EVIDENCE_DEPTH): Promise<Map<string, HistoryEntry[]> | null> {
+export async function readPathHistory(root: string, tip: string, scope: string, interest: ReadonlySet<string>, depth = EVIDENCE_DEPTH, timeoutMs = 600_000): Promise<Map<string, HistoryEntry[]> | null> {
   const history = new Map<string, HistoryEntry[]>();
   const under = scope ? `${scope}/` : '';
   const paths = [...interest].filter(path => path.startsWith(under) && path.length > under.length && !path.includes('\0'));
@@ -336,7 +360,7 @@ export async function readPathHistory(root: string, tip: string, scope: string, 
   let at = 0, seq = 0, raw: string | null = null;
   const result = await hardenedGitStream(root, ['log', ...HISTORY_LOG_OPTIONS, ...(stdin === undefined ? [] : ['--stdin']), '--end-of-options', tip, '--',
     ...(wholeScope && scope ? [`:(literal)${scope}`] : [])], {
-    stdin, timeoutMs: 600_000, onChunk: chunk => {
+    stdin, timeoutMs, onChunk: chunk => {
       for (const record of splitter.push(chunk)) {
         if (raw !== null) {
           const path = record.toString('utf8');

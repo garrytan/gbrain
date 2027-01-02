@@ -94,7 +94,6 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'write_gate_holds_stranded',
   'credential_projection_pending',
   'derived_visibility',
-  'privacy_label_ignored',
   // GBRA-218: member read access (doctor/checks/member-access.ts).
   'access_readers_malformed',
   'access_unknown_readers',
@@ -151,9 +150,10 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'child_table_orphans',
   'chronicle_projection_health',
   'auto_chronicle',
-  'auto_chronicle_default_on',
   'chronicle_config_invalid',
   'chronicle_duplicate_events',
+  // #13349: an on/off setting whose stored word does not do what it says.
+  'config_switch_words',
   'facts_drain',
   'fact_take_vectors',
   'code_chunk_metadata',
@@ -283,6 +283,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'dirty_age',
   'commits_outside_source_root',
   'quarantined_changes',
+  // #13111: a removed, unhardened or moved source whose repository still pushes (doctor/checks/backup-still-on.ts).
+  'backup_still_on',
   // PR B: commits in a source checkout that gbrain's commit ledger does not name, and page files left uncommitted (doctor/checks/foreign-writers.ts).
   'foreign_writers',
   'takes_count',
@@ -341,10 +343,14 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'slug_path_mismatch',
   // #6729: inexact renames whose identity sync did not keep, until the pair gets a disposition (doctor/checks/rename-identity-downgrades.ts).
   'rename_identity_downgrades',
+  // Pages whose file came in without most of its Timeline in the last 30 days (doctor/checks/timeline-cut.ts).
+  'timeline_cut_by_file',
   // Pages stored under an older spelling of their name, until `gbrain repair slug-spelling` moves them (doctor/checks/legacy-slug-spellings.ts).
   'legacy_slug_spellings',
   // #6609: live pages of a classic checkout whose recorded file a full sync would not find (doctor/checks/missing-recorded-files.ts).
   'missing_recorded_files',
+  // #13447: pointers in the notes folders whose stored file is gone (doctor/checks/stored-file-pointers.ts).
+  'stored_file_pointers',
   // #7130: soft-deleted pages a managed sync removed although Git never held their file (doctor/checks/uncommitted-sync-deletions.ts).
   'uncommitted_sync_deletions',
   // #6865: committed files of a managed Git source with no page and no hold, from the stored detector result (doctor/checks/unindexed-files.ts).
@@ -353,6 +359,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'sync_landing_gaps',
   // #6712: live pages whose database-only edit an incremental sync overwrote without a hold (doctor/checks/overwritten-edits.ts).
   'sync_overwritten_db_edits',
+  // Text written into a page's file while gbrain replaced it, kept because it could not go back by itself (doctor/checks/late-text.ts).
+  'late_text_kept',
   // #8071: rows a managed sync's checkpoint moved past, compared with the file at the checkpoint commit (doctor/checks/rows-behind.ts).
   'sync_rows_behind_checkpoint',
   // #7891: provenance stamps and trust markers a write removed before #7892 (doctor/checks/provenance-stamp-drift.ts).
@@ -437,6 +445,12 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'dream_write_deferred',
   'embedding_restamp_stalled',
   'connection',
+  // A brain on the opt-in rust-next engine (doctor/checks/rust-engine.ts).
+  'rust_saves',
+  'rust_files',
+  'rust_embeddings',
+  'rust_upkeep',
+  'rust_backup',
   'db_only_collector_collision',
   'federation_health',
   'google_file_modes',
@@ -446,11 +460,18 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'google_api_access',
   'google_oauth',
   'home_dir_in_worktree',
+  // Encrypted credentials on this machine: local owner only, never recorded (doctor/checks/custody.ts).
+  'custody',
+  // Keys that come from 1Password: local owner only, never recorded (doctor/checks/onepassword-sync.ts).
+  'onepassword_sync',
   'mount_path_boundary',
+  'spend_hook',
   // #13791: child safety alerts and requests the relay never got to the parent (doctor/checks/relay-parent-cards.ts).
   'relay_parent_cards',
   // GBRA-108: cron commands that run gbrain without GBRAIN_HOME (doctor/checks/cron-gbrain-home.ts).
   'cron_gbrain_home',
+  // Names in a folder's .env that gbrain does not take (doctor/checks/folder-env-names.ts).
+  'folder_env_names',
   'index_audit',
   'npm_squat',
   'oauth_client_scope_health',
@@ -501,8 +522,6 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'pglite_data_dir',
   // #6573: a local IPC socket path over the platform's AF_UNIX budget (doctor/checks/local-ipc.ts).
   'ipc_socket_path',
-  // Rust engine shadow mode's addon loads (doctor/checks/rust-engine-addon.ts); not_applicable unless shadow mode is on.
-  'rust_engine_addon',
   // db-availability loop: engine-fit + repair-recurrence signals.
   'pglite_scale',
   'db_repair_recurrence',
@@ -555,6 +574,8 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'guard_ledger_checks',
   // GST-3032: the owner-only delete triggers that mark rows derived from a removed owner-only origin (v322).
   'owner_only_marks_triggers',
+  // What the retired Rust engine's shadow mode left in a Postgres brain or on this machine (doctor/checks/shadow-leftovers.ts).
+  'shadow_leftovers',
   // A Postgres brain whose server_encoding is not UTF8 (doctor/checks/database-encoding.ts).
   'database_encoding',
   'rls_event_trigger',

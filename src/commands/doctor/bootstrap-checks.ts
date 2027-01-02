@@ -10,8 +10,9 @@ import type { BrainEngine } from '../../core/engine.ts';
 import { LATEST_VERSION } from '../../core/migrate.ts';
 // Agent-bootstrap doctor group (plan B2/B4/ENG-4 + one-live-serve note).
 import { harnessReceiptProblem, readHarnessReceiptState, readReceipt, type HarnessReceipt } from '../../core/bootstrap/format.ts';
+import { movedWorkspaceNotice } from '../../core/bootstrap/moved-workspace.ts';
 import { probeLivePgliteHolder, resolveBrainDataDir } from '../../core/bootstrap/uninstall.ts';
-import { readRunbookStamp, hooksInstalled, listVerifyRuns } from '../../core/bootstrap/status.ts';
+import { gitOriginUrl, readRunbookStamp, hooksInstalled, listVerifyRuns } from '../../core/bootstrap/status.ts';
 import { resolveGbrainHome } from '../../core/gbrain-home.ts';
 import { hasCapability, lacksRawSql } from '../../core/engine-capabilities.ts';
 import { readWriterDiagnostics } from '../../core/persistence/diagnostics.ts';
@@ -78,6 +79,17 @@ function pushHealthCheck(root: string | null | undefined, status: 'warn' | 'fail
       'A managed canonical worktree is published by its persistence owner, not by a workspace push; the probe shows whether that owner is running and publishing, and changes nothing.',
       'bootstrap_push_health'),
   };
+}
+
+/** #14045: the workspace the hooks push was moved, so its push record says nothing: warn, and keep another workspace's failure in the row. */
+async function pushMovedWorkspace(checks: Check[], home: string): Promise<void> {
+  let notice: string | null = null;
+  try { notice = await movedWorkspaceNotice(home, process.cwd(), gitOriginUrl, { anywhere: true }); } catch { return; } // nothing to compare: the row above stands
+  if (notice === null) return;
+  const row = checks.find(check => check.name === 'bootstrap_push_health');
+  if (!row) checks.push({ name: 'bootstrap_push_health', status: 'warn', message: notice });
+  else if (row.status === 'ok') Object.assign(row, { status: 'warn', message: notice });
+  else row.message = `${notice} ${row.message}`;
 }
 
 /** #6083: a tree with nothing uncommitted (ownership metadata aside) on a named branch, 0 commits ahead of a configured origin. */
@@ -554,12 +566,14 @@ export async function bootstrapDoctorChecks(engine: BrainEngine | null, entryDea
   }
 
   // 1. Hook heartbeat failure rate [B3 read side]. Hard errors only —
-  // degraded entries are DESIGNED fallbacks (pull-mode, no serve).
+  // a degraded entry is a DESIGNED fallback, but hook after hook that finds
+  // no serve is a wiring fault (hooks-reach-serve.ts).
   let hooksSeen = false;
   try {
-    const { readHeartbeatTail, HEARTBEAT_FAILURE_WINDOW, HEARTBEAT_FAILURE_RATE_THRESHOLD } =
+    const { readHeartbeatTail, HEARTBEAT_MAX_LINES, HEARTBEAT_FAILURE_WINDOW, HEARTBEAT_FAILURE_RATE_THRESHOLD } =
       await import('../hook.ts');
-    const tail = await readHeartbeatTail(HEARTBEAT_FAILURE_WINDOW);
+    const log = await readHeartbeatTail(HEARTBEAT_MAX_LINES);
+    const tail = log.slice(-HEARTBEAT_FAILURE_WINDOW);
     if (tail.length > 0) {
       hooksSeen = true;
       const failures = tail.filter((e) => e.outcome === 'error').length;
@@ -588,10 +602,13 @@ export async function bootstrapDoctorChecks(engine: BrainEngine | null, entryDea
           const [topReason, topN] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]!;
           topClause = `; ${degradedReasons.length}/${tail.length} degraded (top: ${topReason} x${topN})`;
         }
+        const { hooksReachServeFinding } = await import('./hooks-reach-serve.ts');
         checks.push({
           name: 'bootstrap_hooks_heartbeat',
-          status: 'ok',
-          message: `hook heartbeat healthy (${failures}/${tail.length} hard failures in the trailing window${topClause})`,
+          ...(await hooksReachServeFinding(log) ?? {
+            status: 'ok' as const,
+            message: `hook heartbeat healthy (${failures}/${tail.length} hard failures in the trailing window${topClause})`,
+          }),
         });
       }
     }
@@ -719,12 +736,12 @@ export async function bootstrapDoctorChecks(engine: BrainEngine | null, entryDea
   } catch {
     checks.push({ name: 'bootstrap_push_health', status: 'warn', message: 'push status unreadable' });
   }
+  await pushMovedWorkspace(checks, home);
 
   // 2b. Durability job [B7/D7]: presence + LIVENESS. A presence-only check
   // certifies dead jobs as healthy (the autopilot-status failure mode), so
   // this warns on plist-present-but-unloaded and stale pull logs. Only warns
-  // when the user actually consented to the job; containers/cloud sandboxes
-  // are expected to have none.
+  // when the user consented; containers/cloud sandboxes are expected to have none.
   try {
     if (ws !== null && receipt !== null) {
       const { detectExecutionEnvironment } = await import('../../core/execution-env.ts');

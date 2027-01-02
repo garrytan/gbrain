@@ -68,10 +68,10 @@ function stuckOnFile(code: string | null, path: string | null, before: string | 
   } catch { return true; }
 }
 const effectRecoveryStuck = (effect: EffectRecoveryRef) => stuckOnFile(effect.error_code, effect.path, effect.before, effect.after);
-/** A live page or skill-bundle recovery's first file that matches neither recorded version (a terminal one never restores its file). */
+/** A live page, multi-page or skill-bundle recovery's first file that matches neither recorded version (a terminal one never restores its file). */
 const requestRecoveryStuckFile = (request: RequestRecoveryRef): string | null => {
   if (isTerminal(request)) return null;
-  const files = request.version === '1' ? [{ path: request.path, before: request.before, after: request.after }] : request.version === '2' ? request.files ?? [] : [];
+  const files = request.version === '1' ? [{ path: request.path, before: request.before, after: request.after }] : ['2', '3'].includes(request.version ?? '') ? request.files ?? [] : [];
   return files.find(file => stuckOnFile(request.blocked_reason, file.path, file.before, file.after))?.path ?? null;
 };
 /** A record a newer gbrain wrote (recovery-version.ts): no recovery here finishes it, so only an upgrade clears it. */
@@ -217,7 +217,8 @@ export function headBlockerAction(blocker: HeadBlocker, sourceId: string, resume
     const preview = ['gbrain', 'repair', 'stuck-recovery', '--source', sourceId];
     return { argv: preview, consent: [], actor: 'agent', requires_exclusive: false,
       why: `A write to ${path} (page ${slug}) was interrupted while publishing and the file was edited after that: it matches neither the bytes from before the write `
-        + `nor the bytes the write published, so recovery will not overwrite it, every write to source ${sourceId} waits, and waiting does not clear it. `
+        + `nor the bytes the write published, so recovery will not overwrite it and every write to source ${sourceId} waits. A write of one page settles without anyone: at once when the file is committed in Git as it is, `
+        + `else about two minutes after the file's last change; gbrain then keeps the file and gives the write back. Rerun ${resumeCommand} then. `
         + 'The preview changes no page or canonical file (it writes only private diffs) and lists the file, its diff and the choices; which version to keep is the user\'s call.',
       user_message: `${path} was edited while gbrain was writing page ${slug}, so gbrain will not touch the file and writes to source ${sourceId} are paused. `
         + `Either undo the edit (put the file back as it was) and run: ${resumeCommand}. Or choose which version to keep with ${preview.join(' ')}, which shows the diff: `

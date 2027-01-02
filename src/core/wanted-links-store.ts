@@ -180,18 +180,19 @@ export interface WantedPageRow {
 /**
  * Missing link targets, most-referenced first. Scope applies to the origin
  * pages (the caller's readable sources) and, when `excludePrivate`, private
- * origins are removed BEFORE aggregation so a private page never reveals a
- * target name or contributes to a count. Soft-deleted origins never count.
+ * origins, and references that only closed text states, are removed BEFORE
+ * aggregation so neither reveals a target name or contributes to a count. Soft-deleted origins never count.
  */
 export async function listWantedPages(engine: Pick<BrainEngine, 'executeRaw'>, opts: {
-  sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; privateFilter?: (alias: string) => string;
+  sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; privateFilter?: (alias: string) => string; closedFilter?: (alias: string) => string;
   limit: number; offset: number;
 }): Promise<{ total: number; rows: WantedPageRow[] }> {
   const params: unknown[] = [];
   const scope = opts.sourceIds?.length
     ? (params.push(opts.sourceIds), ` AND o.source_id = ANY($${params.length}::text[])`)
     : opts.sourceId ? (params.push(opts.sourceId), ` AND o.source_id = $${params.length}`) : '';
-  const originPrivacy = opts.excludePrivate && opts.privateFilter ? ` AND ${opts.privateFilter('o')}` : '';
+  const originPrivacy = (opts.excludePrivate && opts.privateFilter ? ` AND ${opts.privateFilter('o')}` : '')
+    + (opts.excludePrivate && opts.closedFilter ? ` AND ${opts.closedFilter('w')}` : '');
   const matchPrivacy = opts.excludePrivate && opts.privateFilter ? ` AND ${opts.privateFilter('m')}` : '';
   const base = `WITH wanted AS (
       SELECT w.target_source_id, w.target_ref, w.ref_kind, w.link_type, w.first_seen_at, w.checked_at,

@@ -26,7 +26,6 @@ src/core/persistence/topology-filesystem.ts	2
 src/core/persistence/topology-recovery.ts	1
 src/core/persistence/worktree-manifest.ts	1
 src/core/pglite-lock.ts	1
-src/core/pglite-repair.ts	1
 src/core/repair/core.ts	1
 src/core/repair/extractor-facts.ts	1
 src/core/repair/file-drift.ts	1

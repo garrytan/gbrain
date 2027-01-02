@@ -34,6 +34,7 @@ import { privateLabelsLedger } from '../src/commands/repair-private-labels.ts';
 import type { PrivateLabelsLedgerLine } from '../src/core/repair/private-labels.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { PAGE_BATCH_GROUP_MAX } from '../src/core/persistence/group-publish.ts';
 import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { persistenceHome } from '../src/core/persistence/identity.ts';
 import { tryAcquireNativeLock } from '../src/core/persistence/native-lock.ts';
@@ -269,7 +270,8 @@ for (const backend of testBackends()) {
       expect(w4.result.stopped?.reason).toBe('item_failures_systemic');
       expect(w4.result.applied).toBe(0);
       // Every page the batch tried is reported, the ones past the stop included; the page the breaker stopped at is named by the stop.
-      expect(w4.result.failed.map((f: { slug: string }) => f.slug).sort()).toEqual([...fresh.slice(0, 4), fresh[5]!, ...declined].sort());
+      // A batch holds one publication group, so the declines past it weren't tried.
+      expect(w4.result.failed.map((f: { slug: string }) => f.slug).sort()).toEqual([...fresh.slice(0, 4), fresh[5]!, ...declined.slice(0, PAGE_BATCH_GROUP_MAX - fresh.length)].sort());
       expect(w4.exit).toBe(1);
     }, { databaseUrl, setup }), 240_000);
 

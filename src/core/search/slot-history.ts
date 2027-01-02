@@ -231,6 +231,11 @@ function hasExplicitHistoryCue(query: string, asOf?: string): boolean {
     || hasHistoryCue(query, asOf);
 }
 
+/** Every dimension a question names ("Where does Alice live?" names `location`), single-valued or not; empty when it names none. */
+export function askedDimensions(query: string): string[] {
+  return DIMENSION_CUES.filter(([, cue]) => cue.test(query)).map(([dimension]) => dimension);
+}
+
 function matchedHistoryDimensions(query: string, asOf?: string): string[] {
   if (isCurrentValueQuery(query)) return [];
   const matched = DIMENSION_CUES.filter(([, cue]) => cue.test(query));

@@ -6,9 +6,16 @@ import { FENCE_CANDIDATE_OP, FENCE_SCAN_OP } from './fence-repair/census-store.t
 import { FENCE_UNCOMMITTED_OP } from './fence-repair/uncommitted.ts';
 import { SYNC_PASS_ROW_OPS } from './persistence/sync-pass-row.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from './persistence/sync-delete-tombstones.ts';
+import { FACTS_OWED_OP } from './engine-sql/facts-owed.ts';
 import { PHANTOM_REDIRECT_TOMBSTONE_OP } from './engine-sql/phantom-residue.ts';
+import { PAGE_MOVED_ON_OP } from './persistence/moved-on.ts';
+import { TIMELINE_CUT_DAYS, TIMELINE_CUT_OP } from './persistence/timeline-cut.ts';
 import { TRUST_SCAN_CHECKPOINT } from './engine-sql/trust-scan.ts';
 import { OWNER_ENTITY_RECORD_OP } from './identity/owner-entity-record.ts';
+import { rowIdOfText } from './engine-sql/text-row-id.ts';
+
+/** How far atom extraction read each saved session (cycle/extract-atoms-input.ts). Kept: a session can go on after any pause. */
+export const ATOMS_TRANSCRIPT_READ_OP = 'atoms-transcript-read';
 
 /** Max paths per append-INSERT round-trip; bounds the param-array size. */
 const APPEND_CHUNK = 1000;
@@ -118,10 +125,14 @@ export interface OpCheckpointKey {
  * Non-fatal on DB errors — returns `[]` and logs to stderr. The op then
  * re-walks from zero, which is cheap for content-hash-short-circuited ops
  * (embed checks `embedded_at`, import checks `content_hash`).
+ *
+ * `failClosed` throws instead, for a caller that must not take an unreadable
+ * checkpoint for an empty one.
  */
 export async function loadOpCheckpoint(
   engine: BrainEngine,
   key: OpCheckpointKey,
+  opts: { failClosed?: boolean } = {},
 ): Promise<string[]> {
   try {
     // v0.42.x (#1794): union the new append-only child rows (op_checkpoint_paths)
@@ -166,6 +177,7 @@ export async function loadOpCheckpoint(
     }
     return [...set];
   } catch (e) {
+    if (opts.failClosed) throw e;
     console.error(`[op-checkpoint] load failed (${key.op}, ${key.fingerprint}):`, (e as Error).message);
     return [];
   }
@@ -493,7 +505,7 @@ export function syncFingerprint(p: { sourceId?: string; lastCommit: string }): s
  * Cycle's purge phase calls this to drop stale checkpoints. 7-day TTL is
  * deliberately generous — any reasonable long-running op finishes inside
  * that window, and the row is cheap (few KB). Durable state is exempt: Git
- * sync holds, their summary while it counts any, retry requests, sync
+ * sync holds, the pages a stopped sync still owes their facts, holds' summary while it counts any, retry requests, sync
  * import provenance, the blocked-cursor conversion log, and the #6188 fence
  * census (candidates and scan cursors), paid fence-repair attempt claims
  * and memos, uncommitted legacy fence-repair notices, and the #6712 managed
@@ -516,6 +528,7 @@ export async function purgeStaleCheckpoints(
     // Delete stale parents; the op_checkpoint_paths FK (ON DELETE CASCADE)
     // drops their child rows automatically. The FK also guarantees no child
     // can exist without a parent, so there are no orphans to sweep separately.
+    // A record's page is read as a value: PostgreSQL may answer an EXISTS among these conditions by reading all pages first.
     const rows = await engine.executeRaw<{ count: string | number }>(
       `WITH deleted AS (
          DELETE FROM op_checkpoints
@@ -523,23 +536,30 @@ export async function purgeStaleCheckpoints(
            AND op NOT IN ('managed-atoms','managed-atoms-generation','managed-connector','managed-connector-retry','managed-connector-state','managed-connector-migration')
            AND op<>'connector-hold-retry'
            AND op<>'connector-db-cursor'
+           AND op<>'collector-state'
+           AND op<>'${ATOMS_TRANSCRIPT_READ_OP}'
            AND op<>'stuck-recovery-resolution'
+           AND NOT (op='people-labels-unreadable' AND EXISTS (SELECT 1 FROM sources s WHERE s.id=op_checkpoints.fingerprint))
            AND op<>'sync-admission'
            AND op<>'${TRUST_SCAN_CHECKPOINT.op}'
-           AND NOT (op='${SYNC_DELETE_TOMBSTONE_OP}' AND EXISTS (
-             SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz))
-           AND NOT (op='${PHANTOM_REDIRECT_TOMBSTONE_OP}' AND EXISTS (
-             SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz))
+           AND NOT (op='${SYNC_DELETE_TOMBSTONE_OP}' AND COALESCE((
+             SELECT p.deleted_at FROM pages p WHERE p.id=${rowIdOfText('op_checkpoints.fingerprint')})=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz,false))
+           AND NOT (op='${PHANTOM_REDIRECT_TOMBSTONE_OP}' AND COALESCE((
+             SELECT p.deleted_at FROM pages p WHERE p.id=${rowIdOfText('op_checkpoints.fingerprint')})=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz,false))
+           AND NOT (op='${PAGE_MOVED_ON_OP}' AND COALESCE((
+             SELECT p.deleted_at FROM pages p WHERE p.id=${rowIdOfText('op_checkpoints.fingerprint')})=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz,false))
+           AND NOT (op='${TIMELINE_CUT_OP}' AND updated_at > now() - interval '${TIMELINE_CUT_DAYS} days')
            AND op<>'purge-deleted-park'
            AND op<>'derived-origin-park'
            AND op<>'owed-page-purge'
-           AND NOT (op='sync-identity-downgrade' AND completed_keys->0->>'disposition' IS NULL AND EXISTS (
-             SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'old_deleted_at')::timestamptz))
+           AND op<>'stored-file-delete'
+           AND NOT (op='sync-identity-downgrade' AND completed_keys->0->>'disposition' IS NULL AND COALESCE((
+             SELECT p.deleted_at FROM pages p WHERE p.id=${rowIdOfText('op_checkpoints.fingerprint')})=(op_checkpoints.completed_keys->0->>'old_deleted_at')::timestamptz,false))
            AND NOT (op='${OWNER_ENTITY_RECORD_OP}' AND EXISTS (
              SELECT 1 FROM sources s WHERE s.id=op_checkpoints.fingerprint
                AND s.incarnation::text=op_checkpoints.completed_keys->0->>'source_incarnation'
                AND s.archived IS NOT TRUE))
-           AND NOT (op IN ('sync-hold','sync-hold-retry','sync-import-provenance','plain-directory-agreed','sync-hold-summary','sync-conversions','${FENCE_CANDIDATE_OP}','${FENCE_SCAN_OP}','${FENCE_REPAIR_ATTEMPT_OP}','${FENCE_UNCOMMITTED_OP}',${SYNC_PASS_ROW_OPS.map(op => `'${op}'`).join(',')})
+           AND NOT (op IN ('${FACTS_OWED_OP}','sync-hold','sync-hold-retry','sync-import-provenance','plain-directory-agreed','sync-hold-summary','sync-conversions','${FENCE_CANDIDATE_OP}','${FENCE_SCAN_OP}','${FENCE_REPAIR_ATTEMPT_OP}','${FENCE_UNCOMMITTED_OP}',${SYNC_PASS_ROW_OPS.map(op => `'${op}'`).join(',')})
              AND NOT (op='sync-hold-summary' AND COALESCE((completed_keys->0->>'count')::int,0)=0)
              AND EXISTS (SELECT 1 FROM sources s WHERE s.id=op_checkpoints.completed_keys->0->>'source_id'
                AND s.incarnation::text=op_checkpoints.completed_keys->0->>'incarnation'))

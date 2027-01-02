@@ -47,6 +47,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
+import { shownLine } from './lib/check-shown.ts';
 
 const FIXTURE_ROOT = process.env.GBRAIN_GUARD_ROOT;
 const ROOT = FIXTURE_ROOT ?? gitOut(['rev-parse', '--show-toplevel'], process.cwd())?.trim() ?? process.cwd();
@@ -389,6 +390,7 @@ function main(): number {
     console.error(`      a justified exception edits ${BASELINE_REL} with an issue/TODO id in the justification.`);
     console.error(`See:  ${ANCHOR}`);
     console.error(`function-size: ${problems.length} violation(s); ${overLimit} over-limit function(s), ${rows.length} baseline row(s), base: ${base.source}, ${seconds}s`);
+    if (!problems.some((p) => / malformed row | is missing the header /.test(p))) console.error(shownLine(`split the function or edit its row in ${BASELINE_REL}, then bun run check:function-size`));
     return 1;
   }
   console.log(`OK: function sizes within ${BASELINE_REL} (${overLimit} over-limit function(s) baselined, ${raises.length} raise(s), base: ${base.source}, ${seconds}s)`);

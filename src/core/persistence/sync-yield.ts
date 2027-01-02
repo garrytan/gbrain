@@ -5,27 +5,51 @@
  * entry (a counter, then the clock every 64 entries: a probe's entry reads a file) and awaits `pause()` when its stretch has run
  * `LOOP_BUDGET_MS`: one timer turn (`setTimeout(0)`), so expired timers and I/O run before it continues (Bun can run
  * consecutive `setImmediate` turns without its timers phase: 61k full rounds held a 50 ms interval timer for 102-276 ms).
+ *
+ * While this process answers a request (foreground-activity.ts: a serve's MCP or warm CLI requests), that is not enough: a
+ * search takes dozens of turns, and each one waited behind a stretch. Stretches are then `BUSY_BUDGET_MS` long and each is
+ * followed by a rest `REST_PER_WORK` times as long, shared by every loop of the process, so the sync takes about a fifth of
+ * the thread and still moves however busy the serve is. The rest ends as soon as the last request is answered.
  */
+import { foregroundBusy } from '../foreground-activity.ts';
 
 /** A stretch of synchronous work longer than this yields (the ruling bounds a stretch at about 100 ms; the rest is room for the entry that crosses it and for work outside these loops). */
 export const LOOP_BUDGET_MS = 30;
 const CHECK_EVERY = 64;
+/** The stretch while a request is being answered, and the rest after it: per ms worked, and at most. */
+const BUSY_BUDGET_MS = 5, REST_PER_WORK = 4, REST_MAX_MS = 250;
+/** How long a rest sleeps before it looks again whether a request is still being answered. */
+const REST_STEP_MS = 20;
+
+let restUntil = 0;
+/** Test seam. */
+export function _resetRestForTests(): void { restUntil = 0; }
+const resting = () => foregroundBusy() && performance.now() < restUntil;
+/** Whether a stretch that began at `since` has run its budget; none begins during a rest. */
+const spent = (since: number) => performance.now() - since >= (foregroundBusy() ? BUSY_BUDGET_MS : LOOP_BUDGET_MS) || resting();
+
+/** One timer turn after a stretch of `worked` ms, or the rest it owes the requests being answered. */
+async function giveWay(worked: number): Promise<void> {
+  if (foregroundBusy()) restUntil = Math.max(restUntil, performance.now() + Math.min(worked * REST_PER_WORK, REST_MAX_MS));
+  do await new Promise<void>(resolve => setTimeout(resolve, foregroundBusy() ? Math.min(REST_STEP_MS, Math.max(0, restUntil - performance.now())) : 0));
+  while (resting());
+}
 
 export interface LoopYield {
   /** Whether the current stretch has run its budget; cheap enough to ask per entry (`entries`: how many this call stands for). */
   due(entries?: number): boolean;
   /** Whether the current stretch already ran its budget, asked before work that cannot stop part-way (a chunk, a fetch result). */
   over(): boolean;
-  /** One timer turn; the next stretch starts after it. */
+  /** One timer turn, or a rest while a request is being answered; the next stretch starts after it. */
   pause(): Promise<void>;
 }
 
 export function loopYield(): LoopYield {
   let since = performance.now(), n = 0;
   return {
-    due: (entries = 1) => { n += entries; if (n < CHECK_EVERY) return false; n = 0; return performance.now() - since >= LOOP_BUDGET_MS; },
-    over: () => performance.now() - since >= LOOP_BUDGET_MS,
-    pause: async () => { await new Promise<void>(resolve => setTimeout(resolve, 0)); since = performance.now(); },
+    due: (entries = 1) => { n += entries; if (n < CHECK_EVERY) return false; n = 0; return spent(since); },
+    over: () => spent(since),
+    pause: async () => { await giveWay(performance.now() - since); since = performance.now(); },
   };
 }
 
@@ -70,12 +94,12 @@ export function turnYield(): LoopYield {
       clock = setInterval(() => { since = performance.now(); if (++quiet > TURN_QUIET_TICKS) { clearInterval(clock); clock = undefined; } }, TURN_TICK_MS);
       (clock as { unref?: () => void }).unref?.();
     }
-    return performance.now() - since >= LOOP_BUDGET_MS;
+    return spent(since);
   };
   return {
     due: (entries = 1) => { n += entries; if (n < CHECK_EVERY) return false; n = 0; return over(); },
     over,
-    pause: async () => { await new Promise<void>(resolve => setTimeout(resolve, 0)); since = performance.now(); },
+    pause: async () => { await giveWay(performance.now() - since); since = performance.now(); },
   };
 }
 

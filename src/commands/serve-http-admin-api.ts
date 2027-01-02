@@ -5,7 +5,7 @@
  * first (test/serve-http-admin-route-guard.test.ts).
  */
 import express, { type Express, type Request, type RequestHandler, type Response } from 'express';
-import { createHash, randomBytes } from 'crypto';
+import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import { safeHexEqual } from '../core/timing-safe.ts';
 import { normalizeTokenScopes } from '../core/legacy-token-scope.ts';
@@ -13,9 +13,12 @@ import { rescopeClientGrant } from '../core/grants/service.ts';
 import { resolveOwnerHolders } from '../core/owner-holder.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
 import { lifetimeUsage, readMcpLogRetentionDays } from '../core/mcp-request-log-retention.ts';
-import { readMcpUsageCoverage } from '../core/mcp-usage.ts';
+import { readRequestAddresses, readRequestLogPage, type RequestLogReads } from '../core/engine-sql/request-log.ts';
+import { IS_USE_SQL, readMcpUsageCoverage } from '../core/mcp-usage.ts';
+import type { ListedSource } from '../core/source-state.ts';
 import { VERSION } from '../version.ts';
 import { mountAdminApiKeys } from './serve-http-api-keys.ts';
+import { endAdminSession, startAdminSession, type AdminSessions } from './serve-http-admin-sessions.ts';
 import { mountAdminClients } from './serve-http-clients.ts';
 import { mountAdminRegistration } from './serve-http-registration.ts';
 import { parseAdminGrantRequest, grantHttpStatus, GRANT_TOKEN_IMPLICATIONS, mountAdminGrantDiscovery, mountAdminGrantEdits } from './serve-http-grants.ts';
@@ -86,9 +89,10 @@ export async function queryHealthIndicators(engine: BrainEngine): Promise<{
   // denied_after_list stays counted — a denied call IS a failure signal.
   // surface_change is an OPERATION value (audit rows carry
   // status='success'), so audit rows are excluded from BOTH counts —
-  // they are records of operator/self actions, not traffic.
-  const [errors] = await sql`SELECT count(*)::int as count FROM mcp_request_log WHERE status NOT IN ('success', 'success_with_warnings', 'accepted_pending') AND operation != 'surface_change' AND created_at > now() - interval '24 hours'`;
-  const [total] = await sql`SELECT count(*)::int as count FROM mcp_request_log WHERE operation != 'surface_change' AND created_at > now() - interval '24 hours'`;
+  // they are records of operator/self actions, not traffic. So are tries
+  // with a key that lets nobody in, session starts and resource reads.
+  const [errors] = await engine.executeRaw(`SELECT count(*)::int as count FROM mcp_request_log WHERE status NOT IN ('success', 'success_with_warnings', 'accepted_pending') AND operation <> 'surface_change' AND ${IS_USE_SQL} AND created_at > now() - interval '24 hours'`);
+  const [total] = await engine.executeRaw(`SELECT count(*)::int as count FROM mcp_request_log WHERE operation <> 'surface_change' AND ${IS_USE_SQL} AND created_at > now() - interval '24 hours'`);
   const errorRate = (total as any).count > 0 ? ((errors as any).count / (total as any).count * 100).toFixed(1) : '0';
   // #5249/O-CEO-14: pending writes are tracked apart from the error rate —
   // how many are still in flight, how old the oldest is, and how many
@@ -173,7 +177,7 @@ export async function queryAgentClientSpend(engine: BrainEngine): Promise<AgentC
 }
 
 /** Admin auth middleware over the server's cookie-session map (sessionId -> expiresAt). */
-export function createRequireAdmin(adminSessions: Map<string, number>): RequestHandler {
+export function createRequireAdmin(adminSessions: AdminSessions): RequestHandler {
   return function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
       const sessionId = (req.cookies as Record<string, string>)?.gbrain_admin;
       const isV1 = req.path.startsWith('/admin/api/v1/');
@@ -206,8 +210,8 @@ export function createRequireAdmin(adminSessions: Map<string, number>): RequestH
 }
 
 /** POST /admin/login: bootstrap-credential login that opens a cookie session. */
-export function mountAdminLogin(app: Express, ctx: ServeHttpContext): void {
-  const { adminLimits, bootstrapHash, adminSessions, adminCookie } = ctx;
+export function mountAdminLogin(app: Express, ctx: Pick<ServeHttpContext, 'adminLimits' | 'bootstrapHash' | 'adminSessions' | 'adminCookie'>): void {
+  const { adminLimits, bootstrapHash } = ctx;
   // ---------------------------------------------------------------------------
   // Admin authentication (cookie-based)
   // ---------------------------------------------------------------------------
@@ -229,11 +233,7 @@ export function mountAdminLogin(app: Express, ctx: ServeHttpContext): void {
     }
 
     res.locals.ownerAuthenticated = true;
-    const sessionId = randomBytes(32).toString('hex');
-    const expiresAt = Date.now() + 24 * 60 * 60 * 1000; // 24 hours
-    adminSessions.set(sessionId, expiresAt);
-
-    res.cookie('gbrain_admin', sessionId, adminCookie(req, 24 * 60 * 60 * 1000));
+    startAdminSession(ctx, req, res, true);
     res.json({ status: 'authenticated' });
   });
 }
@@ -263,7 +263,12 @@ function mountAdminOverviewApi(app: Express, ctx: ServeHttpContext): void {
   // Admin API endpoints
   // ---------------------------------------------------------------------------
 
-  // Sign-out-everywhere: nuke ALL active admin sessions in-memory. Every
+  app.post('/admin/api/sign-out', requireAdmin, (req: Request, res: Response) => {
+    endAdminSession(ctx, req, res);
+    res.json({ signed_out: true });
+  });
+
+  // Sign-out-everywhere: end ALL active admin sessions, saved ones too. Every
   // browser/tab fails its next request, gets 401, redirects to login.
   // The bootstrap token itself is unaffected (still valid for new
   // magic-link mints) — this only revokes existing cookie sessions.
@@ -276,24 +281,24 @@ function mountAdminOverviewApi(app: Express, ctx: ServeHttpContext): void {
   app.get('/admin/api/agents', requireAdmin, async (_req: Request, res: Response) => {
     try {
       // Unified view: OAuth clients + legacy API keys
-      const oauthClients = await sql`
+      const oauthClients = await engine.executeRaw(`
         SELECT c.client_id as id, c.client_name as name, 'oauth' as auth_type,
           c.grant_types, c.scope, c.source_id, c.federated_read,
           c.created_at, c.token_ttl,
           CASE WHEN c.deleted_at IS NOT NULL THEN 'revoked' ELSE 'active' END as status,
-          (SELECT count(*)::int FROM mcp_request_log WHERE token_name = c.client_id AND created_at > now() - interval '24 hours') as requests_today
+          (SELECT count(*)::int FROM mcp_request_log WHERE token_name = c.client_id AND ${IS_USE_SQL} AND created_at > now() - interval '24 hours') as requests_today
         FROM oauth_clients c ORDER BY c.created_at DESC
-      `;
-      const legacyKeys = await sql`
+      `);
+      const legacyKeys = await engine.executeRaw(`
         SELECT a.id, a.name, 'api_key' as auth_type,
           '{"bearer"}' as grant_types,
           a.scopes,
           a.created_at, null as token_ttl,
           CASE WHEN a.revoked_at IS NOT NULL THEN 'revoked' ELSE 'active' END as status,
           a.last_used_at,
-          (SELECT count(*)::int FROM mcp_request_log WHERE token_name = a.name AND created_at > now() - interval '24 hours') as requests_today
+          (SELECT count(*)::int FROM mcp_request_log WHERE token_name = a.name AND ${IS_USE_SQL} AND created_at > now() - interval '24 hours') as requests_today
         FROM access_tokens a ORDER BY a.created_at DESC
-      `;
+      `);
       // #6770: lifetime totals = rows still in the log + the pruned tally (mcp-request-log-retention.ts).
       const lifetime = await lifetimeUsage(engine, [...oauthClients.map(c => String(c.id)), ...legacyKeys.map(k => String(k.name))]);
       res.json([
@@ -309,20 +314,12 @@ function mountAdminOverviewApi(app: Express, ctx: ServeHttpContext): void {
           federated_read: [],
         })),
       ]);
-    } catch (e) {
+    } catch (e) { // capability-refusal-ok: HTTP 503 handler cannot rethrow an unhandled rejection into Express
       res.status(503).json({ error: 'service_unavailable' });
     }
   });
 
-  app.get('/admin/api/sources', requireAdmin, async (_req: Request, res: Response) => {
-    try {
-      const { listSources } = await import('../core/sources-ops.ts');
-      const sources = await listSources(engine);
-      res.json(sources.map(({ id, name, federated }) => ({ id, name, federated })));
-    } catch {
-      res.status(503).json({ error: 'service_unavailable' });
-    }
-  });
+  mountSourcesApi(app, requireAdmin, async () => (await import('../core/source-state.ts')).listSourceStates(engine));
 
   // v0.38 Slice 4 — per-OAuth-client agent spend viewer. Pre-computes today's
   // spend (committed + pending reservations) per client so the Agents tab
@@ -355,7 +352,7 @@ function mountAdminOverviewApi(app: Express, ctx: ServeHttpContext): void {
            (SELECT count(*)::int FROM oauth_clients) AS connected_agents,
            (SELECT count(*)::int FROM oauth_tokens WHERE token_type = 'access' AND expires_at > $1) AS active_tokens,
            (SELECT count(*)::int FROM access_tokens WHERE revoked_at IS NULL) AS active_api_keys,
-           (SELECT count(*)::int FROM mcp_request_log WHERE created_at > now() - interval '24 hours') AS requests_today`,
+           (SELECT count(*)::int FROM mcp_request_log WHERE ${IS_USE_SQL} AND created_at > now() - interval '24 hours') AS requests_today`,
         [Math.floor(Date.now() / 1000)],
         { signal: cancel.signal },
       );
@@ -460,7 +457,7 @@ function mountAdminCalibrationApi(app: Express, ctx: ServeHttpContext): void {
         `SELECT t.id::text AS id, p.slug AS page_slug, t.row_num, t.claim, t.weight, t.resolved_quality, t.since_date
            FROM takes t JOIN pages p ON p.id = t.page_id
            WHERE ${resolvedOwner.holders.length > 1 ? 't.holder = ANY($1::text[])' : 't.holder = $1'} AND t.active = true AND t.resolved_at IS NOT NULL
-           ORDER BY t.weight DESC, t.since_date DESC
+           ORDER BY t.weight DESC, t.since_date DESC, t.id
            LIMIT 25`,
         [resolvedOwner.holders.length > 1 ? resolvedOwner.holders : holder],
       );
@@ -547,7 +544,7 @@ function mountAdminCalibrationApi(app: Express, ctx: ServeHttpContext): void {
                AND t.weight >= 0.7
                AND (t.since_date || CASE WHEN length(t.since_date) = 7 THEN '-01' ELSE '' END)::date
                    < (now() - INTERVAL '12 months')
-             ORDER BY t.since_date ASC
+             ORDER BY t.since_date ASC, t.id
              LIMIT 5`,
         );
         const now = new Date();
@@ -573,59 +570,49 @@ function mountAdminCalibrationApi(app: Express, ctx: ServeHttpContext): void {
   });
 }
 
-function mountAdminKeyApi(app: Express, ctx: ServeHttpContext): void {
-  const { engine, sql, requireAdmin } = ctx;
+/** The owner's list of sources, on every engine: what each one is and whether its sync works. */
+export function mountSourcesApi(app: Express, requireAdmin: RequestHandler, list: () => Promise<ListedSource[]>): void {
+  app.get('/admin/api/sources', requireAdmin, async (_req: Request, res: Response) => {
+    try { res.json(await list()); } catch { res.status(503).json({ error: 'service_unavailable' }); }
+  });
+}
+
+/** The owner's two reads of the request log: call by call, and by address. Every engine answers them, each from its own log. */
+export function mountRequestLogApi(app: Express, requireAdmin: RequestHandler, log: RequestLogReads): void {
   app.get('/admin/api/requests', requireAdmin, async (req: Request, res: Response) => {
     try {
       const page = parseInt(req.query.page as string) || 1;
       const limit = 50;
       const offset = (page - 1) * limit;
-      const agent = req.query.agent as string;
-      const operation = req.query.operation as string;
-      const status = req.query.status as string;
-
-      // Dynamic filtering: SqlQuery is deliberately scalar-only and does not
-      // support fragment composition (the prior `sql\`AND ... = ${v}\`` shape).
-      // Build the WHERE clause with positional placeholders + a params array.
-      // `WHERE 1=1` lets us always have a WHERE clause and conditionally
-      // append `AND col = $N` fragments — still parameterized, still escaped
-      // by the driver, no sql.unsafe.
-      const filters: string[] = [];
-      const params: (string | number)[] = [];
-      if (agent && agent !== 'all') {
-        filters.push(`AND token_name = $${params.length + 1}`);
-        params.push(agent);
-      }
-      if (operation && operation !== 'all') {
-        filters.push(`AND operation = $${params.length + 1}`);
-        params.push(operation);
-      }
-      if (status && status !== 'all') {
-        filters.push(`AND status = $${params.length + 1}`);
-        params.push(status);
-      }
-      const filterSql = filters.join(' ');
-      const limitParam = `$${params.length + 1}`;
-      const offsetParam = `$${params.length + 2}`;
-
-      const rows = await engine.executeRaw(
-        `SELECT id, token_name, COALESCE(agent_name, token_name) as agent_name,
-                operation, latency_ms, status, params, error_message, created_at
-         FROM mcp_request_log
-         WHERE 1=1 ${filterSql}
-         ORDER BY created_at DESC LIMIT ${limitParam} OFFSET ${offsetParam}`,
-        [...params, limit, offset],
-      );
-      const [countResult] = await engine.executeRaw<{ total: number }>(
-        `SELECT count(*)::int as total FROM mcp_request_log
-         WHERE 1=1 ${filterSql}`,
-        params,
-      );
-      const [retention_days, pruned_before] = await Promise.all([readMcpLogRetentionDays(engine), readMcpUsageCoverage(engine, 1).then(c => c.pruned_before)]);
-      res.json({ rows, total: countResult.total, page, pages: Math.ceil(countResult.total / limit), retention_days, pruned_before });
+      const filter = (name: string): string | undefined => { const value = req.query[name]; return typeof value === 'string' && value && value !== 'all' ? value : undefined; };
+      const address = filter('address');
+      const { rows, total } = await log.page({
+        agent: filter('agent'), operation: filter('operation'), status: filter('status'), address: address === 'not_recorded' ? null : address, tokenId: filter('token_id'),
+      }, limit, offset);
+      res.json({ rows, total, page, pages: Math.ceil(total / limit), ...await log.kept() });
     } catch {
       res.status(503).json({ error: 'service_unavailable' });
     }
+  });
+
+  app.get('/admin/api/requests/addresses', requireAdmin, async (req: Request, res: Response) => {
+    const { agent, token_id: tokenId } = req.query;
+    if (typeof agent !== 'string' || !agent) { res.status(400).json({ error: 'agent required' }); return; }
+    try {
+      const [{ addresses, total, token_ids }, kept] = await Promise.all([log.addresses(agent, typeof tokenId === 'string' && tokenId ? tokenId : undefined), log.kept()]);
+      res.json({ agent, ...kept, addresses, total_addresses: total, token_ids });
+    } catch {
+      res.status(503).json({ error: 'service_unavailable' });
+    }
+  });
+}
+
+function mountAdminKeyApi(app: Express, ctx: ServeHttpContext): void {
+  const { engine, sql, requireAdmin } = ctx;
+  mountRequestLogApi(app, requireAdmin, {
+    page: (...asked) => readRequestLogPage(engine, ...asked),
+    addresses: (...asked) => readRequestAddresses(engine, ...asked),
+    kept: async () => { const [retention_days, { pruned_before }] = await Promise.all([readMcpLogRetentionDays(engine), readMcpUsageCoverage(engine, 1)]); return { retention_days, pruned_before }; },
   });
 
   mountAdminApiKeys(app, requireAdmin, engine);

@@ -7,15 +7,16 @@
  *        │                                        user-role weights)
  *        ▼
  *   resolveEntitiesToPointers(sourceIds[])    alias 0.9 / title 0.8 /
- *        │                                    slug-suffix 0.6 (+0.05 boost
+ *        │                                    slug-suffix, surname 0.6 (+0.05
  *        ▼                                    for ≥2-turn or newest-turn
  *   gate min_confidence (default 0.7) →       mentions)
  *   suppression (slug-only — windowing) →
  *   cap (3 default / 5 max)
  *
  * Zero-LLM, deterministic, precision-biased: push noise is worse than pull
- * silence (#2095). At the default gate, slug-suffix matches (0.6+0.05 < 0.7)
- * never volunteer — they need an explicit lower min_confidence.
+ * silence (#2095). At the default gate, slug-suffix and surname matches
+ * (0.6+0.05 < 0.7) never volunteer — they need an explicit lower
+ * min_confidence.
  *
  * Consumed by three channels: the volunteer_context op, the retrieval-reflex
  * window path, and `gbrain watch`. Event logging lives in
@@ -37,6 +38,7 @@ import {
 import {
   resolveEntitiesToPointers,
   ARM_CONFIDENCE,
+  SURNAME_PUSH_CONFIDENCE,
   type ResolveArm,
   type PointerBlock,
 } from './retrieval-reflex.ts';
@@ -48,6 +50,9 @@ export const VOLUNTEER_DEFAULT_MIN_CONFIDENCE = 0.7;
 export const VOLUNTEER_SALIENCE_BOOST = 0.05;
 
 export interface VolunteeredPage {
+  /** See ReflexPointer: the page's version, and that this session has seen an older one. */
+  version?: string;
+  changed?: true;
   slug: string;
   source_id: string;
   display: string;
@@ -123,10 +128,14 @@ function clampMaxPages(n: number | undefined): number {
   return Math.min(Math.floor(n), VOLUNTEER_MAX_PAGES_CAP);
 }
 
+function effectiveMinConfidence(n: number | undefined): number {
+  return typeof n === 'number' && n >= 0 && n <= 1 ? n : VOLUNTEER_DEFAULT_MIN_CONFIDENCE;
+}
+
 function rationaleFor(arm: ResolveArm, display: string, c: WindowEntityCandidate | undefined, windowSize: number): string {
   const armText =
     arm === 'alias' ? `alias match "${display}"`
-    : arm === 'title' ? `exact title match "${display}"`
+    : arm === 'title' || arm === 'weak-title' ? `exact title match "${display}"`
     : arm === 'title-surname' ? `surname match "${display}"`
     : arm === 'cjk-title' ? `exact CJK title/slug match "${display}"`
     : `slug match "${display}"`;
@@ -170,10 +179,7 @@ export function gateVolunteeredPointers(
   opts: GateOpts,
 ): VolunteeredPage[] {
   const maxPages = clampMaxPages(opts.maxPages);
-  const minConfidence =
-    typeof opts.minConfidence === 'number' && opts.minConfidence >= 0 && opts.minConfidence <= 1
-      ? opts.minConfidence
-      : VOLUNTEER_DEFAULT_MIN_CONFIDENCE;
+  const minConfidence = effectiveMinConfidence(opts.minConfidence);
 
   const out: VolunteeredPage[] = [];
   for (const p of block.pointers) {
@@ -183,7 +189,8 @@ export function gateVolunteeredPointers(
     // rare suffix rows where provenance couldn't be recovered.
     const cand = (p.matchedNorm ? byNorm.get(p.matchedNorm) : undefined) ?? byNorm.get(normalizeAlias(p.display));
     const boost = cand && (cand.occurrences >= 2 || cand.inNewestTurn) ? VOLUNTEER_SALIENCE_BOOST : 0;
-    const confidence = Math.min(0.99, ARM_CONFIDENCE[p.arm] + boost);
+    const base = p.arm === 'title-surname' && p.confidence >= SURNAME_PUSH_CONFIDENCE ? SURNAME_PUSH_CONFIDENCE : ARM_CONFIDENCE[p.arm];
+    const confidence = Math.min(0.99, base + boost);
     if (confidence < minConfidence) continue;
     // Collapse whitespace in display at CONSTRUCTION (adversarial review,
     // 2026-09): display comes from brain content (page titles/aliases) and
@@ -202,6 +209,7 @@ export function gateVolunteeredPointers(
       rationale: rationaleFor(p.arm, display, cand, opts.windowSize),
       synopsis: p.synopsis,
       ...(p.trust_tier ? { trust_tier: p.trust_tier, origin: p.origin } : {}),
+      ...(p.version ? { version: p.version } : {}), ...(p.changed ? { changed: true as const } : {}),
     });
     if (out.length >= maxPages) break;
   }
@@ -230,6 +238,8 @@ export type VolunteerResolveFn = (
     maxPointers?: number;
     suppression?: 'slug-and-title' | 'slug-only';
     lexicalArms?: boolean;
+    /** Set when the caller's gate is below the default — see ResolvePointersOpts.surnameMatches. */
+    surnameMatches?: boolean;
     /** Telemetry marker: a wide ungated pool resolve for the volunteer gate —
      * delivery loggers must NOT count it as injected pointers. */
     probe?: 'volunteer';
@@ -268,6 +278,7 @@ export async function volunteerStage(
     suppression: 'slug-only',
     maxPointers: VOLUNTEER_MAX_PAGES_CAP * 2,
     lexicalArms: opts.lexicalArms,
+    ...(effectiveMinConfidence(opts.minConfidence) < VOLUNTEER_DEFAULT_MIN_CONFIDENCE ? { surnameMatches: true } : {}),
     probe: 'volunteer',
   });
   if (!block) return [];
@@ -302,6 +313,7 @@ export async function volunteerContext(
         suppression: ropts.suppression,
         maxPointers: ropts.maxPointers,
         lexicalArms: ropts.lexicalArms,
+        surnameMatches: ropts.surnameMatches,
         excludePrivate: opts.excludePrivate,
         eligibility,
         onWithheld: opts.onWithheld,

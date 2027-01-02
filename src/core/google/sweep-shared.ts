@@ -5,6 +5,8 @@
  */
 import { chmodSync, closeSync, existsSync, fchmodSync, lstatSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { sha256 } from '../persistence/digest.ts';
+import { replaceFile } from '../replace-file.ts';
 
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts } from '../../commands/sync.ts';
@@ -14,18 +16,20 @@ import { connectorRender } from '../connectors/connector-text.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
-import { fileWithoutPage, planPageFileRemovals } from '../connectors/page-file-removal.ts';
-import { carryStoredFences, withStoredFactsFence } from '../connectors/fence-carry.ts';
+import { fileWithoutPage, planPageFileRemovals, replaceableFileWithoutPage } from '../connectors/page-file-removal.ts';
+import { canHandOver, carryItemAdditions, keptApart, withStoredFactsFence } from '../connectors/fence-carry.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { OperationError } from '../ops/contract.ts';
 import { slugifyPath } from '../sync.ts';
-import { isPrivatePage } from '../search/private-visibility.ts';
 import { withPrivateVisibility } from './google-render.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
-import { keepDeletedPages } from '../persistence/sync-delete-tombstones.ts';
+import { hideGonePages } from '../persistence/sync-delete-tombstones.ts';
+import { purgedItemSkipped, purgedPageOfItem } from '../connectors/purged-item.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
-import type { ParseOpts } from '../markdown.ts';
+import { parseMarkdown, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
+import { markRendered, renderWithOwnText } from './own-text.ts';
+import type { Page } from '../types.ts';
 import type { GmailThreadData, GoogleSourceConfig, GoogleSourceState } from './types.ts';
 import type { IngestTier } from './ingest-tiers.ts';
 import type { LoopsExclusionPolicy } from './loops-exclusion.ts';
@@ -34,7 +38,7 @@ import type { LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { parsePrivateSenders, type PrivateSenders } from './ingest-tiers.ts';
 import { CredentialError } from '../creds/errors.ts';
 import { jsonbSafeJson, truncateUtf8 } from '../text-safe.ts';
-import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
+import { withStoredLabels } from '../connectors/owner-labels.ts';
 
 export function googleStateFile(dir: string): string {
   return join(dir, '.google-source.json');
@@ -133,6 +137,8 @@ export interface GoogleSyncSummary {
   /** #5012: reply-owed loops the detector withheld this sweep, by reason (counts only). */
   loopsWithheld: Record<string, number>;
   failedFiles: number;
+  /** #13269: ids of messages this sweep cut to fit their thread page. */
+  truncatedMessages?: Set<string>;
   /** GST-3452: the sweep stopped at a provider usage or rate limit; the run still ends partial. */
   limitStopped?: boolean;
   /** GST-3452: items that failed on that limit (each also counted in failedFiles). */
@@ -187,6 +193,8 @@ export interface GoogleSyncDeps {
   /** Threads whose newest message falls in the recent window — LLM
    *  extraction candidates, enqueued (capped) after the sweep. */
   extractCandidates: Array<{ slug: string; threadId: string; newestMs: number }>;
+  /** #13281: what this sweep decided about each landed thread, recorded before the cursor is saved. */
+  loopVerdicts?: Map<string, { rev: number; outcome: string }>;
   /** #5868: the run's state (grace holds are recorded on it) and the threads detection ran on. */
   loopState?: GoogleSourceState;
   processedThreads: Set<string>;
@@ -251,12 +259,10 @@ export async function importRendered(
 ): Promise<string | null> {
   markdown = connectorRender(markdown, { path: relPath, account: deps.cfg.account, ...identity });
   const slug = slugifyPath(relPath);
-  const [labels] = await deps.engine.executeRaw<{ type: string; frontmatter: unknown }>(
-    'SELECT type, frontmatter FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [deps.sourceId, slug]);
-  if (labels && isPrivatePage(labels)) markdown = withPrivateVisibility(markdown);
+  const labelled = (render: string) => withStoredLabels(deps.engine, deps.sourceId, render, slug);
+  if (!deps.managed) markdown = await labelled(markdown);
   if (legacyPurgeCheckMarkdown) {
-    let legacy = connectorRender(legacyPurgeCheckMarkdown, { path: relPath, account: deps.cfg.account, ...identity });
-    if (labels && isPrivatePage(labels)) legacy = withPrivateVisibility(legacy);
+    const legacy = await labelled(connectorRender(legacyPurgeCheckMarkdown, { path: relPath, account: deps.cfg.account, ...identity }));
     const privateLegacy = withPrivateVisibility(legacy);
     const legacyVariants = privateLegacy === legacy ? [legacy] : [legacy, privateLegacy];
     for (const candidate of legacyVariants) {
@@ -284,14 +290,23 @@ export async function importRendered(
   assertContained(deps.cfg.dir, filePath);
   const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
   if (existing) assertInlineBody(existing, 'Google connector materialization');
-  markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing, markdown, 'Google connector fence carry');
+  const purged = await purgedPageOfItem(deps.engine, deps.sourceId, markdown, slug);
+  if (purged) {
+    deps.log(`[google] ${purgedItemSkipped(deps.sourceId, slug, purged, 'google', false)}`);
+    return null;
+  }
+  const carried = await carryItemAdditions(deps.engine, deps.sourceId, slug, relPath, existing, markdown, 'Google connector fence carry');
+  const own = await renderWithOwnText(deps.engine, 'google', deps.sourceId, slug, relPath, existing, carried.markdown, carried.leftFor);
+  markdown = own.markdown;
   // #8644: content the owner purged is skipped before any file is touched, as the managed connector skips it (#6831).
   if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true, activePack })) {
     deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug} --source ${deps.sourceId}`);
     return null;
   }
   const databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
-  const guard = databaseOnly ? null : await replaceableFile(deps.engine, deps.sourceId, slug, filePath, existing ? withStoredFactsFence : undefined);
+  // Without managed writes a tag added on the brain is not in the file, so a file without it holds no edit.
+  const guard = databaseOnly ? null : existing ? await replaceableFile(deps.engine, deps.sourceId, slug, filePath, withStoredFactsFence, { alsoCompare: [] })
+    : await replaceableFileWithoutPage(deps.engine, deps.sourceId, slug, filePath);
   const drift = () => new OperationError('file_database_drift',
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
     'Import the newer file with gbrain sync, or ask the user which version to keep; the item is held until then.');
@@ -310,7 +325,7 @@ export async function importRendered(
       noEmbed: true, // embeds handled by the size gate below, like sync
       sourceId: deps.sourceId,
       ...(activePack ? { activePack } : {}),
-      content_author: `${CONNECTOR_AUTHOR_PREFIX}google`,
+      content_author: own.content_author,
     };
     const result = databaseOnly
       ? await importFromContent(deps.engine, slug, markdown, { ...opts, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true })
@@ -318,10 +333,11 @@ export async function importRendered(
     if (result.status === 'error' || result.error) {
       throw new Error(result.error ?? `Import failed for ${relPath}`);
     }
+    if (result.status === 'imported') await markRendered(deps.engine, 'google', deps.sourceId, result.slug);
     if (guard?.ok) {
       const current = existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
       if (current !== guard.expectedFileBytes) throw drift();
-      renameSync(tmpPath, filePath);
+      replaceFile(filePath, tmpPath, guard.expectedFileBytes === null ? null : sha256(guard.expectedFileBytes));
     }
     if (result.status === 'imported') {
       summary.pagesAffected.push(result.slug);
@@ -342,20 +358,22 @@ export async function deletePageByRelPath(
   deps: GoogleSyncDeps,
   relPath: string,
   summary: GoogleSyncSummary,
+  movedTo?: string,
 ): Promise<void> {
-  const rows = await deps.engine.executeRaw<{ slug: string }>(
-    `SELECT slug FROM pages WHERE source_id = $1 AND source_path = $2 AND deleted_at IS NULL`,
-    [deps.sourceId, relPath],
+  const rows = await deps.engine.executeRaw<{ slug: string; source_path: string | null }>(
+    `SELECT slug, source_path FROM pages WHERE source_id = $1 AND (source_path = $2 OR $4::boolean AND source_path IS NULL AND slug = $3) AND deleted_at IS NULL`,
+    [deps.sourceId, relPath, slugifyPath(relPath), !!deps.managed],
   );
+  if (movedTo) for (const row of rows) if (!await canHandOver(deps.engine, deps.sourceId, row.slug, movedTo)) { deps.log(keptApart('google', row.slug, movedTo)); return; }
   if (deps.managed) {
-    for (const row of rows) if (await deps.managed.delete(row.slug, relPath)) summary.deleted++;
+    for (const row of rows) if (await deps.managed.delete(row.slug, row.source_path, movedTo)) summary.deleted++;
     return;
   }
   const removeFile = await planPageFileRemovals({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'google', log: deps.log },
     [{ relPath, slugs: rows.length ? rows.map((r) => r.slug) : [slugifyPath(relPath)] }]);
   if (rows.length > 0) {
     const slugs = rows.map((r) => r.slug);
-    if (!await keepDeletedPages(deps.engine, deps.sourceId, slugs)) await deps.engine.deletePages(slugs, { sourceId: deps.sourceId });
+    await hideGonePages(deps.engine, deps.sourceId, slugs, movedTo);
     summary.deleted += rows.length;
   }
   removeFile();

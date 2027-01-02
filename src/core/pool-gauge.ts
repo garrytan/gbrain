@@ -182,11 +182,13 @@ export class PoolIncidentCounter {
 }
 
 export function formatStuckConnectionWarning(pool: 'read' | 'direct', info: StuckConnectionInfo): string {
-  const reason = info.reason === 'age' ? 'age' : 'idle';
+  const reason = info.reason ?? 'idle';
   const budget = Number.isFinite(info.budget_ms) && info.budget_ms! > 0 ? ` budget_ms=${Math.round(info.budget_ms!)}` : '';
   return `[gbrain] warn code=pg_connection_stuck pool=${pool} age_ms=${Math.max(0, Math.round(info.age_ms))} queued=${Math.max(0, info.queued | 0)} sql=${sqlLabel(info.statement).replaceAll(' ', '_')} reason=${reason}${budget}` +
     (reason === 'age'
       ? ` cause="a statement kept receiving data past its in-flight budget (statement_timeout plus grace, or the longer statement_timeout its operation declared); the connection was retired and its queued statements failed with CONNECTION_STUCK"`
+      : reason === 'unreachable'
+      ? ` cause="a statement got no answer and the server answered no new connection either; the connection was retired and its queued statements failed with CONNECTION_STUCK"`
       : ` cause="a statement waited past its in-flight budget (statement_timeout plus grace, or the longer statement_timeout its operation declared) with nothing coming back from the server; the connection was retired and its queued statements failed with CONNECTION_STUCK"`) +
     ` fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-connection-stuck`;
 }

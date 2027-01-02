@@ -15,9 +15,21 @@ The feature is opt-in and dormant until you register a github-kind source.
 
 A fine-grained PAT with read permission on `Issues` and `Pull requests`
 (plus `Metadata`, which is mandatory) for the repos you want to track. The
-token must be reachable via an environment variable, by default `GH_TOKEN`.
-It is never stored in the brain; set it in the environment that runs
-`gbrain sync` (and `gbrain serve --http` if you use the webhook).
+token comes from an environment variable, by default `GH_TOKEN`, set where
+`gbrain sync` runs (and `gbrain serve --http` if you use the webhook), or from
+the credential vault. It is never stored in the brain.
+
+To use a saved token, leave `GH_TOKEN` empty, save the token once, register the
+source (step 2), then allow it. The last command shows which repositories the
+source would read and asks you first:
+
+```bash
+printf '%s' "$MY_TOKEN" | gbrain creds set github --stdin
+gbrain creds use github on --source gh
+```
+
+Private repositories that weren't in that list are not read until you allow them
+the same way. More: [Exa and GitHub keys](credential-vault.md#exa-and-github).
 
 ### 2. Register the source
 
@@ -65,8 +77,8 @@ interruptions resume on the next run). Subsequent sweeps use the `since`
 filter and only touch changed items.
 
 Dream cycle and autopilot pick the source up automatically: the cycle's
-`sync` phase runs every registered source, and the `extract` / `patterns` /
-`consolidate` phases turn resolved items into atoms, lessons and takes.
+`sync` phase runs every registered source, and the `extract` and
+`patterns` phases turn resolved items into atoms and lessons.
 
 ## Freshness model
 
@@ -86,8 +98,17 @@ Three layers, fastest to cheapest:
 
 ### When an item is deleted on GitHub
 
-Its page leaves the brain; facts saved about it stay. The page's file goes with
-the page, unless it holds text of your own. On a brain without managed writes,
+Its page leaves the brain. Another page you keep in the repository's folder, such as
+`gh/acme-example/app/my-notes.md`, stays.
+
+The page is hidden together with what you added to it: takes, timeline entries,
+tags and the facts saved in it. For 72 hours `gbrain restore <slug>` brings it back. After that
+GBrain keeps a copy that only you can read: `gbrain pages kept` lists it,
+`gbrain pages kept restore <id>` brings it back, and `gbrain pages kept erase <id>`
+deletes it for good ([what a deletion keeps](memory-boundaries.md)). A sync that
+finds the item still gone may hide a restored page again.
+
+The page's file goes with the page, unless it holds text of your own. On a brain without managed writes,
 such a file stays on disk and the sync names it:
 
 `[github] the page of gh/acme-example/app/12.md left the brain. Its file … stays: it holds text that did not come from the sync.`
@@ -203,6 +224,8 @@ repos are acknowledged but never materialized.
 - Body: description, every comment, reviews, review comments with file and
   line references. `#<n>` mentions and Closes/Fixes/Resolves references
   become wikilinks, so graph traversal works across the whole history.
+- Text you or an agent wrote on a page stays when the item changes: the sync
+  moves it to "Notes added to this page" at the end.
 
 ## Retrieval
 

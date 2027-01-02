@@ -28,6 +28,7 @@
 import { execFileSync } from '../spawn.ts';
 import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import { replaceFile, writePageFileDirect } from '../replace-file.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import type { Page } from '../types.ts';
@@ -39,11 +40,13 @@ import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
 import { gitChildEnv, literalPathspecs } from '../git-env.ts';
 import { classifyGitCheckout, type GitCheckoutClass } from '../git-checkout.ts';
 import { acquireCommitLock, acquireCommitLockAsync, checkoutRoot, commitAndPush, commitPathsLocked, COMMIT_LOCK_ENV, notePending, scopePaths, settlePending, untrackFileLocked } from '../git/commit-push.ts';
+import { sha256 } from '../persistence/digest.ts';
 import { managedFilesystemRootFor, refreshManagedFilesystemRoots } from '../persistence/filesystem-guard.ts';
 import { withSourceFilesystemLock } from '../minions/source-filesystem.ts';
 import { fileDatabaseDriftToken, replaceableFile } from '../facts/file-body-guard.ts';
 import { markdownItem, pageIdentityHash, readPageRows } from '../generations/adapters/page.ts';
 import type { ProposedItem } from '../generations/contract.ts';
+import { lossyRewriteRefusal } from '../lossy-rewrite.ts';
 
 export const DERIVED_WRITE_THROUGH_KEYS = {
   extract_atoms: 'cycle.extract_atoms.write_through',
@@ -233,7 +236,7 @@ async function commitDerivedChanges(engine: BrainEngine, label: string, changes:
         if (!paths.length) return;
         const message = `gbrain: ${label} write-through (${paths.length} generated file(s))`;
         if (!commitLockHeld()) await (await acquireCommitLockAsync(checkoutRoot(root), DERIVED_COMMIT_LOCK_WAIT_MS)).release();
-        if (managed) commitAndPush({ repo: root, cwd: root, paths, message, lockWaitMs: DERIVED_COMMIT_LOCK_TAKE_MS });
+        if (managed) commitAndPush({ repo: root, cwd: root, paths, message, written: true, lockWaitMs: DERIVED_COMMIT_LOCK_TAKE_MS });
         else commitPathsLocked(root, paths, message, { lockWaitMs: DERIVED_COMMIT_LOCK_TAKE_MS });
       };
       if (managed) await commit();
@@ -299,11 +302,11 @@ async function restoreDerived(engine: BrainEngine, root: string, pending: readon
   for (const change of pending) {
     try {
       if ((existsSync(change.filePath) ? readFileSync(change.filePath, 'utf-8') : null) !== change.after) throw new Error('file_changed');
-      if (change.prior === null) rmSync(change.filePath, { force: true });
+      const wrote = change.after === null ? null : sha256(change.after);
+      if (change.prior === null) replaceFile(change.filePath, null, wrote);
       else {
         mkdirSync(dirname(change.filePath), { recursive: true });
-        writeFileSync(`${change.filePath}.${process.pid}.tmp`, change.prior, 'utf-8');
-        renameSync(`${change.filePath}.${process.pid}.tmp`, change.filePath);
+        writePageFileDirect(change.filePath, change.prior, wrote);
       }
       if (change.bound) {
         await engine.executeRaw('UPDATE pages SET source_path = NULL WHERE source_id = $1 AND slug = $2 AND source_path = $3 AND deleted_at IS NULL',
@@ -461,7 +464,7 @@ async function writeDreamFile(engine: BrainEngine, brainDir: string, slug: strin
   } catch { /* unreadable gbrain.yml: sync reports it */ }
   const { filePath } = target;
   const check = await replaceableFile(engine, sourceId, slug, filePath);
-  if (!check.ok) return { result: { written: false, held: dreamFileDriftToken(slug, sourceId, 'before') } };
+  if (!check.ok || lossyRewriteRefusal(filePath, opts.markdown)) return { result: { written: false, held: dreamFileDriftToken(slug, sourceId, 'before') } };
   mkdirSync(dirname(filePath), { recursive: true });
   const staged = `${filePath}.${process.pid}.tmp`;
   writeFileSync(staged, opts.markdown, 'utf-8');
@@ -469,7 +472,7 @@ async function writeDreamFile(engine: BrainEngine, brainDir: string, slug: strin
     rmSync(staged, { force: true });
     return { result: { written: false, held: dreamFileDriftToken(slug, sourceId, 'during') } };
   }
-  renameSync(staged, filePath);
+  replaceFile(filePath, staged, check.expectedFileBytes === null ? null : sha256(check.expectedFileBytes));
   noteWritten(target.root, filePath);
   return { result: { written: true, path: filePath },
     change: { slug, sourceId, filePath, writeRoot: target.root, prior: check.expectedFileBytes, after: opts.markdown, bound: null } };
@@ -493,7 +496,7 @@ export async function removeDreamPageFile(engine: BrainEngine, brainDir: string,
   if (!check.ok || readFileSync(filePath, 'utf-8') !== check.expectedFileBytes) {
     return { removed: false, held: fileDatabaseDriftToken(slug, sourceId, 'before', "the retired dream page's file was not removed") };
   }
-  rmSync(filePath, { force: true });
+  replaceFile(filePath, null, sha256(check.expectedFileBytes));
   noteWritten(target.root, filePath);
   const [failure] = await commitDerivedChanges(engine, 'dream retirement',
     [{ slug, sourceId, filePath, writeRoot: target.root, prior: check.expectedFileBytes, after: null, bound: null }]);

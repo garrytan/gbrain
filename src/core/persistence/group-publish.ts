@@ -14,10 +14,10 @@
  * touched) and their cleanup (one transaction after commit). Counters are
  * locked after the members are applied and before their request rows, so the
  * brain-wide counter row is held only for the completion statements (ENG-A5).
- * A group therefore takes page guards before counters, the reverse of single
- * publication and of forget/mirror recovery; a deadlock with one of those on
- * the same page is detected by Postgres (40P01) and both sides retry: the
- * group falls back to single publication, admission and withdrawal retry.
+ * A single publication does the same (lock order: protocol.ts). A deadlock
+ * with an older release, or with a purge that reaches page keys of another
+ * source, is detected by Postgres (40P01) and both sides retry: the group
+ * falls back to single publication, admission and withdrawal retry.
  *
  * The group is all-or-nothing. Any failure rolls the transaction back; files
  * already published inside it are restored from their recovery records by
@@ -45,6 +45,7 @@ import { acquireWorktree, acquireWorktreeShared, getWorktreeBinding, guardOwners
 import { isLockOpenFailure, type NativeLockHandle } from './native-lock.ts';
 import { awaitLaneBegin, awaitLaneTurn, isConfirmedCallerAbort, LaneAbort, laneApplyBegin, laneClaimed, laneFinished, lanePolicy, stepDownLanes, type LaneState } from './sync-lanes.ts';
 import { laneFaultBlockedReason, windowPredecessor } from './sync-window.ts';
+import { COUNTER_IDLE_MS, ENSURE_COUNTERS_BOUNDED_SQL } from '../engine-sql/persistence-journal.ts';
 import { clearResolvedRecoveries, ENSURE_COUNTERS_SQL, getWriteRequestById, LOCK_COUNTERS_SQL, markDispatched, markRecovering, prepareRecoveries,
   foregroundPriority, independentGroup, publicationGroupKey, reclaimReleasedWrite, releaseUnpublishedClaim, renewGroupClaims, syncGroup } from './journal.ts';
 import { principalKey, requestPrincipal, type FileRecoveryRecord, type WriteRequest } from './model.ts';
@@ -56,6 +57,7 @@ import { publicationAttribution } from './attribution.ts';
 import { tryAcquirePublicationCapacity } from './pool-capacity.ts';
 import { queuePublicationEffects, queuesMentionLinks, reconcileFinishedBatch } from './effect-journal.ts';
 import { timePublicationStep } from './publication-timing.ts';
+import { keepRepublishedFile } from './detached-pages.ts';
 import { assertUnboundPublication, classifyUnboundPage } from './unbound-source.ts';
 import { boundPublication, declarePublication, publicationLeaseMs, publicationTransaction, type PublicationBound } from './publication-deadline.ts';
 import { classifyMirrorPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
@@ -70,7 +72,7 @@ import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-gu
 import { isStreamedContent } from './large-file.ts';
 import { sharedReadFailure } from './bounded-reads.ts';
 import { chargedInterruption, decoratePublicationOutcome, finishPreparationStalled, finishUnpublishedFailure, pageRecoveryRecord, persistenceFileHash, preparationAbortReason,
-  publicationPostimage, publishMutation, publishPersistenceFile, recoverPublication, releaseChargedInterruption, type PreparedMutation, type PublicationHooks } from './coordinator.ts';
+  publicationPostimage, publishMutation, publishPersistenceFile, preparedElsewhere, recoverPublication, releaseChargedInterruption, settlePublishedSlug, type PreparedMutation, type PublicationHooks } from './coordinator.ts';
 import { withAttempt } from './publication-failure.ts';
 import { chargedInterruptionDetail, transientInterruption, type TransientInterruption } from './transient-retry.ts';
 import { pipelined } from '../page-state/transactions.ts';
@@ -322,7 +324,8 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
     for (let i = 0; i < rows.length; i++) {
       const file = prepared[i]!.file;
       if (!file || prepared[i]!.noop) continue;
-      if (!isWriteTargetContained(file.path, file.root)) return none;
+      // A checkout that moved since preparation takes the single path too, which prepares the write again.
+      if (!isWriteTargetContained(file.path, file.root) || preparedElsewhere([file], binding)) return none;
       const member = { row: rows[i]!, ...pageRecoveryRecord(rows[i]!, file, binding) };
       // A large prior file is copied to its before stage ahead of the transaction: the single path does that.
       if (member.record.staging?.before) return none;
@@ -420,13 +423,18 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
               };
               assertUnedited();
               await seam('before_publication', row);
-              await withFilesystemPublication([file.record.root], async () => publishPersistenceFile(member.file!, file.record.staging?.publication?.path, assertUnedited));
+              await withFilesystemPublication([file.record.root], async () => publishPersistenceFile(member.file!, file.record.beforeHash, file.record.staging?.publication?.path, assertUnedited));
               await seam('after_publication', row);
               if (attribute) await setMemberAttribution(tx, publicationAttribution(row, member.trust));
             }
+            await keepRepublishedFile(tx, row, snapshot, !!member.file?.content && !member.noop);
             member.postimage = undefined;
             const outcome = await withBeliefBatch(tx, publicationBeliefOptions(row, member.additionalPageKeys, beliefReport),
-              () => timePublicationStep('apply', row.slug, () => member.apply(tx, snapshot)));
+              () => timePublicationStep('apply', row.slug, async () => {
+                const applied = await member.apply(tx, snapshot);
+                await settlePublishedSlug(tx, row.source_id, row.slug, snapshot);
+                return applied;
+              }));
             await classifyUnboundPage(tx, row);
             if (member.databaseOnlyReason === 'mirror_read_only') await classifyMirrorPage(tx, row);
             const final = await publicationPostimage(tx, row, member);
@@ -484,7 +492,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
       await hooks.rolledBack?.(rows);
       // LPH (b)/(c): classified here, inside the publication the ceiling may have cancelled; a lane release charges it.
       const interrupted = committed ? null : transientInterruption(error);
-      return { ...none, reason: groupFailure(error), ...(committed ? {} : culpritOf(error)), ...(interrupted ? { interrupted } : {}) };
+      return { ...none, reason: groupFailure(error), ...(committed ? {} : culpritOf(error)), ...hookRefusalOf(rows, error), ...(interrupted ? { interrupted } : {}) };
     }
     // Restore every file this group may have published and release those claims; a committed member (an uncertain commit) only cleans up.
     // LPH (b)/(c): a transient interruption is charged to each member first; past the limit its recovery finishes it write_interrupted.
@@ -500,7 +508,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
       } catch { /* the recovery record stays; the worktree waits for the recovery scan */ }
     }
     await hooks.rolledBack?.(rows);
-    return { done: null, requeued, reason: groupFailure(error), ...culpritOf(error) };
+    return { done: null, requeued, reason: groupFailure(error), ...culpritOf(error), ...hookRefusalOf(rows, error) };
   } finally {
     timed.apply?.end(rows.length);
     releaseCapacity?.();
@@ -542,13 +550,16 @@ export async function publishSingleWrite(engine: BrainEngine, row: WriteRequest,
     current = reclaimed;
   } else if (!current || current.execution_token !== row.execution_token) return current ?? row;
   if (current.state !== 'running' || current.recovery) return current;
-  return publishMutation(engine, current, prepared, hostId, single, clock);
+  return publishMutation(engine, current, prepared, hostId, { ...single, hookRefusal: result.hookRefusal }, clock);
 }
 
 /** A group publication: its committed receipts, or why it did not commit and, for a member's own refusal, which member. */
 export type GroupPublication = { done: WriteRequest[] | null; requeued: string[]; reason?: GroupFailure; culprit?: { index: number; error: unknown };
   /** A transient interruption ended the group while every claim was still held (nothing recorded): a lane release charges it. */
-  interrupted?: TransientInterruption };
+  interrupted?: TransientInterruption;
+  /** The user's Git hook refused the commit of a group of one, so the single publication that follows repeats its answer. */
+  hookRefusal?: OperationError };
+const hookRefusalOf = (rows: WriteRequest[], error: unknown) => rows.length === 1 && error instanceof OperationError && error.code === 'git_hook_refused' ? { hookRefusal: error } : {};
 /** Why a group transaction did not commit, for the lane fallback and step-down. */
 export type GroupFailure = 'busy' | 'predecessor_requeued' | 'wounded' | 'aborted' | 'order_timeout' | 'lock_timeout' | 'statement_timeout' | 'failed';
 function groupFailure(error: unknown): GroupFailure {
@@ -631,11 +642,11 @@ async function settleCulprit(engine: BrainEngine, rows: WriteRequest[], culprit:
 
 /**
  * #5984: completes every member's request row in one statement. Missing
- * counter rows are created, then the counter lock (`brain`, each principal,
+ * counter rows are created (on Postgres that also bounds how long the lock may be held), then the counter lock (`brain`, each principal,
  * `worktree:<id>`, the order every completion uses) and one UPDATE that sizes
  * each member's queued effects, checks its claim (`execution_token`,
  * `state='running'`) and terminal reservation, completes the rows and
- * decrements the counters: three statements sent together, one round trip.
+ * decrements the counters: sent together, one round trip.
  * If the UPDATE returns fewer rows than the group, this throws so the
  * transaction rolls back; the group then takes the single path, where
  * completeWrite reports each member's exact error code. JSON binds as text.
@@ -645,7 +656,7 @@ export async function completeGroup(tx: BrainEngine, rows: WriteRequest[], outco
   const keys = [...new Set(['brain', ...rows.map(row => principalKey(requestPrincipal(row))), `worktree:${rows[0]!.worktree_id}`])].sort();
   const stamp = writerStamp({ engine: tx });
   const [, , completed] = await pipelined(tx, [
-    () => tx.executeRaw(ENSURE_COUNTERS_SQL, [keys]),
+    () => tx.kind === 'postgres' ? tx.executeRaw(ENSURE_COUNTERS_BOUNDED_SQL, [keys, `${COUNTER_IDLE_MS}ms`, true]) : tx.executeRaw(ENSURE_COUNTERS_SQL, [keys]),
     () => tx.executeRaw(LOCK_COUNTERS_SQL, [keys]),
     () => tx.executeRaw<WriteRequest & { principal_key: string }>(`WITH m AS (
         SELECT * FROM unnest($1::uuid[],$2::uuid[],$3::text[],$4::bigint[],$5::text[],$8::bigint[]) AS m(id,token,outcome,need,principal_key,retained)
@@ -938,7 +949,7 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
     }
     let requeued = new Set<string>();
     // #6712 lanes: the members a member's own refusal left publish again as a group, at most once per member.
-    let publishing = live;
+    let publishing = live, hookRefusal: OperationError | undefined;
     if (live.every(({ i }) => 'ok' in prepared[i]!)) {
       for (;;) {
         const publishRows = publishing.map(({ row }) => row);
@@ -969,6 +980,7 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
         if (run.lane && publishRows.length < rows.length) run.lane.begun.delete(publishRows.at(-1)!.request_id);
         if (result.done) { for (const row of result.done) run.settled(row); return true; }
         requeued = new Set(result.requeued);
+        hookRefusal = result.hookRefusal;
         const culprit = run.lane && result.culprit ? await settleCulprit(engine, publishRows, result.culprit, run, clocks[publishing[result.culprit.index]?.i ?? -1]) : false;
         if (culprit === 'requeued') return true;
         if (culprit === 'settled') {
@@ -1000,7 +1012,7 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
       const p = prepared[i]!;
       // #6278: a member aborted by our own cancellation (never a deadline here) is released, not failed.
       if ('released' in p) { await releaseUnpublishedClaim(engine, row, p.released === 'claim_lost' ? 'claim_lost' : 'group_member_waiting'); if (ordered) release = true; continue; }
-      const done = await bounded(() => publishMutation(engine, row, (p as { ok: PreparedMutation }).ok, run.hostId, {}, clocks[i]));
+      const done = await bounded(() => publishMutation(engine, row, (p as { ok: PreparedMutation }).ok, run.hostId, { hookRefusal }, clocks[i]));
       run.settled(done);
       if (['committed', 'conflict', 'failed', 'cancelled'].includes(done.state)) progressed = true;
       else release = true;

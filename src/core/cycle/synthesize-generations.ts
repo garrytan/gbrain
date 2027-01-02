@@ -19,6 +19,7 @@ import { planManagedGeneration } from '../generations/managed.ts';
 import { admitInPlaceGeneration, resumeRetireMembers } from '../generations/managed-retire.ts';
 import { SYNTHESIS_KIND, synthesisAdapter, synthesisOwnerKey, type SynthesisGenerationContext } from '../generations/adapters/synthesis.ts';
 import { matchPredecessor, type PredecessorMatch, type SynthesisPage } from '../generations/synthesis-coverage.ts';
+import { isCheckoutRefreshRefusal } from '../persistence/refresh-hold.ts';
 import { removeDreamPageFile } from './derived-write-through.ts';
 import { resolveTranscriptKeys, transcriptRoot } from './extract-atoms-generation.ts';
 
@@ -73,7 +74,10 @@ async function pages(engine: BrainEngine, sourceId: string, slugs: readonly stri
 export async function activateSynthesisGenerations(engine: BrainEngine, input: SynthesisActivationInput): Promise<SynthesisActivationDetails> {
   const details: SynthesisActivationDetails = { activated: 0, partial: 0, retired: [], unmatched: [], held: [], failed: [], file_holds: [], resumed_members: 0 };
   const { sourceId, maintenance } = input;
-  if (maintenance) details.resumed_members = await resumeRetireMembers(engine, maintenance, SYNTHESIS_KIND);
+  if (maintenance) details.resumed_members = await resumeRetireMembers(engine, maintenance, SYNTHESIS_KIND).catch((error: unknown) => {
+    if (!isCheckoutRefreshRefusal(error)) throw error;
+    return 0; // #13989: the pending members stay listed and the next run resumes them.
+  });
   const submitted = input.transcripts.filter(t => [...input.jobRawSource.values()].includes(t.filePath));
   if (!submitted.length) return details;
   const retireOn = await retirePreviousEnabled(engine);

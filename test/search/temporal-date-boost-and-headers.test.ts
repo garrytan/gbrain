@@ -662,18 +662,14 @@ describe('temporal-date-boost + recall headers: end-to-end PGLite retrieval regr
     expect(merged).toHaveLength(20);
   });
 
-  test('preserves sub-millisecond since bounds, exclusive next-day end, orFallback=false, and Rust capability fail-open', async () => {
+  test('preserves sub-millisecond since bounds, exclusive next-day end, orFallback=false, and a vector arm with nothing to add', async () => {
     const seenKw: SearchOpts[] = [];
-    let rustVecCalled = false;
-    const rustLikeReq = {
+    const boundsReq = {
       engine: {
-        kind: 'rust',
+        kind: 'pglite',
         searchKeyword: async (_q: string, o: SearchOpts) => { seenKw.push(o); return []; },
         searchTitles: async () => [],
-        searchVector: async () => {
-          rustVecCalled = true;
-          throw Object.assign(new Error('afterDate unsupported'), { code: 'engine_capability_missing' });
-        },
+        searchVector: async () => [],
       },
       query: 'Sam notes from May 2023',
       limit: 5,
@@ -687,13 +683,11 @@ describe('temporal-date-boost + recall headers: end-to-end PGLite retrieval regr
     } as unknown as Parameters<typeof fetchTemporalDateRescue>[0];
 
     const parsed = parseQueryCalendarDate('Sam notes from May 2023');
-    const out = await fetchTemporalDateRescue(rustLikeReq, parsed, {
+    const out = await fetchTemporalDateRescue(boundsReq, parsed, {
       earlyModality: 'text',
       queryEmbedding: new Float32Array(4),
     });
     expect(out).toEqual([]);
-    // Rust engine skips date-bounded vector rescue completely instead of crashing with engine_capability_missing.
-    expect(rustVecCalled).toBe(false);
     expect(seenKw.length).toBe(1);
     expect(seenKw[0]!.orFallback).toBe(false);
     // Sub-ms caller afterDate preserved verbatim; upper bound is exclusive next-day midnight (2023-06-01T00:00:00.000Z).

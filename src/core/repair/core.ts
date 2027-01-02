@@ -30,7 +30,7 @@
  * thrown with its own code (a refused choice, a conflict, a crash).
  */
 import { withAdmissionOrigin } from '../persistence/admission-origin.ts';
-import { withRepairRefreshWait } from '../persistence/admission-retry.ts';
+import { asLongRun, withRepairRefreshWait } from '../persistence/admission-retry.ts';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
@@ -50,11 +50,13 @@ import { readFix } from '../ops/op-fix.ts';
 import { classifyItemFailure, ItemRun, type ItemFailure } from '../item-failure.ts';
 import type { ProgressReporter } from '../progress.ts';
 import type { GenerationsSelection } from '../generations/repair.ts';
+import type { ConversationRunSelection } from './conversation-run.ts';
+import type { LongNumbersFiles } from './long-numbers.ts';
 import type { PrivateLabelsLedger } from './private-labels.ts';
 import type { OpenFactsRequest } from './open-facts.ts';
 import type { ReadersRequest } from './readers.ts';
 
-export const REPAIR_KINDS = ['timeline', 'visibility', 'safe-chunks', 'contextual-mode', 'connector-checkpoints', 'request-indexes', 'connector-fences', 'take-supersession', 'accepted-takes', 'orphan-bindings', 'embedding-effects', 'attribution-backfill', 'planner-stats', 'google-file-modes', 'stale-atoms', 'atoms-restore', 'atom-fence-rows', 'extractor-facts', 'unwithdrawn-facts', 'purged-page-facts', 'purged-change-reasons', 'conversation-labels', 'captured-facts', 'agent-session-facts', 'redacted-facts', 'loop-facts', 'ontology-facts', 'facts-rehome', 'consolidate-ties', 'duplicate-facts', 'orphan-children', 'failed-writes', 'split-facts', 'frontmatter', 'fences', 'slug-conflicts', 'timeline-comments', 'timeline-order', 'contact-rows', 'managed-sync-orphans', 'content-receipt-root', 'frontmatter-keys', 'file-drift', 'stuck-recovery', 'ghost-pages', 'origin-twins', 'moved-pages', 'receipt-compaction', 'aliases', 'rename-identity', 'slug-spelling', 'overwritten-edits', 'legacy-twins', 'missing-tables', 'url-clone-fences', 'segmented-mirror', 'segmented-tiling', 'uncommitted-deletions', 'generations', 'lost-fence-rows', 'fact-claim-dates', 'provenance', 'secret-spans', 'rows-behind', 'facts-home', 'access', 'private-labels', 'open-facts', 'prune-noisy-mentions'] as const;
+export const REPAIR_KINDS = ['timeline', 'visibility', 'safe-chunks', 'contextual-mode', 'connector-checkpoints', 'request-indexes', 'connector-fences', 'take-supersession', 'accepted-takes', 'orphan-bindings', 'embedding-effects', 'attribution-backfill', 'planner-stats', 'google-file-modes', 'stale-atoms', 'atoms-restore', 'hidden-derived-pages', 'atom-fence-rows', 'extractor-facts', 'unwithdrawn-facts', 'purged-page-facts', 'purged-change-reasons', 'conversation-labels', 'conversation-run', 'captured-facts', 'agent-session-facts', 'redacted-facts', 'loop-facts', 'ontology-facts', 'facts-rehome', 'consolidate-ties', 'duplicate-facts', 'orphan-children', 'failed-writes', 'split-facts', 'frontmatter', 'fences', 'slug-conflicts', 'timeline-comments', 'timeline-order', 'contact-rows', 'managed-sync-orphans', 'content-receipt-root', 'frontmatter-keys', 'file-drift', 'stuck-recovery', 'ghost-pages', 'origin-twins', 'moved-pages', 'receipt-compaction', 'aliases', 'rename-identity', 'slug-spelling', 'overwritten-edits', 'legacy-twins', 'missing-tables', 'url-clone-fences', 'segmented-mirror', 'segmented-tiling', 'uncommitted-deletions', 'generations', 'lost-fence-rows', 'fact-claim-dates', 'provenance', 'secret-spans', 'rows-behind', 'facts-home', 'access', 'private-labels', 'open-facts', 'prune-noisy-mentions', 'long-numbers'] as const;
 export type RepairKind = typeof REPAIR_KINDS[number];
 
 export interface RepairScope { brain_id: string; source_ids: string[] }
@@ -143,6 +145,8 @@ export interface RepairPlanOptions { apply: boolean; expect?: string; includeAmb
   limit?: number;
   /** `generations` (GBRA-161): the ledger kind, mode and selectors (`--kind`, `--mode`, `--run`/`--since`/`--key`/`--generation`/`--held`). */
   generations?: GenerationsSelection;
+  /** `conversation-run`: the run to take back, or the group to undo (`--since`, `--until`, `--model`, `--undo`). */
+  conversationRun?: ConversationRunSelection;
   /** `fact-claim-dates` (#7247): the bulk-loaded UTC day to repair (`--day`) instead of the detected ones. */
   day?: string;
   /** `secret-spans` (GST-327): the secret scanner rules to redact (`--rules`); default every named rule. */
@@ -151,6 +155,8 @@ export interface RepairPlanOptions { apply: boolean; expect?: string; includeAmb
   cwdPrefixes?: string[]; sessions?: string[]; principal?: string;
   /** `private-labels`: the undo ledger the CLI keeps (its path, lines for --class restore, and the append). */
   privateLabelsLedger?: PrivateLabelsLedger;
+  /** `long-numbers`: the ledger and the preview's list, which the CLI keeps. */
+  longNumbers?: LongNumbersFiles;
   /** `open-facts` (#8194): the selection the CLI parsed and its undo ledger. */
   openFacts?: OpenFactsRequest;
   /** `visibility` (GST-2476): set the named pages' readers (`--readers`, `--allow-without-owner`, `--slugs-file`; repair/readers.ts). */
@@ -263,7 +269,8 @@ export interface RepairResult {
   stopped?: { reason: string; message: string; fix?: Action; code?: string };
   /** #6543 (D1): accepted repairs still unpublished when the run stopped; the cursor stays before the first, and a rerun replays the same requests. */
   pending?: Array<{ item: string; request_id: string }>;
-  apply_command: string;
+  /** Absent when the run only compared: there is nothing to apply until a side is chosen (#14544). */
+  apply_command?: string;
   /** Kinds with a report hook: items repaired by this run (dry run: 0). `complete` keeps its meaning (every pending item was attempted). */
   repaired?: number;
   /** Kinds with a report hook: what still needs repair after this run, counted by reason. */
@@ -421,8 +428,8 @@ export async function runRepair(ctx: OperationContext, handler: RepairHandler, s
     explicit?: boolean; expect?: string; includeAmbiguous?: boolean; includeCrossEntity?: boolean; only?: string[]; skip?: string[]; slugs?: string[]; noLlm?: boolean;
     prefer?: 'file' | 'database'; requests?: string[]; allDrifted?: boolean; driftClass?: string; since?: string; held?: boolean; side?: string; state?: string;
     provenance?: string; cursor?: string; progress?: ProgressReporter;
-    keep?: 'prior' | 'disk' | 'withdrawn'; requestId?: string; olderThan?: string; includeFailures?: boolean; force?: boolean; from?: string; close?: boolean; afterPage?: number; generations?: GenerationsSelection; day?: string; rules?: string[];
-    cwdPrefixes?: string[]; sessions?: string[]; principal?: string; privateLabelsLedger?: PrivateLabelsLedger; readers?: ReadersRequest; openFacts?: OpenFactsRequest; batchSize?: number;
+    keep?: 'prior' | 'disk' | 'withdrawn'; requestId?: string; olderThan?: string; includeFailures?: boolean; force?: boolean; from?: string; close?: boolean; afterPage?: number; generations?: GenerationsSelection; conversationRun?: ConversationRunSelection; day?: string; rules?: string[];
+    cwdPrefixes?: string[]; sessions?: string[]; principal?: string; privateLabelsLedger?: PrivateLabelsLedger; readers?: ReadersRequest; openFacts?: OpenFactsRequest; longNumbers?: LongNumbersFiles; batchSize?: number;
     spec?: Pick<RepairKindSpec, 'explicit_only' | 'consent' | 'spends'>; maxLlmUsd?: number; deadline?: number; now?: () => number;
     /** GBRA-133: the CLI's termination signal; the apply stops before the next item with a result instead of dying mid-run. */
     stop?: AbortSignal;
@@ -454,10 +461,11 @@ async function runRepairScoped(ctx: OperationContext, handler: RepairHandler, sc
     ...(opts.olderThan ? { olderThan: opts.olderThan } : {}), ...(opts.includeFailures ? { includeFailures: true } : {}), ...(opts.force ? { force: true } : {}),
     ...(opts.from ? { from: opts.from } : {}), ...(opts.close ? { close: true } : {}), ...(opts.afterPage !== undefined ? { afterPage: opts.afterPage } : {}),
     ...(opts.limit !== undefined ? { limit: opts.limit } : {}), ...(opts.generations ? { generations: opts.generations } : {}),
+    ...(opts.conversationRun ? { conversationRun: opts.conversationRun } : {}),
     ...(opts.day ? { day: opts.day } : {}), ...(opts.rules?.length ? { rules: opts.rules } : {}),
     ...(opts.cwdPrefixes?.length ? { cwdPrefixes: opts.cwdPrefixes } : {}), ...(opts.sessions?.length ? { sessions: opts.sessions } : {}), ...(opts.principal ? { principal: opts.principal } : {}),
     ...(opts.privateLabelsLedger ? { privateLabelsLedger: opts.privateLabelsLedger } : {}), ...(opts.readers ? { readers: opts.readers } : {}),
-    ...(opts.openFacts ? { openFacts: opts.openFacts } : {}), ...(opts.batchSize !== undefined ? { batchSize: opts.batchSize } : {}) };
+    ...(opts.openFacts ? { openFacts: opts.openFacts } : {}), ...(opts.longNumbers ? { longNumbers: opts.longNumbers } : {}), ...(opts.batchSize !== undefined ? { batchSize: opts.batchSize } : {}) };
   const plan = await handler.plan(ctx.engine, scope, resumed, planOpts);
   const pending = opts.limit !== undefined ? plan.items.slice(0, opts.limit) : plan.items;
   const counters = await capacity(ctx);
@@ -478,7 +486,7 @@ async function runRepairScoped(ctx: OperationContext, handler: RepairHandler, sc
       llm_cap_remaining_usd: llmLeft(0) } : {}) },
     capacity: counters.map(({ scope: key, resource, used, limit, stop_at }) => ({ scope: key, resource, used, limit, stop_at })),
     resumed_from: resumed, applied: 0, skipped: 0, failed: [], complete: false, ...(plan.warnings?.length ? { warnings: plan.warnings } : {}),
-    apply_command: `gbrain repair ${handler.kind}${opts.sourceFlag ? ` --source ${opts.sourceFlag}` : ''}${(opts.applyArgs ?? []).map(arg => ` ${arg}`).join('')}`
+    ...(plan.details?.compare === true ? {} : { apply_command: `gbrain repair ${handler.kind}${opts.sourceFlag ? ` --source ${opts.sourceFlag}` : ''}${(opts.applyArgs ?? []).map(arg => ` ${arg}`).join('')}`
       + `${opts.requestId ? ` --request-id ${opts.requestId}` : ''}${opts.keep ? ` --keep ${opts.keep}` : ''}`
       + `${[...(opts.only ?? []).flatMap(path => ['--only', path]), ...(opts.skip ?? []).flatMap(path => ['--skip', path]),
         ...(opts.slugs ?? []).flatMap(slug => ['--slug', slug]), ...(opts.from ? ['--from', opts.from] : []), ...(opts.close ? ['--close'] : []),
@@ -488,7 +496,7 @@ async function runRepairScoped(ctx: OperationContext, handler: RepairHandler, sc
         ...(opts.provenance ? ['--provenance', opts.provenance] : []), ...(opts.cursor ? ['--cursor', opts.cursor] : []),
         ...(opts.prefer ? ['--prefer', opts.prefer] : [])].map(arg => ` ${shellQuote([arg])}`).join('')}`
       + `${opts.includeAmbiguous ? ' --include-ambiguous' : ''}${opts.includeCrossEntity ? ' --include-cross-entity' : ''}${llm && opts.noLlm ? ' --no-llm' : ''}${llm && opts.maxLlmUsd !== undefined ? ` --max-usd ${opts.maxLlmUsd}` : ''}`
-      + ` --apply${plan.preview_hash ? ` --expect ${plan.preview_hash}` : ''}${spec?.consent === 'destructive' ? ' --yes' : ''}`,
+      + ` --apply${plan.preview_hash ? ` --expect ${plan.preview_hash}` : ''}${spec?.consent === 'destructive' ? ' --yes' : ''}` }),
     ...(plan.scan ? { scan: plan.scan } : {}),
   };
   const items = new ItemRun('repair.apply_items');
@@ -564,7 +572,7 @@ async function runRepairScoped(ctx: OperationContext, handler: RepairHandler, sc
     }
   };
   // GBRA-443: a preview-bound apply waits out a refresh fence as long as managed sync's drain does; every other write keeps its own wait.
-  const step = <T>(fn: () => Promise<T>): Promise<T> => opts.expect ? withRepairRefreshWait(fn) : fn();
+  const step = <T>(fn: () => Promise<T>): Promise<T> => asLongRun(() => opts.expect ? withRepairRefreshWait(fn) : fn(), { signal: opts.stop, deadlineAtMs: opts.deadline });
   const pendingStop = (why: string) => {
     absorbBatched();
     result.pending = unresolved.map(({ item, request_id }) => ({ item: `${item.source_id}:${item.slug}`, request_id }));
@@ -594,7 +602,7 @@ async function runRepairScoped(ctx: OperationContext, handler: RepairHandler, sc
         return finish();
       }
       if (opts.stop?.aborted) {
-        return stopAfterSettle({ reason: 'interrupted', message: `Stopped before ${item.source_id}:${item.slug}: this process received ${String(opts.stop.reason ?? 'a termination signal')} `
+        return stopAfterSettle({ reason: 'interrupted', message: `Stopped before ${item.source_id}:${item.slug}: ${typeof opts.stop.reason === 'string' ? `this process received ${opts.stop.reason}` : 'this run was cancelled'} `
           + `(${remaining} item(s) still pending; the items before it stay applied). Rerun \`${result.apply_command}\` to resume.` });
       }
       if (opts.deadline !== undefined && now() >= opts.deadline) {

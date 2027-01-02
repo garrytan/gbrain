@@ -1,8 +1,10 @@
 import type { BrainEngine, ReservedConnection } from '../engine.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
+import { withoutPaidCallsOff } from '../paid-calls-off.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import type { GBrainConfig } from '../config.ts';
 import { claimableWriteSql, foregroundPrioritySql, claimGroupFollowers, claimNextLaneHead, claimNextWrite, publicationGroupKey, syncGroup, floorPreparationAttempts, hasClaimableWrite, getWriteRequestById, releaseUnpublishedClaim, renewWriteClaim, vacuumPersistenceQueues, independentGroup, sweepSegmentStorage, yieldToEventLoop } from './journal.ts';
+import { lateTextWaitsFor, lateTextWaitsNoMore, sweepKeptFiles } from '../kept-files.ts';
 import { expireDeferredWrites, overdueDeferredWorkSql } from './refresh-barrier.ts';
 import { connectionCapFailure, finishPreparationStalled, finishUnpublishedFailure, preparationAbortReason, recoverPublication, transientDatabaseFailure, type PreparedMutation } from './coordinator.ts';
 import { inStoredSlugScope } from './legacy-slug-put.ts';
@@ -18,6 +20,7 @@ import { ownerExceptionLogText } from './publication-failure.ts';
 import { refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { PROJECTION_RETRY_READY_SQL, rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { advanceProjectionCursor, residentProjectionCursor, residentWindowCtes } from '../page-state/projection-window.ts';
+import { queueLostRebuilds } from '../page-state/lost-rebuilds.ts';
 import { rebuildPendingSegmentedProjections } from '../page-body/projection.ts';
 import { publicationConcurrency } from './pool-capacity.ts';
 import { claimedHeadOrder } from './sync-window.ts';
@@ -25,6 +28,8 @@ import { laneClaim, laneOf, laneRoots, laneTask } from './sync-lanes.ts';
 import { runPersistenceEffects } from './effects.ts';
 import { settleNoopEmbeddingEffects, type NoopSettleCursor } from './embedding-noop-settle.ts';
 import { runCompactionPass } from './compaction-pass.ts';
+import { saveWriterVersions } from './writer-versions.ts';
+import { catchUpEnabledWorktrees } from './git-durability-policy.ts';
 import { runMemoryProposalUpkeep } from './memory-proposals.ts';
 import { claimHousekeepingTurn, completeHousekeepingTurn, housekeepingIntervalMs } from './housekeeping-turn.ts';
 import { currentEmbeddingSignature } from '../embedding.ts';
@@ -33,6 +38,7 @@ import { isWriteErrorCode } from './types.ts';
 import { redactConnectionInfo } from '../audit/redact-connection-info.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { ReservedTransactions } from '../postgres-engine/reserved-transactions.ts';
+import { readReservedJitOff } from '../postgres-engine/jit-off-statement.ts';
 import { INIT_SCHEMA_LOCK_KEY, SCHEMA_MIGRATION_LOCK_APPLICATION_NAME } from '../postgres-engine/init-schema-lock.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
@@ -44,6 +50,9 @@ import { readWriteSwitchSnapshot, writeSwitchOn } from './switches.ts';
 import { consumerConnectionRoute, consumerStatementEngine, poolerExposureLine } from './consumer-lane.ts';
 import { isConnectionLoss } from '../retry-matcher.ts';
 import { INSPECT_OWNER_RETRY_MS } from './health.ts';
+import { COMMIT_BEFORE_EXIT_BOUND_MS, COMMIT_BEFORE_EXIT_CAP_MS } from './commit-at-exit.ts';
+import { probeLiveFullConsumer } from './consumer-heartbeat.ts';
+import { readOpenCheckoutEffects } from '../engine-sql/persistence-effect-scans.ts';
 import { lockOpenOsError } from './native-lock.ts';
 import { boundPublication, publicationLeaseMs, readPublicationCeilingMs, type PublicationBound } from './publication-deadline.ts';
 
@@ -107,6 +116,8 @@ function previousToken(stamp: unknown): string | null {
 export const RESIDENT_PROJECTION_PAGES = 100;
 export const RESIDENT_PROJECTION_BUDGET_MS = 250;
 export const WRITE_WAITING_PROJECTION_PAGES = 2;
+/** #13556: how long one maintenance pass scans for pages that lost a queued rebuild; the next pass continues there. */
+const LOST_REBUILD_BUDGET_MS = 2000;
 /** #7106: projection builds a consumer runs after replying (new pages over SEGMENTED_CREATE_SEAL_MAX_BYTES) at once; more wait in order. */
 export const DETACHED_PROJECTION_BUILDS = 1;
 
@@ -247,6 +258,8 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
   private topologyWorker: Promise<unknown> | undefined;
   private maintenanceWorker: Promise<unknown> | undefined;
   private nextMaintenance = 0;
+  /** #14194: this process has queued what earlier releases left uncommitted in the checkouts with Git on. */
+  private gitCaughtUp = false;
   private publishedSinceMaintenance = 0;
   private maintenanceVolume = 50;
   private lastScan = 0;
@@ -321,6 +334,7 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     return typeof engine.onCheckout === 'function' ? (engine.onCheckout as (listener: () => void) => () => void).bind(this.engine) : undefined;
   }
   start(): void {
+    lateTextWaitsFor(this.engine);
     this.stopping = false; this.abort = new AbortController(); this.effectsStop = new AbortController(); this.fullTickRequested = true; this.idleDelayMs = this.pollMs;
     // #6317: one loud line when every round-trip of this consumer goes through a transaction-mode pooler with no direct route.
     const exposure = poolerExposureLine(consumerConnectionRoute(this.engine));
@@ -351,12 +365,12 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     this.timerDueAt = Date.now() + ms;
     // GBRA-218: a wake from inside a request must not run publication, effects or scans under that caller's access record.
     // Whoever wakes it, the tick runs for this consumer's engine (engine-scope.ts).
-    this.timer = withoutCallerAccess(() => withEngineScope(this.engine, () => setTimeout(() => {
+    this.timer = withoutPaidCallsOff(() => withoutCallerAccess(() => withEngineScope(this.engine, () => setTimeout(() => {
       this.timer = undefined;
       const afterProgress = this.progressWake;
       this.progressWake = false;
       void this.tick(afterProgress).finally(() => { const next = this.nextDelayMs ?? this.pollMs; this.nextDelayMs = undefined; this.schedule(next); });
-    }, ms)));
+    }, ms))));
     this.timer.unref?.();
   }
   /**
@@ -421,6 +435,50 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
       })(), bound]);
     } finally {
       clearTimeout(timer);
+    }
+  }
+  /**
+   * #13794: before a command exits, the Git commits (and withdrawal mirrors) still queued for this host's checkouts, its
+   * own and those of earlier commands, unless a process that keeps running does them. From here on this consumer claims no
+   * write and no effect that calls a provider. An effect that meets another writer is due again in a moment, so passes
+   * repeat until nothing is, for at most `boundMs`; what is left is named on stderr.
+   */
+  async commitBeforeExit(boundMs = COMMIT_BEFORE_EXIT_BOUND_MS, capMs = COMMIT_BEFORE_EXIT_CAP_MS): Promise<void> {
+    if (this.stopping || this.opts.requestsOnly || this.effectsPaused || this.opts.oneShot?.waiting()) return;
+    this.housekeepingOnly = true;
+    const bound = new AbortController();
+    const timer = setTimeout(() => bound.abort(), boundMs);
+    let capped: ReturnType<typeof setTimeout> | undefined;
+    const cap = new Promise<'capped'>(resolve => { capped = setTimeout(() => resolve('capped'), capMs); });
+    const none = { waiting: 0, parked: 0 };
+    const left = (async () => {
+      const read = () => readOpenCheckoutEffects(this.statements, this.hostId);
+      const first = await read();
+      if (!first.open) return none;
+      const live = await probeLiveFullConsumer(this.engine, this.hostId);
+      if (live && live.kind !== 'sync') return none;
+      this.effectsStop.abort();
+      if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
+      await Promise.all([this.tickPromise, this.effectsWorker]);
+      const signal = AbortSignal.any([this.abort.signal, bound.signal]);
+      for (;;) {
+        const ran = signal.aborted ? 0 : await runPersistenceEffects(this.engine, this.config, { hostId: this.hostId, limit: 20, signal, deadOwners: this.deadOwnerKeys, checkoutOnly: true });
+        if (ran) continue;
+        const { soon, waiting, parked } = await read();
+        if (!soon || signal.aborted) return { waiting, parked: parked - first.parked };
+        await new Promise(resolve => setTimeout(resolve, this.pollMs));
+      }
+    })();
+    // silent-read-ok: the race below reports a failure; this only keeps one that comes after the cap from being unhandled
+    left.catch(() => undefined);
+    try {
+      const ended = await Promise.race([left, cap]);
+      const { waiting, parked } = ended === 'capped' ? { waiting: ended, parked: 0 } : ended;
+      if (parked > 0) process.stderr.write(`[gbrain] ${parked === 1 ? '1 saved page change' : `${parked} saved page changes`} could not reach Git, and gbrain does not try again by itself. Status: gbrain sources writer status --json\n`);
+      if (waiting) process.stderr.write(`[gbrain] ${waiting === 'capped' ? 'Saved page changes have' : waiting === 1 ? '1 saved page change has' : `${waiting} saved page changes have`} not reached Git yet (commit and push); the next gbrain command or a running \`gbrain serve\` tries again. Status: gbrain sources writer status --json\n`);
+    } finally {
+      clearTimeout(timer);
+      clearTimeout(capped);
     }
   }
   private backoff(): number {
@@ -600,10 +658,13 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     }
   }
   private async probeQuery<T>(lane: ReservedConnection | undefined, sql: string, params: unknown[], signal?: AbortSignal): Promise<T[]> {
-    if (!lane) return this.statements.executeRaw<T>(sql, params, { signal });
-    if (this.laneInUse) return this.statements.executeRaw<T>(sql, params, { signal });
+    if (!lane || this.laneInUse) return this.statements.executeRaw<T>(sql, params, { signal, jitOff: true });
     this.probeOnLane = true;
-    const query = lane.executeRaw<T>(sql, params);
+    // The lane's reserved query cannot be cancelled: the phase's deadline goes to the server with it, so a lock another
+    // session holds ends the read there (57014) and the connection comes back instead of waiting for the server's default.
+    const phaseMs = this.opts.phaseMs ?? 5000;
+    const left = Math.max(1, Math.ceil(phaseMs - (this.phaseStartedAt ? performance.now() - this.phaseStartedAt : 0)));
+    const query = readReservedJitOff<T>(lane, sql, params, left);
     void query.then(() => { this.probeOnLane = false; }, () => { this.probeOnLane = false; });
     if (!signal) return query;
     const aborted = Promise.withResolvers<never>();
@@ -641,6 +702,9 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     });
     return this.tickPromise;
   }
+  private async queueLostRebuilds(): Promise<void> {
+    await queueLostRebuilds(this.engine, { budgetMs: LOST_REBUILD_BUDGET_MS, stop: () => this.stopping }).catch(error => this.report(error));
+  }
   private async doTick(afterProgress: boolean): Promise<void> {
     if (this.stopping) return;
     if (!this.housekeepingOnly) this.housekeepingTurn = false;
@@ -670,8 +734,10 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
           await this.phase('refresh_roots', signal => refreshManagedFilesystemRoots(this.engine,
             this.engine.kind === 'pglite' ? this.config.database_path : undefined, signal));
           // F4b: idle maintenance also refreshes stale PGLite planner statistics (a no-op on Postgres).
-          if (!this.stopping && !this.effectsPaused) this.maintenanceWorker = runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice }).then(yieldToEventLoop).then(() => maybeRefreshPlannerStats(this.engine, 'idle'))
+          if (!this.stopping && !this.effectsPaused) this.maintenanceWorker = sweepKeptFiles(this.engine).then(() => this.catchUpGit()).then(() => runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice })).then(yieldToEventLoop).then(() => maybeRefreshPlannerStats(this.engine, 'idle'))
             .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
+            .then(yieldToEventLoop).then(() => saveWriterVersions(this.engine).catch(error => this.report(error)))
+            .then(yieldToEventLoop).then(() => this.queueLostRebuilds())
             .catch(error => this.report(error)).finally(() => { this.maintenanceWorker = undefined; });
         }
         return;
@@ -708,9 +774,11 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     if (upkeep && !this.effectsPaused && !this.maintenanceWorker && (Date.now() >= this.nextMaintenance || this.publishedSinceMaintenance >= this.maintenanceVolume)) {
       this.nextMaintenance = Date.now() + 60_000;
       this.publishedSinceMaintenance = 0;
-      this.maintenanceWorker = runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice })
+      this.maintenanceWorker = sweepKeptFiles(this.engine).then(() => this.catchUpGit()).then(() => runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice }))
         .then(yieldToEventLoop).then(() => sweepSegmentStorage(this.engine).catch(error => this.report(error)))
         .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
+        .then(yieldToEventLoop).then(() => saveWriterVersions(this.engine).catch(error => this.report(error)))
+        .then(yieldToEventLoop).then(() => this.queueLostRebuilds())
         .then(yieldToEventLoop).then(() => vacuumPersistenceQueues(this.engine))
         .then(rows => { this.maintenanceVolume = 50 + Math.ceil(rows * 0.2); }).catch(error => this.report(error))
         .finally(() => { this.maintenanceWorker = undefined; });
@@ -795,6 +863,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       const claimed = laneClaim();
       try {
         await faultPoint('consumer:claiming');
+        if (this.housekeepingOnly) break;
         // A root where lanes run here owes the sync side no FIFO turn: the write publishes beside its groups.
         const row = await this.phase('claim', () => claimNextWrite(this.engine, this.hostId, this.opts.claimLeaseMs ?? 30_000, [...attemptedRoots],
           [...this.owesSyncTurn].filter(key => !laneRootKeys.includes(key)), laneRootKeys.filter(key => !attemptedRoots.has(key)), Object.fromEntries(this.syncHeadSeen)));
@@ -802,7 +871,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
         if (row.worktree_id && row.seen_sequence) this.syncHeadSeen.set(row.worktree_id, row.seen_sequence);
         if (String(row.intent?.kind ?? '').startsWith('managed_sync_')) this.owesSyncTurn.delete(row.worktree_id ?? `db:${row.source_incarnation}`);
         else if (row.passed_sync) this.passedSync.add(row.id);
-        if (this.stopping) { await releaseUnpublishedClaim(this.statements, row, 'consumer_stopping'); break; }
+        if (this.stopping || this.housekeepingOnly) { await releaseUnpublishedClaim(this.statements, row, 'consumer_stopping'); break; }
         const key = row.worktree_id ?? `db:${row.source_incarnation}`;
         attemptedRoots.add(key);
         // #5984 lanes: the FIFO head of an open lane run runs as the run's first lane.
@@ -854,6 +923,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
         const claimed = laneClaim();
         try {
           await faultPoint('consumer:claiming');
+          if (this.housekeepingOnly) break;
           const row = await this.phase('claim', () => claimNextLaneHead(this.engine, this.hostId, worktreeId, run, undefined, this.laneHeadSeen.get(run) ?? null));
           if (!row) break;
           this.laneHeadSeen.set(run, row.seen_sequence);
@@ -892,6 +962,20 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     });
     this.active.add(task);
   }
+  /** #14194: once per process, before its first upkeep pass (a pass that ran out of time leaves it to the next); the drain then commits and pushes what was queued. */
+  private async catchUpGit(): Promise<void> {
+    if (this.gitCaughtUp) return;
+    // Bounded like the projection pass: behind another session's table lock it gives its connection back, and stop() never waits for it.
+    const signal = this.engine.kind === 'postgres' ? AbortSignal.any([this.abort.signal, AbortSignal.timeout(this.opts.phaseMs ?? 5000)]) : undefined;
+    try {
+      const queued = await catchUpEnabledWorktrees(this.engine, this.hostId, signal);
+      this.gitCaughtUp = true;
+      if (!queued) return;
+      if (this.opts.drainNotice) process.stderr.write(`[persistence] phase=git_catch_up queued=${queued}; writes saved while Git was off are committed now; status: gbrain sources writer status --json\n`);
+      this.schedule(0);
+    } catch (error) { if (!signal?.aborted) this.report(error); }
+  }
+
   /**
    * Effects keep pace with publication: full batches continue without waiting for the next tick. No-op embedding
    * effects settle in bulk first. Each batch yields to the event loop, so a long drain never holds requests back
@@ -1419,6 +1503,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     await this.topologyWorker;
     await this.maintenanceWorker;
     await this.turnDone;
+    lateTextWaitsNoMore(this.engine);
     this.unobserveCheckout?.();
     this.unobserveCheckout = undefined;
     try { this.loopDelay?.disable(); } catch { /* fail-open */ }

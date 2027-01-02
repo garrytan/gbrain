@@ -8,15 +8,17 @@
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { createConnectorFixture, options, settleConnectorWrites } from './helpers/connector-fixture.ts';
+import { createConnectorFixture, options, settleConnectorWrites, withPausedOwnerBudget } from './helpers/connector-fixture.ts';
 import { slackFetch, slackTs, type FakeSlack, slackTestToken } from './helpers/slack-fixture.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { runSlackSync } from '../src/core/slack/slack-source.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
 import { slackApi } from '../src/core/slack/client.ts';
-import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import { disposePersistenceConsumer, startPersistenceConsumer } from '../src/core/persistence/service.ts';
 
-const { engines, env, setup, teardown } = createConnectorFixture();
+const { engines, env, setup, teardown, boundSource } = createConnectorFixture();
 beforeAll(setup, 120_000);
 afterAll(teardown);
 
@@ -54,6 +56,101 @@ test('managed repo-less: each day page is written through the journal with a rec
   }
 }), 120_000);
 
+test('managed: the days of a channel that becomes private are private, also while an emptied day of it is hidden', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const config = { kind: 'slack', s_channels: 'CGENERAL01', s_record: 'database', federated: false };
+    await managedSource(engine, 'slack-managed-hidden', config);
+    const cfg = parseSlackSourceConfig(config, '');
+    const fake = workspace(), channel = fake.channels[0]!;
+    channel.messages.push({ ts: slackTs(NOW - 40 * DAY), user: 'UALICE0001', text: 'Before the history window.' });
+    const sync = async () => { await runSlackSync(engine, 'slack-managed-hidden', cfg, options, { api: api(fake) }); await settleConnectorWrites(engine, 'slack-managed-hidden'); };
+    await sync();
+    channel.messages.splice(1, 1);
+    await sync();
+    expect((await livePages(engine, 'slack-managed-hidden')).map(r => r.visibility)).toEqual([null]);
+    expect(await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL', ['slack-managed-hidden'])).toHaveLength(1);
+    channel.isPrivate = true;
+    await sync();
+    expect((await livePages(engine, 'slack-managed-hidden')).map(r => r.visibility)).toEqual(['private']);
+  }
+}), 120_000);
+
+test('managed: a workspace that deletes its messages by age keeps the pages, those of a part of a day too', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const config = { kind: 'slack', s_channels: 'CGENERAL01', s_record: 'database', federated: false };
+    await managedSource(engine, 'slack-managed-aged', config);
+    const cfg = parseSlackSourceConfig(config, '');
+    const fake = workspace(), [dayOne, dayTwo] = fake.channels[0]!.messages;
+    const sync = async () => { await runSlackSync(engine, 'slack-managed-aged', cfg, options, { api: api(fake) }); await settleConnectorWrites(engine, 'slack-managed-aged'); };
+    const bodies = () => engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug', ['slack-managed-aged']);
+    dayTwo!.replies = [{ ts: slackTs(NOW - DAY - 3_600_000), user: 'UALICE0001', text: 'A reply.' }];
+    await sync();
+    const before = await bodies();
+    expect(before).toHaveLength(2);
+    Object.assign(dayTwo!, { subtype: 'tombstone', text: 'This message was deleted.' });
+    await sync();
+    expect(await bodies()).toEqual(before);
+    fake.channels[0]!.messages = [dayOne!];
+    await sync();
+    expect(await bodies()).toEqual(before);
+    await sync();
+    expect(await bodies()).toEqual(before);
+  }
+}), 120_000);
+
+test('managed: a day page that an agent saved without its header keeps its messages and the agent\'s words when Slack drops them by age', async () => withEnv(env, async () => {
+  for (const engine of engines) for (const record of ['database', 'git']) {
+    const config = { kind: 'slack', s_channels: 'CGENERAL01', s_record: record, federated: false };
+    const bound = record === 'git' ? await boundSource(engine, config) : null, id = bound?.id ?? 'slack-managed-headerless';
+    if (!bound) await managedSource(engine, id, config);
+    const cfg = parseSlackSourceConfig({ ...config, ...(bound ? { s_dir: bound.dir } : {}) }, bound?.dir ?? '');
+    const fake = workspace();
+    fake.channels[0]!.messages.pop();
+    const sync = async () => { await runSlackSync(engine, id, cfg, options, { api: api(fake) }); await settleConnectorWrites(engine, id); };
+    await sync();
+    await registerLocalWriter(engine, 'stdio');
+    const ctx = { engine, config: { engine: engine.kind, embedding_disabled: true }, sourceId: id, remote: true, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never;
+    const slug = (await livePages(engine, id))[0]!.slug, { revision } = await operationsByName.get_page!.handler(ctx, { slug }) as { revision: string };
+    const { compiled_truth: text } = (await engine.getPage(slug, { sourceId: id }))!;
+    await operationsByName.put_page!.handler(ctx, { slug, content: `${text}\n\nThe supplier confirmed by phone.`, expected_revision: revision, request_id: crypto.randomUUID() });
+    await settleConnectorWrites(engine, id);
+    expect((await engine.getPage(slug, { sourceId: id }))!.frontmatter.slack_channel_id).toBeUndefined();
+    fake.hiddenBefore = (NOW - DAY / 2) / 1000;
+    for (const _ of [1, 2]) {
+      await sync();
+      const now = (await engine.getPage(slug, { sourceId: id }))?.compiled_truth;
+      for (const words of ['Managed day one.', 'The supplier confirmed by phone.']) expect(now?.split(words)).toHaveLength(2);
+    }
+  }
+}), 120_000);
+
+test('managed: a page whose write an earlier run left behind is compared too, before a day that lost messages by age replaces it', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const config = { kind: 'slack', s_channels: 'CGENERAL01', s_record: 'git', federated: false };
+    const f = await boundSource(engine, config);
+    const cfg = parseSlackSourceConfig({ ...config, s_dir: f.dir }, f.dir);
+    const fake = workspace(), noon = Math.floor((NOW - 3 * DAY) / DAY) * DAY + DAY / 2;
+    const [morning, later] = ['Written in the morning.', 'Written at noon.'].map((text, i) => ({ ts: slackTs(noon + i * 3_600_000), user: 'UALICE0001', text }));
+    fake.channels[0]!.messages = [morning!, later!];
+    const state = (value: string) => engine.executeRaw('UPDATE persistence_worktrees SET state=$1 WHERE id=$2::uuid', [value, f.binding.worktree_id]);
+    const sync = (client = api(fake)) => runSlackSync(engine, f.id, cfg, options, { api: client });
+    await state('draining');
+    expect(await withPausedOwnerBudget(() => sync())).toMatchObject({ status: 'partial', reason: 'writer_pending' });
+    await disposePersistenceConsumer(engine);
+    fake.channels[0]!.messages = [later!];
+    const client = api(fake), history = client.history.bind(client);
+    client.history = async (...args) => {
+      const messages = await history(...args);
+      setTimeout(() => void state('active').then(() => startPersistenceConsumer(engine, { engine: engine.kind })), 300);
+      return messages;
+    };
+    await sync(client);
+    await settleConnectorWrites(engine, f.id);
+    const [page] = await engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [f.id]);
+    expect(page!.body).toContain('Written in the morning.');
+  }
+}), 120_000);
+
 test('managed Git-recorded source without a bound checkout refuses the day; nothing is written database-only', async () => withEnv(env, async () => {
   for (const engine of engines) {
     const config = { kind: 'slack', s_channels: 'CGENERAL01', s_record: 'git', s_dir: '/nonexistent/slack', canonical: 'git', federated: false };
@@ -61,5 +158,34 @@ test('managed Git-recorded source without a bound checkout refuses the day; noth
     const cfg = parseSlackSourceConfig(config, '');
     await expect(runSlackSync(engine, 'slack-managed-git', cfg, options, { api: api(workspace()) })).rejects.toMatchObject({ code: 'connector_binding_missing' });
     expect(await livePages(engine, 'slack-managed-git')).toEqual([]);
+  }
+}), 120_000);
+
+test('managed: a page whose public write lands after its channel became private is private when the sync ends', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const config = { kind: 'slack', s_channels: 'CGENERAL01', s_record: 'git', federated: false };
+    const f = await boundSource(engine, config);
+    const cfg = parseSlackSourceConfig({ ...config, s_dir: f.dir }, f.dir);
+    const fake = workspace(), noon = Math.floor((NOW - 3 * DAY) / DAY) * DAY + DAY / 2;
+    const [morning, later] = ['Written in the morning.', 'Written at noon.'].map((text, i) => ({ ts: slackTs(noon + i * 3_600_000), user: 'UALICE0001', text }));
+    fake.channels[0]!.messages = [morning!, later!];
+    const state = (value: string) => engine.executeRaw('UPDATE persistence_worktrees SET state=$1 WHERE id=$2::uuid', [value, f.binding.worktree_id]);
+    const sync = (client = api(fake)) => runSlackSync(engine, f.id, cfg, options, { api: client });
+    await state('draining');
+    expect(await withPausedOwnerBudget(() => sync())).toMatchObject({ status: 'partial', reason: 'writer_pending' });
+    await disposePersistenceConsumer(engine);
+    fake.channels[0]!.isPrivate = true;
+    fake.channels[0]!.messages = [later!];
+    const client = api(fake), history = client.history.bind(client);
+    client.history = async (...args) => {
+      const messages = await history(...args);
+      setTimeout(() => void state('active').then(() => startPersistenceConsumer(engine, { engine: engine.kind })), 300);
+      return messages;
+    };
+    await sync(client);
+    await settleConnectorWrites(engine, f.id);
+    const rows = await engine.executeRaw<{ body: string; visibility: string | null }>(`SELECT compiled_truth AS body, frontmatter->>'visibility' AS visibility FROM pages WHERE source_id=$1 AND deleted_at IS NULL`, [f.id]);
+    expect(rows.map(r => r.visibility)).toEqual(['private']);
+    expect(rows[0]!.body).toContain('Written in the morning.');
   }
 }), 120_000);

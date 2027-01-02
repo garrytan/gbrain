@@ -45,13 +45,13 @@ import {
 } from './routing-federation.ts';
 import { checkSearchMode, checkEvalDrift } from './search-eval.ts';
 import type { Check } from '../../doctor.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { priorityRunNames } from '../priority.ts';
 
 async function runSyncFreshness(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // Sync freshness check (v0.32 — Check that sources are synced recently)
   if (engine !== null) {
@@ -142,7 +142,7 @@ export const linksExtractionLagEntry: DoctorEntry = {
 async function runSearchMode(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // v0.32.3 search-lite — mode + eval_drift surfaces. Status stays 'ok' per
   // [CDX-20]; hint lives in `message`.
@@ -204,7 +204,7 @@ export const wedgedQueueEntry: DoctorEntry = {
 async function runOrphanedPrivateQueue(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   if (engine !== null) {
     progress.heartbeat('orphaned_private_queue');
     checks.push(await computeOrphanedPrivateQueueCheck(engine));
@@ -247,7 +247,7 @@ export const googleOauthEntry: DoctorEntry = {
 async function runGraphSignalsCoverage(ctx: DoctorContext): Promise<Check[]> {
   const { doFix, dryRun, progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   if (engine !== null) {
     // v0.40.4 graph_signals_coverage — global inbound-link density when
     // graph_signals is enabled in the active mode bundle.

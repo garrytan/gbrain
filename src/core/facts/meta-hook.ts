@@ -45,12 +45,14 @@ import { partitionForActivation, suppressionSummary, type ActivationPartition, t
 import { trustFields } from '../eligibility/labels.ts';
 import { factsFromQuotedPages, fenceTranscriptText, isQuotedFactSource, quoteFacts } from '../search/transcript-quote.ts';
 import { eligibilityCacheField, readTrustGeneration } from '../eligibility/generation.ts';
+import { readHomeSource } from '../source-id.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, callerRelaxesPrivacy, currentCallerAccess, currentOwnerOnlyForm, privateFactSources, privateReadableSources, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { withStrictWorldAccess } from '../context/context-pack-bounded.ts';
 import { isConfigTruthy } from '../config.ts';
 import { callerIdentityKey, ownedPageWithdrawalSubject } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { tagRecordVisibility } from '../memory-moment/contract.ts';
 import { admitsTrust, OWNER_TIER_FLOOR } from '../trust/tier.ts';
 import {
   canCorroborateCluster,
@@ -214,6 +216,8 @@ export interface GetBrainHotMemoryOpts {
   now?: Date;
   /** Strictly enforce world-only facts and private-page exclusion even when remote privacy is relaxed (push surfaces). */
   forceExcludePrivate?: boolean;
+  /** Called when a failed read left facts out of the payload, which otherwise looks the same as having none. */
+  onIncomplete?: () => void;
 }
 
 type AdmittedFact = ActivationPartition<FactRow>['kept'][number];
@@ -292,7 +296,7 @@ async function selectRankedHotFacts(
     // session rows can never suppress 90d backfill or drop cross-day corroborations.
     // Preserve a populated current-session read if the 90d backfill fails with an ordinary error.
     const since = new Date(now.getTime() - DEFAULT_LOOKBACK_DAYS * 86_400_000);
-    const [sessionRes, wideRes] = await Promise.allSettled([
+    const [sessionRes, wideRes, confirmedRes] = await Promise.allSettled([
       sessionId
         ? ctx.engine.listFactsBySession(sourceId, sessionId, {
             activeOnly: true, limit: sessionLimit, visibility, excludePrivate, fingerprint: true, eligibility, excludeAuditRows: true,
@@ -300,6 +304,9 @@ async function selectRankedHotFacts(
         : Promise.resolve([] as FactRow[]),
       ctx.engine.listFactsSince(sourceId, since, {
         activeOnly: true, limit: MAX_SEARCH_LIMIT, visibility, excludePrivate, fingerprint: true, eligibility, excludeAuditRows: true,
+      }),
+      ctx.engine.listFactsSince(sourceId, since, {
+        activeOnly: true, limit: MAX_SEARCH_LIMIT, visibility, excludePrivate, fingerprint: true, eligibility, excludeAuditRows: true, confirmed: true,
       }),
     ]);
     if (sessionRes.status === 'rejected') throw sessionRes.reason;
@@ -324,6 +331,14 @@ async function selectRankedHotFacts(
           fetched.push(row);
         }
       }
+    }
+    // Facts the user said again: their repeat dates, and the ones too old or too far down for the reads above.
+    if (confirmedRes.status === 'rejected') {
+      rethrowCapabilityRefusal(confirmedRes.reason);
+      degradedBackfill = true;
+    } else {
+      const confirmed = new Map(confirmedRes.value.map((r) => [r.id, r]));
+      fetched = [...fetched.map((r) => confirmed.get(r.id) ?? r), ...confirmedRes.value.filter((r) => !fetched.some((f) => f.id === r.id))];
     }
   } else {
     if (sessionId) {
@@ -435,8 +450,15 @@ async function selectRankedHotFacts(
       isQuotedFactSource(m.item.source) || quotedPageIds.has(m.item.id);
     const quotedProvenance = isQuotedMember(repMember) || scopeMembers.some(isQuotedMember);
 
+    // Only the user's words set last_confirmed_at, but a flagged, quoted or outside copy still never moves up by it.
+    const lastConfirmedAt = quotedProvenance ? null : members.reduce<Date | null>((max, m) => {
+      const at = canEnterRecencyHead({ trustTier: m.tier, unconfirmed: m.unconfirmed, quotedProvenance: isQuotedMember(m) }) ? m.item.last_confirmed_at : null;
+      return at && (!max || at > max) ? at : max;
+    }, null);
+
     const repRow: CandidateFact = {
       ...repMember.item,
+      last_confirmed_at: lastConfirmedAt,
       ...(slugs ? { entity_slugs: slugs } : {}),
       collapsed_ids: collapsedIds,
       _unconfirmed: repMember.unconfirmed,
@@ -483,6 +505,12 @@ async function selectRankedHotFacts(
         if (day) reinforcementDays.push(day);
       }
     }
+    // Said again: it ranks as if saved on that day, and the day it was first said still counts.
+    if (lastConfirmedAt) {
+      reinforcementDays.push(utcDayOf(firstObservedAt) ?? '');
+      firstObservedAt = lastConfirmedAt;
+      if (lastConfirmedAt > recencyAnchor) recencyAnchor = lastConfirmedAt;
+    }
 
     return {
       fact: repRow,
@@ -521,7 +549,7 @@ async function selectRankedHotFacts(
           ...(r._unconfirmed ? { unconfirmed: true as const } : {}),
           ...(r.quoted ? { quoted: r.quoted } : {}),
         };
-        return !excludeFact(preview);
+        return !excludeFact(r.visibility === 'private' ? tagRecordVisibility(preview, 'private') : preview);
       });
     if (candidates.length === 0) return { rows: [], suppressed, alreadyQuoted: true, degradedBackfill };
   }
@@ -546,7 +574,7 @@ export async function getBrainHotMemoryMeta(
   // GST-359 C2: nor on QM's memory pair, whose own answer is the member's memory.
   if (name === 'recall' || name === 'extract_facts' || name === 'forget_fact' || name === 'memory_recall' || name === 'memory_write') return undefined;
 
-  const sourceId = ctx.sourceId ?? 'default';
+  const sourceId = readHomeSource(ctx);
   // CX2-11: session identity is the TYPED OperationContext.sessionId field,
   // set from MCP `_meta.session_id` at the dispatch boundary. The old ad-hoc
   // `source_session` read is kept as a fallback for legacy embedders, but no
@@ -626,6 +654,7 @@ export async function getBrainHotMemoryMeta(
     [trustGeneration, sessionOnly] = await strictReads;
     policy = await proactiveEligibility(ctx, 'hot_memory');
   } catch {
+    opts.onIncomplete?.();
     return undefined;
   }
   const useCache = opts.now === undefined && !(ranking !== 'recent' && opts.excludeFact !== undefined);
@@ -651,6 +680,8 @@ export async function getBrainHotMemoryMeta(
     tailScoring,
     identityKey,
     ownerOnlyFormKey,
+    // A read that skipped the closed-source test may not answer one that has to make it.
+    currentCallerAccess().nothingClosed === true,
   ]);
 
   // Cache hit?
@@ -696,6 +727,7 @@ export async function getBrainHotMemoryMeta(
     const { rows: rankedRows, suppressed, alreadyQuoted, degradedBackfill } = forceExcludePrivate
       ? await withStrictWorldAccess(runRanked)
       : await runRanked();
+    if (degradedBackfill) opts.onIncomplete?.();
     if (rankedRows.length === 0 && !suppressed) {
       if (!degradedBackfill) store({ expiresAt: Date.now() + ttl, payload: undefined });
       return undefined;
@@ -718,6 +750,7 @@ export async function getBrainHotMemoryMeta(
               ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}),
               valid_from: r.valid_from?.toISOString() ?? null,
               created_at: r.created_at.toISOString(),
+              ...(r.last_confirmed_at ? { last_confirmed_at: r.last_confirmed_at.toISOString() } : {}),
               context: r.context ?? null,
               confidence: Number(effectiveConfidence(r, now).toFixed(3)),
               ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}),

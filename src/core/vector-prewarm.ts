@@ -13,7 +13,10 @@
  * (current_setting('shared_buffers')) and whose contents it keeps. The total
  * HNSW size must fit in PREWARM_SHARED_BUFFERS_SHARE of it; past that the
  * prewarm would evict the heap, keyword-index and catalog pages every other
- * read needs, trading vector first touches for keyword ones. Nothing is read
+ * read needs, trading vector first touches for keyword ones. A brain whose
+ * indexes don't fit together gets only its small sign-bit index
+ * (search/vector-bits-index.ts), the one its searches walk; switched off
+ * (search.vector_bits_index false), that index is never loaded. Nothing is read
  * before this check passes: index sizes come from pg_relation_size (file
  * sizes, no relation pages) and the settings from current_setting.
  * effective_cache_size is read when it can be and reported, but it decides
@@ -29,6 +32,9 @@
 import type { BrainEngine } from './engine.ts';
 import type { Action } from './agent-output.ts';
 import { opError } from './ops/contract.ts';
+import { parseBitsChunkIndexDims } from './vector-index.ts';
+import { VECTOR_BITS_INDEX_KEY } from './search/vector-bits-index.ts';
+import { switchWord } from './config-switches.ts';
 
 /** At most this share of shared_buffers may go to prewarmed HNSW pages; the rest stays for heap, keyword-index and catalog pages. */
 export const PREWARM_SHARED_BUFFERS_SHARE = 0.5;
@@ -68,22 +74,25 @@ export function prewarmFits(totalBytes: number, sharedBuffersBytes: number): { f
 
 /** Index sizes, cache settings and extension state; reads catalogs and file sizes only, never a relation page. */
 export async function readVectorPrewarmPlan(engine: BrainEngine): Promise<VectorPrewarmPlan> {
-  const indexes = (await engine.executeRaw<{ index: string; table: string; bytes: string | number }>(
-    `SELECT c.relname AS index, t.relname AS "table", pg_relation_size(c.oid)::bigint AS bytes
+  const found = (await engine.executeRaw<{ index: string; table: string; bytes: string | number; def?: string }>(
+    `SELECT c.relname AS index, t.relname AS "table", pg_relation_size(c.oid)::bigint AS bytes, pg_get_indexdef(c.oid) AS def
        FROM pg_index i
        JOIN pg_class c ON c.oid = i.indexrelid
        JOIN pg_class t ON t.oid = i.indrelid
        JOIN pg_namespace n ON n.oid = c.relnamespace
        JOIN pg_am am ON am.oid = c.relam
       WHERE am.amname = 'hnsw' AND i.indisvalid AND n.nspname = current_schema()
-      ORDER BY 3 DESC, 1`)).map(r => ({ index: r.index, table: r.table, bytes: Number(r.bytes) }));
-  const [s] = await engine.executeRaw<{ shared_buffers: string | number; effective_cache_size: string | number | null; extension_version: string | null; extension_available: boolean }>(
+      ORDER BY 3 DESC, 1`)).map(r => ({ index: r.index, table: r.table, bytes: Number(r.bytes), bits: parseBitsChunkIndexDims(r.def ?? '') !== null }));
+  const [s] = await engine.executeRaw<{ shared_buffers: string | number; effective_cache_size: string | number | null; extension_version: string | null; extension_available: boolean; bits_setting?: string | null }>(
     `SELECT pg_size_bytes(current_setting('shared_buffers'))::bigint AS shared_buffers,
             pg_size_bytes(current_setting('effective_cache_size', true))::bigint AS effective_cache_size,
             (SELECT extversion FROM pg_extension WHERE extname = 'pg_prewarm') AS extension_version,
-            EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_prewarm') AS extension_available`);
-  const total = indexes.reduce((sum, i) => sum + i.bytes, 0);
-  const sharedBuffers = Number(s!.shared_buffers);
+            EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_prewarm') AS extension_available,
+            (SELECT value FROM config WHERE key = '${VECTOR_BITS_INDEX_KEY}') AS bits_setting`);
+  const all = switchWord(VECTOR_BITS_INDEX_KEY, s!.bits_setting) === false ? found.filter(i => !i.bits) : found;
+  const sharedBuffers = Number(s!.shared_buffers), sum = (some: VectorIndexSize[]) => some.reduce((bytes, i) => bytes + i.bytes, 0);
+  const chosen = all.some(i => i.bits) && !prewarmFits(sum(all), sharedBuffers).fits ? all.filter(i => i.bits) : all;
+  const indexes = chosen.map(({ index, table, bytes }) => ({ index, table, bytes })), total = sum(indexes);
   const { fits, budget_bytes } = prewarmFits(total, sharedBuffers);
   return {
     indexes, total_bytes: total, shared_buffers_bytes: sharedBuffers,

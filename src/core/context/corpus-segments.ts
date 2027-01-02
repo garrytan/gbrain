@@ -30,15 +30,17 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { isOwnMark, replaceFile } from './corpus-marks.ts';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
 import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
 import type { EchoDictionary, RedactOpts, redactFindings } from '../secret-scan.ts';
 import { mapOpenclawLine } from '../transcripts/openclaw.ts';
 import { stripPastedContent, stripPastedContentFromCorpus } from '../transcripts/pasted-content.ts';
-import { classifyNoiseTurn, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
+import { classifyNoiseTurn, holdsCommandText, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
+import { parseCorpusTurns } from './corpus-turns.ts';
 import { LibraryMarkTracker, withheldText } from '../libraries/session-mark.ts';
 import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
@@ -68,6 +70,8 @@ function safeIdComponent(id: string): string {
 export interface SegmentLedgerEntry {
   hash: string;
   ts: string;
+  /** #10883: one key per turn of the segment, naming the OpenClaw event it came from (null when the event had no id). */
+  turns?: Array<string | null>;
 }
 
 export function segmentHash(text: string): string {
@@ -118,6 +122,11 @@ function stampPart(stamp: string | null | undefined): string {
 /** `<sessionId>.seg-<hash>[.src-<stamp>].txt`; spool writers always pass the stamp. */
 export function segmentFileName(sessionId: string, hash: string, stamp?: string | null): string {
   return `${safeIdComponent(sessionId)}.seg-${hash.replace(/[^0-9a-f]/g, '')}${stampPart(stamp)}.txt`;
+}
+
+/** The stamp `text`'s segment is stored under: one written before its source was known keeps that name, so a repeated compact reads and pays for it once (#13619). */
+export function segmentStamp(dir: string, sessionId: string, text: string, stamp: string): string {
+  return existsSync(join(dir, segmentFileName(sessionId, segmentHash(text), CORPUS_UNRESOLVED_STAMP))) ? CORPUS_UNRESOLVED_STAMP : stamp;
 }
 
 /** The session-end corpus file: `<sessionId>[.src-<stamp>].txt`. */
@@ -269,7 +278,7 @@ export function readSegmentLedger(dir: string, sessionId: string): SegmentLedger
         !!e && typeof e === 'object' &&
         typeof (e as SegmentLedgerEntry).hash === 'string' &&
         typeof (e as SegmentLedgerEntry).ts === 'string',
-    );
+    ).map(({ turns, ...e }) => (Array.isArray(turns) && turns.every((t) => t === null || typeof t === 'string') ? { ...e, turns } : e));
   } catch {
     return [];
   }
@@ -281,15 +290,14 @@ export function readSegmentLedger(dir: string, sessionId: string): SegmentLedger
  * re-appended. Returns the entry's 1-based ordinal (the manifest's `n`).
  * Throws only on write failure — callers treat that as a degraded segment.
  */
-export function appendSegmentLedger(dir: string, sessionId: string, hash: string): number {
+export function appendSegmentLedger(dir: string, sessionId: string, hash: string, turns?: Array<string | null>): number {
+  const p = join(dir, ledgerFileName(sessionId));
+  if (!isOwnMark(p)) throw new Error('the user has a file with this name'); // #13401
   const entries = readSegmentLedger(dir, sessionId);
   const existing = entries.findIndex((e) => e.hash === hash);
   if (existing !== -1) return existing + 1;
-  entries.push({ hash, ts: new Date().toISOString() });
-  const p = join(dir, ledgerFileName(sessionId));
-  const tmp = `${p}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(entries) + '\n', { mode: 0o600 });
-  renameSync(tmp, p);
+  entries.push({ hash, ts: new Date().toISOString(), ...(turns ? { turns } : {}) });
+  replaceFile(p, JSON.stringify(entries) + '\n');
   return entries.length;
 }
 
@@ -307,9 +315,7 @@ export function writeSegment(
   const hash = segmentHash(text);
   const file = join(dir, segmentFileName(sessionId, hash, stamp));
   if (existsSync(file)) return { file, hash, existed: true };
-  const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync(tmp, text, { mode: 0o600 });
-  renameSync(tmp, file);
+  replaceFile(file, text);
   return { file, hash, existed: false };
 }
 
@@ -390,7 +396,7 @@ export function readOpenclawBoundaryTail(
   return mapOpenclawEntries(entries, library);
 }
 
-export type OpenclawBoundaryTail = { turns: WindowTurn[]; boundaryTurnIndexes: number[]; toolCalls: ToolCallRecord[]; toolCallTurnIndexes: number[]; libraryMarked?: true };
+export type OpenclawBoundaryTail = { turns: WindowTurn[]; turnKeys: Array<string | null>; boundaryTurnIndexes: number[]; toolCalls: ToolCallRecord[]; toolCallTurnIndexes: number[]; libraryMarked?: true };
 
 /**
  * #6316: OpenClaw 2026.9.x keeps transcripts in its SQLite store and passes
@@ -419,8 +425,15 @@ export function readOpenclawEventsTail(events: unknown[], opts: { maxBytes?: num
   return mapOpenclawEntries(events.slice(start), library);
 }
 
+/** #10883: the identity of a transcript event across compactions. OpenClaw requires an id on every event; no id, no key. */
+function openclawEventKey(entry: unknown): string | null {
+  const { id, timestamp } = entry as { id?: unknown; timestamp?: unknown };
+  return typeof id === 'string' && id ? createHash('sha256').update(JSON.stringify([id, timestamp ?? null])).digest('hex').slice(0, 16) : null;
+}
+
 function mapOpenclawEntries(entries: unknown[], library: LibraryMarkTracker): OpenclawBoundaryTail | null {
   const turns: WindowTurn[] = [];
+  const turnKeys: Array<string | null> = [];
   const boundaryTurnIndexes: number[] = [];
   // Memorable integration: tool calls stamped with the turn slot they sit at
   // (turns.length BEFORE the line's own turn is pushed — same semantics as the
@@ -447,9 +460,10 @@ function mapOpenclawEntries(entries: unknown[], library: LibraryMarkTracker): Op
     } else if (mapped.kind === 'message') {
       mappedAnything = true;
       turns.push(library.keep({ role: mapped.message.role, text: mapped.message.text }));
+      turnKeys.push(openclawEventKey(entry));
     }
   }
-  return mappedAnything ? { turns, boundaryTurnIndexes, toolCalls, toolCallTurnIndexes, ...(library.marked ? { libraryMarked: true as const } : {}) } : null;
+  return mappedAnything ? { turns, turnKeys, boundaryTurnIndexes, toolCalls, toolCallTurnIndexes, ...(library.marked ? { libraryMarked: true as const } : {}) } : null;
 }
 
 /**
@@ -564,9 +578,7 @@ export async function bankWritebackTurn(
       return { status: 'wb_scan_unavailable' };
     }
     if (!redacted.trim()) return { status: 'wb_empty' };
-    const tmp = `${file}.tmp-${process.pid}`;
-    writeFileSync(tmp, redacted + '\n', { mode: 0o600 });
-    renameSync(tmp, file);
+    replaceFile(file, redacted + '\n');
     return { status: 'wb_banked', flushCorpusFile: name };
   } catch (e) {
     const name = e instanceof Error ? e.name || 'Error' : 'Error';
@@ -591,7 +603,7 @@ export async function bankCompactSegment(
   opts: {
     remainingMs: () => number; minScanMs: number; minWriteMs: number; maxTurns?: number;
     /** #6091: runs before the segment is renamed into place (capture-time consent record); a throw banks nothing. */
-    beforeWrite?: (file: string, text: string) => void;
+    beforeWrite?: (file: string, text: string, turns: WindowTurn[]) => void;
     /** #6268: the session's source stamp (spool writers always pass one). */
     stamp?: string | null;
   },
@@ -606,7 +618,7 @@ export async function bankCompactSegment(
     if (!rendered) return { segment: 'scan_unavailable' };
     if (!rendered.text.trim()) return { segment: 'empty_window' };
     if (opts.remainingMs() < opts.minWriteMs) return { segment: 'deadline_write' };
-    opts.beforeWrite?.(join(dir, segmentFileName(sessionId, segmentHash(rendered.text), opts.stamp)), rendered.text);
+    opts.beforeWrite?.(join(dir, segmentFileName(sessionId, segmentHash(rendered.text), opts.stamp)), rendered.text, windowTurns);
     const w = writeSegment(dir, sessionId, rendered.text, opts.stamp);
     const ordinal = appendSegmentLedger(dir, sessionId, w.hash);
     return {
@@ -653,13 +665,7 @@ export async function decideCorpusMode(
   return { mode: 'full_fallback', turns, startTurnIndex: 0 };
 }
 
-/**
- * E-N1: a corpus `.txt` with no `.ingested` sidecar holds turns nothing has
- * extracted yet (an HTTP serve with no sweep, a refused harvest). Retention
- * removes it only at this multiple of the configured retention, and doctor
- * `memory_writeback` warns while it waits. #13438: one whose extraction has
- * started (corpusFileStarted) is not removed at all while a part is unread.
- */
+/** #13438: doctor `memory_writeback` names a file that was started and has a part unread once it is older than this multiple of the configured retention. */
 export const CORPUS_UNINGESTED_RETENTION_FACTOR = 3;
 /** Default corpus retention when `dream.synthesize.corpus_retention_days` is unset [G15]. */
 export const CORPUS_RETENTION_DAYS_DEFAULT = 30;
@@ -820,19 +826,29 @@ export function corpusFailureJson({ count, rearmed, upgrade_retried = false, ...
   return JSON.stringify({ ...record, count: CORPUS_WINDOW_FAILURE_CAP, held: true, rearmed: true, upgrade_retried: true, attempts: { count, rearmed, upgrade_retried } }) + '\n';
 }
 
-/** The failure record, or null when absent or unparseable. One an older build wrote has no `attempts`. Never throws. */
+/** The failure record, or null when absent or unparseable. Never throws. */
 export function readCorpusFailure(full: string): CorpusFailureRecord | null {
   try {
-    const { attempts, held: _held, ...stored } = JSON.parse(readFileSync(full + CORPUS_FAILURE_SUFFIX, 'utf8')) as CorpusFailureRecord & { attempts?: Partial<CorpusFailureRecord>; held?: boolean };
-    const r: CorpusFailureRecord = { ...stored, ...attempts };
-    if (r.version !== 1 || typeof r.key !== 'string' || !Number.isSafeInteger(r.count) || r.count < 0
+    return parseCorpusFailure(readFileSync(full + CORPUS_FAILURE_SUFFIX, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** The record in `text`, or null when gbrain didn't write it. One an older build wrote has no `attempts`. */
+export function parseCorpusFailure(text: string): CorpusFailureRecord | null {
+  try {
+    const { attempts, held, ...r } = JSON.parse(text) as CorpusFailureRecord & { attempts?: Pick<CorpusFailureRecord, 'count' | 'rearmed' | 'upgrade_retried'>; held?: boolean };
+    if (!(held === undefined || typeof held === 'boolean')
+      || !(attempts === undefined || (Number.isSafeInteger(attempts?.count) && attempts.count >= 0 && typeof attempts.rearmed === 'boolean' && typeof attempts.upgrade_retried === 'boolean'))
+      || r.version !== 1 || typeof r.key !== 'string' || !Number.isSafeInteger(r.count) || r.count < 0
       || !Number.isFinite(r.last_at) || !Number.isFinite(r.first_at) || typeof r.last_code !== 'string'
       || !(r.source_incarnation === null || typeof r.source_incarnation === 'string')
       || !(r.fingerprint === null || typeof r.fingerprint === 'string') || typeof r.rearmed !== 'boolean'
       || !(r.build === undefined || typeof r.build === 'string')
       || !(r.upgrade_retried === undefined || typeof r.upgrade_retried === 'boolean')
       || !(r.pages === undefined || (Array.isArray(r.pages) && r.pages.every((p) => typeof p?.slug === 'string' && typeof p.where === 'string')))) return null;
-    return r;
+    return { ...r, ...attempts };
   } catch {
     return null;
   }
@@ -854,9 +870,7 @@ export function readCorpusProgressFile(full: string): CorpusProgress | null | un
 
 /**
  * #13438: whether extraction of an unfinished corpus file has started: a part of it was read, an attempt failed, or one is
- * under way (or died: its claim or its lease is still there). Retention never removes such a file, whatever its failure count says; it goes once it is read to the end, the
- * person deletes it, or fact extraction is turned off (released-transcripts.ts). A record or progress that cannot be parsed
- * counts as started.
+ * under way (or died: its claim or its lease is still there). A record or progress that cannot be parsed counts as started.
  */
 export function corpusFileStarted(full: string): boolean {
   if (existsSync(full + CORPUS_FAILURE_SUFFIX) || existsSync(full + CLAIM_SUFFIX) || corpusSidecarState(full) === 'final') return true;
@@ -870,7 +884,7 @@ export function corpusRefusedPages(records: readonly CorpusFailureRecord[]): str
   return pages.slice(0, 5).join('; ') + (pages.length > 5 ? `; and ${pages.length - 5} more` : '');
 }
 
-/** Every corpus `.txt` in `dir` with a failure record. Missing dir = empty; never throws. */
+/** Every corpus `.txt` in `dir` with a failure record of gbrain's own (#13401). Missing dir = empty; never throws. */
 export function listCorpusFailures(dir: string): Array<{ name: string; full: string; record: CorpusFailureRecord }> {
   let names: string[];
   try {
@@ -881,7 +895,7 @@ export function listCorpusFailures(dir: string): Array<{ name: string; full: str
   const present = new Set(names);
   const out: Array<{ name: string; full: string; record: CorpusFailureRecord }> = [];
   for (const name of names.filter((n) => n.endsWith('.txt') && present.has(n + CORPUS_FAILURE_SUFFIX)).sort()) {
-    const record = readCorpusFailure(join(dir, name));
+    const record = isOwnMark(join(dir, name + CORPUS_FAILURE_SUFFIX)) ? readCorpusFailure(join(dir, name)) : null;
     if (record) out.push({ name, full: join(dir, name), record });
   }
   return out;
@@ -892,9 +906,9 @@ export interface CorpusBacklog {
   pending: number;
   /** mtime of the oldest pending file, or null with none pending. */
   oldestPendingMtimeMs: number | null;
-  /** Pending files older than retention: kept only by the un-ingested rule, deleted at the ceiling. */
+  /** Pending files older than retention: kept, because nothing has read them to the end. */
   pastRetention: number;
-  /** #13438: pending files past retention whose extraction has started: kept past the ceiling (corpusFileStarted). */
+  /** #13438: pending files past retention whose extraction has started (corpusFileStarted). */
   held: number;
 }
 
@@ -927,13 +941,43 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
   return backlog;
 }
 
+/** #13131: no build dropped the text typed after a slash command before this day. */
+const COMMAND_TEXT_DROPPED_SINCE_MS = Date.UTC(2026, 11, 7);
+
+/**
+ * #13131: whether a finished file holds text typed after a slash command that no build is known to have read. A turn
+ * read with that text says so in `.progress` (`command_text`), and nothing else counts: the records of a file retired
+ * because capture is off cannot say whether an older build had read it before. Read errors throw.
+ */
+function holdsUnreadCommandText(full: string, mark: { ingested_at?: string; skipped?: string }, progress: CorpusProgress | null | undefined): boolean {
+  if (Date.parse(mark.ingested_at ?? '') < COMMAND_TEXT_DROPPED_SINCE_MS || mark.skipped === 'self_capture' || mark.skipped === 'dream_output') return false;
+  const raw = readFileSync(full, 'utf8');
+  if (!raw.includes('<command-args>')) return false;
+  const read = new Set(progress?.turns.filter((t) => t.command_text).map((t) => t.sha256));
+  return parseCorpusTurns(raw).some((t) => t.role === 'user' && !read.has(t.sha256) && holdsCommandText(t.body));
+}
+
+/** Whether the records beside a finished file bear it out. A damaged one counts as finished elsewhere, but no file is deleted on its word (#13603). */
+function recordsBearOutFinish(full: string, name: string): boolean {
+  let mark: { ingested_at?: string; skipped?: string } | null;
+  try {
+    mark = JSON.parse(readFileSync(full + INGESTED_SUFFIX, 'utf8'));
+  } catch { return false; } // silent-read-ok: the file stays
+  if (!mark) return false;
+  const progress = readCorpusProgressFile(full);
+  if (CORPUS_NON_TERMINAL_SKIPS.includes(progress?.skipped_reason ?? '')) return false;
+  return !!parseWbFileName(name) || !holdsUnreadCommandText(full, mark, progress);
+}
+
 /**
  * Retention GC for corpus turn files: a finished file (corpusFileCompletion
- * 'done' or 'legacy') goes at `retentionMs`; one nothing has finished
- * extracting (no sidecar, a non-terminal skip such as `chat_unavailable`
- * #6786, windows still pending, or rewritten since) stays until
- * `CORPUS_UNINGESTED_RETENTION_FACTOR` x `retentionMs` (E-N1), and past it once its extraction has started
- * (corpusFileStarted, #13438). Best-effort per file; never throws.
+ * 'done' or 'legacy') goes at `retentionMs`; one with a part nobody has read
+ * (no sidecar, a non-terminal skip such as `chat_unavailable` #6786, windows
+ * still pending, or rewritten since) stays (#13603), and so does one read without the text typed after a slash
+ * command (#13131). Whether facts are switched
+ * off is in the database, which this cleanup's hook never opens, so it cannot
+ * tell a file that is still to be read from one that is not.
+ * Best-effort per file; never throws.
  */
 export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now()): void {
   try {
@@ -941,11 +985,11 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
       if (!name.endsWith('.txt')) continue;
       const p = join(dir, name);
       try {
-        const age = now - statSync(p).mtimeMs;
-        if (age <= retentionMs) continue;
-        const finished = corpusFileFinished(corpusFileCompletion(p, name));
-        const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFileStarted(p))) rmSync(p, { force: true });
+        const checked = statSync(p);
+        if (now - checked.mtimeMs <= retentionMs || !corpusFileFinished(corpusFileCompletion(p, name)) || !recordsBearOutFinish(p, name)) continue;
+        // A resumed session renames its new text onto the same name. Nothing here waits between this check and the delete.
+        const last = statSync(p);
+        if (last.ino === checked.ino && last.size === checked.size && last.mtimeMs === checked.mtimeMs) rmSync(p, { force: true });
       } catch {
         /* per-file best effort */
       }

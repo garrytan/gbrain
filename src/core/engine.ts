@@ -426,6 +426,8 @@ export interface TakesListOpts extends PageReadPolicy {
   page_slug?: string;       // resolved via JOIN
   holder?: string;
   kind?: TakeKind;
+  /** Leave out `fact` takes: the cohort the scorecard, the calibration curve and the forecast journal read. */
+  excludeFacts?: boolean;
   active?: boolean;         // default true (only active rows)
   resolved?: boolean;       // true = only resolved; false = only unresolved; undefined = both
   /** Per-token MCP allow-list. Server applies AND holder = ANY($takesHoldersAllowList) when set. */
@@ -717,6 +719,8 @@ export interface FactRow {
   fact_fingerprint?: string;
   /** Set by `listFactsKeyset`: created_at at the column's microsecond precision (ISO UTC). */
   created_at_iso?: string;
+  /** When the user last said this saved fact again. Set only by a `confirmed` read. */
+  last_confirmed_at?: Date | null;
   /** Who asserted the claim (migration v215); null when attribution is unavailable. */
   attributed_to?: FactAttribution | null;
   /** #5575: the stored trust tier and write origin (absent on brains before the trust migration). */
@@ -794,6 +798,11 @@ export interface FactListOpts {
   /** Restrict to specific kinds. Default: all kinds. */
   kinds?: FactKind[];
   /**
+   * listFactsByEntity: only the rows a profile read uses, `facet` those with a `profile.<facet>` metric, `preference` the preferences
+   * without a metric, and `own_facet` the facets that `remember` or the owner saved, not ones another writer put in a page's text.
+   */
+  profileRows?: 'facet' | 'own_facet' | 'preference';
+  /**
    * Visibility filter. When undefined, returns all. When set, only matches
    * are returned. Remote (untrusted) callers must supply ['world'].
    */
@@ -848,7 +857,9 @@ export interface FactListOpts {
 }
 
 /** FactListOpts plus the entity (and the page the fact sits on) listFactsSince and listFactsKeyset narrow to before LIMIT. */
-export type RecallFactReadOpts = FactListOpts & { entitySlug?: string; sourceMarkdownSlug?: string };
+export type RecallFactReadOpts = FactListOpts & { entitySlug?: string; sourceMarkdownSlug?: string;
+  /** listFactsSince: facts the user repeated since `since`, latest repeat first, each with its `last_confirmed_at`. */
+  confirmed?: boolean };
 
 /** Per-source operational health snapshot consumed by `gbrain doctor`. */
 export interface FactsHealth {
@@ -979,10 +990,9 @@ export interface LinkedFactCopiesSpec { id: number; sourceId: string; worldOnly:
 /** One copy `readLinkedFactCopies` answers. */
 export interface LinkedFactCopy { id: number; entity_slug: string }
 /**
- * `readFactWithdrawalClaim`: the fact a withdrawal admits, never an extraction outcome marker. `worldOnly` keeps world
- * facts and a private fact on `memberPage` (a member's own page, checked by the caller); `remoteFloor` adds the remote
- * provenance floor. `lock` reads the row FOR UPDATE inside the caller's transaction (the withdrawal itself); the Rust
- * store serializes its writes, so it takes no row lock there.
+ * `readFactWithdrawalClaim`: the fact a withdrawal admits, never an extraction outcome marker. `worldOnly` keeps
+ * world facts and a private fact on `memberPage` (a member's own page, checked by the caller); `remoteFloor` adds the
+ * remote provenance floor. `lock` reads the row FOR UPDATE inside the caller's transaction (the withdrawal itself).
  */
 export interface FactWithdrawalClaimSpec { id: number; sourceId: string; worldOnly: boolean; memberPage: string | null; remoteFloor: boolean; lock?: boolean }
 /** The claim `readFactWithdrawalClaim` answers: its visibility, text, fingerprint, withdrawal subject and whether it expired. */
@@ -1025,7 +1035,7 @@ export interface InitSchemaOptions {
 
 export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, ListReadMembers, SetupIdentityMembers, ReadStatementMembers, FactsRepairMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers, DecideStoreMembers {
   /** Discriminator: lets migrations and other consumers branch on engine kind without instanceof + dynamic imports. */
-  readonly kind: 'postgres' | 'pglite' | 'rust';
+  readonly kind: 'postgres' | 'pglite';
   readonly capabilities: EngineCapabilities; // what this engine can do, by name (engine-capabilities.ts); ask it instead of branching on kind
 
   // Lifecycle
@@ -1051,9 +1061,9 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   /**
    * Run `fn` with a dedicated connection (Postgres: reserved backend; PGLite: pass-through). See `ReservedConnection`
    * for semantics and usage constraints. Release is automatic. `route: 'ordinary'` skips the direct route. `selfContained`:
-   * `fn` uses only `conn` and never waits on the pool (like a transaction), so a one-connection ordinary pool may lend it.
+   * `fn` uses only `conn` and never waits on the pool (like a transaction), so a one-connection ordinary pool may lend it. `indexBuild`: no statement limit where a direct connection allows it.
    */
-  withReservedConnection<T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: 'ordinary'; selfContained?: boolean; signal?: AbortSignal }): Promise<T>;
+  withReservedConnection<T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: 'ordinary'; selfContained?: boolean; indexBuild?: boolean; signal?: AbortSignal }): Promise<T>;
 
   // Pages CRUD
   /**
@@ -1145,8 +1155,9 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    *
    * Unlike `deletePages` it scrubs nothing else: the page purge, its main
    * caller, scrubs those stores itself and records them in its receipt.
+   * `sharedFacts`: facts that stay open to everyone (keepFactReadersWithoutPages).
    */
-  deletePage(slug: string, opts?: { sourceId?: string }): Promise<void>;
+  deletePage(slug: string, opts?: { sourceId?: string; sharedFacts?: readonly number[] }): Promise<void>;
   /**
    * v0.41.19.0 — batch delete: single SQL round-trip via
    * `DELETE FROM pages WHERE slug = ANY($1::text[]) AND source_id = $2
@@ -1308,8 +1319,8 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
 
   /** Duplicate finder: live, unretired pages of these types in unarchived sources with only the named frontmatter keys, keyset-paged by (source_id, slug) (SQL in engine-sql/entity-keys.ts). */
   listEntityKeyRows(opts: EntityKeyRowsOpts): Promise<EntityKeyRow[]>;
-  /** The owner's identity decisions (migration v325) and the members a "same" decision could not link yet (SQL in engine-sql/identity-decisions.ts). */
-  listIdentityDecisions(): Promise<IdentityDecisionsRead>;
+  /** The owner's identity decisions (migration v325) and the members a "same" decision could not link yet; `renamesOf` adds the renames away from these names (SQL in engine-sql/identity-decisions.ts). */
+  listIdentityDecisions(renamesOf?: ReadonlyArray<IdentityMemberRef>): Promise<IdentityDecisionsRead>;
   /** The given pages that not every reader may read: readers named, a folder rule or a private label (SQL in engine-sql/identity-decisions.ts). */
   listRestrictedIdentityMembers(members: ReadonlyArray<IdentityMemberRef>): Promise<IdentityMemberRef[]>;
   /** Writes and removes identity decisions and reconciles their 'dedupe:confirm' identity rows, in one transaction. */
@@ -1401,12 +1412,6 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   listSourceRecords(): Promise<SourceRecordRow[]>;
   /** The active sources with their raw config, by id (the read that scopes a legacy remote caller). */
   listActiveSourceConfigs(): Promise<ActiveSourceConfigRow[]>;
-  /**
-   * Live pages of one source, by slug or updated since a database timestamp, that carry a privacy label gbrain does not
-   * recognize and no visibility key (`ignoredPrivacyLabelSql`), at most `limit` (default 100,000), in no set order.
-   */
-  readIgnoredPrivacyLabelPages(sourceId: string, scope: { slugs: readonly string[] } | { since: string },
-    opts?: { limit?: number; timeoutMs?: number; honorAliases?: boolean }): Promise<IgnoredLabelPageRow[]>;
   /** The type and frontmatter of the live page at `slug` in the source, or null; `timeoutMs` bounds Postgres (default 1 s). */
   readLivePageFrontmatter(sourceId: string, slug: string, opts?: { timeoutMs?: number }): Promise<IgnoredLabelPageRow | null>;
   /** Whether this connection's role owns the gbrain tables (so it can apply migrations); false only when it provably does not. */
@@ -1437,8 +1442,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   /** Trust tier, write origin, activation flag and pending-supersede ref of fact, take or timeline rows by id; an id with no row reads none. */
   readRowTrustRows(lookup: RowTrustLookup): Promise<RowTrustRow[]>;
   /**
-   * Page-write reads and upkeep that belong to no other domain (SQL and contracts in engine-sql/write-misc.ts). A Rust
-   * brain keeps no shared skillpacks, chronicle state, access members or memory proposals, so it answers those empty.
+   * Page-write reads and upkeep that belong to no other domain (SQL and contracts in engine-sql/write-misc.ts).
    */
   readSourceState(sourceId: string, opts?: SourceStateOptions): Promise<SourceStateRow | null>;
   readAdmissionSource(sourceId: string): Promise<AdmissionSourceRow | null>;
@@ -1877,7 +1881,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * `attendance` (#5761) excludes or selects pages whose attendance marker
    * equals their current knowledge revision.
    */
-  countStalePagesForExtraction(opts?: { sourceId?: string; versionTs?: string; attendance?: 'exclude' | 'blocked'; held?: 'exclude' | 'only'; wantedProducers?: readonly string[] }): Promise<number>;
+  countStalePagesForExtraction(opts?: { sourceId?: string; slugs?: readonly string[]; versionTs?: string; attendance?: 'exclude' | 'blocked'; held?: 'exclude' | 'only'; wantedProducers?: readonly string[] }): Promise<number>;
   /**
    * List a keyset page (ordered by `id`, `id > afterPageId`) of stale pages
    * WITH their content so the caller extracts without an N+1 `getPage`. Same
@@ -2873,12 +2877,13 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * bucket by full-text rank instead (C2 `facts.candidate_fusion`).
    * `attributedTo` (the new fact's speaker) drops rows a different known
    * speaker asserted before the k cap, in every arm; NULL rows stay candidates; `excludeMemberPages` drops member pages.
+   * `endableAs` (the new fact's visibility) keeps only facts such a save can end: its visibility, on the subject's page or on none.
    */
   findCandidateDuplicates(
     source_id: string,
     entitySlug: string,
     factText: string,
-    opts?: { k?: number; embedding?: Float32Array; embeddingModel?: string | null; arm?: 'keyword'; attributedTo?: FactAttribution | null; excludeMemberPages?: boolean; onlyPage?: string },
+    opts?: { k?: number; embedding?: Float32Array; embeddingModel?: string | null; arm?: 'keyword'; attributedTo?: FactAttribution | null; excludeMemberPages?: boolean; onlyPage?: string; endableAs?: FactVisibility },
   ): Promise<FactRow[]>;
 
   /**
@@ -3299,8 +3304,8 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   /** The brain's persistence identity (`persistence_brain.brain_id`), or null when the schema holds no such row. */
   readPersistenceBrainId(): Promise<string | null>;
 
-  /** One local writer registration row (lane, credential hash, grant ceiling, revoked_at), or undefined; `lock` reads it `FOR SHARE`. */
-  readLocalWriterRow(id: string, opts?: { lock?: boolean }): Promise<LocalWriterRow | undefined>;
+  /** One local writer registration row (lane, credential hash, grant ceiling, revoked_at), or undefined; `lock` reads it `FOR SHARE`, `configKey` adds that config key's value as `config_value`. */
+  readLocalWriterRow(id: string, opts?: { lock?: boolean; configKey?: string }): Promise<LocalWriterRow | undefined>;
 
   /** Registers a local writer unless its id or credential hash is already registered; true when this call inserted the row. */
   insertLocalWriterRow(row: LocalWriterInsert): Promise<boolean>;
@@ -3383,7 +3388,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   executeRawDirect<T = Record<string, unknown>>(
     sql: string,
     params?: unknown[],
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; jitOff?: boolean },
   ): Promise<T[]>;
 
   /**
@@ -3656,7 +3661,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   /** The open loops whose counterparty page is (sourceId, slug), newest activity first, at most `limit` (entity-card.ts). */
   readEntityOpenLoops(slug: string, sourceId: string, limit: number): Promise<OpenLoopsSql.EntityOpenLoopRow[]>;
   // ============================================================
-  // Decide proposals (group C; engine-sql/decide-proposals.ts, rust/docs/store/decide-proposals.md)
+  // Decide proposals (group C; engine-sql/decide-proposals.ts)
   // ============================================================
   /** Insert a supersede proposal. Returns its id, or null when its sweep slot or claim-sweep fact pair already carries one. */
   insertDecideProposal(p: DecideProposalsSql.NewProposal): Promise<number | null>;

@@ -16,6 +16,17 @@ triggers:
   - "you got that wrong"
   - "correct that fact"
   - "root-cause this error"
+  - "that's not right"
+  - "you mixed that up"
+  - "you have that wrong"
+  - "correct the record"
+  - "what made you say that"
+  - "that was a mistake, update the note"
+  - "hold on, that isn't right"
+  - "no, you scrambled that"
+  - "wrong number, it should be"
+  - "fix that, it was"
+  - "not monthly, quarterly"
 mutating: true
 writes_pages: true
 writes_to:
@@ -24,6 +35,8 @@ writes_to:
   - concepts/
 when_to_use: "Use when the user asks: \"that's wrong\", \"that's not true\", \"I never said that\", \"where did you get that\", \"you got that wrong\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # Correction Pipeline
 

@@ -12,6 +12,7 @@
  * page bound to a worktree publishes database-only (`db_only`): its canonical file is not written from this path. An
  * always-loaded core page (before or after) refuses: the core guard renders the page whole.
  */
+import { createReadStream } from 'node:fs';
 import { lstat, mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,6 +32,8 @@ import { frontmatterBodyOffset } from '../markdown.ts';
 import { fenceTranscriptText, holdsReadQuote } from '../search/transcript-quote.ts';
 import { unquotedPutContent, withoutReadQuotes } from './page-mutations.ts';
 import { assertToolCallsKept, decoded } from './read-quote-guard.ts';
+import { assertUploadKeepsSecrets } from './secret-placeholders.ts';
+import { assertNoHiddenText } from './hidden-text.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { segmentedFactsFenceView } from '../page-body/segment-facts.ts';
@@ -40,12 +43,14 @@ import type { PageSnapshot } from '../page-state/types.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { bodyStagingGoneError } from '../engine-sql/page-body.ts';
 import { ownerSourceGateInput, writeTrustOfGate } from './attribution.ts';
+import { writeContentAuthor } from './content-author-schema.ts';
 import { keepStoredProvenance, pageDatabaseOnlyPublication, provenanceWriteTrust } from './page-prepare.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { remoteLinkHint } from './page-advisories.ts';
 import { stagedUploadParts, stagedUploadWork, type StagingBodyRef } from './page-upload.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
+import { assertRetirementStampUnchanged } from './derived-retirement-hold.ts';
 import { assertPrivateRequestKept, privateRequestGuarded, readPrivateRequest } from './visibility-request.ts';
 import { assertReadersKeyCanonical } from './readers-request.ts';
 import { admitPolicyFrontmatter } from '../policy/admission.ts';
@@ -144,7 +149,9 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
   assertPageRevision(snapshot, { expectedRevision: text(p.expected_revision) });
   if ((snapshot?.page.id ?? null) !== row.page_id) throw pageIdentityError(!!snapshot, 'The accepted page was deleted or recreated.');
   const remote = row.authority.remote === true;
+  if (remote && snapshot) await authorizePageVisibility(engine, row.authority, row.slug);
   if (remote && snapshot && !snapshot.page.deleted_at) await assertNothingHiddenDropped(engine, row, snapshot, p);
+  if (remote && snapshot) await assertNoHiddenText(engine, row, snapshot);
   const storedTier = remote && snapshot ? await storedPageTier(engine, row.source_id, row.slug) : null;
   const defaultSourceWriter = await defaultSourceMemberWriter(engine, row.authority);
   const defaultSourceOwner = await defaultSourceWriterIsOwner(engine, defaultSourceWriter) || await defaultSourceWriterFolderShared(engine, row.authority, row.source_id, row.slug, defaultSourceWriter);
@@ -174,11 +181,12 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
     const stat = await lstat(path);
     if (stat.size !== ref.bytes) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
     if (remote) await assertNoReadText(engine, row, snapshot, path, headText);
+    await assertUploadKeepsSecrets(engine, row, snapshot, () => createReadStream(path));
     stagedUploadWork.streamed++;
     result = await importStreamedMarkdownFile(engine, path, `${row.slug}.md`, { sourceId: row.source_id, noEmbed: true, inferFrontmatter: false,
       // GST-4037 D: a remote replace keeps the stored page's first-ingest record, as edit_page does (#10330). GST-4056: the
       // text's author is this write's own channel, server-set for a remote writer.
-      content_author: remote ? `mcp:${row.operation}` : text(p.ingested_via),
+      content_author: writeContentAuthor(row),
       content: { provenance: remote && snapshot ? { source_kind: null, source_uri: null, ingested_via: null }
         : { source_kind: text(p.source_kind), source_uri: text(p.source_uri), ingested_via: text(p.ingested_via) },
         ...(remote ? { writer: {
@@ -188,6 +196,7 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
             return gate ? { tier: gate.tier, origin: { channel: gate.origin?.channel ?? row.operation }, requestId: null } : ownerSourceGateInput(engine, row.source_id, frontmatter);
           },
           stamp: (frontmatter: Record<string, unknown>) => {
+            assertRetirementStampUnchanged(row.slug, frontmatter, snapshot?.page.frontmatter);
             keepStoredProvenance(frontmatter, snapshot?.page.frontmatter);
             stampPageTrustMarker(row, frontmatter, trust, storedTier, snapshot?.page.frontmatter);
             defaultSourceWriterReaders(defaultSourceWriter, frontmatter, snapshot?.page, defaultSourceOwner, ownerRewrite);
@@ -207,7 +216,7 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
     throw opError('invalid_params', result.error ?? 'The uploaded page could not be prepared.', `Page ${row.slug} was not written. Fix what the message names, then upload it again with a new request_id.`);
   }
   const prepared: StreamedPreparedImport = ready;
-  await remoteLabelsChecked(engine, row.authority, row.slug, snapshot?.page, { parsedPage: { frontmatter: prepared.frontmatter } });
+  await remoteLabelsChecked(engine, row.authority, row.slug, snapshot?.page, { parsedPage: { type: prepared.type, frontmatter: prepared.frontmatter } });
   const privateRequest = privateRequestGuarded(row.operation, p.kind) ? readPrivateRequest('', () => prepared.frontmatter) : null;
   if (privateRequest) assertPrivateRequestKept(row, privateRequest.frontmatter);
   if (privateRequestGuarded(row.operation, p.kind)) assertReadersKeyCanonical(row, headText, prepared.frontmatter, !row.authority.remote);

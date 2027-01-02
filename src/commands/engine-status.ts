@@ -21,12 +21,11 @@
 import { inspectGraduationPath } from '../core/persistence/graduation-custody.ts';
 import { readGraduationManifestSummary } from '../core/persistence/graduation-serve-guard.ts';
 import type { GraduationPathState } from '../core/persistence/engine-graduation.types.ts';
-import { existsSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync } from 'node:fs';
 import { OperationError } from '../core/ops/contract.ts';
-import type { RustAddonStatus } from '../core/rust-engine/addon-install.ts';
 
 import {
+  dotenvValuesForKey,
   envShadowDetected,
   getDbUrlSource,
   gbrainPath,
@@ -57,6 +56,8 @@ import {
   type PgAccessDiagnosis,
   type PgDbUrlSource,
 } from '../core/pg-access-classify.ts';
+import { isRustNext } from '../core/rust-next/kind.ts';
+import { VERSION } from '../version.ts';
 import { redactedErrorMessage } from '../core/audit/redact-connection-info.ts';
 
 class UnknownFlagError extends Error {}
@@ -109,7 +110,7 @@ interface ProbeResult {
   mode?: unknown;
   pool_latency_ms?: { read: number | null; direct: number | null };
   diagnosis?: PgAccessDiagnosis;
-  /** A Rust brain's typed refusal (addon missing or mismatched, capability missing), reported as it is, not as a database error. */
+  /** The typed refusal of a brain on the retired first Rust engine, reported as it is, not as a database error. */
   refusal?: { code: string; reason?: string; message: string };
   /** The brain's one-way reference (src/core/brain-ref.ts); never its persistence identity. Null with a note when unread. */
   brain_ref?: string | null;
@@ -160,12 +161,12 @@ interface EngineStatusReport {
     pool_size: number;
     direct_pool_size: number | null;
   };
+  /** The program of a brain on the opt-in Rust engine: which file, whether it's here, and whether somebody chose it in place of this release's. */
+  rust_engine?: { release: string | null; program: string; here: boolean; chosen: boolean };
   pglite_lock?: { held: boolean; serve?: boolean; pid?: number; subcommand?: string };
   /** Engine graduation (file reads only): path state, manifest state, marker, tombstone, redacted target. */
   graduation?: GraduationStatusBlock;
   config_diagnosis?: PgAccessDiagnosis;
-  /** The Rust engine addon on disk (no load, no network), for a brain on the Rust engine or with shadow mode on. */
-  rust_addon?: RustAddonStatus;
   probe?: ProbeResult;
 }
 
@@ -244,27 +245,12 @@ async function runProbe(
   }
   const started = Date.now();
   const engine = await createEngine(engineConfig);
-  // Opening a Rust store creates it, like PGLite: a path holding no store (no records.redb) is reported after the
-  // addon check, never made. A store with no FORMAT file is incomplete: a first open writes FORMAT last, after the
-  // record file and the brain's records, so a first open that stopped early leaves a record file (empty, or holding
-  // an empty table that passes any size check) and no FORMAT. Opening it would set it up as a new brain, so the probe
-  // reports it and opens nothing. A real brain whose FORMAT was lost reports the same; any ordinary command that
-  // opens the brain writes FORMAT again.
-  if (engineKind === 'rust' && dataDir) {
-    const records = join(dataDir, 'records.redb');
-    if (!existsSync(records)) return { ok: false, note: 'data_dir_missing' };
-    const stat = statSync(records);
-    if (!stat.isFile() || stat.size === 0) return { ok: false, note: 'store_incomplete' };
-    if (!existsSync(join(dataDir, 'FORMAT'))) return { ok: false, note: 'store_incomplete' };
-  }
   try {
     // SINGLE attempt, ONE connection — the driver's connect_timeout bounds
     // it (never a custom race), and a status probe must never run the
     // 3-attempt backoff ladder or hold pooler slots while diagnosing.
     await connectWithRetry(engine, { ...engineConfig, poolSize: 1 }, { noRetry: true, log: () => {} });
-    // The Rust engine serves no raw SQL; a typed config read proves its store answers.
-    if (engineKind === 'rust') await engine.getConfig('version');
-    else await engine.executeRaw('SELECT 1');
+    await engine.executeRaw('SELECT 1');
     const result: ProbeResult = { ok: true, latency_ms: Date.now() - started, ...(await brainRefFields(engine)) };
     if (engineKind === 'postgres') {
       // First real callers of the ConnectionManager introspection surface
@@ -305,6 +291,13 @@ async function runProbe(
   }
 }
 
+/** A URL from a folder's .env, for display: scheme, host, port and database only, and nothing it can't tell apart from a password. */
+function shownEnvUrl(url: string): string {
+  if (!/^postgres(?:ql)?:\/\//i.test(url)) return '<redacted-url>';
+  const shown = redactDisplayDatabasePath(url);
+  return url.includes('@') ? shown.replace('://', '://***@') : shown;
+}
+
 export async function runEngineStatus(args: string[]): Promise<number> {
   let opts: EngineStatusOpts;
   try {
@@ -320,6 +313,8 @@ export async function runEngineStatus(args: string[]): Promise<number> {
 
   const brainId = resolveBrainId(opts.brain);
   const shadowed = envShadowDetected();
+  // gbrain does not load a folder's DATABASE_URL, so the one it set aside comes from the file.
+  const seenUrl = process.env.DATABASE_URL || (shadowed ? [...dotenvValuesForKey('DATABASE_URL')][0] : undefined);
 
   let report: EngineStatusReport;
 
@@ -397,7 +392,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
         shadowed,
         gbrain_database_url: process.env.GBRAIN_DATABASE_URL ? redactPgUrl(process.env.GBRAIN_DATABASE_URL) : null,
         gbrain_direct_database_url: process.env.GBRAIN_DIRECT_DATABASE_URL ? redactPgUrl(process.env.GBRAIN_DIRECT_DATABASE_URL) : null,
-        database_url: process.env.DATABASE_URL ? redactPgUrl(process.env.DATABASE_URL) : null,
+        database_url: seenUrl ? shownEnvUrl(seenUrl) : null,
         note:
           process.env.GBRAIN_DATABASE_URL && process.env.DATABASE_URL
             ? 'both env URLs set — GBRAIN_DATABASE_URL wins'
@@ -418,17 +413,16 @@ export async function runEngineStatus(args: string[]): Promise<number> {
         direct_pool_size: process.env.GBRAIN_DIRECT_POOL_SIZE ? Number(process.env.GBRAIN_DIRECT_POOL_SIZE) : null,
       };
     }
+    if (isRustNext(cfg)) {
+      const now = (await import('../cli/rust-next/status.ts')).engineProgramNow(cfg!);
+      report.rust_engine = { release: now.chosen ? null : VERSION, program: now.path, here: now.here, chosen: now.chosen };
+    }
     if (cfg?.engine === 'pglite' && !pglitePathIssue) {
       const lock = inspectLockHolder(dataDir ?? undefined);
       report.pglite_lock = { held: lock.held, serve: lock.serve, pid: lock.pid, subcommand: lock.subcommand };
     }
     const graduation = graduationBlock(cfg?.engine === 'pglite' && !pglitePathIssue ? dataDir : null);
     if (graduation) report.graduation = graduation;
-    const { configuredBrainUsesRust } = await import('./rust-addon-upgrade.ts');
-    if (configuredBrainUsesRust(cfg as import('../core/types.ts').EngineConfig | null)) {
-      report.rust_addon = (await import('../core/rust-engine/addon-install.ts')).rustAddonStatus(process.env);
-    }
-
     if (!cfg && !thin) {
       report.config_diagnosis = diagnoseDbConfig({ source, envShadowed: shadowed, brainId }) ?? undefined;
     }
@@ -436,6 +430,9 @@ export async function runEngineStatus(args: string[]): Promise<number> {
     if (opts.probe) {
       if (thin) {
         report.probe = { ok: true, note: 'thin_client — no local engine to probe; the remote brain serves this machine' };
+      } else if (isRustNext(cfg)) {
+        const check = await (await import('../cli/rust-next/status.ts')).rustNextConnection(cfg!, false);
+        report.probe = { ok: check.status !== 'fail', note: check.message };
       } else if (!cfg) {
         report.probe = { ok: false, diagnosis: report.config_diagnosis };
       } else if (pglitePathIssue) {
@@ -483,7 +480,7 @@ async function probeSafely(
   try {
     return await runProbe(engineKind, engineConfig, dataDir);
   } catch (e) {
-    if (engineKind === 'rust' && e instanceof OperationError && (e.code.startsWith('rust_engine_addon_') || e.code === 'engine_capability_missing')) {
+    if (e instanceof OperationError && e.code === 'rust_engine_retired') {
       return { ok: false, note: e.code, refusal: { code: e.code, ...(e.reason ? { reason: e.reason } : {}), message: e.message } };
     }
     return { ok: false, diagnosis: classifyPgAccessError(e, { url, source, brainId }) };
@@ -522,6 +519,7 @@ function printHuman(r: EngineStatusReport): void {
     lines.push(`Direct:  ${probeMode.direct_host} (${probeMode.mode ?? 'derived'})`);
   }
   if (r.database_path) lines.push(`Path:    ${r.database_path}`);
+  if (r.rust_engine) lines.push(`Program: ${r.rust_engine.program} (${r.rust_engine.chosen ? 'chosen in rust_next_bin or GBRAIN_RUST_NEXT_BIN' : `release ${r.rust_engine.release}`}${r.rust_engine.here ? '' : r.rust_engine.chosen ? ', but it isn\'t there' : ', fetched when it\'s first needed'})`);
   if (r.env.note) lines.push(`Env:     ${r.env.note}`);
   if (r.pooler) {
     lines.push(
@@ -534,10 +532,6 @@ function printHuman(r: EngineStatusReport): void {
   }
   if (r.graduation) {
     lines.push(`Graduation: ${r.graduation.state}${r.graduation.manifest_state ? ` (run ${r.graduation.run_id}, ${r.graduation.manifest_state})` : ''}${r.graduation.target ? ` -> ${r.graduation.target}` : ''}`);
-  }
-  if (r.rust_addon) {
-    const a = r.rust_addon;
-    lines.push(`Addon:   ${a.override ? 'GBRAIN_RUST_ENGINE_ADDON override' : a.installed ? `installed ${a.path} (${a.target})` : `not installed for ${a.target ?? 'this platform'}${a.preview_target ? ' (run gbrain engine install rust)' : ' (no release addon for this platform)'}`}`);
   }
   if (r.config_diagnosis) {
     lines.push(`Status:  ${r.config_diagnosis.reason} — ${r.config_diagnosis.remediation}`);

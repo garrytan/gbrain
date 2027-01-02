@@ -9,6 +9,7 @@
  */
 import { describe, expect, spyOn, test } from 'bun:test';
 import { writeFatalCliError } from '../src/cli/cli-error.ts';
+import { ofDatabase } from '../src/core/call-reach.ts';
 import { RemoteMcpError } from '../src/core/remote-mcp-error.ts';
 
 function stderrOf(run: () => number): { code: number; text: string } {
@@ -30,7 +31,7 @@ describe('the fatal seam on a refused connection', () => {
   });
 
   test('a refused Postgres connection keeps the marker and the db-repair remediation', () => {
-    const error = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' });
+    const error = ofDatabase(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' }));
     const { code, text } = stderrOf(() => writeFatalCliError(error, { argv: ['takes', 'list'], dbUrl: 'postgresql://postgres@127.0.0.1:5432/brain' }));
     expect(code).toBe(1);
     expect(text).toContain('Error [database_error]: connect ECONNREFUSED');

@@ -134,6 +134,30 @@ describe('concurrent connector publish and direct write', () => {
   }, 120_000);
 });
 
+describe('a write that commits after its caller stopped waiting (run 51935371531)', () => {
+  // `remember` was still pending when its caller gave up and committed before the step's check, which took the new
+  // revision for a lost write.
+  test('may move its page before the step is checked; a move no write names is still a lost write', async () => {
+    await robotBrain(async ({ world }) => {
+      const schedule = crossBoundarySequences(ROBOT_TOPOLOGY).find(s => s.label === 'overlapping_slugs_two_sources')!;
+      const put = schedule.ops[0]!; const remember = schedule.ops.find(d => d.kind === 'remember')!;
+      const model = new ReferenceModel(world);
+      world.descriptors = new Map(schedule.ops.map(d => [d.id, d]));
+      await runSteps(world, model, { ...schedule, ops: [put], groups: [] });
+      const seen = await executeOp(world, remember);
+      expect(seen.status).toBe('committed');
+      const unnamed = ReferenceModel.fromJSON(world, JSON.parse(JSON.stringify(model)));
+      model.beginStep(false);
+      await model.observe(remember, { ...seen, status: 'pending', values: {} });
+      await model.checkGlobal('after the late remember');
+      expect(model.violations).toEqual([]);
+      unnamed.beginStep(false);
+      await unnamed.checkGlobal('after a write nobody named');
+      expect(unnamed.violations.map(v => v.class)).toEqual(['lost_write']);
+    });
+  }, 120_000);
+});
+
 describe('a sync op whose user commit did not land (run 41092788952)', () => {
   // The robot ignored git's exit status: a user commit that never landed still ran the sync and was folded as a
   // committed write of the user's marker, so the group check called the page lost. Another Git process holding the
@@ -248,6 +272,38 @@ describe('injected session drops', () => {
         await model.checkGlobal(`after ${d.id}`);
       }
       expect(model.violations).toEqual([]);
+    });
+  }, 120_000);
+
+  // #7651, runs 51806452335 and 52981737742 (seed 5105, pooler_disconnect): a `remember` whose session dropped committed
+  // between the check's page read and its row reads, so the old page was compared with the new row.
+  test('a fact committed between the page read and the row reads is no drift; a page and row of one revision that differ still are', async () => {
+    await robotBrain(async ({ world }) => {
+      const source = world.remotes[0].sourceId;
+      const model = new ReferenceModel(world);
+      const put = descriptor('put', 'put_page', 'local', source, { slug: 'notes/alpha', content: pageBody('notes/alpha', 'mk-put0') });
+      const fact = descriptor('fact', 'remember', 'local', source, { fact: 'Alpha fact mk-fact0', entity: 'notes/alpha' });
+      world.descriptors = new Map([put, fact].map(d => [d.id, d]));
+      model.beginStep(false);
+      await model.observe(put, await executeOp(world, put));
+      const readPage = model.readPage.bind(model);
+      let late: Awaited<ReturnType<typeof executeOp>> | undefined;
+      model.readPage = async (actor, from, slug) => {
+        const page = await readPage(actor, from, slug);
+        if (!late && slug === 'notes/alpha' && from === source) late = await executeOp(world, fact);
+        return page;
+      };
+      await model.checkGlobal('during the late remember');
+      expect(late?.status).toBe('committed');
+      expect(model.violations).toEqual([]);
+      model.beginStep(false);
+      await model.observe(fact, late!);
+      model.readPage = async (actor, from, slug) => {
+        const page = await readPage(actor, from, slug);
+        return page && { ...page, content: String(page.content).replaceAll('Alpha fact mk-fact0', 'Alpha fact nobody wrote') };
+      };
+      await model.checkGlobal('a page that never held the row');
+      expect(model.violations.map(v => v.class)).toContain('projection_drift');
     });
   }, 120_000);
 

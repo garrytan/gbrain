@@ -12,6 +12,8 @@ export const PW_DEFAULT_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
 export const PW_DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 export const PW_MAX_FEED_BYTES = 5 * 1024 * 1024;
 export const PW_MAX_CAPTION_BYTES = 2 * 1024 * 1024;
+/** Saved videos without captions that one run asks for them again. */
+export const PW_MAX_CAPTION_REPEATS = 10;
 export const PW_CHECKPOINT_BATCH_SIZE = 25;
 
 export type PublishedWorkSubtype = 'video' | 'podcast' | 'article' | 'essay' | 'blog' | 'talk';
@@ -68,6 +70,10 @@ export interface FeedCursor {
 
 export interface WorkRecord {
   work_key: string;
+  /** #13604: the key by the feed item's own id, so that a work stored by its link is known again when other items have that link. */
+  own_key?: string;
+  /** Other items of its feed have this link too, or it is the show's home page: the page behind it is not this work. */
+  shares_link?: true;
   slug: string;
   rel_path: string;
   display_url: string;
@@ -85,6 +91,20 @@ export interface WorkRecord {
   confirmed_role?: PublishedWorkRole | null;
   snapshot_only?: boolean;
   adopted_from?: { source_id: string; slug: string } | null;
+  /** #13360: fingerprint of the text gbrain last left on the page; other words there are somebody's edit. `unknown:` in front: text nobody can place. */
+  text_hash?: string;
+  /** The fingerprint before the last change, for a write that was accepted and then did not land. */
+  prev_text_hash?: string;
+  /** Fingerprints of the versions the item brought last, saved or not: an edited page is named once for each new one. */
+  offered?: string[];
+  /** The next write replaces an edited page (`works refresh --replace-edited` on a work without an address of its own). */
+  replace_edited?: true;
+  /** Where the saved article text came from: the article's own page, or a feed. */
+  article_from?: 'page' | 'feed';
+  /** Guests, topics and tags an import row named; a feed does not know them. */
+  supplied?: { guests?: string[]; topics?: string[]; tags?: string[] };
+  /** How often this video was asked for captions it did not have, and when last. */
+  captions?: { asked: number; at: string };
   /** The existing page (`[[source:slug]]`) this work's page is an alias of, when it was published over a URL collision. */
   alias_of?: string;
 }
@@ -154,6 +174,9 @@ export interface StructuredPerson {
 
 export interface NormalizedWorkItem {
   work_key: string;
+  /** #13604: the key by the item's own id, for a feed item that has a link; `shares_link` when other items have that link too. */
+  own_key?: string;
+  shares_link?: true;
   display_url: string;
   title: string;
   published_at: string | null;
@@ -162,6 +185,8 @@ export interface NormalizedWorkItem {
   body_text?: string;
   transcript_text?: string | null;
   transcript_url?: string | null;
+  /** Read when `transcript_url` gives no text. */
+  transcript_fallback_url?: string;
   source_channel?: string | null;
   duration?: string | null;
   author_name?: string | null;

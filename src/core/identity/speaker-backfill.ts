@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { isUtf8 } from 'node:buffer';
 import { join } from 'node:path';
+import { writePageFile } from '../replace-file.ts';
 import type { BrainEngine } from '../engine.ts';
 import { fenceLockRow, syncLockId, tryAcquireDbLock } from '../db-lock.ts';
 import type { GBrainConfig } from '../config.ts';
@@ -27,13 +28,13 @@ import { isTerminal, type WriteRequest } from '../persistence/model.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { authorizeStoredRequest } from '../persistence/authority.ts';
 import { waitForWrite, writeResponse } from '../persistence/service.ts';
+import { isPrivateSource } from '../access/private-source.ts';
 import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { assertLegacyFilesystemWriter } from '../persistence/filesystem-guard.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
-import { atomicWriteFileSync } from '../atomic-write.ts';
 import { resolveOwnedDestination } from '../owned-folder/destination.ts';
 import { commitOwnedBatch, readOwnedState, writeOwnedState } from '../owned-folder/writer.ts';
 import { acquireCommitLock, COMMIT_LOCK_ENV, commitAndPush } from '../git/commit-push.ts';
@@ -98,10 +99,13 @@ function markedHash(page: StoredPage, marker: SpeakerOwnerMarker) {
     tags: page.tags, frontmatter: { ...page.frontmatter, speaker_owner: marker } });
 }
 
+/** A private page has a file of its own only in a private source (access/private-source.ts). */
+const hasNoPrivateFile = async (engine: BrainEngine, sourceId: string, page: StoredPage) => isPrivacyPrivatePage(page) && !await isPrivateSource(engine, sourceId);
+
 async function fileLocation(engine: BrainEngine, source: Source, page: StoredPage, brainFlag?: string) {
   const rel = page.source_path || page.slug + '.md';
   if (await managedPersistenceEnabled(engine)) {
-    if (source.kind === 'imessage' || isPrivacyPrivatePage(page) || await isWriteThroughDisabled(engine)) return null;
+    if (source.kind === 'imessage' || await hasNoPrivateFile(engine, source.id, page) || await isWriteThroughDisabled(engine)) return null;
     const binding = await getWorktreeBinding(engine, source.id);
     if (!binding) return null;
     const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: source.id });
@@ -281,7 +285,7 @@ export async function prepareIdentityBackfill(engine: BrainEngine, row: WriteReq
   if (typeof check === 'string') throw new OperationError('revision_conflict', 'The page or its owner changed before publication.',
     `Preview the source again with gbrain identity backfill --source ${row.source_id} --json.`);
   let file: PreparedMutation['file'];
-  if (row.worktree_id && check.source.kind !== 'imessage' && !isPrivacyPrivatePage(check.page)) {
+  if (row.worktree_id && check.source.kind !== 'imessage' && !await hasNoPrivateFile(engine, check.source.id, check.page)) {
     const snapshot = await engine.readPageSnapshot(item.slug, { sourceId: m.source_id });
     if (!snapshot || snapshot.revision !== item.revision) throw new OperationError('revision_conflict', 'The reviewed page changed.',
       `Preview the source again with gbrain identity backfill --source ${m.source_id} --json.`);
@@ -291,7 +295,7 @@ export async function prepareIdentityBackfill(engine: BrainEngine, row: WriteReq
       const bytes = readReviewedFile(target.path, m.source_id, item.slug);
       const content = spliceSpeakerOwnerFrontmatter(bytes, item.marker);
       if (!content || sha256(bytes) !== item.expected_file_sha || sha256(content) !== item.post_file_sha) throw drift(m.source_id, item.slug);
-      file = await prepareFileTarget(engine, row, snapshot, content);
+      file = await prepareFileTarget(engine, row, snapshot, content, undefined, { exactContent: true });
       if (!file || file.expectedBeforeHash !== item.expected_file_sha || file.content !== content) throw drift(m.source_id, item.slug);
       file.publishMode = 0o600;
     }
@@ -335,7 +339,7 @@ async function replaceGoogleFile(tx: BrainEngine, source: Source, item: Item, lo
   if (hash !== item.post_file_sha) {
     const guard = await replaceableFile(tx, source.id, item.slug, locPath);
     if (!guard.ok || guard.expectedFileBytes !== bytes || readReviewedFile(locPath, source.id, item.slug, brainFlag) !== bytes) throw drift(source.id, item.slug, brainFlag);
-    atomicWriteFileSync(locPath, content, { mode: 0o600 });
+    writePageFile(locPath, content, hash, { mode: 0o600 });
   }
   return content;
 }
@@ -376,7 +380,7 @@ async function writeUnmanagedFile(tx: BrainEngine, source: Source, page: StoredP
       const liveLoc = await fileLocation(tx, source, page, brainFlag);
       if (liveLoc?.mode !== 'google_git' || liveLoc.repo !== loc.repo || liveLoc.path !== loc.path) throw drift(source.id, item.slug, brainFlag);
       const content = await replaceGoogleFile(tx, source, item, loc.path, brainFlag);
-      commitAndPush({ repo: loc.repo, paths: [loc.path], message });
+      commitAndPush({ repo: loc.repo, paths: [loc.path], message, written: true });
       if (readReviewedFile(loc.path, source.id, item.slug, brainFlag) !== content) throw drift(source.id, item.slug, brainFlag);
     } finally {
       if (prev === undefined) delete process.env[COMMIT_LOCK_ENV];

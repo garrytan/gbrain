@@ -314,9 +314,9 @@ test('a file saved while a streamed replacement is checked is left alone (#13031
     const path = join(root, 'page.md'), publication = recoveryStagingFile(path, 'replacement');
     writeFileSync(path, 'original'); writeFileSync(publication.path, 'replacement');
     const record = { path, root, staging: { publication } };
-    expect(() => publishStreamedStage(record, () => { throw new Error('saved meanwhile'); })).toThrow('saved meanwhile');
+    expect(() => publishStreamedStage(record, sha256('original'), () => { throw new Error('saved meanwhile'); })).toThrow('saved meanwhile');
     expect([readFileSync(path, 'utf8'), existsSync(publication.path)]).toEqual(['original', true]);
-    publishStreamedStage(record, () => { expect(existsSync(publication.path)).toBe(true); });
+    publishStreamedStage(record, sha256('original'), () => { expect(existsSync(publication.path)).toBe(true); });
     expect([readFileSync(path, 'utf8'), existsSync(publication.path)]).toEqual(['replacement', false]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

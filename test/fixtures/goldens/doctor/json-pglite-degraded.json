@@ -256,6 +256,14 @@
               "session_end": "extract",
               "writeback": "retire"
             },
+            "corpus_backlog": {
+              "held": 0,
+              "oldest_pending_days": null,
+              "past_retention": 0,
+              "pending": 0,
+              "retention_days": 30,
+              "source_missing": 0
+            },
             "corpus_source_holds": {
               "legacy_unstamped": 0,
               "sessions": 0,
@@ -528,16 +536,6 @@
           "message": "No agent dead ends in the last 7 days (0 non-success event(s) logged).",
           "name": "agent_contract",
           "priority": "hygiene",
-          "status": "ok"
-        },
-        {
-          "category": "ops",
-          "elapsed_ms": "<volatile>",
-          "message": "Not applicable: Rust engine shadow mode is off for this brain.",
-          "name": "rust_engine_addon",
-          "priority": "hygiene",
-          "readiness_state": "not_applicable",
-          "severity": "info",
           "status": "ok"
         },
         {
@@ -1358,6 +1356,14 @@
         {
           "category": "ops",
           "elapsed_ms": "<volatile>",
+          "message": "Nothing left of shadow mode here",
+          "name": "shadow_leftovers",
+          "priority": "hygiene",
+          "status": "ok"
+        },
+        {
+          "category": "ops",
+          "elapsed_ms": "<volatile>",
           "message": "Skipped (PGLite is always UTF8)",
           "name": "database_encoding",
           "priority": "hygiene",
@@ -1374,7 +1380,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "1598 column(s) verified against live schema",
+          "message": "1615 column(s) verified against live schema",
           "name": "schema_columns",
           "priority": "hygiene",
           "status": "ok"
@@ -1382,7 +1388,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "All 215 table(s) the applied migrations create exist.",
+          "message": "All 217 table(s) the applied migrations create exist.",
           "name": "schema_missing_tables",
           "priority": "p0",
           "status": "ok"
@@ -1398,7 +1404,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "Active pack: gbrain-base-v2 v1.8.0 (29 types, 19 link verbs)",
+          "message": "Active pack: gbrain-base-v2 v1.9.0 (32 types, 19 link verbs)",
           "name": "schema_pack_active",
           "priority": "hygiene",
           "status": "ok"
@@ -1489,8 +1495,7 @@
             ],
             "command": "bun <repo>/scripts/eval-c2-candidate-fusion.ts calibrate openai:text-embedding-3-large 3072 <tmp>/gbrain-supersession-openai-text-embedding-3-large-3072.json.gz",
             "consent": [
-              "paid",
-              "egress"
+              "paid"
             ],
             "docs": "https://github.com/garrytan/gbrain/blob/master/docs/eval/decisions/supersession-threshold-dev/README.md",
             "next": "ask_user",
@@ -1649,24 +1654,6 @@
           "category": "brain",
           "details": {
             "count": "exact",
-            "honor_aliases": true,
-            "pages": 0,
-            "scan_cap": 100000,
-            "truncated": false,
-            "value_count": 0,
-            "values": [],
-            "values_truncated": false
-          },
-          "elapsed_ms": "<volatile>",
-          "message": "No page relies on an access or confidentiality value gbrain does not recognize.",
-          "name": "privacy_label_ignored",
-          "priority": "p0",
-          "status": "ok"
-        },
-        {
-          "category": "brain",
-          "details": {
-            "count": "exact",
             "kept_pages": 0,
             "pages_pending": 0,
             "repair": "safe-chunks",
@@ -1757,6 +1744,14 @@
               },
               {
                 "name": "persistence_requests_atom_run",
+                "state": "valid"
+              },
+              {
+                "name": "persistence_requests_remembered_fact",
+                "state": "valid"
+              },
+              {
+                "name": "persistence_requests_refused",
                 "state": "valid"
               }
             ],
@@ -2694,7 +2689,6 @@
               "chronicle",
               "facts_drain",
               "conversation_facts_backfill",
-              "enrich_thin",
               "skillopt",
               "embed"
             ],
@@ -3331,7 +3325,7 @@
             }
           },
           "elapsed_ms": "<volatile>",
-          "message": "auto_chronicle is on (default). Last 24 h: 0 of 200 automatic extraction calls. Last 7 days: 0 extracted, 0 failed, 0 skipped; $0.00 known spend. 0 page(s) pending. No chat provider is configured, so nothing will be extracted until one is.",
+          "message": "auto_chronicle is on (default); to stop it: `gbrain config set auto_chronicle false`. Last 24 h: 0 of 200 automatic extraction calls. Last 7 days: 0 extracted, 0 failed, 0 skipped; $0.00 known spend. 0 page(s) pending. No chat provider is configured, so nothing will be extracted until one is.",
           "name": "auto_chronicle",
           "priority": "hygiene",
           "readiness_state": "missing",
@@ -3355,149 +3349,10 @@
         },
         {
           "category": "brain",
-          "details": {
-            "ask_user": true,
-            "code": "auto_chronicle_default_on",
-            "decisions": [
-              {
-                "argv": [
-                  "gbrain",
-                  "config",
-                  "set",
-                  "auto_chronicle",
-                  "true"
-                ],
-                "fix": {
-                  "actor": "agent",
-                  "argv": [
-                    "gbrain",
-                    "config",
-                    "set",
-                    "auto_chronicle",
-                    "true"
-                  ],
-                  "consent": [
-                    "paid",
-                    "egress"
-                  ],
-                  "requires_exclusive": false,
-                  "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
-                  "verify": {
-                    "argv": [
-                      "gbrain",
-                      "doctor",
-                      "--only",
-                      "auto_chronicle_default_on",
-                      "--json"
-                    ]
-                  },
-                  "why": "Keeping automatic extraction records that the user accepted one paid chat call per eligible page; page text goes to the chat provider."
-                },
-                "id": "keep",
-                "label": "Keep automatic extraction on"
-              },
-              {
-                "argv": [
-                  "gbrain",
-                  "config",
-                  "set",
-                  "auto_chronicle",
-                  "false"
-                ],
-                "fix": {
-                  "actor": "agent",
-                  "argv": [
-                    "gbrain",
-                    "config",
-                    "set",
-                    "auto_chronicle",
-                    "false"
-                  ],
-                  "consent": [],
-                  "requires_exclusive": false,
-                  "verify": {
-                    "argv": [
-                      "gbrain",
-                      "doctor",
-                      "--only",
-                      "auto_chronicle_default_on",
-                      "--json"
-                    ]
-                  },
-                  "why": "Turns automatic extraction off; history stays available on request with chronicle-backfill."
-                },
-                "id": "opt_out",
-                "label": "Turn automatic extraction off"
-              }
-            ],
-            "default": "keep",
-            "docs": "docs/guides/life-chronicle.md",
-            "fix": {
-              "actor": "agent",
-              "argv": [
-                "gbrain",
-                "config",
-                "set",
-                "auto_chronicle",
-                "true"
-              ],
-              "consent": [
-                "paid",
-                "egress"
-              ],
-              "requires_exclusive": false,
-              "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
-              "verify": {
-                "argv": [
-                  "gbrain",
-                  "doctor",
-                  "--only",
-                  "auto_chronicle_default_on",
-                  "--json"
-                ]
-              },
-              "why": "Keeping automatic extraction records that the user accepted one paid chat call per eligible page; page text goes to the chat provider."
-            },
-            "severity": "info"
-          },
           "elapsed_ms": "<volatile>",
-          "fix": {
-            "actor": "agent",
-            "argv": [
-              "gbrain",
-              "config",
-              "set",
-              "auto_chronicle",
-              "true",
-              "--brain",
-              "host"
-            ],
-            "command": "gbrain config set auto_chronicle true --brain host",
-            "consent": [
-              "paid",
-              "egress"
-            ],
-            "next": "ask_user",
-            "requires_exclusive": false,
-            "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
-            "verify": {
-              "argv": [
-                "gbrain",
-                "doctor",
-                "--only",
-                "auto_chronicle_default_on",
-                "--json",
-                "--brain",
-                "host"
-              ]
-            },
-            "why": "Keeping automatic extraction records that the user accepted one paid chat call per eligible page; page text goes to the chat provider."
-          },
-          "message": "Automatic event extraction is on by default and the user has not confirmed it yet. Each eligible new or changed meeting, conversation or calendar page gets one paid chat call (cap $0.25 per page; at most 200 calls per day, so at most $50.00 per day for a priced model; an unpriced model has no cap), and page text goes to the configured chat provider. Relay this to the user, then run `gbrain config set auto_chronicle true` to keep it or `gbrain config set auto_chronicle false` to opt out.",
-          "name": "auto_chronicle_default_on",
+          "message": "Every on/off setting holds a word gbrain reads as on or off.",
+          "name": "config_switch_words",
           "priority": "hygiene",
-          "readiness_state": "ok",
-          "severity": "info",
           "status": "ok"
         },
         {
@@ -4111,6 +3966,19 @@
         {
           "category": "brain",
           "details": {
+            "count": 0,
+            "docs": "docs/guides/live-sync.md#a-file-that-lost-most-of-its-timeline",
+            "pages": []
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "No file that came in over the last 30 days took most of the Timeline off its page.",
+          "name": "timeline_cut_by_file",
+          "priority": "hygiene",
+          "status": "ok"
+        },
+        {
+          "category": "brain",
+          "details": {
             "by_source": [],
             "count": 0,
             "docs": "docs/guides/repair.md#slug-spelling",
@@ -4531,6 +4399,11 @@
               "total": 0
             },
             "uncommitted_repairs": 0,
+            "unfiled_facts": {
+              "complete": true,
+              "sources": [],
+              "total": 0
+            },
             "unrenderable_legacy_facts": {
               "complete": true,
               "pages": [],
@@ -4734,7 +4607,7 @@
             "counts": {
               "global": 20,
               "mixed": 2,
-              "source": 12
+              "source": 10
             },
             "phase_scope_map": {
               "backlinks": "source",
@@ -4742,13 +4615,11 @@
               "calibration_profile": "global",
               "chronicle": "global",
               "claim_conflicts": "global",
-              "consolidate": "source",
               "content_repair": "global",
               "conversation_facts_backfill": "source",
               "drift": "global",
               "edge_contradictions": "global",
               "embed": "global",
-              "enrich_thin": "source",
               "extract": "source",
               "extract_atoms": "source",
               "extract_facts": "source",
@@ -4774,7 +4645,7 @@
             }
           },
           "elapsed_ms": "<volatile>",
-          "message": "Phase taxonomy: 12 source-scoped, 20 brain-global, 2 mixed. Source-safe: [lint, backlinks, sync, extract, extract_facts, extract_atoms, recompute_emotional_weight, consolidate, propose_takes, conversation_facts_backfill, enrich_thin, schema-suggest]. Brain-global: [fence_repair, content_repair, unindexed_files, resolve_symbol_edges, synthesize_concepts, grade_takes, calibration_profile, edge_contradictions, claim_conflicts, synthesize_people, drift, standing_questions, chronicle, facts_drain, skillopt, embed, orphans, learning_derive, purge, bookkeeping_gc]. Mixed: [synthesize, patterns].",
+          "message": "Phase taxonomy: 10 source-scoped, 20 brain-global, 2 mixed. Source-safe: [lint, backlinks, sync, extract, extract_facts, extract_atoms, recompute_emotional_weight, propose_takes, conversation_facts_backfill, schema-suggest]. Brain-global: [fence_repair, content_repair, unindexed_files, resolve_symbol_edges, synthesize_concepts, grade_takes, calibration_profile, edge_contradictions, claim_conflicts, synthesize_people, drift, standing_questions, chronicle, facts_drain, skillopt, embed, orphans, learning_derive, purge, bookkeeping_gc]. Mixed: [synthesize, patterns].",
           "name": "cycle_phase_scope",
           "priority": "hygiene",
           "status": "ok"
@@ -4847,7 +4718,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "Active pack gbrain-base-v2@1.8.0+10d9451c is current (no successor declared)",
+          "message": "Active pack gbrain-base-v2@1.9.0+1c128f37 is current (no successor declared)",
           "name": "pack_upgrade_available",
           "priority": "hygiene",
           "status": "ok"

@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { CapabilityReport } from '../src/core/capability.ts';
 import { configDir, configPath } from '../src/core/config.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -30,8 +30,7 @@ import { retireFactsFromPage } from '../src/core/facts/retire.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { invokeAI } from '../src/core/ai/invocation-guard.ts';
 import { corpusFileStat, resetCorpusFailure, runCorpusWindows } from '../src/core/context/corpus-windows.ts';
-import { CORPUS_FAILURE_SUFFIX, corpusRefusedPages, gcCorpusTurnFiles, listCorpusFailures, readCorpusFailure } from '../src/core/context/corpus-segments.ts';
-import { releaseStartedTranscripts } from '../src/core/context/released-transcripts.ts';
+import { corpusFileStarted, CORPUS_FAILURE_SUFFIX, corpusRefusedPages, gcCorpusTurnFiles, listCorpusFailures, readCorpusFailure } from '../src/core/context/corpus-segments.ts';
 import { retireConnectorFacts } from '../src/core/persistence/connector-fact-retirement.ts';
 import { compactReceipt } from '../src/core/persistence/journal.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -159,9 +158,9 @@ async function sweep({ engine, root }: Brain, log: (line: string) => void = () =
 const STORED_REFUSALS = ['revision_conflict', 'invalid_fence', 'target_fence_malformed', 'page_body_segmented', 'invalid_params', 'page_identity_changed', 'page_not_found',
   'request_too_large', 'payload_too_large', 'source_changed', 'embedding_configuration', 'example_unknown'];
 
-/** A captured session of three parts, last written 100 days ago; cleanup runs after every sweep and must leave it until it is read. */
+/** A captured session of three parts, last written 100 days ago; cleanup runs after every sweep and must leave it until it is read. It lies in gbrain's own folder: only there is anything ever deleted by age (#13401). */
 function oldSession(brain: Brain, name = 'session-example.txt') {
-  const full = join(brain.root, '..', 'transcripts', name);
+  const full = join(configDir(), 'transcripts', 'corpus', name);
   mkdirSync(dirname(full), { recursive: true });
   writeFileSync(full, toCorpusText(['first', 'second', 'third'].flatMap(part => [{ role: 'user' as const, text: `The ${part} part. ${'Alice and Bob moved to Paris. '.repeat(240)}` }, { role: 'assistant' as const, text: 'Noted.' }])));
   const written = Date.now() / 1000 - 100 * 86_400;
@@ -381,55 +380,22 @@ for (const backend of testBackends()) {
         expect(modelCalls).toBe(kind === 'managed' ? 1 : 7);
       }, true), 240_000);
 
-      test('a started session goes at the ordinary limit once extraction is turned off, and only then', () => onBrain(pages(page('Alice', COMMITMENT, UNREADABLE)), async (brain) => {
+      test('with extraction turned off a session stays, whether its reading has started or not (#13603)', () => onBrain(pages(page('Alice', COMMITMENT, UNREADABLE)), async (brain) => {
         extracting(ALICE);
-        const session = oldSession(brain);
-        expect(await session.sweep()).toBe(false);
-        const pass = (extraction: CapabilityReport['extraction']) => runMaintenanceSweep(brain.engine, { sourceId: 'default', capabilities: { ...KEYED, extraction }, budgetMs: 120_000 });
-        await pass({ available: false } as CapabilityReport['extraction']);
-        expect(existsSync(session.file)).toBe(true);
+        const started = oldSession(brain);
+        expect(await started.sweep()).toBe(false);
+        const paid = modelCalls;
         await brain.engine.setConfig('facts.extraction_enabled', 'false');
-        session.cleanup();
-        expect((await buildMemoryWritebackCheck(brain.engine)).details!.transcripts_kept).toBeUndefined();
-        const kept = async (why: string) => { await pass(KEYED.extraction); expect({ why, kept: existsSync(session.file) }).toEqual({ why, kept: true }); };
-        await kept('the directory is named in the database alone, so it can be the folder of a person');
+        const untried = oldSession(brain, 'session-untried.txt');
         mkdirSync(configDir(), { recursive: true });
         const config = existsSync(configPath()) ? JSON.parse(readFileSync(configPath(), 'utf8')) : {};
-        writeFileSync(configPath(), JSON.stringify({ ...config, engine: brain.engine.kind, dream: { synthesize: { session_corpus_dir: dirname(session.file) } } }));
-        const records = [CORPUS_FAILURE_SUFFIX, '.progress'].map(suffix => session.file + suffix).filter(path => existsSync(path)).map(path => [path, readFileSync(path, 'utf8')] as const);
-        const [{ incarnation }] = await brain.engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'") as [{ incarnation: string }];
-        for (const [path, text] of records) writeFileSync(path, text.replaceAll(incarnation, randomUUID()));
-        await kept('another brain that shares the directory started it');
-        for (const [path, text] of records) writeFileSync(path, text);
-        writeFileSync(`${session.file}.in-progress`, '');
-        await kept('a sweep is reading it');
-        rmSync(`${session.file}.in-progress`);
-        const resumed = new Proxy(brain.engine, { get: (target, key) => key !== 'executeRaw' ? Reflect.get(target, key, target) : async (sql: string, params?: unknown[]) => {
-          if (sql.includes('AS incarnation, archived FROM sources')) { writeFileSync(`${session.file}.new`, 'The same session, resumed.'); renameSync(`${session.file}.new`, session.file); }
-          return target.executeRaw(sql, params);
-        } });
-        const text = readFileSync(session.file), { atime, mtime } = statSync(session.file);
-        await releaseStartedTranscripts(resumed, dirname(session.file), Date.now());
-        expect(readFileSync(session.file, 'utf8')).toBe('The same session, resumed.');
-        const restore = () => { writeFileSync(session.file, text); utimesSync(session.file, atime, mtime); };
-        restore();
-        const progress = `${session.file}.progress`, read = records.find(([path]) => path === progress)?.[1];
-        const reading = { version: 1, generation: 1, turns: [], continuation: null, windows_done: 0, finished: null, totals: { inserted: 0, duplicate: 0, superseded: 0 }, entity_slugs: [], lease: { owner: 'example', at: Date.now() } };
-        for (const [why, text] of [['nobody can tell what was read', 'not json'], ['a run has not finished with it', JSON.stringify(reading)]] as const) {
-          writeFileSync(progress, text);
-          await kept(why);
-        }
-        if (read === undefined) rmSync(progress); else writeFileSync(progress, read);
-        let claimed = false;
-        const turnedOn = new Proxy(brain.engine, { get: (target, key) => key !== 'getConfig' ? Reflect.get(target, key, target) : async (name: string) => {
-          if (name !== 'facts.extraction_enabled') return target.getConfig(name);
-          claimed = existsSync(`${session.file}.in-progress`);
-          return 'true';
-        } });
-        await releaseStartedTranscripts(turnedOn, dirname(session.file), Date.now());
-        expect({ claimed, kept: existsSync(session.file), released: !existsSync(`${session.file}.in-progress`) }).toEqual({ claimed: true, kept: true, released: true });
-        await pass(KEYED.extraction);
-        expect(existsSync(session.file)).toBe(false);
+        writeFileSync(configPath(), JSON.stringify({ ...config, engine: brain.engine.kind, dream: { synthesize: { session_corpus_dir: dirname(started.file) } } }));
+        for (const session of [started, untried]) expect(await session.sweep()).toBe(false);
+        expect([started, untried].map(session => existsSync(session.file))).toEqual([true, true]);
+        expect(modelCalls).toBe(paid);
+        const check = await buildMemoryWritebackCheck(brain.engine);
+        expect(check.details!.transcripts_kept).toBeUndefined();
+        expect(check.details!.corpus_backlog).toMatchObject({ past_retention: 2, held: 1 });
       }, true), 180_000);
 
       test('the delete command doctor prints for a kept session deletes it', () => onBrain(pages(page('Alice', COMMITMENT, UNREADABLE)), async (brain) => {
@@ -781,13 +747,13 @@ test('a refusal with no unreadable table is retried with a delay, not stopped at
   expect(readCorpusFailure(full)).toBeNull();
 }));
 
-test('cleanup keeps a started transcript from an older build, whatever its records say, and drops one nobody has tried', () => onTranscript(async ({ full }) => {
+test('cleanup keeps a transcript with an unread part, whatever its records say (#13603), and tells a started one from one nobody has tried', () => onTranscript(async ({ full }) => {
   const untouched = { version: 1, generation: 1, turns: [], continuation: null, windows_done: 0, finished: null, totals: { inserted: 0, duplicate: 0, superseded: 0 }, entity_slugs: [], lease: null };
-  for (const [suffix, text, kept] of [[CORPUS_FAILURE_SUFFIX, '{"version":1,"held":true}', true], [CORPUS_FAILURE_SUFFIX, 'not json', true], ['.progress', 'not json', true],
+  for (const [suffix, text, started] of [[CORPUS_FAILURE_SUFFIX, '{"version":1,"held":true}', true], [CORPUS_FAILURE_SUFFIX, 'not json', true], ['.progress', 'not json', true],
     ['.in-progress', '', true], ['.progress', JSON.stringify({ ...untouched, lease: { owner: 'example', at: 1 } }), true], ['.progress', JSON.stringify(untouched), false], ['.other', '', false]] as const) {
     writeFileSync(full, 'example');
     writeFileSync(full + suffix, text);
-    expect({ suffix, text, kept: keptAfterCleanup(full) }).toEqual({ suffix, text, kept });
+    expect({ suffix, text, started: corpusFileStarted(full), kept: keptAfterCleanup(full) }).toEqual({ suffix, text, started, kept: true });
     rmSync(full + suffix);
   }
 }));

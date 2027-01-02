@@ -4,9 +4,12 @@
  * uses (DB config and per-source DB config included). A paid phase that only
  * the DB tiers declare, and that the file-plane resolution this gate used
  * before did not, stays skipped until the operator sets `cycle.<phase>.enabled`.
+ * An explicit false there turns the phase off whichever pack declares it.
  */
+import { switchConfirmed } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { CyclePhase, PhaseResult } from '../cycle.ts';
+import { paidStepOff } from '../paid-step-switch.ts';
 
 export interface PackPhaseGate {
   declared: boolean;
@@ -36,7 +39,7 @@ export async function resolvePackPhaseGate(
     const { loadConfig } = await import('../config.ts');
     const filePlane = await loadActivePack({ cfg: loadConfig(), remote: false }).catch(() => null);
     if ((filePlane?.manifest.phases ?? []).includes(phase)) return gate;
-    if ((await engine.getConfig(`cycle.${phase}.enabled`))?.trim() === 'true') return gate;
+    if (switchConfirmed(await engine.getConfig(`cycle.${phase}.enabled`))) return gate;
     return { ...gate, consent_required: true };
   } catch {
     return { declared: false, reason: 'pack_resolution_failed' };
@@ -50,6 +53,11 @@ const NOT_DECLARED: Partial<Record<CyclePhase, string>> = {
 
 /** The skipped phase result when the pack gate keeps `phase` off, else null (the phase runs). */
 export async function packGateSkip(engine: BrainEngine, phase: CyclePhase, sourceId?: string): Promise<PhaseResult | null> {
+  const key = `cycle.${phase}.enabled`;
+  if (await paidStepOff(engine, key)) {
+    return { phase, status: 'skipped', duration_ms: 0, summary: `${phase} skipped: ${key} is off`,
+      details: { reason: 'disabled', enable_hint: `gbrain config set ${key} true` } };
+  }
   const gate = await resolvePackPhaseGate(engine, phase, sourceId);
   if (gate.declared && !gate.consent_required) return null;
   return {

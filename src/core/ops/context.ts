@@ -729,8 +729,9 @@ export function sourceScopeOpts(ctx: OperationContext): { sourceId?: string; sou
  * (#4433 wave-L posture; used by sources_status — the destructive
  * sources_remove keys on `assertSourceInCallerWriteScope` below instead):
  * EVERY untrusted caller (anything not strictly `remote === false`) may only
- * name a source inside the canonical `sourceScopeOpts` ladder — federated
- * grant > scalar bound source. An out-of-scope id answers `not_found`, exactly
+ * name a source an explicit `source_id` read admits (`remoteReadableSourceIds`,
+ * #14949: the set sources_list lists) — federated grant > scalar source plus
+ * the transport's federated set. An out-of-scope id answers `not_found`, exactly
  * like a nonexistent source (anti-enumeration). The trusted local CLI passes
  * unconditionally (full operator view). Returns void; throws otherwise.
  */
@@ -744,8 +745,7 @@ export function assertSourceInCallerScope(ctx: OperationContext, id: string): vo
     return;
   }
   const scope = sourceScopeOpts(ctx);
-  const allowed = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : null);
-  if (allowed && !allowed.includes(id)) {
+  if ((scope.sourceIds ?? scope.sourceId) !== undefined && !remoteReadableSourceIds(ctx).includes(id)) {
     throw opError('not_found', `Unknown source: ${id}`, 'Pass a source id from sources_list, which lists the sources this connection can read.',
       { fix: sourcesListFix('Lists the sources this connection can read.') });
   }
@@ -981,6 +981,14 @@ function explicitReadAdmission(ctx: OperationContext): readonly string[] {
   return ctx.explicitReadBinding?.sourceIds ?? ctx.localFederatedSourceIds ?? [];
 }
 
+/** The sources a remote caller may name in a read (`federatedSearchScope`), known without a database read. None when its grant names none. */
+export function remoteReadableSourceIds(ctx: OperationContext): string[] {
+  let scope: { sourceId?: string; sourceIds?: string[] };
+  try { scope = sourceScopeOpts(ctx); } catch { return []; }
+  const { sourceIds, sourceId } = scope;
+  return [...new Set([...(sourceIds ?? (sourceId === undefined ? [] : [sourceId])), ...explicitReadAdmission(ctx)])];
+}
+
 /**
  * #4329: parse a per-call `source_id` param. Pre-fix, get_page / delete_page /
  * restore_page had NO source_id in their contracts, so an agent-passed
@@ -1092,17 +1100,23 @@ export async function assertExplicitSourceLive(
   ctx: OperationContext,
   sourceIdParam: string | undefined,
 ): Promise<void> {
-  if (sourceIdParam === undefined || sourceIdParam === ALL_SOURCES) return;
+  await assertExplicitSourcesLive(ctx, [sourceIdParam]);
+}
+
+/** `assertExplicitSourceLive` for every source a call names, in one read; the first one that is not live is refused. */
+export async function assertExplicitSourcesLive(ctx: OperationContext, sourceIdParams: ReadonlyArray<string | undefined>): Promise<void> {
+  const named = [...new Set(sourceIdParams.filter((id): id is string => id !== undefined && id !== ALL_SOURCES))];
+  if (named.length === 0) return;
   // Point lookup, not listAllSources (wave review): this runs on every
   // search/query/get_page/list_pages call that names a source, and the full
   // enumeration hauled every row's config JSONB across the wire each time.
   // Same liveness predicate as listAllSources' default filter.
-  const live = await ctx.engine.executeRaw<{ ok: number }>(
-    `SELECT 1 AS ok FROM sources WHERE id = $1 AND archived IS NOT TRUE LIMIT 1`,
-    [sourceIdParam],
+  const live = await ctx.engine.executeRaw<{ id: string }>(
+    `SELECT id FROM sources WHERE id = ANY($1::text[]) AND archived IS NOT TRUE`,
+    [named],
   );
-  if (live.length > 0) return;
-  throw archivedSourceError(ctx, sourceIdParam);
+  if (live.length === named.length) return;
+  throw archivedSourceError(ctx, named.find(id => !live.some(r => r.id === id))!);
 }
 
 /** The #4620 refusal for an explicit source_id that names no live source; also a granted source archived since (GST-3163). */
@@ -1153,7 +1167,7 @@ export async function requireWritablePage(
   });
   // GBRA-218 / GBRA-431: a page the remote caller cannot read answers exactly as a missing slug. A delegated subagent
   // write keeps its own privacy refusal below.
-  const hidden = !!writable && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, slug, ctx.viaSubagent === true);
+  const hidden = !!writable && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, writable.slug, ctx.viaSubagent === true);
   if (writable && !hidden) {
     if (ctx.viaSubagent === true && ctx.auth && isPrivatePage(writable)
       && await resolveExcludePrivatePages(ctx.engine, ctx.remote)) {
@@ -1173,7 +1187,7 @@ export async function requireWritablePage(
   const otherSources = (visibleScope.sourceIds ?? (visibleScope.sourceId !== undefined ? [visibleScope.sourceId] : [])).filter(id => id !== writeSource);
   if (otherSources.length) {
     const visible = await ctx.engine.getPage(slug, await readPolicyOpts(ctx, { sourceIds: otherSources }));
-    if (visible && !await remoteTargetHidden(ctx.engine, ctx.remote, visible.source_id, slug) && !await isPageHiddenByRederive(ctx.engine, visible)) {
+    if (visible && !await remoteTargetHidden(ctx.engine, ctx.remote, visible.source_id, visible.slug) && !await isPageHiddenByRederive(ctx.engine, visible)) {
       throw opError(
         'permission_denied',
         `${operation}${endpoint === 'page' ? '' : ` ${endpoint}`} page "${slug}" is readable from source "${visible.source_id}" but this client writes to source "${writeSource}".`,

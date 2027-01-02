@@ -46,6 +46,8 @@ import {
 import { pricingSetCommand } from '../../budget/no-pricing.ts';
 import { getEmbeddingModel, withBudgetTracker } from '../../ai/gateway.ts';
 import { embedStaleForSource } from '../../embed-stale.ts';
+import { embedJobTimeLimit, embedJobTimeLimitError } from '../../embed-cost-cap.ts';
+import { withEmbedRunBreaker } from '../../embed-run-breaker.ts';
 import type { ContentDriftSweepStatus } from '../../content-drift-sweep.ts';
 import { createEmbedStallWatchdog, resolveEmbedStallAbortSeconds } from '../../embed-stall.ts';
 import { currentEmbeddingSignature } from '../../embedding.ts';
@@ -60,7 +62,7 @@ import { parseUsdLimit, usdLimitToCap, resolveSpendPosture } from '../../spend-p
 import { recordMinionJobSpend } from '../../minion-spend.ts';
 
 import { embedBackfillLockId, EMBED_BACKFILL_LOCK_TTL_MIN } from '../../embed-backfill-lock.ts';
-import { keylessEmbedBackfill, reportKeylessNotice } from '../../embed-backfill-submit.ts';
+import { embeddingIsFree, keylessEmbedBackfill, reportKeylessNotice } from '../../embed-backfill-submit.ts';
 import type { RenderedNotice } from '../../agent-output.ts';
 
 const DEFAULT_MAX_USD_PER_JOB = DEFAULT_JOB_CAP_USD;
@@ -282,7 +284,7 @@ export function makeEmbedBackfillHandler(
       const progressWrites = new Set<Promise<unknown>>();
       let outcome = 'failed';
       try {
-        if (capUsd !== undefined && capUsd <= 0) {
+        if (capUsd !== undefined && capUsd <= 0 && !embeddingIsFree(pricingOverrides)) {
           outcome = 'budget_exhausted';
           return { status: 'budget_exhausted', sourceId, embedded: 0, chunksProcessed: 0, pagesProcessed: 0, invalidated: 0, spentUsd: 0, budgetCapUsd: 0 };
         }
@@ -308,9 +310,10 @@ export function makeEmbedBackfillHandler(
         const onJobAbort = () => drainAbort.abort();
         if (job.signal?.aborted) drainAbort.abort();
         job.signal?.addEventListener('abort', onJobAbort, { once: true });
-        let progressCounter = 0;
+        const limit = embedJobTimeLimit(job.deadlineAtMs, drainAbort.signal);
+        let progressCounter = 0, projectionsRebuilt = 0;
         const watchdog = stallSeconds > 0
-          ? createEmbedStallWatchdog({ thresholdSeconds: stallSeconds, readProgress: () => progressCounter })
+          ? createEmbedStallWatchdog({ thresholdSeconds: stallSeconds, readProgress: () => progressCounter + projectionsRebuilt })
           : undefined;
         let stalled = false;
         void watchdog?.stalled.then(() => {
@@ -319,11 +322,12 @@ export function makeEmbedBackfillHandler(
         });
 
         try {
-          const result = await withBudgetTracker(tracker, async () =>
+          const result = await withBudgetTracker(tracker, () => withEmbedRunBreaker(() =>
             runStale(engine, sourceId, {
               batchSize,
-              signal: drainAbort.signal,
+              signal: limit.signal,
               deadline: job.deadlineAtMs ?? undefined,
+              releaseWaiting: job.data?.waiting !== 'leave',
               assertOwned: async tx => {
                 const owned = tx
                   ? (await tx.executeRaw(`SELECT id FROM gbrain_cycle_locks
@@ -342,6 +346,7 @@ export function makeEmbedBackfillHandler(
               // unconfigured (null) — the drain falls back to NULL-embedding-only
               // staleness instead of stamping a wrong signature.
               ...(currentEmbeddingSignature() !== null && { embeddingSignature: currentEmbeddingSignature()! }),
+              onProjectionRebuilt: () => { projectionsRebuilt++; },
               onProgress: ({ embedded, chunksProcessed, cursor }) => {
                 // Banked forward progress feeds the stall watchdog's clock.
                 progressCounter = embedded + chunksProcessed;
@@ -356,7 +361,7 @@ export function makeEmbedBackfillHandler(
                 }).catch(() => undefined).finally(() => progressWrites.delete(write));
                 progressWrites.add(write);
               },
-            }),
+            })),
           );
 
           if (stalled) {
@@ -368,6 +373,7 @@ export function makeEmbedBackfillHandler(
                 `(embedded=${result.embedded}, chunksProcessed=${result.chunksProcessed}); aborted and resumable`,
             );
           }
+          if (result.aborted && limit.signal.aborted && !drainAbort.signal.aborted) throw embedJobTimeLimitError('embed-backfill', result.embedded);
           if (result.aborted) {
             return {
               status: 'aborted',
@@ -467,6 +473,7 @@ export function makeEmbedBackfillHandler(
         } finally {
           watchdog?.stop();
           job.signal?.removeEventListener('abort', onJobAbort);
+          limit.dispose();
           pacer.dispose();
           // Settle this run's LLM/embedding spend against the originating OAuth
           // client (job.data.client_id when run_onboard submitted the job; NULL

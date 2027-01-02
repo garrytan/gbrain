@@ -10,7 +10,7 @@ import { describe, expect, test } from 'bun:test';
 import type { GitHubClient } from '../../scripts/lib/gh-issue.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CAPS, classify, collectHealth, firstAttempt, parseWindow, renderHealth, shardRatio, topFailingFiles, type Annotation, type Job, type Run } from '../../scripts/ci-health-report.ts';
+import { CAPS, classify, collectHealth, firstAttempt, parseWindow, renderHealth, shardRatio, shownChecks, topFailingFiles, type Annotation, type Job, type Run } from '../../scripts/ci-health-report.ts';
 
 const repo = { full_name: 'garrytan/gbrain' };
 const run = (id: number, conclusion: string, attempt = 1, fork = false): Run => ({
@@ -116,6 +116,24 @@ describe('ci-health-report', () => {
     expect(body).toContain('Docs: docs/ci-red-runbook.md#ci-health-report');
   });
 
+  // #14728: a week has hundreds of failed first attempts, and reading their jobs one at a time outran the job's limit.
+  test('the jobs of failed first attempts are read several at a time, and every one is classified', async () => {
+    const failed = Array.from({ length: 40 }, (_, i) => run(3000 + i, 'failure'));
+    const { client } = fakeApi({ pr: (p, path) => ({ workflow_runs: p === 1 && path.includes('test.yml') ? failed : [], total_count: path.includes('test.yml') ? 40 : 0 }) });
+    let open = 0;
+    let most = 0;
+    const slow: GitHubClient = { ...client, request: async <T>(m: 'GET' | 'POST' | 'PATCH', path: string) => {
+      if (!path.includes('/attempts/1/jobs')) return client.request<T>(m, path);
+      most = Math.max(most, ++open);
+      await Bun.sleep(5);
+      open--;
+      return client.request<T>(m, path);
+    } };
+    const unit = (await collectHealth(slow, W)).workflows.find(w => w.workflow === 'test.yml')!;
+    expect(most).toBe(8);
+    expect(Object.values(unit.classification).reduce((a, b) => a + b, 0)).toBe(40);
+  });
+
   test('unit shard spread reads the packed jobs test.yml runs two shards in (`test (1, 2)`)', async () => {
     const { client } = fakeApi({ unitJobs: ['test (1, 2)', 'test (3, 4)'], pr: p => ({ workflow_runs: p === 1 ? [run(2, 'success')] : [], total_count: 1 }) });
     const unit = (await collectHealth(client, W)).workflows.find(w => w.workflow === 'test.yml')!;
@@ -180,6 +198,41 @@ describe('ci-health-report', () => {
     expect(renderHealth(data)).toContain('got no first response within 1 hour (#2)');
     const none = await collectHealth(fakeApi({ issues, comments }).client, W);
     expect(none.master_red.issues[0]!.via).toBeNull();
+  });
+
+  test('checks shown on master: read from the newest run that finished verify, each with its fix and how long it has failed', async () => {
+    const at = (id: number, day: number, conclusion = 'success'): Run => ({ ...run(id, conclusion), event: 'push', head_branch: 'master', created_at: `2026-10-0${day}T00:00:00Z` });
+    const shown: Record<number, string | null> = { 6: '', 5: null, 4: 'check:module-size: split the file\ncheck:cli-reference: bun run build:cli-reference', 3: 'check:cli-reference: bun run build:cli-reference\ncheck:module-size: split the file', 2: 'check:cli-reference: bun run build:cli-reference', 1: 'check:cli-reference: bun run build:cli-reference' };
+    const client = (unreadable = 0): GitHubClient => ({
+      async request<T>(_m: string, path: string): Promise<T> {
+        const id = Number(/(?:runs|check-runs)\/(\d+)\//.exec(path)![1]);
+        if (path.includes('/jobs')) return { jobs: [{ id, name: 'verify', conclusion: 'failure', steps: [{ name: 'Install dependencies', conclusion: shown[id] === '' ? 'failure' : 'success' }, { name: 'Run bun run verify', conclusion: shown[id] === null ? 'cancelled' : shown[id] === '' ? 'skipped' : 'success' }] }] } as T;
+        if (id === unreadable) throw new Error('502');
+        return [{ annotation_level: 'warning', title: 'verify: 2 check(s) shown, not blocking', message: shown[id] }, { annotation_level: 'warning', title: 'other', message: 'check:other: no' }] as T;
+      },
+    });
+    const runs = [at(1, 1), at(3, 3), at(6, 5, 'failure'), at(5, 4, 'cancelled'), at(4, 4), at(2, 2)];
+    const got = (await shownChecks(client(), runs))!;
+    expect(got).toEqual({ run: 4, at: '2026-10-04T00:00:00Z', checks: [
+      { check: 'check:module-size', fix: 'split the file', since: '2026-10-03T00:00:00Z', or_earlier: false },
+      { check: 'check:cli-reference', fix: 'bun run build:cli-reference', since: '2026-10-01T00:00:00Z', or_earlier: true },
+    ] });
+    expect((await shownChecks(client(3), runs))!.checks.map(c => [c.since, c.or_earlier])).toEqual([['2026-10-04T00:00:00Z', true], ['2026-10-04T00:00:00Z', true]]);
+    expect(await shownChecks(client(4), runs)).toBeNull();
+    const data = await collectHealth(fakeApi({}).client, W);
+    expect(data.shown_checks).toBeNull();
+    expect(renderHealth(data)).toContain('- unknown (no master run in the window with a readable verify job)');
+    const body = renderHealth({ ...data, shown_checks: got });
+    expect(body).toContain('- `check:module-size` for 1.0 days (since 2026-10-03T00:00:00Z): `split the file`');
+    expect(body).toContain('- `check:cli-reference` for 3.0 days or longer');
+    expect(body).toContain('2 check(s) fail on master without blocking');
+    expect(renderHealth({ ...data, shown_checks: { ...got, checks: [] } })).toContain('without blocking** (run 4, 2026-10-04T00:00:00Z):\n- none');
+  });
+
+  test('the warning verify prints is the one the report reads', () => {
+    const script = readFileSync(join(import.meta.dir, '../../scripts/run-verify-parallel.sh'), 'utf8');
+    expect(script).toContain('::warning title=verify: $SHOWN check(s) shown, not blocking::');
+    expect(readFileSync(join(import.meta.dir, '../../.github/workflows/test.yml'), 'utf8')).toContain('      - run: bun run verify\n');
   });
 
   test('--since/--until set an explicit window; bad values are refused with what to pass', () => {

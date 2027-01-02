@@ -1,7 +1,11 @@
 import { describe, test, expect } from 'bun:test';
 import { createCipheriv, pbkdf2Sync, randomBytes } from 'crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import {
   makeShareable,
+  runPublish,
   extractTitle,
   encryptContent,
   decryptContent,
@@ -36,10 +40,30 @@ describe('makeShareable', () => {
     expect(result).toContain('Fact two');
   });
 
-  test('redacts confirmation numbers', () => {
-    const input = '**Confirmation:** ABC123DEF456';
-    expect(makeShareable(input)).toContain('on file');
-    expect(makeShareable(input)).not.toContain('ABC123DEF456');
+  test('keeps confirmation numbers and every word around them (#13389)', () => {
+    for (const text of [
+      '**Confirmation:** ABC123DEF456', 'Confirmation number: ABC123', 'Confirmation code: XKQPLM', '**Confirmation number:** ABC123DEF', 'CONFIRMATION NUMBER: ABC123',
+      'We met Alice Example at the conference in Lisbon.', 'Confidence: high. Keep the draft confidential.', 'CONFIDENTIAL', 'Confirmation: pending',
+      'Confirmation:\n\nTravel details', 'Confirmation: ABC123, seat 4', 'Confirmation ABC123DEF', '# Confirmation\n\nConfirmation: ABC123', 'Confirmation#482913',
+      'conf #ABC123', 'conf QXKRTN', 'confQXKRTN', 'CONF ABCDEF', 'Confirmation: QXKRTN', 'Confirmation: 482913 77', 'CONFIRMATION DETAILS: ABC123',
+    ]) expect(makeShareable(text)).toBe(text);
+  });
+
+  test('the command tells the reader to check the page, for every kind of output (#13389)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'publish-13389-'));
+    const lines: string[] = [];
+    const log = console.log;
+    try {
+      writeFileSync(join(dir, 'trip.md'), '# Trip\n\nConfirmation number: ABC123\n');
+      console.log = (line: string) => { lines.push(line); };
+      for (const [out, ...flags] of [['a.html'], ['b.html', '--password', 'page-password-13389'], ['c.md', '--markdown']]) {
+        await runPublish([join(dir, 'trip.md'), '--out', join(dir, out!), ...flags]);
+      }
+      expect(readFileSync(join(dir, 'a.html'), 'utf8')).toContain('Confirmation number: ABC123');
+      expect(readFileSync(join(dir, 'c.md'), 'utf8')).toContain('Confirmation number: ABC123');
+      expect(readFileSync(join(dir, 'b.html'), 'utf8')).not.toMatch(/page-password-13389|ABC123/);
+    } finally { console.log = log; rmSync(dir, { recursive: true, force: true }); }
+    expect(lines.filter(line => line.trim() === 'The text of the page is published as it is. Read it before you share it.')).toHaveLength(3);
   });
 
   test('strips brain cross-links, keeps display text', () => {
@@ -585,6 +609,41 @@ describe('PBKDF2 v2 hardening, backward-compatible v1 decrypt, and unbiased pass
       chiSq += ((count - expected) ** 2) / expected;
     }
     expect(chiSq).toBeLessThan(150);
+  });
+});
+
+describe('runPublish title privacy', () => {
+  test('uses neutral Document title with --password when --title is omitted, keeps explicit --title and cleartext titles', async () => {
+    const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { runPublish } = await import('../src/commands/publish.ts');
+
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-publish-title-'));
+    try {
+      const pagePath = join(dir, 'deal.md');
+      const secretHeading = 'Acme -- Deal Analysis';
+      writeFileSync(pagePath, `# ${secretHeading}\n\nConfidential memo body.\n`, 'utf-8');
+
+      const encryptedDefaultOut = join(dir, 'encrypted-default.html');
+      await runPublish([pagePath, '--password', 'pw-1234', '--out', encryptedDefaultOut]);
+      const encryptedDefaultHtml = readFileSync(encryptedDefaultOut, 'utf-8');
+      expect(encryptedDefaultHtml).toContain('<title>Document</title>');
+      expect(encryptedDefaultHtml).not.toContain(secretHeading);
+
+      const encryptedExplicitOut = join(dir, 'encrypted-explicit.html');
+      await runPublish([pagePath, '--password', 'pw-1234', '--title', 'Shared page', '--out', encryptedExplicitOut]);
+      const encryptedExplicitHtml = readFileSync(encryptedExplicitOut, 'utf-8');
+      expect(encryptedExplicitHtml).toContain('<title>Shared page</title>');
+      expect(encryptedExplicitHtml).not.toContain(secretHeading);
+
+      const plainOut = join(dir, 'plain.html');
+      await runPublish([pagePath, '--out', plainOut]);
+      const plainHtml = readFileSync(plainOut, 'utf-8');
+      expect(plainHtml).toContain(`<title>${secretHeading}</title>`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

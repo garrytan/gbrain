@@ -44,8 +44,9 @@ uses, force-advanced each release): the plugin manifests, launcher, skills and
 persona variants, without the development repo. It needs Claude Code 2.1.71 or
 newer, the first release that reads `owner/repo@ref`. The bare
 `garrytan/gbrain` form downloads the whole development repo and tracks master;
-use it only for from-source installs. Refresh with
-`/plugin marketplace update gbrain`.
+use it only for from-source installs. Update with `claude plugin marketplace
+update gbrain`, then `claude plugin update gbrain@gbrain` (the marketplace
+refresh alone leaves the installed version in place), and start a new session.
 
 Two **persona variants** ship from the same marketplace — curated subsets
 for sessions that don't want all 67 skills in the native manifest:
@@ -67,7 +68,7 @@ into your user-scope skills dir with a local-edit-respecting update lens
 `claude plugin install gbrain@gbrain`.) Prerequisites and behavior match the
 [Codex plugin](CODEX.md#install-as-a-codex-plugin-recommended): the gbrain CLI
 installed (`bun install -g github:garrytan/gbrain#stable`), a brain
-(`gbrain init`), `full` MCP surface with `--source-guard`, and the same
+(`gbrain init`), the `full` MCP surface with `--source-guard`, and the same
 routing rules (`GBRAIN_SOURCE`/`GBRAIN_BRAIN_ID` env — dotfiles don't apply
 to a plugin-launched serve). Positioning: the plugin is the lightweight
 brain+skills path; `gbrain bootstrap` remains the deep lane (identity, hooks,
@@ -75,16 +76,28 @@ push protocol). One approval-UX difference: the bootstrap lane pre-approves
 `mcp__gbrain` via `permissions.allow` for headless runs; plugin-provided MCP
 tools use the plugin lane's own approval flow.
 
-**Per-turn hook.** Every gbrain plugin declares the `UserPromptSubmit` hook
-`gbrain setup claude-code` writes (`gbrain hook user-prompt`, 3 s), run through
-the launcher with `GBRAIN_HOOK_LANE=plugin`. While a brain-first block is
-installed it puts the brain-first rule beside each turn (`gbrain setup
+**Tool list.** The plugin serves every tool, but Claude Code starts with
+the same short list `gbrain setup claude-code` gives (`--advertise verbs`), and
+every other tool loads with `request_tools {"tools":["<name>"]}`. A result whose own next step names a tool
+that is not on the list says so once per tool (notice
+[`tool_not_listed`](../reference/repair-runbook.md#tool-not-listed)). Set
+`GBRAIN_SURFACE=full` in the environment Claude Code starts from to list every
+tool, or `starter`, `core` or `verbs` for that surface; the launcher then drops
+`--advertise`.
+
+**Start hook and per-turn hook.** Every gbrain plugin declares the two hooks
+`gbrain setup claude-code` writes, run through the launcher with
+`GBRAIN_HOOK_LANE=plugin`. The start hook (`gbrain hook session-start`, 10 s)
+gives a new session GBrain's first help: the standing rules, what you worked on
+last and what needs attention. It waits up to 4 s for the serve the plugin starts
+beside it. The per-turn hook (`gbrain hook user-prompt`, 3 s): while a
+brain-first block is installed it puts the brain-first rule beside each turn (`gbrain setup
 claude-code --instructions-only` writes the block; doctor `harness_wiring` and
 `gbrain post-upgrade` name that command when it's missing), and it adds the
 setup hook's read-context block when a serve is running. When setup,
 `gbrain bootstrap` or a workspace install already wires the event in your
-user settings or the project's `.claude` settings, the plugin's hook exits
-without output, so each turn gets it once. `GBRAIN_HOOKS=0`, or a recorded `gbrain setup claude-code --no-hooks`, turns it off.
+user settings, the project's `.claude` settings or Claude Code's managed settings,
+the plugin's hook exits without output, so each session start and each turn gets it once. `GBRAIN_HOOKS=0`, or a recorded `gbrain setup claude-code --no-hooks`, turns both off.
 
 ## Option 1: Local (recommended, zero server needed)
 

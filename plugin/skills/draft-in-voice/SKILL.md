@@ -20,12 +20,22 @@ triggers:
   - "in their voice"
   - "in my voice"
   - "build a voice profile"
+  - "write it the way I write"
+  - "rewrite my bio"
+  - "reuse my old speech"
+  - "in my usual style"
+  - "the way I normally text"
+  - "write it so it feels like me"
+  - "in my friendly tone"
+  - "in my dry humor"
 mutating: true
 writes_pages: true
 writes_to:
   - people/
 when_to_use: "Use when the user asks: \"draft in voice\", \"write this as\", \"make this sound like\", \"ghostwrite\", \"draft a tweet as\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # draft-in-voice — Memory-Grounded Ghostwriting
 

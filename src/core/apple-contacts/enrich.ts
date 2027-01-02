@@ -7,7 +7,8 @@
  *     frontmatter `company` / `role` or a `Company:` / `Job title:` fact another writer left there (never this
  *     source's own rows, so a card's value is never echoed back to it); two different values fill nothing;
  *   - a confirmed email or phone is added beside the card's own: one from a Google Contacts page that shares an exact
- *     email or phone with that card alone (and the card is not linked to two people), or from a still-valid fact on the
+ *     email or phone with that card alone (and the card is not linked to two people; what Google's sync once wrote on a
+ *     page of somebody's own doesn't count, since no sync keeps it current), or from a still-valid fact on the
  *     linked person page that is wholly `Email: <address>` or `Phone: <number>` and that the owner confirmed, curated or
  *     stated themselves (`content_origin user_said`); never a value another card holds;
  *   - only with `apple_contacts.enrich.create_cards` = true (default false: the owner is shrinking the address book),
@@ -20,7 +21,9 @@
  * `apple_contacts.write_token_file`. Each run's outcome is one op_checkpoints row, read by
  * `gbrain apple-contacts enrich status`; it holds card ids, fields and source pages, and no email or phone.
  */
+import { readSwitch } from '../config-switches.ts';
 import { createHash } from 'node:crypto';
+import { onceConnectorTextSql, pagesNamingItem } from '../connectors/owner-labels.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import type { BrainEngine } from '../engine.ts';
 import { canonicalPhone } from '../phone-key.ts';
@@ -30,6 +33,7 @@ import { USER_SAID_ORIGIN_MARKER } from '../trust/tier.ts';
 import { APPLE_CONTACT_ID_KEY, type AppleContactsSourceConfig } from './types.ts';
 import { exactPersonMatches } from './identity-match.ts';
 import { personFactSource, safePersonFields } from './person-facts.ts';
+import { takenOverFileWorked } from '../connectors/credentials.ts';
 import { readWriteToken, sendContactsBatch, WRITE_CONFIG_KEY, type ContactsWriteChange, type ContactsWriteReply } from '../apple/contacts-write-client.ts';
 
 export const ENRICH_CONFIG_KEY = 'apple_contacts.enrich';
@@ -64,7 +68,7 @@ const PHONE_RE = /^\+?[\d ().-]{7,}$/;
 
 /** Every enrichment change for this source, in send order (fills, then added values, then new cards), within the caps. */
 export async function proposeEnrichment(engine: BrainEngine, sourceId: string, countryCode: string): Promise<EnrichProposal[]> {
-  const createCards = ['true', 'on'].includes(String(await engine.getConfig(CREATE_CARDS_CONFIG_KEY).catch(() => null) ?? '').trim().toLowerCase());
+  const createCards = await readSwitch(engine, CREATE_CARDS_CONFIG_KEY, false).catch(() => false);
   const cards = (await engine.executeRaw<{ id: number; slug: string; frontmatter: unknown }>(
     `SELECT id, slug, frontmatter FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter ? '${APPLE_CONTACT_ID_KEY}' ORDER BY slug`, [sourceId]))
     .map(row => { const fm = json(row.frontmatter); return { pageId: row.id, slug: row.slug, id: String(fm[APPLE_CONTACT_ID_KEY]), emails: list(fm.emails), phones: list(fm.phones),
@@ -124,10 +128,13 @@ export async function proposeEnrichment(engine: BrainEngine, sourceId: string, c
     for (const p of got.phones) addValue(card.id, 'phones', p, person.ref);
   }
 
-  const google = await engine.executeRaw<{ source_id: string; slug: string; title: string | null; frontmatter: unknown }>(
-    `SELECT p.source_id, p.slug, p.title, p.frontmatter FROM pages p JOIN sources s ON s.id = p.source_id
+  const google = await engine.executeRaw<{ source_id: string; slug: string; title: string | null; frontmatter: unknown; from_sync: boolean }>(
+    `SELECT p.source_id, p.slug, p.title, p.frontmatter, ${onceConnectorTextSql('p')} AS from_sync FROM pages p JOIN sources s ON s.id = p.source_id
       WHERE s.config->>'kind' = 'google' AND s.archived IS NOT TRUE AND p.deleted_at IS NULL AND p.frontmatter ? 'google_contact_id' ORDER BY p.source_id, p.slug`);
+  const current = new Set<string>();
+  for (const source of new Set(google.map(g => g.source_id))) for (const page of await pagesNamingItem(engine, source, 'google_contact_id')) if (page.own) current.add(`${source}:${page.slug}`);
   for (const g of google) {
+    if (g.from_sync && !current.has(`${g.source_id}:${g.slug}`)) continue;
     const fm = json(g.frontmatter);
     const emails = list(fm.emails), phones = list(fm.phones);
     const ref = { source_id: g.source_id, slug: g.slug };
@@ -192,11 +199,12 @@ export async function runAppleContactsEnrichment(engine: BrainEngine, sourceId: 
     if (write !== 'on') record.note = WRITE_CONFIG_KEY + ' is ' + (write || 'off') + ', so nothing was sent';
     else {
       try {
-        const token = readWriteToken(String(await engine.getConfig(WRITE_TOKEN_FILE_CONFIG_KEY).catch(() => null) ?? '').trim());
+        const tokenFile = String(await engine.getConfig(WRITE_TOKEN_FILE_CONFIG_KEY).catch(() => null) ?? '').trim(), token = readWriteToken(tokenFile);
         const reply: ContactsWriteReply = await (deps.send ?? sendContactsBatch)({ sourceId, cfg, auth: { kind: 'enrich', token }, batch: batch!, countryCode,
           changes: proposals.map(p => p.change) });
         const result = new Map(reply.results.map(r => [r.key, r]));
         record.sent = true;
+        await takenOverFileWorked(tokenFile);
         record.note = reply.stopped;
         record.changes = proposals.map(p => row(p, result.get(p.change.key)?.status ?? 'not_reached', result.get(p.change.key)?.reason ?? null));
       } catch (error) {

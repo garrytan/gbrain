@@ -189,17 +189,19 @@ const LOG_SHAPES: ReadonlyArray<readonly string[]> = [REASON_LOG_OPTIONS, HISTOR
  */
 const ALLOWED_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['rev-parse', new Set(['--show-toplevel', '--absolute-git-dir', '--git-common-dir', '--verify', '--quiet', '--show-object-format'])],
-  ['ls-files', new Set(['-s', '--stage', '--eol', '-z', '--cached', '--others', '--exclude-standard'])],
+  ['ls-files', new Set(['-s', '--stage', '-v', '--eol', '-z', '--cached', '--others', '--exclude-standard'])],
   ['ls-tree', new Set(['-r', '-l', '-z', '--full-tree'])],
   ['cat-file', new Set(['--batch', '--batch-check'])],
   ['hash-object', new Set(['--no-filters', '--stdin-paths'])],
   ['check-attr', new Set(['-z', '--stdin'])],
   ['check-ignore', new Set(['-z', '--stdin'])],
-  ['diff-index', new Set(['--cached', '--quiet'])],
+  ['diff-index', new Set(['--cached', '--quiet', '-z', '-M'])],
   ['diff-tree', new Set(['-r', '-z', '--no-renames'])],
-  ['rev-list', new Set(['-1', '--stdin'])],
+  ['rev-list', new Set(['-1', '--stdin', '--not'])],
+  ['for-each-ref', new Set(['--format'])],
   ['config', new Set(['--no-includes', '--bool', '--get'])],
   ['log', new Set(LOG_SHAPES.flat())],
+  ['symbolic-ref', new Set(['--quiet'])],
 ]);
 
 /** Options a subcommand must carry, so its output stays raw and machine-readable. */
@@ -215,15 +217,17 @@ const REQUIRED_OPTIONS: ReadonlyMap<string, readonly string[]> = new Map([
  * Refuses (throws) any Git invocation that could run a repository-configured
  * clean/process filter or textconv: only the allow-listed plumbing with its
  * exact options before `--`/`--end-of-options`, `hash-object` only under
- * `--no-filters`, `diff-index` only `--cached` and `diff-tree` only as
+ * `--no-filters`, `diff-index` only `--cached` (tree against index, so no worktree
+ * file is read or converted; `-M` scores the raw blobs) and `diff-tree` only as
  * `-r -z --no-renames` (a raw listing: no patch, textconv or rename scoring).
+ * `symbolic-ref` only reads the checked-out branch: with a second name it would write.
  */
 export function assertHardenedGitArgs(args: readonly string[]): void {
   const sub = args[0] ?? '';
   const allowed = ALLOWED_OPTIONS.get(sub);
   const end = args.findIndex(arg => arg === '--' || arg === '--end-of-options');
   const options = args.slice(1, end < 0 ? undefined : end).filter(arg => arg.startsWith('-'));
-  const ok = allowed !== undefined && options.every(arg => allowed.has(arg))
+  const ok = allowed !== undefined && (sub !== 'symbolic-ref' || args.slice(1).join(' ') === '--quiet HEAD') && options.every(arg => allowed.has(arg))
     && (REQUIRED_OPTIONS.get(sub) ?? []).every(arg => options.includes(arg))
     && (sub !== 'log' || LOG_SHAPES.some(shape => shape.every(arg => options.includes(arg)) && options.every(arg => shape.includes(arg))));
   if (!ok) throw new Error(`hardened git refuses \`git ${args.slice(0, 2).join(' ')}\`: only filter-free plumbing may run in an untrusted checkout (see src/core/hardened-git.ts)`);
@@ -231,11 +235,12 @@ export function assertHardenedGitArgs(args: readonly string[]): void {
 
 /**
  * Runs `git -C <root> <args>` synchronously under the hardening above, within `timeoutMs` and `maxBytes` of stdout. With
- * `stderr`, a nonzero exit carries Git's message, so a caller can tell one failure from another.
+ * `stderr`, a nonzero exit carries Git's message, so a caller can tell one failure from another. `matchCase` compares file
+ * names by case whatever the repository's `core.ignoreCase` says.
  */
-export function hardenedGitSync(root: string, args: string[], limits: { timeoutMs: number; maxBytes: number; stderr?: boolean }): HardenedGitResult {
+export function hardenedGitSync(root: string, args: string[], limits: { timeoutMs: number; maxBytes: number; stderr?: boolean; matchCase?: boolean }): HardenedGitResult {
   assertHardenedGitArgs(args);
-  const run = spawnSync('git', [...HARDENED_GIT_ARGS, '-C', root, ...args],
+  const run = spawnSync('git', [...HARDENED_GIT_ARGS, ...(limits.matchCase ? ['-c', 'core.ignoreCase=false'] : []), '-C', root, ...args],
     { env: hardenedGitEnvironment(), stdio: ['ignore', 'pipe', limits.stderr ? 'pipe' : 'ignore'], timeout: limits.timeoutMs, maxBuffer: limits.maxBytes, killSignal: 'SIGKILL' });
   const code = (run.error as NodeJS.ErrnoException | undefined)?.code;
   if (code === 'ETIMEDOUT') return { ok: false, reason: 'timeout' };

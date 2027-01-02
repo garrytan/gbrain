@@ -258,6 +258,22 @@ describe('#7515 (c) auto_sync=false holds for queued jobs and --all', () => {
     }
   });
 
+  test('a queued sync embeds when it was asked to', async () => {
+    const state = newFixtureState(conversations(2));
+    const srv = startFixture(chatgptHandler(state));
+    try {
+      await withEnv({ GBRAIN_HOME: home, ...ENV }, async () => {
+        saveCookie('chatgpt');
+        const handler = makeConnectorSyncHandler(engine, { fetchImpl: routeTo({ [CHATGPT_BASE_URL]: srv.baseUrl }, []), now: () => NOW_MS, sleep: () => Promise.resolve() });
+        const run = async (over: Record<string, unknown> = {}) => (await handler(fakeJob({ provider: 'chatgpt', sourceId: 'default', explicit: true, ...over }))) as { status: string; embedKickoff: string; listed: number };
+        expect((await run()).embedKickoff).toBe('below_threshold');
+        await run({ full: true, embed: true }).then(r => expect(r.embedKickoff).toBe('none'));
+      });
+    } finally {
+      srv.stop();
+    }
+  });
+
   async function cli(args: string[]): Promise<{ chatgpt: number; claude: number }> {
     const gpt = startFixture(chatgptHandler(newFixtureState(conversations(1))));
     const cl = startFixture(claudeHandler(newFixtureState(conversations(1))));
@@ -430,7 +446,7 @@ describe('#7515 (d) a run is bounded', () => {
 
   test('claude: only the first CLAUDE_MAX_ORGS organizations are listed, and the listing is not treated as complete', async () => {
     const maxOrgs = (claudeModule as Record<string, unknown>).CLAUDE_MAX_ORGS as number;
-    expect(maxOrgs).toBe(10);
+    expect(maxOrgs).toBe(100);
     const orgs = Array.from({ length: maxOrgs + 5 }, (_, i) => ({ uuid: `org-${i}` }));
     const seen: string[] = [];
     const client = fakeClient(CLAUDE_BASE_URL, (u) => {
@@ -441,6 +457,16 @@ describe('#7515 (d) a run is bounded', () => {
     await expect(collect(claudeProvider.listConversations(client))).rejects.toThrow(/organization/i);
     const listedOrgs = new Set(seen.filter((p) => p.includes('chat_conversations')).map((p) => p.split('/')[3]));
     expect(listedOrgs.size).toBe(maxOrgs);
+  });
+
+  test('claude: every conversation of an account with a dozen organizations is listed, and the listing is complete (#13596)', async () => {
+    const orgs = Array.from({ length: 12 }, (_, i) => ({ uuid: `org-${i}` }));
+    const client = fakeClient(CLAUDE_BASE_URL, (u) => {
+      if (u.pathname === '/api/organizations') return json(orgs);
+      const org = u.pathname.split('/')[3];
+      return json(Number(u.searchParams.get('offset') ?? '0') === 0 ? [{ uuid: `${org}-c`, name: 'x', updated_at: new Date(T0 * 1000).toISOString() }] : []);
+    }, []);
+    expect(new Set((await collect(claudeProvider.listConversations(client))).map((s) => s.orgId)).size).toBe(12);
   });
 
   test('claude: requests to one organization stop at CLAUDE_MAX_REQUESTS_PER_ORG', async () => {

@@ -21,7 +21,7 @@ import {
 import { readSharedFromColumns } from '../grants/model.ts';
 import { sharedSetFromRows, type SharedRow } from '../grants/read-shared.ts';
 import type { AuthInfo as CoreAuthInfo } from '../operations.ts';
-import { isCapabilityMissing } from '../rust-engine/errors.ts';
+import { isCapabilityMissing } from '../engine-capability-errors.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { parseScopeString } from '../scope.ts';
 import { OIDC_TOKEN_REJECTED_MESSAGE, OidcProviderUnavailableError } from './errors.ts';
@@ -188,8 +188,8 @@ export function inspectOidcClientStartupWarnings(
 }
 
 /**
- * Read one oauth_clients row through typed BrainEngine members across all three
- * engines (Postgres, PGLite, and RustEngine) with zero raw SQL.
+ * Read one oauth_clients row through typed BrainEngine members across all three engines with zero
+ * raw SQL.
  */
 export async function readOauthClientTyped(
   engine: OidcGrantEngine,

@@ -119,6 +119,27 @@ const LOOSE_MONTH_YEAR_RE = /^([a-z]{3,9})\.?,?\s+(\d{4})$/i;
 /** Chat-export style "1:56 pm on 8 May, 2023": the clock time is dropped and the date parsed. */
 const TIME_ON_PREFIX_RE = /^\d{1,2}:\d{2}\s*(?:am|pm)?\s+on\s+/i;
 
+const DOTTED_DATE_RE = /(?<![\w.])(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{4}|\d{2})(?![\d.])/;
+const DAY_FIRST_DATE_RE = /(?<![\d/-])(1[3-9]|2\d|3[01])([/-])(0?[1-9]|1[0-2])\2(\d{4})(?![\d/-])/;
+
+/**
+ * #13158: the numeric forms most of the world writes, as YYYY-MM-DD in place. A dotted date is day first unless only
+ * month first fits (`06.15.2024`); with slashes or dashes only a first number over 12 is a day, so `05/06/2024` keeps
+ * its month-first reading. Null when a dotted date names no real day.
+ */
+function dayFirstToIso(text: string): string | null {
+  const iso = (year: string, month: string, day: string) => `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+  if (/(?<!\d)\d{4}-\d{1,2}-\d{1,2}(?!\d)/.test(text)) return text;
+  const dotted = DOTTED_DATE_RE.exec(text);
+  if (dotted) {
+    const [match, a, b, y] = dotted;
+    const year = y.length === 4 ? y : `${+y < 50 ? '20' : '19'}${y}`;
+    const [month, day] = +b > 12 && +a <= 12 ? [a, b] : [b, a];
+    return utcCalendarDate(+year, +month, +day) ? text.replace(match, iso(year, month, day)) : null;
+  }
+  return text.replace(DAY_FIRST_DATE_RE, (_, day: string, __, month: string, year: string) => iso(year, month, day));
+}
+
 /** A UTC calendar date, or null when Y/M/D does not name a real day (2024-02-30). */
 function utcCalendarDate(year: number, month: number, day: number, h = 0, m = 0, sec = 0, ms = 0): Date | null {
   const d = new Date(Date.UTC(2000, 0, 1, h, m, sec, ms));
@@ -145,6 +166,12 @@ export function isValidTimeZone(timeZone: string): boolean {
 /** The calendar day an instant falls on in `timeZone`, as YYYY-MM-DD. */
 export function dayInZone(instant: Date, timeZone: string): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(instant);
+}
+
+/** The brain's calendar day now: in `brain.timezone`, or UTC when that is unset or no known zone. */
+export async function brainToday(engine: { getConfig(key: string): Promise<string | null> }, now = new Date()): Promise<string> {
+  const zone = (await engine.getConfig('brain.timezone'))?.trim();
+  return dayInZone(now, zone && isValidTimeZone(zone) ? zone : 'UTC');
 }
 
 /**
@@ -183,8 +210,9 @@ function zonedWallTime(wall: Date, timeZone: string): Date {
  * values (`2024-03-15`, `2024/03/15`, `March 5, 2024`, `5 March 2024`) are UTC
  * calendar dates, and a datetime without an offset is read in `timeZone`
  * (the brain's `brain.timezone`; UTC when unset). A calendar-invalid date
- * (`2024-02-30`) is rejected rather than rolled over. Other strings fall back
- * to Date.parse.
+ * (`2024-02-30`) is rejected rather than rolled over. `15.06.2024` and
+ * `15/06/2024` are day first (dayFirstToIso). Other strings fall back to
+ * Date.parse.
  */
 export function parseDateLoose(value: unknown, timeZone?: string): Date | null {
   if (value == null) return null;
@@ -194,8 +222,8 @@ export function parseDateLoose(value: unknown, timeZone?: string): Date | null {
     return zone && (value as Date & { [NAIVE_DATETIME]?: boolean })[NAIVE_DATETIME] ? zonedWallTime(value, zone) : value;
   }
   if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (trimmed === '') return null;
+    const trimmed = dayFirstToIso(value.trim());
+    if (!trimmed) return null;
     const numeric = NUMERIC_DATE_RE.exec(trimmed);
     if (numeric) return utcCalendarDate(+numeric[1], +numeric[2], +numeric[3]);
     const datetime = DATETIME_RE.exec(trimmed);
@@ -260,7 +288,7 @@ function validateInRange(d: Date | null): Date | null {
 function validateExplicit(value: unknown, timeZone?: string): Date | null {
   const d = parseDateLoose(value, timeZone);
   const structured = value instanceof Date || (typeof value === 'string'
-    && [NUMERIC_DATE_RE, DATETIME_RE, MONTH_DAY_YEAR_RE, DAY_MONTH_YEAR_RE].some(re => re.test(value.trim().replace(TIME_ON_PREFIX_RE, ''))));
+    && [NUMERIC_DATE_RE, DATETIME_RE, MONTH_DAY_YEAR_RE, DAY_MONTH_YEAR_RE].some(re => re.test((dayFirstToIso(value.trim()) ?? '').replace(TIME_ON_PREFIX_RE, ''))));
   if (!structured) return validateInRange(d);
   if (d === null) return null;
   const ms = d.getTime();

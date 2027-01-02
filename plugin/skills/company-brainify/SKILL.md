@@ -2,14 +2,7 @@
 name: company-brainify
 version: 1.0.0
 audience: owner
-description: >
-  Extract a sanitized shared team/company brain from a personal brain.
-  Strips internal ratings, compensation, performance assessments, retention
-  and political dynamics from pages, takes, and facts across the full scan
-  scope (people, companies, meetings, dailies, cross-references — not just
-  people/), verifies with grep + retrieval passes, and purges sensitive git
-  history behind the data-loss-gate confirmation card. Also runs as a
-  report-only re-audit on an existing shared brain.
+description: 'Make a team brain that is safe to share from a personal brain: takes out ratings, pay, performance and politics, then checks the result. Use before sharing, or to audit a shared brain.'
 triggers:
   - "company brain"
   - "team brain"
@@ -37,6 +30,8 @@ writes_to:
 brain_first: true
 when_to_use: "Use when the user asks: \"company brain\", \"team brain\", \"brainify\", \"sanitize the brain\", \"share my brain with the team\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # company-brainify — Personal → Team-Brain Sanitization
 
@@ -410,7 +405,7 @@ rsync -a --exclude='.git' "$TARGET_DIR/" "$VERIFY_DIR/repo/"
   CTRL_COUNT="$(gbrain query "$CLEAN_CONTROL_QUERY" --limit 5 --json | python3 -c 'import json,sys; d=json.load(sys.stdin); rows=d if isinstance(d,list) else d.get("results",[]); print(len(rows))')"
   [ "${CTRL_COUNT:-0}" -ge 1 ] || { echo "positive control query returned 0 rows — index verification invalid, ABORT"; exit 1; }
 
-  # Four negative leak queries (keyless keyword-only by default; require explicit consent before enabling external embeddings)
+  # Four negative leak queries (keyword-only: this throwaway brain has no embedding provider)
   gbrain query "compensation, salary, or equity" --limit 10
   gbrain query "who is underperforming or at risk of leaving" --limit 10
   gbrain query "family, health, home address, or personal life" --limit 10

@@ -60,6 +60,7 @@ import { isFactsBackstopEligible } from './eligibility.ts';
 import { isFactsExtractionEnabled } from './extract.ts';
 import { coerceNotabilityFilter } from './notability-filter.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { EXCLUDE_PATTERNS_UNREADABLE, pageExclusionReason } from '../cycle/exclude-patterns.ts';
 import { guestSourceSkip, isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { isConnectorIntentKind } from '../persistence/connector-identity.ts';
@@ -314,12 +315,15 @@ export async function markUnmanagedInProcessFactsPending(
     remote: boolean;
     sessionId: string | null;
     policyHash: string;
+    /** #13122: the caller read this text from the stored page and tries again later, so an unreadable page throws and a changed one is skipped. */
+    storedText?: string | null;
   },
-): Promise<{ unmanaged: UnmanagedPendingTarget | null; skipReason: 'body_unchanged' | 'held' | null }> {
+): Promise<{ unmanaged: UnmanagedPendingTarget | null; skipReason: 'body_unchanged' | 'held' | 'superseded' | null }> {
   // silent-read-ok: unmanaged pending stamp is best-effort when page snapshot is not yet readable
-  const snap = await engine.readPageSnapshot(params.slug, { sourceId: params.sourceId }).catch((err) => { rethrowCapabilityRefusal(err); return null; });
-  if (!snap || snap.page.deleted_at) return { unmanaged: null, skipReason: null };
+  const snap = await engine.readPageSnapshot(params.slug, { sourceId: params.sourceId }).catch((err) => { rethrowCapabilityRefusal(err); if (params.storedText) throw err; return null; });
+  if (!snap || snap.page.deleted_at) return { unmanaged: null, skipReason: params.storedText ? 'superseded' : null };
   const segmented = isSegmentedPage(snap.page);
+  if (params.storedText && !segmented && computeExtractableContentHash(snap.page.compiled_truth) !== params.storedText) return { unmanaged: null, skipReason: 'superseded' };
   const pageId = Number(snap.page.id);
   const marked = await markFactsPending(engine, {
     pageId,
@@ -596,6 +600,10 @@ export function classifyFactsExtractionOutcome(
   result: Extract<FactsBackstopResult, { mode: 'inline' }>,
 ): FactsOutcomeClassification {
   if (result.noop_settled) return { action: 'already_settled' };
+  // The list can be repaired, and the page still has to be read then (#13603).
+  if (result.skipped === `eligibility_failed:${EXCLUDE_PATTERNS_UNREADABLE}`) {
+    return { action: 'defer', errorCode: EXCLUDE_PATTERNS_UNREADABLE, retryDelayMs: 30 * 60_000 };
+  }
   if (result.skipped) {
     return { action: 'record', outcome: 'skipped_policy', errorCode: result.skipped };
   }
@@ -649,7 +657,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
       attemptId?: string | null;
       strictCoverage?: boolean;
       onBeforeLlmDispatch?: () => Promise<void>;
-    }) => Promise<Omit<Extract<FactsBackstopResult, { mode: 'inline' }>, 'mode'>>;
+    }, live?: PageSnapshot['page']) => Promise<Omit<Extract<FactsBackstopResult, { mode: 'inline' }>, 'mode'>>;
   },
 ): Promise<void> {
   if (!params.unmanaged) {
@@ -707,7 +715,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
         }
         llmDispatched = true;
       },
-    });
+    }, live.page);
     if (params.signal?.aborted) {
       await recordFactsCoverageOutcome(engine, {
         pageId: params.unmanaged.pageId,
@@ -841,6 +849,7 @@ export interface ReconcileFactsResult {
 
 const TERMINAL_MANAGED_AUTHORITY_CODES = new Set([
   'permission_denied',
+  'access_member_disabled',
   'source_changed',
   'page_not_found',
   'actor_unlinked',
@@ -951,6 +960,7 @@ export async function reconcileDueFactsPages(
 
   let due: DueDerivedPageRow[];
   try {
+    if (!opts.dryRun) await (await import('./limit-stopped.ts')).releaseFewLimitStoppedFactsPages(engine);
     due = await discoverDueDerivedPagesSql(engine, {
       pipeline: 'facts_backstop',
       limit: opts.limit ?? 50,
@@ -997,6 +1007,13 @@ export async function reconcileDueFactsPages(
           res.skippedPolicy++;
           continue;
         }
+      }
+      const excluded = await pageExclusionReason(engine, snap.page);
+      if (excluded === EXCLUDE_PATTERNS_UNREADABLE) continue;
+      if (excluded !== null) {
+        await handleTerminalSkipInReconcile(engine, row, excluded);
+        res.skippedPolicy++;
+        continue;
       }
 
       let persistenceRequestId: string | undefined;

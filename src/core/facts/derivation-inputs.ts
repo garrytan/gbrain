@@ -12,6 +12,10 @@
 
 import type { BrainEngine } from '../engine.ts';
 import { noteBelief } from '../belief/ledger.ts';
+import { RETENTION_CASCADE_PAGE_SQL } from '../engine-sql/derived-purge-filter.ts';
+import { handOverRestatedFacts } from '../engine-sql/restated-facts.ts';
+import { RESTATING_PAGES, RESTATING_WINDOWS } from '../engine-sql/restating-tables.ts';
+import { claimMarks } from '../facts-fence.ts';
 import { extractedFromPageSql } from './gone-page-facts.ts';
 
 /** A row reference: `table` is the owning table name, `id` its primary key (stringified). */
@@ -43,7 +47,56 @@ export async function recordDerivationInputs(tx: BrainEngine, row: DerivationRef
     ON CONFLICT DO NOTHING`, [derived.table, derived.id, row.sourceId ?? null, JSON.stringify(edges.map(e => ({ input_table: e.table, input_id: e.id })))]);
 }
 
+/**
+ * #13291: what was read from one of `inputs`' pages is a fact gbrain already has, so nothing new is stored. The page is recorded
+ * as one that states the fact too, which keeps the fact when the note it was read from goes. At once, if that has gone already.
+ * Only a fact of the same words and label as what was `said`: a note doesn't state the details another note adds, and keeps
+ * nothing that more people read than what was read from it. `window`: where in the conversation `pageId` it was read.
+ */
+export async function recordRestatement(tx: BrainEngine, factId: number, inputs: readonly DerivationRef[], sourceId: string,
+  said: { fact: string; visibility?: string | null }, window?: { pageId: number; key: string } | null): Promise<void> {
+  if (!inputs.some(i => i.table === 'pages')) return;
+  const [known] = await tx.executeRaw<{ fact: string }>('SELECT f.fact FROM facts f WHERE f.id=$1 AND f.visibility=$2 AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint($3)', [factId, said.visibility ?? 'private', said.fact]);
+  if (known && claimMarks(known.fact) === claimMarks(said.fact)) await addRestatingPages(tx, factId, inputs.flatMap(i => i.table === 'pages' ? [String(i.id)] : []), sourceId, window ? [`${window.pageId}:${window.key}`] : []);
+}
+
+async function addRestatingPages(tx: BrainEngine, factId: number, inputs: readonly string[], sourceId: string, windows: readonly string[]): Promise<void> {
+  const pages = inputs.filter(id => /^\d{1,18}$/.test(id));
+  if (!pages.length) return;
+  const added = await tx.executeRaw(`INSERT INTO derivation_inputs(derived_table,derived_id,input_table,input_id,source_id)
+    SELECT 'facts',$1::text,'${RESTATING_PAGES}',p.id,$3 FROM unnest($2::text[]) AS p(id)
+     WHERE EXISTS (SELECT 1 FROM derivation_inputs o WHERE o.derived_table='facts' AND o.derived_id=$1::text AND o.input_table='pages')
+       AND NOT EXISTS (SELECT 1 FROM derivation_inputs o WHERE o.derived_table='facts' AND o.derived_id=$1::text AND o.input_table='pages' AND o.input_id=p.id)
+    ON CONFLICT DO NOTHING RETURNING input_id`, [String(factId), pages, sourceId]);
+  if (windows.length) await tx.executeRaw(`INSERT INTO derivation_inputs(derived_table,derived_id,input_table,input_id,source_id)
+    SELECT 'facts',$1::text,'${RESTATING_WINDOWS}',w.id,$3 FROM unnest($2::text[]) AS w(id) JOIN derivation_inputs o ON o.derived_table='facts' AND o.derived_id=$1::text
+      AND o.input_table='${RESTATING_PAGES}' AND o.input_id=split_part(w.id,':',1) ON CONFLICT DO NOTHING`, [String(factId), [...windows], sourceId]);
+  if (added.length) await handOverRestatedFacts(tx.executeRaw.bind(tx), { sourceId, facts: [factId] });
+}
+
+/** #13291: each `from` ends as a copy of the fact `to`, so the notes that stated it keep `to` from now on. Equal visibility only: a note must not keep a wider fact than it stated. */
+export async function carryRestatements(tx: BrainEngine, sourceId: string, copies: ReadonlyArray<{ from: number; to: number }>): Promise<void> {
+  if (!copies.length) return;
+  const rows = await tx.executeRaw<{ to: number; kind: string; input: string; held: string | null }>(`SELECT DISTINCT k.id AS to, d.input_table AS kind, d.input_id AS input,
+      CASE WHEN d.input_table='pages' THEN d.input_id || ':' || (o.source_window->>'occurrence_id') || ':' || (o.source_window->>'window_ordinal') || ':' || (o.source_window->>'window_text_sha') END AS held
+    FROM jsonb_to_recordset($1::text::jsonb) AS c("from" bigint, "to" bigint)
+    JOIN facts o ON o.id=c."from" AND o.source_id=$2 JOIN facts k ON k.id=c."to" AND k.source_id=$2 AND k.visibility=o.visibility
+    JOIN derivation_inputs d ON d.derived_table='facts' AND d.derived_id=o.id::text AND d.input_table IN ('pages','${RESTATING_PAGES}','${RESTATING_WINDOWS}')`, [JSON.stringify(copies), sourceId]);
+  for (const to of new Set(rows.map(row => Number(row.to)))) {
+    const own = rows.filter(row => Number(row.to) === to);
+    await addRestatingPages(tx, to, own.flatMap(row => row.kind === RESTATING_WINDOWS ? [] : [row.input]), sourceId, own.flatMap(row => row.kind === RESTATING_WINDOWS ? [row.input] : row.held ? [row.held] : []));
+  }
+}
+
 export interface DerivedRow { table: string; id: string; depth: number }
+
+export interface DerivedWalkOpts {
+  limit?: number;
+  maxDepth?: number;
+  excludeOwnOf?: { sourceId: string; slugs: readonly string[]; pageIds?: readonly number[]; includeUnfencedAbout?: boolean };
+  /** #13501: Retention expiry only cascades to restatements (atoms/events) and synthesized concepts, stopping at live entity/pattern/note pages. */
+  retentionOnlyRestatements?: boolean;
+}
 
 /**
  * Every row derived (transitively) from `inputs`, breadth-first, bounded by
@@ -51,7 +104,7 @@ export interface DerivedRow { table: string; id: string; depth: number }
  * the walk; the caller reports the remainder as unverified.
  */
 export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly DerivationRef[],
-  opts: { limit?: number; maxDepth?: number; excludeOwnOf?: { sourceId: string; slugs: readonly string[]; pageIds?: readonly number[]; includeUnfencedAbout?: boolean } } = {}): Promise<{ rows: DerivedRow[]; truncated: boolean }> {
+  opts: DerivedWalkOpts = {}): Promise<{ rows: DerivedRow[]; truncated: boolean }> {
   const limit = opts.limit ?? 1_000, maxDepth = opts.maxDepth ?? 8;
   const seen = new Set(inputs.map(i => `${i.table}:${i.id}`));
   const ownSource = opts.excludeOwnOf && (opts.excludeOwnOf.slugs.length > 0 || (opts.excludeOwnOf.pageIds?.length ?? 0) > 0)
@@ -59,17 +112,18 @@ export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly Deri
   const ownSlugs = opts.excludeOwnOf?.slugs ?? [];
   const ownPageIds = opts.excludeOwnOf?.pageIds ?? [];
   const includeUnfencedAbout = opts.excludeOwnOf?.includeUnfencedAbout === true;
-  const rows: DerivedRow[] = [];
+  const retentionPageClause = opts.retentionOnlyRestatements
+    ? `(d.derived_table <> 'pages' OR EXISTS (
+        SELECT 1 FROM pages dp
+         WHERE dp.id = (CASE WHEN d.derived_id ~ '^[0-9]{1,18}$' THEN d.derived_id::bigint END)
+           AND ${RETENTION_CASCADE_PAGE_SQL('dp')}
+      ))`
+    : '';
   let frontier = inputs.map(refKey);
+  const rows: DerivedRow[] = [];
   for (let depth = 1; frontier.length && depth <= maxDepth; depth++) {
-    const fetchLimit = (limit - rows.length) + seen.size + 1;
-    const frontierJson = JSON.stringify(frontier.map(f => ({ input_table: f.table, input_id: f.id })));
-    const next = await engine.executeRaw<{ derived_table: string; derived_id: string }>(
-      ownSource
-        ? `SELECT DISTINCT d.derived_table,d.derived_id
-      FROM derivation_inputs d JOIN jsonb_to_recordset($1::text::jsonb) AS f(input_table text,input_id text)
-        ON d.input_table=f.input_table AND d.input_id=f.input_id
-      WHERE NOT (
+    const baseWhere = ownSource
+      ? `WHERE NOT (
         (d.derived_table='facts' AND EXISTS (
           SELECT 1 FROM facts own
            WHERE own.id=(CASE WHEN d.derived_id ~ '^[0-9]{1,18}$' THEN d.derived_id::bigint END)
@@ -88,13 +142,17 @@ export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly Deri
            WHERE own.id=(CASE WHEN d.derived_id ~ '^[0-9]{1,18}$' THEN d.derived_id::bigint END)
              AND own.page_id=ANY($5::int[])
         ))
-      )
-      ORDER BY d.derived_table,d.derived_id LIMIT $2`
-        : `SELECT DISTINCT d.derived_table,d.derived_id
-      FROM derivation_inputs d JOIN jsonb_to_recordset($1::text::jsonb) AS f(input_table text,input_id text)
-        ON d.input_table=f.input_table AND d.input_id=f.input_id
-      ORDER BY d.derived_table,d.derived_id LIMIT $2`,
-      ownSource ? [frontierJson, fetchLimit, ownSource, ownSlugs, ownPageIds, includeUnfencedAbout] : [frontierJson, fetchLimit],
+      )${retentionPageClause ? ` AND ${retentionPageClause}` : ''}`
+      : (retentionPageClause ? `WHERE ${retentionPageClause}` : '');
+    const next = await engine.executeRaw<{ derived_table: string; derived_id: string }>(
+      `SELECT DISTINCT d.derived_table,d.derived_id
+         FROM derivation_inputs d JOIN jsonb_to_recordset($1::text::jsonb) AS f(input_table text,input_id text)
+           ON d.input_table=f.input_table AND d.input_id=f.input_id
+         ${baseWhere}
+         ORDER BY d.derived_table,d.derived_id LIMIT $2`,
+      ownSource
+        ? [JSON.stringify(frontier.map(f => ({ input_table: f.table, input_id: f.id }))), (limit - rows.length) + seen.size + 1, ownSource, ownSlugs, ownPageIds, includeUnfencedAbout]
+        : [JSON.stringify(frontier.map(f => ({ input_table: f.table, input_id: f.id }))), (limit - rows.length) + seen.size + 1],
     );
     frontier = [];
     for (const r of next) {
@@ -119,12 +177,44 @@ export const KEEP_HIDDEN_AT = `CASE WHEN needs_rederive.derived_table='pages' AN
   WHERE hp.id::text=needs_rederive.derived_id AND hp.deleted_at=needs_rederive.marked_at) THEN needs_rederive.marked_at ELSE now() END`;
 
 /**
+ * Sticky priority lattice for `needs_rederive` on `pages`:
+ *   explicit page purge% > legacy 'page purge' > retention purge% > fact purge / restore replay / input_lowered
+ * Never lets a later fact purge, restore replay, or trust lowering drop an explicit, pre-upgrade legacy, or retention
+ * page-purge hold, while an explicit page purge always upgrades any lower-priority hold.
+ */
+export const PRESERVE_PAGE_HOLD_REASON_SQL = `CASE
+          WHEN needs_rederive.derived_table='pages' AND needs_rederive.reason LIKE 'explicit page purge%' THEN
+            CASE WHEN EXCLUDED.reason LIKE '%:scrubbed' AND needs_rederive.reason NOT LIKE '%:scrubbed'
+                 THEN needs_rederive.reason || ':scrubbed'
+                 ELSE needs_rederive.reason END
+          WHEN needs_rederive.derived_table='pages' AND EXCLUDED.reason LIKE 'explicit page purge%' THEN EXCLUDED.reason
+          WHEN needs_rederive.derived_table='pages' AND (needs_rederive.reason='page purge' OR needs_rederive.reason LIKE 'page purge:%') THEN
+            CASE WHEN EXCLUDED.reason LIKE '%:scrubbed' AND needs_rederive.reason NOT LIKE '%:scrubbed'
+                 THEN needs_rederive.reason || ':scrubbed'
+                 ELSE needs_rederive.reason END
+          WHEN needs_rederive.derived_table='pages' AND needs_rederive.reason LIKE 'retention purge%' AND EXCLUDED.reason NOT LIKE 'retention purge%' THEN
+            CASE WHEN EXCLUDED.reason LIKE '%:scrubbed' AND needs_rederive.reason NOT LIKE '%:scrubbed'
+                 THEN needs_rederive.reason || ':scrubbed'
+                 ELSE needs_rederive.reason END
+          WHEN EXCLUDED.reason<>'input_lowered' AND needs_rederive.reason LIKE '%:scrubbed' AND EXCLUDED.reason NOT LIKE '%:scrubbed' THEN EXCLUDED.reason || ':scrubbed'
+          ELSE EXCLUDED.reason
+        END`;
+
+export const PRESERVE_PAGE_HOLD_REQUEST_ID_SQL = `CASE
+          WHEN needs_rederive.derived_table='pages' AND needs_rederive.reason LIKE 'explicit page purge%' THEN needs_rederive.request_id
+          WHEN needs_rederive.derived_table='pages' AND EXCLUDED.reason LIKE 'explicit page purge%' THEN EXCLUDED.request_id
+          WHEN needs_rederive.derived_table='pages' AND (needs_rederive.reason='page purge' OR needs_rederive.reason LIKE 'page purge:%') THEN needs_rederive.request_id
+          WHEN needs_rederive.derived_table='pages' AND needs_rederive.reason LIKE 'retention purge%' AND EXCLUDED.reason NOT LIKE 'retention purge%' THEN needs_rederive.request_id
+          ELSE EXCLUDED.request_id
+        END`;
+
+/**
  * The mark's whole statement (the engine-sql member markNeedsRederive sends it as it is): constant text plus KEEP_HIDDEN_AT, no
  * value in the text. $1 table, $2 ids, $3 source, $4 request, $5 reason, $6 the pages this transaction just hid (used twice).
  */
 export const MARK_NEEDS_REDERIVE_SQL = `INSERT INTO needs_rederive(derived_table,derived_id,source_id,request_id,reason,marked_at)
       SELECT $1,d.id,$3,$4::uuid,$5,COALESCE((SELECT p.deleted_at FROM pages p WHERE d.id=ANY($6::text[]) AND p.id::text=d.id),now()) FROM unnest($2::text[]) AS d(id)
-      ON CONFLICT (derived_table,derived_id) DO UPDATE SET reason=EXCLUDED.reason,request_id=EXCLUDED.request_id,
+      ON CONFLICT (derived_table,derived_id) DO UPDATE SET reason=${PRESERVE_PAGE_HOLD_REASON_SQL},request_id=${PRESERVE_PAGE_HOLD_REQUEST_ID_SQL},
         marked_at=CASE WHEN EXCLUDED.derived_id=ANY($6::text[]) THEN EXCLUDED.marked_at ELSE ${KEEP_HIDDEN_AT} END`;
 
 /** #9653: a delete of a page already hidden this way (a person's or a sync's) ends the automatic purge's hold on it. */
@@ -139,8 +229,11 @@ export async function releaseHiddenMoment(tx: BrainEngine, pageId: number): Prom
  * a table without a known inactive state is only marked (reported unverified).
  * Returns the rows hidden per table.
  */
-export async function hideDerivedRows(tx: BrainEngine, rows: readonly DerivedRow[], mark: { sourceId: string; requestId: string | null; reason: string }):
-  Promise<{ hidden: Record<string, number>; markedOnly: Record<string, number> }> {
+export async function hideDerivedRows(
+  tx: BrainEngine,
+  rows: readonly DerivedRow[],
+  mark: { sourceId: string; requestId: string | null; reason: string },
+): Promise<{ hidden: Record<string, number>; markedOnly: Record<string, number> }> {
   const hidden: Record<string, number> = {}, markedOnly: Record<string, number> = {};
   const byTable = new Map<string, string[]>();
   for (const r of rows) byTable.set(r.table, [...(byTable.get(r.table) ?? []), r.id]);
@@ -171,8 +264,8 @@ export async function hideDerivedRows(tx: BrainEngine, rows: readonly DerivedRow
         END,$3),$4::uuid,$5,COALESCE((SELECT p.deleted_at FROM pages p WHERE d.id=ANY($6::text[]) AND p.id=d.row_id),now())
       FROM unnest($2::text[],$7::bigint[]) AS d(id,row_id)
       ON CONFLICT (derived_table,derived_id) DO UPDATE SET source_id=EXCLUDED.source_id,
-        reason=CASE WHEN EXCLUDED.reason<>'input_lowered' AND needs_rederive.reason LIKE '%:scrubbed' AND EXCLUDED.reason NOT LIKE '%:scrubbed' THEN EXCLUDED.reason || ':scrubbed' ELSE EXCLUDED.reason END,
-        request_id=EXCLUDED.request_id,
+        reason=${PRESERVE_PAGE_HOLD_REASON_SQL},
+        request_id=${PRESERVE_PAGE_HOLD_REQUEST_ID_SQL},
         marked_at=CASE WHEN EXCLUDED.derived_id=ANY($6::text[]) THEN EXCLUDED.marked_at ELSE ${KEEP_HIDDEN_AT} END
       RETURNING derived_table, derived_id
     )

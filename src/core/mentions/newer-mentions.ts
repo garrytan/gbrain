@@ -18,10 +18,13 @@
  * proactive line.
  */
 
+import type { packReads } from '../context/pack-read-ahead.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readReferrerPage } from './referrers.ts';
 import { renderTrustedInline, type TrustFields } from '../eligibility/labels.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
+import { pageKey } from '../eligibility/activation.ts';
+import type { EntityCard } from '../verbs/entity-card.ts';
 import { NEWER_MENTIONS_HEADER } from '../context/pack-headings.ts';
 
 export const NEWER_MENTIONS_CONFIG_KEY = 'mentions.newer_on_cards';
@@ -62,17 +65,16 @@ export async function isNewerMentionsEnabled(engine: BrainEngine): Promise<boole
 const day = (iso: string) => iso.slice(0, 10);
 
 export const renderNewerMentionRow = (r: NewerMention): string =>
-  `  - ${day(r.date)} \`${r.slug}\` "${r.title}": ${renderTrustedInline(r.preview,
+  `  - ${day(r.date)} \`${r.slug}\` "${r.title.replace(/\r\n|\r|\n/g, ' ')}": ${renderTrustedInline(r.preview,
     r.quarantined ? { trust_tier: 'external_untrusted', origin: 'quarantined' } : r)}`;
 
+type MentionReadPolicy = { excludePrivate: boolean; keepVisibility: ('private' | 'world')[]; eligibility?: ReadEligibility; includeQuarantined?: boolean };
+
 /**
- * Read one entity's newer mentions, or null when there are none (or the read
- * fails). `excludePrivate` and `keepVisibility` are the card's own policy, so
- * a caller never sees a referrer the `entity` card would hide.
+ * Read one entity's newer mentions, null when there are none, 'failed' when the read fails. `excludePrivate` and
+ * `keepVisibility` are the card's own policy, so a caller never sees a referrer the `entity` card would hide.
  */
-export async function readNewerMentions(engine: BrainEngine, sourceId: string, slug: string,
-  opts: { excludePrivate: boolean; keepVisibility: ('private' | 'world')[]; charBudget?: number; eligibility?: ReadEligibility; includeQuarantined?: boolean }):
-  Promise<NewerMentions | null> {
+async function readNewerMentions(engine: BrainEngine, sourceId: string, slug: string, opts: MentionReadPolicy): Promise<NewerMentions | null | 'failed'> {
   try {
     const [page] = await engine.executeRaw<{ d: string | null }>(
       `SELECT to_char(COALESCE(effective_date, updated_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS d
@@ -82,21 +84,47 @@ export async function readNewerMentions(engine: BrainEngine, sourceId: string, s
     if (!since || !Number.isFinite(sinceMs)) return null;
     const { rows, truncated } = await readReferrerPage(engine, { slug, sourceId, referrerSources: [sourceId], excludePrivate: opts.excludePrivate,
       pack: null, keepVisibility: opts.keepVisibility, eligibility: opts.eligibility, includeQuarantined: opts.includeQuarantined }, { limit: NEWER_MENTIONS_CAP });
-    const newer = rows.filter(r => r.date !== null && Date.parse(r.date) > sinceMs);
-    const budget = Math.min(opts.charBudget ?? NEWER_MENTIONS_CARD_CHARS, NEWER_MENTIONS_CARD_CHARS);
-    const kept: NewerMention[] = [];
-    let used = 0;
-    for (const r of newer) {
-      const row: NewerMention = { date: r.date!, slug: r.slug, title: r.title, preview: r.preview, trust_tier: r.trust_tier, origin: r.origin,
-        ...(r.unconfirmed ? { unconfirmed: true as const } : {}), ...(r.quarantined ? { quarantined: true as const } : {}) };
-      const cost = renderNewerMentionRow(row).length + 1;
-      if (used + cost > budget) break;
-      kept.push(row);
-      used += cost;
-    }
-    if (!kept.length) return null;
-    return { since, rows: kept, more: kept.length < newer.length || (truncated && newer.length === rows.length) };
+    const newer = rows.filter(r => r.date !== null && Date.parse(r.date) > sinceMs).map((r): NewerMention => ({ date: r.date!, slug: r.slug, title: r.title, preview: r.preview, trust_tier: r.trust_tier, origin: r.origin,
+      ...(r.unconfirmed ? { unconfirmed: true as const } : {}), ...(r.quarantined ? { quarantined: true as const } : {}) }));
+    return newer.length ? { since, rows: newer, more: truncated && newer.length === rows.length } : null;
   } catch {
-    return null;
+    return 'failed';
   }
+}
+
+/** The mentions that fit `charBudget`, or null when not even the first does. */
+function fitNewerMentions(read: NewerMentions, charBudget: number): NewerMentions | null {
+  const budget = Math.min(charBudget, NEWER_MENTIONS_CARD_CHARS);
+  let kept = 0;
+  for (let used = 0; kept < read.rows.length; kept++) {
+    used += renderNewerMentionRow(read.rows[kept]!).length + 1;
+    if (used > budget) break;
+  }
+  return kept ? { ...read, rows: read.rows.slice(0, kept), more: kept < read.rows.length || read.more } : null;
+}
+
+/**
+ * Reads a pack's newer mentions into `into` (keyed by the card's source and slug), card by card within
+ * NEWER_MENTIONS_PACK_CHARS. `cost` prices a card's rendered mentions, `run` is the pack's own access wrapper and `reads` its reads.
+ * 'incomplete' means a read failed or did not fit; 'deadline' means no time was left for the next card.
+ */
+export async function readPackMentions(engine: BrainEngine, cards: readonly EntityCard[], into: Map<string, NewerMentions>, opts: MentionReadPolicy & {
+  deadlineAt: number | null; cost: (card: EntityCard) => number; run: <T>(read: () => Promise<T>) => Promise<T>; reads: ReturnType<typeof packReads>;
+}): Promise<'complete' | 'incomplete' | 'deadline'> {
+  const { deadlineAt, cost, run, reads, ...policy } = opts;
+  const mentionsOf = ({ entity }: EntityCard) => [`mentions:${pageKey(entity)}`, () => run(() => readNewerMentions(engine, entity.source_id, entity.slug, policy))] as const;
+  for (const card of cards) reads.ahead(...mentionsOf(card));
+  let left = NEWER_MENTIONS_PACK_CHARS;
+  let missed = false;
+  for (const card of cards) {
+    if (left <= 0) return 'incomplete';
+    if (deadlineAt !== null && Date.now() >= deadlineAt) return 'deadline';
+    const read = await reads.get(...mentionsOf(card));
+    const m = read && read !== 'failed' ? fitNewerMentions(read, left) : null;
+    if (read && !m) missed = true;
+    if (!m) continue;
+    into.set(pageKey(card.entity), m);
+    left -= cost({ ...card, newer_mentions: m });
+  }
+  return missed ? 'incomplete' : 'complete';
 }

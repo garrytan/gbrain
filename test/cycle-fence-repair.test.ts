@@ -182,6 +182,15 @@ describe('fence_repair phase report', () => {
     expect(stub.applied).toHaveLength(1);
   });
 
+  test('a cancelled run stops before the next item and says so', async () => {
+    const cancel = new AbortController();
+    const stub = stubKind(3, { onApply: () => { cancel.abort(); } });
+    const result = await runFenceRepairPhase(engine, { dryRun: false, registry: [stub.spec], signal: cancel.signal });
+    expect(stub.applied.map(a => a.id)).toEqual([0]);
+    expect(result.details).toMatchObject({ stopped_reason: 'interrupted', complete: false, repaired: 1 });
+    expect(result.summary).toContain('this run was cancelled');
+  });
+
   test('an internal error is contained as warn without its message; an aborted cycle still propagates', async () => {
     const failing = stubKind(1, { plan: () => { throw new OperationError('database_error' as never, 'boom SENTINEL-CELL-VALUE'); } });
     const result = await runFenceRepairPhase(engine, { dryRun: false, registry: [failing.spec] });

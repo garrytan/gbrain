@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { execFileBounded } from '../brain-repo-durability.ts';
 import { gitDurabilityPolicy } from './git-durability-policy.ts';
@@ -10,13 +10,16 @@ import { adoptedBy, sameGitHeadPin, type GitCommitNote, type GitHeadPin } from '
 import { persistenceHome } from './identity.ts';
 import { nativeFileTarget } from './native-file-target.ts';
 import { gitChildEnv, literalPathspecs } from '../git-env.ts';
+import { shellQuote } from '../shell-quote.ts';
 import type { Action } from '../agent-output.ts';
 import type { NativeLockHandle } from './native-lock.ts';
 import { proveIndexLockAbandoned, reclaimIndexLock, type IndexLockReclaim } from './index-lock-reclaim.ts';
 import { recordCommitAsync, recordIntentAsync } from '../git/commit-ledger.ts';
+import { obeyCommitHook, obeyPrePush } from '../git/user-hooks.ts';
 import { supersededBy } from './import-deferral.ts';
 import { rangeSecretRefusal, scanRange } from '../git/range-secret-scan.ts';
 import { pushableHead } from '../git/commit-ledger.ts';
+import { askAsync, clearUpstreamReplaced, noteUpstream, pushesElsewhere, refuseReplaced, upstreamHeld, upstreamReplaced } from '../git/upstream-history.ts';
 import { onPushMode } from '../git/redact-unpushed.ts';
 import { BACKGROUND_BUDGET_FACTOR, backgroundPublish, clearBackgroundPublish, overBudget, startBackgroundPublish } from '../git/background-publish.ts';
 
@@ -39,6 +42,14 @@ export const gitFailure = (message: string, cause: string) => opError('git_unava
 const rootGone = (relativePath: string) => opError('git_target_unsafe', 'The canonical Git root disappeared.',
   `The canonical checkout was moved or deleted while ${relativePath} was being committed, so nothing was committed for it; the page write itself is committed. Inspect the owner and tell the user: Git effects resume only once the checkout is back, and how to restore it is their decision.`,
   { fix: effectStatusFix });
+
+/**
+ * #13743: a commit made while no branch is checked out (a rebase stopped on a conflict, a bisect, an old commit) is on no
+ * branch. `git rebase --continue` and `--skip` carry it along, every other way back drops it and takes its text out of the
+ * checkout. So the backup is committed there and still waits, without parking, until a branch has it (`putBackFile`).
+ */
+export const detachedHead = (root: string) => opError('git_detached_head', `${root} is on a detached HEAD, so there is no branch to commit this page write to.`,
+  'The page write itself is saved; its Git backup runs by itself once a branch is checked out. On the brain host, finish or abort the rebase or bisect in progress, or run git switch <branch>.', { fix: effectStatusFix });
 
 /** #6665: Git for Windows' cached directory listing can still show a delete-pending file; a removal is probed and committed without it. */
 const NO_FSCACHE = ['-c', 'core.fscache=false'];
@@ -69,7 +80,9 @@ export interface GitEffectOwner {
 
 export interface GitSession { root: string; hooks: string; signal?: AbortSignal; timeoutMs: number; owner?: GitEffectOwner; indexFile?: string;
   /** GST-2128: puts back the index entries a step staged; withSession runs it when the work throws. */
-  undoStaging?: () => Promise<void> }
+  undoStaging?: () => Promise<void>;
+  /** #13794: per path below `root`, the file this step's `git add` read (its sha256) and the blob ids that gives; any other index entry is another writer's (`stagedHere`). */
+  staging?: Map<string, { content: string; oids: Set<string> }> }
 
 /** #7759: no global --literal-pathspecs (Git would export it to every hook and child); pathspecs pass through literalPathspecs. */
 const gitArgs = (session: GitSession, args: string[]) =>
@@ -103,10 +116,10 @@ async function stepTimeoutMs(session: GitSession): Promise<number> {
   catch { return GIT_STEP_TIMEOUT_MS; }
 }
 
-const staleLockFix = (root: string, lock: string, why: string): Action => ({
+const staleLockFix = (root: string, lock: string, kind: string, why: string): Action => ({
   ask_user: true, actor: 'user', consent: [], requires_exclusive: false,
   why: `gbrain did not remove the lock because it could not prove the lock is abandoned: ${why}.`,
-  user_message: `A Git index lock (${lock}) has blocked the canonical checkout ${root} for over 10 minutes, so Git backups of new page writes are parked. gbrain did not remove it because ${why}. Please check that no git command is running in that checkout; if none is, remove ${lock}, then run the retry command that gbrain sources writer status lists for each parked effect.`,
+  user_message: `A Git ${kind} (${lock}) has blocked the canonical checkout ${root} for over 10 minutes, so Git backups of new page writes are parked. gbrain did not remove it because ${why}. Please check that no git command is running in that checkout; if none is, remove ${lock}, then run the retry command that gbrain sources writer status lists for each parked effect.`,
   verify: { argv: ['gbrain', 'sources', 'writer', 'status', '--json'] },
 });
 
@@ -114,53 +127,90 @@ const staleLockFix = (root: string, lock: string, why: string): Action => ({
  * #6932: while this session's caller holds the checkout's writer lock, reclaims `lock` once it is proven abandoned
  * (index-lock-reclaim.ts). True when it was reclaimed; otherwise why it stays.
  */
-export function reclaimAbandonedIndexLock(session: GitSession, lock: string): true | string {
+export function reclaimAbandonedIndexLock(session: GitSession, lock: string, gitDirs?: string[]): true | string {
   if (!session.owner || session.owner.writerLock.released) return 'this caller does not hold the checkout\'s writer lock';
-  const verdict = proveIndexLockAbandoned(lock, session.root, INDEX_LOCK_GRACE_MS);
+  const verdict = proveIndexLockAbandoned(lock, session.root, INDEX_LOCK_GRACE_MS, undefined, gitDirs);
   const receipt = verdict.abandoned ? reclaimIndexLock(lock, session.root, verdict) : null;
   if (receipt) { session.owner.onReclaim?.(receipt); return true; }
   return verdict.abandoned ? 'the lock changed while it was being reclaimed' : verdict.reason;
 }
 
 /**
- * Git refused because another process holds this checkout's index lock. Only the checkout's own index lock
- * (`git rev-parse --git-path index.lock`, so linked worktrees resolve) qualifies; a ref or remote lock with
- * the same wording does not. #6932: while the canonical writer holds its writer lock, a lock it proves
- * abandoned (index-lock-reclaim.ts) is reclaimed and the step runs again ('reclaimed'). Otherwise the lock
- * stays: a fresh one is contention; one older than the grace, or dated in the future, is `git_index_stale`,
- * which counts toward parking, names the lock and says why it was not reclaimed.
+ * The locks that stop every commit in this checkout: on its index, on HEAD and on the branch HEAD names. A commit killed
+ * while it moves the branch leaves the last two as well, and `git status` shows nothing wrong then (#14114).
  */
-async function indexLockError(session: GitSession, stderr: string, mayReclaim: boolean): Promise<OperationError | 'reclaimed' | null> {
-  const refused = LOCK_REFUSAL.exec(stderr)?.[1];
-  if (!refused) return null;
-  const located = await run(session, ['rev-parse', '--git-path', 'index.lock']);
-  if (located.error) return null;
-  const lock = resolvePath(session.root, located.stdout.replace(/\n$/, ''));
-  if (canonical(resolvePath(session.root, refused)) !== canonical(lock)) return null;
+async function checkoutLocks(session: GitSession): Promise<{ index: string; branch: string[]; gitDirs: string[]; linked: boolean } | null> {
+  const ref = await run(session, ['symbolic-ref', '--quiet', 'HEAD']), name = ref.error ? [] : [`${ref.stdout.replace(/\n$/, '')}.lock`];
+  const paths = await Promise.all([['--git-path', 'index.lock'], ['--git-dir'], ['--git-common-dir'], ['--git-path', 'worktrees'], ['--git-path', 'HEAD.lock'], ...name.map(lock => ['--git-path', lock])]
+    .map(async args => { const located = await run(session, ['rev-parse', ...args]); return located.error ? null : resolvePath(session.root, located.stdout.replace(/\n$/, '')); }));
+  if (paths.includes(null)) return null;
+  const [index, gitDir, commonDir, worktrees, ...branch] = paths as string[];
+  return { index: index!, branch, gitDirs: [gitDir!, commonDir!], linked: existsSync(worktrees!) && readdirSync(worktrees!).length > 0 };
+}
+
+/**
+ * The error for one of {@link checkoutLocks} that is there, or 'reclaimed'. A branch lock in a repository with linked
+ * worktrees stays: a git that runs in another one may hold it and is not looked for. A fresh branch lock that stays is
+ * null unless `always`: it is gone in a moment, and the step fails and cleans up as for any other refusal.
+ */
+function heldLockError(session: GitSession, lock: string, locks: { index: string; gitDirs: string[]; linked: boolean }, mayReclaim: boolean, always = false): OperationError | 'reclaimed' | null {
+  const kind = lock === locks.index ? 'index lock' : 'branch lock';
   let age: number;
   try { age = Date.now() - statSync(lock).mtimeMs; } catch { return null; }
   let why = 'this caller does not hold the checkout\'s writer lock';
   if (mayReclaim) {
-    const reclaimed = reclaimAbandonedIndexLock(session, lock);
+    const reclaimed = kind === 'branch lock' && locks.linked ? 'the repository has linked worktrees, and a git running in another one may hold it' : reclaimAbandonedIndexLock(session, lock, locks.gitDirs);
     if (reclaimed === true) return 'reclaimed';
     why = reclaimed;
   }
   if (age >= 0 && age < INDEX_LOCK_GRACE_MS) {
-    return new OperationError('git_index_locked', 'Another Git process holds the canonical checkout index lock.', 'The effect is retried shortly.');
+    if (kind === 'branch lock' && !always) return null;
+    return new OperationError('git_index_locked', `Another Git process holds the canonical checkout ${kind}.`, 'The effect is retried shortly.');
   }
-  return opError('git_index_stale', `A Git index lock older than 10 minutes blocks the canonical checkout: ${lock}.`,
+  return opError('git_index_stale', `A Git ${kind} older than 10 minutes blocks the canonical checkout: ${lock}.`,
     `gbrain did not remove it because ${why}. If no git command is running in that checkout, remove ${lock}, then retry the effect with gbrain sources writer retry-effects <source> --request-id <id>.`,
-    { detail: lock, fix: staleLockFix(session.root, lock, why) });
+    { detail: lock, fix: staleLockFix(session.root, lock, kind, why) });
+}
+
+/**
+ * #14114: clears abandoned {@link checkoutLocks} and says whether there were any, or throws for one that stays. `git merge
+ * --ff-only` writes the files before it meets a branch lock, so a refresh asks first; a young index lock is left to the merge, which waits for it.
+ */
+export async function clearCheckoutLocks(root: string, writerLock: NativeLockHandle): Promise<boolean> {
+  let cleared = false;
+  await withSession(root, undefined, { writerLock, onReclaim: () => { cleared = true; } }, false, async session => {
+    const locks = await checkoutLocks(session);
+    for (const lock of locks ? [locks.index, ...locks.branch] : []) {
+      const held = heldLockError(session, lock, locks!, true, true);
+      if (held instanceof OperationError && !(lock === locks!.index && held.code === 'git_index_locked')) throw held;
+    }
+  });
+  return cleared;
+}
+
+/**
+ * Git refused because another process holds one of {@link checkoutLocks}; a lock of another branch or a remote with
+ * the same wording does not qualify. #6932: while the canonical writer holds its writer lock, a lock it proves
+ * abandoned (index-lock-reclaim.ts) is reclaimed and the step runs again ('reclaimed'). Otherwise the lock
+ * stays: a fresh one is contention; one older than the grace, or dated in the future, is `git_index_stale`,
+ * which counts toward parking, names the lock and says why it was not reclaimed.
+ */
+async function lockError(session: GitSession, stderr: string, mayReclaim: boolean): Promise<OperationError | 'reclaimed' | null> {
+  const refused = LOCK_REFUSAL.exec(stderr)?.[1];
+  if (!refused) return null;
+  const locks = await checkoutLocks(session), named = canonical(resolvePath(session.root, refused));
+  const lock = locks && [locks.index, ...locks.branch].find(path => canonical(path) === named);
+  return lock ? heldLockError(session, lock, locks, mayReclaim) : null;
 }
 
 export async function git(session: GitSession, args: string[]): Promise<{ stdout: string; stderr: string; code: number }> {
-  for (let reclaimed = false; ; reclaimed = true) {
+  for (let reclaimed = 0; ; reclaimed++) {
     const { error, stdout, stderr } = await run(session, args);
     if (error && (error.killed || typeof error.code !== 'number')) throw gitFailure('Git execution did not finish within its bounded attempt.',
       `A git command in the canonical checkout did not finish within ${Math.round(session.timeoutMs / 1000)} seconds or could not start.`);
     const code = error?.code as number ?? 0;
     if (code === 0) return { stdout, stderr, code };
-    const locked = await indexLockError(session, stderr, !reclaimed);
+    const locked = await lockError(session, stderr, reclaimed < 3);
     if (locked === 'reclaimed') continue;
     if (locked) throw locked;
     return { stdout, stderr, code };
@@ -169,7 +219,65 @@ export async function git(session: GitSession, args: string[]): Promise<{ stdout
 
 export const INDEX_LOCK_GRACE_FOR_TESTS = INDEX_LOCK_GRACE_MS;
 
-type GitOutcome = { git: string; reason?: string; push?: string };
+/** `detached` is the commit that holds the target when no branch is checked out. */
+type GitOutcome = { git: string; reason?: string; push?: string; detached?: string };
+
+/** This checkout's index file, resolved through Git so a linked worktree's own is found. */
+async function indexPath(session: GitSession): Promise<string> {
+  const located = await git(session, ['rev-parse', '--git-path', 'index']);
+  if (located.code !== 0) throw gitFailure('Cannot locate the canonical Git index.', 'git rev-parse --git-path index failed.');
+  return resolvePath(session.root, located.stdout.replace(/\n$/, ''));
+}
+
+/** #13794: notes the files `git add` is about to read, so that nothing another writer stages afterwards is taken for this step's. */
+function noteStaging(session: GitSession, paths: string[]): void {
+  for (const path of paths) {
+    const [sha1, sha256] = (['sha1', 'sha256'] as const).map(format => fileDigests(join(session.root, path), format)?.split(' '));
+    if (!sha1 || !sha256 || sha1[0] !== sha256[0]) continue;
+    (session.staging ??= new Map()).set(path, { content: sha1[0]!, oids: new Set([...session.staging.get(path)?.oids ?? [], sha1[1]!, sha256[1]!]) });
+  }
+}
+
+/**
+ * Whether this step staged `oid` at `path`. The blob a clean filter or line-ending conversion makes is worked out from a
+ * copy of the file, and only when that copy has the content `git add` read: the file itself can change at any moment.
+ */
+async function stagedHere(session: GitSession, path: string, oid: string): Promise<boolean> {
+  const noted = session.staging?.get(path);
+  if (!noted) return false;
+  if (noted.oids.has(oid)) return true;
+  if (!existsSync(join(session.root, path))) return false;
+  mkdirSync(persistenceHome(), { recursive: true, mode: 0o700 });
+  const dir = mkdtempSync(join(persistenceHome(), 'effect-staged-')), copy = join(dir, 'file');
+  try {
+    copyFileSync(join(session.root, path), copy);
+    if (fileDigests(copy, 'sha1')?.split(' ')[0] !== noted.content) return false;
+    const hashed = await git(session, ['hash-object', `--path=${path}`, '--', copy]);
+    if (hashed.code === 0) noted.oids.add(hashed.stdout.trim());
+    return noted.oids.has(oid);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+/** Local only: every push gbrain makes names the one branch it updates. */
+const REPLACED_STAGING_REFS = 'refs/gbrain/replaced-staged/';
+
+/**
+ * #13794: this step's `git add` or `git rm --cached` replaces what is staged at a path. A staged version that is neither
+ * HEAD's (the caller asks only for paths `git status` lists as staged) nor the file on disk was staged by someone else, so
+ * its blob gets a ref first and Git's cleanup never takes it. It is named before it is replaced, so a stop in between hides nothing.
+ */
+async function keepReplacedStaging(session: GitSession, prefix: string, paths: string[]): Promise<void> {
+  if (!paths.length) return;
+  noteStaging(session, paths);
+  for (const [full, entry] of (await indexSnapshot(session, paths)).entries) {
+    const [mode, oid, stage] = entry.split(' ') as [string, string, string], path = full.slice(prefix.length);
+    if (stage !== '0' || !mode.startsWith('1') || mode === '160000' || await stagedHere(session, path, oid)) continue;
+    const ref = `${REPLACED_STAGING_REFS}${oid.slice(0, 12)}`;
+    if ((await git(session, ['update-ref', ref, oid])).code !== 0) throw gitFailure('Cannot keep a staged version of the canonical Git target.', `git update-ref ${ref} failed, so what is staged at ${path} was not replaced.`);
+    console.error(`[gbrain] ${path}: the version staged in Git differs from the file on disk, which gbrain now commits. The staged version is kept: git -C ${shellQuote(session.root)} show ${ref}`);
+  }
+  session.staging = undefined;
+}
 
 /**
  * Stage one single-file target. Returns 'changed' when the index now differs
@@ -185,6 +293,7 @@ async function stageTarget(session: GitSession, relativePath: string): Promise<{
   if (changed.code !== 0) throw gitFailure('Cannot inspect the canonical Git target.', `git status failed for ${relativePath}.`);
   if (changed.stdout.trim()) {
     if (tracked.code === 0 || existsSync(path)) {
+      noteStaging(session, [relativePath]);
       const add = await git(session, ['add', '-A', '--', ...literalPathspecs([relativePath])]);
       if (add.code !== 0) throw gitFailure('Cannot stage the canonical Git target.', `git add failed for ${relativePath}.`);
     }
@@ -244,7 +353,7 @@ export function ignoredTargetError(relativePath: string, rule: string): Operatio
   return error;
 }
 
-/** A git session with an empty hooks directory; `scaled` sizes its step deadline by the checkout's index. */
+/** A git session with an empty hooks directory: gbrain's own hooks stay out, and the user's are asked by name (git/user-hooks.ts). `scaled` sizes its step deadline by the checkout's index. */
 export async function withSession<T>(root: string, signal: AbortSignal | undefined, owner: GitEffectOwner | undefined, scaled: boolean,
   work: (session: GitSession) => Promise<T>): Promise<T> {
   const base = join(persistenceHome(), 'empty-hooks');
@@ -409,7 +518,10 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
   notes?: ReadonlyMap<string, GitCommitNote>, owner?: GitEffectOwner, expected?: ReadonlyMap<string, string | null>,
   commits?: Map<string, string>, headPins?: ReadonlyMap<string, GitHeadPin | 'conflict'>, atomic = false): Promise<Map<string, GitOutcome | OperationError>> {
   const results = new Map<string, GitOutcome | OperationError>();
+  const landed = commits ?? new Map<string, string>();
+  let detached: string | null = null;
   await withSession(root, signal, owner, true, async session => {
+    detached = await detachedCommit(session);
     // One ls-files, one status, one add and one diff for the group; targets
     // that are neither tracked nor present take the per-target path, which
     // owns the absent-target and native-spelling refusals.
@@ -495,7 +607,7 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
       }
     }
     const indexBefore = await indexSnapshot(session, paths);
-    session.undoStaging = () => restoreIndex(session, prefix, paths, indexBefore);
+    session.undoStaging = async () => { await restoreIndex(session, prefix, paths, indexBefore); };
     // GST-5715 (p3/outside-voice#3): refuse to overwrite uncoordinated staged index edits on pinned paths.
     if (normalizedPins.size && pinnedTreeEntries) {
       for (const [requested, path] of normalized) {
@@ -524,8 +636,10 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
     }
     if (atomic && (pinFailed.size > 0 || results.size > 0)) return;
     const tracked = new Set((await list(['ls-files', '-z'])).split('\0').filter(Boolean));
-    const dirty = new Set((await list(['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'])).split('\0').filter(Boolean)
-      .map(entry => entry.slice(3)).map(path => path.startsWith(prefix) ? path.slice(prefix.length) : path));
+    const status = new Map((await list(['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'])).split('\0').filter(Boolean)
+      .map(entry => [entry.slice(3), entry[0]!] as const).map(([path, inIndex]) => [path.startsWith(prefix) ? path.slice(prefix.length) : path, inIndex] as const));
+    const dirty = new Set(status.keys());
+    await keepReplacedStaging(session, prefix, paths.filter(path => !pinFailed.has(path) && tracked.has(path) && !' ?'.includes(status.get(path) ?? ' ')));
     const changed: { requested: string; path: string }[] = [];
     const staged: string[] = [];
     // #6665: a tracked path absent on disk is staged as a removal without trusting status, which can
@@ -551,6 +665,7 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
       const stage = async (paths: string[]) => {
         const kept = paths.filter(path => tracked.has(path)), fresh = paths.filter(path => !tracked.has(path));
         const runs = [...(kept.length ? [['add', '-u', '--', ...literalPathspecs(kept)]] : []), ...(fresh.length ? [['add', '-A', '--', ...literalPathspecs(fresh)]] : [])];
+        noteStaging(session, paths);
         for (const args of runs) { const out = await git(session, args); if (out.code !== 0) return out; }
         return null;
       };
@@ -627,7 +742,7 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
     // no later commit from the index reverts the other commit (a retry stages the file again). Only the rest is restored.
     if (!sha) await restoreIndex(session, prefix, paths.filter(path => !moved.includes(path)), indexBefore);
     const own = moved.filter(path => !foreign.includes(path));
-    const reset = !own.length || await git(session, ['reset', '-q', '--', ...literalPathspecs(own)]).then(out => out.code === 0, () => false);
+    const reset = !own.length || await restoreIndex(session, prefix, own, 'HEAD');
     const outcome = sha ? { git: 'committed' } : moved.length ? gitFailure('Cannot commit the canonical Git target.',
       `Another commit or process changed ${moved.join(', ')} while this group of ${commitPaths.length} file(s) was being committed, so nothing was committed and the other commit stays; the effect retries against the new HEAD.`)
       : gitFailure('Cannot commit the canonical Git target.',
@@ -637,10 +752,54 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
         ? gitPinMismatch(c.path, 'HEAD changed away from the prepared baseline during ref update.')
         : reset && superseded.includes(c.path) ? { git: 'superseded', reason: 'committed_by_another_writer' } : outcome;
       results.set(c.requested, result);
-      if (sha && result === outcome) commits?.set(c.requested, sha);
+      if (sha && result === outcome) landed.set(c.requested, sha);
     }
+    // Somebody may have checked out a commit without a branch while the status, the add or a hook ran.
+    if (sha) detached ??= await detachedCommit(session);
   });
+  if (detached) for (const [path, outcome] of results) if (!(outcome instanceof OperationError)) results.set(path, { ...outcome, detached: landed.get(path) ?? detached });
   return results;
+}
+
+const detachedCommit = async (session: GitSession): Promise<string | null> => {
+  if ((await git(session, ['symbolic-ref', '--quiet', 'HEAD'])).code !== 1) return null;
+  const head = await git(session, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  return head.code === 0 ? head.stdout.trim() : null;
+};
+
+/** #13743: the commit `root` is on while no branch is checked out, else null. */
+export async function detachedAt(root: string, signal?: AbortSignal): Promise<string | null> {
+  return withSession(root, signal, undefined, false, detachedCommit);
+}
+
+/**
+ * #13743: puts a file (or its removal) back as `commit` has it, a commit gbrain made while no branch was checked out and
+ * the way back to the branch dropped. Only when the branch has the file as it was when the two parted, or as a later version that the write was made on, and nobody touched
+ * it in the checkout: then the page write is the only change. Otherwise the file stays as it is.
+ */
+export async function putBackFile(root: string, path: string, commit: string, signal?: AbortSignal): Promise<void> {
+  await withSession(root, signal, undefined, false, async session => {
+    const prefix = (await git(session, ['rev-parse', '--show-prefix'])).stdout.replace(/\n$/, '');
+    const parted = await git(session, ['merge-base', commit, 'HEAD']);
+    if (parted.code !== 0) return;
+    const [before, branch, kept] = await Promise.all([parted.stdout.trim(), 'HEAD', commit].map(async at => {
+      const entries = await readExactTreeEntries(session, at, prefix, [path]);
+      if (!entries) return undefined;
+      const entry = entries.get(path);
+      return entry ? `${entry.mode} ${entry.oid}` : null;
+    }));
+    if (before === undefined || kept === undefined || kept === branch || (branch === null && existsSync(join(root, path)))) return;
+    if (before !== branch) {
+      // The branch may have one of the versions the write was made on, such as an edit that the rebase replayed.
+      const steps = await git(session, ['log', '--format=', '--raw', '--no-renames', '--no-abbrev', '--full-history', `${parted.stdout.trim()}..${commit}`, '--', ...literalPathspecs([path])]);
+      const had = [...steps.stdout.matchAll(/^:(\d+) \d+ ([0-9a-f]+) /gm)].map(([, mode, oid]) => /^0+$/.test(mode!) ? null : `${mode} ${oid}`);
+      if (steps.code !== 0 || !had.includes(branch!)) return;
+    }
+    const status = await git(session, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', '--', ...literalPathspecs([path])]);
+    if (status.code !== 0 || status.stdout) return;
+    const restored = await git(session, ['restore', `--source=${commit}`, '--worktree', '--', ...literalPathspecs([path])]);
+    if (restored.code !== 0) throw gitFailure('Cannot put a page write back after a detached HEAD.', `git restore failed for ${path}; the page itself is saved.`);
+  });
 }
 
 interface IndexSnapshot { entries: Map<string, string>; flagged: Map<string, string> }
@@ -659,39 +818,52 @@ async function indexSnapshot(session: GitSession, paths: string[]): Promise<Inde
 }
 
 /**
- * GST-2128: puts the index entries under `paths` back to `before` after an effect group's add or commit failed. `git add`
- * already staged them in the checkout's shared index, and a parked effect that leaves them there makes every later
- * commit-push naming that folder refuse `commit_prestaged_paths`. Only entries that changed and still differ from HEAD
- * are rewritten, so a commit that landed before its step failed is never reversed in the index; a rewritten entry gets
- * its assume-unchanged or skip-worktree flag back. It runs without the session's abort signal, since an aborted step is
- * one it has to clean up after. Best effort: a failure here never hides the step's own.
+ * GST-2128: puts the index entries under `paths` back to `before` (or to HEAD's) after an effect group's add or commit
+ * failed. `git add` already staged them in the checkout's shared index, and a parked effect that leaves them there makes
+ * every later commit-push naming that folder refuse `commit_prestaged_paths`. Only entries that changed and still differ
+ * from HEAD are rewritten, so a commit that landed before its step failed is never reversed in the index. #13794: an entry
+ * another writer staged in the meantime stays: only an entry this step staged (`stagedHere`) is taken back, compared and
+ * written under Git's index lock. A rewritten entry gets its assume-unchanged or skip-worktree flag back. It runs without
+ * the session's abort signal, since an aborted step is one it has to clean up after. Best effort: a failure here never
+ * hides the step's own; false when the index could not be rewritten.
  */
-async function restoreIndex(session: GitSession, prefix: string, paths: string[], before: IndexSnapshot): Promise<void> {
+async function restoreIndex(session: GitSession, prefix: string, paths: string[], before: IndexSnapshot | 'HEAD'): Promise<boolean> {
   try {
-    session = { ...session, signal: undefined };
-    const now = await indexSnapshot(session, paths);
-    const local = (path: string) => path.startsWith(prefix) ? path.slice(prefix.length) : path;
-    // ls-tree takes no wildcards but does read pathspec magic (a leading ':'), so each path goes literal.
-    const tree = await git(session, ['ls-tree', '-r', '--full-name', '-z', 'HEAD', '--', ...literalPathspecs(paths)]);
-    const head = new Map(tree.code !== 0 ? [] : tree.stdout.split('\0').filter(Boolean).map(record => {
-      const [mode, , oid] = record.slice(0, record.indexOf('\t')).split(' ');
-      return [record.slice(record.indexOf('\t') + 1), `${mode} ${oid} 0`] as const;
-    }));
-    const staged = (path: string) => now.entries.get(path) !== head.get(path);
-    const wanted = new Set(paths);
-    const added = [...now.entries.keys()].filter(path => !before.entries.has(path) && staged(path));
-    // An entry gone from the index comes back only for a file gone from disk, as the group's own removals are: a file
-    // still on disk was untracked by another writer (git rm --cached), and putting it back would track it again.
-    const changed = [...before.entries].filter(([path, entry]) => wanted.has(local(path)) && now.entries.get(path) !== entry && staged(path)
-      && (now.entries.has(path) || !existsSync(join(session.root, local(path)))));
-    if (added.length) await git(session, ['update-index', '--force-remove', '--', ...added.map(local)]);
-    const cacheinfo = changed.filter(([, entry]) => entry.endsWith(' 0')).flatMap(([path, entry]) => ['--cacheinfo', `${entry.split(' ')[0]},${entry.split(' ')[1]},${path}`]);
-    if (cacheinfo.length) await git(session, ['update-index', '--add', ...cacheinfo]);
-    for (const [flag, tags] of [['--skip-worktree', /[sS]/], ['--assume-unchanged', /[a-z]/]] as const) {
-      const flagged = changed.map(([path]) => path).filter(path => tags.test(before.flagged.get(path) ?? ''));
-      if (flagged.length) await git(session, ['update-index', flag, '--', ...flagged.map(local)]);
-    }
-  } catch { /* the step's own failure is what the effect reports and retries */ }
+    const own: GitSession = { ...session, signal: undefined };
+    const { rewriteIndex } = await import('./git-door.ts');
+    return await rewriteIndex(own, await indexPath(own), async copy => {
+      const held: GitSession = { ...own, indexFile: copy };
+      const now = await indexSnapshot(held, paths);
+      const local = (path: string) => path.startsWith(prefix) ? path.slice(prefix.length) : path;
+      // ls-tree takes no wildcards but does read pathspec magic (a leading ':'), so each path goes literal.
+      const tree = await git(held, ['ls-tree', '-r', '--full-name', '-z', 'HEAD', '--', ...literalPathspecs(paths)]);
+      const head = new Map(tree.code !== 0 ? [] : tree.stdout.split('\0').filter(Boolean).map(record => {
+        const [mode, , oid] = record.slice(0, record.indexOf('\t')).split(' ');
+        return [record.slice(record.indexOf('\t') + 1), `${mode} ${oid} 0`] as const;
+      }));
+      const target = before === 'HEAD' ? { entries: head, flagged: now.flagged } : before;
+      const foreign = new Set<string>();
+      for (const [path, entry] of now.entries) if (!await stagedHere(own, local(path), entry.split(' ')[1]!)) foreign.add(path);
+      const staged = (path: string) => now.entries.get(path) !== head.get(path) && !foreign.has(path);
+      const wanted = new Set(paths);
+      const added = [...now.entries.keys()].filter(path => !target.entries.has(path) && staged(path));
+      // An entry gone from the index comes back only for a file gone from disk, as the group's own removals are: a file
+      // still on disk was untracked by another writer (git rm --cached), and putting it back would track it again.
+      const changed = [...target.entries].filter(([path, entry]) => wanted.has(local(path)) && now.entries.get(path) !== entry && staged(path)
+        && (before === 'HEAD' || now.entries.has(path) || !existsSync(join(session.root, local(path)))));
+      if (!added.length && !changed.length) return false;
+      const steps: string[][] = [];
+      if (added.length) steps.push(['--force-remove', '--', ...added.map(local)]);
+      const cacheinfo = changed.filter(([, entry]) => entry.endsWith(' 0')).flatMap(([path, entry]) => ['--cacheinfo', `${entry.split(' ')[0]},${entry.split(' ')[1]},${path}`]);
+      if (cacheinfo.length) steps.push(['--add', ...cacheinfo]);
+      for (const [flag, tags] of [['--skip-worktree', /[sS]/], ['--assume-unchanged', /[a-z]/]] as const) {
+        const flagged = changed.map(([path]) => path).filter(path => tags.test(target.flagged.get(path) ?? ''));
+        if (flagged.length) steps.push([flag, '--', ...flagged.map(local)]);
+      }
+      for (const step of steps) if ((await git(held, ['update-index', '--force-write-index', ...step])).code !== 0) throw gitFailure('Cannot restore the canonical Git index.', 'git update-index failed.');
+      return true;
+    }) === '';
+  } catch { return false; /* silent-read-ok: the step's own failure is what the effect reports and retries */ }
 }
 
 /** Git's whitespace cleanup of a `-m` paragraph, as `git commit -m` applies it: trailing blanks, repeated and edge blank lines go. */
@@ -745,6 +917,8 @@ async function effectCommit(session: GitSession, root: string, prefix: string, s
   const format = await git(session, ['rev-parse', '--show-object-format']);
   const staged = await indexed();
   if (format.code !== 0 || !staged) return failed;
+  // While the files still are what `git add` read, so that a cleanup after they changed knows this step's entries.
+  for (const [path, entry] of staged) await stagedHere(session, path, entry.oid);
   if ([...staged.values()].some(entry => entry.stage !== '0') || paths.some(path => staged.has(path) !== existsSync(join(root, path)))) return failed;
   const base = await committed(baseline);
   if (!base) return failed;
@@ -810,6 +984,7 @@ async function effectCommit(session: GitSession, root: string, prefix: string, s
     const tree = await git(index, ['write-tree']);
     const parent = head ? await git(session, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) : null;
     if (tree.code !== 0 || parent && (parent.code !== 0 || parent.stdout.trim() === tree.stdout.trim())) return failed;
+    await obeyCommitHook(root, 'pre-commit', paths.filter(path => staged.has(path)).map(path => join(root, path)), () => ({ env: { GIT_INDEX_FILE: index.indexFile } }), session.signal);
     const commit = await git(session, ['commit-tree', tree.stdout.trim(), ...(head ? ['-p', head] : []), ...message]);
     if (commit.code !== 0) return failed;
     const created = commit.stdout.trim();
@@ -904,15 +1079,27 @@ export async function pushGitRoot(root: string, signal?: AbortSignal, scanBudget
     if (listed.code !== 0) throw unavailable();
     const tip = listed.stdout.split('\n').map(line => line.split('\t')).find(([, name]) => name === ref)?.[0] ?? '';
     if (redact) fromBackground = settleBackground(root, tip);
+    const upstream = { root, branch: branch.stdout.trim(), remote: remote.stdout.trim(), mergeRef: ref, trackingRef: `refs/remotes/${remote.stdout.trim()}/${short}` };
+    const ask = (args: string[]) => git(session, args);
     if (!tip || (await git(session, ['merge-base', '--is-ancestor', tip, sha])).code === 0) {
       const scan = scanRange(root, tip, sha, scanBudgetMs);
       if (!scan.timed_out) {
         const refusal = rangeSecretRefusal(root, tip, sha, scan);
         if (refusal && (refusal.code !== 'publish_secret_found' || onPushMode() !== 'redact')) throw heldSecret(root, refusal);
-        if (!refusal) {
+        const replaced = await askAsync(upstreamReplaced(tip || null, sha, await askAsync(upstreamHeld(upstream.trackingRef, upstream.remote), ask)), ask);
+        // A shallow clone may only lack the history; the shared publish fetches it and looks again.
+        if (replaced && (!tip || (await ask(['rev-parse', '--is-shallow-repository'])).stdout.trim() !== 'true')) throw heldReplaced(refuseReplaced(upstream, replaced));
+        if (!refusal && !replaced) {
+          if (tip) await askAsync(noteUpstream(upstream.trackingRef, tip), ask);
           signal?.throwIfAborted();
-          const push = await git(session, ['push', `--force-with-lease=${ref}:${tip}`, '--', remote.stdout.trim(), `${sha}:${ref}`]);
-          if (push.code === 0) return { push: 'committed' } as const;
+          await obeyPrePush(root, { remote: remote.stdout.trim(), branch: branch.stdout.trim(), sha, ref, tip }, signal)
+            .catch(error => { throw heldHook(root, error); });
+          const push = await git(session, ['push', '--no-follow-tags', '--recurse-submodules=no', `--force-with-lease=${ref}:${tip}`, '--', remote.stdout.trim(), `${sha}:${ref}`]);
+          if (push.code === 0) {
+            if (!await askAsync(pushesElsewhere(upstream.remote), ask)) await askAsync(noteUpstream(upstream.trackingRef, sha), ask);
+            clearUpstreamReplaced(root);
+            return { push: 'committed' } as const;
+          }
           if (!NON_FAST_FORWARD.test(push.stderr) && !STALE_LEASE.test(push.stderr)) throw unavailable();
         }
       } else if (!tip) throw heldSecret(root, opError('publish_scan_unreadable',
@@ -992,7 +1179,7 @@ async function publishKeepingCheckout(root: string, signal?: AbortSignal, head?:
     }
     const error = opError(doc.code as Parameters<typeof opError>[0], doc.message, typeof doc.suggestion === 'string' ? doc.suggestion : '',
       { ...(typeof doc.detail === 'string' ? { detail: doc.detail } : {}), ...(doc.fix ? { fix: doc.fix as Action } : {}), retryable: doc.retryable === true });
-    throw error.code === 'integrate_conflict' ? heldConflict(root, error) : error.code === 'publish_secret_found' || error.code === 'publish_scan_unreadable' ? heldSecret(root, error) : error;
+    throw error.code === 'git_hook_refused' ? heldHook(root, error) : error.code === 'integrate_conflict' ? heldConflict(root, error) : error.code === 'publish_secret_found' || error.code === 'publish_scan_unreadable' ? heldSecret(root, error) : error.code === 'upstream_rewritten' ? heldReplaced(error) : error;
   }
   throw opError('push_unconfirmed', 'The canonical commit is durable locally; its push will retry.',
     `The remote branch moved and the keep-checkout publish did not report a push (${child.error ? `exit ${String(child.error.code ?? child.error.signal ?? 'unknown')}` : `outcome ${String(doc?.outcome ?? 'unreadable')}`}: ${child.stderr.trim().slice(0, 300) || 'no detail'}). Nothing is lost locally; the worker pushes again on a later pass.`,
@@ -1030,6 +1217,21 @@ function heldSecret(root: string, error: OperationError): OperationError {
     verify: { argv: ['gbrain', 'sources', 'writer', 'status', '--json'] } } });
 }
 
+/** The user's pre-push hook refused: the commits stay here, and the effects park at once instead of asking the hook again. */
+function heldHook(root: string, error: unknown): unknown {
+  if (!(error instanceof OperationError) || error.code !== 'git_hook_refused') return error;
+  return opError('git_hook_refused', error.message,
+    `The page writes are committed in the database and in local commits of ${root}; nothing is lost and nothing was pushed. gbrain obeys the hook and does not try again by itself; the next page write asks it again. Once the hook lets the push through, gbrain sources writer retry-effects with --parked-pushes for the source this checkout backs (gbrain sources writer status names it) pushes what is held.`,
+    { ...(error.detail ? { detail: error.detail } : {}), ...(error.fix ? { fix: error.fix as Action } : {}) });
+}
+
+/** The remote's history was replaced: the commits stay here, and the effects park at once, since only the owner can say which history goes on. */
+function heldReplaced(error: OperationError): OperationError {
+  const next = 'Afterwards, gbrain sources writer retry-effects with --parked-pushes for the source this checkout backs (gbrain sources writer status names it) pushes what is held.';
+  const fix = error.fix as Action;
+  return opError('upstream_rewritten', error.message, `${error.suggestion} ${next}`, { ...(error.detail ? { detail: error.detail } : {}), fix: { ...fix, user_message: `${fix.user_message} ${next}` } });
+}
+
 /** The outcome a Git effect records when its root has no durability hook: no git command ran. */
 export const DURABILITY_NOT_ENABLED = { git: 'skipped', reason: 'durability_not_enabled', push: 'skipped' } as const;
 
@@ -1045,13 +1247,13 @@ export const DURABILITY_NOT_ENABLED = { git: 'skipped', reason: 'durability_not_
  */
 export async function publishGitEffect(root: string, relativePath: string, signal?: AbortSignal,
   hardened?: boolean, note?: GitCommitNote, binding?: Pick<WorktreeBinding, 'git_durability'> | null, owner?: GitEffectOwner,
-  expectedHash?: string | null, commits?: Map<string, string>, headPin?: GitHeadPin): Promise<Record<string, unknown>> {
+  expectedHash?: string | null, commits?: Map<string, string>, headPin?: GitHeadPin, push = pushGitRoot): Promise<Record<string, unknown>> {
   if (!(hardened ?? (await gitDurabilityPolicy(binding, root)).durable)) return { ...DURABILITY_NOT_ENABLED };
   const outcome = (await commitGitTargets(root, [relativePath], signal, note ? new Map([[relativePath, note]]) : undefined, owner,
     expectedHash === undefined ? undefined : new Map([[relativePath, expectedHash]]), commits,
     headPin ? new Map([[relativePath, headPin]]) : undefined)).get(relativePath)!;
   if (outcome instanceof OperationError) throw outcome;
   if (outcome.reason === 'target_absent' && !(await gitRootAhead(root, signal))) return outcome;
-  const pushed = await pushGitRoot(root, signal);
+  const pushed = await push(root, signal);
   return { ...outcome, ...pushed };
 }

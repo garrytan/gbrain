@@ -23,6 +23,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, normalize, relative } from 'node:path';
 import ts from 'typescript';
+import { shownLine } from './lib/check-shown.ts';
 
 const ROOT = process.env.GBRAIN_GUARD_ROOT ?? join(import.meta.dir, '..');
 const ANCHOR = 'docs/ci-guards.md#layering-guard';
@@ -31,6 +32,8 @@ interface Rule {
   dir: string;
   banned: string[];
   fix: string;
+  /** What the import does if it lands: `cycle` fails at module load and is shown; `spend` stops `bun run verify`. */
+  harm: 'cycle' | 'spend';
 }
 
 const RULES: Rule[] = [
@@ -38,16 +41,19 @@ const RULES: Rule[] = [
     dir: 'src/core/engine-sql',
     banned: ['src/core/pglite-engine.ts', 'src/core/postgres-engine.ts', 'src/core/engine-factory.ts', 'src/core/engine-construct.ts'],
     fix: 'take the connection/executor as a parameter and import types from src/core/engine.ts',
+    harm: 'cycle',
   },
   {
     dir: 'src/core/schema-migrations',
     banned: ['src/core/migrate.ts'],
     fix: 'import shared helpers from ./helpers.ts and the Migration type from ./types.ts',
+    harm: 'cycle',
   },
   {
     dir: 'src/core/persistence',
     banned: ['src/core/ai/gateway.ts'],
     fix: 'the write commit path never calls a generative model: embed through src/core/embedding.ts, and queue derived model work as an effect or job',
+    harm: 'spend',
   },
 ];
 
@@ -82,15 +88,17 @@ function specifiers(sf: ts.SourceFile): { spec: string; line: number }[] {
 }
 
 const violations: string[] = [];
+let onlyCycles = true;
 for (const rule of RULES) {
   for (const abs of tsFiles(join(ROOT, rule.dir))) {
     const rel = relative(ROOT, abs);
     const sf = ts.createSourceFile(abs, readFileSync(abs, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
     for (const { spec, line } of specifiers(sf)) {
       if (!spec.startsWith('.')) continue;
-      const target = normalize(join(dirname(rel), spec)).replace(/\\/g, '/');
+      const target = normalize(join(dirname(rel), spec)).replace(/\\/g, '/').replace(/\.([cm]?)js$/, '.$1ts');
       const hit = rule.banned.find((b) => target === b || target === b.replace(/\.ts$/, ''));
       if (!hit) continue;
+      if (rule.harm !== 'cycle') onlyCycles = false;
       violations.push(`FAIL: ${rel}:${line} imports ${hit} ('${spec}')\n      Fix: ${rule.fix}`);
     }
   }
@@ -101,6 +109,7 @@ if (violations.length) {
   console.error('Why:  engine-sql/ and schema-migrations/ are loaded BY the engines and migrate.ts (an import back up is an ESM cycle, TDZ at load); persistence/ is the write commit path, which stays free of generative model calls.');
   console.error(`See:  ${ANCHOR}`);
   console.error(`check-layering: ${violations.length} violation(s)`);
+  if (onlyCycles) console.error(shownLine('move the import as each Fix says, then bun run check:layering'));
   process.exit(1);
 }
 console.log(`check-layering: ok (${RULES.map((r) => r.dir).join(', ')})`);

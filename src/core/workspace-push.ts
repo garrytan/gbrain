@@ -19,6 +19,8 @@ import { OperationError } from './ops/contract.ts';
  *   1. resolve the repo ROOT via `git rev-parse --show-toplevel` [CX2-3] —
  *      a workspace layout registers `repo/brain` as the source dir while the
  *      enclosing repo owns `.git`; push always operates on the root.
+ *      An unfinished merge, rebase, cherry-pick or stash pop refuses here,
+ *      before anything is staged (#13741).
  *   2. deny-glob backstop [G6]: a TRACKED file matching the deny list
  *      (`*.pglite`, `.env*`, `*.pem`, `*.key`, `.gbrain/**`) HARD-FAILS the
  *      push regardless of .gitignore state (a truncated .gitignore can't
@@ -41,16 +43,13 @@ import { OperationError } from './ops/contract.ts';
  *      ahead?} on success AND failure [B4] (doctor + SessionStart digest
  *      read it).
  *
- * Remote-privacy gate [G8]: refuses a remote that is not VERIFIABLY private.
- * Verification routes through the repo-visibility LADDER (repo-visibility.ts):
- * REST first (`gh api repos/...` — never GraphQL, which cloud proxies pin),
- * then pure git protocol (authed ls-remote + attributed anonymous probe), so
- * the gate keeps working where gh is broken/blocked. Unverifiable visibility
- * is a refusal with the per-rung reason, never fail-open. Escape hatches for
- * self-hosted git you trust, loudly logged, most-portable last: CLI
- * `allowUnverifiedRemote` > env GBRAIN_ALLOW_UNVERIFIED_REMOTE=1 > file-plane
- * config `push.allow_unverified_remote` (readable by detached hook children
- * that can never see a shell export or the DB plane).
+ * Who can read the remote doesn't stop the push: the owner named it. (One
+ * exception, asked after the pull: imported chats under .gbrain-owned/ aren't
+ * pushed to a repository known to be public.) The first time a push URL is, or
+ * might be, public, the result carries one warning
+ * (`notice`, repo-visibility.ts publicRemoteNotice). CLI `allowUnverifiedRemote`,
+ * env GBRAIN_ALLOW_UNVERIFIED_REMOTE=1 and file-plane config
+ * `push.allow_unverified_remote` turn the check and the warning off.
  */
 
 import {
@@ -61,13 +60,16 @@ import { createHash, randomBytes } from 'crypto';
 import { execFileSync, spawn } from './spawn.ts';
 import { GIT_ENV, GIT_ENV_AUTH, GIT_SSRF_SUBCOMMAND_FLAGS, detectDefaultBranch, divergenceSafePull, type PullStrategy } from './git-remote.ts';
 import { loadConfigFileOnly } from './config.ts';
+import { OWNED_FOLDER_ROOT } from './owned-folder/root.ts';
 import { ensureGbrainHome, resolveGbrainHome } from './gbrain-home.ts';
 import { invalidateBackupStatus, loadBackupStatus } from './backup/status-file.ts';
 import {
   githubOwnerRepoString,
+  noteRemoteVerdict,
+  publicRemoteNotice,
+  remoteIsPublic,
   readCachedPrivateVerdict,
   verifyRepoVisibility,
-  writeVisibilityCache,
 } from './repo-visibility.ts';
 import { isProcessAlive } from './pglite-lock.ts';
 import {
@@ -80,6 +82,9 @@ import { withoutRuleAllowed, type AllowlistProblem } from './secret-scan-allowli
 import { shellQuote } from './mcp-registration.ts';
 import { gitChildEnv } from './git-env.ts';
 import { recordCommit, recordIntent } from './git/commit-ledger.ts';
+import { askSync, assertUpstreamKept, clearUpstreamReplaced, noteUpstream, pushesElsewhere, upstreamHeld } from './git/upstream-history.ts';
+import { git as runGit } from './git/git-run.ts';
+import { commitHookRefusal, obeyPrePushSync, refusedBefore } from './git/user-hooks.ts';
 import { scanAllowProblems, stagedScanPublishRefusal } from './git/range-secret-scan.ts';
 
 // ── Types ───────────────────────────────────────────────────────────────────
@@ -91,7 +96,7 @@ export type WorkspacePushStatus =
   | 'blocked_secrets'       // unallowlisted secret-scan findings [D6]
   | 'blocked_unscannable'   // a staged blob could not be scanned — fail CLOSED
   | 'blocked_history'       // the range scan of the commits it would push refused (publish_secret_found / publish_scan_unreadable)
-  | 'refused_visibility'    // remote not verifiably private [G8]
+  | 'refused_visibility'    // imported chats would go to a repository known to be public
   | 'pull_conflict'         // divergenceSafePull aborted a conflicted rebase
   | 'push_failed'           // push rejected / origin unreachable
   | 'error';                // not a git repo / no origin / unexpected failure
@@ -111,12 +116,14 @@ export interface WorkspacePushResult {
   denyMatches?: string[];
   /** Untracked deny-glob matches excluded from staging (kept on disk). */
   excludedUntracked?: string[];
+  /** The one warning that origin is, or might be, public. */
+  notice?: string;
   findings?: PushSecretFinding[];
   /** Staged paths the secret scan could not read (fail-closed block reason). */
   unscannable?: string[];
   /** blocked_secrets: `.gbrain-scan-allow` lines that allow nothing (a malformed rule entry, an unknown rule name). */
   allowlistProblems?: AllowlistProblem[];
-  /** blocked_history: the refusal's code, what to do (a longer `--scan-timeout` after a timeout) and its findings JSON (never a value). */
+  /** blocked_history or `git_hook_refused`: the refusal's code, what to do (a longer `--scan-timeout` after a timeout) and its findings JSON (never a value). */
   code?: string;
   suggestion?: string;
   detail?: string;
@@ -163,8 +170,10 @@ export interface WorkspacePushOpts {
   branch?: string;
   /** How the pre-push pull reconciles divergence (`sources.config.pull_strategy`, #5429); default rebase. */
   pullStrategy?: PullStrategy;
-  /** Escape hatch for self-hosted git: skip the gh privacy verification [G8]. Logged. */
+  /** Don't check whether origin is public, and don't warn about it. */
   allowUnverifiedRemote?: boolean;
+  /** A person or their agent reads `logger`, so the public-remote warning counts as given. */
+  seen?: boolean;
   commitMessage?: string;
   logger?: (line: string) => void;
   /** The range secret scan's time budget (`--scan-timeout`; default 300 s). */
@@ -515,27 +524,40 @@ export function parseGithubOwnerRepo(url: string): string | null {
   return githubOwnerRepoString(url);
 }
 
-/**
- * Verify the origin remote is a PRIVATE repo via the repo-visibility ladder
- * (REST first, git-protocol fallback — see repo-visibility.ts for the full
- * verdict matrix). Anything short of a proven `private` is either
- * `not_private` (proven public) or `unverifiable` — the caller refuses both
- * unless an escape hatch is set [G8: never fail-open]. Fresh `private`
- * verdicts are cached (1h TTL, private-only) so the per-turn push cadence
- * doesn't re-pay the network probes every turn [D11].
- */
+/** Whether origin is private, for `gbrain bootstrap verify` (repo-visibility.ts has the verdict matrix; a private verdict is cached for an hour). */
 export async function verifyRemotePrivacy(root: string): Promise<RemotePrivacyVerdict> {
   const url = tryGit(root, ['remote', 'get-url', 'origin'], { timeoutMs: 10_000 });
   if (!url) return { verdict: 'unverifiable', detail: 'no origin remote configured' };
   if (readCachedPrivateVerdict(url) !== null) return { verdict: 'private' };
   const v = await verifyRepoVisibility({ originUrl: url, repoDir: root });
-  writeVisibilityCache(url, v);
+  if (v.verdict === 'private') noteRemoteVerdict(url, v, { seen: false });
   if (v.verdict === 'private') return { verdict: 'private' };
   if (v.verdict === 'public') return { verdict: 'not_private', detail: v.detail };
   return { verdict: 'unverifiable', detail: v.detail };
 }
 
-/** File-plane escape hatch [D18]: `gbrain config set push.allow_unverified_remote true`.
+export const PUBLIC_CHATS_REASON = 'origin is public and the unpushed commits hold imported chats (.gbrain-owned/), so nothing was pushed. Make the repository private and push again';
+/** Every commit that touches an owned folder, at any depth of the repository. Ask with `--full-history`: with a path, Git otherwise follows only one side of a merge. */
+export const OWNED_FOLDER_PATHSPEC = `:(glob)**/${OWNED_FOLDER_ROOT}/**`;
+
+/** Where `git push origin` sends the commits: every push URL, or the fetch URL when none is set. */
+function pushUrls(root: string, originUrl: string): string[] {
+  const urls = tryGit(root, ['remote', 'get-url', '--push', '--all', 'origin'], { timeoutMs: 10_000 })?.split('\n').map(u => u.trim()).filter(Boolean);
+  return urls?.length ? urls : [originUrl];
+}
+
+/**
+ * Whether pushing `target` to `url` adds imported chat files there. Asks the remote for its tip, because origin may have been
+ * pointed at another repository since the last fetch; what Git cannot tell counts as yes.
+ */
+function addsChats(root: string, target: string, branch: string, url: string): boolean {
+  const tip = tryGit(root, [...pushSsrfFlags(), 'ls-remote', '--heads', '--end-of-options', url, `refs/heads/${branch}`], { timeoutMs: 120_000, auth: true })?.split(/\s/)[0];
+  if (!tip) return true;
+  // `-c` names a merge's files only where it differs from all its parents, so merging a branch older than the chats already there adds none.
+  return tryGit(root, ['--no-replace-objects', 'log', '--full-history', '-c', '--root', '--name-only', '--format=', '--no-show-signature', '--no-follow', `${tip}..${target}`, '--', OWNED_FOLDER_PATHSPEC]) !== '';
+}
+
+/** File-plane off switch for the check and the warning: `gbrain config set push.allow_unverified_remote true`.
  * Read tolerantly from ~/.gbrain/config.json — detached hook children never see
  * a shell export, and the DB plane is unreadable while a serve holds the
  * single-writer lock, so the file plane is the only channel that always works. */
@@ -908,18 +930,28 @@ export function managedPushRefusal(dir: string, root: string | null | undefined,
 
 type PushFailure = Pick<WorkspacePushResult, 'reason' | 'code' | 'suggestion' | 'detail'> & { status: 'error' | 'push_failed' | 'blocked_history' };
 
+/** Set on the push a session hook starts by itself. A commit the user's own Git hook refused is not brought to that hook again (#295631). */
+export const PUSH_UNSEEN_ENV = 'GBRAIN_PUSH_UNSEEN';
+
+/** The result of a refusal by the user's own hook. */
+const hookFailure = (root: string, e: OperationError) => ({ code: e.code, reason: e.message,
+  suggestion: `${e.suggestion ?? ''} In this workspace that is: gbrain sources push --path ${shellQuote(root)}`.trim(), ...(e.detail !== undefined ? { detail: String(e.detail) } : {}) });
+
+const unattended = () => process.env[PUSH_UNSEEN_ENV] === '1';
+
 /**
  * Step 7 of {@link workspacePush}: the push carries every local commit origin lacks, including ones a script made with
  * plain `git commit` that the staged scan never saw, so the exact commit pushed is range-scanned against origin's tip,
  * read from origin itself (the pull may have fetched another upstream remote) and leased on (#8902). Tags never ride
  * along. Returns the failure (blocked_history for a scan refusal), or null when pushed.
  */
-function pushScannedHead(root: string, branch: string, log: (line: string) => void, scanTimeoutMs?: number): PushFailure | null {
-  const target = tryGit(root, ['rev-parse', '--verify', 'HEAD^{commit}']);
-  if (!target) return { status: 'error', reason: 'HEAD names no commit; nothing to push' };
+function pushScannedCommit(root: string, target: string, branch: string, log: (line: string) => void, scanTimeoutMs?: number): PushFailure | null {
   const heads = tryGit(root, [...pushSsrfFlags(), 'ls-remote', '--heads', 'origin', `refs/heads/${branch}`], { timeoutMs: 120_000, auth: true });
   if (heads === null) return { status: 'push_failed', reason: `could not read origin's ${branch}; nothing pushed` };
-  const fetched = !heads || tryGit(root, [...pushSsrfFlags(), 'fetch', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--no-tags', 'origin',
+  const upstream = { root, branch, remote: 'origin', mergeRef: `refs/heads/${branch}`, trackingRef: `refs/remotes/origin/${branch}` };
+  const ask = (args: string[]) => runGit(root, args);
+  const held = askSync(upstreamHeld(upstream.trackingRef, 'origin'), ask);
+  const fetched = !heads || tryGit(root, [...pushSsrfFlags(), '-c', 'core.logAllRefUpdates=true', 'fetch', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--no-tags', 'origin',
     `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { timeoutMs: 120_000, auth: true }) !== null;
   if (!fetched) return { status: 'push_failed', reason: `could not fetch origin's ${branch}; nothing pushed` };
   const base = heads ? tryGit(root, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`]) ?? '' : '';
@@ -934,13 +966,79 @@ function pushScannedHead(root: string, branch: string, log: (line: string) => vo
       ...(refusal.detail !== undefined ? { detail: String(refusal.detail) } : {}) };
   }
   try {
-    git(root, [...pushSsrfFlags(), 'push', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--no-follow-tags', '--recurse-submodules=no', `--force-with-lease=refs/heads/${branch}:${base}`, 'origin', `${target}:refs/heads/${branch}`], {
+    assertUpstreamKept(upstream, base || null, target, held,
+      () => tryGit(root, [...pushSsrfFlags(), 'fetch', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--no-tags', '--unshallow', 'origin', upstream.mergeRef], { timeoutMs: 300_000, auth: true }) !== null);
+  } catch (e) {
+    if (!(e instanceof OperationError)) throw e;
+    log(`PUSH BLOCKED: ${e.code}: ${e.message}`);
+    return { status: 'push_failed', code: e.code, reason: e.message, ...(e.suggestion ? { suggestion: e.suggestion } : {}), ...(e.detail !== undefined ? { detail: String(e.detail) } : {}) };
+  }
+  try {
+    obeyPrePushSync(root, { remote: 'origin', branch, sha: target, ref: `refs/heads/${branch}`, tip: base }, target, unattended());
+  } catch (e) {
+    return { status: 'push_failed', ...(e instanceof OperationError ? hookFailure(root, e) : { reason: (e as Error).message }) };
+  }
+  try {
+    git(root, [...pushSsrfFlags(), 'push', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--no-verify', '--no-follow-tags', '--recurse-submodules=no', `--force-with-lease=refs/heads/${branch}:${base}`, 'origin', `${target}:refs/heads/${branch}`], {
       timeoutMs: 120_000, auth: true,
     });
+    if (!askSync(pushesElsewhere('origin'), ask)) askSync(noteUpstream(upstream.trackingRef, target), ask);
+    clearUpstreamReplaced(root);
     return null;
   } catch (e) {
     return { status: 'push_failed', reason: `git push failed: ${(e as Error).message.slice(0, 200)}` };
   }
+}
+
+/**
+ * One line naming the merge, rebase, cherry-pick or stash pop that isn't finished in `root`, or null (#13741). `git add -A` would
+ * mark its conflicts resolved as they stand, and the push would publish them. Same checks as `gbrain git commit-push`; ending
+ * the operation is up to the agent's harness and the user.
+ */
+async function unfinishedGitOperation(root: string): Promise<Required<Pick<WorkspacePushResult, 'code' | 'reason'>> | null> {
+  const [{ assertNoOperationInProgress }, { unmergedPaths }] = await Promise.all([import('./git/commit-push.ts'), import('./git/skipped-paths.ts')]);
+  try {
+    assertNoOperationInProgress(root);
+    return unmergedPaths(root, []).length // no paths named: the whole index
+      ? { code: 'commit_paths_unmerged', reason: `commit_paths_unmerged: A git merge or stash pop has unresolved conflicts in ${root}. Nothing was committed or pushed.` }
+      : null;
+  } catch (e) {
+    if (!(e instanceof OperationError)) throw e;
+    return { code: e.code, reason: `${e.code}: ${e.message} Nothing was committed or pushed.` };
+  }
+}
+
+/** Puts back what an update of the checkout that stopped left cut short or missing (#14140); `git add -A` would take it for the user's edits. What it says when it can't, or when the user may have made such an edit. */
+async function cutShortByUpdate(root: string): Promise<Required<Pick<WorkspacePushResult, 'code' | 'reason' | 'suggestion'>> | null> {
+  const [{ acquireCommitLockAsync }, { assertNoneCutShort, hasUnfinishedMove }] = await Promise.all([import('./git/commit-push.ts'), import('./git/unfinished-move.ts')]);
+  if (!hasUnfinishedMove(root)) return null;
+  try {
+    const lock = await acquireCommitLockAsync(root);
+    try { assertNoneCutShort(root, ['.']); } finally { await lock.release(); }
+    return null;
+  } catch (e) {
+    if (!(e instanceof OperationError)) throw e;
+    return { code: e.code, reason: `${e.code}: ${e.message}`, suggestion: e.suggestion ?? '' };
+  }
+}
+
+/** Step 5 of {@link workspacePush}. A refusal by the user's own hook leaves nothing staged for a later commit to sweep in, as a blocked secret does; the files keep their bytes. */
+function commitStaged(root: string, message: string): { committed: boolean; failed?: Pick<WorkspacePushResult, 'reason' | 'code' | 'suggestion' | 'detail'> } {
+  if (tryGit(root, ['diff', '--cached', '--quiet']) !== null) return { committed: false };
+  const tree = tryGit(root, ['write-tree']) ?? '';
+  let refusal = unattended() && tree ? refusedBefore(root, tree) : null;
+  if (!refusal) {
+    try {
+      commitRecorded(root, message);
+      return { committed: true };
+    } catch (e) {
+      const { status, stdout, stderr } = e as { status?: number | null; stdout?: unknown; stderr?: unknown };
+      refusal = commitHookRefusal(root, { code: status ?? null, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }, tree);
+      if (!refusal) return { committed: false, failed: { reason: `stage/commit failed: ${(e as Error).message.slice(0, 200)}` } };
+    }
+  }
+  tryGit(root, ['reset', '-q']);
+  return { committed: false, failed: hookFailure(root, refusal) };
 }
 
 export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspacePushResult> {
@@ -980,11 +1078,13 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
     };
   }
 
+  const previous = readPushStatusForRoot(root);
   const finish = (r: WorkspacePushResult): WorkspacePushResult => {
     // B4: written on success AND failure — only by the lock WINNER (a skip
     // must not clobber the in-flight run's eventual status). Keyed per root
     // [D13] so one workspace's success can never mask another's failure.
-    writePushStatus({
+    // A refusal already on record is not announced again.
+    if (r.code !== 'git_hook_refused' || previous?.code !== r.code || previous.reason !== r.reason) writePushStatus({
       ts: new Date().toISOString(),
       ok: r.ok,
       ...(r.code !== undefined ? { code: r.code } : {}),
@@ -1012,6 +1112,17 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
 
   try {
     if (opts.holdLockMs && opts.holdLockMs > 0) await sleep(opts.holdLockMs);
+
+    const unfinished = await unfinishedGitOperation(root);
+    if (unfinished) {
+      log(`PUSH BLOCKED: ${unfinished.reason}`);
+      return finish({ ok: false, status: 'error', ...unfinished, repoRoot: root, branch });
+    }
+    const cut = await cutShortByUpdate(root);
+    if (cut) {
+      log(`PUSH BLOCKED: ${cut.reason}`);
+      return finish({ ok: false, status: 'error', ...cut, repoRoot: root, branch });
+    }
 
     // 2. deny-glob inputs: tracked + untracked listings. `--others` deliberately WITHOUT
     // --exclude-standard: a gitignored deny match (brain.pglite behind a
@@ -1144,65 +1255,18 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
     }
 
     // 5. commit (COMMIT FIRST, then pull — see step 6) [CX2-7].
-    let committed = false;
-    try {
-      const clean = tryGit(root, ['diff', '--cached', '--quiet']) !== null;
-      if (!clean) {
-        commitRecorded(root, opts.commitMessage ?? 'gbrain: workspace push');
-        committed = true;
-      }
-    } catch (e) {
-      return finish({
-        ok: false, status: 'error', repoRoot: root, branch,
-        reason: `stage/commit failed: ${(e as Error).message.slice(0, 200)}`,
-      });
-    }
+    const commit = commitStaged(root, opts.commitMessage ?? 'gbrain: workspace push');
+    if (commit.failed) return finish({ ok: false, status: 'error', repoRoot: root, branch, ...commit.failed });
+    const { committed } = commit;
 
-    // Remote-privacy gate [G8] — after the local commit (committing is safe
-    // and preserves the work either way), before anything touches the remote.
-    if (tryGit(root, ['remote', 'get-url', 'origin'], { timeoutMs: 10_000 }) === null) {
+    const originUrl = tryGit(root, ['remote', 'get-url', 'origin'], { timeoutMs: 10_000 });
+    if (originUrl === null) {
       return finish({
         ok: false, status: 'error', repoRoot: root, branch, committed,
         reason: 'no origin remote configured — nothing to push to',
       });
     }
-    // Escape-hatch resolution [D18], most explicit first: CLI flag > env var >
-    // file-plane config. Every path warns loudly. The hatches downgrade ONLY
-    // the `unverifiable` verdict — the ladder still runs and an affirmatively
-    // PUBLIC origin refuses regardless, matching every piece of user-facing
-    // copy ("for self-hosted git you trust", never "push to public repos").
-    const unverifiedVia = opts.allowUnverifiedRemote
-      ? 'the allow-unverified-remote flag'
-      : process.env.GBRAIN_ALLOW_UNVERIFIED_REMOTE === '1'
-        ? 'GBRAIN_ALLOW_UNVERIFIED_REMOTE=1'
-        : configAllowsUnverifiedRemote()
-          ? 'config push.allow_unverified_remote (sticky — unset it once verification works)'
-          : null;
-    {
-      const privacy = await verifyRemotePrivacy(root);
-      if (privacy.verdict === 'not_private') {
-        const reason = `origin is not private: ${privacy.detail} — refusing to push workspace contents` +
-          (unverifiedVia !== null ? ` (the unverified-remote override via ${unverifiedVia} does NOT cover proven-public origins)` : '');
-        log(`PUSH REFUSED: ${reason}`);
-        return finish({
-          ok: false, status: 'refused_visibility', repoRoot: root, branch, committed, reason,
-        });
-      }
-      if (privacy.verdict === 'unverifiable') {
-        if (unverifiedVia !== null) {
-          log(`WARN: origin visibility unverifiable — pushing anyway via ${unverifiedVia}; you are trusting this remote`);
-        } else {
-          const reason =
-            `cannot verify origin visibility (${privacy.detail}) — refusing to push. ` +
-            `Pass --allow-unverified-remote (or set GBRAIN_ALLOW_UNVERIFIED_REMOTE=1, or ` +
-            '`gbrain config set push.allow_unverified_remote true`) for self-hosted git you trust.';
-          log(`PUSH REFUSED: ${reason}`);
-          return finish({
-            ok: false, status: 'refused_visibility', repoRoot: root, branch, committed, reason,
-          });
-        }
-      }
-    }
+    const urls = pushUrls(root, originUrl);
 
     // 6. pull AFTER commit [CX2-7] — a dirty tree is impossible here short of
     // a mid-run writer, and divergenceSafePull handles that as skipped_dirty.
@@ -1215,6 +1279,7 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
           reason: pull.detail,
         });
       }
+      if (pull.status === 'blocked') log(`WARN: ${pull.detail} Pushing the committed HEAD anyway`);
       if (pull.status === 'skipped_dirty') {
         log('WARN: tree re-dirtied mid-run — pull skipped; pushing the committed HEAD anyway');
       }
@@ -1223,15 +1288,38 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
       log(`WARN: pull failed (${(e as Error).message.slice(0, 120)}); attempting push`);
     }
 
+    // Imported chats stay out of a public repository. Asked after the pull, so the remote's own commits are known here, about
+    // the one commit the push then names (another can land meanwhile) and the history it sends (`git replace` hides part of it from `git log`).
+    const target = tryGit(root, ['rev-parse', '--verify', 'HEAD^{commit}']);
+    if (!target) return finish({ ok: false, status: 'error', repoRoot: root, branch, committed, reason: 'HEAD names no commit; nothing to push' });
+    const chats = tryGit(root, ['--no-replace-objects', 'rev-list', '--count', '--full-history', target, '--', OWNED_FOLDER_PATHSPEC]) !== '0';
+    for (const url of chats ? urls : []) {
+      if (!await remoteIsPublic({ originUrl: url, repoDir: root }) || !addsChats(root, target, branch, url)) continue;
+      const reason = PUBLIC_CHATS_REASON;
+      log(`PUSH REFUSED: ${reason}`);
+      return finish({ ok: false, status: 'refused_visibility', repoRoot: root, branch, committed, reason });
+    }
+
+    // Said right before the push, so a run that stops earlier doesn't use the warning up.
+    const quiet = opts.allowUnverifiedRemote || process.env.GBRAIN_ALLOW_UNVERIFIED_REMOTE === '1' || configAllowsUnverifiedRemote();
+    const notices: string[] = [];
+    for (const url of quiet ? [] : urls) {
+      const due = await publicRemoteNotice({ originUrl: url, repoDir: root, seen: opts.seen === true });
+      if (due) notices.push(due);
+    }
+    const notice = notices.join(' ');
+    if (notice) log(`WARN: ${notice}`);
+
     // 7. push — even with no new commit (a prior failure may have left local ahead).
-    const failed = pushScannedHead(root, branch, log, opts.scanTimeoutMs);
-    if (failed) return finish({ ok: false, ...failed, repoRoot: root, branch, committed, ahead: aheadCount(root, branch) });
+    const failed = pushScannedCommit(root, target, branch, log, opts.scanTimeoutMs);
+    if (failed) return finish({ ok: false, ...failed, repoRoot: root, branch, committed, ahead: aheadCount(root, branch), ...(notice ? { notice } : {}) });
 
     const ahead = aheadCount(root, branch) ?? 0;
     log(`pushed ${root} → origin/${branch}${committed ? ' (new commit)' : ''}`);
     return finish({
       ok: true, status: 'pushed', repoRoot: root, branch, committed, ahead,
       ...(excludedUntracked.length > 0 ? { excludedUntracked } : {}),
+      ...(notice ? { notice } : {}),
     });
   } finally {
     lock.handle.release();

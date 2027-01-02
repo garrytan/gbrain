@@ -1225,7 +1225,7 @@ export class ContextFoldStore {
    * calling session. Never crosses session boundaries; returns typed error codes
    * for invalid, evicted, or unknown IDs without throwing.
    */
-  unfold(params: { sessionId?: SessionIdArg; sessionKey?: SessionIdArg; dirKeyOverride?: string | null; id: string; maxChars?: number }): UnfoldResult {
+  unfold(params: { sessionId?: SessionIdArg; sessionKey?: SessionIdArg; dirKeyOverride?: string | null; id: string; maxChars?: number; offset?: number }): UnfoldResult {
     const rawId = typeof params.id === 'string' ? params.id.trim() : '';
     const match = FOLD_ID_RE.exec(rawId);
     if (!match) {
@@ -1271,10 +1271,16 @@ export class ContextFoldStore {
     const cap = typeof params.maxChars === 'number' && Number.isFinite(params.maxChars) && params.maxChars > 0
       ? Math.floor(params.maxChars)
       : DEFAULT_FOLD_UNFOLD_CAP;
-    const truncated = body.length > cap;
+    // A cut output names the offset that reads on, so every part of a long output stays reachable a cap at a time.
+    const offset = typeof params.offset === 'number' && Number.isFinite(params.offset) && params.offset > 0
+      ? Math.min(Math.floor(params.offset), body.length)
+      : 0;
+    const cut = Math.min(body.length, offset + cap);
+    const end = cut < body.length && cut - 1 > offset && /[\uD800-\uDBFF]/.test(body[cut - 1]!) ? cut - 1 : cut; // never between the halves of a surrogate pair
+    const truncated = end < body.length;
     const text = truncated
-      ? `${body.slice(0, cap)}\n[unfold cut this output at ${cap} of ${body.length} chars]`
-      : body;
+      ? `${body.slice(offset, end)}\n[unfold cut this output at ${end} of ${body.length} chars] Call unfold with id "${rawId}" and offset ${end} to read on.`
+      : offset > 0 && offset >= body.length ? `[unfold: this output ends at ${body.length} chars]` : body.slice(offset);
 
     return {
       ok: true,
@@ -1285,6 +1291,8 @@ export class ContextFoldStore {
       totalBytes: Buffer.byteLength(body, 'utf8'),
       totalLines: countLogicalLines(body),
       truncated,
+      offset,
+      nextOffset: truncated ? end : null,
     };
   }
 }
@@ -1317,8 +1325,8 @@ export function __resetSharedFoldStoresForTests(): void {
   sharedStores.clear();
 }
 
-export function unfoldWithConfig(params: { store?: ContextFoldStore | null; config: ResolvedContextFoldingConfig; sessionId?: SessionIdArg; sessionKey?: SessionIdArg; id: string; maxChars?: number }): UnfoldResult {
-  const { store, config, sessionId, sessionKey, id, maxChars } = params;
+export function unfoldWithConfig(params: { store?: ContextFoldStore | null; config: ResolvedContextFoldingConfig; sessionId?: SessionIdArg; sessionKey?: SessionIdArg; id: string; maxChars?: number; offset?: number }): UnfoldResult {
+  const { store, config, sessionId, sessionKey, id, maxChars, offset } = params;
   const rawId = typeof id === 'string' ? id.trim() : '';
   if (!store) {
     return FOLD_ID_RE.test(rawId)
@@ -1326,7 +1334,7 @@ export function unfoldWithConfig(params: { store?: ContextFoldStore | null; conf
       : unfoldErr('invalid_fold_id', rawId, `[unfold error: invalid_fold_id] Invalid fold id ${JSON.stringify(rawId)}. Expected an id from a [folded <id>: ...] note, such as "f1".`);
   }
   try {
-    return store.unfold({ sessionId, sessionKey, id, maxChars: maxChars ?? config.unfoldCap });
+    return store.unfold({ sessionId, sessionKey, id, maxChars: maxChars ?? config.unfoldCap, offset });
   } catch {
     return unfoldErr('fold_not_found', rawId, `[unfold error: fold_not_found] Folded output "${rawId}" is unavailable.`);
   }
@@ -1376,6 +1384,7 @@ export type CompactFoldDelegateReason =
   | 'no_session_id'
   | 'no_budget'
   | 'custom_instructions'
+  | 'transcript_bytes'
   | 'manual_threshold'
   | 'unfold_unavailable'
   | 'no_observation'
@@ -1390,6 +1399,11 @@ export type CompactFoldDelegateReason =
  * when live `assemble()` observations prove foldable tool outputs exist and can
  * reclaim enough budget; otherwise returns a fallback reason so OpenClaw's
  * runtime compactor runs immediately without wasted retries.
+ *
+ * A fold shortens the assembled prompt and leaves the stored chat at its size.
+ * When the host asks because the stored chat passed its byte limit
+ * (`maxActiveTranscriptBytes`), only a summary helps: after a fold OpenClaw drops
+ * the oldest messages on every turn, so no turn can reuse the prompt cache.
  */
 export function planCompactWithFolding(params: {
   store?: ContextFoldStore | null;
@@ -1401,10 +1415,11 @@ export function planCompactWithFolding(params: {
   customInstructions?: string;
   reason?: string;
   compactionTarget?: string;
+  hostTrigger?: string;
 }):
   | { action: 'fold'; tokensBefore: number; tokenBudget: number }
   | { action: 'delegate'; reason: CompactFoldDelegateReason } {
-  const { store, config, sessionId, sessionKey, currentTokenCount, tokenBudget, customInstructions, reason, compactionTarget } = params;
+  const { store, config, sessionId, sessionKey, currentTokenCount, tokenBudget, customInstructions, reason, compactionTarget, hostTrigger } = params;
   if (!config.enabled || !store) return { action: 'delegate', reason: 'disabled' };
 
   const hasId = (typeof sessionId === 'string' && sessionId.trim().length > 0) || (typeof sessionKey === 'string' && sessionKey.trim().length > 0);
@@ -1414,6 +1429,10 @@ export function planCompactWithFolding(params: {
     if (typeof customInstructions === 'string' && customInstructions.trim().length > 0) {
       store.clearFellShort(sessionId, sessionKey);
       return { action: 'delegate', reason: 'custom_instructions' };
+    }
+    if (hostTrigger === 'transcript_bytes') {
+      store.clearFellShort(sessionId, sessionKey);
+      return { action: 'delegate', reason: 'transcript_bytes' };
     }
     if (reason === 'manual' && compactionTarget === 'threshold') {
       store.clearFellShort(sessionId, sessionKey);
@@ -1491,6 +1510,7 @@ export function createUnfoldTool(params: {
       type: 'object',
       properties: {
         id: { type: 'string', description: 'The id from the [folded <id>: ...] note, for example f1' },
+        offset: { type: 'integer', minimum: 0, description: 'Character to start from (default 0); a cut output names the offset that reads on' },
       },
       required: ['id'],
       additionalProperties: false,
@@ -1498,7 +1518,8 @@ export function createUnfoldTool(params: {
     async execute(_toolCallId, args) {
       const id = typeof args?.id === 'string' ? args.id : String(args?.id ?? '');
       const dirKeyOverride = store.resolveFrozenToolDirKey(binding);
-      const res = store.unfold({ dirKeyOverride, id, maxChars: unfoldCap });
+      const offset = typeof args?.offset === 'number' ? args.offset : undefined;
+      const res = store.unfold({ dirKeyOverride, id, maxChars: unfoldCap, offset });
       if (!res.ok) {
         return {
           content: [{ type: 'text', text: res.message }],
@@ -1515,6 +1536,8 @@ export function createUnfoldTool(params: {
           bytes: res.totalBytes,
           lines: res.totalLines,
           truncated: res.truncated,
+          offset: res.offset,
+          next_offset: res.nextOffset,
         },
       };
     },

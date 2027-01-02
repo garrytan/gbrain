@@ -36,11 +36,12 @@ import { lockGenerationKey } from '../engine-sql/fence-holds.ts';
 import { clearHeldGenerationRow } from '../engine-sql/generation-holds.ts';
 import { PageSourceMissingError } from '../page-state/guards.ts';
 import {
-  assertManagedAtomOwned, extractMarkdownVisibility, extractorOwnedAtomSql,
+  assertManagedAtomOwned, atomVisibilityCurrent, extractMarkdownVisibility, extractorOwnedAtomSql,
   heldAtomPrivacyLabels, isPreservableExistingAtom, ownerPrivacyGuardTier, persistAtomGuardLowering,
   preserveAtomMarkdownMetadata, readTranscriptGenerationOwnership, resolveHeldRequestedVisibility,
   supersedeWithdrawnLabelsOnlyProposal,
 } from './atom-preservation.ts';
+import { rowIdOfText } from '../engine-sql/text-row-id.ts';
 
 export interface AtomOrigin {
   kind: 'page' | 'transcript';
@@ -1360,7 +1361,7 @@ export async function reuseManagedAtomCompletion(engine: BrainEngine, session: M
       atom.source_slug === origin.locator
       && (atom.source_hash === expectedHash16 || atom.source_hash === currentHash16)
       && sameInstant(atom.date, page.date)
-      && (page.visibility === 'world') === (atom.visibility === 'world'));
+      && atomVisibilityCurrent(page.visibility, atom.visibility));
     if (!fits) return false;
 
     const gen = state.gen ? parseJsonb<{ input_pin: string | null; activation_id: string | null; pending_items: number | string; active_items: string[] }>(state.gen) : null;
@@ -1485,7 +1486,7 @@ export async function listHeldManagedAtoms(engine: BrainEngine, sourceIds?: stri
       WHERE h.op='managed-atoms' AND h.completed_keys->0->>'held'='true'
         AND ($1::text[] IS NULL OR s.id=ANY($1::text[])) AND s.config->>'role' IS DISTINCT FROM $2
         AND (h.completed_keys->0->>'kind'<>'page' OR EXISTS (SELECT 1 FROM pages p WHERE p.source_id=s.id
-          AND p.id::text=h.completed_keys->0->>'pageId' AND p.content_hash=h.completed_keys->0->>'contentHash' AND p.deleted_at IS NULL))
+          AND p.id=${rowIdOfText("h.completed_keys->0->>'pageId'")} AND p.content_hash=h.completed_keys->0->>'contentHash' AND p.deleted_at IS NULL))
         AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac WHERE ac.op='managed-atoms' AND ac.completed_keys->0->>'failure' IS NULL
           AND ac.completed_keys->0->>'sourceId'=s.id AND ac.completed_keys->0->>'incarnation'=s.incarnation::text
           AND ac.completed_keys->0->>'kind'=h.completed_keys->0->>'kind'

@@ -1,12 +1,11 @@
 name: Fix-wave gate
 
 # The one small check every PR needs, on one runner. `contributor-gate`
-# runs all three even when one fails, names each failure, and fails with it:
+# runs both even when one fails, names each failure, and fails with it:
 # - Outside contributions land only through an independent internal implementation
 #   on a garrytan/gbrain branch (docs/RELEASING.md, "Fix-wave gate"): the head
 #   repository must be garrytan/gbrain with a matching repository id; no label or
 #   override can bypass it.
-# - A Rust PR must not undo master (docs/TESTING.md#rust-master-preservation).
 # - CHANGELOG.md must not move away or lose a large share of its lines unless the
 #   PR carries the `allow-large-doc-deletion` label. Adding or removing it
 #   starts nothing; the job reads the labels when it runs, so re-run it then.
@@ -36,7 +35,8 @@ concurrency:
 
 jobs:
   contributor-gate:
-    runs-on: ubuntu-latest
+    # Undo without a commit: gh variable set LINUX_JOBS_ON_GITHUB --body true (docs/TESTING.md#ci-runner-capacity).
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain' && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 25
     permissions:
       contents: read
@@ -45,6 +45,9 @@ jobs:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+          GIT_HTTP_LOW_SPEED_TIME: '40'
         continue-on-error: true
         with:
           persist-credentials: false
@@ -52,10 +55,16 @@ jobs:
             scripts/fix-wave-gate.ts
             scripts/ci-doc-deletion-guard.ts
           sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+          GIT_HTTP_LOW_SPEED_TIME: '40'
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -66,6 +75,7 @@ jobs:
         timeout-minutes: 2
         with:
           bun-version: 1.4.4
+          no-cache: true  # a pull request's own runs can write the cache this job would read
       # Each step has its own limit, so one that hangs fails by name and the next check still runs.
       - name: Decide
         id: decide
@@ -81,6 +91,8 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+          GIT_HTTP_LOW_SPEED_TIME: '40'
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
@@ -94,21 +106,6 @@ jobs:
           [[ "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD" ]]
           # Downloads the changed files in one request instead of one each.
           git diff --no-ext-diff --no-textconv --no-renames --numstat origin/master "$PR_HEAD" > /dev/null
-      - name: Refuse a Rust PR that undoes master
-        id: rust
-        timeout-minutes: 5
-        if: ${{ !cancelled() && steps.history.outcome == 'success' }}
-        shell: bash
-        env:
-          HEAD_BRANCH: ${{ github.head_ref }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          checker="$RUNNER_TEMP/master-preserved.ts"
-          # This YAML and checker come from master; candidate objects are data.
-          git -C "$GITHUB_WORKSPACE" show origin/master:scripts/check-master-preserved.ts > "$checker"
-          cd "$RUNNER_TEMP"
-          bun --no-env-file "$checker" --repo "$GITHUB_WORKSPACE" --head "$PR_HEAD" --no-fetch --fetch-old-contents --branch "$HEAD_BRANCH"
       - name: Refuse a large CHANGELOG.md deletion or move
         id: changelog
         timeout-minutes: 2
@@ -142,17 +139,16 @@ jobs:
         env:
           DECIDE: ${{ steps.decide.outcome }}
           HISTORY: ${{ steps.history.outcome }}
-          RUST: ${{ steps.rust.outcome }}
           CHANGELOG: ${{ steps.changelog.outcome }}
         run: |
           report() { if [ "$1" != success ]; then echo "::error title=contributor-gate::$2: $1"; fi; }
           report "$DECIDE" "Outside contribution decision (docs/RELEASING.md#fix-wave-gate)"
-          report "$HISTORY" "Download of the PR's commits; the next two checks need it"
-          report "$RUST" "Rust master preservation (docs/TESTING.md#rust-master-preservation)"
+          report "$HISTORY" "Download of the PR's commits; the next check needs it"
           report "$CHANGELOG" "CHANGELOG.md deletion or move"
 
+  # Only an outside pull request gets the comment, so this repository's branches need no machine for it.
   welcome-comment:
-    if: github.event.action == 'opened' && github.event.pull_request.base.ref == 'master'
+    if: github.event.action == 'opened' && github.event.pull_request.base.ref == 'master' && github.event.pull_request.head.repo.full_name != 'garrytan/gbrain'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -167,6 +163,9 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/fix-wave-gate.ts
           sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4

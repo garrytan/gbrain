@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { BrainEngine } from '../engine.ts';
 import { isImageFilePath, type ImportResult } from '../import-file.ts';
 import { loadConfig } from '../config.ts';
@@ -10,6 +11,7 @@ import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
 import { getWorktreeBinding } from './ownership.ts';
 import { SCREENING_SHARED_READS, batchSharedReads, emitFenceNotice, initializeLocalPersistence, pendingAwareResponse, preparePageAdmission, requestPrincipalForContext, withBatchAdmission,
   withLiveSearchable } from './page-mutations.ts';
+import { withKeptFacts } from './kept-facts.ts';
 import { admitBatch } from './page-batch.ts';
 import { writeOutcomeUnknown } from './admission-retry.ts';
 import { assertPersistenceAccepting, waitForWrites } from './service.ts';
@@ -25,10 +27,22 @@ import { withScreeningPaths } from './screening-paths.ts';
 import { readImportSnapshots } from './import-reads.ts';
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import type { WorktreeBinding } from './ownership.ts';
+import { parseMarkdown } from '../markdown.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
 import { writeThroughConfigured } from './switches.ts';
 import { recordPlainDirectoryAgreement } from './plain-directory-drift.ts';
+import { fileMatchesSnapshot } from './page-prepare.ts';
+import { shellQuote } from '../shell-quote.ts';
+import { replaceableFile } from '../facts/file-body-guard.ts';
+import { materializedSnapshot } from './segmented-apply.ts';
+import { isPathContained, realpathOrResolve } from '../path-confine.ts';
+import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
+import { sameSafetyAssessments } from './reconcile-safety.ts';
+import { isSourceDbOnlySlug } from './source-storage.ts';
+import { anotherFolderRefusal, fileBecomesOrigin, fileOfAnotherFolder, noteOfAnotherFolder } from '../import-identity.ts';
+import { editedSince, folderImportRefusal, pageHoldsFile, readErasedPages, readImportBases } from './folder-import-merge.ts';
+import { isCodeFilePath } from '../sync.ts';
 
 /** One file of a managed import batch: its path and the source-relative path its slug is derived from. */
 export interface ManagedImportFile { filePath: string; sourcePath: string }
@@ -90,11 +104,14 @@ export async function managedImportWriteThroughRefusal(engine: BrainEngine, sour
 }
 
 export async function importManagedFile(engine: BrainEngine, filePath: string, sourcePath: string,
-  opts: { sourceId?: string; noEmbed?: boolean; activePack?: ImportPack; signal?: AbortSignal; slugRoot?: string; plainDirectorySync?: boolean } = {}): Promise<ImportResult> {
+  opts: { sourceId?: string; noEmbed?: boolean; activePack?: ImportPack; signal?: AbortSignal; slugRoot?: string; plainDirectorySync?: boolean; folder?: 'keep_edits' | 'files_win'; keepOtherFolders?: boolean } = {}): Promise<ImportResult> {
   const [settled] = await importManagedFiles(engine, [{ filePath, sourcePath }], opts);
   if (settled!.status === 'rejected') throw settled!.reason;
   return settled!.value;
 }
+
+const nullBytesInImport = (path: string, content: string) => opError('content_null_bytes', `${path} holds a NUL byte (U+0000) on line ${content.slice(0, content.indexOf('\u0000')).split('\n').length}, so it was not imported. The other files were.`,
+  'Save a UTF-16 file (a Windows "Unicode" save) as UTF-8, or remove the NUL bytes, then import it again. Leave a binary file out.');
 
 /**
  * Imports files through the source's canonical owner. Every file keeps its own
@@ -105,7 +122,7 @@ export async function importManagedFile(engine: BrainEngine, filePath: string, s
  * there; that file and the rest import after it, as they would one by one.
  */
 export async function importManagedFiles(engine: BrainEngine, files: readonly ManagedImportFile[],
-  opts: { sourceId?: string; noEmbed?: boolean; activePack?: ImportPack; signal?: AbortSignal; slugRoot?: string; plainDirectorySync?: boolean } = {}): Promise<PromiseSettledResult<ImportResult>[]> {
+  opts: { sourceId?: string; noEmbed?: boolean; activePack?: ImportPack; signal?: AbortSignal; slugRoot?: string; plainDirectorySync?: boolean; folder?: 'keep_edits' | 'files_win'; keepOtherFolders?: boolean } = {}): Promise<PromiseSettledResult<ImportResult>[]> {
   const caller = currentSubmissionAuthority();
   if (caller && caller.kind !== 'application' || currentVerifiedLocalWriter()?.remote) {
     throw trustedCliRequired('Managed filesystem import requires the trusted local CLI.');
@@ -147,6 +164,8 @@ export async function importManagedFiles(engine: BrainEngine, files: readonly Ma
       const streamed = await managedStreamedIdentity(sourcePath, inputPath, target, bodyPolicy, sourceId);
       const bytes = streamed ? null : readImportBytes(inputPath);
       const { slug, content, frontmatter_recovery } = streamed ? { slug: streamed.slug, content: undefined, frontmatter_recovery: undefined } : managedImportContent(sourcePath, bytes!, opts.activePack);
+      // #11622: Postgres refuses the whole batch for one such text.
+      if (content?.includes('\u0000')) throw nullBytesInImport(path, content);
       if (slugs.has(slug)) { rest = i; break; }
       slugs.add(slug);
       planned.push({ i, slug, content, ...(frontmatter_recovery ? { frontmatter_recovery } : {}), ...(streamed ? { bodyRef: streamed.bodyRef } : {}), sourcePath, path, inputPath,
@@ -160,7 +179,7 @@ export async function importManagedFiles(engine: BrainEngine, files: readonly Ma
 
 async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
   planned: Array<{ i: number; slug: string; content?: string; frontmatter_recovery?: ImportResult['frontmatter_recovery']; bodyRef?: ManagedImportBodyRef; sourcePath: string; path: string; inputPath: string; inputHash: string; target: string }>,
-  opts: { noEmbed?: boolean; activePack?: ImportPack; plainDirectorySync?: boolean },
+  opts: { noEmbed?: boolean; activePack?: ImportPack; plainDirectorySync?: boolean; folder?: 'keep_edits' | 'files_win'; keepOtherFolders?: boolean },
   fail: (i: number, reason: unknown) => void, done: (i: number, value: ImportResult) => void): Promise<void> {
   const { engine } = ctx;
   const sourceId = binding.source_id;
@@ -170,7 +189,7 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
     principal = await requestPrincipalForContext(ctx);
   } catch (error) { for (const entry of planned) fail(entry.i, error); return; }
   const members = planned.map(entry => ({ ...entry, key: digest({ principal, incarnation: binding.source_incarnation, inputPath: entry.inputPath, sourcePath: entry.sourcePath,
-    path: entry.path, inputHash: entry.inputHash, noEmbed: !!opts.noEmbed, activePack: opts.activePack ?? null, ...(opts.plainDirectorySync ? { plainDirectorySync: true } : {}) }),
+    path: entry.path, inputHash: entry.inputHash, noEmbed: !!opts.noEmbed, activePack: opts.activePack ?? null, ...(opts.plainDirectorySync ? { plainDirectorySync: true } : {}), ...(opts.folder ? { folder: opts.folder } : opts.keepOtherFolders ? { keepOtherFolders: true } : {}) }),
     params: undefined as PendingImport | undefined, stored: undefined as StoredImport | undefined }));
   const readPending = async (keys: string[]) => new Map((await engine.executeRaw<{ fingerprint: string; completed_keys: [StoredImport] }>(
     'SELECT fingerprint,completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=ANY($2::text[])', [IMPORT_OP, keys])).map(row => [row.fingerprint, row.completed_keys[0]]));
@@ -194,6 +213,10 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
     // GBRA-75 wave 10: the screen reads its new members' pages in one batch; a lone member or a failed batch keeps each member's own read.
     const unscreened = members.filter(member => !pending.has(member.key)).map(member => ({ slug: member.slug, sourceId }));
     const screened = unscreened.length > 1 ? await readImportSnapshots(engine, unscreened).catch(() => null) : null;
+    const live = opts.folder && screened ? [...screened.values()].filter((entry): entry is PageSnapshot => !!entry) : [];
+    const root = join(binding.local_path!, binding.relative_path);
+    const bases = await readImportBases(engine, sourceId, root, live);
+    const erased = opts.folder ? await readErasedPages(engine, sourceId, binding.source_incarnation, unscreened.map(ref => ref.slug).filter(slug => !screened?.get(pageSnapshotKey(sourceId, slug)))) : null;
     await withScreeningPaths(async () => { for (const member of members) {
       try {
         const stored = pending.get(member.key);
@@ -206,8 +229,52 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
           inputPath: member.inputPath, inputHash: member.inputHash, targetHash, ...(opts.plainDirectorySync ? { plainDirectorySync: true as const } : {}),
           ownerEpoch: String(binding.owner_epoch), ...(snapshot ? { expected_revision: snapshot.revision } : {}),
           noEmbed: !!opts.noEmbed, ...(opts.activePack ? { activePack: opts.activePack } : {}) };
+        const external = realpathOrResolve(member.target) !== realpathOrResolve(member.inputPath);
+        // The file of the brain that this import would replace may hold text that exists nowhere else.
+        const assertRead = async () => { if (external && targetHash && targetHash !== member.inputHash && /\.mdx?$/i.test(member.path)) await assertCanonicalFileRead(screening, binding, root, member, snapshot, opts.activePack); };
+        let recorded = true, lastRead: string | null = null;
+        // A file inside the source root is the page's own file and holds what the brain wrote.
+        // An image or a code file has no text to merge: importing it replaces the file of that name in the source root.
+        const overwritesOwnFile = isImageFilePath(member.sourcePath) || isCodeFilePath(member.sourcePath);
+        const fromFolder = opts.folder && external && !overwritesOwnFile;
+        if (fromFolder && !snapshot && erased?.has(member.slug)) {
+          if (erased.get(member.slug) === member.inputHash) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
+          throw folderImportRefusal(member.slug, sourceId, member.inputPath, { erased: true });
+        }
+        if (fromFolder && snapshot) {
+          const base = (screened ? bases : await readImportBases(engine, sourceId, root, [snapshot])).get(pageSnapshotKey(sourceId, member.slug)) ?? null;
+          if (snapshot.page.deleted_at) {
+            // Deleting a page is a change made in the brain: an unchanged file leaves it so, and for any other only a person can answer, by restoring the page.
+            if (base?.input === member.inputHash) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
+            throw folderImportRefusal(member.slug, sourceId, member.inputPath, { deleted: true });
+          }
+          const edited = !base || editedSince(base, (await materializedSnapshot(engine, snapshot))!.page);
+          if (base && edited) {
+            if (base.input === member.inputHash && targetHash) { await assertRead(); settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
+          }
+          // A file that agrees with a page it has no record for is admitted once, so its next edit is told from the page's.
+          lastRead = base?.input ?? null;
+          recorded = base?.input === member.inputHash || base?.input === null && !edited;
+          intent.folder = { base, ...(opts.folder === 'files_win' ? { files_win: true as const } : {}) };
+        }
         // #5470: an import whose publication would change nothing takes no admission.
-        if (await unchangedManagedImport(screening, binding, intent, snapshot)) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
+        const unchanged = await unchangedManagedImport(screening, binding, intent, snapshot).catch((error: unknown) => error as Error);
+        const uri = snapshot?.page.source_uri;
+        if (unchanged === true && external && opts.keepOtherFolders !== undefined && snapshot!.page.source_path === member.sourcePath
+          && (uri?.startsWith('file:') ? !opts.keepOtherFolders && fileOfAnotherFolder(snapshot!.page, member.inputPath) : fileBecomesOrigin(uri, true))) {
+          // The text stays the same, and the page belongs to this folder from now on: it had none, or --fresh takes it. Its path doesn't change, so no other page's claim is touched.
+          await engine.refreshPageOrigin(member.slug, { sourceId, sourcePath: member.sourcePath, sourceUri: pathToFileURL(realpathOrResolve(member.inputPath)).href });
+        }
+        if (unchanged === true && recorded) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
+        if (opts.keepOtherFolders && external && unchanged !== true && lastRead !== member.inputHash) {
+          // A page whose own file is in the source root is the brain's: what the brain wrote there is told apart above.
+          const note = noteOfAnotherFolder(snapshot?.page ?? null, member.inputPath);
+          const other = note && !(fromFolder && isPathContained(note, root)) ? note
+            : overwritesOwnFile && !snapshot?.page.source_uri?.startsWith('file:') && targetHash && targetHash !== member.inputHash ? member.target : null;
+          if (other) throw anotherFolderRefusal(member.slug, sourceId, member.inputPath, other);
+        }
+        if (unchanged instanceof Error) throw unchanged;
+        await assertRead();
         member.params = { ...intent, ...(members.length > 1 ? { import_batch: batch } : {}), request_id: randomUUID(), source_id: sourceId };
         fresh.push(member);
       } catch (error) { refuse(member, error); }
@@ -291,13 +358,49 @@ async function submitManagedImports(ctx: OperationContext, batch: string, params
   await Promise.all(rows.map(async (entry, position) => {
     try {
       // #7106: a new segmented page over 4 MiB replies at commit with `searchable: 'pending'`, read live here.
-      const response = await withLiveSearchable(ctx, pendingAwareResponse(ctx, done[position]!));
+      const response = await withKeptFacts(ctx, done[position]!, await withLiveSearchable(ctx, pendingAwareResponse(ctx, done[position]!)));
       if (entry.admitted) emitFenceNotice(ctx, response, done[position]!.slug);
       settled[entry.index] = { status: 'fulfilled', value: { ...response, ...(entry.typeWarning ? { type_warning: entry.typeWarning } : {}),
         ...(entry.slugAdvisory ? { slug_advisory: entry.slugAdvisory } : {}) } };
     } catch (reason) { settled[entry.index] = { status: 'rejected', reason }; }
   }));
   return settled;
+}
+
+/**
+ * #13720: refuses an import that would replace a file of the brain holding text gbrain has not read, whether someone typed
+ * it into a page's file or wrote a new file there. A file that says what its page says, or said in a saved version, is safe
+ * to replace, and so is one whose own import would change nothing: the refusal's advice always has something to do. No other
+ * write replaces such a file either (page-prepare.ts, compareFileTarget).
+ */
+async function assertCanonicalFileRead(ctx: OperationContext, binding: WorktreeBinding, root: string, member: { slug: string; path: string; target: string; inputPath: string },
+  snapshot: PageSnapshot | null, activePack?: ImportPack): Promise<void> {
+  const { engine } = ctx, sourceId = binding.source_id;
+  const bytes = readImportBytes(member.target), text = bytes.toString('utf8');
+  const file = parseMarkdown(text, member.slug);
+  if (snapshot && sameSafetyAssessments(file.frontmatter, snapshot.page.frontmatter ?? {}) && await fileMatchesSnapshot(engine, member.slug, text, snapshot, member.path, activePack)) return;
+  if (snapshot && (await replaceableFile(engine, sourceId, member.slug, member.target, undefined, { alsoCompare: HASH_EPHEMERAL_FRONTMATTER_KEYS })).ok) return;
+  // The file still says what the last import wrote there, or its page is kept in the database only and has everything the file says.
+  if (snapshot && ((await readImportBases(engine, sourceId, root, [snapshot])).get(pageSnapshotKey(sourceId, member.slug))?.disk === sha256(bytes)
+    || isSourceDbOnlySlug(root, member.slug, 'not_db_only') && pageHoldsFile((await materializedSnapshot(engine, snapshot))!, file))) return;
+  if (snapshot && !snapshot.page.deleted_at) {
+    const own = managedImportContent(member.path, bytes, activePack), hash = sha256(bytes);
+    const intent: ManagedImportIntent = { kind: 'managed_file_import', slug: own.slug, content: own.content, sourcePath: member.path, path: member.path, inputPath: member.target, inputHash: hash, targetHash: hash,
+      ownerEpoch: String(binding.owner_epoch), expected_revision: snapshot.revision, noEmbed: true, ...(activePack ? { activePack } : {}) };
+    if (own.slug === member.slug && await screenImport(ctx, binding, intent, snapshot).then(prepared => prepared.noop, () => false)) return;
+  }
+  throw opError('source_changed', `${member.target} holds text gbrain has not read, so ${member.inputPath} was not imported over it. Read it first with gbrain import ${shellQuote(member.target)} --source ${sourceId}, then run this import again.`,
+    `Nothing was changed for this file; the other files of the import continue. gbrain import ${shellQuote(member.target)} --source ${sourceId} puts what the brain's own file says on the page and in its history.`,
+    { detail: 'file_database_drift', fix: { argv: ['gbrain', 'import', member.target, '--source', sourceId], consent: [], actor: 'agent', requires_exclusive: false,
+      why: `Reads the brain's file of page ${member.slug} as it is now, so its text is on the page and in its history.` } });
+}
+
+/** What publishing the unadmitted import `intent` over `snapshot`'s page would do. */
+async function screenImport(ctx: OperationContext, binding: WorktreeBinding, intent: ManagedImportIntent, snapshot: PageSnapshot): ReturnType<typeof prepareManagedImportMutation> {
+  const authority = await submissionAuthority(ctx, 'put_page', binding.source_id, binding.source_incarnation, intent.slug);
+  const row = screeningRequest({ source_id: binding.source_id, source_incarnation: binding.source_incarnation, slug: intent.slug,
+    page_id: snapshot.page.id, worktree_id: binding.worktree_id, authority, intent, operation: 'put_page' });
+  return prepareManagedImportMutation(ctx.engine, row, ctx.config, { snapshot });
 }
 
 /**
@@ -311,17 +414,14 @@ async function unchangedManagedImport(ctx: OperationContext, binding: WorktreeBi
   // screen would pay for every incomplete image and the owner would pay again. The owner decides the hash no-op (one importer call).
   if (isImageFilePath(intent.sourcePath)) return false;
   try {
-    const authority = await submissionAuthority(ctx, 'put_page', binding.source_id, binding.source_incarnation, intent.slug);
-    const row = screeningRequest({ source_id: binding.source_id, source_incarnation: binding.source_incarnation, slug: intent.slug,
-      page_id: snapshot.page.id, worktree_id: binding.worktree_id, authority, intent, operation: 'put_page' });
-    const prepared = await prepareManagedImportMutation(ctx.engine, row, ctx.config, { snapshot });
+    const prepared = await screenImport(ctx, binding, intent, snapshot);
     if ((await inspectUnchanged(ctx.engine, { prepared, snapshot, sourcePath: intent.sourcePath, databaseOnly: !prepared.file })).admitReason) return false;
     await prepared.validate?.(ctx.engine);
     if (intent.plainDirectorySync) await recordPlainDirectoryAgreement(ctx.engine, binding.source_id, binding.source_incarnation, snapshot);
     return true;
   } catch (error) {
-    // #8079: a plain-directory file that would replace a database-only edit is refused here, before any admission.
-    if (intent.plainDirectorySync && error instanceof OperationError && error.code === 'file_drift') throw error;
+    // #8079, #13720: a file that would replace an edit made in the brain is refused here, before any admission.
+    if ((intent.plainDirectorySync || intent.folder) && error instanceof OperationError && error.code === 'file_drift') throw error;
     return false;
   }
 }

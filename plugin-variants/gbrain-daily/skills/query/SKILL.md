@@ -18,6 +18,23 @@ triggers:
   - "relationship between"
   - "connections"
   - "graph query"
+  - "what did I write about"
+  - "look through my notes"
+  - "find it in my notes"
+  - "look across my notes"
+  - "compare my notes"
+  - "from what I saved"
+  - "based on my notes"
+  - "which of my notes"
+  - "my notes disagree"
+  - "make a timeline from my notes"
+  - "draft it from my notes"
+  - "recap my notes on"
+  - "look up what I jotted down"
+  - "how do my versions compare"
+  - "which one did I use"
+  - "what did I decide about"
+  - "pull together what I have on"
 tools:
   - recall
   - search
@@ -30,6 +47,8 @@ tools:
 mutating: false
 when_to_use: "Use when the user asks: \"what do we know about\", \"tell me about\", \"who is\", \"what happened\", \"search for\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # Query Skill
 

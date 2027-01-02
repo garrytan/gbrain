@@ -323,7 +323,7 @@ export const SILENT_READ_RULES: readonly SilentReadRule[] = [
     fix: EMPTY_ANSWER_FIX,
     matcher: site => site.kind === 'promise-catch' && isReadShaped(site) && handlerAnswersEmpty(site),
   },
-  // A Rust brain refuses untyped raw SQL by name; a catch must not turn that refusal into a quiet fallback.
+  // An engine without raw SQL refuses it by name; a catch must not turn that refusal into a quiet fallback.
   {
     ...CAPABILITY_REFUSAL_RULE,
     fix: 'let the refusal through before the fallback: `rethrowCapabilityRefusal(err)` as the handler\'s first statement, or `if (isEngineCapabilityRefusal(err)) throw err`; where the fallback is right on every engine, add `// capability-refusal-ok: <reason>` on the catch line or the line above',

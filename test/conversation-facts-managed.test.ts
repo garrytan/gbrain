@@ -34,6 +34,7 @@ import { runExtractConversationFactsCore, currentConversationVersionToken } from
 import { CONVERSATION_FACTS_INTENT, DEFAULT_BATCH_CAPS, __setConversationBatchCapsForTests, buildConversationPage, conversationGeneration,
   replaceConversationFacts, submitConversationPages } from '../src/core/facts/conversation-publication.ts';
 import { CONVERSATION_EXTRACTOR_VERSION, outcomeExtractorVersion } from '../src/core/facts/audit-sources.ts';
+import { BudgetExhausted } from '../src/core/budget/budget-tracker.ts';
 import { maintenancePreflight } from '../src/core/persistence/prepared-maintenance.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
@@ -41,6 +42,8 @@ import { __setMaintenanceWriteWaitForTests } from '../src/core/persistence/maint
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { exitCodeForCode } from '../src/core/error-catalogue.ts';
 import { conversationOutcomesStaleCheck } from '../src/commands/doctor/checks/conversation-outcomes.ts';
+import { makeExtractConversationFactsHandler } from '../src/core/minions/handlers/extract-conversation-facts.ts';
+import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { managedBrain, type ManagedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
@@ -537,8 +540,44 @@ for (const backend of testBackends()) {
       expect(error?.code).toBe('owner_unavailable');
       expect(calls.n).toBe(1);
       expect(await factsOf(engine, other)).toEqual([]);
+      // A job that names no source leaves that one out and goes on; a job that names it still fails.
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
+        await tx.executeRaw("INSERT INTO sources (id, name) VALUES ('second', 'second')");
+      });
+      const job = (data: Record<string, unknown>) => makeExtractConversationFactsHandler(engine)({ data: { overrideDisabled: true, workers: 1, ...data }, signal: new AbortController().signal } as unknown as MinionJobContext);
+      expect(await job({})).toMatchObject({ sources: [{ source_id: 'second' }], sources_skipped_not_owner: ['default'] });
+      expect(await job({ sourceId: 'default' }).then(() => null, (e: Error & { code?: string }) => e.code)).toBe('owner_unavailable');
     }, { databaseUrl });
   }, 120_000);
+
+  // Reported on #15104. PGLite has one connection, so nothing else can hold the counters there.
+  if (databaseUrl) for (const ending of ['at its cost cap', 'when it is stopped'] as const) {
+    test(`${backend}: pages already paid for are saved although the database is busy while the run ends ${ending}`, async () => {
+      await managedBrain(async brain => {
+        const { engine } = brain, slugs = [SLUG, 'meetings/plan-two', 'meetings/plan-three'], calls = { n: 0 }, stop = new AbortController();
+        await putPage(brain, titled('Plan sync'));
+        await putPage(brain, titled('Plan sync two'), slugs[1]!);
+        await putPage(brain, titled('Plan sync three'), slugs[2]!);
+        const capped = ending === 'at its cost cap', paid = capped ? 2 : 3;
+        let busy: Promise<unknown> | undefined;
+        const hold = () => new Promise<void>(held => {
+          busy = engine.transaction(async tx => { await tx.executeRaw('SELECT 1 FROM persistence_counters FOR UPDATE'); held(); await Bun.sleep(capped ? 7_000 : 2_500); });
+        });
+        await runExtractConversationFactsCore(engine, { sourceId: 'default', slugs, sleepMs: 0, overrideDisabled: true, extractor: async ({ turnText }) => {
+          if (calls.n === paid) throw new BudgetExhausted('the cap is reached', { reason: 'cost', spent: 1, cap: 1 });
+          calls.n++;
+          if (calls.n === paid) { await hold(); if (!capped) setTimeout(() => stop.abort(), 1_000); }
+          return [{ fact: PLAN, kind: 'commitment', confidence: 0.9, entity_slug: null, source: 'test', notability: 'high', ...numbered(turnText) } as ExtractedFact];
+        } }, stop.signal).catch((error: unknown) => { if (capped) throw error; });
+        await busy;
+        expect(calls.n).toBe(paid);
+        await extract(engine, calls, { slugs, factFor: numbered });
+        expect(calls.n).toBe(3);
+        for (const slug of slugs) expect((await factsOf(engine, slug)).filter(fact => fact.startsWith(PLAN))).toHaveLength(1);
+      }, { databaseUrl });
+    }, 120_000);
+  }
 }
 
 test('a lost insert fails the replacement instead of committing a partial batch', async () => {

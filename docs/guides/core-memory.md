@@ -110,7 +110,7 @@ callers follow `memory.core.remote_edit`:
 |---|---|
 | Claude Code & Codex | The session-start hook fits core first under the harness cap (10,000 chars on Claude Code, 10,000 UTF-8 bytes on Codex), trimming whole core pages or emitting an omit notice with `core_omitted: true` if core alone exceeds the cap so active outage alerts still arrive. The heartbeat records `core_chars` and `core_revision` when delivered. `GBRAIN_CORE=0` suppresses core for one session. |
 | OpenClaw | The context engine adds the core block on every turn from a read-only fetch, refreshed at most once a minute and invalidated immediately on trust transitions or world fact withdrawals/purges. |
-| Any MCP client | `context_pack` returns a `core` field and prepends the block to `text`; call it with no `entities` to get core alone. Core counts inside `budget_tokens`. |
+| Any MCP client | `context_pack` returns a `core` field and prepends the block to `text`; call it with no `entities` to get core alone. Core counts inside `budget_tokens`: a block that does not fit keeps the whole pages that do, in priority order, and `text` says how many were left out. The `core` field always has the whole block. |
 | Static instruction files | `gbrain compile-context --include-core` writes core into the compiled file. Targets include `codex-global` (`$CODEX_HOME/AGENTS.md`) and `hermes` (`.hermes.md`, kept out of git). Core is never written into a git-tracked file; `--remove-core` recompiles without it. |
 
 ## Saving before compaction
@@ -129,8 +129,11 @@ Two pieces cover that:
 - When a session's context is about 80% full, or sooner when it is growing
   fast (two more turns the size of the last one would reach the automatic
   compaction point), the next prompt carries one notice telling the agent to
-  save what matters now with `remember` and `items`. It fires once per compaction segment, only when `remember` is
+  save what matters now with `remember` and `items`. It fires once per compaction segment, however
+  much a segment writes and also after a resume, only when `remember` is
   callable, and follows the capture policy (TTL, visibility, exclusions).
+  The notice rides on a prompt: a context that fills up and is compacted while
+  the agent works on without one gets none for that segment.
   Turn it off with `gbrain config set memory.pressure.enabled false`.
 
 ## Configuration

@@ -1494,7 +1494,7 @@ describe('legacy loop: an accepted tool write that is still pending (#5474)', ()
   });
 
   test('a job without a deadline replays only for the maintenance wait, then stays pending', async () => {
-    const restore = __setMaintenanceWriteWaitForTests(120);
+    const restore = __setMaintenanceWriteWaitForTests(600);
     try {
       const { tool, requestIds } = stagedWrite(Number.MAX_SAFE_INTEGER);
       const client = oneWriteThenDone();

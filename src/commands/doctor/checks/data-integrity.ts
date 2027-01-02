@@ -7,6 +7,7 @@
  * src/commands/doctor/registry.ts and src/core/doctor-categories.ts.
  */
 
+import { readSwitch } from '../../../core/config-switches.ts';
 import { startHeartbeat } from '../../../core/progress.ts';
 import {
   jsonbIntegrityCheck,
@@ -17,8 +18,9 @@ import {
   whoknowsHealthCheck,
 } from './core-health.ts';
 import type { Check } from '../../doctor.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { checkError, withSkippedSegmented } from '../check-fix.ts';
+import { managedPersistenceEnabled } from '../../../core/persistence/ownership.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 
 /** Pages `markdown_body_completeness` lists before it reports a floor. */
@@ -50,6 +52,8 @@ async function runIntegrity(ctx: DoctorContext): Promise<Check[]> {
       // v0.40.3.0 T8b (D8): emit integrity-auto RemediationStep.
       // Three-bucket repair handled by `gbrain integrity auto` (the
       // existing CLI). Deterministic — no LLM cost.
+      // A brain with coordinated writes refuses that repair (commands/integrity.ts), so it isn't offered there.
+      const repairable = !await managedPersistenceEnabled(engine);
       const { makeRemediationStep } = await import('../../../core/remediation-step.ts');
       const integrityStep = makeRemediationStep({
         id: 'integrity-auto',
@@ -67,9 +71,8 @@ async function runIntegrity(ctx: DoctorContext): Promise<Check[]> {
       checks.push({
         name: 'integrity',
         status: 'warn',
-        message: `Sampled ${res.pagesScanned} pages; ${res.bareHits.length} bare-tweet phrase(s), ${res.externalHits.length} external link(s). Run: gbrain integrity check (or integrity auto to repair).${unread}`,
-        remediation: [integrityStep],
-        remediation_status: 'remediable',
+        message: `Sampled ${res.pagesScanned} pages; ${res.bareHits.length} bare-tweet phrase(s), ${res.externalHits.length} external link(s). Run: gbrain integrity check${repairable ? ' (or integrity auto to repair)' : ' to list them, then add each citation with gbrain timeline-add'}.${unread}`,
+        ...(repairable ? { remediation: [integrityStep], remediation_status: 'remediable' as const } : { remediation_status: 'human_only' as const }),
       });
     } else {
       checks.push({
@@ -91,7 +94,7 @@ export const integrityEntry: DoctorEntry = { name: 'integrity', emits: ['integri
 async function runJsonbIntegrity(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 10. JSONB integrity (v0.12.3 reliability wave).
   // v0.12.0's JSON.stringify()::jsonb pattern stored JSONB string literals
@@ -178,7 +181,7 @@ export const whoknowsEntry: DoctorEntry = {
 async function runCrossModal(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // v0.36 cross-modal wave: modality column cleanup.
   //
@@ -211,14 +214,11 @@ async function runCrossModal(ctx: DoctorContext): Promise<Check[]> {
           `Fix: \`gbrain backfill modality\``,
       });
     }
-  } catch {
-    // Engine probably doesn't have the modality column (pre-v0.27.1 brain) —
-    // skip silently. Auto-migration will land it on next upgrade.
-    checks.push({
-      name: 'cross_modal_modality_backfill',
-      status: 'ok',
-      message: 'modality column not present (pre-v0.27.1 brain); skipped',
-    });
+  } catch (e) {
+    // A pre-v0.27.1 brain has no such column until its next migration; any other failure measured nothing (#14967).
+    checks.push(isMissingSchemaObject(e, 'column', ['modality', 'embedding_image'])
+      ? { name: 'cross_modal_modality_backfill', status: 'ok', message: 'modality column not present (pre-v0.27.1 brain); skipped' }
+      : checkError('cross_modal_modality_backfill', 'count image chunks without modality=image', e, { details: { health: 'unknown' } }));
   }
 
   // v0.36 Phase 3 — unified_multimodal coverage (D21 source-aware).
@@ -228,10 +228,8 @@ async function runCrossModal(ctx: DoctorContext): Promise<Check[]> {
   // Source-aware: a global 95% can hide 0% coverage for a specific source.
   progress.heartbeat('unified_multimodal_coverage');
   try {
-    const unifiedFlag = await engine.getConfig('search.unified_multimodal').catch(() => null);
-    const unifiedOnlyFlag = await engine.getConfig('search.unified_multimodal_only').catch(() => null);
-    const unifiedOn = unifiedFlag === 'true' || unifiedFlag === '1';
-    const unifiedOnlyOn = unifiedOnlyFlag === 'true' || unifiedOnlyFlag === '1';
+    const unifiedOn = await readSwitch(engine, 'search.unified_multimodal', false).catch(() => false);
+    const unifiedOnlyOn = await readSwitch(engine, 'search.unified_multimodal_only', false).catch(() => false);
 
     if (!unifiedOn) {
       checks.push({
@@ -289,13 +287,10 @@ async function runCrossModal(ctx: DoctorContext): Promise<Check[]> {
         });
       }
     }
-  } catch {
-    // Column probably not present (pre-v0.36 brain pre-migration); skip silently.
-    checks.push({
-      name: 'unified_multimodal_coverage',
-      status: 'ok',
-      message: 'embedding_multimodal column not present yet; skipped',
-    });
+  } catch (e) {
+    checks.push(isMissingSchemaObject(e, 'column', ['embedding_multimodal', 'cc.embedding_multimodal'])
+      ? { name: 'unified_multimodal_coverage', status: 'ok', message: 'embedding_multimodal column not present yet; skipped' }
+      : checkError('unified_multimodal_coverage', 'measure multimodal embedding coverage', e, { details: { health: 'unknown' } }));
   }
   return checks;
 }

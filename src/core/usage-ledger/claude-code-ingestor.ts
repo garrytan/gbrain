@@ -153,6 +153,33 @@ function canonicalClaudeEventId(
   return `cc:line:${sessionId}:${fallbackKey}`;
 }
 
+/** An assistant line's session, message and request ids. */
+function claudeLineIds(entry: Record<string, unknown>, defaultSessionId: string): { sessionId: string; messageId: string | null; requestId: string | null } {
+  const text = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null;
+  const msg = entry.message;
+  return {
+    sessionId: text(entry.sessionId) ?? defaultSessionId,
+    messageId: msg && typeof msg === 'object' ? text((msg as Record<string, unknown>).id) : null,
+    requestId: text(entry.requestId),
+  };
+}
+
+/**
+ * #14960: the request id of each message, by its `cc:msg:` event id, from whichever of its chunks carries one. Read before
+ * the window applies, so a chunk without a request id gets the same event id as the chunk outside the window that has it.
+ */
+function learnRequestIds(filePath: string, content: string, requestIds: Map<string, string>): void {
+  const defaultSessionId = basename(filePath, '.jsonl');
+  for (const line of content.split(/\r?\n/)) {
+    if (!line.includes('"requestId"')) continue;
+    const entry = tryParseJsonObject(line.trim());
+    if (entry?.type !== 'assistant') continue;
+    const { sessionId, messageId, requestId } = claudeLineIds(entry, defaultSessionId);
+    const messageEvent = canonicalClaudeEventId(sessionId, null, messageId, '');
+    if (messageId && requestId && !requestIds.has(messageEvent)) requestIds.set(messageEvent, requestId);
+  }
+}
+
 function mergeBounds(map: Map<string, TimeBounds>, sid: string, tsMs: number): void {
   const cur = map.get(sid);
   if (!cur) {
@@ -418,6 +445,7 @@ function parseClaudeJsonlTranscript(
   content: string,
   fallbackNowMs: number,
   inWindow: (tsMs: number) => boolean,
+  requestIds: ReadonlyMap<string, string>,
 ): ParsedClaudeFile {
   const defaultSessionId = basename(filePath, '.jsonl');
   const collapsedUsage = new Map<string, UsageEventRecord>();
@@ -433,9 +461,7 @@ function parseClaudeJsonlTranscript(
     let entry: Record<string, unknown>;
     try { entry = JSON.parse(trimmed) as Record<string, unknown>; } catch { continue; }
 
-    const sessionId = typeof entry.sessionId === 'string' && entry.sessionId.trim()
-      ? entry.sessionId.trim()
-      : defaultSessionId;
+    const { sessionId, messageId, requestId: ownRequestId } = claudeLineIds(entry, defaultSessionId);
     const parsedEntryTs = parseTimestampMs(entry.timestamp);
     // Only entries carrying an explicit timestamp contribute to session time bounds
     // (timestamp-less metadata like last-prompt/title must never inflate duration).
@@ -448,8 +474,7 @@ function parseClaudeJsonlTranscript(
     const tsMs = parsedEntryTs ?? fallbackNowMs;
 
     if (entry.type === 'assistant') {
-      const requestId = typeof entry.requestId === 'string' && entry.requestId.trim() ? entry.requestId.trim() : null;
-      const messageId = typeof msg.id === 'string' && msg.id.trim() ? msg.id.trim() : null;
+      const requestId = ownRequestId ?? requestIds.get(canonicalClaudeEventId(sessionId, null, messageId, '')) ?? null;
       const uuid = typeof entry.uuid === 'string' && entry.uuid.trim() ? entry.uuid.trim() : `l${lineIndex}`;
       const runId = requestId ?? messageId ?? uuid;
       const eventId = canonicalClaudeEventId(sessionId, requestId, messageId, uuid);
@@ -909,12 +934,14 @@ export function importClaudeCodeUsage(
   const jsonlSessionsInBatch = new Set<string>();
   const mergedBounds = new Map<string, TimeBounds>();
 
+  const requestIds = new Map<string, string>();
   for (const file of files) {
     const content = readFileSync(file, 'utf8');
     const resolvedFormat = detectFormat(file, content, format);
+    if (resolvedFormat === 'jsonl') learnRequestIds(file, content, requestIds);
     const parsed = resolvedFormat === 'otel'
       ? parseOtelFile(content, nowMs)
-      : parseClaudeJsonlTranscript(file, content, nowMs, inWindow);
+      : parseClaudeJsonlTranscript(file, content, nowMs, inWindow, requestIds);
 
     for (const [sid, b] of parsed.sessionBounds.entries()) {
       if (inWindow(b.startMs)) mergeBounds(mergedBounds, sid, b.startMs);
@@ -1064,9 +1091,22 @@ export function importClaudeCodeUsage(
         acceptedOtelUsage.push(item.record);
       }
 
+      // #14960: a message an earlier import counted under its message id, now known by its request id, becomes that one
+      // event; where both are already counted, the message's own is the double.
+      const renameMessageEvent = db.prepare("UPDATE OR IGNORE usage_events SET event_id = $req, run_id = $run WHERE event_id = $msg AND harness = 'claude_code'");
+      const dropMessageEvent = db.prepare("DELETE FROM usage_events WHERE event_id = $msg AND harness = 'claude_code'");
+      for (const [messageEvent, requestId] of requestIds) {
+        renameMessageEvent.run({ $req: canonicalClaudeEventId('', requestId, null, ''), $run: requestId, $msg: messageEvent });
+        dropMessageEvent.run({ $msg: messageEvent });
+      }
+
       const resolvedJsonlTools = resolveBatchAndPersistedTools(db, batchToolUses, batchToolResults, nowMs);
       const recordsToIngest: UsageLedgerRecord[] = [
-        ...jsonlUsage,
+        // A chunk read before the file that has its message's request id still carries the message's event id.
+        ...jsonlUsage.map((record) => {
+          const requestId = requestIds.get(record.event_id);
+          return requestId ? { ...record, event_id: canonicalClaudeEventId('', requestId, null, ''), run_id: requestId } : record;
+        }),
         ...acceptedOtelUsage,
         ...otelTools,
         ...resolvedJsonlTools,

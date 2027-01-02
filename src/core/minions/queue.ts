@@ -25,6 +25,7 @@ import { keepRemovedBackfillSpend } from '../embed-backfill-spend.ts';
 import { withSubmitterLabel } from './job-insight.ts';
 import { adoptSpendAuthorization, legacyDefaultClaimSetSql, legacyDefaultClaimParams, type SpendAuthorization } from './spend-authorization.ts';
 import { validateAttachment } from './attachments.ts';
+import { giveBackHeldSynthesis, HELD_SYNTHESIS_QUEUE, NOT_AWAITING_HANDOFF } from '../engine-sql/held-synthesis.ts';
 import {
   DEFAULT_PRIVATE_QUEUE_LEASE_MS,
   DREAM_INLINE_PRIVATE_QUEUE_PREFIX,
@@ -66,6 +67,7 @@ import {
   logBatchExhausted as auditLogBatchExhausted,
 } from '../audit/batch-retry-audit.ts';
 import { retryOnStalePlan } from '../retry-matcher.ts';
+import { dateFilter } from '../date-filter.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 /** Trusted 4th argument, kept outside user-spread job options. */
 export interface TrustedSubmitOpts {
@@ -230,6 +232,7 @@ export class MinionQueue {
         `(pass {allowProtectedSubmit: true} as the 4th arg to MinionQueue.add)`,
       );
     }
+    if (jobName === 'extract-conversation-facts' && data?.sinceIso != null) data = { ...data, sinceIso: dateFilter('sinceIso', data.sinceIso) };
     // v0.38 (S1.7 + D6) — capability-based gate replaces the v0.31.12 Anthropic
     // pin. The subagent loop now routes through `gateway.toolLoop()` so any
     // provider whose recipe declares tool calling AND supports_subagent_loop
@@ -454,7 +457,7 @@ export class MinionQueue {
     const offset = opts?.offset ?? 0;
 
     const rows = await this.engine.executeRaw<Record<string, unknown>>(
-      `SELECT * FROM minion_jobs ${where} ORDER BY created_at DESC LIMIT $${idx++} OFFSET $${idx}`,
+      `SELECT * FROM minion_jobs ${where} ORDER BY created_at DESC, id DESC LIMIT $${idx++} OFFSET $${idx}`,
       [...params, limit, offset]
     );
     return rows.map(rowToMinionJob);
@@ -512,6 +515,7 @@ export class MinionQueue {
     if (!reason.startsWith(PRIVATE_QUEUE_RECONCILE_REASON_PREFIX)) {
       reason = `${PRIVATE_QUEUE_RECONCILE_REASON_PREFIX}: ${reason}`;
     }
+    await giveBackHeldSynthesis(this.engine, queueName); // #13989
     const rows = await this.engine.executeRaw<{ id: number }>(
       `SELECT id FROM minion_jobs
         WHERE queue = $1
@@ -886,11 +890,11 @@ export class MinionQueue {
       // backlog-drain semantics are unchanged.
       const stale = await this.engine.executeRaw<{ id: number }>(
         `SELECT id FROM minion_jobs
-          WHERE name = $1 AND status = 'waiting'
+          WHERE name = $1 AND status = 'waiting' AND queue <> $4
             AND updated_at < now() - ($2 * interval '1 hour')
           ORDER BY updated_at ASC
           LIMIT $3`,
-        [name, hours, budget]
+        [name, hours, budget, HELD_SYNTHESIS_QUEUE]
       );
       if (stale.length === 0) continue;
       const reason =
@@ -945,17 +949,16 @@ export class MinionQueue {
     // Silent-ignoring a safety flag on a delete path is data loss.
     if (opts?.dryRun) {
       const rows = await this.engine.executeRaw<{ count: string }>(
-        `SELECT count(*)::text as count FROM minion_jobs WHERE status = ANY($1) AND updated_at < $2`, [statuses, olderThan.toISOString()]);
+        `SELECT count(*)::text as count FROM minion_jobs WHERE status = ANY($1) AND updated_at < $2 AND ${NOT_AWAITING_HANDOFF}`, [statuses, olderThan.toISOString()]);
       return parseInt(rows[0]?.count ?? '0', 10);
     }
 
-    // A completed dream synthesis child is the record that its transcript was
-    // synthesized. Archive the key before the row goes, or the next cycle
-    // pays to synthesize the transcript again.
+    // A completed dream synthesis child is the record that its transcript was synthesized: archive its key before the row
+    // goes, or the next cycle pays again. One whose pages still wait for postprocessing (#13989) stays until the next run.
     return this.engine.transaction(async tx => {
       const [row] = await tx.executeRaw<{ count: number; backfills: Record<string, unknown>[] | null }>(`WITH pruned AS (
          DELETE FROM minion_jobs
-         WHERE status = ANY($1) AND updated_at < $2
+         WHERE status = ANY($1) AND updated_at < $2 AND ${NOT_AWAITING_HANDOFF}
          RETURNING name, status, data, idempotency_key, finished_at, ${REMOVED_BACKFILL_SPEND}
        ), archived AS (
          INSERT INTO dream_synthesis_completions (source_id, idempotency_key, completed_at)
@@ -1015,7 +1018,8 @@ export class MinionQueue {
     const by_status: Record<string, number> = {};
     for (const r of statusRows) by_status[r.status] = parseInt(r.count, 10);
 
-    // Type breakdown (within time window)
+    // Type breakdown (within time window). A job is never older by `updated_at` than by its other clocks, so the extra
+    // bound changes no count; it lets Postgres find the window in idx_minion_jobs_queue_status_updated.
     const typeRows = await this.engine.executeRaw<Record<string, unknown>>(
       `SELECT name,
         count(*)::text as total,
@@ -1023,7 +1027,7 @@ export class MinionQueue {
         count(*) FILTER (WHERE status = 'failed')::text as failed,
         count(*) FILTER (WHERE status = 'dead')::text as dead,
         avg(EXTRACT(EPOCH FROM (finished_at - started_at)) * 1000) FILTER (WHERE finished_at IS NOT NULL AND started_at IS NOT NULL) as avg_duration_ms
-       FROM minion_jobs WHERE created_at >= $1
+       FROM minion_jobs WHERE created_at >= $1 AND updated_at >= $1
        GROUP BY name ORDER BY total DESC`,
       [since.toISOString()]
     );
@@ -1038,7 +1042,7 @@ export class MinionQueue {
         count(*) FILTER (WHERE status = 'dead')::text AS d_dead,
         count(*) FILTER (WHERE status = 'cancelled')::text AS d_cancelled
        FROM minion_jobs
-       WHERE finished_at IS NOT NULL AND finished_at >= $1
+       WHERE finished_at IS NOT NULL AND finished_at >= $1 AND updated_at >= $1
          AND status IN ('completed','failed','dead','cancelled')
        GROUP BY name`,
       [since.toISOString()]
@@ -1098,11 +1102,9 @@ export class MinionQueue {
       last_completed: string | null;
     }>(
       `SELECT
-         count(*) FILTER (WHERE status = 'active' AND lock_until > now())::text AS active_healthy,
-         count(*) FILTER (WHERE status = 'waiting')::text AS waiting,
-         max(updated_at) FILTER (WHERE status = 'completed')::text AS last_completed
-       FROM minion_jobs
-       WHERE queue = $1`,
+         (SELECT count(*) FROM minion_jobs WHERE queue = $1 AND status = 'active' AND lock_until > now())::text AS active_healthy,
+         (SELECT count(*) FROM minion_jobs WHERE queue = $1 AND status = 'waiting')::text AS waiting,
+         (SELECT max(updated_at) FROM minion_jobs WHERE queue = $1 AND status = 'completed')::text AS last_completed`,
       [wedgeQueue],
     );
     const wr = wedgeRows[0] ?? { active_healthy: '0', waiting: '0', last_completed: null };
@@ -1150,8 +1152,8 @@ export class MinionQueue {
   /** `excludeWatchdogSuspects`: a worker with jobs in flight never claims a job marked by a shared watchdog drain (watchdog-attribution.ts).
    *  `suspectWaitMs` (GST-2529): once a marked job this worker could claim has waited that long since its requeue, a worker with
    *  jobs in flight claims nothing, so it drains, and one with nothing in flight takes that job first, so it runs alone and soon.
-   *  `excludeNames`: skip these job names (the worker's long-job lane reservation, lanes.ts). */
-  async claim(lockToken: string, lockDurationMs: number, queue: string, registeredNames: string[], opts: { excludeWatchdogSuspects?: boolean; suspectWaitMs?: number; excludeNames?: string[] } = {}): Promise<MinionJob | null> {
+   *  `excludeNames`: skip these job names (the worker's long-job lane reservation, lanes.ts). `onlyTree`: claim only this job and its descendants. */
+  async claim(lockToken: string, lockDurationMs: number, queue: string, registeredNames: string[], opts: { excludeWatchdogSuspects?: boolean; suspectWaitMs?: number; excludeNames?: string[]; onlyTree?: number } = {}): Promise<MinionJob | null> {
     if (registeredNames.length === 0) return null;
     await assertNoUnreviewedJobs(this.engine);
 
@@ -1178,6 +1180,8 @@ export class MinionQueue {
     const suspects = !opts.excludeWatchdogSuspects ? '' : ` AND ${unmarkedJobSql(mark)}${overdue ? ` AND NOT EXISTS (SELECT 1 FROM minion_jobs s WHERE s.queue = $3
            AND s.status = 'waiting' AND s.submission_authority IS NOT NULL AND s.name = ANY($4) AND ${overdue})` : ''}`;
     const names = excludeNames ? ` AND NOT (name = ANY(${param(excludeNames)}))` : '';
+    const tree = opts.onlyTree === undefined ? '' : ` AND id IN (WITH RECURSIVE tree AS (SELECT ${param(opts.onlyTree)}::bigint AS id
+           UNION SELECT c.id FROM minion_jobs c JOIN tree t ON c.parent_job_id = t.id) SELECT id FROM tree)`;
     const rows = await this.engine.executeRawDirect<Record<string, unknown>>(
       `UPDATE minion_jobs SET
         status = 'active',
@@ -1197,7 +1201,7 @@ export class MinionQueue {
         updated_at = now()
        WHERE id = (
          SELECT id FROM minion_jobs
-         WHERE queue = $3 AND status = 'waiting' AND submission_authority IS NOT NULL AND name = ANY($4)${suspects}${names}
+         WHERE queue = $3 AND status = 'waiting' AND submission_authority IS NOT NULL AND name = ANY($4)${suspects}${names}${tree}
          ORDER BY ${overdue && !opts.excludeWatchdogSuspects ? `${overdue} DESC, ` : ''}priority ASC, created_at ASC
          FOR UPDATE SKIP LOCKED
          LIMIT 1
@@ -2008,7 +2012,7 @@ export class MinionQueue {
     await authorizeJobExecution(this.engine, prior);
     const rows = await this.engine.executeRaw<Record<string, unknown>>(
       `UPDATE minion_jobs SET status = 'waiting',
-        lock_token = NULL, lock_until = NULL, updated_at = now()
+        lock_token = NULL, lock_until = NULL, started_at = NULL, updated_at = now()
        WHERE id = $1 AND status = 'paused'
        RETURNING *`,
       [id]

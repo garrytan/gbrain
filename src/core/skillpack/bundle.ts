@@ -30,7 +30,8 @@ export class BundleError extends Error {
       | 'manifest_not_found'
       | 'manifest_malformed'
       | 'skill_not_found'
-      | 'gbrain_root_not_found',
+      | 'gbrain_root_not_found'
+      | 'shared_target',
   ) {
     super(message);
     this.name = 'BundleError';

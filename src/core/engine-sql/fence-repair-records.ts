@@ -2,9 +2,8 @@
  * The bookkeeping statements of `gbrain repair fences` and `gbrain repair slug-conflicts` and their helpers, as typed
  * members: the fence repair attempt store's compare-and-swap (fence-repair/attempts.ts), the per-source checkpoint
  * listing of uncommitted repairs (fence-repair/uncommitted.ts), the oldest hold each kind's verification reports
- * (repair/fences.ts, repair/slug-conflicts.ts) and the last finished maintenance job (fence-repair/hold-fix.ts). Both SQL
- * engines delegate here; the Rust store serves the same members (persistence/op_checkpoint.rs, jobs/status.rs and
- * rust-engine/store-members/fence-repair-records.ts). rust/docs/store/repair-fences.md.
+ * (repair/fences.ts, repair/slug-conflicts.ts) and the last finished maintenance job (fence-repair/hold-fix.ts). Both
+ * SQL engines delegate here.
  */
 import type { BrainEngine } from '../engine.ts';
 

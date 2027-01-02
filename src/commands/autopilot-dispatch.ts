@@ -4,16 +4,13 @@
  * routed to a sleep, a full per-source cycle fan-out or targeted handler
  * submits. Called by runAutopilotDaemon (src/commands/autopilot-daemon.ts).
  */
+import { readSwitch } from '../core/config-switches.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { assertNever, type BrainHealth } from '../core/types.ts';
-import { syncIntervalMinutes } from '../core/meetings/source-config.ts';
-import { MEETINGS_DEFAULT_SYNC_INTERVAL_MIN } from '../core/meetings/types.ts';
-import { SLACK_DEFAULT_SYNC_INTERVAL_MIN } from '../core/slack/types.ts';
-import { IMESSAGE_DEFAULT_SYNC_INTERVAL_MIN } from '../core/imessage/types.ts';
-import { APPLE_CONTACTS_DEFAULT_SYNC_INTERVAL_MIN } from '../core/apple-contacts/types.ts';
-import { PUBLISHED_WORKS_DEFAULT_SYNC_INTERVAL_MIN } from '../core/published-works/types.ts';
 import type { MinionQueue } from '../core/minions/queue.ts';
 import { loadAllSources, parseSourceConfig, sourceConfigHasRemoteUrl, sourceLocalPathSkipWarning, type SourceRow } from '../core/sources-load.ts';
+import { connectorSyncIntervalMs } from '../core/connectors/sync-interval.ts';
+export { connectorSyncIntervalMs };
 import { isConnectorSourceKind } from '../core/persistence/connector-identity.ts';
 import { attemptedConnectorSourceIds, type ConnectorAccountMismatch } from '../core/persistence/connector-state.ts';
 import { connectorAccountMismatches, connectorAccountMismatchSkipWarning } from '../core/persistence/connector-account-mismatch.ts';
@@ -22,6 +19,7 @@ import { isSyncDisabledConfig } from '../core/sync-policy.ts';
 import { automaticSyncSkip, loadActivationPendingSourceIds, reportAutomaticSyncSkip, skipActivationPendingSync } from '../core/sync-policy.ts';
 import { autoDrainWindowClampReason, resolveAutopilotAutoDrainBounds, resolveAutopilotDispatchTimeoutMs } from './autopilot-timeout.ts';
 import {
+  AUTOPILOT_FULL_CYCLE_FLOOR_MINUTES,
   autopilotRemediationIdempotencyKey,
   autopilotTargetedSteps,
   shouldRunAutopilotFullCycle,
@@ -29,9 +27,10 @@ import {
 } from './autopilot-remediation-policy.ts';
 import type { AutopilotDaemonState } from './autopilot-daemon.ts';
 import { logError } from './autopilot.ts';
-import { readTickHealth } from './autopilot-health.ts';
+import { pacedTickHealth, type TickHealthRead } from './autopilot-health.ts';
 import { readCheckoutHead } from '../core/checkout-head.ts';
 import { SYNC_ON_COMMIT_KEY } from '../core/sync-config-keys.ts';
+import { EXTRACT_ATOMS_SWITCH, paidStepOff } from '../core/paid-step-switch.ts';
 import { autopilotPaused } from '../core/autopilot-paths.ts';
 import { cooldownMinForCount, resolveFailureCooldownOpts } from './autopilot-fanout.ts';
 import { EPISODES_SLICE_BUDGET_MS, runScheduledEpisodesTick, type EpisodesService } from '../core/episodes/schedule.ts';
@@ -115,21 +114,20 @@ export async function dispatchAutopilotTick(
 
     await dispatchFreshnessSyncs(engine, queue, { baseInterval, slot, timeoutMs, jsonMode, freshnessHeads: state.freshnessHeads });
     await dispatchAutoDrain(engine, queue, { timeoutMs, jsonMode });
-    const autopilotPlan = await computeAutopilotPlan(engine, repoPath, jsonMode);
-    health = autopilotPlan.health;
-    const { score, plan, estTotal } = autopilotPlan;
-
     // Track time since last full cycle for the 60-min floor.
     const minutesSinceLastFull = (Date.now() - state.lastFullCycleAt) / 60000;
+    const autopilotPlan = await computeAutopilotPlan(engine, state, { repoPath, jsonMode, fullCycleDue: minutesSinceLastFull >= AUTOPILOT_FULL_CYCLE_FLOOR_MINUTES, now: wallNow });
+    health = autopilotPlan.health;
+    const { score, plan, planLength, estTotal } = autopilotPlan;
 
     const shouldFullCycle = shouldRunAutopilotFullCycle({
       score,
-      planLength: plan.length,
+      planLength,
       estimatedSeconds: estTotal,
       minutesSinceLastFull,
     });
 
-    const shouldSleep = shouldSleepHealthyAutopilot(score, plan.length, minutesSinceLastFull);
+    const shouldSleep = shouldSleepHealthyAutopilot(score, planLength, minutesSinceLastFull);
 
     if (shouldSleep) {
       if (jsonMode) {
@@ -609,26 +607,6 @@ export async function sleepWatchingHeads(
  */
 const rateLimitNoticePrinted = new Set<string>();
 
-/**
- * D1: how often autopilot syncs a connector source. GitHub and Google keep the base interval; a meetings or slack
- * source syncs every `sync_interval_min` minutes (default 60 for meetings, 30 for slack; floor 5).
- */
-export function connectorSyncIntervalMs(config: unknown, baseIntervalMs: number): number {
-  const parsed = parseSourceConfig(config) as Record<string, unknown> & { kind?: unknown };
-  const kind = parsed.kind;
-  if (!isConnectorSourceKind(kind)) return baseIntervalMs;
-  switch (kind) {
-    case 'google':
-    case 'github': return baseIntervalMs;
-    case 'meetings': return syncIntervalMinutes(parsed, MEETINGS_DEFAULT_SYNC_INTERVAL_MIN)! * 60_000;
-    case 'slack': return syncIntervalMinutes(parsed, SLACK_DEFAULT_SYNC_INTERVAL_MIN)! * 60_000;
-    case 'imessage': return syncIntervalMinutes(parsed, IMESSAGE_DEFAULT_SYNC_INTERVAL_MIN)! * 60_000;
-    case 'apple-contacts': return syncIntervalMinutes(parsed, APPLE_CONTACTS_DEFAULT_SYNC_INTERVAL_MIN)! * 60_000;
-    case 'published-works': return syncIntervalMinutes(parsed, PUBLISHED_WORKS_DEFAULT_SYNC_INTERVAL_MIN)! * 60_000;
-    default: return assertNever(kind);
-  }
-}
-
 /** Connector sources whose provider asked for a wait the last sync recorded (connectors/api-source.ts `recordRateLimit`): id → epoch ms. */
 export async function readConnectorRateLimits(engine: BrainEngine, now: number): Promise<Map<string, number>> {
   const rows = await engine.executeRaw<{ fingerprint: string; retry_at: string | null }>(
@@ -696,7 +674,7 @@ async function dispatchAutoDrain(
   // Postgres-only — PGLite has no multi-process worker to run the job.
   if (engine.kind === 'postgres') {
     try {
-      if ((await engine.getConfig('autopilot.auto_drain.enabled')) !== 'false') await submitAutoDrains(engine, queue, opts);
+      if (await readSwitch(engine, 'autopilot.auto_drain.enabled', true)) await submitAutoDrains(engine, queue, opts);
     } catch (e) {
       logError('dispatch.auto-drain-gate', e);
     }
@@ -734,6 +712,7 @@ export async function submitAutoDrains(
   queue: MinionQueue,
   { timeoutMs, jsonMode, now = Date.now }: { timeoutMs: number; jsonMode: boolean; now?: () => number },
 ): Promise<void> {
+  if (await paidStepOff(engine, EXTRACT_ATOMS_SWITCH)) return;
   // ── #1685 GAP D: per-source extract_atoms auto-drain ───────────────
   // The silent-backlog incident: the atom backlog grows invisibly when
   // nothing runs extract_atoms. Auto-submit a bounded, PROTECTED drain per
@@ -887,12 +866,26 @@ export async function submitAutoDrains(
   if (next !== pointer) await engine.setConfig(AUTO_DRAIN_NEXT_KIND_KEY, next);
 }
 
-/** The remediation plan autopilot routes on (brain score + doctor/onboard recommendations); score null when health is degraded. */
-async function computeAutopilotPlan(engine: BrainEngine, repoPath: string, jsonMode: boolean) {
+/**
+ * The remediation plan autopilot routes on (brain score + doctor/onboard recommendations); score null when health is
+ * degraded or not read yet. Between two health reads (autopilot-health.ts) the tick routes on the last read's score and
+ * plan size, with no steps: that read's tick submitted them. A tick whose full cycle is due runs it whatever the score,
+ * so it leaves the read, and the steps it would find, to the next one; never twice in a row, because at a long interval
+ * the full cycle is due on every tick.
+ */
+async function computeAutopilotPlan(engine: BrainEngine, state: AutopilotDaemonState, { repoPath, jsonMode, fullCycleDue, now }: {
+  repoPath: string; jsonMode: boolean; fullCycleDue: boolean; now?: () => number;
+}) {
+  const last = (read?: TickHealthRead) => ({
+    health: read?.health ?? null, score: read?.health?.brain_score ?? null, plan: [], planLength: read?.planLength ?? 0, estTotal: read?.estTotal ?? 0,
+  });
+  if (fullCycleDue && !state.healthReadLeft) { state.healthReadLeft = true; return last(state.healthRead); }
+  state.healthReadLeft = false;
+  const { read, fresh } = await pacedTickHealth(engine, state, jsonMode, now);
+  const { health } = read;
+  if (!health || !fresh) return last(read);
   const { computeRecommendations, embeddingProviderConfigured, HOSTED_EMBED_KEY_CONFIG, chatApiKeyConfigured } = await import('../core/brain-score-recommendations.ts');
   const { savedProviderKeys } = await import('../core/ai/saved-provider-keys.ts');
-  const health = await readTickHealth(engine, jsonMode);
-  if (!health) return { health, score: null, plan: [], estTotal: 0 };
   const score = health.brain_score;
   // v0.40.x: recipe-aware embedding-provider check shared with doctor.ts.
   // Resolve the configured model (gateway → DB fallback), then pre-await
@@ -952,5 +945,7 @@ async function computeAutopilotPlan(engine: BrainEngine, repoPath: string, jsonM
   }
   const plan = computeRecommendations(health, ctx, extraRemediations).filter((r) => r.status === 'remediable');
   const estTotal = plan.reduce((s, r) => s + r.est_seconds, 0);
-  return { health, score, plan, estTotal };
+  read.planLength = plan.length;
+  read.estTotal = estTotal;
+  return { health, score, plan, planLength: plan.length, estTotal };
 }

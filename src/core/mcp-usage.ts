@@ -10,7 +10,8 @@
  *
  * Row hygiene (amendments 23 + 30) — encoded HERE, nowhere else:
  *   - JSON-RPC method rows are NOT op calls: 'tools/list', 'initialize',
- *     'notifications/initialized', 'ping' are dropped.
+ *     'notifications/initialized', 'ping', 'resources/list', 'resources/read' are
+ *     dropped, and so is 'refused', a call that was turned away unread.
  *   - The legacy bearer transport (src/mcp/http-transport.ts) logs calls as
  *     'tools/call:<name>' — the prefix is stripped and the row counts as <name>.
  *   - 'surface_change' audit rows (ENG-8, src/core/surface-audit.ts) are
@@ -54,10 +55,20 @@ export const MCP_USAGE_DEFAULT_WINDOW_DAYS = 30;
 /**
  * Operator audit rows that ride the request log and are never pruned: ENG-8
  * surface changes (src/core/surface-audit.ts), GBRA-219 memory setting
- * changes (src/core/facts/writeback-settings.ts) and GST-1094 owner access
- * administration (src/commands/serve-http-access.ts).
+ * changes (src/core/facts/writeback-settings.ts), GST-1094 owner access
+ * administration (src/commands/serve-http-access.ts), and what the owner did
+ * with saved keys (src/commands/serve-http-key-view.ts).
  */
-export const AUDIT_LOG_OPERATIONS: ReadonlySet<string> = new Set(['surface_change', 'memory_setting_change', 'access_admin']);
+export const SAVED_KEY_LOG_OPERATION = 'saved_key';
+export const AUDIT_LOG_OPERATIONS: ReadonlySet<string> = new Set(['surface_change', 'memory_setting_change', 'access_admin', SAVED_KEY_LOG_OPERATION]);
+
+/** A call that was turned away before gbrain read what it asks for (src/mcp/request-log.ts). */
+export const REFUSED_CALL = 'refused';
+
+/** No use of a key: the start of a session and reading resources come along with a call, and a refused one was let in by no key. */
+export const NO_USE_CALLS = [REFUSED_CALL, 'initialize', 'resources/list', 'resources/read'] as const;
+/** For a WHERE: the calls that count as use of a key. */
+export const IS_USE_SQL = `operation NOT IN ('${NO_USE_CALLS.join("', '")}')`;
 
 /** JSON-RPC method / server-plane rows that are not operation calls. */
 export const NON_OP_LOG_ROWS: ReadonlySet<string> = new Set([
@@ -65,6 +76,9 @@ export const NON_OP_LOG_ROWS: ReadonlySet<string> = new Set([
   'initialize',
   'notifications/initialized',
   'ping',
+  'resources/list',
+  'resources/read',
+  REFUSED_CALL,
   ...AUDIT_LOG_OPERATIONS,
 ]);
 

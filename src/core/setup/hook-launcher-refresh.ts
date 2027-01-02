@@ -11,7 +11,8 @@
  *     same apply setup runs, with the plan the receipt records, and only when
  *     the MCP entry is still exactly setup's (so the apply rewrites hooks and
  *     the receipt, nothing else). Codex setup installs, and anything else, get
- *     a line naming the command that fixes it.
+ *     a line naming the command that fixes it; a Codex setup install also gets
+ *     the one [features] key that starts gbrain with the session.
  * Project-scope setup installs are listed, never rewritten: setup writes those
  * from the project directory. This install's launcher file itself is rewritten
  * when stale (no entry changes, so no Codex trust moves). Best-effort; never throws.
@@ -23,7 +24,7 @@ import { codexHookCensus } from '../bootstrap/codex-hooks.ts';
 import { join } from 'node:path';
 import { GBRAIN_HOOK_MARKER_KEY, GBRAIN_SETUP_MARKER_VALUE, claudeUserSettingsPath, codexHooksPath, type ClaudeHookEvent } from '../bootstrap/host-specs.ts';
 import { applyClaudeSetup, claudeSetupPaths, inspectClaudeSetup, readSetupReceipt, type ClaudeSetupPlan } from './claude-code.ts';
-import { codexSetupPaths, readCodexSetupReceipt } from './codex.ts';
+import { CODEX_LAZY_START_KEY, codexSetupPaths, readCodexSetupReceipt, startCodexServerWithSession } from './codex.ts';
 import { ensureHookLauncher, hookLauncherInCommand, hookLauncherPath, hookLauncherState } from './hook-launcher.ts';
 import { localSetupRecords } from './local-receipts.ts';
 import { ownedEntryFingerprint } from '../bootstrap/adopted-connections.ts';
@@ -97,6 +98,9 @@ async function refreshSetup(log: (line: string) => void): Promise<void> {
         const receipt = readCodexSetupReceipt(record.path).setup;
         if (!receipt) continue;
         rerun = setupRerunArgv('codex', receipt).join(' ');
+        const lazyStart = await startCodexServerWithSession(record.path);
+        if (lazyStart === 'removed') log(`Codex: took ${CODEX_LAZY_START_KEY} out of [features] in ${receipt.config_path}; the installed Codex does not know it and starts gbrain with the session anyway.`);
+        if (lazyStart === 'written') log(`Codex: set ${CODEX_LAZY_START_KEY} = false under [features] in ${receipt.config_path}, so Codex starts gbrain with the session and its hooks can answer; set it to true to undo that.`);
         const paths = codexSetupPaths(receipt.name);
         const hooks = codexHookCensus(paths.hooksPath).some((g) => g.lane === 'setup' && g.commands.some(needsLauncher));
         const mcp = !receipt.mcp_plugin && launcherLaneFindings().some((f) => f.harness === 'codex' && f.lane === 'mcp' && f.owner === 'setup' && f.detail.startsWith(`[mcp_servers.${receipt.name}]`));

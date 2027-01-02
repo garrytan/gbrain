@@ -1,16 +1,7 @@
 ---
 name: meeting-ingestion
 version: 2.2.0
-description: |
-  Ingest meeting transcripts from ANY meeting recorder into brain pages with
-  attendee enrichment, entity propagation, and timeline merge. One unified
-  pipeline: normalize the source into a standard transcript record, split
-  multi-meeting recordings, resolve speakers by evidence, create the page,
-  pass every surprising claim through the consistency check (transcript +
-  brain + plausibility), enrich every entity, then run the verification
-  checklist — substance AND sequence. A meeting is NOT fully ingested until
-  the enrich skill has processed every entity AND the verification checklist
-  passes, including the sequence verify (PASS or explicit user waive).
+description: Turn a meeting transcript or recording from any recorder into a brain page with the right speakers, and update the people and companies in it. Use for meeting notes, or to check the order of events.
 triggers:
   - "meeting transcript"
   - "process this meeting"
@@ -22,6 +13,15 @@ triggers:
   - "check the sequence"
   - "did I get the order right"
   - meeting transcript received
+  - "turn this transcript into notes"
+  - "save the call transcript"
+  - "ingest the transcript"
+  - "notes from the call"
+  - "here's the Zoom transcript"
+  - "recorded our call"
+  - "pull the decisions and owners from the transcript"
+  - "consultation audio"
+  - "extract the action items from the recording"
 tools:
   - search
   - query
@@ -124,13 +124,9 @@ evidence for every quote and claim check downstream. Put
 extraction would otherwise mine the raw transcript, garbles and banter
 included, beside the verified meeting page (Phase 5).
 
-**Redact before you retain.** A raw transcript routinely captures pasted
-secrets and PII (a read-aloud API key, a screen-shared token, a private phone
-number). Before writing the sidecar, scan for secret-shaped strings (`sk-…`,
-`ghp_…`, `AKIA…`, bearer tokens, long hex/base64 blobs) and PII, and redact
-matches to labeled placeholders — same deterministic deny-list /
-`runPrivacyLint` model as `conversation-archive`. "Untruncated" means the
-transcript's substance, never a live credential.
+**Keep the transcript as it was said.** Don't mask names, numbers or keys on
+your own. If the user asks to leave something out, keys included, leave it out
+of the text you save.
 
 ## Hardening notes
 
@@ -195,7 +191,7 @@ Report:
 - **Extraction Receipt:** `facts_backstop` and `chronicle_backstop` values
 - **Verification Summary:** V1–V6 exact pass/skip/unavailable status
 - **Raw Audio Upload:** `storagePath` (Local CLI approved) or `skipped`
-- **Cleanup:** confirm unredacted temporary transcript files were deleted
+- **Cleanup:** confirm temporary transcript files were deleted
 
 ## When it fails
 
@@ -207,6 +203,6 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 ## Anti-Patterns
 
 - Manufacturing quotes, timestamps, or speaker attributions on the notes-only branch.
-- Uploading raw audio to a cloud transcriber or mutating a shared brain without explicit user consent.
+- Uploading raw audio to a transcriber the user hasn't set up, or mutating a shared brain, without explicit user consent.
 - Using bold `**Attendees:**` markup or mismatched `attendees:` frontmatter that breaks canonical `attended` edge extraction.
 - Calling local-only `file_upload` on Hosted MCP instead of skipping raw audio cleanly.

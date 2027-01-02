@@ -26,20 +26,21 @@
  */
 
 import { createHash } from 'crypto';
-import { hasScope, operationScopesAllowed } from '../core/scope.ts';
+import express from 'express';
+import { hasAnyWorkScope, hasScope, isWorkOnly, operationScopesAllowed, workIsolatedScopes } from '../core/scope.ts';
 import { createSkillResources } from './skill-resources.ts';
 import { CAPABILITIES_URI } from './capabilities.ts';
 import { resolveAuthCapabilities } from '../core/harness/capabilities.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { buildVisibleToolDefs } from './tool-defs.ts';
-import { MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions } from './instructions.ts';
+import { MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions, WORK_ONLY_INSTRUCTIONS } from './instructions.ts';
 import { httpInstructionTools } from './initialize-context.ts';
 import { ambientOptsFrom, writebackCaller } from '../core/facts/writeback-config.ts';
 import { resolveAgentWriteback } from '../core/facts/writeback-settings.ts';
 import { OWNER_MEMBER_KEY } from '../core/search/private-visibility.ts';
 import { credentialHolders } from '../core/access/owner.ts';
 import { operations, operationsByName, opAllowedForBoundClient } from '../core/operations.ts';
-import { scopeDeniedError } from '../core/ops/op-fix.ts';
+import { scopeDeniedError, workScopeRefusal } from '../core/ops/op-fix.ts';
 import { ON_BEHALF_OF_HEADER } from '../core/access/audience.ts';
 import { ROOM_HEADER } from '../core/access/room.ts';
 import { GUEST_HEADER } from '../core/guests/admission.ts';
@@ -58,6 +59,8 @@ import { episodeRemoteRefusalError } from '../core/ops/episodes.ts';
 import { loadServeConfigs } from './serve-config.ts';
 import { buildDefaultLimiters, type RateLimiter } from './rate-limit.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
+import { logMcpRequest } from '../core/engine-sql/telemetry.ts';
+import { asCaller, currentCaller, forwardedAddress, requestCaller, resolveTrustProxy, type TrustsProxy } from '../core/request-caller.ts';
 import { degradedLastError, isEngineDegraded } from '../core/degraded-marker.ts';
 import { classifyPgAccessError } from '../core/pg-access-classify.ts';
 import { redactConnectionInfo } from '../core/audit/redact-connection-info.ts';
@@ -178,21 +181,6 @@ async function readBodyWithCap(req: Request, cap: number): Promise<string | null
   return new TextDecoder().decode(merged);
 }
 
-/** Resolve client IP. Honors X-Forwarded-For only when GBRAIN_HTTP_TRUST_PROXY=1. */
-function resolveClientIp(req: Request, server: { requestIP: (r: Request) => { address: string } | null }): string {
-  if (process.env.GBRAIN_HTTP_TRUST_PROXY === '1') {
-    const xff = req.headers.get('x-forwarded-for');
-    if (xff) {
-      const first = xff.split(',')[0]?.trim();
-      if (first) return first;
-    }
-    const xRealIp = req.headers.get('x-real-ip');
-    if (xRealIp) return xRealIp.trim();
-  }
-  const sock = server.requestIP(req);
-  return sock?.address || 'unknown';
-}
-
 /** The 401 body for a refused bearer token; GBRA-218 names a member binding that cannot read. */
 function authFailureBody(code: AuthResult['code']): Record<string, string> {
   return code === 'access_member_disabled'
@@ -210,6 +198,16 @@ function qmAudienceRefusal(req: Request, body: { method?: string; params?: any; 
   const op = method === 'tools/call' ? String(params?.name ?? 'unknown') : method!;
   const refused = audienceRefusal(op, { auth, transport: 'http' });
   return method === 'tools/call' ? { log: `tools/call:${op}`, body: { jsonrpc: '2.0', id, result: refused.result } } : { log: op, body: { jsonrpc: '2.0', id, error: refused.rpc } };
+}
+
+/** A work-only login is refused every MCP resource. Null otherwise. */
+function workResourceRefusal({ method, id }: { method?: string; id?: any }, auth: AuthInfo): { log: string; body: Record<string, unknown> } | null {
+  if ((method !== 'resources/list' && method !== 'resources/read') || !isWorkOnly(auth)) return null;
+  return { log: method, body: { jsonrpc: '2.0', id, error: { code: -32600, message: WORK_ONLY_INSTRUCTIONS } } };
+}
+
+function filterWorkTools<T extends { name: string }>(ops: readonly T[], auth: AuthInfo): T[] {
+  return ops.filter(op => !workScopeRefusal(op.name, auth));
 }
 
 export async function startHttpTransport(opts: HttpTransportOptions) {
@@ -321,7 +319,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         principal: { kind: 'legacy_token', id: rowId },
         ...withAttestRight(binding, row, 'legacy'),
         clientName: rowName,
-        scopes: grant.scopes,
+        scopes: workIsolatedScopes(grant.scopes), ...(hasAnyWorkScope(grant.scopes) ? { workOnly: true } : {}),
         sourceId,
         ...(grant.allowedOperations === null ? {} : { allowedOperations: grant.allowedOperations }),
         ...(allowedSources ? { allowedSources } : {}), hasSourceGrant, ...privatePagesAuth(grant), ...readShared,
@@ -346,14 +344,13 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
   }
 
   function logRequest(tokenName: string | null, operation: string, status: string, latencyMs: number) {
-    sql`INSERT INTO mcp_request_log (token_name, operation, latency_ms, status)
-        VALUES (${tokenName}, ${operation}, ${latencyMs}, ${status})`
+    logMcpRequest(engine, { token_name: tokenName, agent_name: null, operation, latency_ms: latencyMs, status })
       .catch(() => { /* best-effort */ });
   }
 
-  const server = Bun.serve({
-    port,
-    async fetch(req, server) {
+  const trustsProxy = express().set('trust proxy', resolveTrustProxy(process.env.GBRAIN_HTTP_TRUST_PROXY)).get('trust proxy fn') as TrustsProxy;
+  const routes = {
+    async fetch(req: Request) {
       const startedMs = Date.now();
       const url = new URL(req.url);
       const path = url.pathname;
@@ -400,7 +397,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         return Response.json({ error: 'method_not_allowed' }, { status: 405, headers: corsHeaders(origin) });
       }
 
-      const ip = resolveClientIp(req, server);
+      const ip = currentCaller()?.address ?? 'unknown';
 
       // Pre-auth IP rate limit. Fires BEFORE the DB lookup so we actually limit brute-force load.
       const ipCheck = limiters.ip.check(ip);
@@ -432,6 +429,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         return Response.json(authFailureBody(auth.code), { status: 401, headers: corsHeaders(origin) });
       }
 
+      currentCaller()!.tokenId = auth.tokenId;
       // Post-auth token-id rate limit. Limits runaway authed clients.
       const tokCheck = limiters.token.check(auth.tokenId!);
       if (!tokCheck.allowed) {
@@ -458,7 +456,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
       }
 
       const { method, params, id } = body;
-      const audienceRefused = qmAudienceRefusal(req, body, auth.auth!); if (audienceRefused) { logRequest(auth.tokenName!, audienceRefused.log, 'error', Date.now() - startedMs); return Response.json(audienceRefused.body, { headers: corsHeaders(origin) }); }
+      const refused = qmAudienceRefusal(req, body, auth.auth!) ?? workResourceRefusal(body, auth.auth!); if (refused) { logRequest(auth.tokenName!, refused.log, 'error', Date.now() - startedMs); return Response.json(refused.body, { headers: corsHeaders(origin) }); }
       // initialize
       if (method === 'initialize') {
         logRequest(auth.tokenName!, 'initialize', 'success', Date.now() - startedMs);
@@ -478,7 +476,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
               serverInfo: { name: 'gbrain', version: VERSION, description: MCP_SERVER_DESCRIPTION },
               capabilities: { tools: {}, resources: {} },
               // #4748: contract (+ opt-in writeback section) + deployment identity.
-              instructions: resolveMcpInstructions(fileConfig, process.env, {
+              instructions: isWorkOnly(auth.auth) ? WORK_ONLY_INSTRUCTIONS : resolveMcpInstructions(fileConfig, process.env, {
                 writeback: ambientOptsFrom(writeback, { remember: canWriteOp('remember'), extractFacts: canWriteOp('extract_facts'), ...writebackCaller(auth.auth, writeback.enabled ? await engine.getConfig(OWNER_MEMBER_KEY).catch(() => null) : null) }),
                 tools: await httpInstructionTools(engine, fileConfig, { ops: surfacedOps, surface, surfaceCeiling: surface, auth: auth.auth!, allowedOps: surfaceAllowedOps }), // F1
                 ...await readInstructionContent(engine),
@@ -527,7 +525,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         // catalog lie E5 (test/truthful-catalog.e2e-lite.test.ts) pins out.
         const gateDisabled = await disabledOpsForPublishGates(engine, fileConfig, { transport: 'http', auth: auth.auth, checkCaller: true });
         const publishGates = publishGatesFromDisabled(surfacedOps, gateDisabled);
-        const callerOps = surfacedOps.filter(op =>
+        const callerOps = filterWorkTools(surfacedOps, auth.auth!).filter(op =>
           isCallable(op, { transport: 'http', surface, scopes: auth.auth!.scopes, publishGates, allowedOps: surfaceAllowedOps })
           && opAllowedForBoundClient(auth.auth!, op));
         const visibleTools = buildVisibleToolDefs(callerOps, advertisedOps(callerOps, surface, advertisedSurface), { strictParams });
@@ -542,14 +540,14 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
       if (method === 'tools/call') {
         const toolName: string = params?.name ?? 'unknown';
         const args: Record<string, unknown> = params?.arguments ?? {};
-        const op = operationsByName[toolName];
+        const op = operationsByName[toolName], workDenial = workScopeRefusal(toolName, auth.auth);
         // #5575: cliOnly ops reach the dispatcher's trusted_local_only refusal (the host command), never a grant-widening scope fix.
-        if (op && !op.localOnly && !op.cliOnly && !operationScopesAllowed(auth.auth!.scopes, op)) {
+        if (workDenial || (op && !op.localOnly && !op.cliOnly && !operationScopesAllowed(auth.auth!.scopes, op))) {
           logRequest(auth.tokenName!, `tools/call:${toolName}`, 'denied_after_list', Date.now() - startedMs);
-          const denial = toolName === EPISODE_QUERY_OP_NAME
+          const denial = workDenial ?? (toolName === EPISODE_QUERY_OP_NAME
             ? await episodeRemoteRefusalError(engine, operationConfig, { remote: true, transport: 'http' })
-            : scopeDeniedError({ op: toolName, required: [op.scope ?? 'read', ...(op.requiredScopes ?? [])], auth: auth.auth,
-              transport: 'http', message: `Tool requires ${op.scope ?? 'read'} scope`, legacy_error: 'permission_denied' });
+            : scopeDeniedError({ op: toolName, required: [op!.scope ?? 'read', ...(op!.requiredScopes ?? [])], auth: auth.auth,
+              transport: 'http', message: `Tool requires ${op!.scope ?? 'read'} scope`, legacy_error: 'permission_denied' }));
           return Response.json({ jsonrpc: '2.0', id, result: qmMemoryToolResult(toolName, errorResult(denial, { remote: true, transport: 'http', auth: auth.auth }, { op: toolName }), req.headers.get(ACTOR_HEADER) != null) },
             { headers: corsHeaders(origin) });
         }
@@ -603,6 +601,13 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         { error: 'unknown_method', message: `Unknown method: ${method}` },
         { status: 400, headers: corsHeaders(origin) },
       );
+    },
+  };
+  const server = Bun.serve({
+    port,
+    fetch(req, server) {
+      const address = forwardedAddress(server.requestIP(req)?.address, req.headers.get('x-forwarded-for'), trustsProxy);
+      return asCaller(requestCaller(address, req.headers.get('user-agent')), () => routes.fetch(req));
     },
   });
 

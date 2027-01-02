@@ -61,6 +61,7 @@ import { requestPrincipalForContext } from '../persistence/page-mutations.ts';
 import { digest } from '../persistence/digest.ts';
 import { modeRequiresSynopsis } from '../embedding-context.ts';
 import { chunkGenerationFilter } from '../search/safe-chunks.ts';
+import { declaredSlugsSql, namesLinkSql } from '../search/declared-origins.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { PRIVACY_ALIASES, privacyAliasSql, privacyPartSql, privateSnapshotFilterFragment, readHonorAliases } from '../search/private-visibility.ts';
@@ -236,7 +237,9 @@ export async function planRestore(engine: BrainEngine, scope: RepairScope, selec
  * the index's whole pending list, so a scan per slug and shape cost more than the full read it replaced on a brain with
  * recent writes). A slug that reads as a JSON number or boolean is also matched as that scalar, since `->>` and
  * jsonb_array_elements_text read one as its text; a number with an exponent over three digits is matched as text only,
- * since the jsonpath cast of one (`1e999999`) overflows numeric and would fail the whole lookup.
+ * since the jsonpath cast of one (`1e999999`) overflows numeric and would fail the whole lookup. A slug that is a date is
+ * also matched as what YAML makes of one without quotes. A `derived_from` link can
+ * write a slug in many ways, so every page of the source with one is a candidate, found through idx_pages_linked_origin.
  */
 function namingSql(from: string, depthOnly = false): string {
   const test = depthOnly ? `'@.event.depth == ' || f.v`
@@ -244,9 +247,11 @@ function namingSql(from: string, depthOnly = false): string {
   return `SELECT p.id, p.source_id, p.slug, p.frontmatter ? 'derived_from' AS declares FROM (
       SELECT n.source_id, ('$ ? (' || string_agg(${test}, ' || ') || ')')::jsonpath AS path
         FROM (SELECT DISTINCT source_id, slug, (dense_rank() OVER (PARTITION BY source_id ORDER BY slug) - 1) / 100 AS part FROM ${from} r) n
-        CROSS JOIN LATERAL (SELECT to_jsonb(n.slug)::text AS v UNION ALL SELECT n.slug WHERE n.slug ~ '^(-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]{1,3})?|true|false)$') f
+        CROSS JOIN LATERAL (SELECT to_jsonb(n.slug)::text AS v UNION ALL SELECT n.slug WHERE n.slug ~ '^(-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]{1,3})?|true|false)$'
+          UNION ALL SELECT to_jsonb(n.slug || 'T00:00:00.000Z')::text WHERE n.slug ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$') f
         GROUP BY n.source_id, n.part) q
-      JOIN LATERAL (SELECT p.id, p.source_id, p.slug, p.frontmatter FROM pages p WHERE p.frontmatter @? q.path AND p.source_id = q.source_id OFFSET 0) p ON true`;
+      JOIN LATERAL (SELECT p.id, p.source_id, p.slug, p.frontmatter FROM pages p WHERE p.frontmatter @? q.path AND p.source_id = q.source_id OFFSET 0) p ON true${depthOnly ? '' : `
+    UNION SELECT p.id, p.source_id, p.slug, true FROM pages p WHERE p.frontmatter ? 'derived_from' AND ${namesLinkSql('p')} AND p.source_id IN (SELECT source_id FROM ${from})`}`;
 }
 
 /**
@@ -277,14 +282,25 @@ export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
       UNION SELECT a.source_id, a.alias_slug FROM cleared c JOIN slug_aliases a ON a.source_id = c.source_id AND a.canonical_slug = c.slug AND a.notes = 'rename'
       UNION SELECT m.source_id, m.old_slug FROM cleared c JOIN slug_rename_history m ON m.source_id = c.source_id AND m.new_slug = c.slug),
     naming AS MATERIALIZED (${namingSql('named')}),
-    depth_naming AS MATERIALIZED (${namingSql('(SELECT DISTINCT source_id, slug FROM naming WHERE declares)', true)}),` : ''}
+    depth_targets AS MATERIALIZED (SELECT DISTINCT source_id, slug FROM naming WHERE declares),
+    depth_named AS MATERIALIZED (SELECT t.source_id, t.slug FROM depth_targets t
+      UNION SELECT a.source_id, a.alias_slug FROM depth_targets t JOIN slug_aliases a ON a.source_id = t.source_id AND a.canonical_slug = t.slug AND a.notes = 'rename'
+      UNION SELECT m.source_id, m.old_slug FROM depth_targets t JOIN slug_rename_history m ON m.source_id = t.source_id AND m.new_slug = t.slug),
+    depth_naming AS MATERIALIZED (${namingSql('depth_named', true)}),` : ''}
     refs AS MATERIALIZED (SELECT p.id, p.source_id, p.slug, p.deleted_at, r.kind, r.ref FROM ${remove ? `(SELECT id FROM naming UNION SELECT id FROM depth_naming) k
       JOIN LATERAL (SELECT pages.id, pages.source_id, pages.slug, pages.deleted_at, pages.frontmatter FROM pages WHERE pages.id = k.id OFFSET 0) p ON true` : 'pages p'}
       CROSS JOIN LATERAL (SELECT 'source_slug' AS kind, p.frontmatter->>'source_slug' AS ref
         UNION ALL SELECT 'depth', p.frontmatter->'event'->>'depth'
-        UNION ALL SELECT 'declared', regexp_replace(declared.slug, '\\.md$', '') FROM jsonb_array_elements_text(
-          CASE jsonb_typeof(p.frontmatter->'derived_from') WHEN 'array' THEN p.frontmatter->'derived_from'
-            WHEN 'string' THEN jsonb_build_array(p.frontmatter->'derived_from') ELSE '[]'::jsonb END) AS declared(slug)${remove ? `
+        UNION ALL SELECT 'depth', renamed.canonical_slug FROM slug_aliases renamed WHERE renamed.source_id = p.source_id
+          AND renamed.alias_slug = p.frontmatter->'event'->>'depth' AND renamed.notes = 'rename'
+        UNION ALL SELECT 'depth', moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = p.source_id
+          AND moved.old_slug = p.frontmatter->'event'->>'depth'
+        UNION ALL SELECT 'declared', named_as.slug FROM unnest(${declaredSlugsSql('p')}) AS declared(slug)
+          CROSS JOIN LATERAL (SELECT declared.slug
+            UNION ALL SELECT renamed.canonical_slug FROM slug_aliases renamed WHERE renamed.source_id = p.source_id
+              AND renamed.alias_slug = declared.slug AND renamed.notes = 'rename'
+            UNION ALL SELECT moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = p.source_id
+              AND moved.old_slug = declared.slug) named_as${remove ? `
         UNION ALL SELECT 'source_slug', renamed.canonical_slug FROM slug_aliases renamed WHERE renamed.source_id = p.source_id
           AND renamed.alias_slug = p.frontmatter->>'source_slug' AND renamed.notes = 'rename'
         UNION ALL SELECT 'source_slug', moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = p.source_id
