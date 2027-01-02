@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 
 type Step = { id?: string; name?: string; run?: string };
@@ -33,6 +33,8 @@ const EXPECTED_PATHS = [
   'test/helpers/empty-database.ts',
   'test/helpers/asked-brain.ts',
   'test/helpers/change-any-row.ts',
+  'test/fixtures/gbrain-yml/**',
+  'test/fixtures/withdrawal-files/**',
   'scripts/require-executed-tests.ts',
   'scripts/run-with-receipt.sh',
   '.github/workflows/rust-next.yml',
@@ -50,6 +52,16 @@ describe('rust-next.yml path scoping and durability jobs', () => {
     expect(workflow.on.push?.branches).toEqual(['master']);
     expect(workflow.on.push?.paths).toEqual(EXPECTED_PATHS);
     expect('workflow_dispatch' in workflow.on).toBe(true);
+  });
+
+  test('every file outside the workspace that Rust code compiles in is on the list', () => {
+    const workspace = join(ROOT, 'rust-next/stage1-integrated');
+    const outside = [...new Bun.Glob('**/*.rs').scanSync(workspace)].filter(file => !file.startsWith('target/')).flatMap(file =>
+      [...readFileSync(join(workspace, file), 'utf8').matchAll(/include(?:_str|_bytes)?!\(\s*"([^"]+)"/g)]
+        .map(match => relative(ROOT, resolve(workspace, file, '..', match[1]!)))
+        .filter(path => !path.startsWith('rust-next/stage1-integrated/')));
+    expect(outside).toContain('test/fixtures/gbrain-yml/examples.json');
+    expect(outside.filter(path => !EXPECTED_PATHS.some(pattern => new Bun.Glob(pattern).match(path)))).toEqual([]);
   });
 
   test('runs locked Linux x86_64 and macOS 26 arm64 F_FULLFSYNC durability jobs', () => {

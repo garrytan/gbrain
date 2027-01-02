@@ -32,6 +32,8 @@ on:
       - 'test/helpers/empty-database.ts'
       - 'test/helpers/asked-brain.ts'
       - 'test/helpers/change-any-row.ts'
+      - 'test/fixtures/gbrain-yml/**'
+      - 'test/fixtures/withdrawal-files/**'
       - 'scripts/require-executed-tests.ts'
       - 'scripts/run-with-receipt.sh'
       - '.github/workflows/rust-next.yml'
