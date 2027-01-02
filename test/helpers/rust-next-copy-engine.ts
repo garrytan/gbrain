@@ -385,11 +385,21 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
         const done = await gbrain(mine, [...args, '--apply', '--expect', seen.hash]);
         expect([done.code, JSON.parse(done.out)]).toMatchObject([0, { status: 'moved', blocked: [], pages: [{ slug, status: 'moved' }] }]);
       };
-      const differ = async () => {
+      const compared = async () => {
         stop(to);
         const all = JSON.parse((await run('compare', to, ['--json'])).out).differences as { count: number; first: Array<{ what: string; name: string; how: unknown }> };
         expect(all.first.length).toBe(all.count);
         return all.first;
+      };
+      // A commit is in Git a moment before the engine has noted it. Stopped in between, it notes it when it runs again, and the same file is told apart in other words.
+      // What is private waits for no commit: the plan at the bench, and at the end this page.
+      const differ = (...closed: string[]) => {
+        const waits = (all: Array<{ name: string; how: unknown }>) => all.some(d => d.how === 'a save that isn\'t in Git yet' && !['bench/notes/plan', ...closed].includes(d.name));
+        return soon(async () => {
+          const all = await compared();
+          if (waits(all)) await get('notes/linked');
+          return all;
+        }, all => !waits(all));
       };
       const before = await differ();
       const text = (await get(slug)).out;
@@ -421,7 +431,7 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
       for (const source_id of ['default', 'desk', 'hers']) expect((await again.call('get_page', { slug, source_id, include_deleted: true })).refused).toBe('page_not_found');
       await again.end();
       expect(await finds('saffron', 'bob', mine)).toEqual([]);
-      const gone = (await differ()).filter(d => ['fact', 'take', 'entry', 'link', 'version'].includes(d.what) && (d.how === 'missing' || d.how === 'extra') && !before.some(b => Bun.deepEquals(b, d)));
+      const gone = (await differ(`default/${slug}`)).filter(d => ['fact', 'take', 'entry', 'link', 'version'].includes(d.what) && (d.how === 'missing' || d.how === 'extra') && !before.some(b => Bun.deepEquals(b, d)));
       expect(gone).toEqual([]);
     }, 120_000);
 

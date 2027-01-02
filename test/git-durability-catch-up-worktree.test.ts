@@ -261,6 +261,63 @@ for (const backend of testBackends()) describe(`[${backend}] turning Git on catc
     expect(pushed(root)).toEqual(names.map(name => `notes/topics/${name}.md`));
   }), 180_000);
 
+  test('Git is turned off and on again between the commit and its push: the commit is pushed', () => twoSources(async brain => {
+    const { engine, root } = brain;
+    await save(brain, 'default', 'topics/alpha');
+    await disposePersistenceConsumer(engine);
+    await setting(engine, 'default', 'enable');
+    const before = git(root, 'rev-parse', 'HEAD');
+    let off: Promise<unknown> | undefined, again: Record<string, any> | undefined;
+    const isOff = async () => (await engine.executeRaw<{ is: string }>('SELECT git_durability AS is FROM persistence_host_bindings')).every(row => row.is === 'disabled');
+    // The owner asks for the setting once more before it pushes, and by then the page is committed.
+    const watched = new Proxy(engine, { get: (target, key) => {
+      const value = Reflect.get(target, key) as unknown;
+      if (typeof value !== 'function') return value;
+      return key !== 'getWorktreeBinding' ? value.bind(target) : async (...args: unknown[]) => {
+        if (!off && git(root, 'rev-parse', 'HEAD') !== before) {
+          off = setting(engine, 'default', 'disable');
+          await waitFor(isOff, { timeoutMs: 20_000, label: 'Git is off' });
+        }
+        return value.apply(target, args);
+      };
+    } });
+    installFaultHook(async point => { if (off && !again && point === 'effect:git:mid') again = await setting(engine, 'default', 'enable'); });
+    try { await runPersistenceEffects(watched, { engine: engine.kind }, { hostId: localHostId(), limit: 10 }); await off; } finally { installFaultHook(undefined); }
+    expect([again, git(root, 'rev-parse', 'HEAD') === before]).toEqual([expect.objectContaining({ applied: true, queued_catch_up: 0 }), false]);
+    await settleManagedGitEffects(engine);
+    expect(pushed(root)).toEqual(['notes/topics/alpha.md']);
+  }), 180_000);
+
+  test('Git is turned off and on again while the owner works through a write of two pages: both are committed', () => twoSources(async brain => {
+    const { engine, ctx, root } = brain;
+    const files = ['notes/memory/unattributed.md', 'notes/notes/a.md'];
+    expect(await call(ctx, 'put_page', { slug: 'notes/a', content: SUPERSEDED })).toMatchObject({ state: 'committed' });
+    expect(await call(ctx, 'remember', { fact: CLAIM, provenance: 'test', visibility: 'world', infer_entity: false })).toMatchObject({ state: 'committed' });
+    await setting(engine, 'default', 'enable');
+    await settleManagedGitEffects(engine);
+    await setting(engine, 'default', 'disable');
+    const [fact] = await engine.executeRaw<{ id: string }>("SELECT id::text AS id FROM facts WHERE source_id='default' AND entity_slug IS NULL AND fact=$1 AND expired_at IS NULL", [CLAIM]);
+    expect(await call(ctx, 'forget', { id: fact!.id })).toMatchObject({ state: 'committed', expired: true });
+    await settleManagedGitEffects(engine);
+    await disposePersistenceConsumer(engine);
+    expect(await setting(engine, 'default', 'enable')).toMatchObject({ queued_catch_up: 1 });
+    const is = async (sql: string) => (await engine.executeRaw<{ is: boolean }>(sql))[0]!.is;
+    const lock = (await acquireWorktree((await getWorktreeBinding(engine, 'default', localHostId()))!, 0, undefined, engine))!;
+    let again: Record<string, any> | undefined;
+    installFaultHook(async point => { if (point === 'effect:git:mid' && !again) { again = {}; again = await setting(engine, 'default', 'enable'); } });
+    try {
+      const pass = runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 });
+      await waitFor(() => is("SELECT count(*)=1 AS is FROM persistence_effects WHERE kind='git' AND state='running'"), { timeoutMs: 20_000, label: 'the owner has the write' });
+      const off = setting(engine, 'default', 'disable');
+      await waitFor(() => is("SELECT bool_and(git_durability='disabled') AS is FROM persistence_host_bindings"), { timeoutMs: 20_000, label: 'Git is off' });
+      await lock.release();
+      await pass; await off;
+    } finally { installFaultHook(undefined); }
+    expect(again).toMatchObject({ applied: true, queued_catch_up: 0 });
+    await settleManagedGitEffects(engine);
+    for (const file of files) expect(git(root, 'show', `origin/main:${file}`)).toContain('forgotten:');
+  }), 180_000);
+
   test('a file edited by hand since does not hold back the other page of the same write', () => twoSources(async brain => {
     const { engine, ctx, root } = brain;
     await setting(engine, 'default', 'enable');

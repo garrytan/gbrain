@@ -351,6 +351,8 @@ describe.skipIf(!PROGRAM)('a move of an ordinary brain gets to its end', () => {
       let isOver = false;
       writeFileSync(bin, `#!/bin/sh\n[ "$1" = compare ] && sleep 20\nexec '${PROGRAM}' "$@"\n`, { mode: 0o755 });
       const moving = over(home, bin, ...LEAVE).finally(() => { isOver = true; });
+      // What was saved before the move began, its owner would have to commit by hand.
+      while (!isOver && !existsSync(join(home, '.gbrain', 'first-try-to-move.json'))) await Bun.sleep(50);
       while (!isOver) await day(n++);
       it = await moving;
     } else {

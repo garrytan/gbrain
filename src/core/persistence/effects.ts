@@ -1307,7 +1307,7 @@ function collectBatchHeadPins(targets: ReadonlyArray<{ path: string; effect: Per
 type Unpushed = Map<string, { binding: WorktreeBinding; items: { effect: PersistenceEffect; outcome: Record<string, unknown>; target?: string }[] }>;
 
 /** The end of a pass: one push per checkout, whose outcome completes every effect committed there. */
-async function pushCommitted(engine: BrainEngine, opts: EffectWorkerOptions, unpushed: Unpushed, takeLock: (binding: WorktreeBinding) => ReturnType<typeof acquireWorktree>): Promise<void> {
+async function pushCommitted(engine: BrainEngine, opts: EffectWorkerOptions, unpushed: Unpushed, skipping: Map<string, string>, takeLock: (binding: WorktreeBinding) => ReturnType<typeof acquireWorktree>): Promise<void> {
   for (const [root, { binding, items }] of unpushed) {
     let pushed: Awaited<ReturnType<typeof pushGitRoot>> | undefined;
     let failure: unknown;
@@ -1319,6 +1319,7 @@ async function pushCommitted(engine: BrainEngine, opts: EffectWorkerOptions, unp
       for (const id of new Set(items.map(item => item.effect.source_id))) turnedOff.set(id, await gitTurnedOff(engine, id, await getWorktreeBinding(engine, id, opts.hostId)));
       // A push takes the whole branch: while one source of this checkout still pushes, every commit goes along and says so.
       if ([...turnedOff.values()].every(off => off)) {
+        skipping.set(binding.worktree_id, root);
         for (const { effect, outcome, target } of items) {
           const off = turnedOff.get(effect.source_id)!;
           try { await completeEffect(engine, effect, { ...outcome, push: off.push, reason: off.reason }); }
@@ -1380,7 +1381,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
         lock = await takeLock(binding);
         if (!lock) throw writerBusy(effect);
         if (recordOnly) { await lock.release(); lock = null; }
-        else if (hardened && (await getWorktreeBinding(engine, effect.source_id, opts.hostId))?.git_durability === 'disabled') hardened = false;
+        else if (hardened && (await getWorktreeBinding(engine, effect.source_id, opts.hostId))?.git_durability === 'disabled') { hardened = false; skipping.set(binding.worktree_id, binding.local_path!); }
       }
       await engine.transaction(async tx => {
         await guardEffectSource(tx, effect, opts.hostId);
@@ -1425,6 +1426,10 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
   const unpushed: Unpushed = new Map();
   // The worktrees, with their roots, where this round records an effect as skipped because Git is off.
   const skipping = new Map<string, string>();
+  const catchUpSkipped = async () => {
+    for (const [worktreeId, root] of skipping) if (await catchUpIfTurnedOn(engine, opts.hostId, worktreeId)) probes.delete(root);
+    skipping.clear();
+  };
   const commitGroup = async (effects: PersistenceEffect[], binding: WorktreeBinding & { local_path: string }) => {
     // A group yields to publications still queued for its worktree: a serial
     // producer (the grandfather step) publishes ahead and its Git work arrives
@@ -1628,9 +1633,10 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
       }
     }
     // Queued again, they are claimed in the next round, which reads the setting anew.
-    for (const [worktreeId, root] of skipping) if (await catchUpIfTurnedOn(engine, opts.hostId, worktreeId)) probes.delete(root);
-    skipping.clear();
+    await catchUpSkipped();
   }
-  await pushCommitted(engine, opts, unpushed, takeLock);
+  await pushCommitted(engine, opts, unpushed, skipping, takeLock);
+  // One that was committed and not pushed is claimed again in the next pass, which has nothing to commit and pushes.
+  await catchUpSkipped();
   return attempted;
 }
