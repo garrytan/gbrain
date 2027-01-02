@@ -447,7 +447,7 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
     await run(id, cfg, fake);
     if (isOld) await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter - 'slack_ids' WHERE source_id=$1`, [id]);
     const body = async (daysAgo: number) => (await pages(id)).find(r => r.slug === daySlug('CGENERAL01', daysAgo))?.body;
-    return { channel: fake.channels[0]!, fake, body, sync: (hours: number, full = false) => run(id, cfg, fake, { now: NOW + hours * HOUR, full }), id };
+    return { channel: fake.channels[0]!, fake, body, sync: (hours: number, full = false) => run(id, cfg, fake, { now: NOW + hours * HOUR, full }), id, cfg };
   }
   const said = (when: number, text: string, user = 'UALICE0001') => ({ ts: slackTs(when), user, text });
   const gone = { subtype: 'tombstone', user: 'USLACKBOT', text: 'This message was deleted.' };
@@ -609,6 +609,111 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
       expect(messages!.split(line).length - 1).toBe(1);
       expect(messages).toContain('Two.');
     }
+  });
+
+  /** What an agent does with the channel's page of a day. */
+  async function onPage(id: string, daysAgo: number, change: ((text: string) => string) | 'delete') {
+    await registerLocalWriter(engine, 'stdio');
+    const ctx = { engine, config: { engine: engine.kind, embedding_disabled: true }, sourceId: id, remote: true, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never;
+    const call = (name: string, params: Record<string, unknown>) => operations.find(o => o.name === name)!.handler(ctx, { slug: daySlug('CGENERAL01', daysAgo), ...params }) as Promise<{ revision: string; content: string }>;
+    const { revision, content } = await call('get_page', { include_content: true }), how = { request_id: crypto.randomUUID(), expected_revision: revision };
+    await (change === 'delete' ? call('delete_page', how) : call('put_page', { ...how, content: change(content) }));
+  }
+
+  /** A day Slack dropped up to 15:00 of, or all of it, and `meanwhile` happens while the next sync waits for Slack's answer about its age. */
+  async function agedWhile(messages: FakeSlack['channels'][number]['messages'], meanwhile: (page: Awaited<ReturnType<typeof saved>>) => Promise<void>, hour: number) {
+    const page = await saved(messages), serve = slackFetch(page.fake), now = () => NOW + 4 * DAY;
+    page.fake.hiddenBefore = at(2, hour) / 1000;
+    let asked = 0;
+    const fetchImpl = async (url: string, init: RequestInit) => {
+      if (/[?&]oldest=0(?:\.0*)?(?:&|$)/.test(url) && asked++ === 0) await meanwhile(page);
+      return serve(url, init);
+    };
+    const sync = (full = false) => runSlackSync(engine, page.id, page.cfg, { ...options, ...(full ? { full: true } : {}) }, { now, api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', fetchImpl, sleep: async () => {}, minDelayMs: 0, now }) });
+    await sync();
+    expect(asked).toBeGreaterThan(0);
+    return { ...page, sync };
+  }
+
+  test('what somebody takes off a page or corrects while a sync waits for Slack stays so', async () => {
+    const day = [said(at(2, 9), 'Good morning.'), { ...said(at(2, 10), 'The door code is 4471.\nIt changes in July.'), replies: [said(at(2, 11), 'Thanks.', 'UBOB000001')] }, said(at(2, 16), 'Back at four.')];
+    for (const hour of [15, 24]) for (const edit of ['line', 'message', 'correction', 'page'] as const) {
+      const { body, sync } = await agedWhile(day, ({ id }) => onPage(id, 2, edit === 'page' ? 'delete'
+        : text => edit === 'line' ? text.replace(/^It changes.*\n/m, '') : edit === 'message' ? text.replace(/^.*4471.*\nIt changes.*\n/m, '') : text.replace('4471', '9900')), hour);
+      for (const full of [false, true]) {
+        const now = await body(2) ?? '';
+        const times = (words: string) => now.split(words).length - 1, isLeft = edit !== 'page';
+        expect([edit, hour, times('Good morning.'), times('4471'), times('It changes in July.'), times('9900'), times('Thanks.'), times('Back at four.')])
+          .toEqual([edit, hour, isLeft ? 1 : 0, edit === 'line' ? 1 : 0, edit === 'correction' ? 1 : 0, edit === 'correction' ? 1 : 0, isLeft ? 1 : 0, isLeft || hour === 15 ? 1 : 0]);
+        await sync(full);
+      }
+    }
+  });
+
+  test('a page that somebody rewrote while a sync waits for Slack stays, and what was deleted in Slack leaves it all the same', async () => {
+    const code = said(at(2, 9), 'The door code is 4471.'), late = said(at(2, 16), 'Sent by mistake.');
+    const alone = await agedWhile([code], ({ id }) => onPage(id, 2, text => text.replace(/^.*4471.*$/m, 'Alice has the new door code.')), 24);
+    for (const full of [false, true]) {
+      expect(await alone.body(2)).toContain('Alice has the new door code.');
+      expect(await alone.body(2)).not.toContain('4471');
+      await alone.sync(full);
+    }
+    const both = await agedWhile([said(at(3, 9), 'The day before.'), code, said(at(2, 12), 'Lunch?'), late], async ({ id, channel }) => {
+      channel.messages = channel.messages.filter(m => m !== late);
+      await onPage(id, 2, text => text.replace(/^.*4471.*\n/m, ''));
+    }, 10);
+    expect(await both.body(2)).toContain('Lunch?');
+    expect(await both.body(2)).not.toContain('4471');
+  });
+
+  test('a new layout while a sync waits for Slack takes nothing off a page', async () => {
+    const lines = ['Agenda for Friday:', '- Budget is 4200 euro', '- Keys are with Dora'];
+    for (const layout of [(text: string) => text.replace('- Budget', '\n- Budget'), (text: string) => text.replace('- Budget', '\nBob checks this.\n\n- Budget'), (text: string) => text.replace(/^(?=\*\*Alice)/gm, '  '), (text: string) => text.replace(/\n/g, '\r\n')]) {
+      const { body } = await agedWhile([said(at(2, 9), lines.join('\n')), said(at(2, 10), 'See you on Friday.'), said(at(2, 16), 'Back at four.')], ({ id }) => onPage(id, 2, layout), 15);
+      for (const line of [...lines, 'See you on Friday.', 'Back at four.']) expect((await body(2))!.split(line)).toHaveLength(2);
+    }
+  });
+
+  for (const how of ['an agent saved without its header', 'is from before the upgrade'] as const) test(`what people delete, edit or write under a new name leaves a page that ${how}`, async () => {
+    const isOld = how === 'is from before the upgrade', note = 'The supplier confirmed by phone.';
+    const first = said(at(4, 8) + 25_000, 'The gate code is 4471.'), thread = said(at(3, 9), 'The thread begins.'), other = said(NOW - 2 * HOUR, 'Good morning.');
+    const sent = { ...said(NOW - HOUR / 2, 'The door code is 4471.', 'UBOB000001'), subtype: 'thread_broadcast', thread_ts: thread.ts };
+    const prepared = async () => {
+      const page = await saved([first, { ...thread, replies: [sent] }, other, sent], isOld);
+      // The version before didn't know the day by today's fingerprint.
+      if (isOld) await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys = regexp_replace(completed_keys::text, '"fp": *"[0-9a-f]+"', '"fp": "before"', 'g')::jsonb WHERE op=$1`, [CONNECTOR_DB_CURSOR_OP]);
+      for (const day of isOld ? [] : [0, 4]) {
+        await onPage(page.id, day, text => `${text.slice(text.indexOf('# #general'))}\n\n${note}`);
+        expect((await engine.getPage(daySlug('CGENERAL01', day), { sourceId: page.id }))!.frontmatter.slack_ids).toBeUndefined();
+      }
+      return page;
+    };
+    const check = async (body: (day: number) => Promise<string | undefined>, day: number, code: number) => {
+      const now = (await body(day))!;
+      expect(now.split('4471')).toHaveLength(code + 1);
+      for (const words of [...isOld ? [] : [note], ...day === 0 ? ['Good morning.'] : []]) expect(now.split(words)).toHaveLength(2);
+    };
+    const without = ({ channel }: Awaited<ReturnType<typeof prepared>>) => { channel.messages = channel.messages.filter(m => m.ts !== sent.ts).map(({ replies: _, ...m }) => m); };
+    const edited = ({ channel }: Awaited<ReturnType<typeof prepared>>) => {
+      channel.messages = channel.messages.map(m => m.ts === sent.ts ? { ...m, text: 'Ask me for the code.' } : m.replies ? { ...m, replies: [{ ...sent, text: 'Ask me for the code.' }] } : m);
+    };
+    for (const change of [without, edited]) for (const [before, after] of [[null, 1], [null, 72], [71, 72]] as const) {
+      // A reply on an old page whose thread nobody knew may have aged out with it when more than a day is between.
+      if (isOld && change === without && before === null && after > 24) continue;
+      const page = await prepared();
+      if (before) await page.sync(before);
+      change(page);
+      await page.sync(after);
+      await check(page.body, 0, 0);
+    }
+    const open = await prepared();
+    open.channel.messages = open.channel.messages.map(m => m.ts === first.ts ? { ...m, text: 'Ask me for the code.' } : m);
+    await open.sync(1);
+    await check(open.body, 4, 0);
+    const renamed = await prepared();
+    renamed.fake.users = { ...renamed.fake.users, UBOB000001: { name: 'Robert Example' } };
+    await renamed.sync(1, true);
+    await check(renamed.body, 0, 1);
   });
 
   test('a message quoted in notes on a page isn\'t taken for one that is missing', async () => {
