@@ -761,8 +761,10 @@ const onRemote = (path: string) => { const shown = spawnSync('git', ['-C', join(
 /** An update was killed, and Git cannot start the filter it needs to say what was left. */
 const filterGone = () => { git(reader, 'fetch', '-q'); noteOfKilled(); store('no-such-program'); git(reader, 'config', 'filter.store.clean', 'no-such-program'); utimesSync(at('z.bin'), 1, 1); };
 
+const filterOfNotes = (command: string) => { writeFileSync(join(reader, '.git', 'info', 'attributes'), '*.md filter=notes\n'); for (const [key, value] of [['clean', command], ['smudge', 'cat'], ['required', 'true']]) git(reader, 'config', `filter.notes.${key}`, value!); };
 const obstacles = {
   'the filter of its attachments cannot start': [filterGone, () => store('cat')],
+  'the filter of its notes cannot start': [() => filterOfNotes('no-such-program'), () => filterOfNotes('cat')],
   'a merge is open': [() => writeFileSync(join(reader, '.git', 'MERGE_HEAD'), `${head()}\n`), () => rmSync(join(reader, '.git', 'MERGE_HEAD'))],
 } as const;
 for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) for (const [why, [begin, end]] of Object.entries(obstacles)) {
@@ -779,6 +781,7 @@ for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) f
         expect((await deletePageThrough(engine, 'other', { sourceId: source })).removed).toBe(true);
         expect((await writePageThrough(engine, 'notes/fresh', { sourceId: source })).written).toBe(true);
         expect([read('other.md'), read('notes/fresh.md')?.includes('A fresh note.'), head()]).toEqual([null, true, before]);
+        try { commitAndPush({ repo: reader, cwd: reader, pending: true, message: 'too early' }); } catch { /* refused, or the part that Git can commit */ }
         end();
         commitAndPush({ repo: reader, cwd: reader, pending: true, message: 'what waited' });
         expect([onRemote('other.md'), onRemote('notes/fresh.md')?.includes('A fresh note.')]).toEqual([null, true]);

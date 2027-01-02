@@ -693,8 +693,6 @@ function untrackPaths(root: string, rel: string[], message: string, scope: Commi
 
 export interface PendingWriteThrough { path: string; since: string }
 
-const PENDING_NOTED = new Set(['commit_lock_busy', 'git_index_locked', 'git_index_stale', 'git_unavailable', 'git_hook_refused', 'git_command_stopped', 'git_operation_in_progress', 'commit_paths_unmerged', 'storage_error']);
-
 function readPendingFile(file: string, into: Map<string, string>, wins = (since: string, known: string) => since < known): void {
   let text: string;
   try { text = readFileSync(file, 'utf8'); } catch { return; }
@@ -734,7 +732,8 @@ function pendingSinceStop(root: string): string[] {
 export function pendingWriteThroughStillDirty(repo: string): PendingWriteThrough[] {
   const pending = readPendingWriteThrough(repo);
   if (!pending.length) return [];
-  const dirty = dirtyPaths(checkoutRoot(repo), pending.map(e => e.path));
+  let dirty: Set<string>;
+  try { dirty = dirtyPaths(checkoutRoot(repo), pending.map(e => e.path)); } catch { return pending; }
   return pending.filter(e => dirty.has(e.path));
 }
 
@@ -754,7 +753,9 @@ function dirtyPaths(root: string, paths: string[]): Set<string> {
     const specs = literalPathspecs(paths.slice(i, i + 500));
     // GST-2118: status is blind to an assume-unchanged or skip-worktree entry, so a flagged edit is read from HEAD.
     for (const { path } of flaggedChanges(root, git(root, ['ls-files', '-v', '-z', '--', ...specs]).stdout.split('\0').filter(Boolean))) out.add(path);
-    const entries = git(root, ['status', '--porcelain', '-z', '--untracked-files=all', '--', ...specs]).stdout.split('\0');
+    const status = git(root, ['status', '--porcelain', '-z', '--untracked-files=all', '--', ...specs]);
+    if (status.code !== 0) throw opError('git_unavailable', `git status failed in ${root}, so gbrain can't tell which files still wait for a commit.`, status.stderr.trim().slice(0, 300) || 'Run git status there and fix what it reports.');
+    const entries = status.stdout.split('\0');
     for (let j = 0; j < entries.length; j++) {
       if (entries[j].length < 4) continue;
       out.add(entries[j].slice(3));
@@ -802,9 +803,9 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
   const roots = [relativeEscapesRoot(own) ? '' : own];
   // Only what gbrain has changed waits for a later commit: until `beforeCommit` ran, a file can be what a stopped update left, cut short.
   let changed = !opts.beforeCommit;
-  const note = (e: unknown) => { if (!opts.noQueue && changed && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths); };
+  const note = () => { if (!opts.noQueue && changed) notePending(root, paths); };
   let lock: CommitLock;
-  try { assertNoOperationInProgress(root); lock = acquireCommitLock(root, opts.lockWaitMs); } catch (e) { note(e); throw e; }
+  try { assertNoOperationInProgress(root); lock = acquireCommitLock(root, opts.lockWaitMs); } catch (e) { note(); throw e; }
   try {
     if (opts.beforeCommit) { clearUnfinished(root, path => paths.includes(path)); opts.beforeCommit(); changed = true; }
     const written = [...paths, ...pendingSinceStop(root)];
@@ -828,7 +829,7 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
     }
     return commit.sha;
   } catch (e) {
-    note(e);
+    note();
     throw e;
   } finally {
     lock.release();
