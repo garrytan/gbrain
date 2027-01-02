@@ -1001,6 +1001,11 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     // overlays env onto the file) — and report which plane answered on
     // stderr, keeping stdout a bare value for scripts.
     if (key === 'mcp.publish_wakeshift') return (await import('./wakeshift.ts')).printWakeshiftGate();
+    if (key === 'mcp.publish_x') {
+      console.log(String((await import('../core/x/key.ts')).xPublished()));
+      console.error('[config] source: whether a key for X is saved on this computer; neither plane is read for this gate (docs/guides/x.md)');
+      return;
+    }
     const filePlane = ((await hostBrainSelected()) ? loadConfig() : null) as Record<string, unknown> | null;
     // Dotted keys (push.allow_unverified_remote, hooks.stop_push_debounce_min)
     // are stored NESTED by `set`; resolve the path so `get`/`unset` see them.

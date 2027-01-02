@@ -9136,6 +9136,7 @@ people --brain
 decide --provenance
 edge-proposals --surface
 lint --url
+config --limit-usd
 repos --expect-upstream
 maintain --wakeshift
 relay --decided-by
