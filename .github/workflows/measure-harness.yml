@@ -32,7 +32,7 @@ jobs:
           git init -q "$dir"
           git -C "$dir" remote add origin https://github.com/garrytan/harness-evals
           git -C "$dir" config "http.https://github.com/.extraheader" "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
-          git -C "$dir" sparse-checkout set --no-cone '/*' '!/docs/benchmarks/' '!/tasks/repo/' '!/tests/'
+          git -C "$dir" sparse-checkout set --no-cone '/*' '!/docs/benchmarks/' '!/tasks/repo/'
           ( docker pull -q oven/bun:1.4.4-debian || true; t bun image ) &
           ( docker pull -q debian:bookworm-slim || true; t debian image ) &
           git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$PIN"; t fetched
