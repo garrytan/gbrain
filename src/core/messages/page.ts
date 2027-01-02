@@ -61,16 +61,20 @@ export function speakerOf(message: Pick<ChatMessage, 'direction' | 'sender' | 's
 /** What a name counts as, for finding the names two people of a chat share. */
 export const speakerLabelOf = (name: string): string => parsedName(speakerName(name));
 
-function changeNote(message: ChatMessage, timezone: string): string {
+type SentAt = (key: string) => string | null;
+const firstSentAt = (keys: readonly string[], sentAt: SentAt): string | null => keys.reduce<string | null>((found, key) => found ?? sentAt(key), null);
+
+function changeNote(message: ChatMessage, timezone: string, sentAt: SentAt): string {
   if (!message.change) return '';
-  const when = message.change.sentAt ? ` the message of ${wallClock(message.change.sentAt, timezone)}` : ' an earlier message';
+  const at = message.change.sentAt ?? firstSentAt(message.change.keys ?? [], sentAt);
+  const when = at ? ` the message of ${wallClock(at, timezone)}` : ' an earlier message';
   return message.change.kind === 'edited' ? `_(changed${when} to)_ ` : `_(deleted${when} in the app; its text stays here)_`;
 }
 
 /** Which message a reply or a reaction is about; its text isn't repeated. */
-function answerNote({ answers }: ChatMessage, timezone: string, ambiguous: ReadonlySet<string> | undefined, sentAt: (key: string) => string | null): string {
+function answerNote({ answers }: ChatMessage, timezone: string, ambiguous: ReadonlySet<string> | undefined, sentAt: SentAt): string {
   if (!answers) return '';
-  const at = answers.keys.reduce<string | null>((found, key) => found ?? sentAt(key), null);
+  const at = firstSentAt(answers.keys, sentAt);
   const by = answers.by ? speakerOf({ direction: 'in', ...answers.by }, ambiguous) : OWNER_SPEAKER;
   return `_(to ${at ? `the message of ${by}, ${wallClock(at, timezone)}` : `an earlier message of ${by}`})_ `;
 }
@@ -80,7 +84,7 @@ const startsMessage = (line: string): boolean => looksLikeBlockConversation(line
 /** Keeps the spaces a message ends with: a page's own end is trimmed when it is saved. */
 const KEEP_END = '\u200b';
 
-export function messageLines(message: ChatMessage, timezone: string, ambiguous?: ReadonlySet<string>, sentAt: (key: string) => string | null = () => null): string {
+export function messageLines(message: ChatMessage, timezone: string, ambiguous?: ReadonlySet<string>, sentAt: SentAt = () => null): string {
   // Every space and blank line stays: after 30 days the page is the only copy, and code or a poem lives by them.
   const body = neutralizeOutsideText(message.text ?? '');
   const lines = body ? body.split('\n') : [];
@@ -88,7 +92,7 @@ export function messageLines(message: ChatMessage, timezone: string, ambiguous?:
   if (!lines.length && message.change?.kind !== 'deleted') lines.push('_(no text)_');
   for (let i = 1; i < lines.length; i++) if (startsMessage(lines[i]!)) lines[i] = lines[i]!.replace(/^\s*/, space => `${space}\\`);
   const text = lines.join('\n');
-  return `**${speakerOf(message, ambiguous)}** (${wallClock(message.sentAt, timezone)}): ${changeNote(message, timezone)}${answerNote(message, timezone, ambiguous, sentAt)}${text}${/\s$/.test(text) ? KEEP_END : ''}`;
+  return `**${speakerOf(message, ambiguous)}** (${wallClock(message.sentAt, timezone)}): ${changeNote(message, timezone, sentAt)}${answerNote(message, timezone, ambiguous, sentAt)}${text}${/\s$/.test(text) ? KEEP_END : ''}`;
 }
 
 /** The start of a message as `messageLines` writes it; no line inside a message reads like one. */

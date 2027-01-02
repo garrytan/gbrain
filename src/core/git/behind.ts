@@ -119,7 +119,10 @@ export function blockingLines(root: string, blocking: Blocking[]): string[] {
   });
 }
 
-export const ageMs = (behind: Behind, now = Date.now()): number => behind.missing_since ? Math.max(0, now - Date.parse(behind.missing_since)) : 0;
+export const ageMs = (behind: Behind, now = Date.now()): number => {
+  const at = behind.missing_since ?? behind.since;
+  return at ? Math.max(0, now - Date.parse(at)) : 0;
+};
 /** "7 hours", "3 days": whole units, rounded down. */
 export function ageText(ms: number): string {
   const hours = Math.floor(ms / HOUR_MS), days = Math.floor(hours / 24);

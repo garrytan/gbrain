@@ -23,8 +23,8 @@ export interface BlockedFiles {
   edited: string[];
 }
 
-/** The incoming commits a checkout does not have, when the oldest of them was committed, and since when this checkout lacks them (`missing_since`: no earlier than it was last seen level with its remote). */
-export interface Behind { commits: number; since: string | null; missing_since: string | null }
+/** The incoming commits a checkout does not have, when the oldest of them was committed, and, when that was later, when this checkout was last seen level with its remote (`missing_since`). */
+export interface Behind { commits: number; since: string | null; missing_since?: string }
 
 const LEVEL_NAME = 'brain-last-level';
 /** Notes that the checkout had everything its remote had at `at`, when it did. */
@@ -38,9 +38,9 @@ function lastLevel(root: string): number {
 
 export function behindTarget(root: string, target: string): Behind {
   const times = git(root, ['log', '--no-show-signature', '--format=%ct', `HEAD..${target}`]).stdout.split('\n').filter(Boolean).map(Number);
-  if (!times.length) return { commits: 0, since: null, missing_since: null };
-  const oldest = times.reduce((a, b) => Math.min(a, b)) * 1000;
-  return { commits: times.length, since: new Date(oldest).toISOString(), missing_since: new Date(Math.max(oldest, lastLevel(root))).toISOString() };
+  if (!times.length) return { commits: 0, since: null };
+  const oldest = times.reduce((a, b) => Math.min(a, b)) * 1000, level = lastLevel(root);
+  return { commits: times.length, since: new Date(oldest).toISOString(), ...(level > oldest ? { missing_since: new Date(level).toISOString() } : {}) };
 }
 
 const PATHS_PER_CALL = 200;
@@ -277,10 +277,11 @@ export function adoptSameContent(root: string, stderr: string, target: string): 
  */
 export function stagedUnderneath(root: string, target: string): string[] {
   const top = topOf(root), list = (...args: string[]) => gitOk(top, ['diff', '--name-only', '-z', '--no-renames', ...args], 'diff', { env: GIT_READ_ENV }).split('\0').filter(Boolean);
-  const staged = list('--cached', '--diff-filter=d', 'HEAD');
+  const born = git(top, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).code === 0, from = born ? 'HEAD' : gitOk(top, ['hash-object', '-t', 'tree', '--stdin'], 'hash-object', { input: '' }).trim();
+  const staged = list('--cached', '--diff-filter=d', from);
   if (!staged.length) return [];
   const above = (p: string) => p.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'));
-  const added = list('--diff-filter=A', 'HEAD', target), files = new Set(added), folders = new Set(added.flatMap(above));
+  const added = list('--diff-filter=A', from, target), files = new Set(added), folders = new Set(added.flatMap(above));
   return staged.filter(p => folders.has(p) || above(p).some(at => files.has(at)));
 }
 
