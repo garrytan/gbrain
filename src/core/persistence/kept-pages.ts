@@ -141,7 +141,6 @@ const copyKeySql = (k: string) => `(${k}.source_id || '/' || ${k}.slug || ' ' ||
  */
 export async function dropKeptPages(tx: Sql, sourceId: string, which: { slugs?: readonly string[]; pageIds?: readonly number[]; ids?: readonly number[]; rowsOf?: { slugs: readonly string[]; pageIds: readonly number[] } }): Promise<{ copies: number; rows: number; files: DroppedFile[]; dropped: string[]; cut: string[] }> {
   const slugs = which.slugs ?? [], pageIds = which.pageIds ?? [];
-  await dropRowsPagesLost(tx, pageIds);
   const dropped = await tx.executeRaw<{ id: number; page_id: number; key: string }>(`SELECT k.id, k.page_id, ${copyKeySql('k')} AS key FROM kept_pages k WHERE ${keptAnywhereSql('k', '$1', '$2::text[]', '$3::bigint[]')} OR k.id = ANY($4::bigint[]) FOR UPDATE`,
     [sourceId, [...slugs], [...pageIds], [...which.ids ?? []]]), gone = dropped.map(row => Number(row.id));
   const files = !gone.length ? [] : await tx.executeRaw<DroppedFile & { needed: boolean }>(`SELECT r.data->>'storage_path' AS path, r.data->'metadata' AS metadata, r.data->>'content_hash' AS content_hash,
@@ -149,7 +148,9 @@ export async function dropKeptPages(tx: Sql, sourceId: string, which: { slugs?: 
       OR EXISTS (SELECT 1 FROM kept_page_rows o WHERE o.tbl = 'files' AND o.kept_id <> ALL($1::bigint[]) AND o.data->>'storage_path' = r.data->>'storage_path') AS needed FROM kept_page_rows r WHERE r.kept_id = ANY($1::bigint[]) AND r.tbl = 'files'
     AND r.data->>'storage_path' <> ''`, [gone]);
   if (gone.length) await tx.executeRaw('DELETE FROM kept_pages WHERE id = ANY($1::bigint[])', [gone]);
-  await dropSetAsideOfErased(tx, [...pageIds, ...dropped.flatMap(copy => [Number(copy.page_id), -Number(copy.id)])]);
+  const erased = [...new Set([...pageIds, ...which.rowsOf?.pageIds ?? [], ...dropped.map(copy => Number(copy.page_id))])].filter(id => id > 0);
+  await dropRowsPagesLost(tx, erased);
+  await dropSetAsideOfErased(tx, [...erased, ...gone.map(id => -id)]);
   await passOn(tx, files.filter(file => file.needed));
   const from = which.rowsOf ?? { slugs, pageIds };
   const rows = from.slugs.length || from.pageIds.length ? await tx.executeRaw<{ key: string }>(`DELETE ${KEPT_FROM_PAGES_SQL} RETURNING (SELECT ${copyKeySql('k')} FROM kept_pages k WHERE k.id = kept_id) AS key`, keptFromPagesParams(sourceId, from.slugs, from.pageIds)) : [];

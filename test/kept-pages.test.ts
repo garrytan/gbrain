@@ -82,6 +82,38 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(await kept()).toEqual(all.slice(1));
   });
 
+  it('a page brought back twice from one copy leaves the entry set aside to each until that one is erased', async at => {
+    const { engine, raw } = at, id = await fill(at);
+    await raw(() => engine.transaction(async tx => openSetAside(tx)));
+    await raw(() => engine.executeRaw("INSERT INTO gbrain_repair.set_aside (table_name, why, row_data, source_id, page_ids) VALUES ('timeline_entries', 'taken_out_of_page', jsonb_build_object('page_id', $1::int, 'summary', 'Price agreed'), 'default', ARRAY[$1::int]::bigint[])", [id]));
+    const pages = async () => (await engine.executeRaw<{ page: number }>('SELECT unnest(page_ids)::int AS page FROM gbrain_repair.set_aside ORDER BY 1')).map(row => row.page);
+    await at.remove(PAGE);
+    await at.night();
+    const [copy] = await at.copies(PAGE);
+    await at.cli('kept', 'restore', String(copy!.id));
+    await at.cli('kept', 'restore', String(copy!.id), '--to', 'notes/plan-again');
+    const first = await at.id(PAGE), second = await at.id('notes/plan-again');
+    expect(await pages()).toEqual([first, second].sort((a, b) => a - b));
+    await at.call('delete_page', { slug: 'notes/plan-again', purge: true });
+    expect(await pages()).toEqual([first]);
+  });
+
+  it('in a table that lost its link to the pages the rows of an erased page go too', async at => {
+    const { engine, raw } = at, id = await fill(at);
+    await raw(() => engine.executeRaw('ALTER TABLE timeline_entries DROP CONSTRAINT timeline_entries_page_id_fkey'));
+    const left = async () => (await engine.executeRaw<{ summary: string }>('SELECT summary FROM timeline_entries t WHERE NOT EXISTS (SELECT 1 FROM pages p WHERE p.id = t.page_id) ORDER BY 1')).map(row => row.summary);
+    await at.remove(PAGE);
+    await at.night();
+    expect(await left()).toEqual([]);
+    const [copy] = await at.copies(PAGE);
+    expect(copy!.rows.timeline_entries!.map(row => row.summary)).toEqual(['The plan was made']);
+    // What the nightly cleanup of an older release left there.
+    await raw(() => engine.executeRaw("INSERT INTO timeline_entries (page_id, date, source, summary, detail) SELECT $1::int, '2026-04-20', 'test', 'The plan was made', '' FROM pages WHERE slug = $2", [id, OTHER]));
+    expect(await left()).toEqual(['The plan was made']);
+    await at.cli('kept', 'erase', String(copy!.id), '--yes');
+    expect(await left()).toEqual([]);
+  });
+
   it('an older version that comes back keeps who wrote it, and why it was replaced stays with its owner when the next one stays in the copy', async at => {
     const { engine } = at, save = async (text: string, reason: string, ...labels: string[]) => at.call('put_page', { slug: PAGE, content: note(text, ...labels), reason,
       expected_revision: (await engine.readPageSnapshot(PAGE, { sourceId: 'default' }))?.revision });

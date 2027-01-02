@@ -67,6 +67,7 @@ import { discardAnswersOfPages } from '../ai/batch/ledger.ts';
 import { claimContextFacts, closeFactsOfClosedPages, returnContextFacts, type ClaimedFact } from './context-facts.ts';
 import { keepFactReadersWithoutPages } from '../facts/gone-page-readers.ts';
 import { expireGonePageFacts } from '../facts/gone-page-facts.ts';
+import { dropRowsPagesLost } from '../table-rules.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { maintenanceTransaction } from './attribution.ts';
 import { maintenancePublishWaitMs } from './maintenance-wait.ts';
@@ -424,6 +425,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
               AND ($3::text IS NULL OR floor(extract(epoch FROM deleted_at)*1000000)::bigint::text = $3) RETURNING source_id, slug, deleted_at::text AS deleted_at`,
               [row.id, hours, only ? row.deleted_us : null]);
             if (!gone.length) throw notDue;
+            await dropRowsPagesLost(tx, [row.id]);
             await expireGonePageFacts(tx, gone);
             await scrubPurgedSlugs(tx, row.source_id, [row.slug]);
             await scrubPurgedNameStores(tx, row.source_id, [row.slug]);
@@ -1268,6 +1270,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
       const purged = eligibleIds.length
         ? await tx.purgeDeletedPages(olderThanHours, { onlyIds: eligibleIds })
         : { slugs: [], count: 0, pages: [] };
+      await dropRowsPagesLost(tx, eligibleIds);
       for (const { pages, facts } of claimed) await returnContextFacts(tx, facts.filter(fact => !eligibleIds.includes(pages.get(fact.new_slug)!)));
       const bySource = new Map<string, string[]>();
       for (const page of purged.pages ?? []) bySource.set(page.source_id, [...bySource.get(page.source_id) ?? [], page.slug]);

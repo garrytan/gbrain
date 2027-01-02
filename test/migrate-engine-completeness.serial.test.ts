@@ -108,7 +108,7 @@ describe('runMigrateEngine — facts + config completeness (#4350)', () => {
       expect((await repairTableRules(source, 'takes')).set_aside).toEqual({ missing_parent: 1 });
       await source.executeRaw("UPDATE pages SET id = 4711 WHERE slug = 'a-page'");
       await source.executeRaw(`INSERT INTO gbrain_repair.set_aside (table_name, why, row_data, source_id, page_ids) VALUES ('timeline_entries', 'taken_out_of_page', '{"page_id": 4711, "summary": "Price agreed"}', 'default', '{4711}')`);
-      await source.executeRaw("INSERT INTO kept_pages (id, source_id, slug, page_id, deleted_at) VALUES (31, 'default', 'gone-page', 4712, now())");
+      await source.executeRaw("INSERT INTO kept_pages (id, source_id, slug, page_id, deleted_at) VALUES (30, 'default', 'gone-page', 4712, now() - interval '1 day'), (31, 'default', 'gone-page', 4712, now())");
       await source.executeRaw(`INSERT INTO gbrain_repair.set_aside (table_name, why, row_data, source_id, page_ids) VALUES ('timeline_entries', 'taken_out_of_page', '{"page_id": 4712, "summary": "Launch moved"}', 'default', '{4712}')`);
 
       const logLines: string[] = [];
@@ -152,12 +152,14 @@ describe('runMigrateEngine — facts + config completeness (#4350)', () => {
       expect(post.id).toBeGreaterThan(f3.id);
 
       expect(await target.executeRaw("SELECT table_name, why, row_data->>'claim' AS claim FROM gbrain_repair.set_aside ORDER BY id")).toEqual([
-        { table_name: 'takes', why: 'missing_parent', claim: 'Page is gone' }, ...Array(2).fill({ table_name: 'timeline_entries', why: 'taken_out_of_page', claim: null })]);
+        { table_name: 'takes', why: 'missing_parent', claim: 'Page is gone' }, ...Array(3).fill({ table_name: 'timeline_entries', why: 'taken_out_of_page', claim: null })]);
       const [copied] = await target.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'a-page'");
       expect(Number(copied!.id)).not.toBe(4711);
-      expect((await target.executeRaw<{ pages: number[] }>('SELECT to_jsonb(page_ids) AS pages FROM gbrain_repair.set_aside ORDER BY id')).map(row => row.pages)).toEqual([[], [Number(copied!.id)], [-31]]);
+      expect((await target.executeRaw<{ pages: number[] }>('SELECT to_jsonb(page_ids) AS pages FROM gbrain_repair.set_aside ORDER BY id')).map(row => row.pages)).toEqual([[], [Number(copied!.id)], [-30], [-31]]);
       await dropKeptPages(target, 'default', { ids: [31] });
-      expect((await target.executeRaw<{ page: number }>("SELECT (row_data->>'page_id')::int AS page FROM gbrain_repair.set_aside WHERE page_ids <> '{}'"))).toEqual([{ page: 4711 }]);
+      expect((await target.executeRaw<{ page: number }>("SELECT (row_data->>'page_id')::int AS page FROM gbrain_repair.set_aside WHERE page_ids <> '{}'"))).toEqual([{ page: 4711 }, { page: 4712 }]);
+      await dropKeptPages(target, 'default', { ids: [30] });
+      expect(await target.executeRaw("SELECT 1 FROM gbrain_repair.set_aside WHERE row_data->>'page_id' = '4712'")).toEqual([]);
       expect(logLines.join('\n')).toContain('set-aside rows     3 (gbrain_repair.set_aside)');
 
       // 3. Config rows arrived...

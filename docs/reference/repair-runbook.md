@@ -399,7 +399,9 @@ gbrain repair table-rules --apply
 - **It refuses, and changes nothing,** when the database role does not own the
   table, triggers on it are switched off, numbers are used twice, a value is
   missing that only the writer knew, a page names a source that no longer
-  exists, or the table it points to has no key itself.
+  exists, or the table it points to has no key itself. It also leaves a table
+  alone while its row 0 is held back in `needs_rederive`: that holds every row
+  without a number too, and a number would let them go. Lift that hold first.
 
 It does not cover unique constraints, check constraints, or links from other
 tables to these ones. `gbrain repair orphan-children` leaves the rows of a

@@ -38,7 +38,7 @@ export async function nameSetAsidePages(tx: Sql): Promise<void> {
 
 /** `closed`: it is there, and this database role may not change it. Asked in the catalog, because naming a table in a closed schema is an error that ends the transaction. */
 export async function setAsideAccess(engine: Sql): Promise<'none' | 'closed' | 'open'> {
-  const [found] = await engine.executeRaw<{ open: boolean }>(`SELECT has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT') AND has_table_privilege(c.oid, 'UPDATE') AND has_table_privilege(c.oid, 'DELETE') AS open
+  const [found] = await engine.executeRaw<{ open: boolean }>(`SELECT has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT') AND has_table_privilege(c.oid, 'UPDATE') AND has_table_privilege(c.oid, 'DELETE') AND NOT row_security_active(c.oid) AS open
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'gbrain_repair' AND c.relname = 'set_aside'`);
   return !found ? 'none' : found.open ? 'open' : 'closed';
 }
@@ -57,20 +57,33 @@ export async function dropSetAsideOfErased(tx: Sql, pageIds: readonly number[]):
   return pageIds.length && await hasSetAside(tx) ? (await tx.executeRaw(`DELETE ${SET_ASIDE_OF_ERASED_SQL} RETURNING 1`, [[...pageIds]])).length : 0;
 }
 
-/** A page brought back from its copy has a new number. */
+/**
+ * A page brought back from its copy has a new number. Where its old one is still there (the page was brought back before, or
+ * has another copy), each of the two gets the row, so that erasing one leaves it to the other.
+ */
 export async function renumberSetAside(tx: Sql, kept: { id: number; page_id: number }, to: number): Promise<void> {
-  if (await hasSetAside(tx)) for (const from of [kept.page_id, -kept.id]) await tx.executeRaw('UPDATE gbrain_repair.set_aside SET page_ids = array_replace(page_ids, $1::bigint, $2::bigint) WHERE page_ids && ARRAY[$1::bigint]', [from, to]);
+  if (!await hasSetAside(tx)) return;
+  const renumbered = 'array_replace(page_ids, $1::bigint, $2::bigint)', rows = 'page_ids && ARRAY[$1::bigint]';
+  await tx.executeRaw(`UPDATE gbrain_repair.set_aside SET page_ids = ${renumbered} WHERE ${rows}`, [-kept.id, to]);
+  if (!kept.page_id || kept.page_id === to) return;
+  const [{ there }] = await tx.executeRaw<{ there: boolean }>(`SELECT ${PAGE_THERE('$1::bigint')} AS there`, [kept.page_id]) as [{ there: boolean }];
+  await tx.executeRaw(there ? `INSERT INTO gbrain_repair.set_aside (set_aside_at, table_name, why, row_data, source_id, copied_by, page_ids) SELECT set_aside_at, table_name, why, row_data, source_id, copied_by, ${renumbered} FROM gbrain_repair.set_aside WHERE ${rows} ORDER BY id`
+    : `UPDATE gbrain_repair.set_aside SET page_ids = ${renumbered} WHERE ${rows}`, [kept.page_id, to]);
 }
 
-/** A removed source takes its rows along. */
+/** The rows `s` of a source: those with a page in it, live or as a copy. A page can move to another source, so the source noted counts only for a row without pages. */
+export const setAsideOfSourceSql = (source: string) => `(CASE WHEN s.page_ids = '{}' THEN s.source_id IS NULL OR s.source_id = ${source}
+  ELSE EXISTS (SELECT 1 FROM unnest(s.page_ids) AS n(id) WHERE EXISTS (SELECT 1 FROM pages p WHERE p.id = n.id AND p.source_id = ${source}) OR EXISTS (SELECT 1 FROM kept_pages k WHERE (k.id = -n.id OR k.page_id = n.id AND n.id <> 0) AND k.source_id = ${source})) END)`;
+
+/** Called before a source goes: it takes its rows along, also those that belong to a page of another source too, as their links do. One whose source is unknown stays. */
 export async function dropSetAsideOfSource(tx: Sql, sourceId: string): Promise<void> {
-  if (await hasSetAside(tx)) await tx.executeRaw('DELETE FROM gbrain_repair.set_aside WHERE source_id = $1', [sourceId]);
+  if (await hasSetAside(tx)) await tx.executeRaw(`DELETE FROM gbrain_repair.set_aside s WHERE ${setAsideOfSourceSql('$1')} AND NOT (s.page_ids = '{}' AND s.source_id IS NULL)`, [sourceId]);
 }
 
 /**
  * Carries the rows to the brain a migration builds. They get new numbers there, because that brain may hold rows of its own,
  * and a repeated copy of one run replaces the first. A page is found there by its name, because it can have a new number,
- * and a copy by its own number.
+ * and a copy by its own number: a row whose page is there only as copies is written once for each of them.
  */
 export async function copySetAsideRows(source: BrainEngine, target: BrainEngine, runId: string): Promise<number> {
   const total = await setAsideRows(source);
@@ -80,13 +93,15 @@ export async function copySetAsideRows(source: BrainEngine, target: BrainEngine,
     await tx.executeRaw('DELETE FROM gbrain_repair.set_aside WHERE copied_by = $1', [runId]);
     let copied = 0;
     for (let after = '0'; ;) {
-      const batch = await source.executeRaw<{ id: string }>(`SELECT s.id::text AS id, s.set_aside_at::text AS at, s.table_name, s.why, s.row_data::text AS data, s.source_id,
-          ARRAY(SELECT jsonb_build_object('id', COALESCE((SELECT -max(k.id) FROM kept_pages k WHERE p.id IS NULL AND k.page_id = n.id), n.id), 'source_id', p.source_id, 'slug', p.slug) FROM unnest(s.page_ids) AS n(id) LEFT JOIN pages p ON p.id = n.id)::text[] AS pages
+      const batch = await source.executeRaw<{ id: string; pages: string[] }>(`SELECT s.id::text AS id, s.set_aside_at::text AS at, s.table_name, s.why, s.row_data::text AS data, s.source_id,
+          ARRAY(SELECT CASE WHEN p.id IS NOT NULL THEN jsonb_build_array(jsonb_build_object('id', p.id, 'source_id', p.source_id, 'slug', p.slug))
+            ELSE COALESCE((SELECT jsonb_agg(jsonb_build_object('id', -k.id) ORDER BY k.id) FROM kept_pages k WHERE k.page_id = n.id AND n.id <> 0), jsonb_build_array(jsonb_build_object('id', n.id))) END FROM unnest(s.page_ids) AS n(id) LEFT JOIN pages p ON p.id = n.id)::text[] AS pages
         FROM gbrain_repair.set_aside s WHERE s.id > $1::text::bigint ORDER BY s.id LIMIT 200`, [after]);
       if (!batch.length) break;
+      const rows = batch.flatMap(({ pages, ...row }) => pages.reduce<unknown[][]>((sets, names) => sets.flatMap(set => (JSON.parse(names) as unknown[]).map(name => [...set, name])), [[]]).map(names => ({ ...row, pages: names })));
       await tx.executeRaw(`INSERT INTO gbrain_repair.set_aside (set_aside_at, table_name, why, row_data, source_id, page_ids, copied_by)
         SELECT r."at"::timestamptz, r.table_name, r.why, r.data::jsonb, r.source_id,
-          ARRAY(SELECT COALESCE(p.id, (o.page->>'id')::bigint) FROM (SELECT t.v::jsonb AS page FROM jsonb_array_elements_text(r.pages) AS t(v)) o LEFT JOIN pages p ON p.source_id = o.page->>'source_id' AND p.slug = o.page->>'slug'), $2 FROM jsonb_to_recordset($1::text::jsonb) AS r("at" text, table_name text, why text, data text, source_id text, pages jsonb)`, [JSON.stringify(batch), runId]);
+          ARRAY(SELECT COALESCE(p.id, (o.page->>'id')::bigint) FROM jsonb_array_elements(r.pages) AS o(page) LEFT JOIN pages p ON p.source_id = o.page->>'source_id' AND p.slug = o.page->>'slug'), $2 FROM jsonb_to_recordset($1::text::jsonb) AS r("at" text, table_name text, why text, data text, source_id text, pages jsonb)`, [JSON.stringify(rows), runId]);
       copied += batch.length;
       after = batch[batch.length - 1]!.id;
     }

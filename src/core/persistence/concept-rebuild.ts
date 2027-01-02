@@ -21,6 +21,7 @@ import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import { linkStreamSlugs, redactExpiredPageJournal } from './page-purge.ts';
 import { keepPages } from './kept-pages.ts';
+import { dropRowsPagesLost } from '../table-rules.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
@@ -237,6 +238,7 @@ async function purgeHeldConcept(tx: BrainEngine, sourceId: string, slug: string,
   await keepPages(tx, [rebuild.page_id]);
   await closeFactsOfClosedPages(tx, [rebuild.page_id]);
   const purged = await tx.purgeDeletedPages(0, { onlyIds: [rebuild.page_id] });
+  if (purged.count === 1) await dropRowsPagesLost(tx, [rebuild.page_id]);
   if (purged.count !== 1 || !access) return 'The tombstone is held by another purge rule, so the rebuild wrote nothing and it stays held.';
   await redactExpiredPageJournal(tx, sourceId, [slug]);
   return { access, incoming, oldId: rebuild.page_id };

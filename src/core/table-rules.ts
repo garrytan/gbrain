@@ -78,7 +78,7 @@ export async function lostTableRules(engine: Pick<BrainEngine, 'executeRaw'>): P
   return rows.map(row => EXPECTED[Number(row.n)]!);
 }
 
-export type TableRulesRefusal = 'not_owner' | 'unusual_triggers' | 'unusual_id_type' | 'duplicate_ids' | 'empty_columns' | 'pages_of_missing_sources' | 'parent_without_key' | 'numbers_exhausted';
+export type TableRulesRefusal = 'not_owner' | 'unusual_triggers' | 'unusual_id_type' | 'duplicate_ids' | 'empty_columns' | 'pages_of_missing_sources' | 'parent_without_key' | 'numbers_exhausted' | 'rows_held_back';
 export interface TableRulesResult {
   table: string;
   status: 'repaired' | 'whole' | 'refused';
@@ -166,6 +166,7 @@ async function repairTable(tx: BrainEngine, table: string, takenOut: TakenOut | 
   const lost = (await lostTableRules(tx)).filter(rule => rule.table === table);
   if (!lost.length) return { table, status: 'whole' };
   const has = (rule: TableRule, column: string) => lost.some(l => l.rule === rule && l.column === column);
+  if (await rowsHeldBack(tx, table)) return refuse('rows_held_back');
 
   const seen = await one<{ owner: string; owned: boolean; id_type: string; odd: string | null; sequence: string | null }>(tx, `SELECT quote_ident(pg_get_userbyid(c.relowner)) AS owner, pg_has_role(current_user, c.relowner, 'USAGE') AS owned,
       (SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = c.oid AND attname = 'id') AS id_type,
@@ -298,12 +299,17 @@ async function readTakenOut(engine: BrainEngine): Promise<TakenOut> {
   return { async now(tx) { await read(tx); return [...known.values()].flatMap(page => page.rows); } };
 }
 
-/** An ordered purge of pages: in a table that lost its link to them their rows would outlive the page row. */
+/** Called once pages are erased: in a table that lost its link to them their rows would outlive the page row. A page that is there keeps its rows. */
 export async function dropRowsPagesLost(tx: Pick<BrainEngine, 'executeRaw'>, pageIds: readonly number[]): Promise<number> {
   let n = 0;
   for (const { table, column } of pageIds.length ? (await lostTableRules(tx)).filter(rule => rule.parent === 'pages' && MAIN_TABLES[rule.table]!.links[rule.column]![1] === 'CASCADE') : [])
-    n += (await tx.executeRaw(`DELETE FROM ${table} WHERE ${column} = ANY($1::int[]) RETURNING 1`, [[...pageIds]])).length;
+    n += (await tx.executeRaw(`DELETE FROM ${table} t WHERE t.${column} = ANY($1::int[]) AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.id = t.${column}) RETURNING 1`, [[...pageIds]])).length;
   return n;
+}
+
+/** A hold on a row numbered 0 holds every row without a number too. GBrain never gives that number, so somebody put the row there to hold them. */
+async function rowsHeldBack(db: Pick<BrainEngine, 'executeRaw'>, table: string): Promise<boolean> {
+  return (await db.executeRaw(`SELECT 1 FROM ${table} t JOIN needs_rederive n ON n.derived_table = '${table}' AND n.derived_id = '0' WHERE t.id = 0 LIMIT 1`)).length > 0;
 }
 
 /** Give one main table its rules back, all or nothing. */
@@ -333,6 +339,7 @@ const WHY_NOT: Record<TableRulesRefusal, string> = {
   pages_of_missing_sources: 'pages name a source that no longer exists, and GBrain never moves pages away',
   parent_without_key: 'the table it points to has no key itself',
   numbers_exhausted: 'the numbers would pass the end of an integer',
+  rows_held_back: 'its row 0 is held back (needs_rederive), and with it every row without a number, which a number would let go; lift that hold first',
 };
 
 /** One line on what a repair did, without any row content. */
@@ -352,7 +359,11 @@ const AGAIN_AFTER_MS = 24 * 3_600_000;
 export async function repairTableRulesOnInit(engine: BrainEngine): Promise<void> {
   const say = (line: string) => { process.stderr.write(`  ${line}\n`); };
   try {
-    const tables = [...new Set((await lostTableRules(engine)).map(rule => rule.table))];
+    const tables: string[] = [];
+    for (const table of new Set((await lostTableRules(engine)).map(rule => rule.table))) {
+      if (await rowsHeldBack(engine, table)) say(tableRulesLine({ table, status: 'refused', reason: 'rows_held_back' }));
+      else tables.push(table);
+    }
     if (!tables.length) return;
     const tried = Date.parse(await engine.getConfig(TRIED_KEY) ?? '');
     if (Date.now() - tried < AGAIN_AFTER_MS) return;

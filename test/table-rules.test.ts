@@ -29,7 +29,7 @@ import { resolveRepairScope, runRepair } from '../src/core/repair/core.ts';
 import { orphanChildrenRepair } from '../src/core/repair/orphan-children.ts';
 import { tableRulesRepair } from '../src/core/repair/table-rules.ts';
 import { lostTableRules, MAIN_TABLES, repairTableRules, tableRulesLine } from '../src/core/table-rules.ts';
-import { dropSetAsideOfErased, openSetAside, setAsideAccess, setAsideRows } from '../src/core/set-aside.ts';
+import { dropSetAsideOfErased, dropSetAsideOfSource, openSetAside, setAsideAccess, setAsideRows } from '../src/core/set-aside.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -227,8 +227,44 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
         expect(await setAsideAccess(tx)).toBe('closed');
         expect([await dropSetAsideOfErased(tx, [1]), await setAsideRows(tx)]).toEqual([0, 0]);
         expect(await tx.executeRaw('SELECT 1 AS still')).toEqual([{ still: 1 }]);
+        // Row-level security would answer such a role with no rows, which must not read as "nothing is there".
+        await tx.executeRaw('RESET ROLE');
+        await tx.executeRaw('GRANT USAGE ON SCHEMA gbrain_repair TO set_aside_reader');
+        await tx.executeRaw('GRANT SELECT, UPDATE, DELETE ON gbrain_repair.set_aside TO set_aside_reader');
+        await tx.executeRaw('SET LOCAL ROLE set_aside_reader');
+        expect(await setAsideAccess(tx)).toBe('closed');
+        await tx.executeRaw('RESET ROLE');
+        await tx.executeRaw('DROP OWNED BY set_aside_reader');
       });
     } finally { await rows('DROP ROLE set_aside_reader'); }
+  }, 60_000);
+
+  test('a table whose rows without a number are held back keeps them so, until the hold is lifted', async () => {
+    await damagedTimeline();
+    await rows("INSERT INTO timeline_entries (id, page_id, date, source, summary, detail) SELECT 0, id, '1970-01-01', 'test', 'Stand-in', '' FROM pages WHERE slug = 'notes/widget'");
+    await rows("INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('timeline_entries', '0', 'default', 'test')");
+    const all = () => rows('SELECT * FROM timeline_entries ORDER BY summary'), before = await all(), lost = await lostTableRules(engine);
+    await engine.initSchema({ ifNeeded: true });
+    const refused = await repairTableRules(engine, 'timeline_entries');
+    expect(refused).toEqual({ table: 'timeline_entries', status: 'refused', reason: 'rows_held_back' });
+    expect(tableRulesLine(refused)).toContain('lift that hold first');
+    expect([await all(), await lostTableRules(engine), await engine.getConfig('table_rules.tried_at')]).toEqual([before, lost, null]);
+    await rows("DELETE FROM needs_rederive WHERE derived_id = '0'");
+    await rows('DELETE FROM timeline_entries WHERE id = 0');
+    await engine.initSchema({ ifNeeded: true });
+    expect(await lostTableRules(engine)).toEqual([]);
+  }, 60_000);
+
+  test('a removed source takes the rows set aside of its pages along, and only those', async () => {
+    for (const id of ['one', 'two']) await rows('INSERT INTO sources (id, name) VALUES ($1, $1)', [id]);
+    const page = async (source: string) => (await engine.putPage('notes/widget', { type: 'note', title: 'Widget', compiled_truth: 'The plan.' }, { sourceId: source })).id;
+    const one = Number(await page('one')), two = Number(await page('two'));
+    await engine.transaction(async tx => openSetAside(tx));
+    for (const [what, source, pages] of [['link between them', null, [one, two]], ['of one', 'one', [one]], ['of a page that moved from one to two', 'one', [two]], ['of two', 'two', [two]],
+      ['no page, of one', 'one', []], ['nobody knows', null, []]] as const)
+      await rows("INSERT INTO gbrain_repair.set_aside (table_name, why, row_data, source_id, page_ids) VALUES ('links', 'missing_parent', jsonb_build_object('context', $1::text), $2, $3::text::bigint[])", [what, source, `{${pages.join(',')}}`]);
+    await engine.transaction(async tx => dropSetAsideOfSource(tx, 'one'));
+    expect((await rows<{ what: string }>("SELECT row_data->>'context' AS what FROM gbrain_repair.set_aside ORDER BY id")).map(row => row.what)).toEqual(['of a page that moved from one to two', 'of two', 'nobody knows']);
   }, 60_000);
 
   test('a fact purged after the repair is gone from the rows the repair set aside too', async () => {

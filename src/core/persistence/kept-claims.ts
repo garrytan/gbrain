@@ -9,7 +9,7 @@ import { mirrorDetailSql } from '../engine-sql/timeline.ts';
 import { escapeFenceCell } from '../fence-shared.ts';
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
 import { reasonNeedle } from '../facts/purge-verify.ts';
-import { hasSetAside } from '../set-aside.ts';
+import { hasSetAside, setAsideOfSourceSql } from '../set-aside.ts';
 
 type Sql = Pick<BrainEngine, 'executeRaw'>;
 
@@ -154,7 +154,7 @@ export async function redactKeptClaims(tx: BrainEngine, sourceId: string, claims
 const SET_ASIDE_CLAIM = "COALESCE(s.row_data->>'fact', s.row_data->>'claim', s.row_data->>'summary')";
 /** The rows a repair set aside (set-aside.ts) that state one of the claims, for the redaction and the receipt. */
 export const setAsideClaimsSql = (claims: readonly string[]) => ({
-  sql: `SELECT s.id, s.row_data FROM gbrain_repair.set_aside s WHERE (s.source_id IS NULL OR s.source_id = $1)
+  sql: `SELECT s.id, s.row_data FROM gbrain_repair.set_aside s WHERE ${setAsideOfSourceSql('$1')}
     AND (gbrain_fact_fingerprint(${SET_ASIDE_CLAIM}) IN (SELECT gbrain_fact_fingerprint(c) FROM unnest($2::text[]) AS c) OR ${statesSql('s.row_data::text', '$3')})`,
   params: (sourceId: string) => [sourceId, [...claims], searched(needleForms(claims).map(likeJson))],
 });
@@ -176,7 +176,7 @@ export async function redactSetAside(tx: Sql, sourceId: string, claims: readonly
 /** Removes from the copies the timeline entries linked to purged facts, as the purge does in the live timeline: their wording can differ from the claim's. */
 export async function dropKeptLinkedEntries(tx: Sql, sourceId: string, factIds: readonly number[]): Promise<number> {
   const details = mirroredFactTimelineDetails(factIds);
-  if (details.length && await hasSetAside(tx)) await tx.executeRaw(`DELETE FROM gbrain_repair.set_aside s WHERE (s.source_id IS NULL OR s.source_id = $1) AND s.table_name = 'timeline_entries'
+  if (details.length && await hasSetAside(tx)) await tx.executeRaw(`DELETE FROM gbrain_repair.set_aside s WHERE ${setAsideOfSourceSql('$1')} AND s.table_name = 'timeline_entries'
     AND strpos(s.row_data->>'detail', 'fact_id=') > 0 AND ${mirrorDetailSql("s.row_data->>'detail'")} = ANY($2::text[])`, [sourceId, details]);
   return !details.length ? 0 : (await tx.executeRaw(`DELETE FROM kept_page_rows r USING kept_pages k WHERE k.id = r.kept_id AND k.source_id = $1 AND r.tbl = 'timeline_entries'
     AND strpos(r.data->>'detail', 'fact_id=') > 0 AND ${mirrorDetailSql("r.data->>'detail'")} = ANY($2::text[]) RETURNING 1`, [sourceId, details])).length;
