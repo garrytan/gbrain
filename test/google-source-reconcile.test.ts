@@ -1416,10 +1416,13 @@ describe('calendar window (#5442)', () => {
 
   test('--full refuses more than 200 past-horizon deletions through the mass-delete guard and reports partial (#5442)', async () => {
     await withCalendarSource(async ({ dir, fx, vault }) => {
+      await sweep(dir, fx, vault, {}, 'calendar');
+      const { calendar_sync_token, calendar_horizon_ms } = readGoogleState(dir);
       for (let i = 0; i < 201; i++) await seedMeetingPage(`calendar/seeded/future-${i}`, `future_${i}`, 365 + i);
 
       const { result: refused, err } = await capturedStderr(() => sweep(dir, fx, vault, { full: true }, 'calendar'));
       expect(refused.status).toBe('partial');
+      expect(readGoogleState(dir)).toMatchObject({ calendar_sync_token, calendar_horizon_ms });
       expect(refused.deleted).toBe(0);
       expect(err).toContain('mass-delete guard refused 201 deletes for source gsrc');
       expect((await calendarPages()).size).toBe(201);
@@ -1447,17 +1450,17 @@ describe('calendar window (#5442)', () => {
     });
   });
 
-  for (const [with_, others] of [['no events', []], ['a meeting that both are in', [1]]] as const) test(`--full with a sign-in for another account that has ${with_} keeps the calendar pages`, async () => {
+  for (const [with_, others] of [['no events', []], ['a meeting that both are in', [1]], ['an invitation that it turned down', [1, -2]]] as const) test(`--full with a sign-in for another account that has ${with_} keeps the calendar pages`, async () => {
     await withCalendarSource(async ({ dir, fx, vault }) => {
       const mine = [1, 2, 3].map((day) => meeting(`mine_${day}`, day));
       fx.calendarEvents = mine;
       await sweep(dir, fx, vault, {}, 'calendar');
-      Object.assign(fx, { calendarEvents: others.map((day) => mine[day - 1]!), profileEmail: 'b@example.com' });
+      Object.assign(fx, { calendarEvents: others.map((day) => day < 0 ? { ...mine[-day - 1]!, status: 'cancelled' } : mine[day - 1]!), unlisted: new Set(['mine_2']), profileEmail: 'b@example.com' });
       const { result, err } = await capturedStderr(() => sweep(dir, fx, vault, { full: true }, 'calendar'));
       expect([result.status, result.deleted]).toEqual(['partial', 0]);
-      expect(err).toContain("the sign-in doesn't read this calendar of a@example.com, so no calendar page was removed");
+      expect(err).toContain("the sign-in is for another Google account than a@example.com, so no calendar page was removed");
       expect((await calendarPages()).size).toBe(3);
-      Object.assign(fx, { calendarEvents: [mine[2]!], profileEmail: undefined });
+      Object.assign(fx, { calendarEvents: [mine[2]!], profileEmail: undefined, unlisted: new Set() });
       expect((await sweep(dir, fx, vault, { full: true }, 'calendar')).deleted).toBe(2);
     });
   });

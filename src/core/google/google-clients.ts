@@ -758,14 +758,13 @@ export class CalendarClient extends GoogleApiClient {
     }
   }
 
-  /** Whether the sign-in reads this calendar of `account`; its own one has the account's address as its id. */
-  async isCalendarOf(account: string, calendarId: string, opts: { signal?: AbortSignal } = {}): Promise<boolean> {
-    const wanted = calendarId.trim() || DEFAULT_CALENDAR_ID;
+  /** Whether the sign-in is for `account`: its main calendar has the account's address as its id. */
+  async isSignedInAs(account: string, opts: { signal?: AbortSignal } = {}): Promise<boolean> {
     try {
-      const { id } = await this.fetchJSON<{ id?: string }>(`${calendarBaseUrl()}/calendars/${encodeURIComponent(wanted)}?fields=id`, 'calendar-json', opts);
-      return wanted !== DEFAULT_CALENDAR_ID || id?.toLowerCase() === account.toLowerCase();
+      const { id } = await this.fetchJSON<{ id?: string }>(`${calendarBaseUrl()}/calendars/${DEFAULT_CALENDAR_ID}?fields=id`, 'calendar-json', opts);
+      return id?.toLowerCase() === account.toLowerCase();
     } catch (e) {
-      if (e instanceof GoogleCursorExpiredError || calendarUnreadableStatus(e) !== null) return false;
+      if (calendarUnreadableStatus(e) !== null) return false;
       throw e;
     }
   }

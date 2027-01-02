@@ -468,7 +468,8 @@ export async function sweepCalendar(
     state.calendar_sync_token = null;
   }
   const deltaToken = deps.opts.full ? null : state.calendar_sync_token;
-  const { calendar_sync_token, calendar_id, calendar_horizon_ms } = state;
+  const place = () => ({ calendar_sync_token: state.calendar_sync_token, calendar_id: state.calendar_id, calendar_horizon_ms: state.calendar_horizon_ms });
+  const before = place();
   let wholeWindow = deltaToken === null;
   let result;
   try {
@@ -507,6 +508,9 @@ export async function sweepCalendar(
     if (!await applyCalendarList(deps, caughtUp.events, range, sweepCtx, tally)) return;
   }
   if (!tally.blocked && (wholeWindow || catchUpFrom !== null)) state.calendar_horizon_ms = range.ceilMs;
+  // A list that isn't whole may leave out new events too, and only the earlier place still names those. So that one stays until the list has proved whole.
+  const after = place();
+  if (deps.opts.full) Object.assign(state, before);
   const prefix = eventHoldKey(deps.cfg.calendarId, '');
   for (const key of holds?.dueHeldKeys().filter(k => k.startsWith(prefix)) ?? []) {
     if (deps.opts.signal?.aborted) return;
@@ -521,8 +525,7 @@ export async function sweepCalendar(
   if (tally.outside > 0) {
     deps.log(`[google] calendar: ${tally.outside} listed event(s) outside the sync window (${deps.cfg.historyDays} days back, ${range.futureDays} ahead) were not imported`);
   }
-  // A list that isn't whole may leave out new events too. Only the earlier token still names those.
-  if (deps.opts.full && !await reconcileCalendarWindow(deps, calendar, new Set(result.events.map(ev => ev.id)), range, sweepCtx, tally)) Object.assign(state, { calendar_sync_token, calendar_id, calendar_horizon_ms });
+  if (deps.opts.full && await reconcileCalendarWindow(deps, calendar, new Set(result.events.map(ev => ev.id)), range, sweepCtx, tally)) Object.assign(state, after);
 }
 
 /**
@@ -603,22 +606,21 @@ async function reconcileCalendarWindow(deps: GoogleSyncDeps, calendar: CalendarC
   if (stale.length > 200 && !massReconcileAllowed()) {
     deps.log(`[google] mass-delete guard refused ${stale.length} deletes for source ${deps.sourceId}`);
     markPartial(summary, `mass-delete guard refused ${stale.length} calendar deletes`);
-    return true;
+    return false;
   }
   // The list can come back empty or cut off, so each event is asked for alone before its page goes.
   const signal = deps.opts.signal ? { signal: deps.opts.signal } : {};
+  // Another account doesn't have these events, so it can't say that they are gone.
+  if (!await calendar.isSignedInAs(deps.cfg.account, signal)) {
+    const line = `the sign-in is for another Google account than ${deps.cfg.account}, so no calendar page was removed`;
+    deps.log(`[google] ${line}`);
+    markPartial(summary, line);
+    return false;
+  }
   const gone: string[] = [], there: CalendarEventData[] = [];
-  let asked = false;
   for (const page of stale) {
     if (deps.opts.signal?.aborted) return false;
     const ev = await calendar.getEvent(deps.cfg.account, deps.cfg.calendarId, page.event_id, signal);
-    // Another account has none of these events, so it can't say that they are gone.
-    if (!ev && !asked && !(asked = await calendar.isCalendarOf(deps.cfg.account, deps.cfg.calendarId, signal))) {
-      const line = `the sign-in doesn't read this calendar of ${deps.cfg.account}, so no calendar page was removed`;
-      deps.log(`[google] ${line}`);
-      markPartial(summary, line);
-      return false;
-    }
     if (ev && ev.status !== 'cancelled') there.push(ev);
     else gone.push(page.source_path);
   }
