@@ -539,8 +539,8 @@ function stagePaths(root: string, rel: string[], before: string[], flagged: stri
     const args = ['add', mode, '--', ...literalPathspecs(specs)];
     const add = indexCopy ? git(root, args, { env }) : withIndexRetry(root, args, 'git add', env);
     if (add.code === 0) continue;
-    // Git knows these paths, or can't read anything now, as when a filter can't start: then the paths aren't what is wrong.
-    const code = specs !== unmatched || git(root, ['status', '--porcelain', '--untracked-files=no'], { env }).code !== 0 ? 'git_unavailable' : 'commit_paths_invalid';
+    // Exit 128 on paths Git knows, or no status either, as when a filter can't start: then the paths aren't what is wrong.
+    const code = (specs !== unmatched && add.code === 128) || git(root, ['status', '--porcelain', '--untracked-files=no'], { env }).code !== 0 ? 'git_unavailable' : 'commit_paths_invalid';
     throw opError(code, 'git add refused the given paths.', add.stderr.trim().slice(0, 300) || 'Check the paths exist or are tracked.');
   }
   return sparse;
@@ -771,13 +771,13 @@ function dirtyPaths(root: string, paths: string[]): Set<string> {
 }
 
 /** Those of `paths` that Git can read for a commit now: a file whose own filter can't start must not hold up the others. */
-const stageable = (root: string, paths: string[]) => paths.filter(p => !existsSync(join(root, p)) || git(root, ['hash-object', '--', p]).code === 0);
+const stageable = (root: string, paths: string[]) => paths.filter(p => !existsSync(join(root, p)) || git(root, ['hash-object', '--', p], { returnStopped: true }).code === 0);
 
 /**
  * Drop ledger entries whose file no longer differs from HEAD (the caller holds the commit lock). New lines appended meanwhile go
- * to a fresh ledger file. While Git can't tell, only `restored` goes: files whose change the caller has just taken back.
+ * to a fresh ledger file. While Git can't tell, only `done` goes: files whose change the caller has just committed or taken back.
  */
-export function settlePending(root: string, restored: readonly string[] = []): void {
+export function settlePending(root: string, done: readonly string[] = []): void {
   try {
     const file = absGitPath(root, PENDING_NAME);
     const settle = `${file}.settle`;
@@ -787,7 +787,7 @@ export function settlePending(root: string, restored: readonly string[] = []): v
     readPendingFile(settle, entries);
     readPendingFile(moved, entries);
     const dirty = (() => { try { return dirtyPaths(root, [...entries.keys()]); } catch { return null; } })();
-    const keep = [...entries].filter(([path]) => dirty ? dirty.has(path) : !restored.includes(path)).map(([path, since]) => `${since}\t${JSON.stringify(path)}\n`);
+    const keep = [...entries].filter(([path]) => dirty ? dirty.has(path) : !done.includes(path)).map(([path, since]) => `${since}\t${JSON.stringify(path)}\n`);
     if (keep.length) { writeFileSync(`${settle}.tmp`, keep.join('')); renameSync(`${settle}.tmp`, settle); }
     else rmSync(settle, { force: true });
     rmSync(moved, { force: true });
@@ -824,7 +824,8 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
     const waiting = readPendingWriteThrough(root).map(e => e.path).filter(p => !paths.includes(p) && insideSourceRoots(p, roots));
     const pending = withoutUnmergedPaths(root, (() => { try { return [...dirtyPaths(root, waiting)]; } catch { return []; } })());
     const scope = { roots, lockPath: lock.lockPath, markHeld: false, written };
-    const commitWith = (waiting: string[]) => commitPaths(root, [...paths, ...waiting], waiting.length ? `${message} (+${waiting.length} pending write-through file(s))` : message, scope);
+    let swept: string[] = [];
+    const commitWith = (waiting: string[]) => commitPaths(root, [...paths, ...(swept = waiting)], waiting.length ? `${message} (+${waiting.length} pending write-through file(s))` : message, scope);
     let commit: ReturnType<typeof commitPaths>;
     try { commit = commitWith(pending); } catch (e) {
       if (!pending.length) throw e;
@@ -837,7 +838,7 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
     // GST-2118: a file git left out stays in the ledger, so doctor dirty_age reports it and --pending retries it loudly.
     const ownSkipped = commit.skipped.filter(s => paths.includes(s.path));
     if (ownSkipped.length) notePending(root, ownSkipped.map(s => s.path));
-    settlePending(root);
+    settlePending(root, [...paths, ...swept].filter(path => !commit.skipped.some(s => s.path === path)));
     if (ownSkipped.length) {
       const branch = git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim();
       throw skippedPathsError(root, ownSkipped, { outcome: commit.sha ? 'committed_local' : 'nothing_to_commit', sha: commit.sha, committed: commit.sha, branch, remote: '', paths, integrated: 0, checkout: 'unchanged' });
@@ -1569,7 +1570,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
         const why = (e as OperationError).suggestion ?? (e as Error).message;
         skipped = [...skipped, ...rel.filter(path => !ready.includes(path)).map(path => ({ path, reason: 'not_staged' as const, why }))];
       }
-      settlePending(root);
+      settlePending(root, rel.filter(path => !skipped.some(s => s.path === path)));
     } finally {
       lock.release();
     }

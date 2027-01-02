@@ -844,6 +844,19 @@ test('a note whose filter never starts does not hold up the others', async () =>
   expect(readPendingWriteThrough(reader).map(entry => entry.path)).toEqual(['stuck.md']);
 }, 60_000);
 
+test('a note that somebody committed meanwhile leaves the list, also while Git cannot read the state of the folder', async () => {
+  git(reader, 'pull', '-q');
+  put(reader, 'one.md', 'One.\n'); put(reader, 'two.md', 'Two.\n'); git(reader, 'add', 'one.md', 'two.md'); git(reader, 'commit', '-qm', 'by a person');
+  notesFilter('no-such-program'); writeFileSync(join(reader, '.git', 'info', 'attributes'), 'a.md filter=notes\n');
+  writeFileSync(join(reader, '.git', 'brain-writethrough-pending.log'), ['a.md', 'one.md', 'two.md'].map(path => `${new Date().toISOString()}\t"${path}"\n`).join(''));
+  utimesSync(at('a.md'), 1, 1);
+  const waiting = () => readPendingWriteThrough(reader).map(entry => entry.path).sort();
+  commitPathsLocked(reader, ['one.md'], 'from gbrain', { lockWaitMs: 1000 });
+  expect(waiting()).toEqual(['a.md', 'two.md']);
+  await allowed(() => commitAndPush({ repo: reader, cwd: reader, paths: ['two.md'], message: 'by hand' }));
+  expect(waiting()).toEqual(['a.md']);
+}, 60_000);
+
 for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) {
   test(`${databaseUrl ? 'Postgres' : 'PGLite'}: a generated page that gbrain took back leaves no later edit of it to gbrain's next commit`, async () => {
     const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
