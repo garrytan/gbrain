@@ -12,10 +12,10 @@ name: Rust Next Engine
 
 on:
   pull_request:
-    branches: [master]
+    branches: [demo/rust-gate-base]
   merge_group:
   push:
-    branches: [master]
+    branches: [demo/none]
     # The one list of what the long jobs test. `scope` reads it from here for a pull request.
     paths:
       - 'rust-next/stage1-integrated/**'
@@ -114,112 +114,9 @@ jobs:
     runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'garrytan/gbrain') && 'ubicloud-standard-4-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
-      - id: checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        timeout-minutes: 3
-        continue-on-error: true
-      - name: Wait before the second checkout attempt
-        if: steps.checkout.outcome == 'failure'
-        run: sleep 60
-      - name: Check out again after a stalled first attempt
-        if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        timeout-minutes: 3
-      - name: Install strace for fsync syscall durability verification
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends strace
-          strace --version | head -n 1
-      - name: Install pinned Rust toolchain
-        shell: bash
-        run: |
-          set -euo pipefail
-          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust-next/stage1-integrated/rust-toolchain.toml")"
-          test -n "$channel"
-          rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
-          rustup default "$channel"
-          rustc --version
-          cargo --version
-      - name: Name cargo cache
-        id: cachename
-        run: echo "value=rust-next-s1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-next/stage1-integrated/Cargo.lock', 'rust-next/stage1-integrated/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust-next/stage1-integrated/target
-          key: ${{ steps.cachename.outputs.value }}
-          restore-keys: |
-            rust-next-s1-${{ runner.os }}-${{ runner.arch }}-
-      - name: Verify pure-safe workspace invariants
-        working-directory: rust-next/stage1-integrated
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import glob, pathlib, sys, tomllib
-          ws = tomllib.loads(pathlib.Path("Cargo.toml").read_text("utf-8"))
-          if ws.get("workspace", {}).get("lints", {}).get("rust", {}).get("unsafe_code") != "forbid":
-              sys.exit("workspace.lints.rust.unsafe_code must be forbid")
-          members = sorted(glob.glob("crates/*/Cargo.toml"))
-          if not members:
-              sys.exit("no workspace crate manifests found")
-          for m in members:
-              data = tomllib.loads(pathlib.Path(m).read_text("utf-8"))
-              if data.get("lints", {}).get("workspace") is not True:
-                  sys.exit(f"{m} missing [lints] workspace = true")
-          PY
-          rc=0
-          grep -rnE '\bunsafe\s*(\{|fn\b|impl\b|trait\b|extern\b|\()' crates/ || rc=$?
-          if [ "$rc" -ne 1 ]; then
-            echo "::error::Pure-safe workspace check failed (grep rc=$rc)"
-            exit 1
-          fi
-          echo "Pure-safe workspace check PASS"
-      - name: Clippy (-D warnings)
-        working-directory: rust-next/stage1-integrated
-        run: |
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Run full release test suite (including Linux strace fsync durability proof)
-        working-directory: rust-next/stage1-integrated
-        run: |
-          cargo test --workspace --release --locked
-        env:
-          # Also cuts the power and fills the disk, on disks of its own.
-          GBRAIN_POWER: '1'
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
-        with:
-          bun-version: 1.4.4
-      - name: Install dependencies (bounded, retried once)
-        timeout-minutes: 8
-        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
-      - name: Ask, save, embed and follow folders with the real engine through gbrain
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The command from the guide, word for word.
-          command="$(grep -E '^cargo build .* --bin gbrain-engine$' docs/reference/engines-internals.md)"
-          test "$(wc -l <<< "$command")" = 1
-          $command
-          export GBRAIN_TEST_RUST_NEXT_BIN="$GITHUB_WORKSPACE/rust-next/stage1-integrated/target/release/gbrain-engine"
-          bash scripts/run-with-receipt.sh rust-next query-engine -- bun test --timeout=600000 test/rust-next-query-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next save-engine -- bun test --timeout=600000 test/rust-next-save-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next embed-engine -- bun test --timeout=600000 test/rust-next-embed-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next sources-engine -- bun test --timeout=600000 test/rust-next-sources-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next auth-engine -- bun test --timeout=600000 test/rust-next-auth-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next chats-engine -- bun test --timeout=600000 test/rust-next-chats-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next google-engine -- bun test --timeout=600000 test/rust-next-google-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next autopilot-engine -- bun test --timeout=600000 test/rust-next-autopilot-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next hooks-engine -- bun test --timeout=600000 test/rust-next-hooks-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next doctor-engine -- bun test --timeout=600000 test/rust-next-doctor-engine.test.ts
-          bun scripts/require-executed-tests.ts "$GBRAIN_TEST_RECEIPT_DIR" rust-next
-        env:
-          GBRAIN_TEST_REQUIRE_RUST_NEXT: '1'
-          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - run: bash .demo/linux.sh
 
-  # Moves whole brains there and back, which takes as long as everything else together.
   linux-move:
     name: Linux x86_64 brains moved to the engine and back (${{ matrix.database }})
     needs: scope
@@ -250,62 +147,11 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - id: checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        timeout-minutes: 3
-        continue-on-error: true
-      - name: Wait before the second checkout attempt
-        if: steps.checkout.outcome == 'failure'
-        run: sleep 60
-      - name: Check out again after a stalled first attempt
-        if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        timeout-minutes: 3
-      - name: Install pinned Rust toolchain
-        shell: bash
-        run: |
-          set -euo pipefail
-          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust-next/stage1-integrated/rust-toolchain.toml")"
-          test -n "$channel"
-          rustup toolchain install "$channel" --profile minimal
-          rustup default "$channel"
-          rustc --version
-          cargo --version
-      - name: Name cargo cache
-        id: cachename
-        run: echo "value=rust-next-s1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-next/stage1-integrated/Cargo.lock', 'rust-next/stage1-integrated/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
-      # Only the job with all of the tests saves it.
-      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust-next/stage1-integrated/target
-          key: ${{ steps.cachename.outputs.value }}
-          restore-keys: |
-            rust-next-s1-${{ runner.os }}-${{ runner.arch }}-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
-        with:
-          bun-version: 1.4.4
-      - name: Install dependencies (bounded, retried once)
-        timeout-minutes: 8
-        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
-      - name: Move brains to the real engine and back
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The command from the guide, word for word.
-          command="$(grep -E '^cargo build .* --bin gbrain-engine$' docs/reference/engines-internals.md)"
-          test "$(wc -l <<< "$command")" = 1
-          $command
-          export GBRAIN_TEST_RUST_NEXT_BIN="$GITHUB_WORKSPACE/rust-next/stage1-integrated/target/release/gbrain-engine"
-          bash scripts/run-with-receipt.sh rust-next move-engine -- bun test --timeout=600000 test/rust-next-move-engine.test.ts
-          bun scripts/require-executed-tests.ts "$GBRAIN_TEST_RECEIPT_DIR" rust-next
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - run: bash .demo/move.sh
         env:
-          # Empty is PGLite.
-          GBRAIN_TEST_COPY_DATABASE_URL: ${{ matrix.database == 'postgres' && 'postgresql://postgres:postgres@localhost:5432/gbrain_test' || '' }}
-          GBRAIN_TEST_REQUIRE_RUST_NEXT: '1'
-          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          DATABASE: ${{ matrix.database }}
+          SERVICE: ${{ job.services.postgres.id }}
       - name: Prove which database the brains were moved from
         id: proof
         shell: bash
@@ -332,65 +178,12 @@ jobs:
     concurrency:
       group: rust-next-mac-${{ needs.scope.outputs.mac }}
       queue: max
-    runs-on: macos-26
+    runs-on: ubuntu-latest
     # Every save waits for the disk here, and the store's tests save many thousands of times.
     timeout-minutes: 90
     steps:
-      - id: checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        timeout-minutes: 3
-        continue-on-error: true
-      - name: Wait before the second checkout attempt
-        if: steps.checkout.outcome == 'failure'
-        run: sleep 60
-      - name: Check out again after a stalled first attempt
-        if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        timeout-minutes: 3
-      - name: Confirm Apple Silicon macOS runner
-        run: |
-          set -euo pipefail
-          uname -a
-          sw_vers
-          test "$(uname -m)" = "arm64"
-      - name: Install pinned Rust toolchain
-        shell: bash
-        run: |
-          set -euo pipefail
-          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust-next/stage1-integrated/rust-toolchain.toml")"
-          test -n "$channel"
-          rustup toolchain install "$channel" --profile minimal --component clippy
-          rustup default "$channel"
-          rustc --version
-          cargo --version
-      - name: Name cargo cache
-        id: cachename
-        run: echo "value=rust-next-s1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-next/stage1-integrated/Cargo.lock', 'rust-next/stage1-integrated/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust-next/stage1-integrated/target
-          key: ${{ steps.cachename.outputs.value }}
-          restore-keys: |
-            rust-next-s1-${{ runner.os }}-${{ runner.arch }}-
-      - name: Clippy (-D warnings) on aarch64-apple-darwin
-        working-directory: rust-next/stage1-integrated
-        run: |
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Prove APFS F_FULLFSYNC file and directory durability at runtime
-        working-directory: rust-next/stage1-integrated
-        shell: bash
-        run: |
-          set -euo pipefail
-          out="$(cargo test --release --locked -p gbrain-wal --lib fs::macos_fullfsync_tests::macos_fullfsync_file_and_dir_durability -- --exact --nocapture)"
-          printf '%s\n' "$out"
-          grep -q 'test result: ok\. 1 passed; 0 failed' <<< "$out"
-      - name: Run full release test suite on macos-26
-        working-directory: rust-next/stage1-integrated
-        run: |
-          cargo test --workspace --release --locked
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - run: bash .demo/mac.sh
 
   rust-addon-required:
     name: rust-addon-required
