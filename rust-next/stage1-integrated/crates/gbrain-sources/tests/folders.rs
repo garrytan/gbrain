@@ -83,6 +83,27 @@ fn while_nobody_can_tell_which_folders_nothing_goes_to_git_and_nothing_is_lost()
     assert!(!t.history().contains("only here"), "{}", t.history());
 }
 
+/// Each step that changes what waits writes all of it once more, and that can be a file of a GB.
+#[test]
+fn what_waits_for_a_folder_that_is_named_then_stays_in_one_step() {
+    let mut t = Test::new("one-step");
+    says(&t, "storage:\n  db_only: [raw/,\n    media/]\n");
+    for n in 0..20 {
+        t.put(&format!("s{n}"), &format!("raw/{n}.md"), Some("only here\n"));
+    }
+    t.commits();
+    says(&t, RAW);
+    let applied = |t: &Test| t.engine().store.snapshot().unwrap().applied;
+    let before = applied(&t);
+    t.commits();
+    assert_eq!(applied(&t) - before, 1);
+    for n in 0..20 {
+        assert_eq!(t.state(&format!("s{n}")), State::Private);
+    }
+    t.same_again();
+    assert!(!t.history().contains("only here"), "{}", t.history());
+}
+
 #[test]
 fn a_page_that_somebody_takes_out_of_git_for_that_stays_in_the_brain() {
     let mut t = Test::new("untracked");

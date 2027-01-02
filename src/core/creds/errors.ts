@@ -487,6 +487,11 @@ const CATALOG: Record<CredentialErrorCode, CatalogEntry> = {
   },
 };
 
+/** The code of the CredentialError whose message `text` contains, for a record that kept only the message. */
+export function credentialErrorCodeIn(text: string): CredentialErrorCode | null {
+  return (Object.keys(CATALOG) as CredentialErrorCode[]).find(code => text.includes(CATALOG[code].problem.split('%s')[0]!)) ?? null;
+}
+
 export class CredentialError extends Error {
   readonly code: CredentialErrorCode;
   readonly problem: string;

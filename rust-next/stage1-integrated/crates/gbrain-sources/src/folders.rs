@@ -9,7 +9,7 @@ use gbrain_records::beside;
 use gbrain_records::rows::Saving;
 use gbrain_records::store::Result;
 use gbrain_records::withdrawals::FOLDER;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
@@ -73,22 +73,30 @@ impl Inner {
     /// Saves that would go to Git although their folder is kept out of it by now stay here. `landed` are those that Git has already.
     pub(crate) fn keep_out(&self, s: &Source, folders: &Folders, landed: &[InGit]) -> Result<()> {
         let source = &s.place.source;
-        let stay: Vec<(String, Vec<String>)> = self.engine.look(|all| {
+        let stay: Vec<(String, Vec<String>, bool)> = self.engine.look(|all| {
             let all = all.values().filter(|w| w.held.is_none() && w.saving.source == *source);
             let stay = all.map(|w| {
-                let files = w.saving.save.files.iter().filter(|f| folders.keeps(f) && !w.saving.beside.contains(&f.path));
-                (w.saving.save.id.clone(), files.map(|f| f.path.clone()).collect())
+                let save = &w.saving.save;
+                let files = save.files.iter().filter(|f| folders.keeps(f) && !w.saving.beside.contains(&f.path));
+                (save.id.clone(), files.map(|f| f.path.clone()).collect(), save.files.iter().all(|f| folders.keeps(f)))
             });
-            stay.filter(|(_, paths): &(_, Vec<_>)| !paths.is_empty()).collect()
+            stay.filter(|(_, paths, _): &(_, Vec<_>, _)| !paths.is_empty()).collect()
         });
         // As it was before the first of them stays, which keeps back the others that are about the same page.
         let out = self.engine.look(|all| beside::kept_out(all, source, &self.for_private()));
-        for (id, paths) in &stay {
-            if landed.iter().any(|i| i.id == *id) || !self.keep_apart(s, folders, id, &out)? {
-                self.engine.keep_out(id, paths)?;
+        // Together as far as it goes: each time writes all that waits here once more, and a folder that is named can have thousands of saves.
+        let mut whole = BTreeMap::new();
+        for (id, paths, is_whole) in stay {
+            if is_whole || landed.iter().any(|i| i.id == id) {
+                whole.insert(id, paths);
+                continue;
+            }
+            self.engine.keep_out(&std::mem::take(&mut whole))?;
+            if !self.keep_apart(s, folders, &id, &out)? {
+                whole.insert(id, paths);
             }
         }
-        Ok(())
+        self.engine.keep_out(&whole)
     }
     /// A forget can have changed pages that go to Git and some in a folder that was named since. As if it had been named before: those get a save of their own, and Git
     /// hears of the rest. Whether that's so.

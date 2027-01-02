@@ -141,6 +141,8 @@ export interface CollectorEnd {
   stopped?: CollectorStop | null;
   /** There is older history still to read. */
   more?: boolean;
+  /** Everything new is saved, and a run that ended early only left older history. */
+  upToDate?: boolean;
 }
 
 export interface CollectorRunResult {
@@ -156,14 +158,27 @@ export interface CollectorRunResult {
   /** Everything set aside by now, earlier runs included. */
   aside: number;
   more: boolean;
+  upToDate?: boolean;
   stopped: CollectorStop | null;
 }
 
+export type OlderItems = 'loading' | 'done';
+
 export interface CollectorStatus {
-  /** The end of the last run that wasn't stopped. */
+  /** The end of the last good run (`isGoodRun`). */
   lastGoodAt: number | null;
   lastRun: CollectorRunResult | null;
+  /** Whether older history is still being read. Null: no run has said. */
+  olderItems?: OlderItems | null;
 }
+
+/** Whether a run brought everything new. One that only ran out of time or requests in older history did. */
+export const isGoodRun = ({ stopped, upToDate }: Pick<CollectorRunResult, 'stopped' | 'upToDate'>): boolean =>
+  !stopped || (upToDate === true && ['rate_limited', 'run_limit', 'cancelled'].includes(stopped.reason));
+
+/** After a run. One that ended before it could tell leaves what was known. */
+export const olderItemsAfter = (run: Pick<CollectorRunResult, 'stopped' | 'upToDate' | 'more'>, before: OlderItems | null = null): OlderItems | null =>
+  run.more ? (isGoodRun(run) ? 'loading' : before ?? 'loading') : isGoodRun(run) ? 'done' : before;
 
 export interface CollectorRun {
   readonly source: CollectorSource;
