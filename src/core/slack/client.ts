@@ -10,7 +10,7 @@
  */
 import { setTimeout as sleepFor } from 'node:timers/promises';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorClient, ConnectorRateLimitedError, type ConnectorFetch } from '../connectors/client.ts';
-import type { SlackAccount, SlackChannelInfo, SlackChat, SlackMessage, SlackUser } from './types.ts';
+import { SLACK_CHAT_KINDS, type SlackAccount, type SlackChannelInfo, type SlackChat, type SlackChatKind, type SlackMessage, type SlackUser } from './types.ts';
 
 export const SLACK_BASE_URL = 'https://slack.com';
 const PAGE_LIMIT = 200;
@@ -84,6 +84,8 @@ export function classifySlackBody(body: unknown, pathOrUrl: string, now: number)
   throw new SlackApiError(method, error);
 }
 
+const CHAT_TYPES: Record<SlackChatKind, string> = { dm: 'im', group_dm: 'mpim', private_channel: 'private_channel', channel: 'public_channel' };
+
 const str = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value : null);
 
 function slackUser(id: string, raw: Record<string, unknown>): SlackUser {
@@ -123,8 +125,8 @@ export interface SlackApi {
   /** The replies in a thread, oldest first, without the parent. */
   replies(channel: string, threadTs: string, signal?: AbortSignal): Promise<SlackMessage[]>;
   usersList(signal?: AbortSignal): Promise<Map<string, SlackUser>>;
-  /** Every conversation the token's person is in: direct and group messages, private and public channels. */
-  conversations(signal?: AbortSignal): Promise<SlackChat[]>;
+  /** Every conversation of these kinds the token's person is in. The token needs the permissions of these kinds only. */
+  conversations(signal?: AbortSignal, kinds?: readonly SlackChatKind[]): Promise<SlackChat[]>;
   /** The user ids in a conversation. */
   members(channel: string, signal?: AbortSignal): Promise<string[]>;
   /** One person, also one of another workspace (Slack Connect), whom users.list leaves out. Null: Slack doesn't show them. */
@@ -209,8 +211,8 @@ export function slackApi(opts: SlackClientOpts): SlackApi {
       }
       return users;
     },
-    async conversations(signal) {
-      const channels = await paged<Record<string, unknown>>('users.conversations', { types: 'im,mpim,private_channel,public_channel', exclude_archived: 'false' }, 'channels', signal);
+    async conversations(signal, kinds = SLACK_CHAT_KINDS) {
+      const channels = await paged<Record<string, unknown>>('users.conversations', { types: kinds.map(kind => CHAT_TYPES[kind]).join(','), exclude_archived: 'false' }, 'channels', signal);
       return channels.map(slackChat);
     },
     async members(channel, signal) {

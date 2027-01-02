@@ -96,7 +96,6 @@ relay --strategy
 repair --source-id
 repair --cwd
 init --source-id
-autopilot --channels
 onboarding --no-suggestion
 maintain --images
 lint --only
@@ -7537,7 +7536,6 @@ recall --entity
 setup --source
 relay --out-key-file
 reindex --class
-autopilot --kind
 dedupe --kind
 episodes --help
 reindex --embedding-dimensions

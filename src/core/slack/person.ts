@@ -27,17 +27,20 @@
  * a workspace or a conversation the person left, and the days a free workspace
  * hides all leave the pages as they are. So do messages a workspace deletes by
  * age: after a day, a message that is gone counts as deleted only while Slack
- * still shows an older one in the same conversation.
+ * still shows an older one in the same conversation. Otherwise the
+ * day is made from both: what its page has, and what Slack shows now.
  *
  * Every page is private, and a shelf that others could read is refused before
  * the first request.
  */
-import { ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
+import { ConnectorAuthError, ConnectorNetworkError, ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
+import { parseMarkdown } from '../markdown.ts';
 import { classifyConnectorError } from '../connectors/item-holds.ts';
-import { present, SlackAging } from './aging.ts';
+import { SlackAging, type SlackPageMessage } from './aging.ts';
+import { CollectorStoppedError, type CollectorStop } from '../connectors/saving.ts';
 import { SlackScopeMissingError, type SlackApi, type SlackHistoryPage } from './client.ts';
-import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPagePath } from './render.ts';
+import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayMessages, slackDayStartMs, slackPagePath, slackStoredMessages } from './render.ts';
 import { SLACK_CHAT_KINDS, type SlackAccount, type SlackChannelInfo, type SlackChat, type SlackChatKind, type SlackMessage, type SlackSkippable, type SlackUser } from './types.ts';
 
 const HOUR = 3_600_000;
@@ -53,13 +56,15 @@ const AGAIN_EVERY_MS = 3 * HOUR;
 const HISTORY_MS = 10 * 60_000;
 /** After so many failures in a row it isn't one conversation's or one day's trouble. */
 const FAILURES_IN_A_ROW = 5;
+/** Slack's own trouble, which says nothing about the conversation that was asked for. */
+const SLACK_IS_DOWN = new Set(['internal_error', 'fatal_error', 'service_unavailable', 'request_timeout']);
 const PEOPLE_MAX_AGE_MS = 7 * DAY;
 const SAVE_POSITION_EVERY_MS = 30_000;
 
 export interface SlackPersonSettings {
-  /** The IANA zone whose midnight starts a page. Another zone or start needs a new position. */
+  /** The IANA zone whose midnight starts a page. It stays what it was for the first page. */
   timezone: string;
-  /** Epoch ms; nothing older is loaded. Null: everything Slack still has. */
+  /** Epoch ms; nothing older is loaded. Null: everything Slack still has. It can be moved back later, which loads what lies between; a later one changes nothing, unless the position is gone (`checkChange` refuses it). */
   start: number | null;
   /** The kinds of conversation to read. */
   kinds: readonly SlackChatKind[];
@@ -84,24 +89,30 @@ export interface SlackChatPosition {
   older: SlackSpan[];
   /** The number of its last step for `recent`. The lowest is next. */
   turn: number;
-  /** The days with a page that may be read again, which `begin` sorts out: the fingerprint of the messages it was made from, the time of its first entry, and that of the oldest message or reply really there. */
-  days: Record<string, { print: string; first: number; oldest: number }>;
+  /** The days with a page that may be read again, which `begin` sorts out: the fingerprint of the messages it was made from. */
+  days: Record<string, string>;
   /** Days set aside because their page could not be made or saved, or the run ended in them, with when to try them again. */
   again?: Record<string, number>;
   /** The people of a group message, which has no name of its own. */
   members?: string[];
   /** It could not be read, and is tried again then. */
   failed_until?: number;
+  /** What could not be read of it the last time. */
+  failed?: 'recent' | 'older';
 }
 
 export interface SlackPersonPosition {
   version: 1;
   account: { team: string; user: string } | null;
+  timezone?: string;
+  start?: number | null;
   chats: Record<string, SlackChatPosition>;
   /** Everyone the pages name, and when they were looked up. */
   people: Record<string, SlackUser & { at: number }>;
   /** How many steps for `recent` there were. */
   turns: number;
+  /** A page was saved. Until then another time zone or a later start begins anew. */
+  has_pages?: true;
   /** The last run ended before it was through with the older history's part. */
   older_waits?: boolean;
 }
@@ -113,14 +124,22 @@ export interface SlackShelf {
   /** Throws unless only the owner can read what is saved here. */
   assertOwnerOnly(): Promise<void>;
   position(): Promise<SlackPersonPosition | null>;
-  savePosition(position: SlackPersonPosition): Promise<void>;
+  /** With `chat`, nothing but that conversation's part and what belongs to none has changed since the last time. */
+  savePosition(position: SlackPersonPosition, chat?: string): Promise<void>;
   /** False when the page was there already, word for word. */
   savePage(page: SlackPersonPage): Promise<boolean>;
-  removePage(path: string): Promise<void>;
+  /** The day's page as it is saved, with a save that is still on its way. */
+  page(path: string, chat: string, day: string): Promise<string | null>;
+  removePage(path: string, chat: string, day: string): Promise<void>;
+  /** Tells the owner what could not be read or made. Saving or removing the day's page takes that back, and `readAgain` a whole conversation. */
+  setAside?(error: unknown, chat: string, day?: string): Promise<void>;
+  readAgain?(chat: string): Promise<void>;
+  /** What the owner was told of and is due for another try, also when the position doesn't know it: after `--full`, or a run that was killed. */
+  toldOf?(): Array<{ chat: string; day?: string }>;
 }
 
 /** Why a run ended before it was through. The position is saved, and the next run goes on from there. */
-export interface SlackStop { reason: 'signed_out' | 'permission_missing' | 'rate_limited' | 'run_limit' | 'cancelled' | 'failing'; message: string; retryAt?: number }
+export type SlackStop = CollectorStop;
 
 export interface SlackPersonResult {
   saved: number;
@@ -143,7 +162,7 @@ export class SlackPersonMismatchError extends Error {
 }
 
 const ms = (ts: string | undefined) => Number(ts ?? NaN) * 1000;
-const firstAt = (messages: readonly SlackMessage[]) => Math.min(Number.MAX_SAFE_INTEGER, ...messages.map(m => ms(m.ts)));
+const unread = (): SlackChatPosition => ({ read_to: null, threads_at: 0, newest: null, recent: null, older: [], turn: 0, days: {} });
 const MENTION_RE = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g;
 
 function stopOf(error: unknown, signal?: AbortSignal): SlackStop | null {
@@ -153,8 +172,11 @@ function stopOf(error: unknown, signal?: AbortSignal): SlackStop | null {
   if (error instanceof SlackScopeMissingError) return { reason: 'permission_missing', message };
   if (error instanceof ConnectorRateLimitedError) return { reason: 'rate_limited', message, ...(error.retryAt ? { retryAt: error.retryAt } : {}) };
   if (error instanceof ConnectorRunLimitError) return { reason: 'run_limit', message };
-  return error instanceof StopRun ? error.stop : null;
+  return error instanceof StopRun || error instanceof CollectorStoppedError ? error.stop : null;
 }
+
+/** Slack didn't answer, or not with an answer: nothing is wrong with the account, and the next run tries again. */
+const unreachable = (error: unknown): SlackStop | null => error instanceof ConnectorNetworkError || ['network', 'http_5xx'].includes(classifyConnectorError(error).code) ? { reason: 'failing', message: error instanceof Error ? error.message : String(error) } : null;
 
 /** The same days in as few spans as they need, the newest first. */
 function joined(spans: readonly SlackSpan[]): SlackSpan[] {
@@ -166,9 +188,17 @@ function joined(spans: readonly SlackSpan[]): SlackSpan[] {
   return out;
 }
 
+/** Where reading begins for a `start`: earlier, because a thread from before it may have replies from after it. Midnight before 1970 began is below 0, which is no time for Slack. */
+const firstRead = (start: number | null, timezone: string) => Math.max(0, slackAlignToDay(start === null ? 0 : start - THREAD_DAYS * DAY, timezone));
+
 class StopRun extends Error { constructor(readonly stop: SlackStop) { super(stop.message); } }
 
-export interface SlackPersonOpts { now?: () => number; signal?: AbortSignal }
+export interface SlackPersonOpts {
+  now?: () => number;
+  signal?: AbortSignal;
+  /** Whose messages these are, when the brain knows it apart from the position. */
+  account?: { team: string; user: string };
+}
 
 /** One run. Throws for a wrong token and for a shelf that can't take pages; everything else is in the result. */
 export async function readSlackAsPerson(api: SlackApi, shelf: SlackShelf, settings: SlackPersonSettings, opts: SlackPersonOpts = {}): Promise<SlackPersonResult> {
@@ -176,23 +206,40 @@ export async function readSlackAsPerson(api: SlackApi, shelf: SlackShelf, settin
   const result: SlackPersonResult = { saved: 0, removed: 0, read: 0, moreHistory: false, problems: [], stopped: null };
   let account: SlackAccount;
   try { account = await api.authTest(opts.signal); } catch (error) {
-    result.stopped = stopOf(error, opts.signal);
-    if (result.stopped) return result;
+    result.stopped = stopOf(error, opts.signal) ?? unreachable(error);
+    if (result.stopped) return { ...result, moreHistory: true };
     throw error;
   }
   if (account.botId || !account.botUserId) throw new SlackPersonMismatchError('connector_bot_token', 'slack: this is an app\'s own token, which reads only the channels the app was added to; the User OAuth Token (xoxp-…) is needed');
   const position = await shelf.position() ?? { version: 1, account: null, chats: {}, people: {}, turns: 0 };
   const who = { team: account.teamId, user: account.botUserId };
-  if (position.account && (position.account.team !== who.team || position.account.user !== who.user)) {
-    throw new SlackPersonMismatchError('connector_account_changed', position.account.team !== who.team
+  const wrong = [opts.account, position.account].find(a => a && (a.team !== who.team || a.user !== who.user));
+  if (wrong) {
+    throw new SlackPersonMismatchError('connector_account_changed', wrong.team !== who.team
       ? 'slack: this token belongs to another workspace than the one these pages came from' : 'slack: this token belongs to another person than the one these pages came from');
   }
-  if (!position.account) {
-    // Before the first page, so that a run that breaks off can't be continued with somebody else's token.
-    position.account = who;
+  if (!position.has_pages && position.account && (position.timezone !== settings.timezone || (settings.start ?? 0) > (position.start ?? 0))) {
+    Object.assign(position, { timezone: settings.timezone, start: settings.start, chats: Object.fromEntries(Object.keys(position.chats).map(id => [id, unread()])) });
     await shelf.savePosition(position);
   }
-  await new PersonRun(api, shelf, settings, opts, account, position, result).run();
+  const moved = position.start !== undefined && position.start !== null && (settings.start === null || settings.start < position.start) ? position.start : null;
+  if (!position.account || moved !== null) {
+    // Before the first page, so that a run that breaks off can't be continued with somebody else's token.
+    position.account = who;
+    position.timezone ??= settings.timezone;
+    if (position.start === undefined || moved !== null) position.start = settings.start;
+    if (moved !== null) {
+      const to = slackDayStartMs(nextSlackDay(slackDayKey(moved, position.timezone)), position.timezone);
+      const from = firstRead(position.start, position.timezone);
+      for (const at of Object.values(position.chats)) {
+        if (at.read_to !== null && from < to) at.older = joined([...at.older, { from, to }]);
+        // These pages lack the replies from before the old start, and what Slack shows of the day itself is still the same.
+        for (const day of Object.keys(at.days)) if (slackDayStartMs(day, position.timezone) < to) at.days[day] = '';
+      }
+    }
+    await shelf.savePosition(position);
+  }
+  await new PersonRun(api, shelf, { ...settings, timezone: position.timezone ?? settings.timezone, start: position.start ?? null }, opts, account, position, result).run();
   return result;
 }
 
@@ -203,6 +250,8 @@ class PersonRun {
   private failures = 0;
   private readonly aging: SlackAging;
   private positionSavedAt: number;
+  /** What `byDay` left out of the days it made last. Who skips something later keeps what the pages have of it. */
+  private skipped: SlackMessage[] = [];
 
   constructor(private readonly api: SlackApi, private readonly shelf: SlackShelf, private readonly settings: SlackPersonSettings, opts: SlackPersonOpts,
     private readonly account: SlackAccount, private readonly position: SlackPersonPosition, private readonly result: SlackPersonResult) {
@@ -213,10 +262,18 @@ class PersonRun {
   }
 
   async run(): Promise<void> {
+    this.result.moreHistory = true;
     try {
-      const chats = (await this.api.conversations(this.signal))
+      const chats = (await this.api.conversations(this.signal, this.settings.kinds))
         .filter(chat => this.settings.kinds.includes(chat.kind) && !this.settings.leaveOut.includes(chat.id))
         .sort((a, b) => SLACK_CHAT_KINDS.indexOf(a.kind) - SLACK_CHAT_KINDS.indexOf(b.kind));
+      const listed = new Set(chats.map(chat => chat.id));
+      for (const id of Object.keys(this.position.chats)) if (!listed.has(id)) await this.readWell(id);
+      for (const { chat, day } of this.shelf.toldOf?.() ?? []) {
+        if (!listed.has(chat)) { if (day === undefined) await this.shelf.readAgain?.(chat); continue; }
+        const at = this.chatPosition(chat);
+        if (day === undefined) at.failed = at.failed === 'older' && at.older.length ? 'older' : 'recent'; else (at.again ??= {})[day] ??= this.runStart;
+      }
       try {
         for (const chat of chats) if (!this.position.chats[chat.id]?.recent && this.isDue(chat)) this.begin(this.chatPosition(chat.id));
         const isOlderFirst = this.position.older_waits === true;
@@ -232,7 +289,7 @@ class PersonRun {
         });
       }
     } catch (error) {
-      this.result.stopped = stopOf(error, this.signal);
+      this.result.stopped = stopOf(error, this.signal) ?? unreachable(error);
       if (!this.result.stopped) {
         await this.shelf.savePosition(this.position).catch(() => undefined);
         throw error;
@@ -258,8 +315,7 @@ class PersonRun {
     const from = this.dayStart(withThreads ? Math.max(at.threads_at, now - 2 * DAY) - THREAD_DAYS * DAY : now - LOOKBACK_DAYS * DAY);
     const threads = withThreads ? at.threads_at - LOOKBACK_DAYS * DAY : undefined;
     if (isFirst || withThreads) {
-      // Midnight before 1970 began is below 0, which is no time for Slack.
-      const last = Math.max(0, this.dayStart(isFirst ? this.settings.start ?? 0 : at.threads_at - THREAD_DAYS * DAY));
+      const last = isFirst ? firstRead(this.settings.start, this.settings.timezone) : Math.max(0, this.dayStart(at.threads_at - THREAD_DAYS * DAY));
       // After a longer time without a run, the days further back are read as older history.
       if (last < from) at.older = joined([{ from: last, to: from, threads }, ...at.older]);
       at.threads_at = now;
@@ -278,13 +334,15 @@ class PersonRun {
   /** What is new: one step for each conversation in turn, until nothing is left. */
   private async readRecent(chats: readonly SlackChat[]): Promise<void> {
     const open = new Map(chats.filter(chat => this.position.chats[chat.id]?.recent && !this.isWaiting(chat)).map(chat => [chat.id, chat]));
-    this.result.read += open.size;
+    const looked = new Set<string>();
     while (open.size > 0) {
       const next = [...open.values()].reduce((a, b) => this.chatPosition(b.id).turn < this.chatPosition(a.id).turn ? b : a);
       const at = this.chatPosition(next.id);
+      this.result.read += looked.has(next.id) ? 0 : 1;
+      looked.add(next.id);
       const span = at.recent!;
       const { to } = span;
-      const isRead = await this.attempt(next.id, async () => { if (await this.step(next, at, span)) at.recent = null; }).finally(() => {
+      const isRead = await this.attempt(next.id, async () => { if (await this.step(next, at, span)) at.recent = null; }, 'recent').finally(() => {
         // Without progress, because the run was over, it keeps its turn.
         if (span.to !== to) at.turn = ++this.position.turns;
       });
@@ -302,7 +360,7 @@ class PersonRun {
     while (open.size > 0 && this.now() < until) {
       const next = [...open.values()].reduce((a, b) => to(b) > to(a) ? b : a);
       const at = this.chatPosition(next.id);
-      const isRead = await this.attempt(next.id, async () => { if (await this.step(next, at, at.older[0]!)) at.older.shift(); });
+      const isRead = await this.attempt(next.id, async () => { if (await this.step(next, at, at.older[0]!)) at.older.shift(); }, 'older');
       if (!isRead || at.older.length === 0) open.delete(next.id);
       await this.savePositionSometimes();
     }
@@ -312,26 +370,37 @@ class PersonRun {
   private isWaiting(chat: SlackChat): boolean { return (this.position.chats[chat.id]?.failed_until ?? 0) > this.runStart; }
 
   /** Runs `work` for one conversation or day. Its own trouble is noted and the run goes on; anything wider ends the run. */
-  private async attempt(chat: string, work: () => Promise<void>, day?: string): Promise<boolean> {
+  private async attempt(chat: string, work: () => Promise<void>, what: 'recent' | 'older' | { day: string }): Promise<boolean> {
+    const day = typeof what === 'string' ? undefined : what.day;
     const failuresBefore = this.failures;
     try {
       this.signal?.throwIfAborted();
       await work();
       if (this.failures === failuresBefore) this.failures = 0;
+      if (this.position.chats[chat]!.failed === what) await this.readWell(chat);
       return true;
     } catch (error) {
       const failure = classifyConnectorError(error);
       if (stopOf(error, this.signal) || failure.scope !== 'item') throw error;
-      const code = (error as { slackError?: string }).slackError ?? failure.code;
+      const { slackError } = error as { slackError?: string };
+      const code = slackError ?? failure.code;
       this.result.problems.push({ chat, ...(day ? { day } : {}), code });
       // An answer from Slack about this one conversation, or a day that is too large, says nothing about the next.
-      if (!(error as { slackError?: string }).slackError && failure.class === 'transient' && ++this.failures >= FAILURES_IN_A_ROW) throw new StopRun({ reason: 'failing', message: `slack: ${this.failures} reads or saves failed in a row (${code}); the run stopped` });
+      if ((!slackError || SLACK_IS_DOWN.has(slackError)) && failure.class === 'transient' && ++this.failures >= FAILURES_IN_A_ROW) throw new StopRun({ reason: 'failing', message: `slack: ${this.failures} reads or saves failed in a row (${code}); the run stopped` });
+      await this.shelf.setAside?.(error, chat, day);
+      if (typeof what === 'string') this.position.chats[chat]!.failed = what;
       return false;
     }
   }
 
+  private async readWell(chat: string): Promise<void> {
+    if (!this.position.chats[chat]!.failed) return;
+    await this.shelf.readAgain?.(chat);
+    delete this.position.chats[chat]!.failed;
+  }
+
   private chatPosition(id: string): SlackChatPosition {
-    return this.position.chats[id] ??= { read_to: null, threads_at: 0, newest: null, recent: null, older: [], turn: 0, days: {} };
+    return this.position.chats[id] ??= unread();
   }
 
   private async savePositionSometimes(): Promise<void> {
@@ -344,25 +413,32 @@ class PersonRun {
 
   private startOf(day: string): number { return slackDayStartMs(day, this.settings.timezone); }
 
-  /**
-   * Whether a page's first message, of time `was`, aged out in Slack, so that the page must stay as it is; the first
-   * one there now has the time `is`. Slack counts either each message's own age or that of its thread's first message:
-   * the first to go is the `oldest` of a page or its `first` entry, and both are asked about.
-   */
-  private async isAged(chat: string, was: number | undefined, is: number): Promise<boolean> {
-    return was !== undefined && is > was && await this.aging.isAged(chat, was);
+  /** What the day's page has and keeps beside what is read now: what Slack dropped by age, and what the owner skips since. Null when the page can't be compared and may have such messages. */
+  private async agedOut(chat: string, day: string, messages: SlackMessage[], replies: ReadonlyMap<string, SlackMessage[]>): Promise<SlackPageMessage[] | null> {
+    const markdown = await this.shelf.page(slackPagePath(chat, day), chat, day);
+    if (markdown === null) return [];
+    const start = this.startOf(day);
+    const { compiled_truth: text, frontmatter } = parseMarkdown(markdown);
+    const skipped = this.skipped.filter(m => slackDayKey(ms(m.ts), this.settings.timezone) === day);
+    const answers = [...replies.values()].flat();
+    const stored = slackStoredMessages({ text, ids: frontmatter.slack_ids }, start, slackDayMessages({ messages: [...messages, ...skipped], replies, users: this.position.people, skip: [] }));
+    if (!stored.length) return skipped.length && !messages.length || await this.aging.isAged(chat, start) ? null : [];
+    const left = new Set([...skipped, ...answers.filter(m => skippedMessage(m, this.settings.skip))].map(m => m.ts));
+    const isLeft = (m: SlackPageMessage) => left.has(m.ts) || (m.parent !== null && left.has(m.parent));
+    return [...stored.filter(isLeft), ...await this.aging.agedOut(chat, stored.filter(m => !isLeft(m)), [...messages, ...answers])];
   }
 
   /** What belongs on a page: with `start`, a message from before it only if its thread got a reply since. */
   private wanted(m: SlackMessage): boolean {
-    const { start, skip } = this.settings;
-    return !skippedMessage(m, skip) && (start === null || ms(m.ts) >= start || ((m.reply_count ?? 0) > 0 && ms(m.latest_reply) >= start));
+    const { start } = this.settings;
+    return (start === null || ms(m.ts) >= start || ((m.reply_count ?? 0) > 0 && ms(m.latest_reply) >= start));
   }
 
   private byDay(messages: readonly SlackMessage[]): Map<string, SlackMessage[]> {
     const days = new Map<string, SlackMessage[]>();
+    this.skipped = messages.filter(m => skippedMessage(m, this.settings.skip));
     for (const m of [...messages].sort((a, b) => Number(a.ts) - Number(b.ts))) {
-      if (!this.wanted(m)) continue;
+      if (!this.wanted(m) || skippedMessage(m, this.settings.skip)) continue;
       const day = slackDayKey(ms(m.ts), this.settings.timezone);
       const list = days.get(day);
       if (list) list.push(m); else days.set(day, [m]);
@@ -413,10 +489,8 @@ class PersonRun {
   }
 
   /** Brings a day's page to what the history shows of it now. */
-  private async follow(info: SlackChannelInfo, at: SlackChatPosition, day: string, list: SlackMessage[] | undefined, threads = Infinity): Promise<void> {
-    if (await this.isAged(info.id, at.days[day]?.first, firstAt(list ?? []))) return;
-    if (!list) await this.attempt(info.id, () => this.removeDay(info.id, at, day), day);
-    else if (at.days[day]?.print !== this.print(info, list) || list.some(m => ms(m.latest_reply) >= threads)) await this.saveDay(info, at, day, list);
+  private async follow(info: SlackChannelInfo, at: SlackChatPosition, day: string, list: SlackMessage[] = [], threads = Infinity): Promise<void> {
+    if (at.days[day] !== this.print(info, list) || list.some(m => ms(m.latest_reply) >= threads)) await this.saveDay(info, at, day, list);
   }
 
   private isOutOfTime(error: unknown): boolean { return ['run_limit', 'rate_limited', 'cancelled'].includes(stopOf(error, this.signal)?.reason ?? ''); }
@@ -444,11 +518,8 @@ class PersonRun {
           messages.push(...page.messages);
           cursor = page.next;
         } while (cursor);
-        const list = this.byDay(messages).get(day);
-        // An emptied day is left to the next read over `THREAD_DAYS`.
-        if (!list) this.settled(at, day);
-        else await this.saveDay(await this.named(chat, at), at, day, list);
-      }, day);
+        await this.saveDay(await this.named(chat, at), at, day, this.byDay(messages).get(day) ?? []);
+      }, { day });
       await this.savePositionSometimes();
     }
   }
@@ -458,38 +529,36 @@ class PersonRun {
     if (at.again && Object.keys(at.again).length === 0) delete at.again;
   }
 
-  /** Makes and saves one day from all its messages, unless some aged out. A failure sets the day aside. */
+  /** Makes and saves one day from all its messages, with what aged out of them on its page. One that has neither goes. A failure sets the day aside. */
   private async saveDay(info: SlackChannelInfo, at: SlackChatPosition, day: string, messages: SlackMessage[]): Promise<void> {
-    const saved = at.days[day];
-    let times = { first: firstAt(messages), oldest: 0 };
+    let isGone = false;
     const isSaved = await this.attempt(info.id, async () => {
       const replies = new Map<string, SlackMessage[]>();
       for (const m of messages) {
         if (!(m.reply_count ?? 0) || m.subtype === 'thread_broadcast') continue;
         replies.set(m.ts, (await this.api.replies(info.id, m.ts, this.signal)).filter(r => this.settings.start === null || ms(r.ts) >= this.settings.start));
       }
-      times.oldest = firstAt(present([...messages, ...[...replies.values()].flat().filter(r => r.subtype !== 'thread_broadcast' && !skippedMessage(r, this.settings.skip))]));
-      if (saved && (await this.isAged(info.id, saved.first, times.first) || await this.isAged(info.id, saved.oldest, times.oldest))) { times = saved; return; }
       await this.knowPeople([...messages, ...[...replies.values()].flat()].flatMap(m => [m, ...forwardedMessages(m)])
         .flatMap(m => [...(m.user ? [m.user] : []), ...[...(m.text ?? '').matchAll(MENTION_RE)].map(match => match[1]!)]));
+      const aged = await this.agedOut(info.id, day, messages, replies);
+      // A page that can't be compared stays as it is.
+      if (!aged) return;
       const path = slackPagePath(info.id, day);
+      isGone = !messages.length && !aged.length;
+      if (isGone) return this.shelf.removePage(path, info.id, day);
       const markdown = connectorRender(renderSlackDay({ channel: info, day, timezone: this.settings.timezone, account: this.account, messages, replies,
-        users: this.position.people, privateOnly: true, skip: this.settings.skip }), { path, slack_channel_id: info.id });
+        users: this.position.people, privateOnly: true, skip: this.settings.skip, aged }), { path, slack_channel_id: info.id });
       if (await this.shelf.savePage({ path, markdown, chat: info.id, day })) this.result.saved++;
-    }, day);
+      this.position.has_pages = true;
+    }, { day });
     if (!isSaved) { (at.again ??= {})[day] = this.runStart + AGAIN_EVERY_MS; return; }
     this.settled(at, day);
-    at.days[day] = { ...times, print: this.print(info, messages) };
+    if (isGone) { if (at.days[day] !== undefined) this.result.removed++; delete at.days[day]; } else at.days[day] = this.print(info, messages);
+    // At once: a day the position doesn't know would be made again from what Slack shows by then, which can be less.
+    await this.shelf.savePosition(this.position, info.id);
   }
 
-  private print(info: SlackChannelInfo, messages: readonly SlackMessage[]): string { return slackDayFingerprint({ channel: info, messages: [...messages], privateOnly: true }); }
-
-  private async removeDay(chat: string, at: SlackChatPosition, day: string): Promise<void> {
-    await this.shelf.removePage(slackPagePath(chat, day));
-    delete at.days[day];
-    this.settled(at, day);
-    this.result.removed++;
-  }
+  private print(info: SlackChannelInfo, messages: readonly SlackMessage[]): string { return slackDayFingerprint({ channel: info, messages: [...messages], privateOnly: true }).slice(0, 12); }
 
   /** The conversation with the name its pages carry: the channel's, or the people's. */
   private async named(chat: SlackChat, at: SlackChatPosition): Promise<SlackChannelInfo> {
@@ -514,7 +583,16 @@ class PersonRun {
     const { people } = this.position;
     for (const id of new Set(ids)) {
       if (!/^[UW][A-Z0-9]+$/.test(id) || (people[id] && this.runStart - people[id].at < PEOPLE_MAX_AGE_MS)) continue;
-      people[id] = { ...await this.api.userInfo(id, this.signal) ?? { name: id, deleted: false, bot: false }, at: this.runStart };
+      const known = people[id];
+      let at = this.runStart;
+      const shown = await this.api.userInfo(id, this.signal).catch(error => {
+        if (!known || stopOf(error, this.signal) || classifyConnectorError(error).scope !== 'item') throw error;
+        // The known name will do until the next try.
+        at += AGAIN_EVERY_MS - PEOPLE_MAX_AGE_MS;
+        return null;
+      });
+      // Someone Slack doesn't show any more keeps the name.
+      people[id] = { ...shown ?? known ?? { name: id, deleted: false, bot: false }, at };
     }
   }
 }

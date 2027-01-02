@@ -5,7 +5,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import {
-  CollectorAccountTakenError, collectorStopOf, CollectorStoppedError, pageProblem, putAside,
+  CollectorAccountTakenError, collectorStopOf, CollectorStoppedError, isGoodRun, olderItemsAfter, pageProblem, putAside,
   type AdditionOutcome, type AsideItem, type CollectorAccount, type CollectorRun, type CollectorRunResult, type CollectorSource, type CollectorStatus, type CollectorStore, type PageSaved,
 } from './saving.ts';
 
@@ -44,7 +44,7 @@ export class MemoryCollectorStore implements CollectorStore {
     const id = spec.sourceId ?? (taken(spec.account.service) ? `${spec.account.service}-${randomUUID().slice(0, 8)}` : spec.account.service);
     if (taken(id)) throw new Error(`The source ${id} exists and belongs to something else.`);
     const source = { id, account: { ...spec.account }, ownerOnly: spec.ownerOnly, settings: structuredClone(spec.settings ?? {}) };
-    this.accounts.set(accountKey(spec.account), { source, pages: new Map(), positions: new Map(), aside: new Map(), requests: new Map(), removed: new Set(), deleted: new Map(), status: { lastGoodAt: null, lastRun: null } });
+    this.accounts.set(accountKey(spec.account), { source, pages: new Map(), positions: new Map(), aside: new Map(), requests: new Map(), removed: new Set(), deleted: new Map(), status: { lastGoodAt: null, lastRun: null, olderItems: null } });
     return { ...source };
   }
 
@@ -72,6 +72,7 @@ export class MemoryCollectorStore implements CollectorStore {
     try {
       const end = await work(this.run(own, signal, result));
       result.more = end?.more ?? false;
+      if (end?.upToDate) result.upToDate = true;
       result.stopped = end?.stopped ?? (signal.aborted ? collectorStopOf(null, signal) : null);
     } catch (error) {
       result.stopped = collectorStopOf(error, signal) ?? { reason: 'failing', message: error instanceof Error ? error.message : String(error) };
@@ -81,7 +82,7 @@ export class MemoryCollectorStore implements CollectorStore {
     }
     result.finishedAt = this.now();
     result.aside = own.aside.size;
-    own.status = { lastGoodAt: result.stopped ? own.status.lastGoodAt : result.finishedAt, lastRun: structuredClone(result) };
+    own.status = { lastGoodAt: isGoodRun(result) ? result.finishedAt : own.status.lastGoodAt, lastRun: structuredClone(result), olderItems: olderItemsAfter(result, own.status.olderItems) };
     if (failure !== undefined) throw failure;
     return result;
   }
