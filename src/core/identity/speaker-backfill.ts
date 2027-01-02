@@ -380,7 +380,7 @@ async function writeUnmanagedFile(tx: BrainEngine, source: Source, page: StoredP
       const liveLoc = await fileLocation(tx, source, page, brainFlag);
       if (liveLoc?.mode !== 'google_git' || liveLoc.repo !== loc.repo || liveLoc.path !== loc.path) throw drift(source.id, item.slug, brainFlag);
       const content = await replaceGoogleFile(tx, source, item, loc.path, brainFlag);
-      commitAndPush({ repo: loc.repo, paths: [loc.path], message });
+      commitAndPush({ repo: loc.repo, paths: [loc.path], message, written: true });
       if (readReviewedFile(loc.path, source.id, item.slug, brainFlag) !== content) throw drift(source.id, item.slug, brainFlag);
     } finally {
       if (prev === undefined) delete process.env[COMMIT_LOCK_ENV];

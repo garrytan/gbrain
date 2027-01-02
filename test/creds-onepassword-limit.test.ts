@@ -369,14 +369,14 @@ describe('going over to another vault or account', () => {
     expect(fake.items.map(item => item.tags[0])).toEqual(['gbrain/openai', 'gbrain/exa']);
   });
   test.each(['send --stop', 'disconnect'])('the owner\'s own key that was picked before the move and is no longer sent (%s) follows no item', async how => {
-    await vault.delete(ID); fake.items.length = 0; await set(K1); await op.pick(deps, [ID], true); await sync({ vault_is_empty: true }); passes(HOUR);
+    await vault.delete(ID); fake.items.length = 0; await set(K1); await op.pick(deps, [ID], true); await sync({ vaultIsEmpty: true }); passes(HOUR);
     expect((await vault.get(ID))!.meta.onepassword).toBeDefined();
     await move();
     if (how === 'disconnect') { await op.disconnect(deps); await op.connect(deps, TOKEN2); } else await op.pick(deps, [ID], false);
     await sync(); passes(HOUR);
     const item = inB('OpenAI', 'gbrain/openai', K1); await sync(); passes(HOUR);
     fake.edit(item, { value: K2 }); await sync(); expect(await key()).toBe(K1); passes(HOUR);
-    other.length = 0; await sync({ vault_is_empty: true }); expect(await key()).toBe(K1);
+    other.length = 0; await sync({ vaultIsEmpty: true }); expect(await key()).toBe(K1);
   });
   test('a move the token can\'t make changes nothing', async () => {
     const before = await vault.all(); fake.tokens[TOKEN2] = [];

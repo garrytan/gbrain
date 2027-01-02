@@ -37,6 +37,7 @@
 
 import { readSwitch } from '../core/config-switches.ts';
 import { existsSync } from 'fs';
+import type { ConnectorProviderName } from '../core/connectors/types.ts';
 import type { BrainEngine, SourceRow } from '../core/engine.ts';
 import type { MinionQueue } from '../core/minions/queue.ts';
 import { SOURCE_FRESHNESS_PHASES, MAINTENANCE_PHASES, LAST_GLOBAL_AT_KEY } from '../core/cycle.ts';
@@ -781,8 +782,8 @@ export async function dispatchGlobalMaintenance(
  * provider that has a credential AND `connectors.<p>.auto_sync` truthy AND no
  * `auth_error_at` newer than the credential's `savedAt` (a dead cookie must not
  * burn job slots), submit a `connector-sync` job when the last sync is older
- * than `connectors.sync_floor_min` (default 1440). Idempotency-keyed +
- * maxPending:1 so a slow sync never stacks.
+ * than `connectors.sync_floor_min` (default 1440). Idempotency-keyed,
+ * and none is added while one for the same sign-in waits or runs, so a slow sync never stacks.
  */
 export async function maybeDispatchConnectorSyncs(
   engine: BrainEngine,
@@ -794,13 +795,15 @@ export async function maybeDispatchConnectorSyncs(
   const nowMs = opts.nowMs ?? Date.now();
 
   const { connectorProviderNames } = await import('../core/connectors/registry.ts');
-  const { loadCredential } = await import('../core/connectors/credentials.ts');
+  const { listConnectorAccounts, SIGN_INS_LOCKED, signInStatus } = await import('../core/connectors/credentials.ts');
   const {
     autoSyncKey,
+    connectorRef,
     authErrorAtKey,
     readConnectorState,
     syncFloorMinKey,
-    sourceIdKey,
+    sourceOfSignIn,
+    sourceNotChosen,
     isTruthy,
     isConnectorSyncStale,
     DEFAULT_SYNC_FLOOR_MIN,
@@ -812,41 +815,57 @@ export async function maybeDispatchConnectorSyncs(
     const n = parseInt(floorCfg, 10);
     if (Number.isFinite(n) && n >= 1) floorMin = n;
   }
-  const sourceId = (await engine.getConfig(sourceIdKey())) || 'default';
   const dispatched: string[] = [];
 
+  const saved: Array<{ provider: ConnectorProviderName; account: string; savedAt: string }> = [];
   for (const provider of connectorProviderNames()) {
-    const cred = loadCredential(provider);
-    if (!cred) continue; // no credential → nothing to sync
     if (!isTruthy(await engine.getConfig(autoSyncKey(provider)))) continue; // opt-in only
-    // A dead cookie stamps auth_error_at; skip until the user re-auths (a fresh
-    // credential's savedAt will be newer than the stale error).
-    const authErrorAt = await engine.getConfig(authErrorAtKey(provider));
-    if (authErrorAt && cred.savedAt && authErrorAt > cred.savedAt) continue;
+    const accounts = listConnectorAccounts(provider);
+    saved.push(...accounts.map(({ account, savedAt }) => ({ provider, account, savedAt })));
+    if (accounts.length > 0 || !signInStatus(provider).problem) continue;
+    // None saved: nothing to sync. One that can't be read is said.
+    if (opts.jsonMode) emit(JSON.stringify({ event: 'connector_sync_skipped', provider, reason: 'sign_ins_locked' }));
+    else log(`[dispatch] skipped connector-sync ${provider}: ${SIGN_INS_LOCKED}`);
+  }
 
-    const lastSyncAt = await readConnectorState(engine, provider, sourceId, 'last_sync_at');
-    if (!isConnectorSyncStale(lastSyncAt, nowMs, floorMin)) continue;
-
-    const job = await queue.add(
-      'connector-sync',
-      { provider, sourceId },
-      {
-        queue: 'default',
-        idempotency_key: `connector-sync:${provider}:${opts.slot}`,
-        max_attempts: 2,
-        timeout_ms: opts.timeoutMs,
-        maxPending: 1,
-      },
-    );
-    if (job.coalesced) {
-      if (!opts.jsonMode) log(`[dispatch] coalesced connector-sync ${provider} (already in flight)`);
+  for (const { provider, account, savedAt } of saved) {
+    const ref = connectorRef(provider, account), sourceId = await sourceOfSignIn(engine, ref);
+    if (sourceId === null) {
+      if (opts.jsonMode) emit(JSON.stringify({ event: 'connector_sync_skipped', provider, account, reason: 'no_source_yet' }));
+      else log(`[dispatch] skipped connector-sync ${ref}: ${sourceNotChosen(ref)}`);
       continue;
     }
-    dispatched.push(provider);
+    // A dead cookie stamps auth_error_at; skip until the user re-auths (a fresh
+    // credential's savedAt will be newer than the stale error).
+    const authErrorAt = await engine.getConfig(authErrorAtKey(ref));
+    if (authErrorAt && savedAt && authErrorAt > savedAt) continue;
+
+    const lastSyncAt = await readConnectorState(engine, ref, sourceId, 'last_sync_at');
+    if (!isConnectorSyncStale(lastSyncAt, nowMs, floorMin)) continue;
+
+    // One waiting or running sync per sign-in. maxPending counts per source, where one sign-in would hold up all others.
+    const [pending] = await engine.executeRaw<{ id: number }>(
+      `SELECT id FROM minion_jobs WHERE name = 'connector-sync' AND queue = 'default' AND (status IN ('waiting', 'delayed') OR (status = 'active' AND lock_until > now()))
+          AND data->>'provider' = $1 AND COALESCE(data->>'account', 'default') = $2 LIMIT 1`, [provider, account]);
+    const job = pending ? null : await queue.add(
+      'connector-sync',
+      { provider, sourceId, ...(ref === provider ? {} : { account }) },
+      {
+        queue: 'default',
+        idempotency_key: `connector-sync:${ref}:${opts.slot}`,
+        max_attempts: 2,
+        timeout_ms: opts.timeoutMs,
+      },
+    );
+    if (!job || job.coalesced) {
+      if (!opts.jsonMode) log(`[dispatch] coalesced connector-sync ${ref} (already in flight)`);
+      continue;
+    }
+    dispatched.push(ref);
     if (opts.jsonMode) {
-      emit(JSON.stringify({ event: 'dispatched', job_id: job.id, mode: 'connector_sync', provider, slot: opts.slot }));
+      emit(JSON.stringify({ event: 'dispatched', job_id: job.id, mode: 'connector_sync', provider, ...(ref === provider ? {} : { account }), slot: opts.slot }));
     } else {
-      log(`[dispatch] job #${job.id} connector-sync ${provider}`);
+      log(`[dispatch] job #${job.id} connector-sync ${ref}`);
     }
   }
   return { dispatched };

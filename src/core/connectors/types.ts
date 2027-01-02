@@ -14,7 +14,8 @@
  * its output. Adding a provider is one leaf file.
  *
  * Trust: credentials are session cookies / bearer tokens — password-equivalent.
- * They live file-plane at `~/.gbrain/connectors/<provider>.json` @0600, never in
+ * They live at `~/.gbrain/connectors/<provider>.json` @0600, or in the encrypted
+ * vault once encryption is on, never in
  * the DB, `sources.config`, the config planes, or any op payload. See
  * `credentials.ts`.
  */
@@ -53,6 +54,8 @@ export type AuthStrategyKind = 'oauth-pkce' | 'browser-session' | 'export-file';
  */
 export interface ConnectorCredential {
   provider: CredentialProviderName;
+  /** Which of several sign-ins to this service it is. Absent: the only or first one, `default`. */
+  account?: string;
   strategy: 'oauth-pkce' | 'browser-session' | 'api-token';
   /** Bearer token (session accessToken or oauth access_token). Short-lived. */
   accessToken?: string;
@@ -66,6 +69,8 @@ export interface ConnectorCredential {
   accountId?: string;
   /** API-token lane: the account the probe reached when the token was saved (an email or workspace name), for status. */
   accountLabel?: string;
+  /** API-token lane: whether the key is an app's or a person's own. Absent: not known. */
+  accountKind?: 'bot' | 'user';
   /** ISO 8601 write time. Compared against auth_error_at by the dispatch gate. */
   savedAt: string;
   /** Whether this saved credential passed a live probe or was stored unverified. */
@@ -83,7 +88,7 @@ export interface ConnectorCredential {
 /** Where a resolved credential came from — surfaced by `connectors status`. */
 export interface ResolvedCredential {
   cred: ConnectorCredential;
-  source: 'env' | 'file';
+  source: 'env' | 'file' | 'vault';
 }
 
 /** A conversation as seen in a provider's LIST endpoint (newest-first). */
@@ -173,7 +178,7 @@ export interface ChatHistoryProvider {
    */
   hidesToolResults?(conversation: Record<string, unknown>): boolean;
   /** Paste-in credential-capture instructions for the browser-session lane. */
-  sessionInstructions(): string;
+  sessionInstructions(account?: string): string;
 }
 
 /** OAuth 2.0 Authorization-Code + PKCE config (chatgpt only, forward-compat). */

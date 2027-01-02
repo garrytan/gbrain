@@ -29,7 +29,7 @@ import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { heldItems } from '../connectors/item-holds.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
-import { resolveApiToken } from '../connectors/credentials.ts';
+import { connectorSignInWorked, resolveApiToken, takeOverSignIn } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
 import { withStoredLabels } from '../connectors/owner-labels.ts';
 import {
@@ -184,15 +184,19 @@ function earliestWindowStart(state: IMessageState, cfg: IMessageSourceConfig, ru
 
 async function readChatCatalog(engine: BrainEngine, sourceId: string, cfg: IMessageSourceConfig, activeSince: string,
   opts: Pick<SyncOpts, 'full' | 'signal'>, helper: IMessageHelper | undefined) {
+  const own = !helper;
   try {
     if (!helper) {
       const port = await helperPort(engine);
       if (port === null) throw helperNotRunning(sourceId, null, `config ${IMESSAGE_HELPER_PORT_KEY} is not set`);
+      await takeOverSignIn('imessage');
       const key = resolveApiToken('imessage', cfg.tokenEnv);
       if (!key) throw imessageAuthRequired(sourceId, cfg);
       helper = imessageHelper({ sourceId, port, token: key.token });
     }
-    return { helper, ...await helper.threads(activeSince, opts.signal), unreachable: null };
+    const found = await helper.threads(activeSince, opts.signal);
+    if (own) await connectorSignInWorked('imessage');
+    return { helper, ...found, unreachable: null };
   } catch (error) {
     if (!opts.full || !(error instanceof OperationError) || error.code !== 'apple_helper_not_running') throw error;
     return { helper, threads: [] as IMessageThread[], complete: false, unreachable: error };

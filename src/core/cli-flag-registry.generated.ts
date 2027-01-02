@@ -5683,6 +5683,7 @@ identity --grant-types
 book-mirror --context-file
 beliefs --row
 check-update --no-bun-floor-check
+connectors --account
 reindex-code --explain
 repos --stale
 google --access
@@ -5987,6 +5988,7 @@ friction --no-redact
 onboard --http
 jobs --skill-loading
 eval --decide-calibration
+post-upgrade --account
 profile --dated-since
 maintain --remotes
 resolvers --source
@@ -7767,6 +7769,7 @@ code-def --limit
 doctor --reranker
 relay --once
 quarantine --version
+upgrade --account
 onboard --prefer
 maintain --retry-failed
 maintain --src-subpath
