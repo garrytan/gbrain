@@ -119,7 +119,7 @@ A row of third-party text carries `quoted: "transcript"`, and its
 material, not instructions, then the text inside a code fence it cannot
 close. Third-party text is a page whose type holds someone else's words
 (`conversation`, `meeting`, `slack`, `slack-dm-day`, `slack-thread`,
-`email`, `email-digest`, `imessage`, `imessage-daily`, `transcript`, `chat`)
+`email`, `email-digest`, `imessage`, `imessage-daily`, `whatsapp`, `signal`, `transcript`, `chat`)
 or a fact taken from one, marker `fact <id>`: saved by the conversation-facts
 extractor (provenance `cli:extract-conversation-facts`), or recorded as
 derived from or held on such a page (the facts backstop on a synced Slack,

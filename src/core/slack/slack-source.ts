@@ -285,14 +285,16 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
    * Slack no longer returns (a free plan's retention) is kept, never deleted. Days inside the window re-render as usual.
    */
   const makeChannelPrivate = async (channelId: string) => {
+    // A page that was saved without its header is known by its place.
+    const place = `${slugifyPath(slackPagePath(channelId, '2000-01-01')).slice(0, -10)}____-__-__`;
     // A day hidden because Slack no longer has it can still be read and restored for 72 hours, so it takes the mark too.
     if (!managed) await maintenanceTransaction(engine, tx => tx.executeRaw(`UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility":"private"}'::jsonb
-      WHERE source_id=$1 AND deleted_at IS NOT NULL AND frontmatter->>'slack_channel_id'=$2 AND COALESCE(frontmatter->>'visibility','') <> 'private'`, [sourceId, channelId]));
+      WHERE source_id=$1 AND deleted_at IS NOT NULL AND (frontmatter->>'slack_channel_id'=$2 OR slug LIKE $3) AND COALESCE(frontmatter->>'visibility','') <> 'private'`, [sourceId, channelId, place]));
     const rows = await engine.executeRaw<{ day: string }>(
-      `SELECT DISTINCT frontmatter->>'date' AS day FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'slack_channel_id'=$2
-        AND COALESCE(frontmatter->>'visibility','') <> 'private' AND frontmatter->>'date' IS NOT NULL ORDER BY 1`, [sourceId, channelId]);
+      `SELECT DISTINCT CASE WHEN slug LIKE $3 THEN right(slug, 10) ELSE frontmatter->>'date' END AS day FROM pages WHERE source_id=$1 AND deleted_at IS NULL
+        AND (frontmatter->>'slack_channel_id'=$2 OR slug LIKE $3) AND COALESCE(frontmatter->>'visibility','') <> 'private' ORDER BY 1`, [sourceId, channelId, place]);
     for (const { day } of rows) {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day ?? '')) continue;
       await handle(`${channelId}/${day}`, () => makeDayPrivate(channelId, day), slugifyPath(slackPagePath(channelId, day)));
     }
   };

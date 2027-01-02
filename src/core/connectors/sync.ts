@@ -34,6 +34,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { runTranscriptsIngest } from '../transcripts/ingest.ts';
+import { ownerDecides, previewConversations, readKnownConversations, type KnownConversations, type PageRef, type PreviewState } from '../transcripts/known-conversations.ts';
 import type { TranscriptsIngestResult } from '../transcripts/ingest.ts';
 import { submitEmbedBackfill } from '../embed-backfill-submit.ts';
 import { runEmbedCore } from '../../commands/embed.ts';
@@ -52,8 +53,9 @@ import { getConnectorProvider } from './registry.ts';
 import { mayHaveLibrary } from '../engine-sql/libraries.ts';
 import { connectorSignInWorked, resolveCredential, signInAccount, takeOverSignIn } from './credentials.ts';
 import { CONNECTOR_SPOOL_BATCH, CONNECTOR_SPOOL_BYTES, pruneSpool, removeSpool, writeSpool } from './spool.ts';
+import type { FailedLedger } from './failed-ledger.ts';
 import type { ChatHistoryProvider, ConnectorProviderName, ConversationStub, ProbeResult } from './types.ts';
-import { QUARANTINE_ATTEMPTS, TOOL_RESULTS_MISSING, fullSyncArgv, planConnectorFetch, readFailedLedger, recordFailedAttempt, toolResultsNote } from './failed-ledger.ts';
+import { chooseAsNew, chosenAsNew, QUARANTINE_ATTEMPTS, TOOL_RESULTS_MISSING, fullSyncArgv, planConnectorFetch, readFailedLedger, recordFailedAttempt, recordUndecided, toolResultsNote, undecided } from './failed-ledger.ts';
 import {
   authErrorAtKey,
   connectorRef,
@@ -63,6 +65,8 @@ import {
   DEFAULT_EMBED_KICKOFF_MIN_PAGES,
   DEFAULT_WINDOW_DAYS,
   readConnectorState,
+  signInMark,
+  sourceNotChosen,
   writeConnectorState,
   type ConnectorRef,
 } from './config-keys.ts';
@@ -114,6 +118,14 @@ export interface ConnectorSyncResult {
   watermarkAdvancedTo?: string;
   /** Listed conversations skipped because this source already ingested that updatedAt. */
   skippedUnchanged: number;
+  /** Conversations an older page from another program already holds whole: nothing was written for them. */
+  alreadyThere: number;
+  /** Conversations of which such an older page lacks messages: those are on a page of their own. */
+  continued: number;
+  /** Conversations not saved until their owner decides about an older page that may be the same one (`--same`, `--as-new`). */
+  undecided: number;
+  /** Dry run: what the brain has of the listed conversations. Only the sync, which fetches each once, compares the texts. */
+  preview?: ConnectorPreview;
   /** Conversation ids quarantined after repeated fetch or ingest failures (retried by id on a backoff). */
   quarantined: string[];
   /** Conversation ids whose write was accepted and is still publishing: not synced, and they hold the watermark. */
@@ -138,6 +150,15 @@ export interface ConnectorSyncResult {
   /** Dry run: conversations a real run would fetch from what was listed. */
   wouldFetch?: number;
   hint?: string;
+}
+
+export interface ConnectorPreview {
+  new: number;
+  already_there: number;
+  continued: number;
+  unsure: number;
+  /** The unsure ones, with the older page that looks like each. */
+  maybe_same: Array<{ id: string; title?: string; page?: PageRef }>;
 }
 
 /**
@@ -204,12 +225,18 @@ export interface ConnectorSyncOpts {
   account?: string;
   /** Target source; default 'default'. */
   sourceId?: string;
+  /** The sign-in that source was named for (`chosenSource`), null when none was saved then. The sync refuses another one. Absent: the caller didn't look. */
+  signIn?: string | null;
   /** Ignore the watermark (first backfill / repair). */
   full?: boolean;
   /** List-only preview: no detail fetches, no writes, no watermark change. */
   dryRun?: boolean;
   /** Max conversations fetched this run; a cap ⇒ NOT a clean run. */
   limit?: number;
+  /** Conversations whose older page is the same one: leave them on it. */
+  same?: readonly string[];
+  /** Conversations to save on a page of their own although an older page looks like them. */
+  asNew?: readonly string[];
   /** Gap-heal trailing window behind the watermark (days). Default 7. */
   windowDays?: number;
   /** Embed during ingest (default OFF — the kickoff catches up post-run). */
@@ -277,6 +304,9 @@ export async function runConnectorSync(
     fetched: 0,
     fetchErrors: 0,
     skippedUnchanged: 0,
+    alreadyThere: 0,
+    continued: 0,
+    undecided: 0,
     quarantined: [],
     pending: [],
     unresolved: 0,
@@ -294,6 +324,10 @@ export async function runConnectorSync(
   const resolved = resolveCredential(opts.provider, account);
   if (!resolved) {
     return { ...base, status: 'auth_required', hint: provider.sessionInstructions(account) };
+  }
+
+  if (!opts.dryRun && opts.signIn !== undefined && opts.signIn !== signInMark(resolved.cred)) {
+    throw new Error(`Nothing was synced: ${ref} was signed in again meanwhile, and ${sourceNotChosen(ref)}`);
   }
 
   // Batches are removed inline; this clears what an interrupted sync left behind.
@@ -322,6 +356,13 @@ export async function runConnectorSync(
     await engine.setConfig(syncedKey, JSON.stringify(synced));
     await engine.setConfig(failedKey, JSON.stringify(failed));
   };
+  for (const id of opts.same ?? []) {
+    if (!ownerDecides(failed[id]?.code)) continue;
+    synced[id] = failed[id].updatedAt;
+    delete failed[id];
+  }
+  for (const id of opts.asNew ?? []) chooseAsNew(failed, id, synced[id]);
+  if ((opts.same?.length || opts.asNew?.length) && !opts.dryRun) await saveLedgers();
   const stopBefore = watermark ? subtractDays(watermark, windowDays, now) : undefined;
 
   // LIST (metadata) — collect stubs newer than the window bound, newest-first.
@@ -362,6 +403,18 @@ export async function runConnectorSync(
     return { ...base, status: 'nothing_new' };
   }
 
+  // What other programs' pages already hold.
+  const unseen = stubs.filter(s => !failed[s.id] && synced[s.id] !== s.updatedAt && !opts.asNew?.includes(s.id));
+  const wanted = [...unseen, ...Object.entries(failed).map(([id, e]) => ({ id, updatedAt: e.updatedAt, createdAt: undefined }))];
+  const harness = provider.spoolFormat;
+  let known: KnownConversations | undefined;
+  const preview = new Map<string, { state: PreviewState; page?: PageRef }>();
+  if (wanted.length) {
+    const starts = wanted.map(s => s.createdAt);
+    known = await readKnownConversations(engine, starts.every(s => !!s) ? (starts as string[]).reduce((a, b) => (a < b ? a : b)) : undefined);
+    for (const [id, found] of await previewConversations(engine, known, harness, sourceId, unseen)) preview.set(id, found);
+  }
+
   // Skip what this source already holds and what waits on its retry backoff,
   // BEFORE the cap, so a capped run reaches conversations earlier runs did
   // not; due retained failures get reserved slots under the cap (#6387).
@@ -377,7 +430,9 @@ export async function runConnectorSync(
 
   if (opts.dryRun) {
     const hint = listErrored ? `the listing stopped early; ${toFetch.length} conversation(s) listed so far would be fetched${base.listError ? ` (${base.listError})` : ''}` : `${toFetch.length} conversation(s) would be fetched`;
-    return { ...base, status: listErrored ? 'partial' : 'dry_run', listed: stubs.length, unresolved: Object.keys(failed).length, listComplete: !listErrored, wouldFetch: toFetch.length, hint };
+    const waiting = undecided(failed);
+    base.undecided = waiting.length;
+    return { ...base, preview: previewCounts(stubs, preview, failed, synced), status: listErrored ? 'partial' : 'dry_run', listed: stubs.length, unresolved: Object.keys(failed).length - waiting.length, listComplete: !listErrored, wouldFetch: toFetch.length, hint };
   }
 
   // FETCH details + spool + ingest, in batches (memory-bounded; banks progress).
@@ -468,9 +523,13 @@ export async function runConnectorSync(
           format: spoolFormat,
           embed: opts.embed ?? false,
           context: opts.context,
+          known,
+          asNew: [...opts.asNew ?? [], ...chosenAsNew(failed)],
           // A sign-in without progress lists everything, also what was deleted here after another one had brought it in.
           leaveOutDeleted: !opts.full && !watermark,
         });
+        base.alreadyThere += r.sessionsAlreadyThere ?? 0;
+        base.continued += r.sessionsContinued ?? 0;
         importedTotal += r.pages.imported;
         skippedTotal += r.pages.skipped;
         erroredTotal += r.pages.errored;
@@ -491,6 +550,10 @@ export async function runConnectorSync(
           if (fileFailed || emptied || session?.error) {
             const attempts = recordFailure(stub, session?.code ?? null);
             log(`[connector] ingest error for ${stub.id} (attempt ${attempts}): ${session?.error ?? (fileFailed ? 'spool file failed to ingest' : 'the conversation came back without its messages')}`);
+            continue;
+          }
+          if (session?.skipped && ownerDecides(session.skipped)) {
+            recordUndecided(failed, stub, now(), session.skipped, { title: session.title, page: session.olderPage });
             continue;
           }
           // An accepted write still publishing is neither synced nor a failure: the next run waits on the same
@@ -529,7 +592,7 @@ export async function runConnectorSync(
     drift: anyDrift,
   };
 
-  base.quarantined = quarantined;
+  base.quarantined = quarantined.filter(id => !ownerDecides(failed[id]?.code));
   // Quarantined conversations no longer hold the watermark back.
   const clean = !listErrored && blockingFailures === 0 && !capped && !opts.signal?.aborted && !base.stopReason;
 
@@ -556,7 +619,8 @@ export async function runConnectorSync(
   // Embed kickoff (engine-branched; below-threshold is a no-op).
   base.embedKickoff = await maybeKickoffEmbed(engine, sourceId, importedTotal, opts, deps, log);
 
-  base.unresolved = Object.keys(failed).length;
+  base.undecided = undecided(failed).length;
+  base.unresolved = Object.keys(failed).length - base.undecided;
   base.hint = unresolvedHint(base, ref, sourceId, toolResultsNote(Object.values(failed))) ?? base.hint;
   base.status =
     fetchErrors > 0 || capped || !allBatchesClean || listErrored || aborted || base.stopReason || base.unresolved > 0 || base.pending.length > 0
@@ -579,6 +643,18 @@ async function logReceipt(engine: BrainEngine, sourceId: string, r: ConnectorSyn
       `imported ${r.ingest?.imported ?? 0}, skipped ${r.ingest?.skipped ?? 0}, errors ${r.fetchErrors}` +
       (r.ingest?.drift ? ', DRIFT' : ''),
   });
+}
+
+function previewCounts(stubs: readonly ConversationStub[], found: ReadonlyMap<string, { state: PreviewState; page?: PageRef }>, failed: FailedLedger, synced: Record<string, string>): ConnectorPreview {
+  const counts: ConnectorPreview = { new: 0, already_there: 0, continued: 0, unsure: 0, maybe_same: [] };
+  for (const stub of stubs) {
+    const entry = failed[stub.id];
+    const waits = ownerDecides(entry?.code);
+    const seen = found.get(stub.id) ?? { state: waits ? 'unsure' as const : !entry && synced[stub.id] === stub.updatedAt ? 'already_there' as const : 'new' as const, page: entry?.page };
+    counts[seen.state]++;
+    if (seen.state === 'unsure') counts.maybe_same.push({ id: stub.id, ...(stub.title ? { title: stub.title } : {}), ...(seen.page ? { page: { slug: seen.page.slug, source_id: seen.page.source_id } } : {}) });
+  }
+  return counts;
 }
 
 /** Forget the failed conversations a complete listing no longer contains; returns their ids. */
@@ -622,6 +698,11 @@ function unresolvedHint(base: ConnectorSyncResult, ref: ConnectorRef, sourceId: 
         ? ` ${base.held.length} recorded before their organization was tracked need one full re-sync, which ` +
           `re-downloads the whole history: ask the user, then run \`${fullSyncArgv(ref, sourceId).join(' ')}\`.`
         : ''));
+  }
+  if (base.undecided > 0) {
+    parts.push(`${base.undecided} conversation(s) wait for your decision, because an older page may be the same one: ` +
+      `\`gbrain connectors status ${connectorRefArgs(ref).join(' ')} --json\` shows each with its page. Then run \`gbrain connectors sync ${connectorRefArgs(ref).join(' ')} --source ${sourceId}\` ` +
+      'with `--same <id>` to leave it on the older page, or `--as-new <id>` to save it on a page of its own as well.');
   }
   if (base.pending.length) {
     parts.push(`${base.pending.length} conversation(s) were accepted and are still publishing; the next sync `

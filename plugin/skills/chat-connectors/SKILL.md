@@ -105,11 +105,21 @@ conversations.json` (the conversation-archive lane).
 ## First Sync
 
 ```bash
-gbrain connectors sync chatgpt --dry-run       # preview: how many conversations
+gbrain connectors sync chatgpt --dry-run       # preview: new, already there, continued, unsure
 gbrain connectors sync chatgpt --limit 5       # import a small sample first
 gbrain conversation-parser scan conversations/chatgpt/<slug>   # validate one page
 gbrain connectors sync chatgpt --full          # import everything
 ```
+
+**The brain already has an older export from another program?** The sync finds
+those pages by conversation ID, or by title, day and first messages together. An
+unchanged conversation is left alone; of one that went on, the messages the older page
+lacks are saved on a page of their own that points to it. The older page is never
+changed, so read both for the whole conversation. Conversations it is not sure about are not saved: `gbrain connectors status <provider>` lists each
+with the older page. Show the user that list and let them choose, then run
+`gbrain connectors sync <provider>` with `--same <ID,ID>` (leave them on the older
+page and save nothing) or `--as-new <ID,ID>` (save them on pages of their own as well). Never decide
+for them, and never delete the older page.
 
 Sync is incremental: a per-provider watermark (`connectors.<provider>.watermark_iso`
 in the config table — durable, never GC'd) records the newest conversation
@@ -144,7 +154,8 @@ start-script for you and runs the tick that dispatches the sync (credential-gate
 - `gbrain connectors status` shows provenance + expiry (never the value).
 - `gbrain connectors logout <provider>` deletes a credential.
 - Several sign-ins of one provider: add `--account <name>` to `auth`, `sync`, `status` and `logout`
-  (`gbrain connectors auth chatgpt --account work --cookie -`). Each keeps its own progress; `auto_sync` and `sync --all` cover them all.
+  (`gbrain connectors auth chatgpt --account work --cookie -`). Each keeps its own progress; `auto_sync` and `sync --all` cover it once the user
+  named its source with `gbrain connectors sync chatgpt --account work --source <id>`. Ask which source: its readers can read these conversations. Ask again after a new sign-in under that name.
 - Cookies expire (days to weeks). When one dies, sync stamps `auth_error_at`,
   the scheduler stops burning slots, and `gbrain doctor` says "re-auth needed" —
   re-run `gbrain connectors auth`.

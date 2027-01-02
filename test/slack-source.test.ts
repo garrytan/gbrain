@@ -243,6 +243,27 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
     expect(rows.find(r => r.slug === daySlug('CGENERAL01', 2))!.body).toContain('Pricing stays monthly for now.');
   });
 
+  test('a page that an agent saved without its header becomes private with its channel, and keeps its text', async () => {
+    await registerLocalWriter(engine, 'stdio');
+    const ctx = { engine, config: { engine: engine.kind, embedding_disabled: true }, remote: true, dryRun: false, logger: { info() {}, warn() {}, error() {} } };
+    const call = (name: string, id: string, params: Record<string, unknown>) => operations.find(o => o.name === name)!.handler({ ...ctx, sourceId: id } as never, { ...params, source_id: id }) as Promise<{ revision: string }>;
+    const slug = daySlug('CGENERAL01', 2);
+    for (const isAgedOut of [true, false]) {
+      const fake = workspace(), { id, cfg } = await slackSource(fake), later = NOW + (isAgedOut ? 60_000 : 10 * DAY);
+      await run(id, cfg, fake);
+      if (isAgedOut) fake.hiddenBefore = at(1, 0) / 1000;
+      await run(id, cfg, fake, { now: later });
+      const { revision } = await call('get_page', id, { slug }), text = (await engine.getPage(slug, { sourceId: id }))!.compiled_truth;
+      await call('put_page', id, { slug, content: `${text}\n\nThe supplier confirmed by phone.`, expected_revision: revision, request_id: crypto.randomUUID() });
+      expect((await engine.getPage(slug, { sourceId: id }))!.frontmatter.slack_channel_id).toBeUndefined();
+      fake.channels[0]!.isPrivate = true;
+      await run(id, cfg, fake, { now: later + 60_000 });
+      const page = (await pages(id)).find(r => r.slug === slug)!;
+      expect({ isAgedOut, visibility: page.visibility }).toEqual({ isAgedOut, visibility: 'private' });
+      for (const words of ['Pricing stays monthly for now.', 'The supplier confirmed by phone.']) expect(page.body).toContain(words);
+    }
+  });
+
   test('a day hidden before its channel became private is private too, also for an agent that asks for deleted pages', async () => {
     const fake = workspace();
     const { id, cfg } = await slackSource(fake);
