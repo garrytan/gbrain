@@ -58,7 +58,7 @@ test('a number that JavaScript keeps whole stays a number, whatever else changes
   expect(withDigitsOf(events(false), events(true))).toEqual(events(true));
 });
 
-test('entries under names of their own keep every digit when another one is added, removed or edited', () => {
+test('entries under names of their own keep every digit when another one is added or edited, and are not guessed when one is removed', () => {
   const number = (i: number) => String(89390100001234567801n + BigInt(i));
   for (const owned of [false, true]) {
     const all = Array.from({ length: 40 }, (_, i) => [`phone-${i}`, { iccid: number(i), seen: 'monday', ...(owned ? { owner: `p${i}` } : {}) }] as const);
@@ -66,7 +66,7 @@ test('entries under names of their own keep every digit when another one is adde
     const added = ['phone-40', { iccid: number(40), seen: 'monday' }] as const, seen = <T extends readonly (readonly [string, object])[]>(phones: T) => phones.map(([name, phone], i) => [name, i === 3 ? { ...phone, seen: 'tuesday' } : phone] as const);
     for (const [name, page, saved] of [
       ['added', [...rounded, added], [...all, added]],
-      ['removed', rounded.slice(1), all.slice(1)],
+      ['removed', rounded.slice(1), rounded.slice(1)],
       ['edited', seen(rounded), seen(all)],
       ['edited, and another one added', [...seen(rounded), added], [...seen(all), added]],
     ] as const) expect(withDigitsOf<unknown>(file, { title: 'Phones', devices: Object.fromEntries(page) }), `${name}, owned ${owned}`).toEqual({ title: 'Phones', devices: Object.fromEntries(saved) });
@@ -76,13 +76,21 @@ test('entries under names of their own keep every digit when another one is adde
   for (const page of [{ people: { a: { id: Number(B), by: 'y' } } }, { people: { a: { id: Number(B), by: 'y' }, b: { id: Number(B), by: 'y' } } }]) expect(withDigitsOf<typeof page>(people, page).people.a).toEqual(page.people.a);
 });
 
-// What the file has, what the page says after the change (rounded here as an older gbrain left it in the database), and whether the change says for certain which number is which.
+// What the file has, what the page says after the change (rounded here as an older gbrain left it in the database), and whether the change says for certain which number is which, and the numbers sent with all their digits.
 const SIM = (i: number) => String(89390100001234567801n + BigInt(i));
 const sims = (...of: number[]) => Object.fromEntries(of.map(i => [`phone-${i}`, SIM(i)])), cards = (provider: string, ...of: number[]) => ({ provider, cards: of.map(SIM) });
 const phone = (i: number, seen = 'monday', more = {}) => ({ iccid: SIM(i), seen, ...more }), owned = (i: number, seen?: string) => phone(i, seen, { owner: `p${i}` });
-const CHANGES: Array<[name: string, file: Record<string, unknown>, page: Record<string, unknown>, certain: boolean]> = [
+const CHANGES: Array<[name: string, file: Record<string, unknown>, page: Record<string, unknown>, certain: boolean, sentWhole?: string[]]> = [
   ['a number added under a name', { sims: sims(1, 2, 3, 4, 5, 6) }, { sims: sims(1, 2, 3, 4, 5, 6, 7) }, true],
-  ['a number under a name removed', { sims: sims(1, 2, 3, 4, 5, 6) }, { sims: sims(1, 2, 4, 5, 6) }, true],
+  ['a number under a name removed', { sims: sims(1, 2, 3, 4, 5, 6) }, { sims: sims(1, 2, 4, 5, 6) }, false],
+  ['the spare number made the main one', { phone: { main: SIM(1), spare: SIM(2) } }, { phone: { main: SIM(2) } }, false],
+  ['the same at the top of the page', { main: SIM(1), spare: SIM(2) }, { main: SIM(2) }, false],
+  ['the number of an entry that left given to another one', { phones: { a: phone(1), b: phone(2), c: phone(3) } }, { phones: { b: phone(1), c: phone(3) } }, false],
+  ['a name removed beside an entry of a list, and the whole number under another name', { spare: SIM(3), list: [{ owner: 'x', id: SIM(2) }] }, { retired: SIM(2), list: [{ owner: 'x', id: SIM(3) }] }, false, [SIM(2)]],
+  ['the same with the whole number in a new entry', { spare: SIM(3), list: [{ owner: 'x', id: SIM(2) }] }, { list: [{ owner: 'x', id: SIM(3) }, { owner: 'z', id: SIM(2) }] }, false, [SIM(2)]],
+  ['another post in the same field', { pinned: { id: SIM(1), text: 'a' }, posts: [{ id: SIM(2), text: 'b', likes: 2 }] }, { pinned: { id: SIM(2), text: 'b' }, posts: [{ id: SIM(2), text: 'b', likes: 2 }] }, false],
+  ['an entry that went to another list', { open: [owned(1)], done: [owned(2)] }, { open: [], done: [owned(2), owned(1)] }, false],
+  ['a name removed whose number is unlike the others', { sims: sims(1, 2, 3), other: '2234567890123456789' }, { sims: sims(1, 2, 3) }, true],
   ['a number added beside another page field with the same names', { sims: sims(1, 2), spare: { 'phone-1': SIM(8), 'phone-2': SIM(9) } }, { sims: sims(1, 2, 7), spare: { 'phone-1': SIM(8), 'phone-2': SIM(9) } }, true],
   ['a card added to a list beside a plain field', { office: cards('x', 1, 2, 3, 4, 5, 6) }, { office: cards('x', 1, 2, 3, 4, 5, 6, 7) }, true],
   ['a card added in one of two offices', { offices: { rome: cards('x', 1, 2), oslo: cards('y', 3, 4) } }, { offices: { rome: cards('x', 1, 2, 7), oslo: cards('y', 3, 4) } }, true],
@@ -109,10 +117,10 @@ const CHANGES: Array<[name: string, file: Record<string, unknown>, page: Record<
   ['two entries that changed places, and an edit to one', { offices: { a: cards('x', 1, 2), b: cards('y', 3, 4) } }, { offices: { a: { ...cards('y', 3, 4), note: 'moved' }, b: cards('x', 1, 2) } }, false],
 ];
 /** As an older gbrain left it in the database, except for a number that only the change brings. */
-const roundedOf = (file: unknown, page: unknown): any => JSON.parse(JSON.stringify(page), (_key, item) => typeof item === 'string' && /^\d{16,}$/.test(item) && JSON.stringify(file).includes(item) ? Number(item) : item);
+const roundedOf = (file: unknown, page: unknown, whole: string[] = []): any => JSON.parse(JSON.stringify(page), (_key, item) => typeof item === 'string' && /^\d{16,}$/.test(item) && JSON.stringify(file).includes(item) && !whole.includes(item) ? Number(item) : item);
 
-for (const [name, file, page, certain] of CHANGES) test(`${name}: ${certain ? 'every number stays whole' : 'no number is guessed, and the save can tell'}`, () => {
-  const changed = withDigitsOf<unknown>(file, roundedOf(file, page));
+for (const [name, file, page, certain, whole] of CHANGES) test(`${name}: ${certain ? 'every number stays whole' : 'no number is guessed, and the save can tell'}`, () => {
+  const changed = withDigitsOf<unknown>(file, roundedOf(file, page, whole));
   if (certain) expect(changed).toEqual(page);
   else {
     const numbers = (value: unknown): unknown[] => typeof value === 'object' && value !== null ? Object.values(value).flatMap(numbers) : [value];
@@ -195,8 +203,8 @@ test('when two numbers of the file fit, a changed list keeps the rounded one', (
     ['one edit deep in a list of lists', { days: [{ day: 1, posts: both.posts }, { day: 2, posts: [{ id: C, likes: 1 }] }] }, { days: [{ day: 1, posts: [post(R, 'a', 1), post(R, 'b', 3)] }, { day: 2, posts: [{ id: Number(C), likes: 1 }] }] }, { days: [{ day: 1, posts: [post(A, 'a', 1), post(B, 'b', 3)] }, { day: 2, posts: [{ id: C, likes: 1 }] }] }],
     ['a changed post whose number nobody shares', { posts: [{ id: A, likes: 1 }, { id: C, likes: 2 }] }, { posts: [{ id: 7 }, { id: R, likes: 5 }, { id: Number(C), likes: 6 }] }, { posts: [{ id: 7 }, { id: A, likes: 5 }, { id: C, likes: 6 }] }],
     ['lists in two changed posts', { posts: [{ n: 1, replies: [A] }, { n: 2, replies: [B] }] }, { posts: [{ n: 3, replies: [R] }] }, { posts: [{ n: 3, replies: [R] }] }],
-    ['a post that went to another list', { open: [post(A, 'a', 1)], done: [post(B, 'b', 2)] }, { open: [], done: [post(R, 'b', 2), post(R, 'a', 1)] }, { open: [], done: [post(B, 'b', 2), post(R, 'a', 1)] }],
-    ['another post in the same field', { pinned: { id: A, text: 'a' }, ...{ posts: [post(B, 'b', 2)] } }, { pinned: { id: R, text: 'b' }, posts: [post(R, 'b', 2)] }, { pinned: { id: R, text: 'b' }, posts: [post(B, 'b', 2)] }],
+    ['a post that went to another list', { open: [post(A, 'a', 1)], done: [post(B, 'b', 2)] }, { open: [], done: [post(R, 'b', 2), post(R, 'a', 1)] }, { open: [], done: [post(R, 'b', 2), post(R, 'a', 1)] }],
+    ['another post in the same field', { pinned: { id: A, text: 'a' }, ...{ posts: [post(B, 'b', 2)] } }, { pinned: { id: R, text: 'b' }, posts: [post(R, 'b', 2)] }, { pinned: { id: R, text: 'b' }, posts: [post(R, 'b', 2)] }],
     ['the number of a field put in a list', { featured: A, posts: [B] }, { featured: null, posts: [R, R] }, { featured: null, posts: [R, R] }],
     ['a post copied from another day', { days: [{ day: 1, posts: [post(A, 'a', 1)] }, { day: 2, posts: [post(B, 'b', 2)] }] }, { days: [{ day: 1, posts: [post(R, 'b', 2)] }, { day: 2, posts: [post(R, 'b', 2)] }] }, { days: [{ day: 1, posts: [post(R, 'b', 2)] }, { day: 2, posts: [post(R, 'b', 2)] }] }],
     ['a post in the place of another, with its whole number', { posts: [{ id: A, by: C, text: 'a' }, { id: B, by: near(C), text: 'b' }] }, { posts: [{ id: B, by: Number(C), text: 'b edited' }, { id: R, by: Number(C), text: 'b' }] }, { posts: [{ id: B, by: Number(C), text: 'b edited' }, { id: R, by: Number(C), text: 'b' }] }],
@@ -324,9 +332,9 @@ for (const backend of testBackends()) {
         const list = /threads:\n((?:\s+- .*\n)+)/.exec(page.content)![1]!, before = [readFileSync(path, 'utf8'), await state(), git(checkout, 'rev-parse', 'HEAD')];
         const error = await call('put_page', { slug: 'posts/two', content: page.content.replace(list, list.split(/(?<=\n)/).slice(1).join('')), expected_revision: page.revision }, remote).then(() => null, error => error);
         expect(error?.code).toBe('invalid_params');
-        expect(error.message).toContain('gbrain repair long-numbers');
+        for (const part of ['posts/two', 'gbrain repair long-numbers', 'whole numbers in quotes']) expect(error.message).toContain(part);
         // A caller that may write but not read learns no number.
-        expect(JSON.stringify([error.message, error.suggestion, error.detail])).not.toMatch(/\d{9}/);
+        expect(JSON.stringify([error.message, error.suggestion, error.detail])).not.toMatch(/1234567890|9876543210/);
         expect([readFileSync(path, 'utf8'), await state(), git(checkout, 'rev-parse', 'HEAD')]).toEqual(before);
       }
       const { revision } = await call('get_page', { slug: 'posts/two' });
@@ -336,17 +344,20 @@ for (const backend of testBackends()) {
     });
 
     test('a save whose change is certain keeps every number of the file, and one that is not stops', async () => {
-      for (const [name, file, page, certain] of CHANGES) {
+      for (const [name, file, page, certain, whole] of CHANGES) {
         const text = (fields: unknown) => `---\n${dumpFrontmatterYaml({ title: 'Sims', type: 'note', ...fields as object })}---\n\nSims.\n`;
         await call('put_page', { slug: 'posts/sims', content: text(file), force: true });
         expect(inFile('sims'), name).toMatchObject(file);
         await store(JSON.stringify(roundedOf(file, file)), 'posts/sims');
         const { revision } = await call('get_page', { slug: 'posts/sims' });
         const save = (content: string) => call('put_page', { slug: 'posts/sims', content, expected_revision: revision }, true).then(() => 'saved', error => error.code);
-        expect(await save(text(roundedOf(file, page))), name).toBe(certain ? 'saved' : 'invalid_params');
+        expect(await save(text(roundedOf(file, page, whole))), name).toBe(certain ? 'saved' : 'invalid_params');
         if (!certain) {
           expect(inFile('sims'), name).toMatchObject(file);
           expect(await save(text(page)), name).toBe('saved');
+          // Where the database has them whole, nothing stops.
+          await call('put_page', { slug: 'posts/sims', content: text(file), force: true });
+          expect(await call('put_page', { slug: 'posts/sims', content: text(page), expected_revision: (await call('get_page', { slug: 'posts/sims' })).revision }, true).then(() => 'saved', error => error.code), name).toBe('saved');
         }
         expect(inFile('sims'), name).toMatchObject(page);
       }
@@ -368,6 +379,12 @@ for (const backend of testBackends()) {
       await store(`{"ids": [${round}, "${POST}"]}`, 'posts/round');
       await save(text(`'${round}'`));
       expect((inFile('round').ids as unknown[]).map(String)).toEqual([round]);
+      await call('delete_page', { slug: 'posts/round', force: true });
+      // A long number as the title is no field of the row, so taking it out is no reason to stop.
+      const titled = (title: string) => `---\ntitle: ${title}\ntype: note\nmain: '${round}'\n---\n\nRound.\n`;
+      await call('put_page', { slug: 'posts/round', content: titled(`'${POST}'`), force: true });
+      await save(titled('New'));
+      expect(inFile('round')).toMatchObject({ title: 'New', main: round });
       await call('delete_page', { slug: 'posts/round', force: true });
     });
 

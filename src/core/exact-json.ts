@@ -71,41 +71,32 @@ export function withDigitsOf<T>(file: unknown, value: T, unclear: (item: unknown
     return [...fewer].map(([number, all]): [number, number] => [number, all - (now.get(String(number))?.length ?? 0)]).filter(([, all]) => all > 0);
   };
   /**
-   * Numbers that left a place the page still has: each may have gone to any other place, as from `current` to `previous`, so none that is alike is followed anywhere.
-   * Those that are `gone` went with an item of a list, or with fields that others replaced. Where the page has as many as before, an item of a list that looks like no
-   * other is still itself.
+   * Numbers that left their place, or went with a name, an item of a list or fields that others replaced. Each may have gone to any other place, as from `spare` to `main`
+   * when the main one is lost, so none that is alike is followed anywhere.
    */
-  const left = new Set<number>(), gone = new Set<number>();
+  const left = new Set<number>();
   const leave = (old: unknown, item: unknown): void => {
-    if (isFields(old) && isFields(item)) { for (const key of Object.keys(item)) if (Object.hasOwn(old, key)) leave(old[key], item[key]); return; }
-    const items = Array.isArray(old) && Array.isArray(item) ? old.filter(isFields).length - item.filter(isFields).length : 0;
-    for (const [number, fewer] of missing(old, item)) (fewer > items ? left : gone).add(number);
+    if (isFields(old) && isFields(item)) for (const key of Object.keys(old)) leave(old[key], item[key]);
+    else for (const [number] of missing(old, item)) left.add(number);
   };
 
-  const follow = (old: unknown, item: unknown, moved: ReadonlySet<number>, itself = false): unknown => {
+  const follow = (old: unknown, item: unknown, moved: ReadonlySet<number>): unknown => {
     if (isFields(old) && isFields(item)) {
       const both = Object.keys(item).filter(key => Object.hasOwn(old, key)), same = new Set(both.filter(key => sameButRounded(old[key], item[key])));
       const placed = new Set<unknown>([...same].map(key => old[key])), named = new Set<unknown>(both.map(key => old[key]));
       return mapped(item, (one, key) => {
         if (!Object.hasOwn(old, key)) return only(one);
-        if (same.has(key) || !isFields(old[key]) || !isFields(one) || isNames(old[key]) && isNames(one) || stillThat(old[key], one, { placed, named })) return follow(old[key], one, moved, itself && typeof one !== 'object');
-        for (const number of unsure(old[key])) gone.add(number);
+        if (same.has(key) || !isFields(old[key]) || !isFields(one) || isNames(old[key]) && isNames(one) || stillThat(old[key], one, { placed, named })) return follow(old[key], one, moved);
+        for (const number of unsure(old[key])) left.add(number);
         return only(one);
       });
     }
     if (Array.isArray(old) && Array.isArray(item)) return inList(old, item, moved);
-    return sameButRounded(old, item) && !moved.has(Number(item)) && !left.has(Number(item)) && (itself || !gone.has(Number(item))) ? isRounded(item, old) ? old : item : only(item);
+    return sameButRounded(old, item) && !moved.has(Number(item)) && !left.has(Number(item)) ? isRounded(item, old) ? old : item : only(item);
   };
 
   let held: Array<{ object: Record<string, unknown>; held: Set<number> }> | undefined;
   const holders = () => held ??= [...objects(file)].map(object => ({ object, held: new Set(unsure(object)) })).filter(one => one.held.size);
-  let alike: Map<string | undefined, number> | undefined;
-  /** Whether nothing else in the file looks like `one`. */
-  const isAlone = (one: unknown): boolean => {
-    alike ??= new Map([...Map.groupBy(holders(), ({ object }) => looks(object))].map(([look, all]) => [look, all.length]));
-    return alike.get(looks(one)) === 1;
-  };
-
   /** What changed in a list lies between the items that are the same at its start and at its end. Those keep their places, except for numbers that went, and for an item that came in alike. */
   const between = (old: unknown[], list: unknown[], outer: ReadonlySet<number>): unknown => {
     const short = Math.min(old.length, list.length), shift = old.length - list.length;
@@ -119,7 +110,7 @@ export function withDigitsOf<T>(file: unknown, value: T, unclear: (item: unknown
     if (edited) was.forEach((one, at) => leave(one, is[at]));
     const came = new Set(edited ? [] : is.filter(item => [...leaves(item)].some(mayBeAnOld)).map(looks));
     const moved = new Set([...outer, ...edited ? [] : unsure(was), ...came.size ? unsure(list.filter((item, at) => stays(at) && came.has(looks(item)))) : []]);
-    return mapped(list, (item, key) => stays(+key) ? follow(old[+key < start ? +key : +key + shift], item, moved, isAlone(old[+key < start ? +key : +key + shift])) : edited ? follow(was[+key - start], item, outer) : only(item));
+    return mapped(list, (item, key) => stays(+key) ? follow(old[+key < start ? +key : +key + shift], item, moved) : edited ? follow(was[+key - start], item, outer) : only(item));
   };
 
   /** A change to another item says nothing about the items with alike numbers. When each of those looks different from the others, they are followed among themselves. */
@@ -165,9 +156,8 @@ export function withDigitsOf<T>(file: unknown, value: T, unclear: (item: unknown
     });
   };
   leave(file, value);
-  const before = left.size + gone.size, followed = follow(file, value, new Set());
-  for (const [number] of missing(file, value)) if (gone.has(number)) left.add(number);
-  return (left.size + gone.size > before ? follow(file, value, new Set()) : followed) as T;
+  const before = left.size, followed = follow(file, value, new Set());
+  return (left.size > before ? follow(file, value, new Set()) : followed) as T;
 }
 
 const isFields = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);

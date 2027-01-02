@@ -70,9 +70,9 @@ export function assertNumbersKept(slug: string, fileText: string, stored: Record
   if (!/\d{16}/.test(fileText.slice(0, frontmatterBodyOffset(fileText)))) return;
   let own: Record<string, unknown>, data: Record<string, unknown>;
   try { [own, data] = [parseMarkdownHead(fileText).frontmatter, parseMarkdownHead(content).frontmatter]; } catch { return; } // silent-read-ok: as in withFileDigits
-  const row = comparableFrontmatter(stored), exact = [...leaves(withDigitsOf(own, row, () => undefined))], rounded = new Set([...leaves(row)].filter((item, at) => String(item) !== String(exact[at])).map(Number));
+  const row = comparableFrontmatter(stored), exact = [...leaves(withDigitsOf(comparableFrontmatter(own), row, () => undefined))], rounded = new Set([...leaves(row)].filter((item, at) => String(item) !== String(exact[at])).map(Number));
   if (withDigitsOf(own, data, item => earlier || rounded.has(Number(item)) ? undefined : item) === data) return;
-  throw opError('invalid_params', `Nothing was saved: an older gbrain rounded long numbers of ${slug} in the database, and it isn't certain which number of the page's file this change means. Run gbrain repair long-numbers on the brain's machine: it shows which numbers it would put right, and does it with --apply. Then read the page again and make the change with the whole numbers.`,
+  throw opError('invalid_params', `Nothing was saved: an older gbrain rounded long numbers of ${slug} in the database, and it isn't certain which number of the page's file this change means. Run gbrain repair long-numbers on the brain's machine: it shows which numbers it would put right, and does it with --apply. Then read the page again and make the change. Without access to that machine, send the page with the whole numbers in quotes, if you or the user know them: that is saved at once.`,
     'Ask the user to run gbrain repair long-numbers, then read the page again and make the change. If you know the whole numbers, you can send them now, in quotes, with a new request_id.');
 }
 
