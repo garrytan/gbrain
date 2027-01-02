@@ -74,13 +74,16 @@ async function collect(start: CollectorStart, queue: MessageQueue, lines: AsyncI
   const { WHATSAPP_PACKAGES } = await import('./whatsapp/package-list.ts');
   const { collectWhatsApp } = await import('./whatsapp/collector.ts');
   const { makeDirectory } = await import('./whatsapp/directory.ts');
-  const { readArrival } = await import('./whatsapp/read.ts');
+  const { arrivalReader } = await import('./whatsapp/arrivals.ts');
   const folder = await ensurePackages(WHATSAPP_PACKAGES, join(start.root, 'packages'));
   const baileys = await import(pathToFileURL(join(folder, WHATSAPP_PACKAGES.entry)).href) as Baileys;
   if (start.key === null) {
     // Any word from the server, or its end, means stop; an arrival that isn't read yet stays.
     void lines[Symbol.asyncIterator]().next().then(() => process.exit(ENDED));
-    await queue.readArrivals(arrival => readArrival(arrival, makeDirectory(queue), baileys), { retry: true });
+    const arrivals = arrivalReader(queue, makeDirectory(queue), baileys, new AbortController().signal);
+    await arrivals.read(true);
+    // The server starts this again after a while, so a dead address isn't asked for ever.
+    for (let round = 0; round < 4 && (await arrivals.history()).late; round++);
     return ENDED;
   }
   const collector = collectWhatsApp({ queue, key: Buffer.from(start.key, 'base64'), baileys, pair: start.pair, others: start.others, emit: send, abort, ...test });

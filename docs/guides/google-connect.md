@@ -469,7 +469,8 @@ the range keep their pages.
 
 `gbrain sync --source <id> --full` re-lists the whole window and removes the
 pages of events that start inside it but are no longer listed (cancelled or
-deleted since), and the pages this source wrote for events that start at or
+deleted since; Google is asked for each one first, because a list can come back
+empty or cut off), and the pages this source wrote for events that start at or
 past the horizon (instances a series edit imported years ahead before the
 window existed, or under a wider `g_future_days`). It never removes a page
 whose event starts before the window, so shrinking `--history-days` keeps
