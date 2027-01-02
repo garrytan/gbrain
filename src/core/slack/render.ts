@@ -212,8 +212,8 @@ function chatNames(channel: SlackChannelInfo): { title: string; line: string } {
 const shortId = (ts: string) => Math.round(Number(ts) * 1e6).toString(36);
 const longId = (short: string) => (parseInt(short, 36) / 1e6).toFixed(6);
 const textOf = (m: Pick<SlackPageMessage, 'lines'>) => m.lines.join('\n').trimEnd();
-const markOf = (m: Pick<SlackPageMessage, 'lines'>) => (parseInt(createHash('sha256').update(textOf(m)).digest('hex').slice(0, 8), 16) % 36 ** 4).toString(36);
-const headerWord = (m: SlackPageMessage) => `${shortId(m.ts)}${m.thread ? `@${shortId(m.thread)}` : m.isReply ? '+' : ''}${m.isPlace ? '-' : ''}.${markOf(m)}`;
+export const markOf = (m: Pick<SlackPageMessage, 'lines'>) => (parseInt(createHash('sha256').update(textOf(m)).digest('hex').slice(0, 8), 16) % 36 ** 4).toString(36);
+const headerWord = (m: SlackPageMessage) => `${shortId(m.ts)}${m.thread ? `@${shortId(m.thread)}` : m.isReply ? '+' : ''}${m.isPlace ? '-' : ''}.${m.mark ?? markOf(m)}`;
 const WORD_RE = /^([0-9a-z]+)(?:@([0-9a-z]+)|(\+))?(-)?\.([0-9a-z]+)$/;
 
 /** What Slack shows of the day, as it stands on the page. */
@@ -271,7 +271,7 @@ export function slackStoredMessages(page: { text: string; ids: unknown }, daySta
     };
     for (const word of words) take(word, b => markOf(b) === word.mark);
     for (const word of words) if (!lines.has(word)) take(word, () => true);
-    return words.map(({ mark: _, ...word }, i) => below({ ...word, lines: lines.get(words[i]!) ?? [] })).filter(m => m.lines.length);
+    return words.map(word => below({ ...word, lines: lines.get(word) ?? [] })).filter(m => m.lines.length);
   }
   const taken = new Set(shown.map(m => m.ts)), now = Map.groupBy(shown, m => `${minuteOf(m.ts)} ${textOf(m)}`);
   const were = Map.groupBy(blocks, b => `${b.minute} ${textOf(b)}`);

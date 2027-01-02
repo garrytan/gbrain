@@ -227,6 +227,103 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(Object.keys(await pages())).toEqual(['slack/cgeneral01/2026-06-13']);
   });
 
+  const rewrite = async (source: { id: string }, slug: string, to: (body: string) => string) => {
+    const { page, revision } = (await engine.readPageSnapshot(slug, { sourceId: source.id }))!;
+    await submitPageMutation({ engine, sourceId: source.id, config: { engine: engine.kind }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never,
+      { operation: 'put_page', params: { slug, expected_revision: revision, content: serializePageToMarkdown({ ...page, compiled_truth: to(page.compiled_truth) }, []) } } as never);
+  };
+
+  here('a day whose messages were all deleted leaves the brain, also when everything is read again; what the owner wrote on its page stays', async () => {
+    for (const full of [false, true]) {
+      const fake = workspace(say(NOW - 9 * DAY, 'Something older.'), say(NOW - 3 * DAY, 'The door code is 4471.'), say(NOW - 2 * DAY, 'Sent to the wrong channel.'), say(NOW - HOUR, 'Today.'));
+      const { source, sync, pages } = await added(fake), noted = 'slack/cgeneral01/2026-06-12', bare = 'slack/cgeneral01/2026-06-13';
+      await sync();
+      await rewrite(source, noted, body => `${body}\n\nAsk Bob about the door.`);
+      fake.channels[1]!.messages.splice(1, 2);
+      for (const hours of [1, 2, 30]) {
+        await sync(hours * HOUR, { full });
+        const now = await pages();
+        expect(now[bare]).toBeUndefined();
+        expect(now[noted]?.split('Ask Bob about the door.')).toHaveLength(2);
+        expect(now[noted]).not.toContain('4471');
+        expect(now[noted]).not.toContain('Alice');
+        expect((await engine.getPage(noted, { sourceId: source.id }))!.frontmatter.visibility).toBe('private');
+        for (const text of ['Something older.', 'Today.', 'harbour ledger']) expect(JSON.stringify(now)).toContain(text);
+      }
+      expect(await sync(31 * HOUR)).toMatchObject({ status: 'up_to_date' });
+      fake.channels[1]!.messages.push(say(NOW - 3 * DAY + HOUR, 'Here after all.'));
+      await sync(32 * HOUR, { full: true });
+      const back = (await pages())[noted]!;
+      for (const text of ['Here after all.', 'Ask Bob about the door.']) expect(back.split(text)).toHaveLength(2);
+      expect(back).not.toContain('This was deleted');
+    }
+  });
+
+  here('messages that are skipped later still follow Slack: an answer below one is corrected and deleted, and so is the message', async () => {
+    const app = (when: number, text: string, more: Partial<FakeSlackMessage> = {}) => say(when, text, { user: undefined, subtype: 'bot_message', bot_id: 'BDEPLOY001', ...more });
+    const fake = workspace(say(NOW - 30 * DAY, 'Long ago.'), app(NOW - 2 * DAY, 'Build one.', { replies: [say(NOW - 2 * DAY + HOUR, 'Works for me.'), say(NOW - 2 * DAY + 2 * HOUR, 'The key is under the mat.')] }), say(NOW - 2 * DAY + 3 * HOUR, 'Lunch?'));
+    const { source, sync, pages } = await added(fake, { skip: 'none' }), slug = 'slack/cgeneral01/2026-06-13', build = fake.channels[1]!.messages[1]!;
+    await sync();
+    await addCollectorSource(engine, { ...source, sourceId: source.id, settings: { skip: ['channel_join', 'bot_message'] } }, { slack: { everyMinutes: 15, load: async () => slackCollector } });
+    await sync(HOUR);
+    for (const text of ['Build one.', 'Works for me.', 'under the mat', 'Lunch?']) expect((await pages())[slug]).toContain(text);
+    build.replies!.pop();
+    await sync(2 * HOUR);
+    expect((await pages())[slug]).not.toContain('under the mat');
+    for (const text of ['Build one.', 'Works for me.', 'Lunch?']) expect((await pages())[slug]).toContain(text);
+    build.replies![0]!.text = 'Broken for me.';
+    await sync(30 * HOUR);
+    expect((await pages())[slug]).toContain('Broken for me.');
+    expect((await pages())[slug]).not.toContain('Works for me.');
+    fake.channels[1]!.messages.splice(1, 1);
+    await sync(31 * HOUR);
+    expect((await pages())[slug]).not.toMatch(/Build one|Broken for me/);
+    expect((await pages())[slug]).toContain('Lunch?');
+  });
+
+  for (const why of ['Slack dropped it', 'the owner skips it since'] as const) here(`what the owner takes off a page or corrects there stays so when the day is made again, while ${why}`, async () => {
+    for (const edit of ['line', 'correction', 'all'] as const) {
+      const start = NOW - 3 * DAY, slug = 'slack/cgeneral01/2026-06-12', isSkipped = why !== 'Slack dropped it';
+      const old = isSkipped ? { user: undefined, subtype: 'bot_message', bot_id: 'BDEPLOY001' } : {};
+      const fake = workspace(say(start, 'Good morning.', old), say(start + HOUR, 'The door code is 4471.\nIt changes in July.', old), say(start + 2 * HOUR, 'See you on Friday.'));
+      const { source, sync, pages } = await added(fake, { skip: 'none' });
+      const without = (words: RegExp) => (body: string) => body.split('\n').filter(line => !words.test(line)).join('\n');
+      await sync();
+      if (isSkipped) await addCollectorSource(engine, { ...source, sourceId: source.id, settings: { skip: ['channel_join', 'bot_message'] } }, { slack: { everyMinutes: 15, load: async () => slackCollector } });
+      else fake.hiddenBefore = (start + HOUR + 1) / 1000;
+      await sync(HOUR);
+      expect((await pages())[slug]).toContain('4471');
+      await rewrite(source, slug, body => `${edit === 'correction' ? body.replace('4471', '9900') : without(edit === 'line' ? /4471|July/ : /4471|July|Good morning|Friday/)(body)}\n\nAsk Bob about the door.`);
+      fake.channels[1]!.messages.push(say(start + 3 * HOUR, 'One more thing.'));
+      for (const [hours, full] of [[2, false], [30, false], [31, true]] as const) {
+        await sync(hours * HOUR, { full });
+        const now = (await pages())[slug]!;
+        expect(now).not.toContain('4471');
+        expect(now.includes('The door code is 9900.')).toBe(edit === 'correction');
+        expect(now.includes('It changes in July.')).toBe(edit === 'correction');
+        expect(now.includes('Good morning.')).toBe(edit !== 'all');
+        for (const text of ['See you on Friday.', 'One more thing.', 'Ask Bob about the door.']) expect(now.split(text)).toHaveLength(2);
+      }
+      if (isSkipped) continue;
+      if (edit === 'all') await rewrite(source, slug, without(/Friday|One more thing/));
+      const before = (await pages())[slug];
+      fake.hiddenBefore = NOW / 1000;
+      for (const hours of [32, 33]) await sync(hours * HOUR);
+      expect((await pages())[slug]).toBe(before);
+    }
+  });
+
+  here('a start given as a day begins at midnight in the source\'s time zone, also when the zone was given before', async () => {
+    const fake = workspace(say(Date.parse('2026-06-09T14:30:00Z'), 'Still the ninth in Tokyo.'), say(Date.parse('2026-06-09T15:30:00Z'), 'Early on the tenth in Tokyo.'));
+    const { source, sync, pages } = await added(fake, { timezone: 'Asia/Tokyo', start: 'now' });
+    const { settings } = await slackPersonSpec({ account: String(source.settings.sign_in), start: '2026-06-10' }, { fetchImpl: slackFetch(fake), log: () => {} });
+    await addCollectorSource(engine, { ...source, sourceId: source.id, settings: settings! }, { slack: { everyMinutes: 15, load: async () => slackCollector } });
+    await sync();
+    const all = JSON.stringify(await pages());
+    expect(all).toContain('Early on the tenth in Tokyo.');
+    expect(all).not.toContain('Still the ninth in Tokyo.');
+  });
+
   here('a day of which Slack dropped the older part keeps it, with the notes the owner added; what someone deletes goes', async () => {
     const fake = workspace(say(NOW - 3 * DAY, 'Oldest.'), say(NOW - 3 * DAY + HOUR, 'Second.'), say(NOW - HOUR, 'A slip.'));
     const { source, sync, pages } = await added(fake);

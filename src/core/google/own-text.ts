@@ -144,6 +144,11 @@ export async function pageAsRendered(engine: BrainEngine, page: Page, connector:
   return { ...page, title: made.title || page.title, frontmatter: fields, compiled_truth: stripTakesFence(stripFactsFence(text)), timeline: '' };
 }
 
+/** Whether somebody wrote on `page`, as far as what the connector last made of it is known. No connector writes a timeline. */
+export async function hasSomebodysText(engine: BrainEngine, page: Page, connector: ConnectorKind): Promise<boolean> {
+  return !!split(page.timeline ?? '').provider.trim() || (await ownTextOf(engine, page, page as Rendered, connector)).length > 0;
+}
+
 /** Whether `to`, the page an item has now, has every line somebody wrote on `from`, the one it leaves. */
 export async function hasOwnText(engine: BrainEngine, from: Page, to: Page): Promise<boolean> {
   const kind = CONNECTOR_SOURCE_KINDS.find(kind => connectorItemKeys(kind).some(keys => keys.every(key => from.frontmatter?.[key] != null))) ?? 'google';

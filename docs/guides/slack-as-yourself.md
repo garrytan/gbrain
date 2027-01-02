@@ -75,7 +75,7 @@ source ID.
 | Flag | Default | What it does |
 |---|---|---|
 | `--account` | required | The name of the saved sign-in. |
-| `--start` | `all` | From when: `all` is everything Slack still has, `now` is new messages only, or a day such as `2026-06-01`. |
+| `--start` | `all` | From when: `all` is everything Slack still has, `now` is new messages only, or a day such as `2026-06-01`, from midnight in the source's time zone. |
 | `--timezone` | `UTC` | Where a day begins. |
 | `--conversations` | all four | Any of `dm,group_dm,private_channel,channel`. |
 | `--leave-out` | none | Conversation ids to leave out, such as `C0123ABCDEF,D0456GHIJKL`. Slack shows the id at the end of a conversation's link. |
@@ -87,7 +87,7 @@ know:
 - **Leaving a conversation out later stops new pages.** The ones already there
   stay until you delete them.
 - **Skipping app messages or join notices later does the same:** what is on your
-  pages stays, and new ones don't come in.
+  pages stays and follows Slack's edits and deletions, and new ones don't come in.
 - **The start can only move earlier,** which loads what lies between.
 - **The time zone can't change once there is a page,** because pages are made by
   day. Check it before.
@@ -100,7 +100,7 @@ If another program already puts the same Slack into your brain, begin with
 One page for each conversation and day, `slack/<conversation>/<day>`, with the
 messages, their threads, links to files (what is in a file isn't read), and who
 wrote what. What you or an agent add to a page stays there, under "Notes added to
-this page".
+this page", also when every message of that day is deleted in Slack.
 
 New messages come first, then the history, the newest first. A large workspace
 takes many syncs, because Slack allows about one request a second. A conversation
@@ -123,7 +123,7 @@ or the workspace deletes old messages.
   Otherwise it aged out and stays on its page. So a message that someone deletes
   more than a day after writing it stays when Slack shows nothing older at that
   time, or when it answers a thread older than everything Slack still shows.
-  Delete or edit that page yourself.
+  Delete or edit that page yourself: what you take out doesn't come back.
 - In a workspace that deletes messages in under a day, they can leave your pages
   too.
 - A source that was made readable for others stops reading, because everything in
