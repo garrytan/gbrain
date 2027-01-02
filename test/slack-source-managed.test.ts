@@ -14,6 +14,8 @@ import { withEnv } from './helpers/with-env.ts';
 import { runSlackSync } from '../src/core/slack/slack-source.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
 import { slackApi } from '../src/core/slack/client.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import { disposePersistenceConsumer, startPersistenceConsumer } from '../src/core/persistence/service.ts';
 
 const { engines, env, setup, teardown, boundSource } = createConnectorFixture();
@@ -93,6 +95,32 @@ test('managed: a workspace that deletes its messages by age keeps the pages, tho
     expect(await bodies()).toEqual(before);
     await sync();
     expect(await bodies()).toEqual(before);
+  }
+}), 120_000);
+
+test('managed: a day page that an agent saved without its header keeps its messages and the agent\'s words when Slack drops them by age', async () => withEnv(env, async () => {
+  for (const engine of engines) for (const record of ['database', 'git']) {
+    const config = { kind: 'slack', s_channels: 'CGENERAL01', s_record: record, federated: false };
+    const bound = record === 'git' ? await boundSource(engine, config) : null, id = bound?.id ?? 'slack-managed-headerless';
+    if (!bound) await managedSource(engine, id, config);
+    const cfg = parseSlackSourceConfig({ ...config, ...(bound ? { s_dir: bound.dir } : {}) }, bound?.dir ?? '');
+    const fake = workspace();
+    fake.channels[0]!.messages.pop();
+    const sync = async () => { await runSlackSync(engine, id, cfg, options, { api: api(fake) }); await settleConnectorWrites(engine, id); };
+    await sync();
+    await registerLocalWriter(engine, 'stdio');
+    const ctx = { engine, config: { engine: engine.kind, embedding_disabled: true }, sourceId: id, remote: true, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never;
+    const slug = (await livePages(engine, id))[0]!.slug, { revision } = await operationsByName.get_page!.handler(ctx, { slug }) as { revision: string };
+    const { compiled_truth: text } = (await engine.getPage(slug, { sourceId: id }))!;
+    await operationsByName.put_page!.handler(ctx, { slug, content: `${text}\n\nThe supplier confirmed by phone.`, expected_revision: revision, request_id: crypto.randomUUID() });
+    await settleConnectorWrites(engine, id);
+    expect((await engine.getPage(slug, { sourceId: id }))!.frontmatter.slack_channel_id).toBeUndefined();
+    fake.hiddenBefore = (NOW - DAY / 2) / 1000;
+    for (const _ of [1, 2]) {
+      await sync();
+      const now = (await engine.getPage(slug, { sourceId: id }))?.compiled_truth;
+      for (const words of ['Managed day one.', 'The supplier confirmed by phone.']) expect(now?.split(words)).toHaveLength(2);
+    }
   }
 }), 120_000);
 
