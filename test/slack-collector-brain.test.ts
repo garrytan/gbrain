@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { commitConnectorCredentialAsync } from '../src/core/connectors/credentials.ts';
 import { addCollectorSource } from '../src/core/connectors/collector-add.ts';
 import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
-import { BrainCollectorStore } from '../src/core/connectors/saving-brain.ts';
+import { BrainCollectorStore, COLLECTOR_STATE_OP } from '../src/core/connectors/saving-brain.ts';
 import type { CollectorSettings } from '../src/core/connectors/saving.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
@@ -130,6 +130,37 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await expect(change({ start: NOW - 40 * DAY })).rejects.toThrow('everything Slack still shows');
     await sync(HOUR, { full: true });
     expect(await pages()).toEqual(before);
+  });
+
+  here('nor can they while its first run goes on, or after that run was killed', async () => {
+    const { source, sync } = await added(workspace(say(NOW - 3 * HOUR, 'Early.'), say(NOW - HOUR, 'Late.')));
+    const store = new BrainCollectorStore(engine, options);
+    const later = () => addCollectorSource(engine, { ...source, sourceId: source.id, settings: { start: NOW - 2 * HOUR } }, { slack: { everyMinutes: 15, load: async () => slackCollector } });
+    await store.withAccount(source, async () => { await expect(later()).rejects.toMatchObject({ code: 'invalid_params' }); });
+    await sync();
+    await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op=$1 AND completed_keys->0->>'source_id'=$2`, [COLLECTOR_STATE_OP, source.id]);
+    expect((await store.status(source)).lastRun).toBeNull();
+    await expect(later()).rejects.toMatchObject({ code: 'invalid_params' });
+  });
+
+  here('what couldn\'t be read isn\'t counted as missing any more once everything was read again', async () => {
+    const fake = workspace(say(NOW - 2 * DAY, 'Morning.')), [large] = fake.channels[0]!.messages;
+    fake.channels.push({ id: 'CLEFT00001', name: 'left', messages: [] });
+    large!.text = 'x'.repeat(2 * 1024 * 1024);
+    const { source, sync, pages } = await added(fake);
+    fake.refuse = (_method, channel) => channel?.startsWith('C') ? 'channel_not_found' : undefined;
+    const state = async () => (await engine.executeRaw<{ state: { aside: Array<{ item: string }> } }>(`SELECT completed_keys->0 AS state FROM op_checkpoints WHERE op=$1 AND completed_keys->0->>'source_id'=$2`, [COLLECTOR_STATE_OP, source.id]))[0]!.state;
+    await sync();
+    const told = await state();
+    expect(told.aside.map(({ item }) => item).sort()).toEqual(['CGENERAL01', 'CLEFT00001', 'DALICE0001/2026-06-14']);
+    for (const item of told.aside) Object.assign(item, { tryAgainAt: 0 });
+    await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=$3::text::jsonb WHERE op=$1 AND completed_keys->0->>'source_id'=$2`, [COLLECTOR_STATE_OP, source.id, JSON.stringify([told])]);
+    fake.refuse = undefined;
+    fake.channels.pop();
+    fake.channels[0]!.messages = [];
+    await sync(HOUR, { full: true });
+    expect((await state()).aside).toEqual([]);
+    expect(Object.keys(await pages())).toEqual(['slack/cgeneral01/2026-06-13']);
   });
 
   here('a day of which Slack dropped the older part keeps it, with the notes the owner added; what someone deletes goes', async () => {

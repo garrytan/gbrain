@@ -56,6 +56,8 @@ const AGAIN_EVERY_MS = 3 * HOUR;
 const HISTORY_MS = 10 * 60_000;
 /** After so many failures in a row it isn't one conversation's or one day's trouble. */
 const FAILURES_IN_A_ROW = 5;
+/** Slack's own trouble, which says nothing about the conversation that was asked for. */
+const SLACK_IS_DOWN = new Set(['internal_error', 'fatal_error', 'service_unavailable', 'request_timeout']);
 const PEOPLE_MAX_AGE_MS = 7 * DAY;
 const SAVE_POSITION_EVERY_MS = 30_000;
 
@@ -130,6 +132,8 @@ export interface SlackShelf {
   /** Tells the owner what could not be read or made. Saving or removing the day's page takes that back, and `readAgain` a whole conversation. */
   setAside?(error: unknown, chat: string, day?: string): Promise<void>;
   readAgain?(chat: string): Promise<void>;
+  /** What the owner was told of and is due for another try, also when the position doesn't know it: after `--full`, or a run that was killed. */
+  toldOf?(): Array<{ chat: string; day?: string }>;
 }
 
 /** Why a run ended before it was through. The position is saved, and the next run goes on from there. */
@@ -256,6 +260,11 @@ class PersonRun {
         .sort((a, b) => SLACK_CHAT_KINDS.indexOf(a.kind) - SLACK_CHAT_KINDS.indexOf(b.kind));
       const listed = new Set(chats.map(chat => chat.id));
       for (const id of Object.keys(this.position.chats)) if (!listed.has(id)) await this.readWell(id);
+      for (const { chat, day } of this.shelf.toldOf?.() ?? []) {
+        if (!listed.has(chat)) { if (day === undefined) await this.shelf.readAgain?.(chat); continue; }
+        const at = this.chatPosition(chat);
+        if (day === undefined) at.failed ??= 'recent'; else (at.again ??= {})[day] ??= this.runStart;
+      }
       try {
         for (const chat of chats) if (!this.position.chats[chat.id]?.recent && this.isDue(chat)) this.begin(this.chatPosition(chat.id));
         const isOlderFirst = this.position.older_waits === true;
@@ -364,10 +373,11 @@ class PersonRun {
     } catch (error) {
       const failure = classifyConnectorError(error);
       if (stopOf(error, this.signal) || failure.scope !== 'item') throw error;
-      const code = (error as { slackError?: string }).slackError ?? failure.code;
+      const { slackError } = error as { slackError?: string };
+      const code = slackError ?? failure.code;
       this.result.problems.push({ chat, ...(day ? { day } : {}), code });
       // An answer from Slack about this one conversation, or a day that is too large, says nothing about the next.
-      if (!(error as { slackError?: string }).slackError && failure.class === 'transient' && ++this.failures >= FAILURES_IN_A_ROW) throw new StopRun({ reason: 'failing', message: `slack: ${this.failures} reads or saves failed in a row (${code}); the run stopped` });
+      if ((!slackError || SLACK_IS_DOWN.has(slackError)) && failure.class === 'transient' && ++this.failures >= FAILURES_IN_A_ROW) throw new StopRun({ reason: 'failing', message: `slack: ${this.failures} reads or saves failed in a row (${code}); the run stopped` });
       await this.shelf.setAside?.(error, chat, day);
       if (typeof what === 'string') this.position.chats[chat]!.failed = what;
       return false;

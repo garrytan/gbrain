@@ -895,6 +895,17 @@ describe('when a page cannot be saved', () => {
     expect(broken.stopped).toMatchObject({ reason: 'failing' });
     expect(broken.problems).toHaveLength(5);
   });
+
+  test('Slack\'s own trouble ends the run as well and isn\'t put down to one conversation after the other', async () => {
+    const fake = workspace();
+    fake.channels = Array.from({ length: 9 }, (_, i) => ({ id: `CMANY0000${i}`, name: `c${i}`, messages: [say(at(1, 9), 'x')] }));
+    for (const [answer, asked] of [['internal_error', 5], ['channel_not_found', 9]] as const) {
+      fake.refuse = method => method === 'conversations.history' ? answer : undefined;
+      const broken = await run(fake, shelf());
+      expect(broken.problems).toHaveLength(asked);
+      expect(broken.stopped?.reason).toBe(asked === 5 ? 'failing' : undefined);
+    }
+  });
 });
 
 describe('names and what a run says', () => {

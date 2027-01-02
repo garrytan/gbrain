@@ -2,9 +2,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
+import { LockUnavailableError, withRefreshingLock } from '../db-lock.ts';
 import { SourceOpError } from '../sources-ops.ts';
 import { COLLECTORS, type ListedCollector } from './collectors.ts';
-import { BrainCollectorStore } from './saving-brain.ts';
+import { BrainCollectorStore, collectorLockId } from './saving-brain.ts';
 import { CollectorAccountTakenError, type CollectorSource, type CollectorSourceSpec } from './saving.ts';
 
 export interface CollectorAdded { source: CollectorSource; created: boolean; changed: boolean }
@@ -18,7 +19,15 @@ export async function addCollectorSource(engine: BrainEngine, spec: CollectorSou
     // A spec has only what was given this time.
     const settings = { ...source.settings, ...spec.settings };
     const changed = !isDeepStrictEqual(settings, source.settings);
-    if (changed && Object.hasOwn(collectors, service) && (await store.status(source)).lastRun) (await collectors[service]!.load()).setup?.checkChange?.(source.settings, settings);
+    const setup = changed && Object.hasOwn(collectors, service) ? (await collectors[service]!.load()).setup : undefined;
+    try { setup?.checkChange?.(source.settings, settings); } catch (refused) {
+      // Before the first page every change is fine, unless a run is about to make one.
+      const configured = await withRefreshingLock(engine, collectorLockId(source.account), async () =>
+        (await store.status(source)).lastRun || (await engine.executeRaw('SELECT 1 FROM pages WHERE source_id = $1 LIMIT 1', [source.id])).length ? null : store.configure(source, settings))
+        .catch((error: unknown) => { if (error instanceof LockUnavailableError) return null; throw error; });
+      if (!configured) throw refused;
+      return { source: configured, created: !known, changed };
+    }
     return { source: changed ? await store.configure(source, settings) : source, created: !known, changed };
   } catch (error) {
     if (error instanceof CollectorAccountTakenError) throw new OperationError('invalid_params', error.message, `One account has one source. To change what it reads, run the same command with ${error.sourceId} as the ID.`);

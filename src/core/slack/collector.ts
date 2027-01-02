@@ -91,6 +91,7 @@ export function slackShelf(run: CollectorRun): SlackShelf {
     },
     // No page has a conversation's id alone, so this takes nothing away.
     readAgain: async chat => { await run.deletePage(chat, 'read_empty'); },
+    toldOf: () => run.aside().map(({ item }) => { const [chat, day] = item.split('/') as [string, string?]; return { chat, ...(day ? { day } : {}) }; }),
   };
 }
 
