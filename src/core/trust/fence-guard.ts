@@ -54,6 +54,8 @@ import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { OWNER_ONLY_READ_MODE_FN, ownerOnlyForm, ownerOnlySourceSql, ownerOnlyTimelineSql } from '../access/owner-only.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { restoreFactRow, type FactPreimage } from '../generations/adapters/fact-rows.ts';
+import { FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks, type FenceBlocks } from '../generations/fence.ts';
+import { parseFactsFenceFor } from '../facts-fence.ts';
 
 
 type FenceFact = NewFact & { row_num: number; claim_origin?: ClaimOrigin };
@@ -78,23 +80,49 @@ export interface EndedHold { id: number; slug: string; row_num: number; fact: st
 /**
  * The held facts of a source (or of one page) that ended without an answer from the owner. Before 0.60.898.0 the nightly
  * reconcile ended one as a repeat of a private fact with the same words, and its fence row still says `world`. The record
- * of that end names the row, so another row with the same words is never taken for it. `opened` names a fact only when that
- * private fact is still active, the row was saved again after the end, and nobody on the brain's own machine has saved it since.
+ * of that end names the row, so another row with the same words is never taken for it. Nor is a row somebody deleted or changed
+ * and wrote again (rowStayed), and no fact counts once the owner has opened one in its words. `opened` names a fact only when
+ * that private fact is still active, the row was saved again after the end, and nobody on the brain's own machine has saved it since.
  */
 export async function endedHolds(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug?: string): Promise<EndedHold[]> {
-  return (await db.executeRaw<EndedHold>(`SELECT DISTINCT ON (c.source_markdown_slug, r.row_num) c.id, c.source_markdown_slug AS slug, r.row_num, c.fact, r.preimage,
+  const found = await db.executeRaw<EndedHold & { generation: number; ended: string }>(`SELECT DISTINCT ON (c.source_markdown_slug, r.row_num) c.id, c.source_markdown_slug AS slug, r.row_num, c.fact, r.preimage,
+      r.generation, c.expired_at::text AS ended,
       (SELECT o.id FROM facts o WHERE o.source_id = c.source_id AND o.source_markdown_slug = c.source_markdown_slug AND o.row_num = r.row_num AND o.fact = c.fact
-          AND o.visibility = 'world' AND o.expired_at IS NULL AND o.created_at >= c.expired_at AND o.trust_tier <> 'user_confirmed'
+          AND o.visibility = 'world' AND o.expired_at IS NULL AND o.created_at >= c.expired_at
           AND EXISTS (SELECT 1 FROM facts p WHERE p.source_id = c.source_id AND p.source_markdown_slug = c.source_markdown_slug AND p.fact = c.fact
             AND p.visibility <> 'world' AND p.expired_at IS NULL)
           AND NOT EXISTS (SELECT 1 FROM persistence_requests q WHERE q.source_id = o.source_id AND q.operation = 'remember' AND q.state = 'committed'
             AND q.authority->>'remote' = 'false' AND q.outcome->>'id' = o.id::text)) AS opened
-    FROM facts c CROSS JOIN LATERAL (SELECT (i.preimage->>'row_num')::integer AS row_num, i.preimage FROM derived_generation_items i
+    FROM facts c CROSS JOIN LATERAL (SELECT (i.preimage->>'row_num')::integer AS row_num, i.preimage, i.generation_id AS generation FROM derived_generation_items i
       WHERE i.item_key = 'fact:' || c.id AND i.action = 'retired' ORDER BY i.generation_id DESC LIMIT 1) r
     WHERE c.source_id = $1 AND ($2::text IS NULL OR c.source_markdown_slug = $2) AND c.expired_at IS NOT NULL AND c.row_num IS NULL AND c.superseded_by IS NULL
       AND c.visibility <> 'world' AND r.row_num IS NOT NULL AND r.preimage->>'expired_at' IS NULL AND ${askedToWidenSql('c')}
-    ORDER BY c.source_markdown_slug, r.row_num, c.id DESC`, [sourceId, slug ?? null]))
-    .map(h => ({ ...h, id: Number(h.id), row_num: Number(h.row_num), opened: h.opened === null ? null : Number(h.opened) }));
+      AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = c.source_id AND w.source_markdown_slug = c.source_markdown_slug AND w.fact = c.fact
+        AND w.visibility = 'world' AND w.trust_tier = 'user_confirmed' AND (w.expired_at IS NULL OR w.expired_at > c.expired_at))
+    ORDER BY c.source_markdown_slug, r.row_num, c.id DESC`, [sourceId, slug ?? null]);
+  const holds: EndedHold[] = [];
+  for (const { generation, ended, ...h } of found) {
+    const hold = { ...h, id: Number(h.id), row_num: Number(h.row_num), opened: h.opened === null ? null : Number(h.opened) };
+    if (await rowStayed(db, sourceId, hold, Number(generation), ended)) holds.push(hold);
+  }
+  return holds;
+}
+
+/** Whether every facts table the page is known to have had since `hold` ended, in the record of that end and in the saved versions, has its row as it was. A text whose table can't be read says nothing. */
+async function rowStayed(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, hold: EndedHold, generation: number, ended: string): Promise<boolean> {
+  const has = (blocks: FenceBlocks) => {
+    const read = [blocks.body, blocks.timeline].flatMap(block => block === null ? [] : [parseFactsFenceFor(block, { slug: hold.slug })]);
+    return !read.length || read.some(r => r.warnings.length > 0 || r.facts.some(f => f.active && f.rowNum === hold.row_num && f.claim === hold.fact && f.visibility === 'world'));
+  };
+  const saves = await db.executeRaw<{ fence: FenceBlocks }>(`SELECT completeness->'fence' AS fence FROM derived_generations WHERE source_id = $1 AND kind = '${FACT_FENCE_KIND}' AND owner_key = $2
+      AND state <> 'held' AND id >= $3::bigint AND jsonb_typeof(completeness->'fence') = 'object'`, [sourceId, fenceOwnerKey(hold.slug), generation]);
+  if (!saves.every(save => has(save.fence))) return false;
+  const versions = await db.executeRaw<{ compiled_truth: string; timeline: string | null }>(`SELECT v.compiled_truth, v.timeline FROM page_versions v JOIN pages p ON p.id = v.page_id
+    WHERE p.source_id = $1 AND p.slug = $2 AND v.snapshot_at >= $3::timestamptz AND v.compiled_truth IS NOT NULL AND v.is_deleted IS NOT TRUE`, [sourceId, hold.slug, ended]);
+  return versions.every(version => {
+    const read = readFenceBlocks(version, 'facts');
+    return read.state !== 'parsed' || has(read.blocks);
+  });
 }
 
 const asksForWorld = (row: { visibility?: string | null; expired_at?: unknown }) => row.visibility === 'world' && row.expired_at == null;

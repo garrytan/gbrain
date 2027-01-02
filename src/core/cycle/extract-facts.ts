@@ -107,7 +107,7 @@ import { waitingFactPages } from '../trust/deleted-lines.ts';
 import { placeReturnedReadings } from '../facts/figure-series.ts';
 import { listReusedSlugPages } from '../engine-sql/old-slug-facts.ts';
 import { classifyRunStop, upsertExtractRollup } from '../extract/rollup-writer.ts';
-import { factsFenceView } from '../facts-fence.ts';
+import { factsFenceView, type ParsedFact } from '../facts-fence.ts';
 import { clearFenceHold, fenceOwnerKey, fenceReadOf, listFenceHolds, publishFenceGeneration, readFenceBlocks, FACT_FENCE_KIND, type FenceRead } from '../generations/fence.ts';
 import { factsFenceHeld, moveKeptRows } from '../generations/fence-evidence.ts';
 import type { BodyStorage } from '../page-body/types.ts';
@@ -553,7 +553,9 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   // page states; a creation or fallback date is when the page was made or imported.
   const pageEffectiveDate = page.effective_date && FACT_DATE_SOURCES.has(page.effective_date_source ?? '') ? new Date(page.effective_date) : null;
   // #1781: duplicate ACTIVE rows (same claim and source) index once.
-  const duplicates = repeatedFenceRows(parsed.facts);
+  const existing = await listExistingFactsForPage(db, slug, sourceId);
+  const holds = ended ?? await endedHolds(db, sourceId, slug);
+  const duplicates = await repeatsOfReadableRows(db, sourceId, parsed.facts, existing, holds);
   const extracted = await filterPurgedExtractedFacts(
     db,
     sourceId,
@@ -565,7 +567,6 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   // (row_num, claim) is still in the fence keeps its id and has its other
   // cells updated in place; a row whose number disappeared or whose claim
   // was rewritten is expired and detached (row_num NULL), never deleted.
-  const existing = await listExistingFactsForPage(db, slug, sourceId);
   const desiredByRow = new Map(extracted.map(f => [f.row_num, f]));
   const matched = new Map<number, ExistingPageFact>();
   const stale: ExistingPageFact[] = [];
@@ -574,7 +575,6 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
     if (desired && desired.fact === fact.fact) matched.set(desired.row_num, fact);
     else stale.push(fact);
   }
-  const holds = ended ?? await endedHolds(db, sourceId, slug);
   const replaced: ExistingPageFact[] = [];
   for (const f of holds.length ? extracted : []) {
     const fact = matched.get(f.row_num);
@@ -627,6 +627,17 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   const read: FenceRead = segmented ? fenceReadOf(segmented.blocks) : readFenceBlocks(page, 'facts');
   const copies = retired.flatMap(f => f.row_num == null || !duplicates.has(Number(f.row_num)) ? [] : [{ id: Number(f.id), of: duplicates.get(Number(f.row_num))! }]);
   return { fenceRows: parsed.facts.length, copies, read, extracted, matched, stale: retired, updates, toInsert, returning, replaced, kept, chain, inSync };
+}
+
+/** The repeated rows of a facts table (`repeatedFenceRows`). A row that says `world` while its fact is held narrower is no row another one repeats: what the owner tells for everyone below it stays. */
+async function repeatsOfReadableRows(db: BrainEngine, sourceId: string, rows: ParsedFact[], existing: readonly ExistingPageFact[], holds: readonly EndedHold[]): Promise<Map<number, number>> {
+  const repeats = repeatedFenceRows(rows), first = new Set(repeats.values());
+  const wide = rows.filter(r => first.has(r.rowNum) && r.visibility === 'world');
+  const narrower = existing.filter(f => f.expired_at == null && f.visibility !== 'world' && wide.some(r => r.rowNum === Number(f.row_num) && r.claim === f.fact));
+  const held = await heldWidenings(db, sourceId, narrower.map(f => Number(f.id)));
+  const waiting = new Set([...narrower.filter(f => held.has(Number(f.id))).map(f => Number(f.row_num)),
+    ...wide.filter(r => holdOfRow(holds, { row_num: r.rowNum, fact: r.claim, visibility: r.visibility })).map(r => r.rowNum)]);
+  return waiting.size ? repeatedFenceRows(rows.filter(r => !waiting.has(r.rowNum))) : repeats;
 }
 
 /**

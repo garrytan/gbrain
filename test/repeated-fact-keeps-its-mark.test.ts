@@ -19,6 +19,7 @@ import { operationsByName, type OperationContext } from '../src/core/operations.
 import { withCoordinatedWrite, withWriteTrust } from '../src/core/persistence/context.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { stampClaimOrigins } from '../src/core/trust/claim-origin-rows.ts';
+import { decideTrustProposal } from '../src/core/trust/proposals.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -181,5 +182,52 @@ for (const backend of testBackends()) describe(backend, () => {
     }
     await b.editSentence();
     expect(await b.everyoneHears()).toBe(true);
+  });
+
+  const staysOpen = async (b: Brain) => {
+    for (const next of [b.night, b.night, b.editSentence, b.night]) {
+      await next();
+      expect(await b.everyoneHears()).toBe(true);
+    }
+  };
+
+  scenario('a repeated fact that the owner tells for everyone after an older version ended it, and confirms, stays there for everyone', async b => {
+    const { copy } = await repeated(b);
+    await b.nightOf897(copy.id);
+    await b.told({ visibility: 'world' });
+    const asked = (await b.engine.executeRaw<{ id: number }>("SELECT id FROM trust_proposals WHERE status='pending' AND related_id <> $1", [copy.id])).map(p => Number(p.id));
+    expect(asked).toHaveLength(1);
+    expect((await decideTrustProposal(b.engine, asked[0]!, 'accept', { confirmation: { via: 'tty' } })).status).toBe('accepted');
+    expect(await b.everyoneHears()).toBe(true);
+    await staysOpen(b);
+  });
+
+  for (const [when, before] of [
+    ['an agent repeated it', async () => {}],
+    ['an older version ended the repetition', (b: Brain, id: number) => b.nightOf897(id)],
+    ['0.60.898.0 saved the repetition anew', async (b: Brain, id: number) => { await b.nightOf897(id); await b.nightOf898(); }],
+  ] as const) scenario(`a fact that somebody writes on the page for everyone after ${when} stays there for everyone`, async b => {
+    const { copy } = await repeated(b);
+    await before(b, copy.id);
+    await b.byHand(b.text().replace(/\| 2( \|.*\n)/, (row, rest) => `${row}| 3${rest.replace('origin: user, told to an agent', '')}`));
+    await staysOpen(b);
+    expect((await b.facts()).filter(f => f.live).map(f => [f.visibility, f.row_num])).toEqual([['private', 1], ['private', 2], ['world', 3]]);
+  });
+
+  for (const [when, before] of [
+    ['an older version ended it', async () => {}],
+    ['0.60.898.0 saved it anew', (b: Brain) => b.nightOf898()],
+    ['it came back', (b: Brain) => b.night()],
+  ] as const) scenario(`a row that somebody deletes after ${when} and writes again for everyone is a new one`, async b => {
+    const { own, copy } = await repeated(b);
+    await b.nightOf897(copy.id);
+    await before(b);
+    const row = b.text().match(/\| 2 \|.*\n/)![0];
+    await b.byHand(b.text().replace(row, ''));
+    await b.night();
+    expect((await b.facts()).filter(f => f.live)).toEqual([own]);
+    await b.byHand(b.text().replace(/\| 1 \|.*\n/, `$&${row.replace(/origin: user, told to an agent/, '')}`));
+    await staysOpen(b);
+    expect((await b.facts()).find(f => f.id === copy.id)!.live).toBe(false);
   });
 });
