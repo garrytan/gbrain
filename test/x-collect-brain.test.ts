@@ -13,6 +13,7 @@ import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
 import { BrainCollectorStore } from '../src/core/connectors/saving-brain.ts';
 import type { Collector, CollectorSource } from '../src/core/connectors/saving.ts';
 import { discoverExtractablePages } from '../src/core/cycle/extract-atoms.ts';
+import { runPhaseProposeTakes } from '../src/core/cycle/propose-takes.ts';
 import { readFactsEmbeddingDim } from '../src/core/embedding-dim-check.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { getFactsQueue } from '../src/core/facts/queue.ts';
@@ -328,6 +329,33 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
         expect(asked.join('\n')).not.toMatch(/\d views/);
         expect(await discoverExtractablePages(engine, w.source.id)).toEqual([]);
       } finally { __setChatTransportForTests(null); resetGateway(); }
+    }, 120_000);
+
+    test('new likes and views bring no second look for opinions and keep the waiting one, a new post does', async () => {
+      const w = await world();
+      const post = (n: number) => xPost(T('2026-06-15T08:00:00Z') + n * HOUR, w.owner, `I bet Acme Example opens harbour office ${n} this year.`, { numbers: { reply_count: 1, like_count: 1, impression_count: 900 } });
+      w.fake.posts.push(post(1), post(2));
+      let asked = 0;
+      const night = async () => {
+        await runPhaseProposeTakes({ engine, config: {}, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: w.source.id } as never,
+          { extractor: async () => { asked++; return [{ claim_text: `Acme Example opens an office, reading ${asked}`, kind: 'bet', holder: 'world', weight: 0.7 }]; } });
+        return engine.executeRaw<{ claim_text: string; status: string }>('SELECT claim_text, status FROM take_proposals WHERE source_id=$1 ORDER BY id', [w.source.id]);
+      };
+      await w.sync();
+      const first = await night();
+      expect(first).toEqual([{ claim_text: 'Acme Example opens an office, reading 1', status: 'pending' }]);
+      for (const day of [1, 2]) {
+        w.clock.now += DAY;
+        for (const p of w.fake.posts) p.numbers = { reply_count: 1 + day, like_count: 1000 * day, impression_count: 90_000 * day };
+        expect(await w.sync()).toMatchObject({ status: 'synced', modified: 1 });
+        expect(await night()).toEqual(first);
+        expect(asked).toBe(1);
+      }
+      w.fake.posts.push(post(3));
+      w.clock.now += DAY;
+      expect(await w.sync()).toMatchObject({ status: 'synced', modified: 1 });
+      expect((await night()).map(p => p.status)).toEqual(['superseded', 'pending']);
+      expect(asked).toBe(2);
     }, 120_000);
   });
 }
