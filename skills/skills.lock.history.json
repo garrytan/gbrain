@@ -1182,7 +1182,8 @@
       "f30b452caed5ce2679cbd60dc2d0b9e60449bab20c3a3e0c895e6cd167644f44"
     ],
     "migrations/v0.12.1.md": [
-      "a461d8fcd6b19dabe3a0ce849a54e3c577667ae2af41870c6f456c6195e76064"
+      "a461d8fcd6b19dabe3a0ce849a54e3c577667ae2af41870c6f456c6195e76064",
+      "d9ffdf712c209de2ed730f2979204b7306c5e2a05c25888782668caed710e4bb"
     ],
     "migrations/v0.13.0.md": [
       "3bf61eb1da933e6c3c35d67d0ea6d9dada5d5f878bbd14020616d4e1fe48feb2",

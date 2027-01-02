@@ -455,7 +455,8 @@ export function materializedHistoryRanges(body: string): Array<[number, number]>
   return ranges;
 }
 
-interface StoredTimelineRow { id: number; date: string; source: string; summary: string; detail: string }
+/** `id` is null in a table that lost its key and its number default (table-rules.ts). */
+interface StoredTimelineRow { id: number | null; date: string; source: string; summary: string; detail: string }
 
 /** The page's stored takes a fence's new rows (`$2`) would collide with: the same row number, another claim, kind or holder. */
 export const TAKE_COLLISIONS_SQL = `SELECT k.row_num FROM takes k
@@ -500,10 +501,11 @@ export async function unrecordedCanonicalTimeline(engine: BrainEngine, pageId: n
  */
 async function withholdTimelineRows<T extends StoredTimelineRow & { action: TimelineRowAction; listed: boolean }>(engine: BrainEngine, rows: T[],
   exactIncoming: ReadonlyMap<string, string>): Promise<T[]> {
-  rows = rows.map(row => row.action === 'materialize' && row.source.startsWith(MEETING_SOURCE_PREFIX) ? { ...row, action: 'keep' as const } : row);
+  // A row without a number can be found by no later statement: it stays as it is, out of the text, and the write says so.
+  rows = rows.map(row => row.id == null || row.action === 'materialize' && row.source.startsWith(MEETING_SOURCE_PREFIX) ? { ...row, action: 'keep' as const } : row);
   const asked = rows.filter(row => row.action !== 'keep' && (row.action !== 'refresh_detail' || exactIncoming.get(exactTimelineKey(row)) !== row.detail)).map(row => Number(row.id));
   const withheld = new Map((await withheldTimelineRows(engine, asked)).map(row => [Number(row.id), row.own]));
-  return rows.map(row => withheld.has(Number(row.id)) && (row.action === 'materialize' || !row.listed || withheld.get(Number(row.id))) ? { ...row, action: 'keep' as const } : row);
+  return rows.map(row => row.id != null && withheld.has(Number(row.id)) && (row.action === 'materialize' || !row.listed || withheld.get(Number(row.id))) ? { ...row, action: 'keep' as const } : row);
 }
 
 /** Classify stored rows against a new body and the writer's prior snapshot's view. */
@@ -514,14 +516,18 @@ async function classifyTimeline(engine: BrainEngine, rows: StoredTimelineRow[], 
   const exactIncoming = new Map([...timeline.values()].map(t => [exactTimelineKey(t), sanitizeForJsonb(t.detail ?? '')]));
   const seen = new Set<string>(), shared = new Set<string>();
   for (const row of rows) { const key = timelineKey(row); if (seen.has(key)) shared.add(key); seen.add(key); }
-  const pinned = await withholdTimelineRows(engine, rows.map((row, i) => {
+  const classified = rows.map((row, i) => {
     const key = timelineKey(row);
     const state: TimelineRowState = exactIncoming.has(exactTimelineKey(row)) ? 'in_body' : timeline.has(key) ? 'drifted'
       : prior?.marked(i, key) ? 'removed_marked' : prior?.entry(i, key) ? 'removed'
       : incoming.superseded.has(key) || prior?.superseded(i, key) ? (hasExtractorDetail(row) ? 'superseded' : 'superseded_annotated') : 'database_only';
     return { ...row, key, state, action: timelineRowAction(writer, state, policy), listed: !(state === 'drifted' && shared.has(key)) && !!prior?.listed?.(row) };
-  }), exactIncoming);
-  return { timeline, exactIncoming, pinned };
+  });
+  const pinned = await withholdTimelineRows(engine, classified, exactIncoming);
+  const unnumbered = classified.filter(row => row.id == null);
+  const unkeyed = { removed: unnumbered.filter(row => row.action === 'delete').length, not_in_page: unnumbered.filter(row => row.action === 'materialize').length,
+    changed: unnumbered.filter(row => row.action === 'refresh_detail' && exactIncoming.get(exactTimelineKey(row)) !== row.detail).length };
+  return { timeline, exactIncoming, pinned, unkeyed };
 }
 
 /** True when the body carries at least one timeline entry the coordinator would project, or its Timeline a plain dated bullet (`- 2024-05-01: …`). */
@@ -531,6 +537,9 @@ export function bodyHasTimelineEntries(body: CanonicalBody, slug: string): boole
 
 /** Dates of the timeline rows a write removed (or would remove): the rows it saw in the prior body and dropped. */
 export interface TimelineRowsRemoved { count: number; earliest: string; latest: string }
+
+/** Stored rows this write meant to change and could not: bullets the new text dropped (`removed`) or reworded (`changed`), and rows the text does not have and was not given (`not_in_page`). */
+export interface TimelineRowsKept { removed: number; changed: number; not_in_page: number }
 
 function removedSummary(dates: string[]): TimelineRowsRemoved | null {
   if (!dates.length) return null;
@@ -787,13 +796,13 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     : (await engine.executeRaw(`SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2
         AND row_num IS NOT NULL AND COALESCE(source,'') NOT LIKE 'cli:extract-conversation-facts%' LIMIT 1`, [sourceId, slug])).length
       ? await pageFenceRowKeys(engine, prior.page, slug, sourceId) : null;
-  const { timeline, exactIncoming, pinned } = await classifyTimeline(engine, storedRows, page, prior_?.rows ?? null, slug, writer, policy);
+  const { timeline, exactIncoming, pinned, unkeyed } = await classifyTimeline(engine, storedRows, page, prior_?.rows ?? null, slug, writer, policy);
   // A body entry that differs from a withheld row only by spacing is that row's entry: it adds no second row.
   for (const row of pinned) if (row.state === 'drifted' && row.action === 'keep') timeline.delete(row.key);
   const deletionRows = pinned.filter(row => row.action === 'delete')
     .map(({ id, date, source, summary, detail, state, key, listed }) => ({ id, date, source, summary, detail, key, listed, drifted: state === 'drifted', removed: state === 'removed' || state === 'removed_marked' }));
   const refreshRows = pinned.filter(row => row.action === 'refresh_detail')
-    .map(row => ({ id: row.id, detail: row.detail, listed: row.listed, next: exactIncoming.get(exactTimelineKey(row)) }))
+    .map(row => ({ id: Number(row.id), detail: row.detail, listed: row.listed, next: exactIncoming.get(exactTimelineKey(row)) }))
     .filter(row => row.next !== row.detail);
   // GBRA-161 PR 2: a write that dropped the takes fence was held and left its rows stored; once a fence parses again it
   // is compared with those rows, not with the fenceless body before it.
@@ -831,7 +840,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     const pinnedRows = new Map([...deletionRows, ...refreshRows].map(row => [Number(row.id), row.listed]));
     const withheld = new Set((await withheldTimelineRows(tx, [...pinnedRows.keys()], true)).filter(row => row.own || !pinnedRows.get(Number(row.id))).map(row => Number(row.id)));
     const heldTimeline = await heldRows(tx, 'timeline_entries', [...pinnedRows.keys()].filter(rowId => !withheld.has(rowId)));
-    const stays = (row: { id: number }) => withheld.has(Number(row.id)) || heldTimeline.has(Number(row.id));
+    const stays = (row: { id: number | null }) => withheld.has(Number(row.id)) || heldTimeline.has(Number(row.id));
     const deletions = JSON.stringify(deletionRows.filter(row => !stays(row)));
     const refreshes = refreshRows.filter(row => !stays(row));
     const entries = new Map(timeline);
@@ -842,6 +851,10 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     const heldTakes = projectFences ? await guardFenceTakes(tx, id, takes, takeRowsGone) : [];
     const heldRowNums = new Set(heldTakes.map(row => row.row_num));
     const projectedTakes = heldRowNums.size ? takes.filter(take => !heldRowNums.has(take.rowNum)) : takes;
+    const rowsKept = (): TimelineRowsKept | null => {
+      const removed = unkeyed.removed + deletionRows.filter(row => row.removed && !stays(row)).length - removedDates.length;
+      return removed || unkeyed.changed || unkeyed.not_in_page ? { removed, changed: unkeyed.changed, not_in_page: unkeyed.not_in_page } : null;
+    };
     const contestHeld = async () => [
       ...await contestHeldRows(tx, { sourceId, slug, table: 'timeline_entries', proposer: 'fence_projection',
         rows: [...heldTimeline].map(([rowId, tier]) => ({ id: rowId, tier, change: deletionRows.some(row => Number(row.id) === rowId) ? 'removed' as const : 'detail_changed' as const, gone: deletionRows.some(row => Number(row.id) === rowId && row.removed) })) }),
@@ -936,7 +949,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       if (!projectFences) {
         await step('timeline', () => pipelined(tx, timelineRows));
         const held = await step('held', contestHeld);
-        return { timelineRowsRemoved: removedSummary(removedDates), ...(held.length ? { contested: held } : {}) };
+        return { timelineRowsRemoved: removedSummary(removedDates), timelineRowsKept: rowsKept(), ...(held.length ? { contested: held } : {}) };
       }
       // An automatic fact goes with the text it came from, also one no fence of the page ever held. A body without a facts fence
       // publishes no generation, so there it is retired here. With `factsSettled` the writer says itself which facts are over.
@@ -997,7 +1010,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       }
       if (fenceLinks) await step('links_fence', () => projectLinksFence(tx, { id, source_id: sourceId }, fenceLinks, priorFenceLinks, restoresFence));
       const all = [...contested, ...await step('held', contestHeld)];
-      return { timelineRowsRemoved: removedSummary(removedDates), ...(all.length ? { contested: all } : {}) };
+      return { timelineRowsRemoved: removedSummary(removedDates), timelineRowsKept: rowsKept(), ...(all.length ? { contested: all } : {}) };
     } finally {
       // #6574: a slow projection names its slow step and its row counts, so a round-trip-bound publish is visible in one line.
       const elapsed = Date.now() - started;
@@ -1010,4 +1023,4 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
   };
 }
 
-export interface CanonicalProjectionResult { timelineRowsRemoved: TimelineRowsRemoved | null; /** #5575 A5: trust proposals the guarded fence re-projection filed. */ contested?: string[] }
+export interface CanonicalProjectionResult { timelineRowsRemoved: TimelineRowsRemoved | null; timelineRowsKept?: TimelineRowsKept | null; /** #5575 A5: trust proposals the guarded fence re-projection filed. */ contested?: string[] }

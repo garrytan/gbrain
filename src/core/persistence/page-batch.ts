@@ -168,6 +168,7 @@ async function pageEntry(result: PageResult, ctx: OperationContext): Promise<Rec
       ...(outcome.fences_normalized ? { fences_normalized: outcome.fences_normalized } : {}),
       ...(outcome.quarantined ? { quarantined: outcome.quarantined } : {}),
       ...(outcome.timeline_rows_removed ? { timeline_rows_removed: outcome.timeline_rows_removed } : {}),
+      ...(outcome.timeline_rows_not_changed ? { timeline_rows_not_changed: outcome.timeline_rows_not_changed } : {}),
       ...(outcome.purged_rows_left_out ? { purged_rows_left_out: outcome.purged_rows_left_out } : {}),
       ...(outcome.reason_recorded ? { reason_recorded: outcome.reason_recorded } : {}),
       ...(outcome.facts_kept ? { facts_kept: outcome.facts_kept } : {}) });

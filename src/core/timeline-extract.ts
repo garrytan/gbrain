@@ -396,20 +396,21 @@ export const versionTimelineScan = (): VersionTimelineScan => ({ done: false, pr
  * `current` is the page text, or its keys when the caller read a segmented body (segmentedTimelineText).
  * `expectedRevision` is the page revision `current` was read at (GBRA-161 PR 5, T-2): the delete then runs with the page
  * row locked and only while the page is still at that revision; a page that moved deletes nothing and returns no rows.
+ * `unkeyed` (with `storedRows`): the rows have no number in the table, so no mark or question can name them and nothing is deleted.
  */
 export async function retractRemovedTimelineEntries(
   engine: Pick<BrainEngine, 'executeRaw' | 'readManifest' | 'readSegmentTexts' | 'readSegmentedVersionBodyBytes'>,
   slug: string,
   sourceId: string,
   current: string | TimelineTextKeys,
-  opts: { dryRun?: boolean; storedRows?: ReadonlyArray<StoredTimelineTuple>; stop?: () => boolean; expectedRevision?: string; versions?: VersionTimelineScan } = {},
+  opts: { dryRun?: boolean; storedRows?: ReadonlyArray<StoredTimelineTuple>; stop?: () => boolean; expectedRevision?: string; versions?: VersionTimelineScan; unkeyed?: boolean } = {},
 ): Promise<Array<TimelineTuple & { id: number }>> {
   const kept = typeof current === 'string' ? markdownTimelineKeys(current, slug) : current.kept;
   const within = typeof current === 'string' ? undefined : current.within;
   const rows = opts.storedRows ?? await storedTimelineRows(engine, sourceId, slug);
   const { contestHeldRows, heldRows, withheldTimelineRows } = await import('./trust/fence-guard.ts');
   const unkept = rows.filter(row => !row.source.startsWith(MEETING_SOURCE_PREFIX) && !kept.has(tupleKey(row)) && (!within || within.has(tupleKey(row))));
-  const withheld = new Map((await withheldTimelineRows(engine as BrainEngine, unkept.map(row => Number(row.id)))).map(row => [Number(row.id), row.own]));
+  const withheld = new Map((opts.unkeyed ? [] : await withheldTimelineRows(engine as BrainEngine, unkept.map(row => Number(row.id)))).map(row => [Number(row.id), row.own]));
   const extra = unkept.filter(row => !withheld.get(Number(row.id)));
   const keyOf = (row: StoredTimelineTuple) => withheld.has(Number(row.id)) ? listedKey(row, row.detail) : tupleKey(row);
   // #9362: a filled `versions` (read before this transaction) is checked, not read again; a row it was not asked about stays.
@@ -492,14 +493,14 @@ export async function retractRemovedTimelineEntries(
       && !(!withheld.has(Number(row.id)) && hasExtractorDetail(row) && (supersededNow.has(key) || await confirmed(scan.superseded.get(key))))) continue;
     found.push(row);
   }
-  if (!found.length) return [];
+  const tuples = (rows: StoredTimelineTuple[]) => rows.map(({ detail: _detail, ...tuple }) => tuple);
+  if (!found.length || opts.unkeyed) return tuples(found);
   // W1 #6783 §12 (a): a row more trusted than the page's restatement, or held by an open contest, stays; the owner decides.
   const [{ derivedWriteTrust }, { storedTrustTier }] = await Promise.all([import('./trust/taint.ts'), import('./trust/tier.ts')]);
   const [page] = await engine.executeRaw<{ id: number; trust_tier: string | null }>('SELECT id, trust_tier FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
   const writer = derivedWriteTrust({ channel: 'derive:timeline', inputs: page ? [{ table: 'pages', id: Number(page.id), tier: storedTrustTier(page.trust_tier) }] : [], projection: true }).tier;
-  const held = await heldRows(engine as BrainEngine, 'timeline_entries', found.map(row => Number(row.id)), { writer, pending: true });
+  const held = await heldRows(engine as BrainEngine, 'timeline_entries', found.map(row => Number(row.id)), { writer, pending: true, preview: opts.dryRun });
   const orphans = found.filter(row => !held.has(Number(row.id)));
-  const tuples = (rows: StoredTimelineTuple[]) => rows.map(({ detail: _detail, ...tuple }) => tuple);
   if (opts.dryRun) return tuples(orphans);
   await contestHeldRows(engine as BrainEngine, { sourceId, slug, table: 'timeline_entries', proposer: 'timeline_reconcile', writer,
     rows: [...held].map(([id, tier]) => ({ id, tier, change: 'removed' as const })) });
@@ -534,6 +535,35 @@ async function retractStoredPage(engine: BrainEngine, page: { id: number; slug: 
   if (!within.size) return [];
   const keys = await segmentedTimelineText(engine, page, { within, entries: false });
   return retractRemovedTimelineEntries(engine, page.slug, page.source_id, keys, { ...opts, storedRows: await unkeptTimelineRows(engine, page.id, keys) });
+}
+
+export interface UnkeyedTimelinePage { id: number; slug: string; source_id: string; body_storage: string; revision: string }
+export interface UnkeyedTimelineRow { page_id: number; date: string; source: string; summary: string }
+
+/** An entry of the page's own text that lost its number with the table's key (table-rules.ts). A diary entry is never written into a page's text, so none comes back. */
+const UNKEYED_SQL = "t.id IS NULL AND t.event_page_id IS NULL AND COALESCE(t.source, '') NOT ILIKE '%life/diary/%'";
+
+/** Up to 200 pages after `after` that hold such an entry and have an earlier version it could come from. */
+export async function unkeyedTimelinePages(engine: BrainEngine, after: number): Promise<UnkeyedTimelinePage[]> {
+  return (await engine.executeRaw<UnkeyedTimelinePage>(`SELECT p.id, p.slug, p.source_id, p.body_storage, p.knowledge_revision::text || ':' || (SELECT max(v.id) FROM page_versions v WHERE v.page_id = p.id) AS revision FROM pages p
+    WHERE p.id > $1 AND p.slug NOT ILIKE 'life/diary/%' AND EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = p.id)
+      AND EXISTS (SELECT 1 FROM timeline_entries t WHERE t.page_id = p.id AND ${UNKEYED_SQL}) ORDER BY p.id LIMIT 200`, [after])).map(page => ({ ...page, id: Number(page.id) }));
+}
+
+/** Those entries of the page that an earlier version produced and its text no longer does. */
+export async function unkeyedTimelineRowsTakenOut(engine: BrainEngine, page: UnkeyedTimelinePage): Promise<UnkeyedTimelineRow[]> {
+  const rows = (await engine.executeRaw<Omit<StoredTimelineTuple, 'id'>>(`SELECT to_char(t.date, 'YYYY-MM-DD') AS date, t.source, t.summary, t.detail FROM timeline_entries t WHERE t.page_id = $1 AND ${UNKEYED_SQL}`, [page.id]))
+    .map((row, i) => ({ ...row, id: -1 - i }));
+  const [body] = await engine.executeRaw<{ text: string }>("SELECT compiled_truth || E'\n' || COALESCE(timeline, '') AS text FROM pages WHERE id = $1", [page.id]);
+  let current: string | TimelineTextKeys = body?.text ?? '', storedRows: StoredTimelineTuple[] = rows;
+  if (page.body_storage === 'segmented') {
+    const within = new TimelineKeySet();
+    for (const row of rows) within.add(tupleKey(row));
+    const keys = current = await segmentedTimelineText(engine, page, { within, entries: false });
+    storedRows = rows.filter(row => !keys.kept.has(tupleKey(row)));
+  }
+  return (await retractRemovedTimelineEntries(engine, page.slug, page.source_id, current, { dryRun: true, unkeyed: true, storedRows }))
+    .map(({ date, source, summary }) => ({ page_id: page.id, date, source, summary }));
 }
 
 export interface TimelineOrphanPruneResult {

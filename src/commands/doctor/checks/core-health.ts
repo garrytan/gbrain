@@ -14,7 +14,7 @@ import { gbrainPath, loadConfig } from '../../../core/config.ts';
 import { readFixture } from '../../whoknows-fixture.ts';
 import type { ProgressReporter } from '../../../core/progress.ts';
 import type { Check } from '../../doctor.ts';
-import { PAGE_CHILD_FK_TARGETS, orphanPredicate } from '../../../core/repair/orphan-children.ts';
+import { PAGE_CHILD_FK_TARGETS, orphanPredicate, unlinkedPageChildren } from '../../../core/repair/orphan-children.ts';
 import { checkError } from '../check-fix.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 
@@ -483,7 +483,14 @@ export async function childTableOrphansCheck(engine: BrainEngine): Promise<Check
   let totalOrphans = 0;
   const breakdown: string[] = [];
   const errors: string[] = [];
+  let unlinked: ReadonlySet<string> = new Set();
+  try {
+    unlinked = await unlinkedPageChildren(engine);
+  } catch (e) {
+    errors.push(`links: ${(e instanceof Error ? e.message : String(e)).slice(0, 80)}`);
+  }
   for (const target of PAGE_CHILD_FK_TARGETS) {
+    if (unlinked.has(`${target.table}.${target.col}`)) continue;
     try {
       const rows = await engine.executeRaw<{ n: string | number }>(
         `SELECT COUNT(*)::int AS n FROM ${target.table} WHERE ${orphanPredicate(target)}`,
@@ -505,7 +512,7 @@ export async function childTableOrphansCheck(engine: BrainEngine): Promise<Check
     return {
       name: 'child_table_orphans',
       status: 'ok',
-      message: 'All FK-child tables clean (10 tables checked)',
+      message: unlinked.size ? `No orphan rows in the FK-child tables that have their link; table_rules names the ${unlinked.size} column(s) without one` : 'All FK-child tables clean (10 tables checked)',
     };
   }
   if (totalOrphans === 0 && errors.length > 0) {

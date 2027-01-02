@@ -952,6 +952,7 @@ export class PostgresEngine implements BrainEngine {
 
     // GBRA-467: the schema migration lock covers the bootstrap, the replay and the migrations (holdSchemaMigrationLock).
     const { runMigrations, withSchemaMigrationLock, registeredLatestVersion } = await import('./migrate.ts'); // engine-dynamic-import-ok: initSchema only, keeps the ~220 migration modules off every connect
+    const { repairTableRulesOnInit } = await import('./table-rules.ts'); // engine-dynamic-import-ok: initSchema only
     const t0 = Date.now();
     logConnectionEvent({
       pool: this.connectionManager?.isDualPoolActive() ? 'ddl' : 'read',
@@ -970,7 +971,7 @@ export class PostgresEngine implements BrainEngine {
           if (lockedIdentity.dimensions !== dims || lockedIdentity.model !== model) sqlText = getPostgresSchema(lockedIdentity.dimensions, lockedIdentity.model);
         }
         const fingerprint = schemaReplayFingerprint(sqlText);
-        if (trySkipSchemaReplay(this, replayState, fingerprint, newest, opts)) return; await markFtsReindexBeforeReplay(this);
+        if (trySkipSchemaReplay(this, replayState, fingerprint, newest, opts)) return repairTableRulesOnInit(this); await markFtsReindexBeforeReplay(this);
         const pinned = pool.options.max > 1;
         if (pinned) this.checkoutGauge.acquire('reserved');
         const conn: postgres.Sql = pinned ? await pool.reserve().catch((e) => { this.checkoutGauge.release('reserved'); throw e; }) : pool;
@@ -997,6 +998,7 @@ export class PostgresEngine implements BrainEngine {
           process.stderr.write(`  Schema verify: self-healed ${verify.healed.length} missing column(s)\n`);
         }
         if (applied > 0 || verify.healed.length > 0) db.clearSharedTypes(this.sql, pool);
+        await repairTableRulesOnInit(this);
 
         // v0.30.1 (Fix 5): sweep zombie HNSW indexes (indisvalid=false) from
         // crashed CREATE INDEX CONCURRENTLY calls. Best-effort; errors logged

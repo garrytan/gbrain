@@ -223,6 +223,7 @@ work behind exits 0, so scripts should also check `results[].complete`.
 | `overwritten-edits` | `sync_overwritten_db_edits` | Explicit-only, preview-bound. Restores database edits that an incremental managed sync replaced with a committed file edit and no `file_drift` hold (#6712, fixed by #6887). It restores only what the records prove: a database-only revision (its receipt published no file) archived by a managed-sync import that wrote different content, with no later revision holding the edit again. The preview diffs the live page against the edit; `--apply --expect <hash>` reverts each page to that version through a revision-bound, database-only `revert_version` and holds the committed file `file_drift` when it differs. See [overwritten edits](#overwritten-edits). | `unknown_*` findings (no persistence outcome on the writer's receipt, the import's content no longer readable, a segmented version), listed but not restored; pages that moved after the preview (`changed_since_preview`). |
 | `provenance` | `provenance_stamp_drift` | Explicit-only, preview-bound, destructive. Restores provenance stamps and lowering markers that remote writes removed before #7892, and stamps the stored tier as the marker on classified pages whose file would re-read higher (#7918). Only lowers; a lowered page files a `lower_page` proposal. See [provenance](#provenance). | The owner's own edits (`local`), pages a later local write also changed (`needs_review`), pages whose file sync holds (`held`), unattributed writes without `--include-ambiguous`; pages that moved after the preview (`preview_changed`). |
 | `missing-tables` | `schema_missing_tables` | Explicit-only, preview-bound. Recreates, empty, a rebuildable cache table (`query_cache`, `code_traversal_cache`) that the applied migrations created but the brain no longer has, on a brain whose schema version already covers its creating migration, so `apply-migrations` never recreates it (#6911). DDL only (`IF NOT EXISTS`), no journal admission, brain-wide. See [missing tables](#missing-tables). | `user_data_tables`: a missing table that holds user data; this repair never recreates it, so restore its rows from a backup first. `other_tables`: a missing table that holds no user data; `gbrain init --migrate-only` recreates it if the base schema defines it. |
+| `table-rules` | `table_rules` | Gives a main table (`pages`, `content_chunks`, `links`, `tags`, `raw_data`, `timeline_entries`, `page_versions`, `files`, `facts`, `takes`) back its primary key, its number and other defaults, NOT NULL and its links to other tables. Rows without a number get one. No row is deleted: what cannot stay goes into `gbrain_repair.set_aside`. One transaction per table, brain-wide, no journal admission. Every upgrade runs it by itself. See [table rules](#table-rules). | None. A table it does not repair is named with the reason and stays unchanged. |
 | `url-clone-fences` | none (`gbrain sync --source <id>` stops at the pull with `pull_blocked_local_changes`) | Explicit-only, preview-bound, destructive consent. Clears the `## Facts` fence rows an older gbrain appended to files of a clone it owns (`gbrain sources add --url`), which block every `git pull --ff-only` that touches those files (#6946). The preview proves each changed file differs from HEAD only by appended fence rows; `--apply --expect <hash> --yes` backs each file up, keeps its rows database-only and restores the file from HEAD. Unmanaged brains only. See [URL clone fences](#url-clone-fences). | `non_fence_edit`, `unparsed_fence`, `staged_change`, `deleted`, `not_in_head`, `unreadable_checkout`: a file with any other difference from HEAD, named with why; a file whose HEAD would not import as its page (`visibility_noncanonical` and the other import holds): apply keeps its rows database-only and restores the file so the clone can pull, but does not import HEAD and reports `held`; files that changed after the preview (`changed_since_preview`). |
 | `segmented-mirror` | none (doctor does not read segmented files; run the preview once if the brain ran a version before v0.60.299.0) | Explicit-only, preview-bound, destructive consent. Rewrites the canonical file of a page stored in segments that an older binary's withdrawal mirror passed by (`page_body_segmented`), so the file still holds a row `forget`, `forget_fact` or `purge_fact` removed from the database. The file becomes the page's canonical render (`gbrain export`'s bytes), written by the withdrawal mirror and committed by its Git effect. See [segmented mirror](#segmented-mirror). | `file_database_drift`: the file also differs from the database for another reason; it is listed held and never rewritten. `not_owner_host`: the preview ran off the source's owner host and read none of its files. |
 | `segmented-tiling` | `segmented_tiling` | Explicit-only, preview-bound, trusted local CLI on the owner host. Republishes, from the file Git holds at HEAD, each live page stored in segments whose live generation's rows do not cover its body (every read of it refuses `page_body_rows_unreadable` and a managed sync holds its file). `--source <id>` (`--slug <slug>` narrows), then `--apply --expect <hash>`. See [segmented tiling](#segmented-tiling). | Pages with no file, a file HEAD does not hold or one over `pages.max_bytes`, a file another sync hold withholds or one the next sync's import screen would hold (listed `held`); pages that changed after the preview (`changed_since_preview`). A source with no Git checkout, a repo-less brain included, refuses (`not_a_git_repo`) once it holds a damaged page; with none the preview lists nothing. |
@@ -339,6 +340,59 @@ missing or INVALID; otherwise compare the elapsed time with
 `persistence_session_timeouts`.
 
 **Say to your agent:** *"Dream keeps saying postprocessing deferred. What's wrong?"*
+
+<a id="table-rules"></a>
+### Table rules
+
+A table that was copied and swapped by hand (`CREATE TABLE _clean AS SELECT …`,
+`DROP TABLE`, `ALTER TABLE _clean RENAME TO …`) keeps its rows and loses its
+primary key, its defaults, NOT NULL and its links to other tables. Nothing
+fails afterwards, but a new row gets no number, so no later save finds it
+again: an entry taken out of a page stays stored. The rows of a deleted page
+stay as well. An old workaround for duplicate timeline rows (April 2026) did
+this to `timeline_entries`.
+
+`gbrain doctor` reports `table_rules` for the ten main tables and says which
+rule each one lost. It fails when a key or a number is missing and warns
+otherwise. Until the table is repaired, a save that could not change or remove
+such a row says so (`timeline_rows_not_changed`), and never writes an entry
+it cannot match into the page's text.
+
+GBrain repairs it by itself the next time it brings the schema up to date: on
+every upgrade, `gbrain init --migrate-only` and a server start that applies
+the schema. To look first, or to run it by hand:
+
+```bash
+gbrain repair table-rules            # read-only: each table and what it lost
+gbrain repair table-rules --apply
+```
+
+- **No row is deleted.** Each table is repaired in one transaction that counts
+  its rows before and after and is taken back if they do not add up. Rows that
+  cannot stay go as JSON into `gbrain_repair.set_aside`, with the table and
+  the reason in `why`: `missing_parent` (the page or source no longer exists),
+  `taken_out_of_page` (a timeline entry an earlier version of the page had and
+  its text no longer has; with a number, the next save would write it back),
+  and `emptied: <column>` (the row stays, its reference to a missing row is
+  emptied, and this is the row as it was). Only the owner of the table can read
+  that schema, and GBrain never deletes from it.
+- **New numbers** start at least a million above every number in use. A time
+  nobody knows becomes 1970-01-01, never today.
+- **Saving waits** while a table is repaired: about 40 seconds for two million
+  timeline rows on a fast disk. Make a backup first if you run it by hand.
+- **A try by itself stops** when one statement takes more than three minutes or
+  the table stays locked, changes nothing, and is not repeated for a day. Run
+  the command above then.
+- **It refuses, and changes nothing,** when the database role does not own the
+  table, triggers on it are switched off, numbers are used twice, a value is
+  missing that only the writer knew, a page names a source that no longer
+  exists, or the table it points to has no key itself.
+
+It does not cover unique constraints, check constraints, or links from other
+tables to these ones. `gbrain repair orphan-children` leaves the rows of a
+table without its link alone; run `table-rules` first.
+
+**Say to your agent:** *"Doctor says a table lost its key. Show me what it would repair, then fix it."*
 
 <a id="missing-tables"></a>
 ### Missing tables

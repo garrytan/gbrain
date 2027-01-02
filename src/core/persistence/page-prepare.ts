@@ -95,7 +95,7 @@ import { holdsRenderedBody } from './rendered-body.ts';
 import { loadImportSanityConfig } from '../import-screen.ts';
 import { DEFAULT_WRITE_GATE_CONFIG, writeGateApplies } from '../write-gate.ts';
 import { pageBeforeWrite } from './timeline-cut.ts';
-import { materializeTimeline, prepareCanonicalProjections, assertTimelineRowsShown, type TimelineRowsRemoved } from './canonical-projections.ts';
+import { materializeTimeline, prepareCanonicalProjections, assertTimelineRowsShown, type TimelineRowsKept, type TimelineRowsRemoved } from './canonical-projections.ts';
 import { assertTimelineNotOmitted, timelineIntentNow, timelineWritePolicy, withDatedSectionsInText } from './timeline-omission.ts';
 import { keepHiddenText } from './hidden-text.ts';
 import { assertPrivateRequestKept, privateRequestGuarded, readPrivateRequest } from './visibility-request.ts';
@@ -104,7 +104,7 @@ import { isAutoLinkEnabled } from '../link-extraction.ts';
 import { prepareAutomaticLinks } from './links-preparation.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { purgedRowsLeftOutAdvisory } from './purged-rows-advisory.ts';
-import { preparePageAdvisories, privateRowsKeptAdvisory, remoteLinkHint, pageNoopAdvisories, timelineRowsRemovedAdvisory } from './page-advisories.ts';
+import { preparePageAdvisories, privateRowsKeptAdvisory, remoteLinkHint, pageNoopAdvisories, timelineRowsKeptAdvisory, timelineRowsRemovedAdvisory } from './page-advisories.ts';
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
 import { colonSlugWindowsRefusal, isWindowsColonTarget, resolvePreparedFileTarget } from './native-file-target.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
@@ -1514,7 +1514,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     validate: async tx => { await ready.validate(tx); await core?.validate(tx); await assertTimelineRowsShown(tx, timelineRows); if ((!noop || heldLabels !== null) && snapshot) assertNotLoweringTrust(row, trust, await storedPageTier(tx, row.source_id, row.slug)); await assertLabelGuardUnchanged(tx, row, trust, snapshot?.page ?? null, storedTier, incoming, labelGuard); await assertRebuildMembersUnchanged(tx, row, p); },
     apply: async (tx, preimage) => {
     let autoLinks: Awaited<ReturnType<NonNullable<typeof links>['apply']>> | undefined;
-    let removedTimeline: TimelineRowsRemoved | null = null, lowered: { proposal_ref: string } | null = null, priorAck: PriorAcknowledgedReceipt | null = null;
+    let removedTimeline: TimelineRowsRemoved | null = null, keptTimeline: TimelineRowsKept | null = null, lowered: { proposal_ref: string } | null = null, priorAck: PriorAcknowledgedReceipt | null = null;
     let contested: string[] = [], projectionPending = false, segmentedWrite = false;
     // #11758: saving an event page again brings a day-view row an earlier release left behind up to date.
     if (noop && ready.parsedPage.type === 'event') await refreshEventProjection(tx, row.source_id, row.slug);
@@ -1538,7 +1538,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
         [row.source_id, pinMode]))[0] : undefined,
         async () => { if (provenance) await tx.executeRaw(`UPDATE pages SET source_kind=$3,ingested_via=$4,ingested_at=CASE WHEN $6::boolean THEN ingested_at ELSE $5::timestamptz END
           WHERE source_id=$1 AND slug=$2`, [row.source_id, row.slug, provenance.source_kind, provenance.ingested_via, provenance.ingested_at, snapshot?.page.ingested_at != null]); },
-        async () => { if (lean) ({ removedTimeline, contested } = projectedRows(await project?.(tx, applied?.pageId))); },
+        async () => { if (lean) ({ removedTimeline, keptTimeline, contested } = projectedRows(await project?.(tx, applied?.pageId))); },
       ]) as [unknown, { mode: string | null } | undefined, unknown, unknown];
       if (pinMode && pinned?.mode !== pinMode) throw pageRefusal('revision_conflict', 'The source slug-root mode changed during preparation.', row,
         `Another write pinned source ${row.source_id}'s slug-root mode while ${row.slug} was being prepared, so this publication rolled back. Once the request is final, submit the write again; it is prepared under the pinned mode.`);
@@ -1548,7 +1548,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
         for (const tag of versionTags) await tx.addTag(row.slug, tag, source);
       }
       // #6007: the page the import just wrote live is the page the projections describe; no re-read.
-      if (!lean) ({ removedTimeline, contested } = projectedRows(await project?.(tx, row.operation === 'restore_page' ? undefined : applied?.pageId)));
+      if (!lean) ({ removedTimeline, keptTimeline, contested } = projectedRows(await project?.(tx, row.operation === 'restore_page' ? undefined : applied?.pageId)));
       autoLinks = await links?.apply(tx);
       if (lean) {
         const final = await tx.readPageSnapshot(row.slug, { ...source, includeDeleted: true });
@@ -1577,7 +1577,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     const sizeState = noop ? {} : await sizeStateField(tx, row.source_id, row.slug, ready.parsedPage);
     const purgedRows = ready.result.purgedRows && await purgedRowsLeftOutAdvisory(tx, row, ready.result.purgedRows);
     return { ...advisories, ...(purgedRows ? { purged_rows_left_out: purgedRows } : {}), ...(autoLinks ? {auto_links:autoLinks} : {}), ...(coreUsage ? { core: coreUsage } : {}),
-      ...(removedTimeline ? { timeline_rows_removed: timelineRowsRemovedAdvisory(row, removedTimeline, await pageBeforeWrite(tx, row)) } : {}), ...(ownerRewrite && ready.result.privateRowsKept ? { private_rows_kept: privateRowsKeptAdvisory(row, ready.result.privateRowsKept) } : {}),
+      ...(removedTimeline ? { timeline_rows_removed: timelineRowsRemovedAdvisory(row, removedTimeline, await pageBeforeWrite(tx, row)) } : {}), ...(keptTimeline ? { timeline_rows_not_changed: timelineRowsKeptAdvisory(row, keptTimeline) } : {}), ...(ownerRewrite && ready.result.privateRowsKept ? { private_rows_kept: privateRowsKeptAdvisory(row, ready.result.privateRowsKept) } : {}),
       status: noop ? 'skipped' : row.operation === 'restore_page' ? 'restored' : row.operation === 'revert_version' ? 'reverted' : 'created_or_updated',
       slug: row.slug, source_id: row.source_id, chunks: ready.result.chunks, noop, ...(projectionPending ? { projection: 'pending' } : {}),
       // Wave B: whether search sees a segmented write at commit; a pending one is re-read whenever its receipt is served (searchable.ts).
@@ -1598,8 +1598,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
 }
 
 /** What a page's projections report back: removed timeline rows and the contested proposal refs (#5575 guarded supersession). */
-function projectedRows(projected: { timelineRowsRemoved?: TimelineRowsRemoved | null; contested?: string[] } | undefined): { removedTimeline: TimelineRowsRemoved | null; contested: string[] } {
-  return { removedTimeline: projected?.timelineRowsRemoved ?? null, contested: projected?.contested ?? [] };
+function projectedRows(projected: { timelineRowsRemoved?: TimelineRowsRemoved | null; timelineRowsKept?: TimelineRowsKept | null; contested?: string[] } | undefined): { removedTimeline: TimelineRowsRemoved | null; keptTimeline: TimelineRowsKept | null; contested: string[] } {
+  return { removedTimeline: projected?.timelineRowsRemoved ?? null, keptTimeline: projected?.timelineRowsKept ?? null, contested: projected?.contested ?? [] };
 }
 
 /** The text `older` a revert goes back to, with the facts, takes and links of `now`; refuses when a table of either cannot be merged. */

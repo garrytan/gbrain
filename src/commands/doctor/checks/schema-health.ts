@@ -16,6 +16,7 @@ import { schemaVersionHealth } from '../../../core/schema-version-health.ts';
 import { pgvectorCheck, pagesUpsertArbiterCheck, linkSourceCheckConstraintCheck } from './core-health.ts';
 import { pgliteScaleCheck } from './engine-fit.ts';
 import { checkParkedEffects } from './parked-effects.ts';
+import type { LostTableRule } from '../../../core/table-rules.ts';
 import { checkManagedGuardSchemaDrift, checkPublicationRefusals } from './managed-guard.ts';
 import { checkWorktreeRefreshStuck } from './worktree-refresh.ts';
 import { checkPersistenceCounterDrift } from './persistence-compaction.ts';
@@ -274,11 +275,35 @@ async function runSchemaVersion(ctx: DoctorContext): Promise<Check[]> {
     } catch (error) {
       checks.push(checkError('schema_missing_tables', 'check for tables the applied migrations created', error));
     }
+    progress.heartbeat('table_rules');
+    try {
+      const { lostTableRules, setAsideRows } = await import('../../../core/table-rules.ts');
+      checks.push({ name: 'table_rules', ...tableRulesFields(await lostTableRules(engine), await setAsideRows(engine)) });
+    } catch (error) {
+      checks.push(checkError('table_rules', 'check the keys, defaults and links of the main tables', error));
+    }
   } catch {
     checks.push(checkError('schema_version', 'check schema version'));
   }
   ctx.schemaVersion = schemaVersion;
   return checks;
+}
+
+const TABLE_RULES_DOCS = 'docs/guides/repair.md#table-rules';
+
+/** The table_rules verdict: which main table lost which rule, and what that stops. A lost key or number loses work, so it fails. */
+export function tableRulesFields(lost: readonly LostTableRule[], setAside: number): Omit<Check, 'name'> {
+  const kept = setAside ? ` ${setAside} row(s) an earlier repair could not keep in their table are in gbrain_repair.set_aside (${TABLE_RULES_DOCS}).` : '';
+  if (!lost.length) return { status: 'ok', message: `The main tables have their keys, defaults and links.${kept}` };
+  const tables = [...new Set(lost.map(rule => rule.table))];
+  const numbered = lost.some(rule => rule.column === 'id'), links = lost.some(rule => rule.rule === 'link'), others = lost.some(rule => rule.column !== 'id' && rule.rule !== 'link');
+  const of = (table: string) => lost.filter(rule => rule.table === table).map(rule => rule.rule === 'key' ? 'primary key' : rule.rule === 'link' ? `link ${rule.column} to ${rule.parent}` : `${rule.rule === 'default' ? 'default' : 'NOT NULL'} ${rule.column}`).join(', ');
+  const message = `${tables.map(table => `${table} lacks: ${of(table)}`).join('. ')}. `
+    + [numbered && 'A new row gets no number, so a save cannot find it again: an entry taken out of a page stays stored.',
+      links && 'Rows of a deleted page stay.', others && 'A new row can lack its time or another value.'].filter(Boolean).join(' ')
+    + ` The usual cause is a table that was copied and swapped by hand. Preview: gbrain repair table-rules; apply: gbrain repair table-rules --apply (no row is deleted; saving waits meanwhile).${kept}`;
+  return { status: numbered ? 'fail' : 'warn', message, details: { code: 'table_rules', lost, fix: { kind: 'run_command', argv: ['gbrain', 'repair', 'table-rules'] }, docs: TABLE_RULES_DOCS, repair: 'table-rules' },
+    fix: agentFix(['gbrain', 'repair', 'table-rules'], 'Previews which main tables get their key, defaults and links back; --apply repairs them, one transaction per table, and deletes no row.', 'table_rules', { docs: TABLE_RULES_DOCS }) };
 }
 
 /**
@@ -312,7 +337,7 @@ function missingTablesFields(report: MissingTablesReport): Omit<Check, 'name'> {
 
 export const schemaVersionEntry: DoctorEntry = {
   name: 'schema_version',
-  emits: ['schema_version', 'schema_columns', 'schema_missing_tables'],
+  emits: ['schema_version', 'schema_columns', 'schema_missing_tables', 'table_rules'],
   tier: 'quick',
   run: runSchemaVersion,
 };

@@ -38,7 +38,7 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   'db_ahead_of_git', 'dream_write_deferred', 'git_index_lag', 'jsonb_integrity', 'late_text_kept', 'lost_caller_writes',
   'missing_recorded_files', 'owner_host_stale', 'persistence_terminal_failures', 'persistence_write_stall',
   'publication_refusals', 'segmented_tiling', 'stored_file_pointers', 'strict_facts_outside_git', 'sync_overwritten_db_edits', 'sync_rows_behind_checkpoint',
-  'uncommitted_sync_deletions',
+  'table_rules', 'uncommitted_sync_deletions',
   // Hard outage: the brain cannot connect, migrate, serve, write, sync or run its workers until someone acts.
   'claimed_folder_sync', 'connection', 'rust_saves', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'extract_health', 'global_maintenance_stalled',
   'legacy_job_authority', 'managed_guard_schema_drift', 'managed_sync_blocked', 'managed_sync_not_moving', 'minions_migration', 'pages_upsert_arbiter',

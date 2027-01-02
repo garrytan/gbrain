@@ -13,6 +13,7 @@
  * changes them. Brain-wide, bookkeeping only, no journal admission.
  */
 import type { BrainEngine } from '../engine.ts';
+import { lostTableRules } from '../table-rules.ts';
 import type { RepairHandler, RepairItem } from './core.ts';
 
 /** FK children of pages. `allowNull`: the FK is ON DELETE SET NULL, so NULL is valid and an orphan is cleared, not deleted. */
@@ -37,6 +38,11 @@ export const PAGE_CHILD_FK_TARGETS: ReadonlyArray<{ table: string; col: string; 
 export function orphanPredicate(target: { table: string; col: string; allowNull: boolean }): string {
   const col = `${target.table}.${target.col}`;
   return `${target.allowNull ? `${col} IS NOT NULL AND ` : ''}NOT EXISTS (SELECT 1 FROM pages p WHERE p.id = ${col})`;
+}
+
+/** Columns (`table.column`) whose link to pages the table itself lost: `gbrain repair table-rules` restores the link and keeps these rows, so nothing here deletes them. */
+export async function unlinkedPageChildren(engine: Pick<BrainEngine, 'executeRaw'>): Promise<Set<string>> {
+  return new Set((await lostTableRules(engine)).filter(rule => rule.rule === 'link').map(rule => `${rule.table}.${rule.column}`));
 }
 
 const PROBE_BATCH = 500;
@@ -66,14 +72,16 @@ export const orphanChildrenRepair: RepairHandler = {
   embeds: false,
   async plan(engine) {
     const items: RepairItem[] = [];
+    const unlinked = await unlinkedPageChildren(engine);
     for (const [index, target] of PAGE_CHILD_FK_TARGETS.entries()) {
+      if (unlinked.has(`${target.table}.${target.col}`)) continue;
       const [row] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM ${target.table} WHERE ${orphanPredicate(target)}`);
       const n = Number(row?.n ?? 0);
       if (n > 0) items.push({ cursor: { phase: 0, id: index + 1 }, source_id: 'brain', slug: `${target.table}.${target.col}`, chars: 0,
         action: target.allowNull ? `clear_${n}_orphan_reference(s)` : `delete_${n}_orphan_row(s)`, change: { from: String(n), to: target.allowNull ? 'null' : 'deleted' } });
     }
     const torn = await probeTornPages(engine);
-    const warnings: string[] = [];
+    const warnings = unlinked.size ? [`Not counted, because the table lost its link to pages: ${[...unlinked].sort().join(', ')}. Run gbrain repair table-rules first; it puts the link back and keeps those rows.`] : [];
     if (torn.length > 0) {
       const named = await engine.executeRaw<{ id: number; source_id: string; slug: string }>(
         'SELECT id, source_id, slug FROM pages WHERE id = ANY($1::bigint[]) ORDER BY id LIMIT 20', [torn]);
@@ -86,7 +94,7 @@ export const orphanChildrenRepair: RepairHandler = {
   },
   async apply(ctx, item) {
     const target = PAGE_CHILD_FK_TARGETS[item.cursor.id - 1];
-    if (!target || item.slug !== `${target.table}.${target.col}`) return false;
+    if (!target || item.slug !== `${target.table}.${target.col}` || (await unlinkedPageChildren(ctx.engine)).has(item.slug)) return false;
     const rows = await ctx.engine.executeRaw<{ n: number }>(target.allowNull
       ? `WITH cleared AS (UPDATE ${target.table} SET ${target.col} = NULL WHERE ${orphanPredicate(target)} RETURNING 1) SELECT count(*)::int AS n FROM cleared`
       : `WITH removed AS (DELETE FROM ${target.table} WHERE ${orphanPredicate(target)} RETURNING 1) SELECT count(*)::int AS n FROM removed`);
