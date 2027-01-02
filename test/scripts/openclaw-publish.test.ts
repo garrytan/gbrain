@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
-import { check, next, type Deps } from '../../scripts/openclaw-publish.ts';
+import { check, confirm, next, type Deps } from '../../scripts/openclaw-publish.ts';
 
 const ROOT = join(import.meta.dir, '../..');
 const [SHA, OTHER] = ['a'.repeat(40), 'b'.repeat(40)];
@@ -110,6 +110,29 @@ describe('what is published', () => {
   });
 });
 
+describe('after the upload', () => {
+  /** ClawHub's answers one after the other; the last one stays. */
+  const scanning = (...worlds: World[]) => {
+    let asked = 0;
+    const each = worlds.map(deps);
+    return { deps: { fetch: ((...args: Parameters<typeof fetch>) => each[Math.min(asked++, each.length - 1)].fetch(...args)) as typeof fetch } as Deps, asked: () => asked };
+  };
+
+  test('it waits for the scan, and through an outage, until the version from this commit is public', async () => {
+    const world = scanning({}, { version: 503 }, { version: OURS });
+    await confirm(world.deps, SHA, '0.60.897000', 5, 0);
+    expect(world.asked()).toBe(3);
+  });
+
+  test('a version that stays hidden is an error, and so is one from another commit, at once', async () => {
+    await expect(confirm(scanning({}).deps, SHA, '0.60.897000', 3, 0)).rejects.toThrow(/does not show it .*not public yet/);
+    await expect(confirm(scanning({ version: 503 }).deps, SHA, '0.60.897000', 3, 0)).rejects.toThrow(/HTTP 503/);
+    const foreign = scanning({ version: { ...OURS, sourceCommit: OTHER } });
+    await expect(confirm(foreign.deps, SHA, '0.60.897000', 3, 0)).rejects.toThrow(/not built from/);
+    expect(foreign.asked()).toBe(1);
+  });
+});
+
 describe('publish-openclaw.yml', () => {
   type Job = { if?: string; outputs?: Record<string, string>; needs?: string; permissions?: Record<string, string>; uses?: string; secrets?: unknown; with?: Record<string, unknown>; steps?: Array<{ env?: Record<string, string>; run?: string }> };
   const workflow = (file: string) => load(readFileSync(join(ROOT, '.github/workflows', file), 'utf8')) as { on: Record<string, any>; permissions: unknown; jobs: Record<string, Job> };
@@ -134,6 +157,12 @@ describe('publish-openclaw.yml', () => {
     expect(wf.jobs.pack.outputs).toEqual({ publish: '${{ steps.check.outputs.publish }}', attempt: '${{ github.run_attempt }}' });
     expect(wf.jobs.pack.if).toBe("github.event_name == 'workflow_dispatch' && (inputs.dry_run || vars.OPENCLAW_AUTO_PUBLISH != 'off')");
     expect(wf.jobs.next.if).toContain("vars.OPENCLAW_AUTO_PUBLISH != 'off'");
+  });
+
+  test('our own job, not ClawHub\'s, waits for a live publish to become public', () => {
+    expect(wf.jobs.publish.with).toMatchObject({ wait_for_publication: false });
+    expect(wf.jobs.confirm).toMatchObject({ needs: 'publish', if: '${{ !inputs.dry_run }}', permissions: { contents: 'read' } });
+    expect(wf.jobs.confirm.steps?.at(-1)?.run).toBe('bun scripts/openclaw-publish.ts confirm');
   });
 
   test('it follows both ways to Stable from outside, so neither waits for it', () => {

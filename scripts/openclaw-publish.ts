@@ -5,8 +5,9 @@
  *
  *   bun scripts/openclaw-publish.ts next                  after a stable check: names the tag to publish from, if any
  *   bun scripts/openclaw-publish.ts check <package-dir>   in the run on that tag, after packing
+ *   bun scripts/openclaw-publish.ts confirm               after the upload: waits until ClawHub shows the version
  *
- * Both ask what Stable is now, so no input can name another version.
+ * The first two ask what Stable is now, so no input can name another version.
  */
 import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,6 +22,8 @@ const CLAWHUB = `https://clawhub.ai/api/v1/packages/${encodeURIComponent(NAME)}`
 
 export interface Deps { fetch: typeof fetch; git?: GitRunner; token?: string }
 export type Verdict = { publish: true; version: string } | { publish: false; why: string };
+
+class ForeignVersion extends Error {}
 
 const no = (why: string): Verdict => ({ publish: false, why });
 
@@ -52,16 +55,20 @@ function newer(a: string, b: string): boolean {
   return at !== -1 && x[at] > y[at];
 }
 
+/** Whether ClawHub shows this version from this commit. One from anywhere else is an error. */
+async function onClawHub(deps: Deps, version: string, commit: string): Promise<boolean> {
+  const there = await get(deps, `${CLAWHUB}/versions/${version}`);
+  if (!there) return false;
+  const { verification } = (await there.json() as { version: { verification?: { sourceRepo?: string; sourceCommit?: string } } }).version;
+  if (verification?.sourceRepo === REPO && verification.sourceCommit === commit) return true;
+  throw new ForeignVersion(`ClawHub has a ${version} that was not built from ${REPO}@${commit}; look at it before anything else is published`);
+}
+
 /** Whether ClawHub still lacks this Stable. */
 async function wanted(deps: Deps, stable: { version: string; commit: string; record: { rollback: boolean } }): Promise<Verdict> {
   if (stable.record.rollback) return no(`Stable was rolled back to ${stable.version}`);
   const version = pluginVersion(stable.version);
-  const there = await get(deps, `${CLAWHUB}/versions/${version}`);
-  if (there) {
-    const { verification } = (await there.json() as { version: { verification?: { sourceRepo?: string; sourceCommit?: string } } }).version;
-    if (verification?.sourceRepo === REPO && verification.sourceCommit === stable.commit) return no(`${version} is on ClawHub already`);
-    throw new Error(`ClawHub has a ${version} that was not built from ${REPO}@${stable.commit}; look at it before anything else is published`);
-  }
+  if (await onClawHub(deps, version, stable.commit)) return no(`${version} is on ClawHub already`);
   const listed = await get(deps, CLAWHUB);
   if (!listed) throw new Error(`ClawHub does not know ${NAME}`);
   const latest = (await listed.json() as { package: { latestVersion?: string | null } }).package.latestVersion;
@@ -99,6 +106,21 @@ export async function check(deps: Deps, sha: string, packageDir: string): Promis
   return verdict;
 }
 
+/** After the upload: waits for ClawHub's scan, which shows the version only once it has passed. An outage in between is waited out. */
+export async function confirm(deps: Deps, sha: string, version: string, tries = 60, pauseMs = 30_000): Promise<void> {
+  for (let attempt = 1, last = 'it is not public yet'; ; attempt++) {
+    try {
+      if (await onClawHub(deps, version, sha)) return;
+      last = 'it is not public yet';
+    } catch (e) {
+      if (e instanceof ForeignVersion) throw e;
+      last = e instanceof Error ? e.message : String(e);
+    }
+    if (attempt === tries) throw new Error(`ClawHub took the upload of ${version}, but does not show it after ${Math.round(tries * pauseMs / 60_000)} minutes (${last}); its scan may have held it back`);
+    await Bun.sleep(pauseMs);
+  }
+}
+
 if (import.meta.main) {
   const [command, dir] = process.argv.slice(2);
   const deps: Deps = { fetch, token: process.env.GH_TOKEN };
@@ -112,12 +134,16 @@ if (import.meta.main) {
       const verdict = await check(deps, process.env.GITHUB_SHA ?? '', dir);
       output(`publish=${verdict.publish}`);
       console.log(verdict.publish ? `${NAME}@${verdict.version} is ready to publish.` : `::notice::Nothing to publish: ${verdict.why}.`);
+    } else if (command === 'confirm') {
+      const version = pluginVersion(readFileSync(join(import.meta.dir, '../VERSION'), 'utf8'));
+      await confirm(deps, process.env.GITHUB_SHA ?? '', version);
+      console.log(`${NAME}@${version} is on ClawHub, from this commit.`);
     } else {
-      console.error('Usage: bun scripts/openclaw-publish.ts next | check <package-dir>');
+      console.error('Usage: bun scripts/openclaw-publish.ts next | check <package-dir> | confirm');
       process.exit(2);
     }
   } catch (e) {
-    console.log(`::error::OpenClaw plugin not published: ${e instanceof Error ? e.message : String(e)}. Stable is not affected. Docs: docs/RELEASING.md#openclaw-plugin-on-clawhub`);
+    console.log(`::error::OpenClaw plugin: ${e instanceof Error ? e.message : String(e)}. Stable is not affected. Docs: docs/RELEASING.md#openclaw-plugin-on-clawhub`);
     process.exit(1);
   }
 }
