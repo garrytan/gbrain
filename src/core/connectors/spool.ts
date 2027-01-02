@@ -23,7 +23,7 @@ export const CONNECTOR_SPOOL_BATCH = 200;
 export const CONNECTOR_SPOOL_BYTES = 64 * 1024 * 1024;
 
 /** `<stamp>-b<n>.p<pid>.json` or its half-written `.tmp`; releases before this one put the pid on the `.tmp` only. */
-const SPOOL_FILE_RE = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-b\d+(?:-\d+)?(?:\.p(\d+)\.json(?:\.tmp)?|\.json(?:\.tmp-(\d+))?)$/;
+const SPOOL_FILE_RE = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-b\d+(?:-\d+){0,2}(?:\.p(\d+)\.json(?:\.tmp)?|\.json(?:\.tmp-(\d+))?)$/;
 const DAY_MS = 86_400_000;
 /** What this process is reading or writing now. */
 const inUse = new Set<string>();
@@ -47,7 +47,8 @@ function ensureSpoolDir(provider: ConnectorProviderName): string {
 /**
  * Write a batch of native-export-shaped conversation objects to a spool file
  * (0600) and return its path. `stamp` must be caller-provided (a timestamp or
- * batch ordinal) — this module never reads the clock.
+ * batch ordinal) — this module never reads the clock. Two syncs of one service
+ * in this process can pass the same one, so a name in use gets a number.
  */
 export function writeSpool(
   provider: ConnectorProviderName,
@@ -55,7 +56,8 @@ export function writeSpool(
   stamp: string,
 ): string {
   const dir = ensureSpoolDir(provider);
-  const target = join(dir, `${stamp}.p${process.pid}.json`);
+  let target = join(dir, `${stamp}.p${process.pid}.json`);
+  for (let n = 2; inUse.has(target); n++) target = join(dir, `${stamp}-${n}.p${process.pid}.json`);
   const tmp = `${target}.tmp`;
   inUse.add(target);
   try {

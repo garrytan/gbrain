@@ -239,7 +239,7 @@ async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
   if (tokens(config).length === 0) throw opError('config_error', '`gbrain serve --http` has no key that opens it.', 'Make one for each agent: gbrain auth create, and a name.');
   const log = keepRequestLog();
   const app = express().disable('x-powered-by').set('trust proxy', resolveTrustProxy(process.env.GBRAIN_HTTP_TRUST_PROXY));
-  await mountOwner(app, port, log.reads);
+  await mountOwner(app, port, log.reads, async () => (await import('./sources.ts')).sourceStates(rustNextConfig(config)));
   app.use(async (req, res) => {
     try {
       // For whoever watches the server. It says nothing about the brain.
@@ -348,6 +348,8 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
     const port = Number(values.get('--port') ?? 3131);
     if (!Number.isInteger(port) || port < 1 || port > 65_535) throw opError('invalid_params', '--port must be from 1 to 65535.', 'Correct --port.');
     await serveHttp(config, port);
+    // As on the other engines: sign-ins that were saved before encryption are encrypted in the background.
+    void import('../../core/connectors/sign-in-custody.ts').then(m => m.tendSignIns()).catch(() => { /* silent-read-ok: doctor names what is still readable */ });
     await new Promise<void>(resolve => { for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.once(signal, () => resolve()); });
     release();
     process.exit(0);

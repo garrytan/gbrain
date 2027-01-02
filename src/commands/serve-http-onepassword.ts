@@ -57,7 +57,7 @@ const STATUS: Readonly<Record<string, number>> = {
 };
 /** What helps, for somebody who looks at a screen instead of a terminal. */
 const ON_SCREEN: Readonly<Record<string, string>> = {
-  onepassword_not_connected: 'Make a service account in 1Password that may read one vault, and paste its token here.',
+  onepassword_not_connected: 'Make a service account in 1Password that may read one vault, and paste its token here. With a 1Password Connect server of your own, enter its address and one of its access tokens.',
   onepassword_token_file: 'Put the file with the token back on the computer GBrain runs on, or paste the token here.',
   onepassword_vault_choice: 'Choose the vault that GBrain should read.',
   onepassword_vault_empty: 'If you did empty the vault, confirm it. GBrain then stops using those keys and keeps them for 30 days.',
@@ -98,10 +98,12 @@ export function mountOnePassword(app: Express, deps: OnePasswordRoutesDeps): voi
   const invalid = (why: string): CredentialError => new CredentialError('creds_input_invalid', ` (${why})`);
 
   app.get('/admin/api/v1/onepassword', requireAdmin, connectionsLimit, answer(async req => ({ csrf_token: deps.csrf(req), ...await status(local) }), true));
-  app.post('/admin/api/v1/onepassword/connect', requireAdmin, connectionsLimit, guardMutation, answer(async (req, { token, vault: wanted }) => {
+  app.post('/admin/api/v1/onepassword/connect', requireAdmin, connectionsLimit, guardMutation, answer(async (req, { token, vault: wanted, move, server }) => {
     if (typeof token !== 'string' || token.trim() === '') throw invalid('the request has no token');
     if (wanted !== undefined && (typeof wanted !== 'string' || wanted.trim() === '' || wanted.startsWith('-'))) throw invalid('vault is the name or ID of one vault');
-    return logged(req, 'connect_1password', CONNECTION_ID, await run(['connect', '--stdin', ...(wanted === undefined ? [] : ['--vault', wanted as string])], token));
+    if (server !== undefined && (typeof server !== 'string' || server.trim() === '' || server.startsWith('-'))) throw invalid('server is the address of a 1Password Connect server');
+    if (move !== undefined && typeof move !== 'boolean') throw invalid('move is true or false');
+    return logged(req, 'connect_1password', CONNECTION_ID, await run(['connect', '--stdin', ...(move ? ['--move'] : []), ...(server === undefined ? [] : ['--server', server as string]), ...(wanted === undefined ? [] : ['--vault', wanted as string])], token));
   }));
   app.post('/admin/api/v1/onepassword/test', requireAdmin, connectionsLimit, guardMutation, answer(() => run(['test'], null)));
   app.post('/admin/api/v1/onepassword/preview', requireAdmin, connectionsLimit, guardMutation, answer(() => run(['preview'], null)));

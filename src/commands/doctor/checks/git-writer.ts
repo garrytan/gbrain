@@ -30,12 +30,13 @@
  * Managed canonical worktrees are skipped: their owner is the only writer.
  */
 import { execFileSync } from '../../../core/spawn.ts';
-import { realpathSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { Check } from '../../doctor.ts';
 import { isManagedFilesystemPath } from '../../../core/persistence/filesystem-guard.ts';
+import { canonicalFilesystemPath } from '../../../core/persistence/root-registry.ts';
 import { configuredSourceRoots, localCommitsOutsideRoots, pendingWriteThroughStillDirty, readQuarantine } from '../../../core/git/commit-push.ts';
-import { ageMs, ageText, BEHIND_ASK_MS, BEHIND_LIMIT_MS, behindNotice, blockingLines, lagBehind, lastFetched, remoteState } from '../../../core/git/behind.ts';
+import { ageMs, ageText, BEHIND_ASK_MS, BEHIND_LIMIT_MS, behindNotice, blockingCounts, blockingLines, lagBehind, lastFetched, remoteState } from '../../../core/git/behind.ts';
 import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { doctorVerify } from '../check-fix.ts';
 import { sourceRoots } from './git-convergence.ts';
@@ -55,17 +56,24 @@ function git(root: string, args: string[]): string | null {
   catch { return null; }
 }
 
-const canonical = (path: string) => { try { return realpathSync(path); } catch { return path; } };
+const canonical = (path: string) => { try { return canonicalFilesystemPath(path); } catch { return path; } };
 
 interface Checkout { top: string; source_ids: string[]; roots: string[] }
 
-/** Each unmanaged checkout toplevel with an upstream, and the toplevel-relative roots of the sources in it. */
+/**
+ * Each unmanaged checkout toplevel with an upstream, and the toplevel-relative roots of the sources in it. A caller bound to
+ * some sources gets only the checkouts that hold no other source.
+ */
 async function checkouts(ctx: DoctorContext): Promise<Checkout[]> {
   const byTop = new Map<string, Checkout>();
-  for (const [root, ids] of [...await sourceRoots(connectedEngine(ctx))].slice(0, MAX_ROOTS)) {
+  const all = [...await sourceRoots(connectedEngine(ctx))], mine = ctx.sourceIds && new Set(ctx.sourceIds);
+  const granted = (ids: string[]) => !mine || (ids.length > 0 && ids.every(id => mine.has(id)));
+  const others = all.filter(([, ids]) => !granted(ids)).map(([root]) => canonical(root));
+  for (const [root, ids] of all.filter(([, ids]) => granted(ids)).slice(0, MAX_ROOTS)) {
     if (isManagedFilesystemPath(root)) continue;
     const top = git(root, ['rev-parse', '--show-toplevel'])?.trim();
     if (!top || git(top, ['rev-parse', '--verify', '--quiet', '@{u}']) === null) continue;
+    if (others.some(other => !relativeEscapesRoot(relative(canonical(top), other)))) continue;
     const rel = relative(canonical(top), canonical(root)).split(sep).join('/');
     const entry = byTop.get(top) ?? { top, source_ids: [], roots: [] };
     entry.source_ids.push(...ids);
@@ -95,23 +103,30 @@ function staleFetches(found: Checkout[], now: number) {
   }).sort((a, b) => order.indexOf(a.remote) - order.indexOf(b.remote));
 }
 
-function lagging(found: Checkout[], now: number): Omit<Check, 'name'> {
+/** Whether the branch follows one of another name, as work started with `git checkout -b <name> origin/main` does: being behind is normal there. */
+function followsAnother(root: string): boolean {
+  const branch = git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD'])?.trim(), upstream = branch && git(root, ['config', '--get', `branch.${branch}.merge`])?.trim().replace('refs/heads/', '');
+  return !!upstream && upstream !== branch && ![branch, upstream].every(name => name === 'main' || name === 'master');
+}
+
+/** `named` false: for a caller on another machine, who gets how many files are in the way and not their names, because some exist only here or are private. */
+function lagging(found: Checkout[], now: number, named: boolean): Omit<Check, 'name'> {
   const fetchedText = (at: Date | null) => at ? `${ageText(Math.max(0, now - at.getTime()))} ago` : 'at an unknown time';
   const behind = found.flatMap(c => {
     const lag = lagBehind(c.top, '@{u}', DIFF_TIMEOUT_MS);
     if (!lag || ageMs(lag.behind, now) <= CHECKOUT_LAG_WARN_MS) return [];
     const blocking = lag.blocking ?? [], age = ageMs(lag.behind, now);
-    return [{ root: c.top, source_ids: c.source_ids, behind: lag.behind.commits, oldest_missing_at: lag.behind.since, hours: Math.floor(age / 3_600_000), last_fetched: lastFetched(c.top)?.toISOString() ?? null,
-      late: age >= BEHIND_LIMIT_MS || (blocking.length > 0 && age >= BEHIND_ASK_MS), blocking: blocking.slice(0, MAX_LISTED), blocking_count: blocking.length, ...(lag.unread ? { unread: true } : {}),
-      lines: blockingLines(c.top, blocking), notice: behindNotice(c.top, lag.behind, blocking, now) }];
+    return [{ root: c.top, source_ids: c.source_ids, behind: lag.behind.commits, oldest_missing_at: lag.behind.since, missing_since: lag.behind.missing_since, hours: Math.floor(age / 3_600_000), last_fetched: lastFetched(c.top)?.toISOString() ?? null,
+      late: !followsAnother(c.top) && (age >= BEHIND_LIMIT_MS || (blocking.length > 0 && age >= BEHIND_ASK_MS)), ...(named ? { blocking: blocking.slice(0, MAX_LISTED) } : {}), blocking_count: blocking.length, ...(lag.unread ? { unread: true } : {}),
+      lines: named ? blockingLines(c.top, blocking) : blockingCounts(blocking), notice: named ? behindNotice(c.top, lag.behind, blocking, now) : null }];
   }).sort((a, b) => Number(b.late) - Number(a.late) || b.hours - a.hours);
   const details = { checkouts: behind.map(({ lines: _lines, notice: _notice, ...rest }) => rest), warn_after_minutes: CHECKOUT_LAG_WARN_MS / 60_000, fail_after_hours: { files_in_the_way: BEHIND_ASK_MS / 3_600_000, any: BEHIND_LIMIT_MS / 3_600_000 }, fetched: false };
   const stale = staleFetches(found.filter(c => !behind.some(b => b.root === c.top)), now);
   const staleText = stale.map(s => `${s.root}: last fetched ${fetchedText(s.last_fetched ? new Date(s.last_fetched) : null)}, and ${STALE_TEXT[s.remote]}`).join(' | ');
   Object.assign(details, { not_fetched: stale });
   if (!behind.length && stale.length) {
-    const worst = stale[0]!, sure = worst.remote !== 'unreachable';
-    return { status: sure ? 'fail' : 'warn', details, message: `Git checkouts may be out of date without anyone seeing it: ${staleText}.`,
+    const worst = stale[0]!, sure = stale.some(s => s.remote !== 'unreachable' && !followsAnother(s.root)), moving = sure ? process.env.GBRAIN_GRADUATION_RUN : undefined;
+    return { status: sure && !moving ? 'fail' : 'warn', details: moving ? { ...details, graduation_exempt: true, run_id: moving } : details, message: `Git checkouts may be out of date without anyone seeing it: ${staleText}.`,
       fix: { argv: ['gbrain', 'git', 'commit-push', '--pull', '--path', worst.root], consent: [], actor: 'agent', requires_exclusive: false, verify: doctorVerify('checkout_lagging'),
         why: worst.remote === 'moved' ? `${worst.root} has changes waiting on its remote; the pull brings them in and never overwrites a local edit.` : `The pull asks the remote of ${worst.root} again and prints what Git answers; ${worst.remote === 'refused' ? 'the sign-in Git uses on this machine has to be renewed first' : 'check the network and the remote address if it fails'}.` } };
   }
@@ -120,13 +135,16 @@ function lagging(found: Checkout[], now: number): Omit<Check, 'name'> {
     return { status: 'ok', details, message: `${found.length} Git checkout(s) are not behind their last fetched upstream by more than ${CHECKOUT_LAG_WARN_MS / 60_000} minutes. The ${found.length > 1 ? 'oldest ' : ''}last fetch was ${fetchedText(oldest ?? null)}.` };
   }
   const first = behind[0]!;
-  const described = behind.map(b => `${b.root}: ${b.behind} commit(s), the oldest from ${b.oldest_missing_at} (${ageText(now - Date.parse(b.oldest_missing_at!))} ago); last fetched ${fetchedText(b.last_fetched ? new Date(b.last_fetched) : null)}; `
-    + (b.blocking_count ? `${b.blocking_count} file(s) in the way. ${b.lines.join(' ')}` : b.unread ? 'git could not say in time whether files are in the way; the pull names them' : 'no file is in the way, so the pull below catches it up'));
+  const described = behind.map(b => `${b.root}: ${b.behind} commit(s), the oldest from ${b.oldest_missing_at}, missing here for ${ageText(now - Date.parse(b.missing_since!))}; last fetched ${fetchedText(b.last_fetched ? new Date(b.last_fetched) : null)}; `
+    + (b.blocking_count ? `${b.blocking_count} file(s) in the way. ${b.lines.join(' ')}` : b.unread ? 'git could not say in time whether files are in the way; the pull names them' : 'git shows no file in the way; the pull below catches it up, or names what stops it'));
   const message = `Git checkouts are behind their upstream: ${described.join(' | ')}. Writers there edit files older than the remote's, and a commit made around gbrain can revert the newer remote work. The locked pull fast-forwards (or merges in memory) and never moves a file with a local edit. This compares with the last fetch.${stale.length ? ` Also: ${staleText}.` : ''}`;
   const more = behind.length > 1 ? ` ${behind.length - 1} other checkout(s) are behind too, see details.checkouts.` : '';
   const pull = { argv: ['gbrain', 'git', 'commit-push', '--pull', '--path', first.root], consent: [], actor: 'agent' as const, requires_exclusive: false, verify: doctorVerify('checkout_lagging') };
-  return { status: first.late ? 'fail' : 'warn', details, message,
-    fix: first.notice ? { ...first.notice.fix!, why: `${first.notice.fix!.why}${more}`, then: { ...pull, why: 'Moves the checkout once no file is in the way.' } }
+  // `gbrain migrate --to` copies the database, not the checkout, and refuses to run while a check fails
+  const moving = first.late ? process.env.GBRAIN_GRADUATION_RUN : undefined;
+  return { status: first.late && !moving ? 'fail' : 'warn', details: moving ? { ...details, graduation_exempt: true, run_id: moving } : details, message,
+    fix: !named && first.blocking_count ? { argv: ['gbrain', 'doctor', '--only', 'checkout_lagging'], consent: [], actor: 'user', requires_exclusive: false, why: `Run it on the machine that holds ${first.root}: it names each file and its next step.${more}`, verify: doctorVerify('checkout_lagging') }
+      : first.notice ? { ...first.notice.fix!, why: `${first.notice.fix!.why}${more}`, then: { ...pull, why: 'Moves the checkout once no file is in the way.' } }
       : { ...pull, why: `${first.root} lacks ${first.behind} upstream commit(s); the pull takes the checkout's commit lock and never rebases, stashes or overwrites a local edit.${more}` } };
 }
 
@@ -200,7 +218,8 @@ async function runGitWriter(ctx: DoctorContext): Promise<Check[]> {
   const found = await checkouts(ctx);
   if (!found.length) return checks;
   const now = Date.now();
-  checks.push({ name: 'checkout_lagging', ...lagging(found, now) });
+  checks.push({ name: 'checkout_lagging', ...lagging(found, now, !ctx.remote) });
+  if (ctx.remote) return checks; // the ones below name files
   ctx.progress.heartbeat('dirty_age');
   checks.push({ name: 'dirty_age', ...dirtyAge(found, now) });
   ctx.progress.heartbeat('commits_outside_source_root');

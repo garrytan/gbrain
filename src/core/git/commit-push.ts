@@ -31,9 +31,9 @@ import { loadWorkspaceAllowlist } from '../secret-scan-allowlist.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
-import { assertNoneCutShort, clearUnfinished, undoUnfinishedMove, unfinishedSince } from './unfinished-move.ts';
+import { assertNoneCutShort, clearUnfinished, hasUnfinishedMove, undoUnfinishedMove, unfinishedSince } from './unfinished-move.ts';
 import { behindTarget, blockedFiles, blockedReason, deletionsUndone, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
-import { ageMs, CATCH_UP_MS, lagBehind, lagOf, noteFetched, type Blocking, type Lag } from './behind.ts';
+import { ageMs, CATCH_UP_MS, lagBehind, lagOf, noteFetched, noteMoved, type Blocking, type Lag } from './behind.ts';
 import { cachedGitVersion, mergeTrees, type MergeTree } from './merge-trees.ts';
 export { gitVersion } from './merge-trees.ts';
 import { absGitPath, indexEntries, restoreIndex, restoreRemoved, sleeper, withIndexRetry } from './index-restore.ts';
@@ -1312,7 +1312,7 @@ function advanceLocked(root: string, target: string, expectedHead: string): Move
   const undone = deletionsUndone(root, target, undoUnfinishedMove(root));
   if (undone) return stay(undone);
   const r = moveKeepingLocalFiles(root, target, () => withIndexRetry(root, ['-c', 'core.hooksPath=/dev/null', '-c', 'merge.autoStash=false', ...FAST_FORWARD, '--quiet', target], 'checkout advance'));
-  if (r.code === 0) return { checkout: 'advanced' };
+  if (r.code === 0) { noteMoved(root); return { checkout: 'advanced' }; }
   const blocked = blockedFiles(root, r.stderr, target);
   if (blocked) return stay(blocked);
   throw opError('git_unavailable', `git could not fast-forward ${root} to ${target.slice(0, 12)}.`,

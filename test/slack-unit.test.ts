@@ -11,7 +11,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { classifySlackBody, slackApi, SlackApiError, SlackChannelUnavailableError, SlackShapeDriftError } from '../src/core/slack/client.ts';
-import { renderSlackDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackText, SlackPageTooLargeError, type SlackDayInput } from '../src/core/slack/render.ts';
+import { ownTextBeside } from '../src/core/google/own-text.ts';
+import { isSlackPlace, renderSlackDay, slackDayFingerprint, slackDayKey, slackDayMessages, slackDayStartMs, slackPlaceOf, slackStandingLines, slackStoredMessages, slackText, SlackPageTooLargeError, type SlackDayInput } from '../src/core/slack/render.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
 import { preflightSlackAdd, slackSourceConfig } from '../src/core/slack/source-add.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError } from '../src/core/connectors/client.ts';
@@ -108,6 +109,87 @@ describe('Slack day page render', () => {
     expect(parsed.matched_pattern_id).toBe('imessage-slack');
     expect(parsed.messages.map(m => m.speaker)).toEqual(['Alice Example', 'Bob Example', 'Carol Example (deactivated)', 'Bob Example', 'Bob Example', 'Deploy Bot (bot)',
       'Carol Example (deactivated)', 'Unknown', 'Alice Example']);
+  });
+
+  test('a page gives its messages back as Slack showed them, also after somebody put lines between them or took one out', () => {
+    const reply = (at: string, text = 'Approved.') => ({ ts: at, user: 'UALICE0001', text });
+    const messages = [
+      { ts: ts(9), user: 'UALICE0001', text: 'Budget?', reply_count: 2 }, { ts: ts(10), user: 'UBOB000001', text: 'Contract?', reply_count: 1 },
+      { ts: ts(11), user: 'UALICE0001', text: '↳ Not a reply.' }, { ts: ts(11, 1), user: 'UALICE0001', text: '↳ (thread reply, also sent to the channel) Nor this.' },
+      { ts: ts(11, 2), user: 'UALICE0001', text: '_(message deleted)_\nwas all it said.' }, { ts: ts(11, 3), user: 'UALICE0001', text: '↳' },
+      { ts: ts(12, 0, 3), user: 'UBOB000001', subtype: 'thread_broadcast', text: 'For everyone.', thread_ts: ts(9) },
+      { ts: ts(13), subtype: 'tombstone', text: 'This message was deleted.', reply_count: 1 },
+    ];
+    const replies = new Map([[ts(9), [reply(ts(12)), reply(ts(12, 0, 4), 'Check legal first.')]], [ts(10), [reply(ts(12, 0, 2))]], [ts(13), [{ ...reply(ts(14), ''), user: undefined, bot_id: 'B1' }]]]);
+    const shown = slackDayMessages(input({ messages, replies }));
+    const page = renderSlackDay(input({ messages, replies }));
+    const ids = /^slack_ids: (.*)$/m.exec(page)![1]!, text = page.split('\n---\n')[1]!.trim();
+    const lines = (found: readonly { lines: string[] }[]) => found.map(m => m.lines.join('\n').trimEnd());
+    const read = (of: string) => slackStoredMessages({ text: of, ids }, slackDayStartMs(day, 'UTC'), []);
+    for (const of of [text, text.replace(/^(?=\*\*(?:Alice|Bob) Example\*\* \((.*?)\))/gm, '**Agent Example** ($1): A note.\n\n')]) {
+      expect(read(of).map(({ lines: _, ...m }) => m)).toEqual(shown.map(({ lines: _, ...m }) => m));
+      expect(lines(read(of))).toEqual(lines(shown));
+    }
+    const first = shown.findIndex(m => m.parent === ts(9));
+    const less = read(text.replace(`${shown[first + 1]!.lines[0]}\n`, ''));
+    expect(less.map(m => m.ts)).toEqual(shown.filter((_, i) => i !== first + 1).map(m => m.ts));
+    expect(lines(less)).toEqual(lines(shown.filter((_, i) => i !== first + 1)));
+  });
+
+  const standingOn = (made: ReturnType<typeof slackDayMessages>, page: string) => {
+    const found = slackStandingLines(page, made);
+    return made.map(m => found.get(m.ts)?.map(line => line.replace(/^\*\*.*?\*\* \(.*?\): ?/, '')) ?? null);
+  };
+  const pageOf = (made: ReturnType<typeof slackDayMessages>) => `# #general\n\n${made.flatMap(m => m.lines).join('\n')}\n`;
+
+  test('a message keeps its lines that still stand on the page, however that was laid out since, and a changed line is a note', () => {
+    const standing = (texts: string[], change: (body: string) => string, seconds = 0) => {
+      const made = slackDayMessages(input({ messages: texts.map((text, i) => ({ ts: ts(9, seconds ? 0 : i, seconds * i), user: 'UALICE0001', text })), replies: new Map() }));
+      return standingOn(made, change(pageOf(made)));
+    };
+    const all = ['Agenda for Friday:\n- budget\n- hiring', 'Fine.\nThanks!'], whole = all.map(text => text.split('\n'));
+    for (const laidOut of [(body: string) => body, (body: string) => body.replace('\n- budget', '\n\n- budget'), (body: string) => body.replaceAll('\n', '\r\n'), (body: string) => body.replace(/^/gm, '  '), (body: string) => body.replaceAll('\n', '  \n\n')]) expect(standing(all, laidOut)).toEqual(whole);
+    expect(standing(all, body => body.replace(/^(.*Agenda[^]*hiring)\n(.*Fine\.\nThanks!)$/m, '$2\n\n$1'))).toEqual(whole);
+    expect(standing(all, body => body.replace('- hiring\n', '').replace('Thanks!', '- hiring\nThanks!'))).toEqual(whole);
+    expect(standing(all, body => body.replace('budget', 'the budget').replace(/^.*Fine\.\n/m, ''))).toEqual([['Agenda for Friday:', '- hiring'], ['', 'Thanks!']]);
+    expect(standing(['One typo.', 'Two.'], body => body.replace('typo', 'fix'))).toEqual([null, ['Two.']]);
+    const shared = ['Sent slides.\nThanks!', 'Reviewed.\nThanks!'];
+    expect(standing(shared, body => body.replace(/^.*Reviewed\.\n/m, ''))).toEqual([['Sent slides.', 'Thanks!'], ['', 'Thanks!']]);
+    expect(standing(shared, body => body.replace('\nThanks!', ''))).toEqual([['Sent slides.'], ['Reviewed.', 'Thanks!']]);
+    expect(standing(shared, body => body.replace(/Reviewed\.\nThanks!/, 'Reviewed.'))).toEqual([['Sent slides.', 'Thanks!'], ['Reviewed.']]);
+    expect(standing(['Update:\nOld.', 'Update:\nAt 3pm.\nBring the deck.'], body => body.replace(/^.*Update:\nOld\.\n/m, ''), 5)).toEqual([null, ['Update:', 'At 3pm.', 'Bring the deck.']]);
+  });
+
+  test('the place of a message that was taken off reads as a message again, and a text somebody wrote there isn\'t taken for it', () => {
+    const [m, r] = slackDayMessages(input({ messages: [{ ts: ts(9), user: 'UALICE0001', text: 'Ready?\nAt nine.', reply_count: 1 }], replies: new Map([[ts(9), [{ ts: ts(10), user: 'UBOB000001', text: 'Yes.' }]]]) }));
+    for (const of of [m!, r!, { ...m!, lines: [m!.lines[0]!.replace(' Ready?', '')] }]) {
+      const place = slackPlaceOf(of), page = renderSlackDay(input({ messages: [], replies: new Map(), aged: [place] }));
+      const [back] = slackStoredMessages({ text: page.split('\n---\n')[1]!, ids: /^slack_ids: (.*)$/m.exec(page)![1] }, slackDayStartMs(day, 'UTC'), []);
+      expect(back).toMatchObject({ ts: of.ts, isPlace: true, mark: place.mark! });
+      expect([isSlackPlace(back!, back!.lines), isSlackPlace(back!, [`${m!.lines[0]} Asked about the deploy.`]), isSlackPlace({ ...back!, mark: undefined }, back!.lines)]).toEqual([true, false, false]);
+    }
+  });
+
+  test('whatever somebody does to a page, each of its lines is still a message\'s or becomes a note', () => {
+    for (let seed = 1, state = 1; seed <= 400; seed++) {
+      const upTo = (n: number) => { state = state * 48_271 % 2_147_483_647; return state % n; };
+      const messages = Array.from({ length: 2 + upTo(5) }, (_, i) => ({ ts: ts(9, Math.floor(i / 2), i * 5), user: upTo(2) ? 'UALICE0001' : 'UBOB000001',
+        text: [upTo(3) ? `Topic ${i} is ready` : 'Ok', ...Array.from({ length: upTo(4) }, (_, n) => upTo(3) ? `Detail ${n} for ${i}.` : 'Thanks!')].join('\n') }));
+      const made = slackDayMessages(input({ messages, replies: new Map() })), was = pageOf(made);
+      const lines = was.split('\n').slice(2);
+      for (let edits = upTo(6); edits > 0; edits--) {
+        const at = upTo(lines.length), line = lines[at]!;
+        const to = [[], [line.replace(/[a-z]+(?=\W*$)/, 'changed')], ['', line], [`  ${line}\r`], [line, 'Mine.'], [line, line]][upTo(7)];
+        if (to) lines.splice(at, 1, ...to); else lines.splice(upTo(lines.length), 0, ...lines.splice(at, 1));
+      }
+      const now = `# #general\n\n${lines.join('\n')}`, text = (body: string) => ({ compiled_truth: body, title: '', frontmatter: {} });
+      const found = slackStandingLines(now, made);
+      const count = (all: string[]) => [...Map.groupBy(all.map(line => line.trim()).filter(Boolean), line => line)].map(([line, { length }]) => `${line} ${length}`).sort();
+      for (const m of made) for (const line of (found.get(m.ts) ?? []).slice(found.get(m.ts)?.[0] === m.lines[0] ? 0 : 1)) expect(m.lines).toContain(line);
+      const kept = made.flatMap(m => (found.get(m.ts) ?? []).filter(line => m.lines.includes(line)));
+      const notes = ownTextBeside(text(now), text('# #general'), { sure: true, text: text(was) }).join('\n').split('\n');
+      expect({ seed, lines: count([...kept, ...notes]) }).toEqual({ seed, lines: count(lines) });
+    }
   });
 
   const share = (over: Record<string, unknown> = {}) => ({ is_share: true, is_msg_unfurl: true, author_id: 'UDORA00001', author_name: 'Dora Example', text: 'Contract signed.\nRenewal on 15 April.',

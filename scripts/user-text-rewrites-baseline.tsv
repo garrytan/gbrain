@@ -19,7 +19,6 @@ src/commands/profile-export.ts	text_rewrite	2	to move: step 4 (another tool's se
 src/commands/setup-brain-layout.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
 src/commands/setup-owner-card.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
 src/commands/setup-voice-hint.ts	text_rewrite	3	to move: step 4 (another tool's settings, skills, hooks or instruction file)
-src/commands/sync/gitignore.ts	text_rewrite	1	to move: step 4 (another tool's settings, skills, hooks or instruction file)
 src/commands/upgrade.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
 src/core/access/policy-git.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
 src/core/agent-contract-log.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
@@ -30,7 +29,7 @@ src/core/bootstrap/harness.ts	text_rewrite	4	to move: step 4 (another tool's set
 src/core/bootstrap/hooks.ts	text_rewrite	1	to move: step 4 (another tool's settings, skills, hooks or instruction file)
 src/core/bootstrap/instructions-block.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
 src/core/bootstrap/repo.ts	text_rewrite	1	to move: step 4 (another tool's settings, skills, hooks or instruction file)
-src/core/brain-repo-durability.ts	text_rewrite	6	to move: step 4 (git's exclude file and hooks); the helper script and the credential store are gbrain's own
+src/core/brain-repo-durability.ts	text_rewrite	5	to move: step 4 (git's exclude file and hooks); the helper script and the credential store are gbrain's own
 src/core/config.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
 src/core/connectors/item-holds-store.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
 src/core/context/hook-heartbeat.ts	text_rewrite	2	own state: gbrain writes this file and no one edits it
@@ -46,6 +45,7 @@ src/core/facts/unfenced-facts.ts	text_rewrite	2	to move: step 5 (facts, takes an
 src/core/git/commit-guard.ts	text_rewrite	3	to move: step 4 (another tool's settings, skills, hooks or instruction file)
 src/core/google-socket/ledger.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
 src/core/harness/install.ts	text_rewrite	9	to move: step 4 (the connection's settings file); the receipt is gbrain's own
+src/core/messages/packages.ts	text_rewrite	1	own state: gbrain unpacks the WhatsApp client it downloaded, and no one edits it
 src/core/notifier/resident.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
 src/core/page-lock.ts	text_rewrite	1	own state: a lock or its marker
 src/core/persistence/engine-graduation.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it

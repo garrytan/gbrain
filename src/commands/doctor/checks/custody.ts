@@ -27,10 +27,12 @@ async function runCustodyCheck(ctx: DoctorContext): Promise<Check[]> {
     const [{ savedKeysProblem }, { credentialsPath }] = await Promise.all([import('../../../core/creds/vault-custody.ts'), import('../../../core/creds/vault.ts')]);
     const saved = await savedKeysProblem(credentialsPath());
     if (saved) counts[saved.code] = 1;
-    const found = Object.entries(counts);
+    const { committedKeysNote, readableSignInNotices } = await import('../../../core/connectors/sign-in-custody.ts');
+    for (const { code } of await readableSignInNotices()) counts[code] = (counts[code] ?? 0) + 1;
+    const found = Object.entries(counts), committed = await committedKeysNote(), also = committed ? ` ${committed}` : '';
     const onlyBackup = found.every(([code]) => BACKUP_REASONS.has(code));
-    if (found.length === 0) checks.push({ name: 'custody', status: 'ok', message: 'Every encrypted credential opens here and is in a verified backup that the saved recovery key opens.', details: { docs } });
-    else checks.push({ name: 'custody', status: 'warn', message: `${onlyBackup ? 'Every stored credential is encrypted; its backup is not confirmed' : 'Encrypted credentials need attention'}: ${found.map(([code, count]) => `${count} ${code}`).join(', ')}. Run gbrain custody doctor on this machine for the names and fixes.`, details: { counts, docs }, fix });
+    if (found.length === 0) checks.push({ name: 'custody', status: 'ok', message: 'Every encrypted credential opens here and is in a verified backup that the saved recovery key opens.' + also, details: { docs } });
+    else checks.push({ name: 'custody', status: 'warn', message: `${onlyBackup ? 'Every stored credential is encrypted; its backup is not confirmed' : 'Encrypted credentials need attention'}: ${found.map(([code, count]) => `${count} ${code}`).join(', ')}. Run gbrain custody doctor on this machine for the names and fixes.${also}`, details: { counts, docs }, fix });
   } catch (error) {
     checks.push({ name: 'custody', status: 'warn', message: `Encrypted credentials could not be checked (${isCustodyError(error) ? error.custodyCode : 'unexpected error'}).`, details: { docs }, fix });
   }

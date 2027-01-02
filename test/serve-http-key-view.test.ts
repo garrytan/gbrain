@@ -17,6 +17,7 @@ import { mayShowKeys } from '../src/commands/serve-http-key-view.ts';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import { AUDIT_LOG_OPERATIONS } from '../src/core/mcp-usage.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { loginKey } from '../src/core/messages/collectors.ts';
 import { cleanMachines, machine, piped } from './helpers/custody-home.ts';
 
 const KEY = 'fake shown key $1 "quoted" 0000';
@@ -77,6 +78,26 @@ describe('showing a saved key', () => {
     expect(JSON.stringify(log)).not.toContain(SESSION);
     expect(logs.join('\n')).not.toContain('fake shown key');
     expect(AUDIT_LOG_OPERATIONS.has('saved_key')).toBe(true);
+  });
+
+  test('the sign-in of a chat app is not listed, shown, tested, changed or removed here', async () => {
+    const vault = new FileVaultBackend(join(home, '.gbrain', 'credentials.json'));
+    const key = await loginKey(vault, 'whatsapp', true);
+    const before = await vault.list();
+    expect(before).toHaveLength(1);
+    const { id } = before[0]!;
+    const list = await (await fetch(`${base}/admin/api/v1/connections`, { headers: { cookie: COOKIE } })).text();
+    expect(JSON.parse(list).connections).toEqual([]);
+    for (const [action, body] of Object.entries({ show: {}, test: {}, secret: { secret: KEY, save_mode: 'save_unverified', expected_generation: 1 }, details: { expected_generation: 1, title: 'x' }, use: { enabled: false, expected_generation: 1 }, revoke: { expected_generation: 1 } })) {
+      const res = await post(`${id}/${action}`, body);
+      expect([action, res.status, res.text.includes(key)]).toEqual([action, 404, false]);
+    }
+    expect(await loginKey(vault, 'whatsapp')).toBe(key);
+    expect(await vault.list()).toEqual(before);
+    // A key of the owner's own with the name of the service is another one.
+    expect((await save('whatsapp:default', KEY)).status).toBe(200);
+    expect((await post('whatsapp:default/show')).body.secret).toBe(KEY);
+    expect(await loginKey(vault, 'whatsapp')).toBe(key);
   });
 
   test('replacing, switching and looking at a key keep the website, username, title and kind saved with it', async () => {

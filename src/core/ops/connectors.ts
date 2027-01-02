@@ -16,13 +16,16 @@ import type { Operation } from './contract.ts';
 import { hostOnlyError, invalidParam } from './op-fix.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { connectorProviders } from '../connectors/registry.ts';
-import { credentialMode, resolveCredential } from '../connectors/credentials.ts';
+import { connectorAccountNames, credentialMode, loadCredential, signInStatus } from '../connectors/credentials.ts';
 import {
   authErrorAtKey,
   autoSyncKey,
+  chosenSource,
+  connectorRef,
   isTruthy,
   readConnectorState,
-  sourceIdKey,
+  sourceNotChosen,
+  sourceOfSignIn,
 } from '../connectors/config-keys.ts';
 import { isConnectorProviderName } from '../connectors/registry.ts';
 
@@ -32,8 +35,8 @@ const connectors_status: Operation = {
   idempotent: true,
   outputRedaction: 'no_stored_text',
   description:
-    'Per-provider chat-connector status: strategies, whether a credential is ' +
-    'present and from where (env/file — never the value), token expiry, ' +
+    'Chat-connector status, one entry per saved sign-in (`provider` and `account`): strategies, whether a credential is ' +
+    'present and from where (env, file or the encrypted vault; never the value), token expiry, ' +
     'last_sync_at, auth_error_at, auto_sync, and the incremental watermark. ' +
     'Local-only; credentials never cross the wire.',
   scope: 'read',
@@ -53,20 +56,20 @@ const connectors_status: Operation = {
     const only = typeof p.provider === 'string' ? p.provider : undefined;
     const providers = connectorProviders.filter((prov) => !only || prov.name === only);
     const out = [];
-    const sourceId = (await ctx.engine.getConfig(sourceIdKey())) || 'default';
-    for (const prov of providers) {
-      const resolved = resolveCredential(prov.name);
+    for (const { prov, account } of providers.flatMap(prov => connectorAccountNames(prov.name).map(account => ({ prov, account })))) {
+      const { resolved, problem } = signInStatus(prov.name, account), ref = connectorRef(prov.name, account), sourceId = await sourceOfSignIn(ctx.engine, ref);
       out.push({
         provider: prov.name,
+        account,
         strategies: prov.strategies,
         spec_target: { id: prov.specTarget.id, status: prov.specTarget.status, verified_at: prov.specTarget.verifiedAt },
-        credential: resolved ? { present: true, source: resolved.source, expires_at: resolved.cred.expiresAt ?? null } : { present: false },
-        credential_file_mode: credentialMode(prov.name), // 0o600 expected; null if absent
+        credential: resolved ? { present: true, source: resolved.source, expires_at: resolved.cred.expiresAt ?? null } : { present: false, ...(problem ? { problem } : {}) },
+        credential_file_mode: credentialMode(prov.name, account), // 0o600 expected; null if absent
         auto_sync: isTruthy(await ctx.engine.getConfig(autoSyncKey(prov.name))),
         source_id: sourceId,
-        last_sync_at: await readConnectorState(ctx.engine, prov.name, sourceId, 'last_sync_at'),
-        auth_error_at: (await ctx.engine.getConfig(authErrorAtKey(prov.name))) || null,
-        watermark_iso: await readConnectorState(ctx.engine, prov.name, sourceId, 'watermark_iso'),
+        last_sync_at: sourceId && await readConnectorState(ctx.engine, ref, sourceId, 'last_sync_at'),
+        auth_error_at: (await ctx.engine.getConfig(authErrorAtKey(ref))) || null,
+        watermark_iso: sourceId && await readConnectorState(ctx.engine, ref, sourceId, 'watermark_iso'),
       });
     }
     return { providers: out };
@@ -88,6 +91,7 @@ const connector_sync: Operation = {
   localOnly: true, cliOnly: { argv: ['gbrain', 'connectors', 'sync', '<provider>'] },
   params: {
     provider: { type: 'string', required: true, description: "'chatgpt' or 'claude'." },
+    account: { type: 'string', description: 'Which saved sign-in of that provider, when there are several. Default: the one without a name of its own.' },
     full: { type: 'boolean', description: 'Ignore the watermark and re-scan everything.' },
     dry_run: { type: 'boolean', description: 'List-only preview; no fetches, no writes.' },
     limit: { type: 'number', description: 'Max conversations fetched this run.' },
@@ -104,11 +108,18 @@ const connector_sync: Operation = {
     }
     // The sync engine (transcript ingest and its persistence graph) loads only when a sync runs.
     const { runConnectorSync } = await import('../connectors/sync.ts');
+    const account = typeof p.account === 'string' ? p.account : undefined, ref = connectorRef(provider, account), dryRun = ctx.dryRun || p.dry_run === true;
+    const chosen = ref === provider ? { sourceId: ctx.sourceId } : await chosenSource(ctx.engine, ref);
+    if (!chosen && !dryRun && loadCredential(provider, undefined, account?.trim().toLowerCase())) {
+      throw invalidParam(ctx, 'connector_sync', 'account', `Nothing was synced: ${ref}, ${sourceNotChosen(ref)}`);
+    }
     return runConnectorSync(ctx.engine, {
       provider,
-      sourceId: ctx.sourceId,
+      account,
+      ...(chosen ?? { sourceId: ctx.sourceId, signIn: null }),
+      context: dryRun ? undefined : ctx,
       full: p.full === true,
-      dryRun: ctx.dryRun || p.dry_run === true,
+      dryRun,
       limit: typeof p.limit === 'number' ? p.limit : undefined,
     });
   },

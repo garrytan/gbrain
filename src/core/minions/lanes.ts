@@ -31,6 +31,7 @@ export const DEFAULT_LONG_JOB_NAMES: readonly string[] = [
   'autopilot-global-maintenance',
   'embed-backfill',
   'connector-sync',
+  'connector-sync-account',
   'extract',
   'doctor-refresh',
 ];

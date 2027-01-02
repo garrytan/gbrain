@@ -29,8 +29,8 @@ import { GIT_HOLD_OP, readSyncImportProvenances } from '../core/persistence/sync
 import { countWithdrawalFiles, type WithdrawalFileCounts } from '../core/facts/withdrawal-files.ts';
 import { DERIVED_LINK_SOURCES } from '../core/persistence/twin-merge.ts';
 import { scannerSlugRootMode, scannerSourcePath } from '../core/write-through.ts';
-import { compareInlineExportFile, compareSegmentedExportBlob, DECLARED_CLASSES, declaredDatabaseOnly, DIRECTION_EVIDENCE, ignoredPaths, readBlobs, readDirectionEvidence, readHeadTree, worktreeBlobOid,
-  type DeclaredClass, type DirectionEvidence, type Evidence, type ExportFileComparison, type HeadTree, type TreeBlob, type UnparseableReason } from '../core/persistence/git-gap.ts';
+import { compareInlineExportFile, compareSegmentedExportBlob, DECLARED_CLASSES, declaredDatabaseOnly, DIRECTION_EVIDENCE, ignoredPaths, readBlobs, readDirectionEvidence, readHeadTree, stagedDeletions, worktreeBlobOid,
+  type DeclaredClass, type DirectionEvidence, type Evidence, type ExportFileComparison, type HeadTree, type IgnoreStatus, type TreeBlob, type UnparseableReason } from '../core/persistence/git-gap.ts';
 
 const USAGE = 'Usage: gbrain sources git-gap <source-id> [--sample <n>] [--json]';
 export const GIT_GAP_DOCS = 'docs/designs/GIT_CANONICAL_MEMORY.md#the-git-gap-census';
@@ -150,14 +150,58 @@ function emptyCensus(sourceId: string, root: string | null, head: HeadTree | nul
 /** The checkout side of a census: the source root, HEAD, the slug root mode and the source's directory inside the checkout. */
 interface Checkout { root: string; head: HeadTree; mode: Awaited<ReturnType<typeof scannerSlugRootMode>>; scope: string }
 
+const blobAt = (checkout: Checkout, rel: string) => checkout.head.blobs.get(checkout.scope ? `${checkout.scope}/${rel}` : rel);
+/** Where a page's file is or would be, or null without a safe place. A withheld page's file is looked for where its private transition removed it, as page-prepare writes it there again. */
+function fileOf(checkout: Checkout, key: Pick<Key, 'slug' | 'source_path' | 'source_path_bytes' | 'withheld_source_path'>): { path: string; rel: string } | null {
+  const recorded = key.source_path || key.withheld_source_path;
+  try {
+    const path = restoreFilePath(checkout.root, key.slug, recorded, key.source_path ? Number(key.source_path_bytes) : Buffer.byteLength(recorded ?? ''), checkout.mode);
+    return { path, rel: relative(checkout.root, path).split(sep).join('/') };
+  } catch (error) { if (error instanceof RestoreTargetError) return null; throw error; }
+}
+
+/**
+ * Which files Git ignores. Each `check-ignore` loads the whole index, so the files of all pages are asked for together before the scan, and only
+ * those that can be ignored: what HEAD has and the index too is tracked. The scan asks for what came since.
+ */
+class Ignored {
+  readonly status: IgnoreStatus = { ignored: new Set(), unknown: new Map() };
+  private asked = new Set<string>();
+  private constructor(private checkout: Checkout, private untracked: ReadonlySet<string>) {}
+  static async of(checkout: Checkout): Promise<Ignored> {
+    return new Ignored(checkout, await stagedDeletions(checkout.root, checkout.head));
+  }
+  async readAll(engine: BrainEngine, sourceId: string, eligible: string): Promise<void> {
+    for (let cursor = '0'; ;) {
+      const keys = await engine.executeRaw<Pick<Key, 'id' | 'slug' | 'source_path' | 'source_path_bytes' | 'withheld_source_path'>>(`SELECT id::text, slug, source_path, octet_length(source_path) AS source_path_bytes, withheld_source_path
+        FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${eligible} AND pages.id > $2::bigint ORDER BY pages.id LIMIT 20000`, [sourceId, cursor]);
+      if (!keys.length || !await this.read(keys.map(key => fileOf(this.checkout, key)?.rel ?? null))) return;
+      cursor = keys.at(-1)!.id;
+    }
+  }
+  /** False when Git can't answer. */
+  async read(rels: ReadonlyArray<string | null>): Promise<boolean> {
+    const { scope } = this.checkout, next: string[] = [];
+    for (const rel of rels) if (rel !== null && !this.asked.has(rel) && (!blobAt(this.checkout, rel) || this.untracked.has(scope ? `${scope}/${rel}` : rel))) next.push(rel);
+    const found = next.length ? await ignoredPaths(this.checkout.root, next) : this.status;
+    if (!found) return false;
+    for (const rel of next) this.asked.add(rel);
+    for (const rel of found.ignored) this.status.ignored.add(rel);
+    for (const [rel, why] of found.unknown) this.status.unknown.set(rel, why);
+    return true;
+  }
+}
+
 const refuse = (message: string, suggestion: string) => new OperationError('storage_error', message, suggestion, GIT_GAP_DOCS);
 
 /**
  * `collect` receives each classified page, with the export snapshot the census compared for a database_ahead or git_ahead
  * page (a page read with `evidence` comes without it, after the scan). `evidence` (d4) reads which side moved for the
  * pages that differ with no import record, in one history walk after the scan; a scan the deadline stopped reads none.
+ * `isEqual` knows that a page was held against this committed file before, and that nothing of the page changed since. `head` is the commit to compare with,
+ * for a repository in which somebody commits every few seconds.
  */
-export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: { sample: number; deadlineAt?: number; collect?: GitGapCollect; evidence?: boolean; newest?: number }): Promise<GitGapCensus> {
+export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: { sample: number; deadlineAt?: number; collect?: GitGapCollect; evidence?: boolean; newest?: number; isEqual?: (id: string, blob: string) => boolean; head?: HeadTree }): Promise<GitGapCensus> {
   await resolveSourceId(engine, sourceId, undefined, { skipLocalSignals: true });
   const [source] = await engine.executeRaw<{ local_path: string | null; incarnation: string }>('SELECT local_path, incarnation::text AS incarnation FROM sources WHERE id=$1', [sourceId]);
   const root = source?.local_path && existsSync(source.local_path) ? source.local_path : null;
@@ -166,7 +210,7 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
   await readHonorAliases(engine);
   let checkout: Checkout | null = null;
   if (root) {
-    const head = await readHeadTree(root);
+    const head = opts.head ?? await readHeadTree(root);
     if (!head) throw refuse(`Git could not list HEAD of the checkout at ${root}, so nothing can be compared.`,
       `Nothing changed. Check that ${root} is a Git checkout (git -C ${root} rev-parse HEAD), then rerun gbrain sources git-gap ${sourceId}.`);
     const scope = relative(head.gitRoot, realpathSync(root)).split(sep).join('/');
@@ -199,6 +243,8 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
     newest = rows.map(row => row.id);
     Object.assign(census, { newest: opts.newest, newest_since: rows.at(-1)?.updated_at ?? null, facts_on_unread_pages: unread });
   }
+  const ignored = checkout ? await Ignored.of(checkout) : null;
+  if (!newest && opts.deadlineAt === undefined) await ignored?.readAll(engine, sourceId, eligible);
   for (let cursor = '0', offset = 0; ;) {
     if (opts.deadlineAt !== undefined && Date.now() >= opts.deadlineAt) { census.complete = false; break; }
     const done = await engine.transaction(async tx => {
@@ -208,7 +254,7 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
         FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${eligible} AND ${newest ? 'pages.id = ANY($2::bigint[])' : 'pages.id > $2::bigint'} ORDER BY pages.id LIMIT ${BATCH}`,
         [sourceId, newest ? newest.slice(offset, offset + BATCH) : cursor]);
       if (batch.length) {
-        await censusBatch(tx, batch, census, { checkout, policy, incarnation: source!.incarnation, sample: opts.sample, collect: opts.collect, pending: opts.evidence ? pending : undefined });
+        await censusBatch(tx, batch, census, { checkout, ignored, isEqual: opts.isEqual, policy, incarnation: source!.incarnation, sample: opts.sample, collect: opts.collect, pending: opts.evidence ? pending : undefined });
         cursor = batch[batch.length - 1]!.id;
       }
       offset += BATCH;
@@ -227,7 +273,7 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
 
 export type GitGapCollect = (page: GitGapPage, snapshot?: ExportSnapshot) => void;
 
-interface BatchContext { checkout: Checkout | null; policy: { mirror: boolean; databaseOnlySource: boolean; privateSource: boolean; dbOnly: (slug: string) => boolean; ignored: Set<string> }; incarnation: string; sample: number;
+interface BatchContext { checkout: Checkout | null; ignored: Ignored | null; isEqual?: (id: string, blob: string) => boolean; policy: { mirror: boolean; databaseOnlySource: boolean; privateSource: boolean; dbOnly: (slug: string) => boolean; ignored: Set<string> }; incarnation: string; sample: number;
   collect?: GitGapCollect; pending?: Unrecorded[] }
 
 /** A page that differs from its committed file with no import record, kept for the evidence read after the scan. */
@@ -267,23 +313,14 @@ function note(census: GitGapCensus, limit: number, item: GitGapSample): void {
 /** One batch: classify every page, compare the ones with a committed blob, and count the rows of the pages without a file. */
 async function censusBatch(tx: BrainEngine, batch: Key[], census: GitGapCensus, ctx: BatchContext): Promise<void> {
   const { checkout } = ctx;
-  const target = (key: Key): string | null => {
-    // A withheld page's file is looked for where its private transition removed it, as page-prepare writes it there again.
-    const recorded = key.source_path || key.withheld_source_path;
-    try { return restoreFilePath(checkout!.root, key.slug, recorded, key.source_path ? Number(key.source_path_bytes) : Buffer.byteLength(recorded ?? ''), checkout!.mode); }
-    catch (error) { if (error instanceof RestoreTargetError) return null; throw error; }
-  };
-  const rows = batch.map(key => {
-    const path = checkout ? target(key) : null;
-    return { key, path, rel: path ? relative(checkout!.root, path).split(sep).join('/') : null };
-  });
+  const rows = batch.map(key => ({ key, ...((checkout && fileOf(checkout, key)) ?? { path: null, rel: null }) }));
   if (checkout) {
     // A path whose ignore status Git cannot read (one beyond a symlink) is classified as if not ignored in the conversion
     // plan, which discards it as ignore_status_unknown instead of adopting it; the census report refuses, as it did before #7617.
-    const status = await ignoredPaths(checkout.root, rows.flatMap(row => row.rel === null ? [] : [row.rel]));
+    const status = await ctx.ignored!.read(rows.map(row => row.rel)) ? ctx.ignored!.status : null;
     if (!status) throw refuse(`Git could not say which paths the checkout at ${checkout.root} ignores, so the declared classes are unknown.`,
       `Nothing changed. Check that ${checkout.root} is a Git checkout (git -C ${checkout.root} rev-parse HEAD), then rerun gbrain sources git-gap ${batch[0]!.source_id}.`);
-    const [unknown] = status.unknown;
+    const unknown = rows.flatMap(({ rel }) => rel !== null && status.unknown.has(rel) ? [[rel, status.unknown.get(rel)!] as const] : [])[0];
     if (unknown && !ctx.collect) throw refuse(`Git could not say whether ${unknown[0]} in the checkout at ${checkout.root} is ignored (${unknown[1]}), so the declared classes are unknown.`,
       `Nothing changed. Check the path with git -C ${checkout.root} check-ignore -- ${unknown[0]} (Git cannot check a path beyond a symlinked directory), then rerun gbrain sources git-gap ${batch[0]!.source_id}.`);
     ctx.policy.ignored = status.ignored;
@@ -294,7 +331,7 @@ async function censusBatch(tx: BrainEngine, batch: Key[], census: GitGapCensus, 
     census.pages++;
     const frontmatter = typeof key.frontmatter === 'string' ? JSON.parse(key.frontmatter) : key.frontmatter;
     const declared = declaredDatabaseOnly({ ...key, frontmatter }, rel, ctx.policy);
-    const blob = checkout && rel !== null ? checkout.head.blobs.get(checkout.scope ? `${checkout.scope}/${rel}` : rel) : undefined;
+    const blob = checkout && rel !== null ? blobAt(checkout, rel) : undefined;
     if (declared) {
       census.declared[declared]++;
       census.states.declared_database_only++;
@@ -331,6 +368,7 @@ async function censusBatch(tx: BrainEngine, batch: Key[], census: GitGapCensus, 
       note(census, ctx.sample, { slug: key.slug, path: rel, state: 'unparseable', worktree });
       continue;
     }
+    if (ctx.isEqual?.(key.id, blob.oid)) { census.states.equal++; ctx.collect?.(collected(key, rel, 'equal', { worktree, headBlob: blob.oid })); continue; }
     compare.push({ key, path, rel, blob, worktree });
   }
   if (compare.length) await compareBatch(tx, compare, census, ctx);

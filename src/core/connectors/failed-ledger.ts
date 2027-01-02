@@ -22,10 +22,11 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
-import { connectorSourceKey } from './config-keys.ts';
+import { connectorRefArgs, connectorSourceKey, type ConnectorRef } from './config-keys.ts';
 import { TOOL_RESULTS_MISSING } from '../libraries/session-mark.ts';
+import { ownerDecides, type OwnerDecides, type PageRef } from '../transcripts/known-conversations.ts';
 import { HOLD_BACKOFF_MS, HOLD_DAILY_MS } from './item-holds.ts';
-import type { ConnectorProviderName, ConversationStub } from './types.ts';
+import type { ConversationStub } from './types.ts';
 
 /** Failed fetches or ingests at one updatedAt before a conversation is quarantined. */
 export const QUARANTINE_ATTEMPTS = 3;
@@ -41,6 +42,32 @@ export interface FailedEntry {
   orgId?: string;
   /** The typed code of the last ingest failure, or TOOL_RESULTS_MISSING; kept through a later failure that has none. */
   code?: string;
+  /** Of a conversation its owner decides about (`OwnerDecides`), with the older page. */
+  title?: string;
+  page?: PageRef;
+  /** Its owner wants it on a page of its own (`--as-new`), whatever an older page holds: fetched in the next run that reaches it. */
+  asNew?: boolean;
+}
+
+const UNDECIDED_RETRY_MS = 7 * 86_400_000;
+
+/** Nothing failed: these wait for their owner to say what to do about an older page. */
+export const undecided = (ledger: FailedLedger): string[] => Object.keys(ledger).filter((id) => ownerDecides(ledger[id]!.code));
+
+/** The owner's `--as-new`, also for a conversation that was settled before and is no longer in any ledger. */
+export function chooseAsNew(ledger: FailedLedger, id: string, updatedAt = ''): void {
+  const entry = ledger[id];
+  ledger[id] = { attempts: 0, updatedAt: entry?.updatedAt ?? updatedAt, ...(entry?.orgId ? { orgId: entry.orgId } : {}), ...(entry?.title ? { title: entry.title } : {}), asNew: true };
+}
+
+export const chosenAsNew = (ledger: FailedLedger): string[] => Object.keys(ledger).filter((id) => ledger[id]!.asNew);
+
+/** Looked at again after a week, or when it goes on, in case its owner changed the older page. */
+export function recordUndecided(ledger: FailedLedger, stub: ConversationStub, nowMs: number, code: OwnerDecides, found: { title?: string; page?: PageRef }): void {
+  const orgId = stub.orgId ?? ledger[stub.id]?.orgId, title = found.title ?? stub.title;
+  ledger[stub.id] = { attempts: QUARANTINE_ATTEMPTS, updatedAt: stub.updatedAt ?? '', lastAttemptAt: new Date(nowMs).toISOString(),
+    nextRetryAt: new Date(nowMs + UNDECIDED_RETRY_MS).toISOString(), code,
+    ...(orgId ? { orgId } : {}), ...(title ? { title } : {}), ...(found.page ? { page: found.page } : {}) };
 }
 
 /** The conversation came without what its tools returned, so it can't be checked for text from a reference library. */
@@ -59,7 +86,7 @@ export function recordFailedAttempt(ledger: FailedLedger, stub: ConversationStub
   const attempts = (prior?.updatedAt === updatedAt ? prior.attempts : 0) + 1;
   const backoff = attempts >= QUARANTINE_ATTEMPTS ? HOLD_BACKOFF_MS[attempts - QUARANTINE_ATTEMPTS] ?? HOLD_DAILY_MS : 0;
   const orgId = stub.orgId ?? prior?.orgId;
-  const lastCode = code ?? prior?.code;
+  const lastCode = code ?? (ownerDecides(prior?.code) ? undefined : prior?.code);
   const entry: FailedEntry = {
     attempts,
     updatedAt,
@@ -67,6 +94,7 @@ export function recordFailedAttempt(ledger: FailedLedger, stub: ConversationStub
     ...(backoff ? { nextRetryAt: new Date(nowMs + backoff).toISOString() } : {}),
     ...(orgId ? { orgId } : {}),
     ...(lastCode ? { code: lastCode } : {}),
+    ...(prior?.asNew ? { asNew: true } : {}),
   };
   ledger[stub.id] = entry;
   return entry;
@@ -83,7 +111,7 @@ const isDue = (entry: FailedEntry, nowIso: string) => !entry.nextRetryAt || entr
 export interface FetchPlan {
   /** Listed conversations to fetch (new, edited, or failed but not quarantined). */
   listed: ConversationStub[];
-  /** Due retained failures, fetched by id (oldest-due first). */
+  /** Due retained failures, fetched by id: what the owner chose, then failures, then what waits for the owner (oldest-due first). */
   retries: ConversationStub[];
   /** Listed new work the `--limit` cap left for a later run. */
   capped: boolean;
@@ -137,8 +165,10 @@ export function planConnectorFetch(input: {
     }
   }
 
-  due.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
-  let retries = due.slice(0, RETRY_BUDGET).map((d) => d.stub);
+  const later = (id: string) => Number(ownerDecides(input.failed[id]?.code));
+  due.sort((a, b) => later(a.stub.id) - later(b.stub.id) || (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  const chosen = due.filter((d) => input.failed[d.stub.id]?.asNew);
+  let retries = [...chosen, ...due.filter((d) => !chosen.includes(d)).slice(0, RETRY_BUDGET)].map((d) => d.stub);
   let take = listed.length;
   if (input.limit !== undefined) {
     const reserved = Math.min(retries.length, Math.ceil(input.limit / 2));
@@ -148,7 +178,7 @@ export function planConnectorFetch(input: {
   return { listed: listed.slice(0, take), retries, capped: take < listed.length, skippedUnchanged, waiting, held };
 }
 
-export async function readFailedLedger(engine: BrainEngine, provider: ConnectorProviderName, sourceId: string): Promise<FailedLedger> {
+export async function readFailedLedger(engine: BrainEngine, provider: ConnectorRef, sourceId: string): Promise<FailedLedger> {
   const raw = await engine.getConfig(connectorSourceKey(provider, sourceId, 'failed'));
   if (!raw) return {};
   try {
@@ -160,5 +190,5 @@ export async function readFailedLedger(engine: BrainEngine, provider: ConnectorP
 }
 
 /** The full-repair command a held or pruned failure needs (it re-downloads the whole history; ask first). */
-export const fullSyncArgv = (provider: ConnectorProviderName, sourceId: string): string[] =>
-  ['gbrain', 'connectors', 'sync', provider, '--full', '--source', sourceId];
+export const fullSyncArgv = (ref: ConnectorRef, sourceId: string): string[] =>
+  ['gbrain', 'connectors', 'sync', ...connectorRefArgs(ref), '--full', '--source', sourceId];
