@@ -40,6 +40,7 @@ import { compareNext, CONNECTION_ID as ONEPASSWORD_CONNECTION_ID, ONEPASSWORD_PR
 import { exportBundle, importBundle, type EncryptedBundle } from '../core/creds/export.ts';
 import {
   ENV_VAR_NAME_RE,
+  CHAT_LOGIN_PROVIDER,
   OAUTH_MANAGED_PROVIDERS,
   PROVIDER_SLUG_RE,
   buildCredentialStatusRecord,
@@ -870,7 +871,7 @@ async function runExport(args: string[]): Promise<void> {
 
   const vault = openVault();
   const metas = await vault.list();
-  const chosen = metas.filter((m) => m.provider !== ONEPASSWORD_PROVIDER && (!onlyIds || onlyIds.includes(m.id)));
+  const chosen = metas.filter((m) => m.provider !== ONEPASSWORD_PROVIDER && m.provider !== CHAT_LOGIN_PROVIDER && (!onlyIds || onlyIds.includes(m.id)));
   if (metas.some(m => m.id === ONEPASSWORD_CONNECTION_ID)) process.stderr.write('The 1Password connection stays on this computer. Keys that came from it are in the export. On the other one, connect again as you did here, such as with: gbrain creds 1password connect --stdin\n');
   if (chosen.length === 0) {
     console.error(onlyIds ? `No matching credentials for --ids ${onlyIds.join(',')}.` : 'Vault is empty; nothing to export.');

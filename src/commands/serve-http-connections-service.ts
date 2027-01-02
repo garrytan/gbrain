@@ -57,6 +57,7 @@ import {
   type FetchImpl,
 } from '../core/creds/providers/google.ts';
 import {
+  CHAT_LOGIN_PROVIDER,
   OAUTH_MANAGED_PROVIDERS,
   validateSecretValue,
 } from '../core/creds/redact.ts';
@@ -345,7 +346,7 @@ export class ConnectionsService {
     if (!filter?.store || filter.store === 'vault') {
       const metas = await this.vault.list(filter?.provider ? { provider: filter.provider } : undefined);
       for (const meta of metas) {
-        if (meta.provider === ONEPASSWORD_PROVIDER) continue; // it has routes of its own (serve-http-onepassword.ts)
+        if (meta.provider === ONEPASSWORD_PROVIDER || meta.provider === CHAT_LOGIN_PROVIDER) continue; // these have routes of their own
         const entry = await this.vault.get(meta.id);
         if (!entry || entry.secret.sign_in) continue;
         const shadow = detectEnvShadow(entry.provider, this.env);

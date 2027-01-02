@@ -867,7 +867,7 @@ describe('ops', () => {
 
   test('auto detects conversations by type or slug, deterministically', () => {
     const at = (type: string, slug: string) => conversationSignal({ type, slug });
-    for (const t of ['conversation', 'transcript', 'chat', 'meeting', 'slack', 'slack-thread', 'imessage', 'Conversation']) expect(at(t, 'notes/x')).toBe('conversation_type');
+    for (const t of ['conversation', 'transcript', 'chat', 'meeting', 'slack', 'slack-thread', 'imessage', 'whatsapp', 'signal', 'Conversation']) expect(at(t, 'notes/x')).toBe('conversation_type');
     expect(at('note', 'chat/s-1')).toBe('conversation_slug');
     expect(at('note', 'conversations/sessions/2026-01-01-codex-abc')).toBe('conversation_slug');
     for (const [t, slug] of [['note', 'notes/chat'], ['email', 'emails/a'], ['code', 'src/chat.ts'], ['person', 'people/meeting-maker']]) expect(at(t, slug)).toBeNull();

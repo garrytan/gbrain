@@ -14,7 +14,7 @@ import {
   type ConnectorCredential,
   type CredentialProviderName,
 } from '../core/connectors/types.ts';
-import { OAUTH_MANAGED_PROVIDERS } from '../core/creds/redact.ts';
+import { CHAT_LOGIN_PROVIDER, OAUTH_MANAGED_PROVIDERS } from '../core/creds/redact.ts';
 import {
   ConnectionProblemError,
   buildProblemDetails,
@@ -228,6 +228,9 @@ export function parseConnectionId(rawId: string, correlationId?: string): Parsed
         correlationId,
       }),
     );
+  }
+  if (provider === CHAT_LOGIN_PROVIDER) {
+    throw new ConnectionProblemError(buildProblemDetails({ code: 'CONNECTION_NOT_FOUND', detail: 'A chat app’s sign-in is linked and unlinked with the chat apps, not here.', correlationId }));
   }
   const store: ConnectionStore = isConnectorStoreProvider(provider) ? 'connector' : 'vault';
   return {
