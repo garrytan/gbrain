@@ -22,7 +22,6 @@ import { httpTokens, tokenId } from './auth.ts';
 import { keepRequestLog, mountOwner, type Call } from './request-log.ts';
 import { hold, rustNextConfig, START_MS, stillStarting, type RustNextConfig } from './client.ts';
 import { aboutBackups } from '../../core/rust-next/backup-settings.ts';
-import { notCollectedOnRust } from '../../core/messages/report.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { forPart } from '../../core/search/rerank-parts.ts';
 import { keepEmbedded, lacksEmbeddings } from './embed.ts';
@@ -341,8 +340,6 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
   });
   const hooks = answerHooks(() => current(config), () => ready());
   try { const { says, late } = aboutBackups(config, rustNextConfig(config).dir); if (late) process.stderr.write(`[gbrain serve] ${says}\n`); } catch (e) { process.stderr.write(`[gbrain serve] ${(e as Error).message}\n`); }
-  const apps = notCollectedOnRust();
-  if (apps) process.stderr.write(`[gbrain serve] ${apps}\n`);
   const onePassword = startOnePasswordSchedule({ log: line => { process.stderr.write(`[gbrain serve] ${line}\n`); } });
   const release = () => { onePassword.stop(); hooks.close(); stopEmbedding(); letGo(); };
 

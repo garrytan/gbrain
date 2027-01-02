@@ -70,8 +70,8 @@ the command in that server's log (`gbrain config set messages.brain <id>`) there
 a new, empty brain. If the first brain's server goes on running, give that brain another ID (`gbrain config set messages.brain <any other word>`), or
 both take the messages. The brain's ID is in `queue.sqlite`, so a restored copy still belongs to it.
 
-**On the Rust engine** gbrain doesn't collect WhatsApp yet. `gbrain engine move`, `gbrain serve`, `gbrain sync` and
-`gbrain doctor` say so. `gbrain engine back` starts it again.
+**On the Rust engine** gbrain doesn't collect WhatsApp yet: after `gbrain engine move` no new message is
+saved. `gbrain doctor` says so, and the move itself doesn't yet. `gbrain engine back` starts it again.
 
 ## When something stops
 
