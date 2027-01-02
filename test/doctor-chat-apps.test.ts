@@ -36,6 +36,12 @@ test('says nothing without a linked app, and that all is well with one', async (
   expect(await check()).toEqual([]);
 });
 
+test('leaves a GBRAIN_HOME that is no folder path to the check for it', async () => {
+  for (const GBRAIN_HOME of ['relative/path', '/tmp/../tmp']) await withEnv({ GBRAIN_HOME, GBRAIN_BRAIN_ID: undefined }, async () => {
+    expect(chatAppsEntry.appliesTo!({ engine: null } as DoctorContext)).toBe(false);
+  });
+});
+
 test('says since when there are pages and how many messages are only in the queue', async () => {
   const queue = linked();
   queue.receive([message(), message()]);

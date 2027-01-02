@@ -6,7 +6,11 @@ import { opensHostBrain } from '../../../core/brain-storage.ts';
 import { isRustNext } from '../../../core/rust-next/kind.ts';
 import type { DoctorContext, DoctorEntry } from '../context.ts';
 
-const applies = (ctx: DoctorContext): boolean => !ctx.remote && process.env.GBRAIN_ENFORCED_MEMBER === undefined && existsSync(gbrainPath('messages')) && opensHostBrain();
+function applies(ctx: DoctorContext): boolean {
+  if (ctx.remote || process.env.GBRAIN_ENFORCED_MEMBER !== undefined) return false;
+  // silent-read-ok: a GBRAIN_HOME that isn't a folder path is the connection check's to report.
+  try { return existsSync(gbrainPath('messages')) && opensHostBrain(); } catch { return false; }
+}
 
 function onRust(ctx: DoctorContext): boolean {
   // silent-read-ok: a config that can't be read is the connection check's to report.
