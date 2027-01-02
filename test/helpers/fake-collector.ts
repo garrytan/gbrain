@@ -10,6 +10,7 @@ if (process.env.FAKE_DIES) { say({ type: 'failed', message: 'the made-up program
 process.on('uncaughtException', error => { say({ type: 'failed', message: error.message }); process.exit(1); });
 const queue = ownQueue(start);
 if (start.key === null) {
+  await Bun.sleep(Number(process.env.FAKE_READS_MS ?? 0));
   await queue.readArrivals(({ raw }) => [JSON.parse(raw)], { retry: true });
   process.exit(0);
 }
