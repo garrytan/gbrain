@@ -39,7 +39,7 @@ import { deletePageThrough, isWriteThroughDisabled, resolvePageWriteTarget, writ
 import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
 import { gitChildEnv, literalPathspecs } from '../git-env.ts';
 import { classifyGitCheckout, type GitCheckoutClass } from '../git-checkout.ts';
-import { acquireCommitLock, acquireCommitLockAsync, checkoutRoot, commitAndPush, commitPathsLocked, COMMIT_LOCK_ENV, notePending, scopePaths, settlePending, untrackFileLocked } from '../git/commit-push.ts';
+import { acquireCommitLock, acquireCommitLockAsync, checkoutRoot, commitAndPush, commitPathsLocked, COMMIT_LOCK_ENV, notePending, readPendingWriteThrough, scopePaths, settlePending, untrackFileLocked } from '../git/commit-push.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { managedFilesystemRootFor, refreshManagedFilesystemRoots } from '../persistence/filesystem-guard.ts';
 import { withSourceFilesystemLock } from '../minions/source-filesystem.ts';
@@ -90,8 +90,8 @@ export async function derivedFileTarget(engine: BrainEngine, slug: string, sourc
   return { ok: true, target };
 }
 
-/** One file a derived write changed (#8073): its bytes before and after (null: absent) and the source_path the write bound. */
-interface DerivedFileChange { slug: string; sourceId: string; filePath: string; writeRoot: string; prior: string | null; after: string | null; bound: string | null }
+/** One file a derived write changed (#8073): its bytes before and after (null: absent), the source_path the write bound, and whether an earlier change of it already waited for a commit. */
+interface DerivedFileChange { slug: string; sourceId: string; filePath: string; writeRoot: string; prior: string | null; after: string | null; bound: string | null; waited: boolean }
 
 /** A batch commit the checkout refused: the door's code and message, the batch's files (root-relative) and those left as they were. */
 export interface DerivedCommitFailure { code: string; message: string; root: string; paths: string[]; kept: string[] }
@@ -153,22 +153,25 @@ async function writeDerivedFile(engine: BrainEngine, slug: string, sourceId: str
   const result = await writePageThrough(engine, slug, { sourceId, expectedFileBytes, deferCommit: true, inlineOnly: true });
   if (result.error) console.error(`[write-through] ${slug}: ${result.error}`);
   if (!result.written || !result.path) return result;
-  noteWritten(resolved.target.writeRoot, result.path);
+  const waited = noteWritten(resolved.target.writeRoot, result.path);
   return { ...result, change: { slug, sourceId, filePath: result.path, writeRoot: resolved.target.writeRoot, prior: expectedFileBytes,
-    after: result.content!, bound: row?.source_path === null ? resolved.target.sourcePathToBind : null } };
+    after: result.content!, bound: row?.source_path === null ? resolved.target.sourcePathToBind : null, waited } };
 }
 
 /**
  * Record a file this module just wrote or removed in the checkout's pending write-through ledger (`notePending`), so a
  * crash before its batch commits leaves it for the next locked commit there (`commitPathsLocked` sweeps the ledger's
- * paths that are inside the source root and still differ from HEAD). Only paths gbrain wrote are ever recorded.
+ * paths that are inside the source root and still differ from HEAD). Only paths gbrain wrote are ever recorded. Returns
+ * whether the file was in the ledger before.
  */
-function noteWritten(root: string, filePath: string): void {
+function noteWritten(root: string, filePath: string): boolean {
   try {
-    if (checkoutClassOf(root) !== 'git') return;
-    const top = checkoutRoot(root);
-    notePending(top, scopePaths(top, [filePath], top));
-  } catch { /* best-effort: the batch commit right after is the primary path */ }
+    if (checkoutClassOf(root) !== 'git') return false;
+    const top = checkoutRoot(root), paths = scopePaths(top, [filePath], top);
+    const waited = readPendingWriteThrough(top).some(entry => paths.includes(entry.path));
+    notePending(top, paths);
+    return waited;
+  } catch { return false; /* best-effort: the batch commit right after is the primary path */ }
 }
 
 /**
@@ -208,8 +211,8 @@ async function deleteDerivedFile(engine: BrainEngine, slug: string, sourceId: st
   if (file.expectedFileBytes === null) return { removed: false, skipped: 'file_not_present' };
   const result = await deletePageThrough(engine, slug, { sourceId, target: resolved.target, expectedFileBytes: file.expectedFileBytes, deferCommit: true });
   if (!result.removed) return result;
-  noteWritten(resolved.target.writeRoot, resolved.target.filePath);
-  return { ...result, change: { slug, sourceId, filePath: resolved.target.filePath, writeRoot: resolved.target.writeRoot, prior: file.expectedFileBytes, after: null, bound: null } };
+  const waited = noteWritten(resolved.target.writeRoot, resolved.target.filePath);
+  return { ...result, change: { slug, sourceId, filePath: resolved.target.filePath, writeRoot: resolved.target.writeRoot, prior: file.expectedFileBytes, after: null, bound: null, waited } };
 }
 
 /**
@@ -290,7 +293,7 @@ async function rollBackDerived(engine: BrainEngine, root: string, batch: readonl
       return { code, message, root, paths, kept: paths };
     }
     const kept = await restoreDerived(engine, root, pending);
-    settlePending(top);
+    settlePending(top, scopePaths(top, pending.filter(change => !change.waited).map(change => change.filePath), top));
     console.error(`[write-through] commit refused (${code}): ${pending.length - kept.length} generated file(s) rolled back, ${kept.length} left as they are`);
     return { code, message, root, paths, kept };
   } finally { await lock?.release(); }
@@ -473,9 +476,9 @@ async function writeDreamFile(engine: BrainEngine, brainDir: string, slug: strin
     return { result: { written: false, held: dreamFileDriftToken(slug, sourceId, 'during') } };
   }
   replaceFile(filePath, staged, check.expectedFileBytes === null ? null : sha256(check.expectedFileBytes));
-  noteWritten(target.root, filePath);
+  const waited = noteWritten(target.root, filePath);
   return { result: { written: true, path: filePath },
-    change: { slug, sourceId, filePath, writeRoot: target.root, prior: check.expectedFileBytes, after: opts.markdown, bound: null } };
+    change: { slug, sourceId, filePath, writeRoot: target.root, prior: check.expectedFileBytes, after: opts.markdown, bound: null, waited } };
 }
 
 /**
@@ -497,9 +500,9 @@ export async function removeDreamPageFile(engine: BrainEngine, brainDir: string,
     return { removed: false, held: fileDatabaseDriftToken(slug, sourceId, 'before', "the retired dream page's file was not removed") };
   }
   replaceFile(filePath, null, sha256(check.expectedFileBytes));
-  noteWritten(target.root, filePath);
+  const waited = noteWritten(target.root, filePath);
   const [failure] = await commitDerivedChanges(engine, 'dream retirement',
-    [{ slug, sourceId, filePath, writeRoot: target.root, prior: check.expectedFileBytes, after: null, bound: null }]);
+    [{ slug, sourceId, filePath, writeRoot: target.root, prior: check.expectedFileBytes, after: null, bound: null, waited }]);
   return failure ? { removed: false, held: dreamCommitFailedToken(slug, failure) } : { removed: true };
 }
 
