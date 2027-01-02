@@ -470,7 +470,10 @@ class BrainRun {
         try { await admitPageAppend(this.owner, { slug, source_id: this.row.id, text: withoutMarks(text), request_id: requestId, region: 'truth' }); } catch (thrown) { error = thrown; }
         const became = await this.outcomeOf(requestId);
         if (became === 'committed') break;
-        if (became !== 'pending') throw error ?? new OperationError('write_failed', 'The brain did not add the text.', 'It is tried again under a new request ID.');
+        if (became !== 'pending') {
+          if (error) throw error;
+          return this.refuse(of, 'write_failed', 'The brain did not add the text.');
+        }
         if (Date.now() > until) throw new ConnectorWaitBudgetStop();
       }
       await markRendered(this.engine, COLLECTOR_KIND, this.row.id, slug);

@@ -438,7 +438,7 @@ interface OwnerSlice { maxPages: number; maxMs: number; totalMs?: number; timeou
 export async function performOwnerSlice(engine: BrainEngine, opts: SyncOpts, slice: OwnerSlice): Promise<SyncResult> {
   const sourceId = opts.sourceId ?? 'default', deadlineAtMs = Date.now() + (slice.totalMs ?? OWNER_SLICE_MS);
   const connector = await mayBeConnectorSource(engine, opts)
-    ? await runConnectorSync(engine, { ...opts, signal: AbortSignal.any([AbortSignal.timeout(deadlineAtMs - Date.now()), ...(opts.signal ? [opts.signal] : [])]) }, true) : null;
+    ? await runConnectorSync(engine, { ...opts, deadlineAtMs }, true) : null;
   const result = connector ?? await performManagedBranch(engine, { ...opts, deadlineAtMs }, slice);
   if (opts.dryRun || opts.signal?.aborted || result.status === 'partial' || Date.now() >= deadlineAtMs || await classifyOnly(engine)) return result;
   await withReadDeadline(deadlineAtMs, async () => syncIdentityDecisions(engine, sourceId, serr, slice.syncedAt ? await updatedSince(engine, sourceId, slice.syncedAt, []) : 'all'), opts.signal);
