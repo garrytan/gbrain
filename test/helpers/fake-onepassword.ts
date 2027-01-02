@@ -19,12 +19,12 @@ export class FakeOnePassword {
   now = Date.parse('2027-01-02T10:00:00.000Z');
   get items(): FakeItem[] { return this.vaults[0]!.items!; }
 
-  connect = async (token: string): Promise<OnePasswordClient> => {
-    this.calls.push('sign in');
+  connect = async (token: string, asked = () => {}): Promise<OnePasswordClient> => {
+    this.calls.push('sign in'); asked();
     if (this.fails) throw this.fails;
     const opens = this.tokens[token] ?? (token === TOKEN ? this.vaults.map(v => v.id) : undefined);
     if (!opens) throw new Error(`invalid service account token, please make sure you provide a valid service account token: ${token}`);
-    const guard = (name: string) => { this.calls.push(name); if (this.fails) throw this.fails; };
+    const guard = (name: string) => { this.calls.push(name); asked(); if (this.fails) throw this.fails; };
     return {
       vaults: async () => { guard('vaults'); return this.vaults.filter(v => opens.includes(v.id)).map(({ id, name, items = [] }) => ({ id, name, items: items.length })); },
       items: async vaultId => { guard('items'); return this.vaults.find(v => v.id === vaultId)!.items!.map(({ fields: _, ...item }) => structuredClone(item)); },

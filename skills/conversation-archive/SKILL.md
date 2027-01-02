@@ -100,8 +100,8 @@ gbrain transcripts archive run                             # one page per conver
 
 Does the brain already have these chats from another program's older export? A
 ChatGPT or Claude import finds those pages by conversation ID, or by title, day
-and first messages together, and keeps one page per chat: unchanged ones are
-left alone, longer ones get their new messages at the end of the old page. Chats
+and first messages together: unchanged ones are left alone, and of longer ones
+only what the older page lacks is saved, on a page that points to it. Chats
 it is not sure about are not saved but listed with the old page: show the user
 the list, and import the ones they want on pages of their own with `--as-new
 <ID,ID>`.

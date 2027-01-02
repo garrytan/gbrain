@@ -7,14 +7,15 @@ import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, t
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo, Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequireAdmin } from '../src/commands/serve-http-admin-api.ts';
 import { createAdminLimiters } from '../src/commands/serve-http-admin-limits.ts';
 import { mountAdminConnections } from '../src/commands/serve-http-connections.ts';
-import { deleteCredential, saveCredential } from '../src/core/connectors/credentials.ts';
+import { chooseSourceOfSignIn } from '../src/core/connectors/config-keys.ts';
+import { commitConnectorCredentialAsync, deleteCredential, deleteCredentialAsync, saveCredential } from '../src/core/connectors/credentials.ts';
 import { connectorSyncLockId, readRun, startRun, syncWhatIsDue } from '../src/core/connectors/recorded-run.ts';
 import { tryAcquireDbLock } from '../src/core/db-lock.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -56,7 +57,7 @@ for (const backend of testBackends()) describe(`conversation imports in the web 
     await new Promise<void>(resolve => { server = app.listen(0, '127.0.0.1', () => resolve()); });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const limits = createAdminLimiters();
-    mountAdminConnections(app, { engine, issuerUrl: new URL(base), requireAdmin: createRequireAdmin(new Map([[session, Date.now() + 3_600_000]])), adminLimits: { ...limits, connections: (_req, _res, next) => next() }, usageGbrainHome: home },
+    mountAdminConnections(app, { engine, issuerUrl: new URL(base), requireAdmin: createRequireAdmin(new Map([[session, Date.now() + 3_600_000]])), adminLimits: { ...limits, connections: Object.assign(((_req, _res, next) => next()) as express.RequestHandler, { resetKey: () => {}, getKey: () => undefined }) }, usageGbrainHome: home },
       { env: {}, log: () => {}, conversations: deps });
   });
   afterAll(async () => { await new Promise<void>(resolve => server.close(() => resolve())); await close(); });
@@ -183,6 +184,47 @@ for (const backend of testBackends()) describe(`conversation imports in the web 
     await deleteCredential('chatgpt');
     expect(await chatgpt()).toMatchObject({ sign_in: 'none' });
     expect(await post('chatgpt/run', { kind: 'all' })).toMatchObject({ status: 404, body: { detail: expect.stringContaining('Connect it first') } });
+  });
+
+  test('messages an old page lacks count as continued, on a page of their own', async () => {
+    const c = chat(), body = (turns: FixtureConversation['turns']) => turns.map(t => `**${t.role === 'user' ? 'You' : 'ChatGPT'}:** ${t.text}`).join('\n\n');
+    await importFromContent(engine, `old/${mark(c)}`, `---\ntype: note\ntitle: ${c.title}\nurl: https://chatgpt.com/c/${c.id}\n---\n\n${body(c.turns)}\n`, { sourceId: 'default', noEmbed: true });
+    state.conversations = [{ ...c, updateTime: c.updateTime + 600, turns: [...c.turns, { role: 'user', text: 'And what about tomatoes next to them?' }, { role: 'assistant', text: 'Put them on the south side.' }] }];
+    expect((await run('all')).run).toMatchObject({ state: 'done', saved: 1, counts: { new: 0, already_there: 0, continued: 1, unsure: 0 } });
+    const before = await engine.getPage(`old/${mark(c)}`, { sourceId: 'default' });
+    expect(before!.compiled_truth).not.toContain('tomatoes');
+    expect((await run('all')).run).toMatchObject({ state: 'done', saved: 0, counts: { new: 0, already_there: 1, continued: 0, unsure: 0 } });
+  });
+
+  test('sign-ins that do not open are not taken for missing ones', async () => {
+    state.conversations = [chat()];
+    await commitConnectorCredentialAsync({ provider: 'chatgpt', account: 'work', strategy: 'browser-session', cookie: COOKIE, savedAt: new Date().toISOString() });
+    await deleteCredential('chatgpt');
+    const vault = join(home, '.gbrain', 'credentials.json'), saved = readFileSync(vault, 'utf8');
+    try {
+      writeFileSync(vault, '{"key_id":"unknown');
+      expect(await chatgpt()).toMatchObject({ sign_in: 'locked' });
+      expect(await post('chatgpt/run', { kind: 'all' })).toMatchObject({ body: { code: 'VAULT_KEY_UNAVAILABLE' } });
+    } finally { writeFileSync(vault, saved); }
+    expect(await chatgpt()).toMatchObject({ sign_in: 'none' });
+  });
+
+  test('the daily sync takes a sign-in with a name of its own once its source is named, and keeps its record apart', async () => {
+    const work = chat();
+    state.conversations = [work];
+    await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('apart', 'apart') ON CONFLICT DO NOTHING");
+    await deleteCredential('chatgpt');
+    await commitConnectorCredentialAsync({ provider: 'chatgpt', account: 'work', strategy: 'browser-session', cookie: COOKIE, savedAt: new Date().toISOString() });
+    await post('chatgpt/daily', { on: true });
+    const due = () => syncWhatIsDue(engine, { deps });
+    expect(await due()).toEqual([]);
+    await chooseSourceOfSignIn(engine, 'chatgpt:work', 'apart');
+    expect(await due()).toEqual(['chatgpt:work']);
+    expect(await due()).toEqual([]);
+    expect(await readRun(engine, 'chatgpt:work', 'apart')).toMatchObject({ kind: 'daily', state: 'done', saved: 1 });
+    expect(await chatgpt()).toMatchObject({ run: null });
+    expect(await engine.executeRaw('SELECT source_id FROM pages WHERE strpos(compiled_truth, $1) > 0', [mark(work)])).toEqual([{ source_id: 'apart' }]);
+    await deleteCredentialAsync('chatgpt', { account: 'work' });
   });
 
   test('a service that asks for a break leaves the import to be continued', async () => {

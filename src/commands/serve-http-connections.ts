@@ -615,7 +615,7 @@ export function mountAdminConnections(
   });
 
   mountConversations(app, {
-    engine: ctx.engine, requireAdmin, connectionsLimit, guardMutation, encrypted: async () => false, sync: depsOverride.conversations,
+    engine: ctx.engine, requireAdmin, connectionsLimit, guardMutation, encrypted: provider => service.encryptedFor(provider), sync: depsOverride.conversations,
     csrf: req => csrfForSession(sessionFromReq(req)), send: sendJsonSafe, sendProblem, log,
     readBody: (req, correlationId, maxBytes) => readBoundedJsonBody(req, correlationId, { allowEmpty: true, maxBytes }),
   });

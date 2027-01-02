@@ -2,8 +2,8 @@
  * recorded-run.ts — one import of a chat service that runs inside gbrain and can be watched from outside it: the admin
  * page starts a preview, a sample or a whole import and reads how far it is; the daily sync leaves the same record.
  *
- * The record is one config key per service and source, so it outlives the page that started the run and a restart. Whoever
- * runs it holds the service's sync lock (the one every `connector-sync` job takes) and writes a beat; a record that says
+ * The record is one config key per sign-in and source, so it outlives the page that started the run and a restart. Whoever
+ * runs it holds the sign-in's sync lock (the one every `connector-sync` job takes) and writes a beat; a record that says
  * `running` without a fresh beat was cut off. Stopping goes through a second key, because the run may be in another process.
  */
 import { randomUUID } from 'node:crypto';
@@ -11,15 +11,15 @@ import { tryAcquireDbLock, type DbLockHandle } from '../db-lock.ts';
 import type { BrainEngine } from '../engine.ts';
 import { redactCredentialText } from '../creds/redact.ts';
 import { backgroundContext } from '../persistence/background-context.ts';
-import { authErrorAtKey, autoSyncKey, connectorSourceKey, DEFAULT_SYNC_FLOOR_MIN, isConnectorSyncStale, isTruthy, readConnectorState, sourceIdKey, syncFloorMinKey } from './config-keys.ts';
-import { loadCredential } from './credentials.ts';
+import { authErrorAtKey, autoSyncKey, chosenSource, connectorRef, connectorSourceKey, DEFAULT_SYNC_FLOOR_MIN, isConnectorSyncStale, isTruthy, readConnectorState, sourceIdKey, syncFloorMinKey, type ConnectorRef } from './config-keys.ts';
+import { listConnectorAccounts } from './credentials.ts';
 import { readFailedLedger, undecided } from './failed-ledger.ts';
 import { connectorProviderNames } from './registry.ts';
 import { runConnectorSync, type ConnectorSyncDeps, type ConnectorSyncOpts, type ConnectorSyncResult } from './sync.ts';
 import type { ConnectorProviderName } from './types.ts';
 
 export const SERVICE_NAME: Record<ConnectorProviderName, string> = { chatgpt: 'ChatGPT', claude: 'Claude' };
-export const connectorSyncLockId = (provider: string): string => `gbrain-connector-sync:${provider}`;
+export const connectorSyncLockId = (ref: ConnectorRef): string => `gbrain-connector-sync:${ref}`;
 
 export const RUN_KINDS = ['preview', 'sample', 'all', 'daily'] as const;
 export type RunKind = typeof RUN_KINDS[number];
@@ -55,8 +55,8 @@ const LOCK_RENEW_MS = 60_000;
 /** The source that imports started without naming one go into. */
 export const importSource = async (engine: BrainEngine): Promise<string> => (await engine.getConfig(sourceIdKey())) || 'default';
 
-export async function readRun(engine: BrainEngine, provider: ConnectorProviderName, sourceId: string, nowMs = Date.now()): Promise<RunRecord | null> {
-  const raw = await engine.getConfig(connectorSourceKey(provider, sourceId, 'run'));
+export async function readRun(engine: BrainEngine, ref: ConnectorRef, sourceId: string, nowMs = Date.now()): Promise<RunRecord | null> {
+  const raw = await engine.getConfig(connectorSourceKey(ref, sourceId, 'run'));
   if (!raw) return null;
   let run: RunRecord;
   try { run = JSON.parse(raw) as RunRecord; } catch { return null; }
@@ -64,17 +64,19 @@ export async function readRun(engine: BrainEngine, provider: ConnectorProviderNa
   return { ...run, state: 'interrupted', step: null, finished_at: run.beat_at, message: 'GBrain was restarted during this run. What was saved stays; start it again and it goes on from there.' };
 }
 
-export async function stopRun(engine: BrainEngine, provider: ConnectorProviderName, sourceId: string): Promise<void> {
-  const run = await readRun(engine, provider, sourceId);
-  if (run?.state === 'running') await engine.setConfig(connectorSourceKey(provider, sourceId, 'stop_run'), run.id);
+export async function stopRun(engine: BrainEngine, ref: ConnectorRef, sourceId: string): Promise<void> {
+  const run = await readRun(engine, ref, sourceId);
+  if (run?.state === 'running') await engine.setConfig(connectorSourceKey(ref, sourceId, 'stop_run'), run.id);
 }
 
 export interface StartRunOpts {
   provider: ConnectorProviderName;
+  /** The name of the sign-in, for one that has a name of its own. */
+  account?: string;
   sourceId: string;
   kind: RunKind;
   deps?: ConnectorSyncDeps;
-  /** More options for the sync, from a job. */
+  /** More options for the sync. */
   sync?: Partial<ConnectorSyncOpts>;
   /** The caller's own lock, which it also gives back. */
   lock?: DbLockHandle;
@@ -82,14 +84,14 @@ export interface StartRunOpts {
   beatMs?: number;
 }
 
-/** Starts a run and returns as soon as it is recorded; `finished` never rejects. Null while another sync of the service runs. */
+/** Starts a run and returns as soon as it is recorded; `finished` rejects only for a caller with a lock of its own, which has a queue to tell. Null while another sync of that sign-in runs. */
 export async function startRun(engine: BrainEngine, opts: StartRunOpts): Promise<{ run: RunRecord; finished: Promise<{ run: RunRecord; result: ConnectorSyncResult | null }> } | null> {
-  const { provider, sourceId, kind } = opts;
-  const lock = opts.lock ?? await tryAcquireDbLock(engine, connectorSyncLockId(provider), LOCK_TTL_MIN);
+  const { provider, account, sourceId, kind } = opts, ref = connectorRef(provider, account);
+  const lock = opts.lock ?? await tryAcquireDbLock(engine, connectorSyncLockId(ref), LOCK_TTL_MIN);
   if (!lock) return null;
   const at = () => new Date().toISOString();
   const run: RunRecord = { id: randomUUID(), kind, state: 'running', step: 'listing', listed: 0, fetched: 0, saved: 0, to_fetch: null, counts: null, started_at: at(), finished_at: null, message: null, sign_in_problem: null, beat_at: at() };
-  const runKey = connectorSourceKey(provider, sourceId, 'run'), stopKey = connectorSourceKey(provider, sourceId, 'stop_run');
+  const runKey = connectorSourceKey(ref, sourceId, 'run'), stopKey = connectorSourceKey(ref, sourceId, 'stop_run');
   let written = '';
   const write = async () => {
     const { beat_at: _beat, ...rest } = run, now = JSON.stringify(rest);
@@ -117,7 +119,7 @@ export async function startRun(engine: BrainEngine, opts: StartRunOpts): Promise
     try {
       const signals = [stop.signal, ...(opts.sync?.signal ? [opts.sync.signal] : [])];
       result = await runConnectorSync(engine, {
-        ...opts.sync, provider, sourceId,
+        ...opts.sync, provider, account, sourceId,
         ...(kind === 'preview' ? { dryRun: true } : { context: backgroundContext(engine, sourceId) }), ...(kind === 'sample' ? { limit: SAMPLE } : {}),
         signal: AbortSignal.any(signals), deps: opts.deps,
         onProgress: p => {
@@ -129,14 +131,14 @@ export async function startRun(engine: BrainEngine, opts: StartRunOpts): Promise
       Object.assign(run, ending(SERVICE_NAME[provider], kind, result), { listed: result.listed, fetched: Math.max(run.fetched, result.fetched), saved: result.saved });
       run.counts = result.preview
         ? { new: result.preview.new, already_there: result.preview.already_there, continued: result.preview.continued, unsure: result.preview.unsure }
-        : { new: result.saved - result.continued - result.wentOn, already_there: result.alreadyThere + result.skippedUnchanged, continued: result.continued + result.wentOn, unsure: undecided(await readFailedLedger(engine, provider, sourceId)).length };
+        : { new: Math.max(0, result.saved - result.continued - result.wentOn), already_there: result.alreadyThere + result.skippedUnchanged, continued: result.continued + result.wentOn, unsure: undecided(await readFailedLedger(engine, ref, sourceId)).length };
       if (run.state === 'failed' && result.listed === 0) run.counts = null;
       if (stopped && run.state !== 'failed') Object.assign(run, { state: 'stopped', message: kind === 'preview' ? 'Stopped. Nothing was saved.' : 'Stopped. What was saved stays; start the import again and it goes on from there.' });
       else if (lockLost || opts.sync?.signal?.aborted) Object.assign(run, { state: 'interrupted', message: 'This run was cut off. What was saved stays; start it again and it goes on from there.' });
     } catch (error) {
-      opts.log?.(`[conversations] ${provider} ${kind} failed: ${redactCredentialText(error instanceof Error ? error.message : String(error), [])}`);
+      opts.log?.(`[conversations] ${ref} ${kind} failed: ${redactCredentialText(error instanceof Error ? error.message : String(error), [])}`);
       Object.assign(run, { state: 'failed', message: `GBrain made a mistake during this run and stopped it.${kind === 'preview' ? '' : ' What was saved stays.'} Its log names the reason.` });
-      if (opts.sync) throw error;
+      if (opts.lock) throw error;
     } finally {
       clearInterval(timer);
       await beating;
@@ -147,7 +149,7 @@ export async function startRun(engine: BrainEngine, opts: StartRunOpts): Promise
     return { run, result };
   };
   const finished = work();
-  if (!opts.sync) finished.catch(() => { /* said in the record */ });
+  if (!opts.lock) finished.catch(() => { /* said in the record */ });
   return { run: { ...run }, finished };
 }
 
@@ -166,7 +168,6 @@ function ending(service: string, kind: RunKind, r: ConnectorSyncResult): Pick<Ru
   const notes = kind === 'preview' ? [] : [
     ...(r.unresolved ? [`${some(r.unresolved, 'conversation', 'conversations')} couldn't be saved yet. GBrain tries again with the next run.`] : []),
     ...(r.pending.length ? [`${some(r.pending.length, 'conversation is', 'conversations are')} still being written.`] : []),
-    ...(r.unmatched.length ? [`${some(r.unmatched.length, 'old page lacks', 'old pages lack')} messages from the middle of the conversation. Nothing was added there.`] : []),
   ];
   return { state: 'done', sign_in_problem: null, message: notes.length ? notes.join(' ') : null };
 }
@@ -175,24 +176,25 @@ function ending(service: string, kind: RunKind, r: ConnectorSyncResult): Pick<Ru
 const DAILY_RETRY_MS = 6 * 3_600_000;
 
 /**
- * The daily sync of a running server, for every service whose owner turned it on. Autopilot queues the same sync where it
- * runs; both go by the time of the last one, and the lock lets one through.
+ * The daily sync of a running server, for every sign-in of a service whose owner turned it on; one with a name of its own
+ * goes along once its source is named. Autopilot queues the same sync where it runs; both go by the time of the last one,
+ * and the lock lets one through.
  */
-export async function syncWhatIsDue(engine: BrainEngine, opts: { deps?: ConnectorSyncDeps; nowMs?: number; log?: (line: string) => void } = {}): Promise<ConnectorProviderName[]> {
-  const nowMs = opts.nowMs ?? Date.now(), floor = Number.parseInt((await engine.getConfig(syncFloorMinKey())) ?? '', 10), sourceId = await importSource(engine), ran: ConnectorProviderName[] = [];
-  const due = async (provider: ConnectorProviderName) => {
-    if (!isTruthy(await engine.getConfig(autoSyncKey(provider)))) return false;
-    const cred = loadCredential(provider), refused = await engine.getConfig(authErrorAtKey(provider)), run = await readRun(engine, provider, sourceId, nowMs);
-    if (!cred || (refused && refused > cred.savedAt)) return false;
-    if (run?.kind === 'daily' && nowMs - Date.parse(run.started_at) < DAILY_RETRY_MS) return false;
-    return isConnectorSyncStale(await readConnectorState(engine, provider, sourceId, 'last_sync_at'), nowMs, floor >= 1 ? floor : DEFAULT_SYNC_FLOOR_MIN);
-  };
+export async function syncWhatIsDue(engine: BrainEngine, opts: { deps?: ConnectorSyncDeps; nowMs?: number; log?: (line: string) => void } = {}): Promise<ConnectorRef[]> {
+  const nowMs = opts.nowMs ?? Date.now(), floor = Number.parseInt((await engine.getConfig(syncFloorMinKey())) ?? '', 10), ran: ConnectorRef[] = [];
   for (const provider of connectorProviderNames()) {
-    if (!await due(provider)) continue;
-    const started = await startRun(engine, { provider, sourceId, kind: 'daily', deps: opts.deps, log: opts.log });
-    if (!started) continue;
-    await started.finished;
-    ran.push(provider);
+    if (!isTruthy(await engine.getConfig(autoSyncKey(provider)))) continue;
+    for (const { account, savedAt } of listConnectorAccounts(provider)) {
+      const ref = connectorRef(provider, account), chosen = await chosenSource(engine, ref), refused = await engine.getConfig(authErrorAtKey(ref));
+      if (!chosen || (refused && refused > savedAt)) continue;
+      const run = await readRun(engine, ref, chosen.sourceId, nowMs);
+      if (run?.kind === 'daily' && nowMs - Date.parse(run.started_at) < DAILY_RETRY_MS) continue;
+      if (!isConnectorSyncStale(await readConnectorState(engine, ref, chosen.sourceId, 'last_sync_at'), nowMs, floor >= 1 ? floor : DEFAULT_SYNC_FLOOR_MIN)) continue;
+      const started = await startRun(engine, { provider, account, sourceId: chosen.sourceId, kind: 'daily', deps: opts.deps, log: opts.log, sync: { signIn: chosen.signIn } });
+      if (!started) continue;
+      await started.finished;
+      ran.push(ref);
+    }
   }
   return ran;
 }

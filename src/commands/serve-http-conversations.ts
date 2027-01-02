@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import type { Express, Request, RequestHandler, Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import { authErrorAtKey, autoSyncKey, isTruthy, readConnectorState } from '../core/connectors/config-keys.ts';
-import { resolveCredential } from '../core/connectors/credentials.ts';
+import { signInStatus } from '../core/connectors/credentials.ts';
 import { readFailedLedger, undecided } from '../core/connectors/failed-ledger.ts';
 import { connectorSyncLockId, importSource, readRun, SERVICE_NAME, startRun, stopRun, type RunRecord } from '../core/connectors/recorded-run.ts';
 import { connectorProviderNames, isConnectorProviderName } from '../core/connectors/registry.ts';
@@ -54,13 +54,13 @@ export function mountConversations(app: Express, deps: ConversationsDeps): void 
   const readLimit = rateLimit({ windowMs: 60_000, max: 240, standardHeaders: true, legacyHeaders: false });
 
   const service = async (provider: ConnectorProviderName) => {
-    const sourceId = await importSource(engine), run = await readRun(engine, provider, sourceId), cred = resolveCredential(provider)?.cred;
+    const sourceId = await importSource(engine), run = await readRun(engine, provider, sourceId), { resolved, problem: locked } = signInStatus(provider), cred = resolved?.cred;
     const ledger = await readFailedLedger(engine, provider, sourceId), waiting = undecided(ledger), waits = new Set(waiting);
     const refusedAt = await engine.getConfig(authErrorAtKey(provider));
     const problem = run?.sign_in_problem && run.finished_at && cred && run.finished_at > cred.savedAt ? run.sign_in_problem : null;
     return {
       provider, name: SERVICE_NAME[provider],
-      sign_in: !cred ? 'none' : problem ?? (refusedAt && refusedAt > cred.savedAt ? 'expired' : 'saved'),
+      sign_in: locked ? 'locked' : !cred ? 'none' : problem ?? (refusedAt && refusedAt > cred.savedAt ? 'expired' : 'saved'),
       saved_key_encrypted: await deps.encrypted(provider),
       daily: { on: isTruthy(await engine.getConfig(autoSyncKey(provider))), last_sync_at: await readConnectorState(engine, provider, sourceId, 'last_sync_at') },
       undecided: waiting.slice(0, UNDECIDED_SHOWN).map(id => ({ id, title: ledger[id]!.title ?? null, old_page: ledger[id]!.page?.slug ?? null, old_source: ledger[id]!.page?.source_id ?? null, reason: ledger[id]!.code })),
@@ -94,7 +94,9 @@ export function mountConversations(app: Express, deps: ConversationsDeps): void 
   app.post(`${path}/:provider/run`, requireAdmin, connectionsLimit, guardMutation, answer(async (req, { kind }) => {
     const provider = providerOf(req);
     if (kind !== 'preview' && kind !== 'sample' && kind !== 'all') throw refuse('INVALID_REQUEST', '"kind" has to be "preview", "sample" or "all".');
-    if (!resolveCredential(provider)) throw refuse('CONNECTION_NOT_FOUND', `${SERVICE_NAME[provider]} isn't connected yet. Connect it first.`);
+    const { resolved, problem } = signInStatus(provider);
+    if (problem) throw refuse('VAULT_KEY_UNAVAILABLE', `GBrain can't open the saved sign-ins right now, so it didn't ask ${SERVICE_NAME[provider]}.`);
+    if (!resolved) throw refuse('CONNECTION_NOT_FOUND', `${SERVICE_NAME[provider]} isn't connected yet. Connect it first.`);
     const started = await startRun(engine, { provider, sourceId: await importSource(engine), kind, deps: deps.sync, log: deps.log });
     if (!started) throw busy(provider);
     return { run: shown(started.run) };

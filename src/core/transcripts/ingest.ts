@@ -57,15 +57,19 @@ import { showedPrivateNotes } from '../context/private-notes-mark.ts';
 import { TOOL_RESULTS_MISSING } from '../libraries/session-mark.ts';
 import { unchangedPutPage } from '../persistence/put-page-screen.ts';
 import { strictest } from '../connectors/owner-labels.ts';
-import { purgedPageOfChat } from '../connectors/purged-item.ts';
+import { deletedPageOfChat, purgedCopyOfChat, purgedPageOfChat } from '../connectors/purged-item.ts';
 import { keepLeftOutLabels } from '../persistence/label-edit.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { canonicalJson } from '../remediation-step.ts';
-import { fileHasTimes, TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, transcriptFullId, type FileDiagnostics, type ParsedSession, type TranscriptAdapter, type TranscriptFormat } from './types.ts';
+import { isDeepStrictEqual } from 'node:util';
+import { turnFinder } from './same-conversation.ts';
+import { fileHasTimes, TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, transcriptFullId, type FileDiagnostics, type ParsedSession, type TranscriptAdapter, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { isCodexGuardianIncluded } from './codex.ts';
 import { detectAdapter, type DetectResult } from './detect.ts';
 import {
   loadImportRedactionPatterns,
+  MESSAGE_ANCHOR_RE,
+  onlyMessages,
   PAGE_CEILING_FILL,
   PART_TARGET_BYTES,
   redactSession,
@@ -80,9 +84,9 @@ import {
   withSavedSpeakers,
 } from './render.ts';
 import { redactAgain } from './known-secrets.ts';
-import { keepAddedText } from './saved-page.ts';
-import { continueConversation, findConversation, hasOlderExports, keepsOutNewMessages, MAYBE_SAME, OLDER_PAGE_NOT_WRITABLE, readKnownConversations, refusesWrites, type KnownConversation, type KnownConversations, type OwnerDecides, type PageRef } from './known-conversations.ts';
-import { goneFrom, keepSavedTurns, readSavedTurns } from './saved-turns.ts';
+import { keepAddedText, type SavedTurn } from './saved-page.ts';
+import { findConversation, hasOlderExports, MAYBE_SAME, readKnownConversations, type KnownConversation, type KnownConversations, type PageRef } from './known-conversations.ts';
+import { goneFrom, keepSavedTurns, readSavedTurns, turnOf } from './saved-turns.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { effectiveBytesBlock } from '../import-screen.ts';
@@ -125,6 +129,8 @@ export interface TranscriptsIngestOpts {
    * direct importer is refused there. Without it the direct importer runs.
    */
   context?: OperationContext;
+  /** Leave out a session whose page was deleted from this source, for a caller nobody asked to bring one back. Off: an import saves it again. */
+  leaveOutDeleted?: boolean;
   /** #12830: opt in to importing Codex guardian_review approval rollouts (skipped by default). */
   includeGuardian?: boolean;
   /** The chats that other programs' pages already hold, when the caller has read them (known-conversations.ts). */
@@ -161,13 +167,13 @@ export interface IngestSessionOutcome {
   /** Request ids of accepted writes still publishing: the session lands on a later run without a new admission. */
   pending?: string[];
   /** C-19: a session with no timestamps is skipped (never fabricated), not errored. `purged`: its owner purged a page of it (`purgedSlug`), so nothing of it is written until the purge is taken back. */
-  skipped?: 'no_timestamp' | 'purged' | 'already_there' | OwnerDecides;
+  skipped?: 'no_timestamp' | 'purged' | 'deleted' | 'already_there' | typeof MAYBE_SAME;
   purgedSlug?: string;
+  /** Where that page was, when it was in another source. */
+  purgedSource?: string;
   title?: string;
-  /** The page another program wrote for this chat: it holds all of it (`already_there`), took its new messages (no `skipped`), only looks like it (`maybe_same`), or lacks new messages gbrain may not write to it (`older_page_not_writable`). */
+  /** The page another program wrote for this chat: it holds all of it (`already_there`), lacks messages, which are on gbrain's own page (no `skipped`), or only looks like it (`maybe_same`). */
   olderPage?: PageRef;
-  /** Messages in the middle of the chat that weren't found on `olderPage`: it lacks them, or has them in other words. They were not added. */
-  unmatched?: number;
 }
 
 export interface IngestFileOutcome {
@@ -215,10 +221,12 @@ export interface TranscriptsIngestResult {
   sessionsSkippedPurged?: number;
   /** Chats that a page another program wrote already holds whole; nothing is written for them. */
   sessionsAlreadyThere?: number;
-  /** Chats whose new messages went onto the page another program wrote. */
+  /** Chats of which a page another program wrote lacks messages: those were saved on a page of their own. */
   sessionsContinued?: number;
   /** Chats not saved until their owner decides (`OwnerDecides`). */
   sessionsUndecided?: number;
+  /** Sessions whose page was deleted here, with `leaveOutDeleted`: left out, not an error. */
+  sessionsSkippedDeleted?: number;
   redactions: number;
   imperatives: number;
   /** Turns kept on saved pages whose chat file no longer holds them (#13414). */
@@ -397,10 +405,20 @@ export async function runTranscriptsIngest(
           continue;
         }
 
-        const purgedSlug = opts.dryRun ? null : await purgedPageOfChat(engine, opts.sourceId ?? 'default', transcriptPartId(session.meta, 1, opts.provider));
-        if (purgedSlug) {
-          Object.assign(outcome, { skipped: 'purged', code: 'purged_content', purgedSlug });
+        const partId = transcriptPartId(session.meta, 1, opts.provider);
+        const purgedSlug = opts.dryRun ? null : await purgedPageOfChat(engine, opts.sourceId ?? 'default', partId);
+        const purged = purgedSlug ? { slug: purgedSlug, source_id: opts.sourceId ?? 'default' }
+          : opts.dryRun || opts.provider || !hasOlderExports(session.meta.harness) ? null : await purgedCopyOfChat(engine, opts.sourceId ?? 'default', partId, session.meta.sessionId);
+        if (purged) {
+          Object.assign(outcome, { skipped: 'purged', code: 'purged_content', purgedSlug: purged.slug, ...(purged.source_id === (opts.sourceId ?? 'default') ? {} : { purgedSource: purged.source_id }) });
           result.sessionsSkippedPurged = (result.sessionsSkippedPurged ?? 0) + 1;
+          step = await gen.next();
+          continue;
+        }
+
+        if (opts.leaveOutDeleted && !opts.dryRun && await deletedPageOfChat(engine, opts.sourceId ?? 'default', transcriptPartId(session.meta, 1, opts.provider))) {
+          outcome.skipped = 'deleted';
+          result.sessionsSkippedDeleted = (result.sessionsSkippedDeleted ?? 0) + 1;
           step = await gen.next();
           continue;
         }
@@ -419,7 +437,7 @@ export async function runTranscriptsIngest(
           const redact = (s: ParsedSession) => redactSession(s, { userPatternsPath: opts.userPatternsPath, patterns: redactionPatterns });
           pageCeiling ??= opts.dryRun ? Math.floor(PAGE_MAX_BYTES * PAGE_CEILING_FILL) : await transcriptPageCeiling(engine);
           const stored = opts.dryRun
-            ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, savedSlug: null, titleOverCap: false, unmarked: false }
+            ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, savedSlug: null, titleOverCap: false, unmarked: false, rest: false }
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
           const savedTurns = async () => (stored.savedSlug ? (await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1), [], [], { undated: !fileHasTimes(session) }))?.turns ?? [] : []);
           const secrets = opts.dryRun ? null : await redactAgain(engine, { lane: 'import', sourceId: opts.sourceId ?? 'default', harness: opts.provider ?? session.meta.harness, id: transcriptFullId(session.meta.sessionId, opts.provider) },
@@ -433,18 +451,29 @@ export async function runTranscriptsIngest(
             if (kept.kept) outcome.keptTurns = kept.kept;
           }
           outcome.imperatives = redacted.imperativesFlagged;
-          if (!saved && hasOlderExports(session.meta.harness) && !opts.provider && !opts.asNew?.includes(session.meta.sessionId) && (!opts.context || opts.context.remote === false)
-            && !(opts.dryRun && (await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling)).savedSlug)) {
-            const older = await findConversation(engine, known ??= await readKnownConversations(engine), opts.sourceId ?? 'default', session, redacted);
-            if (older) {
-              if (await keepOlderPage(engine, opts, session, redacted, older, outcome, result)) newWorkSessions++;
+          let older: Extract<KnownConversation, { state: 'same' | 'continued' }> | null = null;
+          if ((!saved || stored.rest) && hasOlderExports(session.meta.harness) && !opts.provider && !opts.asNew?.includes(session.meta.sessionId) && (!opts.context || opts.context.remote === false)
+            && !(opts.dryRun && await savedWhole(engine, opts.sourceId ?? 'default', session.meta, pageCeiling))) {
+            const found = await findConversation(engine, known ??= await readKnownConversations(engine), opts.sourceId ?? 'default', session, redacted);
+            // With a page of its own already, a page that only looks like the chat changes nothing.
+            if (found && found.state !== MAYBE_SAME) older = found;
+            if (found) Object.assign(outcome, { olderPage: found.page, ...(redacted.session.meta.title ? { title: redacted.session.meta.title } : {}) });
+            // Everything a page of its own has is on the older ones now too: it stays as it is.
+            const settled = !!saved && !!older && !messagesToKeep(redacted, older.missing, saved.turns, kept?.origin).includes(true);
+            if (found && (settled || !saved && found.state !== 'continued')) {
+              Object.assign(outcome, found.state === MAYBE_SAME ? { skipped: MAYBE_SAME, code: MAYBE_SAME } : { skipped: 'already_there' }, { baseSlug: found.page.slug });
+              if (found.state === MAYBE_SAME) result.sessionsUndecided = (result.sessionsUndecided ?? 0) + 1;
+              else result.sessionsAlreadyThere = (result.sessionsAlreadyThere ?? 0) + 1;
               items.succeed();
               step = await gen.next();
               continue;
             }
           }
+          const keep = older && messagesToKeep(redacted, older.missing, saved?.turns ?? [], kept?.origin);
+          const rest = older && keep?.includes(false) ? older : null;
+          if (rest) redacted = onlyMessages(redacted, keep!);
           if (ownerStamp === undefined) ownerStamp = opts.dryRun ? { member: null } : await sourceSpeakerOwnerStamp(engine, opts.sourceId ?? 'default');
-          const renderOpts = { sourcePath: session.meta.sourcePath ?? path, layout: stored.layout, partTargetBytes: stored.partTargetBytes, existing: stored.titleOverCap, provider: opts.provider,
+          const renderOpts = { sourcePath: session.meta.sourcePath ?? path, layout: stored.layout, partTargetBytes: stored.partTargetBytes, existing: stored.titleOverCap, provider: opts.provider, rest: !!rest,
             ...(stored.unmarked || !ownerStamp ? {} : { owner: ownerStamp }) };
           const rendered = renderSessionParts(redacted, renderOpts);
           if (!opts.dryRun) await refusePurgedSession(engine, opts.sourceId ?? 'default', redacted, renderOpts);
@@ -461,7 +490,7 @@ export async function runTranscriptsIngest(
             // the first N eligible sessions — an upper bound on what the write
             // path would import.
             newWorkSessions++;
-          } else if (await importSession(engine, opts, { coordinator, items, path, session, redacted, rendered, savedSlug: stored.savedSlug, outcome, result })) {
+          } else if (await importSession(engine, opts, { coordinator, items, path, session, redacted, rendered, rest: rest && { page: rest.page, labels: rest.labels }, wasRest: stored.rest, savedSlug: stored.savedSlug, outcome, result })) {
             newWorkSessions++;
           }
           if (outcome.pending) {
@@ -469,6 +498,8 @@ export async function runTranscriptsIngest(
             result.cleanScan = false;
           } else {
             items.succeed();
+            if (rest && outcome.statuses.every(status => status === 'skipped')) result.sessionsAlreadyThere = (result.sessionsAlreadyThere ?? 0) + 1;
+            else if (rest) result.sessionsContinued = (result.sessionsContinued ?? 0) + 1;
             result.sessionsImported++;
             result.redactions += outcome.redactions;
             result.imperatives += outcome.imperatives;
@@ -541,41 +572,42 @@ async function refusePurgedSession(engine: BrainEngine, sourceId: string, redact
     `Leave it out, or run gbrain pages unpurge ${purged.slug} to allow it again.`);
 }
 
-/** The chat stays on the page another program wrote: as it is, or with the messages that came later. Returns whether something was written. */
-async function keepOlderPage(engine: BrainEngine, opts: TranscriptsIngestOpts, session: ParsedSession, redacted: RedactedSession, older: KnownConversation,
-  outcome: IngestSessionOutcome, result: TranscriptsIngestResult): Promise<boolean> {
-  Object.assign(outcome, { olderPage: older.page, baseSlug: older.page.slug, ...(redacted.session.meta.title ? { title: redacted.session.meta.title } : {}) });
-  const undecided = (code: OwnerDecides) => {
-    Object.assign(outcome, { skipped: code, code, parts: 0 });
-    result.sessionsUndecided = (result.sessionsUndecided ?? 0) + 1;
-    return false;
-  };
-  if (older.state === MAYBE_SAME) return undecided(MAYBE_SAME);
-  if (older.unmatched) outcome.unmatched = older.unmatched;
-  if (older.state === 'same') {
-    outcome.skipped = 'already_there';
-    result.sessionsAlreadyThere = (result.sessionsAlreadyThere ?? 0) + 1;
-    return false;
+/** From this length on a saved turn is known by its beginning: of a longer message (an answer that was still being written, or one in several blocks). */
+const BEGINNING = 20;
+
+/** Which messages go onto gbrain's own page: those no other page holds, and those already on it, so that none ever moves. */
+function messagesToKeep(redacted: RedactedSession, missing: readonly boolean[], onPage: readonly SavedTurn[], origin?: readonly number[]): boolean[] {
+  const left = new Map<string, number>(), keyOf = (turn: SavedTurn) => `${turn.label}\u0000${turn.text}`;
+  for (const turn of onPage) left.set(keyOf(turn), (left.get(keyOf(turn)) ?? 0) + 1);
+  const find = turnFinder(onPage, BEGINNING);
+  const begun = (m: TranscriptMessage) => { const turn = turnOf(m, m.text); return find(turn.text, one => one.label === turn.label && one.text !== turn.text) !== null; };
+  const keep = missing.map((lacks, i) => lacks || origin?.[i] === -1 || begun(redacted.session.messages[i]!)), keys = redacted.session.messages.map(m => keyOf(turnOf(m, m.text)));
+  const counts = (i: number) => { const n = left.get(keys[i]!) ?? 0; left.set(keys[i]!, n - 1); return n > 0; };
+  keep.forEach((kept, i) => { if (kept) counts(i); });
+  for (let i = keep.length - 1; i >= 0; i--) if (!keep[i]) keep[i] = counts(i);
+  return keep;
+}
+
+/** gbrain's own page of the chat is there and holds all of it. */
+async function savedWhole(engine: BrainEngine, sourceId: string, meta: ParsedSession['meta'], pageCeiling: number): Promise<boolean> {
+  const stored = await storedTranscriptLayout(engine, sourceId, meta, pageCeiling);
+  return !!stored.savedSlug && !stored.rest;
+}
+
+const REST_NOTE = /^The other messages of this conversation are on (?:\[\[[^\]\n]+\]\]|a page in another source|another page)\.$/;
+/** The line above the first message of a page that holds only part of a chat. It names no page that lies in another source, or that is private while this one isn't. */
+const restNote = (page: PageRef, sourceId: string, named: boolean) => `The other messages of this conversation are on ${page.source_id !== sourceId ? 'a page in another source' : named ? `[[${page.slug}]]` : 'another page'}.`;
+
+/** Puts the note on the first page; what an earlier run wrote there came along with the text above the first message. */
+function setRestNote(parts: readonly RenderedPart[], note: string | null): void {
+  for (const part of parts) {
+    const lines = part.body.split('\n'), first = lines.findIndex(line => MESSAGE_ANCHOR_RE.test(line));
+    const above = lines.slice(0, first).filter(line => !REST_NOTE.test(line)).join('\n').trim();
+    const body = [note && part === parts[0] ? note : '', above, lines.slice(first).join('\n')].filter(Boolean).join('\n\n');
+    if (body === part.body) continue;
+    part.body = body;
+    part.content = renderPartContent(part.frontmatter, body);
   }
-  if (await keepsOutNewMessages(engine, opts.sourceId ?? 'default', older)) return undecided(OLDER_PAGE_NOT_WRITABLE);
-  outcome.parts = 1;
-  if (!opts.dryRun) {
-    try {
-      await continueConversation(engine, opts.context, older, redacted,
-        async (ctx, page, revision, text) => (await transcriptPartRequest(ctx, page.source_id, page.slug, { expected_revision: revision, content: text })).requestId);
-    } catch (error) {
-      if (!refusesWrites(error, older.page, opts.sourceId ?? 'default')) throw error;
-      return undecided(OLDER_PAGE_NOT_WRITABLE);
-    }
-    result.pages.imported++;
-    if (older.page.source_id === (opts.sourceId ?? 'default')) result.slugsTouched.push(older.page.slug);
-  }
-  outcome.statuses.push(opts.dryRun ? 'planned' : 'imported');
-  result.sessionsImported++;
-  result.sessionsContinued = (result.sessionsContinued ?? 0) + 1;
-  result.redactions += outcome.redactions;
-  result.imperatives += outcome.imperatives;
-  return true;
 }
 
 /**
@@ -588,9 +620,9 @@ async function keepOlderPage(engine: BrainEngine, opts: TranscriptsIngestOpts, s
  */
 async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, run: {
   coordinator: OperationContext | null; items: ItemRun; path: string; session: ParsedSession; redacted: RedactedSession;
-  rendered: RenderSessionResult; savedSlug: string | null; outcome: IngestSessionOutcome; result: TranscriptsIngestResult;
+  rendered: RenderSessionResult; rest: { page: PageRef; labels: Record<string, unknown> } | null; wasRest: boolean; savedSlug: string | null; outcome: IngestSessionOutcome; result: TranscriptsIngestResult;
 }): Promise<boolean> {
-  const { coordinator, items, path, session, redacted, rendered, savedSlug, outcome, result } = run;
+  const { coordinator, items, path, session, redacted, rendered, rest, wasRest, savedSlug, outcome, result } = run;
   if (!coordinator) await releaseOwnerFacts(engine, opts.sourceId ?? 'default', rendered.parts);
   const sourceKind = `transcript:${outcome.harness}`;
   // The RESOLVED base slug: identity dedup can resolve part 1 to an
@@ -602,6 +634,9 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
   let resolvedBaseSlug = rendered.baseSlug;
   await keepAddedText(engine, opts.sourceId ?? 'default', savedSlug ?? rendered.baseSlug, rendered.parts, { undated: !fileHasTimes(session) });
   await keepPartSettings(engine, opts.sourceId, rendered.parts, await staleParts(engine, opts.sourceId, resolvedBaseSlug, rendered.parts.length));
+  // What the older page keeps from others, this one does too.
+  for (const part of rest ? rendered.parts : []) if (keepLeftOutLabels({ type: 'conversation', frontmatter: part.frontmatter }, rest!.labels).length) part.content = renderPartContent(part.frontmatter, part.body);
+  if (rest || wasRest) setRestNote(rendered.parts, rest && restNote(rest.page, opts.sourceId ?? 'default', Object.entries(rest.labels).every(([label, value]) => isDeepStrictEqual(rendered.parts[0]!.frontmatter[label], value))));
   for (const part of rendered.parts) {
     let r: { slug: string; status: 'imported' | 'skipped' | 'error' };
     try {
@@ -896,11 +931,12 @@ export async function transcriptPageCeiling(engine: BrainEngine): Promise<number
  * (or the ceiling, when that is lower) and the current ceiling.
  */
 async function storedTranscriptLayout(engine: BrainEngine, sourceId: string, meta: ParsedSession['meta'], pageCeiling: number, provider?: string):
-  Promise<{ layout: TranscriptLayout; partTargetBytes: number; existingSlug: string | null; savedSlug: string | null; titleOverCap: boolean; unmarked: boolean }> {
+  Promise<{ layout: TranscriptLayout; partTargetBytes: number; existingSlug: string | null; savedSlug: string | null; titleOverCap: boolean; unmarked: boolean; rest: boolean }> {
   const [first, second] = [transcriptPartId(meta, 1, provider), transcriptPartId(meta, 2, provider)];
-  const rows = await engine.executeRaw<{ slug: string; title: string; fid: string; ti: unknown; trusted: boolean; marked: boolean }>(
+  const rows = await engine.executeRaw<{ slug: string; title: string; fid: string; ti: unknown; trusted: boolean; marked: boolean; rest: boolean }>(
     `SELECT p.slug, p.title, p.frontmatter->>'id' AS fid, p.frontmatter->'transcript_import' AS ti,
             ((p.frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL OR p.frontmatter->'transcript_import'->>'owner_turns' = '0') AS marked,
+            COALESCE(p.frontmatter->'transcript_import'->>'rest' = 'true', false) AS rest,
             ${importerWroteLiveTextSql('p', '$4', { legacy: true })} AS trusted
        FROM pages p
       WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.frontmatter->>'id' IN ($2, $3) ORDER BY p.id`,
@@ -920,11 +956,13 @@ async function storedTranscriptLayout(engine: BrainEngine, sourceId: string, met
   // With part 1 deleted, the other parts still hold turns.
   const savedSlug = partOne?.slug ?? rows.find(row => row.fid === second && row.slug.endsWith('-p2'))?.slug.slice(0, -'-p2'.length) ?? null;
   const unmarked = partOne !== undefined && partOne.marked !== true;
-  if (!split) return { layout: 'single', partTargetBytes: pageCeiling, existingSlug: partOne?.slug ?? null, savedSlug, titleOverCap, unmarked };
+  // Whoever wrote the page last: text somebody added doesn't make it the whole chat.
+  const rest = rows.some(row => row.rest === true);
+  if (!split) return { layout: 'single', partTargetBytes: pageCeiling, existingSlug: partOne?.slug ?? null, savedSlug, titleOverCap, unmarked, rest };
   const floor = Math.min(PART_TARGET_BYTES, pageCeiling);
   const pinned = [one?.part_bytes, importMeta(partTwo)?.part_bytes]
     .find(v => Number.isSafeInteger(v) && (v as number) >= floor && (v as number) <= pageCeiling) as number | undefined;
-  return { layout: 'split', partTargetBytes: pinned ?? floor, existingSlug: partOne?.slug ?? null, savedSlug, titleOverCap, unmarked };
+  return { layout: 'split', partTargetBytes: pinned ?? floor, existingSlug: partOne?.slug ?? null, savedSlug, titleOverCap, unmarked, rest };
 }
 
 /** Fold one file's adapter diagnostics into its outcome and the run result (drift, skipped lines, truncation). */

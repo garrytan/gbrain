@@ -18,12 +18,20 @@ import { createHash } from 'node:crypto';
 import { dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
+import { withoutOwnText } from '../google/own-text-section.ts';
+import { withAgedOut, type SlackPageMessage } from './aging.ts';
 import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSkippable, SlackUser } from './types.ts';
 
 /** A rendered page larger than this is held, never truncated. */
 export const MAX_SLACK_PAGE_BYTES = 2 * 1024 * 1024;
 /** Bumped when the render changes, so every day in the lookback re-renders once. */
 const RENDER_VERSION = 1;
+const DELETED = '_(message deleted)_';
+const REPLY = '↳ ';
+const BROADCAST = `${REPLY}(thread reply, also sent to the channel) `;
+const FORWARD = '↪ (forwarded by ';
+/** The first line of a message on a page. One without words ends behind the colon when it is the page's last. */
+const MESSAGE_RE = /^\*\*(.+?)\*\* \((\d{4}-\d{2}-\d{2}) (\d{1,2}):(\d{2}) ([AP])M\):(?: (.*))?$/;
 
 export class SlackPageTooLargeError extends Error {
   readonly code = 'connector_item_too_large';
@@ -127,6 +135,8 @@ export interface SlackDayInput {
   users: Readonly<Record<string, SlackUser>>;
   privateOnly: boolean;
   skip: readonly SlackSkippable[];
+  /** What the stored page has, and Slack dropped by age. */
+  aged?: readonly SlackPageMessage[];
 }
 
 /** Whether a message is left out of the page (T11 skips; Slack's own thread-join noise is never a turn). */
@@ -159,7 +169,7 @@ export function slackDayFingerprint(input: Pick<SlackDayInput, 'channel' | 'mess
   const rows = input.messages.map(m => {
     const forwards = forwardedMessages(m);
     return [m.ts, m.subtype ?? '', m.user ?? '', m.text ?? '', m.edited?.ts ?? '', m.reply_count ?? 0, m.latest_reply ?? '',
-      (m.files ?? []).map(f => f.name ?? f.title ?? ''), m.bot_profile?.name ?? m.username ?? '',
+      (m.files ?? []).map(fileText), m.bot_profile?.name ?? m.username ?? '',
       ...(forwards.length ? [forwards.map(f => [f.writtenAt, f.user ?? '', f.username ?? '', f.text])] : [])];
   });
   return createHash('sha256').update(JSON.stringify([RENDER_VERSION, input.channel.name, input.channel.isPrivate, input.privateOnly, rows])).digest('hex').slice(0, 32);
@@ -173,14 +183,15 @@ function messageLines(m: SlackMessage, users: Readonly<Record<string, SlackUser>
   const userName = (id: string) => users[id]?.name ?? id;
   const files = (m.files ?? []).map(fileText);
   const said = !m.text?.trim() && !files.length && forwards.length ? '_(forwarded a message)_' : slackText(m.text ?? '', userName);
-  const lines = m.subtype === 'tombstone' ? ['_(message deleted)_']
+  const lines = m.subtype === 'tombstone' ? [DELETED]
     : neutralizeOutsideText([said, files.join(' ')].filter(Boolean).join('\n').split(/\r\n?|[\n\u2028\u2029]/).map(line => line.trimStart()).filter(Boolean).join('\n')).split('\n');
   const edited = m.edited ? ' _(edited)_' : '';
-  const text = `${marker}${lines.shift() ?? ''}`;
+  const first = lines.shift() ?? '';
+  const text = `${marker}${!marker && first.startsWith(FORWARD) ? '\\' : ''}${first}`;
   for (let i = 0; i < lines.length; i++) if (BUILTIN_PATTERNS.some(p => p.regex.test(lines[i]!.trim()))) lines[i] = `\\${lines[i]}`;
   // An author the workspace does not list goes by the name Slack sent with the forward.
   const quoted = forwards.flatMap(f => messageLines({ ...f, user: f.user && users[f.user] && users[f.user]!.name !== f.user ? f.user : undefined, username: f.username ?? f.user },
-    users, `↪ (forwarded by ${speakerName(base)}${f.writtenAt ? `, written ${anchorTime(f.writtenAt)}` : ''}) `));
+    users, `${FORWARD}${speakerName(base)}${f.writtenAt ? `, written ${anchorTime(f.writtenAt)}` : ''}) `));
   if (!lines.length) return [`**${speaker}** (${anchorTime(m.ts)}): ${text}${edited}`, ...quoted];
   return [`**${speaker}** (${anchorTime(m.ts)}): ${text}`, ...lines.slice(0, -1), `${lines.at(-1)}${edited}`, ...quoted];
 }
@@ -193,23 +204,152 @@ function chatNames(channel: SlackChannelInfo): { title: string; line: string } {
   return { title: `#${name}`, line: `**Channel:** #${inline(name)}` };
 }
 
+/**
+ * A message in the page's header: its Slack id in base 36, whether it is a reply (`+`), was also sent to the channel (`@` and
+ * the thread's id) or is only a deleted one's place (`-`), and after a `.` a mark of its text, which tells its lines from
+ * others of the same minute.
+ */
+const shortId = (ts: string) => Math.round(Number(ts) * 1e6).toString(36);
+const longId = (short: string) => (parseInt(short, 36) / 1e6).toFixed(6);
+const textOf = (m: Pick<SlackPageMessage, 'lines'>) => m.lines.join('\n').trimEnd();
+export const markOf = (m: Pick<SlackPageMessage, 'lines'>) => (parseInt(createHash('sha256').update(textOf(m)).digest('hex').slice(0, 8), 16) % 36 ** 4).toString(36);
+const headerWord = (m: SlackPageMessage) => `${shortId(m.ts)}${m.thread ? `@${shortId(m.thread)}` : m.isReply ? '+' : ''}${m.isPlace ? '-' : ''}.${m.mark ?? markOf(m)}`;
+const WORD_RE = /^([0-9a-z]+)(?:@([0-9a-z]+)|(\+))?(-)?\.([0-9a-z]+)$/;
+
+/** What Slack shows of the day, as it stands on the page. */
+export function slackDayMessages(input: Pick<SlackDayInput, 'messages' | 'replies' | 'users' | 'skip'>): SlackPageMessage[] {
+  const out: SlackPageMessage[] = [];
+  const put = (m: SlackMessage, marker: string, more: Pick<SlackPageMessage, 'isReply' | 'thread' | 'parent'>) => {
+    const message = { ts: longId(shortId(m.ts)), isPlace: m.subtype === 'tombstone', ...more, lines: messageLines(m, input.users, marker) };
+    out.push(message);
+    return message;
+  };
+  for (const m of input.messages) {
+    if (skippedMessage(m, input.skip)) continue;
+    if (m.subtype === 'thread_broadcast') { put(m, BROADCAST, { isReply: false, thread: m.thread_ts ?? '0', parent: null }); continue; }
+    const parent = put(m, '', { isReply: false, thread: null, parent: null }).ts;
+    for (const reply of input.replies.get(m.ts) ?? []) {
+      if (reply.subtype !== 'thread_broadcast' && !skippedMessage(reply, input.skip)) put(reply, REPLY, { isReply: true, thread: null, parent });
+    }
+  }
+  return out;
+}
+
+interface SlackPageBlock { minute: number; words: string; lines: string[] }
+const minuteOf = (ts: string) => Math.floor(tsMs(ts) / 60_000) * 60_000;
+
+/** What looks like a message on a day page, each with the lines up to the next one. */
+function messageBlocks(text: string): SlackPageBlock[] {
+  const blocks: SlackPageBlock[] = [];
+  let open: string[] | null = null;
+  for (const line of withoutOwnText(text).split('\n')) {
+    const [, , day, hour, minute, half, words = ''] = MESSAGE_RE.exec(line) ?? [];
+    if (day !== undefined && !words.startsWith(FORWARD)) {
+      open = [line];
+      // A page's last line loses the space at its end.
+      blocks.push({ minute: Date.parse(`${day}T${String(Number(hour) % 12 + (half === 'P' ? 12 : 0)).padStart(2, '0')}:${minute}:00Z`), words: `${words} `, lines: open });
+    } else if (!line.trim()) open = null;
+    else open?.push(line);
+  }
+  return blocks;
+}
+
+/** A message's first line without its words, and with `words` in their place. */
+function saying(m: SlackPageMessage, words: string): string {
+  const first = m.lines[0]!, said = MESSAGE_RE.exec(first)?.[6];
+  return `${said === undefined ? first : first.slice(0, first.length - said.length - 1)} ${[BROADCAST, REPLY].find(mark => `${said} `.startsWith(mark)) ?? ''}${words}`.trimEnd();
+}
+
+/** Whether `lines` are only the place of a message that said something else. */
+export const isSlackPlace = (m: SlackPageMessage, lines: readonly string[]): boolean => m.mark !== undefined && lines.length === 1 && lines[0] === saying(m, DELETED);
+
+/** A message whose text somebody took off the page while answers below it stay: only its place. */
+export const slackPlaceOf = (m: SlackPageMessage): SlackPageMessage => ({ ...m, mark: m.mark ?? markOf(m), isPlace: true, lines: [saying(m, DELETED)] });
+
+/**
+ * What stands on a page now of each of its messages, `made`, as they were when it was saved: those of its lines that are
+ * still there, and nothing for one without any. A line counts as the same as on `ownTextBeside`, apart from spaces around
+ * it, so that each one is either a message's or, when somebody wrote or changed it, kept with their notes. Where several
+ * messages have a line, the one that also has most of the next ones gets it, then the one the line before belongs to, then
+ * the next one. A message without its first line has its place and the rest.
+ */
+export function slackStandingLines(text: string, made: readonly SlackPageMessage[]): Map<string, string[]> {
+  const now = withoutOwnText(text).split('\n').map(line => line.trim()).filter(Boolean);
+  const was = made.map(m => m.lines.map(line => line.trim())), there = was.map(lines => lines.map(() => false));
+  const having = new Map<string, Set<number>>();
+  for (const [at, lines] of was.entries()) for (const line of lines) having.set(line, (having.get(line) ?? new Set()).add(at));
+  for (let n = 0, open = 0; n < now.length;) {
+    let best = { at: -1, from: 0, length: 0 };
+    const isCloser = (at: number) => (at < open ? 1 : 0) < (best.at < open ? 1 : 0);
+    for (const at of having.get(now[n]!) ?? []) {
+      const from = was[at]!.findIndex((line, i) => line === now[n] && !there[at]![i]);
+      if (from < 0) continue;
+      let length = 1;
+      while (from + length < was[at]!.length && !there[at]![from + length] && was[at]![from + length] === now[n + length]) length++;
+      if (length > best.length || length === best.length && isCloser(at)) best = { at, from, length };
+    }
+    if (best.length) { there[best.at]!.fill(true, best.from, best.from + best.length); open = best.at; }
+    n += best.length || 1;
+  }
+  return new Map(made.flatMap((m, at) => {
+    const lines = m.lines.filter((_, i) => there[at]![i]);
+    return lines.length ? [[m.ts, there[at]![0] ? lines : [saying(m, ''), ...lines]] as const] : [];
+  }));
+}
+
+/**
+ * The messages on a stored day page, without what others wrote on it. The page's header says which they are, and each has the
+ * lines of its minute with its mark, or the next ones left there when somebody changed its text. On a page from before that,
+ * what looks like a message is one, and has the id of the one in `shown` that says the same; without one, or when there are
+ * fewer of those, it is taken for the first of its minute, which keeps it when in doubt.
+ */
+export function slackStoredMessages(page: { text: string; ids: unknown }, dayStart: number, shown: readonly SlackPageMessage[]): SlackPageMessage[] {
+  const blocks = messageBlocks(page.text);
+  let parent: string | null = null;
+  const below = (m: Omit<SlackPageMessage, 'parent'>): SlackPageMessage => {
+    if (!m.isReply) parent = m.ts;
+    return { ...m, parent: m.isReply ? parent : null };
+  };
+  if (typeof page.ids === 'string') {
+    const words = page.ids.split(' ').flatMap(word => {
+      const [, id, thread, reply, place, mark] = WORD_RE.exec(word) ?? [];
+      return id ? [{ ts: longId(id), thread: thread ? longId(thread) : null, isReply: !!reply, isPlace: !!place, mark: mark! }] : [];
+    });
+    const left = Map.groupBy(blocks, b => b.minute), lines = new Map<object, string[]>();
+    const take = (word: typeof words[number], isIt: (lines: { lines: string[] }) => boolean) => {
+      const there = left.get(minuteOf(word.ts)) ?? [], at = there.findIndex(isIt);
+      if (at >= 0) lines.set(word, there.splice(at, 1)[0]!.lines);
+    };
+    for (const word of words) take(word, b => markOf(b) === word.mark);
+    for (const word of words) if (!lines.has(word)) take(word, () => true);
+    return words.flatMap(({ mark, ...word }, i) => {
+      const there = lines.get(words[i]!), m = below({ ...word, lines: there ?? [] });
+      return there ? [markOf(m) === mark ? m : { ...m, mark }] : [];
+    });
+  }
+  const taken = new Set(shown.map(m => m.ts)), now = Map.groupBy(shown, m => `${minuteOf(m.ts)} ${textOf(m)}`);
+  const were = Map.groupBy(blocks, b => `${b.minute} ${textOf(b)}`);
+  const firstOf = (minute: number): string => {
+    for (let at = minute * 1000; ; at++) {
+      const ts = (at / 1e6).toFixed(6);
+      if (!taken.has(ts)) { taken.add(ts); return ts; }
+    }
+  };
+  // Slack puts nothing on a day that is older than it.
+  return blocks.filter(b => b.minute >= Math.floor(dayStart / 60_000) * 60_000).map(b => {
+    const key = `${b.minute} ${textOf(b)}`, same = now.get(key) ?? [];
+    const is = same.length >= were.get(key)!.length ? same[were.get(key)!.indexOf(b)] : undefined;
+    const marker = [BROADCAST, REPLY].find(mark => b.words.startsWith(mark)) ?? '';
+    return below({ ts: is?.ts ?? firstOf(b.minute), lines: b.lines, isReply: marker === REPLY, thread: marker === BROADCAST ? is?.thread ?? '0' : null,
+      isPlace: b.lines.length === 1 && b.words.slice(marker.length).trim() === DELETED });
+  });
+}
+
 export function renderSlackDay(input: SlackDayInput): string {
   const { channel, day } = input;
   const isPrivate = input.privateOnly || channel.isPrivate;
-  const shown = input.messages.filter(m => !skippedMessage(m, input.skip));
-  const body: string[] = [];
-  let count = 0;
-  for (const m of shown) {
-    const broadcast = m.subtype === 'thread_broadcast';
-    body.push(...messageLines(m, input.users, broadcast ? '↳ (thread reply, also sent to the channel) ' : ''));
-    count++;
-    if (broadcast) continue;
-    for (const reply of input.replies.get(m.ts) ?? []) {
-      if (reply.subtype === 'thread_broadcast' || skippedMessage(reply, input.skip)) continue;
-      body.push(...messageLines(reply, input.users, '↳ '));
-      count++;
-    }
-  }
+  const messages = withAgedOut(slackDayMessages(input), input.aged ?? []);
+  const count = messages.length;
   const names = chatNames(channel);
   const frontmatter: Record<string, unknown> = {
     type: 'slack',
@@ -222,10 +362,11 @@ export function renderSlackDay(input: SlackDayInput): string {
     slack_channel: channel.name,
     ...(channel.kind ? { slack_chat_kind: channel.kind } : {}),
     messages: count,
+    ...(count ? { slack_ids: messages.map(headerWord).join(' ') } : {}),
     ...(isPrivate ? { visibility: 'private' } : {}),
   };
   const lines = [`# ${inline(names.title)} ${day}`, '',
-    `${names.line} (${channel.id}) · **Day:** ${day} (${input.timezone}) · **Messages:** ${count}`, '', ...body];
+    `${names.line} (${channel.id}) · **Day:** ${day} (${input.timezone}) · **Messages:** ${count}`, '', ...messages.flatMap(m => m.lines)];
   const page = `---\n${dumpFrontmatterYaml(frontmatter, { lineWidth: 1000 })}---\n\n${lines.join('\n')}\n`;
   const bytes = Buffer.byteLength(page, 'utf8');
   if (bytes > MAX_SLACK_PAGE_BYTES) throw new SlackPageTooLargeError(bytes);

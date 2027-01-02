@@ -8,7 +8,7 @@ import type { ProviderKeyReport } from '../core/ai/saved-key-report.ts';
 import { firstSavedKeys, savedKeyId, SAVED_KEY_PROVIDERS, SERVICE_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
 import type { GitHubSourceKey } from '../core/github-saved-key.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { connectorEnvVarNames } from '../core/connectors/credentials.ts';
+import { connectorEnvVarNames, SIGN_IN_PROVIDERS } from '../core/connectors/credentials.ts';
 import {
   isTokenProviderName,
   type ConnectorCredential,
@@ -81,6 +81,8 @@ export interface ProviderRow extends ProviderKeyReport {
   /** False when GBrain stores this provider's key but nothing reads it yet. */
   saved_key_used: boolean;
   can_test: boolean;
+  /** True only when everything saved for this provider is encrypted, and whatever is saved from now on will be. */
+  saved_key_encrypted: boolean;
   /** Sources that name their own environment variable, so they ignore the key shown here. */
   sources_using_other_keys: Array<{ source_id: string; env_var_name: string }> | null;
   /** GitHub only: the token each source reads with, and the private repositories the owner allowed for the saved key. null: could not be checked. */
@@ -143,13 +145,7 @@ export interface ConnectionsServiceDeps {
   idempotencyTtlMs?: number;
 }
 
-export const CONNECTOR_STORE_PROVIDERS: readonly CredentialProviderName[] = [
-  'chatgpt',
-  'claude',
-  'fireflies',
-  'slack',
-  'imessage',
-];
+export const CONNECTOR_STORE_PROVIDERS = SIGN_IN_PROVIDERS;
 
 const CONNECTOR_STORE_SET = new Set<string>(CONNECTOR_STORE_PROVIDERS);
 const ACCOUNT_RE = /^[a-z0-9._@+-]{1,128}$/;
@@ -234,15 +230,6 @@ export function parseConnectionId(rawId: string, correlationId?: string): Parsed
       }),
     );
   }
-  if (isConnectorStoreProvider(provider) && account !== 'default') {
-    throw new ConnectionProblemError(
-      buildProblemDetails({
-        code: 'INVALID_CONNECTION_ID',
-        detail: `Connector provider "${provider}" uses canonical connection id "${provider}:default".`,
-        correlationId,
-      }),
-    );
-  }
   const store: ConnectionStore = isConnectorStoreProvider(provider) ? 'connector' : 'vault';
   return {
     credentialId: credentialId(provider, account),
@@ -255,11 +242,13 @@ export function parseConnectionId(rawId: string, correlationId?: string): Parsed
 export function detectEnvShadow(
   provider: string,
   env: Record<string, string | undefined>,
+  account = 'default',
 ): EnvShadow {
   if (Object.hasOwn(OAUTH_MANAGED_PROVIDERS, provider)) {
     return { shadowed: false, envVarName: null, secretValue: null };
   }
   if (isConnectorStoreProvider(provider)) {
+    if (account !== 'default') return { shadowed: false, envVarName: null, secretValue: null };
     const names = connectorEnvVarNames(provider);
     if (!isApiTokenConnectorProvider(provider)) {
       const cookieVal = env[names.cookieEnv]?.trim();
@@ -296,6 +285,7 @@ export function collectVaultEntrySecrets(entry: CredentialEntry | null, out: str
   if (entry.secret.token) out.push(entry.secret.token);
   if (entry.secret.access_token) out.push(entry.secret.access_token);
   if (entry.secret.refresh_token) out.push(entry.secret.refresh_token);
+  collectConnectorSecrets(entry.secret.sign_in ?? null, out);
 }
 
 export function collectConnectorSecrets(cred: ConnectorCredential | null, out: string[]): void {
@@ -373,11 +363,12 @@ export function buildConnectorConnectionRecord(
   cred: ConnectorCredential | null,
   shadow: EnvShadow,
   nowMs: number,
+  account = 'default',
 ): ConnectionRecord {
   return {
-    credential_id: credentialId(provider, 'default'),
+    credential_id: credentialId(provider, account),
     provider,
-    account: 'default',
+    account,
     kind: connectorKindFromStrategy(cred, provider),
     store: 'connector',
     source: shadow.shadowed ? 'env' : cred ? 'connector_file' : 'none',

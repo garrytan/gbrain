@@ -102,6 +102,7 @@ export const COMMAND_SWITCHES: Readonly<Record<string, readonly string[]>> = {
 
 /** Value flags of a command with no curated help that every path reads as `--flag <value>` (migrate-engine.ts parseArgs, migrate-graduation.ts flagValue and routesToGraduation); their `=` form splits. */
 export const COMMAND_VALUES: Readonly<Record<string, readonly string[]>> = {
+  creds: ['--env'],
   migrate: ['--to', '--url'],
   relay: [
     '--host', '--port', '--db-path', '--socket', '--secret-path', '--allowed-host', '--harness',
@@ -144,7 +145,7 @@ export const NO_VALUE_FLAG_PATHS: ReadonlySet<string> = new Set([
 ]);
 
 /** Paths (`command` or `command sub`) whose handler treats a bare `--` as the end of its options; everywhere else the scan continues past it. */
-export const END_OF_OPTIONS: ReadonlySet<string> = new Set(['agent run', 'frontmatter validate', 'recall']);
+export const END_OF_OPTIONS: ReadonlySet<string> = new Set(['agent run', 'creds run', 'frontmatter validate', 'recall']);
 
 /** Switch evidence by name: shared-op boolean parameters (handler-free manifest) and boolean flags in any command's curated help. Loaded only when an `=` token needs it. */
 let switches: Promise<ReadonlySet<string>> | undefined;

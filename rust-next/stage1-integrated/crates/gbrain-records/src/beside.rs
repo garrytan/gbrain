@@ -4,13 +4,13 @@
 //! The log is used again only once this file has all that is in it. So a crash leaves the old file and a whole log, or the new file.
 
 use crate::disk::{Io, open_private};
-use crate::files::{Head, OnDisk};
+use crate::files::Head;
 use crate::rows::{Member, OtherNames, PrivateTexts, Saving, Settings, Source};
 use crate::store::{self, Error, Result, STORE, Store, hex, refuse};
 use gbrain_git::{Base, Bytes, File, InGit};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::ops::{Deref, DerefMut};
@@ -275,7 +275,10 @@ pub fn opens(all: &AllWaiting, source: &str) -> BTreeSet<String> {
 /// name for something else, and one repository can be a copy of another's.
 pub fn can_land(all: &AllWaiting, source: &str, i: &InGit) -> bool {
     let it = all.values().find(|w| w.saving.save.id == i.id);
-    it.is_none_or(|w| w.saving.source == source && w.saving.save.asked() == i.asked)
+    it.is_none_or(|w| is_it(&w.saving, source, i))
+}
+fn is_it(s: &Saving, source: &str, i: &InGit) -> bool {
+    s.source == source && s.save.asked() == i.asked
 }
 /// Whether the page this one takes away isn't in its new source's Git yet and will be. `go`: the sources whose private pages go to Git too. If it stays
 /// out because it's private, nothing has to be waited for.
@@ -283,18 +286,27 @@ pub fn goes_later(all: &AllWaiting, s: &Saving, go: &BTreeSet<String>) -> bool {
     let first = all.iter().find(|(_, w)| w.saving.save.id == s.after);
     first.is_some_and(|(n, w)| !kept_out(all, &w.saving.source, go).contains(n))
 }
-/// Whether Git has this file only because the save that takes it away still waits.
-pub(crate) fn has_left(all: &AllWaiting, h: &Head, f: &OnDisk) -> bool {
+/// Leaves only those of a commit that can land. See `can_land`.
+pub fn keep_what_can_land(all: &AllWaiting, source: &str, saves: &mut Vec<InGit>) {
+    let waits = all.values().map(|w| (&w.saving.save.id, &w.saving));
+    let waits: HashMap<&String, &Arc<Saving>> = waits.collect();
+    saves.retain(|i| waits.get(&i.id).is_none_or(|s| is_it(s, source, i)));
+}
+/// The files that Git has only because the save that takes them away still waits, each with what it says.
+pub(crate) fn left_in_git<'a>(all: &'a AllWaiting, h: &Head) -> HashSet<(&'a str, &'a [u8])> {
+    let landed: HashSet<&String> = h.saves.iter().map(|i| &i.id).collect();
     let ours = all.values().filter(|w| {
         let s = &w.saving;
-        let waits = w.held.is_none() && !h.saves.iter().any(|i| i.id == s.save.id);
-        waits && !s.after.is_empty() && s.source == h.source
+        let waits = w.held.is_none() && !s.after.is_empty() && s.source == h.source;
+        waits && !landed.contains(&s.save.id)
     });
-    let mut files = ours.flat_map(|w| &w.saving.save.files);
-    files.any(|g| match (&g.base, &f.bytes) {
-        (Base::Bytes(b), Some(now)) => g.path == f.path && b.0 == *now,
-        _ => false,
-    })
+    let files = ours.flat_map(|w| &w.saving.save.files);
+    files
+        .filter_map(|g| match &g.base {
+            Base::Bytes(b) => Some((g.path.as_str(), b.0.as_slice())),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What one more save does to those before it.

@@ -233,6 +233,22 @@ for (const backend of testBackends()) describe(`git-gap census (git-canonical G1
     expect((await censusGitGap(engine, 'default', { sample: 0 })).declared.mirror_source).toBe(13);
   }, 120000);
 
+  test('a committed file is ignored only once it was taken out of the index, also in a folder of the repository', async () => {
+    const repo = tempDir('git-gap-tracked-'), root = join(repo, 'brain');
+    git(repo, 'init', '-q');
+    await engine.putPage('notes/kept', { type: 'note', title: 'Kept', compiled_truth: 'Kept.', timeline: '' });
+    await engine.putPage('notes/taken-out', { type: 'note', title: 'Taken out', compiled_truth: 'Taken out.', timeline: '' });
+    await engine.putPage('notes/new', { type: 'note', title: 'New', compiled_truth: 'New.', timeline: '' });
+    for (const slug of ['notes/kept', 'notes/taken-out']) put(root, `${slug}.md`, await rendered(slug));
+    commitAll(repo, 'init');
+    put(repo, '.gitignore', 'brain/notes/\n');
+    await useCheckout(root);
+    const states = async () => { const found: Record<string, string> = {}; await censusGitGap(engine, 'default', { sample: 0, collect: p => { found[p.slug] = p.declared ?? p.state; } }); return found; };
+    expect(await states()).toEqual({ 'notes/kept': 'equal', 'notes/taken-out': 'equal', 'notes/new': 'git_ignored' });
+    git(repo, 'rm', '-q', '--cached', 'brain/notes/taken-out.md');
+    expect(await states()).toEqual({ 'notes/kept': 'equal', 'notes/taken-out': 'git_ignored', 'notes/new': 'git_ignored' });
+  }, 60000);
+
   test('#7618: in the conversion plan, a batch with a page beyond a symlink is classified, not refused', async () => {
     const root = tempDir('git-gap-census-symlink-');
     git(root, 'init', '-q');

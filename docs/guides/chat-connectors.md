@@ -46,6 +46,41 @@ prints the usage).
 `gbrain connectors status` shows credential provenance/expiry and sync state
 (never the secret). `gbrain connectors logout <provider>` removes a credential.
 
+### Several sign-ins of one service
+
+Give each further sign-in a name with `--account`, for example a second ChatGPT
+for work:
+
+```bash
+gbrain connectors auth chatgpt --account work --cookie -
+gbrain connectors sync chatgpt --account work --source <id>   # name its source once
+gbrain connectors sync chatgpt --account work                 # from then on
+gbrain connectors status chatgpt                 # lists every sign-in, as chatgpt and chatgpt:work
+gbrain connectors logout chatgpt --account work
+```
+
+Each has its own progress, unfinished conversations and "sign in again" mark.
+Without `--account`, a command means the sign-in that has no name of its own; the
+`GBRAIN_CONNECTOR_*` variables replace only that one.
+
+Everyone who may read a source can read the conversations in it, so you name the
+source of a further sign-in once, with `--source <id>`. Every later sync of it
+uses that source, until you name another. Before that, GBrain brings in nothing
+of it: `gbrain connectors sync` says what is missing, and `auto_sync` and
+`sync --all` leave it out.
+
+The choice belongs to the sign-in, not to its name. When you sign in again under
+the same name, or sign out first, name the source again; `gbrain connectors auth`
+prints the command with the one from before. Each computer that signs in under that
+name is a sign-in of its own, so name the source once on each.
+
+On Postgres, each computer whose worker should sync such a sign-in needs this
+version of GBrain. An older worker leaves these jobs waiting.
+
+The first sync of a sign-in lists everything, and leaves out a conversation whose
+page was deleted from that source. The result says how many; `--full` brings them
+back.
+
 ### Headless lane (an agent without a terminal)
 
 The credential is the user's own browser session, so an agent cannot sign in
@@ -75,7 +110,7 @@ lane (`gbrain transcripts ingest <export-file>`). Verify with
 ## How it works
 
 ```
-  cookie/token (~/.gbrain/connectors/<p>.json, 0600)
+  cookie/token (~/.gbrain, encrypted once you set that up)
         │
         ▼
   ConnectorClient ── list (metadata, newest-first, stop at watermark−7d)
@@ -94,24 +129,28 @@ lane (`gbrain transcripts ingest <export-file>`). Verify with
 
 You may have an older export in the brain that some other program converted to
 pages. A connector sync and `gbrain transcripts ingest` of an official ChatGPT or Claude export
-look for those pages first, in every source of the brain, so a conversation
-stays on one page. Nothing here asks a model.
+look for those pages first, in every source of the brain, so no conversation is
+saved twice. They never change an older page, and nothing here asks a model.
 
 | The brain has | What happens |
 |---|---|
 | no page of it | It is saved as usual. |
 | a page that holds all of it | Nothing is written. The conversation is fetched once to compare it, and not again until it goes on. |
-| a page that holds it up to some message | The messages after that are added at the end of that page. Its own notes, links, facts and marks stay, and `gbrain revert <slug> <version>` takes the addition back. |
+| a page that lacks some of it, because the conversation went on or messages are missing there | The missing messages are saved on a page of their own, in the source you import into. Its first line links to the older page, or says that it is in another source. If the older page is private, so is this one. |
 | a page that only looks like it | Nothing is saved, and the conversation is listed for you to decide. |
-| a page that can't take its new messages: gbrain may not write there (files without an owner here, a folder that is gone, a mirror of another repository), the page lies in another source and someone else could read them there, or it links to other chats too, as a page with a whole day's chats does | The same: listed for you to decide. |
 
 A page is the same conversation when it carries the provider's conversation ID
 (in its name, its header, or as a link or labelled ID in its text) and holds the
 conversation's messages. Without an ID, the title, the day and the first
-messages all have to agree. A page with the ID but without the beginning of the
-conversation, such as a summary, only looks like it. A page that mentions or links
-to a conversation is
-not a copy of it.
+messages all have to agree, and the page may hold no turns of another conversation. A page
+with the ID but without the beginning of the conversation, such as a summary, only
+looks like it. A page that mentions or links to a conversation is not a copy of it.
+
+A message counts as there only when the page has every line of it as it was written
+(emphasis and spaces aside). An edited question, an answer that breaks off or a message
+with other links is saved, so a few messages can be
+in the brain twice, but none is left out. If you delete the older page, the next
+`--full` sync saves the whole conversation.
 
 `gbrain connectors sync <provider> --dry-run` shows the counts before anything is
 saved: new, already there, continued, unsure, with the page that each unsure one looks
@@ -123,13 +162,13 @@ gbrain connectors sync chatgpt --same <ID,ID>    # leave these on the older page
 gbrain connectors sync chatgpt --as-new <ID,ID>  # save these on a page of their own as well
 ```
 
-A conversation left with `--same` is asked about again once it goes on, or on a `--full`
-sync. For an export file, use `gbrain transcripts ingest <file> --as-new <ID,ID>`.
-`--as-new` also works for a conversation that was settled before.
+With `--same` nothing of the conversation is saved, also not what the older page lacks.
+It is asked about again once it goes on, or on a `--full` sync. For an export file, use `gbrain transcripts ingest <file> --as-new <ID,ID>`.
+`--as-new` also works for a conversation that was settled before; for a Claude
+conversation older than the sync window, add `--full`.
 
-Messages in the middle of a conversation that an older page lacks, or has in other
-words, are not added there. The sync names those pages with the number of messages it
-didn't find.
+A conversation stays out when a page that holds or links to it was purged, whoever made
+that page and in whichever source it was. The run says how to let it back in.
 
 ### Incremental sync + gap-heal
 
@@ -255,7 +294,7 @@ off until you enable it.
   script) and runs the dispatch. It is credential-gated and auto_sync-gated, and
   a dead cookie stops it (and surfaces in `gbrain doctor`).
 - **A running `gbrain serve --http`:** looks every 10 minutes whether a daily sync is due and runs it, on PGLite and
-  Postgres. Nothing to install. A service that failed is left alone for 6 hours.
+  Postgres. Nothing to install. A service that failed is left alone for 6 hours. A sign-in with a name of its own goes along once its source is named.
 - **Host cron (daemonless):** `0 6 * * * gbrain connectors sync --all` (daily). It exits 1 when a
   provider refused the run (`auth_required`, `forbidden`, `rate_limited`) or its conversation list
   failed; a run that stopped at its own limit exits 0 and continues next time.
@@ -270,7 +309,8 @@ while the job waited. Only an explicit `gbrain connectors sync <provider>`
 (inline or `--background`) syncs a provider with `auto_sync` off.
 
 On PGLite (the default engine, no worker daemon) sync runs inline; on Postgres,
-`--background` submits a `connector-sync` minion job (single-flight per provider).
+`--background` submits a `connector-sync` minion job, or `connector-sync-account`
+for a sign-in with a name (one at a time per sign-in).
 
 ## Import from the web admin
 
@@ -285,7 +325,7 @@ The server of `gbrain serve --http` offers the same import to its admin page (`f
 | `POST .../<provider>/decide` `{"same": [ids], "as_new": [ids]}` | The owner's answer about unsure conversations, like `--same` and `--as-new`. The next `all` acts on it |
 | `POST .../<provider>/daily` `{"on": true}` | `connectors.<provider>.auto_sync` |
 
-A run belongs to the server: it goes on when the page is closed, and a run that a restart cut off says so. One run per
+These calls are for the sign-in without a name of its own. A run belongs to the server: it goes on when the page is closed, and a run that a restart cut off says so. One run per
 service at a time, queued syncs (`--background`, autopilot) included: a second one gets 409.
 
 ## Config keys
@@ -296,10 +336,13 @@ service at a time, queued syncs (`--background`, autopilot) included: a second o
 | `connectors.sync_floor_min` | `1440` | Scheduled-sync cadence floor (minutes). |
 | `connectors.embed_kickoff_min_pages` | `25` | Embed backfill after a run importing ≥ this many pages. |
 | `connectors.doctor_stale_hours` | `72` | `gbrain doctor` flags a stalled auto-sync past this. |
+| `connectors.<provider>:<name>.source_id.<sign-in>` | — | Source named for that one sign-in. Set by `connectors sync --account <name> --source <id>`, not by hand. |
 | `connectors.<p>.auto_sync` | off | Opt-in scheduled sync for a provider. |
 | `connectors.<p>.last_sync_at` | — | Stamped each run (staleness gate). |
 | `connectors.<p>.auth_error_at` | — | Stamped on a dead credential. |
 | `connectors.<p>.watermark_iso` | — | Incremental watermark. |
+
+For a sign-in with a name, `<p>` is `<provider>:<name>` in the last three keys.
 
 Env override for a credential (incident escape hatch):
 `GBRAIN_CONNECTOR_<PROVIDER>_COOKIE` / `_TOKEN`.
@@ -307,8 +350,9 @@ Env override for a credential (incident escape hatch):
 ## Security & posture
 
 - Credentials are session cookies / tokens — password-equivalent. They live
-  file-plane at `~/.gbrain/connectors/<provider>.json` (0600, dir 0700), never in
-  the DB, `sources.config`, the config planes, or any op payload. The only
+  at `~/.gbrain/connectors/<provider>.json` (0600, dir 0700), or
+  [encrypted](credential-vault.md#connector-sign-ins) in
+  `~/.gbrain/credentials.json` once encryption is on, and never in the DB, `sources.config`, the config planes, or any op payload. The only
   network egress is to the provider's own host.
 - Transcripts are redacted (secret patterns) before any page is written, exactly
   as the export-file lane does; the spool is 0600 and pruned after ingest.
@@ -382,5 +426,5 @@ the export-file lane (`conversation-archive`) — it always works.
 ## v2 roadmap
 
 Perplexity live client (+ a native `perplexity` transcript adapter), an advisor
-collector for connector health, multi-account per provider, attachment/image
+collector for connector health, attachment/image
 capture, export-ZIP auto-unwrap, and a nightly spec-target drift probe.

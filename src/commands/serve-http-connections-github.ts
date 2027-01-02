@@ -2,19 +2,23 @@
 import type { CredentialEntry, FileVaultBackend } from '../core/creds/vault.ts';
 import { savedGitHubUse } from '../core/ai/saved-provider-keys.ts';
 import type { FetchImpl } from '../core/creds/providers/google.ts';
+import { requestSnapshotRead } from '../core/config-snapshot.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { gitHubSourceKey, GitHubSourceRefusal, previewGitHubSource, type GitHubSourcePreview } from '../core/github-saved-key.ts';
 import { isGitHubSourceConfig, parseGitHubSourceConfig } from '../core/github-source.ts';
-import { loadAllSources, parseSourceConfig } from '../core/sources-load.ts';
+import { loadAllSources, parseSourceConfig, type SourceRow } from '../core/sources-load.ts';
 import { buildProblemDetails, ConnectionProblemError } from '../core/creds/problem-details.ts';
 import type { ProviderRow } from './serve-http-connections-model.ts';
+
+/** Every source, read once for all rows of one list (`listProviders`). */
+export const sourcesOnce = (engine: BrainEngine): Promise<SourceRow[]> => requestSnapshotRead(engine, 'connections_sources', () => loadAllSources(engine)) ?? loadAllSources(engine);
 
 /** Adds the GitHub sources to the GitHub row, each with the token it reads with. */
 export async function withGitHubSources(row: ProviderRow, engine: BrainEngine | undefined, env: Record<string, string | undefined>): Promise<ProviderRow> {
   if (!engine) return { ...row, github_sources: [] };
   try {
-    const github_sources = (await loadAllSources(engine)).flatMap((s) => {
+    const github_sources = (await sourcesOnce(engine)).flatMap((s) => {
       const config = parseSourceConfig(s.config);
       if (s.archived || !isGitHubSourceConfig(config)) return [];
       const key = gitHubSourceKey(s, parseGitHubSourceConfig(config, s.local_path ?? ''), env);
