@@ -1641,8 +1641,9 @@ becomes Stable. The plugin installs the stable GBrain, so no other version goes 
   whether ClawHub lacks the current Stable. If so, it starts a second run on that
   version's `v<version>` tag, which packs the plugin from that commit, looks
   again, and hands the archive to ClawHub. Its last job waits up to 30 minutes
-  for ClawHub's scan, so a green run means the version is public. A release that
-  has no `publish-openclaw.yml` of its own is skipped.
+  for ClawHub's scan, so if `confirm` is green, the version is public. A run with
+  nothing to publish is green too, with `confirm` skipped; its `pack` job says
+  why. A release that has no `publish-openclaw.yml` of its own is skipped.
 - **What it never publishes.** A version that isn't Stable, a rollback, or a
   version older than ClawHub's latest. A version that is there already from the
   same commit is left alone. From another commit, or when ClawHub can't be read,
