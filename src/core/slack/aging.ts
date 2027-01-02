@@ -29,6 +29,8 @@ export interface SlackPageMessage {
   parent: string | null;
   /** As it stands on the page, with what it forwards. */
   lines: string[];
+  /** The mark of its text as Slack said it, for one whose text somebody changed on the page. */
+  mark?: string;
 }
 
 const ms = (ts: string) => Number(ts) * 1000;
