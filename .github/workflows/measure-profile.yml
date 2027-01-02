@@ -1,0 +1,42 @@
+name: Measure Rust test profile
+on:
+  push:
+    branches: [ci/rust-test-profile-measure]
+permissions:
+  contents: read
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, profile: ci, runner: ubicloud-standard-4-ubuntu-2404 }
+          - { os: linux8, profile: ci, runner: ubicloud-standard-8-ubuntu-2404 }
+          - { os: linux8r, profile: release, runner: ubicloud-standard-8-ubuntu-2404 }
+          - { os: mac, profile: ci, runner: macos-26 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    concurrency:
+      group: ${{ matrix.os == 'mac' && 'rust-next-mac-1' || format('measure-{0}', matrix.os) }}
+      queue: max
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust-next/stage1-integrated/rust-toolchain.toml")"
+          test -n "$channel"
+          rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
+          rustup default "$channel"
+          rustc --version
+          cargo --version
+      - name: Compile
+        working-directory: rust-next/stage1-integrated
+        run: time cargo test --workspace --profile ${{ matrix.profile }} --locked --no-run
+      - name: Test
+        working-directory: rust-next/stage1-integrated
+        shell: bash
+        run: time cargo test --workspace --profile ${{ matrix.profile }} --locked
+        env:
+          GBRAIN_POWER: ${{ matrix.os != 'mac' && '1' || '' }}

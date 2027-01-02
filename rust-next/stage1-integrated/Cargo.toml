@@ -46,3 +46,9 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 panic = "unwind"
+
+# For tests only: the same code and checks, but not optimized across crates, which costs every test program minutes of linking.
+[profile.ci]
+inherits = "release"
+lto = false
+codegen-units = 16
