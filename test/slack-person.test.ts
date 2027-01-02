@@ -324,6 +324,7 @@ describe('where it starts and where it goes on', () => {
 
   test('the first load asks Slack at half the pace, and new messages at the full one', async () => {
     const fake = long(40);
+    fake.channels.push({ id: 'DSILENT001', name: '', with: 'UBOB000001', messages: [] });
     const s = shelf();
     let clock = NOW;
     const sync = async () => {
@@ -337,10 +338,10 @@ describe('where it starts and where it goes on', () => {
     expect(first.calls).toBeGreaterThan(20);
     // Signing in and listing the conversations come before the load.
     expect(first.gaps.filter(ms => ms !== 2400).length).toBeLessThanOrEqual(2);
-    clock += HOUR;
-    for (const chat of fake.channels) chat.messages.push(say(clock - 60_000, 'Something new.'));
+    clock += 4 * HOUR;
+    for (const chat of fake.channels.slice(0, 2)) chat.messages.push(say(clock - 60_000, 'Something new.'));
     const second = await sync();
-    expect(second.result.saved).toBe(2);
+    expect(second.result).toMatchObject({ read: 3, saved: 2 });
     expect([...new Set(second.gaps)]).toEqual([1200]);
   });
 

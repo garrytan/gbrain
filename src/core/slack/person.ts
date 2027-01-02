@@ -252,6 +252,8 @@ class PersonRun {
   private failures = 0;
   private readonly aging: SlackAging;
   private positionSavedAt: number;
+  /** Conversations nobody has read before. They are loaded at half the pace. */
+  private readonly firstTime = new Set<string>();
   /** What `byDay` left out of the days it made last. Who skips something later keeps what the pages have of it. */
   private skipped: SlackMessage[] = [];
 
@@ -278,8 +280,9 @@ class PersonRun {
       }
       try {
         for (const chat of chats) {
-          if (this.position.chats[chat.id]?.recent || !this.isDue(chat)) continue;
           const at = this.chatPosition(chat.id);
+          if (at.read_to === null || (at.recent && at.newest === null)) this.firstTime.add(chat.id);
+          if (at.recent || !this.isDue(chat)) continue;
           // Otherwise nobody would look at the page of a day of which Slack shows nothing any more.
           if (at.read_to === null) for (const day of await this.shelf.days?.(chat.id) ?? []) at.days[day] ??= '';
           this.begin(at);
@@ -343,7 +346,6 @@ class PersonRun {
   private async readRecent(chats: readonly SlackChat[]): Promise<void> {
     const open = new Map(chats.filter(chat => this.position.chats[chat.id]?.recent && !this.isWaiting(chat)).map(chat => [chat.id, chat]));
     const looked = new Set<string>();
-    const firstTime = new Set([...open.keys()].filter(id => this.chatPosition(id).newest === null));
     while (open.size > 0) {
       const next = [...open.values()].reduce((a, b) => this.chatPosition(b.id).turn < this.chatPosition(a.id).turn ? b : a);
       const at = this.chatPosition(next.id);
@@ -351,7 +353,7 @@ class PersonRun {
       looked.add(next.id);
       const span = at.recent!;
       const { to } = span;
-      this.api.takeTime(firstTime.has(next.id));
+      this.api.takeTime(this.firstTime.has(next.id));
       const isRead = await this.attempt(next.id, async () => { if (await this.step(next, at, span)) at.recent = null; }, 'recent').finally(() => {
         // Without progress, because the run was over, it keeps its turn.
         if (span.to !== to) at.turn = ++this.position.turns;
