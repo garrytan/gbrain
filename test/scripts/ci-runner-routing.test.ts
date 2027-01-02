@@ -16,6 +16,7 @@ const load = (name: string) => loadYaml(readFileSync(join(root, '.github/workflo
 const normal = 'ubicloud-standard-16-ubuntu-2404';
 const heavy = 'ubicloud-standard-30-ubuntu-2404';
 const small = 'ubicloud-standard-2-ubuntu-2404';
+const keyless = 'ubicloud-premium-16-ubuntu-2404';
 const report = 'ubicloud-standard-4-ubuntu-2404';
 const single = report;
 const pooled = 'ubicloud-standard-8-ubuntu-2404';
@@ -156,7 +157,6 @@ describe('CI runner routing', () => {
     const elevated: Record<string, { trigger?: true; write?: string[]; secrets?: string[] }> = {
       'fix-wave-gate.yml': { trigger: true },
       'fix-wave-closeout.yml': { write: ['pull-requests'] },
-      'harness-check.yml': { secrets: ['HARNESS_EVALS_READ_TOKEN'] },
     };
     const own = 'garrytan/gbrain';
     const runner = (expression: string, repository: string, head: string | undefined, vars: Record<string, string>) =>
@@ -165,7 +165,7 @@ describe('CI runner routing', () => {
       const workflow = loadYaml(readFileSync(join(root, '.github/workflows', file), 'utf8')) as { on: Record<string, unknown>; permissions: Record<string, string>; jobs: Record<string, Job & { permissions?: Record<string, string> }> };
       const job = workflow.jobs[name]!;
       const expression = job['runs-on']!;
-      expect(runner(expression, own, own, {}), file).toBe(small);
+      expect(runner(expression, own, own, {}), file).toBe(file === 'harness-check.yml' ? keyless : small);
       expect(runner(expression, own, own, { LINUX_JOBS_ON_GITHUB: 'true' }), file).toBe('ubuntu-latest');
       expect(runner(expression, own, 'outside-example/gbrain', {}), file).toBe('ubuntu-latest');
       expect(runner(expression, 'outside-example/gbrain', 'outside-example/gbrain', {}), file).toBe('ubuntu-latest');
@@ -227,7 +227,7 @@ describe('CI runner routing', () => {
 
   test('actionlint recognizes every configured custom label and watches its configuration', () => {
     const config = loadYaml(readFileSync(join(root, '.github/actionlint.yaml'), 'utf8')) as { 'self-hosted-runner': { labels: string[] } };
-    expect(config['self-hosted-runner'].labels.sort()).toEqual([small, report, pooled, normal, heavy, arm].sort());
+    expect(config['self-hosted-runner'].labels.sort()).toEqual([small, report, pooled, normal, heavy, arm, keyless].sort());
     const workflow = loadYaml(readFileSync(join(root, '.github/workflows/actionlint.yml'), 'utf8')) as { on: Record<string, { paths: string[] }> };
     for (const event of ['push', 'pull_request']) expect(workflow.on[event]!.paths).toContain('.github/actionlint.yaml');
   });

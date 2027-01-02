@@ -6,3 +6,4 @@ self-hosted-runner:
     - ubicloud-standard-16-ubuntu-2404
     - ubicloud-standard-30-ubuntu-2404
     - ubicloud-standard-4-arm-ubuntu-2404
+    - ubicloud-premium-16-ubuntu-2404
