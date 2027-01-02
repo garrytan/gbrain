@@ -22,7 +22,8 @@ import { tryAcquireDbLock } from '../../db-lock.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionJobContext } from '../types.ts';
 import { runConnectorSync } from '../../connectors/sync.ts';
-import type { ConnectorSyncDeps } from '../../connectors/sync.ts';
+import type { ConnectorSyncDeps, ConnectorSyncOpts } from '../../connectors/sync.ts';
+import { connectorSyncLockId, startRun } from '../../connectors/recorded-run.ts';
 import { backgroundContext } from '../../persistence/background-context.ts';
 import { isConnectorProviderName } from '../../connectors/registry.ts';
 import { savedSignIn, signInAccount } from '../../connectors/credentials.ts';
@@ -32,9 +33,7 @@ import type { ConnectorProviderName } from '../../connectors/types.ts';
 /** 35-minute lock TTL (a shade over the 30-min handler wall budget). */
 export const CONNECTOR_SYNC_LOCK_TTL_MIN = 35;
 
-export function connectorSyncLockId(ref: string): string {
-  return `gbrain-connector-sync:${ref}`;
-}
+export { connectorSyncLockId };
 
 interface ConnectorSyncJobParams {
   provider: ConnectorProviderName;
@@ -97,7 +96,7 @@ export function makeConnectorSyncHandler(engine: BrainEngine, deps: ConnectorSyn
       // Its owner may have named another source, or signed in again, since it was queued.
       const chosen = ref === params.provider ? { sourceId: params.sourceId } : await chosenSource(engine, ref);
       if (chosen === null && savedSignIn(params.provider, params.account)) return { status: 'skipped', reason: 'no_source_yet', provider: params.provider, ...named };
-      const result = await runConnectorSync(engine, {
+      const sync: ConnectorSyncOpts = {
         provider: params.provider,
         account: params.account,
         ...(chosen ?? { sourceId: params.sourceId, signIn: null }), // nobody is signed in under that name, and the sync says so
@@ -120,7 +119,10 @@ export function makeConnectorSyncHandler(engine: BrainEngine, deps: ConnectorSyn
           });
         },
         deps,
-      });
+      };
+      // The admin page shows the daily one as the service's last run.
+      const result = params.explicit ? await runConnectorSync(engine, sync)
+        : (await (await startRun(engine, { provider: params.provider, account: params.account, sourceId: chosen?.sourceId ?? params.sourceId, kind: 'daily', lock, deps, sync }))!.finished).result;
       // auth_required / forbidden are TERMINAL — returned, not thrown; a retry
       // can't fix a dead cookie, and the stamped auth_error_at + doctor surface it.
       return result;

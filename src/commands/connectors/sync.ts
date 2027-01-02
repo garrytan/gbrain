@@ -22,6 +22,8 @@ import { connectorProviderNames, isConnectorProviderName } from '../../core/conn
 import { listConnectorAccounts, loadCredential, SIGN_INS_LOCKED, signInStatus } from '../../core/connectors/credentials.ts';
 import { autoSyncKey, chooseSourceOfSignIn, chosenSource, connectorRef, connectorRefArgs, isTruthy, sourceIdKey, sourceNotChosen, syncJobOf, type ChosenSource } from '../../core/connectors/config-keys.ts';
 import { MAX_CONNECTOR_REQUESTS_PER_RUN } from '../../core/connectors/client.ts';
+import { connectorSyncLockId, CONNECTOR_SYNC_LOCK_MIN } from '../../core/connectors/recorded-run.ts';
+import { LockUnavailableError, withRefreshingLock } from '../../core/db-lock.ts';
 import { parseDurationSeconds } from '../../core/sync-concurrency.ts';
 import type { ConnectorProviderName } from '../../core/connectors/types.ts';
 import { flagValueError, intFlagValue } from '../../cli/flag-values.ts';
@@ -176,7 +178,8 @@ export async function runConnectorSyncCmd(engine: BrainEngine, argv: string[], d
     const reporter = createProgress(cliOptsToProgressOptions(getCliOptions()));
     reporter.start(`connector.sync.${ref}`);
     try {
-      const r = await runConnectorSync(engine, {
+      const run = async (signal?: AbortSignal) => runConnectorSync(engine, {
+        signal,
         context: flags.dryRun ? undefined : await dispatch.makeContext?.(engine, { source: sourceId }),
         provider: p,
         account: name,
@@ -193,12 +196,18 @@ export async function runConnectorSyncCmd(engine: BrainEngine, argv: string[], d
         asNew: flags.asNew,
         onProgress: (pr) => reporter.heartbeat(`${pr.phase}: listed ${pr.listed}, fetched ${pr.fetched}, imported ${pr.imported}`),
       });
+      const r = flags.dryRun ? await run() : await withRefreshingLock(engine, connectorSyncLockId(ref), run, { ttlMinutes: CONNECTOR_SYNC_LOCK_MIN });
       results.push(r);
       reporter.finish();
       if (isFailedConnectorSync(r)) setCliExitVerdict(1);
       if (!flags.json) printResult(r, sourceId);
     } catch (e) {
       reporter.finish();
+      if (e instanceof LockUnavailableError) {
+        console.error(flags.all ? `Skipped ${ref}: another sync of it is running.` : `Nothing was synced: another sync of ${ref} is running. Try again once it has finished.`);
+        if (!flags.all) setCliExitVerdict(1);
+        continue;
+      }
       console.error(`connector sync ${ref} failed: ${e instanceof Error ? e.message : String(e)}`);
       setCliExitVerdict(1);
     }
@@ -252,6 +261,8 @@ function printResult(r: ConnectorSyncResult, sourceId: string): void {
   }
   if (!p && r.alreadyThere) console.log(`  ${r.alreadyThere} conversation(s) already on an older page from another program; nothing was saved for them`);
   if (r.continued) console.log(`  ${r.continued} conversation(s) are on an older page in part; the messages it lacks are on a page of their own`);
+  if (r.olderElsewhere) console.log(`  ${r.olderElsewhere} of those older pages are in another source than ${sourceId}. A search finds them only when it reads that source: gbrain search "<words>" --source-id <source>`);
+  if (r.olderGone) console.log(`  ${r.olderGone} conversation(s) were in part or whole only on older pages of a source that is archived or removed now. To save them again, with everything else: gbrain connectors sync ${connectorRefArgs(connectorRef(r.provider, r.account)).join(' ')} --source ${sourceId} --full`);
   if (i?.purged) console.log(`  ${i.purged} conversation(s) left out, because a page of theirs was purged (gbrain pages purges list names it and its source). To let one back in: gbrain pages unpurge <slug> --source <its source>, then gbrain connectors sync ${connectorRefArgs(connectorRef(r.provider, r.account)).join(' ')} --source ${sourceId} --full`);
   if (i?.deleted) console.log(`  ${i.deleted} conversation(s) left out, because their page was deleted from ${sourceId}. To bring them back, with all others: gbrain connectors sync ${connectorRefArgs(connectorRef(r.provider, r.account)).join(' ')} --source ${sourceId} --full`);
   if (r.hint) console.log(`  ${r.hint.split('\n')[0]}`);

@@ -85,7 +85,7 @@ import {
 } from './render.ts';
 import { redactAgain } from './known-secrets.ts';
 import { keepAddedText, type SavedTurn } from './saved-page.ts';
-import { findConversation, hasOlderExports, MAYBE_SAME, readKnownConversations, type KnownConversation, type KnownConversations, type PageRef } from './known-conversations.ts';
+import { findConversation, hasOlderExports, MAYBE_SAME, ownerDecides, readKnownConversations, type KnownConversation, type KnownConversations, type PageRef } from './known-conversations.ts';
 import { goneFrom, keepSavedTurns, readSavedTurns, turnOf } from './saved-turns.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
@@ -174,6 +174,8 @@ export interface IngestSessionOutcome {
   title?: string;
   /** The page another program wrote for this chat: it holds all of it (`already_there`), lacks messages, which are on gbrain's own page (no `skipped`), or only looks like it (`maybe_same`). */
   olderPage?: PageRef;
+  /** The sources of all the pages that hold something of it, which wasn't written again. */
+  olderSources?: string[];
 }
 
 export interface IngestFileOutcome {
@@ -269,6 +271,10 @@ function lastMessageTs(messages: Array<{ timestamp: string }>): string {
   }
   return '';
 }
+
+/** The older pages from another program, in other sources than `sourceId`, that hold chats of this import whole or in part. */
+export const onOlderPagesElsewhere = (r: Pick<TranscriptsIngestResult, 'files'>, sourceId: string): PageRef[] =>
+  r.files.flatMap(f => f.sessions).flatMap(s => s.olderPage && !ownerDecides(s.code) && s.olderPage.source_id !== sourceId ? [s.olderPage] : []);
 
 export async function runTranscriptsIngest(
   engine: BrainEngine,
@@ -457,7 +463,7 @@ export async function runTranscriptsIngest(
             const found = await findConversation(engine, known ??= await readKnownConversations(engine), opts.sourceId ?? 'default', session, redacted);
             // With a page of its own already, a page that only looks like the chat changes nothing.
             if (found && found.state !== MAYBE_SAME) older = found;
-            if (found) Object.assign(outcome, { olderPage: found.page, ...(redacted.session.meta.title ? { title: redacted.session.meta.title } : {}) });
+            if (found) Object.assign(outcome, { olderPage: found.page, ...(older ? { olderSources: older.sources } : {}), ...(redacted.session.meta.title ? { title: redacted.session.meta.title } : {}) });
             // Everything a page of its own has is on the older ones now too: it stays as it is.
             const settled = !!saved && !!older && !messagesToKeep(redacted, older.missing, saved.turns, kept?.origin).includes(true);
             if (found && (settled || !saved && found.state !== 'continued')) {
