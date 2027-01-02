@@ -57,9 +57,15 @@ function expectCutRowRead(row: string): void {
 }
 const LONG = `Lantern restock list:\n\n\`\`\`json\n{\n${Array.from({ length: 1200 }, (_, i) => `  "lantern_${i}": "restock shelf ${i}",`).join('\n')}\n}\n\`\`\`\n\nDone.`;
 
-test('over MCP the pattern reads a search or query row that was cut to fit the answer', () => managedBrain(async ({ engine }) => {
+test('over MCP the pattern reads a search or query row that was cut by snippet_chars, by token_budget or to fit the answer', () => managedBrain(async ({ engine }) => {
   const call = async (op: string, params: Record<string, unknown>) => JSON.parse((await dispatchToolCall(engine, op, params, { remote: true, sourceId: 'default' })).content[0]!.text);
   expect((await call('put_page', { slug: SLUG, content: `---\ntype: note\ntitle: Lantern list\n---\n\n${LONG}\n`, wait_ms: 30_000 })).state).toBe('committed');
+  for (const op of ['search', 'query']) {
+    const [snippet] = await call(op, { query: 'lantern restock', snippet_chars: 200 });
+    expect(QUOTED.exec(snippet.chunk_text)?.[2]).toMatch(/… \[truncated [^\n]*$/);
+    const [passage] = await call(op, { query: 'lantern restock', return_unit: 'page', token_budget: 300 });
+    expect([QUOTED.exec(passage.chunk_text)?.[2]?.includes('[truncated '), passage.delivered.truncated]).toEqual([false, true]);
+  }
   await engine.setConfig('mcp.answer_bytes', '10000');
   for (const op of ['search', 'query']) expectCutRowRead((await call(op, { query: 'lantern restock' }))[0].chunk_text);
 }), 120_000);

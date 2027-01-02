@@ -179,6 +179,11 @@ text, shortened in a cut row):
 
 Text that doesn't start this way isn't quoted: read it as it is.
 
+Two limits a caller sets cut the text before it is quoted, so no line follows
+the quote. With `snippet_chars`, group 2 ends with GBrain's own
+`… [truncated …]` note, which isn't part of the page. With `return_unit` and
+`token_budget` there is no note; the row has `delivered.truncated: true`.
+
 To check a save, compare `put_page`'s `revision` with the one `get_page`
 reports; that needs no parsing. If the outcome is unclear, retry with the same
 `request_id` and identical arguments: a retry of a committed save stores nothing new.
