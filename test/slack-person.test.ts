@@ -322,6 +322,28 @@ describe('where it starts and where it goes on', () => {
     expect(s.pages.get(page('DALICE0001', 100))).toContain('DALICE0001 100.0');
   });
 
+  test('the first load asks Slack at half the pace, and new messages at the full one', async () => {
+    const fake = long(40);
+    const s = shelf();
+    let clock = NOW;
+    const sync = async () => {
+      const from = clock, before = fake.calls.length, gaps: number[] = [];
+      const api = client(fake, NOW, { minDelayMs: undefined, now: () => clock, sleep: async ms => { gaps.push(ms); clock += ms; } });
+      const result = await readSlackAsPerson(api, s, SETTINGS, { now: () => clock });
+      return { result, gaps, calls: fake.calls.length - before, took: clock - from };
+    };
+    const first = await sync();
+    expect(first.result).toMatchObject({ moreHistory: false, stopped: null });
+    expect(first.calls).toBeGreaterThan(20);
+    // Signing in and listing the conversations come before the load.
+    expect(first.gaps.filter(ms => ms !== 2400).length).toBeLessThanOrEqual(2);
+    clock += HOUR;
+    for (const chat of fake.channels) chat.messages.push(say(clock - 60_000, 'Something new.'));
+    const second = await sync();
+    expect(second.result.saved).toBe(2);
+    expect([...new Set(second.gaps)]).toEqual([1200]);
+  });
+
   test('a run that ends within a step of older history has come day by day', async () => {
     const fake = long(30, 1);
     fake.pageSize = 999;

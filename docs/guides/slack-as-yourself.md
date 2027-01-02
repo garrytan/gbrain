@@ -110,6 +110,10 @@ New messages come first, then the history, the newest first. A large workspace
 takes many syncs, because Slack allows about one request a second. A conversation
 without a message for two weeks is looked at every three hours.
 
+The first load and the history go at half the speed Slack allows. Slack counts
+everything that uses the same app in a workspace together, so the other half stays
+for your other programs with that token.
+
 **Edits and deletions are followed** for 7 days at every sync, and for 60 days
 once a day. A reply to a thread older than 60 days isn't found.
 

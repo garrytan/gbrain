@@ -343,6 +343,7 @@ class PersonRun {
   private async readRecent(chats: readonly SlackChat[]): Promise<void> {
     const open = new Map(chats.filter(chat => this.position.chats[chat.id]?.recent && !this.isWaiting(chat)).map(chat => [chat.id, chat]));
     const looked = new Set<string>();
+    const firstTime = new Set([...open.keys()].filter(id => this.chatPosition(id).newest === null));
     while (open.size > 0) {
       const next = [...open.values()].reduce((a, b) => this.chatPosition(b.id).turn < this.chatPosition(a.id).turn ? b : a);
       const at = this.chatPosition(next.id);
@@ -350,6 +351,7 @@ class PersonRun {
       looked.add(next.id);
       const span = at.recent!;
       const { to } = span;
+      this.api.takeTime(firstTime.has(next.id));
       const isRead = await this.attempt(next.id, async () => { if (await this.step(next, at, span)) at.recent = null; }, 'recent').finally(() => {
         // Without progress, because the run was over, it keeps its turn.
         if (span.to !== to) at.turn = ++this.position.turns;
@@ -363,6 +365,7 @@ class PersonRun {
   /** Older history for a while, always in the conversation that has come back least far, then the days set aside. */
   private async readOlder(chats: readonly SlackChat[]): Promise<void> {
     const until = this.now() + HISTORY_MS;
+    this.api.takeTime(true);
     const open = new Map(chats.filter(chat => this.position.chats[chat.id]?.older.length && !this.isWaiting(chat)).map(chat => [chat.id, chat]));
     const to = (chat: SlackChat) => this.chatPosition(chat.id).older[0]!.to;
     while (open.size > 0 && this.now() < until) {
