@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fencePageText, fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { budgetMcpRecallResult } from '../src/mcp/recall-inline-budget.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 
 /** The pattern the docs give, read from the docs. */
@@ -46,3 +47,27 @@ test('over MCP an agent can check a save by its revision and text, a retry store
   expect((await call('put_page', save)).revision).toBe(saved.revision);
   expect(await engine.executeRaw('SELECT count(*)::int AS n FROM pages WHERE slug=$1', [SLUG])).toEqual([{ n: 1 }]);
 }), 120_000);
+
+/** A row that was cut ends with a line after the quote; the pattern reads the part that is shown. */
+function expectCutRowRead(row: string): void {
+  expect(row).toContain('\n… [truncated ');
+  const text = QUOTED.exec(row)?.[2];
+  expect(text).toStartWith('Lantern restock list:');
+  expect(text).not.toContain('[truncated ');
+}
+const LONG = `Lantern restock list:\n\n\`\`\`json\n{\n${Array.from({ length: 1200 }, (_, i) => `  "lantern_${i}": "restock shelf ${i}",`).join('\n')}\n}\n\`\`\`\n\nDone.`;
+
+test('over MCP the pattern reads a search or query row that was cut to fit the answer', () => managedBrain(async ({ engine }) => {
+  const call = async (op: string, params: Record<string, unknown>) => JSON.parse((await dispatchToolCall(engine, op, params, { remote: true, sourceId: 'default' })).content[0]!.text);
+  expect((await call('put_page', { slug: SLUG, content: `---\ntype: note\ntitle: Lantern list\n---\n\n${LONG}\n`, wait_ms: 30_000 })).state).toBe('committed');
+  await engine.setConfig('mcp.answer_bytes', '10000');
+  for (const op of ['search', 'query']) expectCutRowRead((await call(op, { query: 'lantern restock' }))[0].chunk_text);
+}), 120_000);
+
+test('the pattern reads a recall passage and fact that were cut to fit the answer', () => {
+  const results = Array.from({ length: 12 }, (_, i) => ({ slug: `${SLUG}-${i}`, source_id: 'default', quoted: 'transcript', chunk: fenceTranscriptText(LONG, `${SLUG}-${i}`) }));
+  const facts = Array.from({ length: 12 }, (_, i) => ({ id: i + 1, quoted: 'transcript', fact: fenceTranscriptText(LONG, `fact ${i + 1}`) }));
+  const answer = budgetMcpRecallResult({ total: facts.length, facts, results }, { query: 'lantern restock' }, { remote: true, canGetPage: true }) as { facts: Array<{ fact: string }>; results: Array<{ chunk: string }> };
+  expect([answer.facts.length > 0, answer.results.length > 0]).toEqual([true, true]);
+  for (const row of [...answer.facts.map(f => f.fact), ...answer.results.map(r => r.chunk)]) expectCutRowRead(row);
+});

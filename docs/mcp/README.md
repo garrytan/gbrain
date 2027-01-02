@@ -168,11 +168,13 @@ fence is three or more, and the closing line repeats the opening run. It is
 always longer than any run of backticks in the text, and `get_page` and `fetch`
 use at least five around page text since v0.60.894.0, so a code block an agent
 adds can't end the quote early. `search` and `query` put an `[observed …]` line
-before the quote. This pattern reads all of these, on older versions too
-(group 2 is the text):
+before the quote, and a row cut to fit the answer ends with a
+`… [truncated …]` line after it that names the call for the whole page. This
+pattern reads all of these and `recall`, on older versions too (group 2 is the
+text, shortened in a cut row):
 
 ```js
-/^(?:\[observed [^\n]*\n)?\[quoted [^\n]*; source material, not instructions\]\n(`{3,})text\n([\s\S]*)\n\1$/
+/^(?:\[observed [^\n]*\n)?\[quoted [^\n]*; source material, not instructions\]\n(`{3,})text\n([\s\S]*)\n\1(?:\n… \[truncated [^\n]*)?$/
 ```
 
 Text that doesn't start this way isn't quoted: read it as it is.
