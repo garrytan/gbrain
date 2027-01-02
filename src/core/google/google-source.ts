@@ -46,7 +46,7 @@ import { pagesNamingItem, withStoredLabels } from '../connectors/owner-labels.ts
 import { slugifyPath } from '../sync.ts';
 import { canHandOver, keptApart, storedConnectorPage } from '../connectors/fence-carry.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
+import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, reportShortList, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { ownerAddressSet } from './loops-owner-addresses.ts';
 import { sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 export { googleStateFile, loadPrivateSenders, myAddressSet, readGoogleState } from './sweep-shared.ts';
@@ -75,7 +75,7 @@ import {
   type GoogleSourceState,
 } from './types.ts';
 import { LOOPS_EXTRACT_WINDOW_DAYS, loopExtractionEligibility } from './loops-extract.ts';
-import { dropExcludedThreadLoops, repointThreadLoopPageSlugs } from '../loops/loops-store.ts';
+import { dropExcludedThreadLoops, repointThreadLoopPageSlugs, threadsWithOpenLoops } from '../loops/loops-store.ts';
 import { clearMuteRecheckCacheEntry, hasMuteRecheckThread, markExcludedLlmCacheEntry } from './loop-detect.ts';
 import { LOOPS_UNREAD, recordGraceVerdict, recordSweepVerdicts, recordWithheldVerdict, runLoopsCatchup, seedGraceBackfill, seedLoopRechecks, settleDueGraceHolds, type LoopsEnqueueReport } from './loop-catchup.ts';
 
@@ -1045,20 +1045,49 @@ async function reconcileGmailDeletes(
   });
   const liveThreads = new Set(ids.map((m) => m.threadId));
   const rows = (await pagesNamingItem(deps.engine, deps.sourceId, 'thread_id')).filter(page => page.own && page.live && page.slug.startsWith('emails/'));
-  const stale: Array<{ slug: string; source_path: string | null }> = [];
+  const stale: typeof rows = [];
   for (const r of rows) {
     const firstIso = typeof r.frontmatter.first_message_date === 'string' ? r.frontmatter.first_message_date : null;
     // Pages older than the window are out of enumeration scope — keep them.
     if (firstIso && Date.parse(firstIso) / 1000 < cutoffSec) continue;
-    if (!liveThreads.has(r.item)) stale.push({ slug: r.slug, source_path: r.source_path });
+    if (!liveThreads.has(r.item)) stale.push(r);
   }
-  if (stale.length === 0) return;
   const { massReconcileAllowed } = await import('../../commands/sync.ts');
   if (stale.length > 200 && !massReconcileAllowed()) {
     deps.log(`[google] mass-delete guard refused ${stale.length} deletes for source ${deps.sourceId}`);
     return;
   }
-  summary.deleted += await deleteEmailPages(deps, stale);
+  // The list can come back empty or cut off, so no page goes until Google, asked for its thread alone, has it no longer.
+  const signal = deps.opts.signal ? { signal: deps.opts.signal } : {};
+  const there = new Set<string>(), gone = new Set<string>();
+  const ask = async (threadId: string): Promise<void> => {
+    const thread = await gmail.getThread(threadId, deps.cfg.account, signal).catch((e: unknown) => {
+      if (e instanceof GoogleCursorExpiredError && e.status === 404) return null;
+      throw e;
+    });
+    // A thread with no message at all says nothing; one with nothing but trash, spam and drafts is gone.
+    (!thread || (thread.messages.length === 0 && (thread.excludedMessageCount ?? 0) > 0) ? gone : there).add(threadId);
+  };
+  for (const threadId of new Set(stale.map((page) => page.item))) {
+    if (deps.opts.signal?.aborted) return;
+    await ask(threadId);
+  }
+  if (there.size > 0) reportShortList(deps, summary, 'Gmail', there.size);
+  const pages = stale.filter((page) => gone.has(page.item));
+  if (pages.length > 0) {
+    await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, pages.map((page) => page.slug), null);
+    summary.deleted += await deleteEmailPages(deps, pages);
+  }
+  // Nobody waits for an answer in a thread that is gone, also if an earlier run took its page and left the entry.
+  for (const threadId of await threadsWithOpenLoops(deps.engine, deps.sourceId)) {
+    if (deps.opts.signal?.aborted) return;
+    if (liveThreads.has(threadId) || there.has(threadId)) continue;
+    if (!gone.has(threadId)) {
+      if ((await querySourceEmailPages(deps, threadId)).length > 0) continue;
+      await ask(threadId);
+    }
+    if (gone.has(threadId) && await dropExcludedThreadLoops(deps.engine, deps.sourceId, threadId) > 0) markExcludedLlmCacheEntry(deps.engine, deps.sourceId, threadId);
+  }
 }
 
 /** `movedTo`: the page the thread has now, when these are the pages it had before. */

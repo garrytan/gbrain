@@ -98,6 +98,8 @@ interface FakeGoogle {
   failThreads: Set<string>;
   /** getThread → 404 for these ids (deleted between listing and fetch). */
   vanishedThreads: Set<string>;
+  /** Mail threads and events that Google has and its lists don't name: an empty or cut-off answer. */
+  unlisted: Set<string>;
   contacts: unknown[];
   contactsDelta: unknown[];
   contactsExpireSyncToken: boolean;
@@ -128,6 +130,7 @@ function emptyFx(): FakeGoogle {
     historyResponseId: '1000',
     failThreads: new Set(),
     vanishedThreads: new Set(),
+    unlisted: new Set(),
     contacts: [],
     contactsDelta: [],
     contactsExpireSyncToken: false,
@@ -166,7 +169,7 @@ function buildFetch(fx: FakeGoogle): FetchImpl {
       const q = u.searchParams.get('q') ?? '';
       const after = /after:(\d+)/.exec(q);
       const before = /before:(\d+)/.exec(q);
-      let msgs = [...fx.messages];
+      let msgs = fx.messages.filter((m) => !fx.unlisted.has(m.threadId));
       if (after) msgs = msgs.filter((m) => Math.floor(m.internalDateMs / 1000) >= Number(after[1]));
       if (before) msgs = msgs.filter((m) => Math.floor(m.internalDateMs / 1000) < Number(before[1]));
       msgs.sort((a, b) => b.internalDateMs - a.internalDateMs); // newest first
@@ -200,6 +203,7 @@ function buildFetch(fx: FakeGoogle): FetchImpl {
       const msgs = fx.messages
         .filter((m) => m.threadId === tid)
         .sort((a, b) => b.internalDateMs - a.internalDateMs);
+      if (msgs.length === 0 && !fx.unlisted.has(tid)) return json({ error: { code: 404, message: 'Not Found' } }, 404);
       return json({
         id: tid,
         messages: msgs.map((m) => ({
@@ -223,7 +227,12 @@ function buildFetch(fx: FakeGoogle): FetchImpl {
       }
       if (fx.calendarRangeHook?.(u.searchParams) === 'fail') return json({ error: { code: 400, message: 'Bad Request' } }, 400);
       fx.calendarWindowedLists++;
-      return json({ items: fx.calendarEvents, nextSyncToken: `cal-sync-w${fx.calendarWindowedLists}` });
+      return json({ items: (fx.calendarEvents as Array<{ id: string }>).filter((e) => !fx.unlisted.has(e.id)), nextSyncToken: `cal-sync-w${fx.calendarWindowedLists}` });
+    }
+    const eventMatch = u.pathname.match(/\/calendars\/[^/]+\/events\/([^/]+)$/);
+    if (eventMatch) {
+      const event = (fx.calendarEvents as Array<{ id: string }>).find((e) => e.id === decodeURIComponent(eventMatch[1]!));
+      return event ? json(event) : json({ error: { code: 404, message: 'Not Found' } }, 404);
     }
 
     if (u.pathname.includes('/people/me/connections')) {
@@ -516,6 +525,78 @@ describe('gmail --full reconcile', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('gmail --full with an empty or cut-off list', () => {
+  const mail = (i: number) => gmsg(`18ee00000000000${i}`, `17ee00000000000${i}`, daysAgoMs(2 + i), { headers: { From: 'Charlie Example <charlie@example.com>', To: 'a@example.com', Subject: `Order ${i}` } });
+  const waiting = async () => (await engine.executeRaw<{ thread_id: string }>(
+    `SELECT thread_id FROM open_loops WHERE source_id = 'gsrc' AND status = 'open' ORDER BY thread_id`)).map((r) => r.thread_id);
+  async function withMail(work: (at: { dir: string; fx: FakeGoogle; vault: FakeVault; mails: FakeMessage[]; ids: string[] }) => Promise<void>): Promise<void> {
+    const dir = mkdtempSync(join(tmpdir(), 'gsrc-unlisted-'));
+    const fx = emptyFx(), vault = makeVault(), mails = [0, 1, 2, 3, 4, 5].map(mail);
+    fx.messages = [...mails];
+    try {
+      await insertGoogleSource(dir);
+      await withHome(async () => {
+        await sweep(dir, fx, vault);
+        expect(await emailSlugs()).toHaveLength(6);
+        await work({ dir, fx, vault, mails, ids: mails.map((m) => m.threadId) });
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test('keeps the page of every mail that Google still has, and says so', async () => {
+    await withMail(async ({ dir, fx, vault, ids }) => {
+      for (const left of [0, 3]) {
+        fx.unlisted = new Set(ids.slice(left));
+        const { result, err } = await capturedStderr(() => sweep(dir, fx, vault, { full: true }));
+        expect([result.status, result.deleted]).toEqual(['partial', 0]);
+        expect(err).toContain(`Gmail left ${6 - left} item(s) out of its list that it still has, so their pages stay`);
+        expect(await emailSlugs()).toHaveLength(6);
+        expect(await waiting()).toEqual(ids);
+      }
+      fx.unlisted = new Set();
+      const { result } = await capturedStderr(() => sweep(dir, fx, vault, { full: true }));
+      expect([result.status === 'partial', result.deleted]).toEqual([false, 0]);
+    });
+  });
+
+  test('takes the page and the waiting entry of a mail that is gone or in the trash, and no other', async () => {
+    await withMail(async ({ dir, fx, vault, mails, ids }) => {
+      // The first is deleted for good, the second in the trash, and of the third Google answers with a thread without a message.
+      fx.unlisted = new Set([ids[1]!, ids[2]!]);
+      fx.messages = [{ ...mails[1]!, labelIds: ['TRASH'] }, ...mails.slice(3)];
+      const result = await sweep(dir, fx, vault, { full: true });
+      expect([result.status, result.deleted]).toEqual(['partial', 2]);
+      expect(await emailSlugs()).toHaveLength(4);
+      expect(await waiting()).toEqual(ids.slice(2));
+    });
+  });
+
+  test('an error for one of them leaves every page for the next run', async () => {
+    await withMail(async ({ dir, fx, vault, mails, ids }) => {
+      fx.messages = mails.slice(2);
+      fx.failThreads = new Set([ids[1]!]);
+      expect((await sweep(dir, fx, vault, { full: true })).status).toBe('partial');
+      expect(await emailSlugs()).toHaveLength(6);
+      fx.failThreads = new Set();
+      expect((await sweep(dir, fx, vault, { full: true })).deleted).toBe(2);
+      expect(await waiting()).toEqual(ids.slice(2));
+    });
+  }, 60_000);
+
+  test('closes a waiting entry whose page an earlier run took, once the mail is gone', async () => {
+    await withMail(async ({ dir, fx, vault, mails, ids }) => {
+      await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE source_id = 'gsrc' AND frontmatter->>'thread_id' = ANY($1::text[])`, [ids.slice(0, 2)]);
+      await engine.executeRaw(`UPDATE open_loops SET detector = 'manual' WHERE source_id = 'gsrc' AND thread_id = $1`, [ids[3]!]);
+      fx.unlisted = new Set([ids[1]!]);
+      fx.messages = [mails[1]!, mails[2]!, ...mails.slice(4)];
+      await sweep(dir, fx, vault, { full: true });
+      expect(await waiting()).toEqual(ids.slice(1));
+    });
   });
 });
 
@@ -1320,6 +1401,27 @@ describe('calendar window (#5442)', () => {
       expect(refused.deleted).toBe(0);
       expect(err).toContain('mass-delete guard refused 201 deletes for source gsrc');
       expect((await calendarPages()).size).toBe(201);
+    });
+  });
+
+  test('--full with an empty or cut-off list keeps the pages of events that Google still has', async () => {
+    await withCalendarSource(async ({ dir, fx, vault }) => {
+      const events = [1, 2, 3, 4, 5, 6].map((day) => meeting(`kept_${day}`, day));
+      fx.calendarEvents = events;
+      expect((await sweep(dir, fx, vault, {}, 'calendar')).added).toBe(6);
+      for (const left of [0, 3]) {
+        fx.unlisted = new Set(events.slice(left).map((e) => e.id));
+        const { result, err } = await capturedStderr(() => sweep(dir, fx, vault, { full: true }, 'calendar'));
+        expect([result.status, result.deleted]).toEqual(['partial', 0]);
+        expect(err).toContain(`Google Calendar left ${6 - left} item(s) out of its list that it still has, so their pages stay`);
+        expect((await calendarPages()).size).toBe(6);
+      }
+      // One is deleted, one cancelled, and one has moved past the window.
+      fx.unlisted = new Set(['kept_2', 'kept_3']);
+      fx.calendarEvents = [{ ...events[1]!, status: 'cancelled' }, { ...meeting('kept_3', 400), id: 'kept_3' }, ...events.slice(3)];
+      const result = await sweep(dir, fx, vault, { full: true }, 'calendar');
+      expect([result.status === 'partial', result.deleted]).toEqual([false, 3]);
+      expect([...(await calendarPages()).keys()].sort()).toEqual(['kept_4', 'kept_5', 'kept_6']);
     });
   });
 

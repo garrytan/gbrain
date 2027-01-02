@@ -34,7 +34,7 @@ import { calendarRelPath, contactIdSlug, personSlugFromContact, renderCalendarEv
 import { contactHoldKey, DEFAULT_CALENDAR_ID, eventHoldKey, type CalendarEventData, type ContactData, type GoogleSourceState } from './types.ts';
 import { carryContextFacts } from '../persistence/context-facts.ts';
 import { canHandOver, keptApart } from '../connectors/fence-carry.ts';
-import { deletePageByRelPath, importRendered, markPartial, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
+import { deletePageByRelPath, importRendered, markPartial, reportShortList, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { isContactRender, pagesNamingItem, type NamingPage } from '../connectors/owner-labels.ts';
 import { readIdentityReviews } from '../apple-contacts/identity-match.ts';
 import { identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage, type ContactLinkCounts } from './contact-identity.ts';
@@ -520,7 +520,7 @@ export async function sweepCalendar(
   if (tally.outside > 0) {
     deps.log(`[google] calendar: ${tally.outside} listed event(s) outside the sync window (${deps.cfg.historyDays} days back, ${range.futureDays} ahead) were not imported`);
   }
-  if (deps.opts.full) await reconcileCalendarWindow(deps, new Set(result.events.map(ev => ev.id)), range, summary);
+  if (deps.opts.full) await reconcileCalendarWindow(deps, calendar, new Set(result.events.map(ev => ev.id)), range, sweepCtx, tally);
 }
 
 /**
@@ -583,23 +583,35 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
 
 /**
  * `--full`: delete the sweep's calendar pages whose event starts inside the
- * listed window but that the complete list no longer names (cancelled or
- * deleted upstream), and the sweep's pages whose event starts at or past the
+ * listed window but that the complete list no longer names and Google, asked
+ * for it, no longer has (cancelled or deleted upstream), and the sweep's pages whose event starts at or past the
  * horizon (#5442: a windowed list never names those). Nothing before the
  * floor qualifies. More than 200 at once needs GBRAIN_ALLOW_MASS_RECONCILE,
  * and a refusal aborts the whole cleanup and marks the run partial.
  */
-async function reconcileCalendarWindow(deps: GoogleSyncDeps, listedIds: ReadonlySet<string>, range: CalendarSyncWindow,
-  summary: GoogleSyncSummary): Promise<void> {
+async function reconcileCalendarWindow(deps: GoogleSyncDeps, calendar: CalendarClient, listedIds: ReadonlySet<string>, range: CalendarSyncWindow,
+  ctx: CalendarSweepCtx, tally: { outside: number; blocked: number }): Promise<void> {
+  const { summary } = ctx;
   const pages = (await pagesNamingItem(deps.engine, deps.sourceId, 'event_id')).filter(page => page.own && page.live && page.slug.startsWith('calendar/')
     && (page.source_path !== null || deps.managed)).map(page => ({ source_path: page.source_path ?? `${page.slug}.md`, event_id: page.item, start_iso: page.frontmatter.start == null ? null : String(page.frontmatter.start) }));
-  const gone = staleCalendarPages(pages, listedIds, range).map(page => page.source_path);
-  if (gone.length === 0) return;
+  const stale = staleCalendarPages(pages, listedIds, range);
+  if (stale.length === 0) return;
   const { massReconcileAllowed } = await import('../../commands/sync.ts');
-  if (gone.length > 200 && !massReconcileAllowed()) {
-    deps.log(`[google] mass-delete guard refused ${gone.length} deletes for source ${deps.sourceId}`);
-    markPartial(summary, `mass-delete guard refused ${gone.length} calendar deletes`);
+  if (stale.length > 200 && !massReconcileAllowed()) {
+    deps.log(`[google] mass-delete guard refused ${stale.length} deletes for source ${deps.sourceId}`);
+    markPartial(summary, `mass-delete guard refused ${stale.length} calendar deletes`);
     return;
   }
+  // The list can come back empty or cut off, so each event that it had to name is asked for alone before its page goes.
+  const gone: string[] = [], there: CalendarEventData[] = [];
+  for (const page of stale) {
+    if (deps.opts.signal?.aborted) return;
+    const ev = range.startsInside(page.start_iso) ? await calendar.getEvent(deps.cfg.account, deps.cfg.calendarId, page.event_id, deps.opts.signal ? { signal: deps.opts.signal } : {}) : null;
+    if (ev && ev.status !== 'cancelled') there.push(ev);
+    else gone.push(page.source_path);
+  }
+  const leftOut = there.filter(ev => range.side(ev.startIso, ev.endIso) === 'inside').length;
+  if (leftOut > 0) reportShortList(deps, summary, 'Google Calendar', leftOut);
+  if (!await applyCalendarList(deps, there, range, ctx, tally)) return;
   for (const relPath of gone) await deletePageByRelPath(deps, relPath, summary);
 }
