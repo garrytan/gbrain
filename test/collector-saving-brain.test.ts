@@ -151,18 +151,22 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
 
     test('a page of his own that the owner put where he had deleted the item\'s stays his', async () => {
       const { store, source } = await open();
-      await store.withAccount(source, async run => { for (const item of ['1', '2']) await run.savePage(pageOf(item, `Text ${item}.`)); });
+      await store.withAccount(source, async run => { for (const item of ['1', '2', '3']) await run.savePage(pageOf(item, `Text ${item}.`)); });
       for (const slug of ['posts/1', 'posts/2']) {
         await write(source, 'delete_page', { slug, expected_revision: (await engine.readPageSnapshot(slug, { sourceId: source.id }))!.revision });
         await write(source, 'put_page', { slug, content: '---\ntype: note\ntitle: Mine\n---\n\nMy own page.\n', expected_revision: (await engine.readPageSnapshot(slug, { sourceId: source.id, includeDeleted: true }))!.revision });
       }
+      // Saved without its header, and the brain no longer has everything it said before: it can't be told whose it is.
+      await write(source, 'put_page', { slug: 'posts/3', content: 'My own page.\n', expected_revision: (await engine.readPageSnapshot('posts/3', { sourceId: source.id }))!.revision, allow_shrink: true });
+      await engine.executeRaw("UPDATE pages SET version_history_gap_at=now() WHERE source_id=$1 AND slug='posts/3'", [source.id]);
       await store.withAccount(source, async run => {
+        expect(await run.savePage(pageOf('3', 'News.'))).toMatchObject({ status: 'refused', code: 'path_taken' });
         expect(await run.savePage(pageOf('1', 'News.'))).toMatchObject({ status: 'refused', code: 'path_taken' });
         expect(await run.page('1')).toBeNull();
         expect(await run.deletePage('2', 'service_deleted')).toEqual({ status: 'absent' });
       });
       const left = await pages(source);
-      expect(Object.keys(left).sort()).toEqual(['posts/1', 'posts/2']);
+      expect(Object.keys(left).sort()).toEqual(['posts/1', 'posts/2', 'posts/3']);
       for (const text of Object.values(left)) { expect(text).toContain('My own page.'); expect(text).not.toContain('News.'); }
     });
 
