@@ -2,10 +2,11 @@
 
 Link WhatsApp once from your setup page, by QR code or with a code typed on your phone. From then on your gbrain server
 saves every message as it arrives. It keeps working after a lost connection, a restart or a full disk without losing one.
-It only reads: nothing is ever sent.
+It only reads: nothing is ever sent. **It was tried with made-up chats only, never yet with a real WhatsApp account.**
 
 ### Added
 - **WhatsApp as a source.** Direct chats and the groups you write in become pages in a source that only you and your own agents read. Messages that arrive while the brain can't be reached wait on disk, without a limit. A group's messages wait there until you first write in it; `messages.whatsapp.groups all` saves every group at once. ([guide](docs/guides/message-apps.md))
+- **Which agent finds them:** one whose key belongs to the brain's owner. The guide has the commands, and `gbrain doctor` says so while there is no such key.
 - **More than one number.** Each gets a link, a source and a state of its own (`whatsapp:work`). Contributed by @yohaiai.
 - **`/admin/api/v1/message-connections`** shows whether each number works and why not, links it and turns it off. `gbrain doctor` has the same as `chat_apps`.
 - The messages go only into the brain that was running when you linked. Another brain's server on the same machine leaves them alone, and its log says how to change that (`messages.brain`).

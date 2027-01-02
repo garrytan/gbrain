@@ -9,7 +9,10 @@ import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { openQueue } from '../src/core/messages/queue.ts';
 import { notCollectedOnRust } from '../src/core/messages/report.ts';
 import { finishRun, startRun, turnOff, turnOn } from '../src/core/messages/status.ts';
+import { addMember } from '../src/core/access/members.ts';
+import { setOwner } from '../src/core/access/owner.ts';
 import { message } from './helpers/message-brain.ts';
+import { plainBrain } from './helpers/plain-brain.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 let home: string, root: string;
@@ -17,7 +20,7 @@ beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'gbrain-chat-apps-')); root
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 
 const check = (ctx: Partial<DoctorContext> = {}, env: Record<string, string | undefined> = {}) => withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: undefined, ...env },
-  async () => await chatAppsEntry.run({ engine: {}, ...ctx } as DoctorContext) as Check[]);
+  async () => await chatAppsEntry.run({ engine: null, ...ctx } as DoctorContext) as Check[]);
 const linked = (connection = 'whatsapp', now = Date.now()) => {
   const queue = openQueue(connection, root);
   turnOn(queue, '…0100', now);
@@ -73,3 +76,17 @@ test('on the Rust engine it says that new messages are not saved and how to go b
   const off = openQueue('whatsapp', root); turnOff(off); off.close();
   expect(notCollectedOnRust(root)).toBeNull();
 });
+
+test('says so while no key belongs to the owner, for an agent with any other key finds none of the chats', async () => {
+  linked().close();
+  await plainBrain('pglite', async ({ engine }) => {
+    const says = async () => await check({ engine });
+    expect(await says()).toMatchObject([{ status: 'ok', message: expect.stringContaining('an agent that connects with one finds none of them') }]);
+    await engine.executeRaw("INSERT INTO access_tokens(name, token_hash) VALUES('my-agent', 'made-up')");
+    await addMember(engine, 'owner-example');
+    await setOwner(engine, 'owner-example');
+    expect((await says())[0]!.message).toContain('finds none of them');
+    await engine.executeRaw("UPDATE access_tokens SET member_id='owner-example'");
+    expect(await says()).toMatchObject([{ status: 'ok', message: 'Messages are collected and saved: WhatsApp.' }]);
+  });
+}, 120_000);
