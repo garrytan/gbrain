@@ -66,8 +66,8 @@ pub(crate) fn purged_there(names: &Names, source: &str, content_hash: &str) -> V
     key(PURGED, &[&hash])
 }
 /// The mail thread, contact or event that a service made this page for, as the other engines note it when they purge one (`purgedItemMarks`). Its text is
-/// another one with its next message. A page of somebody's own that only names the item isn't its page. `was`: the headers it had before, the newest first.
-/// An agent can have saved it without one.
+/// another one with its next message. A page of somebody's own that only names the item isn't its page. `was`: the headers it had before, the newest first,
+/// for a page that an agent saved without its own.
 fn items_of<'a>(page: &'a Page, was: impl Iterator<Item = &'a Value>) -> Vec<String> {
     let end = page.slug.rsplit('-').next().unwrap_or_default();
     let mark = |key: &str, id: &str| format!("item:{}", sha256(&json!({ key: id }).to_string()));
@@ -76,15 +76,15 @@ fn items_of<'a>(page: &'a Page, was: impl Iterator<Item = &'a Value>) -> Vec<Str
         let is_its = (8..=10).contains(&end.len()) && sha256(id).starts_with(end) || key == "google_contact_id" && page.kind == "person";
         is_its.then(|| mark(key, id))
     };
-    let collected = std::iter::once(&page.frontmatter).chain(was).find(|f| collector_item(f).is_some());
-    let by_connector = collected.filter(|f| f["ingested_via"].as_str().is_some_and(|via| via.starts_with("connector:")));
+    let collected = std::iter::once(&page.frontmatter).chain(was).find_map(collector_item);
     (["google_contact_id", "event_id", "thread_id"].into_iter().filter_map(of))
-        .chain(by_connector.and_then(collector_item).map(|id| mark("collector_item", id)))
+        .chain(collected.map(|id| mark("collector_item", id)))
         .collect()
 }
-/// The item that a collector made the page for.
+/// The item that a collector made the page for, if its header says so.
 fn collector_item(frontmatter: &Value) -> Option<&str> {
-    frontmatter.get("collector_item")?.as_str()
+    let by_connector = frontmatter["ingested_via"].as_str()?.starts_with("connector:");
+    frontmatter["collector_item"].as_str().filter(|_| by_connector)
 }
 pub(crate) fn names_of(page: &Page) -> impl Iterator<Item = &String> {
     std::iter::once(&page.slug).chain(page.other_names.iter().map(|n| &n.slug))
@@ -450,7 +450,7 @@ impl Writer<'_> {
                     frontmatter: o.frontmatter.clone(),
                     content_hash: o.content_hash.clone(),
                     at: at.into(),
-                    reason: String::new(),
+                    reason: if o.deleted_at.is_some() { crate::rows::DELETED.into() } else { String::new() },
                     truth: was.truth,
                     timeline: was.timeline,
                     open: was.open,
@@ -786,7 +786,8 @@ impl Writer<'_> {
             let said = self.r.said_by_others(&page.source, slug, id, false)?;
             texts.retain(|k| !said.contains(k));
         }
-        for item in items_of(page, versions.iter().rev().map(|(_, v)| &v.frontmatter)) {
+        let since_deleted = versions.iter().rev().map(|(_, v)| v).take_while(|v| !v.was_deleted());
+        for item in items_of(page, since_deleted.map(|v| &v.frontmatter)) {
             texts.push(purged_there(&self.r.names, &page.source, &item));
         }
         texts.extend(self.purged_itself(id, page));

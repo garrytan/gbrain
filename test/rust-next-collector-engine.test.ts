@@ -281,6 +281,7 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
       expect(await run.savePage(pageOf('6', '', { markdown: '---\ntype: note\ntitle: Six\ningested_via: capture-cli\n---\n\nText 6.\n' }))).toMatchObject({ status: 'refused', code: 'invalid_page' });
     });
     for (const slug of ['posts/1', 'posts/2']) await withoutHeader(slug);
+    await edit(source, 'posts/3', text => text.replace(/^ingested_via.*\n/m, ''));
     await store.withAccount(source, async run => { expect(await run.savePage(pageOf('2', 'Text 2, and more.', { private: false }))).toEqual({ status: 'saved', slug: 'posts/2' }); });
     for (const slug of ['posts/1', 'posts/3', 'posts/5']) await removeForGood(source, slug);
     await mine(source, 'put_page', { slug: 'posts/3', content: '---\ntype: note\ntitle: Mine\n---\n\nMy own page.\n' });
@@ -305,6 +306,28 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
       expect(left[slug]).toContain(text);
       expect(left[slug]).not.toContain('News.');
     }
+  }, 60_000);
+
+  test('a page of his own that the owner put where he had deleted the item\'s stays his, also in Git', async () => {
+    await store.withAccount(source, async run => { for (const item of ['1', '2', '3']) await run.savePage(pageOf(item, `Text ${item}.`, { private: false })); });
+    const folder = join(dir, 'files', source.id);
+    const inGit = async (slug: string, text: string | null) => {
+      for (const end = Date.now() + 10_000; !Bun.spawnSync(['git', 'ls-tree', 'HEAD', 'posts/3.md'], { cwd: folder }).stdout.length && Date.now() < end;) await Bun.sleep(20);
+      if (text === null) rmSync(join(folder, `${slug}.md`)); else writeFileSync(join(folder, `${slug}.md`), text);
+      for (const args of [['add', '-A', 'posts'], ['-c', 'user.name=p', '-c', 'user.email=p@example.com', 'commit', '-qm', 'mine']]) expect(Bun.spawnSync(['git', ...args], { cwd: folder }).exitCode).toBe(0);
+      await ask(rustNextConfig(config), { op: 'sync', source: source.id, pull: false });
+    };
+    const own = '---\ntype: note\ntitle: Mine\n---\n\nMy own page.\n';
+    for (const slug of ['posts/1', 'posts/2']) { await inGit(slug, null); await inGit(slug, own); }
+    await mine(source, 'delete_page', { slug: 'posts/3', expected_revision: (await get(source, 'posts/3')).revision });
+    await mine(source, 'put_page', { slug: 'posts/3', content: own });
+    await store.withAccount(source, async run => {
+      for (const item of ['1', '3']) expect(await run.savePage(pageOf(item, 'News.', { private: false }))).toMatchObject({ status: 'refused', code: 'path_taken' });
+      for (const item of ['2', '3']) expect(await run.deletePage(item, 'service_deleted')).toEqual({ status: 'absent' });
+    });
+    const left = await pages(source);
+    expect(Object.keys(left).sort()).toEqual(['posts/1', 'posts/2', 'posts/3']);
+    for (const text of Object.values(left)) { expect(text).toContain('My own page.'); expect(text).not.toContain('News.'); }
   }, 60_000);
 
   test('text that a conflict in Git kept out is not said to be in', async () => {

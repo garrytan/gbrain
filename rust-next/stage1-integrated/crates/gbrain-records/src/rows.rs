@@ -378,7 +378,12 @@ impl Body {
         (&self.truth, &self.timeline) == (&other.truth, &other.timeline)
     }
 }
+/// The `reason` of a version whose page was deleted: the next text can be another page's under the same name.
+pub(crate) const DELETED: &str = "deleted";
 impl Version {
+    pub fn was_deleted(&self) -> bool {
+        self.reason == DELETED
+    }
     pub fn is_private(&self) -> bool {
         self.frontmatter["visibility"] == "private" || is_for_owner_unsaid(&self.kind, &self.frontmatter)
     }

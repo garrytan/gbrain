@@ -149,6 +149,23 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(await header(source, 'posts/1')).toMatchObject({ collector_item: '1', collector_part: 'all', visibility: 'private' });
     });
 
+    test('a page of his own that the owner put where he had deleted the item\'s stays his', async () => {
+      const { store, source } = await open();
+      await store.withAccount(source, async run => { for (const item of ['1', '2']) await run.savePage(pageOf(item, `Text ${item}.`)); });
+      for (const slug of ['posts/1', 'posts/2']) {
+        await write(source, 'delete_page', { slug, expected_revision: (await engine.readPageSnapshot(slug, { sourceId: source.id }))!.revision });
+        await write(source, 'put_page', { slug, content: '---\ntype: note\ntitle: Mine\n---\n\nMy own page.\n', expected_revision: (await engine.readPageSnapshot(slug, { sourceId: source.id, includeDeleted: true }))!.revision });
+      }
+      await store.withAccount(source, async run => {
+        expect(await run.savePage(pageOf('1', 'News.'))).toMatchObject({ status: 'refused', code: 'path_taken' });
+        expect(await run.page('1')).toBeNull();
+        expect(await run.deletePage('2', 'service_deleted')).toEqual({ status: 'absent' });
+      });
+      const left = await pages(source);
+      expect(Object.keys(left).sort()).toEqual(['posts/1', 'posts/2']);
+      for (const text of Object.values(left)) { expect(text).toContain('My own page.'); expect(text).not.toContain('News.'); }
+    });
+
     test('a page that was saved without its header and then purged stays away', async () => {
       const { store, source } = await open();
       await store.withAccount(source, async run => { for (const item of ['1', '2']) await run.savePage(pageOf(item, `Text ${item}.`)); });

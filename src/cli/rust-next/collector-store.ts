@@ -46,6 +46,7 @@ type Work = (run: CollectorRun) => Promise<CollectorEnd | void>;
 type Params = Record<string, unknown>;
 interface StoredPage { slug: string; content: string; revision: string; deleted?: boolean }
 interface Saved extends Params { revision?: string; noop?: boolean; state?: string }
+interface SavedText { title: string; frontmatter: Record<string, unknown>; truth: string; deleted: boolean }
 type Of = { item: string; part?: string; isText?: true };
 type Refused = PageSaved & { status: 'refused' };
 type Run = (command: string, params: Params) => Promise<Params>;
@@ -277,22 +278,22 @@ class RustRun {
       throw error;
     }
   }
-  private async *savedTexts(slug: string): AsyncGenerator<{ title: string; frontmatter: Record<string, unknown>; truth: string }> {
+  /** What the page said before, the newest first. `deleted`: then it was deleted, and what came next can be another page's. */
+  private async *savedTexts(slug: string): AsyncGenerator<SavedText> {
     for (let back: number | null = 0; back !== null;) {
       const { texts, next } = (await ask(this.config, { op: 'saved_text', source: this.source.id, slug, back })).saved as
-        { texts: Array<{ title: string; frontmatter: Record<string, unknown>; truth: string }>; next: number | null };
+        { texts: SavedText[]; next: number | null };
       yield* texts;
       back = next;
     }
   }
   /** The collector made this page for the item. Saved without its header, as an agent may do, a page names no item any more: what it said before does. */
   private async isOf(page: StoredPage, item: string): Promise<boolean> {
-    const names = (header: Record<string, unknown>) => header.collector_item === undefined ? null : header.collector_item === item && isByConnector(header);
-    const now = names(parseMarkdown(page.content).frontmatter);
-    if (now !== null) return now;
-    for await (const { frontmatter } of this.savedTexts(page.slug)) {
-      const then = names(frontmatter);
-      if (then !== null) return then;
+    const now = parseMarkdown(page.content).frontmatter;
+    if (isByConnector(now) && now.collector_item !== undefined) return now.collector_item === item;
+    for await (const { frontmatter: was, deleted } of this.savedTexts(page.slug)) {
+      if (deleted) return false;
+      if (isByConnector(was) && was.collector_item !== undefined) return was.collector_item === item;
     }
     return false;
   }

@@ -182,7 +182,7 @@ impl Brain {
                 return Ok(json!({ "next": back + texts.len(), "texts": texts }));
             }
             room = usize::saturating_sub(room, v.truth.len());
-            texts.push(json!({ "title": v.title, "frontmatter": v.frontmatter, "truth": v.truth }));
+            texts.push(json!({ "title": v.title, "frontmatter": v.frontmatter, "truth": v.truth, "deleted": v.was_deleted() }));
         }
         Ok(json!({ "texts": texts, "next": null }))
     }
