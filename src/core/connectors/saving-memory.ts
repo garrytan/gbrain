@@ -126,6 +126,7 @@ export class MemoryCollectorStore implements CollectorStore {
         if (this.waiting?.length) this.waiting.push(put); else put();
       },
       savePage: async page => write({ item: page.item, path: page.path, markdown: page.markdown, private: page.private, ...(page.part === undefined ? {} : { part: page.part }) }),
+      page: async item => { check(); return own.pages.get(item)?.markdown ?? null; },
       addText: async addition => {
         check();
         const known = own.requests.get(addition.requestId);

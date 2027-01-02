@@ -42,13 +42,12 @@ import {
   afterConnectorPublish, afterStoppedConnectorRun, closeCoverageWindow, connectorDryRunResult, connectorOwedFacts, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
   type ConnectorPublishCtx, type CoverageWindow, type PublishSummary,
 } from '../connectors/api-source.ts';
-import { withoutOwnText } from '../google/own-text-section.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { slugifyPath } from '../sync.ts';
 import { VERSION } from '../../version.ts';
-import { oldestGone, SlackAging, type SlackPageEntry, type SlackStoredDay } from './aging.ts';
+import { SlackAging, type SlackPageEntry, type SlackStoredDay } from './aging.ts';
 import { SlackChannelUnavailableError, slackApi, type SlackApi } from './client.ts';
-import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPageEntries, slackPagePath, slackThreadOf } from './render.ts';
+import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPageEntries, slackPagePath, slackStoredDay } from './render.ts';
 import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSourceConfig, SlackUser } from './types.ts';
 
 /** The user list is re-read when a message names a user it lacks, or once this old. */
@@ -228,10 +227,8 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     // On a managed brain an earlier run's write of this page may still be on its way, and is waited for.
     const page = managed ? await managed.page(slug) : await storedConnectorPage(engine, sourceId, slug, 'slack aged day');
     if (!page) return null;
-    const stored = { entries: slackPageEntries(withoutOwnText(page.compiled_truth)), thread: slackThreadOf(page.frontmatter) };
-    // A page that can't be compared counts as missing something from the start of its day.
-    const gone = stored.entries.length ? oldestGone(stored, shown) : slackDayStartMs(day, cfg.timezone);
-    return gone !== null && await aging.isAged(channelId, gone) ? stored : null;
+    const stored = slackStoredDay(page);
+    return await aging.isDayAged(channelId, stored, shown, slackDayStartMs(day, cfg.timezone)) ? stored : null;
   };
 
   const publishDay = async (info: SlackChannelInfo, day: string, messages: SlackMessage[], fp: string) => {

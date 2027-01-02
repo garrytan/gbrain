@@ -2,8 +2,8 @@
  * Slack read as the person, as a collector (`connectors/saving.ts`): `person.ts` with the saved sign-in of one
  * account, its pages and its position in the brain, on every engine.
  *
- * The position is kept in parts, one for each conversation and one for the rest, and each day in it as a short text,
- * because a person can be in hundreds of conversations.
+ * The position is kept in parts, one for each conversation and one for the rest, because a person can be in hundreds of
+ * conversations.
  */
 import type { Collector, CollectorRun, CollectorSettings } from '../connectors/saving.ts';
 import { ConnectorAuthError, type ConnectorFetch } from '../connectors/client.ts';
@@ -46,16 +46,7 @@ export function slackPersonChoice(settings: CollectorSettings): SlackPersonChoic
   };
 }
 
-type KeptChat = Omit<SlackChatPosition, 'days'> & { days: Record<string, string> };
 type KeptRest = Omit<SlackPersonPosition, 'chats'> & { chats: string[] };
-
-/** `<print>,<first>,<oldest>`, the times in base 36 and the last one left out when it is the first again. */
-const packed = ({ days, ...rest }: SlackChatPosition): KeptChat => ({ ...rest, days: Object.fromEntries(Object.entries(days)
-  .map(([day, { print, first, oldest }]) => [day, [print, first.toString(36), ...(oldest === first ? [] : [oldest.toString(36)])].join(',')])) });
-const unpacked = ({ days, ...rest }: KeptChat): SlackChatPosition => ({ ...rest, days: Object.fromEntries(Object.entries(days).map(([day, text]) => {
-  const [print, first, oldest] = text.split(',') as [string, string, string?];
-  return [day, { print, first: parseInt(first, 36), oldest: parseInt(oldest ?? first, 36) }];
-})) });
 
 /** Puts the pages and the position into the brain. */
 export function slackShelf(run: CollectorRun): SlackShelf {
@@ -69,12 +60,12 @@ export function slackShelf(run: CollectorRun): SlackShelf {
       const rest = run.position<KeptRest>();
       if (!rest) return null;
       return { ...rest, chats: Object.fromEntries(rest.chats.flatMap(id => {
-        const chat = run.position<KeptChat>(id);
-        return chat ? [[id, unpacked(chat)]] : [];
+        const chat = run.position<SlackChatPosition>(id);
+        return chat ? [[id, chat]] : [];
       })) };
     },
     savePosition: async (position, chat) => {
-      for (const id of chat === undefined ? Object.keys(position.chats) : [chat]) await run.keep(packed(position.chats[id]!), id);
+      for (const id of chat === undefined ? Object.keys(position.chats) : [chat]) await run.keep(position.chats[id]!, id);
       await keepRest(position);
     },
     savePage: async ({ path, markdown, chat, day }) => {
@@ -82,6 +73,7 @@ export function slackShelf(run: CollectorRun): SlackShelf {
       if (saved.status === 'refused') throw Object.assign(new Error(saved.message), { code: saved.code });
       return saved.status === 'saved' || saved.status === 'pending';
     },
+    page: (_path, chat, day) => run.page(`${chat}/${day}`),
     removePage: async (_path, chat, day) => {
       const removed = await run.deletePage(`${chat}/${day}`, 'read_empty');
       if (removed.status === 'refused') throw Object.assign(new Error(removed.message), { code: removed.code });

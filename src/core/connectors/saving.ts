@@ -165,6 +165,8 @@ export interface CollectorRun {
   /** Keeps a position, as JSON. It counts only once every page accepted before it is in the brain. Null forgets it. */
   keep(position: unknown, part?: string): Promise<void>;
   savePage(page: CollectorPage): Promise<PageSaved>;
+  /** The stored page of an item, whole, as Markdown; null without one. Waits for a write of it that is still on its way. */
+  page(item: string): Promise<string | null>;
   addText(addition: CollectorAddition): Promise<PageSaved>;
   outcome(requestId: string): Promise<AdditionOutcome>;
   deletePage(item: string, proof: DeletionProof): Promise<PageDeleted>;

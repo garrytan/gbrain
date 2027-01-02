@@ -49,6 +49,7 @@ function shelf(over: Partial<SlackShelf> = {}) {
       log.push(path);
       return true;
     },
+    page: async (path: string) => pages.get(path) ?? null,
     removePage: async (path: string) => { pages.delete(path); log.push(`removed ${path}`); },
     ...over,
   };
@@ -587,17 +588,17 @@ describe('when a page cannot be saved', () => {
     expect(s.pages.get(page('DALICE0001', 80))).toContain('Ages ago.');
   });
 
-  test('after months without a run, the last day read keeps its page when Slack shows only part of it', async () => {
+  test('after months without a run, the last day read keeps what Slack no longer shows and gets what is new', async () => {
     const fake = workspace();
     fake.channels[0]!.messages = [say(at(0, 9), 'Morning.'), say(at(0, 11), 'Before noon.')];
     const s = shelf();
     await run(fake, s);
-    const before = s.pages.get(page('DALICE0001', 0))!;
     fake.channels[0]!.messages.push(say(at(0, 15), 'Afternoon.'), say(at(0, 16), 'Later.'), say(at(-1, 9), 'The day after.'));
     fake.hiddenBefore = at(0, 10) / 1000;
     await run(fake, s, { now: NOW + 90 * DAY });
     await run(fake, s, { now: NOW + 92 * DAY });
-    expect(s.pages.get(page('DALICE0001', 0))).toBe(before);
+    const text = s.pages.get(page('DALICE0001', 0))!;
+    expect(['Morning.', 'Before noon.', 'Afternoon.', 'Later.'].map(t => text.split(t).length - 1)).toEqual([1, 1, 1, 1]);
     expect(s.pages.get(page('DALICE0001', -1))).toContain('The day after.');
   });
 
@@ -867,13 +868,12 @@ describe('when a page cannot be saved', () => {
     expect(s.pages.get(path)).toBe(before);
   });
 
-  test('an old day that could not be updated keeps its page when Slack meanwhile shows only part of it', async () => {
+  test('an old day that could not be updated keeps what Slack no longer shows and gets its late reply', async () => {
     const fake = workspace();
     const old = [say(at(55, 9), 'Morning of that day.'), say(at(55, 15), 'Afternoon of that day.')];
     fake.channels[0]!.messages.push(...old);
     const s = shelf();
     await run(fake, s);
-    const before = s.pages.get(page('DALICE0001', 55))!;
     const savePage = s.savePage;
     s.savePage = async p => { if (p.path === page('DALICE0001', 55)) throw new OperationError('request_too_large', 'too large'); return savePage(p); };
     old[1]!.replies = [say(NOW + HOUR, 'Late.')];
@@ -882,7 +882,8 @@ describe('when a page cannot be saved', () => {
     fake.hiddenBefore = at(55, 12) / 1000;
     await run(fake, s, { now: NOW + 40 * DAY });
     await run(fake, s, { now: NOW + 42 * DAY });
-    expect(s.pages.get(page('DALICE0001', 55))).toBe(before);
+    const text = s.pages.get(page('DALICE0001', 55))!;
+    expect(['Morning of that day.', 'Afternoon of that day.', 'Late.'].map(t => text.split(t).length - 1)).toEqual([1, 1, 1]);
   });
 
   test('a database that is away ends the run with its error, and five unexplained failures in a row end it too', async () => {

@@ -16,6 +16,7 @@
  */
 import { createHash } from 'node:crypto';
 import { dumpFrontmatterYaml } from '../data-frontmatter.ts';
+import { withoutOwnText } from '../google/own-text-section.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
 import { withAgedEntries, type SlackPageEntry, type SlackStoredDay } from './aging.ts';
@@ -218,7 +219,11 @@ export function slackPageEntries(text: string): SlackPageEntry[] {
   return entries;
 }
 
-export const slackThreadOf = (frontmatter: Record<string, unknown> | null | undefined): string | null => typeof frontmatter?.slack_thread_ts === 'string' && Number(frontmatter.slack_thread_ts) > 0 ? frontmatter.slack_thread_ts : null;
+/** What a stored day page has, without what others wrote on it. */
+export function slackStoredDay({ compiled_truth, frontmatter }: { compiled_truth: string; frontmatter?: Record<string, unknown> | null }): SlackStoredDay {
+  const thread = frontmatter?.slack_thread_ts;
+  return { entries: slackPageEntries(withoutOwnText(compiled_truth)), thread: typeof thread === 'string' && Number(thread) > 0 ? thread : null };
+}
 
 export function renderSlackDay(input: SlackDayInput): string {
   const { channel, day } = input;

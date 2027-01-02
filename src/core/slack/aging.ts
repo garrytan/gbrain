@@ -34,6 +34,12 @@ export class SlackAging {
     }
     return true;
   }
+
+  /** Whether some of what a stored day page has aged out. One that can't be compared counts as missing something from the start of its day. */
+  async isDayAged(chat: string, page: SlackStoredDay, shown: readonly SlackMessage[], dayStart: number): Promise<boolean> {
+    const gone = page.entries.length ? oldestGone(page, shown) : dayStart;
+    return gone !== null && await this.isAged(chat, gone);
+  }
 }
 
 /** A message of a day page with what it forwards, its time to the minute. `isPlace`: the page shows only that it was deleted. `isBroadcast`: a thread reply also sent to the channel. */
