@@ -15,6 +15,7 @@ import { locateOutsideCode } from '../fence-scan.ts';
 import { editTableRows } from '../fence-shared.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence, renderReservationRow } from '../takes-fence.ts';
 import { dropFactsFenceRows, withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
+import { unbackedEntitySql } from './withdrawal-schema.ts';
 
 /** True when the source has any fact or take purge tombstone (one indexed probe). */
 function sourceHasPurges(engine: BrainEngine, sourceId: string): Promise<{ facts: boolean; takes: boolean }> {
@@ -25,7 +26,7 @@ type FenceFactRow = { rowNum: number; claim: string; visibility: string; entity?
 
 /**
  * The fence rows a fact tombstone names: same visibility and fingerprint, subject '*', `subject` or the entity the row names
- * (without a subject, any subject's tombstone applies). One statement per bounded batch on an engine with raw SQL; an engine without it answers a page's
+ * (without a subject, or for a name without a page, any subject's tombstone applies, as where facts are saved). One statement per bounded batch on an engine with raw SQL; an engine without it answers a page's
  * rows with typed `isFactPurged` probes, the same predicate with the subject bound, from its fact purge ledger.
  */
 async function purgedFenceRows(engine: BrainEngine, sourceId: string, facts: readonly FenceFactRow[], subject: string | undefined): Promise<Set<number>> {
@@ -36,11 +37,11 @@ async function purgedFenceRows(engine: BrainEngine, sourceId: string, facts: rea
   }
   for (const batch of withdrawalMatchBatches(facts.map(f => ({ row_num: f.rowNum, claim: f.claim, visibility: f.visibility, entity: f.entity ?? null })))) {
     const rows = await engine.executeRaw<{ row_num: number }>(`WITH incoming AS MATERIALIZED (
-      SELECT i.row_num, i.visibility, i.entity, gbrain_fact_fingerprint(i.claim) AS fp
+      SELECT i.row_num, i.visibility, i.entity AS entity_slug, gbrain_fact_fingerprint(i.claim) AS fp
       FROM jsonb_to_recordset($2::text::jsonb) AS i(row_num integer, claim text, visibility text, entity text))
     SELECT DISTINCT incoming.row_num FROM incoming JOIN fact_purges p ON p.source_id=$1
       AND p.visibility=incoming.visibility AND p.fact_hash=incoming.fp
-      AND ($3::text IS NULL OR p.subject='*' OR p.subject=$3::text OR p.subject=incoming.entity)`,
+      AND ($3::text IS NULL OR p.subject='*' OR p.subject=$3::text OR p.subject=incoming.entity_slug OR ${unbackedEntitySql('incoming', '$1')})`,
     [sourceId, JSON.stringify(batch), subject ?? null]);
     for (const row of rows) drop.add(Number(row.row_num));
   }

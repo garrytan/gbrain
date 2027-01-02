@@ -270,9 +270,12 @@ export function heldNarrowerByClaimSql(sourceId: string, slug: string, claim: st
     AND ${heldNarrowerAdmitExclusionSql('hc')} AND ${heldStatesSql('hc', claim, partial)})`;
 }
 
-/** A fact for everyone in these words opens the row. On a holding page it opens the rows about its own entity only (`entity`, null where the row names none or a cut left it out): another row there can say the same of somebody else. */
+/** What stands for the entity of a holding page's row that a cut left unread. No slug. */
+export const UNREAD_ENTITY = '?';
+
+/** A fact for everyone in these words opens the row. On a holding page it opens the rows about its own entity only (`entity`: null where the row names none, UNREAD_ENTITY where a cut may have taken it, which no fact opens): another row there can say the same of somebody else. */
 export function heldWorldEligibleClaimSql(sourceId: string, slug: string, claim: string, partial = 'false', entity = 'NULL::text'): string {
-  return `EXISTS (SELECT 1 FROM facts hw WHERE ${heldPageSql('hw', sourceId, slug)} AND hw.visibility = 'world' AND (NOT ${holdingSlugSql('hw.source_markdown_slug')} OR ${entity} IS NULL OR hw.entity_slug IS NOT DISTINCT FROM ${entity}) AND (hw.valid_until IS NULL OR hw.valid_until > now()) AND ${projectionEligibleSql('facts', 'hw', undefined)} AND ${factOriginAllowedInSourceSql('hw', { requireUnrestrictedEntity: true })} AND ${heldStatesSql('hw', claim, partial)})`;
+  return `EXISTS (SELECT 1 FROM facts hw WHERE ${heldPageSql('hw', sourceId, slug)} AND hw.visibility = 'world' AND (NOT ${holdingSlugSql('hw.source_markdown_slug')} OR hw.entity_slug IS NOT DISTINCT FROM ${entity}) AND (hw.valid_until IS NULL OR hw.valid_until > now()) AND ${projectionEligibleSql('facts', 'hw', undefined)} AND ${factOriginAllowedInSourceSql('hw', { requireUnrestrictedEntity: true })} AND ${heldStatesSql('hw', claim, partial)})`;
 }
 
 export function heldRowSql(sourceId: string, slug: string, rowNum: string, claim: string, partial = 'false', entity = 'NULL::text'): string {

@@ -265,12 +265,27 @@ for (const backend of testBackends()) describe(backend, () => {
       const text = JSON.stringify(await b.op('get_page', { slug: HOLDING }, b.guest));
       expect(text).toContain(`| 3 | ${TEA} |`);
       expect(text).not.toContain(ALICE);
-      const left = await dropHeldFenceRows(b.engine, [ALICE, CHARLIE].map(who => ({ source_id: 'default', slug: HOLDING, chunk_text: `${heldRow(2, 'world', who).slice(8)}\nAfter the table.` })));
-      expect(left.map(cut => [cut.chunk_text.includes(ALICE), cut.chunk_text.includes(CHARLIE)])).toEqual([[false, false], [false, true]]);
+      const cuts = [`${heldRow(2, 'world', ALICE).slice(8)}\nAfter the table.`, `${heldRow(3, 'world', CHARLIE).slice(8)}\nAfter the table.`, `Before the table.\n${heldRow(2, 'world', ALICE).slice(0, -6)}`, `Before the table.\n${heldRow(3, 'world', CHARLIE)}`];
+      const left = await dropHeldFenceRows(b.engine, cuts.map(chunk_text => ({ source_id: 'default', slug: HOLDING, chunk_text })));
+      expect(left.map(cut => cut.chunk_text)).toEqual(['After the table.', cuts[1]!, 'Before the table.', cuts[3]!]);
     };
     await check();
     await b.forget(own);
     await check();
+  }, holdingBrain(holdingPage));
+
+  scenario('a purge takes a repetition along whose row still has the name from before the person had a page', async b => {
+    const { own } = await repeated(b);
+    await settleManagedGitEffects(b.engine);
+    await b.byHand(b.text().split('\n').map(line => line.startsWith('| 2 |') ? line.replace(ALICE, 'alice-example') : line).join('\n'));
+    await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw("UPDATE facts SET entity_slug=$1 WHERE entity_slug='alice-example'", [ALICE]), TEST_WRITE_ATTRIBUTION));
+    await b.purge(own);
+    for (const step of ['night', 'edit', 'night', 'sync'] as const) {
+      expect(await b.facts()).toEqual([]);
+      expect(b.text()).not.toContain(TEA);
+      expect(await b.shown()).toEqual([]);
+      await b[step]();
+    }
   }, holdingBrain(holdingPage));
 
   scenario('a purge takes the rows about a name without a page along too', async b => {

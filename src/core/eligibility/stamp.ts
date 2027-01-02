@@ -9,7 +9,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { admitsTrust, compareTrust, minTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
-import { chunkFenceMarker, FENCE_TRUST_ORIGIN, fenceTrustMarker, heldRowSql, lowestFenceTrustMarker } from './fence-overlay.ts';
+import { chunkFenceMarker, FENCE_TRUST_ORIGIN, fenceTrustMarker, heldRowSql, lowestFenceTrustMarker, UNREAD_ENTITY } from './fence-overlay.ts';
 import { FACTS_FENCE_COLUMNS, HOLDING_FACTS_COLUMNS, isHoldingSlug, KIND_VALUES } from '../facts-fence.ts';
 import { decodeFenceCell, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import { isOpPageSlug } from '../page-slug-grammar.ts';
@@ -130,12 +130,13 @@ function stopsEarly(rest: readonly string[], closed: boolean): boolean {
 /** What a holding page's row has up to its context, then its entity; the other form has all of HOLDING_FACTS_COLUMNS. */
 const SHORT_HOLDING_COLUMNS = FACTS_FENCE_COLUMNS.indexOf('context') + 2;
 
-/** The entity a holding page's row line ends with. Null where a cut may have taken it, or where the last cell may be another column's. */
+/** The entity a holding page's row line names in its last cell: null for none, UNREAD_ENTITY on the text's last line where a cut may have taken it. */
 function lineEntity(slug: string, text: string, row: FenceRowLine): string | null {
-  const line = text.split('\n')[row.line]!;
-  if (!isHoldingSlug(slug) || !line.trimEnd().endsWith('|')) return null;
-  const cells = parseRowCells(line.trimStart().startsWith('|') ? line : `| ${line}`) ?? [], last = cells.at(-1) ?? '';
-  return (row.rowNum < 0 || cells.length === SHORT_HOLDING_COLUMNS || cells.length === HOLDING_FACTS_COLUMNS.length) && isOpPageSlug(last) ? last : null;
+  if (!isHoldingSlug(slug)) return null;
+  const lines = text.split('\n'), line = lines[row.line]!, closed = line.trimEnd().endsWith('|');
+  const cells = parseRowCells(line.trimStart().startsWith('|') ? line : `| ${line}`) ?? [], last = cells.at(-1) ?? '', full = cells.length === HOLDING_FACTS_COLUMNS.length;
+  if (closed && isOpPageSlug(last) && (full || row.rowNum < 0 || cells.length === SHORT_HOLDING_COLUMNS || last.includes('/'))) return last;
+  return row.line === lines.length - 1 && !(closed && full) ? UNREAD_ENTITY : null;
 }
 
 /**

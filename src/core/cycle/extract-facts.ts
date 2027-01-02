@@ -102,6 +102,7 @@ import { writeReceipt } from '../extract/receipt-writer.ts';
 import { fenceUnfencedFacts, isFenceHold, planUnfencedFacts } from '../facts/unfenced-facts.ts';
 import { heldMoveIncomplete, moveHeldFacts } from '../facts/held-fact-move.ts';
 import { pendingLegacyRows } from '../facts/pending-legacy-rows.ts';
+import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { carryRestatements } from '../facts/derivation-inputs.ts';
 import { waitingFactPages } from '../trust/deleted-lines.ts';
 import { placeReturnedReadings } from '../facts/figure-series.ts';
@@ -385,7 +386,7 @@ async function filterPurgedExtractedFacts(
           ON p.source_id = $1
          AND p.visibility = incoming.visibility
          AND p.fact_hash = incoming.fp
-         AND (p.subject IN ('*', $3::text) OR (incoming.entity_slug IS NOT NULL AND p.subject = incoming.entity_slug))`,
+         AND (p.subject IN ('*', $3::text) OR (incoming.entity_slug IS NOT NULL AND p.subject = incoming.entity_slug) OR ${unbackedEntitySql('incoming', '$1')})`,
       [sourceId, JSON.stringify(payload), slug],
     );
     for (const p of purged) drop.add(Number(p.row_num));
