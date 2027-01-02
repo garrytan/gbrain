@@ -134,12 +134,13 @@ saved twice. They never change an older page, and nothing here asks a model.
 A page is the same conversation when it carries the provider's conversation ID
 (in its name, its header, or as a link or labelled ID in its text) and holds the
 conversation's messages. Without an ID, the title, the day and the first
-messages all have to agree, and most of the page has to be this conversation. A page
+messages all have to agree, and the page may hold no turns of another conversation. A page
 with the ID but without the beginning of the conversation, such as a summary, only
 looks like it. A page that mentions or links to a conversation is not a copy of it.
 
-A message counts as there only when the page has all of it. An edited question, an
-answer that breaks off or a message in other words is saved, so a few messages can be
+A message counts as there only when the page has every line of it as it was written
+(emphasis and spaces aside). An edited question, an answer that breaks off or a message
+with other links is saved, so a few messages can be
 in the brain twice, but none is left out. If you delete the older page, the next
 `--full` sync saves the whole conversation.
 
@@ -158,8 +159,8 @@ It is asked about again once it goes on, or on a `--full` sync. For an export fi
 `--as-new` also works for a conversation that was settled before; for a Claude
 conversation older than the sync window, add `--full`.
 
-A conversation stays out when a page of it was purged, whoever made that page and in
-whichever source it was. The run says how to let it back in.
+A conversation stays out when a page that holds or links to it was purged, whoever made
+that page and in whichever source it was. The run says how to let it back in.
 
 ### Incremental sync + gap-heal
 

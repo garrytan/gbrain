@@ -14,12 +14,13 @@ import type { BrainEngine } from '../engine.ts';
 import { strictest } from '../connectors/owner-labels.ts';
 import { keepLeftOutLabels } from '../persistence/label-edit.ts';
 import { bodyLines } from '../page-body/segment-lines.ts';
+import { folderRestrictedSql, privateSnapshotFilterFragment } from '../search/private-visibility.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
-import { heldMessages, holdsBeginning, pageWords, type ComparableMessage } from './same-conversation.ts';
+import { heldMessages, heldTurns, holdsBeginning, pageWords, type ComparableMessage } from './same-conversation.ts';
 import { CHAT_ID, CHAT_ID_IN_TEXT, chatIdsIn, uuidOf } from './chat-id.ts';
 import { transcriptPartId, type RedactedSession } from './render.ts';
 import { pageTurns } from './saved-page.ts';
-import { joinParts } from './saved-turns.ts';
+import { joinParts, turnOf } from './saved-turns.ts';
 import type { ParsedSession, TranscriptFormat } from './types.ts';
 
 /** The formats whose chats other programs also export. */
@@ -38,39 +39,48 @@ const COMPARE_MAX_BYTES = 16 * 1024 * 1024;
 const LIVE_PAGE = `p.deleted_at IS NULL AND p.page_kind = 'markdown' AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived)`;
 
 export interface PageRef { slug: string; source_id: string }
-interface FoundPage extends PageRef { id: number; title: string; head: string; frontmatter: Record<string, unknown>; updatedAt: string; segmented: boolean; bytes: number; own: string | null; rest: boolean }
+interface FoundPage extends PageRef { id: number; title: string; head: string; frontmatter: Record<string, unknown>; updatedAt: string; segmented: boolean; bytes: number; own: string | null; rest: boolean; /** Kept from others, by its own labels or its folder's rule. */ closed: boolean }
 
 /** Every chat id the brain's pages carry. Built once for a run. */
-export interface KnownConversations { named: Map<string, number[]>; linked: Map<string, number[]>; /** Chat ids per page. */ ids: Map<number, Set<string>> }
+export interface KnownConversations { named: Map<string, number[]>; linked: Map<string, number[]>; /** Chat ids per page. */ ids: Map<number, Set<string>>; /** Pages last written before this were not read for links. */ since?: string }
+
+interface IdRow { id: number; cid: string }
+const INLINE_LINKS = `SELECT DISTINCT p.id, lower(m[1]) AS cid FROM pages p, regexp_matches(COALESCE(p.compiled_truth, '') || ' ' || COALESCE(p.timeline, ''), '${CHAT_ID_IN_TEXT}', 'gi') m
+  WHERE p.body_storage IS DISTINCT FROM 'segmented' AND ${LIVE_PAGE} AND`;
+const SEGMENT_LINKS = `SELECT DISTINCT b.page_id AS id, lower(m[1]) AS cid FROM page_body_manifest b JOIN page_segment_texts t ON t.source_id = b.source_id AND t.sha256 = b.sha256,
+    regexp_matches(convert_from(t.body, 'UTF8'), '${CHAT_ID_IN_TEXT}', 'gi') m
+  WHERE b.page_id = ANY($1::bigint[]) AND b.staging_id IS NULL AND b.gen_to IS NULL`;
+const noteId = (known: KnownConversations, { id, cid }: IdRow) => known.ids.set(Number(id), (known.ids.get(Number(id)) ?? new Set()).add(cid));
+
+/** Also the links of pages that the scan passed over because of their age, which tell what other chats they are about. */
+async function readLinks(engine: BrainEngine, known: KnownConversations, pages: readonly FoundPage[]): Promise<void> {
+  const unread = known.since ? pages.filter(page => page.updatedAt < new Date(known.since!).toISOString()).map(page => page.id) : [];
+  if (unread.length) for (const sql of [`${INLINE_LINKS} p.id = ANY($1::bigint[])`, SEGMENT_LINKS]) for (const row of await engine.executeRaw<IdRow>(sql, [unread])) noteId(known, row);
+}
 
 /** `since`: a page that only links to a chat was written after the chat began, so older pages need no reading. */
 export async function readKnownConversations(engine: BrainEngine, since?: string): Promise<KnownConversations> {
-  const known: KnownConversations = { named: new Map(), linked: new Map(), ids: new Map() };
-  const add = (to: Map<string, number[]>, rows: ReadonlyArray<{ id: number; cid: string }>) => {
+  const known: KnownConversations = { named: new Map(), linked: new Map(), ids: new Map(), since };
+  const add = (to: Map<string, number[]>, rows: readonly IdRow[]) => {
     for (const row of rows) {
       const id = Number(row.id), held = to.get(row.cid);
       if (!held) to.set(row.cid, [id]);
       else if (!held.includes(id)) held.push(id);
-      known.ids.set(id, (known.ids.get(id) ?? new Set()).add(row.cid));
+      noteId(known, row);
     }
   };
   const [range] = await engine.executeRaw<{ low: number | null; high: number | null }>('SELECT min(id) AS low, max(id) AS high FROM pages');
   for (let from = Number(range?.low ?? 0), high = Number(range?.high ?? -1); from <= high; from += SCAN_PAGES) {
-    const span = [from, from + SCAN_PAGES], recent = [...span, since ?? null];
+    const span = [from, from + SCAN_PAGES];
     add(known.named, await engine.executeRaw(
       `SELECT DISTINCT p.id, lower(m[1]) AS cid FROM pages p, regexp_matches(p.slug || ' ' || COALESCE(p.frontmatter::text, ''), '${CHAT_ID}', 'gi') m
         WHERE p.id >= $1 AND p.id < $2 AND ${LIVE_PAGE}`, span));
-    add(known.linked, await engine.executeRaw(
-      `SELECT DISTINCT p.id, lower(m[1]) AS cid FROM pages p, regexp_matches(COALESCE(p.compiled_truth, '') || ' ' || COALESCE(p.timeline, ''), '${CHAT_ID_IN_TEXT}', 'gi') m
-        WHERE p.id >= $1 AND p.id < $2 AND ($3::timestamptz IS NULL OR p.updated_at >= $3::timestamptz) AND p.body_storage IS DISTINCT FROM 'segmented' AND ${LIVE_PAGE}`, recent));
+    add(known.linked, await engine.executeRaw(`${INLINE_LINKS} p.id >= $1 AND p.id < $2 AND ($3::timestamptz IS NULL OR p.updated_at >= $3::timestamptz)`, [...span, since ?? null]));
   }
   const long = (await engine.executeRaw<{ id: number }>(
     `SELECT p.id FROM pages p WHERE p.body_storage = 'segmented' AND ($1::timestamptz IS NULL OR p.updated_at >= $1::timestamptz) AND ${LIVE_PAGE} ORDER BY p.id`, [since ?? null])).map(p => Number(p.id));
   for (let i = 0; i < long.length; i += SCAN_LONG_PAGES) {
-    add(known.linked, await engine.executeRaw(
-      `SELECT DISTINCT b.page_id AS id, lower(m[1]) AS cid FROM page_body_manifest b JOIN page_segment_texts t ON t.source_id = b.source_id AND t.sha256 = b.sha256,
-         regexp_matches(convert_from(t.body, 'UTF8'), '${CHAT_ID_IN_TEXT}', 'gi') m
-        WHERE b.page_id = ANY($1::bigint[]) AND b.staging_id IS NULL AND b.gen_to IS NULL`, [long.slice(i, i + SCAN_LONG_PAGES)]));
+    add(known.linked, await engine.executeRaw(SEGMENT_LINKS, [long.slice(i, i + SCAN_LONG_PAGES)]));
   }
   return known;
 }
@@ -79,9 +89,11 @@ const PAGE_COLUMNS = `p.id, p.slug, p.source_id, COALESCE(p.title, '') AS title,
   COALESCE(p.frontmatter::text, '') || ' ' || left(COALESCE(p.compiled_truth, ''), 4000) AS head,
   COALESCE(p.frontmatter->'transcript_import'->>'rest' = 'true', false) AS rest,
   CASE WHEN p.frontmatter ? 'transcript_import' THEN p.frontmatter->>'id' END AS own`;
+/** Built for each query: whether an alias counts is a setting. */
+const closedSql = () => `(NOT ${privateSnapshotFilterFragment('p')} OR ${folderRestrictedSql('p')})`;
 
 async function pagesWhere(engine: BrainEngine, where: string, params: unknown[]): Promise<FoundPage[]> {
-  const rows = await engine.executeRaw<Omit<FoundPage, 'updatedAt'> & { updated_at: string | Date }>(`SELECT ${PAGE_COLUMNS} FROM pages p WHERE ${LIVE_PAGE} AND ${where} ORDER BY p.source_id, p.slug`, params);
+  const rows = await engine.executeRaw<Omit<FoundPage, 'updatedAt'> & { updated_at: string | Date }>(`SELECT ${PAGE_COLUMNS}, ${closedSql()} AS closed FROM pages p WHERE ${LIVE_PAGE} AND ${where} ORDER BY p.source_id, p.slug`, params);
   return rows.map(({ updated_at, ...row }) => ({ ...row, frontmatter: row.frontmatter ?? {}, id: Number(row.id), segmented: row.segmented === true, bytes: Number(row.bytes), updatedAt: new Date(updated_at).toISOString() }));
 }
 
@@ -134,19 +146,9 @@ async function pageText(engine: BrainEngine, page: FoundPage): Promise<string> {
   return parts.join('\n');
 }
 
-/** The importer's pages without the anchors that its parts repeat: a long message goes on from one to the next. */
-function importedText(bodies: readonly string[]): string {
-  let last = '';
-  return joinParts(bodies.map(body => pageTurns(body.split('\n')).turns)).map(({ label, timestamp, text }) => {
-    const speaker = `**${label}** (${timestamp.slice(0, 16).replace('T', ' ')}): `, same = speaker === last;
-    last = speaker;
-    return `${same ? '' : speaker}${text}`;
-  }).join('\n');
-}
-
-/** A page's place among the parts of one that some program split: `chat`, `chat-2`; `chat-p1`, `chat-part-2`. A date at its end is no number. */
+/** A page's place among the parts of one that some program split: `chat`, `chat-p2`, `chat-part-2`. `chat-2` can be another chat. */
 function partOf({ slug }: PageRef): { base: string; number: number } {
-  const m = /(?:^|\D)\d{4}-\d{2}-\d{2}$/.test(slug) ? null : /^(.*[^-_/])[-_](?:p(?:art)?[-_]?)?(\d{1,3})$/.exec(slug);
+  const m = /^(.*[^-_/])[-_]p(?:art)?[-_]?(\d{1,3})$/.exec(slug);
   return m ? { base: m[1]!, number: Number(m[2]) } : { base: slug, number: 0 };
 }
 
@@ -156,27 +158,28 @@ async function withParts(engine: BrainEngine, known: KnownConversations, page: F
   const { base } = partOf(page), found = new Map([[page.slug, page]]);
   for (let from = 1, more = true; more; from += PART_NUMBERS) {
     const numbers = Array.from({ length: PART_NUMBERS }, (_, i) => String(from + i)).flatMap(n => [n, ...(n.length < 2 ? [`0${n}`] : [])]);
-    const names = numbers.flatMap(n => ['-', '_'].flatMap(sep => ['', 'p', 'p-', 'p_', 'part', 'part-', 'part_'].map(word => `${base}${sep}${word}${n}`)));
+    const names = numbers.flatMap(n => ['-', '_'].flatMap(sep => ['p', 'p-', 'p_', 'part', 'part-', 'part_'].map(word => `${base}${sep}${word}${n}`)));
     const parts = await pagesWhere(engine, 'p.source_id = $1 AND p.slug = ANY($2::text[])', [page.source_id, from === 1 ? [base, ...names] : names]);
+    await readLinks(engine, known, parts);
     for (const part of parts) if (!carriesOther(known, part, id, mentioned)) found.set(part.slug, part);
     more = parts.some(part => partOf(part).number >= from);
   }
   return [...found.values()].sort((a, b) => partOf(a).number - partOf(b).number || (a.slug < b.slug ? -1 : 1));
 }
 
-interface Compared { held: boolean[]; /** The pages that hold something of the chat. */ pages: FoundPage[]; /** How much of their text is the chat's. */ share: number }
+interface Compared { held: boolean[]; /** The pages that hold something of the chat. */ pages: FoundPage[]; /** They go on with turns of another chat. */ others: boolean }
 
 /** What the pages, read as one text, hold of the chat. */
 async function compare(engine: BrainEngine, pages: readonly FoundPage[], messages: readonly ComparableMessage[], isOwnPage: (page: FoundPage) => boolean): Promise<Compared> {
-  const read = pages.filter(page => page.bytes <= COMPARE_MAX_BYTES), alone = read.length > 0 && read.every(isOwnPage);
-  const bodies: string[] = [];
+  const read = pages.filter(page => page.bytes <= COMPARE_MAX_BYTES), bodies: string[] = [];
   for (const page of read) bodies.push(await pageText(engine, page));
-  const words = pageWords(alone ? [importedText(bodies)] : bodies);
-  const spans = heldMessages(words, messages, { alone });
-  const inPage = (i: number) => spans.reduce((sum, span) => sum + (span ? Math.max(0, Math.min(span.end, words.starts[i + 1] ?? words.text.length) - Math.max(span.start, words.starts[i]!)) : 0), 0);
-  const letters = words.starts.map((_, i) => inPage(i)), size = (i: number) => (words.starts[i + 1] ?? words.text.length) - words.starts[i]!;
-  const holding = words.starts.flatMap((_, i) => (letters[i] ? [i] : []));
-  return { held: spans.map(Boolean), pages: alone ? read.slice(0, holding.length && read.length) : holding.map(i => read[i]!), share: holding.reduce((sum, i) => sum + letters[i]!, 0) / Math.max(1, holding.reduce((sum, i) => sum + size(i), 0)) };
+  if (read.length && read.every(isOwnPage)) {
+    const shown = messages.map(m => ({ ...m, texts: m.texts.map(text => turnOf({ role: m.role, timestamp: '', text }, text).text) }));
+    return { held: heldTurns(joinParts(bodies.map(body => pageTurns(body.split('\n')).turns)), shown), pages: read, others: false };
+  }
+  const words = pageWords(bodies), { spans, others } = heldMessages(words, messages);
+  const holding = read.filter((_, i) => spans.some(span => span && span.start >= words.starts[i]! && span.start < (words.starts[i + 1] ?? words.lines.length)));
+  return { held: spans.map(Boolean), pages: holding, others };
 }
 
 /** They hold the chat up to some message: its beginning, and at least half of what came before that message. */
@@ -189,14 +192,14 @@ export type KnownConversation =
   | { state: 'same' | 'continued'; page: PageRef; missing: boolean[]; labels: Record<string, unknown> }
   | { state: typeof MAYBE_SAME; page: PageRef };
 
-/** What of the pages' settings keeps others out. */
+/** What of the pages keeps others out. */
 function closingLabels(pages: readonly FoundPage[]): Record<string, unknown> {
   const { visibility, readable_by } = strictest(pages.map(page => {
     const frontmatter: Record<string, unknown> = {};
     keepLeftOutLabels({ type: 'conversation', frontmatter }, page.frontmatter);
     return { labels: frontmatter, readers: [] };
   }));
-  return { ...(visibility === 'private' ? { visibility } : {}), ...(readable_by === undefined ? {} : { readable_by }) };
+  return { ...(visibility === 'private' || pages.some(page => page.closed) ? { visibility: 'private' } : {}), ...(readable_by === undefined ? {} : { readable_by }) };
 }
 
 const snippet = (text: string) => text.split(/[\n*_`\[\]<>#|\\]/).map(s => s.trim()).reduce((a, b) => (b.length > a.length ? b : a), '').slice(0, 60);
@@ -241,11 +244,12 @@ export async function findConversation(engine: BrainEngine, known: KnownConversa
     const title = session.meta.title, question = snippet(stripNul(sent.find(m => m.role === 'user')?.text ?? ''));
     const alike = near(await pagesWhere(engine, `(lower(btrim(p.title)) = lower(btrim($1)) OR (strpos(p.slug, $2) > 0 AND char_length($3) >= 20 AND strpos(lower(left(p.compiled_truth, 20000)), lower($3)) > 0))
       AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'transcript_import')`, [stripNul(title ?? '').trim() || ' ', day(start), question]));
+    await readLinks(engine, known, alike);
     for (const page of alike) {
       if (seen.has(page.id)) continue;
       const titled = sameTitle(page, title), other = carriesOther(known, page, id, mentioned);
-      // Two chats can begin with the same title and question, so most of the page has to be this one.
-      const compared = await look(near(await withParts(engine, known, page, id, mentioned)), one => holds(one) && one.share >= 0.5 && titled && !other && statesDay(page, start, true));
+      // Two chats can begin with the same title and question, so the page may hold no turn of another one.
+      const compared = await look(near(await withParts(engine, known, page, id, mentioned)), one => holds(one) && !one.others && titled && !other && statesDay(page, start, true));
       if (!other && (holds(compared) ? titled || statesDay(page, start) : titled && statesDay(page, start))) maybe ??= ref(page);
     }
   }

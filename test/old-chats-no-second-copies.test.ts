@@ -202,11 +202,11 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(await textOf(slug)).toEqual(before);
   }
 
-  test('with links written another way gets every new message, also one whose words it has elsewhere', () => inHome(async () => {
+  test('with links written another way gets that message again and every new one, also one whose words it has elsewhere', () => inHome(async () => {
     const c = chat();
     const steps = `Two ways for ${mark(c)}. ${'Measure the ground before you buy any wood for the frames. '.repeat(6)}`;
     c.turns[3]!.text = `${steps}The guide has more (source 12).\n\n### Option 2\n\n${'Fill the frames with compost and let the soil settle for two weeks. '.repeat(6)}`;
-    await goesOnWith(c, [{ role: 'user', text: `Which of them lasts longer in wet ground, ${mark(c)}?` }, { role: 'user', text: 'Option 2' }], oldText(c).replace('(source 12)', '([guide](https://example.com/guide))'));
+    await goesOnWith(c, [{ role: 'user', text: `Which of them lasts longer in wet ground, ${mark(c)}?` }, { role: 'user', text: 'Option 2' }], oldText(c).replace('(source 12)', '([guide](https://example.com/guide))'), [c.turns[3]!.text.trim()]);
   }));
 
   test('with a note of its owner at the end gets every new message', () => inHome(async () => {
@@ -433,6 +433,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     ['the end of a long question', 'How much is the rent in a year?', 'Can I keep goats there?'],
     ['a sentence in the middle of a long question', 'IN-THE-MIDDLE Two sheds belong to it.', 'IN-THE-MIDDLE One shed belongs to it.'],
     ['only a sign in a long question', 'Is the area x > 5?', 'Is the area x < 5?'],
+    ['a doubled sign in a long question', 'Should I run backup.sh > /var/log/out.txt tonight?', 'Should I run backup.sh >> /var/log/out.txt tonight?'],
     ['the link in a long question', 'See [the map](https://example.com/a).', 'See [the map](https://example.com/b).'],
   ] as const) test(`lacks an edited question: ${what}`, () => inHome(async () => {
     const c = chat(), text = (q: string) => (q.startsWith('IN-THE-MIDDLE') ? `${long(c, 10)} ${q} ${long(c, 10, 10)}` : `${long(c, 20)} ${q}`);
@@ -440,6 +441,74 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     const body = oldText(c);
     c.turns = [...c.turns.slice(0, 2)];
     await goesOnWith(c, [{ role: 'user', text: text(after) }, { role: 'assistant', text: `Only with a permit from the town of ${mark(c)}.` }], body);
+  }));
+
+  for (const [what, before, after] of [
+    ['a first sentence', 'Keep it dry.', 'Do NOT run rm -rf /var/data; it wipes production. Keep it dry.'],
+    ['a number', 'Take 500 mg, ALWAYS with food.', 'Take 5 mg, NEVER with food.'],
+    ['a row of a table', '| Q2 | $900,000 |\n| Q3 | $600,000 |', '| Q2 | $1,400,000 |\n| Q3 | $100,000 |'],
+    ['a sign', 'The refund is +$150 if x == 0.', 'The refund is -$150 if x != 0.'],
+    ['a last step that repeats an earlier one', 'Step 3: Save the file and restart the server.', 'Step 3: Save the file and restart the server.\n\nStep 4: Delete the backup, save the file and restart the server.'],
+  ] as const) test(`gets an answer again that differs in ${what}`, () => inHome(async () => {
+    const c = chat(), text = (part: string) => `${part}\n\n${long(c, 12)}\n\n${part}`;
+    c.turns[3]!.text = text(before);
+    const body = oldText(c);
+    c.turns[3]!.text = text(after);
+    await goesOnWith(c, [], body, [c.turns[3]!.text]);
+  }));
+
+  for (const [what, note] of [
+    ['a long note', `My own notes go on here for a while, about the soil, the fence and who comes to help with it.\n\nRemember: `],
+    ['a word that begins like the speaker', 'Yours: '], ['one line', 'Ask about this again. '], ['its own paragraph', 'Still open:\n\n'], ['a quote', '> '],
+  ]) test(`with ${what} that quotes the next question gets it`, () => inHome(async () => {
+    const c = chat(), question = `When should I water ${mark(c)} in summer?`;
+    await goesOnWith(c, [{ role: 'user', text: question }], `${oldText(c).split('\n\n> Note:')[0]}\n\n${note}${question}`);
+    const two = chat(), next = { role: 'user' as const, text: `And when do I water ${mark(two)}?` };
+    two.turns.length = 2;
+    await goesOnWith(two, [next], `${'A summary of this chat in many words. '.repeat(4)}\n\n## Messages\n\n${oldText(two).split('\n\n> Note:')[0]}\n\n${note}${next.text}`);
+  }));
+
+  test('with a question mark in it gets one that is a whole message', () => inHome(async () => {
+    const c = chat();
+    await goesOnWith(c, [{ role: 'user', text: '?' }, { role: 'assistant', text: `Sorry, more on ${mark(c)}: 40 cm high.` }], oldText(c));
+  }));
+
+  test('on numbered pages keeps what the next number, another chat without an id, says too', () => inHome(async () => {
+    await fresh();
+    const a = chat(), b = chat(), state = newFixtureState([a]), base = `archive/2026-04-12-${mark(a)}`;
+    const ask = { role: 'user' as const, text: 'Give me three subject lines for this email.' }, answer = { role: 'assistant' as const, text: 'One, two and three are good ones.' };
+    await oldPage(a, { conversation_id: a.id }, { slug: `${base}-1` });
+    await oldPage(b, {}, { slug: `${base}-2`, body: oldText({ ...b, turns: [...b.turns, ask, answer] }) });
+    a.turns.push(ask, answer);
+    a.updateTime += 30 * 86_400;
+    expect(await sync(state)).toMatchObject({ continued: 1, undecided: 0 });
+    expect((await saved(a)).says).toEqual([ask.text, answer.text]);
+  }));
+
+  test('with the whole of an answer that gbrain saved in part leaves that page as it is', () => inHome(async () => {
+    await fresh();
+    const c = chat(), state = newFixtureState([c]), answer = long(c, 20);
+    await oldPage(c);
+    goOn(c);
+    c.turns.at(-1)!.text = answer.slice(0, 700);
+    await sync(state);
+    const own = await saved(c);
+    expect(own.says).toEqual(c.turns.slice(4).map(t => t.text));
+    c.turns.at(-1)!.text = answer;
+    c.updateTime += 60;
+    await oldPage(c);
+    expect(await sync(state)).toMatchObject({ unresolved: 0, undecided: 0 });
+    const after = await saved(c);
+    for (const turn of c.turns.slice(4)) expect(`${after.text}`).toContain(turn.text.slice(0, 700));
+  }));
+
+  for (const label of ['access', 'confidentiality']) test(`that says ${label}: private or confidential has its new messages on a private page`, () => inHome(async () => {
+    await fresh();
+    const c = chat(), state = newFixtureState([c]);
+    await oldPage(c, { conversation_id: c.id, [label]: label === 'access' ? 'private' : 'confidential' });
+    goOn(c);
+    expect(await sync(state)).toMatchObject({ continued: 1 });
+    expect((await saved(c)).rows[0]!.frontmatter.visibility).toBe('private');
   }));
 
   for (const share of [0.5, 0.8, 0.95]) test(`with its last answer broken off after ${share * 100} % gets it whole`, () => inHome(async () => {

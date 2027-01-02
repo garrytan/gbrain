@@ -35,15 +35,18 @@ async function pagesNaming(engine: BrainEngine, sourceId: string, item: Record<s
   return pages.map(page => ({ ...page, sure: own.has(page.slug) }));
 }
 
-/** The provider's ids of the chats a page is about: those in its name or header, or the only one its text links to. */
+/**
+ * The provider's ids of the chats a page may hold: every one in its name, header and text, so that none comes back. A page
+ * that the importer wrote holds one chat; its text only mentions others.
+ */
 async function chatsOf(engine: BrainEngine, pageId: number, page: LivePage): Promise<string[]> {
   const named = chatIdsIn(`${page.slug} ${JSON.stringify(page.frontmatter ?? {})}`);
-  if (named.length) return named;
+  if ((page.frontmatter as Record<string, unknown> | null)?.transcript_import) return named;
   const linked = await engine.executeRaw<{ cid: string }>(`SELECT DISTINCT lower(m[1]) AS cid FROM (
       SELECT COALESCE(compiled_truth, '') || ' ' || COALESCE(timeline, '') AS text FROM pages WHERE id=$1
       UNION ALL SELECT convert_from(t.body, 'UTF8') FROM page_body_manifest b JOIN page_segment_texts t ON t.source_id = b.source_id AND t.sha256 = b.sha256 WHERE b.page_id=$1 AND b.staging_id IS NULL AND b.gen_to IS NULL
-    ) body, regexp_matches(body.text, '${CHAT_ID_IN_TEXT}', 'gi') m LIMIT 2`, [pageId]);
-  return linked.length === 1 ? [linked[0]!.cid] : [];
+    ) body, regexp_matches(body.text, '${CHAT_ID_IN_TEXT}', 'gi') m`, [pageId]);
+  return [...new Set([...named, ...linked.map(({ cid }) => cid)])];
 }
 
 /**

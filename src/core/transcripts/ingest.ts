@@ -61,7 +61,8 @@ import { deletedPageOfChat, purgedCopyOfChat, purgedPageOfChat } from '../connec
 import { keepLeftOutLabels } from '../persistence/label-edit.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { canonicalJson } from '../remediation-step.ts';
-import { fileHasTimes, TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, transcriptFullId, type FileDiagnostics, type ParsedSession, type TranscriptAdapter, type TranscriptFormat } from './types.ts';
+import { isDeepStrictEqual } from 'node:util';
+import { fileHasTimes, TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, transcriptFullId, type FileDiagnostics, type ParsedSession, type TranscriptAdapter, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { isCodexGuardianIncluded } from './codex.ts';
 import { detectAdapter, type DetectResult } from './detect.ts';
 import {
@@ -456,7 +457,9 @@ export async function runTranscriptsIngest(
             // With a page of its own already, a page that only looks like the chat changes nothing.
             if (found && found.state !== MAYBE_SAME) older = found;
             if (found) Object.assign(outcome, { olderPage: found.page, ...(redacted.session.meta.title ? { title: redacted.session.meta.title } : {}) });
-            if (found && !saved && found.state !== 'continued') {
+            // Everything a page of its own has is on the older ones now too: it stays as it is.
+            const settled = !!saved && !!older && !messagesToKeep(redacted, older.missing, saved.turns, kept?.origin).includes(true);
+            if (found && (settled || !saved && found.state !== 'continued')) {
               Object.assign(outcome, found.state === MAYBE_SAME ? { skipped: MAYBE_SAME, code: MAYBE_SAME } : { skipped: 'already_there' }, { baseSlug: found.page.slug });
               if (found.state === MAYBE_SAME) result.sessionsUndecided = (result.sessionsUndecided ?? 0) + 1;
               else result.sessionsAlreadyThere = (result.sessionsAlreadyThere ?? 0) + 1;
@@ -465,7 +468,7 @@ export async function runTranscriptsIngest(
               continue;
             }
           }
-          const keep = older && messagesToKeep(redacted, older.missing, saved?.turns ?? [], kept ? kept.origin : undefined);
+          const keep = older && messagesToKeep(redacted, older.missing, saved?.turns ?? [], kept?.origin);
           const rest = older && keep?.includes(false) ? older : null;
           if (rest) redacted = onlyMessages(redacted, keep!);
           if (ownerStamp === undefined) ownerStamp = opts.dryRun ? { member: null } : await sourceSpeakerOwnerStamp(engine, opts.sourceId ?? 'default');
@@ -486,7 +489,7 @@ export async function runTranscriptsIngest(
             // the first N eligible sessions — an upper bound on what the write
             // path would import.
             newWorkSessions++;
-          } else if (await importSession(engine, opts, { coordinator, items, path, session, redacted, rendered, rest: rest && { note: restNote(rest.page, opts.sourceId ?? 'default'), labels: rest.labels }, savedSlug: stored.savedSlug, outcome, result })) {
+          } else if (await importSession(engine, opts, { coordinator, items, path, session, redacted, rendered, rest: rest && { page: rest.page, labels: rest.labels }, savedSlug: stored.savedSlug, outcome, result })) {
             newWorkSessions++;
           }
           if (outcome.pending) {
@@ -568,11 +571,15 @@ async function refusePurgedSession(engine: BrainEngine, sourceId: string, redact
     `Leave it out, or run gbrain pages unpurge ${purged.slug} to allow it again.`);
 }
 
+/** From this length on a saved turn is known by its beginning: of a longer message (an answer that was still being written, or one in several blocks). */
+const BEGINNING = 20;
+
 /** Which messages go onto gbrain's own page: those no other page holds, and those already on it, so that none ever moves. */
 function messagesToKeep(redacted: RedactedSession, missing: readonly boolean[], onPage: readonly SavedTurn[], origin?: readonly number[]): boolean[] {
   const left = new Map<string, number>(), keyOf = (turn: SavedTurn) => `${turn.label}\u0000${turn.text}`;
   for (const turn of onPage) left.set(keyOf(turn), (left.get(keyOf(turn)) ?? 0) + 1);
-  const keep = missing.map((lacks, i) => lacks || origin?.[i] === -1), keys = redacted.session.messages.map(m => keyOf(turnOf(m, m.text)));
+  const begun = (m: TranscriptMessage) => { const turn = turnOf(m, m.text); return onPage.some(one => one.label === turn.label && one.text.length >= BEGINNING && one.text.length < turn.text.length && turn.text.startsWith(one.text)); };
+  const keep = missing.map((lacks, i) => lacks || origin?.[i] === -1 || begun(redacted.session.messages[i]!)), keys = redacted.session.messages.map(m => keyOf(turnOf(m, m.text)));
   const counts = (i: number) => { const n = left.get(keys[i]!) ?? 0; left.set(keys[i]!, n - 1); return n > 0; };
   keep.forEach((kept, i) => { if (kept) counts(i); });
   for (let i = keep.length - 1; i >= 0; i--) if (!keep[i]) keep[i] = counts(i);
@@ -585,9 +592,9 @@ async function savedWhole(engine: BrainEngine, sourceId: string, meta: ParsedSes
   return !!stored.savedSlug && !stored.rest;
 }
 
-const REST_NOTE = /^The other messages of this conversation are on (?:\[\[[^\]\n]+\]\]|a page in another source)\.$/;
-/** The line above the first message of a page that holds only part of a chat. It names no page that lies in another source. */
-const restNote = (page: PageRef, sourceId: string) => `The other messages of this conversation are on ${page.source_id === sourceId ? `[[${page.slug}]]` : 'a page in another source'}.`;
+const REST_NOTE = /^The other messages of this conversation are on (?:\[\[[^\]\n]+\]\]|a page in another source|another page)\.$/;
+/** The line above the first message of a page that holds only part of a chat. It names no page that lies in another source, or that is private while this one isn't. */
+const restNote = (page: PageRef, sourceId: string, named: boolean) => `The other messages of this conversation are on ${page.source_id !== sourceId ? 'a page in another source' : named ? `[[${page.slug}]]` : 'another page'}.`;
 
 /** Puts the note on the first page; what an earlier run wrote there came along with the text above the first message. */
 function setRestNote(parts: readonly RenderedPart[], note: string | null): void {
@@ -611,7 +618,7 @@ function setRestNote(parts: readonly RenderedPart[], note: string | null): void 
  */
 async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, run: {
   coordinator: OperationContext | null; items: ItemRun; path: string; session: ParsedSession; redacted: RedactedSession;
-  rendered: RenderSessionResult; rest: { note: string; labels: Record<string, unknown> } | null; savedSlug: string | null; outcome: IngestSessionOutcome; result: TranscriptsIngestResult;
+  rendered: RenderSessionResult; rest: { page: PageRef; labels: Record<string, unknown> } | null; savedSlug: string | null; outcome: IngestSessionOutcome; result: TranscriptsIngestResult;
 }): Promise<boolean> {
   const { coordinator, items, path, session, redacted, rendered, rest, savedSlug, outcome, result } = run;
   if (!coordinator) await releaseOwnerFacts(engine, opts.sourceId ?? 'default', rendered.parts);
@@ -625,9 +632,9 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
   let resolvedBaseSlug = rendered.baseSlug;
   await keepAddedText(engine, opts.sourceId ?? 'default', savedSlug ?? rendered.baseSlug, rendered.parts, { undated: !fileHasTimes(session) });
   await keepPartSettings(engine, opts.sourceId, rendered.parts, await staleParts(engine, opts.sourceId, resolvedBaseSlug, rendered.parts.length));
-  setRestNote(rendered.parts, rest?.note ?? null);
   // What the older page keeps from others, this one does too.
   for (const part of rest ? rendered.parts : []) if (keepLeftOutLabels({ type: 'conversation', frontmatter: part.frontmatter }, rest!.labels).length) part.content = renderPartContent(part.frontmatter, part.body);
+  setRestNote(rendered.parts, rest && restNote(rest.page, opts.sourceId ?? 'default', Object.entries(rest.labels).every(([label, value]) => isDeepStrictEqual(rendered.parts[0]!.frontmatter[label], value))));
   for (const part of rendered.parts) {
     let r: { slug: string; status: 'imported' | 'skipped' | 'error' };
     try {
