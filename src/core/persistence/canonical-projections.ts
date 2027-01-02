@@ -599,12 +599,22 @@ export async function assertTimelineRowsShown(tx: BrainEngine, rows: readonly nu
     'Read the page again and submit the updated intent with a new request_id.');
 }
 
+/** The entries of a stored page's own text under `keys`. */
+async function textEntries(engine: BrainEngine, page: PageSnapshot['page'], slug: string, keys: ReadonlySet<string>): Promise<Map<string, ExtractedTimelineEntry>> {
+  if (!bodyUnread(page)) return canonicalTimeline(page, slug);
+  const collector = segmentedCanonicalCollector(slug, { has: key => !keys.has(key) });
+  for await (const block of bodyBlocks(engine, page)) collector.add(block.text);
+  return collector.result();
+}
+
 /**
  * Write the writer's `materialize` rows back into the page's timeline section,
  * after existing bullets in date-then-row-id order, one bullet per normalized
  * tuple. Called during preparation, before the body is imported, rendered and
  * digested, by writers that render the canonical file from the database. A row
- * the owner deleted in the file waits for his decision and stays out.
+ * the owner deleted in the file waits for his decision and stays out. A bullet
+ * whose row no save could reach (no number, or numbered by the table repair) is
+ * carried over as the prior text had it: the row may hold an older detail.
  */
 export async function materializeTimeline(engine: BrainEngine, body: CanonicalBody, slug: string,
   prior: PageSnapshot | null, writer: ProjectionWriter, policy?: TimelineWritePolicy): Promise<TimelineMaterialization> {
@@ -614,10 +624,13 @@ export async function materializeTimeline(engine: BrainEngine, body: CanonicalBo
   const { pinned } = await classifyTimeline(engine, rows, body, (await priorView(engine, prior.page, slug, rows)).rows, slug, writer, policy);
   const blocks: string[] = [], written: number[] = [];
   const seen = new Set<string>(), waiting = await waitingTimelineRows(engine, pinned.filter(row => row.action === 'materialize').map(row => Number(row.id)));
+  const unreached = new Set(pinned.filter(row => carriedOver(row) && (row.id == null || row.undated)).map(row => row.key));
+  const said = unreached.size ? await textEntries(engine, prior.page, slug, unreached) : null;
   let unrenderable = 0;
   for (const row of pinned) {
     if (row.action !== 'materialize' || seen.has(row.key) || waiting.has(Number(row.id))) continue;
-    const block = renderMaterializedBullet(row, slug, row.state === 'removed' || row.state === 'removed_marked');
+    const text = unreached.has(row.key) ? said!.get(row.key) : undefined;
+    const block = renderMaterializedBullet(text ? { ...row, detail: text.detail } : row, slug, row.state === 'removed' || row.state === 'removed_marked');
     if (!block) { unrenderable++; continue; }
     seen.add(row.key);
     blocks.push(block);

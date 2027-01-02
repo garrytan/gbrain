@@ -210,6 +210,25 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
     expect(await stored('notes/widget')).toEqual(['Kickoff', 'Price agreed', 'Launch moved']);
   }, 30_000);
 
+  test('a bullet carried over keeps the detail the text has, not the older one of its row', async () => {
+    const detailed = (...details: string[]) => note(entry('02', 'Kickoff'), entry('03', 'Price agreed') + details.map(line => `\n  ${line}`).join(''));
+    const overwrite = (text: string) => submitPageMutation(ctxFor(engine), { operation: 'put_page', params: { slug: 'notes/widget', content: `---\ntitle: Widget plan\ntype: note\n---\n\n${text}\n`, force: true } });
+    await save('notes/widget', note(entry('02', 'Kickoff')));
+    await swap(engine, 'timeline_entries');
+    await save('notes/widget', detailed('Old detail.'));
+    const edited = outcomeOf(await save('notes/widget', detailed('New detail.')));
+    expect(edited.timeline_rows_not_changed).toMatchObject({ changed: 1 });
+    await overwrite('The plan changed.');
+    expect(await textOf('notes/widget')).toContain('New detail.');
+    expect(await textOf('notes/widget')).not.toContain('Old detail.');
+    await save('notes/widget', detailed());
+    await repairTableRules(engine, 'timeline_entries');
+    await overwrite('The plan changed again.');
+    expect(await textOf('notes/widget')).toContain('Price agreed');
+    expect(await textOf('notes/widget')).not.toMatch(/(Old|New) detail\./);
+    expect(await rows("SELECT detail FROM timeline_entries WHERE summary = 'Price agreed'")).toEqual([{ detail: '' }]);
+  }, 30_000);
+
   test('a text rendered before the repair and published after it still has its bullets', async () => {
     await damagedTimeline();
     const prior = (await engine.readPageSnapshot('notes/widget', { sourceId: 'default' }))!;
