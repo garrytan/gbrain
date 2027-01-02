@@ -793,11 +793,11 @@ export function textClaims(text: string, names: readonly string[], opts?: TextCl
           const content = ctx.some(t => !t.entity && (t.attrWord || ATTR_ACRONYMS.has(t.lower) || (t.lower.length >= 3 && !STOP.has(t.lower))));
           if (ctx.length >= 3 && content) break;
         }
-        if (headingAnchored && ctx.length > 0 && ctx[0]!.entity && ctx.every(t => t.entity || STOP.has(t.lower))) continue;
         const span = cSeq.slice(k, end + 1);
         const numeric = span.every(t => /\d/.test(t.raw));
         const next = cSeq[end + 1];
         const right = numeric && next && !next.value && !next.entity && !STOP.has(next.lower) && !TEMPORAL_ADVERBS.has(next.lower) ? next.lower : null;
+        if (headingAnchored && right === null && ctx.length > 0 && ctx[0]!.entity && ctx.every(t => t.entity || STOP.has(t.lower))) continue;
         const hasAttrWord = ctx.some(t => !t.entity && (t.attrWord || ATTR_ACRONYMS.has(t.lower) || (t.lower.length >= 3 && !STOP.has(t.lower))))
           || (right !== null && (ATTR_ACRONYMS.has(right) || (right.length >= 3 && !STOP.has(right))));
         if (ctx.length < 2 || !hasAttrWord) continue;
