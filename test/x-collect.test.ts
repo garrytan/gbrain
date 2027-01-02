@@ -464,6 +464,30 @@ describe('long histories and gaps', () => {
     expect(Object.values(w.pages()).join('\n').match(/In the gap \d+$/gm)).toHaveLength(2600);
   });
 
+  for (const days of [1, 4, 12]) test(`without the archive, a search of recent posts that a run left unfinished ends well ${days} day(s) later, and what is out of reach by then is told`, async () => {
+    const w = world({ answer: (path, p) => path.endsWith('/search/all') ? xProblem('client-forbidden', 403)
+      : path.endsWith('/search/recent') && Date.parse(p.get('start_time')!) < w.clock.now - 7 * DAY ? xProblem('invalid-request', 400) : undefined });
+    w.fake.posts.push(xPost(T('2026-06-10T10:00:00Z'), ALICE, '@olive_example before the gap'));
+    w.clock.now = T('2026-06-10T12:00:00Z');
+    await w.run();
+    w.clock.now = T('2026-06-18T12:00:00Z');
+    w.fake.posts.push(...many(2850, w.clock.now - 60_000, 4 * 60_000, ALICE, '@olive_example in the gap'));
+    expect((await w.run(18)).stopped).not.toBeNull();
+    const [waiting] = (await w.position('mentions')).todo.filter((span: { by?: string }) => span.by === 'recent');
+    expect(waiting).toBeDefined();
+    const saved = () => Object.values(w.pages()).join('\n').match(/in the gap \d+$/gm)?.length ?? 0;
+    const before = saved();
+    w.clock.now += days * DAY;
+    for (let i = 0; i < 2; i++) {
+      expect(await w.run()).toMatchObject({ stopped: null, more: false });
+      w.clock.now += HOUR;
+    }
+    const cut = Math.min(T('2026-06-18T12:00:00Z') + days * DAY - 6 * DAY - 12 * HOUR, waiting.to);
+    expect(saved()).toBe(w.fake.posts.filter(post => post.text.includes('in the gap') && (post.at >= cut || post.at >= waiting.to)).length);
+    expect(saved()).toBeGreaterThanOrEqual(before);
+    expect((await w.aside()).sort()).toEqual([`gap/mentions/${T('2026-06-10T00:00:00Z')}/${waiting.from}`, `gap/mentions/${waiting.from}/${cut}`]);
+  });
+
   test('without a start the history is what the timeline gives, with one the archive goes on', async () => {
     const w = world({ reach: { tweets: 2100, mentions: 800 } });
     w.fake.posts.push(...many(2400, T('2026-06-15T10:00:00Z'), 4 * HOUR, OWNER, 'Old'));

@@ -186,6 +186,8 @@ class XRun {
     const rest: XSpan[] = [];
     for (const span of saved.todo) {
       if (span.from >= span.to) continue;
+      // It waited until the search of recent posts no longer goes back to its start: cut again, and the rest told, when the other search is refused.
+      if (span.by === 'recent' && span.from < now - X_RECENT_MS) span.by = 'archive';
       if (span.by || span.to < fresh.from) rest.push(span); else fresh = { from: Math.min(span.from, fresh.from), to: now, above: 0 };
     }
     saved.todo = [fresh, ...rest].sort((a, b) => b.to - a.to);
