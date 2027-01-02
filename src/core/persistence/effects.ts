@@ -92,6 +92,16 @@ const ownerUnavailable = (effect: PersistenceEffect) => opError('owner_unavailab
 const recoveryFirst = (effect: Pick<PersistenceEffect, 'source_id'>) => opError('recovery_required', 'Canonical publication recovery must finish first.',
   `An earlier publication in source ${effect.source_id}'s worktree is still being recovered, so this effect waits; the worker resumes it once recovery completes. Inspect the owner rather than resubmitting writes.`,
   { fix: effectStatusFix(effect) });
+/**
+ * GST-1644: an effect that runs without the worktree lock can meet another writer's publication in flight (its claim
+ * live, or committed with its record not yet cleared); that is contention, retried shortly, not a recovery.
+ */
+async function guardPublicationRecovery(tx: Pick<BrainEngine, 'executeRaw'>, effect: PersistenceEffect, locked: boolean): Promise<void> {
+  const [blocked] = await tx.executeRaw<{ publishing: boolean | null }>(`SELECT bool_and(state='running' AND claim_expires_at>now()
+    OR state IN ('committed','conflict','failed','cancelled')) AS publishing FROM persistence_requests WHERE worktree_id=$1::uuid AND recovery IS NOT NULL`, [effect.worktree_id]);
+  if (blocked?.publishing === true && !locked) throw writerBusy(effect);
+  if (blocked && blocked.publishing !== null) throw recoveryFirst(effect);
+}
 const gitTargetEscaped = (effect: Pick<PersistenceEffect, 'source_id'>) => opError('source_changed', 'The Git target escaped its registered source.',
   `The effect's file path resolves outside source ${effect.source_id}'s registered root (a symlink or a moved checkout), so nothing was committed for it. Inspect the owner; the user decides how to repair the checkout.`,
   { fix: effectStatusFix(effect) });
@@ -1385,12 +1395,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
       await engine.transaction(async tx => {
         await guardEffectSource(tx, effect, opts.hostId);
         if (effect.worktree_id) {
-          // GST-1644: an effect that runs without the worktree lock can meet another writer's publication in flight (its
-          // claim live, or committed with its record not yet cleared); that is contention, not a recovery.
-          const [blocked] = await tx.executeRaw<{ publishing: boolean | null }>(`SELECT bool_and(state='running' AND claim_expires_at>now()
-            OR state IN ('committed','conflict','failed','cancelled')) AS publishing FROM persistence_requests WHERE worktree_id=$1::uuid AND recovery IS NOT NULL`, [effect.worktree_id]);
-          if (blocked?.publishing === true && !lock) throw writerBusy(effect);
-          if (blocked && blocked.publishing !== null) throw recoveryFirst(effect);
+          await guardPublicationRecovery(tx, effect, !!lock);
         }
       }, { pipelineFirst: isPersistenceDeclaration });
       effect = await upgradeWithdrawalEffect(engine, effect, opts.hostId);
@@ -1539,8 +1544,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
         const key = `${effect.source_id}\0${effect.source_incarnation}`;
         if (!guards.has(key)) guards.set(key, await engine.transaction(async tx => {
           await guardEffectSource(tx, effect, opts.hostId);
-          const blocked = await tx.executeRaw('SELECT id FROM persistence_requests WHERE worktree_id=$1::uuid AND recovery IS NOT NULL LIMIT 1', [effect.worktree_id]);
-          if (blocked.length) throw recoveryFirst(effect);
+          await guardPublicationRecovery(tx, effect, false);
           return null;
         }, { pipelineFirst: isPersistenceDeclaration }).catch(error => error ?? new Error('effect guard failed')));
         if (guards.get(key)) throw guards.get(key);

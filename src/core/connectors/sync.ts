@@ -33,7 +33,7 @@
 
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
-import { runTranscriptsIngest } from '../transcripts/ingest.ts';
+import { onOlderPagesElsewhere, runTranscriptsIngest } from '../transcripts/ingest.ts';
 import { ownerDecides, previewConversations, readKnownConversations, type KnownConversations, type PageRef, type PreviewState } from '../transcripts/known-conversations.ts';
 import type { TranscriptsIngestResult } from '../transcripts/ingest.ts';
 import { submitEmbedBackfill } from '../embed-backfill-submit.ts';
@@ -52,10 +52,11 @@ import type { ConnectorFetch } from './client.ts';
 import { getConnectorProvider } from './registry.ts';
 import { mayHaveLibrary } from '../engine-sql/libraries.ts';
 import { connectorSignInWorked, resolveCredential, signInAccount, takeOverSignIn } from './credentials.ts';
+import { LockStolenError } from '../db-lock.ts';
 import { CONNECTOR_SPOOL_BATCH, CONNECTOR_SPOOL_BYTES, pruneSpool, removeSpool, writeSpool } from './spool.ts';
-import type { FailedLedger } from './failed-ledger.ts';
+import type { FailedLedger, OlderIn } from './failed-ledger.ts';
 import type { ChatHistoryProvider, ConnectorProviderName, ConversationStub, ProbeResult } from './types.ts';
-import { chooseAsNew, chosenAsNew, QUARANTINE_ATTEMPTS, TOOL_RESULTS_MISSING, fullSyncArgv, planConnectorFetch, readFailedLedger, recordFailedAttempt, recordUndecided, toolResultsNote, undecided } from './failed-ledger.ts';
+import { chooseAsNew, chosenAsNew, QUARANTINE_ATTEMPTS, TOOL_RESULTS_MISSING, fullSyncArgv, planConnectorFetch, readFailedLedger, recordFailedAttempt, recordUndecided, olderGone, rememberOlder, toolResultsNote, undecided } from './failed-ledger.ts';
 import {
   authErrorAtKey,
   connectorRef,
@@ -122,6 +123,14 @@ export interface ConnectorSyncResult {
   alreadyThere: number;
   /** Conversations of which such an older page lacks messages: those are on a page of their own. */
   continued: number;
+  /** How many of both have their older page in another source, which a search has to read to find them. A count, as above. */
+  olderElsewhere: number;
+  /** Conversations of which an older page went away with its source, which was archived or removed since. */
+  olderGone: number;
+  /** Conversations written this run: new ones, and ones that went on. */
+  saved: number;
+  /** Those of `saved` that went on and have a page gbrain wrote. */
+  wentOn: number;
   /** Conversations not saved until their owner decides about an older page that may be the same one (`--same`, `--as-new`). */
   undecided: number;
   /** Dry run: what the brain has of the listed conversations. Only the sync, which fetches each once, compares the texts. */
@@ -202,6 +211,7 @@ function terminalHint(term: TerminalStatus, provider: ChatHistoryProvider, accou
 export interface ConnectorSyncDeps {
   /** Pre-built client (tests). When absent, one is built from the credential. */
   client?: ConnectorClient;
+  requestTimeoutMs?: number;
   /** Fetch seam for the client + credential refresh. */
   fetchImpl?: ConnectorFetch;
   /** Override the transcripts ingest fn (tests). */
@@ -246,9 +256,11 @@ export interface ConnectorSyncOpts {
   /** Epoch ms after which the run starts no request (#7515). */
   deadlineAt?: number;
   signal?: AbortSignal;
+  /** False once this run's lock has run out or is somebody else's; `signal` may have been used for something else by then. */
+  holdsLock?: () => boolean;
   /** The CLI's trusted-local operation context, handed to the transcripts ingest: a writer-claimed brain refuses the direct import without it. */
   context?: OperationContext;
-  onProgress?: (p: { phase: 'list' | 'fetch' | 'ingest'; listed: number; fetched: number; imported: number }) => void;
+  onProgress?: (p: { phase: 'list' | 'fetch' | 'ingest'; listed: number; fetched: number; imported: number; saved?: number; toFetch?: number }) => void;
   deps?: ConnectorSyncDeps;
 }
 
@@ -258,6 +270,9 @@ export function subtractDays(iso: string, days: number, now: () => number): stri
   const ms = (Number.isFinite(base) ? base : now()) - days * 86_400_000;
   return new Date(ms).toISOString();
 }
+
+/** A service that stops answering in the middle would hold the run, and its lock, for good. */
+const REQUEST_TIMEOUT_MS = 180_000;
 
 function buildClient(
   provider: ChatHistoryProvider,
@@ -269,9 +284,10 @@ function buildClient(
   return new ConnectorClient({
     baseUrl: deps.baseUrlOverride ?? provider.baseUrl,
     headers: () => provider.authHeaders(cred),
-    refresh: provider.refreshAccessToken ? (client) => provider.refreshAccessToken!(cred, client) : undefined,
+    refresh: provider.refreshAccessToken ? (client, signal) => provider.refreshAccessToken!(cred, client, signal) : undefined,
     maxRequests: opts.maxRequests,
     deadlineAt: opts.deadlineAt,
+    requestTimeoutMs: deps.requestTimeoutMs ?? REQUEST_TIMEOUT_MS,
     fetchImpl: deps.fetchImpl,
     sleep: deps.sleep,
     now: deps.now,
@@ -306,6 +322,8 @@ export async function runConnectorSync(
     skippedUnchanged: 0,
     alreadyThere: 0,
     continued: 0,
+    saved: 0,
+    wentOn: 0, olderElsewhere: 0, olderGone: 0,
     undecided: 0,
     quarantined: [],
     pending: [],
@@ -342,6 +360,7 @@ export async function runConnectorSync(
     if (term === 'auth_required' && !opts.dryRun) await stampAuthError(engine, ref, now);
     if (term) return { ...base, status: term, hint: probe.kind === 'invalid_credential' ? probe.detail : terminalHint(term, provider, account) };
     // drift / network → surface as forbidden-ish partial with the detail.
+    if (opts.signal?.aborted) return { ...base, status: 'partial' };
     return { ...base, status: 'partial', listError: probe.detail, hint: `probe failed: ${probe.detail}` };
   }
   if (!opts.dryRun) await connectorSignInWorked(opts.provider, account);
@@ -352,17 +371,22 @@ export async function runConnectorSync(
   const failedKey = connectorSourceKey(ref, sourceId, 'failed');
   const synced = await readLedger<string>(engine, syncedKey);
   const failed = await readFailedLedger(engine, ref, sourceId);
+  const olderKey = connectorSourceKey(ref, sourceId, 'older_in'), olderIn: OlderIn = await readLedger(engine, olderKey);
+  let olderWas = JSON.stringify(olderIn);
+  /** Whoever took the lock over reads the same progress and writes it from then on. */
+  const stillOurs = () => {
+    if (opts.signal?.reason instanceof LockStolenError) throw opts.signal.reason;
+    if (opts.holdsLock?.() === false) throw new LockStolenError(ref);
+  };
   const saveLedgers = async () => {
+    stillOurs();
     await engine.setConfig(syncedKey, JSON.stringify(synced));
     await engine.setConfig(failedKey, JSON.stringify(failed));
+    if (JSON.stringify(olderIn) !== olderWas) await engine.setConfig(olderKey, olderWas = JSON.stringify(olderIn));
   };
-  for (const id of opts.same ?? []) {
-    if (!ownerDecides(failed[id]?.code)) continue;
-    synced[id] = failed[id].updatedAt;
-    delete failed[id];
-  }
-  for (const id of opts.asNew ?? []) chooseAsNew(failed, id, synced[id]);
+  applyChoices(failed, synced, olderIn, sourceId, opts.same ?? [], opts.asNew ?? []);
   if ((opts.same?.length || opts.asNew?.length) && !opts.dryRun) await saveLedgers();
+  base.olderGone = await olderGone(engine, olderIn);
   const stopBefore = watermark ? subtractDays(watermark, windowDays, now) : undefined;
 
   // LIST (metadata) — collect stubs newer than the window bound, newest-first.
@@ -395,7 +419,9 @@ export async function runConnectorSync(
   // conversation it no longer contains cannot be archived any more.
   if (opts.full && !listErrored && !opts.dryRun) {
     base.gone = dropUnlisted(failed, stubs);
-    if (base.gone.length) await saveLedgers();
+    const listed = new Set(stubs.map(({ id }) => id));
+    for (const id of new Set(Object.values(olderIn).flat())) if (!listed.has(id)) rememberOlder(olderIn, id, []);
+    await saveLedgers();
   }
 
   if (stubs.length === 0 && !listErrored && Object.keys(failed).length === 0) {
@@ -427,6 +453,7 @@ export async function runConnectorSync(
   const capped = plan.capped;
   const retryIds = new Set(plan.retries.map(s => s.id));
   const toFetch = [...plan.retries, ...plan.listed];
+  const progress = (phase: 'fetch' | 'ingest') => opts.onProgress?.({ phase, listed: stubs.length, fetched, imported: importedTotal, saved: base.saved, toFetch: toFetch.length });
 
   if (opts.dryRun) {
     const hint = listErrored ? `the listing stopped early; ${toFetch.length} conversation(s) listed so far would be fetched${base.listError ? ` (${base.listError})` : ''}` : `${toFetch.length} conversation(s) would be fetched`;
@@ -461,13 +488,13 @@ export async function runConnectorSync(
     let convBytes = 0;
     let spools = 0;
     for (const stub of batch) {
-      if (opts.signal?.aborted) break;
+      if (opts.signal?.aborted) { aborted = true; break; }
       let conv: Record<string, unknown>;
       try {
         conv = await fetchReadable(engine, provider, client, stub, opts.signal);
         fetched++;
         consecutiveFetchFailures = 0;
-        opts.onProgress?.({ phase: 'fetch', listed: stubs.length, fetched, imported: importedTotal });
+        progress('fetch');
       } catch (e) {
         // A cancelled run, or one at its request ceiling or deadline, says nothing about the conversation: no strike.
         if (opts.signal?.aborted) { aborted = true; break; }
@@ -513,9 +540,11 @@ export async function runConnectorSync(
     }
 
     async function ingestBatch(): Promise<void> {
+      stillOurs();
       const stamp = `${new Date(now()).toISOString().replace(/[:.]/g, '-')}-b${bi}${spools++ ? `-${spools}` : ''}`;
       const spoolPath = writeSpool(opts.provider, convs, stamp);
       spoolPaths.push(spoolPath);
+      progress('ingest');
       try {
         const r: TranscriptsIngestResult = await runIngest(engine, {
           paths: [spoolPath],
@@ -523,6 +552,7 @@ export async function runConnectorSync(
           format: spoolFormat,
           embed: opts.embed ?? false,
           context: opts.context,
+          onSession: stillOurs,
           known,
           asNew: [...opts.asNew ?? [], ...chosenAsNew(failed)],
           // A sign-in without progress lists everything, also what was deleted here after another one had brought it in.
@@ -530,6 +560,7 @@ export async function runConnectorSync(
         });
         base.alreadyThere += r.sessionsAlreadyThere ?? 0;
         base.continued += r.sessionsContinued ?? 0;
+        base.olderElsewhere += onOlderPagesElsewhere(r, sourceId).length;
         importedTotal += r.pages.imported;
         skippedTotal += r.pages.skipped;
         erroredTotal += r.pages.errored;
@@ -563,11 +594,16 @@ export async function runConnectorSync(
             if (!retryIds.has(stub.id)) blockingFailures++;
             continue;
           }
+          if (session?.statuses?.includes('imported')) {
+            base.saved++;
+            if (!session.olderPage && preview.get(stub.id)?.state === 'continued') base.wentOn++;
+          }
           if (stub.updatedAt) synced[stub.id] = stub.updatedAt;
+          rememberOlder(olderIn, stub.id, (session?.olderSources ?? []).filter(source => source !== sourceId));
           delete failed[stub.id];
         }
         if (r.driftFiles > 0) anyDrift = true;
-        opts.onProgress?.({ phase: 'ingest', listed: stubs.length, fetched, imported: importedTotal });
+        progress('ingest');
       } finally {
         removeSpool(spoolPath); // §3A: unredacted spool never lingers
       }
@@ -577,6 +613,7 @@ export async function runConnectorSync(
     }
   }
 
+  stillOurs();
   base.fetched = fetched;
   base.fetchErrors = fetchErrors;
   base.spoolPaths = spoolPaths;
@@ -608,6 +645,8 @@ export async function runConnectorSync(
     await saveLedgers();
   }
 
+  base.olderGone = await olderGone(engine, olderIn);
+
   // Receipt (written by the orchestrator, NOT runTranscriptsIngest).
   await logReceipt(engine, sourceId, base);
 
@@ -629,6 +668,29 @@ export async function runConnectorSync(
         ? 'nothing_new'
         : 'success';
   return base;
+}
+
+function applyChoices(failed: FailedLedger, synced: Record<string, string>, olderIn: OlderIn, sourceId: string, same: readonly string[], asNew: readonly string[]): void {
+  for (const id of same) {
+    if (!ownerDecides(failed[id]?.code)) continue;
+    const { page } = failed[id];
+    if (page && page.source_id !== sourceId) rememberOlder(olderIn, id, [page.source_id]);
+    synced[id] = failed[id].updatedAt;
+    delete failed[id];
+  }
+  for (const id of asNew) chooseAsNew(failed, id, synced[id]);
+}
+
+/** Keeps the owner's answer about conversations that wait for it; the next sync acts on it. The caller holds the sign-in's sync lock. */
+export async function keepChoices(engine: BrainEngine, ref: ConnectorRef, sourceId: string, same: readonly string[], asNew: readonly string[]): Promise<void> {
+  const syncedKey = connectorSourceKey(ref, sourceId, 'synced');
+  const synced = await readLedger<string>(engine, syncedKey), failed = await readFailedLedger(engine, ref, sourceId);
+  const waits = (id: string) => ownerDecides(failed[id]?.code);
+  const olderKey = connectorSourceKey(ref, sourceId, 'older_in'), olderIn: OlderIn = await readLedger(engine, olderKey);
+  applyChoices(failed, synced, olderIn, sourceId, same, asNew.filter(waits));
+  if (same.length) await engine.setConfig(olderKey, JSON.stringify(olderIn));
+  await engine.setConfig(syncedKey, JSON.stringify(synced));
+  await engine.setConfig(connectorSourceKey(ref, sourceId, 'failed'), JSON.stringify(failed));
 }
 
 /** Names the service only: readers of the source get this, and a sign-in's own name can be an email address. */
@@ -742,6 +804,7 @@ export async function maybeKickoffEmbed(
 
   // PGLite: submitEmbedBackfill REFUSES (no_worker_surface) and a stuck waiting
   // row cooldown-blocks later submits — so drain inline instead (ER-1).
+  if (opts.signal?.aborted) return 'none';
   const embed = deps.runEmbedCore ?? runEmbedCore;
   try {
     await embed(engine, { stale: true, sourceId });

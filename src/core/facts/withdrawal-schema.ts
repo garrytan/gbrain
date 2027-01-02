@@ -63,8 +63,13 @@ export const FACT_FINGERPRINT_FUNCTION_STATEMENTS = [
  * re-key never brings a forgotten claim back. Spelled here so the guards import no module outside the schema inputs.
  */
 export function unbackedEntitySql(r: string, source = `${r}.source_id`): string {
-  return `COALESCE(strpos(${r}.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
-    WHERE unbacked_page.source_id = ${source} AND unbacked_page.slug = ${r}.entity_slug AND unbacked_page.deleted_at IS NULL), false)`;
+  return unbackedNameSql(`${r}.entity_slug`, source);
+}
+
+/** unbackedEntitySql for an entity that is no column, such as the one a fact is about to be saved with. */
+export function unbackedNameSql(name: string, source: string): string {
+  return `COALESCE(strpos(${name}, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+    WHERE unbacked_page.source_id = ${source} AND unbacked_page.slug = ${name} AND unbacked_page.deleted_at IS NULL), false)`;
 }
 
 /**

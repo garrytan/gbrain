@@ -123,11 +123,11 @@ export async function readConnectorSourceStatuses(engine: Pick<BrainEngine, 'exe
 export function connectorStatusLines(sourceId: string, status: ConnectorSourceStatus): string[] {
   const lines: string[] = [];
   const run = status.last_run, collected = status.collector_run;
-  if (collected) lines.push(`  ${sourceId}: connector last run ${collected.finished_at.slice(0, 19).replace('T', ' ')}${collected.stopped ? `, ended early (${collected.stopped})` : ''}`);
-  else lines.push(`  ${sourceId}: connector ${run ? `last run ${run.finished_at.slice(0, 19).replace('T', ' ')}: ${run.page_admissions} page admission(s), `
-    + `${run.skipped_unchanged} skipped unchanged, ${run.pending} pending, ${run.checkpoint_admissions} checkpoint admission(s)`
-    + `${run.stopped_on_wait_budget ? ', stopped on wait budget' : ''}${run.dropped_upstream ? `, ${run.dropped_upstream} dropped (deleted upstream)` : ''}`
-    + `${run.purged_skipped ? `, ${run.purged_skipped} skipped as purged content` : ''}` : 'has not run since the upgrade'}`);
+  const ended = collected?.finished_at ?? run?.finished_at;
+  lines.push(`  ${sourceId}: connector ${ended ? `last run ${ended.slice(0, 19).replace('T', ' ')}` : 'has not run since the upgrade'}${collected?.stopped ? `, ended early (${collected.stopped})` : ''}`
+    + (run ? `: ${run.page_admissions} page admission(s), ${run.skipped_unchanged} skipped unchanged, ${run.pending} pending, ${run.checkpoint_admissions} checkpoint admission(s)`
+      + `${run.stopped_on_wait_budget ? ', stopped on wait budget' : ''}${run.dropped_upstream ? `, ${run.dropped_upstream} dropped (deleted upstream)` : ''}`
+      + `${run.purged_skipped ? `, ${run.purged_skipped} skipped as purged content` : ''}` : ''));
   const failure = status.last_failure;
   if (failure) {
     const where = failure.slug ? ` on ${failure.slug}${failure.request_id ? ` (request ${failure.request_id})` : ''}` : '';
