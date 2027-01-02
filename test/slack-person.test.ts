@@ -895,3 +895,41 @@ describe('when a page cannot be saved', () => {
     expect(broken.problems).toHaveLength(5);
   });
 });
+
+describe('names and what a run says', () => {
+  test('someone Slack no longer shows keeps the name, and a lookup that fails holds up no page', async () => {
+    const fake = workspace();
+    const s = shelf();
+    await run(fake, s);
+    const before = s.pages.get(page('DALICE0001', 1));
+    const { UALICE0001: alice } = fake.users;
+    delete fake.users.UALICE0001;
+    await run(fake, s, { now: NOW + 8 * DAY });
+    expect(s.pages.get(page('DALICE0001', 1))).toBe(before);
+    fake.channels[0]!.messages.push(say(NOW + 16 * DAY - HOUR, 'Still me.'));
+    fake.refuse = method => method === 'users.info' ? 'internal_error' : undefined;
+    await run(fake, s, { now: NOW + 16 * DAY });
+    expect(s.pages.get(page('DALICE0001', -16))).toContain('Slack DM with Alice Example');
+    fake.refuse = undefined;
+    fake.users.UALICE0001 = { ...alice!, name: 'Alice Newname' };
+    fake.channels[0]!.messages.push(say(NOW + 16 * DAY + HOUR, 'With a new name.'));
+    await run(fake, s, { now: NOW + 16 * DAY + 4 * HOUR });
+    expect(s.pages.get(page('DALICE0001', -16))).toContain('Slack DM with Alice Newname');
+  });
+
+  test('a run that ends before it knows the conversations says that something is missing', async () => {
+    for (const calls of [0, 1]) {
+      const fake = workspace({ limitAfter: { calls, retryAfter: 3600 } });
+      expect(await run(fake, shelf())).toMatchObject({ moreHistory: true, stopped: { reason: 'rate_limited' } });
+    }
+    const offline = { fetchImpl: async () => { throw Object.assign(new Error('no route'), { code: 'ENETUNREACH' }); } };
+    expect(await run(workspace(), shelf(), { client: offline })).toMatchObject({ moreHistory: true, stopped: { reason: 'failing' } });
+  });
+
+  test('each saved day is in the position at once, so that a run that is killed can\'t lose what Slack drops before the next', async () => {
+    const fake = workspace();
+    const s = shelf();
+    await run(fake, s);
+    for (const [i, entry] of s.log.entries()) if (entry !== 'position') expect(s.log[i + 1]).toBe('position');
+  });
+});

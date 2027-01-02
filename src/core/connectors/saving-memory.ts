@@ -119,7 +119,8 @@ export class MemoryCollectorStore implements CollectorStore {
       signal,
       position<P>(part = '') { const kept = own.positions.get(part); return kept === undefined ? null : JSON.parse(kept) as P; },
       keep: async (position, part = '') => {
-        check();
+        // A run that was cancelled or ran out of time still says how far it came.
+        if (signal.aborted && collectorStopOf(null, signal)!.reason === 'lock_lost') check();
         const text = JSON.stringify(position ?? null);
         const put = () => { if (text === 'null') own.positions.delete(part); else own.positions.set(part, text); };
         if (this.waiting?.length) this.waiting.push(put); else put();

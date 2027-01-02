@@ -161,7 +161,7 @@ export function slackDayFingerprint(input: Pick<SlackDayInput, 'channel' | 'mess
   const rows = input.messages.map(m => {
     const forwards = forwardedMessages(m);
     return [m.ts, m.subtype ?? '', m.user ?? '', m.text ?? '', m.edited?.ts ?? '', m.reply_count ?? 0, m.latest_reply ?? '',
-      (m.files ?? []).map(f => f.name ?? f.title ?? ''), m.bot_profile?.name ?? m.username ?? '',
+      (m.files ?? []).map(fileText), m.bot_profile?.name ?? m.username ?? '',
       ...(forwards.length ? [forwards.map(f => [f.writtenAt, f.user ?? '', f.username ?? '', f.text])] : [])];
   });
   return createHash('sha256').update(JSON.stringify([RENDER_VERSION, input.channel.name, input.channel.isPrivate, input.privateOnly, rows])).digest('hex').slice(0, 32);

@@ -7,4 +7,6 @@ export interface ListedCollector {
   load(): Promise<Collector>;
 }
 
-export const COLLECTORS: Readonly<Record<string, ListedCollector>> = {};
+export const COLLECTORS: Readonly<Record<string, ListedCollector>> = {
+  slack: { everyMinutes: 15, load: async () => (await import('../slack/collector.ts')).slackCollector },
+};
