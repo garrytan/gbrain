@@ -171,6 +171,13 @@ export function markPartial(summary: GoogleSyncSummary, cause: string, item = fa
   if (item) summary.partialItemCauses = items + 1;
 }
 
+/** A list that had to be complete left out items that Google still has: their pages stay, and the run says so. */
+export function reportShortList(deps: GoogleSyncDeps, summary: GoogleSyncSummary, service: string, count: number): void {
+  const line = `${service} left ${count} item(s) out of its list that it still has, so their pages stay`;
+  deps.log(`[google] ${line}`);
+  markPartial(summary, line);
+}
+
 export interface GoogleSyncDeps {
   managed: ManagedConnectorSync | null;
   engine: BrainEngine;

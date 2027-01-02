@@ -271,15 +271,18 @@ export class MessageQueue {
 
   /**
    * Turns arrivals into messages, oldest first; each is gone from here once all its messages are in.
-   * One that can't be read stays with its reason and is tried again at the next start (`retry`).
+   * One that can't be read stays with its reason. `retry` tries those again too, without the parts of the history that
+   * could not be fetched; `history` tries only these parts. What `ending` cuts off stays as it is.
    */
   async readArrivals(read: (arrival: { raw: string; plain: Uint8Array | null; receivedAt: number }) => Promise<ChatMessage[]> | ChatMessage[],
-    opts: { retry?: boolean } = {}): Promise<{ added: number; unread: number }> {
+    opts: { retry?: boolean; history?: boolean; ending?: AbortSignal } = {}): Promise<{ added: number; unread: number }> {
     let added = 0;
     let unread = 0;
+    const history = `substr(coalesce(error,''),1,${HISTORY_UNREAD.length})='${HISTORY_UNREAD}'`;
+    const which = opts.history ? history : opts.retry ? `NOT ${history}` : 'error IS NULL';
     for (let after = 0;;) {
       const row = this.db.query<{ id: number; raw: string; plain: Uint8Array | null; received_at: number }, [number]>(
-        `SELECT id,raw,plain,received_at FROM arrivals WHERE id>? ${opts.retry ? '' : 'AND error IS NULL'} ORDER BY id LIMIT 1`).get(after);
+        `SELECT id,raw,plain,received_at FROM arrivals WHERE id>? AND ${which} ORDER BY id LIMIT 1`).get(after);
       if (!row) return { added, unread };
       after = row.id;
       try {
@@ -290,6 +293,7 @@ export class MessageQueue {
         this.db.query('DELETE FROM arrivals WHERE id=?').run(row.id);
       } catch (error) {
         unread++;
+        if (opts.ending?.aborted) continue;
         this.db.query('UPDATE arrivals SET error=? WHERE id=?').run(error instanceof Error ? error.message : String(error), row.id);
       }
     }

@@ -258,6 +258,13 @@ export async function dropExcludedThreadLoops(
   return dropped;
 }
 
+/** The threads that a sync's open loops are about. One that somebody made by hand doesn't count. */
+export async function threadsWithOpenLoops(engine: BrainEngine, sourceId: string): Promise<string[]> {
+  const rows = await engine.executeRaw<{ thread_id: string }>(
+    `SELECT DISTINCT thread_id FROM open_loops WHERE source_id = $1 AND status = 'open' AND thread_id IS NOT NULL AND detector IN ('deterministic_thread', 'llm_extract') ORDER BY thread_id`, [sourceId]);
+  return rows.map(row => row.thread_id);
+}
+
 /**
  * Rewind `last_activity_at` on a `reply_detected` auto-closed deterministic loop
  * via the unique `(source_id, dedup_key)` index so `upsertOpenLoop` can reopen

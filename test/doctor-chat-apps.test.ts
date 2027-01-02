@@ -96,3 +96,12 @@ test('says so while no key belongs to the owner, for an agent with any other key
     expect(await says()).toMatchObject([{ status: 'ok', message: 'Messages are collected and saved: WhatsApp.' }]);
   });
 }, 120_000);
+
+test('a folder that cannot be looked into is a sentence, not an error, for doctor and for the commands', async () => {
+  writeFileSync(root, 'a file where the folder should be');
+  const [found] = await check();
+  expect(found!.status).toBe('warn');
+  expect(found!.message).toContain(`GBrain can't look into ${root}`);
+  expect(found!.message).toContain('New messages may not be saved until it can.');
+  expect(notCollectedOnRust(root)).toContain('NOT saved while this brain is on the Rust engine');
+});

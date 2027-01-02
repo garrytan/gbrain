@@ -368,7 +368,8 @@ export class MessageCollectors {
     // The report from before a new link says nothing about the one that makes it.
     const linking = run.pairing !== null && run.pairing.status !== 'connected';
     const goodUntil = run.leftover || linking ? 0 : Number(queue.get('good_until') ?? queue.get('on_since') ?? 0);
-    if (Date.now() - Math.max(goodUntil, run.startedAt) < this.times.silent) return;
+    // One that only reads what is left reports nothing, and the phone's older history takes its time.
+    if (Date.now() - Math.max(goodUntil, run.startedAt) < (run.leftover ? Math.max(this.times.silent, this.times.reread) : this.times.silent)) return;
     run.lastError = 'It had stopped reporting.';
     run.kill();
   }
