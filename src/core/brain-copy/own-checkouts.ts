@@ -7,6 +7,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'nod
 import { join, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { withEngineScope } from '../engine-scope.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { readExportPages, readExportWithdrawals } from '../export-snapshot.ts';
 import { shellQuote } from '../agent-output.ts';
 import { hasWithdrawalsOf, isWithdrawalFile } from '../facts/withdrawal-files.ts';
@@ -240,10 +241,10 @@ async function areEqual<T extends { path: string; page: GitGapPage }>(engine: Br
   const withdrawals = await readExportWithdrawals(engine, source), mode = await scannerSlugRootMode(engine, source, root);
   for (let at = 0; at < all.length; at += 100) {
     const some = all.slice(at, at + 100), texts = await read(some);
-    // One that was purged or got another name since is no longer what its file says.
+    // One that was deleted or got another name since is no longer what its file says.
     const pages = await engine.transaction(async tx => {
       await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const named = new Map((await tx.executeRaw<{ id: number; slug: string }>('SELECT id, slug FROM pages WHERE source_id = $1 AND id = ANY($2::int[])', [source, some.map(f => Number(f.page.id))])).map(r => [Number(r.id), r.slug]));
+      const named = new Map((await tx.executeRaw<{ id: number; slug: string }>(`SELECT id, slug FROM pages WHERE source_id = $1 AND id = ANY($2::int[]) AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')}`, [source, some.map(f => Number(f.page.id))])).map(r => [Number(r.id), r.slug]));
       const keys = some.filter(f => named.get(Number(f.page.id)) === f.page.slug).map(f => ({ id: String(f.page.id), source_id: source, slug: f.page.slug }));
       const read = new Map((await readExportPages(tx, keys, withdrawals)).map((p, i) => [Number(keys[i]!.id), p]));
       return some.map(f => read.get(Number(f.page.id)));

@@ -1046,6 +1046,24 @@ done | '${PROGRAM}' "$@"
     expect(git(home, 'ls-files')).not.toContain('notes/gone.md');
   }, 300_000);
 
+  test('a page that is deleted while its file is looked at doesn\'t end the move', async () => {
+    const home = await brain();
+    await inOld(home, async engine => {
+      const all = new BringOver(engine, PROGRAM, join(home, 'rust'), ['proposals'], undefined, () => undefined) as unknown as { round: (since: string) => Promise<{ all: Copied }> };
+      const ask = engine.executeRaw, deleted: string[] = [];
+      // The pages are read by now, and their files aren't.
+      engine.executeRaw = (async function (this: BrainEngine, sql: string, ...more: [unknown[]?]) {
+        if (sql.includes('AS deletes') && !deleted.length) {
+          deleted.push('notes/secret');
+          await engine.transaction(async tx => { await tx.executeRaw('SET LOCAL session_replication_role = replica'); await tx.executeRaw("UPDATE pages SET deleted_at = now() WHERE slug = 'notes/secret'"); });
+        }
+        return ask.call(this, sql, ...more);
+      }) as typeof engine.executeRaw;
+      expect(isSame((await all.round('open')).all)).toBe(true);
+      expect(deleted).toEqual(['notes/secret']);
+    });
+  }, 300_000);
+
   test('sees in the last look at the repository what changed since the first', async () => {
     const home = await brain();
     await inOld(home, async engine => {
