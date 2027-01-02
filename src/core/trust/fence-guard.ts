@@ -163,15 +163,20 @@ export async function restatedPrivateRows(tx: BrainEngine, sourceId: string, slu
   return held;
 }
 
-/** Of `rows`, the numbers of those whose fact was open for everyone when it ended, on a page that never had a narrower fact in the same words with a question to widen it. */
-export async function rowsOpenBefore(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, rows: readonly FenceFact[]): Promise<number[]> {
+/**
+ * Of `rows`, the numbers of those whose fact was open for everyone when it ended. A narrower fact in the same words with a
+ * question to widen it speaks against a row when it had the same row, or ended before the open fact was saved.
+ */
+export async function rowsOpenBefore(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, rows: ReadonlyArray<{ row_num: number; fact: string }>): Promise<number[]> {
   if (!rows.length) return [];
+  const retired = (f: string) => `derived_generation_items i WHERE i.item_key = 'fact:' || ${f}.id AND i.action = 'retired'`;
   return (await db.executeRaw<{ row_num: number }>(`SELECT r.row_num FROM jsonb_to_recordset($3::text::jsonb) AS r(row_num integer, fact text)
-    WHERE EXISTS (SELECT 1 FROM facts w JOIN derived_generation_items i ON i.item_key = 'fact:' || w.id AND i.action = 'retired'
-        WHERE w.source_id = $1 AND w.source_markdown_slug = $2 AND w.fact = r.fact AND w.expired_at IS NOT NULL AND (i.preimage->>'row_num')::integer = r.row_num
-          AND i.preimage->>'visibility' = 'world' AND i.preimage->>'expired_at' IS NULL)
+    WHERE EXISTS (SELECT 1 FROM facts w WHERE w.source_id = $1 AND w.source_markdown_slug = $2 AND w.fact = r.fact AND w.expired_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM ${retired('w')} AND (i.preimage->>'row_num')::integer = r.row_num AND i.preimage->>'visibility' = 'world' AND i.preimage->>'expired_at' IS NULL)
       AND NOT EXISTS (SELECT 1 FROM facts c JOIN trust_proposals tp ON tp.related_table = 'facts' AND tp.related_id = c.id AND tp.before_state->'visibility' IS NOT NULL
-        WHERE c.source_id = $1 AND c.source_markdown_slug = $2 AND c.fact = r.fact AND c.visibility <> 'world')`,
+        WHERE c.source_id = $1 AND c.source_markdown_slug = $2 AND c.fact = r.fact AND c.visibility <> 'world'
+          AND (c.expired_at <= w.created_at OR c.row_num = r.row_num OR EXISTS (SELECT 1 FROM ${retired('c')} AND (i.preimage->>'row_num')::integer = r.row_num)
+            OR c.row_num IS NULL AND NOT EXISTS (SELECT 1 FROM ${retired('c')}))))`,
   [sourceId, slug, JSON.stringify(rows.map(r => ({ row_num: r.row_num, fact: r.fact })))])).map(r => Number(r.row_num));
 }
 

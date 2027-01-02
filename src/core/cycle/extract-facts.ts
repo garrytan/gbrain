@@ -557,7 +557,7 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   // #1781: duplicate ACTIVE rows (same claim and source) index once.
   const existing = await listExistingFactsForPage(db, slug, sourceId);
   const holds = ended ?? await endedHolds(db, sourceId, slug);
-  const duplicates = await repeatsWithoutOwnFact(db, sourceId, parsed.facts, existing, holds);
+  const duplicates = await repeatsWithoutOwnFact(db, sourceId, slug, parsed.facts, existing, holds);
   const extracted = await filterPurgedExtractedFacts(
     db,
     sourceId,
@@ -634,9 +634,9 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
 /**
  * The rows of a facts table that repeat another (`repeatedFenceRows`) and have no fact of their own to keep. Two kinds of row stay:
  * one the owner confirmed for everyone, and one whose fact stands below a row that says `world` while its fact is held narrower,
- * because what somebody told for everyone is no repeat of what nobody else can read.
+ * because what somebody told for everyone is no repeat of what nobody else can read. So does such a row whose open fact an older version ended.
  */
-async function repeatsWithoutOwnFact(db: BrainEngine, sourceId: string, rows: ParsedFact[], existing: readonly ExistingPageFact[], holds: readonly EndedHold[]): Promise<Map<number, number>> {
+async function repeatsWithoutOwnFact(db: BrainEngine, sourceId: string, slug: string, rows: ParsedFact[], existing: readonly ExistingPageFact[], holds: readonly EndedHold[]): Promise<Map<number, number>> {
   const repeats = repeatedFenceRows(rows);
   if (!repeats.size) return repeats;
   const involved = new Map(rows.filter(r => repeats.has(r.rowNum) || [...repeats.values()].includes(r.rowNum)).map(r => [r.rowNum, r]));
@@ -646,8 +646,10 @@ async function repeatsWithoutOwnFact(db: BrainEngine, sourceId: string, rows: Pa
   const held = await heldWidenings(db, sourceId, narrower.map(([, f]) => Number(f.id)));
   const waiting = new Set([...ended, ...narrower.filter(([, f]) => held.has(Number(f.id))).map(([row]) => row)]);
   const among = waiting.size ? repeatedFenceRows(rows.filter(r => !waiting.has(r.rowNum))) : repeats;
+  const gone = [...repeats.keys()].filter(row => !among.has(row) && !live.has(row) && !ended.has(row) && involved.get(row)!.visibility === 'world');
+  const standing = new Set([...live.keys(), ...ended, ...await rowsOpenBefore(db, sourceId, slug, gone.map(row => ({ row_num: row, fact: involved.get(row)!.claim })))]);
   const confirmed = (f?: ExistingPageFact) => f?.visibility === 'world' && f.trust_tier === 'user_confirmed';
-  return new Map([...repeats].filter(([row, of]) => (!confirmed(live.get(row)) || confirmed(live.get(of))) && (among.has(row) || !live.has(row) && !ended.has(row))).map(([row, of]) => [row, among.get(row) ?? of]));
+  return new Map([...repeats].filter(([row, of]) => (!confirmed(live.get(row)) || confirmed(live.get(of))) && (among.has(row) || !standing.has(row))).map(([row, of]) => [row, among.get(row) ?? of]));
 }
 
 /**

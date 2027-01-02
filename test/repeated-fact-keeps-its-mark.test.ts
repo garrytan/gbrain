@@ -64,14 +64,14 @@ class Brain {
   set = (sql: string, params: unknown[] = []) => this.#write(tx => tx.executeRaw(sql, params));
   confirm = (id: number) => this.#write(tx => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw("UPDATE facts SET trust_tier='user_confirmed' WHERE id=$1", [id])));
   #rows = () => extractFactsFromFenceText(parseFactsFence(this.text()).facts, KARIN, 'default');
-  /** What the nightly run of 0.60.897.0 did with a later row in the words of an earlier private one. */
-  nightOf897 = async (id: number) => {
+  /** What the nightly run of 0.60.897.0 did with the later rows in the words of an earlier private one. */
+  nightOf897 = async (...ids: number[]) => {
     await settleManagedGitEffects(this.engine);
     await this.#write(async (tx, stored) => {
       const published = await publishFenceGeneration(tx, { kind: FACT_FENCE_KIND, sourceId: 'default', slug: KARIN, read: readFenceBlocks(stored, 'facts'), writer: 'extract_facts',
-        items: factFenceItems(this.#rows().slice(0, 1)), retire: (await factPreimages(tx, 'default', [id])).map(factRetireItem) });
+        items: factFenceItems(this.#rows().slice(0, 1)), retire: (await factPreimages(tx, 'default', ids)).map(factRetireItem) });
       expect(published.state).not.toBe('held');
-      await tx.expireAndDetachFact('default', id);
+      for (const id of ids) await tx.expireAndDetachFact('default', id);
     });
   };
   /** What the first nightly run of 0.60.898.0 then did with that row. */
@@ -218,6 +218,16 @@ for (const backend of testBackends()) describe(backend, () => {
     expect(told).toHaveLength(1);
     await staysOpen(b);
     expect(await confirmed(b)).toEqual(told);
+  });
+
+  for (const ownConfirmed of [false, true]) scenario(`a fact that somebody writes on the page for everyone below a repetition is there for everyone again after an older version ended both${ownConfirmed ? ', the private one confirmed' : ''}`, async b => {
+    const { own, copy } = await repeated(b);
+    await b.byHand(belowTheRepetition(b.text()));
+    if (ownConfirmed) await b.confirm(own.id);
+    await b.nightOf897(copy.id, (await b.facts()).find(f => f.live && f.visibility === 'world')!.id);
+    expect(await b.everyoneHears()).toBe(false);
+    await staysOpen(b);
+    expect((await b.facts()).filter(f => f.live).map(f => [f.visibility, f.row_num])).toEqual([['private', 1], ['private', 2], ['world', 3]]);
   });
 
   scenario('a fact that somebody writes on the page for everyone stays there below two repetitions', async b => {
