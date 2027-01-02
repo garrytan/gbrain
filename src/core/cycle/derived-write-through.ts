@@ -27,7 +27,7 @@
  */
 import { execFileSync } from '../spawn.ts';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { openInPlaceOf, stageInPlaceOf } from '../atomic-write.ts';
+import { openInPlaceOf, writeInPlaceOf } from '../atomic-write.ts';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { replaceFile, writePageFileDirect } from '../replace-file.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -468,7 +468,7 @@ async function writeDreamFile(engine: BrainEngine, brainDir: string, slug: strin
   if (!check.ok || lossyRewriteRefusal(filePath, opts.markdown)) return { result: { written: false, held: dreamFileDriftToken(slug, sourceId, 'before') } };
   mkdirSync(dirname(filePath), { recursive: true });
   const staged = `${filePath}.${process.pid}.tmp`;
-  stageInPlaceOf(filePath, staged, opts.markdown);
+  writeInPlaceOf(filePath, staged, opts.markdown);
   if ((existsSync(filePath) ? readFileSync(filePath, 'utf-8') : null) !== check.expectedFileBytes) {
     rmSync(staged, { force: true });
     return { result: { written: false, held: dreamFileDriftToken(slug, sourceId, 'during') } };

@@ -168,7 +168,7 @@ export function openInPlaceOf(target: string, staged: string, mode?: number | nu
 }
 
 /** Writes `text` to `staged`, which will take the place of `target` (`openInPlaceOf`). What a stopped run left under that name goes. */
-export function stageInPlaceOf(target: string, staged: string, text: string | Uint8Array): void {
+export function writeInPlaceOf(target: string, staged: string, text: string | Uint8Array): void {
   rmSync(staged, { force: true });
   const fd = openInPlaceOf(target, staged);
   try { writeFileSync(fd, text); } finally { closeSync(fd); }

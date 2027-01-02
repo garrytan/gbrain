@@ -12,7 +12,7 @@
 import { accessSync, closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, parse, relative, resolve, sep } from 'node:path';
-import { atomicStagingPath, usableAs, stageInPlaceOf } from '../atomic-write.ts';
+import { atomicStagingPath, usableAs, writeInPlaceOf } from '../atomic-write.ts';
 import { execFileBounded } from '../bounded-child-exec.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { GIT_ENV, GIT_ENV_AUTH } from '../git-transport.ts';
@@ -175,7 +175,7 @@ function kept(root: string, files: string[], dir: string): { putBack: () => stri
       git('update-ref', other = `${KEPT_REFS}${blob}`, blob);
     } catch { return left; } // silent-read-ok: a version that can't be kept is not replaced
     const staged = atomicStagingPath(path);
-    stageInPlaceOf(copy, staged, readFileSync(copy));
+    writeInPlaceOf(copy, staged, readFileSync(copy));
     renameSync(staged, path);
     return [` While it ran, ${rel} changed; gbrain put the text it was saving back${other ? ` and kept the other version: git cat-file -p ${other}` : ''}.`];
   }).join('') };

@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, chownSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { atomicStagingPath, atomicWriteFileSync, replaceUnchangedFileSync, stageInPlaceOf } from '../src/core/atomic-write.ts';
+import { atomicStagingPath, atomicWriteFileSync, replaceUnchangedFileSync, writeInPlaceOf } from '../src/core/atomic-write.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { writeFactsToFence } from '../src/core/facts/fence-write.ts';
 import { forgetFactInFence } from '../src/core/facts/forget.ts';
@@ -75,7 +75,7 @@ describe('a file that is replaced', () => {
   test('has its permissions before it holds any text, whatever a stopped run left under that name', () => {
     const staged = `${file}.tmp`, access = limitAccess(file);
     writeFileSync(staged, 'old'); chmodSync(staged, 0o644);
-    stageInPlaceOf(file, staged, 'After.\n');
+    writeInPlaceOf(file, staged, 'After.\n');
     expect([readFileSync(staged, 'utf8'), accessOf(staged)]).toEqual(['After.\n', access]);
   });
 

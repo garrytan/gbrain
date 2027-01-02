@@ -59,7 +59,7 @@ import {
   type WriteThroughResult,
 } from './write-through.ts';
 import { withPageLock } from './page-lock.ts';
-import { atomicStagingPath, stageInPlaceOf } from './atomic-write.ts';
+import { atomicStagingPath, writeInPlaceOf } from './atomic-write.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesystemLock } from './minions/source-filesystem.ts';
 import { findTimelineSplitIndex } from './markdown.ts';
@@ -390,7 +390,7 @@ export async function writeTimelineEntryThrough(
         const tmpPath = atomicStagingPath(filePath);
         try {
           assertSourceFilesystemActive();
-          stageInPlaceOf(filePath, tmpPath, afterText);
+          writeInPlaceOf(filePath, tmpPath, afterText);
           replaceFile(filePath, tmpPath, sha256(beforeText));
         } catch (writeErr) {
           try {

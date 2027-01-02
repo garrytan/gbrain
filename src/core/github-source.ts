@@ -45,7 +45,7 @@ import { slugifyPath } from './sync.ts';
  */
 
 import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, renameSync } from 'node:fs';
-import { stageInPlaceOf } from './atomic-write.ts';
+import { writeInPlaceOf } from './atomic-write.ts';
 import { dirname, join, relative } from 'node:path';
 import { sha256 } from './persistence/digest.ts';
 import { replaceFile } from './replace-file.ts';
@@ -977,7 +977,7 @@ async function materializePage(deps: GitHubSyncDeps, filePath: string, content: 
   const created = guard.expectedFileBytes === null;
   mkdirSync(dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.tmp`;
-  stageInPlaceOf(filePath, tmpPath, content);
+  writeInPlaceOf(filePath, tmpPath, content);
   try {
     const result = await importPage(deps, tmpPath, activePack, rel, own.content_author);
     const current = existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
