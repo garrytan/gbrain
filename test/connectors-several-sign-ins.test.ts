@@ -329,6 +329,15 @@ describe('the source of a sign-in with a name', () => {
     expect(await pages()).toEqual(['apart work-talk']);
   })));
 
+  test('another account signed in under the same name brings in its older conversations too', () => inHome(() => withChatgpt({ 'fake-work': talk('work-talk', 1), 'fake-home': talk('home-talk', -86_400) }, async deps => {
+    await addSource('apart');
+    for (const token of ['fake-work', 'fake-home']) {
+      await save('work', token);
+      await syncing(deps)('chatgpt', '--account', 'work', '--source', 'apart');
+    }
+    expect(await pages()).toEqual(['apart home-talk', 'apart work-talk']);
+  })));
+
   test('stays when only what is known about the sign-in changes', () => inHome(async () => {
     await addSource('apart');
     const saved = await save('work', 'fake-work');
