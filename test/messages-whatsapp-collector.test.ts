@@ -125,7 +125,7 @@ run('WhatsApp collector', () => {
     // Nothing readable of the login lies on the disk.
     const file = readFileSync(join(t.root, 'whatsapp', 'queue.sqlite'));
     expect(file.includes('noiseKey')).toBe(false);
-    expect(file.includes(t.secrets.get('whatsapp:default').secret.token)).toBe(false);
+    expect(file.includes(t.secrets.get('chat-app-login:whatsapp.default').secret.token)).toBe(false);
   }, 60_000);
 
   test('links with a code typed on the phone', async () => {
@@ -414,7 +414,7 @@ run('WhatsApp collector', () => {
 
   /** Takes the login out of gbrain and gives it as `useMultiFileAuthState` of 7.0.0-rc14 writes it. */
   function asFolder(t: Awaited<ReturnType<typeof setUp>>) {
-    const key = Buffer.from(t.secrets.get('whatsapp:default').secret.token, 'base64');
+    const key = Buffer.from(t.secrets.get('chat-app-login:whatsapp.default').secret.token, 'base64');
     const old = openQueue('whatsapp', t.root);
     const folder = join(t.root, 'auth');
     mkdirSync(folder);

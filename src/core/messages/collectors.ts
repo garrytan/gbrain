@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import type { CollectorSettings, CollectorStore } from '../connectors/saving.ts';
 import { credentialId, type GrantVault } from '../creds/vault.ts';
+import { CHAT_LOGIN_PROVIDER } from '../creds/redact.ts';
 import { bunSpawn } from '../spawn.ts';
 import { noteStart } from './gap.ts';
 import type { CollectorMessage, CollectorStart } from './child.ts';
@@ -65,7 +66,7 @@ const TIMES = {
 const SHOWN_AFTER = 5;
 
 type LoginVault = Pick<GrantVault, 'get' | 'commitGrant' | 'delete'>;
-const keyId = (connection: Connection): string => credentialId(appOf(connection), connection.split(':')[1] ?? 'default');
+const keyId = (connection: Connection): string => credentialId(CHAT_LOGIN_PROVIDER, `${appOf(connection)}.${connection.split(':')[1] ?? 'default'}`);
 
 class LoginKeyGone extends Error {}
 
@@ -77,7 +78,7 @@ export async function loginKey(vault: Pick<LoginVault, 'get' | 'commitGrant'>, c
   if (!create) throw new LoginKeyGone('The key of the saved login is gone, so the login can’t be opened any more.');
   const token = randomBytes(32).toString('base64');
   const account = id.slice(id.indexOf(':') + 1);
-  await vault.commitGrant({ expectedGeneration: null, entry: { id, provider: appOf(connection), kind: 'api_key', client_ref: 'byo', secret: { token }, meta: { account, connected_at: new Date().toISOString(), saved_as: 'gbrain' } } });
+  await vault.commitGrant({ expectedGeneration: null, entry: { id, provider: CHAT_LOGIN_PROVIDER, kind: 'api_key', client_ref: 'byo', secret: { token }, meta: { account, connected_at: new Date().toISOString(), saved_as: 'gbrain' } } });
   return token;
 }
 

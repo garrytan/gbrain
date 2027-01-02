@@ -6,6 +6,7 @@
  * or a gbrain marker (outside-content.ts).
  */
 import { createHash } from 'node:crypto';
+import { isValidTimeZone } from '../cycle/cycle-date.ts';
 import { dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
@@ -102,6 +103,13 @@ export function messageBlocks(page: string): string[] {
   }
   if (block) blocks.push(block.join('\n'));
   return blocks;
+}
+
+/** Whether a page has a message of that minute, in this time zone or in the one the page began with. */
+export function hasMessageOf(page: string, at: number, timezone: string): boolean {
+  const began = /^timezone: ['"]?([^\s'"]+)/m.exec(page)?.[1];
+  const minutes = [timezone, ...(began && isValidTimeZone(began) ? [began] : [])].map(zone => wallClock(new Date(at).toISOString(), zone));
+  return messageBlocks(page).some(block => minutes.includes(MESSAGE_START.exec(block)![2]!));
 }
 
 /**

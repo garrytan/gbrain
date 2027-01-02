@@ -17,7 +17,7 @@ import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { options } from './helpers/connector-fixture.ts';
-import { message, saveInto } from './helpers/message-brain.ts';
+import { message, onceSettled, saveInto } from './helpers/message-brain.ts';
 import { plainBrain } from './helpers/plain-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -76,9 +76,9 @@ describe.each(testBackends())('who reads saved chats (%s)', kind => {
       expect(JSON.stringify(printed.flatMap(spy => spy.mock.calls))).not.toMatch(/canarygroup|Lunch/);
       for (const spy of printed) spy.mockRestore();
 
-      await softDeleteSource(engine, source.id);
+      await onceSettled(() => softDeleteSource(engine, source.id));
       await expect(save('and it can be renewed, canarylater')).rejects.toThrow('archived');
-      await restoreSource(engine, source.id);
+      await onceSettled(() => restoreSource(engine, source.id));
       await save('once more');
       await closed();
       expect(await call('owner-example', 'get_page', { slug })).toContain('canarylater');

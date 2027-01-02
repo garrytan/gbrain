@@ -17,7 +17,7 @@ import { restoreSource, softDeleteSource } from '../src/core/destructive-guard.t
 import { removeSource } from '../src/core/sources-ops.ts';
 import { options } from './helpers/connector-fixture.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
-import { message, saveInto, times } from './helpers/message-brain.ts';
+import { message, onceSettled, saveInto, times } from './helpers/message-brain.ts';
 import { plainBrain, type Brain } from './helpers/plain-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -194,7 +194,7 @@ describe.each(brains)('saving into %s', (_, withBrain) => {
       .then(source => store.withAccount(source, async run => { await saveWaiting(queue, run, saveOptionsOf(source.settings)); }));
     await withBrain(async brain => {
       await save(brain);
-      await removeSource(brain.engine, { id: SOURCE, confirmDestructive: true, remote: false });
+      await onceSettled(() => removeSource(brain.engine, { id: SOURCE, confirmDestructive: true, remote: false }));
       await save(brain);
       expect(await all(brain.engine)).toBe('');
       queue.receive([msg('two')]);
@@ -208,20 +208,56 @@ describe.each(brains)('saving into %s', (_, withBrain) => {
     });
   }, 120_000);
 
+  test('what came before the time the pages begin stays off them, also when it can only be read afterwards', async () => {
+    await withBrain(async ({ engine, store }) => {
+      const queue = memory();
+      const at = Date.parse('2026-12-20T19:00:00Z');
+      queue.arrive('history', null, at - 60_000);
+      await queue.readArrivals(() => { throw new Error('the file could not be fetched'); });
+      queue.arrive('fresh', null, at);
+      expect(await queue.readArrivals(({ raw }) => [msg(raw)], { retry: true })).toEqual({ added: 2, unread: 0 });
+      await saveInto(store, queue, { pagesFrom: new Date(at).toISOString() });
+      expect(await all(engine)).toContain(': fresh');
+      expect(await all(engine)).not.toContain(': history');
+    });
+  }, 120_000);
+
+  test('a queue that starts anew finds what is on the later pages of a day, also when earlier ones were deleted', async () => {
+    await withBrain(async ({ engine, store, ctx }) => {
+      const queue = memory();
+      const first = msg('first'); const later = [msg('second'), msg('third'), msg('fourth')];
+      queue.receive([first]);
+      await saveInto(store, queue);
+      for (const one of later) {
+        const [page] = await pages(engine);
+        if (one !== later[2]) await change(ctx, 'delete_page', page!.slug);
+        queue.receive([one]);
+        await saveInto(store, queue);
+      }
+      expect((await pages(engine)).map(page => page.slug.slice(-2))).toEqual(['-3']);
+      const anew = memory();
+      anew.receive([later[1]!, later[2]!, msg('fifth', { sentAt: first.sentAt })]);
+      const { failed } = await saveInto(store, anew);
+      expect(failed).toBe(0);
+      for (const text of ['third', 'fourth', 'fifth']) expect(times(await all(engine), `: ${text}`)).toBe(1);
+      expect((await pages(engine)).map(page => page.slug.slice(-2))).toEqual(['-3']);
+    });
+  }, 240_000);
+
   test('an archived source keeps the messages waiting and stays closed when it is back; a removed one isn’t filled again', async () => {
     await withBrain(async ({ engine, store }) => {
       const queue = memory();
       queue.receive([msg('before')]);
       await saveInto(store, queue);
-      await softDeleteSource(engine, SOURCE);
+      await onceSettled(() => softDeleteSource(engine, SOURCE));
       queue.receive([msg('while archived')]);
       await expect(saveInto(store, queue)).rejects.toThrow('archived');
       expect(queue.waiting(10).length).toBe(1);
-      await restoreSource(engine, SOURCE);
+      await onceSettled(() => restoreSource(engine, SOURCE));
       expect(await saveInto(store, queue)).toMatchObject({ unsaved: 0, source: { ownerOnly: true } });
       expect(await all(engine)).toMatch(/before\n[^\n]*while archived/);
 
-      await removeSource(engine, { id: SOURCE, confirmDestructive: true, remote: false });
+      await onceSettled(() => removeSource(engine, { id: SOURCE, confirmDestructive: true, remote: false }));
       queue.receive([msg('after the removal')]);
       for (let i = 0; i < 2; i++) expect(await saveInto(store, queue)).toMatchObject({ unsaved: 0, source: { id: SOURCE, ownerOnly: true } });
       expect(await all(engine)).toContain('after the removal');

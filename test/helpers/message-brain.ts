@@ -63,3 +63,11 @@ export function memoryBrain() {
 }
 
 export const times = (text: string, part: string): number => text.split(part).length - 1;
+
+/** A change to a source is refused while the brain still does what follows a save; then it has to be asked for again. */
+export const onceSettled = async (change: () => Promise<unknown>): Promise<void> => {
+  for (let tries = 0; ; tries++) try { await change(); return; } catch (error) {
+    if (tries === 100 || (error as { code?: string }).code !== 'recovery_required') throw error;
+    await Bun.sleep(50);
+  }
+};

@@ -1,6 +1,6 @@
 /** Chat messages from the moment they arrive until they are on a page: keep, retry, add, never drop (GST-7281). Made-up chats only. */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { compareReports, noteStart, possibleGap } from '../src/core/messages/gap.ts';
@@ -33,6 +33,23 @@ describe('the queue on disk', () => {
     expect(other.unsavedCount()).toBe(1);
     expect(statSync(path).mode & 0o777).toBe(0o600);
     other.close(); queue.close();
+  });
+
+  test('a copy put into a folder open to everyone is closed to others before anything is read or written', () => {
+    const folder = join(dir, 'put-back'), path = join(folder, 'queue.sqlite');
+    const first = new MessageQueue('whatsapp', path);
+    first.receive([msg({ text: 'kept' })]);
+    const copy = join(dir, 'copy.sqlite');
+    first.db.query('VACUUM INTO ?').run(copy);
+    first.close();
+    rmSync(folder, { recursive: true });
+    mkdirSync(folder);
+    copyFileSync(copy, path);
+    chmodSync(folder, 0o755); chmodSync(path, 0o644);
+    const queue = new MessageQueue('whatsapp', path);
+    queue.receive([msg({ text: 'new' })]);
+    expect([folder, path, `${path}-wal`, `${path}-shm`].map(file => (statSync(file).mode & 0o777).toString(8))).toEqual(['700', '600', '600', '600']);
+    queue.close();
   });
 
   test('nothing is dropped: 5,000 messages in one chat and 400 chats', async () => {

@@ -117,7 +117,7 @@ describe('/admin/api/v1/message-connections', () => {
     prepare.db.exec("CREATE TABLE IF NOT EXISTS login (type TEXT, id TEXT, value BLOB); INSERT INTO login VALUES ('creds','',x'00')");
     turnOn(prepare, '…0100');
     finishRun(prepare, startRun(prepare), { ok: true, received: 0 }, 1000, at);
-    t.secrets.set('whatsapp:default', { secret: { token: 'x' } });
+    t.secrets.set('chat-app-login:whatsapp.default', { secret: { token: 'x' } });
     await t.collectors.save();
     // The brain heard of a report 3 hours after the last one this file knows.
     const source = (await t.pages.store.sources())[0]!;
@@ -193,7 +193,7 @@ describe('/admin/api/v1/message-connections', () => {
     expect((await t.call('/whatsapp:work/pairing')).body.problem.code).toBe('linked_here');
     await t.call('/whatsapp:work/pairing', { body: { method: 'phone_code', phone: '15550000200' } });
     await until('the second link', async () => (await t.call('/whatsapp:work/pairing')).body.status === 'connected');
-    expect([...t.secrets.keys()].sort()).toEqual(['whatsapp:default', 'whatsapp:work']);
+    expect([...t.secrets.keys()].sort()).toEqual(['chat-app-login:whatsapp.default', 'chat-app-login:whatsapp.work']);
     for (const [connection, text] of [['whatsapp', 'to the first'], ['whatsapp:work', 'to the second']] as const) { const queue = openQueueFile(connection, t.root); queue.receive([message(text, text)]); queue.close(); }
     await t.collectors.save();
     const sources = await t.pages.store.sources();
@@ -202,7 +202,7 @@ describe('/admin/api/v1/message-connections', () => {
 
     expect((await t.call('/whatsapp:work/off', { body: {} })).body).toMatchObject({ unlinked: true, app: { id: 'whatsapp:work', state: 'off' } });
     expect((await t.call('')).body.apps.map((app: any) => [app.id, app.state])).toEqual([['whatsapp', 'working'], ['whatsapp:work', 'off']]);
-    expect([...t.secrets.keys()]).toEqual(['whatsapp:default']);
+    expect([...t.secrets.keys()]).toEqual(['chat-app-login:whatsapp.default']);
   });
 
   test('a machine that lost its files says that the phone has to be linked again, until it is or the owner turns it off', async () => {
@@ -265,7 +265,7 @@ describe('/admin/api/v1/message-connections', () => {
     queue.db.exec("CREATE TABLE login (type TEXT, id TEXT, value BLOB); CREATE TABLE undo (step INTEGER); INSERT INTO login VALUES ('creds','',x'00')");
     queue.set('on', '1'); queue.set('on_since', String(Date.now()));
     queue.close();
-    t.secrets.set('whatsapp:default', { secret: { token: 'made-up' } });
+    t.secrets.set('chat-app-login:whatsapp.default', { secret: { token: 'made-up' } });
     t.collectors.start();
     await until('the problem', async () => (await t.call('')).body.apps[0].problem);
     expect((await t.call('')).body.apps[0]).toMatchObject({ state: 'failing', problem: { code: 'restart_failed', message: expect.stringContaining('the made-up program broke') } });

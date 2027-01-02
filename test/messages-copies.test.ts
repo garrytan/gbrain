@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { noteStart } from '../src/core/messages/gap.ts';
 import { chatKey } from '../src/core/messages/page.ts';
 import { openQueue, type MessageQueue } from '../src/core/messages/queue.ts';
 import { RETRY_MS } from '../src/core/messages/save.ts';
@@ -159,6 +160,27 @@ test('what a brain lost after the file had forgotten it is named with its time',
   expect(messageConnection(queue).possible_gap).toEqual({ from: '2026-10-01T10:00:00.000Z', to: '2026-10-01T10:00:00.000Z' });
 });
 
+test('a day that came back without its later messages is named too, and one that has them is not', async () => {
+  const now = Date.now();
+  const on = (time: string) => `2026-10-01T${time}:00Z`;
+  const long = { now: () => now - 40 * DAY };
+  queue.receive([message({ text: 'morning', sentAt: on('08:00') })]);
+  await brain.save(queue, long);
+  const older = brain.store.backup();
+  queue.receive([message({ text: 'noon', sentAt: on('12:00') }), message({ text: 'evening', sentAt: on('18:30') })]);
+  await brain.save(queue, long);
+  await queue.forgetSaved(now);
+  const whole = brain.pages()[0]!;
+  brain.store.restore(older);
+  await brain.save(queue);
+  expect(messageConnection(queue).possible_gap).toEqual({ from: '2026-10-01T12:00:00.000Z', to: '2026-10-01T18:30:00.000Z' });
+  // The pages without what the brain knew of them, and a server that has moved to another time zone.
+  queue.set('gap', null);
+  await brain.store.withAccount(brain.source, async run => { await run.savePage({ ...whole, path: `${whole.slug}.md` }); await run.keep({ last: queue.queueId, queues: {}, report: null }); });
+  await brain.save(queue, { timezone: 'Asia/Tokyo' });
+  expect(messageConnection(queue).possible_gap).toBeNull();
+});
+
 test('a lost message file is noticed, with the time since its last report', async () => {
   const last = Date.now() - 3 * 3_600_000;
   turnOn(queue, '…9999');
@@ -173,6 +195,33 @@ test('a lost message file is noticed, with the time since its last report', asyn
   const gap = messageConnection(queue).possible_gap!;
   expect(Date.parse(gap.from)).toBeLessThanOrEqual(last);
   expect(Date.parse(gap.to)).toBeGreaterThan(last);
+});
+
+test('an older message file that a sync saves from before the server starts is noticed all the same', async () => {
+  const HOUR = 3_600_000;
+  const at = Date.now() - 6 * HOUR;
+  const report = (when: number) => finishRun(queue, startRun(queue), { ok: true, received: 0 }, 1000, when);
+  const sync = () => brain.store.withAccount(brain.source, run => messageCollector('whatsapp', root).collect(run));
+  queue.set('account', '15550009999'); queue.set('brain', 'brain-a');
+  turnOn(queue, '…9999');
+  report(at);
+  queue.receive([message({ text: 'first' })]);
+  await brain.save(queue);
+  const older = copyFile();
+  queue.receive([message({ text: 'second' }), message({ text: 'only in the file', chat: 'group-a@example', group: true })]);
+  report(at + 3 * HOUR);
+  await brain.save(queue);
+  putBack(older);
+  for (let i = 0; i < 2; i++) await sync();
+  noteStart(queue);
+  await sync();
+  report(at + 5 * HOUR);
+  await sync();
+  expect(messageConnection(queue).possible_gap).toEqual({ from: new Date(at).toISOString(), to: new Date(at + 5 * HOUR).toISOString() });
+  queue.set('gap', null);
+  report(at + 6 * HOUR);
+  for (let i = 0; i < 2; i++) await sync();
+  expect(messageConnection(queue).possible_gap).toBeNull();
 });
 
 test('a page that is turned down waits and is tried under a new ID', async () => {

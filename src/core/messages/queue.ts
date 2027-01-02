@@ -12,7 +12,7 @@
  */
 import { Database } from 'bun:sqlite';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { appOf, isConnection, type ChatMessage, type Connection, type MessageApp } from './types.ts';
@@ -127,13 +127,23 @@ export function openQueue(connection: Connection, root?: string, waitMs?: number
   return new MessageQueue(connection, join(messagesDir(connection, root), 'queue.sqlite'), waitMs);
 }
 
+/** SQLite gives its two side files the mode the main one has when it is opened, and a file put back from a copy may have any. */
+function onlyForOwner(path: string): void {
+  const folder = dirname(path);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  // A folder another user owns can't be changed, and the files in it are closed without it.
+  try { chmodSync(folder, 0o700); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error; }
+  closeSync(openSync(path, 'a', 0o600));
+  for (const file of [path, `${path}-wal`, `${path}-shm`]) if (existsSync(file)) chmodSync(file, 0o600);
+}
+
 export class MessageQueue {
   readonly db: Database;
   readonly app: MessageApp;
 
   constructor(readonly connection: Connection, readonly path: string, waitMs = 10_000) {
     this.app = appOf(connection);
-    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    if (path !== ':memory:') onlyForOwner(path);
     this.db = new Database(path, { create: true, strict: true });
     this.db.exec('PRAGMA busy_timeout=10000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
     // A file from before the first release: what it had not saved yet waits again, and the rest stays as it is.
@@ -143,7 +153,6 @@ export class MessageQueue {
     this.db.exec(SCHEMA);
     if (!this.get('queue')) this.db.query("INSERT OR IGNORE INTO state(k,v) VALUES('queue',?)").run(randomUUID());
     this.db.exec(`PRAGMA busy_timeout=${waitMs}`);
-    if (path !== ':memory:') chmodSync(path, 0o600);
   }
 
   /** Tells this file from another one of the same account, and from itself after an older copy of it was put back. */
@@ -265,7 +274,7 @@ export class MessageQueue {
    * One that can't be read stays with its reason and is tried again at the next start (`retry`).
    */
   async readArrivals(read: (arrival: { raw: string; plain: Uint8Array | null; receivedAt: number }) => Promise<ChatMessage[]> | ChatMessage[],
-    opts: { retry?: boolean; now?: number } = {}): Promise<{ added: number; unread: number }> {
+    opts: { retry?: boolean } = {}): Promise<{ added: number; unread: number }> {
     let added = 0;
     let unread = 0;
     for (let after = 0;;) {
@@ -275,8 +284,9 @@ export class MessageQueue {
       after = row.id;
       try {
         const messages = await read({ raw: row.raw, plain: row.plain, receivedAt: row.received_at });
-        // Cut off in between, it is read again, and what is here already is not added twice.
-        added += this.receive(messages, opts.now);
+        // Cut off in between, it is read again, and what is here already is not added twice. What counts for `pages_from` is
+        // when it came, not when it could be read.
+        added += this.receive(messages, row.received_at);
         this.db.query('DELETE FROM arrivals WHERE id=?').run(row.id);
       } catch (error) {
         unread++;

@@ -14,7 +14,7 @@ import { setImmediate as breathe } from 'node:timers/promises';
 import { isValidTimeZone } from '../cycle/cycle-date.ts';
 import { collectorStopOf, type CollectorRun, type TextAdded } from '../connectors/saving.ts';
 import { compareReports, noteLost } from './gap.ts';
-import { chatKey, messageBlocks, messageDay, messageLines, pageHead, sameMessage, speakerLabelOf } from './page.ts';
+import { chatKey, hasMessageOf, messageBlocks, messageDay, messageLines, pageHead, sameMessage, speakerLabelOf } from './page.ts';
 import { whenFree, type Batch, type MessageQueue, type QueuedMessage } from './queue.ts';
 
 const MINUTE = 60_000;
@@ -53,7 +53,7 @@ export async function saveWaiting(queue: MessageQueue, run: CollectorRun, opts: 
   const now = opts.now ?? Date.now;
   const result: SaveResult = { saved: 0, failed: 0, unsaved: 0 };
   const before = run.position<Saved>();
-  await reconcile(queue, run, before, now());
+  await reconcile(queue, run, before, opts.timezone, now());
   const report = await whenFree(() => compareReports(queue, before, now()));
   try {
     await whenFree(() => queue.keepBack(opts.pagesFrom ?? null));
@@ -74,7 +74,7 @@ export async function saveWaiting(queue: MessageQueue, run: CollectorRun, opts: 
 }
 
 /** Brings the queue in line with what the brain really has. */
-async function reconcile(queue: MessageQueue, run: CollectorRun, saved: Saved | null, now: number): Promise<void> {
+async function reconcile(queue: MessageQueue, run: CollectorRun, saved: Saved | null, timezone: string, now: number): Promise<void> {
   const compare = () => queue.set('compare_before', new Date(now + CLOCKS_MS).toISOString());
   const known = saved?.queues[queue.queueId] ?? 0;
   if (known > queue.seq) {
@@ -88,9 +88,10 @@ async function reconcile(queue: MessageQueue, run: CollectorRun, saved: Saved | 
     for (const batch of batches) {
       seq = batch.seq;
       if (await run.outcome(batch.id) === 'committed') continue;
-      // A brain that was copied elsewhere may have the page and not know the request.
-      if (batch.kept) await whenFree(() => queue.tx(() => { compare(); queue.reopen(batch.id); }));
-      else if (await run.page(itemOf(batch)) === null) await whenFree(() => noteLost(queue, batch, now));
+      // A brain that was copied elsewhere may have the messages on the page and not know the request.
+      if (batch.kept) { await whenFree(() => queue.tx(() => { compare(); queue.reopen(batch.id); })); continue; }
+      const page = await run.page(itemOf(batch));
+      if (page === null || ![batch.first, batch.last].every(at => hasMessageOf(page, at, timezone))) await whenFree(() => noteLost(queue, batch, now));
     }
   }
 }
@@ -110,6 +111,8 @@ class Planner {
   private readonly compareBefore: string;
   /** What a day's pages have that this queue didn't put there: how often each message is left to be recognised. */
   private readonly strangers = new Map<string, Map<string, number>>();
+  /** The last page of each day, for each chat asked about. */
+  private readonly lastParts = new Map<string, Map<string, number>>();
 
   constructor(private readonly queue: MessageQueue, private readonly run: CollectorRun, private readonly timezone: string) {
     this.open = queue.openDays();
@@ -173,10 +176,11 @@ class Planner {
     if (before) return before;
     const counts = new Map<string, number>();
     const count = (text: string, by: number) => { for (const block of messageBlocks(text)) { const same = sameMessage(block, group); counts.set(same, (counts.get(same) ?? 0) + by); } };
-    let part = 1;
-    for (; ; part++) {
+    const last = await this.lastPart(day);
+    for (let part = 1; ; part++) {
       const page = await this.run.page(itemOf({ day, part }));
-      if (page === null) break;
+      // A page the owner deleted leaves a gap, and the day goes on behind it.
+      if (page === null) { if (part < last) continue; break; }
       count(page, 1);
       // Another copy of this queue may have gone on in a part this one doesn't know.
       if (part >= this.queue.dayPart(day).part) await whenFree(() => this.queue.setDayPart(day, { part, bytes: Buffer.byteLength(page, 'utf8') }));
@@ -184,6 +188,21 @@ class Planner {
     for (const text of this.queue.savedText(day)) count(text, -1);
     this.strangers.set(day, counts);
     return counts;
+  }
+
+  private async lastPart(day: string): Promise<number> {
+    const chat = day.split('/')[0]!;
+    let parts = this.lastParts.get(chat);
+    if (!parts) {
+      parts = new Map();
+      for await (const { item } of this.run.items(chat)) {
+        const [, date, part = '1'] = item.split('/');
+        const of = `${chat}/${date}`;
+        parts.set(of, Math.max(parts.get(of) ?? 0, Number(part)));
+      }
+      this.lastParts.set(chat, parts);
+    }
+    return parts.get(day) ?? 0;
   }
 }
 

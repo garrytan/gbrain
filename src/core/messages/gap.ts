@@ -3,8 +3,9 @@
  *
  * What arrived and was on no page yet is only in the queue's file, as messages of groups the owner hasn't written in, and
  * the app delivers each message once. When the file was lost or put back to an older copy, the time of the collector's last
- * report shows it: the brain keeps it too, and knows a later one. What the brain lost (save.ts) comes from the queue again,
- * except for messages that were on their page for so long that the queue has forgotten them.
+ * report shows it: the brain keeps it too, and knows a later one. It keeps that one until the gap is written down, also when
+ * a `gbrain sync` saves before the server has started. What the brain lost (save.ts) comes from the queue again, except for
+ * messages that were on their page for so long that the queue has forgotten them.
  */
 import type { MessageQueue } from './queue.ts';
 
@@ -49,7 +50,11 @@ export function compareReports(queue: MessageQueue, saved: { report: number | nu
     if (!Object.hasOwn(saved!.queues, queue.queueId) && !starts(queue).length && (first === null || first > known)) queue.set('starts', JSON.stringify([{ from: known - 1, to: first } satisfies Start]));
     // The start in whose silence that report falls: the file didn't know it any more. An old copy brings its own old
     // starts along, and those ended before it.
-    const gap = starts(queue).find(({ from, to }) => from < known && (to === null || known < to));
+    let gap = starts(queue).find(({ from, to }) => from < known && (to === null || known < to));
+    if (!gap && (own === null || own < known)) {
+      gap = { from: own ?? known - 1, to: null };
+      queue.set('starts', JSON.stringify([...starts(queue), gap]));
+    }
     // Its end isn't known before the collector is connected again, and the brain's time is needed until then.
     if (gap?.to === null) return known;
     if (gap) noteGap(queue, gap.from, gap.to!, now);
