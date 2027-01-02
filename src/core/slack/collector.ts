@@ -22,27 +22,25 @@ export interface SlackPersonChoice extends SlackPersonSettings { signIn: string 
 
 export const slackAccountId = (who: { team: string; user: string }) => `${who.team}/${who.user}`;
 
-export const slackPersonSettings = (choice: SlackPersonChoice): CollectorSettings =>
-  ({ sign_in: choice.signIn, timezone: choice.timezone, start: choice.start, kinds: [...choice.kinds], leave_out: [...choice.leaveOut], skip: [...choice.skip] });
-
-/** Reads the settings back. What isn't understood is refused: read as "not set", it could bring in what the owner left out. */
+/** Reads the settings, which `person-add.ts` writes. What isn't there was never chosen. What isn't understood is refused: read as "not chosen", it could bring in what the owner left out. */
 export function slackPersonChoice(settings: CollectorSettings): SlackPersonChoice {
   const wrong = (name: string): never => {
     throw new OperationError('invalid_params', `The setting ${name} of this Slack source can't be read, so nothing was imported.`, 'Set it again, or update gbrain if a newer version wrote it.');
   };
-  const list = <T extends string>(name: string, known?: readonly T[]): T[] => {
+  const list = <T extends string>(name: string, usual: readonly T[], known?: readonly T[]): readonly T[] => {
     const value = settings[name];
+    if (value === undefined) return usual;
     if (!Array.isArray(value) || value.some(v => typeof v !== 'string' || (known && !(known as readonly string[]).includes(v)))) return wrong(name);
     return value as T[];
   };
-  const { sign_in, timezone, start } = settings;
+  const { sign_in, timezone = 'UTC', start = null } = settings;
   return {
     signIn: typeof sign_in === 'string' && sign_in ? sign_in : wrong('sign_in'),
     timezone: typeof timezone === 'string' && isValidTimeZone(timezone) ? timezone : wrong('timezone'),
     start: start === null || (typeof start === 'number' && Number.isFinite(start)) ? start : wrong('start'),
-    kinds: list<SlackChatKind>('kinds', SLACK_CHAT_KINDS),
-    leaveOut: list('leave_out'),
-    skip: list<SlackSkippable>('skip', SLACK_SKIPPABLE),
+    kinds: list<SlackChatKind>('kinds', SLACK_CHAT_KINDS, SLACK_CHAT_KINDS),
+    leaveOut: list<string>('leave_out', []),
+    skip: list<SlackSkippable>('skip', ['channel_join'], SLACK_SKIPPABLE),
   };
 }
 
@@ -96,4 +94,11 @@ export async function collectSlackPerson(run: CollectorRun, deps: { fetchImpl?: 
   return { stopped: result.stopped, more: result.moreHistory };
 }
 
-export const slackCollector: Collector = { service: SLACK_PERSON_SERVICE, collect: run => collectSlackPerson(run) };
+export const slackCollector: Collector = {
+  service: SLACK_PERSON_SERVICE,
+  collect: run => collectSlackPerson(run),
+  setup: {
+    flags: ['account', 'start', 'timezone', 'conversations', 'leave-out', 'skip'],
+    spec: async flags => (await import('./person-add.ts')).slackPersonSpec(flags),
+  },
+};

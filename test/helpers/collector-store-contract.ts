@@ -11,6 +11,8 @@ export interface StoreUnderTest {
   removeForGood(source: CollectorSource, item: string, slug: string): Promise<void>;
   removeSource(source: CollectorSource): Promise<void>;
   loseLock(source: CollectorSource): Promise<void>;
+  /** False: this engine can't add text to a page yet, and says so. */
+  addsText?: boolean;
 }
 
 let accounts = 0;
@@ -80,6 +82,26 @@ export function collectorStoreContract(name: string, make: () => StoreUnderTest)
         await run.keep({ seen: 2 });
       });
       expect(Object.keys(await t.pages(source)).sort()).toEqual(['posts/1', 'posts/2']);
+    });
+
+    test('a stored page can be read and added to', async () => {
+      const t = make();
+      const { store, source } = await open(t);
+      const long = Array.from({ length: 3_000 }, (_, n) => `Line ${n} of a long day.`).join('\n\n');
+      await store.withAccount(source, async run => {
+        expect(await run.page('1')).toBeNull();
+        await run.savePage(pageOf('1', long, { part: 'chat-a' }));
+      });
+      const result = await store.withAccount(source, async run => {
+        const before = (await run.page('1'))!;
+        expect(before).toContain(long);
+        expect((await run.savePage(pageOf('1', '', { markdown: before, part: 'chat-a' }))).status).toBe('unchanged');
+        expect((await run.savePage(pageOf('1', '', { markdown: `${before.trimEnd()}\n\nThe evening.\n`, part: 'chat-a' }))).status).toBe('saved');
+        expect(await run.page('1')).toContain('The evening.');
+        await run.deletePage('1', 'service_deleted');
+        expect(await run.page('1')).toBeNull();
+      });
+      expect(result).toMatchObject({ saved: 1, unchanged: 1, deleted: 1, refused: 0 });
     });
 
     test('each part has its own position', async () => {
@@ -174,10 +196,11 @@ export function collectorStoreContract(name: string, make: () => StoreUnderTest)
       const limited = await store.withAccount(source, async () => { throw new ConnectorRateLimitedError('too many requests', 1_900_000_000_000); });
       expect(limited.stopped).toMatchObject({ reason: 'rate_limited', retryAt: 1_900_000_000_000 });
       const controller = new AbortController();
-      const cancelled = await store.withAccount(source, async run => { controller.abort(); await run.savePage(pageOf('2', 'Two.')); }, { signal: controller.signal });
+      const cancelled = await store.withAccount(source, async run => { controller.abort(); await run.keep(2); await run.savePage(pageOf('2', 'Two.')); }, { signal: controller.signal });
       expect(cancelled.stopped?.reason).toBe('cancelled');
       expect(await store.status(source)).toMatchObject({ lastGoodAt: good, lastRun: { stopped: { reason: 'cancelled' } } });
       expect(Object.keys(await t.pages(source))).toEqual(['posts/1']);
+      await store.withAccount(source, async run => { expect(run.position<number>()).toBe(2); });
     });
 
     test('text is added once for each request ID', async () => {
@@ -185,6 +208,10 @@ export function collectorStoreContract(name: string, make: () => StoreUnderTest)
       const { store, source } = await open(t);
       const id = (n: number) => `00000000-0000-4000-8000-${String(accounts).padStart(6, '0')}${String(n).padStart(6, '0')}`;
       const add = (text: string, n: number) => ({ item: 'chat/2026-06-14', path: 'chat/2026-06-14.md', private: true, head: '---\ntype: note\ntitle: A chat\n---\n\n', text, requestId: id(n) });
+      if (t.addsText === false) {
+        await expect(store.withAccount(source, async run => { await run.addText(add('first line\n', 1)); })).rejects.toThrow('not there yet');
+        return;
+      }
       await store.withAccount(source, async run => {
         expect(await run.outcome(id(1))).toBe('none');
         expect((await run.addText(add('first line\n', 1))).status).toBe('saved');

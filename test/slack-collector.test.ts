@@ -8,8 +8,8 @@ import { MemoryCollectorStore } from '../src/core/connectors/saving-memory.ts';
 import { commitConnectorCredentialAsync } from '../src/core/connectors/credentials.ts';
 import { __resetMountedBrainForTests } from '../src/core/brain-registry.ts';
 import { parseMarkdown } from '../src/core/markdown.ts';
-import { collectSlackPerson, slackPersonChoice, slackPersonSettings, type SlackPersonChoice } from '../src/core/slack/collector.ts';
-import { addSlackPerson } from '../src/core/slack/person-add.ts';
+import { collectSlackPerson, slackCollector, slackPersonChoice } from '../src/core/slack/collector.ts';
+import { slackPersonFlags, slackPersonSpec } from '../src/core/slack/person-add.ts';
 import { SLACK_CHAT_KINDS } from '../src/core/slack/types.ts';
 import type { CollectorSettings, CollectorSource } from '../src/core/connectors/saving.ts';
 import { cleanMachines, machine, type Machine } from './helpers/custody-home.ts';
@@ -20,7 +20,6 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const NOW = Date.parse('2026-06-15T12:00:00Z');
 const say = (when: number, text: string, more: Partial<FakeSlackMessage> = {}): FakeSlackMessage => ({ ts: slackTs(when), user: 'UALICE0001', text, ...more });
-const CHOICE: SlackPersonChoice = { signIn: 'acme', timezone: 'UTC', start: null, kinds: SLACK_CHAT_KINDS, leaveOut: [], skip: ['channel_join'] };
 const workspace = (over: Partial<FakeSlack> = {}): FakeSlack => ({ teamId: 'TACME00001', person: 'UOWNER0001', calls: [],
   users: { UOWNER0001: { name: 'Olive Example' }, UALICE0001: { name: 'Alice Example' } },
   channels: [{ id: 'DALICE0001', name: '', with: 'UALICE0001', messages: [say(NOW - DAY, 'Lunch on Friday?')] }, { id: 'CGENERAL01', name: 'general', messages: [say(NOW - 2 * DAY, 'Morning.')] }], ...over });
@@ -30,7 +29,14 @@ beforeEach(() => { __resetMountedBrainForTests(); home = machine(); });
 afterEach(cleanMachines);
 const here = <T>(work: () => Promise<T>) => withEnv({ ...home.env, GBRAIN_CONNECTOR_SLACK_TOKEN: undefined }, work);
 const signIn = (account: string, secret = `${account}-key`) => commitConnectorCredentialAsync({ provider: 'slack', account, strategy: 'api-token', accessToken: secret, accountKind: 'user', savedAt: new Date(NOW).toISOString() });
-const add = (store: MemoryCollectorStore, fake: FakeSlack, over: Partial<SlackPersonChoice> = {}, sourceId?: string) => addSlackPerson(store, { ...CHOICE, ...over }, { fetchImpl: slackFetch(fake), ...(sourceId ? { sourceId } : {}) });
+/** As `gbrain sources add` does it: a second time, only what was given changes. */
+const add = async (store: MemoryCollectorStore, fake: FakeSlack, flags: Record<string, string> = {}, sourceId?: string) => {
+  const said: string[] = [];
+  const spec = await slackPersonSpec({ account: 'acme', ...flags }, { fetchImpl: slackFetch(fake), log: line => said.push(line) });
+  const source = await store.openSource({ ...spec, ...(sourceId ? { sourceId } : {}) });
+  return { said, source: await store.configure(source, { ...source.settings, ...spec.settings }) };
+};
+const at = (ms: number) => new Date(ms).toISOString();
 const sync = (store: MemoryCollectorStore, source: CollectorSource, fake: FakeSlack, over: { now?: number; maxRequests?: number; signal?: AbortSignal } = {}) =>
   store.withAccount(source, run => collectSlackPerson(run, { fetchImpl: slackFetch(fake), sleep: async () => {}, now: () => over.now ?? NOW, ...(over.maxRequests ? { maxRequests: over.maxRequests } : {}) }), { ...(over.signal ? { signal: over.signal } : {}) });
 const items = (store: MemoryCollectorStore, source: CollectorSource) => store.pages(source).map(p => p.item);
@@ -43,9 +49,9 @@ describe('Slack as the person, saved', () => {
       channels: [{ id: 'DBOB000001', name: '', with: 'UBOB000001', messages: [say(NOW - DAY, 'The widget is ready.', { user: 'UBOB000001' })] }] });
     await signIn('acme');
     await signIn('widget');
-    const one = await add(store, acme, {}, 'slack-acme'), two = await add(store, widget, { signIn: 'widget' }, 'slack-widget');
+    const one = await add(store, acme, {}, 'slack-acme'), two = await add(store, widget, { account: 'widget' }, 'slack-widget');
     expect([one.source.account.id, two.source.account.id]).toEqual(['TACME00001/UOWNER0001', 'TWIDGET001/UOLIVE0002']);
-    expect(one).toMatchObject({ workspace: 'Acme Example', name: 'Olive Example', chats: { dm: 1, group_dm: 0, private_channel: 0, channel: 1 }, source: { ownerOnly: true } });
+    expect(one).toMatchObject({ said: ['Slack as Olive Example (Acme Example): dm 1, group_dm 0, private_channel 0, channel 1. Only the brain\'s owner can read the pages.'], source: { ownerOnly: true } });
     expect(await sync(store, one.source, acme)).toMatchObject({ saved: 2, more: false, stopped: null });
     expect(await sync(store, two.source, widget)).toMatchObject({ saved: 1, more: false, stopped: null });
     expect(items(store, one.source)).toEqual(['CGENERAL01/2026-06-13', 'DALICE0001/2026-06-14']);
@@ -65,13 +71,13 @@ describe('Slack as the person, saved', () => {
     const fake = workspace();
     fake.channels[1]!.messages = [say(NOW - 90 * DAY, 'Before everything.'), say(NOW - 31 * DAY, 'Which supplier?', { replies: [say(NOW - HOUR, 'We take the second one.')] }), say(NOW - 31 * DAY + HOUR, 'Never mind.'), say(NOW - HOUR, 'New.')];
     await signIn('acme');
-    const { source } = await add(store, fake, { start: NOW - 2 * HOUR });
+    const { source } = await add(store, fake, { start: at(NOW - 2 * HOUR) });
     await sync(store, source, fake);
     expect(items(store, source)).toEqual(['CGENERAL01/2026-05-15', 'CGENERAL01/2026-06-15']);
     expect(text(store, source)).toContain('We take the second one.');
     expect(text(store, source)).not.toMatch(/Never mind|Before everything|Lunch/);
 
-    const earlier = (await add(store, fake, { start: NOW - 40 * DAY })).source;
+    const earlier = (await add(store, fake, { start: at(NOW - 40 * DAY) })).source;
     expect(earlier.id).toBe(source.id);
     await sync(store, earlier, fake, { now: NOW + HOUR });
     expect(items(store, source)).toEqual(['CGENERAL01/2026-05-15', 'CGENERAL01/2026-06-15', 'DALICE0001/2026-06-14']);
@@ -80,7 +86,7 @@ describe('Slack as the person, saved', () => {
 
     const before = store.pages(source);
     fake.channels[1]!.messages[2]!.text = 'Never mind, it is settled.';
-    const later = (await add(store, fake, { start: NOW, timezone: 'Asia/Tokyo' })).source;
+    const later = (await add(store, fake, { start: at(NOW), timezone: 'Asia/Tokyo' })).source;
     for (const days of [1, 2]) await sync(store, later, fake, { now: NOW + days * DAY });
     expect(store.pages(source).map(p => p.slug)).toEqual(before.map(p => p.slug));
     expect(text(store, source)).toContain('Never mind, it is settled.');
@@ -158,14 +164,15 @@ describe('what stops it before a page is written', () => {
   test('no sign-in under that name, although there is another one', async () => here(async () => {
     const { store, fake, source } = await ready();
     await signIn('widget');
-    const moved = await store.configure(source, slackPersonSettings({ ...CHOICE, signIn: 'nobody' }));
+    const moved = await store.configure(source, { ...source.settings, sign_in: 'nobody' });
     expect(await sync(store, moved, fake)).toMatchObject({ stopped: { reason: 'signed_out' } });
     expect(fake.calls).toEqual([]);
   }));
 
   test('settings that can\'t be read: nothing that was left out comes in', async () => here(async () => {
-    const good = slackPersonSettings(CHOICE);
-    expect(slackPersonChoice(good)).toEqual(CHOICE);
+    const good = slackPersonFlags({ account: 'acme', timezone: 'Asia/Tokyo', start: '2026-06-01', conversations: 'dm,channel', 'leave-out': 'DALICE0001', skip: 'none' });
+    expect(slackPersonChoice(good)).toEqual({ signIn: 'acme', timezone: 'Asia/Tokyo', start: Date.parse('2026-05-31T15:00:00Z'), kinds: ['dm', 'channel'], leaveOut: ['DALICE0001'], skip: [] });
+    expect(slackPersonChoice({ sign_in: 'acme' })).toEqual({ signIn: 'acme', timezone: 'UTC', start: null, kinds: SLACK_CHAT_KINDS, leaveOut: [], skip: ['channel_join'] });
     for (const bad of [{ leave_out: 'DALICE0001' }, { leave_out: null }, { kinds: ['dm', 'canvas'] }, { start: 'yesterday' }, { timezone: 'Mars/Base' }, { sign_in: '' }, { skip: null }]) {
       expect(() => slackPersonChoice({ ...good, ...bad } as unknown as CollectorSettings)).toThrow('can\'t be read');
     }
@@ -179,7 +186,25 @@ describe('what stops it before a page is written', () => {
     await expect(add(store, workspace({ missingScope: ['conversations.history'] }))).rejects.toMatchObject({ code: 'connector_access_denied' });
     expect(await store.sources()).toEqual([]);
     const fake = workspace(), urls: string[] = [], served = slackFetch(fake);
-    await addSlackPerson(store, { ...CHOICE, kinds: ['channel'] }, { fetchImpl: async (url, init) => { urls.push(url); return served(url, init); } });
+    await slackPersonSpec({ account: 'acme', conversations: 'channel' }, { log: () => {}, fetchImpl: async (url, init) => { urls.push(url); return served(url, init); } });
     expect(new URL(urls.find(url => url.includes('users.conversations'))!).searchParams.get('types')).toBe('public_channel');
+  }));
+
+  test('a flag that can\'t be read adds nothing, and one that is given later changes that one alone', async () => here(async () => {
+    for (const bad of [{ account: '' }, { account: 'not a name' }, { timezone: 'Mars/Base' }, { start: 'yesterday' }, { start: '2026-02-31' }, { start: '2026-06' }, { start: '2026-06-01T09:00' }, { start: '' }, { start: '2999-01-01' }, { conversations: 'none' }, { conversations: 'dm,canvas' },
+      { 'leave-out': '#general' }, { 'leave-out': '' }, { 'leave-out': 'none,DALICE0001' }, { skip: 'everything' }] as Array<Record<string, string>>) {
+      expect(() => slackPersonFlags({ account: 'acme', ...bad }), JSON.stringify(bad)).toThrow();
+    }
+    expect([slackPersonFlags({ account: 'acme', start: 'now' }, NOW).start, slackPersonFlags({ account: 'acme', start: 'all' }).start]).toEqual([NOW, null]);
+    await signIn('acme');
+    const store = new MemoryCollectorStore(() => NOW), fake = workspace();
+    await add(store, fake, { start: at(NOW - 3 * DAY), 'leave-out': 'DALICE0001', conversations: 'dm,channel' });
+    const { source, said } = await add(store, fake, { 'leave-out': 'CGENERAL01,CGONE00001' });
+    expect(source.settings).toEqual({ sign_in: 'acme', start: NOW - 3 * DAY, leave_out: ['CGENERAL01', 'CGONE00001'], kinds: ['dm', 'channel'] });
+    expect(said[1]).toContain('CGONE00001');
+    expect(said[1]).not.toContain('CGENERAL01');
+    await sync(store, source, fake);
+    expect(items(store, source)).toEqual(['DALICE0001/2026-06-14']);
+    expect(Object.keys(slackCollector)).toContain('setup');
   }));
 });
