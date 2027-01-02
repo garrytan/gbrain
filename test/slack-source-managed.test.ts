@@ -132,3 +132,32 @@ test('managed Git-recorded source without a bound checkout refuses the day; noth
     expect(await livePages(engine, 'slack-managed-git')).toEqual([]);
   }
 }), 120_000);
+
+test('managed: a page whose public write lands after its channel became private is private when the sync ends', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const config = { kind: 'slack', s_channels: 'CGENERAL01', s_record: 'git', federated: false };
+    const f = await boundSource(engine, config);
+    const cfg = parseSlackSourceConfig({ ...config, s_dir: f.dir }, f.dir);
+    const fake = workspace(), noon = Math.floor((NOW - 3 * DAY) / DAY) * DAY + DAY / 2;
+    const [morning, later] = ['Written in the morning.', 'Written at noon.'].map((text, i) => ({ ts: slackTs(noon + i * 3_600_000), user: 'UALICE0001', text }));
+    fake.channels[0]!.messages = [morning!, later!];
+    const state = (value: string) => engine.executeRaw('UPDATE persistence_worktrees SET state=$1 WHERE id=$2::uuid', [value, f.binding.worktree_id]);
+    const sync = (client = api(fake)) => runSlackSync(engine, f.id, cfg, options, { api: client });
+    await state('draining');
+    expect(await withPausedOwnerBudget(() => sync())).toMatchObject({ status: 'partial', reason: 'writer_pending' });
+    await disposePersistenceConsumer(engine);
+    fake.channels[0]!.isPrivate = true;
+    fake.channels[0]!.messages = [later!];
+    const client = api(fake), history = client.history.bind(client);
+    client.history = async (...args) => {
+      const messages = await history(...args);
+      setTimeout(() => void state('active').then(() => startPersistenceConsumer(engine, { engine: engine.kind })), 300);
+      return messages;
+    };
+    await sync(client);
+    await settleConnectorWrites(engine, f.id);
+    const rows = await engine.executeRaw<{ body: string; visibility: string | null }>(`SELECT compiled_truth AS body, frontmatter->>'visibility' AS visibility FROM pages WHERE source_id=$1 AND deleted_at IS NULL`, [f.id]);
+    expect(rows.map(r => r.visibility)).toEqual(['private']);
+    expect(rows[0]!.body).toContain('Written in the morning.');
+  }
+}), 120_000);

@@ -112,7 +112,7 @@ for (const kind of testBackends()) describe(`facts a person owns (${kind})`, () 
     }
     await engine.executeRaw('UPDATE persistence_brain SET enabled=$1 WHERE singleton=1', [managed]);
 
-    const channel: FakeSlack['channels'][number] = { id: 'CGENERAL01', name: 'general', messages: [] };
+    const channel: FakeSlack['channels'][number] = { id: 'CGENERAL01', name: 'general', messages: [], olderAt: NOW - 40 * DAY };
     const fake: FakeSlack = { teamId: 'TACME00001', users: { UALICE0001: { name: 'Alice Example' } }, calls: [], channels: [channel] };
     let now = NOW;
     /** One scheduled sync and the fact extraction it queues; returns the prompts that extraction sent. */

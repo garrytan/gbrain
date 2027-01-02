@@ -417,6 +417,94 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
     }
   });
 
+  /** One channel whose pages the first sync saved, as this version does or one from before the messages' ids did. */
+  async function saved(messages: FakeSlack['channels'][number]['messages'], isOld = false, extra: Record<string, unknown> = {}) {
+    const fake = workspace();
+    fake.channels = [{ id: 'CGENERAL01', name: 'general', messages }];
+    const { id, cfg } = await slackSource(fake, extra);
+    await run(id, cfg, fake);
+    if (isOld) await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter - 'slack_ids' WHERE source_id=$1`, [id]);
+    const body = async (daysAgo: number) => (await pages(id)).find(r => r.slug === daySlug('CGENERAL01', daysAgo))?.body;
+    return { channel: fake.channels[0]!, fake, body, sync: (hours: number, full = false) => run(id, cfg, fake, { now: NOW + hours * HOUR, full }), id };
+  }
+  const said = (when: number, text: string, user = 'UALICE0001') => ({ ts: slackTs(when), user, text });
+  const gone = { subtype: 'tombstone', user: 'USLACKBOT', text: 'This message was deleted.' };
+
+  test('two people who write the same in one minute stay two, whichever of them aged out', async () => {
+    for (const isOld of [false, true]) {
+      const { fake, body, sync } = await saved([said(at(2, 9) + 5_000, 'Approved'), said(at(2, 9) + 40_000, 'Approved', 'UBOB000001'), said(at(2, 15), 'Thanks.')], isOld);
+      const before = await body(2);
+      fake.hiddenBefore = (at(2, 9) + 20_000) / 1000;
+      await sync(1);
+      expect(await body(2)).toBe(before!);
+    }
+  });
+
+  test('a message that aged out doesn\'t take the place of another thread\'s first message of the same minute', async () => {
+    const thread = { ...said(at(2, 9) + 40_000, 'Send the wire?', 'UBOB000001'), replies: [said(at(2, 11), 'Yes, do it.', 'UCAROL0001')] };
+    const { channel, body, sync } = await saved([said(at(2, 9) + 5_000, 'Cancel the wire?'), thread]);
+    const before = await body(2);
+    channel.messages = [{ ...thread, ...gone }];
+    await sync(1);
+    expect(await body(2)).toBe(before!);
+  });
+
+  test('a reply also sent to the channel stays when its thread aged out, next to a message of the same minute and on a page from before the upgrade', async () => {
+    const thread = said(at(5, 9), 'The thread begins.'), between = said(at(3, 9), 'In between.'), other = said(at(1, 10) + 30_000, 'Something else.');
+    const sent = { ...said(at(1, 10) + 5_000, 'For everyone.'), subtype: 'thread_broadcast', thread_ts: thread.ts };
+    for (const [isOld, others] of [[false, [other]], [true, [other]], [true, []]] as const) {
+      const { channel, body, sync } = await saved([{ ...thread, replies: [sent] }, between, sent, ...others], isOld);
+      const before = await body(1);
+      channel.messages = [between, ...others];
+      for (const hours of [1, 2]) await sync(hours);
+      expect(await body(1)).toBe(before!);
+    }
+  });
+
+  test('a reply also sent to the channel leaves when someone deletes it, although another one\'s thread aged out', async () => {
+    const [first, second] = [said(at(5, 9), 'Thread one.'), said(at(3, 9), 'Thread two.')];
+    const sent = (thread: { ts: string }, hour: number, text: string) => ({ ...said(at(1, hour), text), subtype: 'thread_broadcast', thread_ts: thread.ts });
+    const one = sent(first, 9, 'To one.'), two = sent(second, 10, 'To two.');
+    const { channel, body, sync } = await saved([{ ...first, replies: [one] }, said(at(4, 9), 'In between.'), { ...second, replies: [two] }, one, two]);
+    channel.messages = channel.messages.slice(1).filter(m => m !== two && m !== one).map(({ replies: _, ...m }) => m);
+    await sync(1);
+    expect(await body(1)).toContain('To one.');
+    expect(await body(1)).not.toContain('To two.');
+  });
+
+  test('a card without text lets its day go on, and stays one line while older messages age out', async () => {
+    const card = (when: number) => ({ ts: slackTs(when), bot_id: 'BTRACKER01', bot_profile: { name: 'Tracker' }, subtype: 'bot_message', text: '' });
+    for (const isOld of [false, true]) {
+      const alone = await saved([card(at(2, 8))], isOld);
+      alone.channel.messages.push(said(at(2, 11), 'Ticket 12 is mine.'));
+      await alone.sync(1);
+      expect(await alone.body(2)).toContain('Ticket 12 is mine.');
+
+      const { fake, body, sync } = await saved([said(at(2, 9), 'One.'), said(at(2, 10), 'Two.'), card(at(2, 11))], isOld);
+      const before = await body(2);
+      for (const [hours, full] of [[9, false], [10, false], [10, true], [10, true]] as const) {
+        fake.hiddenBefore = (at(2, hours) + 60_000) / 1000;
+        await sync(hours, full);
+        expect(await body(2)).toBe(before!);
+      }
+    }
+  });
+
+  test('a chat line that an agent copied onto a page stays a note and doesn\'t become one of its messages', async () => {
+    for (const isOld of [false, true]) {
+      const { channel, body, sync, id } = await saved([said(at(2, 9), 'Good morning.')], isOld);
+      const line = '**Bob Example** (2026-03-02 4:00 PM): The supplier asked 700 in March.';
+      await engine.executeRaw(`UPDATE pages SET compiled_truth = compiled_truth || $2 WHERE source_id=$1`, [id, `\n\n${line}`]);
+      channel.messages.push(said(at(2, 10), 'The new offer is 650.'));
+      await sync(1);
+      const now = (await body(2))!;
+      expect(now).toContain('The new offer is 650.');
+      expect(now).toContain('**Messages:** 2');
+      expect(now.split(line).length - 1).toBeLessThanOrEqual(1);
+      expect(now.split('\n## Notes added to this page')[0]).not.toContain(line);
+    }
+  });
+
   test('a message quoted in notes on a page isn\'t taken for one that is missing', async () => {
     const fake = workspace();
     fake.channels = fake.channels.slice(0, 1);

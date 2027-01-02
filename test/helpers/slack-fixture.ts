@@ -13,6 +13,8 @@ export interface FakeSlackMessage {
 export interface FakeSlackChannel { id: string; name: string; isPrivate?: boolean; member?: boolean; archived?: boolean; messages: FakeSlackMessage[];
   /** A direct message with this person; a group message with these. */
   with?: string; members?: string[];
+  /** When a message was sent that Slack shows all along. What goes missing after it was deleted by someone, and didn't age out. */
+  olderAt?: number;
 }
 export interface FakeSlack {
   teamId: string;
@@ -84,7 +86,8 @@ export function slackFetch(fake: FakeSlack) {
     if (method === 'conversations.history') {
       if (Number(p.get('oldest')) < 0) return json({ ok: false, error: 'invalid_ts_oldest' });
       const oldest = Math.max(Number(p.get('oldest')), fake.hiddenBefore ?? 0); const latest = Number(p.get('latest'));
-      const hits = channel.messages.filter(m => Number(m.ts) >= oldest && Number(m.ts) <= latest).sort((a, b) => Number(b.ts) - Number(a.ts));
+      const all = channel.olderAt ? [...channel.messages, { ts: slackTs(channel.olderAt), user: 'UALICE0001', text: 'Sent long before.' }] : channel.messages;
+      const hits = all.filter(m => Number(m.ts) >= oldest && Number(m.ts) <= latest).sort((a, b) => Number(b.ts) - Number(a.ts));
       const size = fake.pageSize ?? 200;
       const start = Number(p.get('cursor') || 0);
       const next = start + size < hits.length ? String(start + size) : '';

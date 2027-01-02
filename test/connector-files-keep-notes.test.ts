@@ -45,7 +45,7 @@ interface Provider {
 
 function slack(): Provider {
   const fake: FakeSlack = { teamId: 'T00000001', users: { UALICE0001: { name: 'Alice Example' } }, calls: [],
-    channels: [{ id: 'CGENERAL01', name: 'general', messages: [{ ts: slackTs(NOW - 2 * DAY), user: 'UALICE0001', text: TEXT }] }] };
+    channels: [{ id: 'CGENERAL01', name: 'general', messages: [{ ts: slackTs(NOW - 2 * DAY), user: 'UALICE0001', text: TEXT }], olderAt: NOW - 40 * DAY }] };
   const channel = fake.channels[0]!;
   return { config: { kind: 'slack', s_channels: [channel.id], s_record: 'git' }, dirKey: 's_dir',
     turnPrivate: () => { channel.isPrivate = true; return {}; },

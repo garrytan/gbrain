@@ -8,7 +8,7 @@ slack_team_id: TACME00001
 slack_channel_id: CGENERAL01
 slack_channel: general
 messages: 9
-slack_thread_ts: '1781427600.000001'
+slack_ids: hjgojhxxc1 hjgotf60ap hjhqkuxa81 hjgpd9m681@hjgojhxxc1 hjgq71af41 hjgrukmww1 hjgti3zeo1 hjgv5nbwg1 hjgv6n1wqp
 ---
 
 # #general 2026-06-14

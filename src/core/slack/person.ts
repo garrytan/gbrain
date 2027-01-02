@@ -37,10 +37,10 @@ import { ConnectorAuthError, ConnectorNetworkError, ConnectorRateLimitedError, C
 import { connectorRender } from '../connectors/connector-text.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { classifyConnectorError } from '../connectors/item-holds.ts';
-import { SlackAging, type SlackStoredDay } from './aging.ts';
+import { SlackAging, type SlackPageMessage } from './aging.ts';
 import { CollectorStoppedError, type CollectorStop } from '../connectors/saving.ts';
 import { SlackScopeMissingError, type SlackApi, type SlackHistoryPage } from './client.ts';
-import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPagePath, slackStoredDay } from './render.ts';
+import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayMessages, slackDayStartMs, slackPagePath, slackStoredMessages } from './render.ts';
 import { SLACK_CHAT_KINDS, type SlackAccount, type SlackChannelInfo, type SlackChat, type SlackChatKind, type SlackMessage, type SlackSkippable, type SlackUser } from './types.ts';
 
 const HOUR = 3_600_000;
@@ -373,11 +373,14 @@ class PersonRun {
 
   private startOf(day: string): number { return slackDayStartMs(day, this.settings.timezone); }
 
-  /** What the day's page has, when Slack dropped some of it by age; null when it didn't, or there is no page. */
-  private async agedPage(chat: string, day: string, shown: readonly SlackMessage[]): Promise<SlackStoredDay | null> {
-    const page = await this.shelf.page(slackPagePath(chat, day), chat, day);
-    const stored = page === null ? null : slackStoredDay(parseMarkdown(page));
-    return stored && await this.aging.isDayAged(chat, stored, shown, this.startOf(day)) ? stored : null;
+  /** What the day's page has, and Slack dropped by age. Null when the page can't be compared and may have such messages. */
+  private async agedOut(chat: string, day: string, messages: SlackMessage[], replies: ReadonlyMap<string, SlackMessage[]>): Promise<SlackPageMessage[] | null> {
+    const markdown = await this.shelf.page(slackPagePath(chat, day), chat, day);
+    if (markdown === null) return [];
+    const start = this.startOf(day);
+    const stored = slackStoredMessages(parseMarkdown(markdown), start, slackDayMessages({ messages, replies, users: this.position.people, skip: this.settings.skip }));
+    if (!stored.length) return await this.aging.isAged(chat, start) ? null : [];
+    return this.aging.agedOut(chat, stored, [...messages, ...[...replies.values()].flat()]);
   }
 
   /** What belongs on a page: with `start`, a message from before it only if its thread got a reply since. */
@@ -440,9 +443,8 @@ class PersonRun {
   }
 
   /** Brings a day's page to what the history shows of it now. */
-  private async follow(info: SlackChannelInfo, at: SlackChatPosition, day: string, list: SlackMessage[] | undefined, threads = Infinity): Promise<void> {
-    if (!list) await this.attempt(info.id, async () => { if (!await this.agedPage(info.id, day, [])) await this.removeDay(info.id, at, day); }, day);
-    else if (at.days[day] !== this.print(info, list) || list.some(m => ms(m.latest_reply) >= threads)) await this.saveDay(info, at, day, list);
+  private async follow(info: SlackChannelInfo, at: SlackChatPosition, day: string, list: SlackMessage[] = [], threads = Infinity): Promise<void> {
+    if (at.days[day] !== this.print(info, list) || list.some(m => ms(m.latest_reply) >= threads)) await this.saveDay(info, at, day, list);
   }
 
   private isOutOfTime(error: unknown): boolean { return ['run_limit', 'rate_limited', 'cancelled'].includes(stopOf(error, this.signal)?.reason ?? ''); }
@@ -484,39 +486,35 @@ class PersonRun {
     if (at.again && Object.keys(at.again).length === 0) delete at.again;
   }
 
-  /** Makes and saves one day from all its messages, and from what its page has when some aged out. A failure sets the day aside. */
+  /** Makes and saves one day from all its messages, with what aged out of them on its page. One that has neither goes. A failure sets the day aside. */
   private async saveDay(info: SlackChannelInfo, at: SlackChatPosition, day: string, messages: SlackMessage[]): Promise<void> {
+    let isGone = false;
     const isSaved = await this.attempt(info.id, async () => {
       const replies = new Map<string, SlackMessage[]>();
       for (const m of messages) {
         if (!(m.reply_count ?? 0) || m.subtype === 'thread_broadcast') continue;
         replies.set(m.ts, (await this.api.replies(info.id, m.ts, this.signal)).filter(r => this.settings.start === null || ms(r.ts) >= this.settings.start));
       }
-      const aged = await this.agedPage(info.id, day, [...messages, ...[...replies.values()].flat().filter(r => r.subtype !== 'thread_broadcast' && !skippedMessage(r, this.settings.skip))]);
-      // A page that can't be compared stays as it is.
-      if (aged?.entries.length === 0) return;
       await this.knowPeople([...messages, ...[...replies.values()].flat()].flatMap(m => [m, ...forwardedMessages(m)])
         .flatMap(m => [...(m.user ? [m.user] : []), ...[...(m.text ?? '').matchAll(MENTION_RE)].map(match => match[1]!)]));
+      const aged = await this.agedOut(info.id, day, messages, replies);
+      // A page that can't be compared stays as it is.
+      if (!aged) return;
       const path = slackPagePath(info.id, day);
+      isGone = !messages.length && !aged.length;
+      if (isGone) return this.shelf.removePage(path, info.id, day);
       const markdown = connectorRender(renderSlackDay({ channel: info, day, timezone: this.settings.timezone, account: this.account, messages, replies,
-        users: this.position.people, privateOnly: true, skip: this.settings.skip, ...(aged ? { aged } : {}) }), { path, slack_channel_id: info.id });
+        users: this.position.people, privateOnly: true, skip: this.settings.skip, aged }), { path, slack_channel_id: info.id });
       if (await this.shelf.savePage({ path, markdown, chat: info.id, day })) this.result.saved++;
     }, day);
     if (!isSaved) { (at.again ??= {})[day] = this.runStart + AGAIN_EVERY_MS; return; }
     this.settled(at, day);
-    at.days[day] = this.print(info, messages);
+    if (isGone) { delete at.days[day]; this.result.removed++; } else at.days[day] = this.print(info, messages);
     // At once: a day the position doesn't know would be made again from what Slack shows by then, which can be less.
     await this.shelf.savePosition(this.position, info.id);
   }
 
   private print(info: SlackChannelInfo, messages: readonly SlackMessage[]): string { return slackDayFingerprint({ channel: info, messages: [...messages], privateOnly: true }).slice(0, 12); }
-
-  private async removeDay(chat: string, at: SlackChatPosition, day: string): Promise<void> {
-    await this.shelf.removePage(slackPagePath(chat, day), chat, day);
-    delete at.days[day];
-    this.settled(at, day);
-    this.result.removed++;
-  }
 
   /** The conversation with the name its pages carry: the channel's, or the people's. */
   private async named(chat: SlackChat, at: SlackChatPosition): Promise<SlackChannelInfo> {
