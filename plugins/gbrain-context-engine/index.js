@@ -10970,6 +10970,10 @@ var init_secret_scan_allowlist = __esm(() => {
 });
 
 // src/core/secret-scan-assignment.ts
+function looksGenerated(value) {
+  const mixed = value.replace(/[.,;:!?)]+$/, "").split(/[-_./:]/).filter((part) => !/^(?:[A-Z]?[a-z0-9]*|[A-Z0-9]+)$/.test(part));
+  return mixed.length > 2 || mixed.some((part) => !/^(?=.{1,16}$)[a-z]*[A-Z]*[a-z]*[A-Z]*[a-z]*\d*$/.test(part));
+}
 function assignmentValueIsSecretShaped(value) {
   if (/^[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\//.test(value))
     return false;
@@ -10981,7 +10985,7 @@ function assignmentValueIsSecretShaped(value) {
     return false;
   return !(value.startsWith("/") && !LEGACY_ASSIGNMENT_VALUE_RE.test(value));
 }
-var HIGH_ENTROPY_MIN_BITS_PER_CHAR = 3.5, HIGH_ENTROPY_REQUIRES_DIGIT_RE, HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE, assignmentKey = (boundary) => `${boundary}(?:(?:secret|token|passwd|password|passphrase|credential|api[_-]?key|apikey)[A-Za-z0-9_-]{0,64}|[A-Za-z][A-Za-z0-9_-]{0,63}[_-]key)(?:\\\\{0,3}["'])?(?:\\s*[:=]\\s*|%3[AaDd])`, ASSIGNMENT_QUOTED_SOURCE = (key) => `(${key}(?<!%3[AaDd])\\\\{0,3}["'])([^"'\\s]{11,4095}[^"'\\s\\\\])`, ASSIGNMENT_UNQUOTED_SOURCE = (key) => `(${key})((?<=%3[AaDd])(?:[A-Za-z0-9+/_=\\-!#$*@^~.?<>]|%(?!26)){11,4095}(?:[A-Za-z0-9+/_=\\-#$*@^~<>]|%(?!26))` + `|(?<!%3[AaDd])[A-Za-z0-9+/_=\\-!#$%*@^~.?<>]{11,4095}[A-Za-z0-9+/_=\\-#$%*@^~<>])`, LEGACY_ASSIGNMENT_VALUE_RE, DOTTED_IDENTIFIER_RE2;
+var HIGH_ENTROPY_MIN_BITS_PER_CHAR = 3.5, HIGH_ENTROPY_REQUIRES_DIGIT_RE, HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE, assignmentKey = (boundary) => `${boundary}(?:(?:secret|token|passwd|password|passphrase|credential|api[_-]?key|apikey)[A-Za-z0-9_-]{0,64}|[A-Za-z][A-Za-z0-9_-]{0,63}[_-]key)(?:\\\\{0,3}["'])?(?:\\s*[:=]\\s*|%3[AaDd])`, ASSIGNMENT_QUOTED_SOURCE = (key) => `(${key}(?<!%3[AaDd])\\\\{0,3}["'])([^"'\\s]{11,4095}[^"'\\s\\\\])`, ASSIGNMENT_UNQUOTED_SOURCE = (key) => `(${key})((?<=%3[AaDd])(?:[A-Za-z0-9+/_=\\-!#$*@^~.?<>]|%(?!26)){11,4095}(?:[A-Za-z0-9+/_=\\-#$*@^~<>]|%(?!26))` + `|(?<!%3[AaDd])[A-Za-z0-9+/_=\\-!#$%*@^~.?<>]{11,4095}[A-Za-z0-9+/_=\\-#$%*@^~<>])`, namesPassword = (head) => /passw(?:or)?d|passphrase/i.test(head) && !/secret|token|credential|key/i.test(head), LEGACY_ASSIGNMENT_VALUE_RE, DOTTED_IDENTIFIER_RE2;
 var init_secret_scan_assignment = __esm(() => {
   HIGH_ENTROPY_REQUIRES_DIGIT_RE = /[0-9]/;
   HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE = /[^0-9]/;
@@ -11050,13 +11054,15 @@ function compileTranscriptPatterns() {
       re: new RegExp(p.source, "gi"),
       ...p.continuation ? { continuation: p.continuation } : { precheck: (line) => NETRC_PRECHECK_RE.test(line) },
       validate: p.form === "key" ? keyLabelValueIsCredential : (value, head) => labeledValueIsCredential(value, "single", head),
-      subject: neutralizeRedactionMarkers
+      subject: neutralizeRedactionMarkers,
+      ...p.form === "key" ? {} : { besideLabelOnly: (_head, value) => !looksGenerated(value) }
     });
   }
   return out;
 }
 var init_secret_scan_transcript = __esm(() => {
   init_secret_scan_labeled();
+  init_secret_scan_assignment();
 });
 
 // src/core/secret-scan-share-links.ts
@@ -11457,6 +11463,7 @@ function buildPatterns(opts) {
           re: new RegExp(source(assignmentKey(afterEscape ? ESCAPE_BOUNDARY : "(?:^|[^A-Za-z0-9])")), "gi"),
           entropyGated: true,
           validate: assignmentValueIsSecretShaped,
+          besideLabelOnly: (head, value) => namesPassword(head) && !looksGenerated(value),
           ...afterEscape ? { afterEscape } : {}
         });
       }
@@ -11469,7 +11476,8 @@ function buildPatterns(opts) {
         re: new RegExp(p.source, "gi"),
         ...p.continuation ? { continuation: p.continuation } : { precheck: (line) => LABELED_PRECHECK_RE.test(line) },
         validate: (value, head) => labeledValueIsCredential(value, p.form, head),
-        subject: neutralizeRedactionMarkers
+        subject: neutralizeRedactionMarkers,
+        besideLabelOnly: (_head, value) => !looksGenerated(value)
       });
     }
   }
@@ -11572,14 +11580,14 @@ function scanInternal(text, opts) {
     const spans = { all: [] };
     let escaped;
     let taken = null;
-    const claim = (pattern, value, start, from, part = false) => {
+    const claim = (pattern, value, start, from, part = false, besideLabelOnly = false) => {
       if (work)
         work.claims++;
       taken.fill(1, start, start + value.length);
       if (pem.length > 0 && insideClaim(pem, lineStart + start, lineStart + start + value.length))
         return;
       spans.all.push({ pattern, value, start });
-      hits.push({ pattern, value, start, abs: lineStart + start, from: lineStart + from, line: i + 1, lineText: line, spans, ...part ? { part } : {} });
+      hits.push({ pattern, value, start, abs: lineStart + start, from: lineStart + from, line: i + 1, lineText: line, spans, ...part ? { part } : {}, ...besideLabelOnly ? { besideLabelOnly } : {} });
     };
     for (const p of patterns) {
       if (p.continuation && p.continuation !== dangling)
@@ -11616,15 +11624,17 @@ function scanInternal(text, opts) {
           if (work)
             work.gatePassed++;
         }
+        const head = subject === line ? m[1] : line.slice(m.index, start);
         if (p.validate) {
           if (work)
             work.validateCalls++;
-          if (!p.validate(value, subject === line ? m[1] : line.slice(m.index, start))) {
+          if (!p.validate(value, head)) {
             if (p.entropyGated)
               p.re.lastIndex = start;
             continue;
           }
         }
+        const beside = p.besideLabelOnly?.(head, value);
         if (!taken) {
           taken = new Uint8Array(line.length);
         } else if (anyTaken(taken, start, end)) {
@@ -11634,18 +11644,18 @@ function scanInternal(text, opts) {
             if (k < end && !taken[k])
               continue;
             if (a < k)
-              claim(p.name, line.slice(a, k), a, m.index, true);
+              claim(p.name, line.slice(a, k), a, m.index, true, beside);
             a = k + 1;
           }
           continue;
         }
-        claim(p.name, value, start, m.index);
+        claim(p.name, value, start, m.index, false, beside);
       }
     }
     for (const c of cells)
       if (!taken || !anyTaken(taken, c.start, c.start + c.value.length)) {
         taken ??= new Uint8Array(line.length);
-        claim("labeled_credential", c.value, c.start, c.start);
+        claim("labeled_credential", c.value, c.start, c.start, false, !looksGenerated(c.value));
       }
     if (opts.transcriptRules === true && COOKIE_PRECHECK_RE.test(line)) {
       for (const c of cookieHeaderValues(line, inCurl)) {
@@ -11834,7 +11844,8 @@ function planRedaction(text, opts = {}) {
       continue;
     redactions.push(toFinding(hit, fullHex));
     claimed.push({ abs: hit.abs, end: hit.abs + hit.value.length, pattern: hit.pattern, ...hit.part ? { part: true } : {} });
-    addEchoValue(echoValues, hit.pattern, hit.value);
+    if (!hit.besideLabelOnly)
+      addEchoValue(echoValues, hit.pattern, hit.value);
   }
   claimed.sort((a, b) => a.abs - b.abs);
   return { redactions, echoValues, text, claimed, ...opts.work ? { work: opts.work } : {} };
@@ -11925,7 +11936,7 @@ var init_secret_scan = __esm(() => {
     { name: "anthropic", source: "sk-ant-[A-Za-z0-9_-]{16,}" },
     { name: "openai", source: "sk-(?:proj|svcacct|None)-[A-Za-z0-9_-]{20,}" },
     { name: "openai", source: "sk-[A-Za-z0-9]{20,}" },
-    { name: "voyage", source: "pa-[A-Za-z0-9_-]{20,}" },
+    { name: "voyage", source: "pa-[A-Za-z0-9_-]{20,}", validate: (value) => looksGenerated(value.slice(3)) },
     { name: "github_pat", source: "github_pat_[A-Za-z0-9_]{22,}" },
     { name: "github_token", source: "gh[pousr]_[A-Za-z0-9]{36,}" },
     { name: "gitlab_pat", source: "glpat-[A-Za-z0-9_-]{20,}" },

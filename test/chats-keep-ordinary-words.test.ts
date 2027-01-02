@@ -1,0 +1,226 @@
+/**
+ * Saving a chat took ordinary text away for good: a link or page name with `pa-` in it was taken for a Voyage key (#13744),
+ * and a word after a password label was hidden in the whole chat (#13618). Links and words now stay; keys, and the value
+ * right after the label, are still hidden. Synthetic text only. PGLite, and Postgres with DATABASE_URL.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { makeContext } from '../src/cli/main.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { commitAndPush } from '../src/core/git/commit-push.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import { redactRetrievalOutput } from '../src/core/search/output-redaction.ts';
+import { redactFindings, scanText, TRANSCRIPT_LANE_SCAN_OPTS } from '../src/core/secret-scan.ts';
+import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
+import { redactSession } from '../src/core/transcripts/render.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { archivedPages, conversation, openTranscriptEngine, staticReader, type Turn } from './helpers/transcript-archive.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const dir = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-ordinary-words-')));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+const MARK = '<REDACTED:labeled_credential>';
+const LINK = 'Read later: https://news.example.com/2026/pa-house-votes-on-the-new-budget';
+const PLAIN = [
+  LINK,
+  'See [[places/springfield-pa-home-inspection-checklist]] before Friday.',
+  'Saved as pa-notes-from-the-planning-meeting-2026-10-02.md',
+  'https://example.com/Springfield-pa-House-Votes-On-The-New-Budget-2026',
+  'https://example.com/moten-pa-svenska-for-nyborjare-i-oktober',
+  'wiki/pa-GitHub-and-YouTube-accounts-for-the-club.md',
+  'https://example.com/story-pa-0f3c9a77d1e24b5c8a6690bb12fe34cd',
+  'photos/IMG-pa-20261002_0915_DSC00412_EDITED',
+];
+const BODY = ['Vv1Bb2Nn3Mm4Kk5Jj6', 'Hh7Gg8Ff9Dd0Ss1Aa2', 'Qq3Ww4E'].join('');
+const KEY = ['pa', BODY].join('-');
+/** Random characters with a `-` and a `_` in them, as a real key can have. */
+const SPLIT_KEY = ['pa', 'k7Qw-Zr2mXb9_TtLc4VhN8sYdJ1fGpRu6EoKa3WiM5'].join('-');
+
+describe('the voyage rule', () => {
+  test('a link, a page name and a file name with pa- are not keys', () => {
+    for (const text of PLAIN) expect({ text, found: scanText(text, TRANSCRIPT_LANE_SCAN_OPTS).map(f => f.pattern) }).toEqual({ text, found: [] });
+  });
+  test('a search result shows them', () => {
+    for (const text of PLAIN) expect(redactRetrievalOutput([{ slug: 'notes/budget', chunk_text: text }], {}).results[0]).toEqual({ slug: 'notes/budget', chunk_text: text });
+  });
+  test('a key is still found: plain, cut off, with more behind it, inside escaped JSON and in a link', () => {
+    for (const key of [KEY, SPLIT_KEY]) {
+      for (const text of [`VOYAGE_API_KEY=${key}`, `It is ${key}.`, `It is ${key.slice(0, 30)}`, `=${key}/`, `${key}-old`, `{\\"key\\":\\"x\\n${key}\\"}`, `https://example.com/?k=${key}&v=1`]) {
+        expect({ text, found: scanText(text).map(f => f.pattern) }).toEqual({ text, found: ['voyage'] });
+        expect(redactFindings(text).text).not.toContain(key.slice(3, 30));
+      }
+    }
+  });
+  test('of 20,000 random keys every one is found', () => {
+    const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    let seed = 13744;
+    const next = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return letters[seed >>> 26]!; };
+    const missed = Array.from({ length: 20_000 }, () => `pa-${Array.from({ length: 43 }, next).join('')}`).filter(key => scanText(key).length === 0);
+    expect(missed).toEqual([]);
+  });
+});
+
+describe('publishing a note', () => {
+  const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', '-c', 'commit.gpgsign=false', ...args],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const publish = async (name: string, content: string) => {
+    const [remote, root, home] = [join(dir, `${name}.git`), join(dir, name), join(dir, `${name}-home`)];
+    mkdirSync(home);
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
+    execFileSync('git', ['clone', '-q', remote, root], { stdio: 'ignore' });
+    git(root, 'checkout', '-q', '-b', 'main');
+    writeFileSync(join(root, 'readme.md'), 'start\n');
+    git(root, 'add', '.'); git(root, 'commit', '-qm', 'init'); git(root, 'push', '-q', '-u', 'origin', 'main');
+    writeFileSync(join(root, 'budget.md'), content);
+    git(root, 'add', '.'); git(root, 'commit', '-qm', 'add a note');
+    const result = await withEnv({ GBRAIN_HOME: home, GBRAIN_SECRETS_ON_PUSH: undefined }, () => commitAndPush({ repo: root, cwd: root, paths: [], pushOnly: true }));
+    return { outcome: result.outcome, local: readFileSync(join(root, 'budget.md'), 'utf8'), remote: `${git(remote, 'show', 'main:budget.md')}\n` };
+  };
+
+  test('links and page names arrive as they were written, in the remote and in the checkout', async () => {
+    const note = `# Budget\n\n${PLAIN.join('\n')}\n`;
+    expect(await publish('link', note)).toEqual({ outcome: 'pushed', local: note, remote: note });
+  }, 60_000);
+  test('a key in a note is still replaced before the push', async () => {
+    const got = await publish('key', `# Setup\n\nVOYAGE_API_KEY=${KEY}\n`);
+    expect(got.outcome).toBe('pushed');
+    expect(got.remote).not.toContain(BODY);
+    expect(got.remote).toContain('<REDACTED:voyage:');
+  }, 60_000);
+});
+
+const COMPOSE = ['services:', '  db:', '    image: postgres:16', '    environment:', '      POSTGRES_USER: postgres', '      POSTGRES_PASSWORD: postgres'].join('\n');
+const COMPOSE_SAVED = COMPOSE.replace('POSTGRES_PASSWORD: postgres', `POSTGRES_PASSWORD: ${MARK}`);
+const TALK = 'The postgres container is up; connect with postgresql://localhost:5432/app or run postgres --version.';
+
+describe('a value after a password label is hidden there only', () => {
+  const redact = (texts: string[], title?: string) => {
+    const { session } = redactSession({ meta: { harness: 'claude-code', sessionId: 'plain-words-0001', startedAt: '2026-10-06T09:00:00.000Z', ...(title ? { title } : {}) },
+      messages: texts.map((text, i) => ({ role: i % 2 === 0 ? 'user' : 'assistant', timestamp: `2026-10-06T09:00:0${i}.000Z`, text })) }, { userPatternsPath: '/nonexistent' });
+    return [...session.messages.map(m => m.text), ...(title ? [session.meta.title!] : [])];
+  };
+  const table = (password: string) => `| service | user | password |\n|---|---|---|\n| postgres | postgres | ${password} |`;
+  const page = 'implemented-2026-10-02';
+  for (const [name, said, saved, later] of [
+    ['a compose file', COMPOSE, COMPOSE_SAVED, TALK],
+    ['a checklist', '- Reset password: complete', `- Reset password: ${MARK}`, 'The complete import is still incomplete: two files were not completely read.'],
+    ['a table', table('postgres'), table(MARK), 'Restart postgres first.'],
+    ['a line that names a page', `Reset password: ${page}`, 'Reset password: <REDACTED:high_entropy_assignment>', `See [[notes/${page}]] and ${page}.md.`],
+    ['a label with its value on the next line', 'password:\nwordpress2024', `password:\n${MARK}`, 'The wordpress2024 folder holds the old site.'],
+    ['a login pair', 'login: alice-example / springfield7', `login: alice-example / ${MARK}`, 'The springfield7 office opens at nine.'],
+  ] as const) test(`${name} leaves the rest of the chat and its title readable`, () => {
+    expect(redact([said, later], later)).toEqual([saved, later, later]);
+  });
+
+  test('the same for an assignment whose name says password', () => {
+    const [said, later] = redact(['SMTP_PASSWORD=wordpress-2024-site', 'The wordpress-2024-site folder holds the old site.']);
+    expect(said).toMatch(/^SMTP_PASSWORD=<REDACTED:[a-z_]+>$/);
+    expect(later).toBe('The wordpress-2024-site folder holds the old site.');
+  });
+  test('a generated password is still hidden wherever the chat repeats it', () => {
+    for (const value of [['Xk29fjQ2', 'mmzPq81'].join(''), ['Tr0ub4', 'dor&3x'].join(''), ['k7Qw-Zr2mX', 'b9_TtLc4V'].join('')]) {
+      for (const said of [`password: ${value}`, `login: alice-example / ${value}`, `SMTP_PASSWORD=${value}`, `| user | password |\n|---|---|\n| alice-example | ${value} |`]) {
+        for (const text of redact([said, `retrying with ${value} now`], `staging ${value}`)) expect({ said, text, has: text.includes(value) }).toEqual({ said, text, has: false });
+      }
+    }
+  });
+  test('a key, a token and a bearer value are still hidden wherever the chat repeats them', () => {
+    const value = ['q7Zk2mXb9T', 'tLc4VhN8sYd'].join('');
+    for (const said of [`API_TOKEN=${value}`, `password_reset_token=${value}`, `Authorization: Bearer ${value}`, `API key:\n${value}`, `Cookie: session=${value}`]) {
+      for (const text of redact([said, `retrying with ${value} now, and my_${value}`], `staging ${value}`)) expect({ said, text, has: text.includes(value) }).toEqual({ said, text, has: false });
+    }
+    expect(redact([`the key is ${KEY}`, `token_${KEY}`]).join()).not.toContain(BODY);
+  });
+});
+
+for (const backend of testBackends()) describe(`[${backend}] saved chats`, () => {
+  let engine: BrainEngine;
+  let reset: () => Promise<void>;
+  let close: () => Promise<void>;
+  beforeAll(async () => { ({ engine, reset, close } = await openTranscriptEngine(backend)); }, 180_000);
+  afterAll(async () => { await close(); }, 60_000);
+  beforeEach(async () => {
+    await reset();
+    await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+    await setArchiveEnabled(engine, true);
+  });
+
+  const at = (minute: number) => `2026-12-08T11:0${minute}:00.000Z`;
+  const ID = '019a0000-0000-7000-8000-000000013744';
+  const TURNS: Turn[] = [['user', at(0), COMPOSE], ['assistant', at(1), TALK], ['user', at(2), `${PLAIN.join('\n')}\nThe key is ${KEY}`]];
+  const local = <T>(run: () => Promise<T>) => withEnv({ GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, run);
+  const ingest = (turns: Turn[]) => local(async () => {
+    const file = join(dir, `rollout-2026-12-08T11-00-00-${ID}.jsonl`);
+    writeFileSync(file, [
+      { timestamp: at(0), type: 'session_meta', payload: { id: ID, timestamp: at(0), cwd: '/w', originator: 'codex_cli_rs', cli_version: '1', source: 'cli' } },
+      ...turns.map(([role, timestamp, text]) => (role === 'user' ? { timestamp, type: 'event_msg', payload: { type: 'user_message', message: text } }
+        : { timestamp, type: 'response_item', payload: { type: 'message', role, content: [{ type: 'output_text', text }] } })),
+    ].map(row => JSON.stringify(row)).join('\n') + '\n');
+    expect((await runTranscriptsIngest(engine, { paths: [file], sourceId: 'default' })).sessionsErrored).toBe(0);
+  });
+  const archive = (turns: Turn[]) => local(() => runTranscriptArchive(engine, { mode: 'backfill', from: '2026-12-08', to: '2026-12-08', now: new Date('2026-12-20T20:00:00Z'),
+    makeContext: source => makeContext(engine, { source, dry_run: false }), readers: [staticReader('codex', [conversation('codex', 'thread-words', turns)])] }));
+
+  for (const [name, source, save] of [['transcripts ingest', 'default', ingest], ['the conversation archive', 'conversations', archive]] as const)
+    test(`${name}: links, page names and words stay when a chat is saved, read and saved again with more in it`, async () => {
+      const more: Turn = ['assistant', at(3), 'The postgres volume is safe. See pa-house-votes-on-the-new-budget.'];
+      for (const turns of [TURNS, TURNS, [...TURNS, more]]) {
+        await save(turns);
+        const [page] = (await archivedPages(engine, source)).filter(p => !p.slug.startsWith('conversations/days/'));
+        const read = await local(async () => operationsByName.get_page!.handler({ ...await makeContext(engine, { source, dry_run: false }), remote: true }, { slug: page!.slug, source_id: source })) as { compiled_truth: string };
+        for (const text of [page!.body, read.compiled_truth]) {
+          for (const line of [TALK, `POSTGRES_PASSWORD: ${MARK}`, ...PLAIN, 'The key is <REDACTED:voyage>', ...turns.slice(3).map(t => t[2])]) expect(text).toContain(line);
+          expect(text).not.toContain(BODY);
+          expect(text.split('<REDACTED:')).toHaveLength(3);
+        }
+      }
+    }, 120_000);
+
+  const pagesOf = async (source: string) => (await archivedPages(engine, source)).filter(p => !p.slug.startsWith('conversations/days/'));
+  /** What an earlier version saved: `words` under the mark it put there. Versions before 0.60.887.0 kept no record of what they hid. */
+  const savedBefore = async (save: (turns: Turn[]) => Promise<unknown>, turns: Turn[], source: string, words: RegExp, rule: string) => {
+    const list = join(dir, '.gbrain', 'harvest-private-patterns.txt');
+    mkdirSync(join(dir, '.gbrain'), { recursive: true });
+    writeFileSync(list, `${words.source}\n`);
+    await save(turns);
+    rmSync(list);
+    await engine.executeRaw("UPDATE pages SET compiled_truth = replace(compiled_truth, '<REDACTED:user-pattern>', $2) WHERE source_id = $1", [source, `<REDACTED:${rule}>`]);
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%' OR key LIKE '%~own.%'");
+    return (await pagesOf(source)).map(p => p.body).join('\n');
+  };
+  const LINKED = `${LINK} and https://example.com/springfield-pa-home-inspection-checklist too.`;
+  const long = `${LINKED}\n${Array.from({ length: 900 }, (_, n) => `Line ${n} of the long message about the garden plan.`).join('\n')}\n${LINK}`;
+  for (const [name, source, save] of [['transcripts ingest', 'default', ingest], ['the conversation archive', 'conversations', archive]] as const) {
+    for (const [what, message, more] of [['a message', LINKED, ''], ['a message longer than a part', long, ''], ['a last message that went on', LINKED, ' I read it.']] as const)
+      test(`${name}: ${what} that an earlier version saved without its links gets them back once, and the chat can grow`, async () => {
+        const turns: Turn[] = [['user', at(0), 'Two links for the club:'], ['assistant', at(1), message]];
+        const before = await savedBefore(save, turns, source, /\bpa-[a-z-]{20,}/, 'voyage');
+        expect(before).toContain('<REDACTED:voyage>');
+        expect(before).not.toContain('pa-house-votes');
+        const grown: Turn[] = [turns[0]!, ['assistant', at(1), message + more], ['user', at(2), 'Thank you for both.']];
+        for (let run = 0; run < 2; run++) {
+          await save(grown);
+          const text = (await pagesOf(source)).map(p => p.body).join('\n');
+          expect(text).not.toContain('<REDACTED:');
+          expect(text).toContain(LINKED + more);
+          expect(text.split(LINK)).toHaveLength(message.split(LINK).length);
+          for (const words of ['Two links', 'too.', 'Thank you', ...(message === long ? ['Line 450 of'] : [])]) expect(text.split(words)).toHaveLength(2);
+        }
+      }, 180_000);
+
+    test(`${name}: a chat an earlier version saved hides no more when it grows, and has every message once`, async () => {
+      const before = await savedBefore(save, TURNS.slice(0, 2), source, /postgres/, 'labeled_credential');
+      expect(before).toContain('The <REDACTED:labeled_credential> container is up');
+      await save([...TURNS.slice(0, 2), ['user', at(2), 'The postgres volume is safe.']]);
+      const text = (await pagesOf(source)).map(p => p.body).join('\n');
+      expect(text).toContain('The postgres volume is safe.');
+      for (const words of ['container is up', 'image: ', 'volume is safe']) expect(text.split(words)).toHaveLength(2);
+      expect(text.split('<REDACTED:').length).toBeLessThanOrEqual(before.split('<REDACTED:').length);
+    }, 120_000);
+  }
+});

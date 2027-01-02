@@ -202,9 +202,11 @@ password must also be 4+ characters with a letter and a digit or symbol, so
 `login: Google/GitHub SSO` and `credentials: docs/auth.md` stay. Known
 misses: an unquoted multi-word passphrase, a label with no delimiter
 (`the password is …`), a short flag joined to its value (`mysql -phunter2`),
-and a meeting link's `?pwd=` passcode. A redacted
-value of 8+ characters that is not a stoplisted word is also scrubbed where
-the session repeats it bare.
+and a meeting link's `?pwd=` passcode. A value after
+a password or login label that can be a word, a name or a page name
+(`POSTGRES_PASSWORD: postgres`) is hidden beside that label only; where the
+session says it again it stays readable. A generated password, a key, a token,
+a bearer value or a cookie is hidden wherever the session repeats it.
 
 Pages imported before this detector (or a later widening of it) shipped are
 not rewritten automatically, so run the audit again after upgrading. The audit

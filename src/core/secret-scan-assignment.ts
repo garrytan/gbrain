@@ -98,6 +98,17 @@ export const ASSIGNMENT_QUOTED_SOURCE = (key: string) => `(${key}(?<!%3[AaDd])\\
 export const ASSIGNMENT_UNQUOTED_SOURCE = (key: string) =>
   `(${key})((?<=%3[AaDd])(?:[A-Za-z0-9+/_=\\-!#$*@^~.?<>]|%(?!26)){11,4095}(?:[A-Za-z0-9+/_=\\-#$*@^~<>]|%(?!26))` +
   `|(?<!%3[AaDd])[A-Za-z0-9+/_=\\-!#$%*@^~.?<>]{11,4095}[A-Za-z0-9+/_=\\-#$%*@^~<>])`;
+/** True when the key in `head` names a password (`SMTP_PASSWORD=`) and no token, key or other secret (`password_reset_token=`). */
+export const namesPassword = (head: string): boolean => /passw(?:or)?d|passphrase/i.test(head) && !/secret|token|credential|key/i.test(head);
+/**
+ * True for what a generator makes and no text says: in some part of it the case, digits or signs are mixed as in no word,
+ * name, number, hash or date (`postgres`, `wordpress2024`, `GitHub`, `notes-2026-10-02`). Of random values of 43 letters,
+ * digits, `-` and `_`, one in a million doesn't.
+ */
+export function looksGenerated(value: string): boolean {
+  const mixed = value.replace(/[.,;:!?)]+$/, '').split(/[-_./:]/).filter((part) => !/^(?:[A-Z]?[a-z0-9]*|[A-Z0-9]+)$/.test(part));
+  return mixed.length > 2 || mixed.some((part) => !/^(?=.{1,16}$)[a-z]*[A-Z]*[a-z]*[A-Z]*[a-z]*\d*$/.test(part));
+}
 /** The legacy (pre-punctuation) value class, whole-value form. */
 const LEGACY_ASSIGNMENT_VALUE_RE = /^[A-Za-z0-9+/_=-]+$/;
 /** A dotted member path in code (`process.env.DB_PASSWORD_2`): every segment an identifier. */

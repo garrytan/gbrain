@@ -95,6 +95,22 @@ describe.skipIf(!PROGRAM)('chats on the rust-next engine', () => {
     expect((await old()).saved).toBe(0);
   }, 180_000);
 
+  test('links, page names and words stay when a chat is saved and grows, a key and a password right after its label do not', async () => {
+    const link = 'https://news.example.com/2026/pa-house-votes-on-the-new-budget';
+    const key = ['pa', 'k7QwZr2mXb9TtLc4VhN8sYdJ1fGpRu6EoKa3WiM5xB0'].join('-');
+    const turns: Turn[] = [['2026-11-04T08:00:00.000Z', 'user', 'image: postgres:16\nPOSTGRES_PASSWORD: postgres'], ['2026-11-04T08:01:00.000Z', 'assistant', `Read ${link}, then start postgres. The key is ${key}`]];
+    chat(id(74), turns);
+    const slug = of(await old(), '2026-11-04');
+    chat(id(74), [...turns, ['2026-11-04T09:00:00.000Z', 'user', 'The postgres volume is safe.']]);
+    const before = await page(slug);
+    await old();
+    for (const text of [before, await page(slug)]) {
+      for (const has of ['image: postgres:16', 'POSTGRES_PASSWORD: <REDACTED:labeled_credential>', `Read ${link}, then start postgres. The key is <REDACTED:voyage>`]) expect(text.split(has).length).toBe(2);
+      expect(text).not.toContain(key.slice(3));
+    }
+    expect(await page(slug)).toContain('The postgres volume is safe.');
+  }, 180_000);
+
   test('what somebody wrote into a page stays, and so do turns the chat has lost', async () => {
     chat(id(2), [['2026-11-11T08:00:00.000Z', 'user', 'First thing'], ['2026-11-11T08:01:00.000Z', 'assistant', 'First answer']]);
     const slug = of(await old(), '2026-11-11');
@@ -204,7 +220,7 @@ describe.skipIf(!PROGRAM)('chats on the rust-next engine', () => {
     for (const has of ['opens the shed', 'More']) expect(text).toContain(has);
     expect(text).not.toContain(key);
     forget(id(25));
-    const word = 'Vq8-tromble-Kestrel-57';
+    const word = 'Vq8xT-tromble-Kestrel-57';
     chat(id(26), [['2026-11-20T09:00:00.000Z', 'user', `Is ${word} any good?`]]);
     const later = (await old()).days.find((d: { slug: string; status: string }) => d.status === 'saved').slug;
     expect(await page(later)).toContain(word);

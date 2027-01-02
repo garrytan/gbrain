@@ -213,8 +213,9 @@ export function loadImportRedactionPatterns(userPatternsPath?: string): ImportRe
  * Also opted in for this lane only: the `labeled_credential` detector
  * (`secret-scan-labeled.ts`), which claims a low-entropy value typed after a
  * password / login / credentials label (`password: hunter2`, `login alice /
- * hunter2`); a claimed value of 8+ characters that is not a stoplisted word
- * joins the echo dictionary below.
+ * hunter2`). A claimed value of 8+ characters that looks generated joins the
+ * echo dictionary below; one that can be an ordinary word is hidden beside its
+ * label only (#13618).
  * Also transcript-lane only (`TRANSCRIPT_LANE_SCAN_OPTS.transcriptRules`,
  * GST-2768): `cookie_header` claims cookie values after a `Cookie:` /
  * `Set-Cookie:` header or a curl `-b` argument (names kept), a `.netrc`
