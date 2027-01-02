@@ -59,7 +59,7 @@ const PROVIDER_KEYS = ['started_at', 'duration_min', 'source_url', 'source_accou
  * (`plain-role-no-time`, `bold-name-no-time`, `irc-classic`) also match ordinary notes (`**Owner:** alice`).
  */
 const TURN_PATTERN_IDS = ['imessage-slack', 'telegram-bracket', 'bold-paren-time', 'bold-paren-time-12h', 'bold-time-dash', 'speaker-letter-no-time',
-  'chatgpt-export-you-chatgpt', 'telegram-text-export', 'whatsapp-iso', 'whatsapp-us', 'discord-export', 'teams-export', 'signal-export',
+  'chatgpt-export-you-chatgpt', 'telegram-text-export', 'whatsapp-iso', 'whatsapp-us', 'discord-export', 'teams-export', 'signal-export', 'bracket-iso-datetime',
   'discord-classic', 'matrix-element', 'irc-weechat', 'markdown-heading-turn', 'email-thread-heading', 'python-dict-utterance'];
 const TURN_PATTERNS: readonly RegExp[] = TURN_PATTERN_IDS.map(id => {
   const entry = BUILTIN_PATTERNS.find(p => p.id === id);

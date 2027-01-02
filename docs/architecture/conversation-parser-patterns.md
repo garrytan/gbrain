@@ -147,6 +147,23 @@ formats:
 Keeping these examples in both `test_negative` and parser regression tests makes
 the non-shadowing contract executable.
 
+## Dated digest lines
+
+`bracket-iso-datetime` reads the discussion lines of an email or chat digest,
+with or without a Markdown list marker:
+
+```text
+- [2026-05-15 10:30] Alice Example: first message
+- [2026-05-15 11:05] Bob Example: second message
+```
+
+Its grammar is `[YYYY-MM-DD H:MM] speaker: text`; seconds and a `T` between the
+date and the time are accepted, and the time must be a valid 24-hour clock. The
+date and the brackets distinguish it from `whatsapp-iso`
+(`[15/03/24, 18:37:00] Speaker: text`) and `matrix-element`
+(`[18:37] @speaker: text`). A timestamped log line without a `speaker:` label
+does not match.
+
 ## Email threads
 
 `email-thread-heading` reads gbrain's Gmail thread page

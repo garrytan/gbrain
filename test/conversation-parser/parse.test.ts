@@ -1473,3 +1473,40 @@ describe('date-fallback anchoring applies to every pattern (#4681)', () => {
     expect('date_fallback_count' in JSON.parse(JSON.stringify(r))).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------
+// bracket-iso-datetime: dated discussion lines in email digests (#14432)
+// ---------------------------------------------------------------------------
+
+describe('bracket-iso-datetime pattern (dated digest lines, #14432)', () => {
+  const messages = [
+    { speaker: 'Alice', timestamp: '2026-05-15T10:30:00Z', text: '...' },
+    { speaker: 'Bob', timestamp: '2026-05-15T11:05:00Z', text: '...' },
+  ];
+
+  test("the issue's digest parses, with and without the list marker", () => {
+    for (const marker of ['- ', '* ', '+ ', '']) {
+      const body = `## Discussion\n${marker}[2026-05-15 10:30] Alice: ...\n${marker}[2026-05-15 11:05] Bob: ...\n`;
+      const r = parseConversation(body, { fallbackDate: '2020-01-01' });
+      expect(r.matched_pattern_id).toBe('bracket-iso-datetime');
+      expect(r.messages).toEqual(messages);
+    }
+  });
+
+  test('indented sub-bullets stay in the message above them', () => {
+    const body = '- [2026-05-15 10:30] Alice Example: two options:\n  - ship now\n  - wait\n- [2026-05-15 11:05] Bob Example: ship now';
+    const r = parseConversation(body);
+    expect(r.messages.map(m => m.speaker)).toEqual(['Alice Example', 'Bob Example']);
+    expect(r.messages[0].text).toBe('two options:\n- ship now\n- wait');
+  });
+
+  test('does not take the neighboring bracketed formats', () => {
+    expect(parseConversation('[15/03/24, 18:37:00] Alice Example: hi').matched_pattern_id).toBe('whatsapp-iso');
+    expect(parseConversation('[18:37] @alice:example.org: hi').matched_pattern_id).toBe('matrix-element');
+  });
+
+  test('timestamped log lines without a speaker are not a conversation', () => {
+    const body = '- [2026-05-15 10:30] deployed the new build\n- [2026-05-15 11:05] rolled back';
+    expect(parseConversation(body).phase).toBe('no_match');
+  });
+});
