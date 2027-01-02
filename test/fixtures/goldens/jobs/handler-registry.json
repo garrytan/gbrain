@@ -37,6 +37,7 @@
     "extract-atoms-drain",
     "embed-backfill",
     "connector-sync",
+    "connector-sync-account",
     "extract-ner",
     "extract-takes-from-pages",
     "extract-timeline-from-meetings",
