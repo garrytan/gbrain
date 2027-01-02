@@ -154,6 +154,9 @@ export const keptPageSql = (alias: string) => `COALESCE((SELECT kept_in.config->
 const isContact = (item: Frontmatter) => item.google_contact_id != null || item.apple_contact_id != null;
 /** SQL: a connector wrote the page, also when somebody has changed it since. */
 export const onceConnectorTextSql = (alias: string) => `(${connectorTextSql(alias)} OR EXISTS (SELECT 1 FROM page_versions once_of WHERE once_of.page_id = ${alias}.id AND ${connectorOriginSql('once_of')}))`;
+/** SQL: the collector's item that page `id` was made for, from the oldest version that names one. For a page that names none any more. */
+export const collectorItemBeforeSql = (id: string) => `SELECT item FROM (SELECT v.frontmatter->>'collector_item' AS item, ${connectorOriginSql('v')} AS by_connector FROM page_versions v
+  WHERE v.page_id = ${id} AND v.frontmatter->>'collector_item' IS NOT NULL ORDER BY v.id LIMIT 1) first WHERE by_connector`;
 type ItemId = (typeof ITEM_IDS)[number];
 /**
  * How every page of such an item begins, since these connectors exist. A line that somebody copied from one into a page of their own doesn't count.

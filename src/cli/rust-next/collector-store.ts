@@ -6,8 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { sanitizeForJsonb } from '../../core/batch-rows.ts';
 import type { GBrainConfig } from '../../core/config.ts';
-import { COLLECTOR_KIND } from '../../core/connectors/collector-config.ts';
-import { pageWithoutMarks, withItem, withoutMarks } from '../../core/connectors/collector-page.ts';
+import { isByConnector, pageWithoutMarks, withItem, withoutMarks } from '../../core/connectors/collector-page.ts';
 import { classifyConnectorError } from '../../core/connectors/item-holds.ts';
 import { withLabels } from '../../core/connectors/owner-labels.ts';
 import {
@@ -36,8 +35,10 @@ const ALIVE_MS = 60_000;
 const TRIES = 5;
 /** So many texts the collector made for an item are known by their hashes: the last ones, in case the brain never got some of them. */
 const MADE_MOST = 5;
+const IN_CONFLICT = 'Git has another version of this page.';
 const LOST: CollectorStop = { reason: 'lock_lost', message: 'Another run took over this account.' };
-const VIA = `connector:${COLLECTOR_KIND}`;
+/** So many requests that were given up are known. */
+const GIVEN_UP_MOST = 200;
 /** They are about the brain and not about one item. */
 const OF_THE_BRAIN = new Set(['internal_error', 'config_error', 'rust_engine_starting', 'unknown_source', 'source_not_found', 'permission_denied', 'storage_error']);
 
@@ -147,6 +148,8 @@ class RustRun {
   /** One call at a time, whatever a collector sends at once. */
   private last: Promise<unknown> = Promise.resolve();
   private over = false;
+  /** Where the item's page is by its header, as at the first question for one whose name shows something else. */
+  private named: Map<string, string> | undefined;
 
   constructor(private readonly gbrain: GBrainConfig, private readonly config: RustNextConfig, private readonly source: CollectorSource, private readonly lock: PageLockHandle,
     private readonly result: CollectorRunResult, signal: AbortSignal | undefined, full: boolean) {
@@ -274,17 +277,34 @@ class RustRun {
       throw error;
     }
   }
-  /** What is under this name is the item's. */
-  private isOf(page: StoredPage, item: string, slug?: string): boolean {
-    const { collector_item, ingested_via } = parseMarkdown(page.content).frontmatter;
-    // Saved without its header, as an agent may do, a page names no item any more.
-    return collector_item === undefined ? this.items.all.get(item)?.slug === page.slug : collector_item === item && (page.slug === slug || ingested_via === VIA);
+  private async *savedTexts(slug: string): AsyncGenerator<{ title: string; frontmatter: Record<string, unknown>; truth: string }> {
+    for (let back: number | null = 0; back !== null;) {
+      const { texts, next } = (await ask(this.config, { op: 'saved_text', source: this.source.id, slug, back })).saved as
+        { texts: Array<{ title: string; frontmatter: Record<string, unknown>; truth: string }>; next: number | null };
+      yield* texts;
+      back = next;
+    }
+  }
+  /** The collector made this page for the item. Saved without its header, as an agent may do, a page names no item any more: what it said before does. */
+  private async isOf(page: StoredPage, item: string): Promise<boolean> {
+    const names = (header: Record<string, unknown>) => header.collector_item === undefined ? null : header.collector_item === item && isByConnector(header);
+    const now = names(parseMarkdown(page.content).frontmatter);
+    if (now !== null) return now;
+    for await (const { frontmatter } of this.savedTexts(page.slug)) {
+      const then = names(frontmatter);
+      if (then !== null) return then;
+    }
+    return false;
   }
   /** The page the collector made for the item, or has there still, deleted. */
   private async ownPage(item: string): Promise<StoredPage | null> {
     const slug = this.items.all.get(item)?.slug;
     const page = slug ? await this.get(slug) : null;
-    return page && this.isOf(page, item, slug) ? page : null;
+    if (!page || await this.isOf(page, item)) return page;
+    // Somebody moved it and has another page under its name now.
+    this.named ??= new Map((await this.namingItems()).map(({ item, slug }) => [item, slug]));
+    const moved = this.named.has(item) ? await this.get(this.named.get(item)!) : null;
+    return moved && await this.isOf(moved, item) ? moved : null;
   }
   private async wasPurged(item: string): Promise<boolean> {
     return ((await ask(this.config, { op: 'purged', source: this.source.id, hashes: [purgedItem('collector_item', item, '')[0]] })).purged as boolean[])[0]!;
@@ -293,7 +313,7 @@ class RustRun {
   private async namingItems(): Promise<Array<SavedItem & { deleted: boolean }>> {
     const { pages } = (await ask(this.config, { op: 'filled', source: this.source.id, of: ['collector_item'], with: ['collector_part', 'ingested_via'] })).filled as
       { pages: Array<{ slug: string; deleted: boolean; fields: Record<string, unknown> }> };
-    return pages.filter(({ slug, fields }) => fields.ingested_via === VIA || this.items.all.get(String(fields.collector_item))?.slug === slug)
+    return pages.filter(({ fields }) => isByConnector(fields))
       .map(({ slug, deleted, fields }) => ({ item: String(fields.collector_item), slug, deleted, ...(typeof fields.collector_part === 'string' ? { part: fields.collector_part } : {}) }))
       .sort((a, b) => Number(b.deleted) - Number(a.deleted) || (a.slug < b.slug ? -1 : 1));
   }
@@ -322,14 +342,9 @@ class RustRun {
     };
     const here = of(is);
     if (here) return here;
-    for (let back: number | null = 0; back !== null;) {
-      const { texts, next } = (await ask(this.config, { op: 'saved_text', source: this.source.id, slug: page.slug, back })).saved as
-        { texts: Array<{ title: string; frontmatter: Record<string, unknown>; truth: string }>; next: number | null };
-      for (const { title, frontmatter, truth } of texts) {
-        const found = of({ title, compiled_truth: truth, frontmatter });
-        if (found) return found;
-      }
-      back = next;
+    for await (const { title, frontmatter, truth } of this.savedTexts(page.slug)) {
+      const found = of({ title, compiled_truth: truth, frontmatter });
+      if (found) return found;
     }
     return null;
   }
@@ -355,7 +370,7 @@ class RustRun {
   /** What is under the name a new page would get: nothing, this item's page after all, or something else. */
   private async under(slug: string, item: string): Promise<'free' | 'taken' | StoredPage> {
     const page = await this.get(slug);
-    return !page || page.slug !== slug ? 'free' : this.isOf(page, item) ? page : 'taken';
+    return !page || page.slug !== slug ? 'free' : await this.isOf(page, item) ? page : 'taken';
   }
 
   /** Writes what `next` makes of the item's page, again when somebody else was quicker. */
@@ -390,9 +405,8 @@ class RustRun {
         continue;
       }
       if (saved.state === 'conflict') {
-        this.check();
-        await this.ofWrite('cancel_write_request', id);
-        return this.refuse(of, 'write_conflict', 'Git has another version of this page.');
+        await this.giveUp(id);
+        return this.refuse(of, 'write_conflict', IN_CONFLICT);
       }
       return answered(!restored && page && (saved.noop || saved.revision === page.revision) ? 'unchanged' : 'saved');
     }
@@ -409,11 +423,23 @@ class RustRun {
     }) as PageSaved);
   }
 
+  /** Afterwards the engine doesn't say any more that Git kept it out, so that is noted first. */
+  private async giveUp(requestId: string): Promise<void> {
+    this.check();
+    this.state.given_up = [...(this.state.given_up ?? []), requestId].slice(-GIVEN_UP_MOST);
+    this.writeOut();
+    await this.ofWrite('cancel_write_request', requestId);
+  }
+
   private async outcomeOf(requestId: string): Promise<AdditionOutcome> {
     if (!isWriteRequestId(requestId)) throw new TypeError('The request ID of an addition is a UUID.');
+    if (this.state.given_up?.includes(requestId)) return 'ended';
     try {
       const { source_id, state } = await this.ofWrite('get_write_request', requestId);
-      return source_id !== this.source.id ? 'none' : state === 'conflict' ? 'ended' : 'committed';
+      if (source_id !== this.source.id) return 'none';
+      if (state !== 'conflict') return 'committed';
+      await this.giveUp(requestId);
+      return 'ended';
     } catch (error) {
       if (error instanceof OperationError && error.code === 'not_found') return 'none';
       throw error;
@@ -424,13 +450,15 @@ class RustRun {
   private async addText({ head, text, requestId, ...addition }: CollectorAddition): Promise<TextAdded> {
     const of = { ...addition, isText: true as const };
     this.check();
-    if (await this.outcomeOf(requestId) === 'committed') {
+    const before = await this.outcomeOf(requestId);
+    if (before === 'committed') {
       this.forget(of.item);
       this.result.unchanged++;
       return { status: 'unchanged', slug: (await this.ownPage(of.item))?.slug ?? slugifyPath(of.path) };
     }
     const ready = this.prepared({ ...of, markdown: head });
     if ('status' in ready) return ready;
+    if (before === 'ended') return this.refuse(of, 'write_conflict', IN_CONFLICT);
     return this.attempt(of, async (): Promise<TextAdded> => {
       try {
         return await this.put(of, ready.slug, false, requestId, async there => {

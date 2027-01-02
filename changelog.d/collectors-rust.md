@@ -4,3 +4,4 @@
 - `gbrain autopilot` reads each service as often as it says, and waits when the service asks for a pause. `gbrain sources status` and `gbrain doctor` say how the last run went.
 - What you write on a page stays, also when its service sends the page again. A page you remove for good isn't made again.
 - A backup also has how far each service was read. After a restore, what came in since is read again, and no page is made twice.
+- On every engine, a page of such a service stays its page when an agent saved it without its header: the next update goes on it, and once you removed it for good it isn't made again.

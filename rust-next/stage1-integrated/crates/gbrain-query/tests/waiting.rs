@@ -291,12 +291,13 @@ fn a_purged_page_and_what_was_made_from_it_are_gone_from_what_is_held_in_memory(
 fn what_a_page_of_a_service_said_before_is_there_and_once_purged_its_item_is_known() {
     let dir = folder("item");
     let brain = Brain::create(&dir.0, &Columns::new()).unwrap();
-    let save = |slug: &str, text: &str, by: &str| {
+    let put = |slug: &str, text: &str, header: Value| {
         let mut change = page(slug, &[text]);
         let Change::PutPage { page, .. } = &mut change else { unreachable!() };
-        page.frontmatter = json!({ "collector_item": "post/1", "ingested_via": by });
+        page.frontmatter = header;
         brain.save(&change, &Embeddings::new()).unwrap();
     };
+    let save = |slug: &str, text: &str, by: &str| put(slug, text, json!({ "collector_item": "post/1", "ingested_via": by }));
     for text in ["first", "second", "third"] {
         save("post", text, "connector:collector");
     }
@@ -311,6 +312,15 @@ fn what_a_page_of_a_service_said_before_is_there_and_once_purged_its_item_is_kno
     assert_eq!(brain.were_purged("s", &item).unwrap(), [false]);
     brain.purge("s", "post").unwrap();
     assert_eq!(brain.were_purged("s", &item).unwrap(), [true]);
+
+    // Saved again without its header, also with the same words, it is still the item's page. Another connector's name for itself counts too.
+    let second = ["item:8c078e2d096168b09340c8735e557d5de9a304f41ec87b8e023de12c7bc9aafe".to_owned()];
+    put("second", "words", json!({ "collector_item": "post/2", "ingested_via": "connector:front" }));
+    put("second", "words", json!({}));
+    assert_eq!(brain.saved_text("s", "second", 0).unwrap()["texts"][0]["frontmatter"]["collector_item"], "post/2");
+    put("second", "other words", json!({}));
+    brain.purge("s", "second").unwrap();
+    assert_eq!(brain.were_purged("s", &second).unwrap(), [true]);
 }
 
 #[test]

@@ -269,6 +269,67 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
     expect(left['posts/day']).toMatch(/At noon\.[^]*A note of mine\.[^]*At one\./);
   }, 60_000);
 
+  test('a page without its header that somebody purged stays away, and what he puts there himself is his', async () => {
+    const withoutHeader = async (slug: string) => {
+      const { content, revision } = await get(source, slug);
+      await mine(source, 'put_page', { slug, content: content.replace(/^(collector_|ingested_via|source_kind).*\n/gm, ''), expected_revision: revision });
+      expect((await get(source, slug)).content).not.toContain('collector_item');
+    };
+    await store.withAccount(source, async run => {
+      for (const item of ['1', '2', '3', '4']) await run.savePage(pageOf(item, `Text ${item}.`, { private: false }));
+      await run.savePage(pageOf('5', 'Text 5.', { markdown: '---\ntype: note\ntitle: Five\ningested_via: connector:front\n---\n\nText 5.\n' }));
+      expect(await run.savePage(pageOf('6', '', { markdown: '---\ntype: note\ntitle: Six\ningested_via: capture-cli\n---\n\nText 6.\n' }))).toMatchObject({ status: 'refused', code: 'invalid_page' });
+    });
+    for (const slug of ['posts/1', 'posts/2']) await withoutHeader(slug);
+    await store.withAccount(source, async run => { expect(await run.savePage(pageOf('2', 'Text 2, and more.', { private: false }))).toEqual({ status: 'saved', slug: 'posts/2' }); });
+    for (const slug of ['posts/1', 'posts/3', 'posts/5']) await removeForGood(source, slug);
+    await mine(source, 'put_page', { slug: 'posts/3', content: '---\ntype: note\ntitle: Mine\n---\n\nMy own page.\n' });
+    await rename(source, 'posts/4', 'posts/moved');
+    await mine(source, 'put_page', { slug: 'posts/4', content: '---\ntype: note\ntitle: Mine\n---\n\nAlso my own.\n' });
+    await mine(source, 'put_page', { slug: 'posts/7', content: '---\ntype: note\ntitle: Mine\n---\n\nMy seventh.\n' });
+    // A run that broke off had noted the page before the brain had it.
+    writeFileSync(join(files, `${source.id}.items`), `${readFileSync(join(files, `${source.id}.items`), 'utf8')}${JSON.stringify({ item: '7', slug: 'posts/7', made: [] })}\n`);
+    await store.withAccount(source, async run => {
+      for (const item of ['1', '3', '5']) {
+        expect(await run.savePage(pageOf(item, 'News.', { private: false }))).toEqual({ status: 'removed_by_owner' });
+        expect(await run.deletePage(item, 'service_deleted')).toEqual({ status: 'absent' });
+        expect(await run.page(item)).toBeNull();
+      }
+      expect(await run.savePage(pageOf('7', 'News.', { private: false }))).toMatchObject({ status: 'refused', code: 'path_taken' });
+      expect(await run.deletePage('7', 'service_deleted')).toEqual({ status: 'absent' });
+      expect(await run.savePage(pageOf('4', 'News.', { private: false }))).toEqual({ status: 'saved', slug: 'posts/moved' });
+    });
+    const left = await pages(source);
+    expect(Object.keys(left).sort()).toEqual(['posts/2', 'posts/3', 'posts/4', 'posts/7', 'posts/moved']);
+    for (const [slug, text] of [['posts/3', 'My own page.'], ['posts/4', 'Also my own.'], ['posts/7', 'My seventh.']] as const) {
+      expect(left[slug]).toContain(text);
+      expect(left[slug]).not.toContain('News.');
+    }
+  }, 60_000);
+
+  test('text that a conflict in Git kept out is not said to be in', async () => {
+    const folder = join(dir, 'files', source.id);
+    const add = (text: string) => day(text, { item: 'day', path: 'posts/day.md', private: false });
+    await store.withAccount(source, async run => { expect((await run.addText(add('At noon.'))).status).toBe('saved'); });
+    for (const end = Date.now() + 10_000; !Bun.spawnSync(['git', 'ls-tree', 'HEAD', 'posts/day.md'], { cwd: folder }).stdout.length && Date.now() < end;) await Bun.sleep(20);
+    const file = join(folder, 'posts', 'day.md');
+    writeFileSync(file, readFileSync(file, 'utf8').replace('At noon.', 'At noon, as I remember it.'));
+    for (const args of [['-c', 'user.name=p', '-c', 'user.email=p@example.com', 'commit', '-qam', 'mine']]) expect(Bun.spawnSync(['git', ...args], { cwd: folder }).exitCode).toBe(0);
+    const late = add('At one.');
+    await store.withAccount(source, async run => { expect((await run.addText(late)).status).toBe('saved'); });
+    const conflicts = async () => (await runRustNextCommand(config, { local: true }, { program: 'gbrain', source: source.id }, 'list_write_conflicts', {})).conflicts as unknown[];
+    for (const end = Date.now() + 10_000; !(await conflicts()).length && Date.now() < end;) await Bun.sleep(20);
+    expect(await conflicts()).toHaveLength(1);
+    for (const isLater of [false, true]) await store.withAccount(source, async run => {
+      expect(await run.outcome(late.requestId)).toBe('ended');
+      expect(await run.addText(late)).toMatchObject({ status: 'refused', code: 'write_conflict' });
+      expect(await run.outcome(late.requestId)).toBe('ended');
+      if (isLater) expect(await run.addText({ ...late, requestId: add('').requestId })).toEqual({ status: 'saved', slug: 'posts/day' });
+    });
+    expect(await conflicts()).toEqual([]);
+    expect((await pages(source))['posts/day']).toMatch(/At noon, as I remember it\.[^]*At one\./);
+  }, 60_000);
+
   test('a run that waits for the same account says so', async () => {
     const lock = await acquirePageLock(collectorLockName(source.account), { lockRoot: files });
     try { expect((await store.withAccount(source, async () => {})).stopped?.reason).toBe('busy'); } finally { await lock!.release(); }

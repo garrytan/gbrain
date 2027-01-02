@@ -38,7 +38,7 @@ import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } f
 import { classifyConnectorError } from './item-holds.ts';
 import { writeHeldRetryPointer } from './item-holds-store.ts';
 import { storedConnectorPage } from './fence-carry.ts';
-import { connectorOriginSql, type NamingPage, pagesNamingItem } from './owner-labels.ts';
+import { collectorItemBeforeSql, type NamingPage, pagesNamingItem } from './owner-labels.ts';
 import { purgedPageOfItem } from './purged-item.ts';
 import {
   CollectorAccountTakenError, collectorStopOf, CollectorStoppedError, pageProblem, putAside,
@@ -496,9 +496,9 @@ class BrainRun {
   private async pagesOf(item: string): Promise<Array<ItemPage>> {
     const own = (await pagesNamingItem(this.engine, this.row.id, 'collector_item', item)).filter(page => page.own);
     if (own.some(page => page.live)) return own;
-    this.headless ??= new Map((await this.engine.executeRaw<{ slug: string; source_path: string | null; item: string }>(`SELECT p.slug, p.source_path, first.item FROM pages p,
-      LATERAL (SELECT v.frontmatter->>'collector_item' AS item, ${connectorOriginSql('v')} AS by_connector FROM page_versions v WHERE v.page_id=p.id AND v.frontmatter->>'collector_item' IS NOT NULL ORDER BY v.id LIMIT 1) first
-      WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.frontmatter->>'collector_item' IS NULL AND first.by_connector ORDER BY p.id DESC`, [this.row.id])).map(({ item, ...page }) => [item, { ...page, live: true, headless: true }]));
+    this.headless ??= new Map((await this.engine.executeRaw<{ slug: string; source_path: string | null; item: string }>(`SELECT p.slug, p.source_path, made_for.item FROM pages p,
+      LATERAL (${collectorItemBeforeSql('p.id')}) made_for
+      WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.frontmatter->>'collector_item' IS NULL ORDER BY p.id DESC`, [this.row.id])).map(({ item, ...page }) => [item, { ...page, live: true, headless: true }]));
     const without = this.headless.get(item);
     return without ? [without, ...own] : own;
   }

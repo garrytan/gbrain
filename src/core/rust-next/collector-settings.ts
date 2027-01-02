@@ -11,7 +11,7 @@ import type { AsideItem, CollectorAccount, CollectorRunResult, CollectorSettings
 import { opError } from '../ops/contract.ts';
 
 export interface CollectorFile { account: CollectorAccount; settings: CollectorSettings; name?: string }
-export interface CollectorState { /** By part, each as JSON text. */ positions: Record<string, string>; aside: AsideItem[]; last_run: CollectorRunResult | null; last_good_at: number | null }
+export interface CollectorState { /** By part, each as JSON text. */ positions: Record<string, string>; aside: AsideItem[]; last_run: CollectorRunResult | null; last_good_at: number | null; /** The additions that a conflict in Git kept out, by request. */ given_up?: string[] }
 /** One text the collector made: the hash of its lines, and of each field of the header. */
 export interface Made { text: string; fields: string[] }
 export interface CollectorItem { item: string; slug: string; part?: string; made: Made[] }

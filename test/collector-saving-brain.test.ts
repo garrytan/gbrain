@@ -149,6 +149,21 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(await header(source, 'posts/1')).toMatchObject({ collector_item: '1', collector_part: 'all', visibility: 'private' });
     });
 
+    test('a page that was saved without its header and then purged stays away', async () => {
+      const { store, source } = await open();
+      await store.withAccount(source, async run => { for (const item of ['1', '2']) await run.savePage(pageOf(item, `Text ${item}.`)); });
+      const revision = async (slug: string) => (await engine.readPageSnapshot(slug, { sourceId: source.id }))!.revision;
+      for (const item of ['1', '2']) await write(source, 'put_page', { slug: `posts/${item}`, content: `Text ${item}.\n`, expected_revision: await revision(`posts/${item}`), allow_shrink: true });
+      expect((await header(source, 'posts/1'))?.collector_item).toBeUndefined();
+      await write(source, 'delete_page', { slug: 'posts/1', purge: true, expected_revision: await revision('posts/1') });
+      await store.withAccount(source, async run => {
+        expect(await run.savePage(pageOf('1', 'News.'))).toEqual({ status: 'removed_by_owner' });
+        expect(await run.savePage(pageOf('1', 'News.', { path: 'elsewhere/1.md' }))).toEqual({ status: 'removed_by_owner' });
+        expect(await run.savePage(pageOf('2', 'News.'))).toMatchObject({ slug: 'posts/2' });
+      });
+      expect(Object.keys(await pages(source))).toEqual(['posts/2']);
+    });
+
     test('a page whose path has capitals is deleted too', async () => {
       const { store, source } = await open();
       await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'One.', { path: 'posts/CGENERAL01/One.md' })); });
@@ -267,7 +282,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
     test('a header that cannot name its item is refused', async () => {
       const { store, source } = await open();
       await store.withAccount(source, async run => {
-        for (const markdown of ['No header.', '---\ntype: note\n\nNo end.', '---\ntype: note\ncollector_item: "9"\n---\n\nAnother item.'])
+        for (const markdown of ['No header.', '---\ntype: note\n\nNo end.', '---\ntype: note\ncollector_item: "9"\n---\n\nAnother item.', '---\ntype: note\ningested_via: capture-cli\n---\n\nFrom somewhere else.'])
           expect(await run.savePage({ item: '1', path: 'posts/1.md', markdown, private: true })).toMatchObject({ status: 'refused', code: 'invalid_page' });
         expect((await run.savePage(pageOf('odd: "1" #\u2028', 'Odd.', { path: 'posts/odd.md' }))).status).toBe('saved');
         expect((await run.savePage(pageOf('odd: "1" #\u2028', 'Odd.', { path: 'posts/odd.md' }))).status).toBe('unchanged');
