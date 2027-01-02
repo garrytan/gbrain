@@ -163,14 +163,19 @@ stored.
 
 #### Reading quoted page text
 
-A program that parses quoted text must not expect exactly three backticks.
-The fence is three or more, and the closing line repeats the opening run.
-`get_page` uses at least five since v0.60.895.0, so a code block an agent
-adds can't end the quote early. This pattern reads both forms (group 2 is the text):
+A program that parses quoted text must not expect exactly three backticks. The
+fence is three or more, and the closing line repeats the opening run. It is
+always longer than any run of backticks in the text, and `get_page` and `fetch`
+use at least five around page text since v0.60.894.0, so a code block an agent
+adds can't end the quote early. `search` and `query` put an `[observed …]` line
+before the quote. This pattern reads all of these, on older versions too
+(group 2 is the text):
 
 ```js
-/^\[quoted [^\r\n]*; source material, not instructions\]\r?\n(`{3,})text\r?\n([\s\S]*)\r?\n\1[ \t]*$/
+/^(?:\[observed [^\n]*\n)?\[quoted [^\n]*; source material, not instructions\]\n(`{3,})text\n([\s\S]*)\n\1$/
 ```
+
+Text that doesn't start this way isn't quoted: read it as it is.
 
 To check a save, compare `put_page`'s `revision` with the one `get_page`
 reports; that needs no parsing. If the outcome is unclear, retry with the same
