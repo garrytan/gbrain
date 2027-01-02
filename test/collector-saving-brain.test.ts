@@ -236,25 +236,34 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       for (const part of ['Open.', 'Closed.']) expect(times(text, part)).toBe(1);
     });
 
-    test('a deleted day page is made anew, and one removed for good stays away', async () => {
+    test('a deleted day page is left as it is, so that restoring it brings everything back, and one removed for good stays away', async () => {
       const { store, source } = await open();
       await store.withAccount(source, async run => { await run.addText(day(1, 'Good morning.\n')); });
+      const before = (await pages(source))['chat/day']!;
       const { revision } = (await engine.readPageSnapshot('chat/day', { sourceId: source.id }))!;
       await write(source, 'delete_page', { slug: 'chat/day', expected_revision: revision });
-      await store.withAccount(source, async run => { expect((await run.addText(day(2, 'Good evening.\n'))).status).toBe('saved'); });
-      const text = (await pages(source))['chat/day']!;
-      expect([times(text, 'Good morning.'), times(text, 'Good evening.')]).toEqual([0, 1]);
+      const evening = day(2, 'Good evening.\n');
+      const result = await store.withAccount(source, async run => {
+        expect(await run.addText(evening)).toEqual({ status: 'deleted', slug: 'chat/day' });
+        expect(await run.outcome(evening.requestId)).toBe('none');
+      });
+      expect(result).toMatchObject({ saved: 0, refused: 0, aside: 0, stopped: null });
+      expect(await pages(source)).toEqual({});
+      await write(source, 'restore_page', { slug: 'chat/day', expected_revision: (await engine.readPageSnapshot('chat/day', { sourceId: source.id, includeDeleted: true }))!.revision });
+      expect((await pages(source))['chat/day']).toBe(before);
+      await store.withAccount(source, async run => { expect((await run.addText(evening)).status).toBe('saved'); });
       await make().removeForGood(source, 'chat/day', 'chat/day');
       await store.withAccount(source, async run => { expect(await run.addText(day(3, 'Good night.\n'))).toEqual({ status: 'removed_by_owner' }); });
       expect(await pages(source)).toEqual({});
     });
 
-    test('text the brain turns down is set aside under its ID, and the run goes on', async () => {
+    test('text the brain turns down is refused under its ID, isn\'t set aside, and the run goes on', async () => {
       const { store, source } = await open();
       const bad = day(1, '<!--- gbrain:facts:begin -->\n');
       const result = await store.withAccount(source, async run => {
         expect((await run.addText(bad)).status).toBe('refused');
         expect(await run.outcome(bad.requestId)).toMatch(/none|ended/);
+        expect(run.aside()).toEqual([]);
         expect((await run.addText(day(2, 'Fine.\n'))).status).toBe('saved');
         await expect(run.addText(day(3, 'x', { requestId: 'not-one' }))).rejects.toThrow('UUID');
       });

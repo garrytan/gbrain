@@ -43,7 +43,7 @@ import { purgedPageOfItem } from './purged-item.ts';
 import {
   CollectorAccountTakenError, collectorStopOf, CollectorStoppedError, pageProblem, putAside,
   type AdditionOutcome, type AsideItem, type CollectorAccount, type CollectorAddition, type CollectorEnd, type CollectorPage, type CollectorRun, type CollectorRunResult, type CollectorSettings, type CollectorSource,
-  type CollectorSourceSpec, type CollectorStatus, type CollectorStop, type CollectorStore, type DeletionProof, type PageDeleted, type PageSaved, type SavedItem,
+  type CollectorSourceSpec, type CollectorStatus, type CollectorStop, type CollectorStore, type DeletionProof, type PageDeleted, type PageSaved, type SavedItem, type TextAdded,
 } from './saving.ts';
 
 export const COLLECTOR_STATE_OP = 'collector-state';
@@ -346,8 +346,9 @@ class BrainRun {
     return putAside(this.aside, { item: clean(item), ...(part === undefined ? {} : { part: clean(part) }) }, clean(code), clean(message), Date.now());
   }
 
-  private refuse(item: { item: string; part?: string }, code: string, message: string, slug?: string, requestId?: string): PageSaved & { status: 'refused' } {
+  private refuse(item: { item: string; part?: string; isText?: true }, code: string, message: string, slug?: string, requestId?: string): PageSaved & { status: 'refused' } {
     this.outcome.result.refused++;
+    if (item.isText) return { status: 'refused', code, message };
     const put = this.putAside(item, code, message);
     if (requestId) put.requestId = requestId;
     // A managed brain writes its failed pages again by itself, and keeps the position until then. This one is tried again from `aside`.
@@ -356,7 +357,7 @@ class BrainRun {
   }
 
   /** Runs one item's write. An error about this item alone sets it aside; any other ends the run. */
-  private async attempt<T>(item: { item: string; part?: string }, slug: string | undefined, write: () => Promise<T>): Promise<T | (PageSaved & { status: 'refused' })> {
+  private async attempt<T>(item: { item: string; part?: string; isText?: true }, slug: string | undefined, write: () => Promise<T>): Promise<T | (PageSaved & { status: 'refused' })> {
     try { return await write(); } catch (error) {
       const { scope, code, message } = classifyConnectorError(error);
       if (collectorStopOf(error, this.signal) || scope !== 'item' || isRetryableConnError(error)) throw error;
@@ -389,7 +390,7 @@ class BrainRun {
     if (open.length) throw new ConnectorWaitBudgetStop();
   }
 
-  private async savePage(page: CollectorPage): Promise<PageSaved> {
+  private async savePage(page: CollectorPage & { isText?: true }): Promise<PageSaved> {
     await this.check();
     await this.supersede(page.item);
     const { engine, managed, row: { id } } = this;
@@ -448,7 +449,8 @@ class BrainRun {
    * The head is saved as a page of its own first, then the text goes onto it through the write journal, which adds it
    * once for its request ID. It returns only when the text is in or turned down, so that no position passes it.
    */
-  private async addText({ head, text, requestId, ...of }: CollectorAddition): Promise<PageSaved> {
+  private async addText({ head, text, requestId, ...addition }: CollectorAddition): Promise<TextAdded> {
+    const of = { ...addition, isText: true as const };
     await this.check();
     const earlier = await this.outcomeOf(requestId);
     await this.supersede(of.item);
@@ -461,6 +463,8 @@ class BrainRun {
       return { status: 'unchanged', slug: page?.slug ?? slugifyPath(of.path) };
     }
     const made = !page;
+    const deleted = made ? (await pagesNamingItem(this.engine, this.row.id, 'collector_item', of.item)).find(known => known.own) : undefined;
+    if (deleted) return { status: 'deleted', slug: deleted.slug };
     if (!page || of.private && !await this.isPrivate(page.slug)) {
       const saved = await this.savePage({ ...of, markdown: page ? (await this.page(of.item))! : head });
       if (!('slug' in saved) || saved.status === 'exists') return saved;
