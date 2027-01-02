@@ -245,6 +245,31 @@ describe('what changes at X', () => {
     expect(Object.values(w.pages()).join('\n').match(/Post \d+$/gm)).toHaveLength(620);
   });
 
+  test('such a part is not given up either when everything is read again and X\'s list ends before its day', async () => {
+    let mayUse = false;
+    const w = world({ reach: { tweets: 3200, mentions: 800 }, answer: path => (!mayUse && path.endsWith('/search/all') ? xProblem('client-forbidden', 403) : undefined) });
+    w.fake.posts.push(...many(620, T('2026-04-14T23:00:00Z'), 60_000, ALICE, 'Early @olive_example'));
+    const withAccount = MemoryCollectorStore.prototype.withAccount;
+    w.store.withAccount = (source, work) => withAccount.call(w.store, source, run => work({ ...run, savePage: async page => {
+      if (page.item !== 'mentions/2026-04-14/2') return run.savePage(page);
+      await run.setAside({ item: page.item, part: 'mentions' }, new Error('The brain could not write it.'));
+      return { status: 'pending', slug: 'x' };
+    } })) as never;
+    await w.run();
+    w.store.withAccount = withAccount;
+    w.fake.posts.push(...many(600, T('2026-06-16T11:00:00Z'), 60_000, ALICE, 'New @olive_example'));
+    w.fake.reach!.mentions = 550;
+    w.clock.now += 2 * DAY;
+    await w.forget();
+    await w.run();
+    expect(await w.aside()).toContain('mentions/2026-04-14/2');
+    mayUse = true;
+    w.clock.now += 20 * DAY;
+    await w.run();
+    expect(await w.aside()).toEqual([]);
+    expect(Object.values(w.pages()).join('\n').match(/Early @olive_example \d+$/gm)).toHaveLength(620);
+  });
+
   test('every part of a day set aside waits as long as the day', async () => {
     const w = world({ problems: {} });
     const posts = many(620, T('2026-06-14T23:00:00Z'), 60_000, OWNER, 'Post');

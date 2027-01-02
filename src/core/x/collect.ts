@@ -350,8 +350,8 @@ class XRun {
       if (list) list.push(post); else days.set(day, [post]);
     }
     for (const day of Object.keys(this.at.get(s)!.days)) if (!days.has(day) && calendar.startOf(day) >= downTo && calendar.startOf(day) < span.to) days.set(day, []);
-    // Further back only the pages tell of a day X lists nothing of any more.
-    if (downTo < calendar.dayStart(this.start - LOOKBACK_DAYS[s] * DAY) && downTo < span.to) {
+    // Further back only the pages tell of a day X lists nothing of any more. Behind X's reach that says nothing.
+    if (isWhole && downTo < calendar.dayStart(this.start - LOOKBACK_DAYS[s] * DAY) && downTo < span.to) {
       const [first, last] = [calendar.key(downTo), calendar.key(span.to - 1)];
       for (const day of await this.daysMade(s)) if (day >= first && day <= last && !days.has(day) && calendar.startOf(day) >= downTo) days.set(day, []);
     }
