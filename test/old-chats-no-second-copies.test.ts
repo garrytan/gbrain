@@ -129,7 +129,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     return runConnectorSync(engine, { provider, sourceId: SOURCE, ...(opts.dryRun ? {} : { context: await context() }), ...opts,
       deps: { fetchImpl: async (url, init) => handler(new Request(url, init as RequestInit)), now: () => now, sleep: () => Promise.resolve() } });
   }
-  const fresh = async () => { for (const p of ['chatgpt', 'claude']) for (const k of ['synced', 'failed', 'watermark_iso']) await engine.unsetConfig(`connectors.${p}.source.${SOURCE}.${k}`); };
+  const fresh = async () => { for (const p of ['chatgpt', 'claude']) for (const k of ['synced', 'failed', 'watermark_iso', 'older_in']) await engine.unsetConfig(`connectors.${p}.source.${SOURCE}.${k}`); };
 
   for (const [how, head, link2] of [['a link above each', () => ({}), true], ['both ids in its header', (a: FixtureConversation, b: FixtureConversation) => ({ conversation_ids: `${a.id}, ${b.id}` }), false]] as Array<[string, (a: FixtureConversation, b: FixtureConversation) => Record<string, string>, boolean]>) {
     test(`on a page with several chats, ${how}, goes on on a page of its own`, () => inHome(async () => {
@@ -219,6 +219,37 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await goesOnWith(c, [{ role: 'user', text: `Which of them lasts longer in wet ground, ${mark(c)}?` }, { role: 'user', text: 'Option 2' }], oldText(c).replace('(source 12)', '([guide](https://example.com/guide))'), [c.turns[3]!.text.trim()]);
   }));
 
+  const LIST = '# What to buy\n\n- wood for three beds\n- screws that don\'t rust: the "A2" ones\n- soil_mix, 2 m³\n\n| Bed | Width |\n|---|---|\n| first | 1.2 m |\n\nKeep the receipts.';
+  test('with lists, headings, tables and quotes written another way has those answers', () => inHome(async () => {
+    const c = chat();
+    c.turns[1]!.text = `${mark(c)}\n\n${LIST}`;
+    const other = `${mark(c)}\n\n### What to buy\n\n* wood for three beds\n* screws that don’t rust: the “A2” ones\n* soil\\_mix, 2 m³\n\n| Bed   | Width |\n| :---- | ----- |\n| first | 1.2 m |\n\nKeep the receipts.`;
+    await goesOnWith(c, [{ role: 'user', text: `Which wood for ${mark(c)}?` }, { role: 'assistant', text: `Larch, ${mark(c)}.` }], oldText(c).replace(c.turns[1]!.text, other));
+  }));
+
+  for (const [which, at] of [['question', 0], ['answer', 1]] as const) test(`with its id and another first ${which} gets that one again and every new message`, () => inHome(async () => {
+    const c = chat();
+    await goesOnWith(c, [{ role: 'user', text: `Which wood for ${mark(c)}?` }, { role: 'assistant', text: `Larch, ${mark(c)}.` }], oldText(c).replace(c.turns[at]!.text, c.turns[at]!.text.replace(/ (?=\S+$)/, '\n')), [c.turns[at]!.text]);
+  }));
+
+  // With managed writes the database changes a source only through its writer's administration.
+  if (!managed) test('in a source that is archived or removed later is saved whole by the next sync', () => inHome(async () => {
+    await fresh();
+    const whole = chat(), part = chat(), chosen = chat(), state = newFixtureState([whole, part, chosen]);
+    for (const c of [whole, part]) await oldPage(c);
+    await oldPage(chosen, { conversation_id: chosen.id }, { body: `${mark(chosen)}: three raised beds.` });
+    goOn(part);
+    expect(await sync(state)).toMatchObject({ alreadyThere: 1, continued: 1, undecided: 1 });
+    expect(await sync(state, { same: [chosen.id] })).toMatchObject({ undecided: 0, unresolved: 0 });
+    expect(await sync(state)).toMatchObject({ fetched: 0 });
+    await engine.executeRaw('UPDATE sources SET archived=true WHERE id=$1', [ARCHIVE]);
+    try {
+      expect(await sync(state)).toMatchObject({ fetched: 3, unresolved: 0, undecided: 0 });
+      for (const c of [whole, part, chosen]) expect((await saved(c)).says).toEqual(c.turns.map(t => t.text));
+      expect(await sync(state)).toMatchObject({ fetched: 0 });
+    } finally { await engine.executeRaw('UPDATE sources SET archived=false WHERE id=$1', [ARCHIVE]); }
+  }));
+
   test('with a note of its owner at the end gets every new message', () => inHome(async () => {
     const c = chat();
     await goesOnWith(c, [{ role: 'user', text: `Thank you, the beds of ${mark(c)} stand now.` }, { role: 'user', text: 'done' }], `${oldText(c)}\n\nStatus: done`);
@@ -275,7 +306,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await fresh();
     const c = chat(), state = newFixtureState([c]), slug = await oldPage(c), before = await pages(mark(c));
     goOn(c);
-    expect(await sync(state)).toMatchObject({ status: 'success', continued: 1, alreadyThere: 0, unresolved: 0 });
+    expect(await sync(state)).toMatchObject({ status: 'success', continued: 1, alreadyThere: 0, olderElsewhere: 1, unresolved: 0 });
     expect((await pages(mark(c))).filter(p => p.source_id === ARCHIVE)).toEqual(before);
     const own = await saved(c);
     expect(own.says).toEqual(c.turns.slice(4).map(t => t.text));
@@ -940,7 +971,10 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(await ingest({ dryRun: true })).toMatchObject({ sessionsContinued: 1, pages: { planned: 1 } });
     expect(await saved(c)).toEqual(before);
     expect(await ingest()).toMatchObject({ sessionsContinued: 1, pages: { imported: 1 } });
-    expect(await ingest()).toMatchObject({ sessionsAlreadyThere: 1, pages: { imported: 0 } });
+    const again = await ingest();
+    expect(again).toMatchObject({ sessionsAlreadyThere: 1, pages: { imported: 0 } });
+    expect(fmtSummary(again, SOURCE)).toContain(`1 of those older pages are in another source (${ARCHIVE}).`);
+    expect(fmtSummary(again, ARCHIVE)).not.toContain('in another source');
     expect((await saved(c)).says).toEqual(turns.slice(4).map(t => t.text));
   }));
 });

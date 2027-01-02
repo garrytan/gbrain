@@ -85,7 +85,7 @@ import {
 } from './render.ts';
 import { redactAgain } from './known-secrets.ts';
 import { keepAddedText, type SavedTurn } from './saved-page.ts';
-import { findConversation, hasOlderExports, MAYBE_SAME, readKnownConversations, type KnownConversation, type KnownConversations, type PageRef } from './known-conversations.ts';
+import { findConversation, hasOlderExports, MAYBE_SAME, ownerDecides, readKnownConversations, type KnownConversation, type KnownConversations, type PageRef } from './known-conversations.ts';
 import { goneFrom, keepSavedTurns, readSavedTurns, turnOf } from './saved-turns.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
@@ -269,6 +269,10 @@ function lastMessageTs(messages: Array<{ timestamp: string }>): string {
   }
   return '';
 }
+
+/** The older pages from another program, in other sources than `sourceId`, that hold chats of this import whole or in part. */
+export const onOlderPagesElsewhere = (r: Pick<TranscriptsIngestResult, 'files'>, sourceId: string): PageRef[] =>
+  r.files.flatMap(f => f.sessions).flatMap(s => s.olderPage && !ownerDecides(s.code) && s.olderPage.source_id !== sourceId ? [s.olderPage] : []);
 
 export async function runTranscriptsIngest(
   engine: BrainEngine,

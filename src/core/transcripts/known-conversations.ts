@@ -16,7 +16,7 @@ import { keepLeftOutLabels } from '../persistence/label-edit.ts';
 import { bodyLines } from '../page-body/segment-lines.ts';
 import { folderRestrictedSql, privateSnapshotFilterFragment } from '../search/private-visibility.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
-import { heldMessages, heldTurns, holdsBeginning, pageWords, type ComparableMessage } from './same-conversation.ts';
+import { heldMessages, heldTurns, holdsBeginning, holdsSomeBeginning, pageWords, type ComparableMessage } from './same-conversation.ts';
 import { CHAT_ID, CHAT_ID_IN_TEXT, chatIdsIn, partNames, partOf, uuidOf } from './chat-id.ts';
 import { transcriptPartId, type RedactedSession } from './render.ts';
 import { pageTurns } from './saved-page.ts';
@@ -175,9 +175,12 @@ async function compare(engine: BrainEngine, pages: readonly FoundPage[], message
   return { held: spans.map(Boolean), pages: holding, others };
 }
 
-/** They hold the chat up to some message: its beginning, and at least half of what came before that message. */
-function holdsChat({ held }: Compared, messages: readonly ComparableMessage[]): boolean {
-  return holdsBeginning(messages, held) && held.filter(Boolean).length * 2 >= held.lastIndexOf(true) + 1;
+/**
+ * They hold the chat up to some message: its beginning, and at least half of what came before that message. `named`: they
+ * carry its id, so one message of its beginning may be written differently there. That one counts as missing.
+ */
+function holdsChat({ held }: Compared, messages: readonly ComparableMessage[], named = false): boolean {
+  return (holdsBeginning(messages, held) || named && holdsSomeBeginning(messages, held)) && held.filter(Boolean).length * 2 >= held.lastIndexOf(true) + 1;
 }
 
 /** `same`: the pages hold all of it. `continued`: `missing` tells which messages they lack, `labels` who may not read those either. */
@@ -222,7 +225,7 @@ export async function findConversation(engine: BrainEngine, known: KnownConversa
     if (seen.has(page.id)) continue;
     const parts = near(await withParts(engine, known, page, id, mentioned));
     about.push(...parts);
-    await look(parts, holds);
+    await look(parts, compared => holdsChat(compared, messages, true));
   }
   // A page of it that begins later, as another program names the parts of a chat in some other way.
   if (sure.length) sure.push(...looked.filter(({ held }) => held.includes(true)));

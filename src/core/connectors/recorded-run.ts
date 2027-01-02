@@ -7,7 +7,7 @@
  * `running` without a fresh beat was cut off. Stopping goes through a second key, because the run may be in another process.
  */
 import { randomUUID } from 'node:crypto';
-import { tryAcquireDbLock, type DbLockHandle } from '../db-lock.ts';
+import { LockStolenError, tryAcquireDbLock, type DbLockHandle } from '../db-lock.ts';
 import type { BrainEngine } from '../engine.ts';
 import { redactCredentialText } from '../creds/redact.ts';
 import { backgroundContext } from '../persistence/background-context.ts';
@@ -43,13 +43,14 @@ export interface RunRecord {
   beat_at: string;
 }
 
+const CUT_OFF = { state: 'interrupted', message: 'This run was cut off. What was saved stays; start it again and it goes on from there.' } as const;
 const SAMPLE = 5;
 const BEAT_MS = 2_000;
 /** Written at least this often while nothing changes. */
 const QUIET_BEAT_MS = 20_000;
 const CUT_OFF_MS = 90_000;
 /** Renewed while the run lives, so a crash frees the service within minutes. */
-const LOCK_TTL_MIN = 5;
+export const CONNECTOR_SYNC_LOCK_MIN = 5;
 const LOCK_RENEW_MS = 60_000;
 
 /** The source that imports started without naming one go into. */
@@ -82,12 +83,13 @@ export interface StartRunOpts {
   lock?: DbLockHandle;
   log?: (line: string) => void;
   beatMs?: number;
+  renewMs?: number;
 }
 
 /** Starts a run and returns as soon as it is recorded; `finished` rejects only for a caller with a lock of its own, which has a queue to tell. Null while another sync of that sign-in runs. */
 export async function startRun(engine: BrainEngine, opts: StartRunOpts): Promise<{ run: RunRecord; finished: Promise<{ run: RunRecord; result: ConnectorSyncResult | null }> } | null> {
   const { provider, account, sourceId, kind } = opts, ref = connectorRef(provider, account);
-  const lock = opts.lock ?? await tryAcquireDbLock(engine, connectorSyncLockId(ref), LOCK_TTL_MIN);
+  const lock = opts.lock ?? await tryAcquireDbLock(engine, connectorSyncLockId(ref), CONNECTOR_SYNC_LOCK_MIN);
   if (!lock) return null;
   const at = () => new Date().toISOString();
   const run: RunRecord = { id: randomUUID(), kind, state: 'running', step: 'listing', listed: 0, fetched: 0, saved: 0, to_fetch: null, counts: null, started_at: at(), finished_at: null, message: null, sign_in_problem: null, beat_at: at() };
@@ -100,16 +102,25 @@ export async function startRun(engine: BrainEngine, opts: StartRunOpts): Promise
     await engine.setConfig(runKey, JSON.stringify(run));
     written = now;
   };
-  try { await write(); } catch (error) { if (!opts.lock) await lock.release(); throw error; }
+  try {
+    if (kind === 'daily') await engine.setConfig(connectorSourceKey(ref, sourceId, 'daily_tried_at'), run.started_at);
+    await write();
+  } catch (error) { if (!opts.lock) await lock.release(); throw error; }
 
   const stop = new AbortController();
   let stopped = false, lockLost = false, renewedAt = Date.now(), beating: Promise<void> | null = null;
+  /** False once somebody else has the lock: the record is theirs then, like everything else the run would write. */
+  const isOurs = async (renewMs: number) => {
+    if (opts.lock || lockLost || Date.now() - renewedAt < renewMs) return !lockLost;
+    const asked = Date.now();
+    if (await lock.refresh()) renewedAt = asked;
+    else { lockLost = true; stop.abort(new LockStolenError(lock.id)); }
+    return !lockLost;
+  };
   const beat = async () => {
+    if (!await isOurs(opts.renewMs ?? LOCK_RENEW_MS)) return;
     await write();
     if (await engine.getConfig(stopKey) === run.id) { stopped = true; stop.abort(); }
-    if (opts.lock || Date.now() - renewedAt < LOCK_RENEW_MS) return;
-    renewedAt = Date.now();
-    if (!await lock.refresh()) { lockLost = true; stop.abort(); }
   };
   const timer = setInterval(() => { beating ??= beat().catch(() => { /* the next beat tries again */ }).finally(() => { beating = null; }); }, opts.beatMs ?? BEAT_MS);
   (timer as { unref?: () => void }).unref?.();
@@ -133,9 +144,10 @@ export async function startRun(engine: BrainEngine, opts: StartRunOpts): Promise
         ? { new: result.preview.new, already_there: result.preview.already_there, continued: result.preview.continued, unsure: result.preview.unsure }
         : { new: Math.max(0, result.saved - result.continued - result.wentOn), already_there: result.alreadyThere + result.skippedUnchanged, continued: result.continued + result.wentOn, unsure: undecided(await readFailedLedger(engine, ref, sourceId)).length };
       if (run.state === 'failed' && result.listed === 0) run.counts = null;
-      if (stopped && run.state !== 'failed') Object.assign(run, { state: 'stopped', message: kind === 'preview' ? 'Stopped. Nothing was saved.' : 'Stopped. What was saved stays; start the import again and it goes on from there.' });
-      else if (lockLost || opts.sync?.signal?.aborted) Object.assign(run, { state: 'interrupted', message: 'This run was cut off. What was saved stays; start it again and it goes on from there.' });
+      if (lockLost || opts.sync?.signal?.aborted) Object.assign(run, CUT_OFF);
+      else if (stopped && run.state !== 'failed') Object.assign(run, { state: 'stopped', message: kind === 'preview' ? 'Stopped. Nothing was saved.' : 'Stopped. What was saved stays; start the import again and it goes on from there.' });
     } catch (error) {
+      if (lockLost) { Object.assign(run, CUT_OFF); return { run, result }; }
       opts.log?.(`[conversations] ${ref} ${kind} failed: ${redactCredentialText(error instanceof Error ? error.message : String(error), [])}`);
       Object.assign(run, { state: 'failed', message: `GBrain made a mistake during this run and stopped it.${kind === 'preview' ? '' : ' What was saved stays.'} Its log names the reason.` });
       if (opts.lock) throw error;
@@ -143,7 +155,7 @@ export async function startRun(engine: BrainEngine, opts: StartRunOpts): Promise
       clearInterval(timer);
       await beating;
       Object.assign(run, { step: null, finished_at: at() });
-      await write().catch(() => { /* without a fresh beat it reads as cut off */ });
+      await isOurs(0).then(ours => ours ? write() : undefined).catch(() => { /* without a fresh beat it reads as cut off */ });
       if (!opts.lock) await lock.release().catch(() => { /* it runs out within minutes */ });
     }
     return { run, result };
@@ -187,8 +199,8 @@ export async function syncWhatIsDue(engine: BrainEngine, opts: { deps?: Connecto
     for (const { account, savedAt } of listConnectorAccounts(provider)) {
       const ref = connectorRef(provider, account), chosen = await chosenSource(engine, ref), refused = await engine.getConfig(authErrorAtKey(ref));
       if (!chosen || (refused && refused > savedAt)) continue;
-      const run = await readRun(engine, ref, chosen.sourceId, nowMs);
-      if (run?.kind === 'daily' && nowMs - Date.parse(run.started_at) < DAILY_RETRY_MS) continue;
+      const tried = await engine.getConfig(connectorSourceKey(ref, chosen.sourceId, 'daily_tried_at'));
+      if (tried && nowMs - Date.parse(tried) < DAILY_RETRY_MS) continue;
       if (!isConnectorSyncStale(await readConnectorState(engine, ref, chosen.sourceId, 'last_sync_at'), nowMs, floor >= 1 ? floor : DEFAULT_SYNC_FLOOR_MIN)) continue;
       const started = await startRun(engine, { provider, account, sourceId: chosen.sourceId, kind: 'daily', deps: opts.deps, log: opts.log, sync: { signIn: chosen.signIn } });
       if (!started) continue;

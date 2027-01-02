@@ -11,9 +11,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo, Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runConnectorSyncCmd } from '../src/commands/connectors/sync.ts';
 import { createRequireAdmin } from '../src/commands/serve-http-admin-api.ts';
 import { createAdminLimiters } from '../src/commands/serve-http-admin-limits.ts';
 import { mountAdminConnections } from '../src/commands/serve-http-connections.ts';
+import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { chooseSourceOfSignIn } from '../src/core/connectors/config-keys.ts';
 import { commitConnectorCredentialAsync, deleteCredential, deleteCredentialAsync, saveCredential } from '../src/core/connectors/credentials.ts';
 import { connectorSyncLockId, readRun, startRun, syncWhatIsDue } from '../src/core/connectors/recorded-run.ts';
@@ -21,6 +23,7 @@ import { tryAcquireDbLock } from '../src/core/db-lock.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { makeConnectorSyncHandler } from '../src/core/minions/handlers/connector-sync.ts';
+import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { chatgptHandler, newFixtureState, type FixtureConversation, type FixtureState } from './fixtures/connectors/fixture-server.ts';
 import { connectTemplateBrain } from './helpers/brain-template.ts';
@@ -65,7 +68,7 @@ for (const backend of testBackends()) describe(`conversation imports in the web 
     gate = null;
     state = newFixtureState();
     saveCredential({ provider: 'chatgpt', strategy: 'browser-session', cookie: COOKIE, savedAt: new Date(Date.now() - 1_000).toISOString() });
-    for (const key of ['source.default.run', 'source.default.stop_run', 'source.default.synced', 'source.default.failed', 'source.default.watermark_iso', 'source.default.last_sync_at', 'auth_error_at', 'auto_sync']) await engine.unsetConfig(`connectors.chatgpt.${key}`);
+    for (const key of ['source.default.run', 'source.default.stop_run', 'source.default.synced', 'source.default.failed', 'source.default.watermark_iso', 'source.default.last_sync_at', 'source.default.daily_tried_at', 'auth_error_at', 'auto_sync']) await engine.unsetConfig(`connectors.chatgpt.${key}`);
   });
 
   const chat = (title = 'Garden plan'): FixtureConversation => {
@@ -284,5 +287,71 @@ for (const backend of testBackends()) describe(`conversation imports in the web 
     expect(lock).not.toBeNull();
     await lock!.release();
     expect((await readRun(engine, 'chatgpt', 'default'))!.state).toBe('done');
+  });
+
+  test('a run that lost its lock saves nothing more and leaves the other run\'s progress and record alone', async () => {
+    state.conversations = [chat(), chat()];
+    let open = () => {};
+    gate = new Promise(resolve => { open = resolve; });
+    const started = await startRun(engine, { provider: 'chatgpt', sourceId: 'default', kind: 'all', deps, beatMs: 10, renewMs: 0 });
+    await until(s => s.run!.listed === 2);
+    await engine.executeRaw('DELETE FROM gbrain_cycle_locks WHERE id=$1', [connectorSyncLockId('chatgpt')]);
+    const lock = await tryAcquireDbLock(engine, connectorSyncLockId('chatgpt'), 1);
+    expect(lock).not.toBeNull();
+    await Bun.sleep(300);
+    const theirs = { 'source.default.run': JSON.stringify({ ...started!.run, id: 'theirs', beat_at: new Date().toISOString() }), 'source.default.synced': '{"theirs":"2026-04-12T09:30:00.000Z"}' };
+    for (const [key, value] of Object.entries(theirs)) await engine.setConfig(`connectors.chatgpt.${key}`, value);
+    open();
+    expect((await started!.finished).run).toMatchObject({ state: 'interrupted' });
+    for (const [key, value] of Object.entries(theirs)) expect(await engine.getConfig(`connectors.chatgpt.${key}`)).toBe(value);
+    for (const key of ['last_sync_at', 'watermark_iso', 'failed']) expect(await engine.getConfig(`connectors.chatgpt.source.default.${key}`)).toBeNull();
+    for (const c of state.conversations) expect(await copies(c)).toEqual([]);
+    await lock!.release();
+  });
+
+  test('a service that stops answering ends the run, and Stop reaches a renewal of the sign-in', async () => {
+    state.conversations = [chat()];
+    const silent = (path: RegExp) => (url: string, init?: { signal?: AbortSignal }) => path.test(url)
+      ? new Promise<Response>((_, reject) => { init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason)); }) : fetchImpl(url, init);
+    const ended = await startRun(engine, { provider: 'chatgpt', sourceId: 'default', kind: 'all', deps: { ...deps, fetchImpl: silent(/\/conversation\//) as never, requestTimeoutMs: 50 } });
+    expect((await ended!.finished).run).toMatchObject({ state: 'done', saved: 0, message: expect.stringContaining("couldn't be saved yet") });
+    state.script = [{ pathIncludes: '/backend-api/conversations', status: 401, contentType: 'application/json', body: '{}' }];
+    const renewing = await startRun(engine, { provider: 'chatgpt', sourceId: 'default', kind: 'all', deps: { ...deps, fetchImpl: silent(/auth\/session/) as never }, beatMs: 10 });
+    await Bun.sleep(200);
+    expect((await post('chatgpt/stop', {})).status).toBe(200);
+    expect((await renewing!.finished).run).toMatchObject({ state: 'stopped' });
+  });
+
+  test('a conversation of which only a part was saved does not count as saved', async () => {
+    const half = chat(), whole = chat();
+    state.conversations = [half, whole];
+    const runIngest: typeof runTranscriptsIngest = async (...args) => {
+      const r = await runTranscriptsIngest(...args);
+      for (const session of r.files.flatMap(f => f.sessions)) if (session.sessionId === half.id) Object.assign(session, { statuses: ['imported', 'error'], error: 'the second part' });
+      return r;
+    };
+    const started = await startRun(engine, { provider: 'chatgpt', sourceId: 'default', kind: 'all', deps: { ...deps, runIngest } });
+    expect((await started!.finished).run).toMatchObject({ saved: 1, counts: { new: 1 }, message: expect.stringContaining("1 conversation couldn't be saved yet") });
+  });
+
+  test('a preview does not make the daily sync ask a service again that just refused', async () => {
+    state.conversations = [chat()];
+    await engine.setConfig('connectors.chatgpt.auto_sync', 'true');
+    state.script = [{ pathIncludes: '/', status: 403, contentType: 'text/html', body: '<html>Just a moment...</html>' }];
+    expect(await syncWhatIsDue(engine, { deps })).toEqual(['chatgpt']);
+    expect((await run('preview')).run).toMatchObject({ kind: 'preview' });
+    expect(await syncWhatIsDue(engine, { deps })).toEqual([]);
+    expect(await syncWhatIsDue(engine, { deps, nowMs: Date.now() + 7 * 3_600_000 })).toEqual(['chatgpt']);
+  });
+
+  test('gbrain connectors sync waits its turn while an import of that sign-in runs', async () => {
+    _resetCliExitVerdictForTests();
+    const lock = await tryAcquireDbLock(engine, connectorSyncLockId('chatgpt'), 1), said: string[] = [], real = console.error;
+    console.error = (...line: unknown[]) => { said.push(line.join(' ')); };
+    try { await runConnectorSyncCmd(engine, ['chatgpt']); } finally { console.error = real; await lock!.release(); }
+    expect(said.join('\n')).toContain('Nothing was synced: another sync of chatgpt is running.');
+    expect(currentExitCode()).toBe(1);
+    expect(await engine.getConfig('connectors.chatgpt.source.default.last_sync_at')).toBeNull();
+    _resetCliExitVerdictForTests();
   });
 });

@@ -1,8 +1,8 @@
 /**
  * Which messages of a chat a page another program wrote holds, each of them whole. A message is there when its lines stand
  * on the page one after the other, as written and behind the same kind of speaker's name as that speaker's other messages.
- * Only blank lines, runs of spaces, emphasis, a quote mark before every line and what stands in place of a source's mark may
- * differ. Everything else counts as missing, so it is saved a second time rather than not at all. No model and no word list.
+ * Only blank lines, runs of spaces, emphasis, the shape of quotes, lists, headings and tables, an escaped underscore, a
+ * quote mark before every line and what stands in place of a source's mark may differ. Everything else counts as missing, so it is saved a second time rather than not at all. No model and no word list.
  */
 import type { SavedTurn } from './saved-page.ts';
 import type { TranscriptMessage } from './types.ts';
@@ -17,8 +17,12 @@ const LENGTHS = [200, 20, 0];
 /** Marks that ChatGPT puts where a source is cited; programs leave them out or write a link there. */
 const SOURCE_MARK = /【[^】†\n]{0,40}†[^】\n]{0,200}】|\uE200[^\uE201\n]{0,400}\uE201|\bcite(?:turn\d+[a-z]+\d+)+|:contentReference\[oaicite:\d+\]\{index=\d+\}/;
 const EMPHASIS = /(^|[\s([{"'“‘])(\*{1,3}|_{1,3}|`+)(?=\S)(.+?)(?<=\S)\2(?=$|[\s.,:;!?)\]}"'”’])/g;
+/** A list item and a heading, whatever mark or depth a program writes them with. */
+const opened = (text: string): string => text.replace(/^[*•] /, '- ').replace(/^#{2,6} /, '# ');
+const unpadded = (line: string): string => (line.startsWith('|') ? line.replace(/ *\| */g, '|').replace(/:?-{2,}:?(?=\||$)/g, '--') : line);
 /** One line as it is compared. */
-const key = (line: string): string => line.normalize('NFC').replace(/[\s\u200b\ufeff]+/g, ' ').trim().replace(EMPHASIS, '$1$3').replace(EMPHASIS, '$1$3');
+const key = (line: string): string => unpadded(opened(line.normalize('NFC').replace(/[\s\u200b\ufeff]+/g, ' ').trim()).replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\\_/g, '_')
+  .replace(EMPHASIS, '$1$3').replace(EMPHASIS, '$1$3'));
 
 export interface ComparableMessage { role: TranscriptMessage['role']; /** The message as saved and as sent: a page may have either. */ texts: readonly string[] }
 
@@ -32,7 +36,7 @@ export interface PageWords { lines: Line[]; /** Where each page begins in `lines
 
 function headsOf(raw: string, bare: boolean, line: number): Array<Head & { text: string }> {
   const full = key(raw), found = [{ text: full, label: null as string | null }];
-  for (let colon = full.indexOf(':'); colon >= 0 && colon < LABEL; colon = full.indexOf(':', colon + 1)) found.push({ text: full.slice(colon + 1).trim(), label: full.slice(0, colon + 1) });
+  for (let colon = full.indexOf(':'); colon >= 0 && colon < LABEL; colon = full.indexOf(':', colon + 1)) found.push({ text: opened(full.slice(colon + 1).trim()), label: full.slice(0, colon + 1) });
   const bold = /^\s*(\*\*|__)[^*_\n]{1,60}\1/.exec(raw)?.[0];
   if (bold) found.push({ text: key(raw.slice(bold.length)), label: key(bold) });
   return found.filter(({ text }, i) => text && found.findIndex(other => other.text === text) === i).map(one => ({ ...one, line, bare }));
@@ -81,7 +85,7 @@ function citedHeads(lines: readonly Line[], pieces: readonly string[], from: num
   for (let line = from; line < to; line++) {
     const { full } = lines[line]!;
     if (!full.includes(longest)) continue;
-    const at = [0, ...[...full.slice(0, LABEL).matchAll(/:/g)].map(m => m.index + 1)].find(at => saysPieces(full.slice(at).trim(), pieces));
+    const at = [0, ...[...full.slice(0, LABEL).matchAll(/:/g)].map(m => m.index + 1)].find(at => saysPieces(opened(full.slice(at).trim()), pieces));
     if (at !== undefined) found.push({ line, label: at ? full.slice(0, at) : null, bare: false });
   }
   return found;
@@ -222,7 +226,17 @@ export function heldMessages(page: PageWords, messages: readonly ComparableMessa
 
 /** The chat's first question (its first message when it has none) and the first answer after it are among the held messages. */
 export function holdsBeginning(messages: readonly ComparableMessage[], held: readonly boolean[]): boolean {
-  const question = Math.max(0, messages.findIndex(m => m.role === 'user'));
-  const answer = messages.findIndex((m, i) => i > question && m.role === 'assistant');
+  const { question, answer } = openingOf(messages);
   return held[question] === true && (answer < 0 || held[answer]!);
+}
+
+/** One of the two, and another message. */
+export function holdsSomeBeginning(messages: readonly ComparableMessage[], held: readonly boolean[]): boolean {
+  const { question, answer } = openingOf(messages);
+  return (held[question] === true || held[answer] === true) && held.filter(Boolean).length >= 2;
+}
+
+function openingOf(messages: readonly ComparableMessage[]): { question: number; answer: number } {
+  const question = Math.max(0, messages.findIndex(m => m.role === 'user'));
+  return { question, answer: messages.findIndex((m, i) => i > question && m.role === 'assistant') };
 }

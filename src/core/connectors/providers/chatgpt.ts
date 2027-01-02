@@ -195,9 +195,9 @@ export const chatgptProvider: ChatHistoryProvider = {
    * with the cookie alone, and never refreshes itself. A refusal throws the client's terminal error (forbidden,
    * rate limited, auth) instead of being swallowed; a session with no token returns false.
    */
-  async refreshAccessToken(cred: ConnectorCredential, client: ConnectorClient): Promise<boolean> {
+  async refreshAccessToken(cred: ConnectorCredential, client: ConnectorClient, signal?: AbortSignal): Promise<boolean> {
     if (!cred.cookie) return false; // nothing durable to re-mint from
-    const body = await client.fetchJSON<SessionResponse>('/api/auth/session', { headers: { cookie: cred.cookie }, refresh: false });
+    const body = await client.fetchJSON<SessionResponse>('/api/auth/session', { headers: { cookie: cred.cookie }, refresh: false, signal });
     if (!body?.accessToken) return false;
     cred.accessToken = body.accessToken;
     if (body.expires) {
