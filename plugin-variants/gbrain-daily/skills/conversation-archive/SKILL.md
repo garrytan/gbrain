@@ -129,7 +129,7 @@ brain-repo git history or a synced file may still hold it. Two more deltas: the
 native lane caps each message at ~4K characters in the page body (readable
 archive, not verbatim — the session file named in `source_uri` stays the
 verbatim record), and tool/thinking traffic appears only as one-line
-placeholders. Providers without a native adapter (e.g. Perplexity) keep
+placeholders. Providers without a native adapter keep
 using the manual conversion below.
 
 ## Hardening notes

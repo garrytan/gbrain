@@ -2,7 +2,7 @@
 name: chat-connectors
 version: 1.0.0
 description: >
-  Connect a ChatGPT or Claude account and sync its conversation history into
+  Connect a ChatGPT, Claude or Perplexity account and sync its conversation history into
   the brain automatically. Cookie paste-in is the primary lane; sync is
   incremental (watermark + trailing-window gap-heal), and can run on a schedule
   via autopilot or host cron. Distinct from the export-file lane (that lives in
@@ -11,6 +11,7 @@ description: >
 triggers:
   - "connect my chatgpt"
   - "connect my claude account"
+  - "connect my perplexity"
   - "sync my chat history"
   - "chatgpt oauth"
   - "auto-import my chats"
@@ -19,12 +20,12 @@ mutating: true
 writes_pages: true
 writes_to:
   - conversations/
-when_to_use: "Use when the user asks: \"connect my chatgpt\", \"connect my claude account\", \"sync my chat history\", \"chatgpt oauth\", \"auto-import my chats\"."
+when_to_use: "Use when the user asks: \"connect my chatgpt\", \"connect my claude account\", \"connect my perplexity\", \"sync my chat history\", \"chatgpt oauth\"."
 ---
 
 If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
-# chat-connectors — Live account sync of ChatGPT + Claude history
+# chat-connectors — Live account sync of ChatGPT, Claude and Perplexity history
 
 > **Convention:** see [conventions/brain-first.md](../conventions/brain-first.md)
 > — before concluding a conversation is missing (or re-fetching everything),
@@ -52,8 +53,12 @@ the same ingest pipeline (`gbrain transcripts ingest` under the hood), so
 redaction, slugging, part-splitting, and idempotency are identical; only the
 fetch is new.
 
-**Providers:** ChatGPT and Claude (live). Perplexity has no live connector yet —
-route Perplexity users to the conversation-archive manual-conversion path.
+**Providers:** ChatGPT, Claude and Perplexity (live). Before you connect Perplexity, tell
+the user that its terms forbid automatic reading and that it is their decision, and wait
+for the answer. Its cookie is only saved encrypted (`gbrain custody init` first). If the
+sync answers `forbidden`, the
+[guide](../../docs/guides/chat-connectors.md#perplexity) has a script they run in their own
+browser; import its files with `gbrain transcripts ingest`.
 
 ## Setup (per provider)
 
@@ -233,8 +238,7 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 - **[conversation-archive](../conversation-archive/SKILL.md)** — the EXPORT-FILE
   lane (a downloaded `conversations.json`) AND all retrieval/tracing ("when did I
   first discuss X", idea timelines, pull a thread). This skill hands retrieval
-  there; it owns only the live account-connected sync. Perplexity (no live
-  connector) uses conversation-archive's manual conversion.
+  there; it owns only the live account-connected sync.
 - **[cron-scheduler](../cron-scheduler/SKILL.md)** — generic scheduling mechanics
   (slots, quiet hours). This skill's Automation Setup uses those conventions; it
   does not re-implement them.
