@@ -122,10 +122,17 @@ export async function readSavedParts(engine: BrainEngine, sourceId: string, base
 export const FORMERLY_MASKED = loadPatterns().slice(0, 2).map(pattern => pattern.regex);
 export const USER_MARK = '<REDACTED:user-pattern>';
 
+/** The marks that an earlier version also put over links and words. */
+export const ORDINARY_MARK = '<REDACTED:voyage>';
+const ORDINARY_MARKS = [ORDINARY_MARK, '<REDACTED:labeled_credential>', '<REDACTED:high_entropy_assignment>'];
+// An address of which an earlier version hid a part: a link's or a password's word in it.
+// nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- compile-time literal
+const MASKED_IN_PART = new RegExp(`(?<![\\w.%+-])(?:[\\w.%+-]*(?:${ORDINARY_MARKS.join('|')})[\\w.%+-]*@[\\w-]+(?:\\.[\\w-]+)*\\.[A-Za-z]{2,}|[\\w.%+-]+@[\\w.-]*(?:${ORDINARY_MARKS.join('|')})[\\w-]*(?:\\.[\\w-]+)*\\.[A-Za-z]{2,})`, 'g');
+
 /** A text in pieces: what was masked then has `was`. */
 export function maskedBefore(text: string): Array<{ text: string; was?: string }> {
   let pieces: Array<{ text: string; was?: string }> = [{ text }];
-  for (const pattern of text.includes('@') ? FORMERLY_MASKED : FORMERLY_MASKED.slice(0, 1)) {
+  for (const pattern of text.includes('@') ? [...FORMERLY_MASKED, ...(text.includes('<REDACTED:') ? [MASKED_IN_PART] : [])] : FORMERLY_MASKED.slice(0, 1)) {
     pieces = pieces.flatMap(piece => {
       if (piece.was) return [piece];
       const out: typeof pieces = [];
@@ -146,30 +153,29 @@ export const LABEL_MARK = USER_MARK.replace(':', ' ');
 export const labelBefore = (label: string) => maskedBefore(label).map(piece => (piece.was ? LABEL_MARK : piece.text)).join('');
 
 /** Earlier versions took every `pa-` at the start of a word with 20 characters behind it for a Voyage key, in links and page names too (#13744). */
-const VOYAGE_MARK = '<REDACTED:voyage>';
 const LINK_BEFORE = `(?:(?<![A-Za-z0-9_])|(?<=${ESCAPE_BOUNDARY}))pa-[A-Za-z0-9_-]{20,}`;
+/** One value can have had several of them side by side. */
+const ORDINARY_RE = new RegExp(`^(?:${ORDINARY_MARKS.join('|')})+$`);
+export const isOrdinaryMark = (text: string) => ORDINARY_RE.test(text);
 /** The marks that an earlier version also put over ordinary text. */
-const FORMER_MARKS = [USER_MARK, VOYAGE_MARK, '<REDACTED:labeled_credential>', '<REDACTED:high_entropy_assignment>'];
+const FORMER_MARKS = [USER_MARK, ...ORDINARY_MARKS];
 export const hasFormerMark = (text: string) => FORMER_MARKS.some(mark => text.includes(mark));
-
-// An address of which an earlier version hid a part: a link's or a password's word in it.
-const MASKED_IN_PART = `(?<![\\w.%+-])(?:[\\w.%+-]*(?:${FORMER_MARKS.join('|')})[\\w.%+-]*@[\\w-]+(?:\\.[\\w-]+)*\\.[A-Za-z]{2,}|[\\w.%+-]+@[\\w.-]*(?:${FORMER_MARKS.join('|')})[\\w-]*(?:\\.[\\w-]+)*\\.[A-Za-z]{2,})`;
 
 /**
  * A text in pieces, as `maskedBefore` gives them, for everything that an earlier version hid: names and addresses, links, and
  * `words` that stood after a password label somewhere in the chat (`RedactedSession.besideLabel`). A mark is such a piece too.
+ * `was` is `ORDINARY_MARK` for links and words alike: what one version hid as a link can stand after a label in the next.
  */
 export function piecesBefore(text: string, words: ReadonlyMap<string, string> = new Map()): ReturnType<typeof maskedBefore> {
   const said = [...words.keys()].sort((a, b) => b.length - a.length).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- every word is escaped
-  const hidden = new RegExp([`(?<part>${MASKED_IN_PART})`, ...FORMER_MARKS, LINK_BEFORE, ...said].join('|'), 'g');
+  const hidden = new RegExp([USER_MARK, `(?:${ORDINARY_MARKS.join('|')})+`, LINK_BEFORE, ...said].join('|'), 'g');
   return maskedBefore(text).flatMap(piece => {
     if (piece.was) return [piece];
     const out: ReturnType<typeof maskedBefore> = [];
     let at = 0;
-    for (const { 0: found, index, groups } of piece.text.matchAll(hidden)) {
-      const rule = words.get(found);
-      out.push({ text: piece.text.slice(at, index) }, { text: found, was: groups?.part ? USER_MARK : FORMER_MARKS.includes(found) ? found : rule ? `<REDACTED:${rule}>` : VOYAGE_MARK });
+    for (const { 0: found, index } of piece.text.matchAll(hidden)) {
+      out.push({ text: piece.text.slice(at, index) }, { text: found, was: found === USER_MARK ? USER_MARK : ORDINARY_MARK });
       at = index + found.length;
     }
     return [...out, { text: piece.text.slice(at) }];
@@ -181,16 +187,16 @@ export function startsAsBefore(text: string, saved: string, words?: ReadonlyMap<
   const [now, then] = [text, saved].map(one => piecesBefore(one, words)) as [ReturnType<typeof maskedBefore>, ReturnType<typeof maskedBefore>];
   const shown = (pieces: typeof now) => pieces.map(piece => piece.was ?? piece.text).join('');
   const has = now.filter(piece => piece.was);
-  return shown(now).startsWith(shown(then)) && then.filter(piece => piece.was).every((piece, k) => piece.text === has[k]!.text || (piece.text !== USER_MARK && (piece.text === piece.was || fillWords(piece.text, has[k]!.text) !== null)));
+  return shown(now).startsWith(shown(then)) && then.filter(piece => piece.was).every((piece, k) => piece.text === has[k]!.text || (piece.text !== USER_MARK && (isOrdinaryMark(piece.text) || fillWords(piece.text, has[k]!.text) !== null)));
 }
 /** What such a page shows of a message, with the message's own links and words where both have as many in the same order. Names and addresses stay hidden. */
 export function withFormer(text: string, message: string, words?: ReadonlyMap<string, string>): string {
   const [shown, own] = [text, message].map(one => piecesBefore(one, words)) as [ReturnType<typeof maskedBefore>, ReturnType<typeof maskedBefore>];
   const has = own.filter(piece => piece.was && piece.was !== USER_MARK);
   const gaps = shown.filter(piece => piece.was && piece.was !== USER_MARK);
-  if (has.length !== gaps.length || has.some((piece, k) => piece.was !== gaps[k]!.was)) return text;
+  if (has.length !== gaps.length) return text;
   const fills = new Map(gaps.map((piece, k) => [piece, has[k]!.text]));
-  return shown.map(piece => (piece.text === piece.was ? fills.get(piece) ?? piece.text : piece.text)).join('');
+  return shown.map(piece => (isOrdinaryMark(piece.text) ? fills.get(piece)! : piece.text)).join('');
 }
 
 // ── A page's marks on the words of a message ─────────────────────────────────

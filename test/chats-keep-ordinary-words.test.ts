@@ -246,6 +246,16 @@ describe('a page that an earlier version saved with links hidden as keys', () =>
     expect(again(page, [page[0]!])).toEqual(page.map(turn => turn[2]));
     for (const [shown, other] of [['pa-house-votes-on-the-new-budget', 'pa-senate-votes-on-the-old-budget']]) expect(again([['User', 0, text(shown!)]], [['User', 0, text(other!)]]).sort()).toEqual([text(shown!), text(other!)].sort());
   });
+  test('of two turns that read the same, each stays at its place in the chat', () => {
+    const page: Line[] = [['User', 0, MASKED], ['Assistant', 0, `Saved ${MASKED}`], ['User', 0, MASKED]];
+    const file: Line[] = [['User', 0, LINKED], ['Assistant', 0, `Saved ${LINKED}`]];
+    expect(again(page, [...file, ['User', 2, 'Thanks.']])).toEqual([LINKED, `Saved ${LINKED}`, MASKED, 'Thanks.']);
+    expect(again(page, [...file, ['User', 0, `${LINKED} and tell me.`]])).toEqual([LINKED, `Saved ${LINKED}`, `${LINKED} and tell me.`]);
+  });
+  test('a turn is there once when a link in it now counts as the password it stands for', () => {
+    const said = (value: string, link: string) => `Read ${link} first.\npassword:\n${value}`;
+    expect(again([['User', 0, said(V, MASKED)], ['User', 1, 'Only here']], [['User', 0, said('pa-house-votes-on-the-new-budget', LINKED)]])).toEqual([said(MARK, LINKED), 'Only here']);
+  });
   test('words an earlier version hid in the whole chat come back once, in a chat without times too', () => {
     const file: Line[] = [['User', 0, 'POSTGRES_PASSWORD: postgres'], ['Assistant', 1, 'The postgres container is up.'], ['User', 2, 'And postgres again?']];
     const page = file.map(([label, minute, text]): Line => [label, minute, text.replaceAll('postgres', MARK)]);
