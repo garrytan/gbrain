@@ -115,7 +115,7 @@ export interface ConnectorSyncResult {
   continued: number;
   /** Conversations not saved until their owner decides about an older page that may be the same one, or that gbrain may not write to (`--same`, `--as-new`). */
   undecided: number;
-  /** Dry run: what the brain has of the listed conversations. A page that doesn't say when its chat last changed is compared when the sync fetches it (\`to_check\`, counted in \`already_there\` too). */
+  /** Dry run: what the brain has of the listed conversations. Only the sync, which fetches each once, compares the texts. */
   preview?: ConnectorPreview;
   /** Conversation ids quarantined after repeated fetch or ingest failures (retried by id on a backoff). */
   quarantined: string[];
@@ -146,7 +146,6 @@ export interface ConnectorSyncResult {
 export interface ConnectorPreview {
   new: number;
   already_there: number;
-  to_check: number;
   continued: number;
   unsure: number;
   /** The unsure ones, with the older page that looks like each. */
@@ -383,7 +382,7 @@ export async function runConnectorSync(
     return { ...base, status: 'nothing_new' };
   }
 
-  // What other programs' pages already hold. A page that says when the conversation last changed settles it unfetched.
+  // What other programs' pages already hold.
   const unseen = stubs.filter(s => !failed[s.id] && synced[s.id] !== s.updatedAt && !opts.asNew?.includes(s.id));
   const wanted = [...unseen, ...Object.entries(failed).map(([id, e]) => ({ id, updatedAt: e.updatedAt, createdAt: undefined }))];
   const harness = provider.spoolFormat;
@@ -393,11 +392,6 @@ export async function runConnectorSync(
     const starts = wanted.map(s => s.createdAt);
     known = await readKnownConversations(engine, starts.every(s => !!s) ? (starts as string[]).reduce((a, b) => (a < b ? a : b)) : undefined);
     for (const [id, found] of await previewConversations(engine, known, harness, sourceId, unseen)) preview.set(id, found);
-    for (const s of unseen) {
-      if (opts.full || preview.get(s.id)?.state !== 'already_there') continue;
-      synced[s.id] = s.updatedAt;
-      base.alreadyThere++;
-    }
   }
 
   // Skip what this source already holds and what waits on its retry backoff,
@@ -407,8 +401,7 @@ export async function runConnectorSync(
     stubs, synced, failed, full: !!opts.full, limit: opts.limit, nowMs: now(), routesByOrg: !!provider.routesByOrg,
   });
   const quarantined = [...plan.waiting];
-  base.skippedUnchanged = plan.skippedUnchanged - base.alreadyThere;
-  if (base.alreadyThere && !opts.dryRun) await saveLedgers();
+  base.skippedUnchanged = plan.skippedUnchanged;
   base.held = plan.held;
   const capped = plan.capped;
   const retryIds = new Set(plan.retries.map(s => s.id));
@@ -626,13 +619,12 @@ async function logReceipt(engine: BrainEngine, sourceId: string, r: ConnectorSyn
 }
 
 function previewCounts(stubs: readonly ConversationStub[], found: ReadonlyMap<string, { state: PreviewState; page?: PageRef }>, failed: FailedLedger, synced: Record<string, string>): ConnectorPreview {
-  const counts: ConnectorPreview = { new: 0, already_there: 0, to_check: 0, continued: 0, unsure: 0, maybe_same: [] };
+  const counts: ConnectorPreview = { new: 0, already_there: 0, continued: 0, unsure: 0, maybe_same: [] };
   for (const stub of stubs) {
     const entry = failed[stub.id];
     const waits = ownerDecides(entry?.code);
     const seen = found.get(stub.id) ?? { state: waits ? 'unsure' as const : !entry && synced[stub.id] === stub.updatedAt ? 'already_there' as const : 'new' as const, page: entry?.page };
     counts[seen.state]++;
-    if (seen.state === 'to_check') counts.already_there++;
     if (seen.state === 'unsure') counts.maybe_same.push({ id: stub.id, ...(stub.title ? { title: stub.title } : {}), ...(seen.page ? { page: { slug: seen.page.slug, source_id: seen.page.source_id } } : {}) });
   }
   return counts;

@@ -7,7 +7,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { makeContext } from '../src/cli/main.ts';
@@ -118,7 +118,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
       const slug = await oldPage(c, head(c), opts(c));
       const before = await pages(mark(c));
       const preview = await sync(state, { dryRun: true });
-      expect(preview.preview).toMatchObject({ new: 0, already_there: 1, to_check: 1, continued: 0, unsure: 0 });
+      expect(preview.preview).toMatchObject({ new: 0, already_there: 1, continued: 0, unsure: 0 });
       expect(await sync(state)).toMatchObject({ status: 'nothing_new', unresolved: 0, alreadyThere: 1, continued: 0 });
       expect(await pages(mark(c))).toEqual(before);
       expect(before.map(p => p.slug)).toEqual([slug]);
@@ -128,14 +128,81 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     }));
   }
 
-  test('that says when the chat last changed is not even fetched', () => inHome(async () => {
+  test('that holds only a summary or the end of a chat is listed, whatever date it states', () => inHome(async () => {
     await fresh();
-    const c = chat(), state = newFixtureState([c]);
-    await oldPage(c, { conversation_id: c.id, updated: iso(c.updateTime) });
-    expect((await sync(state, { dryRun: true })).preview).toMatchObject({ already_there: 1, to_check: 0 });
-    expect(await sync(state)).toMatchObject({ status: 'nothing_new', alreadyThere: 1, fetched: 0 });
-    expect(state.hits.detail ?? 0).toBe(0);
-    expect(await pages(mark(c))).toHaveLength(1);
+    const summary = chat(), end = chat(), state = newFixtureState([summary, end]);
+    await oldPage(summary, { conversation_id: summary.id, updated: iso(summary.updateTime) }, { body: `${mark(summary)}: three raised beds.` });
+    await oldPage(end, { source: link(end) }, { body: `What I took from it:\n\nyes please\n\n${end.turns[3]!.text}` });
+    expect(await sync(state)).toMatchObject({ undecided: 2, alreadyThere: 0, continued: 0 });
+    expect(Object.keys(await readFailedLedger(engine, 'chatgpt', SOURCE)).sort()).toEqual([summary.id, end.id].sort());
+  }));
+
+  /** The chat goes on with `turns`; every one of them is on its old page afterwards, once, also after another full sync. */
+  async function goesOnWith(c: FixtureConversation, turns: FixtureConversation['turns'], body: string) {
+    await fresh();
+    const state = newFixtureState([c]), slug = await oldPage(c, { conversation_id: c.id }, { body });
+    const text = async () => (await engine.executeRaw<{ text: string }>(`SELECT compiled_truth || chr(10) || COALESCE(timeline, '') AS text FROM pages WHERE source_id=$1 AND slug=$2`, [ARCHIVE, slug]))[0]!.text;
+    const before = await text();
+    c.turns.push(...turns);
+    c.updateTime += 30 * 86_400;
+    expect(await sync(state)).toMatchObject({ continued: 1, undecided: 0, unresolved: 0 });
+    const after = await text();
+    const at = turns.map(t => after.lastIndexOf(`): ${t.text}`));
+    expect(at.every((p, i) => p > before.trimEnd().length && p > (at[i - 1] ?? 0))).toBe(true);
+    await sync(state, { full: true });
+    expect(await text()).toBe(after);
+  }
+
+  test('with links written another way gets every new message, also one whose words it has elsewhere', () => inHome(async () => {
+    const c = chat();
+    const steps = `Two ways for ${mark(c)}. ${'Measure the ground before you buy any wood for the frames. '.repeat(6)}`;
+    c.turns[3]!.text = `${steps}The guide has more (source 12).\n\n### Option 2\n\n${'Fill the frames with compost and let the soil settle for two weeks. '.repeat(6)}`;
+    await goesOnWith(c, [{ role: 'user', text: `Which of them lasts longer in wet ground, ${mark(c)}?` }, { role: 'user', text: 'Option 2' }], oldText(c).replace('(source 12)', '[guide](https://example.com/guide)'));
+  }));
+
+  test('with a note of its owner at the end gets every new message', () => inHome(async () => {
+    const c = chat();
+    await goesOnWith(c, [{ role: 'user', text: `Thank you, the beds of ${mark(c)} stand now.` }, { role: 'user', text: 'done' }], `${oldText(c)}\n\nStatus: done`);
+  }));
+
+  test('gets a short message of several lines once', () => inHome(async () => {
+    const c = chat();
+    await goesOnWith(c, [{ role: 'user', text: 'A: wood\nB: no' }], oldText(c));
+  }));
+
+  test('with a timeline in the chat gets its new messages once', () => inHome(async () => {
+    const c = chat();
+    c.turns[3]!.text = `The plan for ${mark(c)}, with its steps:\n\n---\n\n## Timeline\n\nFirst the frames, then the soil, then the plants of ${mark(c)}.`;
+    await goesOnWith(c, [{ role: 'user', text: `And when do I water ${mark(c)} for the first time?` }, { role: 'assistant', text: `Right after planting ${mark(c)}.` }], oldText(c));
+  }));
+
+  test('in a mirror of a repository, or too long to compare, waits for its owner', () => inHome(async () => {
+    await fresh();
+    const c = chat(), long = chat(), state = newFixtureState([c, long]);
+    await oldPage(c);
+    const slug = await oldPage(long);
+    await engine.executeRaw('UPDATE pages SET body_bytes=$3 WHERE source_id=$1 AND slug=$2', [ARCHIVE, slug, 64 * 1024 * 1024]);
+    const before = await pages(mark(c));
+    for (const chat of [c, long]) goOn(chat);
+    await engine.executeRaw(`UPDATE sources SET config = COALESCE(config, '{}'::jsonb) || '{"mirror_read_only": true}'::jsonb WHERE id=$1`, [ARCHIVE]);
+    try {
+      expect(await sync(state)).toMatchObject({ undecided: 2, continued: 0, unresolved: 0 });
+      expect(await pages(mark(c))).toEqual(before);
+      const failed = await readFailedLedger(engine, 'chatgpt', SOURCE);
+      expect([failed[c.id]!.code, failed[long.id]!.code]).toEqual(['older_page_not_writable', 'maybe_same']);
+    } finally { await engine.executeRaw(`UPDATE sources SET config = config - 'mirror_read_only' WHERE id=$1`, [ARCHIVE]); }
+  }));
+
+  if (managed) test('in a source whose folder is gone waits for its owner and does not stop the other chats', () => inHome(async () => {
+    await fresh();
+    const c = chat(), next = chat(), state = newFixtureState([c, next]);
+    await oldPage(c);
+    goOn(c);
+    renameSync(roots[ARCHIVE]!, `${roots[ARCHIVE]}-away`);
+    try {
+      expect(await sync(state)).toMatchObject({ undecided: 1, unresolved: 0, ingest: { imported: 1, errored: 0 } });
+      expect((await readFailedLedger(engine, 'chatgpt', SOURCE))[c.id]).toMatchObject({ code: 'older_page_not_writable' });
+    } finally { renameSync(`${roots[ARCHIVE]}-away`, roots[ARCHIVE]!); }
   }));
 
   test('gets the messages that came later, keeps what its owner added, and can be taken back', () => inHome(async () => {
@@ -198,13 +265,28 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
       await oldPage(closed, { conversation_id: closed.id, visibility: 'private' });
       const before = await pages(mark(open));
       for (const c of [open, closed]) goOn(c);
+      expect(await sync(state)).toMatchObject({ undecided: 2, continued: 0, unresolved: 0 });
+      expect(await pages(mark(open))).toEqual(before);
+      expect((await pages(mark(closed)))[0]!.body).not.toContain('two cherry tomatoes');
+    } finally { await engine.executeRaw(`UPDATE sources SET config = config - 'owner_only' WHERE id=$1`, [SOURCE]); }
+  }));
+
+  test('in another source gets no new messages when other people use the brain, unless it is private', () => inHome(async () => {
+    await fresh();
+    const open = chat(), closed = chat(), state = newFixtureState([open, closed]);
+    await oldPage(open);
+    await oldPage(closed, { conversation_id: closed.id, visibility: 'private' });
+    const before = await pages(mark(open));
+    for (const c of [open, closed]) goOn(c);
+    await engine.executeRaw(`INSERT INTO access_members (id) VALUES ('alice-example')`);
+    try {
       expect(await sync(state)).toMatchObject({ undecided: 1, continued: 1, unresolved: 0 });
       expect(await pages(mark(open))).toEqual(before);
       const [page, ...rest] = await pages(mark(closed));
       expect(rest).toEqual([]);
       expect(page!.frontmatter.visibility).toBe('private');
       expect(page!.body).toContain('two cherry tomatoes');
-    } finally { await engine.executeRaw(`UPDATE sources SET config = config - 'owner_only' WHERE id=$1`, [SOURCE]); }
+    } finally { await engine.executeRaw(`DELETE FROM access_members WHERE id='alice-example'`); }
   }));
 
   test('that gbrain saved itself in another source goes on there, and that source can still sync it', () => inHome(async () => {

@@ -214,7 +214,7 @@ function printResult(r: ConnectorSyncResult, sourceId: string): void {
   const p = r.preview;
   if (p) {
     console.log(`  new: ${p.new}  already there: ${p.already_there}  continued: ${p.continued}  unsure: ${p.unsure}`);
-    if (p.to_check) console.log(`  ${p.to_check} of those already there are on a page that does not say when the conversation last changed; the sync fetches each once to compare, and adds only messages that are missing at the end`);
+    if (p.already_there) console.log('  The sync fetches the ones already there once to compare, and adds only messages that are missing at the end.');
     for (const m of p.maybe_same.slice(0, MAYBE_SAME_NAMED)) console.log(`  maybe the same: ${m.id}${m.title ? ` "${m.title}"` : ''}${m.page ? ` and ${m.page.slug} (source ${m.page.source_id})` : ''}`);
     if (p.maybe_same.length > MAYBE_SAME_NAMED) console.log(`  and ${p.maybe_same.length - MAYBE_SAME_NAMED} more (--json lists them all)`);
   }

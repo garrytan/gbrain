@@ -93,7 +93,7 @@ export async function runConnectorStatus(engine: BrainEngine, args: string[]): P
         `  last_sync: ${r.last_sync_at ?? 'never'}  watermark: ${r.watermark_iso ?? 'none'}${auth}`,
     );
     for (const u of r.undecided.slice(0, UNDECIDED_NAMED)) {
-      console.log(`  ${u.code === OLDER_PAGE_NOT_WRITABLE ? 'went on, and gbrain may not write to its older page' : 'maybe the same'}: ${u.id}${u.title ? ` "${u.title}"` : ''}${u.page ? ` and ${u.page.slug} (source ${u.page.source_id})` : ''}`);
+      console.log(`  ${u.code === OLDER_PAGE_NOT_WRITABLE ? 'went on, and its new messages have no place on its older page (gbrain may not write there, or others could read them)' : 'maybe the same'}: ${u.id}${u.title ? ` "${u.title}"` : ''}${u.page ? ` and ${u.page.slug} (source ${u.page.source_id})` : ''}`);
     }
     if (r.undecided.length) {
       console.log(`  ${r.undecided.length} conversation(s) not saved until you decide${r.undecided.length > UNDECIDED_NAMED ? ' (--json lists them all)' : ''}: gbrain connectors sync ${r.provider} --source ${r.source_id} ` +

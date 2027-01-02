@@ -6,8 +6,9 @@ import type { TranscriptMessage } from './types.ts';
 
 /** Messages with fewer compared characters ("yes please") count only as all of what a speaker said. */
 const SHORT = 20;
-/** A longer message counts when this much of its beginning is there. */
+/** A longer message counts when this much of its beginning is there, and after it a piece of its second half. */
 const BEGINNING = 200;
+const PIECE = 40;
 /** A speaker's name and time stand in front of a line's first words within this many characters. */
 const LABEL = 80;
 
@@ -33,55 +34,76 @@ export function pageWords(body: string): PageWords {
   return { text: parts.join(''), lines };
 }
 
-/** The line says exactly `key`, alone or behind a speaker's name. */
-function says(line: Line, key: string): boolean {
-  if (line.end - line.start < key.length) return false;
-  if (line.end - line.start === key.length) return plain(line.raw) === key;
-  for (let colon = line.raw.indexOf(':'); colon >= 0 && colon < LABEL; colon = line.raw.indexOf(':', colon + 1)) {
-    if (plain(line.raw.slice(colon + 1)) === key) return true;
+/** The line that ends `key`, when the lines from `at` on say exactly that, alone or behind a speaker's name; null when they don't. */
+function says(lines: readonly Line[], at: number, key: string): Line | null {
+  const { raw } = lines[at]!;
+  const spoken = [raw];
+  for (let colon = raw.indexOf(':'); colon >= 0 && colon < LABEL; colon = raw.indexOf(':', colon + 1)) spoken.push(raw.slice(colon + 1));
+  for (const words of spoken) {
+    let said = plain(words), last = at;
+    while (said && said.length < key.length && key.startsWith(said) && last + 1 < lines.length) said += plain(lines[++last]!.raw);
+    if (said === key) return lines[last]!;
   }
-  return false;
+  return null;
 }
 
-/** Which messages the page holds, in the chat's order. A message without letters or digits counts as the one before it does. */
+/** Where the page has the message from `cursor` on. Its links and marks may be written in another way than in the chat. */
+function find(text: string, key: string, cursor: number): { start: number; end: number } | null {
+  const whole = text.indexOf(key, cursor);
+  if (whole >= 0) return { start: whole, end: whole + key.length };
+  if (key.length <= BEGINNING) return null;
+  const head = Math.min(BEGINNING, key.length >> 1), start = text.indexOf(key.slice(0, head), cursor);
+  if (start < 0) return null;
+  const rest = text.slice(start + head, start + 2 * key.length);
+  for (let at = key.length - PIECE; at >= key.length / 2; at -= PIECE) {
+    const piece = rest.indexOf(key.slice(at, at + PIECE));
+    if (piece >= 0) return { start, end: start + head + piece + PIECE };
+  }
+  return null;
+}
+
+/**
+ * Which messages the page holds, in the chat's order. A message without letters or digits counts as the one before it does.
+ * Behind the last long message a short one counts only right after one that is there: alone it may be a word of a note.
+ */
 export function heldMessages(page: PageWords, messages: readonly ComparableMessage[]): boolean[] {
   const keys = messages.map(m => [...new Set(m.texts.map(plain))].filter(Boolean));
   const spans: Array<{ start: number; end: number } | null> = messages.map(() => null);
   let cursor = 0;
   for (const [i, key] of keys.entries()) {
-    for (const words of [...key, ...key.filter(k => k.length > BEGINNING).map(k => k.slice(0, BEGINNING))]) {
-      if (words.length < SHORT) continue;
-      const start = page.text.indexOf(words, cursor);
-      if (start < 0) continue;
-      cursor = start + words.length;
-      spans[i] = { start, end: cursor };
-      break;
-    }
+    const found = key.filter(k => k.length >= SHORT).flatMap(k => find(page.text, k, cursor) ?? []);
+    if (!found.length) continue;
+    spans[i] = found.reduce((a, b) => (b.start < a.start ? b : a));
+    cursor = spans[i]!.end;
   }
   const limits: number[] = [];
   for (let i = messages.length - 1, limit = page.text.length; i >= 0; i--) { limits[i] = limit; limit = spans[i]?.start ?? limit; }
   let line = 0;
   cursor = 0;
-  return keys.map((key, i) => {
+  const lastLong = spans.findLastIndex(Boolean);
+  const held: boolean[] = [];
+  const holds = (key: readonly string[], i: number): boolean => {
     const long = spans[i];
     if (long) { cursor = long.end; return true; }
+    if (!key.length) return i > 0 && held[i - 1]!;
     const short = key.filter(k => k.length < SHORT);
-    if (!key.length) return i > 0 && !!spans[i - 1];
-    if (!short.length) return false;
+    if (!short.length || i > lastLong && i > 0 && !held[i - 1]) return false;
     while (line < page.lines.length && page.lines[line]!.start < cursor) line++;
     for (let at = line; at < page.lines.length && page.lines[at]!.end <= limits[i]!; at++) {
-      if (!short.some(k => says(page.lines[at]!, k))) continue;
-      spans[i] = page.lines[at]!;
-      cursor = page.lines[at]!.end;
+      const last = short.flatMap(k => says(page.lines, at, k) ?? [])[0];
+      if (!last || last.end > limits[i]!) continue;
+      cursor = last.end;
       return true;
     }
     return false;
-  });
+  };
+  for (const [i, key] of keys.entries()) held.push(holds(key, i));
+  return held;
 }
 
-/** The chat's first question and the first answer to it are among the held messages. */
+/** The chat's first question (its first message when it has none) and the first answer after it are among the held messages. */
 export function holdsBeginning(messages: readonly ComparableMessage[], held: readonly boolean[]): boolean {
-  const question = messages.findIndex(m => m.role === 'user');
+  const question = Math.max(0, messages.findIndex(m => m.role === 'user'));
   const answer = messages.findIndex((m, i) => i > question && m.role === 'assistant');
-  return question >= 0 && held[question]! && (answer < 0 || held[answer]!);
+  return held[question] === true && (answer < 0 || held[answer]!);
 }

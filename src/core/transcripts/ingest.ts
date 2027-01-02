@@ -81,7 +81,7 @@ import {
 } from './render.ts';
 import { redactAgain } from './known-secrets.ts';
 import { keepAddedText } from './saved-page.ts';
-import { continueConversation, findConversation, hasOlderExports, MAYBE_SAME, OLDER_PAGE_NOT_WRITABLE, opensToOthers, readKnownConversations, refusesWrites, type KnownConversation, type KnownConversations, type OwnerDecides, type PageRef } from './known-conversations.ts';
+import { continueConversation, findConversation, hasOlderExports, keepsOutNewMessages, MAYBE_SAME, OLDER_PAGE_NOT_WRITABLE, readKnownConversations, refusesWrites, type KnownConversation, type KnownConversations, type OwnerDecides, type PageRef } from './known-conversations.ts';
 import { goneFrom, keepSavedTurns, readSavedTurns } from './saved-turns.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
@@ -433,7 +433,7 @@ export async function runTranscriptsIngest(
           outcome.imperatives = redacted.imperativesFlagged;
           if (!saved && hasOlderExports(session.meta.harness) && !opts.provider && !opts.asNew?.includes(session.meta.sessionId) && (!opts.context || opts.context.remote === false)
             && !(opts.dryRun && (await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling)).savedSlug)) {
-            const older = await findConversation(engine, known ??= await readKnownConversations(engine), session, redacted);
+            const older = await findConversation(engine, known ??= await readKnownConversations(engine), opts.sourceId ?? 'default', session, redacted);
             if (older) {
               if (await keepOlderPage(engine, opts, session, redacted, older, outcome, result)) newWorkSessions++;
               items.succeed();
@@ -554,14 +554,14 @@ async function keepOlderPage(engine: BrainEngine, opts: TranscriptsIngestOpts, s
     result.sessionsAlreadyThere = (result.sessionsAlreadyThere ?? 0) + 1;
     return false;
   }
-  if (await opensToOthers(engine, opts.sourceId ?? 'default', older)) return undecided(OLDER_PAGE_NOT_WRITABLE);
+  if (await keepsOutNewMessages(engine, opts.sourceId ?? 'default', older)) return undecided(OLDER_PAGE_NOT_WRITABLE);
   outcome.parts = 1;
   if (!opts.dryRun) {
     try {
       await continueConversation(engine, opts.context, older, redacted,
         async (ctx, page, revision, text) => (await transcriptPartRequest(ctx, page.source_id, page.slug, { expected_revision: revision, content: text })).requestId);
     } catch (error) {
-      if (!refusesWrites(error)) throw error;
+      if (!refusesWrites(error, older.page, opts.sourceId ?? 'default')) throw error;
       return undecided(OLDER_PAGE_NOT_WRITABLE);
     }
     result.pages.imported++;

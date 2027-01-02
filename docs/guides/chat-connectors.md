@@ -100,15 +100,17 @@ stays on one page. Nothing here asks a model.
 | The brain has | What happens |
 |---|---|
 | no page of it | It is saved as usual. |
-| a page that holds all of it | Nothing is written. If the page states when the conversation last changed, it is not even fetched. |
+| a page that holds all of it | Nothing is written. The conversation is fetched once to compare it, and not again until it goes on. |
 | a page that holds it up to some message | The messages after that are added at the end of that page. Its own notes, links, facts and marks stay, and `gbrain revert <slug> <version>` takes the addition back. |
 | a page that only looks like it | Nothing is saved, and the conversation is listed for you to decide. |
-| a page it can't write to (files without an owner here, a mirror of another brain, or a page others can read while you import into a source only you read) | The same: listed for you to decide. |
+| a page that can't take its new messages: gbrain may not write there (files without an owner here, a folder that is gone, a mirror of another repository), or the page lies in another source and someone else could read them there | The same: listed for you to decide. |
 
 A page is the same conversation when it carries the provider's conversation ID
 (in its name, its header, or as a link or labelled ID in its text) and holds the
 conversation's messages. Without an ID, the title, the day and the first
-messages all have to agree. A page that mentions or links to a conversation is
+messages all have to agree. A page with the ID but without the beginning of the
+conversation, such as a summary, only looks like it. A page that mentions or links
+to a conversation is
 not a copy of it.
 
 `gbrain connectors sync <provider> --dry-run` shows the counts before anything is
