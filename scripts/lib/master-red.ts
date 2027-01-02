@@ -1,6 +1,6 @@
 /**
  * Master-red incidents (green master wave, Lane 4 + E4): one `master-red`
- * issue per workflow (Test, E2E Tests) for push-to-master runs only;
+ * issue per workflow (Test, E2E Tests, Rust Next Engine) for push-to-master runs only;
  * scheduled runs stay in nightly-red (scripts/nightly-issue.ts).
  *
  * Reconciliation: every watch reads the completed push-to-master runs of its
@@ -41,7 +41,7 @@ export const MR_SCHEMA = 'master-red/v1';
 export const FLAKE_SCHEMA = 'flake/v1';
 export const MR_DOCS = 'docs/RELEASING.md#master-red-issues';
 export const FLAKE_DOCS = 'docs/ci-red-runbook.md#flake-issues';
-export const PUSH_ALLOWLIST: Record<string, string> = { Test: 'test.yml', 'E2E Tests': 'e2e.yml' };
+export const PUSH_ALLOWLIST: Record<string, string> = { Test: 'test.yml', 'E2E Tests': 'e2e.yml', 'Rust Next Engine': 'rust-next.yml' };
 export const MAX_FOLD = 30;
 export const MAX_FLAKES_PER_CLOSE = 10;
 export const MAX_PR_LOOKUPS = 40;

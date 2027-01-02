@@ -1167,8 +1167,8 @@ describe('nightly-watch routing and guard', () => {
     expect(w.on.workflow_dispatch.inputs.run_id.description).toBe('Scheduled or push-to-master run id to evaluate');
     expect(w.on.workflow_dispatch.inputs.replay_issue).toBeDefined();
     const guard: string = w.jobs.resolve.if;
-    for (const part of ["github.event_name == 'workflow_dispatch'", 'head_repository.full_name == github.repository', "workflow_run.event == 'schedule'", "workflow_run.event == 'push'", "head_branch == 'master'", '["Test","E2E Tests"]']) expect(guard).toContain(part);
-    expect(Object.keys(PUSH_ALLOWLIST).sort()).toEqual(['E2E Tests', 'Test']);
+    for (const part of ["github.event_name == 'workflow_dispatch'", 'head_repository.full_name == github.repository', "workflow_run.event == 'schedule'", "workflow_run.event == 'push'", "head_branch == 'master'", '["Test","E2E Tests","Rust Next Engine"]']) expect(guard).toContain(part);
+    expect(Object.keys(PUSH_ALLOWLIST).sort()).toEqual(['E2E Tests', 'Rust Next Engine', 'Test']);
     expect(w.concurrency).toBeUndefined();
     expect(w.jobs.watch.needs).toBe('resolve');
     expect(w.jobs.watch.concurrency).toEqual({ group: 'nightly-watch-${{ github.repository }}-${{ needs.resolve.outputs.workflow_id }}-${{ needs.resolve.outputs.track }}', 'cancel-in-progress': false });

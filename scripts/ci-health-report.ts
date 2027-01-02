@@ -58,7 +58,7 @@ const WORKFLOWS = [
   { file: 'e2e.yml', name: 'E2E Tests', shard: /^Selected E2E \(diff-relevant\)/, lane: 'e2e' },
 ] as const;
 const WATCHED = ['test.yml', 'e2e.yml', 'heavy-tests.yml', 'scale-tier.yml', 'macos-validation.yml', 'semgrep.yml', 'osv-scanner.yml', 'ci-health.yml'];
-const ALLOWLISTED_PUSH = new Set(['test.yml', 'e2e.yml']);
+const ALLOWLISTED_PUSH = new Set(['test.yml', 'e2e.yml', 'rust-next.yml']);
 const RESPONDER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
 export interface Run {
