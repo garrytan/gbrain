@@ -4,7 +4,7 @@
 
 use crate::commands::notice;
 use crate::facts::{as_the_store, end_of_line, timeline};
-use crate::left_out::left_out;
+use crate::left_out::{LeftOut, left_out};
 use crate::page::{body, mark};
 use crate::{Result, refuse};
 use gbrain_pages::tables::{self, FACTS, Kind, LINKS, TAKES, Table};
@@ -116,7 +116,7 @@ fn with_table(old: &str, new: &str, kind: &Kind, name: &str) -> Result<Option<St
 
 /// The new text with the parts of the old one's timeline that it leaves out, see `left_out`. `named`: the heading of a section that he changes by name.
 pub fn with_timeline_of(old: &str, new: &str, named: Option<&str>) -> Result<Option<String>> {
-    let (parts, is_first) = left_out(&old[body(old)..], &new[body(new)..], named);
+    let LeftOut { parts, is_first, is_hidden } = left_out(&old[body(old)..], &new[body(new)..], named);
     if parts.is_empty() {
         return Ok(None);
     }
@@ -126,9 +126,8 @@ pub fn with_timeline_of(old: &str, new: &str, named: Option<&str>) -> Result<Opt
         "Send the page with its timeline as get_page gave it. A heading \"## Timeline\" with nothing below it takes all of it away.",
     );
     let kept = parts.join("\n\n").replace("\r\n", "\n");
-    // A table that can't be read would spoil the new one, and what it hides from other readers would be open without it.
-    let is_broken = |kind: &&Kind| read(&old[body(old)..], kind).is_err() || read(&kept, kind).is_err() && new.contains(&kind.begin());
-    if [&FACTS, &TAKES, &LINKS].iter().any(is_broken) {
+    // What a broken table hides from other readers would be open without it, and the table would spoil the new one.
+    if is_hidden {
         return no_place();
     }
     let nl = end_of_line(new);
@@ -137,7 +136,7 @@ pub fn with_timeline_of(old: &str, new: &str, named: Option<&str>) -> Result<Opt
     let kept = kept.replace('\n', nl);
     let file = format!("{}{nl}{nl}{line}{nl}{nl}{kept}{nl}", new.trim_end());
     // Saved again without it, the page has to keep the same.
-    let again = left_out(&file[body(&file)..], &new[body(new)..], named).0;
+    let again = left_out(&file[body(&file)..], &new[body(new)..], named).parts;
     if again.iter().map(|part| part.replace("\r\n", "\n")).ne(parts.iter().map(|part| part.replace("\r\n", "\n"))) || body(&file) != body(new) || mark(&file) != mark(new) {
         return no_place();
     }

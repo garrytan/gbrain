@@ -429,8 +429,8 @@ describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
       const stored = await text();
       expect([example.name, await page.put(page.remote, head + example.sent)]).toEqual([example.name, 'timeline_rows_would_be_removed']);
       expect(await text()).toBe(stored);
-      // The parser takes a mark in a list for the Timeline's own, so there is no place below the text.
-      if (example.no_place) {
+      // The parser takes a mark in a list for the Timeline's own, so there is no place below the text. What a broken table hides stays hidden.
+      if (example.no_place || example.hidden) {
         expect([example.name, await page.put(page.local, head + example.sent)]).toEqual([example.name, 'timeline_rows_would_be_removed']);
         expect(await text()).toBe(stored);
         continue;

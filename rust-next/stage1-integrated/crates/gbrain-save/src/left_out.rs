@@ -65,6 +65,7 @@ enum Held {
 struct Outline<'a> {
     lines: Vec<&'a str>,
     table: Vec<bool>,
+    hidden: Vec<bool>,
     marks: Vec<usize>,
     held: Vec<Held>,
     sections: Vec<Section>,
@@ -85,13 +86,19 @@ fn code_lines(text: &str) -> Vec<bool> {
     out
 }
 
+/// The text behind the signs of a list.
+fn past_signs(line: &str) -> &str {
+    let line = line.trim_start_matches(space);
+    let after = line.strip_prefix(['-', '*', '+']).or_else(|| digits(line, 1, 9)?.strip_prefix(['.', ')']));
+    after.filter(|rest| rest.starts_with(space)).map_or(line, past_signs)
+}
 /// What stands in code if its marks are paired line by line, as they are and as inside a list.
 fn held_lines(all: &[&str]) -> Vec<Held> {
     let mut held = vec![Held::Not; all.len()];
     for in_a_list in [false, true] {
         let mut open = None;
         for (i, line) in all.iter().enumerate() {
-            let line = if in_a_list { line.trim_start_matches(space) } else { line };
+            let line = if in_a_list { past_signs(line) } else { line };
             match open {
                 None => open = opens(line).map(|marks| (i, marks)),
                 Some((from, marks)) if closes(line, marks) => {
@@ -108,30 +115,48 @@ fn held_lines(all: &[&str]) -> Vec<Held> {
     held
 }
 
-/// `<!--- gbrain:facts:begin -->`: the kind, and whether it ends there.
-fn table_mark(line: &str) -> Option<(usize, bool)> {
-    let inner = trim(line).strip_prefix("<!--")?.trim_start_matches('-').strip_suffix("-->")?;
-    let (kind, side) = trim(inner).strip_prefix("gbrain:")?.split_once(':')?;
-    let kind = ["facts", "takes", "links"].iter().position(|k| *k == kind)?;
-    matches!(side, "begin" | "end").then_some((kind, side == "end"))
+fn is_comment(line: &str) -> bool {
+    line.len() > 6 && line.starts_with("<!--") && line.ends_with("-->")
 }
-/// The lines of GBrain's own tables, which are kept by themselves, with all that stands in them. No heading, code block, mark
-/// or dated entry stands in one.
-fn table_lines(all: &[&str], code: &[bool]) -> Vec<bool> {
-    let (mut open, mut out) = (None, vec![false; all.len()]);
+/// The marks of GBrain's own tables in a line: the kind, whether it ends there, and the mark.
+fn table_marks(line: &str) -> Vec<(&str, bool, &str)> {
+    let mark = |(at, _): (usize, &str)| {
+        let end = at + line[at..].find(" -->")? + 4;
+        let (kind, side) = line[at..end - 4].strip_prefix("<!--- gbrain:")?.split_once(':')?;
+        (matches!(kind, "facts" | "takes" | "links") && matches!(side, "begin" | "end")).then(|| (kind, side == "end", &line[at..end]))
+    };
+    line.match_indices("<!--- gbrain:").filter_map(mark).collect()
+}
+/// The lines of GBrain's own tables, which are kept by themselves. And the lines of one that has anything but rows and comments in it, or that never
+/// ends. Other readers don't see what stands there, so it can't go back in the open.
+fn tables_of(all: &[&str], code: &[bool]) -> (Vec<bool>, Vec<bool>) {
+    let (mut table, mut hidden) = (vec![false; all.len()], vec![false; all.len()]);
+    let is_row = |line: &str| line.is_empty() || line.starts_with('|') || is_comment(line) && !is_timeline_mark(line);
+    let mut open: Option<(usize, &str)> = None;
     for (i, line) in all.iter().enumerate() {
-        match table_mark(line).filter(|_| !code[i]) {
-            Some((kind, false)) => open = Some((i, kind)),
-            Some((kind, true)) => {
-                if let Some((from, _)) = open.take().filter(|o| o.1 == kind) {
-                    out[from..=i].fill(true);
-                }
+        for (kind, is_end, mark) in table_marks(line) {
+            let Some((from, its)) = open else {
+                open = (!is_end).then_some((i, kind));
+                continue;
+            };
+            if its != kind || !is_end {
+                hidden[from..].fill(true);
+                return (table, hidden);
             }
-            None if code[i] || heading(line).is_some() || is_entry(line) || is_timeline_mark(line) => open = None,
-            None => {}
+            if code[i] && !code[from] {
+                continue;
+            }
+            let is_clean =
+                trim(line) == mark && trim(all[from]) == mark.replace(":end", ":begin") && (from..=i).all(|at| !code[at] && is_row(trim(all[at])));
+            let lines = if is_clean { &mut table } else { &mut hidden };
+            lines[from..=i].fill(true);
+            open = None;
         }
     }
-    out
+    if let Some((from, _)) = open {
+        hidden[from..].fill(true);
+    }
+    (table, hidden)
 }
 
 fn digits(text: &str, least: usize, most: usize) -> Option<&str> {
@@ -165,9 +190,19 @@ fn cited(text: &str) -> Vec<(usize, usize)> {
     }
     out
 }
-fn said_of(line: &str, is_code: bool) -> Option<Said> {
+/// The text begins with a whole day.
+fn has_full_day(text: &str) -> bool {
+    let Some(rest) = digits(text, 4, 4) else {
+        return false;
+    };
+    let two = |rest: &str, sign| rest.strip_prefix(sign).and_then(|r| digits(r, 2, 2)).map(str::len);
+    let chinese = || digits(digits(rest.strip_prefix('年')?, 1, 2)?.strip_prefix('月')?, 1, 2);
+    two(rest, '-').is_some_and(|n| two(&rest[rest.len() - n..], '-').is_some()) || chinese().is_some()
+}
+/// `may_be_code`: one way to read the marks of code puts it in a block that closes.
+fn said_of(line: &str, is_code: bool, may_be_code: bool) -> Option<Said> {
     let line = trim(line);
-    if opens(line).is_some() || !is_code && line.len() > 6 && line.starts_with("<!--") && line.ends_with("-->") {
+    if opens(line).is_some() || !is_code && is_comment(line) {
         return None;
     }
     let bare = line.trim_start_matches(|c| space(c) || matches!(c, '-' | '*' | '+' | '#'));
@@ -190,7 +225,7 @@ fn said_of(line: &str, is_code: bool) -> Option<Said> {
         key.replace_range(from..end, "");
     }
     let key = trim(&key).to_owned();
-    Some(Said { key: if key.is_empty() { text.clone() } else { key }, text, is_code })
+    Some(Said { key: if key.is_empty() { text.clone() } else { key }, text, is_code: is_code || may_be_code })
 }
 /// A bullet whose source has a day.
 fn has_cited_day(line: &str) -> bool {
@@ -217,7 +252,7 @@ fn heading(line: &str) -> Option<String> {
 }
 
 fn outline<'a>(all: Vec<&'a str>, code: &[bool], marks: Vec<usize>) -> Outline<'a> {
-    let (held, table) = (held_lines(&all), table_lines(&all, code));
+    let (held, (table, hidden)) = (held_lines(&all), tables_of(&all, code));
     let (mut sections, mut said): (Vec<Section>, Vec<(String, bool)>) = (Vec::new(), Vec::new());
     // Nothing but dated lines so far.
     let mut is_list = false;
@@ -256,7 +291,7 @@ fn outline<'a>(all: Vec<&'a str>, code: &[bool], marks: Vec<usize>) -> Outline<'
             is_list = true;
             continue;
         }
-        let says = if table[i] { None } else { said_of(line, code[i]) };
+        let says = if table[i] { None } else { said_of(line, code[i], held[i] == Held::Closed) };
         said.extend(says.as_ref().map(|s| (s.text.clone(), s.is_code)));
         let Some(own) = sections.last_mut().filter(|_| !trim(line).is_empty()) else {
             continue;
@@ -267,15 +302,15 @@ fn outline<'a>(all: Vec<&'a str>, code: &[bool], marks: Vec<usize>) -> Outline<'
         let is_stored = !code[i] && !table[i] && (is_entry(line) || has_cited_day(line));
         own.has_stored |= is_stored;
         let goes_on = own.has_days && line.len() - line.trim_start_matches(space).len() >= 2;
-        if is_stored || !code[i] && is_dated(line) {
-            own.has_days = true;
-        } else if (code[i] || !goes_on) && !is_note {
+        let is_bullet = is_stored || !code[i] && is_dated(line);
+        own.has_days |= is_bullet || !code[i] && says.as_ref().is_some_and(|s| has_full_day(&s.text));
+        if !is_bullet && (code[i] || !goes_on) && !is_note {
             is_list = false;
         }
         own.said.extend(says);
     }
     end(&mut sections, all.len(), is_list);
-    Outline { lines: all, table, marks, held, sections, said }
+    Outline { lines: all, table, hidden, marks, held, sections, said }
 }
 
 fn markers<'a>(all: &'a [&str], code: &'a [bool]) -> impl Iterator<Item = usize> + 'a {
@@ -328,7 +363,8 @@ fn brings_its_own(was: &Outline, now: &Outline) -> bool {
     };
     if trim(now.lines[mark]) == "---" {
         let old = was.sections.iter().find(|s| Some(s.from) == stood).filter(|old| old.is_named && old.name == mine.name);
-        let Some(old) = old.filter(|old| was.marks.len() == 1 && (!mine.is_text() || old.was_text())) else {
+        let has_entries = mine.is_text() && was.sections.iter().any(|s| s.is_below && !s.was_text());
+        let Some(old) = old.filter(|_| was.marks.len() == 1 && !has_entries) else {
             return false;
         };
         let mut above = was.sections.iter().filter(|s| !s.is_below && s.name == mine.name).peekable();
@@ -412,9 +448,16 @@ fn text_of(all: &Outline, section: &Section) -> String {
     parts.into_iter().flatten().map(part).collect::<Vec<_>>().join("\n\n")
 }
 
-/// The sections of the page's timeline that the new text leaves out, each as it stood, and whether the first one stood right below the mark. Both texts
+/// `is_first`: the first part stood right below the mark. `is_hidden`: other readers don't see all of the parts.
+#[derive(Default)]
+pub struct LeftOut {
+    pub parts: Vec<String>,
+    pub is_first: bool,
+    pub is_hidden: bool,
+}
+/// The sections of the page's timeline that the new text leaves out, each as it stood. Both texts
 /// are the ones below the fields. `named`: the heading of a section that he changes by its name, so it counts as sent.
-pub fn left_out(page: &str, new: &str, named: Option<&str>) -> (Vec<String>, bool) {
+pub fn left_out(page: &str, new: &str, named: Option<&str>) -> LeftOut {
     let (above, below) = halves(page);
     let mut was = stored(&above, &below);
     let now = sent(new);
@@ -436,7 +479,7 @@ pub fn left_out(page: &str, new: &str, named: Option<&str>) -> (Vec<String>, boo
     let was = was;
     let kept: Vec<&Section> = was.sections.iter().filter(|s| s.is_kept()).collect();
     if kept.is_empty() || brings_its_own(&was, &now) || empties(&was, &now) {
-        return (Vec::new(), false);
+        return LeftOut::default();
     }
     // An entry that came only inside a code block is an example. Code may come back as text.
     let count = |all: &[(String, bool)]| {
@@ -470,7 +513,8 @@ pub fn left_out(page: &str, new: &str, named: Option<&str>) -> (Vec<String>, boo
     let is_sent = |s: &Section| back.contains(&s.from) || is_named(s) || s.said.iter().all(came);
     let left: Vec<&Section> = kept.into_iter().filter(|s| !is_sent(s)).collect();
     let is_first = left.first().is_some_and(|s| was.marks.first() == Some(&s.from));
-    (left.into_iter().map(|s| text_of(&was, s)).collect(), is_first)
+    let is_hidden = |s: &&Section| [Some((s.from, s.to)), s.joined].into_iter().flatten().any(|(from, to)| was.hidden[from..to].contains(&true));
+    LeftOut { is_hidden: left.iter().any(is_hidden), parts: left.into_iter().map(|s| text_of(&was, s)).collect(), is_first }
 }
 
 #[cfg(test)]
@@ -483,9 +527,11 @@ mod tests {
         for case in all.as_array().unwrap() {
             let text = |key: &str| case[key].as_str().unwrap();
             let left: Vec<&str> = case["left"].as_array().unwrap().iter().map(|l| l.as_str().unwrap()).collect();
-            assert_eq!(left_out(text("page"), text("sent"), None).0, left, "{}", text("name"));
+            let out = left_out(text("page"), text("sent"), None);
+            assert_eq!(out.parts, left, "{}", text("name"));
+            assert_eq!(out.is_hidden, case["hidden"] == true, "{}", text("name"));
             let windows = |key: &str| text(key).replace('\n', "\r\n");
-            let read = left_out(&windows("page"), &windows("sent"), None).0;
+            let read = left_out(&windows("page"), &windows("sent"), None).parts;
             assert_eq!(read, left.iter().map(|l| l.replace('\n', "\r\n")).collect::<Vec<_>>(), "{} with \\r\\n", text("name"));
         }
     }

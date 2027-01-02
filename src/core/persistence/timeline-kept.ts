@@ -16,9 +16,11 @@ import { firstSpacedDash, isDatedTimelineLine } from '../timeline-citations.ts';
 const HEADING = /^ {0,3}(##?)(?:\s+(.*))?$/;
 const TIMELINE = '## timeline', HISTORY = '## history';
 const IS_TIMELINE_NAME = /^## (?:timeline|history)\b/;
+const IN_A_LIST = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*/;
 const COMMENT = /^<!--.*-->$/, FENCE_LINE = /^(?:`{3,}[^`]*|~{3,}.*)$/;
 const CITED_BULLET = /^\s*[-*+]\s.*\[Source:[^\]]*\d{4}-\d{2}-\d{2}\s*\]/i;
-const TABLE_MARK = /^<!-{2,}\s*gbrain:(facts|takes|links):(begin|end)\s*-->$/;
+const TABLE_MARK = /<!--- gbrain:(facts|takes|links):(begin|end) -->/g;
+const FULL_DAY = /^(?:\d{4}年\d{1,2}月\d{1,2}|\d{4}-\d{2}-\d{2})/;
 const DAY_FIRST = /^(?:\d{4}年\d{1,2}月\d{1,2}日?|\d{4}(?:-\d{2}){0,2})([\s:|–—-]*)(.*)$/;
 
 /** A line that says something. `key`: what happened, without its day, its source and its citation. */
@@ -31,7 +33,7 @@ interface Said { text: string; key: string; code: boolean }
 interface Section { name: string; named: boolean; said: Said[]; bare: boolean; dated: boolean; stored: boolean; entries: boolean; below: boolean; written: boolean; doubtful: boolean; from: number; to: number; joined?: Section }
 type Held = 'closed' | 'open' | undefined;
 /** `marks`: the lines that begin the Timeline, and any further mark below the first one. */
-interface Outline { lines: string[]; table: boolean[]; marks: number[]; held: Held[]; sections: Section[]; said: Said[] }
+interface Outline { lines: string[]; table: boolean[]; hidden: boolean[]; marks: number[]; held: Held[]; sections: Section[]; said: Said[] }
 
 /** The lines of a closed code block, where every fence of the text can be trusted. */
 function codeLines(text: string, lines: string[]): boolean[] {
@@ -48,7 +50,7 @@ function codeLines(text: string, lines: string[]): boolean[] {
 /** What stands in a code block if its fences are paired line by line, as they are and as inside a list: one that closes, or one that never does. */
 function heldLines(lines: string[]): Held[] {
   const held = new Array<Held>(lines.length).fill(undefined);
-  for (const read of [(line: string) => line, (line: string) => line.trimStart()]) {
+  for (const read of [(line: string) => line, (line: string) => line.replace(IN_A_LIST, '')]) {
     let fence: string | null = null, from = 0;
     for (const [i, line] of lines.entries()) {
       const { open } = stepCodeFence(read(line), fence);
@@ -61,22 +63,28 @@ function heldLines(lines: string[]): Held[] {
   return held;
 }
 
-const isEntry = (line: string): boolean => isDatedTimelineLine(line) || TIMELINE_HEADING_RE.test(line);
-
-/** The lines of GBrain's own tables, which are kept by themselves, with all that stands in them. No heading, code block, mark or dated entry stands in one. */
-function tableLines(lines: string[], code: boolean[]): boolean[] {
-  const out = new Array<boolean>(lines.length).fill(false);
-  let from = -1, kind: string | undefined;
-  for (const [i, line] of lines.entries()) {
-    const mark = code[i] ? null : TABLE_MARK.exec(line.trim());
-    if (mark?.[2] === 'begin') [from, kind] = [i, mark[1]];
-    else if (mark && mark[1] === kind) { out.fill(true, from, i + 1); kind = undefined; }
-    else if (mark || code[i] || HEADING.test(line.trimEnd()) || isEntry(line) || timelineSentinelKind(line.trim()) === 'marker') kind = undefined;
+/**
+ * `table`: the lines of GBrain's own tables, which are kept by themselves. `hidden`: the lines of one that has anything but
+ * rows and comments in it, or that never ends. Other readers don't see what stands there, so it can't go back in the open.
+ */
+function tablesOf(lines: string[], code: boolean[]): { table: boolean[]; hidden: boolean[] } {
+  const table = new Array<boolean>(lines.length).fill(false), hidden = [...table];
+  const isRow = (text: string) => !text || text.startsWith('|') || (COMMENT.test(text) && timelineSentinelKind(text) !== 'marker');
+  let from = -1, kind = '';
+  for (const [i, line] of lines.entries()) for (const [token, name, side] of line.matchAll(TABLE_MARK)) {
+    if (!kind) { if (side === 'begin') [from, kind] = [i, name!]; continue; }
+    if (name !== kind || side !== 'end') return { table, hidden: hidden.fill(true, from) };
+    if (code[i] && !code[from]) continue;
+    const isClean = !code[i] && line.trim() === token && lines[from]!.trim() === token.replace(':end', ':begin')
+      && lines.slice(from, i + 1).every((each, at) => !code[from + at] && isRow(each.trim()));
+    (isClean ? table : hidden).fill(true, from, i + 1);
+    kind = '';
   }
-  return out;
+  return { table, hidden: kind ? hidden.fill(true, from) : hidden };
 }
 
-function saidOf(line: string, code: boolean): Said | null {
+/** `code`: it stands in a code block, or could. */
+function saidOf(line: string, code: boolean, held: Held): Said | null {
   const trimmed = line.trim();
   if (FENCE_LINE.test(trimmed) || (!code && COMMENT.test(trimmed))) return null;
   const text = trimmed.replace(/^[-*+#\s]+/, '').replace(/[\s*]+/g, ' ').trim();
@@ -84,11 +92,11 @@ function saidOf(line: string, code: boolean): Said | null {
   const [, between, rest] = DAY_FIRST.exec(text) ?? [];
   const at = between?.includes('|') ? firstSpacedDash(rest!) : -1;
   const key = (rest ? rest.slice(at + 1) : text).replace(/\s*\[Source:[^\]]*\]/gi, '').trim();
-  return { text, key: key || text, code };
+  return { text, key: key || text, code: code || held === 'closed' };
 }
 
 function outlineOf(lines: string[], code: boolean[], marks: number[]): Outline {
-  const held = heldLines(lines), table = tableLines(lines, code), sections: Section[] = [], all: Said[] = [];
+  const held = heldLines(lines), { table, hidden } = tablesOf(lines, code), sections: Section[] = [], all: Said[] = [];
   let section: Section | null = null, listed = false;
   const open = (name: string, named: boolean, from: number) => {
     section = { name, named, said: [], bare: true, dated: false, stored: false, entries: false, below: marks.length > 0 && from >= marks[0]!, written: false, doubtful: held[from] !== undefined, from, to: lines.length };
@@ -107,21 +115,21 @@ function outlineOf(lines: string[], code: boolean[], marks: number[]): Outline {
       close(i); open(name, true, i);
       continue;
     }
-    const own = section as Section | null, said = table[i] ? null : saidOf(line, code[i]!);
+    const own = section as Section | null, said = table[i] ? null : saidOf(line, code[i]!, held[i]);
     if (said) all.push(said);
     if (!own || !line.trim()) continue;
     const written = !code[i] && isMaterializedMarkerLine(line.trimEnd());
     if (written) own.written = true;
     if (said || table[i] || FENCE_LINE.test(line.trim())) own.bare = false;
     const step = code[i] ? 'other' : bareTimelineSectionLine(line, own.dated ? 1 : 0);
-    const stored = !code[i] && !table[i] && (isEntry(line) || CITED_BULLET.test(line));
+    const stored = !code[i] && !table[i] && (isDatedTimelineLine(line) || TIMELINE_HEADING_RE.test(line) || CITED_BULLET.test(line));
     if (stored) own.stored = true;
-    if (stored || step === 'bullet') own.dated = true;
-    else if (step === 'other' && !written) listed = false;
+    if (stored || step === 'bullet' || (said && !code[i] && FULL_DAY.test(said.text))) own.dated = true;
+    if (!stored && step === 'other' && !written) listed = false;
     if (said) own.said.push(said);
   }
   close(lines.length);
-  return { lines, table, marks, held, sections, said: all };
+  return { lines, table, hidden, marks, held, sections, said: all };
 }
 
 /** A page as it's stored: what it says, and its Timeline apart from it. */
@@ -161,7 +169,7 @@ function bringsItsOwn(was: Outline, now: Outline): boolean {
   const old = was.sections.find(section => section.from === stood), mine = now.sections.find(section => section.from === mark);
   const has = new Set(mine?.said.map(line => line.key)), isHis = ({ said }: Section) => said.length ? said.some(line => has.has(line.key)) : !has.size;
   if (timelineSentinelKind(now.lines[mark]!.trim()) === 'dash') {
-    if (was.marks.length !== 1 || !old?.named || old.name !== mine?.name || (isText(mine) && !wasText(old))) return false;
+    if (was.marks.length !== 1 || !old?.named || old.name !== mine?.name || (isText(mine) && was.sections.some(section => section.below && !wasText(section)))) return false;
     const above = was.sections.filter(({ below, name }) => !below && name === mine.name);
     if (above.some(isHis) || (above.length && has.size && !isHis(old))) return false;
   }
@@ -212,9 +220,9 @@ function cameBack(was: Section[], now: Section[]): Set<Section> {
 /**
  * `left`: the sections of the page's Timeline that the new text leaves out, each as it stood. `had`: the page has a
  * Timeline with something in it. `own`: the new text brings its own, maybe an empty one, so nothing counts as left out.
- * `named`: it has a mark or a heading of a Timeline, whatever the page had.
+ * `named`: it has a mark or a heading of a Timeline, whatever the page had. `hidden`: other readers don't see all of `left`.
  */
-export interface LeftOut { left: string[]; had: boolean; own: boolean; named: boolean }
+export interface LeftOut { left: string[]; had: boolean; own: boolean; named: boolean; hidden: boolean }
 
 /** What a section says, with GBrain's tables taken out of it. */
 const textOf = ({ lines, table, marks }: Outline, { from, to, joined }: Section): string =>
@@ -239,12 +247,14 @@ export function leftOut(page: StoredText, body: string): LeftOut {
   const kept = was.sections.filter(isKept), had = kept.some(section => section.below || IS_TIMELINE_NAME.test(section.name));
   const isMark = mark !== undefined && (now.held[mark] === undefined || (now.held[mark] === 'open' && timelineSentinelKind(now.lines[mark]!.trim()) === 'marker'));
   const said = { had, named: isMark || now.sections.some(section => IS_TIMELINE_NAME.test(section.name) && section.from !== mark && !section.doubtful) };
-  if (!kept.length || bringsItsOwn(was, now) || empties(was, now)) return { ...said, left: [], own: kept.length > 0 };
+  if (!kept.length || bringsItsOwn(was, now) || empties(was, now)) return { ...said, left: [], own: kept.length > 0, hidden: false };
   // An entry that came only inside a code block is an example. Code may come back as text.
   const textIn = (said: Said[], inCode: boolean) => countOf(said.filter(line => inCode || !line.code).map(line => line.text));
   const before = [textIn(was.said, false), textIn(was.said, true)], after = [textIn(now.said, false), textIn(now.said, true)], back = new Set<Section>();
   const byName = (outline: Outline) => Map.groupBy(outline.sections, section => section.name), old = byName(was), sent = byName(now);
   for (const name of new Set(kept.map(section => section.name))) for (const section of cameBack(old.get(name)!, sent.get(name) ?? [])) back.add(section);
   const isSent = (section: Section) => back.has(section) || section.said.every(({ text, code }) => (after[+code]!.get(text) ?? 0) >= before[+code]!.get(text)!);
-  return { ...said, left: kept.filter(section => !isSent(section)).map(section => textOf(was, section)), own: false };
+  const left = kept.filter(section => !isSent(section));
+  const isHidden = ({ from, to, joined }: Section): boolean => was.hidden.slice(from, to).includes(true) || (joined !== undefined && isHidden(joined));
+  return { ...said, left: left.map(section => textOf(was, section)), own: false, hidden: left.some(isHidden) };
 }

@@ -111,12 +111,12 @@ function storedText(prior: PageSnapshot | null | undefined, remote: boolean): St
   return remote ? { compiled_truth: sanitizeRemoteBody(compiled_truth), timeline: sanitizeRemoteBody(timeline) } : { compiled_truth, timeline };
 }
 
-function readTimeline(content: string, slug: string, prior: PageSnapshot | null | undefined, remote: boolean): { section: TimelineSection; left: string[] } {
-  const body = content.slice(frontmatterBodyOffset(content)), { left, had, own, named } = leftOut(storedText(prior, remote) ?? { compiled_truth: '', timeline: '' }, body);
-  if (left.length || (!had && !named)) return { section: 'omitted', left };
-  if (bodyHasTimelineEntries(parseMarkdown(content, slug), slug)) return { section: 'present', left };
+function readTimeline(content: string, slug: string, prior: PageSnapshot | null | undefined, remote: boolean): { section: TimelineSection; left: string[]; hidden: boolean } {
+  const body = content.slice(frontmatterBodyOffset(content)), { left, had, own, named, hidden } = leftOut(storedText(prior, remote) ?? { compiled_truth: '', timeline: '' }, body);
+  if (left.length || (!had && !named)) return { section: 'omitted', left, hidden };
+  if (bodyHasTimelineEntries(parseMarkdown(content, slug), slug)) return { section: 'present', left, hidden };
   // Sections that came back without an entry take none away, unless the caller sent an empty Timeline.
-  return { section: had && !own ? 'omitted' : 'emptied', left };
+  return { section: had && !own ? 'omitted' : 'emptied', left, hidden };
 }
 
 /** What the caller's raw content says about its Timeline section; `prior` is the page it replaces. */
@@ -128,10 +128,10 @@ export function timelineSectionOf(content: string, slug: string, prior?: PageSna
  * The intent with its section read again from the page preparation holds: entries can have come in since admission, and
  * a page whose text is stored in segments is whole only here. `left`: what the content leaves out of the page's Timeline.
  */
-export function timelineIntentNow(intent: Record<string, unknown>, slug: string, prior: PageSnapshot | null, remote: boolean): { intent: Record<string, unknown>; left: string[] } {
-  if (typeof intent.content !== 'string' || !isTimelineSection(intent.timeline_section)) return { intent, left: [] };
-  const { section, left } = readTimeline(intent.content, slug, prior, remote);
-  return { intent: { ...intent, timeline_section: section }, left };
+export function timelineIntentNow(intent: Record<string, unknown>, slug: string, prior: PageSnapshot | null, remote: boolean): { intent: Record<string, unknown>; left: string[]; hidden: boolean } {
+  if (typeof intent.content !== 'string' || !isTimelineSection(intent.timeline_section)) return { intent, left: [], hidden: false };
+  const { section, left, hidden } = readTimeline(intent.content, slug, prior, remote);
+  return { intent: { ...intent, timeline_section: section }, left, hidden };
 }
 
 const MARKER = '<!-- timeline -->';
@@ -139,9 +139,9 @@ const MARKER = '<!-- timeline -->';
 /**
  * When the Timeline was left out, everything that came is the page's text. The parser would take a dated section of it for
  * the Timeline: when no marker follows it, or when a `---` rule stands right above it (`***` is the same rule). `left`
- * goes back below it word for word.
+ * goes back below it word for word, or the save is refused when a broken table of GBrain `hidden` some of it from other readers.
  */
-export function withTimelineLeftOut(content: string, prior: PageSnapshot | null, slug: string, sourceId: string, left: readonly string[]): string {
+export function withTimelineLeftOut(content: string, prior: PageSnapshot | null, slug: string, sourceId: string, left: readonly string[], hidden: boolean): string {
   if (!left.length && !storedText(prior, false)?.timeline.trim()) return content;
   const at = frontmatterBodyOffset(content), lines = content.slice(at).split('\n');
   let ruled = false;
@@ -152,17 +152,14 @@ export function withTimelineLeftOut(content: string, prior: PageSnapshot | null,
   const body = ruled ? lines.join('\n') : content.slice(at);
   if (!left.length) return content.slice(0, at) + (needsEmptyTimelineSentinel(body) ? `${body.trimEnd()}\n\n${MARKER}\n` : body);
   const timeline = left.map(part => withEntryMarkers(part, slug)).join('\n\n'), kept = `${body.trimEnd()}\n\n${MARKER}\n\n${timeline}\n`;
-  // What a broken table of GBrain hides from other readers would be open once it stands without that table.
-  const stored = storedText(prior, true)!, shown = new Set(`${stored.compiled_truth}\n${stored.timeline}`.split('\n').map(line => line.trim()));
-  const opens = sanitizeRemoteBody(timeline).split('\n').some(line => line.trim() && !shown.has(line.trim()));
-  if (opens || splitBody(kept).timeline.trim() !== timeline.trim()) throw timelineOmissionRefusal(slug, sourceId, null);
+  if (hidden || splitBody(kept).timeline.trim() !== timeline.trim()) throw timelineOmissionRefusal(slug, sourceId, null);
   return content.slice(0, at) + kept;
 }
 
 /** A local save's content with what it leaves out of the page's Timeline put back, for a writer outside the coordinator. */
 export function withStoredTimeline(content: string, prior: PageSnapshot | null, slug: string, sourceId: string): string {
-  const { section, left } = readTimeline(content, slug, prior, false);
-  return section === 'omitted' ? withTimelineLeftOut(content, prior, slug, sourceId, left) : content;
+  const { section, left, hidden } = readTimeline(content, slug, prior, false);
+  return section === 'omitted' ? withTimelineLeftOut(content, prior, slug, sourceId, left, hidden) : content;
 }
 
 export function isTimelineSection(value: unknown): value is TimelineSection {

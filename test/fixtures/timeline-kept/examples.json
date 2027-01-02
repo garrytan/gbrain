@@ -492,12 +492,13 @@
     ]
   },
   {
-    "name": "words between the rows of a table of GBrain go with it",
+    "name": "words between the rows of a table of GBrain",
     "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since |\n|--|--|--|--|--|--|\nAsk about the lease.\n| 1 | It rains | take | world | 0.5 | 2026-01-01 |\n<!--- gbrain:takes:end -->\n",
     "sent": "# A\n\nNew text.\n",
     "left": [
-      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
-    ]
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since |\n|--|--|--|--|--|--|\nAsk about the lease.\n| 1 | It rains | take | world | 0.5 | 2026-01-01 |\n<!--- gbrain:takes:end -->"
+    ],
+    "hidden": true
   },
   {
     "name": "a list of years in the text written as a sentence, with the Timeline left out",
@@ -506,5 +507,82 @@
     "left": [
       "## Timeline\n\n- **2026-08-05** | call — Chose a vendor"
     ]
+  },
+  {
+    "name": "a section inside a table of GBrain",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n<!--- gbrain:facts:begin -->\n| # | claim |\n## Visits\n- 2026-02-02: Came by\n## End\n<!--- gbrain:facts:end -->\n",
+    "sent": "# B\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n## Visits\n\nNew plans.\n",
+    "left": [
+      "## Visits\n- 2026-02-02: Came by"
+    ],
+    "hidden": true
+  },
+  {
+    "name": "comments of two dashes are no table of GBrain",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n<!-- gbrain:links:begin -->\n- 2026-02-01: Signed the lease\n<!-- gbrain:links:end -->\n",
+    "sent": "# B\n",
+    "left": [
+      "## Timeline\n\n<!-- gbrain:links:begin -->\n- 2026-02-01: Signed the lease\n<!-- gbrain:links:end -->"
+    ]
+  },
+  {
+    "name": "a section behind a table of GBrain that never ends",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n<!--- gbrain:takes:begin -->\n| # | claim |\n\n## Visits\n\nTwice, in spring.\n",
+    "sent": "# B\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "left": [
+      "## Visits\n\nTwice, in spring."
+    ],
+    "hidden": true
+  },
+  {
+    "name": "the words of a hidden section stand apart in the text",
+    "page": "# A\n\n## Loan to alice-example\nUndecided.\n\n## Loan to bob-example\nApproved.\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n<!--- gbrain:takes:begin -->\n## Loan to alice-example\nApproved.\n",
+    "sent": "# B\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "left": [
+      "## Loan to alice-example\nApproved."
+    ],
+    "hidden": true
+  },
+  {
+    "name": "a rule above the words of the Timeline, whose notes have the entries",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\nSpring plans.\n\n## Notes\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# B\n\n---\n\n## Timeline\n\nWinter plans.\n",
+    "left": [
+      "## Notes\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "an example that begins right behind the sign of a list",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# B\n\n- ```md\n  <!-- timeline -->\n  - **2026-08-01** | meeting — Signed the contract\n  ```\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor"
+    ],
+    "no_place": true
+  },
+  {
+    "name": "the only entry came as an example, and another code block never closes",
+    "page": "# A\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# B\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n\n```md\n- **2026-08-01** | meeting — Signed the contract\n```\n\n```sh\nmake\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "notes without a day in place of a dated heading with a bar",
+    "page": "# A\n\n<!-- timeline -->\n\n## Notes\n\n### 2026-02-01 | desk — Signed the lease\n\nAgreed on the new price.\n",
+    "sent": "# B\n\n## Notes\n\nNew plans.\n",
+    "left": [
+      "## Notes\n\n### 2026-02-01 | desk — Signed the lease\n\nAgreed on the new price."
+    ]
+  },
+  {
+    "name": "a dated line in a table of links, and a new table",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n<!--- gbrain:links:begin -->\n| to |\n|--|\n| notes/old |\n### 2026-02-02 — Comment\n| notes/older |\n<!--- gbrain:links:end -->\n",
+    "sent": "# B\n\n<!--- gbrain:links:begin -->\n| to |\n|--|\n| notes/new |\n<!--- gbrain:links:end -->\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n<!--- gbrain:links:begin -->\n| to |\n|--|\n| notes/old |\n### 2026-02-02 — Comment\n| notes/older |\n<!--- gbrain:links:end -->"
+    ],
+    "hidden": true
   }
 ]

@@ -1308,7 +1308,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const timelineRead = row.operation === 'put_page' || row.operation === 'capture' ? timelineIntentNow(p, row.slug, snapshot, row.authority.remote) : undefined;
   const putPolicy = timelineRead && timelineWritePolicy(timelineRead.intent, row.authority.remote, writer);
   if (putPolicy?.section === 'omitted' && typeof content === 'string') {
-    content = withTimelineLeftOut(content, snapshot, row.slug, row.source_id, putPolicy.preserveOmitted && !putPolicy.drop ? timelineRead!.left : []);
+    content = withTimelineLeftOut(content, snapshot, row.slug, row.source_id, putPolicy.preserveOmitted && !putPolicy.drop ? timelineRead!.left : [], timelineRead!.hidden);
   }
   const privateRequest = authoredRequests(row, p.kind, content, activePack);
   if (privateRequest) assertPrivateRequestAllowed(row, content as string, privateRequest.frontmatter);
