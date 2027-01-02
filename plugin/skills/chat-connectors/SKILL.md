@@ -113,12 +113,12 @@ gbrain connectors sync chatgpt --full          # import everything
 
 **The brain already has an older export from another program?** The sync finds
 those pages by conversation ID, or by title, day and first messages together. An
-unchanged conversation is left alone; one that went on gets its new messages at
-the end of the old page (`gbrain revert <slug> <version>` takes that back). Conversations it
-is not sure about are not saved: `gbrain connectors status <provider>` lists each
+unchanged conversation is left alone; of one that went on, the messages the older page
+lacks are saved on a page of their own that points to it. The older page is never
+changed, so read both for the whole conversation. Conversations it is not sure about are not saved: `gbrain connectors status <provider>` lists each
 with the older page. Show the user that list and let them choose, then run
 `gbrain connectors sync <provider>` with `--same <ID,ID>` (leave them on the older
-page) or `--as-new <ID,ID>` (save them on pages of their own as well). Never decide
+page and save nothing) or `--as-new <ID,ID>` (save them on pages of their own as well). Never decide
 for them, and never delete the older page.
 
 Sync is incremental: a per-provider watermark (`connectors.<provider>.watermark_iso`
