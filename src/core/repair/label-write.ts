@@ -12,6 +12,7 @@
  * GST-2521: every label write raises the page's label guard (raisePageLabelGuard), so an agent write at the page's own
  * tier is held from widening what the owner set.
  */
+import { existsSync, statSync } from 'node:fs';
 import { relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
@@ -22,9 +23,16 @@ import { withTrustKeep } from '../persistence/context.ts';
 import { existingHostIdFor } from '../persistence/identity.ts';
 import { labelEditRefused, type LabelEdit } from '../persistence/label-edit.ts';
 import { getWorktreeBinding, managedPersistenceEnabled } from '../persistence/ownership.ts';
-import { fileSnapshotDifference, labelEditFit, prepareFileTarget } from '../persistence/page-prepare.ts';
+import { applyLabelMark, LABEL_MARK_INTENT, labelMarkContent } from '../persistence/label-mark.ts';
+import type { MarkedText } from '../persistence/label-mark-text.ts';
+import { segmentedOverCeiling } from '../persistence/segmented-apply.ts';
+import { FileBytes } from '../persistence/large-file.ts';
+import { fileMatchesSnapshot, fileSnapshotDifference, labelEditFit, markedFile, prepareFileTarget, segmentedFileMatches } from '../persistence/page-prepare.ts';
 import { readSyncFile } from '../persistence/sync-discovery.ts';
-import { maintenancePreflight, publishMaintenancePage, publishMaintenancePages, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
+import { maintenancePreflight, publishMaintenancePage, publishMaintenancePages, submitMaintenanceIntent, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
+import { PUSH_SCAN_MAX_FILE_BYTES } from '../page-size-policy.ts';
+import { bodyUnread } from '../page-body/page-shape.ts';
+import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import type { RepairItemOutcome } from './core.ts';
 import { raisePageLabelGuard } from '../trust/page-write.ts';
 
@@ -178,4 +186,117 @@ export async function writeLabelPage(ctx: OperationContext, page: { source_id: s
     if ('error' in settled!) throw settled.error;
   } else await publishMaintenancePage(ctx.engine, door, page.slug, write.content, options);
   return (await ctx.engine.readPageSnapshot(page.slug, { sourceId: page.source_id }))?.revision ?? null;
+}
+
+const driftError = (ref: string, sourceId: string, next: string) => opError('source_changed', `${ref} was not written: its file in the source's checkout holds an edit the database lacks.`,
+  `Run gbrain sync --source ${sourceId}, then ${next}.`, { detail: 'file_database_drift' });
+
+/** The file of an unmanaged page a label mark changes, with its marked text; `target` null when the page has none to change, `held` when this repair cannot write it. */
+type CheckoutMark = { target: null } | { held: string } | { drift: string[] } | { refused: string[] } | { target: { bytes: string; marked: MarkedText } };
+async function checkoutMark(engine: BrainEngine, snapshot: PageSnapshot, edit: LabelEdit): Promise<CheckoutMark> {
+  const { source_id: sourceId, slug } = snapshot.page;
+  const { isWriteThroughDisabled } = await import('../write-through.ts');
+  if (await isWriteThroughDisabled(engine)) return { held: 'sync.write_through is off' };
+  const { derivedFileTarget } = await import('../cycle/derived-write-through.ts');
+  const resolved = await derivedFileTarget(engine, slug, sourceId);
+  if (!resolved.ok) return ['no_repo_configured', 'not_canonical'].includes(resolved.skipped) ? { target: null } : { held: resolved.skipped };
+  const { readOnlyCheckout } = await import('../persistence/mirror-read-only.ts');
+  const readOnly = await readOnlyCheckout(engine, sourceId);
+  if (readOnly) return { held: readOnly };
+  const { filePath, sourcePathToBind } = resolved.target;
+  if (!existsSync(filePath)) return { target: null };
+  if (statSync(filePath).size > PUSH_SCAN_MAX_FILE_BYTES || segmentedOverCeiling(snapshot.page)) return { held: 'the file is over the 25 MiB a push check can read' };
+  // silent-read-ok: a missing schema pack reads the file untyped, as every other file comparison does.
+  const pack = (await loadActivePackForEngine(engine, { remote: false, sourceId }).catch(() => null))?.manifest;
+  const file = FileBytes.open(filePath);
+  try {
+    const raw = Buffer.from(file.subarray());
+    const bytes = raw.toString('utf8');
+    if (!Buffer.from(bytes, 'utf8').equals(raw)) return { held: 'the file is not UTF-8 text' };
+    const matches = bodyUnread(snapshot.page) ? await segmentedFileMatches(engine, slug, file, snapshot, async () => sourcePathToBind, pack)
+      : await fileMatchesSnapshot(engine, slug, bytes, snapshot, sourcePathToBind, pack) || await fileMatchesSnapshot(engine, slug, bytes, snapshot, sourcePathToBind, pack, undefined, true);
+    if (!matches) return { drift: await fileSnapshotDifference(engine, slug, bytes, snapshot, sourcePathToBind, pack) };
+    const marked = await markedFile(engine, slug, sourcePathToBind, bytes, edit, snapshot, pack);
+    return 'text' in marked ? { target: { bytes, marked } } : { refused: marked.keys };
+  } finally { file.close(); }
+}
+
+/**
+ * labelFileRefusal for a label mark: why the page's file would not take it now, read from its current bytes and changing
+ * nothing; null when it would, or when the write decides (no file here, a file this host does not own or cannot write).
+ */
+export async function labelMarkRefusal(engine: BrainEngine, snapshot: PageSnapshot, edit: LabelEdit): Promise<LabelFileRefusal | null> {
+  const { source_id: sourceId, slug } = snapshot.page;
+  const refused = (error: OperationError, keys: string[]): LabelFileRefusal => ({ reason: 'label_edit_refused', keys, next: error.suggestion ?? '', error });
+  if (!await managedPersistenceEnabled(engine)) {
+    if (!(await filesInCheckout(engine, [Number(snapshot.page.id)])).has(Number(snapshot.page.id))) return null;
+    const file = await checkoutMark(engine, snapshot, edit);
+    if ('drift' in file) return { reason: 'file_database_drift', keys: file.drift, next: `gbrain sync --source ${sourceId}`, error: driftError(`${sourceId}:${slug}`, sourceId, 'preview the repair again') };
+    return 'refused' in file ? refused(labelEditRefused(snapshot.page, file.refused, edit), file.refused) : null;
+  }
+  const hostId = existingHostIdFor(engine);
+  const binding = hostId ? await getWorktreeBinding(engine, sourceId, hostId) : null;
+  if (!binding?.local_path || binding.owner_host_id !== hostId || binding.state !== 'active') return null;
+  // silent-read-ok: a missing schema pack reads the file untyped, as every other file comparison does.
+  const pack = await loadActivePackForEngine(engine, { remote: false, sourceId }).catch(() => null);
+  try {
+    await prepareFileTarget(engine, { source_id: sourceId, worktree_id: binding.worktree_id, slug }, snapshot, await labelMarkContent(engine, snapshot, edit), hostId!, { activePack: pack?.manifest, labelMark: { edit } });
+    return null;
+  } catch (error) {
+    if (!(error instanceof OperationError)) return null;
+    if (error.code === 'label_edit_refused') return refused(error, error.reason === 'file_differs' ? String(error.detail ?? '').split(',').filter(Boolean) : []);
+    if (error.detail !== 'file_database_drift') return null;
+    const local = (error as OperationError & { localEdit?: { root: string; path: string } }).localEdit;
+    let text: string | null = null;
+    try { if (local && !segmentedOverCeiling(snapshot.page) && statSync(local.path).size <= PUSH_SCAN_MAX_FILE_BYTES) text = readSyncFile(local.root, local.path)?.toString('utf8') ?? null; }
+    catch { text = null; } // silent-read-ok: an unreadable file leaves the refusal standing, without naming what differs.
+    return { reason: 'file_database_drift', keys: local && text !== null ? await fileSnapshotDifference(engine, slug, text, snapshot, relative(local.root, local.path).split(sep).join('/')) : [],
+      next: local ? `gbrain sources reconcile ${sourceId} ${slug} --preview` : error.suggestion ?? '', error };
+  }
+}
+
+/**
+ * One page's label mark at `revision` (persistence/label-mark.ts): through the maintenance door on a managed brain, else the
+ * row and the checkout file in one maintenance transaction, each bound to what was read. The revision it wrote, null when
+ * the page moved, or the held outcome of a file this repair cannot write.
+ */
+export async function writeLabelMark(ctx: OperationContext, page: { source_id: string; slug: string }, write: { revision: string; edit: LabelEdit; requestId: () => Promise<string>; preview: string }): Promise<string | null | RepairItemOutcome> {
+  const { engine } = ctx;
+  const ref = `${page.source_id}:${page.slug}`;
+  const door = await maintenancePreflight(engine, page.source_id);
+  const revision = async (exec: BrainEngine) => (await exec.readPageSnapshot(page.slug, { sourceId: page.source_id }))?.revision ?? null;
+  if (door) {
+    await submitMaintenanceIntent(engine, door, page.slug, { kind: LABEL_MARK_INTENT, expected_revision: write.revision, label_edit: write.edit }, await write.requestId());
+    return revision(engine);
+  }
+  const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
+  if (snapshot?.revision !== write.revision) return null;
+  const path = (await filesInCheckout(engine, [Number(snapshot.page.id)])).get(Number(snapshot.page.id));
+  const held = (why: string): RepairItemOutcome => ({ applied: false, outcome: 'file_backed', detail: { path: path! },
+    reason: `${ref} has a file in its source's checkout (${path}) that this repair cannot write (${why}), and a database-only write would come back from the file `
+      + `at the next sync. Make the change in that file by hand, commit it, then run: gbrain sync --source ${page.source_id}` });
+  const file: CheckoutMark = path ? await checkoutMark(engine, snapshot, write.edit) : { target: null };
+  if ('held' in file) return held(file.held);
+  if ('drift' in file) throw driftError(ref, page.source_id, `preview ${write.preview} again`);
+  if ('refused' in file) throw labelEditRefused(page, file.refused, write.edit);
+  let unwritable: string | undefined;
+  try {
+    return await maintenanceTransaction(engine, async tx => {
+      await tx.lockPageKeys([{ sourceId: page.source_id, slug: page.slug }]);
+      if (await revision(tx) !== write.revision) return null;
+      await applyLabelMark(tx, snapshot, write.edit, file.target?.marked);
+      if (file.target) {
+        const { writePageThrough } = await import('../write-through.ts');
+        const written = await writePageThrough(tx, page.slug, { sourceId: page.source_id, expectedFileBytes: file.target.bytes, fileText: file.target.marked.text, ownBytes: true });
+        if (!written.written) {
+          if (written.skipped !== 'file_changed') unwritable = written.skipped ?? written.error ?? 'the write failed';
+          throw opError('source_changed', `${ref} was not written: its file changed after it was read.`, `Preview ${write.preview} again; the page is listed with its current state.`);
+        }
+      }
+      return revision(tx);
+    });
+  } catch (error) {
+    if (unwritable) return held(unwritable);
+    throw error;
+  }
 }

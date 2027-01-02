@@ -143,7 +143,7 @@ export function spliceLabelLines(text: string, edit: LabelEdit): { text: string;
     const value = block[at[0]!]!.slice(block[at[0]!]!.indexOf(':') + 1).trim();
     let next = at[0]! + 1;
     if (!value) while (BLOCK_ITEM.test(block[next] ?? '')) items.add(next++);
-    if ((!value && next === at[0]! + 1) || /^[|>&*!]/.test(value) || /^[ \t]+\S/.test(block[next] ?? '')) return null;
+    if ((!value && next === at[0]! + 1 && (key !== 'visibility' || /^[ \t]*-(?:[ \t]|\r?\n|$)/.test(block[next] ?? ''))) || /^[|>&*!]/.test(value) || /^[ \t]+\S/.test(block[next] ?? '')) return null;
   }
   const kept = block.filter((line, index) => !items.has(index) && !edit.remove.some(key => keyLine(key).test(line)));
   const eol = lines[0]!.endsWith('\r\n') ? '\r\n' : '\n';

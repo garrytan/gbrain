@@ -65,7 +65,7 @@ import { atomMovedOriginPrivateSql, atomOriginSlugSql, chronicleMovedOriginPriva
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairPlanOptions, type RepairScope, type RepairSettlement, type RepairCursor } from './core.ts';
 import { openTwins, openTwinsLines, openTwinsWarning, type OpenTwins } from '../access/open-twins.ts';
 import { ownerMemberId } from '../access/owner.ts';
-import { filesInCheckout, labelFileRefusal, writeLabelFile, writeLabelPage, type LabelFileRefusal } from './label-write.ts';
+import { filesInCheckout, labelFileRefusal, labelMarkRefusal, writeLabelFile, writeLabelMark, writeLabelPage, type LabelFileRefusal } from './label-write.ts';
 import { applyReaders, planReaders, raiseGuardOnly, raiseReadersGuard, readersBatch, readersGitCounts, readersGuardOnly, readersOutcome, readersWrite, retireReaders, READERS_PHASE, type ReadersItem, type ReadersWrite } from './readers.ts';
 import type { LabelEdit } from '../persistence/label-edit.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -406,20 +406,35 @@ async function labelWrite(ctx: Parameters<RepairHandler['apply']>[0], item: Repa
   return typeof written === 'string' ? null : written;
 }
 
-/** A page item's label write: the page rendered with its new visibility, and the one label line that changes in its file. */
-function visibilityWrite(snapshot: PageSnapshot, to: string): { content: string; edit: LabelEdit } {
-  return { content: serializePageToMarkdown({ ...snapshot.page, frontmatter: { ...snapshot.page.frontmatter, visibility: to } }, snapshot.tags), edit: { set: { visibility: to }, remove: [] } };
+/**
+ * A page item's write is a label mark (persistence/label-mark.ts): the label on the row and in the file, nothing else of
+ * either, whatever the file looks like and however the body is stored. Outcomes as labelWrite's.
+ */
+async function markWrite(ctx: Parameters<RepairHandler['apply']>[0], item: RepairItem, snapshot: PageSnapshot, to: string): Promise<RepairItemOutcome | true> {
+  const edit: LabelEdit = { set: { visibility: to }, remove: [] };
+  const refusal = await labelMarkRefusal(ctx.engine, snapshot, edit);
+  if (refusal?.reason === 'label_edit_refused') throw refusal.error;
+  let written: Awaited<ReturnType<typeof writeLabelMark>>;
+  try {
+    // `mark`: the id of a label edit an older gbrain tried at this revision stays that request's own.
+    written = await writeLabelMark(ctx, item, { revision: snapshot.revision, edit, preview: 'gbrain repair visibility',
+      requestId: () => repairRequestId(ctx, 'visibility', item, `${snapshot.revision}:mark`) });
+  } catch (error) {
+    return missingFileHeld(item, error);
+  }
+  if (written === null) throw opError('revision_conflict', `${item.source_id}:${item.slug} changed after it was read, so it was not written.`,
+    'Preview gbrain repair visibility again; the page is listed with its current state.');
+  return typeof written === 'string' ? true : written;
 }
 
 /** GST-2603: a previewed page whose label write its file would refuse now; listed as held, outside the preview hash and the approved set. */
 interface HeldVisibility { item: string; reason: LabelFileRefusal['reason']; keys: string[]; next: string }
-/** The preview's check of one page item against its file's current bytes, as the apply's write compares them (repair/label-write.ts labelFileRefusal). */
+/** The preview's check of one page item against its file's current bytes, as the apply's write compares them (repair/label-write.ts labelMarkRefusal). */
 async function heldPage(engine: BrainEngine, item: VisibilityItem): Promise<HeldVisibility | null> {
   if (isFactPhase(item.target.phase) || !item.change || item.change.from === item.change.to) return null;
   const snapshot = await engine.readPageSnapshot(item.slug, { sourceId: item.source_id });
-  if (!snapshot || Number(snapshot.page.id) !== item.target.id || isSegmentedPage(snapshot.page)) return null;
-  const write = visibilityWrite(snapshot, item.change.to);
-  const refusal = await labelFileRefusal(engine, snapshot, write.content, write.edit);
+  if (!snapshot || Number(snapshot.page.id) !== item.target.id) return null;
+  const refusal = await labelMarkRefusal(engine, snapshot, { set: { visibility: item.change.to }, remove: [] });
   return refusal && { item: `${item.source_id}:${item.slug}`, reason: refusal.reason, keys: refusal.keys, next: refusal.next };
 }
 
@@ -627,8 +642,7 @@ export const visibilityRepair: RepairHandler = {
         .changes.find(c => c.id === target.id);
       if (!fresh || fresh.from !== item.change.from || fresh.to !== item.change.to) return false;
       if (item.change.from === item.change.to) return await raiseGuardOnly(ctx.engine, { ...item, target }, frontmatter => frontmatter.visibility === item.change!.to);
-      const write = visibilityWrite(snapshot, item.change.to);
-      return await labelWrite(ctx, item, snapshot, write.content, write.edit) ?? true;
+      return markWrite(ctx, item, snapshot, item.change.to);
     });
   },
 };

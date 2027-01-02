@@ -8,6 +8,7 @@ import { readCanonicalAsImported } from '../frontmatter-inference.ts';
 import { comparableFrontmatter, parseMarkdown, resolveParsedSubtype, type ParseOpts } from '../markdown.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { scanText } from '../secret-scan.ts';
+import { scanTextStream } from '../secret-scan-stream.ts';
 import { parseTakesFence, renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { alignWithStored } from './align-stored.ts';
 import { digest, sha256 } from './digest.ts';
@@ -67,6 +68,14 @@ const warnLeftAsItIs = ({ sourcePath, slug }: Pick<KeptImport, 'sourcePath' | 's
 export function secretOnlyInRawText(raw: string, rendered: string): boolean {
   const known = new Set(scanText(rendered).map(finding => finding.fingerprint));
   return scanText(raw).some(finding => !known.has(finding.fingerprint));
+}
+
+/** secretOnlyInRawText for a file too large to hold as one string; the page is rendered only when the file shows a secret at all. */
+export async function secretOnlyInRawStream(raw: AsyncIterable<Uint8Array>, rendered: () => AsyncIterable<Uint8Array>): Promise<boolean> {
+  const found = await scanTextStream(raw);
+  if (!found.length) return false;
+  const known = new Set((await scanTextStream(rendered())).map(finding => finding.fingerprint));
+  return found.some(finding => !known.has(finding.fingerprint));
 }
 
 /**

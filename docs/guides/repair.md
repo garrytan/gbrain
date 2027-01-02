@@ -30,7 +30,7 @@ gbrain repair google-file-modes --apply         # explicit-only
 gbrain repair --all --apply                     # every automatic kind in order
 ```
 
-For large brains, apply `visibility` one previewed window at a time (`--class facts|events|aliases|lineage`, `--slug <slug>`, `--slugs-file <file>`, `--readers <list|none>`, all with `--apply --expect <hash>`). Every visibility edit is label-only and keeps the page's trust tier. <a id="propose-readers"></a>On multi-person brains, `gbrain repair visibility --propose [--source <id>]` generates per-reader-set slug files from matched member emails without mutating anything. Full semantics and CLI options: [Visibility apply semantics](../reference/repair-runbook.md#visibility-apply-semantics) and [Options and exit codes](../reference/repair-runbook.md#options-and-exit-codes).
+For large brains, apply `visibility` one previewed window at a time (`--class facts|events|aliases|lineage`, `--slug <slug>`, `--slugs-file <file>`, `--readers <list|none>`, all with `--apply --expect <hash>`). Every visibility edit is label-only and keeps the page's trust tier. `--slug` marks any page private, also one whose file has no header, one stored in pieces and one with a faulty facts table. <a id="propose-readers"></a>On multi-person brains, `gbrain repair visibility --propose [--source <id>]` generates per-reader-set slug files from matched member emails without mutating anything. Full semantics and CLI options: [Visibility apply semantics](../reference/repair-runbook.md#visibility-apply-semantics) and [Options and exit codes](../reference/repair-runbook.md#options-and-exit-codes).
 
 ## Repair kinds at a glance
 

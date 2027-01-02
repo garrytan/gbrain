@@ -133,8 +133,10 @@ export interface WritePageThroughOpts {
   expectedFileHash?: string | null;
   /** The caller commits the file itself (#8073: one commit per batch), so the hardened per-file commit is skipped. */
   deferCommit?: boolean;
-  /** GST-2468: the exact file to write instead of the page rendered from its row (a label-only write keeps the file's own bytes). Inline pages only. */
+  /** GST-2468: the exact file to write instead of the page rendered from its row (a label-only write keeps the file's own bytes). Inline pages only, unless `ownBytes`. */
   fileText?: string;
+  /** `fileText` is the page's own file with only its label lines changed, so a page stored in segments takes it too (label-mark.ts). */
+  ownBytes?: boolean;
 }
 
 export function withNoRepoWriteThroughWarning<T extends { written: boolean; skipped?: string; warning?: string }>(result: T, sourceId: string, operation = 'put_page'): T {
@@ -511,18 +513,18 @@ export async function writePageThrough(
     }
 
     const segmented = isSegmentedPage(writtenPage);
-    if (segmented && (opts.inlineOnly || opts.fileText !== undefined)) return { written: false, skipped: 'segmented_page' };
+    if (segmented && (opts.inlineOnly || (opts.fileText !== undefined && !opts.ownBytes))) return { written: false, skipped: 'segmented_page' };
     if (segmented && opts.frontmatterOverrides) {
       return { written: false, error: `page ${slug} is stored in segments, and its file is streamed as gbrain export writes it, without frontmatter overrides` };
     }
-    const rendered = segmented ? null : opts.fileText ?? serializePageToMarkdown(writtenPage, await engine.getTags(slug, { sourceId }), {
+    const rendered = opts.fileText !== undefined ? opts.fileText : segmented ? null : serializePageToMarkdown(writtenPage, await engine.getTags(slug, { sourceId }), {
       frontmatterOverrides: opts.frontmatterOverrides,
     });
     const md = rendered !== null && existsSync(filePath) ? (await import('./persistence/kept-frontmatter.ts')).withFileDigits(readFileSync(filePath, 'utf-8'), rendered) : rendered;
     // A segmented body alone over the cap is refused before its segments are streamed to measure the file.
-    const overByBody = segmented && Number((writtenPage as { body_bytes?: number | string | null }).body_bytes ?? 0) > PUSH_SCAN_MAX_FILE_BYTES;
-    const streamed = segmented && !overByBody ? await segmentedPageFile(engine, slug, sourceId) : null;
-    if (segmented && !overByBody && !streamed) return { written: false, skipped: 'page_not_found_after_write' };
+    const overByBody = segmented && rendered === null && Number((writtenPage as { body_bytes?: number | string | null }).body_bytes ?? 0) > PUSH_SCAN_MAX_FILE_BYTES;
+    const streamed = segmented && rendered === null && !overByBody ? await segmentedPageFile(engine, slug, sourceId) : null;
+    if (segmented && rendered === null && !overByBody && !streamed) return { written: false, skipped: 'page_not_found_after_write' };
     // The pre-push secret scan refuses to push any file it cannot scan, so a
     // file over its cap would block every later push of the brain repo.
     if (overByBody || (md !== null ? Buffer.byteLength(md, 'utf-8') : streamed!.bytes) > PUSH_SCAN_MAX_FILE_BYTES) {

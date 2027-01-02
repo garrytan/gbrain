@@ -32,6 +32,7 @@ const EXEMPT = {
   'src/core/persistence/connector-fact-retirement.ts': 'strikes only the fence rows a connector wrote, through prepareFenceRowRetirement (preparePageMutation underneath); it adds no claim and is local-only',
   'src/core/persistence/forget-prepare.ts': 'a withdrawal strikes rows that already carry the claim (it adds no claim; a remote caller passes guardRemoteForget), as the withdrawal mirror it replaces rewrote those pages; doctor core_memory reports any overage',
   'src/core/persistence/file-repair.ts': 'publishes bytes the owner approved with gbrain repair frontmatter --apply',
+  'src/core/persistence/label-mark.ts': 'gbrain repair visibility, run by the owner on the command line: the page row and its file change only in the privacy label; text, size and core marking stay as they are, so nothing the core guard counts changes',
   'src/core/persistence/grandfather.ts': 'adopts pages that already exist at activation; no content change',
   'src/core/persistence/import-prepare.ts': 'owner-run local import (gbrain import); doctor reports any overage',
   'src/core/persistence/sync-image.ts': 'owner git edits (managed sync image branch, prepared through importImageFile as import-prepare.ts is); doctor core_memory reports any overage',

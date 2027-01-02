@@ -69,6 +69,8 @@ const PAGES: Record<string, { file: string; stamp: string }> = {
 };
 /** A page whose frontmatter holds only what a file with no frontmatter imports as (its title from the slug), stamped validate:false. */
 const bare = (slug: string) => 'Body of ' + slug.split('/').pop() + '.' + NL;
+/** The same page with its frontmatter as one flow mapping, which has no label line to edit. */
+const flow = (slug: string) => framed(slug).replace(/^---\n([\s\S]*?)\n---\n/, (_all, block: string) => '---' + NL + '{' + block.split(NL).join(', ') + '}' + NL + '---' + NL);
 const framed = (slug: string) => note(parseMarkdown(bare(slug), slug).title, [], bare(slug).trimEnd());
 
 async function capture(fn: () => Promise<void>): Promise<string> {
@@ -211,8 +213,8 @@ for (const backend of testBackends()) describe('[' + backend + '] label repairs 
     await seed(engine, root, Object.fromEntries(slugs.map(slug => [slug, framed(slug)])), Object.fromEntries(slugs.map(slug => [slug, PAGES['notes/grand-example']!.stamp])));
     const preview = await repair(engine, slugArgs(slugs));
     expect(listedItems(preview)).toEqual(slugs.map(slug => 'default:' + slug).sort());
-    // batch-3: the same page without a frontmatter block (no label line to edit); batch-5: a hand edit.
-    writeFileSync(join(root, 'notes/batch-3.md'), bare('notes/batch-3'));
+    // batch-3: the same page with its frontmatter as one flow mapping (no label line to edit); batch-5: a hand edit.
+    writeFileSync(join(root, 'notes/batch-3.md'), flow('notes/batch-3'));
     writeFileSync(join(root, 'notes/batch-5.md'), framed('notes/batch-5').replace('Body of', 'Edited body of'));
     const applied = await run(engine, [...slugArgs(slugs), '--apply', '--expect', preview.preview_hash]);
     expect({ applied: applied.result.applied, declined: applied.result.declined, stopped: applied.result.stopped, complete: applied.result.complete, exit: applied.exit })
@@ -225,14 +227,14 @@ for (const backend of testBackends()) describe('[' + backend + '] label repairs 
       expect(onDisk(root, slug)).toBe(withVisibility(framed(slug)));
       expect((await row(engine, slug)).frontmatter).toMatchObject({ visibility: 'private', validate: false });
     }
-    expect(onDisk(root, 'notes/batch-3')).toBe(bare('notes/batch-3'));
+    expect(onDisk(root, 'notes/batch-3')).toBe(flow('notes/batch-3'));
   }, { databaseUrl, setup }), 240_000);
 
   test('label-edit refusals never count toward item_failures_systemic: five pages whose label line cannot be edited decline, the sixth applies, and the next preview holds them', () => managedBrain(async ({ engine, root }) => {
     const slugs = [1, 2, 3, 4, 5, 6].map(n => 'notes/line-' + n);
     await seed(engine, root, Object.fromEntries(slugs.map(slug => [slug, framed(slug)])));
     const preview = await repair(engine, slugArgs(slugs));
-    for (const slug of slugs.slice(0, 5)) writeFileSync(join(root, slug + '.md'), bare(slug));
+    for (const slug of slugs.slice(0, 5)) writeFileSync(join(root, slug + '.md'), flow(slug));
     const applied = await run(engine, [...slugArgs(slugs), '--apply', '--expect', preview.preview_hash]);
     expect({ applied: applied.result.applied, declined: applied.result.declined, stopped: applied.result.stopped, complete: applied.result.complete, exit: applied.exit })
       .toEqual({ applied: 1, declined: { label_edit_refused: 5 }, stopped: undefined, complete: true, exit: 0 });
