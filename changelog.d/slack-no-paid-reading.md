@@ -1,0 +1,3 @@
+**Slack as yourself: no model is paid to take facts out of your messages.**
+
+Pages from your own Slack are saved and searchable, also by meaning, and that costs only their embeddings. Facts and ideas aren't read out of them: not when a page is saved, not each time a new message changes it, and not at night. A busy workspace changes hundreds of pages a day, so it would be a bill nobody asked for. Each page says so in its header (`facts_backstop: false`, `extract_atoms: false`, `conversation_parseable: false`). Pages from the Slack bot are read as before. Guide: [docs/guides/slack-as-yourself.md](docs/guides/slack-as-yourself.md).

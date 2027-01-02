@@ -345,6 +345,9 @@ export function slackStoredMessages(page: { text: string; ids: unknown }, daySta
   });
 }
 
+/** A person's own Slack is thousands of pages that change all day: saved and searchable, but no model is paid to read one. */
+const NO_PAID_READING = { facts_backstop: false, extract_atoms: false, conversation_parseable: false };
+
 export function renderSlackDay(input: SlackDayInput): string {
   const { channel, day } = input;
   const isPrivate = input.privateOnly || channel.isPrivate;
@@ -364,6 +367,7 @@ export function renderSlackDay(input: SlackDayInput): string {
     messages: count,
     ...(count ? { slack_ids: messages.map(headerWord).join(' ') } : {}),
     ...(isPrivate ? { visibility: 'private' } : {}),
+    ...(channel.kind ? NO_PAID_READING : {}),
   };
   const lines = [`# ${inline(names.title)} ${day}`, '',
     `${names.line} (${channel.id}) · **Day:** ${day} (${input.timezone}${channel.kind && input.timezone !== 'UTC' ? ', message times in UTC' : ''}) · **Messages:** ${count}`, '', ...messages.flatMap(m => m.lines)];
