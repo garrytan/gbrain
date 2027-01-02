@@ -9,7 +9,7 @@ import { MemoryCollectorStore } from '../src/core/connectors/saving-memory.ts';
 import { commitConnectorCredentialAsync } from '../src/core/connectors/credentials.ts';
 import { __resetMountedBrainForTests } from '../src/core/brain-registry.ts';
 import { parseMarkdown } from '../src/core/markdown.ts';
-import { collectSlackPerson, slackCollector, slackPersonChoice } from '../src/core/slack/collector.ts';
+import { collectSlackPerson, slackCollector, slackPersonChoice, slackShelf } from '../src/core/slack/collector.ts';
 import { slackPersonFlags, slackPersonSpec } from '../src/core/slack/person-add.ts';
 import { SLACK_CHAT_KINDS } from '../src/core/slack/types.ts';
 import type { CollectorSettings, CollectorSource } from '../src/core/connectors/saving.ts';
@@ -44,6 +44,22 @@ const items = (store: MemoryCollectorStore, source: CollectorSource) => store.pa
 const text = (store: MemoryCollectorStore, source: CollectorSource) => store.pages(source).map(p => p.markdown).join('\n');
 
 describe('Slack as the person, saved', () => {
+  test('a part of a conversation that a killed run left behind doesn\'t come back with the position of a later one', () => here(async () => {
+    await signIn('acme');
+    const store = new MemoryCollectorStore(() => NOW), { source } = await add(store, workspace());
+    const part = (read_to: number | null) => ({ read_to, threads_at: 0, newest: null, recent: null, older: [], turn: 0, days: {} });
+    const position = { version: 1 as const, account: { team: 'TACME00001', user: 'UOWNER0001' }, people: {}, turns: 0 };
+    await store.withAccount(source, async run => { await run.keep({ ...position, chats: [] }); await run.keep(part(NOW), 'CFIRST0001'); });
+    await store.withAccount(source, async run => {
+      const shelf = slackShelf(run), now = (await shelf.position())!;
+      Object.assign(now.chats, { CFIRST0001: part(null), CSECOND001: part(null) });
+      await shelf.savePosition(now, 'CSECOND001');
+      expect(Object.keys((await shelf.position())!.chats)).toEqual(['CSECOND001']);
+      await shelf.savePosition(now);
+      expect((await shelf.position())!.chats).toEqual({ CFIRST0001: part(null), CSECOND001: part(null) });
+    });
+  }));
+
   test('two workspaces side by side: each with its own sign-in, its own source and its own position, every page private', async () => here(async () => {
     const store = new MemoryCollectorStore(() => NOW);
     const acme = workspace(), widget = workspace({ teamId: 'TWIDGET001', person: 'UOLIVE0002', users: { UOLIVE0002: { name: 'Olive Example' }, UBOB000001: { name: 'Bob Example' } },

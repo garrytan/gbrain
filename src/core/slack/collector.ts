@@ -55,7 +55,9 @@ class RefusedByBrain extends Error {
 
 /** Puts the pages and the position into the brain. */
 export function slackShelf(run: CollectorRun): SlackShelf {
-  const keepRest = ({ chats, ...rest }: SlackPersonPosition) => run.keep({ ...rest, chats: Object.keys(chats) } satisfies KeptRest);
+  // A conversation counts once its part was written: an older part of it, from before other settings, must not come back.
+  const written = new Set<string>();
+  const keepRest = ({ chats, ...rest }: SlackPersonPosition) => run.keep({ ...rest, chats: Object.keys(chats).filter(id => written.has(id)) } satisfies KeptRest);
   return {
     assertOwnerOnly: async () => {
       if (!run.source.ownerOnly) throw new OperationError('invalid_params', `The source ${run.source.id} is shared, and what Slack shows one person is for that person alone. Nothing was read.`,
@@ -66,11 +68,15 @@ export function slackShelf(run: CollectorRun): SlackShelf {
       if (!rest) return null;
       return { ...rest, chats: Object.fromEntries(rest.chats.flatMap(id => {
         const chat = run.position<SlackChatPosition>(id);
+        if (chat) written.add(id);
         return chat ? [[id, chat]] : [];
       })) };
     },
     savePosition: async (position, chat) => {
-      for (const id of chat === undefined ? Object.keys(position.chats) : [chat]) await run.keep(position.chats[id]!, id);
+      for (const id of chat === undefined ? Object.keys(position.chats) : [chat]) {
+        await run.keep(position.chats[id]!, id);
+        written.add(id);
+      }
       await keepRest(position);
     },
     savePage: async ({ path, markdown, chat, day }) => {
