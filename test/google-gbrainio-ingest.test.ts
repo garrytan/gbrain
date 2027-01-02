@@ -245,6 +245,26 @@ for (const managed of [true, false]) for (const [what, slug, purged, strip, byHa
   }
 }), 180_000);
 
+for (const managed of [true, false]) test(`gbrain.io source: a grown private-senders list makes your own page private that can't be saved under its name, managed writes ${managed ? 'on' : 'off'}`, async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const file = privateList(['nobody@elsewhere.example.invalid']);
+    const config = gbrainioConfig({ g_private_senders_file: file });
+    const f = await (managed ? boundSource : source)(engine, config);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    // From before the names of pages were lower case.
+    await engine.executeRaw(`INSERT INTO pages(source_id, slug, type, title, compiled_truth, frontmatter) VALUES($1, 'notes/Deal-Email', 'note', 'Deal', 'My own words.', '{"participants":["stranger@example.invalid"]}'::jsonb)`, [f.id]);
+    if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const cfg = parseGoogleSourceConfig(config, f.dir);
+    fakeGbrainio(MAIL.map((m) => ({ ...m })));
+    await runGoogleSync(engine, f.id, cfg, options);
+    await settleConnectorWrites(engine, f.id);
+    writeFileSync(file, 'nobody@elsewhere.example.invalid\nstranger@example.invalid\n');
+    await runGoogleSync(engine, f.id, cfg, options);
+    expect(await engine.executeRaw("SELECT compiled_truth AS text, frontmatter->>'visibility' AS visibility FROM pages WHERE source_id=$1 AND slug='notes/Deal-Email'", [f.id])).toEqual([{ text: 'My own words.', visibility: 'private' }]);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+  }
+}), 180_000);
+
 test('gbrain.io source: re-tiering stops at a usage limit, resumes, and never deletes a page whose thread is gone', async () => withEnv(env, async () => {
   for (const engine of engines) {
     const file = privateList(['nobody@elsewhere.example.invalid']);

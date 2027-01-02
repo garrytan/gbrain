@@ -831,13 +831,18 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
     try {
       const page = await readPageTrustState(deps.engine, deps.sourceId, slug);
       if (!page) continue;
+      let refused = 'the page could not be saved';
       try {
         await writePageLabels(deps.engine, { sourceId: deps.sourceId, slug, expectedRevision: page.revision, tier: page.tier, labels: { visibility: 'private' }, confirmation: { via: 'preview_hash' }, inFile: true });
       } catch (e) {
         if (e instanceof LockStolenError) throw e;
-        // Its file has an edit that isn't in the brain yet, say. Who may read the page doesn't wait for that.
-        await closePages(deps.engine, [page.pageId]);
-        deps.log(`[google] ${slug} is private now in this brain, but its file doesn't say so: ${e instanceof Error ? e.message : String(e)}`);
+        refused = e instanceof Error ? e.message : String(e);
+      }
+      const after = await readPageTrustState(deps.engine, deps.sourceId, slug);
+      if (after && after.snapshot.page.frontmatter.visibility !== 'private') {
+        // Its file has an edit that isn't in the brain yet, or the page can't be saved as it is, say. Who may read it doesn't wait for that.
+        await closePages(deps.engine, [after.pageId]);
+        deps.log(`[google] ${slug} is private now in this brain, but its file doesn't say so: ${refused}`);
       }
       rewritten++;
     } catch (e) {
