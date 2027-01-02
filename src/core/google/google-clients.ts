@@ -758,6 +758,17 @@ export class CalendarClient extends GoogleApiClient {
     }
   }
 
+  /** Whether the sign-in is for `account`: its main calendar has the account's address as its id. */
+  async isSignedInAs(account: string, opts: { signal?: AbortSignal } = {}): Promise<boolean> {
+    try {
+      const { id } = await this.fetchJSON<{ id?: string }>(`${calendarBaseUrl()}/calendars/${DEFAULT_CALENDAR_ID}?fields=id`, 'calendar-json', opts);
+      return id?.toLowerCase() === account.toLowerCase();
+    } catch (e) {
+      if (calendarUnreadableStatus(e) !== null) return false;
+      throw e;
+    }
+  }
+
   /**
    * Enumerate every calendar the account can read (calendarList). Discovery
    * only — the sweep still reads ONE calendar per source, so this exists to

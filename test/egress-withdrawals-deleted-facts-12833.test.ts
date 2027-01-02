@@ -246,6 +246,8 @@ describe('#12833 egress, deleted-page convergence, and concept prefetch', () => 
         ]);
 
         // Pass 2: ZERO deleted-page snapshot reads and ZERO persistence_requests replays.
+        // Pass 1 started the background writer, which polls that table by itself on a slow machine; a replay would start it again.
+        await disposePersistenceConsumer(engine);
         let deletedSnapshotReads = 0;
         let persistenceRequestReads = 0;
         const origSnap = engine.readPageSnapshot;
