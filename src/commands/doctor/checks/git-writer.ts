@@ -93,7 +93,7 @@ function lagging(found: Checkout[], now: number, named: boolean): Omit<Check, 'n
     const lag = lagBehind(c.top, '@{u}', DIFF_TIMEOUT_MS);
     if (!lag || ageMs(lag.behind, now) <= CHECKOUT_LAG_WARN_MS) return [];
     const blocking = lag.blocking ?? [], age = ageMs(lag.behind, now);
-    return [{ root: c.top, source_ids: c.source_ids, behind: lag.behind.commits, oldest_missing_at: lag.behind.since, missing_since: lag.behind.missing_since, hours: Math.floor(age / 3_600_000), last_fetched: lastFetched(c.top)?.toISOString() ?? null,
+    return [{ root: c.top, source_ids: c.source_ids, behind: lag.behind.commits, oldest_missing_at: lag.behind.since, missing_since: lag.behind.missing_since ?? lag.behind.since, hours: Math.floor(age / 3_600_000), last_fetched: lastFetched(c.top)?.toISOString() ?? null,
       late: !followsAnother(c.top) && (age >= BEHIND_LIMIT_MS || (blocking.length > 0 && age >= BEHIND_ASK_MS)), ...(named ? { blocking: blocking.slice(0, MAX_LISTED) } : {}), blocking_count: blocking.length, ...(lag.unread ? { unread: true } : {}),
       lines: named ? blockingLines(c.top, blocking) : blockingCounts(blocking), notice: named ? behindNotice(c.top, lag.behind, blocking, now) : null }];
   }).sort((a, b) => Number(b.late) - Number(a.late) || b.hours - a.hours);
