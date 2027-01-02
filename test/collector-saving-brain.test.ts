@@ -1,0 +1,242 @@
+/**
+ * The `CollectorStore` of a brain (`src/core/connectors/saving-brain.ts`), on brains with and without the write journal.
+ * PGLite here; Postgres through test/e2e/collector-saving-postgres.test.ts.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { performSync } from '../src/commands/sync/perform.ts';
+import { ConnectorAuthError, ConnectorRateLimitedError } from '../src/core/connectors/client.ts';
+import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
+import { BrainCollectorStore, collectorLockId, COLLECTOR_STATE_OP } from '../src/core/connectors/saving-brain.ts';
+import type { Collector, CollectorPage, CollectorSource } from '../src/core/connectors/saving.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { activatePersistence } from '../src/core/persistence/activation.ts';
+import { connectorWaitBudget } from '../src/core/persistence/connector-sync.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { removeSource } from '../src/core/sources-ops.ts';
+import { connectTemplateBrain } from './helpers/brain-template.ts';
+import { collectorStoreContract, pageOf, type StoreUnderTest } from './helpers/collector-store-contract.ts';
+import { options } from './helpers/connector-fixture.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+
+const owner = (engine: BrainEngine, sourceId: string) => ({ engine, sourceId, config: { engine: engine.kind }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } });
+
+for (const backend of testBackends()) for (const managed of [false, true]) {
+  let engine: BrainEngine;
+  let home: string;
+  let close = async () => {};
+  beforeAll(async () => {
+    home = mkdtempSync(join(tmpdir(), 'gbrain-collector-'));
+    if (backend === 'pglite') engine = await connectTemplateBrain(join(home, 'database'));
+    else ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    if (managed) { await registerLocalWriter(engine, 'cli'); await activatePersistence(engine, { confirmQuiesced: true }); }
+  }, 120_000);
+  afterAll(async () => {
+    await disposePersistenceConsumer(engine);
+    await engine.disconnect();
+    await close();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const make = (): StoreUnderTest => ({
+    store: async () => new BrainCollectorStore(engine, options),
+    pages: async source => Object.fromEntries((await engine.executeRaw<{ slug: string; compiled_truth: string }>('SELECT slug, compiled_truth FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [source.id])).map(page => [page.slug, page.compiled_truth])),
+    removeForGood: async (source, _item, slug) => {
+      const { revision } = (await engine.readPageSnapshot(slug, { sourceId: source.id }))!;
+      await submitPageMutation(owner(engine, source.id) as never, { operation: 'delete_page', params: { slug, purge: true, expected_revision: revision } });
+    },
+    removeSource: async source => { await removeSource(engine, { id: source.id, confirmDestructive: true, remote: false }); },
+    loseLock: async source => { await engine.executeRaw('DELETE FROM gbrain_cycle_locks WHERE id=$1', [collectorLockId(source.account)]); },
+    addsText: false,
+  });
+  collectorStoreContract(`${backend}, ${managed ? 'with' : 'without'} the write journal`, make);
+
+  describe(`a collector's pages and runs: ${backend}, ${managed ? 'with' : 'without'} the write journal`, () => {
+    let accounts = 0;
+    const open = async () => {
+      const store = new BrainCollectorStore(engine, options);
+      return { store, source: await store.openSource({ account: { service: 'front', id: `team-${++accounts}` }, ownerOnly: true }) };
+    };
+    const config = async (source: CollectorSource) => (await engine.executeRaw<{ config: Record<string, unknown> }>('SELECT config FROM sources WHERE id=$1', [source.id]))[0]!.config;
+    const sync = async (source: CollectorSource, collect: Collector['collect'], more: Record<string, unknown> = {}) =>
+      runCollectorSync(engine, source.id, await config(source), { ...options, sourceId: source.id, ...more }, { front: { everyMinutes: 15, load: async () => ({ service: 'front', collect }) } });
+    const save = (...pages: CollectorPage[]): Collector['collect'] => async run => { for (const page of pages) await run.savePage(page); await run.keep(pages.length); };
+    const write = (source: CollectorSource, operation: 'put_page' | 'delete_page' | 'restore_page', params: Record<string, unknown>) => submitPageMutation(owner(engine, source.id) as never, { operation, params } as never);
+    const pages = (source: CollectorSource) => make().pages(source);
+    const header = async (source: CollectorSource, slug: string) => (await engine.executeRaw<{ frontmatter: Record<string, unknown> }>('SELECT frontmatter FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [source.id, slug]))[0]?.frontmatter;
+
+    test('a sync says what it did, and --full reads from the start', async () => {
+      const { source } = await open();
+      expect(await sync(source, save(pageOf('1', 'One.')), { dryRun: true })).toMatchObject({ status: 'dry_run' });
+      expect(await pages(source)).toEqual({});
+      expect(await sync(source, save(pageOf('1', 'One.'), pageOf('2', 'Two.')))).toMatchObject({ status: 'synced', added: 2, modified: 0 });
+      expect(await sync(source, save(pageOf('1', 'One.'), pageOf('2', 'Two, edited.')))).toMatchObject({ status: 'synced', added: 0, modified: 1 });
+      const positions: unknown[] = [];
+      expect(await sync(source, async run => { positions.push(run.position()); })).toMatchObject({ status: 'up_to_date' });
+      await sync(source, async run => { positions.push(run.position()); }, { full: true });
+      expect(positions).toEqual([2, null]);
+      expect(await header(source, 'posts/1')).toMatchObject({ collector_item: '1', source_kind: 'front', ingested_via: 'connector:collector', visibility: 'private' });
+      await expect(runCollectorSync(engine, source.id, await config(source), options, {})).rejects.toThrow('has no collector for front');
+      await expect(performSync(engine, { ...options, sourceId: source.id })).rejects.toThrow('has no collector for front');
+      expect(Object.keys(await pages(source)).sort()).toEqual(['posts/1', 'posts/2']);
+    });
+
+    test('a sync that stops says why', async () => {
+      const { store, source } = await open();
+      await store.withAccount(source, async () => { await expect(sync(source, async () => {})).rejects.toMatchObject({ name: 'SyncLockBusyError' }); });
+      await expect(sync(source, async () => { throw new ConnectorAuthError('the key was refused'); })).rejects.toThrow('the key was refused');
+      expect((await store.status(source)).lastRun?.stopped).toEqual({ reason: 'signed_out', message: 'the key was refused' });
+      expect(await sync(source, async () => { throw new ConnectorRateLimitedError('slow down', Date.now() + 60_000); })).toMatchObject({ status: 'partial', stopped_on: 'usage_limit' });
+      expect(await sync(source, async () => ({ stopped: { reason: 'run_limit', message: 'The time is over.' } }))).toMatchObject({ status: 'partial', reason: 'timeout' });
+      expect(await sync(source, save(pageOf('1', 'One.', { path: '/outside.md' })))).toMatchObject({ status: 'partial', failedFiles: 1 });
+      await expect(sync(source, async run => { await make().loseLock(source); await run.savePage(pageOf('1', 'One.')); })).rejects.toMatchObject({ name: 'LockStolenError' });
+      expect(await pages(source)).toEqual({});
+    });
+
+    test('a page somebody wrote is never written on or deleted', async () => {
+      const { store, source } = await open();
+      await write(source, 'put_page', { slug: 'posts/1', content: '---\ntype: note\ntitle: Mine\n---\n\nMy own page.\n' });
+      await write(source, 'put_page', { slug: 'notes/about-2', content: '---\ntype: note\ntitle: About two\ncollector_item: "2"\n---\n\nMy notes on two.\n' });
+      await store.withAccount(source, async run => {
+        expect(await run.savePage(pageOf('1', 'One.'))).toMatchObject({ status: 'refused', code: 'path_taken' });
+        expect(await run.savePage(pageOf('2', 'Two.'))).toEqual({ status: 'saved', slug: 'posts/2' });
+        expect(await run.deletePage('1', 'service_deleted')).toEqual({ status: 'absent' });
+        expect((await run.deletePage('2', 'service_deleted')).status).toBe('deleted');
+      });
+      const left = await pages(source);
+      expect(Object.keys(left).sort()).toEqual(['notes/about-2', 'posts/1']);
+      expect(left['posts/1']).toContain('My own page.');
+      expect(left['notes/about-2']).toContain('My notes on two.');
+    });
+
+    test('a page the owner made private stays private when its item changes', async () => {
+      const { store, source } = await open();
+      await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'One.', { private: false })); });
+      expect((await header(source, 'posts/1'))!.visibility).toBeUndefined();
+      const { page, revision } = (await engine.readPageSnapshot('posts/1', { sourceId: source.id }))!;
+      await write(source, 'put_page', { slug: 'posts/1', expected_revision: revision, content: `---\n${Object.entries({ type: 'note', title: page.title, ...page.frontmatter, visibility: 'private' }).map(([key, value]) => `${key}: ${JSON.stringify(value)}\n`).join('')}---\n\n${page.compiled_truth}\n` });
+      await store.withAccount(source, async run => { expect((await run.savePage(pageOf('1', 'One, edited.', { private: false }))).status).toBe('saved'); });
+      expect((await header(source, 'posts/1'))!.visibility).toBe('private');
+      expect((await pages(source))['posts/1']).toContain('One, edited.');
+    });
+
+    test('a header that cannot name its item is refused', async () => {
+      const { store, source } = await open();
+      await store.withAccount(source, async run => {
+        for (const markdown of ['No header.', '---\ntype: note\n\nNo end.', '---\ntype: note\ncollector_item: "9"\n---\n\nAnother item.'])
+          expect(await run.savePage({ item: '1', path: 'posts/1.md', markdown, private: true })).toMatchObject({ status: 'refused', code: 'invalid_page' });
+        expect((await run.savePage(pageOf('odd: "1" #\u2028', 'Odd.', { path: 'posts/odd.md' }))).status).toBe('saved');
+        expect((await run.savePage(pageOf('odd: "1" #\u2028', 'Odd.', { path: 'posts/odd.md' }))).status).toBe('unchanged');
+      });
+      expect(Object.keys(await pages(source))).toEqual(['posts/odd']);
+    });
+
+    test('calls sent at once are saved one after the other', async () => {
+      const { store, source } = await open();
+      const result = await store.withAccount(source, async run => {
+        const saved = await Promise.all([...Array(5).keys()].map(n => run.savePage(pageOf(String(n), `Number ${n}.`))));
+        expect(saved.map(({ status }) => status)).toEqual(Array(5).fill('saved'));
+        void run.savePage(pageOf('last', 'Not waited for.'));
+      });
+      expect(result.saved).toBe(6);
+      expect(Object.keys(await pages(source))).toHaveLength(6);
+    });
+
+    test('a page of more than a megabyte is read whole and added to', async () => {
+      const { store, source } = await open();
+      const long = Array.from({ length: 45_000 }, (_, n) => `Line ${n} of a very long day.`).join('\n');
+      const result = await store.withAccount(source, async run => {
+        expect((await run.savePage(pageOf('1', long))).status).toMatch(/saved|pending/);
+        const before = (await run.page('1'))!;
+        expect(before).toContain(long);
+        expect((await run.savePage(pageOf('1', '', { markdown: `${before.trimEnd()}\n\nThe evening.\n` }))).status).toMatch(/saved|pending/);
+        expect(await run.page('1')).toContain('The evening.');
+      });
+      expect(result).toMatchObject({ saved: 2, refused: 0, stopped: null });
+    }, 60_000);
+
+    test('a removed source leaves nothing of what was set aside', async () => {
+      const { store, source } = await open();
+      await store.withAccount(source, async run => { await run.setAside({ item: 'x' }, new Error('unreadable')); });
+      const kept = () => engine.executeRaw('SELECT op FROM op_checkpoints WHERE op=$1 AND completed_keys->0->>\'source_id\'=$2', [COLLECTOR_STATE_OP, source.id]);
+      expect(await kept()).toHaveLength(1);
+      await removeSource(engine, { id: source.id, confirmDestructive: true, remote: false });
+      expect(await kept()).toEqual([]);
+    });
+
+    if (managed) {
+      test('a page the journal turns down is set aside, and the position goes on', async () => {
+        const { store, source } = await open();
+        installFaultHook(async point => { if (point === 'consumer:preparing') throw new OperationError('page_too_large', 'This page is too large.'); });
+        try {
+          const result = await store.withAccount(source, async run => {
+            expect(await run.savePage(pageOf('1', 'One.'))).toMatchObject({ status: 'refused', code: 'page_too_large' });
+            installFaultHook(undefined);
+            expect((await run.savePage(pageOf('2', 'Two.'))).status).toBe('saved');
+            await run.keep(2);
+          });
+          expect(result).toMatchObject({ saved: 1, pending: 0, refused: 1, aside: 1, stopped: null });
+        } finally { installFaultHook(undefined); }
+        await store.withAccount(source, async run => {
+          expect(run.position<number>()).toBe(2);
+          expect((await run.savePage(pageOf('1', 'One.'))).status).toBe('saved');
+        });
+        expect((await store.status(source)).lastRun).toMatchObject({ saved: 1, aside: 0 });
+        expect(Object.keys(await pages(source)).sort()).toEqual(['posts/1', 'posts/2']);
+      });
+
+      test('a page that failed after it was accepted is set aside, and the next run reads that stretch again', async () => {
+        const { store, source } = await open();
+        const gate = Promise.withResolvers<void>();
+        const before = connectorWaitBudget.ms;
+        connectorWaitBudget.ms = 1_500;
+        installFaultHook(async point => { if (point === 'consumer:preparing') await gate.promise; });
+        try {
+          const result = await store.withAccount(source, async run => {
+            expect((await run.savePage(pageOf('1', 'One.'))).status).toBe('pending');
+            await engine.executeRaw("UPDATE persistence_requests SET state='failed', error_code='internal_error', error_message='synthetic' WHERE source_id=$1 AND NOT (state = ANY(ARRAY['committed','failed']))", [source.id]);
+            installFaultHook(undefined);
+            gate.resolve();
+            await run.keep(1);
+          });
+          expect(result).toMatchObject({ saved: 0, pending: 0, refused: 1, aside: 1, stopped: null });
+        } finally { installFaultHook(undefined); gate.resolve(); connectorWaitBudget.ms = before; }
+        await store.withAccount(source, async run => {
+          expect(run.position()).toBeNull();
+          expect((await run.savePage(pageOf('1', 'One.'))).status).toBe('saved');
+          await run.keep(1);
+        });
+        await store.withAccount(source, async run => { expect(run.position<number>()).toBe(1); });
+        expect((await store.status(source)).lastRun).toMatchObject({ aside: 0 });
+        expect(Object.keys(await pages(source))).toEqual(['posts/1']);
+      });
+
+      test('a position waits for the pages accepted before it', async () => {
+        const { store, source } = await open();
+        await store.withAccount(source, async run => { await run.keep(1); });
+        const gate = Promise.withResolvers<void>();
+        const before = connectorWaitBudget.ms;
+        connectorWaitBudget.ms = 1_500;
+        installFaultHook(async point => { if (point === 'consumer:preparing') await gate.promise; });
+        try {
+          const result = await store.withAccount(source, async run => { expect((await run.savePage(pageOf('1', 'One.'))).status).toBe('pending'); await run.keep(2); });
+          expect(result).toMatchObject({ saved: 0, pending: 1 });
+          expect(await pages(source)).toEqual({});
+          const seen: unknown[] = [];
+          await store.withAccount(source, async run => { seen.push(run.position()); });
+          expect(seen).toEqual([1]);
+        } finally { installFaultHook(undefined); gate.resolve(); connectorWaitBudget.ms = before; }
+        await store.withAccount(source, async run => { expect((await run.savePage(pageOf('1', 'One.'))).status).toBe('unchanged'); await run.keep(2); });
+        await store.withAccount(source, async run => { expect(run.position<number>()).toBe(2); });
+        expect(Object.keys(await pages(source))).toEqual(['posts/1']);
+      });
+    }
+  });
+}

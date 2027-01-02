@@ -28,8 +28,9 @@ describe('the store in memory', () => {
     await store.withAccount(source, async run => {
       expect((await run.savePage(pageOf('1', 'One.'))).status).toBe('pending');
       await run.keep(1);
-      expect(run.position()).toBeNull();
+      expect(run.position<number>()).toBe(1);
     });
+    await store.withAccount(source, async run => { expect(run.position()).toBeNull(); });
     expect(store.pages(source)).toEqual([]);
     store.settle();
     expect(store.pages(source)).toHaveLength(1);
