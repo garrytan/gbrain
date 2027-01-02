@@ -304,7 +304,7 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
     expect(await pages(id)).toHaveLength(21);
   }, 120_000);
 
-  test('a day of which Slack deleted only the older part by age keeps its page whole, read for the first time after an upgrade or with --full', async () => {
+  test('a day of which Slack deleted only the older part by age keeps all its messages, read for the first time after an upgrade or with --full', async () => {
     for (const full of [false, true]) {
       const fake = workspace();
       fake.channels = fake.channels.slice(0, 1);
@@ -317,12 +317,12 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
       general.messages[1]!.edited = { ts: slackTs(NOW) };
       fake.hiddenBefore = at(2, 12) / 1000;
       const result = await run(id, cfg, fake, { now: NOW + HOUR, full });
-      expect([result.added, result.modified, result.deleted]).toEqual([0, 0, 0]);
-      expect((await pages(id)).find(r => r.slug === slug)!.body).toBe(before);
+      expect([result.added, result.deleted]).toEqual([0, 0]);
+      expect((await pages(id)).find(r => r.slug === slug)!.body).toBe(before.replace('for now.', 'for now. _(edited)_'));
     }
   });
 
-  test('a thread whose first message aged out and left only its place keeps the page, and so does one that lost its older reply', async () => {
+  test('a thread whose first message aged out and left only its place stays whole, and so does one that lost its older reply', async () => {
     for (const lost of ['first', 'reply'] as const) {
       const fake = workspace();
       fake.channels = fake.channels.slice(0, 1);
@@ -338,9 +338,103 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
       const late = { ts: slackTs(NOW), user: 'UBOB000001', text: 'A late reply.' };
       thread.replies!.push(late);
       const result = await run(id, cfg, fake, { now: NOW + HOUR });
-      expect([result.added, result.modified, result.deleted]).toEqual([0, 0, 0]);
-      expect((await pages(id))[0]!.body).toBe(before!.body);
+      expect([result.added, result.deleted]).toEqual([0, 0]);
+      expect((await pages(id))[0]!.body).toBe(`${before!.body.replace('**Messages:** 3', '**Messages:** 4')}\n**Bob Example** (${dayOf(0)} 12:00 PM): ↳ A late reply.`);
     }
+  });
+
+  test('a day that lost its older messages by age still takes what was written, corrected and answered later, and --full changes nothing', async () => {
+    const fake = workspace();
+    fake.channels = fake.channels.slice(0, 1);
+    const say = (hour: number, text: string, user = 'UALICE0001') => ({ ts: slackTs(at(2, hour)), user, text });
+    const question = { ...say(10, 'Who orders the boxes?\n\nBy noon, please.'), replies: [{ ...say(11, 'I can.', 'UBOB000001') }] };
+    const noon = say(12, 'The price is 14.');
+    fake.channels[0]!.messages = [say(9, 'Good morning.'), question, noon];
+    const { id, cfg } = await slackSource(fake);
+    await run(id, cfg, fake, { now: at(2, 13) });
+    Object.assign(question, { subtype: 'tombstone', user: 'USLACKBOT', text: 'This message was deleted.' });
+    question.replies.push(say(15, 'Done.', 'UBOB000001'));
+    Object.assign(noon, { text: 'The price is 14.50.' });
+    fake.channels[0]!.messages = [question, noon, say(16, 'Alice signs on Monday.')];
+    const now = at(-5, 9) + HOUR / 2;
+    expect((await run(id, cfg, fake, { now })).modified).toBe(1);
+    const [page] = await pages(id);
+    expect(page!.body.split('\n').slice(4)).toEqual([
+      `**Alice Example** (${dayOf(2)} 9:00 AM): Good morning.`,
+      `**Alice Example** (${dayOf(2)} 10:00 AM): Who orders the boxes?`, 'By noon, please.',
+      `**Bob Example** (${dayOf(2)} 11:00 AM): ↳ I can.`, `**Bob Example** (${dayOf(2)} 3:00 PM): ↳ Done.`,
+      `**Alice Example** (${dayOf(2)} 12:00 PM): The price is 14.50.`, `**Alice Example** (${dayOf(2)} 4:00 PM): Alice signs on Monday.`]);
+    expect(page!.body).toContain('**Messages:** 6');
+    for (const full of [false, true]) expect((await run(id, cfg, fake, { now: now + 60_000, full })).modified).toBe(0);
+    fake.channels[0]!.messages = [];
+    await run(id, cfg, fake, { now: now + 2 * HOUR });
+    expect((await pages(id))[0]!.body).toBe(page!.body);
+  });
+
+  test('a message that becomes a day old during the sync, and ages out then, keeps its page', async () => {
+    const fake = workspace();
+    fake.channels = Array.from({ length: 6 }, (_, i) => ({ id: `CMINUTE00${i}`, name: `minute-${i}`, messages: [{ ts: slackTs(NOW), user: 'UALICE0001', text: `Note ${i}.` }] }));
+    const { id, cfg } = await slackSource(fake);
+    await run(id, cfg, fake, { now: NOW + HOUR });
+    fake.calls.length = 0;
+    const now = () => NOW + DAY - 60_000 + fake.calls.length * 10_000;
+    const serve = slackFetch(fake);
+    await runSlackSync(engine, id, cfg, options, { now, api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', sleep: async () => {}, minDelayMs: 0, now,
+      fetchImpl: (url, init) => { fake.hiddenBefore = (now() - DAY) / 1000; return serve(url, init); } }) });
+    expect(now()).toBeGreaterThan(NOW + DAY);
+    expect(await pages(id)).toHaveLength(6);
+  });
+
+  test('a bot\'s reply that is left out doesn\'t stand in for the message that aged out in the same minute', async () => {
+    const fake = workspace();
+    fake.channels = fake.channels.slice(0, 1);
+    const thread = fake.channels[0]!.messages[0]!;
+    fake.channels[0]!.messages = [thread];
+    thread.replies = [{ ts: slackTs(at(2, 9) + 10_000), bot_id: 'BHELPER001', subtype: 'bot_message', text: 'Ticket opened.' }];
+    const { id, cfg } = await slackSource(fake, { s_skip: 'bot_message' });
+    await run(id, cfg, fake);
+    const [before] = await pages(id);
+    Object.assign(thread, { subtype: 'tombstone', user: 'USLACKBOT', text: 'This message was deleted.' });
+    await run(id, cfg, fake, { now: NOW + HOUR });
+    expect((await pages(id))[0]!.body).toBe(before!.body);
+  });
+
+  test('a reply that was also sent to the channel keeps its page when its thread aged out, and leaves it when someone deletes it', async () => {
+    for (const [isAged, isAlone] of [[true, true], [true, false], [false, true], [false, false]]) {
+      const fake = workspace();
+      fake.channels = fake.channels.slice(0, 1);
+      const say = (when: number, text: string) => ({ ts: slackTs(when), user: 'UALICE0001', text });
+      const thread = say(at(4, 9), 'The thread begins.'), between = say(at(3, 9), 'In between.'), other = say(at(1, 11), 'Something else.');
+      const sent = { ...say(at(1, 10), 'For everyone.'), subtype: 'thread_broadcast', thread_ts: thread.ts };
+      fake.channels[0]!.messages = [{ ...thread, replies: [sent] }, between, sent, ...(isAlone ? [] : [other])];
+      const { id, cfg } = await slackSource(fake);
+      await run(id, cfg, fake);
+      fake.channels[0]!.messages = [...(isAged ? [] : [thread]), between, ...(isAlone ? [] : [other])];
+      for (const hour of [1, 2]) await run(id, cfg, fake, { now: NOW + hour * HOUR });
+      const body = (await pages(id)).find(r => r.slug === daySlug('CGENERAL01', 1))?.body;
+      expect(body?.includes('For everyone.') ?? false).toBe(isAged);
+      expect(body?.includes('Something else.') ?? false).toBe(!isAlone);
+    }
+  });
+
+  test('a message quoted in notes on a page isn\'t taken for one that is missing', async () => {
+    const fake = workspace();
+    fake.channels = fake.channels.slice(0, 1);
+    const general = fake.channels[0]!;
+    general.messages.splice(3, 1);
+    const { id, cfg } = await slackSource(fake);
+    await run(id, cfg, fake);
+    const slug = daySlug('CGENERAL01', 1);
+    await engine.executeRaw(`UPDATE pages SET compiled_truth = compiled_truth || $3 WHERE source_id=$1 AND slug=$2`,
+      [id, slug, '\n\n## Notes added to this page\n\n<!--- gbrain:own-text:begin -->\n**Alice Example** (2025-01-10 9:00 AM): Quoted from last year.\n<!--- gbrain:own-text:end -->\n']);
+    general.messages.find(m => m.text === 'Day two update.')!.text = 'Day two, corrected.';
+    await run(id, cfg, fake, { now: NOW + HOUR });
+    general.messages = general.messages.filter(m => m.text !== 'Day two, corrected.');
+    general.messages.push({ ts: slackTs(at(1, 12)), user: 'UALICE0001', text: 'Another one.' });
+    await run(id, cfg, fake, { now: NOW + 2 * HOUR });
+    const { body } = (await pages(id)).find(r => r.slug === slug)!;
+    expect(body).not.toContain('Day two');
+    expect(body).toContain('Another one.');
   });
 
   test('what people delete still leaves the brain: on the same day always, later while Slack shows something older', async () => {

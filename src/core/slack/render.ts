@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto';
 import { dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
-import type { SlackPageEntry } from './aging.ts';
+import { withAgedEntries, type SlackPageEntry, type SlackStoredDay } from './aging.ts';
 import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSkippable, SlackUser } from './types.ts';
 
 /** A rendered page larger than this is held, never truncated. */
@@ -26,6 +26,10 @@ export const MAX_SLACK_PAGE_BYTES = 2 * 1024 * 1024;
 /** Bumped when the render changes, so every day in the lookback re-renders once. */
 const RENDER_VERSION = 1;
 const DELETED = '_(message deleted)_';
+const REPLY = '↳ ';
+const BROADCAST = `${REPLY}(thread reply, also sent to the channel) `;
+/** The first line of a message on a page, but not of one it forwards. */
+const ENTRY_RE = /^\*\*(.+?)\*\* \((\d{4}-\d{2}-\d{2}) (\d{1,2}):(\d{2}) ([AP])M\): (?!↪ \(forwarded by )(.*)$/;
 
 export class SlackPageTooLargeError extends Error {
   readonly code = 'connector_item_too_large';
@@ -129,6 +133,8 @@ export interface SlackDayInput {
   users: Readonly<Record<string, SlackUser>>;
   privateOnly: boolean;
   skip: readonly SlackSkippable[];
+  /** What the stored page has, when Slack dropped some of it by age. */
+  aged?: SlackStoredDay;
 }
 
 /** Whether a message is left out of the page (T11 skips; Slack's own thread-join noise is never a turn). */
@@ -195,31 +201,48 @@ function chatNames(channel: SlackChannelInfo): { title: string; line: string } {
   return { title: `#${name}`, line: `**Channel:** #${inline(name)}` };
 }
 
-/** The messages and replies of a stored day page, without what they forward (see `oldestGone`). */
+/** The messages and replies of a day page, each with the lines under it up to the next one or an empty line. */
 export function slackPageEntries(text: string): SlackPageEntry[] {
-  return [...text.matchAll(/^\*\*.+?\*\* \((\d{4}-\d{2}-\d{2}) (\d{1,2}):(\d{2}) ([AP])M\): (?!↪ \(forwarded by )(.*)$/gm)].map(([, day, hour, minute, half, said]) => ({
-    at: Date.parse(`${day}T${String(Number(hour) % 12 + (half === 'P' ? 12 : 0)).padStart(2, '0')}:${minute}:00Z`),
-    isPlace: said!.endsWith(DELETED),
-  }));
+  const entries: SlackPageEntry[] = [];
+  let open: SlackPageEntry | null = null;
+  for (const line of text.split('\n')) {
+    const [, speaker, day, hour, minute, half, said] = ENTRY_RE.exec(line) ?? [];
+    if (said !== undefined) {
+      const isBroadcast = said.startsWith(BROADCAST);
+      open = { at: Date.parse(`${day}T${String(Number(hour) % 12 + (half === 'P' ? 12 : 0)).padStart(2, '0')}:${minute}:00Z`), isPlace: said.endsWith(DELETED),
+        isBroadcast, isReply: !isBroadcast && said.startsWith(REPLY), speaker: speaker!, said, lines: [line] };
+      entries.push(open);
+    } else if (!line.trim()) open = null;
+    else if (open) { open.lines.push(line); open.said += `\n${line}`; }
+  }
+  return entries;
 }
+
+export const slackThreadOf = (frontmatter: Record<string, unknown> | null | undefined): string | null => typeof frontmatter?.slack_thread_ts === 'string' && Number(frontmatter.slack_thread_ts) > 0 ? frontmatter.slack_thread_ts : null;
 
 export function renderSlackDay(input: SlackDayInput): string {
   const { channel, day } = input;
   const isPrivate = input.privateOnly || channel.isPrivate;
   const shown = input.messages.filter(m => !skippedMessage(m, input.skip));
-  const body: string[] = [];
+  let body: string[] = [];
   let count = 0;
   for (const m of shown) {
     const broadcast = m.subtype === 'thread_broadcast';
-    body.push(...messageLines(m, input.users, broadcast ? '↳ (thread reply, also sent to the channel) ' : ''));
+    body.push(...messageLines(m, input.users, broadcast ? BROADCAST : ''));
     count++;
     if (broadcast) continue;
     for (const reply of input.replies.get(m.ts) ?? []) {
       if (reply.subtype === 'thread_broadcast' || skippedMessage(reply, input.skip)) continue;
-      body.push(...messageLines(reply, input.users, '↳ '));
+      body.push(...messageLines(reply, input.users, REPLY));
       count++;
     }
   }
+  if (input.aged) {
+    const entries = withAgedEntries(input.aged.entries, slackPageEntries(body.join('\n')));
+    body = entries.flatMap(e => e.lines);
+    count = entries.length;
+  }
+  const threads = [input.aged?.thread, ...shown.filter(m => m.subtype === 'thread_broadcast').map(m => m.thread_ts)].filter(ts => !!ts).sort((a, b) => Number(a) - Number(b));
   const names = chatNames(channel);
   const frontmatter: Record<string, unknown> = {
     type: 'slack',
@@ -232,6 +255,7 @@ export function renderSlackDay(input: SlackDayInput): string {
     slack_channel: channel.name,
     ...(channel.kind ? { slack_chat_kind: channel.kind } : {}),
     messages: count,
+    ...(threads[0] ? { slack_thread_ts: threads[0] } : {}),
     ...(isPrivate ? { visibility: 'private' } : {}),
   };
   const lines = [`# ${inline(names.title)} ${day}`, '',

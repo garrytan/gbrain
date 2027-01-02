@@ -7,6 +7,8 @@ export interface FakeSlackMessage {
   attachments?: Array<Record<string, unknown>>;
   /** Replies (each with thread_ts set to this message's ts on the wire). */
   replies?: FakeSlackMessage[];
+  /** The thread of a reply that was also sent to the channel. */
+  thread_ts?: string;
 }
 export interface FakeSlackChannel { id: string; name: string; isPrivate?: boolean; member?: boolean; archived?: boolean; messages: FakeSlackMessage[];
   /** A direct message with this person; a group message with these. */
@@ -35,7 +37,7 @@ export interface FakeSlack {
 }
 
 const wire = (m: FakeSlackMessage) => ({ type: 'message', ts: m.ts, text: m.text,
-  ...(m.user ? { user: m.user } : {}), ...(m.subtype ? { subtype: m.subtype } : {}), ...(m.edited ? { edited: m.edited } : {}),
+  ...(m.user ? { user: m.user } : {}), ...(m.subtype ? { subtype: m.subtype } : {}), ...(m.thread_ts ? { thread_ts: m.thread_ts } : {}), ...(m.edited ? { edited: m.edited } : {}),
   ...(m.bot_id ? { bot_id: m.bot_id } : {}), ...(m.bot_profile ? { bot_profile: m.bot_profile } : {}), ...(m.files ? { files: m.files } : {}), ...(m.attachments ? { attachments: m.attachments } : {}),
   ...(m.replies?.length ? { thread_ts: m.ts, reply_count: m.replies.length, latest_reply: m.replies.at(-1)!.ts } : {}) });
 
