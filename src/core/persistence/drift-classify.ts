@@ -56,6 +56,7 @@ export const FAST_IMPORT_EXCLUDED_OPERATIONS: ReadonlySet<string> = new Set([
 
 export const FAST_IMPORT_ELIGIBLE_SUBMIT_JOB_KINDS: ReadonlySet<string> = new Set([
   'managed_maintenance_page',
+  'managed_maintenance_page_label',
   'managed_maintenance_adopt_fact_fence',
   'managed_maintenance_fence_facts',
   'managed_maintenance_conversation_facts',

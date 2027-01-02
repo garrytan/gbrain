@@ -20,6 +20,7 @@ import { classifyImportHold, comparableFrontmatter, frontmatterBodyOffset, front
 import { alignWithStored } from './align-stored.ts';
 import { keepStoredFlushStart, trimBody } from '../trim-body.ts';
 import { keptWithoutTag, secretOnlyInRawText } from './kept-import-file.ts';
+import { markedFileText, type MarkedText } from './label-mark-text.ts';
 import { assertLargePageReplacement, emptyOverwriteRefusal } from './large-page-guard.ts';
 import { readCanonicalAsImported } from '../frontmatter-inference.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -76,7 +77,7 @@ import { fileIsOldRendering, knownFileBytes } from './unimported-file.ts';
 import { recordsNoFileOrigin, slugPathFile } from './unbound-pages.ts';
 import { isOriginTwinPage } from './origin-twins.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
-import { materializedSnapshot, sealAppliedPage, segmentedRebuildOwed } from './segmented-apply.ts';
+import { materializedSnapshot, sealAppliedPage, segmentedRebuildOwed, segmentedOverCeiling } from './segmented-apply.ts';
 import { isStagingBodyRef, prepareStagedUpload } from './page-upload.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
@@ -127,7 +128,7 @@ import { fenceRepairCommit, keptFrontmatterCommit, withNoteOf } from './effect-m
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 import { POLICY_KEYS } from './reconcile-additive.ts';
 import { assertNumbersKept, keepFrontmatter, withFileDigits } from './kept-frontmatter.ts';
-import { keepLeftOutLabels, labelEditRefused, readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
+import { keepLeftOutLabels, labelEditedFrontmatter, labelEditRefused, readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
 import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type PreparedPagePurge } from './page-purge.ts';
@@ -516,6 +517,8 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
     clock?: ClaimPhaseClock;
     /** GST-2468: a label-only maintenance write edits only the label lines of the file it matches (labelEditFile). */
     labelEdit?: LabelEdit;
+    /** A label mark (label-mark.ts): the file that holds the page keeps every byte but its label lines. \`read\` gets its reading before and after, when it fits in one string. */
+    labelMark?: { edit: LabelEdit; read?: (marked: MarkedText) => void };
     /** GST-5715 (Loop 3 #5): true when this publication touches companion pages in addition to row.slug (disables single-page fast-import). */
     multiPageTargets?: boolean;
     mirrorStrippedRows?: readonly StrippedFenceRow[];
@@ -602,6 +605,57 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
     if (error instanceof OperationError && error.code === 'source_changed') Object.assign(error, { importFile: { root, path } });
     throw error;
   } finally { if (before instanceof FileBytes) before.close(); }
+}
+
+/**
+ * `text` with the label lines changed (label-mark-text.ts), differing from the page with that label in nothing it did not
+ * already differ in; else the fields it would newly differ in. A page imported before gbrain read a title, type or date
+ * from the path of a file without a header holds the plain reading, so that one is tried as well.
+ */
+export async function markedFile(engine: BrainEngine, slug: string, sourcePath: string, text: string, edit: LabelEdit, snapshot: PageSnapshot, activePack?: ParseOpts['activePack']): Promise<MarkedText | { keys: string[] }> {
+  snapshot = (await materializedSnapshot(engine, snapshot))!;
+  const page = { ...snapshot.page, frontmatter: labelEditedFrontmatter(snapshot.page.frontmatter ?? {}, edit) };
+  const held = new Set(await fileSnapshotDifference(engine, slug, text, snapshot, sourcePath, activePack));
+  let keys: string[] | null = null;
+  for (const infer of [true, false]) {
+    const marked = markedFileText(slug, sourcePath, text, edit, activePack, infer);
+    if (!marked) continue;
+    const added = (await fileSnapshotDifference(engine, slug, marked.text, { ...snapshot, page }, sourcePath, activePack)).filter(key => !held.has(key));
+    if (!added.length) return marked;
+    keys ??= added;
+  }
+  return { keys: keys ?? [] };
+}
+
+const MARK_PIECE_BYTES = 1024 * 1024;
+/**
+ * The file a label mark publishes over one that holds the page: its own bytes with the label lines changed. It must still hold
+ * the page, with the label, or the mark refuses and names what differs. A file too large for one string is changed in its
+ * head and the rest is copied piece by piece. `secrets`: gbrain's own rendering would not show a secret the header has.
+ */
+async function labelMarkFile(engine: BrainEngine, file: { slug: string; path: string; before: Buffer | FileBytes; sourcePath: string; snapshot: PageSnapshot; activePack?: ParseOpts['activePack']; content: string | Uint8Array | StreamedFileContent | null },
+  mark: NonNullable<NonNullable<Parameters<typeof prepareFileTarget>[5]>['labelMark']>): Promise<{ content: string | StreamedFileContent; secrets: boolean }> {
+  const { slug, path, before, sourcePath, snapshot, activePack } = file;
+  const frontmatter = labelEditedFrontmatter(snapshot.page.frontmatter ?? {}, mark.edit);
+  const rendered = typeof file.content === 'string' ? file.content : serializePageToMarkdown({ ...withoutBody(snapshot.page), frontmatter, compiled_truth: '', timeline: '' }, snapshot.tags);
+  const header = (text: string) => typeof file.content === 'string' ? text : /^\uFEFF?\s*---[ \t]*\r?\n[\s\S]*?\n---[ \t]*(?:\r?\n|$)/.exec(text)?.[0] ?? '';
+  if (before.length <= PUSH_SCAN_MAX_FILE_BYTES && !segmentedOverCeiling(snapshot.page)) {
+    const marked = await markedFile(engine, slug, sourcePath, Buffer.from(before.subarray()).toString('utf8'), mark.edit, snapshot, activePack);
+    if (!('text' in marked)) throw labelEditRefused(snapshot.page, marked.keys, mark.edit);
+    mark.read?.(marked);
+    return { content: marked.text, secrets: secretOnlyInRawText(header(marked.text), rendered) };
+  }
+  const head = Buffer.from(before.subarray(0, FRONTMATTER_HEAD_MAX_BYTES));
+  const at = head.lastIndexOf(10) + 1;
+  const marked = markedFileText(slug, sourcePath, head.subarray(0, at).toString('utf8'), mark.edit, activePack);
+  if (!marked || !Buffer.from(head.subarray(0, at).toString('utf8'), 'utf8').equals(head.subarray(0, at))) throw labelEditRefused(snapshot.page, [], mark.edit);
+  const content = await StreamedFileContent.measure(engine, async function* () {
+    yield marked.text;
+    const bytes = FileBytes.open(path);
+    try { for (let from = at; from < bytes.length; from += MARK_PIECE_BYTES) yield bytes.subarray(from, from + MARK_PIECE_BYTES); } finally { bytes.close(); }
+  });
+  content.frontmatter = frontmatter;
+  return { content, secrets: secretOnlyInRawText(header(marked.text), rendered) };
 }
 
 /** prepareFileTarget's comparison of the file at `path` (`before`, its bytes or a piecewise reading) with the snapshot. */
@@ -742,6 +796,10 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       if (spliced !== null) return keepingLocalFrontmatter(spliced);
       // GST-1601: the drifted file rides the refusal, so the owner can adopt a one-sided local edit (local-edit-adoption.ts).
       throw driftRefusal(true);
+    }
+    if (matches && options.labelMark && content !== null) {
+      const marked = await labelMarkFile(engine, { slug: row.slug, path, before, sourcePath: await importPath(), snapshot, activePack: options.activePack, content }, options.labelMark);
+      return { path, root, content: marked.content, expectedBeforeHash: beforeHash(), ...(marked.secrets ? { commit: keptFrontmatterCommit(relative(root, path).split(sep).join('/')) } : {}), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
     }
     if (matches && options.labelEdit && typeof content === 'string') {
       return { ...keepingLocalFrontmatter(labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack)), ...(expectedHeadPin ? { expectedHeadPin } : {}) };

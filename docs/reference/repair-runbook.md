@@ -32,10 +32,25 @@ Every visibility write is label-only: the page keeps its trust tier, files no
 item: its fence row). Stamps gbrain keeps only in the database (a type a schema
 pack renamed, the `validate: false` grandfather stamp, a `legacy_type` retype
 record) do not count as a difference: such a page is labelled and its file
-still gains only the label line (GST-2603). A page whose file cannot take the
-change line by line (a label with a block value or a duplicate key, no
-frontmatter block, or a file that differs from the page in a real key such as a
-date, the tags, the title or the body) is held by the preview: it is listed
+still gains only the label line (GST-2603).
+
+A page named with `--slug`, and every page of the `events`, `aliases` and
+`lineage` classes, takes the mark whatever its file looks like:
+
+- **A file without a frontmatter block** gets one in front with just
+  `visibility: private`; everything after it stays byte for byte. If gbrain had
+  read the page's title, type, date or tags from the path, those lines are
+  written down as well, because they are only read there while a file has no
+  block.
+- **A page stored in pieces,** or one so long that saving it again would split
+  it, is marked as it is stored. Its text, search entries and facts aren't
+  written again.
+- **A page with a fault in it,** such as a doubled facts marker, is marked too.
+  The fault stays as it was and is still reported.
+
+A page whose file says something else than the page (a date, the tags, the title
+or the body), or whose label isn't a line of its own (a duplicate key, a header
+written as one `{...}`), is held by the preview: it is listed
 under `details.held` with the key that blocks it and its next step
 (`gbrain sources reconcile <id> <slug> --preview` for a file edited outside
 gbrain, the field to fix for a label line), and it stays out of the hash and
@@ -66,7 +81,8 @@ the same page. A file holding an edit the database lacks refuses with nothing
 written (run `gbrain sync` first). A file the repair cannot write
 (`sync.write_through` is off, a clone gbrain pulls, a write error) is held
 `file_backed` with nothing written, because the next sync would put the old
-label back from the file; make that edit in the file by hand.
+label back from the file; make that edit in the file by hand. The same goes for
+a file over 25 MiB on such a brain.
 
 `--readers <list>` sets the named pages' `readable_by` (members by id, groups as
 `group:<id>`, `none` removes it) through the same label-only write: the page

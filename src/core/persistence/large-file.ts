@@ -99,6 +99,8 @@ function changedWhileRead(): OperationError {
  * publication's staging file. Never concatenated.
  */
 export class StreamedFileContent {
+  /** The frontmatter of the page this file holds, when it is not the stored page's (git-declared.ts renderedPageForClass). */
+  frontmatter?: Record<string, unknown>;
   private constructor(readonly bytes: number, readonly hash: string, private readonly produce: (engine: BrainEngine) => AsyncIterable<string | Uint8Array>) {}
   static async measure(engine: BrainEngine, produce: (engine: BrainEngine) => AsyncIterable<string | Uint8Array>): Promise<StreamedFileContent> {
     const hash = createHash('sha256');
