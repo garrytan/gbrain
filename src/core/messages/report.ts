@@ -9,13 +9,19 @@ import { MESSAGE_APPS, type Connection } from './types.ts';
 const LATE_MS = 5 * 60_000;
 const count = (n: number): string => (n === 1 ? '1 message' : `${n} messages`);
 
-const all = (root: string): Connection[] => MESSAGE_APPS.flatMap(app => connectionsHere(app, root));
+/** `unread`: why the folder with their files could not be looked into, so that whoever asks goes on. */
+function all(root: string): { connections: Connection[]; unread: string | null } {
+  try { return { connections: MESSAGE_APPS.flatMap(app => connectionsHere(app, root)), unread: null }; } catch (error) {
+    return { connections: [], unread: `GBrain can't look into ${root}, where the files of linked chat apps are (${error instanceof Error ? error.message : String(error)}).` };
+  }
+}
 
 /** `linked`: the chat apps that are on. `problems`: what keeps a message from arriving or from its page, one line each. */
 export function messagesReport(root: string = gbrainPath('messages'), now: number = Date.now()): { linked: string[]; problems: string[] } {
   const linked: string[] = [];
-  const problems: string[] = [];
-  for (const connection of all(root)) {
+  const { connections, unread } = all(root);
+  const problems: string[] = unread ? [`${unread} New messages may not be saved until it can.`] : [];
+  for (const connection of connections) {
     const name = connectionName(connection);
     try {
       const queue = openQueue(connection, root);
@@ -36,7 +42,9 @@ export function messagesReport(root: string = gbrainPath('messages'), now: numbe
 
 /** The line for a brain on the Rust engine with a chat app that is on; null without one. */
 export function notCollectedOnRust(root: string = gbrainPath('messages')): string | null {
-  const on = all(root).filter(connection => {
+  const { connections, unread } = all(root);
+  if (unread) return `${unread} If one is linked, its new messages are NOT saved while this brain is on the Rust engine.`;
+  const on = connections.filter(connection => {
     try {
       const queue = openQueue(connection, root);
       try { return isOn(queue); } finally { queue.close(); }
