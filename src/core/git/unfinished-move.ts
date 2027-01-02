@@ -209,8 +209,8 @@ function undo(root: string, top: string, move: Move, mine: (path: string) => boo
   }
   const back = gits.length ? putBack(top, gits) : [], left = [...back, ...unnamed];
   if (!left.length) dropNote(root);
-  else if (gits.length > back.length) try { // those that are back are the person's from here on, whatever the others still wait for
-    writeNote(root, { ...move, own: [...new Set([...move.own, ...gits.map(file => file.path).filter(path => !back.includes(path))])] });
+  else if (gits.length > back.length) try { // those that are back, and those gbrain wrote, are no leftovers from here on, whatever the others still wait for
+    writeNote(root, { ...move, own: [...new Set([...move.own, ...changed.map(file => file.path).filter(mine), ...gits.map(file => file.path).filter(path => !back.includes(path))])] });
   } catch { /* silent-read-ok: no room; the old note stays, and is asked again */ }
   return { put: gits.length - back.length, left, unsure: unsureOf(gits, left) };
 }
