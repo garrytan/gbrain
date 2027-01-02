@@ -108,6 +108,16 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
   }
   const fresh = async () => { for (const p of ['chatgpt', 'claude']) for (const k of ['synced', 'failed', 'watermark_iso']) await engine.unsetConfig(`connectors.${p}.source.${SOURCE}.${k}`); };
 
+  test('a chat with a U+0000 in its title and text is recognised like any other', () => inHome(async () => {
+    await fresh();
+    const c = chat(), other = chat(), nul = String.fromCharCode(0), dirty = (x: FixtureConversation) => ({ ...x, title: x.title.replace('plan', `pl${nul}an`), turns: x.turns.map(t => ({ ...t, text: t.text.replace('garden', `gar${nul}den`) })) });
+    await oldPage(c, {});
+    const state = newFixtureState([dirty(c), dirty(other)]);
+    expect((await sync(state, { dryRun: true })).preview).toMatchObject({ new: 1, unsure: 1 });
+    expect(await sync(state)).toMatchObject({ alreadyThere: 1, unresolved: 0, undecided: 0, fetchErrors: 0 });
+    expect([(await pages(mark(c))).length, (await pages(mark(other))).length]).toEqual([1, 1]);
+  }));
+
   for (const [where, head, opts] of [
     ['in its header', (c: FixtureConversation) => ({ conversation_id: c.id }), () => ({})],
     ['as a link in its text', () => ({}), (c: FixtureConversation) => ({ body: `[Open in ChatGPT](${link(c)})\n\n${oldText(c)}` })],

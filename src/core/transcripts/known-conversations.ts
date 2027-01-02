@@ -10,6 +10,7 @@
  *   ordinary page write, so the rest of the page stays and `gbrain revert` takes it back.
  * - Only some of it agrees: nothing is written and the chat is reported, for its owner to decide.
  */
+import { stripNul } from '../batch-rows.ts';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { backgroundContext } from '../persistence/background-context.ts';
@@ -107,7 +108,9 @@ const day = (iso: string, shift = 0) => new Date(Date.parse(iso) + shift * 86_40
 const validTime = (iso: string | undefined): iso is string => !!iso && Number.isFinite(Date.parse(iso));
 /** The page's name or header gives the day the chat began; `near` allows the day of another time zone. */
 const statesDay = (page: FoundPage, start: string, near = false) => (near ? [-1, 0, 1] : [0]).some(shift => `${page.slug} ${page.head}`.includes(day(start, shift)));
-const sameTitle = (page: FoundPage, title: string | undefined) => !!title?.trim() && page.title.trim().toLowerCase() === title.trim().toLowerCase();
+/** As a saved page has it: without the U+0000 that Postgres doesn't take. */
+const titleKey = (title: string | undefined) => stripNul(title ?? '').trim().toLowerCase();
+const sameTitle = (page: FoundPage, title: string | undefined) => !!titleKey(title) && titleKey(page.title) === titleKey(title);
 
 export type PreviewState = 'new' | 'already_there' | 'continued' | 'unsure';
 export interface PreviewedConversation { state: PreviewState; page?: PageRef }
@@ -117,7 +120,7 @@ export interface ListedConversation { id: string; title?: string; updatedAt: str
 export async function previewConversations(engine: BrainEngine, known: KnownConversations, harness: TranscriptFormat, sourceId: string, listed: readonly ListedConversation[]): Promise<Map<string, PreviewedConversation>> {
   const hits = new Map(listed.map(c => { const id = uuidOf(c.id); return [c.id, { named: id ? known.named.get(id) ?? [] : [], linked: id ? known.linked.get(id) ?? [] : [] }]; }));
   const pages = new Map((await pagesById(engine, [...hits.values()].flatMap(h => [...h.named, ...h.linked]))).map(p => [p.id, p]));
-  const titles = [...new Set(listed.map(c => c.title?.trim().toLowerCase()).filter((t): t is string => !!t))];
+  const titles = [...new Set(listed.map(c => titleKey(c.title)).filter(Boolean))];
   const titled = titles.length ? await pagesWhere(engine, 'lower(btrim(p.title)) = ANY($1::text[])', [titles]) : [];
   return new Map(listed.map((c): [string, PreviewedConversation] => {
     const hit = hits.get(c.id)!, at = (ids: number[]) => ids.flatMap(id => pages.get(id) ?? []);
@@ -220,9 +223,9 @@ export async function findConversation(engine: BrainEngine, known: KnownConversa
 
   const start = session.meta.startedAt || sent.find(m => m.timestamp)?.timestamp;
   if (!validTime(start)) return null;
-  const title = session.meta.title, question = snippet(sent.find(m => m.role === 'user')?.text ?? '');
+  const title = session.meta.title, question = snippet(stripNul(sent.find(m => m.role === 'user')?.text ?? ''));
   const alike = near(await pagesWhere(engine, `(lower(btrim(p.title)) = lower(btrim($1)) OR (strpos(p.slug, $2) > 0 AND char_length($3) >= 20 AND strpos(lower(left(p.compiled_truth, 20000)), lower($3)) > 0))
-    AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'transcript_import')`, [title?.trim() || ' ', day(start), question]));
+    AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'transcript_import')`, [stripNul(title ?? '').trim() || ' ', day(start), question]));
   let maybe: KnownConversation | null = null;
   for (const page of alike) {
     const compared = await compare(engine, await withParts(engine, [page]), messages);
