@@ -19,7 +19,7 @@ import { compareAll, converse, isSame, readCompared, type Compared, type Copied,
 const ROOM_FOR_PAGES = 1_000_000;
 const NUMBERS_AT_ONCE = 10_000;
 const MOST_OPEN_ROUNDS = 5;
-/** With this little to do, another round would hardly make the last one shorter. */
+/** With this little to do, or as much as in the one before, another round would hardly make the last one shorter. */
 const SHORT_MS = 60_000;
 const FEW = 5000;
 const TRIES = 3;
@@ -75,10 +75,11 @@ export class BringOver {
 
   /** Copies and compares while everybody goes on saving. Gives what differs, or nothing if only a short round is left. */
   async open(): Promise<Copied | null> {
-    for (let n = 1; ; n++) {
+    for (let n = 1, last = Infinity; ; n++) {
       const began = Date.now(), { all, size } = await this.round(n === 1 ? 'open' : 'again');
       if (!isSame(all)) return all;
-      if (n === MOST_OPEN_ROUNDS || size < FEW || Date.now() - began < SHORT_MS) return null;
+      if (n === MOST_OPEN_ROUNDS || size < FEW || size >= last || Date.now() - began < SHORT_MS) return null;
+      last = size;
       this.say('Bringing over what was saved meanwhile.');
     }
   }
