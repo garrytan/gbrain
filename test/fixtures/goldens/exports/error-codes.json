@@ -202,6 +202,8 @@
     "creds_env_missing",
     "creds_input_invalid",
     "creds_internal",
+    "creds_key_missing",
+    "creds_key_refused",
     "creds_secret_empty",
     "creds_stdin_tty",
     "cursor_incarnation_retired",

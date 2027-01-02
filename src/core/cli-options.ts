@@ -217,6 +217,12 @@ export function parseGlobalFlags(argv: string[]): { cliOpts: CliOptions; rest: s
   if (keyTakingCommandNamed(argv)) refuseKeysIn(argv);
   const unread = keyTakingCommandNamed(argv) ? unreadableGlobalFlag(argv) : null;
   if (unread) throw opError('invalid_params', `${unread} was given a value it does not take. The value is not shown, because this command handles keys.`, `Correct ${unread}, or leave it out. Keys are only read from a file or from standard input. If what you typed was a secret, it is now in your shell history: treat it as exposed.`);
+  // What follows `--` belongs to the program that `creds run` starts, its --quiet and --timeout included.
+  const end = argv.indexOf('--');
+  if (end > 0 && argv.lastIndexOf('creds', end) >= 0) {
+    const own = parseGlobalFlags(argv.slice(0, end));
+    if (own.rest[0] === 'creds' && own.rest[1] === 'run') return { cliOpts: own.cliOpts, rest: [...own.rest, ...argv.slice(end)] };
+  }
   const cliOpts: CliOptions = { ...DEFAULT_CLI_OPTIONS };
   // #3013: --timeout can't be resolved inline — whether the GLOBAL parser
   // claims it depends on which command is running, and the command token is

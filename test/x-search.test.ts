@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runRustNextCommand, commandTools } from '../src/cli/rust-next/save.ts';
 import { verifyAndSaveApiToken } from '../src/commands/connectors/auth-token.ts';
-import { CLI_FLAG_REGISTRY } from '../src/core/cli-flag-registry.generated.ts';
+import { validateCommandFlags } from '../src/cli/flag-validation.ts';
 import { resolveApiToken } from '../src/core/connectors/credentials.ts';
 import { MemoryCollectorStore } from '../src/core/connectors/saving-memory.ts';
 import type { OperationError } from '../src/core/ops/contract.ts';
@@ -188,7 +188,9 @@ describe('adding an account', () => {
   });
 
   test('the command line knows every flag', () => {
-    expect(xCollector.setup.flags.filter(flag => !CLI_FLAG_REGISTRY.sources!.includes(`--${flag}`))).toEqual([]);
+    const given = xCollector.setup.flags.flatMap(flag => [`--${flag}`, 'value']);
+    expect(given).not.toEqual([]);
+    expect(validateCommandFlags('sources', ['add', 'x', '--kind', 'x', ...given])).toBeNull();
   });
 
   test('a run with what was chosen: the zone of the first run stays', async () => {

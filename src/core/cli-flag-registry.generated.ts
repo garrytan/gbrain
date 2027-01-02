@@ -77,7 +77,6 @@ connect --refresh
 sources --mode
 config --items-out
 doctor --budget-tokens
-sources --limit-usd
 bootstrap --http
 integrity --manifest
 repos --scan-timeout
@@ -97,6 +96,7 @@ relay --strategy
 repair --source-id
 repair --cwd
 init --source-id
+autopilot --channels
 onboarding --no-suggestion
 maintain --images
 lint --only
@@ -705,6 +705,7 @@ identity --probe
 status --mcp-only
 doctor --show-token
 jobs --max-cost-usd
+creds --move
 quarantine --accept-all
 db-repair --brain
 bootstrap --token-name
@@ -1468,6 +1469,7 @@ skillopt --benchmark
 eval --queries-file
 think --take
 git --legacy-lock
+creds --env
 repos --clear
 status --no-repair
 maintain --owner
@@ -2116,6 +2118,7 @@ extract --workers
 relay --thread-id
 status --priority
 jobs --diff-filter
+creds --server
 jobs --parked-code
 setup --force
 relay --worker-uds
@@ -4193,6 +4196,7 @@ recall --id
 capture --cancel-by
 google --chat-model
 sources --no-tags
+doctor --server
 reindex-code --status
 bootstrap --jq
 household --about-role
@@ -4284,7 +4288,6 @@ household --brain
 config --mcp-url
 capture --id
 onboard --cursor
-sources --start
 facts --retry-model
 repair --skip
 init --parked-code
@@ -4539,6 +4542,7 @@ jobs --channel
 models --to
 decide --kind
 recall --dated-since
+google --server
 services --explain
 self-upgrade --brain
 sweep --retry-failed
@@ -5851,6 +5855,7 @@ sync --path-format
 maintain --clear
 init --tier
 wakeshift --source
+custody --server
 calibration --include-deleted
 sync --skill-loading
 sync --replace
@@ -6311,7 +6316,6 @@ status --cursor
 think --brain
 frontmatter --source
 config --revision
-sources --streams
 claims --json
 edge-proposals --limit
 repair --include-failures
@@ -6688,6 +6692,7 @@ repair --rebind-checkout
 embed --background
 post-upgrade --scope
 bootstrap --local
+custody --move
 git --http
 onboard --no-autopilot-install
 doctor --federated
@@ -7017,6 +7022,7 @@ apply-migrations --mode
 bootstrap --abbrev-ref
 repos --get-all
 household --due
+repos --channels
 household --gift
 jobs --term
 sync --owner-skill
@@ -7531,6 +7537,7 @@ recall --entity
 setup --source
 relay --out-key-file
 reindex --class
+autopilot --kind
 dedupe --kind
 episodes --help
 reindex --embedding-dimensions
@@ -8010,7 +8017,6 @@ compile-context --stdout
 sync --stdin
 doctor --after
 config --token
-sources --mentions-start
 recall --json
 extract-conversation-facts --follow
 claw-test --keep-tempdir
@@ -8215,6 +8221,7 @@ repos --repair
 reindex-frontmatter --max-cost-usd
 doctor --value
 auth --state
+google --move
 init --rebase
 engine --http
 sync --migrate-only
