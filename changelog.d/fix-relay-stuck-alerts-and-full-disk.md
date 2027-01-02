@@ -4,7 +4,7 @@ important: regression
 **Safety alerts that can't be handed over no longer hold up a family's other requests, and an alert already saved as a card no longer needs disk space for a second copy.**
 
 ### Fixed
-- When dozens of safety alerts were stuck and the parent's program was slow to refuse them, `gbrain relay listen` handled nothing else: chore cards, star balances and even a new alert waited for minutes. Stuck alerts are now tried in turn beside the other requests, and a new alert goes before them.
+- When dozens of safety alerts were stuck and the parent's program was slow to refuse them, `gbrain relay listen` handled nothing else: chore cards, star balances and even a new alert waited for minutes. Requests that need no parent no longer wait for any card, stuck alerts take turns with the other cards, and a new alert goes first. The parent's program is still started for one card at a time, unless one takes longer than 2 seconds.
 - When the disk with the cards was full, an alert whose card was already saved wasn't handed over, and each try left a `.tmp-` file behind. The saved card is now handed over, with its older answer time, and nothing is left behind.
 - `gbrain doctor` (`relay_parent_cards`) said `ok` for a child device whose token had expired if an older token with a later end was never revoked. It now goes by the token the device used last.
 

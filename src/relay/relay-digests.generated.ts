@@ -13,7 +13,7 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["harness/types.ts", "9483bfc9b5ad100ff737c255b61aa36ad067db3d66fbe5084670c11139d7ad77"],
 
-  ["listener.ts", "0b6dab68e7769201704ea86f899a8612c270a9e475c723faee15f0ec7ba02b63"],
+  ["listener.ts", "1e1eb80d3158e0598900d2d066b9aec4b4986d89131c34a29690ff1ab553f901"],
 
   ["mcp-server.ts", "6c667873783bf0a15badd6c430341fe13271bf0dd8f718735dacbb7e0c3f549c"],
 
