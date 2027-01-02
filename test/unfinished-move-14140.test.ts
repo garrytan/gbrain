@@ -905,6 +905,16 @@ for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) f
   }, 120_000);
 }
 
+test('a note that a hook of the person formats while it refuses the commit goes along with the next one', () => {
+  git(reader, 'pull', '-q');
+  const hook = join(reader, '.git', 'hooks', 'pre-commit');
+  writeFileSync(hook, `#!/bin/sh\ngrep -q Formatted plan.md && exit 0\necho "Formatted." >> plan.md\nexit 1\n`, { mode: 0o755 });
+  put(reader, 'plan.md', 'A plan.\n');
+  expect(() => commitPathsLocked(reader, ['plan.md'], 'from gbrain', { lockWaitMs: 1000 })).toThrow(expect.objectContaining({ code: 'git_hook_refused' }));
+  put(reader, 'pond.md', 'Pond.\n'); commitPathsLocked(reader, ['pond.md'], 'from gbrain', { lockWaitMs: 1000 });
+  expect(git(reader, 'show', 'HEAD:plan.md')).toBe('A plan.\nFormatted.');
+}, 60_000);
+
 const unstorable: Record<string, () => void> = {
   'its line ends': () => { git(reader, 'config', 'core.autocrlf', 'input'); git(reader, 'config', 'core.safecrlf', 'true'); },
   ...(process.getuid?.() ? { 'one closed folder of Git': () => mkdirSync(join(reader, '.git', 'objects', git(reader, 'hash-object', 'stuck.md').slice(0, 2)), { mode: 0o555 }) } : {}),
