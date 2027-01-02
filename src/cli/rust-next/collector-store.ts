@@ -268,12 +268,10 @@ class RustRun {
   private readonly run: Run = (command, params) => runRustNextCommand(this.gbrain, { local: true }, { program: 'gbrain', source: this.source.id }, command, { ...params, source_id: this.source.id });
   /** A write is known by its ID alone. */
   private ofWrite(command: string, request_id: string): Promise<Params> { return runRustNextCommand(this.gbrain, { local: true }, { program: 'gbrain', source: this.source.id }, command, { request_id }); }
-  /** What Git says of a write, and how one of an item is told from an addition to its page. */
-  private reason(isText = false): string { return `${isText ? 'Text from' : 'From'} ${this.source.account.service}`; }
   /** Writes only while the account is this run's. */
   private write(command: string, params: Params): Promise<Saved> {
     this.check();
-    return this.run(command, { reason: this.reason(), ...params }) as Promise<Saved>;
+    return this.run(command, { reason: `From ${this.source.account.service}`, ...params }) as Promise<Saved>;
   }
   private async get(slug: string): Promise<StoredPage | null> {
     try { return await this.run('get_page', { slug, include_content: true, include_deleted: true }) as unknown as StoredPage; } catch (error) {
@@ -322,18 +320,16 @@ class RustRun {
       .sort((a, b) => Number(b.deleted) - Number(a.deleted) || (a.slug < b.slug ? -1 : 1));
   }
 
-  /** Before the brain gets it: a run that breaks off then still knows its own text. */
-  private note({ item, part }: Of, slug: string, page: ParsedMarkdown): void {
-    const before = this.items.all.get(item), made = hashes(page);
-    const made_before = before?.slug === slug && (before.part ?? part) === part ? before.made : null;
-    if (made_before && isDeepStrictEqual(made_before.at(-1), made)) return;
-    this.items.set({ item, slug, ...(part === undefined ? {} : { part }), made: [...(before?.made ?? []).filter(old => !isDeepStrictEqual(old, made)), made].slice(-MADE_MOST) });
+  /** Before the brain gets it: a run that breaks off then still knows its own text. `save`: the write that takes it there, if it isn't there already. */
+  private note({ item, part, isText }: Of, slug: string, page: ParsedMarkdown, save?: string): void {
+    const before = this.items.all.get(item), made = hashes(page), isMade = (one: Made) => one.text === made.text && isDeepStrictEqual(one.fields, made.fields);
+    const last = before?.slug === slug && (before.part ?? part) === part ? before.made.at(-1) : undefined;
+    if (!save && last && isMade(last)) return;
+    const by = save ? { save, ...(isText ? { adds: true as const } : {}) } : {};
+    this.items.set({ item, slug, ...(part === undefined ? {} : { part }), made: [...(before?.made ?? []).filter(old => !isMade(old)), { ...made, ...by }].slice(-MADE_MOST) });
   }
 
-  /**
-   * What the collector wrote on this page, as far as it is still known: of the page itself, or else of the version that leaves the least for somebody
-   * else's, the newest of those. After a conflict in Git the page goes on from an older one than the last.
-   */
+  /** What the collector last wrote on this page, as far as it is still known: of the page itself, or else of the newest version that has its text. */
   private async lastMade(page: StoredPage, is: ParsedMarkdown, item: string, render?: ParsedMarkdown): Promise<{ sure: true; text: ParsedMarkdown } | null> {
     const made = this.items.all.get(item)?.made ?? [];
     if (!made.length) return null;
@@ -349,14 +345,11 @@ class RustRun {
     };
     const here = of(is);
     if (here) return here;
-    let best: { found: { sure: true; text: ParsedMarkdown }; theirs: number } | null = null, more = MADE_MOST * 4;
     for await (const { title, frontmatter, truth } of this.savedTexts(page.slug)) {
       const found = of({ title, compiled_truth: truth, frontmatter });
-      const theirs = found && ownTextBeside(is, found.text, found).join('\n').length;
-      if (found && theirs !== null && (!best || theirs < best.theirs)) best = { found, theirs };
-      if (best && (best.theirs === 0 || --more <= 0)) break;
+      if (found) return found;
     }
-    return best?.found ?? null;
+    return null;
   }
 
   /** The new text with what somebody else has on the page. The engine keeps the tables of facts and takes itself. */
@@ -404,12 +397,12 @@ class RustRun {
       const name = page?.slug ?? slug;
       const answered = (status: 'saved' | 'unchanged') => { this.forget(of.item); this.result[status]++; return { status, slug: name }; };
       this.check();
-      this.note(of, name, made);
-      if (page && !requestId && same(text, parseMarkdown(page.content))) return answered(restored ? 'saved' : 'unchanged');
-      const id = requestId ?? randomUUID();
+      const isThere = page && !requestId && same(text, parseMarkdown(page.content)), id = requestId ?? randomUUID();
+      this.note(of, name, made, isThere ? undefined : id);
+      if (isThere) return answered(restored ? 'saved' : 'unchanged');
       let saved: Saved;
       try {
-        saved = await this.write('put_page', { slug: name, content: textOf(text), request_id: id, reason: this.reason(of.isText), allow_shrink: true, allow_empty: true, ...(page ? { expected_revision: page.revision } : {}) });
+        saved = await this.write('put_page', { slug: name, content: textOf(text), request_id: id, allow_shrink: true, allow_empty: true, ...(page ? { expected_revision: page.revision } : {}) });
       } catch (error) {
         if (!isConflict(error) || tries >= TRIES) throw error;
         continue;
@@ -433,40 +426,45 @@ class RustRun {
     }) as PageSaved);
   }
 
-  /** Afterwards the engine doesn't say any more that Git kept it out, so that is noted first. */
+  /** Afterwards the engine doesn't say any more that Git kept it out, so that is noted first. The page goes on from an older text then. */
   private async giveUp(requestId: string): Promise<void> {
     this.check();
     this.state.given_up = [...(this.state.given_up ?? []), requestId].slice(-GIVEN_UP_MOST);
     this.writeOut();
+    for (const item of [...this.items.all.values()].filter(({ made }) => made.some(({ save }) => save === requestId))) this.items.set({ ...item, made: item.made.filter(({ save }) => save !== requestId) });
     await this.ofWrite('cancel_write_request', requestId);
   }
-
+  /** Whether Git kept it out. Null: it never arrived here. */
+  private async isHeld(requestId: string): Promise<boolean | null> {
+    try {
+      const { source_id, state } = await this.ofWrite('get_write_request', requestId);
+      return source_id === this.source.id ? state === 'conflict' : null;
+    } catch (error) {
+      if (error instanceof OperationError && error.code === 'not_found') return null;
+      throw error;
+    }
+  }
   /** What Git kept out after the save was answered: the item is asked for again in this run. An addition stays, for its collector asks what became of it. */
   private async takeBack(): Promise<void> {
-    const { conflicts } = await this.run('list_write_conflicts', {}) as unknown as { conflicts: Array<{ request_id: string; reason: string; pages: Array<{ held: string | null; before: string | null }> }> };
-    for (const { request_id, pages } of conflicts.filter(({ reason }) => reason === this.reason())) {
-      const of = pages.map(({ held, before }) => parseMarkdown(held ?? before ?? '').frontmatter).find(header => isByConnector(header) && typeof header.collector_item === 'string');
-      if (!of) continue;
-      this.check();
-      this.putAside({ item: of.collector_item as string, ...(typeof of.collector_part === 'string' ? { part: of.collector_part } : {}) }, 'write_conflict', IN_CONFLICT).tryAgainAt = Date.now();
-      this.writeOut();
-      await this.ofWrite('cancel_write_request', request_id);
+    const { conflicts } = await this.run('list_write_conflicts', {}) as unknown as { conflicts: Array<{ pages: Array<{ slug: string }> }> };
+    const slugs = new Set(conflicts.flatMap(({ pages }) => pages.map(({ slug }) => slug)));
+    for (const { item, part, made, deletion } of [...this.items.all.values()].filter(({ slug }) => slugs.has(slug))) {
+      for (const id of [...made.filter(({ adds }) => !adds).map(({ save }) => save), deletion]) {
+        if (!id || !await this.isHeld(id)) continue;
+        this.putAside({ item, part }, 'write_conflict', IN_CONFLICT).tryAgainAt = Date.now();
+        await this.giveUp(id);
+      }
     }
   }
 
   private async outcomeOf(requestId: string): Promise<AdditionOutcome> {
     if (!isWriteRequestId(requestId)) throw new TypeError('The request ID of an addition is a UUID.');
     if (this.state.given_up?.includes(requestId)) return 'ended';
-    try {
-      const { source_id, state } = await this.ofWrite('get_write_request', requestId);
-      if (source_id !== this.source.id) return 'none';
-      if (state !== 'conflict') return 'committed';
-      await this.giveUp(requestId);
-      return 'ended';
-    } catch (error) {
-      if (error instanceof OperationError && error.code === 'not_found') return 'none';
-      throw error;
-    }
+    const isHeld = await this.isHeld(requestId);
+    if (isHeld === null) return 'none';
+    if (!isHeld) return 'committed';
+    await this.giveUp(requestId);
+    return 'ended';
   }
 
   /** One save: the page with the text at its end, and its head when there was none. The engine makes a save once for its request ID. */
@@ -512,7 +510,9 @@ class RustRun {
       for (let tries = 1; ; tries++) {
         const page = await this.ownPage(item);
         if (!page || page.deleted) { this.forget(item); return { status: 'absent' }; }
-        try { await this.write('delete_page', { slug: page.slug, expected_revision: page.revision }); } catch (error) {
+        const request_id = randomUUID(), known = this.items.all.get(item);
+        this.items.set({ made: [], ...known, item, slug: page.slug, deletion: request_id });
+        try { await this.write('delete_page', { slug: page.slug, expected_revision: page.revision, request_id }); } catch (error) {
           if (!isConflict(error) || tries >= TRIES) throw error;
           continue;
         }

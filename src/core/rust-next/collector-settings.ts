@@ -12,9 +12,10 @@ import { opError } from '../ops/contract.ts';
 
 export interface CollectorFile { account: CollectorAccount; settings: CollectorSettings; name?: string }
 export interface CollectorState { /** By part, each as JSON text. */ positions: Record<string, string>; aside: AsideItem[]; last_run: CollectorRunResult | null; last_good_at: number | null; /** The additions that a conflict in Git kept out, by request. */ given_up?: string[] }
-/** One text the collector made: the hash of its lines, and of each field of the header. */
-export interface Made { text: string; fields: string[] }
-export interface CollectorItem { item: string; slug: string; part?: string; made: Made[] }
+/** One text the collector made: the hash of its lines, and of each field of the header. `save`: the write that took it to the page, and `adds` when that was an addition. */
+export interface Made { text: string; fields: string[]; save?: string; adds?: true }
+/** `deletion`: the write that last deleted its page. */
+export interface CollectorItem { item: string; slug: string; part?: string; made: Made[]; deletion?: string }
 
 export const collectorsDir = (dir: string) => join(dir, 'collectors');
 const fileOf = (dir: string, source: string, end: 'json' | 'state' | 'items') => join(collectorsDir(dir), `${source}.${end}`);

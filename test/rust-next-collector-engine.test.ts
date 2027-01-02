@@ -131,6 +131,11 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
     await store.withAccount(source, async run => { expect((await run.savePage(pageOf('1', 'Three.'))).status).toBe('saved'); });
     const text = (await get(source, 'posts/1')).content;
     expect([times(text, 'One.'), times(text, 'Two.'), times(text, 'Three.')]).toEqual([0, 0, 1]);
+    await update(1);
+    await edit(source, 'posts/1', text => `${text.replace('Update 1.', 'Two.').trimEnd()}\n\nMine.\n`);
+    await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'Four.')); });
+    const last = (await get(source, 'posts/1')).content;
+    expect(['Two.', 'Mine.', 'Three.', 'Four.'].map(part => times(last, part))).toEqual([1, 1, 0, 1]);
   });
 
   test('facts on the page, other line ends and a private mark double nothing and stay', async () => {
@@ -366,9 +371,9 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
   const conflicts = async () => (await runRustNextCommand(config, { local: true }, { program: 'gbrain', source: source.id }, 'list_write_conflicts', { source_id: source.id })).conflicts as unknown[];
   const until = async (is: () => unknown) => { for (const end = Date.now() + 10_000; !await is() && Date.now() < end;) await Bun.sleep(20); };
   /** The owner writes in the file of a page and commits it, and `save` comes before the brain has seen that. */
-  const inConflict = async (slug: string, from: string, to: string, save: () => Promise<unknown>) => {
+  const inConflict = async (slug: string, from: string, to: string, save: () => Promise<unknown>, has = from) => {
     const folder = join(dir, 'files', source.id), file = join(folder, `${slug}.md`);
-    await until(() => Bun.spawnSync(['git', 'ls-tree', 'HEAD', `${slug}.md`], { cwd: folder }).stdout.length);
+    await until(() => Bun.spawnSync(['git', 'show', `HEAD:${slug}.md`], { cwd: folder }).stdout.toString().includes(has));
     writeFileSync(file, readFileSync(file, 'utf8').replace(from, to));
     expect(Bun.spawnSync(['git', '-c', 'user.name=p', '-c', 'user.email=p@example.com', 'commit', '-qam', 'mine'], { cwd: folder }).exitCode).toBe(0);
     await save();
@@ -404,12 +409,21 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
     const text = (await get(source, 'posts/1')).content;
     expect(['Price 30.', 'Price 25.', 'I bought two.'].map(part => times(text, part))).toEqual([0, 1, 1]);
 
-    await inConflict('posts/1', 'I bought two.', 'I bought three.', () => store.withAccount(source, async run => { expect((await run.deletePage('1', 'service_deleted')).status).toBe('deleted'); }));
+    await inConflict('posts/1', 'I bought two.', 'I bought three.', () => store.withAccount(source, async run => { expect((await run.deletePage('1', 'service_deleted')).status).toBe('deleted'); }), 'Price 25.');
     await store.withAccount(source, async run => {
       expect(run.aside()).toMatchObject([{ item: '1' }]);
       expect((await run.deletePage('1', 'service_deleted')).status).toBe('deleted');
     });
     expect(await pages(source)).toEqual({});
+
+    // A save of the owner's own waits for him, whatever he said about it.
+    await store.withAccount(source, async run => { await run.savePage(pageOf('2', 'Price 30.', { private: false })); });
+    await inConflict('posts/2', 'Price 30.', 'Price 31.', async () => {
+      const { content, revision } = await get(source, 'posts/2');
+      await mine(source, 'put_page', { slug: 'posts/2', expected_revision: revision, content: content.replace('Price 30.', 'Price 32.'), reason: 'From front' });
+    });
+    await store.withAccount(source, async run => { expect(run.aside()).toEqual([]); });
+    expect(await conflicts()).toHaveLength(1);
   }, 60_000);
 
   test('a run that waits for the same account says so', async () => {
