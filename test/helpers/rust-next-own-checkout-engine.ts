@@ -700,6 +700,11 @@ done | '${PROGRAM}' "$@"
     const before = repository(home), page = await over(home, '--where-different', 'page');
     expect([page.code, page.err]).toEqual([1, expect.stringMatching(/couldn't take in, so their pages are older than they are:\n {2}notes\/plain\.md\n {2}gbrain sources status vault/)]);
     expect([repository(home), existsSync(join(home, 'rust'))]).toEqual([before, false]);
+    expect(page.err).not.toContain('Closing the brain');
+    // Somebody who saves while a sync reads makes such a hold, and the next sync takes it away, which is no reason to stop before the copy.
+    await inOld(home, e => e.executeRaw(`UPDATE op_checkpoints SET completed_keys = jsonb_set(completed_keys, '{0,code}', '"concurrent_write"') WHERE completed_keys->0->>'path' = 'notes/plain.md' AND completed_keys->0 ? 'code'`));
+    const later = await over(home, '--where-different', 'page');
+    expect([later.code, later.err]).toEqual([1, expect.stringMatching(/Closing the brain for saves[^]*couldn't take in, so their pages are older than they are:\n {2}notes\/plain\.md/)]);
   }, 300_000);
 
   test('leaves the owner\'s file and page as they are when a private fact beside them was replaced, and says so', async () => {
@@ -1017,5 +1022,68 @@ done | '${PROGRAM}' "$@"
     expect(git(home, 'ls-files')).not.toContain('secret');
     await returns(home);
     expect((await pagesOf(home)).map(p => p.slug)).toEqual([...pages.map(p => p.slug), 'notes/after'].sort());
+  }, 300_000);
+
+  test('what its owner committed and agents saved again since is no reason to ask for a sync', async () => {
+    const home = await brain();
+    for (const name of ['again', 'gone', 'left']) await put(home, `notes/${name}`, `# ${name}\n\nThe first text.\n`);
+    const round = (since: 'open' | 'closed') => inOld(home, async engine => {
+      const all = new BringOver(engine, PROGRAM, join(home, 'rust'), ['proposals'], undefined, () => undefined) as unknown as { round: (since: string) => Promise<{ all: Copied }> };
+      expect(isSame((await all.round(since)).all)).toBe(true);
+    });
+    commit(home, 'notes/again.md', 'notes/gone.md', 'notes/left.md');
+    await round('open');
+    await put(home, 'notes/again', '# again\n\nThe second text.\n');
+    await done(home, ['delete', 'notes/gone', '--force', '--source', 'vault']);
+    await round('closed');
+    write(home, 'notes/left.md', '# left\n\nBy hand.\n');
+    commit(home, 'notes/left.md');
+    await expect(round('closed')).rejects.toThrow(/commits that this brain hasn't read/);
+    await sync(home);
+    await moves(home);
+    expect([await get(home, 'notes/again'), await get(home, 'notes/left')]).toEqual([expect.stringContaining('The second text.'), expect.stringContaining('By hand.')]);
+    expect(git(home, 'show', 'HEAD:notes/again.md')).toContain('The second text.');
+    expect(git(home, 'ls-files')).not.toContain('notes/gone.md');
+  }, 300_000);
+
+  test('a page that is deleted while its file is looked at doesn\'t end the move', async () => {
+    const home = await brain();
+    await inOld(home, async engine => {
+      const all = new BringOver(engine, PROGRAM, join(home, 'rust'), ['proposals'], undefined, () => undefined) as unknown as { round: (since: string) => Promise<{ all: Copied }> };
+      const ask = engine.executeRaw, deleted: string[] = [];
+      // The pages are read by now, and their files aren't.
+      engine.executeRaw = (async function (this: BrainEngine, sql: string, ...more: [unknown[]?]) {
+        if (sql.includes('AS deletes') && !deleted.length) {
+          deleted.push('notes/secret');
+          await engine.transaction(async tx => { await tx.executeRaw('SET LOCAL session_replication_role = replica'); await tx.executeRaw("UPDATE pages SET deleted_at = now() WHERE slug = 'notes/secret'"); });
+        }
+        return ask.call(this, sql, ...more);
+      }) as typeof engine.executeRaw;
+      expect(isSame((await all.round('open')).all)).toBe(true);
+      expect(deleted).toEqual(['notes/secret']);
+    });
+  }, 300_000);
+
+  test('sees in the last look at the repository what changed since the first', async () => {
+    const home = await brain();
+    await inOld(home, async engine => {
+      const all = new BringOver(engine, PROGRAM, join(home, 'rust'), ['proposals'], undefined, () => undefined) as unknown as { round: (since: string) => Promise<{ all: Copied }> };
+      const text = (of: string) => engine.transaction(async tx => {
+        await tx.executeRaw('SET LOCAL session_replication_role = replica');
+        await tx.executeRaw("UPDATE pages SET compiled_truth = replace(compiled_truth, $1, $2) WHERE slug = 'notes/plain'", of.split(' > '));
+      });
+      expect(isSame((await all.round('open')).all)).toBe(true);
+      await text('See > Look at');
+      await expect(all.round('closed')).rejects.toThrow(/notes\/plain/);
+      await text('Look at > See');
+      git(home, 'rm', '-q', '--cached', 'notes/plain.md');
+      git(home, 'commit', '-qm', 'Not in Git any more');
+      await expect(all.round('closed')).rejects.toThrow(/commits that this brain hasn't read/);
+      git(home, 'reset', '-q', 'HEAD~1');
+      write(home, 'people/alice-example.md', 'Not finished.\n');
+      await expect(all.round('closed')).rejects.toThrow(/people\/alice-example\.md/);
+      git(home, 'checkout', '--', 'people/alice-example.md');
+      expect(isSame((await all.round('closed')).all)).toBe(true);
+    });
   }, 300_000);
 });

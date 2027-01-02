@@ -111,6 +111,12 @@ impl Now<'_> {
         self.0.unchecked().get(page, 0)
     }
 
+    /// The pages that have or had this name, the deleted ones too.
+    pub fn called(&self, source: &str, slug: &str) -> Result<Vec<(u32, Page)>> {
+        let all = self.0.unchecked().called(source, slug)?.into_iter();
+        all.filter_map(|(page, _)| self.page(page).map(|p| Some((page as u32, p?))).transpose()).collect()
+    }
+
     pub fn chunks(&self, page: u64) -> Result<Vec<Chunk>> {
         Ok(self.0.unchecked().children(page)?.into_iter().map(|c| c.1).collect())
     }

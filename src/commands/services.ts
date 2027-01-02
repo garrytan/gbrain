@@ -17,6 +17,7 @@ import { readStdinPayload } from '../core/stdin-read.ts';
 import { assertAccount, brainFor, checkChange, editRules, InputError, readRules, slotOf, UNENCRYPTED_WARNING, type Principal, type ServiceRules } from '../service-connect/grants.ts';
 import { assertMaySave, login, logout, saveKey, type LoginOptions } from '../service-connect/login.ts';
 import { serveServices } from '../service-connect/main.ts';
+import { toolList } from '../service-connect/reading.ts';
 import { ownerRefusal } from '../service-connect/refusal.ts';
 import { withoutSecret, withService } from '../service-connect/runtime.ts';
 
@@ -181,7 +182,8 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
     }
     case 'tools': {
       assertAccount(v.account!);
-      const tools = await withService(vault, { name, url: urlOf(readRules(), name), account: v.account! }, async (_client, found, secret) => withoutSecret(found.map(t => ({ name: t.name, read_only: t.annotations?.readOnlyHint === true })), secret));
+      const url = urlOf(readRules(), name);
+      const tools = await withService(vault, { name, url, account: v.account! }, async (_client, found, secret) => withoutSecret(toolList(url, found), secret));
       return { doc: { tools }, lines: tools.map(t => `${t.read_only ? 'reads  ' : 'refused'}  ${visible(t.name)}`) };
     }
     case 'allow': {

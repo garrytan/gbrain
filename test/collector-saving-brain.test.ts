@@ -22,6 +22,7 @@ import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { listSourceStates } from '../src/core/source-state.ts';
 import { removeSource } from '../src/core/sources-ops.ts';
 import { connectTemplateBrain } from './helpers/brain-template.ts';
 import { collectorStoreContract, pageOf, type StoreUnderTest } from './helpers/collector-store-contract.ts';
@@ -69,7 +70,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
     };
     const config = async (source: CollectorSource) => (await engine.executeRaw<{ config: Record<string, unknown> }>('SELECT config FROM sources WHERE id=$1', [source.id]))[0]!.config;
     const sync = async (source: CollectorSource, collect: Collector['collect'], more: Record<string, unknown> = {}) =>
-      runCollectorSync(engine, source.id, await config(source), { ...options, sourceId: source.id, ...more }, { front: { everyMinutes: 15, load: async () => ({ service: 'front', collect }) } });
+      runCollectorSync(engine, source.id, await config(source), { ...options, sourceId: source.id, ...more }, { [source.account.service]: { everyMinutes: 15, load: async () => ({ service: source.account.service, collect }) } });
     const save = (...pages: CollectorPage[]): Collector['collect'] => async run => { for (const page of pages) await run.savePage(page); await run.keep(pages.length); };
     const write = (source: CollectorSource, operation: 'put_page' | 'delete_page' | 'restore_page', params: Record<string, unknown>) => submitPageMutation(owner(engine, source.id) as never, { operation, params } as never);
     const pages = (source: CollectorSource) => make().pages(source);
@@ -91,6 +92,24 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       await expect(runCollectorSync(engine, source.id, await config(source), options, {})).rejects.toThrow('has no collector for front');
       await expect(performSync(engine, { ...options, sourceId: source.id })).rejects.toThrow('has no collector for front');
       expect(Object.keys(await pages(source)).sort()).toEqual(['posts/1', 'posts/2']);
+    });
+
+    test('the owner\'s list of sources follows the runs of a collector', async () => {
+      const store = new BrainCollectorStore(engine, options);
+      const source = await store.openSource({ account: { service: 'x', id: `listed-${++accounts}`, label: '@alice_example' }, ownerOnly: true });
+      const listed = async () => (await listSourceStates(engine)).find(({ id }) => id === source.id)!;
+      const limited = { reason: 'rate_limited' as const, message: 'too many requests' };
+      expect(await listed()).toMatchObject({ kind: 'x', account: '@alice_example', services: [], state: 'never_synced', last_error: null, older_items: null });
+      await sync(source, async () => ({ stopped: limited, more: true }));
+      expect(await listed()).toMatchObject({ state: 'never_synced', last_error: null, older_items: 'loading' });
+      await sync(source, async () => ({ stopped: limited, more: true, upToDate: true }));
+      expect(await listed()).toMatchObject({ state: 'working', last_good_sync_at: expect.any(String), last_error: null, older_items: 'loading' });
+      await expect(sync(source, async () => { throw new ConnectorAuthError('the key xoxb-secret was refused'); })).rejects.toThrow();
+      const failing = await listed();
+      expect(failing).toMatchObject({ state: 'failing', last_error: { code: 'connector_auth_required', message: 'The sign-in no longer works.' }, older_items: 'loading' });
+      expect(JSON.stringify(failing)).not.toContain('xoxb');
+      await sync(source, async () => {});
+      expect(await listed()).toMatchObject({ state: 'working', last_error: null, older_items: 'done' });
     });
 
     test('a sync that stops says why', async () => {
