@@ -271,7 +271,10 @@ export function slackStoredMessages(page: { text: string; ids: unknown }, daySta
     };
     for (const word of words) take(word, b => markOf(b) === word.mark);
     for (const word of words) if (!lines.has(word)) take(word, () => true);
-    return words.map(word => below({ ...word, lines: lines.get(word) ?? [] })).filter(m => m.lines.length);
+    return words.flatMap(({ mark, ...word }, i) => {
+      const there = lines.get(words[i]!), m = below({ ...word, lines: there ?? [] });
+      return there ? [markOf(m) === mark ? m : { ...m, mark }] : [];
+    });
   }
   const taken = new Set(shown.map(m => m.ts)), now = Map.groupBy(shown, m => `${minuteOf(m.ts)} ${textOf(m)}`);
   const were = Map.groupBy(blocks, b => `${b.minute} ${textOf(b)}`);
