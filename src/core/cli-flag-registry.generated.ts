@@ -2012,6 +2012,7 @@ transcripts --dir
 repair --from
 sources --token
 doctor --days
+git --missing-ok
 repair-jsonb --source
 jobs --saver
 identity --explain
@@ -3696,6 +3697,7 @@ sources --name-only
 bootstrap --pull
 features --retry-held
 profile --event
+doctor --missing-ok
 trust --timings
 maintain --no-embed
 jobs --no-auto-embed
@@ -5952,6 +5954,7 @@ jobs --max-age
 repos --no-federated
 custody --out
 post-upgrade --concurrency
+maintain --short
 sources --full
 repair --key
 init --no-federated
@@ -5969,6 +5972,7 @@ setup --no-hooks
 brainstorm --resume
 relay --repo-handle
 apply-migrations --concurrency
+sync --no-show-signature
 reindex-code --embedding-model
 check-resolvable --fix
 post-upgrade --skills-index-only
@@ -6471,6 +6475,7 @@ upgrade --apply-clean-hunks
 migrate --source-id
 doctor --is-inside-work-tree
 core --priority
+git --prefix
 relay --hermes-attach-cli
 doctor --out
 jobs --filters
@@ -7416,6 +7421,7 @@ apply-migrations --source
 git --count
 connectors --deadline
 doctor --file
+sync --ignore-submodules
 embeddings --room
 claw-test --message
 facts --only

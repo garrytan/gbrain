@@ -9,7 +9,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -211,20 +211,20 @@ describe('a checkout that stays behind says why', () => {
   }, 60_000);
 
   test('a step never takes the only copy of something: a note in no commit, a staged version, a line that a filter leaves out', () => {
-    const c = checkout({ '.gitattributes': 'draft.md filter=drafts\n', 'twice.md': text(), 'draft.md': text() }, there => { for (const p of ['twice.md', 'draft.md', 'new.md', 'other.md']) put(there, p, text({ 2: 'theirs' })); }, 7);
+    const c = checkout({ '.gitattributes': 'draft.md filter=drafts\n', ' twice.md': text(), 'draft.md': text() }, there => { for (const p of [' twice.md', 'draft.md', 'new.md', 'other.md']) put(there, p, text({ 2: 'theirs' })); }, 7);
     git(c.here, 'config', 'filter.drafts.clean', "sed '/^%%/d'");
-    put(c.here, 'new.md', 'mine\n'); put(c.here, 'other.md', 'mine too\n'); put(c.here, 'twice.md', text({ 11: 'staged' })); git(c.here, 'add', 'new.md', 'other.md', 'twice.md'); put(c.here, 'twice.md', text());
+    put(c.here, 'new.md', 'mine\n'); put(c.here, 'other.md', 'mine too\n'); put(c.here, ' twice.md', text({ 11: 'staged' })); git(c.here, 'add', 'new.md', 'other.md', ' twice.md'); put(c.here, ' twice.md', text());
     put(c.here, 'draft.md', `${text({ 11: 'mine' })}%% only here\n`);
     const r = pull(c), at = Object.fromEntries(r.blocking.map((b: { path: string }) => [b.path, b]));
-    expect(Object.fromEntries(Object.values(at).map((b: any) => [b.path, b.kind]))).toEqual({ 'draft.md': 'filtered', 'new.md': 'added', 'other.md': 'added', 'twice.md': 'staged' });
+    expect(Object.fromEntries(Object.values(at).map((b: any) => [b.path, b.kind]))).toEqual({ 'draft.md': 'filtered', 'new.md': 'added', 'other.md': 'added', ' twice.md': 'staged' });
     expect(at['draft.md'].next).toStartWith('Copy it somewhere else first');
-    for (const p of ['new.md', 'twice.md']) expect(at[p].next).not.toContain('restore');
+    for (const p of ['new.md', ' twice.md']) expect(at[p].next).not.toContain('restore');
     expect(r.notices[0].fix.argv).toEqual(['git', '-C', c.here, 'status', '--short']);
     expect(r.notices[0].user_message).toContain('leaves out of commits');
     expect(r.notices[0].user_message).toContain('keep both by giving the one here another name');
     const run = (next: string, step: RegExp) => execFileSync('bash', ['-c', step.exec(next)![1]!], { env: { ...process.env, ...ENV } as NodeJS.ProcessEnv });
-    run(at['twice.md'].next, /\((git -C [^)]*checkout-index [^)]*)\)/);
-    expect(read(`${c.here}-staged`, 'twice.md')).toBe(text({ 11: 'staged' }));
+    run(at[' twice.md'].next, /\((git -C [^)]*checkout-index [^)]*)\)/);
+    expect(read(`${c.here}-staged`, ' twice.md')).toBe(text({ 11: 'staged' }));
     run(at['new.md'].next.replace('NEW-NAME', 'mine.md'), /\((git -C [^)]* mv [^)]*)\)/);
     expect([read(c.here, 'mine.md'), existsSync(join(c.here, 'new.md'))]).toEqual(['mine\n', false]);
   }, 60_000);
@@ -374,6 +374,8 @@ for (const arm of pathologicalArms()) {
           const behind = (...files: string[]) => { const c = checkout({ '.gitignore': 'kept/\n' }, there => { for (const f of files) { put(there, f, 'theirs\n'); git(there, 'add', '-f', f); } }, 7); for (const f of files) put(c.here, f, 'mine\n'); git(c.here, 'fetch', '-q'); return c.here; };
           const shared = behind('kept/shared-file.md', 'wiki/kept/wiki-file.md');
           await source('team', behind('kept/team-file.md')); await source('other-notes', behind('kept/other-file.md'));
+          const half = behind('kept/half-file.md'), link = `${half}-link`; symlinkSync(half, link);
+          await source('half', link); await source('unborn', join(link, 'not-there-yet'));
           await source('top', shared); await source('wiki', join(shared, 'wiki'));
           const ask = async (only: string[], grant: string[], transport: string) => {
             const r = await dispatchToolCall(engine, 'run_doctor', { only }, { remote: true, transport, sourceId: grant[0], config: { engine: engine.kind },
@@ -387,7 +389,7 @@ for (const arm of pathologicalArms()) {
             expect(team.lag!.message).toContain('1 file exists only on this machine');
             expect(team.all).not.toMatch(/-file\.md|other-notes/);
           }
-          for (const grant of ['top', 'wiki']) { const r = await ask(['checkout_lagging'], [grant], 'http'); expect(r.lag?.details?.checkouts ?? []).toEqual([]); expect(r.all).not.toContain('-file.md'); }
+          for (const grant of ['top', 'wiki', 'half']) { const r = await ask(['checkout_lagging'], [grant], 'http'); expect(r.lag?.details?.checkouts ?? []).toEqual([]); expect(r.all).not.toContain('-file.md'); }
           const both = await ask(['checkout_lagging'], ['team', 'other-notes', 'top', 'wiki'], 'http');
           expect([(both.lag!.details!.checkouts as unknown[]).length, both.all.includes('-file.md')]).toEqual([3, false]);
           const here = JSON.stringify(await buildChecks(engine, ['--json', '--only', 'checkout_lagging', '--scope=brain'], undefined, undefined, undefined, { remote: false }));

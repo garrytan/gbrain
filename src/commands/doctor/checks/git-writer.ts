@@ -27,10 +27,11 @@
  * Managed canonical worktrees are skipped: their owner is the only writer.
  */
 import { execFileSync } from '../../../core/spawn.ts';
-import { realpathSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { Check } from '../../doctor.ts';
 import { isManagedFilesystemPath } from '../../../core/persistence/filesystem-guard.ts';
+import { canonicalFilesystemPath } from '../../../core/persistence/root-registry.ts';
 import { configuredSourceRoots, localCommitsOutsideRoots, pendingWriteThroughStillDirty, readQuarantine } from '../../../core/git/commit-push.ts';
 import { ageMs, ageText, BEHIND_ASK_MS, BEHIND_LIMIT_MS, behindNotice, blockingCounts, blockingLines, lagBehind, lastFetched } from '../../../core/git/behind.ts';
 import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
@@ -50,7 +51,7 @@ function git(root: string, args: string[]): string | null {
   catch { return null; }
 }
 
-const canonical = (path: string) => { try { return realpathSync(path); } catch { return path; } };
+const canonical = (path: string) => { try { return canonicalFilesystemPath(path); } catch { return path; } };
 
 interface Checkout { top: string; source_ids: string[]; roots: string[] }
 
