@@ -28,6 +28,7 @@ export function readableNote({ provider, files, why }: ReadableSignIn): string {
     case 'service_login': return `The ${name} sign-in in ${where} is not encrypted, because ${provider}:default holds the login of your connected service ${provider}. Log in to that service under another account name (gbrain services login ${provider} --account <name>). Then run gbrain services logout ${provider} --account default, and gbrain creds encrypt.`;
     case 'older': return `An older readable copy of the ${name} sign-in is in ${where}. GBrain uses the newer, encrypted one. Delete that file if you don't need it.`;
     case 'not_a_sign_in': return `GBrain can't read ${where} as a ${name} sign-in, so it was not encrypted. If you don't need that file, delete it and sign in again.`;
+    case 'linked': return `The ${name} sign-in in ${files[0]} is readable. GBrain doesn't encrypt or remove it, because ${provider}.json is only a link to it and another program may keep it. To have it encrypted, put the file itself in the place of the link and run gbrain creds encrypt. Then delete the other one.`;
     case 'extra_copy': return `${where} can hold a readable copy of the ${name} sign-in. GBrain doesn't use it. Delete it if you don't need it.`;
   }
 }

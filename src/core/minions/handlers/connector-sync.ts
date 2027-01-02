@@ -25,7 +25,7 @@ import { runConnectorSync } from '../../connectors/sync.ts';
 import type { ConnectorSyncDeps } from '../../connectors/sync.ts';
 import { isConnectorProviderName } from '../../connectors/registry.ts';
 import { signInAccount } from '../../connectors/credentials.ts';
-import { autoSyncKey, connectorRef, isTruthy } from '../../connectors/config-keys.ts';
+import { autoSyncKey, connectorRef, isTruthy, sourceOfSignIn } from '../../connectors/config-keys.ts';
 import type { ConnectorProviderName } from '../../connectors/types.ts';
 
 /** 35-minute lock TTL (a shade over the 30-min handler wall budget). */
@@ -88,10 +88,13 @@ export function makeConnectorSyncHandler(engine: BrainEngine, deps: ConnectorSyn
       if (!params.explicit && !isTruthy(await engine.getConfig(autoSyncKey(params.provider)))) {
         return { status: 'skipped', reason: 'auto_sync_off', provider: params.provider, ...named };
       }
+      // Its owner may have named another source since it was queued.
+      const sourceId = params.explicit || ref === params.provider ? params.sourceId : await sourceOfSignIn(engine, ref);
+      if (sourceId === null) return { status: 'skipped', reason: 'no_source_yet', provider: params.provider, ...named };
       const result = await runConnectorSync(engine, {
         provider: params.provider,
         account: params.account,
-        sourceId: params.sourceId,
+        sourceId,
         full: params.full,
         limit: params.limit,
         windowDays: params.windowDays,

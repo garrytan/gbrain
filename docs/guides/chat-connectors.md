@@ -59,10 +59,19 @@ gbrain connectors logout chatgpt --account work
 ```
 
 Each has its own progress, unfinished conversations and "sign in again" mark.
-`auto_sync` covers all sign-ins of a service, and so does `sync --all`. Without
-`--account`, a command means the sign-in that has no name of its own; the
-`GBRAIN_CONNECTOR_*` variables replace only that one. All conversations of a
-service land in the same source, under `conversations/<provider>/`.
+Without `--account`, a command means the sign-in that has no name of its own; the
+`GBRAIN_CONNECTOR_*` variables replace only that one.
+
+Everyone who may read a source can read the conversations in it. To keep an
+account's conversations apart, name its source once:
+`gbrain connectors sync chatgpt --account work --source <id>`. Every later sync of
+that sign-in uses it, until you name another. If you never name one, they go to
+the same source as the others, under `conversations/<provider>/`, and `auto_sync`
+and `sync --all` leave that sign-in out.
+
+The first sync of a sign-in lists everything, and leaves out a conversation whose
+page was deleted from that source. The result says how many; `--full` brings them
+back.
 
 ### Headless lane (an agent without a terminal)
 
@@ -255,6 +264,7 @@ On PGLite (the default engine, no worker daemon) sync runs inline; on Postgres,
 | `connectors.sync_floor_min` | `1440` | Scheduled-sync cadence floor (minutes). |
 | `connectors.embed_kickoff_min_pages` | `25` | Embed backfill after a run importing ≥ this many pages. |
 | `connectors.doctor_stale_hours` | `72` | `gbrain doctor` flags a stalled auto-sync past this. |
+| `connectors.<provider>:<name>.source_id` | — | Source of a sign-in with a name. Set by `connectors sync --account <name> --source <id>`. |
 | `connectors.<p>.auto_sync` | off | Opt-in scheduled sync for a provider. |
 | `connectors.<p>.last_sync_at` | — | Stamped each run (staleness gate). |
 | `connectors.<p>.auth_error_at` | — | Stamped on a dead credential. |

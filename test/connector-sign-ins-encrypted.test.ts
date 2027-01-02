@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { maybeDispatchConnectorSyncs } from '../src/commands/autopilot-fanout.ts';
 import { runConnectorLogout } from '../src/commands/connectors/auth.ts';
@@ -184,6 +184,35 @@ describe('with encryption on', () => {
     await confirmed(m);
     expect(await why(m)).toEqual({ fireflies: 'extra_copy', slack: 'not_a_sign_in' });
     expect(readdirSync(folder(m)).filter(name => /^(?:slack|fireflies)\.json/.test(name) && !name.endsWith('.lock')).sort()).toEqual(['fireflies.json.bak', 'slack.json']);
+  });
+
+  test('a file that is only a link stays, its changes are used, and doctor names the real one', async () => {
+    const m = machine(), own = join(m.gbrain, '..', 'own-slack.json');
+    mkdirSync(folder(m), { recursive: true, mode: 0o700 });
+    writeFileSync(own, JSON.stringify(SLACK), { mode: 0o600 });
+    symlinkSync(own, plain(m, 'slack'));
+    services(accepting);
+    await confirmed(m);
+    await creds(m, 'encrypt');
+    expect(lstatSync(plain(m, 'slack')).isSymbolicLink()).toBe(true);
+    const named = (await m.run(['doctor'])).json.findings.find((f: { code: string }) => f.code === 'custody_sign_in_readable');
+    expect(JSON.stringify(named)).toContain(realpathSync(own));
+    expect(await why(m)).toEqual({ slack: 'linked' });
+    writeFileSync(own, JSON.stringify({ ...SLACK, accessToken: 'fake-slack-bot-999999999999' }));
+    expect((await inEnv(m, () => store.resolveApiToken('slack')))?.token).toBe('fake-slack-bot-999999999999');
+    await inEnv(m, async () => {
+      const used = store.loadCredential('slack')!;
+      await store.commitConnectorCredentialAsync({ ...used, lastVerifiedAt: at }, { preserveGeneration: true });
+      expect(lstatSync(plain(m, 'slack')).isSymbolicLink()).toBe(true);
+      await store.commitConnectorCredentialAsync({ ...SLACK, accessToken: 'fake-slack-bot-777777777777', savedAt: '2026-07-01T00:00:00.000Z' });
+      expect(store.resolveApiToken('slack')?.token).toBe('fake-slack-bot-777777777777');
+      await store.connectorSignInWorked('slack');
+    });
+    expect(lstatSync(plain(m, 'slack')).isSymbolicLink()).toBe(true);
+    expect(await why(m)).toEqual({ slack: 'linked' });
+    rmSync(own);
+    await inEnv(m, () => store.commitConnectorCredentialAsync({ ...SLACK, accessToken: 'fake-slack-bot-666666666666', savedAt: '2026-08-01T00:00:00.000Z' }));
+    expect(lstatSync(plain(m, 'slack')).isSymbolicLink()).toBe(true);
   });
 
   test('a file written by hand with only a token is used and taken over', async () => {

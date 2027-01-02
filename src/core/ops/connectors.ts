@@ -23,7 +23,7 @@ import {
   connectorRef,
   isTruthy,
   readConnectorState,
-  sourceIdKey,
+  sourceIdKey, sourceOfSignIn,
 } from '../connectors/config-keys.ts';
 import { isConnectorProviderName } from '../connectors/registry.ts';
 
@@ -54,9 +54,9 @@ const connectors_status: Operation = {
     const only = typeof p.provider === 'string' ? p.provider : undefined;
     const providers = connectorProviders.filter((prov) => !only || prov.name === only);
     const out = [];
-    const sourceId = (await ctx.engine.getConfig(sourceIdKey())) || 'default';
+    const scheduled = (await ctx.engine.getConfig(sourceIdKey())) || 'default';
     for (const { prov, account } of providers.flatMap(prov => connectorAccountNames(prov.name).map(account => ({ prov, account })))) {
-      const { resolved, problem } = signInStatus(prov.name, account), ref = connectorRef(prov.name, account);
+      const { resolved, problem } = signInStatus(prov.name, account), ref = connectorRef(prov.name, account), sourceId = await sourceOfSignIn(ctx.engine, ref) ?? scheduled;
       out.push({
         provider: prov.name,
         account,
@@ -107,10 +107,11 @@ const connector_sync: Operation = {
     }
     // The sync engine (transcript ingest and its persistence graph) loads only when a sync runs.
     const { runConnectorSync } = await import('../connectors/sync.ts');
+    const account = typeof p.account === 'string' ? p.account : undefined, ref = connectorRef(provider, account);
     return runConnectorSync(ctx.engine, {
       provider,
-      account: typeof p.account === 'string' ? p.account : undefined,
-      sourceId: ctx.sourceId,
+      account,
+      sourceId: ref === provider ? ctx.sourceId : await sourceOfSignIn(ctx.engine, ref) ?? ctx.sourceId,
       full: p.full === true,
       dryRun: ctx.dryRun || p.dry_run === true,
       limit: typeof p.limit === 'number' ? p.limit : undefined,

@@ -239,11 +239,7 @@
   "skillpack-check/SKILL.md": "0d2d2d201ed72e19b47d7e3743b5bbdfb5c2655d1f34d29447c601fca3908f9e",
   "skillpack-harvest/SKILL.md": "787cabe94aa40e693c700b38190072f97a33a28f55283963deed0391d717a25b",
   "skillpack-harvest/routing-eval.jsonl": "cb4783288e95af3132b32ecb40a54cffc095f57b36240f96a25c2d2adf5e68c6",
-<<<<<<< HEAD
-  "skills.lock.history.json": "bb3b5c7b8dd69972b05c983ee262a1456362e5012b58690a35ba204140cd9eeb",
-=======
-  "skills.lock.history.json": "5b1f02d625b09667136b872e52f550f9440f542f6f75cddca35a1de65490030d",
->>>>>>> origin/sign-in-follow-up
+  "skills.lock.history.json": "8c2d7505e37d60a1dfd46f32259c8be37fd7de8f27822c999820f33a7007e08a",
   "smoke-test/SKILL.md": "921b855484980fda694f328f61134ec405d64fc95b5fc4caf577d5bf2a34bb3b",
   "soul-audit/SKILL.md": "e622f3358ec6a91894f08597ec89026a144204506ffe230ca440d2b18d239ea5",
   "storage-manifest/SKILL.md": "fef5399fca51a6b8bd038e637fe5682eb7bd8b783b7e7473360e88290326f089",

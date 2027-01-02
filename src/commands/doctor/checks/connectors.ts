@@ -36,7 +36,7 @@ import {
   isTruthy,
   listErrorKey,
   readConnectorState,
-  sourceIdKey,
+  sourceIdKey, sourceOfSignIn, sourceNotChosen,
 } from '../../../core/connectors/config-keys.ts';
 
 export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check> {
@@ -53,13 +53,14 @@ export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check>
   const locked = connectorProviderNames().some(provider => listConnectorAccounts(provider).length === 0 && signInStatus(provider).problem);
   let fix: Action | undefined;
   const now = Date.now();
-  const sourceId = (await engine.getConfig(sourceIdKey())) || 'default';
+  const scheduled = (await engine.getConfig(sourceIdKey())) || 'default';
 
   for (const { provider, ref, args, savedAt } of connectorProviderNames().flatMap(provider => listConnectorAccounts(provider).map(saved => {
     const ref = connectorRef(provider, saved.account);
     return { ...saved, provider, ref, args: connectorRefArgs(ref).join(' ') };
   }))) {
     anyCredential = true;
+    const chosen = await sourceOfSignIn(engine, ref), sourceId = chosen ?? scheduled;
 
     const failed = Object.values(await readFailedLedger(engine, ref, sourceId));
     if (failed.length > 0) {
@@ -101,7 +102,8 @@ export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check>
       );
     }
 
-    if (isTruthy(await engine.getConfig(autoSyncKey(provider)))) {
+    if (isTruthy(await engine.getConfig(autoSyncKey(provider))) && chosen === null) problems.push(`${ref}: auto_sync leaves it out, because ${sourceNotChosen(ref)}`);
+    else if (isTruthy(await engine.getConfig(autoSyncKey(provider)))) {
       const lastSyncAt = await readConnectorState(engine, ref, sourceId, 'last_sync_at');
       const lastMs = lastSyncAt ? Date.parse(lastSyncAt) : NaN;
       if (!Number.isFinite(lastMs) || now - lastMs >= staleHours * 3_600_000) {

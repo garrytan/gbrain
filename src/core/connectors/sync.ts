@@ -106,6 +106,8 @@ export interface ConnectorSyncResult {
     partsDeleted: number;
     /** Conversations left out because their owner purged a page of theirs. A count: this result is also a job's, which others can read. */
     purged?: number;
+    /** Conversations a first sync left out because their page was deleted here. A count, as above. */
+    deleted?: number;
     cleanScan: boolean;
     drift: boolean;
   };
@@ -389,6 +391,7 @@ export async function runConnectorSync(
   let redactionsTotal = 0;
   let partsDeletedTotal = 0;
   let purgedTotal = 0;
+  let deletedTotal = 0;
   let allBatchesClean = true;
   let anyDrift = false;
   let aborted = false;
@@ -465,6 +468,8 @@ export async function runConnectorSync(
           format: spoolFormat,
           embed: opts.embed ?? false,
           context: opts.context,
+          // A sign-in without progress lists everything, also what was deleted here after another one had brought it in.
+          leaveOutDeleted: !opts.full && !watermark,
         });
         importedTotal += r.pages.imported;
         skippedTotal += r.pages.skipped;
@@ -472,6 +477,7 @@ export async function runConnectorSync(
         redactionsTotal += r.redactions;
         partsDeletedTotal += r.partsDeleted;
         purgedTotal += r.sessionsSkippedPurged ?? 0;
+        deletedTotal += r.sessionsSkippedDeleted ?? 0;
         if (!r.cleanScan) allBatchesClean = false;
         // A file-level problem (unreadable spool, drift, dropped lines) fails
         // the whole batch; otherwise each conversation stands on its own
@@ -518,6 +524,7 @@ export async function runConnectorSync(
     redactions: redactionsTotal,
     partsDeleted: partsDeletedTotal,
     ...(purgedTotal ? { purged: purgedTotal } : {}),
+    ...(deletedTotal ? { deleted: deletedTotal } : {}),
     cleanScan: allBatchesClean,
     drift: anyDrift,
   };
@@ -539,7 +546,7 @@ export async function runConnectorSync(
   }
 
   // Receipt (written by the orchestrator, NOT runTranscriptsIngest).
-  await logReceipt(engine, sourceId, ref, base);
+  await logReceipt(engine, sourceId, base);
 
   // Stamp last_sync_at (success + nothing_new both count as "we ran").
   await writeConnectorState(engine, ref, sourceId, 'last_sync_at', new Date(now()).toISOString());
@@ -560,14 +567,15 @@ export async function runConnectorSync(
   return base;
 }
 
-async function logReceipt(engine: BrainEngine, sourceId: string, ref: ConnectorRef, r: ConnectorSyncResult): Promise<void> {
+/** Names the service only: readers of the source get this, and a sign-in's own name can be an email address. */
+async function logReceipt(engine: BrainEngine, sourceId: string, r: ConnectorSyncResult): Promise<void> {
   await engine.logIngest({
     source_id: sourceId,
     source_type: 'connector',
-    source_ref: `${ref}:${r.spoolPaths.length} batch(es)`,
+    source_ref: `${r.provider}:${r.spoolPaths.length} batch(es)`,
     pages_updated: [], // slugs are per-batch; the receipt records counts in summary
     summary:
-      `connector ${ref}: listed ${r.listed}, fetched ${r.fetched}, ` +
+      `connector ${r.provider}: listed ${r.listed}, fetched ${r.fetched}, ` +
       `imported ${r.ingest?.imported ?? 0}, skipped ${r.ingest?.skipped ?? 0}, errors ${r.fetchErrors}` +
       (r.ingest?.drift ? ', DRIFT' : ''),
   });

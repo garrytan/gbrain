@@ -68,6 +68,7 @@ import {
   type CredentialVault,
   type ProviderClientRecord,
 } from '../core/creds/vault.ts';
+import { ACCOUNT_NEEDS_NEWER_GBRAIN } from '../core/meetings/source-config.ts';
 import { meetingProvider } from '../core/meetings/providers/index.ts';
 import { slackApi } from '../core/slack/client.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
@@ -409,7 +410,7 @@ export class ConnectionsService {
       return (await loadAllSources(this.engine)).flatMap((s) => {
         const cfg = parseSourceConfig(s.config);
         const name = cfg[field.key];
-        return !s.archived && typeof name === 'string' && name.trim() && !(provider === 'github' && name === DEFAULT_GITHUB_TOKEN_ENV) && (!field.provider || (cfg.m_provider ?? provider) === provider) ? [{ source_id: s.id, env_var_name: name.trim() }] : [];
+        return !s.archived && typeof name === 'string' && name.trim() && name !== ACCOUNT_NEEDS_NEWER_GBRAIN && !(provider === 'github' && name === DEFAULT_GITHUB_TOKEN_ENV) && (!field.provider || (cfg.m_provider ?? provider) === provider) ? [{ source_id: s.id, env_var_name: name.trim() }] : [];
       });
     } catch (err) { // silent-read-ok: null is the answer for "could not check", never an empty list
       rethrowCapabilityRefusal(err);
