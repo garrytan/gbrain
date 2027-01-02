@@ -77,7 +77,7 @@ export async function prepareSemanticPageMutation(engine: BrainEngine, row: Writ
   const rendered = renderTimelineEntry(entry, row.slug);
   if (!rendered) {
     throw opError('invalid_params', 'The timeline entry cannot be represented losslessly in Markdown.',
-      `Request ${row.request_id}'s timeline entry for ${row.slug} would not read back as the same entry, so nothing changed. Submit it again with a YYYY-MM-DD date and a nonempty single-line summary that has no Markdown list or heading syntax.`);
+      `Request ${row.request_id}'s timeline entry for ${row.slug} would not read back as the same entry, so nothing changed. Submit it again with a YYYY-MM-DD date, a nonempty single-line summary that has no Markdown list or heading syntax, and a source with no " — " or " - " in it.`);
   }
   // #5567: a writer that regenerates the page from its own inputs never holds this entry. The materialized
   // marker makes its preserving render carry the bullet forward instead of deleting it (fix wave 4 audit).
