@@ -127,6 +127,51 @@ lane (`gbrain transcripts ingest <export-file>`). Verify with
   connectors.<p>.watermark_iso           receipt → ingest_log; stamp last_sync_at
 ```
 
+### Conversations another program already saved
+
+You may have an older export in the brain that some other program converted to
+pages. A connector sync and `gbrain transcripts ingest` of an official ChatGPT or Claude export
+look for those pages first, in every source of the brain, so no conversation is
+saved twice. They never change an older page, and nothing here asks a model.
+
+| The brain has | What happens |
+|---|---|
+| no page of it | It is saved as usual. |
+| a page that holds all of it | Nothing is written. The conversation is fetched once to compare it, and not again until it goes on. |
+| a page that lacks some of it, because the conversation went on or messages are missing there | The missing messages are saved on a page of their own, in the source you import into. Its first line links to the older page, or says that it is in another source. If the older page is private, so is this one. |
+| a page that only looks like it | Nothing is saved, and the conversation is listed for you to decide. |
+
+A page is the same conversation when it carries the provider's conversation ID
+(in its name, its header, or as a link or labelled ID in its text) and holds the
+conversation's messages. Without an ID, the title, the day and the first
+messages all have to agree, and the page may hold no turns of another conversation. A page
+with the ID but without the beginning of the conversation, such as a summary, only
+looks like it. A page that mentions or links to a conversation is not a copy of it.
+
+A message counts as there only when the page has every line of it as it was written
+(emphasis and spaces aside). An edited question, an answer that breaks off or a message
+with other links is saved, so a few messages can be
+in the brain twice, but none is left out. If you delete the older page, the next
+`--full` sync saves the whole conversation.
+
+`gbrain connectors sync <provider> --dry-run` shows the counts before anything is
+saved: new, already there, continued, unsure, with the page that each unsure one looks
+like. Decide with:
+
+```bash
+gbrain connectors status chatgpt                 # lists them, with the older page of each
+gbrain connectors sync chatgpt --same <ID,ID>    # leave these on the older page
+gbrain connectors sync chatgpt --as-new <ID,ID>  # save these on a page of their own as well
+```
+
+With `--same` nothing of the conversation is saved, also not what the older page lacks.
+It is asked about again once it goes on, or on a `--full` sync. For an export file, use `gbrain transcripts ingest <file> --as-new <ID,ID>`.
+`--as-new` also works for a conversation that was settled before; for a Claude
+conversation older than the sync window, add `--full`.
+
+A conversation stays out when a page that holds or links to it was purged, whoever made
+that page and in whichever source it was. The run says how to let it back in.
+
 ### Incremental sync + gap-heal
 
 Each provider keeps a watermark in the **config table**
