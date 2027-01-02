@@ -5,7 +5,7 @@
 # Every cheap lane must succeed. The native and persistence lanes may be
 # skipped only when their selector left them out (native scope smoke,
 # convergence skip); a selected lane that skipped, failed or was cancelled
-# fails the tier. A lane gated by Trunk Dynamic CI (DCI_SECURITY DCI_STRESS
+# fails the tier. A lane gated by Trunk Dynamic CI (DCI_SECURITY
 # DCI_NATIVE, docs/ci-event-parity.md#trunk-dynamic-ci) may also be skipped when
 # its verdict is exactly 'false'; Learning mode never says 'false'. Trunk gates
 # the crash robot and convergence inside persistence-validation.yml, where a
@@ -18,7 +18,7 @@ trunk_skipped() {
   echo "  skipped by Trunk Dynamic CI (verdict false)"
 }
 for row in "changes|${CHANGES:-}|" "gitleaks|${GITLEAKS:-}|" "security-regressions|${SECURITY:-}|${DCI_SECURITY:-}" "dependency-audit|${AUDIT:-}|" \
-  "verify|${VERIFY:-}|" "typecheck|${TYPECHECK:-}|" "stress-changed-tests|${STRESS:-}|${DCI_STRESS:-}"; do
+  "verify|${VERIFY:-}|" "typecheck|${TYPECHECK:-}|" "stress-changed-tests|${STRESS:-}|"; do
   IFS='|' read -r name result verdict <<< "$row"
   echo "$name=$result"
   if trunk_skipped "$result" "$verdict"; then continue; fi

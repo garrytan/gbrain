@@ -43,7 +43,7 @@ concurrency:
 env:
   GIT_HTTP_LOW_SPEED_LIMIT: '1000'
   GIT_HTTP_LOW_SPEED_TIME: '40'
-  HARNESS_EVALS_PIN: 331dbc3f037e74d1963b74496ce54cd119493dd7
+  HARNESS_EVALS_PIN: 8fce84c2b4163cda85e2e1a6d2cc5aa0942be576
 
 jobs:
   # Event parity: docs/ci-event-parity.md#classification (harness-check.yml): same-repo pull requests only (fork heads skip cleanly instead of failing red; in-step gate remains defense-in-depth).

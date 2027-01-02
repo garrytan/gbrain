@@ -66,6 +66,30 @@ describe('test:stress runner', () => {
     expect(replay.code).toBe(1);
   });
 
+  test('--workers runs files at the same time, an exclusive file alone after them, and reports every one', () => {
+    const meet = (me: string, other: string) => `import { test, expect } from 'bun:test';
+import { existsSync, writeFileSync } from 'node:fs';
+test('meets ${other}', async () => {
+  writeFileSync('${me}.here', '');
+  for (let i = 0; i < 400 && !existsSync('${other}.here'); i++) await Bun.sleep(50);
+  expect(existsSync('${other}.here')).toBe(true);
+  await Bun.sleep(300);
+  writeFileSync('${me}.done', '');
+}, 30_000);
+`;
+    const root = tree({
+      'scripts/serial-files.tsv': 'test/alone.test.ts\texclusive\tneeds the machine\n',
+      'test/a.test.ts': meet('a', 'b'),
+      'test/alone.test.ts': "import { test, expect } from 'bun:test';\nimport { existsSync } from 'node:fs';\ntest('starts after both', () => { expect(['a.done', 'b.done'].map(f => existsSync(f))).toEqual([true, true]); });\n",
+      'test/b.test.ts': meet('b', 'a'),
+    });
+    const r = stress(root, 'test/a.test.ts', 'test/alone.test.ts', 'test/b.test.ts', '--iterations', '1', '--workers', '2');
+    expect(r.code, r.out).toBe(0);
+    expect(r.manifest.files.map((f: { file: string; status: string }) => [f.file, f.status]).sort()).toEqual([['test/a.test.ts', 'pass'], ['test/alone.test.ts', 'pass'], ['test/b.test.ts', 'pass']]);
+    expect(parseArgs(['test/a.test.ts'])).toMatchObject({ workers: 1 });
+    for (const bad of ['0', '-1', '1.5', 'x']) expect(parseArgs(['--workers', bad])).toBe('--workers must be a positive integer');
+  }, 90_000);
+
   test('zero executed tests fails unless the file is platform-only', () => {
     const root = tree({
       'test/empty.test.ts': "import { test } from 'bun:test';\ntest.skip('never', () => {});\n",

@@ -58,7 +58,8 @@ env:
 jobs:
   plan:
     name: Stress plan
-    runs-on: ubicloud-standard-2-ubuntu-2404
+    # The gate's check is required and answers within 120 seconds of the push, so its three jobs wait for nothing and fetch little.
+    runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 10
     outputs:
       run: ${{ steps.plan.outputs.run }}
@@ -67,14 +68,16 @@ jobs:
       # Full commit history with treeless partial clone: the gate diffs against
       # the merge base and the race hunt checks recent helper commits without
       # fetching historical trees and blobs across thousands of remote branches.
+      # A pull request needs only its own two commits' history, which a later step
+      # adds in 2 seconds; every branch of the repository takes 20 to 30.
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 6
         continue-on-error: true
         with:
           ref: ${{ inputs.ref }}
-          fetch-depth: 0
-          filter: tree:0
+          fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
+          filter: ${{ github.event_name != 'pull_request' && 'tree:0' || '' }}
       - name: Wait before the second checkout attempt
         if: steps.checkout.outcome == 'failure'
         run: sleep 60
@@ -84,8 +87,16 @@ jobs:
         timeout-minutes: 6
         with:
           ref: ${{ inputs.ref }}
-          fetch-depth: 0
-          filter: tree:0
+          fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
+          filter: ${{ github.event_name != 'pull_request' && 'tree:0' || '' }}
+      - name: Fetch the history of the pull request's two commits
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          history() { git fetch -q --no-tags --filter=tree:0 --unshallow origin "$BASE_SHA" "$HEAD_SHA"; }
+          history || { sleep 15; history; }
       # Only this job has history, so it merges once and the shards apply the result.
       - name: Merge the pull request into master
         if: inputs.merge_head != ''
@@ -186,8 +197,9 @@ jobs:
     name: ${{ inputs.mode == 'gate' && 'Stress shard' || inputs.mode == 'ready' && 'READY shard' || 'Race hunt shard' }} ${{ matrix.shard }}
     needs: plan
     if: needs.plan.outputs.run == 'true'
-    # One test file runs at a time, so the READY check takes half-size machines.
-    runs-on: ${{ inputs.mode == 'ready' && 'ubicloud-standard-2-ubuntu-2404' || 'ubicloud-standard-4-ubuntu-2404' }}
+    # Named exception (docs/TESTING.md#event-parity): a pull-request push runs eight files at a time. Elsewhere one
+    # test file runs at a time, so the READY check takes half-size machines.
+    runs-on: ${{ inputs.mode == 'ready' && 'ubicloud-standard-2-ubuntu-2404' || github.event_name == 'pull_request' && 'ubicloud-premium-16-ubuntu-2404' || 'ubicloud-standard-4-ubuntu-2404' }}
     # Gate shards are planned under 12 minutes (25 when a 12-minute plan would pass
     # GitHub's 256-job matrix limit) and race-hunt shards under 55;
     # the margin covers checkout, install and the snapshot build.
@@ -198,18 +210,13 @@ jobs:
       # every other job of the shared runner quota.
       max-parallel: 12
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    services:
-      postgres:
-        image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
-        env:
-          POSTGRES_USER: gbrain_test
-          POSTGRES_PASSWORD: gbrain_test
-          POSTGRES_DB: gbrain_test
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U gbrain_test -d gbrain_test"
-          --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
+      # Beside the checkout: as a service container it held every step back by 13 seconds.
+      - name: Start Postgres
+        run: |
+          docker run -d --name stress-postgres -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_USER=gbrain_test -e POSTGRES_PASSWORD=gbrain_test -e POSTGRES_DB=gbrain_test \
+            pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f > "$RUNNER_TEMP/postgres.log" 2>&1 &
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
@@ -259,10 +266,16 @@ jobs:
         env:
           GBRAIN_STRESS_ADMIN_URL: postgres://gbrain_test:gbrain_test@127.0.0.1:5432/gbrain_test
           STRESS_WORK: ${{ matrix.work }}
+          STRESS_WORKERS: ${{ inputs.mode == 'gate' && github.event_name == 'pull_request' && 8 || 1 }}
           GBRAIN_STRESS_SHA: ${{ inputs.merge_head }}
         run: |
+          for (( tries = 120; ; tries-- )); do
+            docker exec stress-postgres pg_isready -q -h 127.0.0.1 -U gbrain_test -d gbrain_test 2> /dev/null && break
+            (( tries )) || { echo "::error::Postgres did not start within 120 seconds"; cat "$RUNNER_TEMP/postgres.log"; docker logs stress-postgres; exit 1; }
+            sleep 1
+          done
           rc=0
-          bun run test:stress --postgres --work "$STRESS_WORK" --out "$RUNNER_TEMP/stress" || rc=$?
+          bun run test:stress --postgres --workers "$STRESS_WORKERS" --work "$STRESS_WORK" --out "$RUNNER_TEMP/stress" || rc=$?
           [ "$rc" -le 1 ]
       # A file that also fails on plain master is not this change's fault.
       - name: Run failed files once more on master
@@ -285,19 +298,27 @@ jobs:
     name: ${{ inputs.mode == 'gate' && 'stress-changed-tests result' || inputs.mode == 'ready' && 'ready-check result' || 'race-hunt result' }}
     needs: [plan, shards]
     if: always()
-    runs-on: ubicloud-standard-2-ubuntu-2404
+    runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 10
     permissions:
       contents: read
       issues: read
       actions: read
     steps:
+      # The report and the weights import only these files and no package.
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
         with:
           ref: ${{ inputs.ref }}
+          sparse-checkout: |
+            scripts/stress
+            scripts/lib/gh-issue.ts
+            scripts/ci-shard-weights.ts
+            scripts/mine-shard-weights.ts
+            scripts/sharding.ts
+          sparse-checkout-cone-mode: false
       - name: Wait before the second checkout attempt
         if: steps.checkout.outcome == 'failure'
         run: sleep 60
@@ -307,12 +328,16 @@ jobs:
         timeout-minutes: 3
         with:
           ref: ${{ inputs.ref }}
+          sparse-checkout: |
+            scripts/stress
+            scripts/lib/gh-issue.ts
+            scripts/ci-shard-weights.ts
+            scripts/mine-shard-weights.ts
+            scripts/sharding.ts
+          sparse-checkout-cone-mode: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
-      - name: Install dependencies (bounded, retried once)
-        timeout-minutes: 8
-        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
       - name: Download plan
         continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
@@ -333,7 +358,7 @@ jobs:
           SHARDS_RESULT: ${{ needs.shards.result }}
           GH_TOKEN: ${{ github.token }}
           GATE_SINCE: ${{ github.event.pull_request.created_at || github.event.merge_group.head_commit.timestamp || inputs.since }}
-        run: bun scripts/stress/gate.ts report --mode "$MODE" --plan "$RUNNER_TEMP/plan/plan.json" --manifests "$RUNNER_TEMP/manifests"
+        run: bun scripts/stress/report.ts --mode "$MODE" --plan "$RUNNER_TEMP/plan/plan.json" --manifests "$RUNNER_TEMP/manifests"
       # Event parity (docs/TESTING.md#event-parity): master push and nightly
       # schedule only; updates the rolling stress iteration weight cache from
       # shard manifests, non-blocking.

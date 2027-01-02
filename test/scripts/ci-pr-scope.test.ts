@@ -315,7 +315,7 @@ esac
   // A floating image tag on a gate VM or the local gate changes what the database folds and sorts.
   test('the VM gate and the local gate run the Postgres image digest that CI pins', () => {
     const read = (path: string) => readFileSync(join(root, path), 'utf8');
-    const pinned = (load('stress.yml').jobs.shards as any).services.postgres.image as string;
+    const pinned = /pgvector\/pgvector:\S+/.exec((load('stress.yml').jobs.shards as any).steps.find((s: { name?: string }) => s.name === 'Start Postgres').run)![0];
     expect(pinned).toMatch(/^pgvector\/pgvector:pg16@sha256:[0-9a-f]{64}$/);
     expect(/PG_IMAGE="\$\{PG_IMAGE:-([^}]+)\}"/.exec(read('scripts/ubicloud/setup-ci-vm.sh'))?.[1]).toBe(pinned);
     const compose = loadYaml(read('docker-compose.ci.yml')) as { services: Record<string, { image?: string }> };

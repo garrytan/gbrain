@@ -29,6 +29,13 @@ function aggregate(workflow: Workflow, name: string, event: string, results: Rec
   return spawnSync('bash', ['-e', '-c', script], { encoding: 'utf8', env: { ...process.env, ...env } }).status;
 }
 
+const sideBySide = () => unit.jobs.verify.steps.find(step => step.run?.includes('parts=('))!.run!;
+/** The bodies of the functions that the verify job runs at the same time, by the names in its `parts` list. */
+function parts(): Record<string, string> {
+  const names = /parts=\(([^)]+)\)/.exec(sideBySide())![1]!.split(' ');
+  return Object.fromEntries(names.map(name => [name, (new RegExp(`^${name}\\(\\) \\{\\n([\\s\\S]*?)\\n\\}$`, 'm').exec(sideBySide()) ?? new RegExp(`^${name}\\(\\) \\{ (.*) \\}$`, 'm').exec(sideBySide()))![1]!]));
+}
+
 describe('CI execution evidence', () => {
   test('default gitleaks and verify run independently for every change, with no pass-marker cache', () => {
     for (const [name, workflow] of [['test.yml', unit], ['e2e.yml', e2e]] as const) {
@@ -52,9 +59,38 @@ describe('CI execution evidence', () => {
   });
 
   test('the verify job runs `bun run verify`, which dispatches through run-verify-parallel.sh', () => {
-    expect(unit.jobs.verify.steps.some(step => step.run === 'bun run verify')).toBe(true);
+    expect(parts().verify).toMatch(/GBRAIN_TEST_RECEIPT_DIR="\$RECEIPTS" bun run verify$/m);
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
     expect(pkg.scripts.verify).toContain('scripts/run-verify-parallel.sh');
+  });
+
+  // verify's parts run at the same time; none may get lost, and one that fails must fail the required check.
+  test('the verify job runs its four parts side by side, and any part that fails fails it and is named', () => {
+    const body = parts();
+    expect(Object.keys(body)).toEqual(['verify', 'bytecode', 'bash32', 'stock_age']);
+    for (const [part, command] of [['verify', 'scripts/check-bun-test-timeout.sh'], ['bytecode', 'bun scripts/check-bytecode-parity.ts'],
+      ['bash32', 'GBRAIN_TEST_BASH32_REQUIRE=1'], ['bash32', 'bun run check:bash32'], ['bash32', 'test/scripts/check-bash32.test.ts'],
+      ['stock_age', 'GBRAIN_TEST_REQUIRE_AGE=1'], ['stock_age', 'test/custody-guide-script.test.ts'], ['stock_age', 'test/custody-stock-age.test.ts'],
+      ['stock_age', 'scripts/require-executed-tests.ts "$GBRAIN_TEST_RECEIPT_DIR" stock-age']] as const) expect(body[part], part).toContain(command);
+    const runWith = (failing?: string) => {
+      const dir = mkdtempSync(join(tmpdir(), 'gbrain-verify-parts-'));
+      try {
+        const script = Object.entries(body).reduce((text, [part, old]) => text.replace(old, `echo "ran ${part}"\n${part === failing ? 'false\n' : ''}echo "${part} went on";`), sideBySide());
+        const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { encoding: 'utf8', env: { ...process.env, LOGS: join(dir, 'logs'), RECEIPTS: join(dir, 'receipts') } });
+        return { status: r.status, out: r.stdout + r.stderr };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    const good = runWith();
+    expect(good.status, good.out).toBe(0);
+    for (const part of Object.keys(body)) {
+      expect(good.out).toContain(`ran ${part}`);
+      const bad = runWith(part);
+      expect(bad.status, bad.out).toBe(1);
+      expect(bad.out).toContain(`::error::failed: ${part} `);
+      expect(bad.out).not.toContain(`${part} went on`);
+    }
   });
 
   test('typecheck runs as its own job beside verify, under a measured step timeout, saves its state whenever tsc finished and gates test-status', () => {
@@ -67,8 +103,7 @@ describe('CI execution evidence', () => {
     expect(save.if).toBe("always() && steps.tsc.outputs.state_written == 'true'");
     expect(save.with).toEqual({ path: restore.with!.path, key: restore.with!.key });
     expect(job.steps.indexOf(save)).toBeGreaterThan(job.steps.indexOf(tsc));
-    const verify = unit.jobs.verify.steps.find(step => step.run === 'bun run verify')!;
-    expect(verify.env?.GBRAIN_VERIFY_SKIP_TYPECHECK).toBe('1');
+    expect(parts().verify).toContain('GBRAIN_VERIFY_SKIP_TYPECHECK=1 ');
     expect(JSON.stringify(unit.jobs.verify.steps)).not.toContain('gbrain-typecheck.tsbuildinfo');
     const skipped = spawnSync('bash', [join(root, 'scripts/run-verify-parallel.sh'), '--dry-list'], { cwd: root, encoding: 'utf8', env: { ...process.env, GBRAIN_VERIFY_SKIP_TYPECHECK: '1' } });
     const full = spawnSync('bash', [join(root, 'scripts/run-verify-parallel.sh'), '--dry-list'], { cwd: root, encoding: 'utf8' });

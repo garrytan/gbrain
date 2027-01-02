@@ -11,7 +11,8 @@ from `test.yml` and `ready-check.yml`.
 | --- | --- |
 | `scripts/stress/run.ts` | The runner (`bun run test:stress`) |
 | `scripts/stress/plan.ts` | Changed files, helper fan-in, profiles, shards, reproduce lines |
-| `scripts/stress/gate.ts` | CI planner and reporter for every lane (`plan`, `report`) |
+| `scripts/stress/gate.ts` | CI planner for every lane |
+| `scripts/stress/report.ts`, `text.ts` | CI report and verdict for every lane; they import no package, so the result job installs nothing |
 | `scripts/stress/affected.ts` | READY check: orders test files by how closely they relate to a change |
 | `scripts/stress/ready.ts`, `merge-head.sh` | READY check: picks the commits, merges the change into master, runs failed files again on master |
 | `test/postgres-unit-arms.txt` | The race hunt's file list (shared with `unit-postgres-arms`) |
@@ -23,6 +24,7 @@ bun run test:stress                                   # files changed versus ori
 bun run test:stress test/a.test.ts --iterations 20    # explicit files
 bun run test:stress --postgres                        # include PostgreSQL arms and E2E files
 bun run test:stress --base <ref> --head <ref>         # the files a commit range touched
+bun run test:stress --workers 4                       # four files at a time, each on its own database
 bun run test:stress --dry-run                         # print the plan only
 ```
 

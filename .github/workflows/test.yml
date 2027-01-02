@@ -117,7 +117,6 @@ jobs:
     outputs:
       security-regressions: ${{ steps.dynamic-ci.outputs.security-regressions }}
       native-locks: ${{ steps.dynamic-ci.outputs.native-locks }}
-      stress-changed-tests: ${{ steps.dynamic-ci.outputs.stress-changed-tests }}
       enumeration-census-tests: ${{ steps.dynamic-ci.outputs.enumeration-census-tests }}
     steps:
       - id: dynamic-ci
@@ -126,7 +125,7 @@ jobs:
         timeout-minutes: 3
         with:
           token: ${{ secrets.TRUNK_API_TOKEN }}
-          job-keys: ${{ needs.changes.outputs.native-scope == 'smoke' && 'security-regressions,stress-changed-tests,enumeration-census-tests' || 'security-regressions,native-locks,stress-changed-tests,enumeration-census-tests' }}
+          job-keys: ${{ needs.changes.outputs.native-scope == 'smoke' && 'security-regressions,enumeration-census-tests' || 'security-regressions,native-locks,enumeration-census-tests' }}
           enable-annotation: 'true'
 
   # Planning gate for the native platform matrix. Pull requests that touch
@@ -512,7 +511,7 @@ jobs:
   # Re-run checks for every event, except a master push reusing a passed full-suite run of its exact tree (the changes job's reuse step). Only dependencies and PGLite snapshots are cached.
   gitleaks:
     if: ${{ github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base) }}
-    runs-on: ubicloud-standard-2-ubuntu-2404
+    runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 10
     steps:
       - id: checkout
@@ -520,8 +519,15 @@ jobs:
         timeout-minutes: 6
         continue-on-error: true
         with:
-          fetch-depth: 0
-          # Every commit and tag, but file contents only as the scan needs them: the full download took minutes.
+          # The scan reads commits, not files, so a pull request checks out only the detector's settings.
+          sparse-checkout: |
+            /.gitleaks.toml
+            /.gitleaksignore
+            /scripts/test-gitleaks-config.sh
+          sparse-checkout-cone-mode: false
+          # A pull request needs only its own two commits' history, which the next step adds in seconds. Every commit, tag
+          # and branch of the repository takes more than a minute.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
           filter: blob:none
       - name: Wait before the second checkout attempt
         if: steps.checkout.outcome == 'failure'
@@ -531,9 +537,24 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 6
         with:
-          fetch-depth: 0
-          # Every commit and tag, but file contents only as the scan needs them: the full download took minutes.
+          # The scan reads commits, not files, so a pull request checks out only the detector's settings.
+          sparse-checkout: |
+            /.gitleaks.toml
+            /.gitleaksignore
+            /scripts/test-gitleaks-config.sh
+          sparse-checkout-cone-mode: false
+          # A pull request needs only its own two commits' history, which the next step adds in seconds. Every commit, tag
+          # and branch of the repository takes more than a minute.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
           filter: blob:none
+      - name: Fetch the history of the pull request's two commits
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          history() { git fetch -q --no-tags --filter=blob:none --unshallow origin "$BASE_SHA" "$HEAD_SHA"; }
+          history || { sleep 15; history; }
       # Use the open-source gitleaks CLI, not gitleaks-action@v2: the v2 action
       # now enforces a paid GITLEAKS_LICENSE (fails the job with "missing
       # gitleaks license" for accounts it can't validate). The CLI is free, uses
@@ -765,8 +786,9 @@ jobs:
     # this into `test (1)` via `if: matrix.shard == 1`, which made shard 1
     # the slowest matrix worker). scripts/run-verify-parallel.sh fans out
     # the 20 checks via & + wait (~5s vs ~15-25s sequential).
-    # 8 vCPUs: measured 51s vs 48s on 16 and 58s on 4.
-    runs-on: ubicloud-standard-8-ubuntu-2404
+    # The check is required and answers within 120 seconds of the push, so its parts run side by side on 16 fast
+    # vCPUs. One after another on 8 they took 150 to 220 seconds.
+    runs-on: ubicloud-premium-16-ubuntu-2404
     timeout-minutes: 12
     steps:
       - id: checkout
@@ -813,14 +835,60 @@ jobs:
         with:
           path: ~/.cache/gbrain-vendor
           key: gbrain-vendor-${{ hashFiles('vendor/update-postgres.sh') }}
-      # Receipts (X2): verify records every check's real outcome (pass, fail,
-      # timeout, self-skip) as one JUnit testcase; logs stay on failure.
-      # The typecheck job below runs tsc, so verify skips its own copy here.
-      - run: bun run verify
+      # Four parts side by side, each with its own log and its own result; one that fails fails the job.
+      # - verify: every guard. Receipts (X2) record each check's real outcome (pass, fail, timeout, self-skip) as one
+      #   JUnit testcase; logs stay on failure. The typecheck job runs tsc, so verify skips its own copy here.
+      #   check-bun-test-timeout.sh: no bare `bun test` in workflows or scripts, because bun ignores bunfig.toml's timeout
+      #   and hooks get the 5 s default whatever a test's own timeout says.
+      # - bytecode: the release binary is compiled with --bytecode --format=esm (release.yml). This builds that compile
+      #   line with and without the two flags and requires the same stdout, stderr and exit codes from a fixed command set
+      #   on a temp PGLite brain; only clock, ids and timings are masked.
+      # - bash32 (#5810): every tracked *.sh must parse under bash 3.2 (macOS /bin/bash). The real parser runs in the
+      #   digest-pinned bash:3.2 image; REQUIRE turns a missing Docker into a failure instead of a skip, and makes the
+      #   test's real-parser fixture cases mandatory.
+      # - stock-age: a pinned, checksummed release of the reference age program opens the files gbrain writes, and gbrain
+      #   opens its files. The guide's script and gbrain must agree on every good, damaged and forged backup. The unit
+      #   shards have no age and skip these files; here a missing one fails. test/custody-stock-age.test.ts has its own
+      #   lane, which fails when any of its tests is skipped, so the stress gate knows that it runs here.
+      - name: Guards, bytecode build, bash 3.2 and stock age
+        timeout-minutes: 8
+        shell: bash
         env:
-          GBRAIN_VERIFY_SKIP_TYPECHECK: '1'
-          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
-          GBRAIN_VERIFY_LOG_DIR: ${{ runner.temp }}/verify-logs
+          LOGS: ${{ runner.temp }}/verify-logs
+          RECEIPTS: ${{ runner.temp }}/receipts
+        run: |
+          verify() {
+            bash scripts/check-bun-test-timeout.sh
+            GBRAIN_VERIFY_SKIP_TYPECHECK=1 GBRAIN_VERIFY_LOG_DIR="$LOGS" GBRAIN_TEST_RECEIPT_DIR="$RECEIPTS" bun run verify
+          }
+          bytecode() { bun scripts/check-bytecode-parity.ts; }
+          bash32() {
+            export GBRAIN_TEST_BASH32_REQUIRE=1 GBRAIN_TEST_RECEIPT_DIR="$RECEIPTS"
+            bun run check:bash32
+            bash scripts/run-with-receipt.sh verify-tests bash32 -- bun test --timeout 60000 test/scripts/check-bash32.test.ts
+          }
+          stock_age() {
+            export GBRAIN_TEST_REQUIRE_AGE=1 GBRAIN_TEST_RECEIPT_DIR="$RECEIPTS"
+            GBRAIN_TEST_AGE_BIN="$(bash scripts/ci-install-age.sh "$RUNNER_TEMP/age")"
+            export GBRAIN_TEST_AGE_BIN
+            bash scripts/run-with-receipt.sh verify-tests custody-guide -- bun test --timeout 120000 test/custody-guide-script.test.ts
+            bash scripts/run-with-receipt.sh stock-age stock-age -- bun test --timeout 120000 test/custody-stock-age.test.ts
+            bun scripts/require-executed-tests.ts "$GBRAIN_TEST_RECEIPT_DIR" stock-age
+          }
+          export LOGS RECEIPTS
+          export -f verify bytecode bash32 stock_age
+          mkdir -p "$LOGS"
+          parts=(verify bytecode bash32 stock_age) pids=() failed=()
+          for part in "${parts[@]}"; do
+            bash -c "set -euo pipefail; SECONDS=0; trap 'echo \"$part: \$SECONDS s\"' EXIT; $part" > "$LOGS/part-$part.log" 2>&1 &
+            pids+=("$!")
+          done
+          for i in "${!parts[@]}"; do
+            rc=0; wait "${pids[$i]}" || rc=$?
+            echo "::group::${parts[$i]} (exit $rc)"; cat "$LOGS/part-${parts[$i]}.log"; echo "::endgroup::"
+            [ "$rc" -eq 0 ] || failed+=("${parts[$i]}")
+          done
+          [ "${#failed[@]}" -eq 0 ] || { echo "::error::failed: ${failed[*]} (its log is in the group above)"; exit 1; }
       - name: Upload verify logs
         if: failure()
         uses: ./.github/actions/upload-artifact
@@ -830,45 +898,8 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
           overwrite: true
-      # Guard: no bare `bun test` in workflows/scripts — bun ignores
-      # bunfig.toml's timeout, and hooks (beforeAll/afterAll) get the 5s
-      # default regardless of per-test third-arg timeouts. Runs directly
-      # (not via verify's CHECKS array) to avoid a package.json edit.
-      - run: bash scripts/check-bun-test-timeout.sh
-      # The release binary is compiled with --bytecode --format=esm (release.yml). This builds that
-      # compile line with and without the two flags and requires the same stdout, stderr and exit
-      # codes from a fixed command set on a temp PGLite brain; only clock, ids and timings are
-      # masked (about 40 s).
-      - name: Bytecode release build prints the same output as a plain build
-        timeout-minutes: 5
-        run: bun scripts/check-bytecode-parity.ts
-      # #5810: every tracked *.sh must parse under bash 3.2 (macOS /bin/bash).
-      # The real parser runs in the digest-pinned bash:3.2 image; REQUIRE
-      # turns a missing Docker into a failure instead of a skip, and makes the
-      # test's real-parser fixture cases mandatory.
-      - name: Shell scripts parse under bash 3.2
-        env:
-          GBRAIN_TEST_BASH32_REQUIRE: '1'
-          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
-        run: |
-          bun run check:bash32
-          bash scripts/run-with-receipt.sh verify-tests bash32 -- bun test --timeout 60000 test/scripts/check-bash32.test.ts
-      # A pinned, checksummed release of the reference age program opens the files gbrain writes, and gbrain
-      # opens its files. The guide's script and gbrain must agree on every good, damaged and forged backup. The unit
-      # shards have no age and skip these files; here a missing one fails. test/custody-stock-age.test.ts has its own
-      # lane, which fails when any of its tests is skipped, so the stress gate knows that it runs here.
-      - name: Encrypted credential files open with stock age
-        env:
-          GBRAIN_TEST_REQUIRE_AGE: '1'
-          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
-        run: |
-          GBRAIN_TEST_AGE_BIN="$(bash scripts/ci-install-age.sh "$RUNNER_TEMP/age")"
-          export GBRAIN_TEST_AGE_BIN
-          bash scripts/run-with-receipt.sh verify-tests custody-guide -- bun test --timeout 120000 test/custody-guide-script.test.ts
-          bash scripts/run-with-receipt.sh stock-age stock-age -- bun test --timeout 120000 test/custody-stock-age.test.ts
-          bun scripts/require-executed-tests.ts "$GBRAIN_TEST_RECEIPT_DIR" stock-age
       # recipes/agent-voice's vitest unit suite (109 tests) ran in no workflow;
-      # pinned vitest + ws into a temp prefix, ~10s.
+      # pinned vitest + ws into a temp prefix, ~4s. Not beside the guards: it links node_modules into the tree they read.
       - name: agent-voice recipe unit tests (vitest)
         run: bun run test:agent-voice
       - name: Upload receipts
@@ -1818,12 +1849,10 @@ jobs:
   # (docs/TESTING.md#event-parity): outside pull_request and merge_group it
   # succeeds with "not a PR event", since push and nightly runs execute every
   # file. Its conclusion is success or failure, never skipped, so test-status
-  # gates on it. Gated by dynamic-ci (docs/ci-event-parity.md#trunk-dynamic-ci):
-  # on a pull request it runs unless Trunk's verdict is 'false'; every other event
-  # runs it as before.
+  # gates on it. It waits for no other job: its check is required and answers
+  # within 120 seconds of the push.
   stress-changed-tests:
-    needs: [dynamic-ci]
-    if: ${{ !cancelled() && needs.dynamic-ci.outputs.stress-changed-tests != 'false' && (github.event_name != 'workflow_dispatch' || inputs.native_only != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.native_only != true }}
     permissions:
       contents: read
       issues: read
@@ -1962,11 +1991,69 @@ jobs:
           if-no-files-found: warn
           overwrite: true
 
+  # The required check of that name on a pull request (docs/ci-event-parity.md#executed-receipts). The ledger job below reads every
+  # lane, so it ends after the slowest one, minutes past the push; its answer never depends on what a lane found.
+  # Event parity: every other event runs the ledger job itself under this name.
+  # Here the same two programs read the receipts of the required verify job and answer within 120 seconds. Skipped on every
+  # other event, under a name that no rule asks for.
+  pull-request-receipts:
+    name: ${{ github.event_name == 'pull_request' && 'executed-receipts' || 'pull-request-receipts' }}
+    needs: [verify]
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    runs-on: ubicloud-standard-4-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          sparse-checkout: |
+            .github/actions
+            scripts/ci-executed-counts.ts
+            scripts/ci-manifest.ts
+            docs/test-audit/2026-10-04/expected-deltas.tsv
+          sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          sparse-checkout: |
+            .github/actions
+            scripts/ci-executed-counts.ts
+            scripts/ci-manifest.ts
+            docs/test-audit/2026-10-04/expected-deltas.tsv
+          sparse-checkout-cone-mode: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Download receipts
+        continue-on-error: true
+        uses: ./.github/actions/download-artifact
+        with:
+          pattern: receipts-verify
+          path: ${{ runner.temp }}/receipts
+      - name: Executed-test identities and manifest of the verify job (report-only)
+        run: |
+          mkdir -p "$RUNNER_TEMP/receipts" "$RUNNER_TEMP/fast-pass"
+          bun scripts/ci-executed-counts.ts --head-dir "$RUNNER_TEMP/receipts" --report-only \
+            --expect-attempt "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" \
+            --summary "$GITHUB_STEP_SUMMARY" --json "$RUNNER_TEMP/executed-identities.json" > /dev/null
+          bun scripts/ci-manifest.ts --receipts-dir "$RUNNER_TEMP/receipts" --fast-pass-dir "$RUNNER_TEMP/fast-pass" --fast-pass-gate skipped --out "$RUNNER_TEMP/ci-manifest.json" --summary "$GITHUB_STEP_SUMMARY"
+
   # Report-only executed-test ledger (X2): every lane's receipts in one
   # identity table (step summary + JSON artifact). Not in test-status: a
   # comparison against a baseline run is the parent's local call:
   #   bun scripts/ci-executed-counts.ts --base-run <id> --head-run <id>
+  # Event parity: every event; on a pull request the job above answers under the required name, so this one is named
+  # executed-receipts-all-lanes there.
   executed-receipts:
+    name: ${{ github.event_name == 'pull_request' && 'executed-receipts-all-lanes' || 'executed-receipts' }}
     needs: [changes, fast-pass-gate, verify, serial-tests, slow-entity-resolve-perf, slow-brainbench-e2e, test, shared-skills-compatibility, persistence-validation]
     if: ${{ needs.changes.outputs.reuse != 'true' && always() && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base)) }}
     runs-on: ubicloud-standard-2-ubuntu-2404
@@ -2248,7 +2335,6 @@ jobs:
           PERSISTENCE: ${{ needs.persistence-validation.result }}
           CONVERGENCE: ${{ needs.changes.outputs.convergence }}
           DCI_SECURITY: ${{ needs.dynamic-ci.outputs.security-regressions }}
-          DCI_STRESS: ${{ needs.dynamic-ci.outputs.stress-changed-tests }}
           DCI_NATIVE: ${{ needs.dynamic-ci.outputs.native-locks }}
         run: bash scripts/ci-cheap-tier.sh
 

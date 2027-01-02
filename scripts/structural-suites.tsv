@@ -390,7 +390,7 @@ test/scripts/ci-executed-counts.test.ts	CLI	2	readFileSync
 test/scripts/ci-fast-pass.test.ts	fast file selection	3	readFileSync
 test/scripts/ci-fast-pass.test.ts	fast pass in test.yml	8	readFileSync
 test/scripts/ci-fast-pass.test.ts	the unit shards still run every file	1	readFileSync
-test/scripts/ci-gates.test.ts	CI execution evidence	11	readFileSync
+test/scripts/ci-gates.test.ts	CI execution evidence	12	readFileSync
 test/scripts/ci-gates.test.ts	test:full exit status	0	readFileSync
 test/scripts/ci-hydrate-admin-dist.test.ts	#6756 ci:local hydrates the admin/dist volume from the worktree	7	readFileSync
 test/scripts/ci-local-rendering.test.ts	ci-local command rendering	1	readFileSync
@@ -472,6 +472,8 @@ test/scripts/sql-move-check.test.ts	sql-move-check: the real engine-sql copies	3
 test/scripts/stable-daily.test.ts	stable-daily.yml	2	readFileSync
 test/scripts/stress-gate.test.ts	docs anchors	1	readFileSync
 test/scripts/stress-gate.test.ts	gate plan	11	readFileSync
+test/scripts/stress-gate.test.ts	report	6	readFileSync
+test/scripts/stress-gate.test.ts	the gate answers within 120 seconds of a pull-request push	2	readFileSync
 test/scripts/stress-plan.test.ts	execution profiles	3	readFileSync
 test/scripts/sync-freshness-gate.test.ts	compareCell	4	readFileSync
 test/scripts/test-env-opt-ins-guard.test.ts	check-test-env-opt-ins	5	readFileSync
