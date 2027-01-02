@@ -38,9 +38,8 @@ function parse(args: readonly string[]): RunArgs | 'help' {
   if (own.includes('--help') || own.includes('-h')) return 'help';
   const wanted = new Map<string, string>();
   for (let i = 0; i < own.length; i++) {
-    const inline = own[i]!.startsWith('--env=');
-    if (own[i] !== '--env' && !inline) throw usage(end < 0 ? 'the command goes after --' : 'before -- there is only --env'); // the word itself can be a key
-    const given = inline ? own[i]!.slice('--env='.length) : own[++i] ?? '', at = given.indexOf('='), name = given.slice(0, Math.max(at, 0)), asked = given.slice(at + 1);
+    if (own[i] !== '--env') throw usage(end < 0 ? 'the command goes after --' : 'before -- there is only --env'); // the word itself can be a key
+    const given = own[++i] ?? '', at = given.indexOf('='), name = given.slice(0, Math.max(at, 0)), asked = given.slice(at + 1);
     if (!ENV_VAR_NAME_RE.test(name) || looksLikeKey(name)) throw usage('--env takes the name of a variable, then = and the name of a saved key');
     if (wanted.has(name)) throw usage(`${name} is given twice`);
     const { provider, account } = splitCredentialId(asked.includes(':') ? asked : savedKeyId(asked)), id = credentialId(provider, account);
