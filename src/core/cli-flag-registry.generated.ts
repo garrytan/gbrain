@@ -3324,6 +3324,7 @@ init --sources
 decide --query
 init --retry-failed
 diag --detach
+connectors --source-id
 guests --read-sources
 book-mirror --author
 setup --wakeshift

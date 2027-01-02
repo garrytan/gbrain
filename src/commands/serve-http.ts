@@ -916,11 +916,7 @@ ${bootstrapFromEnv
       ]);
     };
     const deregisterEngineCleanup = registerCleanup('pglite-engine-disconnect', async () => {
-<<<<<<< HEAD
-      onePassword.stop(); dailyConversations.stop(); await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync(1_000);
-=======
-      onePassword.stop(); await messages.stop(); await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync(1_000);
->>>>>>> origin/master
+      onePassword.stop(); dailyConversations.stop(); await messages.stop(); await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync(1_000);
       await (await import('../core/facts/queue.ts')).stopFactsQueueForExit();
       await closeRelayResources(options.relayStore, options.relayAudit); await engine.disconnect();
     });
@@ -928,11 +924,7 @@ ${bootstrapFromEnv
       await waitForHttpServerLifecycle(httpServer);
     } finally {
       ipcBinding.close();
-<<<<<<< HEAD
-      onePassword.stop(); dailyConversations.stop(); await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync();
-=======
-      onePassword.stop(); await messages.stop(); await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync();
->>>>>>> origin/master
+      onePassword.stop(); dailyConversations.stop(); await messages.stop(); await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync();
       await closeRelayResources(options.relayStore, options.relayAudit);
       deregisterIpcCleanup();
       deregisterEngineCleanup();

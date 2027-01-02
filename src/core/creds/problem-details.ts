@@ -60,12 +60,9 @@ export type ConnectionErrorCode =
   | 'IDEMPOTENCY_IN_FLIGHT'
   | 'GENERATION_CONFLICT'
   | 'CONNECTION_NOT_FOUND'
-<<<<<<< HEAD
   | 'CONVERSATIONS_BUSY'
-=======
   | 'LINK_REFUSED'
   | 'NO_OPEN_LINK'
->>>>>>> origin/master
   | 'KEY_VIEW_PRIVATE_ONLY'
   | 'KEY_VIEW_NOT_LOGGED'
   | 'PROBE_FAILED'
