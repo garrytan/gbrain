@@ -196,7 +196,7 @@ Everyone who can open that vault can read the keys you send there. Somebody who 
 
 1Password allows personal and Families accounts 1,000 requests a day, Teams 5,000 and Business 50,000. That is for the whole account: every service account and every program that uses one counts ([1Password's list](https://developer.1password.com/docs/service-accounts/rate-limits/)). Writing is limited to 100 an hour for most accounts.
 
-**Only the sync and the commands on this page ask 1Password.** A program or an agent that reads a key gets GBrain's saved copy, so a thousand reads cost nothing. Let your scripts ask GBrain, never 1Password.
+**Only the sync and the commands on this page ask 1Password.** Everything GBrain does with a key uses its saved copy, so a thousand calls cost nothing. A script of your own that asks 1Password, such as with `op`, counts against the same limit.
 
 - **A quiet hour** signs in, lists the vault and its items, and opens none.
 - **GBrain counts what it sends.** `gbrain creds 1password status` shows the requests of the last 24 hours and the items it opened. It can't show what is left, because 1Password doesn't tell programs. 1Password's own command does: `op service-account ratelimit`.
