@@ -5,8 +5,12 @@
  * publisher's claim lapsed (or a request in `recovering`) stays `recovery_required`. Either way the effect stays
  * queued and the next pass after it is due derives the links.
  *
- * The interleaving is forced by wrapping the engine's transaction (no production seam): the first transaction after the
- * effect is claimed is its guard, and before it runs a real put_page publication is driven to a boundary.
+ * The Git effect of a page in a checkout without the durability hook lets go of the worktree lock before its guard, so
+ * it meets the same publication in flight. Held as `recovery_required` it waited 30 s, and a sync that waits for it
+ * (sync-pass-run.ts `awaitInFlight`, about 20 s) ended `partial`.
+ *
+ * The interleaving is forced by wrapping the engine's transaction (no production seam): the guard is a transaction
+ * after the effect's claim, and before it runs a real put_page publication is driven to a boundary.
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -74,13 +78,14 @@ async function otherWriter(engine: BrainEngine, ctx: OperationContext, at: Param
     { boundary: async name => { if (name === at) { reached(); await gate; } } }) };
 }
 
-/** Runs one effect pass; before the guard of the first claimed derived effect, `interleave` runs. */
-async function racedPass(engine: BrainEngine, ctx: OperationContext, interleave: () => Promise<void>): Promise<void> {
+/** Runs one effect pass; before the guard of the first claimed effect of `kinds`, `interleave` runs. */
+async function racedPass(engine: BrainEngine, ctx: OperationContext, interleave: () => Promise<void>, kinds = ['links', 'facts-backstop']): Promise<void> {
   const original = engine.transaction;
   let armed = true;
   engine.transaction = (async function (this: BrainEngine, fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) {
-    if (armed && this === engine) {
-      const [claimed] = await engine.executeRaw(`SELECT 1 FROM persistence_effects WHERE kind IN ('links','facts-backstop') AND state='running'`);
+    // The claims of a Git effect's siblings and of the next effect also run here before its guard, and it takes and frees the worktree lock between them.
+    if (armed && this === engine && String(fn).includes('guardEffectSource')) {
+      const [claimed] = await engine.executeRaw(`SELECT 1 FROM persistence_effects WHERE kind=ANY($1::text[]) AND state='running'`, [kinds]);
       if (claimed) { armed = false; await interleave(); }
     }
     return original.call(this, fn, opts as never);
@@ -113,6 +118,43 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
           expect((await derived(engine)).map(row => ({ kind: row.kind, state: row.state }))).toEqual([
             { kind: 'facts-backstop', state: 'committed' }, { kind: 'links', state: 'committed' }]);
           expect(await mentions(engine)).toEqual([{ slug: TARGET }]);
+        }, { databaseUrl });
+      }, 120_000);
+    }
+
+    for (const lapsed of [false, true]) {
+      test(`the Git effect of a page saved just before ${lapsed ? 'waits for the recovery of a publication whose claim lapsed' : 'another publication is held as writer_busy with the short backoff'}; the next pass settles it`, async () => {
+        await managedBrain(async ({ engine, ctx }) => {
+          await seed(engine, ctx);
+          const git = () => engine.executeRaw<Row>(`SELECT e.kind,e.state,e.error_code,GREATEST(0,EXTRACT(EPOCH FROM (e.next_attempt_at-now()))*1000)::int AS delay_ms
+            FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE e.kind='git' AND r.slug=$1`, [PAGE]);
+          // Nothing but the Git effect is left to claim, so the first guard is its own.
+          await due(engine);
+          await runPersistenceEffects(engine, ctx.config, { hostId: localHostId(), limit: 20 });
+          await engine.transaction(async tx => {
+            await declarePersistenceProtocol(tx);
+            await tx.executeRaw(`UPDATE persistence_effects SET state='queued',outcome=NULL,error_code=NULL,attempts=0
+              WHERE kind='git' AND request_id=(SELECT id FROM persistence_requests WHERE slug=$1)`, [PAGE]);
+          });
+          expect(await git()).toMatchObject([{ state: 'queued', error_code: null }]);
+          const other = await otherWriter(engine, ctx, 'prepared');
+          let publication: Promise<WriteRequest> | undefined;
+          await racedPass(engine, ctx, async () => {
+            publication = other.start();
+            await other.paused;
+            if (lapsed) await engine.transaction(async tx => {
+              await declarePersistenceProtocol(tx);
+              await tx.executeRaw("UPDATE persistence_requests SET claim_expires_at=now()-interval '1 second' WHERE id=$1::uuid", [other.row.id]);
+            });
+          }, ['git']);
+          const [held] = await git();
+          expect(held).toMatchObject({ state: 'queued', error_code: lapsed ? 'recovery_required' : 'writer_busy' });
+          if (!lapsed) expect(held!.delay_ms).toBeLessThan(5_000);
+          other.release();
+          await publication!.catch(error => { if (!lapsed) throw error; });
+          await due(engine);
+          await runPersistenceEffects(engine, ctx.config, { hostId: localHostId(), limit: 20 });
+          expect(await git()).toMatchObject([{ state: 'committed', error_code: null }]);
         }, { databaseUrl });
       }, 120_000);
     }
