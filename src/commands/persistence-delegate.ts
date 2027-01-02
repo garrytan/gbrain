@@ -67,15 +67,33 @@ export async function runDelegatedCliOperation(
   options: { brain?: string | null; timeoutMs?: number; room?: string; emitResponseMeta?: (key: string, value: unknown) => void },
   render: (operation: string, result: unknown, params: Record<string, unknown>) => string,
 ): Promise<boolean> {
+  const callOptions = { ...options, refuseEnvMismatch: true,
+    ...(options.timeoutMs === undefined && !isPersistenceIpcMutation(operation) ? { timeoutMs: DEFAULT_READ_WALLCLOCK_MS } : {}) };
+  // Later windows of one `gbrain get`: same owner, same source and flags, same env-mismatch refusal, no room marking.
+  const readWindow = async (window: Record<string, unknown>) => {
+    const answer = await maybeDelegateLocalOperation('get_page', { ...params, ...window }, config, { ...callOptions, room: undefined });
+    if (!answer.handled) throw new PersistenceIpcTransportError(false);
+    return answer.result as Record<string, any>;
+  };
   try {
-    const delegated = await maybeDelegateLocalOperation(operation, params, config, { ...options, refuseEnvMismatch: true,
-      ...(options.timeoutMs === undefined && !isPersistenceIpcMutation(operation) ? { timeoutMs: DEFAULT_READ_WALLCLOCK_MS } : {}) });
+    const delegated = await maybeDelegateLocalOperation(operation, params, config, callOptions).catch(async error => {
+      if (operation !== 'get_page') throw error;
+      const { printPagedPage, remoteErrorCode, wantsWholePage } = await import('../cli/page-render.ts');
+      const ref = (error as { fix?: { mcp?: { arguments?: Record<string, unknown> } } }).fix?.mcp?.arguments;
+      if (remoteErrorCode(error) !== 'page_body_segmented' || !wantsWholePage(params, error)
+        || typeof ref?.slug !== 'string' || typeof ref.source_id !== 'string') throw error;
+      await printPagedPage(readWindow, { ...params, slug: ref.slug, source_id: ref.source_id }, writeStdoutFinal);
+      if (options.room !== undefined) process.stderr.write((await import('../cli/room.ts')).roomNotMarkedLine('get'));
+      return null;
+    });
+    if (delegated === null) return true;
     if (!delegated.handled) return false;
-    if (options.room !== undefined) return await printDelegatedRoom(operation, delegated, options.room, params, render);
+    if (options.room !== undefined) return await printDelegatedRoom(operation, delegated, options.room, params, render, readWindow);
     if (delegated.meta?.retrieval) options.emitResponseMeta?.('retrieval', delegated.meta.retrieval);
     const { result, stderr } = delegated.meta
       ? (await import('../cli/op-notices.ts')).withDelegatedMeta(operation, delegated.result, delegated.meta, params.json === true) : { result: delegated.result };
-    const output = (await import('../cli/guest-lines.ts')).withGuestLines(operation, result, params, render(operation, result, params));
+    const output = await finishDelegatedAsOf(operation, result, params, readWindow) ? ''
+      : (await import('../cli/guest-lines.ts')).withGuestLines(operation, result, params, render(operation, result, params));
     if (output) await writeStdoutFinal(output);
     if (stderr) process.stderr.write(stderr);
     if ((delegated.result as { status?: unknown } | null)?.status === 'error') setCliExitVerdict(1);
@@ -88,15 +106,24 @@ export async function runDelegatedCliOperation(
   }
 }
 
+type NextWindow = (window: Record<string, unknown>) => Promise<Record<string, any>>;
+
+/** `gbrain get --as-of` through the owner: the exit status of the answer and every window of a large edition, as with no serve. */
+async function finishDelegatedAsOf(operation: string, result: unknown, params: Record<string, unknown>, readWindow: NextWindow): Promise<boolean> {
+  if (operation !== 'get_page' || params.as_of === undefined) return false;
+  return (await import('../cli/page-render.ts')).finishAsOfRead(readWindow, result as Record<string, any>, params, writeStdoutFinal);
+}
+
 /** GBRA-498: a delegated answer for --room: the owner's marks (or every item unknown), the notices, then the room summary. */
 async function printDelegatedRoom(operation: string, delegated: { result: unknown; room?: { meta: unknown; notices: unknown[]; call_notices?: unknown } }, room: string,
-  params: Record<string, unknown>, render: (operation: string, result: unknown, params: Record<string, unknown>) => string): Promise<true> {
+  params: Record<string, unknown>, render: (operation: string, result: unknown, params: Record<string, unknown>) => string, readWindow: NextWindow): Promise<true> {
   const roomCli = await import('../cli/room.ts');
   const marked = await roomCli.delegatedRoom(operation, delegated, room);
   const { applyCliOpNotices, withRenderedNotices } = await import('../cli/op-notices.ts');
   const own = applyCliOpNotices(roomCli.cliRoomResult(marked, params.json === true), params.json === true, { op: operation, retrieval: null });
   const { result, stderr } = withRenderedNotices(own, delegated.room?.call_notices, params.json === true);
-  const output = (await import('../cli/guest-lines.ts')).withGuestLines(operation, result, params, render(operation, result, params));
+  const output = await finishDelegatedAsOf(operation, result, params, readWindow) ? ''
+    : (await import('../cli/guest-lines.ts')).withGuestLines(operation, result, params, render(operation, result, params));
   if (output) await writeStdoutFinal(output);
   if (stderr) process.stderr.write(stderr);
   if (params.json !== true) process.stderr.write(roomCli.roomSummaryLine(marked.meta));
