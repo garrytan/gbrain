@@ -58,7 +58,7 @@ export interface CollectorPage {
   item: string;
   /** Where a new page goes, ending in `.md`. A page that is there already stays where it is. */
   path: string;
-  /** The whole page with its frontmatter. Outside text in it went through `connectorRender`. The store writes `collector_item` and `collector_part` into the header. */
+  /** The whole page with its frontmatter. Outside text in it went through `neutralizeOutsideText`. The store writes `collector_item` and `collector_part` into the header. */
   markdown: string;
   /** True: the page carries the private mark. */
   private: boolean;
@@ -72,6 +72,7 @@ export interface CollectorPage {
 export interface CollectorAddition extends Omit<CollectorPage, 'markdown'> {
   /** The start of the page, used when there is none yet. */
   head: string;
+  /** Outside text in it went through `neutralizeOutsideText`. */
   text: string;
   /** Written down by the collector before the first attempt. The same ID adds the text once, however often it is sent. */
   requestId: string;
@@ -177,8 +178,9 @@ export interface CollectorRun {
   keep(position: unknown, part?: string): Promise<void>;
   savePage(page: CollectorPage): Promise<PageSaved>;
   /**
-   * The whole stored page of an item, or null: to add to what the service no longer has. Waits for a save of it that is
-   * pending. It has what the owner added, and the header lines the store writes; `savePage` takes it back with those.
+   * The page of an item as this collector made it, or null: to add to what the service no longer has. Waits for a save of
+   * it that is pending. What the owner wrote on the page isn't in it, and `savePage` keeps that. It has the header lines
+   * the store writes; `savePage` takes it back with those.
    */
   page(item: string): Promise<string | null>;
   /**

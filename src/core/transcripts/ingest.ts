@@ -57,7 +57,7 @@ import { showedPrivateNotes } from '../context/private-notes-mark.ts';
 import { TOOL_RESULTS_MISSING } from '../libraries/session-mark.ts';
 import { unchangedPutPage } from '../persistence/put-page-screen.ts';
 import { strictest } from '../connectors/owner-labels.ts';
-import { purgedPageOfChat } from '../connectors/purged-item.ts';
+import { deletedPageOfChat, purgedPageOfChat } from '../connectors/purged-item.ts';
 import { keepLeftOutLabels } from '../persistence/label-edit.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { canonicalJson } from '../remediation-step.ts';
@@ -124,6 +124,8 @@ export interface TranscriptsIngestOpts {
    * direct importer is refused there. Without it the direct importer runs.
    */
   context?: OperationContext;
+  /** Leave out a session whose page was deleted from this source, for a caller nobody asked to bring one back. Off: an import saves it again. */
+  leaveOutDeleted?: boolean;
   /** #12830: opt in to importing Codex guardian_review approval rollouts (skipped by default). */
   includeGuardian?: boolean;
   /** Test seam for the redaction user-pattern file. */
@@ -156,7 +158,7 @@ export interface IngestSessionOutcome {
   /** Request ids of accepted writes still publishing: the session lands on a later run without a new admission. */
   pending?: string[];
   /** C-19: a session with no timestamps is skipped (never fabricated), not errored. `purged`: its owner purged a page of it (`purgedSlug`), so nothing of it is written until the purge is taken back. */
-  skipped?: 'no_timestamp' | 'purged';
+  skipped?: 'no_timestamp' | 'purged' | 'deleted';
   purgedSlug?: string;
 }
 
@@ -203,6 +205,8 @@ export interface TranscriptsIngestResult {
   sessionsSkippedNoTimestamp: number;
   /** Sessions with a purged page: left out, not an error. */
   sessionsSkippedPurged?: number;
+  /** Sessions whose page was deleted here, with `leaveOutDeleted`: left out, not an error. */
+  sessionsSkippedDeleted?: number;
   redactions: number;
   imperatives: number;
   /** Turns kept on saved pages whose chat file no longer holds them (#13414). */
@@ -384,6 +388,13 @@ export async function runTranscriptsIngest(
         if (purgedSlug) {
           Object.assign(outcome, { skipped: 'purged', code: 'purged_content', purgedSlug });
           result.sessionsSkippedPurged = (result.sessionsSkippedPurged ?? 0) + 1;
+          step = await gen.next();
+          continue;
+        }
+
+        if (opts.leaveOutDeleted && !opts.dryRun && await deletedPageOfChat(engine, opts.sourceId ?? 'default', transcriptPartId(session.meta, 1, opts.provider))) {
+          outcome.skipped = 'deleted';
+          result.sessionsSkippedDeleted = (result.sessionsSkippedDeleted ?? 0) + 1;
           step = await gen.next();
           continue;
         }

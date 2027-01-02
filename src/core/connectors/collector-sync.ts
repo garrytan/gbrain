@@ -7,13 +7,15 @@ import { formatLockBusyMessage, SyncLockBusyError } from '../sync-lock.ts';
 import { connectorDryRunResult } from './api-source.ts';
 import { COLLECTOR_KIND, parseCollectorSourceConfig } from './collector-config.ts';
 import { COLLECTORS, type ListedCollector } from './collectors.ts';
+import { OperationError } from '../ops/contract.ts';
 import { BrainCollectorStore, collectorLockId } from './saving-brain.ts';
 
 export async function runCollectorSync(engine: BrainEngine, sourceId: string, config: Record<string, unknown>, opts: SyncOpts, collectors: Readonly<Record<string, ListedCollector>> = COLLECTORS): Promise<SyncResult> {
   const { service, accountId } = parseCollectorSourceConfig(config);
   if (opts.dryRun) return withConnectorSync(engine, sourceId, COLLECTOR_KIND, parseCollectorSourceConfig(config), opts, async () => connectorDryRunResult(service, sourceId));
   const listed = Object.hasOwn(collectors, service) ? collectors[service] : undefined;
-  if (!listed) throw new Error(`This version of gbrain has no collector for ${service}, so the source ${sourceId} was not read. Its pages stay.`);
+  if (!listed) throw new OperationError('invalid_params', `This version of gbrain has no collector for ${service}, so the source ${sourceId} was not read. Its pages stay.`,
+    'Run gbrain upgrade, then gbrain sync --source ' + sourceId + '.');
   const collector = await listed.load();
   const { signal, ...options } = opts;
   const { result, summary, failure, deferred } = await new BrainCollectorStore(engine, options).run(sourceId, run => collector.collect(run), signal);
