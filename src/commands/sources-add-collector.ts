@@ -59,7 +59,7 @@ export async function runCollectorAdd(service: string, args: readonly string[], 
   const delegated = await maybeDelegateLocalAdministration('collector_add', { spec }, config, { timeoutMs: getCliOptions().timeoutMs ?? undefined });
   const { source, created, changed } = delegated.handled ? delegated.result as unknown as CollectorAdded
     : await (await import('../core/connectors/collector-add.ts')).addCollectorSource(await getEngine(), spec);
-  const note = setup.added?.(flags) ?? null;
+  const note = setup.added?.(flags, { settings: source.settings, created }) ?? null;
   await say({ ...shown, owner_only: source.ownerOnly, settings: source.settings, created, changed, ...(note ? { note } : {}) },
     `${created ? `The source ${id} reads the ${who}.` : changed ? `The source ${id} has the new settings.` : note ? `The source ${id} is there already.` : `The source ${id} is there already, with these settings.`}${note ? `\n  ${note}` : ''}
   Now: gbrain sync --source ${id}

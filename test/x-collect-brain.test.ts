@@ -59,7 +59,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       const store = new BrainCollectorStore(engine, options);
       const usage = () => new XUsage({ path: join(home, owner, 'x-usage.json'), now: () => clock.now });
       const deps = () => ({ token: ['synthetic', 'app', 'key'].join('-'), usage: usage(), fetchImpl: xFetch(fake), minDelayMs: 0, sleep: async () => {}, now: () => clock.now });
-      const collectors = { x: { everyMinutes: 30, load: async (): Promise<Collector> => ({ service: 'x', collect: run => xCollector.collect(run, deps()), setup: { flags: xCollector.setup.flags, spec: flags => xCollector.setup.spec(flags, deps()), added: flags => xCollector.setup.added(flags, deps()) } }) } };
+      const collectors = { x: { everyMinutes: 30, load: async (): Promise<Collector> => ({ service: 'x', collect: run => xCollector.collect(run, deps()), setup: { flags: xCollector.setup.flags, spec: flags => xCollector.setup.spec(flags, deps()), added: (flags, source) => xCollector.setup.added(flags, source, deps()) } }) } };
       const addAs = async (id: string, ...args: string[]) => {
         let said = '';
         await runCollectorAdd('x', ['add', id, '--kind', 'x', '--account', 'olive_example', ...args], { engine: 'postgres', database_url: 'postgresql://unused' }, async () => engine, collectors, async text => { said += text; });
@@ -166,6 +166,22 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       w.clock.now += HOUR / 2;
       await w.sync();
       expect((await w.pages())[taken]!.text).toContain('My own notes of that day.');
+    });
+
+    test('the first run says beforehand what it reads, and later runs do not', async () => {
+      const w = await world();
+      w.fake.posts.push(xPost(T('2026-06-15T10:00:00Z'), w.owner, 'Monday'));
+      const readBefore: number[] = [];
+      const said = spyOn(process.stderr, 'write').mockImplementation(text => { if (String(text).includes('this run reads the newest 3,200 posts')) readBefore.push(w.usage().report().collect.posts); return true; });
+      try {
+        await w.sync();
+        expect(readBefore).toEqual([0]);
+        w.clock.now += HOUR;
+        await w.sync();
+        expect(readBefore).toEqual([0]);
+        await w.sync({ full: true });
+        expect(readBefore).toHaveLength(2);
+      } finally { said.mockRestore(); }
     });
 
     test('a run the limit ends goes on next month and reads nothing twice', async () => {

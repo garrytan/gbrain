@@ -9,7 +9,7 @@ import { xApi, XAccountUnavailableError } from './client.ts';
 import { collectX, X_BEGAN, type XSettings } from './collect.ts';
 import { xKey, xNotConnected, xOperationError } from './key.ts';
 import { X_STREAMS, type XStream } from './types.ts';
-import { XUsage } from './usage.ts';
+import { XUsage, X_POST_USD, X_USER_USD } from './usage.ts';
 
 export interface XDeps { token?: string; usage?: XUsage; fetchImpl?: ConnectorFetch; now?: () => number; sleep?: (ms: number) => Promise<void>; minDelayMs?: number }
 
@@ -36,8 +36,22 @@ async function collect(run: CollectorRun, deps: XDeps = {}) {
   }
   if (!token) throw new CollectorStoppedError({ reason: 'signed_out', message: 'x: no key of an app at X is saved (gbrain connectors auth x --token -)' });
   const usage = deps.usage ?? new XUsage();
-  return collectX(connect(token, usage, deps), run, xSettings(run.source.settings),
+  const settings = xSettings(run.source.settings);
+  if (settings.streams.every(s => !run.position(s))) process.stderr.write(`[x] ${run.source.id}: ${readsFirst('this run', settings, usage)}\n`);
+  return collectX(connect(token, usage, deps), run, settings,
     { ...(deps.now ? { now: deps.now } : {}), ...(deps.token ? {} : { accepted: () => connectorSignInWorked('x') }) });
+}
+
+/** For the owner, before it costs him anything. */
+function readsFirst(who: string, { streams, start }: XSettings, usage: XUsage): string {
+  const what = streams.map(s => {
+    const from = start[s];
+    if (from === null) return s === 'posts' ? 'the newest 3,200 posts of the account' : 'the newest 800 mentions of it';
+    return `${s === 'posts' ? 'the posts of the account' : 'the mentions of it'} since ${from === X_BEGAN ? 'the beginning' : new Date(from).toISOString().slice(0, 10)}`;
+  }).join(' and ');
+  const limit = usage.report().limit;
+  return `${who} reads ${what}, as far as X gives them, with the posts they answer or quote and the names of their authors. X charges the owner of the key about $${X_POST_USD} a post and $${X_USER_USD} a person. `
+    + (limit === null ? 'There is no limit in dollars; --limit-usd sets one.' : `It stops at your limit of $${limit} a month.`);
 }
 
 const FLAGS = ['account', 'timezone', 'start', 'mentions-start', 'streams', 'limit-usd'] as const;
@@ -53,10 +67,12 @@ function limitOf(flags: Readonly<Record<string, string>>): number | null | undef
 }
 
 /** The limit is for the key and not for the source, so it is set only once the source is there. */
-function added(flags: Readonly<Record<string, string>>, deps: XDeps = {}): string | null {
+function added(flags: Readonly<Record<string, string>>, source: { settings: CollectorSettings; created: boolean }, deps: XDeps = {}): string | null {
   const limit = limitOf(flags);
+  const usage = deps.usage ?? new XUsage();
+  if (limit !== undefined) usage.setLimit(limit);
+  if (source.created) return readsFirst('The first run', xSettings(source.settings), usage);
   if (limit === undefined) return null;
-  (deps.usage ?? new XUsage()).setLimit(limit);
   return limit === null ? 'Reading at X has no limit in dollars.' : `Reading at X stops at $${limit} a month.`;
 }
 

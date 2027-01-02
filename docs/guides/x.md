@@ -94,6 +94,8 @@ again; the same search twice is, so the count can be higher than the bill, which
 With `--limit-usd 50`, searching stops at $45 and collecting at $50, until the next month. So a month with many searches
 still collects your posts. The limit is for everything on this computer that reads with the key, whichever brain it is for.
 
+Both `sources add` and the first sync say beforehand what that run will read, what X charges, and where your limit is.
+
 Without a limit GBrain never stops for money. Only a fault that reads on and on is stopped: after 50,000 new posts in a day
 collecting waits for the next day, and so does searching. When a limit ends a sync, the sync and
 `gbrain sources status x` say so, and a later one goes on from there.

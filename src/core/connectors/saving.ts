@@ -309,7 +309,7 @@ export interface Collector {
     spec(flags: Readonly<Record<string, string>>): Promise<CollectorSourceSpec>;
     /** Throws when a source that has pages can't go over to these settings. Nothing is changed then. One without a page takes them all, so a position from before must not hold on to others. */
     checkChange?(now: CollectorSettings, wanted: CollectorSettings): void;
-    /** Once the source is there, and never in a dry run: what the flags set elsewhere. Answers with a line for the owner. */
-    added?(flags: Readonly<Record<string, string>>): string | null;
+    /** Once the source is there, and never in a dry run: what the flags set elsewhere, and what the owner should know before the first run. Answers with a line for him. */
+    added?(flags: Readonly<Record<string, string>>, source: { settings: CollectorSettings; created: boolean }): string | null;
   };
 }

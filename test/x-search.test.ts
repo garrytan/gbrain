@@ -193,6 +193,7 @@ describe('the tool', () => {
 
 describe('adding an account', () => {
   const { spec, added } = xCollector.setup;
+  const there = { settings: {}, created: false };
 
   test('the name becomes the ID that never changes, and the limit is for everything that uses the key', async () => {
     const fake = world(), count = usage();
@@ -202,16 +203,28 @@ describe('adding an account', () => {
     });
     // Checking sets nothing. Only once the source is there is the limit set.
     expect(count.report().limit).toBeNull();
-    expect(added({ account: 'olive_example' }, deps(fake, count))).toBeNull();
-    expect(added({ 'limit-usd': '50' }, deps(fake, count))).toContain('$50 a month');
+    expect(added({ account: 'olive_example' }, there, deps(fake, count))).toBeNull();
+    expect(added({ 'limit-usd': '50' }, there, deps(fake, count))).toContain('$50 a month');
     expect(count.report().limit).toBe(50);
     // A limit that is used up doesn't stop the owner from raising it.
     count.setLimit(0.01);
     // Only what was given comes back, so that a second call for the limit leaves the rest alone.
     expect((await spec({ account: 'https://x.com/olive_example', 'limit-usd': 'none' }, deps(fake, count))).settings).toEqual({});
     expect(count.report().limit).toBe(0.01);
-    expect(added({ 'limit-usd': 'none' }, deps(fake, count))).toContain('no limit');
+    expect(added({ 'limit-usd': 'none' }, there, deps(fake, count))).toContain('no limit');
     expect(count.report().limit).toBeNull();
+  });
+
+  test('a new source says what its first run will read, what X charges, and where it stops', () => {
+    const fake = world(), count = usage();
+    const says = (settings: Record<string, unknown>, flags = {}) => added(flags, { settings: settings as never, created: true }, deps(fake, count))!;
+    expect(says({})).toContain('the newest 3,200 posts of the account and the newest 800 mentions of it');
+    expect(says({})).toContain('$0.005 a post and $0.01 a person. There is no limit in dollars');
+    const some = says({ streams: ['mentions'], mentions_start: '2020-01-31' }, { 'limit-usd': '50' });
+    expect(some).toContain('reads the mentions of it since 2020-01-31');
+    expect(some).not.toContain('posts of the account');
+    expect(some).toContain('stops at your limit of $50 a month');
+    expect(fake.calls).toEqual([]);
   });
 
   test.each([
