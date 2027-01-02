@@ -87,11 +87,10 @@ export function mountConversations(app: Express, deps: ConversationsDeps): void 
       deps.sendProblem(res, normalizeConnectionError(error, { correlationId }));
     }
   };
-  const path = '/admin/api/v1/conversations';
 
-  app.get(path, requireAdmin, readLimit, answer(async req => ({ csrf_token: deps.csrf(req), services: await Promise.all(connectorProviderNames().map(service)) }), true));
+  app.get('/admin/api/v1/conversations', requireAdmin, readLimit, answer(async req => ({ csrf_token: deps.csrf(req), services: await Promise.all(connectorProviderNames().map(service)) }), true));
 
-  app.post(`${path}/:provider/run`, requireAdmin, connectionsLimit, guardMutation, answer(async (req, { kind }) => {
+  app.post('/admin/api/v1/conversations/:provider/run', requireAdmin, connectionsLimit, guardMutation, answer(async (req, { kind }) => {
     const provider = providerOf(req);
     if (kind !== 'preview' && kind !== 'sample' && kind !== 'all') throw refuse('INVALID_REQUEST', '"kind" has to be "preview", "sample" or "all".');
     const { resolved, problem } = signInStatus(provider);
@@ -102,13 +101,13 @@ export function mountConversations(app: Express, deps: ConversationsDeps): void 
     return { run: shown(started.run) };
   }));
 
-  app.post(`${path}/:provider/stop`, requireAdmin, connectionsLimit, guardMutation, answer(async req => {
+  app.post('/admin/api/v1/conversations/:provider/stop', requireAdmin, connectionsLimit, guardMutation, answer(async req => {
     const provider = providerOf(req);
     await stopRun(engine, provider, await importSource(engine));
     return service(provider);
   }));
 
-  app.post(`${path}/:provider/decide`, requireAdmin, connectionsLimit, guardMutation, answer(async (req, body) => {
+  app.post('/admin/api/v1/conversations/:provider/decide', requireAdmin, connectionsLimit, guardMutation, answer(async (req, body) => {
     const provider = providerOf(req), same = ids(body, 'same'), asNew = ids(body, 'as_new');
     if (same.some(id => asNew.includes(id))) throw refuse('INVALID_REQUEST', 'A conversation can\'t be in both lists.');
     const lock = await tryAcquireDbLock(engine, connectorSyncLockId(provider), DECIDE_LOCK_MIN);
@@ -117,7 +116,7 @@ export function mountConversations(app: Express, deps: ConversationsDeps): void 
     return service(provider);
   }));
 
-  app.post(`${path}/:provider/daily`, requireAdmin, connectionsLimit, guardMutation, answer(async (req, { on }) => {
+  app.post('/admin/api/v1/conversations/:provider/daily', requireAdmin, connectionsLimit, guardMutation, answer(async (req, { on }) => {
     const provider = providerOf(req);
     if (typeof on !== 'boolean') throw refuse('INVALID_REQUEST', '"on" has to be true or false.');
     await engine.setConfig(autoSyncKey(provider), String(on));

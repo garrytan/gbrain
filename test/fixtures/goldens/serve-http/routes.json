@@ -1023,6 +1023,60 @@
     {
       "handlers": [
         "requireAdmin",
+        "readLimit",
+        "answer(<inline>, true)"
+      ],
+      "method": "get",
+      "path": "/admin/api/v1/conversations",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/conversations/:provider/run",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/conversations/:provider/stop",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/conversations/:provider/decide",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/conversations/:provider/daily",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
         "connectionsLimit",
         "guardMutation",
         "<inline>"

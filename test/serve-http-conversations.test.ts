@@ -365,5 +365,6 @@ for (const backend of testBackends()) describe(`conversation imports in the web 
     expect(currentExitCode()).toBe(1);
     expect(await engine.getConfig('connectors.chatgpt.source.default.last_sync_at')).toBeNull();
     _resetCliExitVerdictForTests();
+    process.exitCode = 0;
   });
 });
