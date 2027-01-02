@@ -354,14 +354,18 @@ export function tableRulesLine(result: TableRulesResult): string {
 /** When `initSchema` last tried; a try that failed or was killed is not repeated by itself for a day. */
 const TRIED_KEY = 'table_rules.tried_at';
 const AGAIN_AFTER_MS = 24 * 3_600_000;
+/** Saving waits for the repair: seconds up to this many rows, about half a minute for two million. A larger table waits for somebody to choose the hour. */
+const BY_ITSELF_ROWS = 250_000;
 
 /** The repair `initSchema` runs under the schema migration lock. It never fails the caller: doctor names what is left. */
-export async function repairTableRulesOnInit(engine: BrainEngine): Promise<void> {
+export async function repairTableRulesOnInit(engine: BrainEngine, upTo = BY_ITSELF_ROWS): Promise<void> {
   const say = (line: string) => { process.stderr.write(`  ${line}\n`); };
   try {
     const tables: string[] = [];
     for (const table of new Set((await lostTableRules(engine)).map(rule => rule.table))) {
       if (await rowsHeldBack(engine, table)) say(tableRulesLine({ table, status: 'refused', reason: 'rows_held_back' }));
+      else if ((await engine.executeRaw(`SELECT 1 FROM ${table} OFFSET $1::int LIMIT 1`, [upTo])).length)
+        say(`${table}: a key, a default or a link is missing. It has more than ${upTo} rows, so GBrain does not repair it by itself: saving would wait too long. In a quiet hour run: gbrain repair table-rules --apply`);
       else tables.push(table);
     }
     if (!tables.length) return;

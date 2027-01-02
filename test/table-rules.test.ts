@@ -7,7 +7,7 @@
  *    lost, a taken-out entry returns to its page, or a refused repair changes anything.
  * 3. Real seams: PGLite and Postgres engines, the real save path, initSchema, the repair runner.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { PGlite } from '@electric-sql/pglite';
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import { vector } from '@electric-sql/pglite/vector';
@@ -30,7 +30,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resolveRepairScope, runRepair } from '../src/core/repair/core.ts';
 import { orphanChildrenRepair } from '../src/core/repair/orphan-children.ts';
 import { tableRulesRepair } from '../src/core/repair/table-rules.ts';
-import { lostTableRules, MAIN_TABLES, repairTableRules, tableRulesLine } from '../src/core/table-rules.ts';
+import { lostTableRules, MAIN_TABLES, repairTableRules, repairTableRulesOnInit, tableRulesLine } from '../src/core/table-rules.ts';
 import { dropSetAsideOfErased, nameSetAsidePages, openSetAside, setAsideAccess, setAsideRows } from '../src/core/set-aside.ts';
 import { deleteSourceRow } from '../src/core/source-delete.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -240,6 +240,18 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
         await tx.executeRaw('DROP OWNED BY set_aside_reader');
       });
     } finally { await rows('DROP ROLE set_aside_reader'); }
+  }, 60_000);
+
+  test('a table too large to repair while the schema comes up to date waits for the command', async () => {
+    await damagedTimeline();
+    const all = () => rows('SELECT * FROM timeline_entries ORDER BY summary'), before = await all(), lost = await lostTableRules(engine), said = spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      await repairTableRulesOnInit(engine, before.length - 1);
+      expect(said.mock.calls.join('')).toContain('In a quiet hour run: gbrain repair table-rules --apply');
+      expect([await all(), await lostTableRules(engine), await engine.getConfig('table_rules.tried_at')]).toEqual([before, lost, null]);
+      await repairTableRulesOnInit(engine, before.length);
+    } finally { said.mockRestore(); }
+    expect(await lostTableRules(engine)).toEqual([]);
   }, 60_000);
 
   test('a table whose rows without a number are held back keeps them so, until the hold is lifted', async () => {

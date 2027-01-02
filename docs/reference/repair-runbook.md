@@ -360,7 +360,8 @@ it cannot match into the page's text.
 
 GBrain repairs it by itself the next time it brings the schema up to date: on
 every upgrade, `gbrain init --migrate-only` and a server start that applies
-the schema. To look first, or to run it by hand:
+the schema. A table with more than 250,000 rows waits for you: GBrain then
+names the command and changes nothing. To look first, or to run it by hand:
 
 ```bash
 gbrain repair table-rules            # read-only: each table and what it lost
