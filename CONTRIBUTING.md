@@ -976,7 +976,7 @@ released. Open an issue with the problem, a repro, or a short design proposal
 before writing code; if we accept it, we implement and verify it on current
 `master` and credit you in full.
 
-- **Rust engines and storage engines**: the active standalone pure-Rust engine (`rust-next/` — see
+- **Rust engines and storage engines**: the opt-in Rust engine (`rust-next/stage1-integrated/` — see
   [`rust-next/README.md`](rust-next/README.md)), and new database engine
   implementations. PostgreSQL and PGLite remain the supported production
   engines, and the PostgreSQL Rust accelerator direction is shelved; read the

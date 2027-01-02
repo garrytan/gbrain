@@ -644,7 +644,7 @@ describe('.github/workflows/readme-quickstart.yml contract', () => {
       'docs/ci-event-parity.md',
       'test/scripts/ci-readme-quickstart.test.ts',
       'rust/Cargo.toml',
-      'rust-next/Cargo.toml',
+      'rust-next/stage1-integrated/Cargo.toml',
       'changelog.d/example.md',
       'AGENTS.md',
     ]) {

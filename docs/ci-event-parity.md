@@ -161,7 +161,7 @@ gstack's pregate asks for no macOS result: no run profile in
 
 Two path-gated workflows still start a macOS job on a pull request, and neither
 is a required check: `apple-helper.yml` (files under `apple/`) and
-`rust-next.yml` (files under `rust-next/`).
+[`rust-next.yml`](../.github/workflows/rust-next.yml) (`rust-next/stage1-integrated/`, its callers, tests and workflow).
 
 ### win32-arm64 on a dispatch
 

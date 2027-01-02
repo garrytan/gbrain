@@ -2326,7 +2326,7 @@ Cursor and other HTTP MCP clients connect to `https://gbrain.io/mcp` ([client co
 
 ### Release status
 
-`0.x` with frequent releases; `#stable` tracks soaked builds with a 14-day / 2-release deprecation window for documented CLI, MCP, and page contracts ([stability](docs/STABILITY.md)). PostgreSQL and PGLite are the supported engines today; the first Rust engine is retired ([recover a brain made on it](docs/guides/recover-old-rust-brain.md)), and the standalone [`rust-next/`](rust-next/README.md) engine is under active development ([Rust engine roadmap](docs/architecture/rust-roadmap.md)).
+`0.x` with frequent releases; `#stable` tracks soaked builds with a 14-day / 2-release deprecation window for documented CLI, MCP, and page contracts ([stability](docs/STABILITY.md)). PostgreSQL and PGLite are the supported engines today; the first Rust engine is retired ([recover a brain made on it](docs/guides/recover-old-rust-brain.md)), and the [opt-in Rust engine](docs/guides/rust-engine.md) is in preview ([Rust engine roadmap](docs/architecture/rust-roadmap.md)).
 
 ## Where gbrain wins
 
@@ -2406,7 +2406,7 @@ flowchart LR
 GBrain runs on PostgreSQL or PGLite today. Both remain supported. We’re building a standalone Rust engine so you can embed memory in an app or run it as one executable. The goal is local keyword search without a database server, JavaScript runtime or API key.
 
 - **Why we shelved a PostgreSQL Rust accelerator:** Tuning native PostgreSQL 16 + `pgvector` (`halfvec`, date-filtered and streaming visibility-filtered vector queries, and a zero-Rust skinny `chunk_fts` keyword projection) beat adding a Postgres-attached Rust sidecar on operational complexity versus end-to-end benefit.
-- **Where the work happens:** The standalone engine is built in the isolated workspace [`rust-next/`](rust-next/README.md). You can [switch it on yourself](docs/guides/rust-engine.md) on Mac and Linux, as a preview; no cutover date is set. The first Rust engine, an off-by-default Node-API addon, is retired: its source is kept under the tag `archive/legacy-rust-engine`, and [a script exports everything from a brain made on it](docs/guides/recover-old-rust-brain.md).
+- **Where the work happens:** Releases build `gbrain-engine` from [`rust-next/stage1-integrated/`](rust-next/stage1-integrated/). You can [switch it on yourself](docs/guides/rust-engine.md) on Mac and Linux, as a preview; no cutover date is set. The first Rust engine, an off-by-default Node-API addon, is retired: its source is kept under the tag `archive/legacy-rust-engine`, and [a script exports everything from a brain made on it](docs/guides/recover-old-rust-brain.md).
 - **Full roadmap, merged milestones, reproducible benchmarks, and contributing:** Read the **[Rust Engine Roadmap](docs/architecture/rust-roadmap.md)**.
 
 ## Privacy
@@ -2724,7 +2724,7 @@ GBrain had an experimental first Rust engine (`"engine": "rust"`, a native addon
 - **To get a brain made on it out**, follow [Recover an old Rust brain](guides/recover-old-rust-brain.md). The script reads the store or a backup of it without the old release.
 - **If shadow mode was ever on**, your PostgreSQL or PGLite brain is still the real one and keeps working. `gbrain doctor` names what shadow mode left behind; `gbrain engine shadow stop` removes its database triggers and tables, and `gbrain engine shadow stop --delete` also removes its folder on this machine.
 
-The next Rust engine is developed separately in [`rust-next/`](../rust-next/README.md) ([roadmap](architecture/rust-roadmap.md)). It is a choice on Mac and Linux: [what it does, and how to switch and go back](guides/rust-engine.md). To try it on your own Postgres brain, [copy it](guides/copy-to-rust-engine.md). A copy isn't a move: what you change in it stays in it. To go on with the new engine, and return with all you saved, [move the brain](guides/move-to-rust-engine.md).
+The opt-in Rust engine lives in [`rust-next/stage1-integrated/`](../rust-next/stage1-integrated/) ([roadmap](architecture/rust-roadmap.md)). It is a choice on Mac and Linux: [what it does, and how to switch and go back](guides/rust-engine.md). To try it on your own Postgres brain, [copy it](guides/copy-to-rust-engine.md). A copy isn't a move: what you change in it stays in it. To go on with the new engine, and return with all you saved, [move the brain](guides/move-to-rust-engine.md).
 
 ## Internals and contributor reference
 

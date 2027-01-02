@@ -156,7 +156,7 @@ export const SECTIONS: DocSection[] = [
       },
       {
         title: "docs/architecture/rust-roadmap.md",
-        description: "Current public Rust roadmap: supported PostgreSQL and PGLite engines, why the PostgreSQL Rust accelerator was shelved, the retired first Rust engine, the active standalone rust-next/ engine, merged milestones, remaining work, reproducible benchmark scopes, and how to contribute.",
+        description: "Current public Rust roadmap: supported PostgreSQL and PGLite engines, why the PostgreSQL Rust accelerator was shelved, the retired first Rust engine, the opt-in Rust engine in rust-next/stage1-integrated/, prototype milestones, remaining work, reproducible benchmark scopes, and how to contribute.",
         path: "docs/architecture/rust-roadmap.md",
         includeInFull: false,
       },

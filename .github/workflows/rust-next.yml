@@ -10,7 +10,6 @@ on:
     branches: [master]
     paths:
       - 'rust-next/stage1-integrated/**'
-      - 'rust-next/Cargo.toml'
       - 'src/cli/rust-next/**'
       - 'src/core/rust-next/**'
       - 'src/core/brain-copy/**'
@@ -22,7 +21,6 @@ on:
     branches: [master]
     paths:
       - 'rust-next/stage1-integrated/**'
-      - 'rust-next/Cargo.toml'
       - 'src/cli/rust-next/**'
       - 'src/core/rust-next/**'
       - 'src/core/brain-copy/**'

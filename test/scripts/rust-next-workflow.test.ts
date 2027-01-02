@@ -17,7 +17,6 @@ type Workflow = {
 const ROOT = join(import.meta.dir, '..', '..');
 const EXPECTED_PATHS = [
   'rust-next/stage1-integrated/**',
-  'rust-next/Cargo.toml',
   'src/cli/rust-next/**',
   'src/core/rust-next/**',
   'src/core/brain-copy/**',
@@ -32,7 +31,7 @@ describe('rust-next.yml path scoping and durability jobs', () => {
     readFileSync(join(ROOT, '.github/workflows/rust-next.yml'), 'utf8'),
   ) as Workflow;
 
-  test('path-scopes pull_request and push triggers to stage1-integrated, rust-next/Cargo.toml, and the workflow file', () => {
+  test('scopes pull requests and pushes to the integrated engine, its callers, tests and workflow', () => {
     expect(workflow.on.pull_request?.branches).toEqual(['master']);
     expect(workflow.on.pull_request?.paths).toEqual(EXPECTED_PATHS);
     expect(workflow.on.push?.branches).toEqual(['master']);
@@ -60,10 +59,9 @@ describe('rust-next.yml path scoping and durability jobs', () => {
     expect(move?.steps?.find(s => s.run?.includes('rust-next-move-engine'))?.env?.GBRAIN_TEST_COPY_DATABASE_URL).toContain("matrix.database == 'postgres'");
   });
 
-  test('keeps stage1-integrated excluded from the default rust-next workspace and forbids unsafe_code', () => {
-    const outerManifest = readFileSync(join(ROOT, 'rust-next/Cargo.toml'), 'utf8');
-    const stage1Manifest = readFileSync(join(ROOT, 'rust-next/stage1-integrated/Cargo.toml'), 'utf8');
-    expect(outerManifest).toContain('exclude = ["stage1-integrated"]');
-    expect(stage1Manifest).toContain('unsafe_code = "forbid"');
+  test('stage1-integrated defines its own workspace and forbids unsafe code', () => {
+    const manifest = readFileSync(join(ROOT, 'rust-next/stage1-integrated/Cargo.toml'), 'utf8');
+    expect(manifest).toContain('[workspace]');
+    expect(manifest).toContain('unsafe_code = "forbid"');
   });
 });

@@ -139,7 +139,6 @@
     "scripts/check-migration-projection.ts": ["test/scripts/check-migration-projection.test.ts"],
     "scripts/migration-projection-baseline.tsv": ["test/scripts/check-migration-projection.test.ts"],
     ".github/workflows/rust-next.yml": ["test/scripts/rust-next-workflow.test.ts"],
-    "rust-next/Cargo.toml": ["test/scripts/rust-next-workflow.test.ts"],
     "rust-next/stage1-integrated/**": ["test/scripts/rust-next-workflow.test.ts"]
   },
   "selection": {
