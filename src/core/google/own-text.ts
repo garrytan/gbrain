@@ -149,8 +149,10 @@ export async function pageAsRendered(engine: BrainEngine, page: Page, connector:
  * tag. A collector writes none of these and no timeline, and what gbrain reads from such a page isn't put on it (facts/connector-pages.ts).
  */
 export async function hasSomebodysText(engine: BrainEngine, page: Page, connector: ConnectorKind): Promise<boolean> {
-  return !!split(page.timeline ?? '').provider.trim() || [page.compiled_truth, page.timeline ?? ''].some(text => parseTakesFence(text).takes.length > 0 || parseFactsFence(text).facts.length > 0)
-    || (await engine.getTags(page.slug, { sourceId: page.source_id })).length > 0 || (await ownTextOf(engine, page, page as Rendered, connector)).length > 0;
+  if (split(page.timeline ?? '').provider.trim() || [page.compiled_truth, page.timeline ?? ''].some(text => parseTakesFence(text).takes.length > 0 || parseFactsFence(text).facts.length > 0)) return true;
+  if ((await engine.getTags(page.slug, { sourceId: page.source_id })).length > 0) return true;
+  const last = await lastRender(engine, page, connector);
+  return ownTextBeside(page as Rendered, last !== 'page' && last?.sure ? { compiled_truth: '', title: '', frontmatter: {} } : page as Rendered, last).length > 0;
 }
 
 /** Whether `to`, the page an item has now, has every line somebody wrote on `from`, the one it leaves. */

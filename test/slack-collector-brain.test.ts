@@ -275,15 +275,18 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     }
   });
 
-  here('a take, a tag or a fact that somebody gave a day keeps its page when its messages are all deleted', async () => {
-    for (const what of ['take', 'tag', 'fact'] as const) {
+  here('a take, a tag, a fact or a title that somebody gave a day keeps its page when its messages are all deleted', async () => {
+    for (const what of ['take', 'tag', 'fact', 'title'] as const) {
       const fake = workspace(say(NOW - 9 * DAY, 'Something older.'), say(NOW - 3 * DAY, 'The door code is 4471.'), say(NOW - HOUR, 'Today.'));
       const { source, sync, pages } = await added(fake), slug = 'slack/cgeneral01/2026-06-12';
       const ctx = { engine, sourceId: source.id, config: { engine: engine.kind, embedding_disabled: true }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never;
       await sync();
       if (what === 'tag') await submitPageMutation(ctx, { operation: 'add_tag', params: { slug, tag: 'locks' } } as never);
       else if (what === 'take') await submitPageMutation(ctx, { operation: 'takes_add', params: { slug, claim: 'The lock should be changed', kind: 'take', holder: 'brain', weight: 0.7 } } as never);
-      else await rewrite(source, slug, body => upsertFactRow(body, { claim: 'The lock should be changed', kind: 'fact', confidence: 1, visibility: 'private', notability: 'medium', source: 'Olive' } as never).body);
+      else if (what === 'title') {
+        const { page, revision } = (await engine.readPageSnapshot(slug, { sourceId: source.id }))!;
+        await submitPageMutation(ctx, { operation: 'put_page', params: { slug, expected_revision: revision, content: serializePageToMarkdown({ ...page, title: 'The lock should be changed' }, []) } } as never);
+      } else await rewrite(source, slug, body => upsertFactRow(body, { claim: 'The lock should be changed', kind: 'fact', confidence: 1, visibility: 'private', notability: 'medium', source: 'Olive' } as never).body);
       fake.channels[1]!.messages.splice(1, 1);
       for (const hours of [1, 2, 30]) {
         await sync(hours * HOUR, { full: hours === 2 });
