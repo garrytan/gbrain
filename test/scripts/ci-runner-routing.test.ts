@@ -195,7 +195,7 @@ describe('CI runner routing', () => {
       ['convergence-nightly.yml', 'convergence', single],
       ['convergence-nightly.yml', 'busy-agent', single],
       ['rust-next.yml', 'linux-x86_64', single],
-      ['rust-next.yml', 'linux-move', single],
+      ['rust-next.yml', 'linux-move', normal],
       ['readme-quickstart.yml', 'readme-quickstart', small],
       ['actionlint.yml', 'actionlint', small],
     ];

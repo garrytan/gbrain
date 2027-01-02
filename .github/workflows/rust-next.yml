@@ -231,8 +231,9 @@ jobs:
       fail-fast: false
       matrix:
         database: [pglite, postgres]
+    # 16 vCPUs: the test runs as many of its groups at once as there are, each with its own database (test/helpers/rust-next-side-by-side.ts).
     # Undo without a commit: gh variable set LINUX_JOBS_ON_GITHUB --body true (docs/TESTING.md#ci-runner-capacity).
-    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'garrytan/gbrain') && 'ubicloud-standard-4-ubuntu-2404' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'garrytan/gbrain') && 'ubicloud-standard-16-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 90
     services:
       postgres:
@@ -312,11 +313,13 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          rows="$(docker exec "$SERVICE" psql -U postgres -d postgres -Atc "SELECT tup_inserted FROM pg_stat_database WHERE datname = 'gbrain_test'")"
-          echo "$DATABASE: $rows rows were written to the Postgres service."
+          # The server's own write log counts every database, those that the groups have dropped again too. A server that only
+          # started has about 25,000 records; one small migrated brain adds more than 15,000.
+          records="$(docker exec "$SERVICE" psql -U postgres -d postgres -Atc 'SELECT wal_records FROM pg_stat_wal')"
+          echo "$DATABASE: $records records are in the Postgres service's write log."
           case "$DATABASE" in
-            postgres) test "$rows" -gt 10000 ;;
-            pglite) test "$rows" -lt 1000 ;;
+            postgres) test "$records" -gt 250000 ;;
+            pglite) test "$records" -lt 50000 ;;
             *) exit 1 ;;
           esac
           echo "$DATABASE=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
