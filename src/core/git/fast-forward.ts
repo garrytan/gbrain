@@ -3,14 +3,14 @@
  * as expendable and replaces it when the incoming commit holds a file at that path; `--no-overwrite-ignore` makes it
  * refuse instead, as it does for any other local file. A git that does not know the option refuses too.
  */
-import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readlinkSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { GIT_READ_ENV, literalPathspecs } from '../git-env.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { atOnce, holdFiles } from '../replace-file.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
-import { indexEntries, putEntries, withIndexRetry } from './index-restore.ts';
-import { startMove, type Unfinished } from './unfinished-move.ts';
+import { absGitPath, indexEntries, putEntries, withIndexRetry } from './index-restore.ts';
+import { startMove, versions, type Unfinished } from './unfinished-move.ts';
 
 /** Fast-forward to a commit, or refuse. */
 export const FAST_FORWARD = ['merge', '--ff-only', '--no-overwrite-ignore'] as const;
@@ -23,16 +23,39 @@ export interface BlockedFiles {
   edited: string[];
 }
 
-/** The incoming commits a checkout does not have, and when the oldest of them was committed. */
-export interface Behind { commits: number; since: string | null }
+/** The incoming commits a checkout does not have, when the oldest of them was committed, and since when this checkout lacks them (`missing_since`: no earlier than it was last seen level with its remote). */
+export interface Behind { commits: number; since: string | null; missing_since: string | null }
+
+const LEVEL_NAME = 'brain-last-level';
+/** Notes that the checkout had everything its remote had at `at`, when it did. */
+export function noteLevel(root: string, at: Date | null): void {
+  if (!at || git(root, ['merge-base', '--is-ancestor', '@{upstream}', 'HEAD']).code !== 0) return;
+  try { const file = absGitPath(root, LEVEL_NAME); writeFileSync(file, ''); utimesSync(file, at, at); } catch { /* best-effort: the age is then that of the oldest missing commit */ }
+}
+function lastLevel(root: string): number {
+  try { return statSync(absGitPath(root, LEVEL_NAME)).mtimeMs; } catch { return 0; } // silent-read-ok: not noted yet, so the age is that of the oldest missing commit
+}
 
 export function behindTarget(root: string, target: string): Behind {
-  const times = git(root, ['log', '--format=%ct', `HEAD..${target}`]).stdout.split('\n').filter(Boolean).map(Number);
-  return { commits: times.length, since: times.length ? new Date(times.reduce((a, b) => Math.min(a, b)) * 1000).toISOString() : null };
+  const times = git(root, ['log', '--no-show-signature', '--format=%ct', `HEAD..${target}`]).stdout.split('\n').filter(Boolean).map(Number);
+  if (!times.length) return { commits: 0, since: null, missing_since: null };
+  const oldest = times.reduce((a, b) => Math.min(a, b)) * 1000;
+  return { commits: times.length, since: new Date(oldest).toISOString(), missing_since: new Date(Math.max(oldest, lastLevel(root))).toISOString() };
 }
 
 const PATHS_PER_CALL = 200;
 const chunks = (paths: string[]) => Array.from({ length: Math.ceil(paths.length / PATHS_PER_CALL) }, (_, i) => paths.slice(i * PATHS_PER_CALL, (i + 1) * PATHS_PER_CALL));
+/** What `read` lists for `paths` and under them. Git reads the whole index for each call, so for many paths it is listed once and picked from here. */
+function listAt(paths: string[], read: (some: string[]) => string[], pathOf: (line: string) => string): string[] {
+  if (paths.length <= PATHS_PER_CALL) return paths.length ? read(paths) : [];
+  const wanted = new Set(paths);
+  return read([]).filter(line => {
+    for (let at = pathOf(line); at; at = at.slice(0, Math.max(0, at.lastIndexOf('/')))) if (wanted.has(at)) return true;
+    return false;
+  });
+}
+const pathOfEntry = (line: string) => line.slice(line.indexOf('\t') + 1);
+const indexAt = (top: string, paths: string[]) => listAt(paths, some => indexEntries(top, some), pathOfEntry);
 export const topOf = (root: string) => git(root, ['rev-parse', '--show-toplevel']).stdout.replace(/\r?\n$/, '') || root;
 /** Git prints at most 4 KiB of each list, and then cuts it in the middle of a path. */
 const CUT_AT = 4_000;
@@ -49,7 +72,7 @@ function refusedPaths(stderr: string): { paths: string[]; cut: boolean } {
 }
 
 function trackedAmong(top: string, paths: string[]): Set<string> {
-  return new Set(chunks(paths).flatMap(some => git(top, ['ls-files', '-z', '--', ...literalPathspecs(some)]).stdout.split('\0')));
+  return new Set(listAt(paths, some => git(top, ['ls-files', '-z', '--', ...literalPathspecs(some)]).stdout.split('\0'), path => path));
 }
 
 interface Entry { mode: string; oid: string }
@@ -68,7 +91,7 @@ export function entriesAt(top: string, commit: string, paths: string[]): Map<str
 const isSparse = (root: string) => git(root, ['config', '--type=bool', '--get', 'core.sparseCheckout']).stdout.trim() === 'true';
 
 /** Those of `paths` that a filter named in .gitattributes changes on the way into Git, Git LFS left out. */
-function ownFilter(top: string, paths: string[]): string[] {
+export function ownFilter(top: string, paths: string[]): string[] {
   const told = gitOk(top, ['check-attr', '-z', '--stdin', 'filter'], 'check-attr', { input: paths.map(p => `${p}\0`).join('') }).split('\0');
   return paths.filter((_, i) => !['unspecified', 'unset', 'lfs'].includes(told[i * 3 + 2]!));
 }
@@ -76,9 +99,9 @@ function ownFilter(top: string, paths: string[]): string[] {
 /**
  * Those of `paths` that hold exactly what `target` holds there, as `<mode> <oid>\t<path>` index records. Content counts as
  * Git would store it (line endings applied), because the file itself stays as it is. Every byte has to match in a sparse
- * checkout, which may take the file off the disk, and for a file with a filter of its own, which may leave text out of what
- * Git stores: the file would count as unchanged from then on, and the next move would replace it. Git LFS stores the hash
- * of the whole file, so it leaves nothing out.
+ * checkout, which may take the file off the disk. A file with a filter of its own has to be what Git stores or what it
+ * would write here: a filter may leave text out of what Git stores, the file would count as unchanged from then on, and the
+ * next move would replace it. Git LFS stores the hash of the whole file, so it leaves nothing out.
  */
 function sameAsIncoming(top: string, paths: string[], target: string): Map<string, string> {
   const incoming = entriesAt(top, target, paths);
@@ -93,20 +116,31 @@ function sameAsIncoming(top: string, paths: string[], target: string): Map<strin
     } catch { // silent-read-ok: a file that is gone or unreadable is not the same, so the move stops
     }
   }
-  const filtered = !files.length ? null : isSparse(top) ? files : ownFilter(top, files);
-  for (const exact of [true, false]) {
-    const some = files.filter(p => filtered!.includes(p) === exact);
-    if (!some.length) continue;
-    const hashed = git(top, ['hash-object', ...(exact ? ['--no-filters'] : []), '--stdin-paths'], { input: some.map(p => `${p}\n`).join(''), timeoutMs: 120_000 });
-    if (hashed.code === 0) hashed.stdout.split('\n').forEach((oid, i) => { if (some[i]) keep(some[i]!, oid); });
+  if (!files.length) return same;
+  const sparse = isSparse(top), filtered = new Set(sparse ? [] : ownFilter(top, files));
+  const byBytes = files.filter(p => filtered.has(p) || /^"|[\r\n]/.test(p)), odd = new Set(byBytes), hashable = files.filter(p => !odd.has(p));
+  if (hashable.length) {
+    const hashed = git(top, ['hash-object', ...(sparse ? ['--no-filters'] : []), '--stdin-paths'], { input: hashable.map(p => `${p}\n`).join(''), timeoutMs: 120_000 });
+    if (hashed.code === 0) hashed.stdout.split('\n').forEach((oid, i) => { if (hashable[i]) keep(hashable[i]!, oid); });
   }
+  for (const path of byBytes) if (holdsVersion(top, target, path, sparse)) keep(path, incoming.get(path)!.oid);
   return same;
+}
+
+/** Whether the file here is, byte for byte, what `commit` stores for it or (unless `storedOnly`) what Git would write for it. */
+export function holdsVersion(top: string, commit: string, path: string, storedOnly = false, env?: NodeJS.ProcessEnv): boolean {
+  try {
+    const here = readFileSync(join(top, path));
+    for (const version of versions(top, commit, path, env)) { if (here.equals(version)) return true; if (storedOnly) return false; }
+  } catch { // silent-read-ok: a file that is gone or unreadable is not the same, so the move stops
+  }
+  return false;
 }
 
 /** `ls-files -s` lines by path; a path in a merge conflict has several, so none is kept for it. */
 function stagedAt(top: string, paths: string[]): Map<string, Entry | null> {
   const staged = new Map<string, Entry | null>();
-  for (const line of chunks(paths).flatMap(some => indexEntries(top, some))) {
+  for (const line of indexAt(top, paths)) {
     const m = /^(\d+) ([0-9a-f]+) (\d)\t([\s\S]+)$/.exec(line);
     if (m) staged.set(m[4]!, m[3] === '0' ? { mode: m[1]!, oid: m[2]! } : null);
   }
@@ -151,8 +185,10 @@ function sortBlocked(top: string, paths: string[], target: string): BlockedFiles
 function inTheWay(top: string, target: string, timeoutMs = 60_000): string[] {
   const list = (...args: string[]) => gitOk(top, [...args, '-z', '--no-renames'], args[0]!, { env: GIT_READ_ENV, timeoutMs }).split('\0').filter(Boolean);
   const status = list('diff', '--name-status', 'HEAD', target);
-  const change = new Map(status.flatMap((s, i) => i % 2 ? [] : [[status[i + 1]!, s] as const]));
-  const dirty = [...new Set([...list('diff', '--name-only', 'HEAD'), ...list('diff', '--cached', '--name-only', 'HEAD')])].filter(p => change.has(p));
+  const base = git(top, ['merge-base', 'HEAD', target]).stdout.trim();
+  const theirs = base ? new Set(list('diff', '--name-only', base, target)) : null; // what only a commit made here changed is not incoming
+  const change = new Map(status.flatMap((s, i) => i % 2 || (theirs && !theirs.has(status[i + 1]!)) ? [] : [[status[i + 1]!, s] as const]));
+  const dirty = [...new Set([...list('diff', '--name-only', '--ignore-submodules=all', 'HEAD'), ...list('diff', '--cached', '--name-only', 'HEAD')])].filter(p => change.has(p));
   const staged = stagedAt(top, dirty), before = entriesAt(top, 'HEAD', dirty), incoming = entriesAt(top, target, dirty);
   const edited = dirty.filter(p => staged.has(p) ? !sameEntry(staged.get(p), incoming.get(p)) && !(isGone(top, p) && sameEntry(staged.get(p), before.get(p))) : incoming.has(p) && isGone(top, p));
   return [...new Set([...edited, ...untrackedAt(top, [...change.keys()].filter(p => !staged.has(p) && (change.get(p) === 'A' || dirty.includes(p))))])];
@@ -212,8 +248,8 @@ export function adoptSameContent(root: string, stderr: string, target: string): 
   const same = alreadyIncoming(top, refused.cut ? [...new Set([...refused.paths, ...inTheWay(top, target)])] : refused.paths, target);
   if (refused.paths.some(p => !same.has(p))) return null;
   const paths = [...same.keys()];
-  const staged = chunks(paths).flatMap(some => indexEntries(top, some)), had = new Set(staged.map(line => line.slice(line.indexOf('\t') + 1)));
-  const flagged = chunks(paths).flatMap(some => git(top, ['ls-files', '-v', '-z', '--', ...literalPathspecs(some)]).stdout.split('\0').filter(Boolean));
+  const staged = indexAt(top, paths), had = new Set(staged.map(line => line.slice(line.indexOf('\t') + 1)));
+  const flagged = listAt(paths, some => git(top, ['ls-files', '-v', '-z', '--', ...literalPathspecs(some)]).stdout.split('\0').filter(Boolean), line => line.slice(2));
   const none = `0 ${'0'.repeat([...same.values()][0]!.split(/[ \t]/)[1]!.length)}`;
   const entries = () => putEntries(top, [...paths.filter(p => !had.has(p)).map(p => `${none}\t${p}`), ...staged], flagged);
   if (withIndexRetry(top, ['update-index', '--add', '-z', '--index-info'], 'checkout advance', undefined, [...same.values()].map(r => `${r}\0`).join('')).code !== 0) { entries(); return null; }

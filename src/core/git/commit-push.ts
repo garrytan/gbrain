@@ -33,7 +33,7 @@ import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
 import { assertNoneCutShort, clearUnfinished, hasUnfinishedMove, undoUnfinishedMove, unfinishedSince } from './unfinished-move.ts';
 import { blockedFiles, blockedReason, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
-import { lagBehind, lagOf, noteFetched, type Blocking, type Lag } from './behind.ts';
+import { lagBehind, lagOf, noteFetched, noteMoved, type Blocking, type Lag } from './behind.ts';
 import { cachedGitVersion, mergeTrees, type MergeTree } from './merge-trees.ts';
 export { gitVersion } from './merge-trees.ts';
 import { absGitPath, indexEntries, restoreIndex, restoreRemoved, sleeper, withIndexRetry } from './index-restore.ts';
@@ -1309,7 +1309,7 @@ function advanceLocked(root: string, target: string, expectedHead: string): Move
   }
   if (!isAncestor(root, head, target)) return { checkout: 'lagging', reason: `HEAD ${head.slice(0, 12)} is not part of the published history (it was rewritten locally)` };
   const r = moveKeepingLocalFiles(root, target, () => withIndexRetry(root, ['-c', 'core.hooksPath=/dev/null', '-c', 'merge.autoStash=false', ...FAST_FORWARD, '--quiet', target], 'checkout advance'));
-  if (r.code === 0) return { checkout: 'advanced' };
+  if (r.code === 0) { noteMoved(root); return { checkout: 'advanced' }; }
   const blocked = blockedFiles(root, r.stderr, target);
   if (blocked) return { checkout: 'lagging', reason: blockedReason(blocked), blocked_files: blocked, ...lagOf(root, target, blocked) };
   throw opError('git_unavailable', `git could not fast-forward ${root} to ${target.slice(0, 12)}.`,

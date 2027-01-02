@@ -9,14 +9,18 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { Check } from '../src/commands/doctor.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { gitWriterEntry } from '../src/commands/doctor/checks/git-writer.ts';
+import { buildChecks } from '../src/commands/doctor.ts';
+import { PAGE_CHECK_NAMES } from '../src/core/doctor-categories.ts';
+import { lagBehind, lastFetched } from '../src/core/git/behind.ts';
 import { pullRepo } from '../src/core/git-remote.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { refreshWorktree } from '../src/core/persistence/worktree-refresh.ts';
 import { pathologicalArms } from './pathological/harness.ts';
 import { withProbeEngine } from './pathological/s-blockers-fixture.ts';
@@ -128,6 +132,29 @@ describe('files that already hold the incoming content never keep a checkout beh
     }
   }, 90_000);
 
+  test('a file whose Git filter works both ways moves once it holds the incoming text, and a name that starts with a double quote holds nothing back', () => {
+    for (const path of ['diary.md', 'new.md', '"Yes" - a plan.txt']) {
+      const c = checkout({ '.gitattributes': '*.md filter=secret\n', 'diary.md': 'b2xkCg==\n' }, there => put(there, path, path.endsWith('.txt') ? 'new\n' : 'bmV3Cg==\n'));
+      git(c.here, 'config', 'filter.secret.clean', 'base64'); git(c.here, 'config', 'filter.secret.smudge', 'base64 -d');
+      rmSync(join(c.here, 'diary.md')); git(c.here, 'checkout', '-q', '--', 'diary.md');
+      put(c.here, path, 'other\n'); expect(pull(c).status).toBe('lagging');
+      put(c.here, path, 'new\n');
+      expect({ path, status: pull(c).status, left: c.status(), file: read(c.here, path) }).toEqual({ path, status: 'advanced', left: '', file: 'new\n' });
+    }
+  }, 90_000);
+
+  test('how often git is asked does not grow with the number of such files', async () => {
+    const calls: unknown[][] = [];
+    for (const count of [250, 1_000]) {
+      const names = ['mine.md', ...Array.from({ length: count }, (_, i) => `notes/page-${i}.md`)], fill = (root: string) => names.forEach(p => put(root, p, 'new\n'));
+      const c = checkout(Object.fromEntries(names.map(p => [p, 'old\n'])), fill), bin = join(c.dir, 'bin'); fill(c.here);
+      put(bin, 'git', `#!/bin/sh\ncase " $* " in *" ls-files "*) echo >> '${c.dir}/calls';; esac\nexec '${Bun.which('git')}' "$@"\n`); chmodSync(join(bin, 'git'), 0o755);
+      for (const mine of ['mine\n', 'new\n']) await withEnv({ PATH: `${bin}:${process.env.PATH}` }, () => { put(c.here, 'mine.md', mine); put(c.dir, 'calls', ''); calls.push([pull(c).status, read(c.dir, 'calls').length]); });
+    }
+    expect(calls.map(c => c[0])).toEqual(['lagging', 'advanced', 'lagging', 'advanced']);
+    expect(calls.slice(2)).toEqual(calls.slice(0, 2));
+  }, 120_000);
+
   test('beside another writer: the move waits for the commit lock and then goes through', async () => {
     const c = checkout({ 'a.md': 'old\n' }, there => put(there, 'a.md', 'new\n'));
     put(c.here, 'a.md', 'new\n');
@@ -181,6 +208,81 @@ describe('a checkout that stays behind says why', () => {
     const discard = /\((git -C [^)]*restore .*)\)\.$/.exec(next['a?.md'].next)![1]!;
     execFileSync('bash', ['-c', discard]);
     expect({ thrown: read(c.here, 'a?.md'), other: read(c.here, 'a1.md') }).toEqual({ thrown: text(), other: text({ 2: 'keep' }) });
+  }, 60_000);
+
+  test('a step never takes the only copy of something: a note in no commit, a staged version, a line that a filter leaves out', () => {
+    const c = checkout({ '.gitattributes': 'draft.md filter=drafts\n', 'twice.md': text(), 'draft.md': text() }, there => { for (const p of ['twice.md', 'draft.md', 'new.md', 'other.md']) put(there, p, text({ 2: 'theirs' })); }, 7);
+    git(c.here, 'config', 'filter.drafts.clean', "sed '/^%%/d'");
+    put(c.here, 'new.md', 'mine\n'); put(c.here, 'other.md', 'mine too\n'); put(c.here, 'twice.md', text({ 11: 'staged' })); git(c.here, 'add', 'new.md', 'other.md', 'twice.md'); put(c.here, 'twice.md', text());
+    put(c.here, 'draft.md', `${text({ 11: 'mine' })}%% only here\n`);
+    const r = pull(c), at = Object.fromEntries(r.blocking.map((b: { path: string }) => [b.path, b]));
+    expect(Object.fromEntries(Object.values(at).map((b: any) => [b.path, b.kind]))).toEqual({ 'draft.md': 'filtered', 'new.md': 'added', 'other.md': 'added', 'twice.md': 'staged' });
+    expect(at['draft.md'].next).toStartWith('Copy it somewhere else first');
+    for (const p of ['new.md', 'twice.md']) expect(at[p].next).not.toContain('restore');
+    expect(r.notices[0].fix.argv).toEqual(['git', '-C', c.here, 'status', '--short']);
+    expect(r.notices[0].user_message).toContain('leaves out of commits');
+    expect(r.notices[0].user_message).toContain('keep both by giving the one here another name');
+    const run = (next: string, step: RegExp) => execFileSync('bash', ['-c', step.exec(next)![1]!], { env: { ...process.env, ...ENV } as NodeJS.ProcessEnv });
+    run(at['twice.md'].next, /\((git -C [^)]*checkout-index [^)]*)\)/);
+    expect(read(`${c.here}-staged`, 'twice.md')).toBe(text({ 11: 'staged' }));
+    run(at['new.md'].next.replace('NEW-NAME', 'mine.md'), /\((git -C [^)]* mv [^)]*)\)/);
+    expect([read(c.here, 'mine.md'), existsSync(join(c.here, 'new.md'))]).toEqual(['mine\n', false]);
+  }, 60_000);
+
+  test('the step for a file changed on both sides keeps the version on this machine', () => {
+    const c = everyKind();
+    expect(pull(c).blocking.find((b: { path: string }) => b.path === 'conflict.md').next).toContain('gbrain then stops and prints a command; in it, put "ours"');
+    expect(cli(c, '-m', 'Local edits', '--', 'conflict.md')).toMatchObject({ code: 1, err: expect.stringContaining('--resolve') });
+    cli(c, '--push-only', '--expect-remote', c.tip, '--resolve', 'conflict.md=ours');
+    expect([read(c.here, 'conflict.md'), git(c.here, 'show', 'origin/main:conflict.md')]).toEqual([text({ 2: 'mine' }), text({ 2: 'mine' }).trimEnd()]);
+  }, 90_000);
+
+  test('only what the remote changed is in the way: a note committed here and edited since is not, and a signed commit is a commit', () => {
+    const c = checkout({ 'plan.md': 'old\n' }, there => put(there, 'plan.md', 'new\n'), 7);
+    put(c.here, 'mine.md', 'yesterday\n'); git(c.here, 'add', 'mine.md'); git(c.here, 'commit', '-qm', 'mine'); put(c.here, 'mine.md', 'today\n');
+    git(c.here, 'fetch', '-q'); git(c.here, 'config', 'log.showSignature', 'true');
+    const lag = lagBehind(c.here, '@{u}')!;
+    expect([lag.behind.commits, lag.blocking]).toEqual([1, undefined]);
+    expect([pull(c).status, read(c.here, 'mine.md'), read(c.here, 'plan.md')]).toEqual(['advanced', 'today\n', 'new\n']);
+  }, 60_000);
+
+  test('without a usable temp folder the file in the way is still named, and is to be copied first', async () => {
+    const c = checkout({ 'draft.md': text() }, there => put(there, 'draft.md', text({ 2: 'theirs' })), 7);
+    put(c.here, 'draft.md', text({ 11: 'mine' })); git(c.here, 'fetch', '-q');
+    expect(await withEnv({ ...ENV, TMPDIR: join(c.dir, 'gone') }, async () => lagBehind(c.here, 'origin/main'))).toMatchObject({ blocking: [{ path: 'draft.md', kind: 'edited', next: expect.stringMatching(/^Copy it somewhere else first/) }], notices: [{ code: 'checkout_behind' }] });
+  }, 60_000);
+
+  test('looking at a partial clone downloads nothing', async () => {
+    const c = checkout({ 'note.md': text(), 'photos/1.txt': 'one\n' }, there => put(there, 'note.md', text({ 2: 'theirs' })), 7), part = join(c.dir, 'part');
+    git(join(c.dir, 'origin.git'), 'config', 'uploadpack.allowFilter', 'true'); git(join(c.dir, 'origin.git'), 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+    git(c.dir, 'clone', '-q', '--filter=blob:none', '--sparse', `file://${c.dir}/origin.git`, 'part'); git(part, 'reset', '-q', '--hard', c.before);
+    put(part, 'note.md', text({ 11: 'mine' }));
+    const missing = () => git(part, 'rev-list', '--objects', '--all', '--missing=print').split('\n').filter(line => line.startsWith('?')).sort(), before = missing();
+    expect(before.length).toBeGreaterThan(0);
+    renameSync(join(c.dir, 'origin.git'), join(c.dir, 'away.git'));
+    expect((await withEnv(ENV, async () => lagBehind(part, '@{u}')))!.blocking!.map(b => b.path)).toEqual(['note.md']);
+    expect(missing()).toEqual(before);
+  }, 60_000);
+
+  test('the age counts from when this checkout was last level, not from an older commit date', async () => {
+    const c = checkout({ 'a.md': text() }, there => put(there, 'a.md', text({ 2: 'theirs' })), 1);
+    put(c.here, 'b.md', 'mine\n'); expect(pull(c).status).toBe('advanced'); expect(pull(c).status).toBe('up_to_date');
+    put(c.there, 'a.md', text({ 2: 'newer' })); const at = new Date(Date.now() - 72 * HOUR).toISOString();
+    execFileSync('git', ['-C', c.there, 'commit', '-qam', 'written days ago'], { env: { ...process.env, ...ENV, GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at } as NodeJS.ProcessEnv }); git(c.there, 'push', '-q');
+    put(c.here, 'a.md', text({ 2: 'mine' }));
+    const r = pull(c);
+    expect({ status: r.status, since: Date.now() - Date.parse(r.behind.since) > 71 * HOUR, missing: Date.now() - Date.parse(r.behind.missing_since) < HOUR, notices: r.notices }).toEqual({ status: 'lagging', since: true, missing: true, notices: undefined });
+    const level = join(c.here, '.git/brain-last-level'), before = new Date(Date.now() - 13 * HOUR); utimesSync(level, before, before);
+    expect(pull(c).notices[0].user_message).toContain('for 13 hours');
+  }, 60_000);
+
+  test('a fetch that failed is not the last time the remote was read', () => {
+    const c = checkout({ 'a.md': 'old\n' }, there => put(there, 'a.md', 'new\n')), long = new Date(Date.now() - 72 * HOUR);
+    git(c.here, 'fetch', '-q');
+    for (const name of ['FETCH_HEAD', 'logs/refs/remotes/origin/main']) utimesSync(join(c.here, '.git', name), long, long);
+    renameSync(join(c.dir, 'origin.git'), join(c.dir, 'away.git'));
+    expect(cli(c, '--pull').code).not.toBe(0);
+    expect(lastFetched(c.here)!.getTime()).toBeLessThan(Date.now() - 71 * HOUR);
   }, 60_000);
 
   test('the step given for a file that merges lets the checkout catch up, with both edits kept', () => {
@@ -248,6 +350,48 @@ for (const arm of pathologicalArms()) {
           expect(cli(late, '--pull').code).toBe(0);
           const level = await doctor(engine);
           expect({ status: level.status, age: level.message.includes('last fetch was 0 minutes ago') }).toEqual({ status: 'ok', age: true });
+        });
+      });
+    }, 180_000);
+
+    test('gbrain doctor: a branch that follows one of another name only warns, and a move to another engine is not stopped', async () => {
+      await withProbeEngine(arm.databaseUrl, async (engine: BrainEngine) => {
+        await withEnv(ENV, async () => {
+          const c = checkout({ 'a.md': 'old\n' }, there => put(there, 'a.md', 'new\n'), 13);
+          git(c.here, 'fetch', '-q'); await engine.executeRaw("INSERT INTO sources(id,name,local_path) VALUES('notes','notes',$1)", [c.here]);
+          expect((await doctor(engine)).status).toBe('fail');
+          expect(await withEnv({ GBRAIN_GRADUATION_RUN: 'run-1' }, () => doctor(engine))).toMatchObject({ status: 'warn', details: { graduation_exempt: true } });
+          git(c.here, 'branch', '-m', 'new-cart');
+          expect((await doctor(engine)).status).toBe('warn');
+        });
+      });
+    }, 120_000);
+
+    test('doctor for a caller on another machine: how far behind and how many files, no file name, and nothing of a source they were not given', async () => {
+      await withProbeEngine(arm.databaseUrl, async (engine: BrainEngine) => {
+        await withEnv(ENV, async () => {
+          const source = (id: string, path: string) => engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [id, path]);
+          const behind = (...files: string[]) => { const c = checkout({ '.gitignore': 'kept/\n' }, there => { for (const f of files) { put(there, f, 'theirs\n'); git(there, 'add', '-f', f); } }, 7); for (const f of files) put(c.here, f, 'mine\n'); git(c.here, 'fetch', '-q'); return c.here; };
+          const shared = behind('kept/shared-file.md', 'wiki/kept/wiki-file.md');
+          await source('team', behind('kept/team-file.md')); await source('other-notes', behind('kept/other-file.md'));
+          await source('top', shared); await source('wiki', join(shared, 'wiki'));
+          const ask = async (only: string[], grant: string[], transport: string) => {
+            const r = await dispatchToolCall(engine, 'run_doctor', { only }, { remote: true, transport, sourceId: grant[0], config: { engine: engine.kind },
+              auth: { token: 't', clientId: 'c', clientName: 'c', scopes: ['read', 'admin'], sourceId: grant[0], allowedSources: grant } } as never);
+            const report = JSON.parse((r as unknown as { content: Array<{ text: string }> }).content[0]!.text) as { checks: Check[] };
+            return { all: JSON.stringify(r), lag: report.checks.find(c => c.name === 'checkout_lagging') };
+          };
+          for (const transport of ['http', 'stdio']) for (const only of [['checkout_lagging'], [...PAGE_CHECK_NAMES]]) {
+            const team = await ask(only, ['team'], transport);
+            expect(team.lag).toMatchObject({ status: 'fail', details: { checkouts: [{ source_ids: ['team'], blocking_count: 1 }] } });
+            expect(team.lag!.message).toContain('1 file exists only on this machine');
+            expect(team.all).not.toMatch(/-file\.md|other-notes/);
+          }
+          for (const grant of ['top', 'wiki']) { const r = await ask(['checkout_lagging'], [grant], 'http'); expect(r.lag?.details?.checkouts ?? []).toEqual([]); expect(r.all).not.toContain('-file.md'); }
+          const both = await ask(['checkout_lagging'], ['team', 'other-notes', 'top', 'wiki'], 'http');
+          expect([(both.lag!.details!.checkouts as unknown[]).length, both.all.includes('-file.md')]).toEqual([3, false]);
+          const here = JSON.stringify(await buildChecks(engine, ['--json', '--only', 'checkout_lagging', '--scope=brain'], undefined, undefined, undefined, { remote: false }));
+          for (const f of ['team', 'other', 'shared', 'wiki']) expect(here).toContain(`${f}-file.md`);
         });
       });
     }, 180_000);
