@@ -9,7 +9,7 @@
  * X refuses with a problem type in the body, which says more than the status: a key that is wrong, credit that is used
  * up, an access the app doesn't have, and one post that can't be seen all arrive as 401 to 403. `refusal` reads it.
  */
-import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorClient, ConnectorForbiddenError, ConnectorHttpError, ConnectorRateLimitedError, ConnectorRunLimitError, type ConnectorFetch } from '../connectors/client.ts';
+import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorClient, ConnectorCredentialFormatError, ConnectorForbiddenError, ConnectorHttpError, ConnectorRateLimitedError, ConnectorRunLimitError, type ConnectorFetch } from '../connectors/client.ts';
 import { CollectorStoppedError } from '../connectors/saving.ts';
 import type { XAccount, XNumbers, XPost, XReference, XStream, XUser } from './types.ts';
 import type { XHold, XPurpose, XUsage } from './usage.ts';
@@ -81,7 +81,8 @@ const list = (value: unknown): Raw[] => (Array.isArray(value) ? value.filter((v)
 const raw = (value: unknown): Raw => (typeof value === 'object' && value !== null ? value as Raw : {});
 const ID = /^\d{1,25}$/;
 /** X answered and handed out nothing, or nothing was asked. After any other error it may have charged. */
-const isUnpaid = (error: unknown) => [ConnectorAccessDeniedError, ConnectorAuthError, ConnectorForbiddenError, ConnectorHttpError, ConnectorRateLimitedError, ConnectorRunLimitError, CollectorStoppedError].some(type => error instanceof type);
+const isUnpaid = (error: unknown) => (error instanceof CollectorStoppedError ? error.stop.reason === 'run_limit'
+  : [ConnectorAccessDeniedError, ConnectorAuthError, ConnectorCredentialFormatError, ConnectorForbiddenError, ConnectorHttpError, ConnectorRateLimitedError, ConnectorRunLimitError].some(type => error instanceof type));
 const withoutQuery = (path: string) => path.split('?')[0]!;
 const problemOf = (value: unknown) => str(raw(value).type)?.replace(/^.*\/problems\//, '') ?? '';
 /** What X says of a post, or of a person, that can't be read by anyone asking. */
@@ -214,13 +215,15 @@ export function xApi(opts: XClientOpts): XApi {
     }
   }
 
-  const getPosts = (path: string, params: Record<string, string>, purpose: XPurpose, hold: XHold, signal?: AbortSignal) => paidBy(hold, async (): Promise<{ posts: XPost[]; body: Raw }> => {
+  /** `params` gets how many may be asked for. Each request has a hold of its own. */
+  async function getPosts(path: string, take: () => XHold, params: (size: number) => Record<string, string>, purpose: XPurpose, signal?: AbortSignal): Promise<{ posts: XPost[]; body: Raw }> {
     const first = spelling;
     for (;;) {
       const { param, fields } = SPELLINGS[spelling]!;
       const isLast = spelling === SPELLINGS.length - 1;
+      const hold = take();
       try {
-        const body = await get(path, { ...params, [param]: fields }, purpose, signal);
+        const body = await paidBy(hold, () => get(path, { ...params(hold.size), [param]: fields }, purpose, signal));
         const data = list(body.data);
         hold.settle(data.flatMap(post => str(post.id) ?? []));
         // An app that doesn't know the spelling may leave the fields out instead of refusing.
@@ -232,7 +235,7 @@ export function xApi(opts: XClientOpts): XApi {
         spelling++;
       }
     }
-  });
+  }
 
   const time = (at: number) => new Date(at).toISOString().replace(/\.\d{3}Z$/, 'Z');
   /** A timeline takes no start before November 2010; without one it begins at the first post. */
@@ -255,6 +258,7 @@ export function xApi(opts: XClientOpts): XApi {
       try {
         body = await get('handle' in who ? `/2/users/by/username/${encodeURIComponent(who.handle)}` : `/2/users/${who.id}`, { 'user.fields': 'protected' }, 'collect', signal);
       } catch (error) {
+        // X charges for the same person once a day, while a computer without a network asks every half hour.
         hold.release();
         if (error instanceof ConnectorHttpError && error.status === 404) throw new XAccountUnavailableError('not_found', name);
         throw error;
@@ -273,18 +277,18 @@ export function xApi(opts: XClientOpts): XApi {
       return { id, handle, name: str(user.name) ?? handle, protected: user.protected === true };
     },
     async listed(stream, user, r, signal) {
-      const hold = usage.hold('collect', 'posts', { most: PAGE, least: SMALLEST_PAGE.listed });
-      return page(await getPosts(`/2/users/${user}/${stream === 'posts' ? 'tweets' : 'mentions'}`, { max_results: String(hold.size), ...range(r, TIMELINE_BEGINS), ...(r.next ? { pagination_token: r.next } : {}) }, 'collect', hold, signal));
+      return page(await getPosts(`/2/users/${user}/${stream === 'posts' ? 'tweets' : 'mentions'}`, () => usage.hold('collect', 'posts', { most: PAGE, least: SMALLEST_PAGE.listed }),
+        size => ({ max_results: String(size), ...range(r, TIMELINE_BEGINS), ...(r.next ? { pagination_token: r.next } : {}) }), 'collect', signal));
     },
     async search(where, query, r, { purpose = 'collect', most = PAGE, signal } = {}) {
-      const hold = usage.hold(purpose, 'posts', { most: Math.min(PAGE, Math.max(SMALLEST_PAGE.search, most)), least: SMALLEST_PAGE.search });
-      return page(await getPosts(`/2/tweets/search/${where === 'archive' ? 'all' : 'recent'}`, { query, max_results: String(hold.size), ...range(r), ...(r.next ? { next_token: r.next } : {}) }, purpose, hold, signal));
+      return page(await getPosts(`/2/tweets/search/${where === 'archive' ? 'all' : 'recent'}`, () => usage.hold(purpose, 'posts', { most: Math.min(PAGE, Math.max(SMALLEST_PAGE.search, most)), least: SMALLEST_PAGE.search }),
+        size => ({ query, max_results: String(size), ...range(r), ...(r.next ? { next_token: r.next } : {}) }), purpose, signal));
     },
     async posts(ids, { purpose = 'collect', signal } = {}) {
       const found = new Map<string, XPost>();
       const gone = new Set<string>();
       await inHundreds(ids, async some => {
-        const { posts, body } = await getPosts('/2/tweets', { ids: some.join(',') }, purpose, usage.hold(purpose, 'posts', { ids: some }), signal);
+        const { posts, body } = await getPosts('/2/tweets', () => usage.hold(purpose, 'posts', { ids: some }), () => ({ ids: some.join(',') }), purpose, signal);
         for (const post of posts) found.set(post.id, post);
         for (const error of list(body.errors)) {
           const id = str(error.resource_id) ?? str(error.value);

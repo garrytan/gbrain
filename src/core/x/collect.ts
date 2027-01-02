@@ -17,7 +17,7 @@
  */
 import { ConnectorHttpError, ConnectorNetworkError } from '../connectors/client.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
-import { CollectorStoppedError, type CollectorEnd, type CollectorRun } from '../connectors/saving.ts';
+import { CollectorStoppedError, type AsideItem, type CollectorEnd, type CollectorRun } from '../connectors/saving.ts';
 import { nextSlackDay as nextDay, slackAlignToDay as dayStart, slackDayKey as dayKey, slackDayStartMs as startOfDay } from '../slack/render.ts';
 import { X_RECENT_MS, XAccountUnavailableError, XArchiveRefusedError, XShapeError, type XApi, type XPage, type XRange } from './client.ts';
 import { renderXDay, xDayItem, xDayPrint, xNumbersPrint } from './render.ts';
@@ -108,6 +108,8 @@ class XRun {
   /** The streams whose numbers are brought up to date in this run. */
   private readonly looking = new Set<XStream>();
   private mayUseArchive = true;
+  /** What was saved, deleted or set aside since `readAside` began with a day. */
+  private readonly settled = new Set<string>();
   private keptAt: number;
 
   constructor(private readonly api: XApi, private readonly run: CollectorRun, private readonly settings: XSettings, private readonly usage: XUsage,
@@ -149,7 +151,7 @@ class XRun {
     const saved = this.run.position<XStreamPosition>(s);
     if (!saved || saved.timezone !== this.settings.timezone) {
       this.at.set(s, { version: 1, timezone: this.settings.timezone, start: wanted, begun: saved?.begun ?? now, read_to: now, looked_at: now, oldest: null, days: {},
-        ...(saved && saved.oldest !== null ? { remake: { from: Math.min(saved.oldest, saved.remake?.from ?? Infinity), to: saved.read_to } } : {}),
+        ...(saved && (saved.oldest ?? saved.remake) ? { remake: { from: Math.min(saved.oldest ?? Infinity, saved.remake?.from ?? Infinity), to: saved.read_to } } : {}),
         todo: [{ from: wanted === null ? X_BEGAN : this.dayStart(wanted), to: now, above: 0 }] });
       return;
     }
@@ -242,6 +244,8 @@ class XRun {
     const { remake } = position;
     const wanted = Math.max(span.from, Math.min(position.start ?? position.begun, remake?.from ?? Infinity), span.seen ?? 0);
     const isMore = end > wanted;
+    // What still waits further down lies behind X's reach as well.
+    for (const other of position.todo) if (other !== span && !other.by && other.to <= span.to) other.above = Math.max(other.above, MAY_BE_CUT[s]);
     if (isMore) position.todo.push({ from: this.dayStart(wanted), to: Math.min(span.to, this.dayAfter(end)), above: 0, by: 'archive' });
     if (!held.size) return;
     await this.finish(s, span, held, Math.min(span.to, this.dayAfter(end)));
@@ -327,6 +331,7 @@ class XRun {
     let isOpen = false;
     for (const { item, path, markdown } of pages) {
       const { status } = await this.run.savePage({ item, path, markdown: connectorRender(markdown, { path }), private: true, part: s });
+      this.settled.add(item);
       if (status === 'refused') isOpen = true;
     }
     // The posts of a part that is no longer needed stand in the parts before it, so it goes only once those are saved.
@@ -335,6 +340,7 @@ class XRun {
   }
 
   private async leaveDay(s: XStream, day: string): Promise<void> {
+    this.settled.add(xDayItem(s, day));
     await this.run.setAside({ item: xDayItem(s, day), part: s }, codeError('x_incomplete', 'X didn\'t say what became of a post that was there before, so the day stays as it is.'));
     this.at.get(s)!.days[day]!.isOpen = true;
   }
@@ -343,10 +349,12 @@ class XRun {
   private async dropPages(s: XStream, day: string, first: number, last: number): Promise<boolean> {
     let isDone = true;
     for (let i = first; i <= last; i++) {
-      const gone = await this.run.deletePage(xDayItem(s, day, i), 'read_empty');
+      const item = xDayItem(s, day, i);
+      const gone = await this.run.deletePage(item, 'read_empty');
+      this.settled.add(item);
       if (gone.status !== 'refused') continue;
       isDone = false;
-      await this.run.setAside({ item: xDayItem(s, day, i), part: s }, codeError(gone.code, gone.message));
+      await this.run.setAside({ item, part: s }, codeError(gone.code, gone.message));
     }
     return isDone;
   }
@@ -369,22 +377,34 @@ class XRun {
 
   /** Days and gaps set aside whose time has come. */
   private async readAside(): Promise<void> {
-    const days = new Set<string>();
-    for (const { item } of this.run.aside()) {
-      const [kind, first, from, to] = item.split('/');
-      const s = (kind === 'gap' ? first : kind) as XStream;
-      const position = this.at.get(s);
+    const days = new Map<string, AsideItem[]>();
+    for (const aside of this.run.aside()) {
+      const [kind, first, from, to] = aside.item.split('/');
+      const position = this.at.get((kind === 'gap' ? first : kind) as XStream);
       if (!position) continue;
-      if (kind !== 'gap') { if (!days.has(`${s}/${first}`)) await this.readDayAgain(s, first!); days.add(`${s}/${first}`); }
-      else if (!position.todo.some(span => span.gap === item)) position.todo.push({ from: Number(from), to: Number(to), above: 0, by: 'archive', gap: item });
+      if (kind !== 'gap') days.set(`${kind}/${first}`, [...days.get(`${kind}/${first}`) ?? [], aside]);
+      else if (!position.todo.some(span => span.gap === aside.item)) position.todo.push({ from: Number(from), to: Number(to), above: 0, by: 'archive', gap: aside.item });
+    }
+    for (const [key, parts] of days) {
+      const [s, day] = key.split('/') as [XStream, string];
+      this.settled.clear();
+      const isMade = await this.readDayAgain(s, day);
+      // Every part waits as long as its day, or the day would be read again with each run.
+      for (const { item, code, message } of parts) if (!this.settled.has(item)) {
+        if (isMade && (await this.run.deletePage(item, 'read_empty')).status !== 'refused') continue;
+        await this.run.setAside({ item, part: s }, codeError(code, message));
+      }
     }
   }
 
-  private async readDayAgain(s: XStream, day: string): Promise<void> {
+  /** True when the day is what it should be. */
+  private async readDayAgain(s: XStream, day: string): Promise<boolean> {
+    const { days } = this.at.get(s)!;
     const from = this.startOf(day);
-    const byArchive = from < this.start - LOOKBACK_DAYS[s] * DAY;
-    const span: XSpan = { from, to: Math.min(this.start, this.dayAfter(from)), above: 0, ...(byArchive && this.mayUseArchive ? { by: 'archive' } : {}) };
-    const isKnown = this.at.get(s)!.days[day] !== undefined;
+    // A timeline may no longer reach the day and says nothing of it. Where the posts of the page are known, what is missing is asked for by its ID; otherwise only a search will do.
+    const isKnown = days[day] !== undefined;
+    const by = isKnown && (from >= this.start - LOOKBACK_DAYS[s] * DAY || !this.mayUseArchive) ? undefined : isKnown || from < this.start - X_RECENT_MS ? 'archive' : 'recent';
+    const span: XSpan = { from, to: Math.min(this.start, this.dayAfter(from)), above: 0, ...(by ? { by } : {}) };
     const posts: XPost[] = [];
     const pages = new Set<string>();
     let next: string | null = null;
@@ -399,13 +419,14 @@ class XRun {
       } catch (error) {
         if (!(error instanceof XArchiveRefusedError)) throw error;
         this.mayUseArchive = false;
+        if (!isKnown) return false;
         delete span.by;
         next = null;
       }
     }
-    // The timeline may no longer reach that far and says nothing of it, so for a day whose posts aren't known it doesn't do.
-    if (isKnown || (posts.length && (span.by || !byArchive))) await this.saveDay(s, day, posts, { isPartial: undefined, isAgain: true });
-    else await this.run.setAside({ item: xDayItem(s, day), part: s }, codeError('x_day_unreadable', `X no longer gives the posts of ${day}.`));
+    if (!isKnown && !posts.length) return false;
+    await this.saveDay(s, day, posts, { isPartial: undefined, isAgain: true });
+    return !days[day]?.isOpen;
   }
 
   /** Days that won't be looked at again. What is still to read keeps its own, and so does a day set aside. */

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryCollectorStore } from '../src/core/connectors/saving-memory.ts';
-import type { CollectorSource } from '../src/core/connectors/saving.ts';
+import { CollectorStoppedError, type CollectorSource } from '../src/core/connectors/saving.ts';
 import { xApi } from '../src/core/x/client.ts';
 import { collectX, type XSettings } from '../src/core/x/collect.ts';
 import { XUsage } from '../src/core/x/usage.ts';
@@ -197,6 +197,21 @@ describe('what changes at X', () => {
     expect(w.pages()['posts/2026-06-14']!.match(/Post \d+$/gm)).toHaveLength(420);
   });
 
+  test('every part of a day set aside waits as long as the day', async () => {
+    const w = world({ problems: {} });
+    const posts = many(620, T('2026-06-14T23:00:00Z'), 60_000, OWNER, 'Post');
+    w.fake.posts.push(...posts);
+    w.refuse('posts/2026-06-14/2', { code: 'busy', message: 'no' });
+    await w.run();
+    w.fake.problems![posts[0]!.id] = null;
+    w.fake.posts.shift();
+    w.clock.now += 20 * DAY;
+    await w.run();
+    w.clock.now += HOUR / 2;
+    await w.run();
+    expect(w.fake.calls.filter(c => c.includes('/search/'))).toEqual([]);
+  });
+
   test('a day set aside that is made again when the timeline no longer reaches it loses nothing', async () => {
     const w = world({ problems: {}, reach: { tweets: 3200, mentions: 800 }, answer: path => (path.endsWith('/search/all') ? xProblem('client-forbidden', 403) : undefined) });
     const day = many(10, T('2026-06-15T11:00:00Z'), 60_000, ALICE, 'Hi @olive_example');
@@ -339,6 +354,53 @@ describe('long histories and gaps', () => {
     expect(text.match(/Old @olive_example \d+$/gm)).toHaveLength(900);
   });
 
+  test('history that waited below a stretch the timeline no longer gave whole comes from the archive', async () => {
+    const w = world({ reach: { tweets: 3200, mentions: 800 } });
+    w.settings.start = { posts: null, mentions: T('2026-01-01T00:00:00Z') };
+    w.fake.posts.push(...many(600, T('2026-06-15T11:00:00Z'), 2 * HOUR, ALICE, 'Old @olive_example'));
+    await w.run(6);
+    w.clock.now += 20 * DAY;
+    w.fake.posts.push(...many(900, w.clock.now - HOUR, 30_000, ALICE, 'New @olive_example'));
+    for (let i = 0; i < 5; i++) { w.clock.now += 60_000; if (!(await w.run()).more) break; }
+    const text = Object.values(w.pages()).join('\n');
+    expect(text.match(/New @olive_example \d+$/gm)).toHaveLength(900);
+    expect(text.match(/Old @olive_example \d+$/gm)).toHaveLength(600);
+  });
+
+  test('two changes of the time zone, the first cut short, lose nothing', async () => {
+    const w = world({ reach: { tweets: 2100, mentions: 800 } });
+    w.fake.posts.push(...many(2100, T('2026-06-15T10:00:00Z'), HOUR, OWNER, 'Early'));
+    await w.run();
+    w.clock.now += 20 * DAY;
+    w.fake.posts.push(...many(480, w.clock.now - HOUR, HOUR, OWNER, 'Later'));
+    await w.run();
+    w.settings.timezone = 'America/Los_Angeles';
+    // The timeline now ends in the middle of a day.
+    w.fake.reach!.tweets = 2088;
+    await w.run(1);
+    w.settings.timezone = 'Asia/Tokyo';
+    w.clock.now += HOUR;
+    expect(await w.run()).toMatchObject({ stopped: null, aside: 0 });
+    expect(new Set(Object.values(w.pages()).join('\n').match(/(?:Early|Later) \d+$/gm)).size).toBe(2580);
+  });
+
+  test('a day set aside is not replaced by less after a change of the time zone', async () => {
+    const w = world({ problems: {}, reach: { tweets: 3200, mentions: 800 }, answer: path => (path.endsWith('/search/all') ? xProblem('client-forbidden', 403) : undefined) });
+    const day = many(10, T('2026-06-15T11:00:00Z'), 60_000, ALICE, 'Hi @olive_example');
+    w.fake.posts.push(...day);
+    await w.run();
+    w.fake.problems![day[9]!.id] = null;
+    w.fake.posts = day.slice(0, 9);
+    w.clock.now += HOUR / 2;
+    expect(await w.run()).toMatchObject({ aside: 1 });
+    w.fake.posts.push(day[9]!);
+    w.clock.now = T('2026-06-16T13:20:00Z');
+    w.fake.posts.push(...many(798, w.clock.now - 60_000, 60_000, ALICE, 'New @olive_example'));
+    w.settings.timezone = 'Etc/GMT+1';
+    await w.run();
+    expect(w.pages()['mentions/2026-06-15']!.match(/@olive_example \d$/gm)).toHaveLength(10);
+  });
+
   test('an earlier start is read also when nothing was there before', async () => {
     const w = world();
     w.settings.start = { posts: T('2026-06-01T00:00:00Z'), mentions: null };
@@ -427,6 +489,17 @@ describe('limits and refusals', () => {
     const w = world({ answer: path => (path.endsWith('/100/tweets') ? new Response('{"data": [', { status: 200 }) : undefined) });
     await expect(w.run()).rejects.toThrow('did not parse');
     expect(w.usage().report().collect.posts).toBe(100);
+  });
+
+  test('a request that is cancelled on its way counts, one that never left does not', async () => {
+    const count = world().usage();
+    const ask = (more: object) => xApi({ token: KEY, userAgent: 'gbrain-test', usage: count, minDelayMs: 0, now: () => T('2026-06-15T12:00:00Z'), ...more }).search('recent', 'brain', {}, { signal: stop.signal });
+    const stop = new AbortController();
+    await expect(ask({ token: 'synthetic\nkey' })).rejects.toThrow('cannot carry');
+    expect(count.report().collect.posts).toBe(0);
+    const lost = new CollectorStoppedError({ reason: 'lock_lost', message: 'lost' });
+    await expect(ask({ fetchImpl: async () => { stop.abort(lost); throw lost; } })).rejects.toThrow('lost');
+    expect(count.report().collect.posts).toBe(100);
   });
 
   test('a limit holds without the count, and a count that is damaged stops instead of beginning anew', async () => {
