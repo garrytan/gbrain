@@ -11,6 +11,7 @@ import { atomicWriteFileSync } from '../core/atomic-write.ts';
 import { engineProgram } from '../core/rust-next/program.ts';
 import { archiveState } from '../cli/rust-next/archive.ts';
 import { returnChats, takeChats } from '../cli/rust-next/chosen-chats.ts';
+import { notCollectedOnRust } from '../core/messages/report.ts';
 import { LEFT, stopEngine } from '../cli/rust-next/client.ts';
 import { columnOf } from '../cli/rust-next/query.ts';
 import { bringBack, type Difference, type There } from '../core/brain-copy/bring-back.ts';
@@ -212,6 +213,8 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
       out(lacks ? `${id}: ${refusedHere(id, lacks)}.` : `${id} gets no new mail, contacts or events until you run gbrain sources add ${id} --kind google. It goes on where the old brain stopped.`);
     }
     out(chats);
+    const apps = notCollectedOnRust();
+    if (apps) out(apps);
     return 0;
   } finally {
     await engine.disconnect().catch(() => undefined);
