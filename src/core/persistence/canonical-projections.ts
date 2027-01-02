@@ -493,6 +493,9 @@ export async function unrecordedCanonicalTimeline(engine: BrainEngine, pageId: n
   return [...unrecorded.values()];
 }
 
+/** A bullet the prior text had, which this writer puts back into a body that lacks it. */
+const carriedOver = (row: { action: TimelineRowAction; state: TimelineRowState }) => row.action === 'materialize' && (row.state === 'removed' || row.state === 'removed_marked');
+
 /**
  * A row `get_timeline` filters although its page is readable stays as it is, out of the page's text. Only a diary entry is
  * deleted or changed, when a person's bullet in the prior body was exactly this row (`listed`): another entry can share its
@@ -501,12 +504,12 @@ export async function unrecordedCanonicalTimeline(engine: BrainEngine, pageId: n
  */
 async function withholdTimelineRows<T extends StoredTimelineRow & { action: TimelineRowAction; state: TimelineRowState; listed: boolean }>(engine: BrainEngine, rows: T[],
   exactIncoming: ReadonlyMap<string, string>): Promise<T[]> {
-  // A row without a number can be found by no later statement: it stays as it is, out of the text, and the write says so.
+  // A row without a number can be found by no later statement: it stays as it is, and the write says so. A bullet the text just had is still carried over.
   // `undated`: the table repair (table-rules.ts) gave the row its number; why the text lacks it was lost with the old one, so no save writes it in.
-  rows = rows.map(row => row.id == null || row.undated && row.state === 'database_only' || row.action === 'materialize' && row.source.startsWith(MEETING_SOURCE_PREFIX) ? { ...row, action: 'keep' as const } : row);
+  rows = rows.map(row => row.id == null && !carriedOver(row) || row.undated && row.state === 'database_only' || row.action === 'materialize' && row.source.startsWith(MEETING_SOURCE_PREFIX) ? { ...row, action: 'keep' as const } : row);
   const asked = rows.filter(row => row.action !== 'keep' && (row.action !== 'refresh_detail' || exactIncoming.get(exactTimelineKey(row)) !== row.detail)).map(row => Number(row.id));
   const withheld = new Map((await withheldTimelineRows(engine, asked)).map(row => [Number(row.id), row.own]));
-  return rows.map(row => row.id != null && withheld.has(Number(row.id)) && (row.action === 'materialize' || !row.listed || withheld.get(Number(row.id))) ? { ...row, action: 'keep' as const } : row);
+  return rows.map(row => withheld.has(Number(row.id)) && (row.action === 'materialize' || !row.listed || withheld.get(Number(row.id))) ? { ...row, action: 'keep' as const } : row);
 }
 
 /** Classify stored rows against a new body and the writer's prior snapshot's view. */
@@ -526,7 +529,7 @@ async function classifyTimeline(engine: BrainEngine, rows: StoredTimelineRow[], 
   });
   const pinned = await withholdTimelineRows(engine, classified, exactIncoming);
   const unnumbered = classified.filter(row => row.id == null);
-  const unkeyed = { rows: unnumbered.length, removed: unnumbered.filter(row => row.action === 'delete').length, not_in_page: unnumbered.filter(row => row.action === 'materialize').length,
+  const unkeyed = { rows: unnumbered.length, removed: unnumbered.filter(row => row.action === 'delete').length, not_in_page: unnumbered.filter(row => row.action === 'materialize' && !carriedOver(row)).length,
     changed: unnumbered.filter(row => row.action === 'refresh_detail' && exactIncoming.get(exactTimelineKey(row)) !== row.detail).length };
   return { timeline, exactIncoming, pinned, unkeyed };
 }
@@ -618,7 +621,7 @@ export async function materializeTimeline(engine: BrainEngine, body: CanonicalBo
     if (!block) { unrenderable++; continue; }
     seen.add(row.key);
     blocks.push(block);
-    written.push(Number(row.id));
+    if (row.id != null) written.push(Number(row.id));
   }
   if (!blocks.length) return { timeline: timelineText, materialized: 0, unrenderable, rows: [] };
   const existing = timelineText.replace(/\s+$/, '');

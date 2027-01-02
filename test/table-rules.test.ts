@@ -20,7 +20,7 @@ import { tableRulesFields } from '../src/commands/doctor/checks/schema-health.ts
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { parseMarkdown } from '../src/core/markdown.ts';
-import { prepareCanonicalProjections } from '../src/core/persistence/canonical-projections.ts';
+import { materializeTimeline, prepareCanonicalProjections } from '../src/core/persistence/canonical-projections.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resolveRepairScope, runRepair } from '../src/core/repair/core.ts';
@@ -193,6 +193,32 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
     const apply = await prepareCanonicalProjections(engine, parseMarkdown(note(entry('02', 'Kickoff')), 'notes/widget'), 'notes/widget', 'default', prior, 'editing');
     await repairTableRules(engine, 'timeline_entries');
     await expect(engine.transaction(tx => apply(tx, prior.page.id))).rejects.toMatchObject({ code: '40001' });
+    expect(await stored('notes/widget')).toEqual(['Kickoff', 'Price agreed', 'Launch moved']);
+  }, 30_000);
+
+  test('a save without a revision that leaves the timeline out keeps its bullets, before and after the repair', async () => {
+    await damagedTimeline();
+    const overwrite = async (text: string) => outcomeOf(await submitPageMutation(ctxFor(engine), { operation: 'put_page', params: { slug: 'notes/widget', content: `---\ntitle: Widget plan\ntype: note\n---\n\n${text}\n`, force: true } }) as Record<string, any>);
+    const bullets = () => Promise.all(['Kickoff', 'Price agreed', 'Launch moved'].map(what => textOf('notes/widget').then(text => text.split(`meeting — ${what}`).length - 1)));
+    const first = await overwrite('The plan changed.');
+    expect(first.timeline_rows_not_changed).toBeUndefined();
+    expect(await textOf('notes/widget')).toContain('The plan changed.');
+    expect(await bullets()).toEqual([1, 1, 1]);
+    await repairTableRules(engine, 'timeline_entries');
+    await overwrite('The plan changed again.');
+    expect(await bullets()).toEqual([1, 1, 1]);
+    expect(await stored('notes/widget')).toEqual(['Kickoff', 'Price agreed', 'Launch moved']);
+  }, 30_000);
+
+  test('a text rendered before the repair and published after it still has its bullets', async () => {
+    await damagedTimeline();
+    const prior = (await engine.readPageSnapshot('notes/widget', { sourceId: 'default' }))!;
+    const body = parseMarkdown('---\ntitle: Widget plan\ntype: note\n---\n\nThe plan changed.\n', 'notes/widget');
+    const rendered = await materializeTimeline(engine, body, 'notes/widget', prior, 'editing', { section: 'omitted', drop: false, preserveOmitted: true });
+    await repairTableRules(engine, 'timeline_entries');
+    for (const what of ['Kickoff', 'Price agreed', 'Launch moved']) expect(rendered.timeline).toContain(what);
+    const apply = await prepareCanonicalProjections(engine, { ...body, timeline: rendered.timeline }, 'notes/widget', 'default', prior, 'editing');
+    await engine.transaction(tx => apply(tx, prior.page.id));
     expect(await stored('notes/widget')).toEqual(['Kickoff', 'Price agreed', 'Launch moved']);
   }, 30_000);
 
