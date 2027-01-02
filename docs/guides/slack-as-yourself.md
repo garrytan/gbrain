@@ -9,7 +9,9 @@ To share chosen channels with a team instead, use the
 [bot source](meeting-and-slack-sources.md#slack-channels).
 
 Works on PGLite and Postgres. On the Rust engine the command says that it isn't
-there yet.
+there yet. If you move a brain that reads Slack to the Rust engine, nothing new comes
+in from Slack there, and `gbrain doctor` says so; `gbrain engine back` goes back to
+the old brain, which goes on reading it.
 
 ## Set it up, once per workspace
 

@@ -307,8 +307,8 @@ pushed; run `--push-only`), `skipped_dirty` (only with `--require-clean`) or
 All of these exit 0, except `lagging` over a file only this machine has, which
 exits 27 ([the table above](#checkout_blocked)). With `--json`, `blocked_files`
 lists both kinds, `local_only` and `edited`, and `behind` says how many
-`commits` the checkout lacks and since when (`since`, the date of the oldest,
-and `missing_since`).
+`commits` the checkout lacks and since when (`since`, the date of the oldest;
+and `missing_since`, when gbrain last saw the checkout level, if that was later).
 `blocking` gives each of those files with its `kind` and its `next` step
 ([a checkout that stays behind](#checkout_behind)). `skipped_dirty` carries
 `behind`, `blocking` and `notices` too. A diverged branch whose two sides

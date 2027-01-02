@@ -209,6 +209,39 @@ test('#6831: an item that was pending when the run counted it and is then refuse
   }
 }), 120_000);
 
+test('an event whose page was saved without its header and then purged stays away, also under a new title', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const f = await source(engine, config);
+    const cfg = parseGoogleSourceConfig(config, f.dir);
+    let events = [occurrence(0), occurrence(1)];
+    const fetcher = async (url: string) => {
+      if (url.includes('/calendars/')) return json({ items: events, nextSyncToken: `calendar-${events.length}` });
+      if (url.includes('/people/me/connections')) return json({ connections: [], nextSyncToken: 'contacts' });
+      throw new Error(`Unexpected fixture route ${url}`);
+    };
+    const run = async () => { await runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(fetcher, account)); await settleConnectorWrites(engine, f.id).catch(() => {}); };
+    await run();
+    expect(await liveSlugs(engine, f.id)).toContain(occurrenceSlug(1));
+    await disposePersistenceConsumer(engine);
+
+    const slug = occurrenceSlug(1);
+    const now = async () => (await engine.readPageSnapshot(slug, { sourceId: f.id }))!;
+    await submitPageMutation(ctx(engine, f.id), { operation: 'put_page', params: { slug, content: `${(await now()).page.compiled_truth}\n`, expected_revision: (await now()).revision, allow_shrink: true } });
+    await settleConnectorWrites(engine, f.id);
+    expect((await now()).page.frontmatter.event_id).toBeUndefined();
+    await submitPageMutation(ctx(engine, f.id), { operation: 'delete_page', params: { slug, purge: true, expected_revision: (await now()).revision } });
+    await settleConnectorWrites(engine, f.id);
+
+    events = [occurrence(0), { ...occurrence(1), summary: 'Synthetic review with a new title' }, occurrence(2)];
+    await run();
+    const slugs = await liveSlugs(engine, f.id);
+    expect(slugs).toContain(occurrenceSlug(2));
+    expect(slugs.filter(one => one.includes('new-title'))).toEqual([]);
+    expect(slugs).not.toContain(slug);
+    await disposePersistenceConsumer(engine);
+  }
+}), 120_000);
+
 test('#6831: a connector source whose runs keep ending on an error reads as stopped in sources status, sync status and doctor; a clean run clears it', async () => withEnv(env, async () => {
   for (const engine of engines) {
     const f = await source(engine, config);

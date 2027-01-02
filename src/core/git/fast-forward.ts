@@ -23,8 +23,8 @@ export interface BlockedFiles {
   edited: string[];
 }
 
-/** The incoming commits a checkout does not have, when the oldest of them was committed, and since when this checkout lacks them (`missing_since`: no earlier than it was last seen level with its remote). */
-export interface Behind { commits: number; since: string | null; missing_since: string | null }
+/** The incoming commits a checkout does not have, when the oldest of them was committed, and, when that was later, when this checkout was last seen level with its remote (`missing_since`). */
+export interface Behind { commits: number; since: string | null; missing_since?: string }
 
 const LEVEL_NAME = 'brain-last-level';
 /** Notes that the checkout had everything its remote had at `at`, when it did. */
@@ -38,9 +38,9 @@ function lastLevel(root: string): number {
 
 export function behindTarget(root: string, target: string): Behind {
   const times = git(root, ['log', '--no-show-signature', '--format=%ct', `HEAD..${target}`]).stdout.split('\n').filter(Boolean).map(Number);
-  if (!times.length) return { commits: 0, since: null, missing_since: null };
-  const oldest = times.reduce((a, b) => Math.min(a, b)) * 1000;
-  return { commits: times.length, since: new Date(oldest).toISOString(), missing_since: new Date(Math.max(oldest, lastLevel(root))).toISOString() };
+  if (!times.length) return { commits: 0, since: null };
+  const oldest = times.reduce((a, b) => Math.min(a, b)) * 1000, level = lastLevel(root);
+  return { commits: times.length, since: new Date(oldest).toISOString(), ...(level > oldest ? { missing_since: new Date(level).toISOString() } : {}) };
 }
 
 const PATHS_PER_CALL = 200;
