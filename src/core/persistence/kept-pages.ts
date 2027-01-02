@@ -17,6 +17,8 @@ import { folderRestrictedSql, originAllowedSql, privacyAliasSql, privacyPartSql 
 import { ContentHashStream } from '../page-body/content-hash-stream.ts';
 import type { PageInput } from '../types.ts';
 import { contentHash } from '../utils.ts';
+import { dropSetAsideOfPages, dropSetAsideOfSource } from '../set-aside.ts';
+import { dropRowsPagesLost } from '../table-rules.ts';
 import { raisePageLabelGuard } from '../trust/page-write.ts';
 import { opError } from '../ops/contract.ts';
 import { CREATED_SQL } from '../engine-sql/facts-purge.ts';
@@ -139,6 +141,9 @@ const copyKeySql = (k: string) => `(${k}.source_id || '/' || ${k}.slug || ' ' ||
  */
 export async function dropKeptPages(tx: Sql, sourceId: string, which: { slugs?: readonly string[]; pageIds?: readonly number[]; ids?: readonly number[]; rowsOf?: { slugs: readonly string[]; pageIds: readonly number[] } }): Promise<{ copies: number; rows: number; files: DroppedFile[]; dropped: string[]; cut: string[] }> {
   const slugs = which.slugs ?? [], pageIds = which.pageIds ?? [];
+  const purged = [...pageIds, ...which.rowsOf?.pageIds ?? []];
+  await dropRowsPagesLost(tx, purged);
+  await dropSetAsideOfPages(tx, sourceId, purged);
   const dropped = await tx.executeRaw<{ id: number; key: string }>(`SELECT k.id, ${copyKeySql('k')} AS key FROM kept_pages k WHERE ${keptAnywhereSql('k', '$1', '$2::text[]', '$3::bigint[]')} OR k.id = ANY($4::bigint[]) FOR UPDATE`,
     [sourceId, [...slugs], [...pageIds], [...which.ids ?? []]]), gone = dropped.map(row => Number(row.id));
   const files = !gone.length ? [] : await tx.executeRaw<DroppedFile & { needed: boolean }>(`SELECT r.data->>'storage_path' AS path, r.data->'metadata' AS metadata, r.data->>'content_hash' AS content_hash,
@@ -190,6 +195,7 @@ export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slu
   const numbers = [...gone.map(copy => copy.page_id), ...(purge.restoredId === undefined ? [] : [purge.restoredId])];
   const back = new Set((await tx.executeRaw<{ id: number }>('SELECT id FROM pages WHERE id = ANY($1::int[]) UNION SELECT page_id FROM kept_pages WHERE page_id = ANY($1::bigint[])', [numbers])).map(row => Number(row.id)));
   await tx.executeRaw(`DELETE ${KEPT_FROM_PAGES_SQL}`, keptFromPagesParams(sourceId, [], numbers.filter(id => id && !back.has(id))));
+  await dropSetAsideOfPages(tx, sourceId, [...new Set([...numbers, other ? 0 : number])].filter(id => id && !back.has(id)));
   await tx.executeRaw(`DELETE FROM kept_page_rows WHERE id IN (SELECT r.id ${KEPT_FROM_PAGES_SQL}) AND kept_id IN (SELECT p.id FROM kept_pages p WHERE ${copyKeySql('p')} = ANY($3::text[]) OR p.kept_at <= $4::timestamptz)`,
     [...keptFromPagesParams(sourceId, [purge.slug], purge.pageId === undefined ? [] : [purge.pageId]), [...purge.cut], then]);
   const named = await tx.executeRaw<{ id: number; slug: string; source_id: string }>(`SELECT k.id, k.slug, k.source_id FROM kept_pages k WHERE k.id = ANY($3::bigint[]) OR k.id IN (SELECT r.kept_id ${KEPT_FROM_PAGES_SQL}) ORDER BY k.id`,
@@ -199,6 +205,7 @@ export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slu
 
 /** A deleted source takes its sentences and events out of the copies of other sources; its own copies go with its row. */
 export async function dropKeptFromSource(tx: Sql, sourceId: string): Promise<void> {
+  await dropSetAsideOfSource(tx, sourceId);
   await tx.executeRaw(`DELETE FROM kept_page_rows r WHERE ${Object.entries(OTHER_PAGES).map(([tbl, columns]) => `(r.tbl = '${tbl}' AND (${columns.map(column => `starts_with(r.data->'named'->>'${column}', $1)`).join(' OR ')}))`).join(' OR ')}`, [`${sourceId}/`]);
 }
 

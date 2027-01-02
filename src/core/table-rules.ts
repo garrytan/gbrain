@@ -3,13 +3,14 @@
  * to other tables. A table that was copied and swapped by hand (`CREATE TABLE x AS SELECT ...`) keeps its rows and loses all
  * of them, and nothing fails: a new row then gets no number, so no save can find it again to change or remove it, and
  * the rows of a deleted page stay. `lostTableRules` reads the catalog; `repairTableRules` gives a table its rules back, one
- * transaction per table, and deletes nothing: a row that cannot stay goes into `gbrain_repair.set_aside` with the reason.
+ * transaction per table, and deletes nothing (only an ordered purge does, set-aside.ts): a row that cannot stay goes into `gbrain_repair.set_aside` with the reason.
  * `gbrain doctor` names what is lost (`table_rules`), `gbrain repair table-rules` repairs it, and `initSchema` (so every
  * upgrade) does it by itself through `repairTableRulesOnInit`.
  */
 import type { BrainEngine } from './engine.ts';
 import { redactConnectionInfo } from './audit/redact-connection-info.ts';
 import { resolveSchemaLockTimeoutMs } from './postgres-engine/schema-lock-timeout.ts';
+import { nameSetAsideSources, openSetAside } from './set-aside.ts';
 import { unkeyedTimelinePages, unkeyedTimelineRowsTakenOut, type UnkeyedTimelineRow } from './timeline-extract.ts';
 
 interface MainTable {
@@ -77,12 +78,6 @@ export async function lostTableRules(engine: Pick<BrainEngine, 'executeRaw'>): P
   return rows.map(row => EXPECTED[Number(row.n)]!);
 }
 
-/** How many rows earlier repairs put into gbrain_repair.set_aside. */
-export async function setAsideRows(engine: Pick<BrainEngine, 'executeRaw'>): Promise<number> {
-  const [there] = await engine.executeRaw<{ there: boolean }>(`SELECT to_regclass('gbrain_repair.set_aside') IS NOT NULL AND has_schema_privilege(to_regnamespace('gbrain_repair'), 'USAGE') AS there`);
-  return there?.there ? Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM gbrain_repair.set_aside'))[0]?.n ?? 0) : 0;
-}
-
 export type TableRulesRefusal = 'not_owner' | 'unusual_triggers' | 'unusual_id_type' | 'duplicate_ids' | 'empty_columns' | 'pages_of_missing_sources' | 'parent_without_key' | 'numbers_exhausted';
 export interface TableRulesResult {
   table: string;
@@ -96,25 +91,15 @@ export interface TableRulesResult {
   numbered?: number;
   /** Rows moved to gbrain_repair.set_aside, by reason. */
   set_aside?: Partial<Record<'missing_parent' | 'taken_out_of_page', number>>;
-  /** References to a missing row that were emptied, as deleting that row would have done; the row as it was is in gbrain_repair.set_aside. */
+  /** Rows of other tables that belonged to those rows and left with them, by table; they are in gbrain_repair.set_aside too. */
+  went_along?: Record<string, number>;
+  /** References to a missing row that were emptied, as deleting that row would have done; the old number is in gbrain_repair.set_aside. */
   links_emptied?: number;
 }
 
 /** A time nobody knows. Not for a page, a version, a fact or a take: an old time could get those pruned or lose against an older one, and a row without one was saved after the swap, so it gets the time of the repair. */
 const UNKNOWN_TIME = "'1970-01-01 00:00:00+00'";
 const REPAIR_TIME_TABLES: ReadonlySet<string> = new Set(['pages', 'page_versions', 'facts', 'takes']);
-const PRIVATE_ROLES = ['anon', 'authenticated', 'service_role'];
-
-async function openSetAside(tx: BrainEngine): Promise<void> {
-  await tx.executeRaw('CREATE SCHEMA IF NOT EXISTS gbrain_repair');
-  await tx.executeRaw(`CREATE TABLE IF NOT EXISTS gbrain_repair.set_aside (id bigserial PRIMARY KEY, set_aside_at timestamptz NOT NULL DEFAULT now(), table_name text NOT NULL, why text NOT NULL, row_data jsonb NOT NULL)`);
-  await tx.executeRaw('ALTER TABLE gbrain_repair.set_aside ENABLE ROW LEVEL SECURITY');
-  const roles = await tx.executeRaw<{ name: string }>('SELECT quote_ident(rolname) AS name FROM pg_roles WHERE rolname = ANY($1::text[])', [PRIVATE_ROLES]);
-  for (const name of ['PUBLIC', ...roles.map(role => role.name)]) {
-    await tx.executeRaw(`REVOKE ALL ON SCHEMA gbrain_repair FROM ${name}`);
-    await tx.executeRaw(`REVOKE ALL ON gbrain_repair.set_aside FROM ${name}`);
-  }
-}
 
 const one = async <T>(tx: BrainEngine, sql: string, params?: unknown[]): Promise<T> => (await tx.executeRaw<T>(sql, params))[0]!;
 const count = async (tx: BrainEngine, sql: string, params?: unknown[]) => Number((await one<{ n: number | string }>(tx, sql, params)).n);
@@ -135,6 +120,43 @@ async function firstNewNumber(tx: BrainEngine, table: string, sequence: string |
   if (exists.has('gbrain_repair.set_aside')) asked.push(`SELECT max((row_data->>'id')::numeric) AS n FROM gbrain_repair.set_aside WHERE table_name = '${table}'`);
   const { top } = await one<{ top: string | null }>(tx, `SELECT max(n)::text AS top FROM (${asked.join(' UNION ALL ')}) u`);
   return (Math.floor(Number(top ?? 0) / 1_000_000) + 2) * 1_000_000 + 1;
+}
+
+/**
+ * Moving a row away makes Postgres delete or empty what points to it in other tables. Copy that into gbrain_repair.set_aside
+ * first: a row that goes as it was (not chunk_fts, the search index of a chunk), of an emptied reference only its numbers,
+ * because its row stays and a later purge must not leave a second copy of its text here.
+ */
+async function keepWhatGoesAlong(tx: BrainEngine, table: string, where: string): Promise<{ along: Record<string, number>; emptied: number }> {
+  const links = await tx.executeRaw<{ child: string; parent: string; how: string; columns: string; joined: string; numbers: string }>(`SELECT k.conrelid::regclass::text AS child, k.confrelid::regclass::text AS parent, k.confdeltype::text AS how,
+      string_agg(quote_ident(c.attname), ', ' ORDER BY pair.n) AS columns, string_agg(format('child_row.%I = parent_row.%I', c.attname, p.attname), ' AND ') AS joined,
+      (SELECT string_agg(format('%L, child_row.%I', a.attname, a.attname), ', ') FROM pg_attribute a WHERE a.attrelid = k.conrelid AND (a.attnum = ANY(k.conkey) OR EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = k.conrelid AND i.indisprimary AND a.attnum = ANY(i.indkey)))) AS numbers
+    FROM pg_constraint k CROSS JOIN LATERAL unnest(k.conkey, k.confkey) WITH ORDINALITY AS pair(child, parent, n)
+      JOIN pg_attribute c ON c.attrelid = k.conrelid AND c.attnum = pair.child JOIN pg_attribute p ON p.attrelid = k.confrelid AND p.attnum = pair.parent
+    WHERE k.contype = 'f' AND k.confdeltype IN ('c', 'n', 'd') AND k.conrelid IS DISTINCT FROM to_regclass('chunk_fts') GROUP BY k.oid, k.conrelid, k.conkey, k.confrelid, k.confdeltype ORDER BY 1, 4`);
+  const pointing = (link: { child: string; parent: string; joined: string }) => `FROM ${link.child} child_row WHERE EXISTS (SELECT 1 FROM ${link.parent} parent_row JOIN pg_temp.going g ON g.holder = '${link.parent}' AND g.place = parent_row.ctid WHERE ${link.joined})
+    AND NOT EXISTS (SELECT 1 FROM pg_temp.going g WHERE g.holder = '${link.child}' AND g.place = child_row.ctid)`;
+  await tx.executeRaw('CREATE TEMP TABLE going (holder text, place tid, PRIMARY KEY (holder, place)) ON COMMIT DROP');
+  await tx.executeRaw(`INSERT INTO pg_temp.going SELECT '${table}', ctid FROM ${table} WHERE ${where}`);
+  const locked = new Set([table]);
+  for (const todo = [table]; todo.length;) {
+    const parent = todo.shift()!;
+    for (const link of links.filter(l => l.parent === parent)) {
+      if (!locked.has(link.child)) { await tx.executeRaw(`LOCK TABLE ${link.child} IN SHARE ROW EXCLUSIVE MODE`); locked.add(link.child); }
+      if (link.how === 'c' && await count(tx, `WITH more AS (INSERT INTO pg_temp.going SELECT '${link.child}', child_row.ctid ${pointing(link)} RETURNING 1) SELECT count(*) AS n FROM more`)) todo.push(link.child);
+    }
+  }
+  const along: Record<string, number> = {};
+  let emptied = 0;
+  for (const holder of locked) {
+    if (holder !== table) {
+      const n = await count(tx, `WITH kept AS (INSERT INTO gbrain_repair.set_aside (table_name, why, row_data) SELECT '${holder}', 'went_with: ${table}', to_jsonb(child_row) FROM ${holder} child_row JOIN pg_temp.going g ON g.holder = '${holder}' AND g.place = child_row.ctid RETURNING 1) SELECT count(*) AS n FROM kept`);
+      if (n) along[holder] = n;
+    }
+    for (const link of links.filter(l => l.parent === holder && l.how !== 'c'))
+      emptied += await count(tx, `WITH kept AS (INSERT INTO gbrain_repair.set_aside (table_name, why, row_data) SELECT '${link.child}', 'emptied: ${link.columns}', jsonb_build_object(${link.numbers}) ${pointing(link)} RETURNING 1) SELECT count(*) AS n FROM kept`);
+  }
+  return { along, emptied };
 }
 
 async function repairTable(tx: BrainEngine, table: string, takenOut: TakenOut | null): Promise<TableRulesResult> {
@@ -177,19 +199,13 @@ async function repairTable(tx: BrainEngine, table: string, takenOut: TakenOut | 
   await tx.executeRaw(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
   const setAside: NonNullable<TableRulesResult['set_aside']> = {};
   const keep = `INSERT INTO gbrain_repair.set_aside (table_name, why, row_data) SELECT '${table}'`;
+  let wentAlong: Record<string, number> = {};
+  let linksEmptied = 0;
   if (missingParent) {
     await openSetAside(tx);
+    ({ along: wentAlong, emptied: linksEmptied } = await keepWhatGoesAlong(tx, table, cascade));
     await tx.executeRaw(`WITH gone AS (DELETE FROM ${table} WHERE ${cascade} RETURNING to_jsonb(${table}) AS row_data) ${keep}, 'missing_parent', row_data FROM gone`);
     setAside.missing_parent = missingParent;
-  }
-  let linksEmptied = 0;
-  for (const link of lostLinks.filter(l => l.onDelete === 'SET NULL')) {
-    const n = await count(tx, `SELECT count(*) AS n FROM ${table} WHERE ${link.dangling}`);
-    if (!n) continue;
-    await openSetAside(tx);
-    await tx.executeRaw(`${keep}, 'emptied: ${link.column}', to_jsonb(${table}) FROM ${table} WHERE ${link.dangling}`);
-    await tx.executeRaw(`UPDATE ${table} SET ${link.column} = NULL WHERE ${link.dangling}`);
-    linksEmptied += n;
   }
   const gone = table === 'timeline_entries' && takenOut && unnumbered ? await takenOut.now(tx) : [];
   if (gone.length) {
@@ -219,6 +235,14 @@ async function repairTable(tx: BrainEngine, table: string, takenOut: TakenOut | 
     ...Object.entries(defaults).filter(([column]) => has('not_null', column)).map(([column, expression]) => [column, fill(expression)])];
   const numbered = unnumbered ? await count(tx, `SELECT count(*) AS n FROM ${table} WHERE id IS NULL`) : 0;
   if (filled.length) await tx.executeRaw(`UPDATE ${table} SET ${filled.map(([column, value]) => `${column} = coalesce(${column}, ${value})`).join(', ')} WHERE ${filled.map(([column]) => `${column} IS NULL`).join(' OR ')}`);
+  for (const link of lostLinks.filter(l => l.onDelete === 'SET NULL')) {
+    const n = await count(tx, `SELECT count(*) AS n FROM ${table} WHERE ${link.dangling}`);
+    if (!n) continue;
+    await openSetAside(tx);
+    await tx.executeRaw(`${keep}, 'emptied: ${link.column}', jsonb_build_object('id', id, '${link.column}', ${link.column}) FROM ${table} WHERE ${link.dangling}`);
+    await tx.executeRaw(`UPDATE ${table} SET ${link.column} = NULL WHERE ${link.dangling}`);
+    linksEmptied += n;
+  }
   await tx.executeRaw(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
 
   const alter = [
@@ -236,13 +260,15 @@ async function repairTable(tx: BrainEngine, table: string, takenOut: TakenOut | 
     for (const { name } of writers) await tx.executeRaw(`GRANT USAGE, SELECT ON SEQUENCE ${sequence} TO ${name}`);
   }
 
+  if (Object.keys(setAside).length || linksEmptied) await nameSetAsideSources(tx);
+
   const rowsAfter = await count(tx, `SELECT count(*) AS n FROM ${table}`);
   const moved = Object.values(setAside).reduce((sum, n) => sum + n, 0);
   if (rowsAfter + moved !== rowsBefore) throw new Error(`table-rules repair of ${table} counted ${rowsBefore} row(s) before and ${rowsAfter} + ${moved} set aside after, so it was taken back`);
   const left = (await lostTableRules(tx)).filter(rule => rule.table === table);
   if (left.length) throw new Error(`table-rules repair of ${table} left ${left.map(l => `${l.rule} ${l.column}`).join(', ')}, so it was taken back`);
   return { table, status: 'repaired', rows_before: rowsBefore, rows_after: rowsAfter, numbered,
-    ...(moved ? { set_aside: setAside } : {}), ...(linksEmptied ? { links_emptied: linksEmptied } : {}) };
+    ...(moved ? { set_aside: setAside } : {}), ...(Object.keys(wentAlong).length ? { went_along: wentAlong } : {}), ...(linksEmptied ? { links_emptied: linksEmptied } : {}) };
 }
 
 class RefusedTable extends Error { constructor(readonly result: TableRulesResult) { super(result.reason); } }
@@ -270,6 +296,14 @@ async function readTakenOut(engine: BrainEngine): Promise<TakenOut> {
   };
   await read(engine);
   return { async now(tx) { await read(tx); return [...known.values()].flatMap(page => page.rows); } };
+}
+
+/** An ordered purge of pages: in a table that lost its link to them their rows would outlive the page row. */
+export async function dropRowsPagesLost(tx: Pick<BrainEngine, 'executeRaw'>, pageIds: readonly number[]): Promise<number> {
+  let n = 0;
+  for (const { table, column } of pageIds.length ? (await lostTableRules(tx)).filter(rule => rule.parent === 'pages' && MAIN_TABLES[rule.table]!.links[rule.column]![1] === 'CASCADE') : [])
+    n += (await tx.executeRaw(`DELETE FROM ${table} WHERE ${column} = ANY($1::int[]) RETURNING 1`, [[...pageIds]])).length;
+  return n;
 }
 
 /** Give one main table its rules back, all or nothing. */
@@ -306,7 +340,8 @@ export function tableRulesLine(result: TableRulesResult): string {
   if (result.status === 'whole') return `${result.table}: nothing is missing.`;
   if (result.status === 'refused') return `${result.table}: not repaired, nothing changed: ${WHY_NOT[result.reason!]}${result.detail ? ` (${result.detail})` : ''}.`;
   const aside = [result.set_aside?.missing_parent && `${result.set_aside.missing_parent} row(s) of pages or sources that no longer exist`, result.set_aside?.taken_out_of_page && `${result.set_aside.taken_out_of_page} timeline entry(ies) that had been taken out of their page`].filter(Boolean);
-  return `${result.table}: repaired. ${result.rows_before} row(s) before, ${result.rows_after} now${result.numbered ? `, ${result.numbered} got a number` : ''}${aside.length ? `. Kept in gbrain_repair.set_aside instead: ${aside.join(' and ')}` : ''}${result.links_emptied ? `. ${result.links_emptied} reference(s) to a missing row emptied` : ''}.`;
+  const along = Object.entries(result.went_along ?? {}).map(([name, n]) => `${n} of ${name}`);
+  return `${result.table}: repaired. ${result.rows_before} row(s) before, ${result.rows_after} now${result.numbered ? `, ${result.numbered} got a number` : ''}${aside.length ? `. Kept in gbrain_repair.set_aside instead: ${aside.join(' and ')}${along.length ? `, and the rows of other tables that belonged to them: ${along.join(', ')}` : ''}` : ''}${result.links_emptied ? `. ${result.links_emptied} reference(s) to a missing row emptied` : ''}.`;
 }
 
 /** When `initSchema` last tried; a try that failed or was killed is not repeated by itself for a day. */

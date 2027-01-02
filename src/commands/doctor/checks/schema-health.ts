@@ -277,7 +277,8 @@ async function runSchemaVersion(ctx: DoctorContext): Promise<Check[]> {
     }
     progress.heartbeat('table_rules');
     try {
-      const { lostTableRules, setAsideRows } = await import('../../../core/table-rules.ts');
+      const { lostTableRules } = await import('../../../core/table-rules.ts');
+      const { setAsideRows } = await import('../../../core/set-aside.ts');
       checks.push({ name: 'table_rules', ...tableRulesFields(await lostTableRules(engine), await setAsideRows(engine)) });
     } catch (error) {
       checks.push(checkError('table_rules', 'check the keys, defaults and links of the main tables', error));

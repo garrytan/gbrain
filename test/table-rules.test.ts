@@ -22,12 +22,16 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import { parseMarkdown } from '../src/core/markdown.ts';
 import { materializeTimeline, prepareCanonicalProjections } from '../src/core/persistence/canonical-projections.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { purgeConfirmToken } from '../src/core/facts/purge.ts';
+import { loadOperation } from '../src/core/operation-load.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resolveRepairScope, runRepair } from '../src/core/repair/core.ts';
 import { orphanChildrenRepair } from '../src/core/repair/orphan-children.ts';
 import { tableRulesRepair } from '../src/core/repair/table-rules.ts';
-import { lostTableRules, MAIN_TABLES, repairTableRules, setAsideRows } from '../src/core/table-rules.ts';
+import { lostTableRules, MAIN_TABLES, repairTableRules, tableRulesLine } from '../src/core/table-rules.ts';
+import { setAsideRows } from '../src/core/set-aside.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
 const ctxFor = (engine: BrainEngine) => ({ engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default',
@@ -53,7 +57,8 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
   beforeEach(async () => {
     close = null;
     if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
-    else { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); }
+    // A brain loaded from the test snapshot returns from initSchema before the repair.
+    else await withEnv({ GBRAIN_PGLITE_SNAPSHOT: undefined }, async () => { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); });
   }, 60_000);
   afterEach(async () => { if (close) await close(); else await engine.disconnect(); }, 60_000);
 
@@ -168,6 +173,81 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
     expect(await rows("SELECT why, row_data->>'origin_page_id' AS origin FROM gbrain_repair.set_aside")).toEqual([{ why: 'emptied: origin_page_id', origin: '3000000' }]);
     const [next] = await rows<{ id: number }>("INSERT INTO pages (slug, type, title) VALUES ('notes/c', 'note', 'C') RETURNING id");
     expect(next!.id).toBeGreaterThan(3_000_000);
+  }, 60_000);
+
+  test('a row that is set aside takes along what belonged to it in other tables, and the repair keeps and counts that too', async () => {
+    await save('notes/a', note(entry('02', 'Kickoff')));
+    const [page] = await rows<{ id: number }>("SELECT id FROM pages WHERE slug = 'notes/a'");
+    for (const table of ['takes', 'content_chunks']) await rows(`ALTER TABLE ${table} DROP CONSTRAINT ${table}_page_id_fkey`);
+    await rows(`INSERT INTO takes (id, page_id, row_num, claim, kind, holder) VALUES (71, ${page!.id}, 1, 'Stays', 'take', 'world'), (72, 999999, 1, 'Page is gone', 'take', 'world')`);
+    await rows("INSERT INTO take_horizons (take_id, claim_sha256, horizon_date, basis) VALUES (71, 'a', '2026-06-01', 'owner'), (72, 'b', '2026-07-01', 'owner')");
+    await rows("INSERT INTO take_domain_assignments (take_id, domain, pack) VALUES (72, 'pricing', 'base'), (72, 'hiring', 'base')");
+    await rows("INSERT INTO drift_decisions (take_id, page_id, row_num, recommended_weight, reasoning) VALUES (72, 999999, 1, 0.4, 'The order was cut')");
+    await rows(`INSERT INTO synthesis_evidence (synthesis_page_id, take_page_id, take_row_num, citation_index) VALUES (${page!.id}, 999999, 1, 1)`);
+    await rows("CREATE TABLE widget_notes (id int PRIMARY KEY, decision_id bigint REFERENCES drift_decisions(id) ON DELETE CASCADE, take_id bigint REFERENCES takes(id) ON DELETE SET NULL)");
+    try {
+      await rows('INSERT INTO widget_notes SELECT 1, id, 72 FROM drift_decisions UNION ALL SELECT 2, NULL, 72 UNION ALL SELECT 3, NULL, 71');
+      const result = await repairTableRules(engine, 'takes');
+      expect(result).toMatchObject({ status: 'repaired', rows_before: 2, rows_after: 1, set_aside: { missing_parent: 1 }, links_emptied: 1,
+        went_along: { drift_decisions: 1, synthesis_evidence: 1, take_domain_assignments: 2, take_horizons: 1, widget_notes: 1 } });
+      expect(tableRulesLine(result)).toContain('the rows of other tables that belonged to them: ');
+      expect(tableRulesLine(result)).toContain('2 of take_domain_assignments');
+      expect(await rows("SELECT table_name || ' ' || why AS kept, count(*)::int AS n FROM gbrain_repair.set_aside GROUP BY 1 ORDER BY 1")).toEqual([
+        { kept: 'drift_decisions went_with: takes', n: 1 }, { kept: 'synthesis_evidence went_with: takes', n: 1 }, { kept: 'take_domain_assignments went_with: takes', n: 2 },
+        { kept: 'take_horizons went_with: takes', n: 1 }, { kept: 'takes missing_parent', n: 1 }, { kept: 'widget_notes emptied: take_id', n: 1 }, { kept: 'widget_notes went_with: takes', n: 1 }]);
+      expect(await rows("SELECT row_data->>'reasoning' AS reasoning FROM gbrain_repair.set_aside WHERE table_name = 'drift_decisions'")).toEqual([{ reasoning: 'The order was cut' }]);
+      expect(await rows('SELECT take_id::int AS take FROM take_horizons')).toEqual([{ take: 71 }]);
+      expect(await rows('SELECT id, take_id::int AS take FROM widget_notes ORDER BY id')).toEqual([{ id: 2, take: null }, { id: 3, take: 71 }]);
+    } finally { await rows('DROP TABLE widget_notes'); }
+  }, 60_000);
+
+  /** Every table of every schema that still holds the words. */
+  const holding = async (words: string) => {
+    const found: string[] = [];
+    for (const { name } of await rows<{ name: string }>("SELECT format('%I.%I', schemaname, tablename) AS name FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1"))
+      if ((await rows(`SELECT 1 FROM ${name} x WHERE strpos(to_jsonb(x)::text, $1) > 0 LIMIT 1`, [words])).length) found.push(name);
+    return found;
+  };
+  const op = async (name: string, params: Record<string, unknown>) => (await loadOperation(name))!.handler(ctxFor(engine), params) as Promise<Record<string, any>>;
+  const purgeFact = async (id: number) => {
+    const [fact] = await rows<{ fact_hash: string }>('SELECT gbrain_fact_fingerprint(fact) AS fact_hash FROM facts WHERE id = $1', [id]);
+    const { expected_revision } = await op('purge_fact', { id: String(id), dry_run: true });
+    return op('purge_fact', { id: String(id), confirm: purgeConfirmToken(fact!), expected_revision, request_id: crypto.randomUUID() });
+  };
+  const purgePage = async (slug: string) => op('delete_page', { slug, purge: true, ...await revisionOf(slug) });
+
+  test('a fact purged after the repair is gone from the rows the repair set aside too', async () => {
+    const older = await engine.insertFact({ fact: 'Keeps the spare key under the blue pot', kind: 'fact', entity_slug: 'people/bob-example', visibility: 'world', source: 'test' }, { source_id: 'default' });
+    await swap(engine, 'facts');
+    await rows('UPDATE facts SET superseded_by = 999999 WHERE id = $1', [older.id]);
+    expect(await repairTableRules(engine, 'facts')).toMatchObject({ status: 'repaired', links_emptied: 1 });
+    expect(await rows('SELECT row_data AS kept, source_id FROM gbrain_repair.set_aside')).toEqual([{ kept: { id: Number(older.id), superseded_by: 999999 }, source_id: null }]);
+    for (const [table, why, kept, source] of [
+      ['takes', 'missing_parent', { claim: 'Keeps the spare key under the blue pot', page_id: 999999 }, null], ['page_versions', 'missing_parent', { compiled_truth: 'Bob. Keeps the spare key under the blue pot. Likes tea.', page_id: 999999 }, 'default'],
+      ['takes', 'missing_parent', { claim: 'Keeps the spare key under the blue pot', page_id: 999998 }, 'other'],
+    ] as const) await rows('INSERT INTO gbrain_repair.set_aside (table_name, why, row_data, source_id) VALUES ($1, $2, $3::text::jsonb, $4)', [table, why, JSON.stringify(kept), source]);
+    await purgeFact(Number(older.id));
+    expect(await rows("SELECT table_name, source_id, row_data->>'compiled_truth' AS text FROM gbrain_repair.set_aside WHERE row_data ? 'page_id' ORDER BY 1")).toEqual([
+      { table_name: 'page_versions', source_id: 'default', text: 'Bob. [purged]. Likes tea.' }, { table_name: 'takes', source_id: 'other', text: null }]);
+    await rows("DELETE FROM gbrain_repair.set_aside WHERE source_id = 'other'");
+    expect(await holding('spare key')).toEqual([]);
+  }, 60_000);
+
+  test('a page purged before or after the repair takes along the entry that had been taken out of it', async () => {
+    for (const repairFirst of [true, false]) {
+      const slug = repairFirst ? 'notes/widget' : 'notes/gadget', first = entry('02', repairFirst ? 'Kickoff' : 'Opening');
+      await save(slug, note(first));
+      await swap(engine, 'timeline_entries');
+      await save(slug, note(first, entry('03', 'Alarm code 4711 agreed')));
+      await save(slug, note(first));
+      if (repairFirst) {
+        expect((await repairTableRules(engine, 'timeline_entries')).set_aside).toEqual({ taken_out_of_page: 1 });
+        expect(await rows('SELECT source_id FROM gbrain_repair.set_aside')).toEqual([{ source_id: 'default' }]);
+      }
+      await purgePage(slug);
+      expect(await holding('Alarm code 4711')).toEqual([]);
+      await repairTableRules(engine, 'timeline_entries');
+    }
   }, 60_000);
 
   test('a new number never meets one another table still names, and a version without a time does not look old', async () => {

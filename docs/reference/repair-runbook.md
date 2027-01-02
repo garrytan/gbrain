@@ -373,9 +373,16 @@ gbrain repair table-rules --apply
   the reason in `why`: `missing_parent` (the page or source no longer exists),
   `taken_out_of_page` (a timeline entry an earlier version of the page had and
   its text no longer has; with a number, the next save would write it back),
-  and `emptied: <column>` (the row stays, its reference to a missing row is
-  emptied, and this is the row as it was). Only the owner of the table can read
-  that schema, and GBrain never deletes from it.
+  `went_with: <table>` (a row of another table that belonged to one of those
+  and that Postgres removes with it), and `emptied: <column>` (the row stays,
+  its reference to a missing row is emptied; only its key and the old number
+  are kept). Only the owner of the table can read that schema.
+- **The rows kept there follow an order to erase.** `purge_fact` and a page's
+  purge also clear what they purge from `gbrain_repair.set_aside`, and the
+  receipt names that table. A removed source takes its rows along. Rows of a
+  page that was purged before the repair are not recognized: delete those by
+  hand. Nothing else deletes from it, and moving the brain to another engine
+  carries it over.
 - **New numbers** start at least a million above every number in use. A
   timeline entry, link or chunk whose time nobody knows gets 1970-01-01; a
   page, version, fact or take gets the time of the repair, so nothing prunes it

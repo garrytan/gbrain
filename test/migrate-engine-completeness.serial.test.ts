@@ -37,6 +37,7 @@ import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../
 import { readContentChunksEmbeddingDim } from '../src/core/embedding-dim-check.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { holdPageEmbedding } from '../src/core/page-embedding-budget.ts';
+import { repairTableRules } from '../src/core/table-rules.ts';
 import { migrate, onTarget, source as from, useTwoBrains } from './helpers/migrate-two-brains.ts';
 
 describe('runMigrateEngine — facts + config completeness (#4350)', () => {
@@ -100,6 +101,11 @@ describe('runMigrateEngine — facts + config completeness (#4350)', () => {
       await source.setConfig('version', '1');
       await source.setConfig('embedding_columns', '{"voyage": {"model": "voyage-3"}}');
 
+      // Rows an earlier repair of a main table set aside live outside the schema the copy lists.
+      await source.executeRaw('ALTER TABLE takes DROP CONSTRAINT takes_page_id_fkey');
+      await source.executeRaw("INSERT INTO takes (page_id, row_num, claim, kind, holder) VALUES (999999, 1, 'Page is gone', 'take', 'world')");
+      expect((await repairTableRules(source, 'takes')).set_aside).toEqual({ missing_parent: 1 });
+
       const logLines: string[] = [];
       console.log = (...args: unknown[]) => { logLines.push(args.join(' ')); };
       try {
@@ -139,6 +145,9 @@ describe('runMigrateEngine — facts + config completeness (#4350)', () => {
       );
       expect(post.status).toBe('inserted');
       expect(post.id).toBeGreaterThan(f3.id);
+
+      expect(await target.executeRaw("SELECT table_name, why, row_data->>'claim' AS claim FROM gbrain_repair.set_aside")).toEqual([{ table_name: 'takes', why: 'missing_parent', claim: 'Page is gone' }]);
+      expect(logLines.join('\n')).toContain('set-aside rows     1 (gbrain_repair.set_aside)');
 
       // 3. Config rows arrived...
       expect(await target.getConfig('sync.repo_path')).toBe('/tmp/example-vault');

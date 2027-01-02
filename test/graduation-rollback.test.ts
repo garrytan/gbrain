@@ -19,9 +19,10 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  planGraduation, readGraduationManifest, reconcileGraduation, rollbackGraduation, runGraduation, type GraduationOptions,
+  planGraduation, readGraduationManifest, reconcileGraduation, resumeGraduation, rollbackGraduation, runGraduation, type GraduationOptions,
 } from '../src/core/persistence/engine-graduation.ts';
 import { assertGraduationConnectAllowed, readIntentMarker, readTombstone } from '../src/core/persistence/graduation-custody.ts';
+import { openSetAside } from '../src/core/set-aside.ts';
 import { retainedCopyMissingError } from '../src/core/persistence/graduation-errors.ts';
 import { graduationFenceStatus, readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
 import { cliRenderContext, toAgentError } from '../src/core/agent-output.ts';
@@ -82,6 +83,22 @@ for (const [label, postgresUrl] of targets) {
         await source.executeRaw(`INSERT INTO grad_probe VALUES (900, 'source-writable-again')`);
       } finally { await source.disconnect(); }
     }
+
+    test('rows an earlier repair set aside move along, beside the ones the target already had', async () => {
+      const source = await openPglite(h.dataDir);
+      try {
+        await openSetAside(source);
+        await source.executeRaw(`INSERT INTO gbrain_repair.set_aside (set_aside_at, table_name, why, row_data) SELECT '2026-03-08 01:59:59.123456+00', 'takes', 'missing_parent', jsonb_build_object('id', n, 'claim', 'Claim "' || n || '"') FROM generate_series(1, 450) n`);
+      } finally { await source.disconnect(); }
+      await h.inHome(async () => {
+        const moved = () => h.target.executeRaw<{ n: number; claims: number; at: string }>("SELECT count(*)::int AS n, count(DISTINCT row_data->>'claim')::int AS claims, min(extract(microseconds FROM set_aside_at))::int::text AS at FROM gbrain_repair.set_aside");
+        await expect(graduate({ pauseAt: 'copied', pauseHook: crashAt('copied') })).rejects.toThrow();
+        expect(await moved()).toEqual([{ n: 450, claims: 450, at: '59123456' }]);
+        await resumeGraduation(rollbackOpts());
+        expect(await moved()).toEqual([{ n: 450, claims: 450, at: '59123456' }]);
+      });
+      await fresh();
+    }, 120_000);
 
     test('before cutover: the target is abandoned and stays fenced; the source is released writable', async () => {
       await h.inHome(async () => {

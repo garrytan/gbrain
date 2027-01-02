@@ -33,7 +33,9 @@
  */
 
 import { join } from 'node:path';
-import { redactKeptClaims } from './kept-claims.ts';
+import { redactKeptClaims, redactSetAside } from './kept-claims.ts';
+import { dropSetAsideOfPages, SET_ASIDE } from '../set-aside.ts';
+import { dropRowsPagesLost } from '../table-rules.ts';
 import { blobsNoCopyNeeds, closeKeptDerived, dropKeptPages, keepPages } from './kept-pages.ts';
 import { passOn, recordDroppedFiles, settleDroppedFiles, sortDroppedFiles, type DroppedFile, type SortedFiles } from './stored-files.ts';
 import { noteErased } from './kept-orders.ts';
@@ -553,6 +555,8 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
   let dropped = files, keys: Pick<PurgeMirrorIntent, 'copies' | 'cut'> = {};
   if (has('kept_pages')) {
     if (!input.keepCopy) {
+      const lost = await dropRowsPagesLost(tx, [pageId]) + await dropSetAsideOfPages(tx, sourceId, [pageId]) + await redactSetAside(tx, sourceId, input.derivedTombstonedClaims ?? []);
+      if (lost) removed[SET_ASIDE] = lost;
       const copies = await dropKeptPages(tx, sourceId, { slugs: input.ofThisPage ? [] : [slug], pageIds: [pageId] });
       keys = { ...(copies.dropped.length ? { copies: copies.dropped } : {}), ...(copies.cut.length ? { cut: copies.cut } : {}) };
       removed.kept_pages = copies.copies;
