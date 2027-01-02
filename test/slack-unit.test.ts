@@ -11,7 +11,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { classifySlackBody, slackApi, SlackApiError, SlackChannelUnavailableError, SlackShapeDriftError } from '../src/core/slack/client.ts';
-import { renderSlackDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackText, SlackPageTooLargeError, type SlackDayInput } from '../src/core/slack/render.ts';
+import { renderSlackDay, slackDayFingerprint, slackDayKey, slackDayMessages, slackDayStartMs, slackStoredMessages, slackText, SlackPageTooLargeError, type SlackDayInput } from '../src/core/slack/render.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
 import { preflightSlackAdd, slackSourceConfig } from '../src/core/slack/source-add.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError } from '../src/core/connectors/client.ts';
@@ -108,6 +108,31 @@ describe('Slack day page render', () => {
     expect(parsed.matched_pattern_id).toBe('imessage-slack');
     expect(parsed.messages.map(m => m.speaker)).toEqual(['Alice Example', 'Bob Example', 'Carol Example (deactivated)', 'Bob Example', 'Bob Example', 'Deploy Bot (bot)',
       'Carol Example (deactivated)', 'Unknown', 'Alice Example']);
+  });
+
+  test('a page gives its messages back as Slack showed them, also after somebody put lines between them or took one out', () => {
+    const reply = (at: string, text = 'Approved.') => ({ ts: at, user: 'UALICE0001', text });
+    const messages = [
+      { ts: ts(9), user: 'UALICE0001', text: 'Budget?', reply_count: 2 }, { ts: ts(10), user: 'UBOB000001', text: 'Contract?', reply_count: 1 },
+      { ts: ts(11), user: 'UALICE0001', text: '↳ Not a reply.' }, { ts: ts(11, 1), user: 'UALICE0001', text: '↳ (thread reply, also sent to the channel) Nor this.' },
+      { ts: ts(11, 2), user: 'UALICE0001', text: '_(message deleted)_\nwas all it said.' }, { ts: ts(11, 3), user: 'UALICE0001', text: '↳' },
+      { ts: ts(12, 0, 3), user: 'UBOB000001', subtype: 'thread_broadcast', text: 'For everyone.', thread_ts: ts(9) },
+      { ts: ts(13), subtype: 'tombstone', text: 'This message was deleted.', reply_count: 1 },
+    ];
+    const replies = new Map([[ts(9), [reply(ts(12)), reply(ts(12, 0, 4), 'Check legal first.')]], [ts(10), [reply(ts(12, 0, 2))]], [ts(13), [{ ...reply(ts(14), ''), user: undefined, bot_id: 'B1' }]]]);
+    const shown = slackDayMessages(input({ messages, replies }));
+    const page = renderSlackDay(input({ messages, replies }));
+    const ids = /^slack_ids: (.*)$/m.exec(page)![1]!, text = page.split('\n---\n')[1]!.trim();
+    const lines = (found: readonly { lines: string[] }[]) => found.map(m => m.lines.join('\n').trimEnd());
+    const read = (of: string) => slackStoredMessages({ text: of, ids }, slackDayStartMs(day, 'UTC'), []);
+    for (const of of [text, text.replace(/^(?=\*\*(?:Alice|Bob) Example\*\* \((.*?)\))/gm, '**Agent Example** ($1): A note.\n\n')]) {
+      expect(read(of).map(({ lines: _, ...m }) => m)).toEqual(shown.map(({ lines: _, ...m }) => m));
+      expect(lines(read(of))).toEqual(lines(shown));
+    }
+    const first = shown.findIndex(m => m.parent === ts(9));
+    const less = read(text.replace(`${shown[first + 1]!.lines[0]}\n`, ''));
+    expect(less.map(m => m.ts)).toEqual(shown.filter((_, i) => i !== first + 1).map(m => m.ts));
+    expect(lines(less)).toEqual(lines(shown.filter((_, i) => i !== first + 1)));
   });
 
   const share = (over: Record<string, unknown> = {}) => ({ is_share: true, is_msg_unfurl: true, author_id: 'UDORA00001', author_name: 'Dora Example', text: 'Contract signed.\nRenewal on 15 April.',
