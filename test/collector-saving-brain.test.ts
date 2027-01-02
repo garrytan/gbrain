@@ -99,6 +99,9 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       await expect(sync(source, async () => { throw new ConnectorAuthError('the key was refused'); })).rejects.toThrow('the key was refused');
       expect((await store.status(source)).lastRun?.stopped).toEqual({ reason: 'signed_out', message: 'the key was refused' });
       expect(await sync(source, async () => { throw new ConnectorRateLimitedError('slow down', Date.now() + 60_000); })).toMatchObject({ status: 'partial', stopped_on: 'usage_limit' });
+      const untilItEnds: Collector['collect'] = async run => { await run.keep('so far'); await new Promise(done => run.signal.addEventListener('abort', done, { once: true })); run.signal.throwIfAborted(); };
+      expect(await sync(source, untilItEnds, { deadlineAtMs: Date.now() + 500 })).toMatchObject({ status: 'partial', reason: 'timeout' });
+      await store.withAccount(source, async run => { expect(run.position<string>()).toBe('so far'); });
       expect(await sync(source, async () => ({ stopped: { reason: 'run_limit', message: 'The time is over.' } }))).toMatchObject({ status: 'partial', reason: 'timeout' });
       expect(await sync(source, save(pageOf('1', 'One.', { path: '/outside.md' })))).toMatchObject({ status: 'partial', failedFiles: 1 });
       await expect(sync(source, async run => { await make().loseLock(source); await run.savePage(pageOf('1', 'One.')); })).rejects.toMatchObject({ name: 'LockStolenError' });

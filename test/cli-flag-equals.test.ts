@@ -355,6 +355,7 @@ describe('#7619 split rules', () => {
       'src/commands/repair.ts': 'own parser: repair',
       'src/commands/schema-add-type.ts': 'own parser: schema add-type (schemaPositionals/withoutFlag are positional helpers)',
       'src/commands/source-reconcile.ts': 'own parser: sources reconcile',
+      'src/commands/sources-add-collector.ts': 'sources add --kind <service>: the entry refuses or splits the = form first; the parser also reads it for a direct caller',
       'src/commands/sources-lifecycle-args.ts': 'managed/delegated sources add|remove|archive|restore|purge|set-path|reclone parser; legacy fallback reads exact tokens only (see below)',
       'src/commands/sources-reset-upstream.ts': 'own parser: sources reset-upstream (:90,:135 are git args)',
       'src/commands/sources-writer-movement-cli.ts': 'own parser: sources writer',

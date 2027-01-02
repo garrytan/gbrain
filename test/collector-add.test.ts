@@ -1,13 +1,15 @@
 /** `gbrain sources add <id> --kind <service>` for a collector: its flags, what it makes, and that it goes to the process that holds the brain. */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runRustNextSources } from '../src/cli/rust-next/sources.ts';
-import { collectorToAdd, runCollectorAdd } from '../src/commands/sources-add-collector.ts';
+import { validateCommandFlags } from '../src/cli/flag-validation.ts';
+import { runSources } from '../src/commands/sources.ts';
+import { collectorAddHelp, runCollectorAdd } from '../src/commands/sources-add-collector.ts';
 import { addCollectorSource } from '../src/core/connectors/collector-add.ts';
 import { ConnectorAuthError } from '../src/core/connectors/client.ts';
-import { COLLECTORS, type ListedCollector } from '../src/core/connectors/collectors.ts';
+import { COLLECTORS, collectorToAdd, type ListedCollector } from '../src/core/connectors/collectors.ts';
 import type { Collector } from '../src/core/connectors/saving.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
@@ -46,6 +48,29 @@ describe('which sources go this way', () => {
     expect(of('add', 'x', '--kind', 'slack')).toBe('slack');
     expect(of('add', 'x', '--kind', 'slack', '--channels', 'C0EXAMPLE01')).toBeNull();
     expect(of('add', 'x', '--kind', 'slack', '--channels=C0EXAMPLE01')).toBeNull();
+  });
+});
+
+describe('before the command runs', () => {
+  const listed = COLLECTORS as Record<string, ListedCollector>;
+  beforeAll(() => { listed.post = collectors.post; });
+  afterAll(() => { delete listed.post; });
+
+  test('its own flags are no unknown flags, and every other kind is checked as before', () => {
+    expect(validateCommandFlags('sources', ['add', 'mine', '--kind', 'post', '--start', '2026-01-01'])).toBeNull();
+    expect(validateCommandFlags('sources', ['add', 'mine', '--kind', 'google', '--start', '2026-01-01'])).toBe('--start');
+    expect(validateCommandFlags('sources', ['list', '--start', '2026-01-01'])).toBe('--start');
+  });
+
+  test('--help names them, and needs no brain', async () => {
+    const said: string[] = [], log = spyOn(console, 'log').mockImplementation(text => { said.push(String(text)); });
+    try {
+      await runSources(null as never, ['add', 'mine', '--kind', 'post', '--help']);
+      await runSources(null as never, ['add', '--help']);
+    } finally { log.mockRestore(); }
+    expect(said[0]).toContain('gbrain sources add <id> --kind post [--account <value>] [--timezone <value>] [--start <value>]');
+    expect(said[0]).toBe(await collectorAddHelp('post', collectors));
+    expect(said.slice(1).join('\n')).not.toContain('--kind post');
   });
 });
 
