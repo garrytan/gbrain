@@ -45,7 +45,7 @@ const HELP = `Usage: gbrain autopilot [--interval <seconds>]
        gbrain autopilot --status [--json] | pause [--reason <text>] | resume
 
 Keeps the brain up to date: every five minutes, or every --interval seconds, it runs \`gbrain sync\`, which takes in what is new in your
-folders and at Google and has it embedded. Once an hour it saves your chats, when \`gbrain transcripts archive on\` was run, and brings in
+folders, at Google and at the services you added, and has it embedded. Once an hour it saves your chats, when \`gbrain transcripts archive on\` was run, and brings in
 keys that changed in 1Password, when it is connected. Once a day it backs up the whole brain and keeps the last seven
 (\`gbrain engine backup --help\`).
 --install starts it with the machine. While it runs, the engine stays open, so questions don't wait for it. That takes about 0.2 GB of
@@ -100,7 +100,7 @@ export async function runRustNextAutopilot(config: GBrainConfig, args: string[])
   // Otherwise the engine would open the brain anew each round, and so would whoever asks between two.
   const kept = keeper(rustNextConfig(config));
   say(`starting, a round every ${every / 1000} s`);
-  // Nothing syncs Slack or the chats here, so this is what encrypts a sign-in from before encryption and tries it.
+  // Nothing syncs the chats here, so this is what encrypts a sign-in from before encryption and tries it.
   void import('../../core/connectors/sign-in-custody.ts').then(m => m.tendSignIns()).catch(() => { /* silent-read-ok: doctor names what is still readable */ });
   for (let paused = false; !stop.signal.aborted;) {
     beat();

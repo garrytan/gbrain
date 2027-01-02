@@ -36,7 +36,7 @@ import { Folders, type Keep } from './bring-files.ts';
 import { closedInFile, giveBack, wasClosedItself } from './limited.ts';
 import type { Committed } from './own-checkouts.ts';
 import { closeFacts, closeFirst, sealAgain, sealedOf, writeRows } from './bring-close.ts';
-import { atOneMoment, factsOn, openFacts, pagesNamed, readPages, versionsOf, type Survey } from './read-postgres.ts';
+import { atOneMoment, DELETED, factsOn, openFacts, pagesNamed, readPages, versionsOf, type Survey } from './read-postgres.ts';
 
 type Raw = Record<string, unknown>;
 interface Version { title?: string; kind?: string; frontmatter?: Raw; at?: string; reason?: string; truth?: string; timeline?: string; open?: [string, string] }
@@ -468,10 +468,16 @@ async function giveUp(engine: BrainEngine, reading: Reading, seen: Survey, to: n
   if (!page.deleted) await save('delete_page', page, { force: true });
   const [p] = await reading(tx => readPages(tx, seen, [page.id]));
   if (p) {
-    const kept = new Set((await reading(tx => versionsOf(tx, to))).map(v => v.text));
+    const kept = await reading(tx => versionsOf(tx, to));
     const { title, kind, frontmatter, deleted_at } = p.page as Raw, { truth, timeline } = p.body as Body;
-    const texts = [...(p.versions as Array<[number, boolean, Raw]>).map(([, , v]) => v), { title, kind, frontmatter, at: deleted_at, truth, timeline }] as Raw[];
-    for (const v of texts) if (!kept.has(hashOf(s(v.truth), s(v.timeline)))) await addVersion(engine, to, { ...v, frontmatter: JSON.parse(s(v.frontmatter)) } as Version, s(v.at), false);
+    const texts = [...(p.versions as Array<[number, boolean, Raw]>).map(([, , v]) => v), { title, kind, frontmatter, at: deleted_at, reason: DELETED, truth, timeline }] as Raw[];
+    let newest = 0;
+    for (const v of texts) {
+      const same = kept.findLast(o => o.text === hashOf(s(v.truth), s(v.timeline)));
+      if (!same || isBeforeDeletion(v, same.id, newest)) newest = await addVersion(engine, to, { ...v, frontmatter: JSON.parse(s(v.frontmatter)) } as Version, s(v.at), false);
+      else if (v.reason === DELETED) await markDeleted(engine, same.id);
+      newest = Math.max(newest, same?.id ?? 0);
+    }
   }
   await purgeDeletedPagesCoordinated(engine, 0, { only: p => p.source_id === page.source && p.slug === page.slug, allowBulkPurge: true });
   if ((await engine.executeRaw('SELECT 1 FROM pages WHERE id = $1', [page.id])).length) {
@@ -676,28 +682,34 @@ async function rename(engine: BrainEngine, page: Here, slug: string, folders: Fo
  * The texts the page had there. The first one is the text as it was copied, which the save here has kept already. A page whose name another one has by
  * now is only here, as something that one said before.
  */
-async function keepVersions(engine: BrainEngine, reading: Reading, c: Change & { page: NonNullable<Change['page']> }, since: string, isCopied: boolean): Promise<number> {
+export async function keepVersions(engine: BrainEngine, reading: Reading, c: Change & { page: NonNullable<Change['page']> }, since: string, isCopied: boolean): Promise<number> {
   const versions = textsOf(c);
   if (!versions.length) return 0;
   const [now] = await reading(tx => pagesNamed(tx, [c.page]));
   if (!now) return 0;
   const old = await reading(tx => versionsOf(tx, now.id));
   const isNew = old.some(v => v.at >= since);
-  let kept = 0;
+  let kept = 0, newest = Math.max(0, ...old.map(v => v.id));
   for (const [i, { number, at, text, v }] of versions.entries()) {
-    if (old.some(o => o.text === text && (!c.current || o.at.slice(0, 19) === at.slice(0, 19)))) continue;
-    if (i === 0 && isCopied && isNew && old.some(o => o.text === text)) continue;
+    const same = old.findLast(o => o.text === text && (!c.current || o.at.slice(0, 19) === at.slice(0, 19))) ?? (i === 0 && isCopied && isNew ? old.findLast(o => o.text === text) : undefined);
+    // What the old brain had is from before the deletion. One that an earlier try of this command brought has its time.
+    if (same && (!isBeforeDeletion(v, same.id, newest) || old.some(o => o.deleted && o.text === text && o.at.slice(0, 19) === at.slice(0, 19)))) { if (v.reason === DELETED) await markDeleted(engine, same.id); continue; }
     // Others get only a part of it there, or nothing, and here a version is theirs or the owner's.
     const isOpen = c.current === true && c.open_versions?.includes(number) === true;
-    await addVersion(engine, now.id, v, at || since, isOpen);
+    newest = await addVersion(engine, now.id, v, at || since, isOpen);
     kept++;
   }
   return kept;
 }
-async function addVersion(engine: BrainEngine, page: number, v: Version, at: string, isOpen: boolean): Promise<void> {
+/** The page was deleted with this text, so what came after can be another page under its name. */
+const markDeleted = (engine: BrainEngine, version: number) => writeRows(engine, tx => tx.executeRaw('UPDATE page_versions SET is_deleted = true WHERE id = $1 AND is_deleted IS NOT TRUE', [version]));
+/** The page was deleted with a text it had had before, and the version with that text is older than what came between. So the deletion gets its own. */
+const isBeforeDeletion = (v: { reason?: unknown }, same: number, newest: number) => v.reason === DELETED && same < newest;
+async function addVersion(engine: BrainEngine, page: number, v: Version, at: string, isOpen: boolean): Promise<number> {
   const fields = JSON.stringify({ ...v.frontmatter, ...(isOpen ? {} : { visibility: 'private' }) });
-  await writeRows(engine, tx => tx.executeRaw(`INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter, title, type, snapshot_at, change_reason) VALUES ($1, $2, $3, $4::text::jsonb, $5, $6, COALESCE(NULLIF($7, '')::timestamptz, now()), $8)`,
-    [page, v.truth ?? '', v.timeline ?? '', fields, v.title ?? null, v.kind ?? null, at, v.reason ?? null]));
+  const [added] = await writeRows(engine, tx => tx.executeRaw<{ id: number }>(`INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter, title, type, snapshot_at, change_reason, is_deleted) VALUES ($1, $2, $3, $4::text::jsonb, $5, $6, COALESCE(NULLIF($7, '')::timestamptz, now()), $8, $9) RETURNING id`,
+    [page, v.truth ?? '', v.timeline ?? '', fields, v.title ?? null, v.kind ?? null, at, v.reason ?? null, v.reason === DELETED]));
+  return Number(added!.id);
 }
 export type Reading = <T>(what: (tx: BrainEngine) => Promise<T>) => Promise<T>;
 export const hashOf = (truth: string, timeline: string) => new Bun.CryptoHasher('md5').update(`${truth}\n${timeline}`).digest('hex');
@@ -706,7 +718,7 @@ export function textsOf(c: Change): Array<{ number: number; at: string; text: st
   const all = (c.versions ?? []).map(([number, v]) => ({ number, at: s(v.at), text: hashOf(v.truth ?? '', v.timeline ?? ''), v }));
   if (c.current || !c.said || !c.page) return all;
   const [truth, timeline] = c.said, { title, kind, frontmatter, deleted_at } = c.page;
-  return [...all, { number: 0, at: s(deleted_at), text: hashOf(truth, timeline), v: { title, kind, frontmatter, truth, timeline } }];
+  return [...all, { number: 0, at: s(deleted_at), text: hashOf(truth, timeline), v: { title, kind, frontmatter, reason: DELETED, truth, timeline } }];
 }
 
 const NONE: Hidden = { facts: new Set(), takes: [] };

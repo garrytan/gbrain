@@ -33,7 +33,7 @@ import {
 } from './api-source.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError } from './client.ts';
 import { COLLECTOR_KIND, parseCollectorSourceConfig } from './collector-config.ts';
-import { pageWithoutMarks, withItem, withoutMarks } from './collector-page.ts';
+import { pageWithoutMarks, withItem, withoutItsItem, withoutMarks } from './collector-page.ts';
 import { assertConnectorIdentity } from './connector-text.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from './db-cursor.ts';
 import { classifyConnectorError } from './item-holds.ts';
@@ -189,10 +189,6 @@ export const collectorPagesWithoutHeader = (engine: BrainEngine, sourceId: strin
 
 /** The path a page was saved with, whose letters can be larger than its slug's. */
 const pathOf = ({ slug, source_path }: { slug: string; source_path: string | null }) => source_path && slugifyPath(source_path) === slug ? source_path : `${slug}.md`;
-
-/** A page whose item is gone at its service: its title and day. What somebody wrote on it is put back when it is saved. */
-const withoutItsItem = (page: Page, service: string): Page => ({ ...page, frontmatter: page.frontmatter.date === undefined ? {} : { date: page.frontmatter.date },
-  compiled_truth: `# ${page.title}\n\nThis was deleted at ${service}. What was added to this page stays.`, timeline: '' });
 
 /** One run over one account, whose lock is held. */
 class BrainRun {

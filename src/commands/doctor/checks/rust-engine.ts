@@ -10,7 +10,6 @@ import { loadConfig, type GBrainConfig } from '../../../core/config.ts';
 import type { Went } from '../../../cli/rust-next/autopilot.ts';
 import type { GoogleRun } from '../../../core/rust-next/google-settings.ts';
 import { aboutBackups } from '../../../core/rust-next/backup-settings.ts';
-import { COLLECTOR_KIND } from '../../../core/connectors/collector-config.ts';
 import { isRustNext } from '../../../core/rust-next/kind.ts';
 
 /** The timer runs every five minutes; after this long it stands still. */
@@ -43,24 +42,14 @@ function aboutBackup(config: GBrainConfig, dir: string, last: Went | undefined):
   }
 }
 
-/** A moved brain can have a source that only the other engines read so far. Its pages are here, and nobody else would say that nothing new comes. */
-export async function notReadHere(ids: readonly string[], configOf: (id: string) => Promise<Record<string, unknown>>): Promise<string[]> {
-  const says: string[] = [];
-  for (const id of ids) {
-    // silent-read-ok: this only words a reminder. An engine that doesn't answer is reported by the connection check.
-    const { kind, service } = await configOf(id).catch((): Record<string, unknown> => ({}));
-    if (kind === COLLECTOR_KIND) says.push(`${id}: gbrain doesn't read ${String(service)} on the Rust engine yet, so nothing new comes into this source since the brain was moved. What it had read is here. \`gbrain engine back\` goes back to the old brain, which goes on reading it.`);
-  }
-  return says;
-}
-
 async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = entryChecks(ctx);
   const config = rustNextDoctorConfig(ctx);
   // The `connection` check says it when the engine wasn't asked or doesn't answer.
   if (!config || ctx.fastMode) return checks;
-  const [{ rustNextConfig, converse, ask }, { all: allSources, notAddedHere, uncommitted, troubles }, { modelOf, lastRun }, { lastRounds }, { archiveState }, { googleSettings, linkedGoogle, configThere }] = await Promise.all([
+  const [{ rustNextConfig, converse }, { all: allSources, notAddedHere, uncommitted, troubles }, { modelOf, lastRun }, { lastRounds }, { archiveState }, { googleSettings, linkedGoogle }, { collectorStands }, { collectorSources }] = await Promise.all([
     import('../../../cli/rust-next/client.ts'), import('../../../cli/rust-next/sources.ts'), import('../../../cli/rust-next/embed.ts'), import('../../../cli/rust-next/autopilot.ts'), import('../../../cli/rust-next/archive.ts'), import('../../../core/rust-next/google-settings.ts'),
+    import('../../../cli/rust-next/collectors.ts'), import('../../../core/rust-next/collector-settings.ts'),
   ]);
 
   let all: Awaited<ReturnType<typeof allSources>>, dir: string;
@@ -116,8 +105,11 @@ async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
       if (typeof ran === 'string') return [ran];
       return ran ? [...Object.entries(ran.errors).map(([what, text]) => `${id}: ${what} failed: ${text}`), ...(ran.failing.length ? [`${id}: ${ran.failing.length} items can't be saved, such as ${ran.failing[0]!.item}: ${ran.failing[0]!.why}`] : [])] : [`${id}: not read yet`];
     }),
+    ...collectorSources(dir, sources).flatMap(({ id }) => {
+      const { service, run, failed } = collectorStands(dir, id);
+      return [...(failed ? [`${id}: ${service} failed: ${failed}`] : run ? [] : [`${id}: not read yet`]), ...(run?.aside ? [`${id}: ${run.aside} of ${service} can't be saved yet`] : [])];
+    }),
     ...(await notAddedHere(config, rustNextConfig(config), sources)).map(({ id, says }) => `${id}: ${says}`),
-    ...await notReadHere(sources.map(({ id }) => id), async id => configThere(((await ask(rustNextConfig(config), { op: 'filled', source: id, of: [] })).filled as { was: { config?: unknown } | null }).was?.config)),
     ...noChats,
     ...(chats?.failed ? [`${chats.failed} days of chats couldn't be saved at ${chats.at}`] : []),
   ];

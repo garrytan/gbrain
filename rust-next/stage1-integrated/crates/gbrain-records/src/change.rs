@@ -66,19 +66,25 @@ pub(crate) fn purged_there(names: &Names, source: &str, content_hash: &str) -> V
     key(PURGED, &[&hash])
 }
 /// The mail thread, contact or event that a service made this page for, as the other engines note it when they purge one (`purgedItemMarks`). Its text is
-/// another one with its next message. A page of somebody's own that only names the item isn't its page.
-fn items_of(page: &Page) -> Vec<String> {
+/// another one with its next message. A page of somebody's own that only names the item isn't its page. `was`: the headers it had before, the newest first,
+/// for a page that an agent saved without its own.
+fn items_of<'a>(page: &'a Page, was: impl Iterator<Item = &'a Value>) -> Vec<String> {
     let end = page.slug.rsplit('-').next().unwrap_or_default();
+    let mark = |key: &str, id: &str| format!("item:{}", sha256(&json!({ key: id }).to_string()));
     let of = |key: &str| {
         let id = page.frontmatter.get(key)?.as_str()?;
-        let is_its = (8..=10).contains(&end.len()) && sha256(id).starts_with(end)
-            || key == "google_contact_id" && page.kind == "person";
-        is_its.then(|| format!("item:{}", sha256(&json!({ key: id }).to_string())))
+        let is_its = (8..=10).contains(&end.len()) && sha256(id).starts_with(end) || key == "google_contact_id" && page.kind == "person";
+        is_its.then(|| mark(key, id))
     };
-    ["google_contact_id", "event_id", "thread_id"]
-        .into_iter()
-        .filter_map(of)
+    let collected = std::iter::once(&page.frontmatter).chain(was).find_map(collector_item);
+    (["google_contact_id", "event_id", "thread_id"].into_iter().filter_map(of))
+        .chain(collected.map(|id| mark("collector_item", id)))
         .collect()
+}
+/// The item that a collector made the page for, if its header says so.
+fn collector_item(frontmatter: &Value) -> Option<&str> {
+    let by_connector = frontmatter["ingested_via"].as_str()?.starts_with("connector:");
+    frontmatter["collector_item"].as_str().filter(|_| by_connector)
 }
 pub(crate) fn names_of(page: &Page) -> impl Iterator<Item = &String> {
     std::iter::once(&page.slug).chain(page.other_names.iter().map(|n| &n.slug))
@@ -435,7 +441,9 @@ impl Writer<'_> {
                 }
                 self.only_here()?;
             }
-            if !was.says(body) {
+            // Without the item in its header, only a version still says whose page it is, and that it was deleted since.
+            let is_another = o.deleted_at.is_some() && (&o.title, &o.frontmatter) != (&new.title, &new.frontmatter);
+            if !was.says(body) || is_another || collector_item(&o.frontmatter) != collector_item(&new.frontmatter) {
                 let v = Version {
                     revision: o.revision.clone(),
                     title: o.title.clone(),
@@ -443,7 +451,7 @@ impl Writer<'_> {
                     frontmatter: o.frontmatter.clone(),
                     content_hash: o.content_hash.clone(),
                     at: at.into(),
-                    reason: String::new(),
+                    reason: if o.deleted_at.is_some() { crate::rows::DELETED.into() } else { String::new() },
                     truth: was.truth,
                     timeline: was.timeline,
                     open: was.open,
@@ -766,10 +774,11 @@ impl Writer<'_> {
     fn note_purged(&mut self, id: u64, page: &Page, lsn: u64) -> Result<()> {
         let body = self.r.get::<Body>(id, 0)?.unwrap_or_default();
         let mut texts = purged_text(&self.r.names, page, &body.truth, &body.timeline);
-        for (_, v) in self.r.children::<Version>(id)? {
+        let versions = self.r.children::<Version>(id)?;
+        for (_, v) in &versions {
             let was = Page {
-                title: v.title,
-                content_hash: v.content_hash,
+                title: v.title.clone(),
+                content_hash: v.content_hash.clone(),
                 ..page.clone()
             };
             texts.extend(purged_text(&self.r.names, &was, &v.truth, &v.timeline));
@@ -778,7 +787,7 @@ impl Writer<'_> {
             let said = self.r.said_by_others(&page.source, slug, id, false)?;
             texts.retain(|k| !said.contains(k));
         }
-        for item in items_of(page) {
+        for item in items_of(page, versions.iter().rev().map(|(_, v)| &v.frontmatter)) {
             texts.push(purged_there(&self.r.names, &page.source, &item));
         }
         texts.extend(self.purged_itself(id, page));

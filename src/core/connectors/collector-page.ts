@@ -28,3 +28,7 @@ export function withItem(page: CollectorPage, service: string): string | null {
   if (!isDeepStrictEqual(parseMarkdown(markdown, page.path), { ...parsed, frontmatter: { ...before, ...lines } })) return null;
   return page.private ? withLabels(markdown, { visibility: 'private' }) : markdown;
 }
+
+/** A page whose item is gone at its service: its title and day. What somebody wrote on it is put back when it is saved. */
+export const withoutItsItem = <P extends { title: string; frontmatter: Record<string, unknown> }>(page: P, service: string) => ({ ...page, frontmatter: page.frontmatter.date === undefined ? {} : { date: page.frontmatter.date },
+  compiled_truth: `# ${page.title}\n\nThis was deleted at ${service}. What was added to this page stays.`, timeline: '' });

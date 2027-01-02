@@ -93,7 +93,7 @@ async function renderBelow(engine: BrainEngine, pageId: number, connector: Conne
 }
 
 /** The text the connector last wrote. 'page': the stored page is it. `sure`: an origin says so. Null: no version tells. */
-async function lastRender(engine: BrainEngine, page: Page, connector: ConnectorKind): Promise<{ sure: boolean; text: Rendered } | 'page' | null> {
+export async function lastRender(engine: BrainEngine, page: Page, connector: ConnectorKind): Promise<{ sure: boolean; text: Rendered } | 'page' | null> {
   const sameMessages = connector !== 'google' ? 'false' : ['message_ids', 'message_id', 'message_count'].map(key => `v.frontmatter->'${key}' IS NOT DISTINCT FROM p.frontmatter->'${key}'`).join(' AND ');
   const [stored] = await engine.executeRaw<{ rendered: boolean; no_origin: boolean }>(
     `SELECT ${connectorTextSql('p')} OR ${renderedSql('p', connector)} AND NOT EXISTS (SELECT 1 FROM (SELECT * FROM page_versions WHERE page_id = p.id ORDER BY id DESC LIMIT 1) h
@@ -136,7 +136,11 @@ const GBRAIN_FENCE_HEADING_RE = /^## (?:Facts|Takes)[ \t]*\n\s*(?=<!--- gbrain:(
  * as if the connector rendered it again. The next write carries somebody's text (`carryOwnText`) and gbrain's own tables.
  */
 export async function pageAsRendered(engine: BrainEngine, page: Page, connector: ConnectorKind): Promise<Page> {
-  const last = await lastRender(engine, page, connector);
+  return asRendered(page, await lastRender(engine, page, connector));
+}
+
+/** The same with `last`, the text the connector last wrote ('page' or null: `page` is it). */
+export function asRendered<P extends Rendered>(page: P, last: { text: Rendered } | 'page' | null): P & { timeline: string } {
   const made = last === null || last === 'page' ? page : last.text;
   const fields = made === page ? page.frontmatter : { ...Object.fromEntries(Object.entries(page.frontmatter ?? {}).filter(([key]) => SYSTEM_KEYS.has(key))),
     ...Object.fromEntries(Object.entries(made.frontmatter ?? {}).filter(([key]) => !SYSTEM_KEYS.has(key))) };
@@ -144,16 +148,27 @@ export async function pageAsRendered(engine: BrainEngine, page: Page, connector:
   return { ...page, title: made.title || page.title, frontmatter: fields, compiled_truth: stripTakesFence(stripFactsFence(text)), timeline: '' };
 }
 
+/** What the connector wrote on a page, in one form however it is read back: the lines without somebody's section and gbrain's tables, and each field of the header. */
+export function renderedParts(page: Rendered): { text: string; fields: Map<string, string> } {
+  const value = (v: unknown) => {
+    const date = v instanceof Date || typeof v === 'string' && /^\d{4}-\d\d-\d\d(?:[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?)?$/.test(v) ? new Date(v) : null;
+    return date && !Number.isNaN(date.getTime()) ? date.toISOString() : stableJson(v);
+  };
+  return { text: split(page.compiled_truth ?? '').provider.split('\n').map(line => line.trim()).filter(Boolean).join('\n'),
+    fields: new Map([['title', `title\n${page.title}`], ...Object.entries(page.frontmatter ?? {}).filter(([key, v]) => !SYSTEM_KEYS.has(key) && v != null).map(([key, v]): [string, string] => [key, `${key}\n${value(v)}`])]) };
+}
+
 /**
  * Whether somebody wrote on `page`, as far as what the connector last made of it is known, or gave it a fact, a take or a
  * tag. A collector writes none of these and no timeline, and what gbrain reads from such a page isn't put on it (facts/connector-pages.ts).
  */
-export async function hasSomebodysText(engine: BrainEngine, page: Page, connector: ConnectorKind): Promise<boolean> {
+export function isSomebodysToo(page: Rendered & { timeline?: string | null }, tags: readonly string[], last: Parameters<typeof ownTextBeside>[2]): boolean {
   if (split(page.timeline ?? '').provider.trim() || [page.compiled_truth, page.timeline ?? ''].some(text => parseTakesFence(text).takes.length > 0 || parseFactsFence(text).facts.length > 0)) return true;
-  if ((await engine.getTags(page.slug, { sourceId: page.source_id })).length > 0) return true;
-  const last = await lastRender(engine, page, connector);
-  return ownTextBeside(page as Rendered, last !== 'page' && last?.sure ? { compiled_truth: '', title: '', frontmatter: {} } : page as Rendered, last).length > 0;
+  return tags.length > 0 || ownTextBeside(page, last !== 'page' && last?.sure ? { compiled_truth: '', title: '', frontmatter: {} } : page, last).length > 0;
 }
+
+export const hasSomebodysText = async (engine: BrainEngine, page: Page, connector: ConnectorKind): Promise<boolean> =>
+  isSomebodysToo(page, await engine.getTags(page.slug, { sourceId: page.source_id }), await lastRender(engine, page, connector));
 
 /** Whether `to`, the page an item has now, has every line somebody wrote on `from`, the one it leaves. */
 export async function hasOwnText(engine: BrainEngine, from: Page, to: Page): Promise<boolean> {

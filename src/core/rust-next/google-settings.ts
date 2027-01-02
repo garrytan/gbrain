@@ -4,7 +4,10 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseGoogleSourceConfig } from '../google/source-config.ts';
 import type { GoogleService, GoogleSourceConfig, GoogleSourceState, LaterIds } from '../google/types.ts';
+import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
+import { serializeMarkdown } from '../markdown.ts';
 import { opError } from '../ops/contract.ts';
+import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 
 /** `t:` a thread, `c:` a contact, `e:` an event, each with Google's own id. */
 export interface Waiting { k: string; tries?: number; at?: number; why?: string; /** Google's list didn't name it, so it goes if it can't be fetched either. */ unlisted?: true }
@@ -95,3 +98,12 @@ export const linkedGoogle = (dir: string) => (existsSync(join(dir, 'google')) ? 
   const id = f.slice(0, -5), { account, services } = parseGoogleSourceConfig(googleSettings(dir, id)!.config, '');
   return { id, account, services };
 });
+
+/** A page that was deleted in the old brain of a copied one, with its `text`: it has no file here, so it can't be opened or restored. */
+export interface DeletedThere { type: string; title: string; text?: { frontmatter: Record<string, unknown>; compiled_truth: string; timeline: string; tags: string[] | null } }
+/** What it is saved again with. Its tables can have rows that others don't get, so with one it comes back for the owner alone. */
+export function textOfDeleted({ type, title, text }: DeletedThere): string | undefined {
+  if (!text) return undefined;
+  const isOwners = [FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN].some(table => `${text.compiled_truth}${text.timeline}`.includes(table));
+  return serializeMarkdown({ ...text.frontmatter, ...(isOwners ? { visibility: 'private' } : {}) }, text.compiled_truth, text.timeline, { type, title, tags: (text.tags ?? []).map(row => (JSON.parse(row) as { tag: string }).tag) });
+}

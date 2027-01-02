@@ -12,7 +12,7 @@ It runs on Mac and Linux, on Intel and ARM. Linux needs glibc 2.28 or later (201
 
 ## What doesn't work yet
 
-- There is no upkeep at night: `gbrain dream` doesn't work on it. `gbrain autopilot` takes in what is new in your folders and at Google, [backs up the brain](rust-engine-backups.md) once a day, and saves your chats once you ran `gbrain transcripts archive on`, but does nothing more.
+- There is no upkeep at night: `gbrain dream` doesn't work on it. `gbrain autopilot` takes in what is new in your folders, at Google and at the services that `gbrain sources add <name> --kind <service>` reads, [backs up the brain](rust-engine-backups.md) once a day, and saves your chats once you ran `gbrain transcripts archive on`, but does nothing more.
 - Other commands that the engine doesn't have say `engine_capability_missing` and change nothing. [What it has](../reference/engines-internals.md#the-rust-next-engine-a-preview) is listed in the reference.
 
 ## Switch it on

@@ -10,8 +10,6 @@ import { atomicWriteFileSync } from '../../core/atomic-write.ts';
 import { writeJsonDocument } from '../../core/cli-force-exit.ts';
 import type { GBrainConfig } from '../../core/config.ts';
 import { endsInHashOf, KEPT_CONTACT_PAGES, keptContactPage, madeFor, madeForItem, LABELS, withLabels, withLabelsOfAll } from '../../core/connectors/owner-labels.ts';
-import { FACTS_FENCE_BEGIN } from '../../core/facts-fence.ts';
-import { TAKES_FENCE_BEGIN } from '../../core/takes-fence.ts';
 import { CredentialError } from '../../core/creds/errors.ts';
 import { GoogleTokenProvider } from '../../core/creds/providers/google.ts';
 import { credentialId, openVault } from '../../core/creds/vault.ts';
@@ -31,7 +29,7 @@ import { parseMarkdown, serializeMarkdown } from '../../core/markdown.ts';
 import { OperationError, opError } from '../../core/ops/contract.ts';
 import { acquirePageLock } from '../../core/page-lock.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../../core/persistence/content-author-schema.ts';
-import { GOOGLE_LIMIT, configThere, googleSettings, googleSettingsFile, ID_KEY, lacksHere, purgedItem, savedItems, type GoogleRun, type GoogleSettings, type GoogleSoFar, type Waiting } from '../../core/rust-next/google-settings.ts';
+import { GOOGLE_LIMIT, configThere, googleSettings, googleSettingsFile, ID_KEY, lacksHere, purgedItem, savedItems, textOfDeleted, type DeletedThere, type GoogleRun, type GoogleSettings, type GoogleSoFar, type Waiting } from '../../core/rust-next/google-settings.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { execFileSync } from '../../core/spawn.ts';
 import { massReconcileAllowed } from '../../core/sync-reconcile.ts';
@@ -66,16 +64,14 @@ interface Item {
   aside?: true;
 }
 /** A page of a moved brain that names an item, and what the old one knew of it. */
-interface OldPage {
-  slug: string; type: string; title: string; deleted: boolean; fields: Record<string, unknown>;
+interface OldPage extends DeletedThere {
+  slug: string; deleted: boolean; fields: Record<string, unknown>;
   was: { write_origin: { channel?: string } | null; content_author: string | null; content_author_hash: string | null; content_hash: string | null; deleted_at: string | null; version_history_gap_at: string | null } | null;
   /** A service wrote it once, whoever has changed it since. */
   was_service: boolean;
   /** For each field that names an item, the oldest record of the page that names the same one. */
   first: Record<string, { channel: string | null; header: string[]; lead: string }>;
   as_copied?: boolean; versions?: number; last?: { title: string; frontmatter: Record<string, unknown>; compiled_truth: string } | null;
-  /** Of one that was deleted in the old brain: it has no file, so it can't be opened or restored here. */
-  text?: { frontmatter: Record<string, unknown>; compiled_truth: string; timeline: string; tags: string[] | null };
 }
 /** A page that names an item. `sure`: it was made for it. `own`: or it may be, and no other page of the item surely was. */
 interface Naming { own: boolean; sure: boolean; isPrivate: boolean; deleted: boolean }
@@ -161,10 +157,7 @@ async function pagesOf(gbrain: GBrainConfig, config: RustNextConfig, dir: string
   async function ofOldBrain(slug: string): Promise<{ last: 'page' | { sure: boolean; text: ReturnType<typeof parseMarkdown> } | null; deleted?: string }> {
     const { pages } = (await ask(config, { op: 'filled', source, of: Object.values(ID_KEY), slug })).filled as { pages: OldPage[] };
     const page = pages.find(p => !p.deleted) ?? pages.find(p => p.text) ?? pages[0];
-    // Its tables can have rows that others don't get, so with one it comes back for the owner alone.
-    const isOwners = [FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN].some(table => page?.text && `${page.text.compiled_truth}${page.text.timeline}`.includes(table));
-    const deleted = page?.text && serializeMarkdown({ ...page.text.frontmatter, ...(isOwners ? { visibility: 'private' } : {}) }, page.text.compiled_truth, page.text.timeline,
-      { type: page.type, title: page.title, tags: (page.text.tags ?? []).map(row => (JSON.parse(row) as { tag: string }).tag) });
+    const deleted = page && textOfDeleted(page);
     // The old brain noted no writer at first. Without an older version nobody has written on such a page.
     if (page?.as_copied && (hasOnlyGoogles(page) || page.was && !page.was.write_origin && !page.was.version_history_gap_at && page.versions === 0)) return { last: 'page', deleted };
     return { last: page?.last ? { sure: true, text: page.last as ReturnType<typeof parseMarkdown> } : null, deleted };

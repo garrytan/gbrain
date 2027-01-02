@@ -124,6 +124,8 @@ export interface PageLockHandle {
   release: () => Promise<void>;
   /** Refresh the mtime + timestamp so the TTL doesn't expire mid-operation. */
   refresh: () => Promise<void>;
+  /** Whether it is still ours: one whose heartbeat stopped for too long can have gone to somebody else. */
+  held: () => boolean;
   /** Slug the lock was acquired for (for diagnostics). */
   slug: string;
 }
@@ -194,6 +196,8 @@ function tryAcquireOnce(slug: string, lockPath: string): PageLockHandle | null {
 
   return {
     slug,
+    // silent-read-ok: a lock file that is gone or can't be read isn't ours any more.
+    held: () => { try { return tokenOf(_lockFs.readFileSync(lockPath, 'utf-8')) === token; } catch { return false; } },
     refresh: async () => {
       const tmpPath = join(dirname(lockPath), `.${basename(lockPath)}.tmp.${randomUUID()}`);
       let staged = false;

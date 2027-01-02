@@ -187,6 +187,14 @@ enum Request {
         source: String,
         hashes: Vec<String>,
     },
+    /// Older texts of a page, the newest first.
+    SavedText {
+        source: String,
+        slug: String,
+        /// So many of them are known already.
+        #[serde(default)]
+        back: usize,
+    },
     /// Takes in what is new in the repositories, and with `pull` in their remotes.
     Sync {
         source: Option<String>,
@@ -779,6 +787,7 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
         Request::ChangeSource { source, archived, open } => brain.change_source(&source, archived, open)?,
         Request::Filled { source, of, with, lead, slug } => json!({ "filled": brain.filled(&source, &of, &with, lead, slug.as_deref())? }),
         Request::Purged { source, hashes } => json!({ "purged": brain.were_purged(&source, &hashes)? }),
+        Request::SavedText { source, slug, back } => json!({ "saved": brain.saved_text(&source, &slug, back)? }),
         Request::Sync { source, pull } => json!({ "synced": brain.sync(source.as_deref(), pull)? }),
         Request::Waiting => json!({ "waiting": brain.waiting()? }),
         Request::Unembedded { column, most, skip } => match brain.unembedded(&column, most, &skip, turn)? {

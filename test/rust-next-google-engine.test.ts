@@ -14,6 +14,10 @@ import { join } from 'node:path';
 import { addThread } from './helpers/connector-holds-fixture.ts';
 import { contact, event, type Item, madeUpGoogle } from './helpers/made-up-google.ts';
 
+// The workflow that builds the engine runs the files it names. This brings the collectors along.
+import './helpers/rust-next-collector-engine.ts';
+import './helpers/rust-next-collector-command-engine.ts';
+
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'goog-')));

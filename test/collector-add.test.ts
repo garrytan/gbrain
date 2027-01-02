@@ -1,9 +1,8 @@
 /** `gbrain sources add <id> --kind <service>` for a collector: its flags, what it makes, and that it goes to the process that holds the brain. */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runRustNextSources } from '../src/cli/rust-next/sources.ts';
 import { validateCommandFlags } from '../src/cli/flag-validation.ts';
 import { runSources } from '../src/commands/sources.ts';
 import { collectorAddHelp, runCollectorAdd } from '../src/commands/sources-add-collector.ts';
@@ -72,15 +71,6 @@ describe('before the command runs', () => {
     expect(said[0]).toBe(await collectorAddHelp('post', collectors));
     expect(said.slice(1).join('\n')).not.toContain('--kind post');
   });
-});
-
-test('on the Rust engine the command says that it is not there yet, and makes nothing', async () => {
-  const listed = COLLECTORS as Record<string, ListedCollector>, home = mkdtempSync(join(tmpdir(), 'gbrain-collector-rust-'));
-  listed.post = collectors.post;
-  try {
-    await expect(runRustNextSources({ engine: 'rust-next', database_path: join(home, 'brain') } as never, ['add', 'mine', '--kind', 'post', '--account', 'alice'])).rejects.toThrow('sources of the kind post');
-    expect(readdirSync(home)).toEqual([]);
-  } finally { delete listed.post; rmSync(home, { recursive: true, force: true }); }
 });
 
 for (const managed of [false, true]) describe(`a collector's source, ${managed ? 'with' : 'without'} the write journal`, () => {
