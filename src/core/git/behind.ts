@@ -230,7 +230,7 @@ export function lastFetched(root: string): Date | null {
   const upstream = upstreamRef(root), branch = git(root, ['config', '--get', `branch.${git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim()}.merge`]).stdout.trim().replace(/^refs\/heads\//, '');
   const times = ['FETCH_HEAD', ...(upstream ? [fetchedNote(upstream), `logs/${upstream}`, `logs/${upstream.split('/').slice(0, 3).join('/')}/HEAD`] : [])].flatMap(name => {
     // git empties FETCH_HEAD before it reads the remote, and then lists what it read: without this branch in it, the fetch failed, still runs or was for another branch
-    try { const file = absGitPath(root, name), read = name === 'FETCH_HEAD' ? readFileSync(file, 'utf8') : null; return read === '' || (read && branch && !read.includes(`branch '${branch}' of `)) ? [] : [statSync(file).mtimeMs]; } catch { return []; }
+    try { const file = absGitPath(root, name), read = name === 'FETCH_HEAD' ? readFileSync(file, 'utf8') : null; return read === '' || (read && branch && !read.includes(`branch '${branch}' of `)) ? [] : [statSync(file).mtimeMs]; } catch { return []; } // silent-read-ok: no such trace, so the time comes from the others, or is unknown
   });
   return times.length ? new Date(Math.max(...times)) : null;
 }
