@@ -793,7 +793,6 @@ decide --what-if-threshold
 doctor --working-tree
 trust --no-accept-pending
 connect --url
-repos --unset
 doctor --no-assume-unchanged
 apply-migrations --only
 sources --abort
@@ -992,7 +991,6 @@ setup --remove
 config --path
 diag --run
 setup --agent
-hook --symref
 household --proposed-verb
 eval --tool
 doctor --bound-slug-prefixes
@@ -1217,7 +1215,6 @@ jobs --assign-corpus
 trust --reason
 custody --only
 relay --bobochang-decision
-sources --symref
 questions --defer
 maintain --to
 sources --scopes
@@ -2345,7 +2342,6 @@ pricing --json
 doctor --limit
 sources --audit
 founder --brain
-sources --unset
 config --no-schema-pack
 smoke-test --brain
 import --dim
@@ -2489,7 +2485,6 @@ doctor --push-only
 sources --accept-suggested
 decide --claims
 projections --only
-sources --glob
 jobs --synopsis
 doctor --approved
 git --no-commit-id
@@ -2776,7 +2771,6 @@ lint --accept-pending
 @export --brain
 sources --unindexed
 mounts --db-url
-hook --contains
 jobs --params
 sync --kind
 graph-query --type
@@ -3914,7 +3908,6 @@ features --max-cost
 autopilot --dimensions
 bootstrap --quiet
 friction --hint
-repos --glob
 doctor --scope
 embed --max-facts
 capture --subject
@@ -3972,7 +3965,6 @@ recall --row
 profile --cancel-by
 notability-eval --help
 doctor --no-suggestion
-bootstrap --glob
 creds --path
 engine --supabase
 usage --client
@@ -3998,7 +3990,6 @@ doctor --unsettle
 recall --model
 relay --description
 repair --prefer
-bootstrap --unset
 post-upgrade --workers
 diag --kind
 sources --keep-storage
@@ -4086,7 +4077,6 @@ doctor --relower
 capture --region
 serve --admin-token-file
 doctor --of
-doctor --glob
 git --autostash
 eval --budget-usd
 extract --concurrency
@@ -4668,7 +4658,6 @@ beliefs --archived-at
 upgrade --require-db
 ledger --currency
 post-upgrade --status
-hook --not
 forget --json
 takes --until
 repair --request-id
@@ -6305,7 +6294,6 @@ features --all
 repos --from-git
 config --timings
 capture --since
-jobs --branch
 friction --message
 mcp --qm
 serve --token-ttl
@@ -6490,7 +6478,6 @@ repair --stale
 repos --hard
 eval --slot-a-model
 doctor --scan-timeout
-hook --unset
 import --readers
 diag --help
 value --help
@@ -6520,7 +6507,6 @@ think --json
 status --redact-paths
 dream --drain
 advisor --apply
-repos --symref
 book-mirror --purge
 doctor --parallel
 skill-resolver --limit
@@ -7105,7 +7091,6 @@ calibration --url
 connect --issuer-url
 storage --card
 doctor --refresh-operations
-doctor --symref
 @apple-contacts --brain
 bootstrap --advertise
 eval --accept-pending
@@ -7981,7 +7966,6 @@ migrate --resume
 init --output
 init --pglite
 conversation-parser --json
-hook --glob
 jobs --older-than
 sources --add
 skill-resolver --bundled
@@ -8440,7 +8424,6 @@ edge-proposals --multimodal
 init --slugs-file
 hook --workspace
 integrations --auto
-bootstrap --symref
 sweep --follow
 dream --from
 doctor --columns
@@ -9089,7 +9072,6 @@ brainstorm --force
 book-mirror --dated-since
 skillopt --no-max-cost
 init --no-embedding
-bootstrap --not
 connect --status
 book-mirror --slugs
 skillpack-check --wait

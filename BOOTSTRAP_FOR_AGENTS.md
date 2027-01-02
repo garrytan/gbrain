@@ -262,9 +262,7 @@ placeholder). Trust the CLI's detection over your own guesses.
    environment config (npm-based; bun's fetching is proxy-incompatible there).
 3. Inside the session: `gbrain bootstrap attach`, then
    `gbrain bootstrap hooks --harness claude-code` (writes the committed
-   carrier), commit + push. The push goes to the session's own branch: ask the
-   human to merge it into the default branch. The hooks go live in the next
-   session that starts with that file; without it nothing is pushed by itself.
+   carrier), commit + push, and tell the human the hooks go live next session.
 4. In every later cloud session, run `gbrain bootstrap attach` before the work. Its
    record is gone with the previous machine, and nothing is pushed without it.
 
