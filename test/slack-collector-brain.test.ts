@@ -313,6 +313,59 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     }
   });
 
+  here('a page that the owner changed still follows Slack, message by message, also within a minute and below a message that was taken off', async () => {
+    const app = (when: number, text: string, more: Partial<FakeSlackMessage> = {}) => say(when, text, { user: undefined, subtype: 'bot_message', bot_id: 'BDEPLOY001', ...more });
+    const start = NOW - 3 * DAY, slug = 'slack/cgeneral01/2026-06-12', without = (words: RegExp) => (body: string) => body.split('\n').filter(line => !words.test(line)).join('\n');
+    const ready = async (...messages: FakeSlackMessage[]) => {
+      const fake = workspace(say(NOW - 30 * DAY, 'Long ago.'), ...messages), one = await added(fake, { skip: 'none' });
+      await one.sync();
+      await addCollectorSource(engine, { ...one.source, sourceId: one.source.id, settings: { skip: ['channel_join', 'bot_message'] } }, { slack: { everyMinutes: 15, load: async () => slackCollector } });
+      await one.sync(HOUR);
+      const day = fake.channels[1]!.messages, edit = (to: (body: string) => string) => rewrite(one.source, slug, to), body = async () => (await one.pages())[slug];
+      return { ...one, day, edit, body };
+    };
+    const gone = await ready(app(start, 'Build one.'), say(start + HOUR, 'The door code is 4471.'));
+    await gone.edit(without(/Build one/));
+    gone.day.pop();
+    await gone.sync(2 * HOUR);
+    expect(await gone.body()).toBeUndefined();
+
+    for (const isAppFirst of [true, false]) {
+      const [first, second] = [start, start + 20_000], lunch = say(isAppFirst ? second : first, 'Lunch at noon today?'), build = app(isAppFirst ? first : second, 'Build one is out now.');
+      const both = await ready(...isAppFirst ? [build, lunch] : [lunch, build]);
+      await both.edit(body => isAppFirst ? without(/Build one/)(body).replace('noon', 'one') : without(/Lunch/)(body).replace('out now', 'broken'));
+      both.day.push(say(start + 2 * HOUR, 'One more thing.'));
+      for (const hours of [2, 3, 30]) {
+        await both.sync(hours * HOUR, { full: hours === 3 });
+        const messages = (await both.body())!.split('## Notes')[0]!;
+        expect(messages.split('Lunch at noon today?')).toHaveLength(2);
+        expect(messages.includes('Build one is broken.')).toBe(!isAppFirst);
+        expect(messages.split('BDEPLOY001')).toHaveLength(isAppFirst ? 1 : 2);
+      }
+    }
+
+    const thread = await ready(app(start, 'Build one.', { replies: [say(start + HOUR, 'Works for me.'), say(start + 2 * HOUR, 'For me too.')] }), say(start + 3 * HOUR, 'Lunch?'));
+    await thread.edit(without(/Build one/));
+    for (const hours of [2, 3, 30, 31]) {
+      thread.day.push(say(start + hours * 60_000, `Word ${hours}.`));
+      await thread.sync(hours * HOUR, { full: hours === 31 });
+      for (const text of ['Works for me.', 'For me too.', 'Lunch?', '(message deleted)']) expect((await thread.body())!.split(text)).toHaveLength(2);
+      expect(await thread.body()).not.toContain('Build one.');
+    }
+    thread.day[1]!.replies!.length = 0;
+    await thread.sync(32 * HOUR, { full: true });
+    expect(await thread.body()).not.toMatch(/Works for me|For me too|message deleted/);
+
+    const lines = await ready(app(start, 'Build one.\nThanks!'), say(start + HOUR, 'Lunch?\nThanks!'), app(start + 2 * HOUR, 'The key is 4471.\nBring a torch.'));
+    await lines.edit(body => without(/Build one|4471/)(body).replace('Thanks!\n', ''));
+    lines.day.push(say(start + 3 * HOUR, 'One more thing.'));
+    for (const hours of [2, 3]) {
+      await lines.sync(hours * HOUR, { full: hours === 3 });
+      for (const text of ['Thanks!', 'Bring a torch.', 'BDEPLOY001']) expect((await lines.body())!.split(text)).toHaveLength(2);
+      expect(await lines.body()).not.toMatch(/Build one|4471/);
+    }
+  });
+
   here('a start given as a day begins at midnight in the source\'s time zone, also when the zone was given before', async () => {
     const fake = workspace(say(Date.parse('2026-06-09T14:30:00Z'), 'Still the ninth in Tokyo.'), say(Date.parse('2026-06-09T15:30:00Z'), 'Early on the tenth in Tokyo.'));
     const { source, sync, pages } = await added(fake, { timezone: 'Asia/Tokyo', start: 'now' });

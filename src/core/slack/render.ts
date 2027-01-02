@@ -235,16 +235,14 @@ export function slackDayMessages(input: Pick<SlackDayInput, 'messages' | 'replie
   return out;
 }
 
-/**
- * The messages on a stored day page, without what others wrote on it. The page's header says which they are, and each has the
- * lines of its minute with its mark, or the next ones left there when somebody changed its text. On a page from before that,
- * what looks like a message is one, and has the id of the one in `shown` that says the same; without one, or when there are
- * fewer of those, it is taken for the first of its minute, which keeps it when in doubt.
- */
-export function slackStoredMessages(page: { text: string; ids: unknown }, dayStart: number, shown: readonly SlackPageMessage[]): SlackPageMessage[] {
-  const blocks: Array<{ minute: number; words: string; lines: string[] }> = [];
+interface SlackPageBlock { minute: number; words: string; lines: string[] }
+const minuteOf = (ts: string) => Math.floor(tsMs(ts) / 60_000) * 60_000;
+
+/** What looks like a message on a day page, each with the lines up to the next one. */
+function messageBlocks(text: string): SlackPageBlock[] {
+  const blocks: SlackPageBlock[] = [];
   let open: string[] | null = null;
-  for (const line of withoutOwnText(page.text).split('\n')) {
+  for (const line of withoutOwnText(text).split('\n')) {
     const [, , day, hour, minute, half, words = ''] = MESSAGE_RE.exec(line) ?? [];
     if (day !== undefined && !words.startsWith(FORWARD)) {
       open = [line];
@@ -253,7 +251,54 @@ export function slackStoredMessages(page: { text: string; ids: unknown }, daySta
     } else if (!line.trim()) open = null;
     else open?.push(line);
   }
-  const minuteOf = (ts: string) => Math.floor(tsMs(ts) / 60_000) * 60_000;
+  return blocks;
+}
+
+/** A message's first line without its words, and with `words` in their place. */
+function saying(m: SlackPageMessage, words: string): string {
+  const first = m.lines[0]!, said = MESSAGE_RE.exec(first)?.[6] ?? '';
+  return `${first.slice(0, first.length - said.length)}${[BROADCAST, REPLY].find(mark => `${said} `.startsWith(mark)) ?? ''}${words}`.trimEnd();
+}
+
+/** A message whose text somebody took off the page while answers below it stay: only its place. */
+export const slackPlaceOf = (m: SlackPageMessage): SlackPageMessage => ({ ...m, mark: m.mark ?? markOf(m), isPlace: true, lines: [saying(m, DELETED)] });
+
+/**
+ * What stands on a page now of each of its messages, `made`, as they were when it was saved: its lines, also changed ones,
+ * and nothing for one that somebody took off. In one minute the same text comes first, then what is most alike.
+ */
+export function slackStandingLines(text: string, made: readonly SlackPageMessage[]): Map<string, string[]> {
+  const left = Map.groupBy(messageBlocks(text), b => b.minute), found = new Map<SlackPageMessage, string[]>();
+  const wordsOf = (lines: string[]) => new Set(lines.join(' ').split(/\s+/));
+  const pairs = made.flatMap(m => (left.get(minuteOf(m.ts)) ?? []).map(b => {
+    const [is, was] = [wordsOf(b.lines), wordsOf(m.lines)];
+    return { m, b, alike: textOf(b) === textOf(m) ? 2 : is.intersection(was).size / is.union(was).size };
+  })).sort((a, b) => b.alike - a.alike);
+  const taken = new Set<SlackPageBlock>();
+  for (const { m, b } of pairs) if (!found.has(m) && !taken.has(b)) { found.set(m, b.lines); taken.add(b); }
+  for (const m of made) {
+    if (found.has(m)) continue;
+    // Without its first line, the rest of a message stands under the one before it.
+    const rest = m.lines.slice(1).filter(line => {
+      for (const [other, lines] of found) {
+        const count = (all: string[]) => all.filter(one => one === line).length;
+        if (count(lines) > count(other.lines)) { lines.splice(lines.lastIndexOf(line), 1); return true; }
+      }
+      return false;
+    });
+    if (rest.length) found.set(m, [saying(m, ''), ...rest]);
+  }
+  return new Map([...found].map(([m, lines]) => [m.ts, lines]));
+}
+
+/**
+ * The messages on a stored day page, without what others wrote on it. The page's header says which they are, and each has the
+ * lines of its minute with its mark, or the next ones left there when somebody changed its text. On a page from before that,
+ * what looks like a message is one, and has the id of the one in `shown` that says the same; without one, or when there are
+ * fewer of those, it is taken for the first of its minute, which keeps it when in doubt.
+ */
+export function slackStoredMessages(page: { text: string; ids: unknown }, dayStart: number, shown: readonly SlackPageMessage[]): SlackPageMessage[] {
+  const blocks = messageBlocks(page.text);
   let parent: string | null = null;
   const below = (m: Omit<SlackPageMessage, 'parent'>): SlackPageMessage => {
     if (!m.isReply) parent = m.ts;

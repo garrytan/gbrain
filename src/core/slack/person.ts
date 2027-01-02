@@ -35,13 +35,12 @@
  */
 import { ConnectorAuthError, ConnectorNetworkError, ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
-import { withoutOwnText } from '../google/own-text-section.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { classifyConnectorError } from '../connectors/item-holds.ts';
 import { SlackAging, type SlackPageMessage } from './aging.ts';
 import { CollectorStoppedError, type CollectorStop } from '../connectors/saving.ts';
 import { SlackScopeMissingError, type SlackApi, type SlackHistoryPage } from './client.ts';
-import { forwardedMessages, markOf, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayMessages, slackDayStartMs, slackPagePath, slackStoredMessages } from './render.ts';
+import { forwardedMessages, markOf, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayMessages, slackDayStartMs, slackPagePath, slackPlaceOf, slackStandingLines, slackStoredMessages } from './render.ts';
 import { SLACK_CHAT_KINDS, type SlackAccount, type SlackChannelInfo, type SlackChat, type SlackChatKind, type SlackMessage, type SlackSkippable, type SlackUser } from './types.ts';
 
 const HOUR = 3_600_000;
@@ -449,15 +448,16 @@ class PersonRun {
     if (!kept.length) return [];
     // `stored` is the page as it was made. What the owner took off it since stays off, and what they corrected stays corrected.
     const standing = await this.shelf.page(path, chat, day, true);
-    const now = withoutOwnText(standing === null ? '' : parseMarkdown(standing).compiled_truth), lines = new Set(now.split('\n').map(line => line.trim()));
-    const still = new Map(slackStoredMessages({ text: now, ids }, start, shown).map(m => [m.ts, m.lines]));
+    const still = slackStandingLines(standing === null ? '' : parseMarkdown(standing).compiled_truth, stored);
+    const answered = new Set(kept.filter(m => still.has(m.ts)).map(m => m.parent));
     const out = kept.flatMap(m => {
-      const there = still.get(m.ts) ?? m.lines.filter(line => line.trim() && lines.has(line.trim())), mark = m.mark ?? markOf(m);
-      if (!there.length) return [];
+      const there = still.get(m.ts), mark = m.mark ?? markOf(m);
+      // An answer is found and aged by the message above it, so that one keeps its place.
+      if (!there || m.isPlace && m.mark) return answered.has(m.ts) ? [slackPlaceOf(m)] : [];
       const isCorrected = markOf({ lines: there }) !== mark, since = isCorrected ? undefined : left.get(m.ts)?.lines;
       return [since ? { ...m, lines: since, mark: undefined } : { ...m, lines: there, mark }];
     });
-    return out.length || messages.length ? out : null;
+    return out.length || messages.length || still.size ? out : null;
   }
 
   /** What belongs on a page: with `start`, a message from before it only if its thread got a reply since. */

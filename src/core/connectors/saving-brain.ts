@@ -539,22 +539,24 @@ class BrainRun {
     const page = await this.ownPage(item);
     if (!page) { this.forget(item); return { status: 'absent' }; }
     const { slug } = page;
-    const stored = await storedConnectorPage(this.engine, this.row.id, slug, 'collector page taken away');
-    if (stored && await hasSomebodysText(this.engine, stored, COLLECTOR_KIND)) {
-      const { collector_part: part, visibility } = stored.frontmatter;
-      const left = withoutItsItem(await pageAsRendered(this.engine, stored, COLLECTOR_KIND), this.source.account.service);
-      const saved = await this.savePage({ item, path: pathOf(page), markdown: serializePageToMarkdown(left, await this.engine.getTags(slug, { sourceId: this.row.id })), private: visibility === 'private', ...(typeof part === 'string' ? { part } : {}) });
-      if (saved.status === 'refused') return saved;
-      if (saved.status === 'removed_by_owner') return { status: 'absent' };
-      return { status: saved.status === 'pending' ? 'pending' : 'kept', slug };
-    }
     return this.attempt({ item }, slug, async (): Promise<PageDeleted> => {
+      const stored = await storedConnectorPage(this.engine, this.row.id, slug, 'collector page taken away');
+      if (stored && await hasSomebodysText(this.engine, stored, COLLECTOR_KIND)) return this.keepForNotes(item, pathOf(page), stored);
       await deleteConnectorPage(this.ctx, pathOf(page), '', `the item was deleted at ${this.source.account.service}`);
       if (this.managed?.pendingSlugs().has(slug)) { this.open.set(item, { slug }); return { status: 'pending', slug }; }
       this.forget(item);
       this.outcome.result.deleted++;
       return { status: 'deleted', slug };
     });
+  }
+
+  private async keepForNotes(item: string, path: string, stored: Page): Promise<PageDeleted> {
+    const { slug } = stored, { collector_part: part, visibility } = stored.frontmatter;
+    const left = withoutItsItem(await pageAsRendered(this.engine, stored, COLLECTOR_KIND), this.source.account.service);
+    const saved = await this.savePage({ item, path, markdown: serializePageToMarkdown(left, await this.engine.getTags(slug, { sourceId: this.row.id })), private: visibility === 'private', ...(typeof part === 'string' ? { part } : {}) });
+    if (saved.status === 'refused') return saved;
+    if (saved.status === 'removed_by_owner') return { status: 'absent' };
+    return { status: saved.status === 'pending' ? 'pending' : 'kept', slug };
   }
 
   private async *items(part?: string): AsyncGenerator<SavedItem> {
