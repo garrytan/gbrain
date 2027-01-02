@@ -9,11 +9,11 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["harness/ghome-reconciler.ts", "e966f1c8a313813b31c40d012b2238a186c252e92101b0f6bea62661e4b36051"],
 
-  ["harness/openclaw-adapter.ts", "2a929f87f23ad817affe7fdeb6e48a6dc173bbd64cd05c1cab7106fc0ae854c2"],
+  ["harness/openclaw-adapter.ts", "4a36fd5493c1fe8718e7fac929d5353062d602cfeed1eeb5224d9a480b08f732"],
 
   ["harness/types.ts", "9483bfc9b5ad100ff737c255b61aa36ad067db3d66fbe5084670c11139d7ad77"],
 
-  ["listener.ts", "1e1eb80d3158e0598900d2d066b9aec4b4986d89131c34a29690ff1ab553f901"],
+  ["listener.ts", "2e03da216b68e14bd40e3c088914c150fdf1db91b90bc821bed862dea8fad0d4"],
 
   ["mcp-server.ts", "6c667873783bf0a15badd6c430341fe13271bf0dd8f718735dacbb7e0c3f549c"],
 
