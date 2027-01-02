@@ -860,6 +860,16 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await goesOnWith(all, [{ role: 'user', text: `Thanks, ${mark(all)}.` }], timed(all, ''));
   }));
 
+  for (const [how, line] of [['bold names', (who: string, text: string) => `**${who}** ${text}`], ['quoted messages', (who: string, text: string) => `> ${who}: ${text}`]] as const) test(`without an id that goes on with something else is listed, with ${how}`, () => inHome(async () => {
+    await fresh();
+    const c = chat(), state = newFixtureState([c]);
+    for (const turn of c.turns) turn.text += how === 'quoted messages' ? '\nAnd more.' : '';
+    const turns = [...c.turns, { role: 'user' as const, text: 'Explain interest rates.' }, { role: 'assistant' as const, text: 'They are the price of money.' }];
+    await oldPage(c, {}, { body: turns.map(t => line(t.role === 'user' ? 'User' : 'Assistant', how === 'quoted messages' ? t.text.replace('\n', '\n> ') : t.text)).join('\n') });
+    goOn(c);
+    expect(await sync(state)).toMatchObject({ undecided: 1, ingest: { imported: 0 } });
+  }));
+
   for (const how of ['with names', 'without names', 'with questions as headings']) test(`without an id that begins with something else is listed, ${how}`, () => inHome(async () => {
     await fresh();
     const c = chat(), state = newFixtureState([c]);

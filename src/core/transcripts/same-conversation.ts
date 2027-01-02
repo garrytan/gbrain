@@ -22,8 +22,8 @@ const key = (line: string): string => line.normalize('NFC').replace(/[\s\u200b\u
 
 export interface ComparableMessage { role: TranscriptMessage['role']; /** The message as saved and as sent: a page may have either. */ texts: readonly string[] }
 
-/** `bare`: without a quote mark. */
-interface Line { full: string; bare: string | null }
+/** `bare`: without a quote mark. `labels`: what on it can be a speaker's name. */
+interface Line { full: string; bare: string | null; labels: string[] }
 /** A line that says `text` behind `label`, which is null when nothing stands before it. */
 interface Head { line: number; label: string | null; bare: boolean }
 
@@ -46,8 +46,9 @@ export function pageWords(bodies: readonly string[]): PageWords {
       const full = key(raw);
       if (!full) continue;
       const unquoted = /^\s*>/.test(raw) ? raw.replace(/^\s*>/, '') : null, line = page.lines.length;
-      page.lines.push({ full, bare: unquoted === null ? null : key(unquoted) });
-      for (const { text, ...head } of [...headsOf(raw, false, line), ...(unquoted === null ? [] : headsOf(unquoted, true, line))]) (page.heads.get(text) ?? page.heads.set(text, []).get(text)!).push(head);
+      const heads = [...headsOf(raw, false, line), ...(unquoted === null ? [] : headsOf(unquoted, true, line))];
+      page.lines.push({ full, bare: unquoted === null ? null : key(unquoted), labels: heads.flatMap(({ label }) => label ?? []) });
+      for (const { text, ...head } of heads) (page.heads.get(text) ?? page.heads.set(text, []).get(text)!).push(head);
     }
   }
   return page;
@@ -212,8 +213,8 @@ export function heldMessages(page: PageWords, messages: readonly ComparableMessa
     const names = [...labels.values()];
     for (let line = 0; line < lines.length && !others; line++) {
       if (covered.has(line)) continue;
-      const { full } = lines[line]!;
-      others = names.includes(NO_LABEL) && (line > 0 || !full.startsWith('#')) || names.includes(labelKey(full)) || headsOf(full, false, line).some(head => head.label !== null && names.includes(`:${labelKey(head.label)}`));
+      const { full, labels: on } = lines[line]!;
+      others = names.includes(NO_LABEL) && (line > 0 || !full.startsWith('#')) || names.includes(labelKey(full)) || on.some(label => names.includes(`:${labelKey(label)}`));
     }
   }
   return { spans, others };
