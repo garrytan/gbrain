@@ -204,9 +204,17 @@ function chatNames(channel: SlackChannelInfo): { title: string; line: string } {
   return { title: `#${name}`, line: `**Channel:** #${inline(name)}` };
 }
 
-/** The ids in a page's header, in a tenth of the room Slack's own take: base 36, and a thread's behind an `@`. */
+/**
+ * A message in the page's header: its Slack id in base 36, whether it is a reply (`+`), was also sent to the channel (`@` and
+ * the thread's id) or is only a deleted one's place (`-`), and after a `.` a mark of its text, which tells its lines from
+ * others of the same minute.
+ */
 const shortId = (ts: string) => Math.round(Number(ts) * 1e6).toString(36);
 const longId = (short: string) => (parseInt(short, 36) / 1e6).toFixed(6);
+const textOf = (m: Pick<SlackPageMessage, 'lines'>) => m.lines.join('\n').trimEnd();
+const markOf = (m: Pick<SlackPageMessage, 'lines'>) => (parseInt(createHash('sha256').update(textOf(m)).digest('hex').slice(0, 8), 16) % 36 ** 4).toString(36);
+const headerWord = (m: SlackPageMessage) => `${shortId(m.ts)}${m.thread ? `@${shortId(m.thread)}` : m.isReply ? '+' : ''}${m.isPlace ? '-' : ''}.${markOf(m)}`;
+const WORD_RE = /^([0-9a-z]+)(?:@([0-9a-z]+)|(\+))?(-)?\.([0-9a-z]+)$/;
 
 /** What Slack shows of the day, as it stands on the page. */
 export function slackDayMessages(input: Pick<SlackDayInput, 'messages' | 'replies' | 'users' | 'skip'>): SlackPageMessage[] {
@@ -219,7 +227,7 @@ export function slackDayMessages(input: Pick<SlackDayInput, 'messages' | 'replie
   for (const m of input.messages) {
     if (skippedMessage(m, input.skip)) continue;
     if (m.subtype === 'thread_broadcast') { put(m, BROADCAST, { isReply: false, thread: m.thread_ts ?? '0', parent: null }); continue; }
-    const parent = put(m, '', { isReply: false, thread: null, parent: null });
+    const parent = put(m, '', { isReply: false, thread: null, parent: null }).ts;
     for (const reply of input.replies.get(m.ts) ?? []) {
       if (reply.subtype !== 'thread_broadcast' && !skippedMessage(reply, input.skip)) put(reply, REPLY, { isReply: true, thread: null, parent });
     }
@@ -228,52 +236,59 @@ export function slackDayMessages(input: Pick<SlackDayInput, 'messages' | 'replie
 }
 
 /**
- * The messages on a stored day page, without what others wrote on it. The page's header has their ids in the same order, so
- * the lines of a minute take the ids of that minute; a line of a minute without one isn't Slack's. Where their numbers differ,
- * because somebody took a line out or put one in, and on a page from before the ids, a message takes the id of the one in
- * `shown` that says the same. One that stays without is taken for the first of its minute, which keeps it when in doubt.
+ * The messages on a stored day page, without what others wrote on it. The page's header says which they are, and each has the
+ * lines of its minute with its mark, or the next ones left there when somebody changed its text. On a page from before that,
+ * what looks like a message is one, and has the id of the one in `shown` that says the same; without one, or when there are
+ * fewer of those, it is taken for the first of its minute, which keeps it when in doubt.
  */
 export function slackStoredMessages(page: { text: string; ids: unknown }, dayStart: number, shown: readonly SlackPageMessage[]): SlackPageMessage[] {
-  interface Line extends SlackPageMessage { minute: number }
-  const stored: Line[] = [];
-  let open: Line | null = null;
+  const blocks: Array<{ minute: number; words: string; lines: string[] }> = [];
+  let open: string[] | null = null;
   for (const line of withoutOwnText(page.text).split('\n')) {
     const [, , day, hour, minute, half, words = ''] = MESSAGE_RE.exec(line) ?? [];
     if (day !== undefined && !words.startsWith(FORWARD)) {
+      open = [line];
       // A page's last line loses the space at its end.
-      const said = `${words} `, marker = [BROADCAST, REPLY].find(mark => said.startsWith(mark)) ?? '';
-      open = { ts: '', minute: Date.parse(`${day}T${String(Number(hour) % 12 + (half === 'P' ? 12 : 0)).padStart(2, '0')}:${minute}:00Z`),
-        isPlace: said.slice(marker.length).trim() === DELETED, isReply: marker === REPLY, thread: marker === BROADCAST ? '0' : null, parent: null, lines: [line] };
-      stored.push(open);
+      blocks.push({ minute: Date.parse(`${day}T${String(Number(hour) % 12 + (half === 'P' ? 12 : 0)).padStart(2, '0')}:${minute}:00Z`), words: `${words} `, lines: open });
     } else if (!line.trim()) open = null;
-    else open?.lines.push(line);
+    else open?.push(line);
   }
   const minuteOf = (ts: string) => Math.floor(tsMs(ts) / 60_000) * 60_000;
-  const ids = typeof page.ids !== 'string' ? null
-    : Map.groupBy(page.ids.split(' ').map(word => word.split('@')).map(([ts, thread]) => ({ ts: longId(ts!), thread: thread ? longId(thread) : null })), id => minuteOf(id.ts));
-  const now = Map.groupBy(shown, m => minuteOf(m.ts)), taken = new Set(shown.map(m => m.ts));
-  const text = (m: SlackPageMessage) => m.lines.join('\n').trimEnd();
-  const own = new Set<Line>();
-  for (const [minute, all] of Map.groupBy(stored, m => m.minute)) {
-    const has = ids?.get(minute);
-    // Slack puts nothing on a day that is older than it.
-    if (ids ? !has : minute < Math.floor(dayStart / 60_000) * 60_000) continue;
-    let spare = has ? all.length - has.length : 0;
-    const lines = all.filter((m, i) => !(spare > 0 && all.slice(0, i).some(o => text(o) === text(m)) && spare--));
-    const are = [...now.get(minute) ?? []];
-    let first = minute * 1000;
-    for (const [i, m] of lines.entries()) {
-      const at = are.findIndex(is => text(is) === text(m));
-      const is = has?.length === lines.length ? has[i] : at < 0 ? undefined : are.splice(at, 1)[0];
-      if (is) { m.ts = is.ts; if (m.thread !== null) m.thread = is.thread ?? '0'; }
-      else { do m.ts = (first++ / 1e6).toFixed(6); while (taken.has(m.ts)); }
-    }
-    for (const m of lines) own.add(m);
+  let parent: string | null = null;
+  const below = (m: Omit<SlackPageMessage, 'parent'>): SlackPageMessage => {
+    if (!m.isReply) parent = m.ts;
+    return { ...m, parent: m.isReply ? parent : null };
+  };
+  if (typeof page.ids === 'string') {
+    const words = page.ids.split(' ').flatMap(word => {
+      const [, id, thread, reply, place, mark] = WORD_RE.exec(word) ?? [];
+      return id ? [{ ts: longId(id), thread: thread ? longId(thread) : null, isReply: !!reply, isPlace: !!place, mark: mark! }] : [];
+    });
+    const left = Map.groupBy(blocks, b => b.minute), lines = new Map<object, string[]>();
+    const take = (word: typeof words[number], isIt: (lines: { lines: string[] }) => boolean) => {
+      const there = left.get(minuteOf(word.ts)) ?? [], at = there.findIndex(isIt);
+      if (at >= 0) lines.set(word, there.splice(at, 1)[0]!.lines);
+    };
+    for (const word of words) take(word, b => markOf(b) === word.mark);
+    for (const word of words) if (!lines.has(word)) take(word, () => true);
+    return words.map(({ mark: _, ...word }, i) => below({ ...word, lines: lines.get(words[i]!) ?? [] })).filter(m => m.lines.length);
   }
-  let parent: Line | null = null;
-  const messages = stored.filter(m => own.has(m));
-  for (const m of messages) if (m.isReply) m.parent = parent; else parent = m;
-  return messages;
+  const taken = new Set(shown.map(m => m.ts)), now = Map.groupBy(shown, m => `${minuteOf(m.ts)} ${textOf(m)}`);
+  const were = Map.groupBy(blocks, b => `${b.minute} ${textOf(b)}`);
+  const firstOf = (minute: number): string => {
+    for (let at = minute * 1000; ; at++) {
+      const ts = (at / 1e6).toFixed(6);
+      if (!taken.has(ts)) { taken.add(ts); return ts; }
+    }
+  };
+  // Slack puts nothing on a day that is older than it.
+  return blocks.filter(b => b.minute >= Math.floor(dayStart / 60_000) * 60_000).map(b => {
+    const key = `${b.minute} ${textOf(b)}`, same = now.get(key) ?? [];
+    const is = same.length >= were.get(key)!.length ? same[were.get(key)!.indexOf(b)] : undefined;
+    const marker = [BROADCAST, REPLY].find(mark => b.words.startsWith(mark)) ?? '';
+    return below({ ts: is?.ts ?? firstOf(b.minute), lines: b.lines, isReply: marker === REPLY, thread: marker === BROADCAST ? is?.thread ?? '0' : null,
+      isPlace: b.lines.length === 1 && b.words.slice(marker.length).trim() === DELETED });
+  });
 }
 
 export function renderSlackDay(input: SlackDayInput): string {
@@ -293,7 +308,7 @@ export function renderSlackDay(input: SlackDayInput): string {
     slack_channel: channel.name,
     ...(channel.kind ? { slack_chat_kind: channel.kind } : {}),
     messages: count,
-    ...(count ? { slack_ids: messages.map(m => shortId(m.ts) + (m.thread ? `@${shortId(m.thread)}` : '')).join(' ') } : {}),
+    ...(count ? { slack_ids: messages.map(headerWord).join(' ') } : {}),
     ...(isPrivate ? { visibility: 'private' } : {}),
   };
   const lines = [`# ${inline(names.title)} ${day}`, '',
