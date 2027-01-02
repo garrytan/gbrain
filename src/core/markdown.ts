@@ -1277,7 +1277,9 @@ function extractTags(frontmatter: Record<string, unknown>): string[] {
   const tags = frontmatter.tags;
   if (!tags) return [];
   // Only scalar items are tags: stringifying a nested array would expand a YAML alias bomb.
-  if (Array.isArray(tags)) return tags.filter(t => t instanceof Date || (t !== null && typeof t !== 'object')).map(String);
+  if (Array.isArray(tags)) return tags.filter(t => t instanceof Date || (t !== null && typeof t !== 'object')).map(coerceFrontmatterString);
+  // A lone unquoted date or number (`tags: 2026-05-01`) is one tag, as it is when quoted.
+  if (tags instanceof Date || typeof tags === 'number') return [coerceFrontmatterString(tags)];
   if (typeof tags === 'string') return tags.split(',').map(t => t.trim()).filter(Boolean);
   return [];
 }
