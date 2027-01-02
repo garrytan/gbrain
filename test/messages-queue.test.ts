@@ -156,7 +156,11 @@ describe('saving', () => {
     expect(brain.pages().length).toBe(0);
     expect(messageConnection(queue)).toMatchObject({ unsaved_messages: 0, held_groups: 2 });
     expect(await queue.forgetSaved(T0 + 400 * DAY)).toBe(0);
-    queue.receive([msg({ ...group, direction: 'out', sender: null, senderName: null, text: 'I am in' }), msg({ ...group, text: 'great' })]);
+    const own = { ...group, direction: 'out' as const, sender: null, senderName: null };
+    queue.receive([msg({ ...own, text: 'reacted with 👍', sign: true }), msg({ ...own, text: 'voted in a poll', sign: true }), msg({ ...own, change: { kind: 'deleted', sentAt: null } })]);
+    await brain.save(queue);
+    expect([brain.pages().length, messageConnection(queue).held_groups]).toEqual([0, 2]);
+    queue.receive([msg({ ...own, text: 'I am in' }), msg({ ...group, text: 'great' })]);
     await brain.save(queue);
     const all = brain.text();
     for (const text of ['two months ago', 'yesterday', 'I am in', 'great']) expect(times(all, `: ${text}\n`)).toBe(1);

@@ -40,6 +40,8 @@ export interface ChatMessage {
   attachments: string[];
   /** The message this one replies or reacts to: its possible keys here, and who wrote it (`null`: the owner). */
   answers?: { keys: readonly string[]; by: { sender: string; senderName: string | null; senderSaved: boolean } | null };
+  /** A reaction or a vote. Whoever only does that in a group has not written there. */
+  sign?: true;
   /** Set when this message changes an earlier one: the earlier text stays on the page. */
   change?: { kind: 'edited' | 'deleted'; sentAt: string | null };
 }

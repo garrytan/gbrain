@@ -237,7 +237,7 @@ describe('what a message says', () => {
     expect(says({ imageMessage: { caption: 'us' } })).toEqual({ text: 'us', attachments: ['photo'] });
     expect(says({ audioMessage: { ptt: true } })).toEqual({ text: null, attachments: ['voice note'] });
     expect(says({ documentMessage: { fileName: 'plan.pdf' } })).toEqual({ text: null, attachments: ['document: plan.pdf'] });
-    expect(says({ reactionMessage: { text: '👍' } })).toEqual({ text: 'reacted with 👍', attachments: [] });
+    expect(says({ reactionMessage: { text: '👍' } })).toEqual({ text: 'reacted with 👍', attachments: [], sign: true });
     expect(says({ pollCreationMessageV3: { name: 'When?', options: [{ optionName: '3' }] } })).toEqual({ text: 'Poll: When?\n- 3', attachments: [] });
     expect(says({ brandNewMessage: {} })!.attachments[0]).toContain('brandNew');
     expect(says({ protocolMessage: {} })).toBeNull();

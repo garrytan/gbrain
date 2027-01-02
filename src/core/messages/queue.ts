@@ -205,7 +205,7 @@ export class MessageQueue {
 
   /**
    * Puts messages on disk; returns how many were new. A message delivered twice counts once. Messages of a group in
-   * which the owner has written nothing yet are held: they stay here, without an end, and all go to their pages once he
+   * which the owner has written nothing yet are held (a reaction, a vote or a deletion isn't writing): they stay here, without an end, and all go to their pages once he
    * writes there or `releaseHeld` is called.
    */
   receive(messages: readonly ChatMessage[], now: number = Date.now()): number {
@@ -218,7 +218,7 @@ export class MessageQueue {
         if (![message.sentAt, message.change?.sentAt ?? message.sentAt].every(at => Number.isFinite(Date.parse(at)))) throw new Error(`message without a valid time from ${this.app}`);
         if (message.otherKeys?.some(key => this.sentAt(key) !== null)) continue;
         const chat = this.resolve(message.chat);
-        if (message.group && message.direction === 'out') this.join(chat);
+        if (message.group && message.direction === 'out' && !message.sign && message.change?.kind !== 'deleted') this.join(chat);
         const fresh = insert.run(message.key, chat, new Date(message.sentAt).toISOString(), JSON.stringify({ ...message, otherKeys: undefined }), now, message.group ? 1 : 0).changes > 0;
         if (!fresh) continue;
         added++;

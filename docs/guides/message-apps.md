@@ -19,7 +19,8 @@ From then on every message is saved: who wrote it, when, in which chat, and whic
 files are named, not stored. An edit or a deletion adds a line, and the first text stays. A name you haven't saved in
 your phone comes with the last four digits of its number, because anyone can call himself anything.
 
-**Groups:** a group's messages are saved once you have written in it, including what was said before. To save every group:
+**Groups:** a group's messages are saved once you have written in it, including what was said before. A reaction or a
+vote doesn't count. To save every group:
 
 ```bash
 gbrain config set messages.whatsapp.groups all

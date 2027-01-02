@@ -81,7 +81,7 @@ function contactOf({ displayName, vcard }: { displayName?: string; vcard?: strin
 }
 
 /** What a message says, in words and one word per attachment; null when it is WhatsApp's own housekeeping. */
-export function contentOf(raw: Record<string, any> | null | undefined, baileys: BaileysRead): { text: string | null; attachments: string[] } | null {
+export function contentOf(raw: Record<string, any> | null | undefined, baileys: BaileysRead): Pick<ChatMessage, 'text' | 'attachments' | 'sign'> | null {
   const content = baileys.normalizeMessageContent(raw);
   const type = content && Object.keys(content).find(name => !KEYS_ONLY.has(name) && content[name] !== null && content[name] !== undefined);
   if (!content || !type) return null;
@@ -96,7 +96,7 @@ export function contentOf(raw: Record<string, any> | null | undefined, baileys: 
     case 'extendedTextMessage': return { text: body.text || null, attachments: [] };
     case 'audioMessage': return { text: null, attachments: [body.ptt ? 'voice note' : 'audio'] };
     case 'documentMessage': return { text: words([body.caption]), attachments: [`document${body.fileName ? `: ${body.fileName}` : ''}`] };
-    case 'reactionMessage': return { text: body.text ? `reacted with ${body.text}` : 'took a reaction back', attachments: [] };
+    case 'reactionMessage': return { text: body.text ? `reacted with ${body.text}` : 'took a reaction back', attachments: [], sign: true };
     case 'contactMessage': return { text: null, attachments: [`contact: ${contactOf(body)}`] };
     case 'contactsArrayMessage': return { text: null, attachments: [`contacts: ${(body.contacts ?? []).map(contactOf).join(', ')}`] };
     case 'locationMessage':
@@ -104,7 +104,7 @@ export function contentOf(raw: Record<string, any> | null | undefined, baileys: 
     case 'pollCreationMessage':
     case 'pollCreationMessageV2':
     case 'pollCreationMessageV3': return { text: words([`Poll: ${body.name ?? ''}`, ...(body.options ?? []).map((o: any) => `- ${o.optionName}`)]), attachments: [] };
-    case 'pollUpdateMessage': return { text: 'voted in a poll', attachments: [] };
+    case 'pollUpdateMessage': return { text: 'voted in a poll', attachments: [], sign: true };
     case 'eventMessage': {
       const [starts, ends] = [body.startTime, body.endTime].map(at => { const seconds = baileys.toNumber(at); return seconds > 0 ? `${new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC` : null; });
       return { text: words([`${body.isCanceled ? 'Cancelled event' : 'Event'}: ${body.name ?? ''}`, starts && `When: ${starts}${ends ? ` to ${ends}` : ''}`, body.description, body.location?.name, body.joinLink]), attachments: [] };
