@@ -129,6 +129,8 @@ export interface RedactedSession {
   imperativeFlags?: readonly boolean[];
   /** Session-wide claimed secret echo dictionary from redactSession, reused for metadata redaction. */
   echoValues?: EchoDictionary;
+  /** What stood after a password label and can be words: earlier versions hid it in the whole session (#13618). */
+  besideLabel?: EchoDictionary;
   /** The logins with the shape of an address that some text of the session gives away. */
   logins?: ReadonlySet<string>;
   /** Per message: where the secrets stood in its text (well-formed, `sanitizeForJsonb`). User patterns are not listed. */
@@ -213,8 +215,9 @@ export function loadImportRedactionPatterns(userPatternsPath?: string): ImportRe
  * Also opted in for this lane only: the `labeled_credential` detector
  * (`secret-scan-labeled.ts`), which claims a low-entropy value typed after a
  * password / login / credentials label (`password: hunter2`, `login alice /
- * hunter2`); a claimed value of 8+ characters that is not a stoplisted word
- * joins the echo dictionary below.
+ * hunter2`). A claimed value of 8+ characters that looks generated joins the
+ * echo dictionary below; one that can be an ordinary word is hidden beside its
+ * label only (#13618).
  * Also transcript-lane only (`TRANSCRIPT_LANE_SCAN_OPTS.transcriptRules`,
  * GST-2768): `cookie_header` claims cookie values after a `Cookie:` /
  * `Set-Cookie:` header or a curl `-b` argument (names kept), a `.netrc`
@@ -235,15 +238,18 @@ export function loadImportRedactionPatterns(userPatternsPath?: string): ImportRe
  * independently left those cross-field echoes in the page. The per-field
  * `redactions` that feed `redactionCount` (the receipt) are unchanged by the
  * echo pass: an echo is not a claim and adds no finding.
+ *
+ * `keepWords`: links with `pa-` in them and words after a password label stay (#13744, #13618). The rust-next archive doesn't
+ * ask for it yet: its pages are compared to the letter, and one with an old mark in it would no longer grow.
  */
 export function redactSession(
   session: ParsedSession,
-  opts: { userPatternsPath?: string; patterns?: ImportRedactionPattern[] } = {},
+  opts: { userPatternsPath?: string; patterns?: ImportRedactionPattern[]; keepWords?: boolean } = {},
 ): RedactedSession {
   const patterns = opts.patterns ?? loadImportRedactionPatterns(opts.userPatternsPath);
   let redactionCount = 0;
   let imperativesFlagged = 0;
-  const echoValues: EchoDictionary = new Map();
+  const [echoValues, besideLabel]: [EchoDictionary, EchoDictionary] = [new Map(), new Map()];
 
   const plans: RedactionPlan[] = [];
   /** What the message before each says about it: `pw:`, and then the password alone. */
@@ -255,7 +261,7 @@ export function redactSession(
     // TRANSCRIPT_LANE_SCAN_OPTS: transcripts opt into the assignment
     // heuristic, the labeled-credential detector and the transcript-only
     // rules (see doc comment above); the shared scanner keeps all off by default.
-    const planned = planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues });
+    const planned = planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues, besideLabel, formerRules: !opts.keepWords });
     plans.push(planned);
     return planned;
   };
@@ -342,7 +348,7 @@ export function redactSession(
     meta.raw = raw;
   }
 
-  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, spans, logins, ...(echoValues.size ? { echoValues } : {}) };
+  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, spans, logins, ...(echoValues.size ? { echoValues } : {}), ...(opts.keepWords ? { besideLabel } : {}) };
 }
 
 // ── Rendering ────────────────────────────────────────────────────────────────

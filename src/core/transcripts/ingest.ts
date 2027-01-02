@@ -434,16 +434,16 @@ export async function runTranscriptsIngest(
         }
 
         try {
-          const redact = (s: ParsedSession) => redactSession(s, { userPatternsPath: opts.userPatternsPath, patterns: redactionPatterns });
+          const redact = (s: ParsedSession) => redactSession(s, { userPatternsPath: opts.userPatternsPath, patterns: redactionPatterns, keepWords: true });
           pageCeiling ??= opts.dryRun ? Math.floor(PAGE_MAX_BYTES * PAGE_CEILING_FILL) : await transcriptPageCeiling(engine);
           const stored = opts.dryRun
             ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, savedSlug: null, titleOverCap: false, unmarked: false, rest: false }
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
           const savedTurns = async () => (stored.savedSlug ? (await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1), [], [], { undated: !fileHasTimes(session) }))?.turns ?? [] : []);
           const secrets = opts.dryRun ? null : await redactAgain(engine, { lane: 'import', sourceId: opts.sourceId ?? 'default', harness: opts.provider ?? session.meta.harness, id: transcriptFullId(session.meta.sessionId, opts.provider) },
-            session, redact, { write: true, pages: async () => [await savedTurns()], whole: async redacted => goneFrom(await savedTurns(), redacted.session.messages, fileHasTimes(session)).gone.every(gone => !gone) });
+            session, redact, { write: true, pages: async () => [await savedTurns()], whole: async redacted => goneFrom(await savedTurns(), redacted.session.messages, fileHasTimes(session), true).gone.every(gone => !gone) });
           let redacted = secrets?.redacted ?? redact(session);
-          const saved = stored.savedSlug ? await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1), redacted.session.messages, session.messages, { undated: !fileHasTimes(session) }) : null;
+          const saved = stored.savedSlug ? await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1), redacted.session.messages, session.messages, { undated: !fileHasTimes(session), words: redacted.besideLabel }) : null;
           outcome.redactions = redacted.redactionCount;
           const kept = saved && secrets && keepSavedTurns(saved, session, redacted, redact, { explains: secrets.explains });
           if (kept) {
@@ -454,7 +454,8 @@ export async function runTranscriptsIngest(
           let older: Extract<KnownConversation, { state: 'same' | 'continued' }> | null = null;
           if ((!saved || stored.rest) && hasOlderExports(session.meta.harness) && !opts.provider && !opts.asNew?.includes(session.meta.sessionId) && (!opts.context || opts.context.remote === false)
             && !(opts.dryRun && await savedWhole(engine, opts.sourceId ?? 'default', session.meta, pageCeiling))) {
-            const found = await findConversation(engine, known ??= await readKnownConversations(engine), opts.sourceId ?? 'default', session, redacted);
+            const found = await findConversation(engine, known ??= await readKnownConversations(engine), opts.sourceId ?? 'default', session, redacted,
+              redactSession(session, { userPatternsPath: opts.userPatternsPath, patterns: redactionPatterns }));
             // With a page of its own already, a page that only looks like the chat changes nothing.
             if (found && found.state !== MAYBE_SAME) older = found;
             if (found) Object.assign(outcome, { olderPage: found.page, ...(redacted.session.meta.title ? { title: redacted.session.meta.title } : {}) });
@@ -632,7 +633,7 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
   // every re-run aborts on a nonexistent slug. The caller adopted the
   // stored slug (storedTranscriptLayout read it).
   let resolvedBaseSlug = rendered.baseSlug;
-  await keepAddedText(engine, opts.sourceId ?? 'default', savedSlug ?? rendered.baseSlug, rendered.parts, { undated: !fileHasTimes(session) });
+  await keepAddedText(engine, opts.sourceId ?? 'default', savedSlug ?? rendered.baseSlug, rendered.parts, { undated: !fileHasTimes(session), words: redacted.besideLabel });
   await keepPartSettings(engine, opts.sourceId, rendered.parts, await staleParts(engine, opts.sourceId, resolvedBaseSlug, rendered.parts.length));
   // What the older page keeps from others, this one does too.
   for (const part of rest ? rendered.parts : []) if (keepLeftOutLabels({ type: 'conversation', frontmatter: part.frontmatter }, rest!.labels).length) part.content = renderPartContent(part.frontmatter, part.body);

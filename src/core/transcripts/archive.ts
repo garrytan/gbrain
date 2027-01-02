@@ -930,7 +930,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const cap = opts.mode === 'backfill' ? positiveInt(await engine.getConfig(ARCHIVE_BACKFILL_CAP_KEY), DEFAULT_BACKFILL_DAYS_PER_RUN) : 0;
   const ordered = [...allDays].filter(d => !heldDays.has(d)).sort().reverse();
 
-  const redact = opts.redact ?? ((s: ParsedSession) => redactSession(s, { patterns }));
+  const redact = opts.redact ?? ((s: ParsedSession) => redactSession(s, { patterns, keepWords: true }));
   const pageCeiling = dryRun ? Math.floor(PAGE_MAX_BYTES * PAGE_CEILING_FILL) : await transcriptPageCeiling(engine);
   const ownerStamp = dryRun ? { member: null } : await sourceSpeakerOwnerStamp(engine, sourceId);
   const quietMs = await resolveArchiveQuietMs(engine, opts.quietMinutes);
@@ -1051,7 +1051,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const embeddingHold = hold === 'backfill' ? ARCHIVE_BACKFILL_HOLD_REASON : hold === 'open' ? ARCHIVE_OPEN_DAY_HOLD_REASON : undefined;
       if (embeddingHold) rendered = renderArchiveDay({ ...dayInput, embeddingHold });
       const seen = new Map<string, string | null>();
-      await keepAddedText(engine, sourceId, names.length ? names : rendered.baseSlug, rendered.parts, { undated: !fileHasTimes(conv.session),
+      await keepAddedText(engine, sourceId, names.length ? names : rendered.baseSlug, rendered.parts, { undated: !fileHasTimes(conv.session), words: redacted.besideLabel,
         onDisk: onDisk && (slug => { const text = onDisk(slug); seen.set(slug, text === null ? null : sha256(text)); return text; }) });
       if (onDisk) for (const slug of [...rendered.parts.map(part => part.slug), ...staleSlugs]) if (!seen.has(slug)) seen.set(slug, hashFile(join(source.local_path!, slug + '.md')));
       batch.push({

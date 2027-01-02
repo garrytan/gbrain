@@ -92,7 +92,7 @@ function redactCronJob(
   echoValues?: EchoDictionary,
 ): string {
   let out = redactFindings(sanitizeForJsonb(raw), {
-    ...TRANSCRIPT_LANE_SCAN_OPTS,
+    ...TRANSCRIPT_LANE_SCAN_OPTS, formerRules: true, // it names the page, which has to keep its name
     ...(echoValues?.size ? { echoValues } : {}),
   }).text;
   if (patterns) {
@@ -166,7 +166,9 @@ export interface ArchiveDayInput {
 
 export interface ArchiveDayRender { baseSlug: string; parts: RenderedPart[]; messages: number }
 
-const dayLabel = (input: ArchiveDayInput) => conversationLabel(input.harness, input.scopeKey ?? input.conversationKey, input.channel, input.redactionPatterns, input.redacted.echoValues);
+/** What a job's name must not say: also a word the chat hides beside its label only, or the page would get another name than an earlier version gave it. */
+const notInNames = ({ echoValues, besideLabel }: RedactedSession): EchoDictionary => new Map([...besideLabel ?? [], ...echoValues ?? []]);
+const dayLabel = (input: ArchiveDayInput) => conversationLabel(input.harness, input.scopeKey ?? input.conversationKey, input.channel, input.redactionPatterns, notInNames(input.redacted));
 const daySlug = (input: ArchiveDayInput) => archiveDayBaseSlug(input.harness, input.day, dayLabel(input), input.conversationKey);
 
 export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
@@ -179,7 +181,7 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
     ...(flags ? { imperativeFlags: slice.indexes.map(i => flags[i] === true) } : {}),
   };
   const rendered = renderSessionParts(sub, { sourcePath: '', layout: 'single', partTargetBytes: input.partTargetBytes, ...(input.owner ? { owner: input.owner } : {}) });
-  const safeCronJob = input.channel?.cronJob ? redactCronJob(input.channel.cronJob, input.redactionPatterns, redacted.echoValues) : undefined;
+  const safeCronJob = input.channel?.cronJob ? redactCronJob(input.channel.cronJob, input.redactionPatterns, notInNames(redacted)) : undefined;
   const label = dayLabel(input);
   const baseSlug = daySlug(input);
   const timestamps = slice.messages.map(m => m.timestamp).filter(Boolean);
@@ -334,7 +336,7 @@ export async function keepSavedDay(engine: BrainEngine, sourceId: string, before
   // A login that a message of another day gave away, before the chat lost it: this day can say it again, and only that day's page tells.
   const others = [...otherDays()].sort((a, b) => (a.day < b.day ? -1 : 1));
   // A chat with a complete record needs no look at them.
-  const hasAddress = !complete && messages.some(m => shownBefore(m.text) !== m.text);
+  const hasAddress = !complete && messages.some(m => shownBefore(m.text, true) !== m.text);
   const lostDays = hasAddress ? await turnsOfLostDays(engine, others, input.harness, input.conversationKey, session) : [];
   const elsewhere = lostDays.filter((turns, i) => hasLostLogin([...lostDays[i - 1]?.slice(-1) ?? [], ...turns], input.redacted.session.messages, fileHasTimes(session), explains)).flat();
   const chatAlone = (): ArchiveDayInput => {
@@ -344,7 +346,7 @@ export async function keepSavedDay(engine: BrainEngine, sourceId: string, before
   };
   if (!before) {
     // A brain that was built again from its pages has no ledger. A login its page hides stays hidden then.
-    const saved = await readSavedTurns(engine, sourceId, daySlug(input), archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1), messages, input.slice.indexes.map(i => session.messages[i]!), { undated: !fileHasTimes(session) });
+    const saved = await readSavedTurns(engine, sourceId, daySlug(input), archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1), messages, input.slice.indexes.map(i => session.messages[i]!), { undated: !fileHasTimes(session), words: input.redacted.besideLabel });
     const merged = saved && (elsewhere.length || saved.turns.some(turn => turn.text.includes(USER_MARK))) ? keepSavedTurns(saved, session, input.redacted, redact, { only: input.slice.indexes, explains, unread: 'all', elsewhere }) : null;
     if (!merged) return elsewhere.length ? { ...write, ids: [ONLY_ON_PAGE, ...own], reread: true, input: chatAlone() } : write;
     const { messages: all } = merged.redacted.session;
@@ -391,7 +393,7 @@ export async function keepSavedDay(engine: BrainEngine, sourceId: string, before
   const raw = dated ? session.messages : input.slice.indexes.map(i => session.messages[i]!);
   const pages: Array<{ name: string; saved: SavedTurns }> = [];
   for (const name of names) {
-    const saved = await readSavedTurns(engine, before.source_id, name, idPrefix, messages, raw, { undated: !fileHasTimes(session), ids: dated });
+    const saved = await readSavedTurns(engine, before.source_id, name, idPrefix, messages, raw, { undated: !fileHasTimes(session), ids: dated, words: input.redacted.besideLabel });
     if (saved) pages.push({ name, saved });
   }
   const found: SavedDay = { ...write, names, onPage: pages.flatMap(({ name, saved }) => ledgerSlugs({ slug: name, parts: saved.parts }, [])) };

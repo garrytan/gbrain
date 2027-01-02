@@ -87,9 +87,8 @@ export interface ScanOpts {
   /** Opt-in generic high-entropy assignment heuristic. Default false. */
   highEntropy?: boolean;
   /**
-   * Opt-in `labeled_credential` detector (secret-scan-labeled.ts): a value
-   * after a password / login / credentials label. Transcript pages and the
-   * transcript audit only. Default false.
+   * Opt-in `labeled_credential` detector (secret-scan-labeled.ts): a value after a password / login / credentials
+   * label. Transcript pages and the transcript audit only. Default false.
    */
   labeledCredentials?: boolean;
   /**
@@ -99,6 +98,8 @@ export interface ScanOpts {
   transcriptRules?: boolean;
   /** Label form the previous message left dangling (`trailingDanglingLabel`): line 1 here is read as its value. Default none. */
   leadingDangling?: DanglingForm | null;
+  /** The rules before #13744 and #13618: every `pa-` with 20 characters behind it is a key, and a word after a password label is hidden everywhere. */
+  formerRules?: boolean;
   /** Work counters the scan fills in (secret-scan-work.ts); absent means no counting. */
   work?: ScanWork;
 }
@@ -110,7 +111,7 @@ import { valueAllowlisted, pathAllowlisted, withoutRuleAllowed, type AllowedHit 
 import { PUSH_SCAN_MAX_FILE_BYTES } from './page-size-policy.ts';
 import {
   ASSIGNMENT_QUOTED_SOURCE, ASSIGNMENT_UNQUOTED_SOURCE, HIGH_ENTROPY_MIN_BITS_PER_CHAR, HIGH_ENTROPY_REQUIRES_DIGIT_RE,
-  HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE, assignmentKey, assignmentValueIsSecretShaped,
+  HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE, assignmentKey, assignmentValueIsSecretShaped, canBeWords, looksGenerated, namesPassword, wordsAfterLabel,
 } from './secret-scan-assignment.ts';
 import type { ScanWork } from './secret-scan-work.ts';
 export { createScanWork, type ScanWork } from './secret-scan-work.ts';
@@ -152,6 +153,8 @@ interface CompiledPattern {
   continuation?: DanglingForm;
   /** The text the regex reads instead of the line, the same length (offsets and reported values come from the line). */
   subject?: (line: string) => string;
+  /** True for a value after a password label (`head`) that can be an ordinary word: it is hidden there only and never joins the echo dictionary (#13618). */
+  besideLabelOnly?: (head: string, value: string) => boolean;
   /** An ESCAPE_BOUNDARY twin: runs only on a line ESCAPE_IN_LINE_RE matches. */
   afterEscape?: boolean;
 }
@@ -219,7 +222,7 @@ const PROVIDER_KEYS_SINCE = '0.60.502.0';
  * `\xNN`, `\UXXXXXXXX`, a quoted-printable `=3D` and a terminal color code
  * (`ESC[…m`, raw or written `\u001b[`, `\x1b[`, `\033[`, `\e[`).
  */
-const ESCAPE_BOUNDARY = '(?:\\\\(?:[bfnrt]|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|U[0-9A-Fa-f]{8})|%[0-9A-Fa-f]{2}|=3[Dd]|(?:\\x1b|\\\\(?:u001[bB]|x1[bB]|033|e))\\[[0-9;]{0,32}m)';
+export const ESCAPE_BOUNDARY = '(?:\\\\(?:[bfnrt]|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|U[0-9A-Fa-f]{8})|%[0-9A-Fa-f]{2}|=3[Dd]|(?:\\x1b|\\\\(?:u001[bB]|x1[bB]|033|e))\\[[0-9;]{0,32}m)';
 const ESCAPE_IN_LINE_RE = /\\[bfnrtuxUe0]|%[0-9A-Fa-f]{2}|=3[Dd]|\x1b\[/;
 const JWT_VALUE = '(eyJ[A-Za-z0-9_-]{8,4096}\\.[A-Za-z0-9_-]{8,4096}\\.[A-Za-z0-9_-]{8,4096})';
 const BEARER_ANCHOR = '[Bb](?:earer|EARER)\\s+)((?=(?:[A-Za-z0-9._~+/=-]|\\\\/){20})[A-Za-z0-9._~+/=-]*(?:\\\\/[A-Za-z0-9._~+/=-]*)*)';
@@ -268,8 +271,8 @@ const CORE_PATTERNS: ReadonlyArray<CorePattern> = [
   // before it so the claimed-span dedupe attributes the whole key here.
   { name: 'openai', source: 'sk-(?:proj|svcacct|None)-[A-Za-z0-9_-]{20,}' },
   { name: 'openai', source: 'sk-[A-Za-z0-9]{20,}' },
-  // Voyage key shape mirrors PROVIDER_KEY_SHAPES in bootstrap/interview.ts.
-  { name: 'voyage', source: 'pa-[A-Za-z0-9_-]{20,}' },
+  // `pa-` and random characters; a link or a page name has the same prefix (`…-pa-house-votes-on-the-new-budget`, #13744).
+  { name: 'voyage', source: 'pa-[A-Za-z0-9_-]{20,}', validate: (value) => looksGenerated(value.slice(3)) },
   { name: 'github_pat', source: 'github_pat_[A-Za-z0-9_]{22,}' },
   { name: 'github_token', source: 'gh[pousr]_[A-Za-z0-9]{36,}' },
   { name: 'gitlab_pat', source: 'glpat-[A-Za-z0-9_-]{20,}' },
@@ -709,6 +712,7 @@ function buildPatterns(opts: ScanOpts): CompiledPattern[] {
           re: new RegExp(source(assignmentKey(afterEscape ? ESCAPE_BOUNDARY : '(?:^|[^A-Za-z0-9])')), 'gi'),
           entropyGated: true,
           validate: assignmentValueIsSecretShaped,
+          besideLabelOnly: (head, value) => namesPassword(head) && canBeWords(value),
           ...(afterEscape ? { afterEscape } : {}),
         });
       }
@@ -723,6 +727,7 @@ function buildPatterns(opts: ScanOpts): CompiledPattern[] {
         ...(p.continuation ? { continuation: p.continuation } : { precheck: (line: string) => LABELED_PRECHECK_RE.test(line) }),
         validate: (value: string, head: string) => labeledValueIsCredential(value, p.form, head),
         subject: neutralizeRedactionMarkers,
+        besideLabelOnly: wordsAfterLabel,
       });
     }
   }
@@ -798,6 +803,7 @@ interface RawHit extends LineSpan {
   abs: number;
   /** Absolute offset where the match that made this claim starts, its anchor included (<= abs). */
   from: number;
+  besideLabelOnly?: boolean; // see CompiledPattern.besideLabelOnly
   part?: boolean; // what another rule's claim left of a longer match, so not a credential of its own
   lineText: string;
   spans: LineSpans;
@@ -914,7 +920,7 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
     // line's FIRST hit only (most lines have none), then O(value) to test and
     // to mark. Same answer as scanning every prior span for an intersection.
     let taken: Uint8Array | null = null;
-    const claim = (pattern: string, value: string, start: number, from: number, part = false): void => {
+    const claim = (pattern: string, value: string, start: number, from: number, part = false, besideLabelOnly = false): void => {
       if (work) work.claims++;
       taken!.fill(1, start, start + value.length);
       // A hit entirely inside a private-key claim (a vendor-shaped run in a
@@ -922,10 +928,10 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
       // characters for the first-wins dedupe but is not reported.
       if (pem.length > 0 && insideClaim(pem, lineStart + start, lineStart + start + value.length)) return;
       spans.all.push({ pattern, value, start });
-      hits.push({ pattern, value, start, abs: lineStart + start, from: lineStart + from, line: i + 1, lineText: line, spans, ...(part ? { part } : {}) });
+      hits.push({ pattern, value, start, abs: lineStart + start, from: lineStart + from, line: i + 1, lineText: line, spans, ...(part ? { part } : {}), ...(besideLabelOnly ? { besideLabelOnly } : {}) });
     };
     for (const p of patterns) {
-      if (p.continuation && p.continuation !== dangling) continue;
+      if (p.continuation && p.continuation !== (dangling === 'single_key' ? 'single' : dangling)) continue;
       if (p.afterEscape && !(escaped ??= ESCAPE_IN_LINE_RE.test(line))) continue;
       if (p.precheck && !p.precheck(line)) continue;
       p.re.lastIndex = 0;
@@ -951,13 +957,15 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
           if (correctedEntropy(value, work) < HIGH_ENTROPY_MIN_BITS_PER_CHAR) { p.re.lastIndex = start; continue; }
           if (work) work.gatePassed++;
         }
-        if (p.validate) {
+        const head = subject === line ? m[1] : line.slice(m.index, start);
+        if (p.validate && !(opts.formerRules && p.name === 'voyage')) {
           if (work) work.validateCalls++;
-          if (!p.validate(value, subject === line ? m[1] : line.slice(m.index, start))) {
+          if (!p.validate(value, head)) {
             if (p.entropyGated) p.re.lastIndex = start;
             continue;
           }
         }
+        const beside = p.besideLabelOnly?.(p.continuation && dangling === 'single_key' ? 'key' : head, /[!?]/.test(line[end] ?? '') && /\d|[a-z][A-Z]/.test(value) ? `${value}!` : value) && !(opts.transcriptRules && COOKIE_PRECHECK_RE.test(line));
         if (!taken) {
           taken = new Uint8Array(line.length);
         } else if (anyTaken(taken, start, end)) {
@@ -973,15 +981,15 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
           // the surrounding `db_url_credentials` span was dropped).
           for (let a = start, k = start; k <= end; k++) {
             if (k < end && !taken[k]) continue;
-            if (a < k) claim(p.name, line.slice(a, k), a, m.index, true);
+            if (a < k) claim(p.name, line.slice(a, k), a, m.index, true, beside);
             a = k + 1;
           }
           continue;
         }
-        claim(p.name, value, start, m.index);
+        claim(p.name, value, start, m.index, false, beside);
       }
     }
-    for (const c of cells) if (!taken || !anyTaken(taken, c.start, c.start + c.value.length)) { taken ??= new Uint8Array(line.length); claim('labeled_credential', c.value, c.start, c.start); }
+    for (const c of cells) if (!taken || !anyTaken(taken, c.start, c.start + c.value.length)) { taken ??= new Uint8Array(line.length); claim('labeled_credential', c.value, c.start, c.start, false, wordsAfterLabel(c.label, c.value)); }
     // GST-2768: cookie values (transcript lane), union coverage around anything already claimed.
     if (opts.transcriptRules === true && COOKIE_PRECHECK_RE.test(line)) {
       for (const c of cookieHeaderValues(line, inCurl)) {
@@ -1232,22 +1240,19 @@ export function scanFiles(paths: string[], opts: ScanOpts = {}): SecretFinding[]
 // Bearer <tok>` in a tool call, then `<tok>` alone in the reply; a pasted
 // `PASSWORD=<v>` line, then `<v>` in prose). A vendor or JWT value recurs
 // glued to a word (`token_<key>`, `prefix<key>`) where no boundary lets it
-// re-match (#7978). So the values those patterns (and `labeled_credential`)
-// claim form an ECHO DICTIONARY (value → pattern) and every remaining
-// occurrence — bare, or embedded inside a longer identifier — is redacted as
-// that pattern's token too. Three bounds keep the pass cheap and
-// collision-safe: a value must clear its pattern's floor
-// (ECHO_MIN_CHARS_BEARER = ECHO_MIN_CHARS_VENDOR = 20, ECHO_MIN_CHARS_ENTROPY = 12 — the rules' own
-// floors, restated so a pattern edit alone can never widen the pass to
-// short, collision-prone values; an opted-in `labeled_credential` value
-// needs ECHO_MIN_CHARS_LABELED = 8 and must not be a stoplisted word, so
-// `pwd: 1234` never scrubs every later "1234"), must be at most
-// ECHO_MAX_VALUE_CHARS long,
-// and only the first ECHO_MAX_UNIQUE unique bearer, assignment and labeled
-// values, the first ECHO_MAX_UNIQUE_VENDOR vendor or jwt values and the first
-// ECHO_MAX_UNIQUE_COOKIE cookie values, in claim order, join (three caps, so
-// planted vendor strings or a cookie jar never crowd out a bearer's echo). A value past a cap is still redacted at its claimed
-// span; only its echoes are the accepted miss.
+// re-match (#7978). So the values those patterns (and `labeled_credential`) claim form an
+// ECHO DICTIONARY (value → pattern) and every remaining occurrence, bare or inside a longer
+// identifier, is redacted as that pattern's token too. After a PASSWORD label only a value
+// that looks generated joins: words and page names stand there too (`POSTGRES_PASSWORD:
+// postgres`), and the echo took them out of the whole session (#13618). Three bounds keep
+// the pass cheap and collision-safe: a value must clear its pattern's floor
+// (ECHO_MIN_CHARS_*, the rules' own floors, restated so a pattern edit alone can never
+// widen the pass), must be at most ECHO_MAX_VALUE_CHARS long, and only the first
+// ECHO_MAX_UNIQUE unique bearer, assignment and labeled values, the first
+// ECHO_MAX_UNIQUE_VENDOR vendor or jwt values and the first ECHO_MAX_UNIQUE_COOKIE cookie
+// values, in claim order, join (three caps, so planted vendor strings or a cookie jar never
+// crowd out a bearer's echo). A value past a cap is still redacted at its claimed span;
+// only its echoes are the accepted miss.
 //
 // The pass is a streaming merge over the ORIGINAL text: per value, the
 // position of its next occurrence at or beyond the emit cursor (found by
@@ -1257,14 +1262,9 @@ export function scanFiles(paths: string[], opts: ScanOpts = {}): SecretFinding[]
 // occurrences are never collected into a list, which on a repetitive tail
 // (2 MiB of `A` against 64 claimed values of 20–83 `A`s) meant ~3 M candidate
 // objects and ~230 MB of RSS for 64 findings, ahead of message truncation.
-// Two earlier forms were also wrong on time: one `replaceAll` per unique
-// value was O(unique × text) (why the count cap exists), and a single
-// escaped-alternation RegExp was O(text × Σ|values|) on prefix-sharing
-// values — 64 claimed bearer values of 4 KB sharing a 4000-char prefix ahead
-// of a 1 MB tail of the prefix character took ~24 s (the bearer class is
-// unbounded, so an attacker-influenced page can plant them); the per-value
-// substring seeks take milliseconds on the same input, and the value-length
-// cap bounds each compare. Matching only ever runs over the original text,
+// One `replaceAll` per unique value was O(unique × text), and one alternation
+// RegExp took ~24 s on 64 planted bearer values of 4 KB that share a prefix.
+// Matching only ever runs over the original text,
 // never over emitted `<REDACTED:…>` tokens: a claimed bearer value that
 // spells a pattern name (`high_entropy_assignment` is 23 bearer-class
 // characters) used to turn a sibling token into `<REDACTED:<REDACTED:bearer>>`
@@ -1331,10 +1331,10 @@ export interface RedactOpts extends ScanOpts {
   /**
    * Shared echo dictionary. `planRedaction` ADDS the eligible values it
    * claims (shared floors and caps, claim order); `applyRedaction` reads the
-   * map at apply time. Pass one map across every field of a document for
-   * session-wide echo coverage. Default: a fresh map per `planRedaction`.
+   * map at apply time. Pass one map for every field of a document. Default: a fresh map per `planRedaction`.
    */
   echoValues?: EchoDictionary;
+  besideLabel?: EchoDictionary; // gets the values that are hidden beside their label only (none with `formerRules`)
 }
 
 /** The scan half of a redaction: what `applyRedaction` splices. */
@@ -1374,10 +1374,8 @@ function addEchoValue(into: EchoDictionary, pattern: string, value: string): voi
 }
 
 /**
- * Scan `text` for redaction: findings (allowlist applied), the claimed spans
- * to splice, and the eligible echo values added to `opts.echoValues` (or a
- * fresh map). Pure with respect to `text`; the only side effect is feeding
- * the shared dictionary.
+ * Scan `text` for redaction: findings (allowlist applied), the claimed spans to splice, and the eligible echo
+ * values added to `opts.echoValues` (or a fresh map). The only side effect is feeding the shared dictionary.
  */
 export function planRedaction(text: string, opts: RedactOpts = {}): RedactionPlan {
   const allowlist = opts.allowlist ?? [];
@@ -1389,7 +1387,8 @@ export function planRedaction(text: string, opts: RedactOpts = {}): RedactionPla
     if (valueAllowlisted(fullHex, allowlist)) continue;
     redactions.push(toFinding(hit, fullHex));
     claimed.push({ abs: hit.abs, end: hit.abs + hit.value.length, pattern: hit.pattern, ...(hit.part ? { part: true } : {}) });
-    addEchoValue(echoValues, hit.pattern, hit.value);
+    const beside = hit.besideLabelOnly && !opts.formerRules;
+    if (!beside || opts.besideLabel) addEchoValue(beside ? opts.besideLabel! : echoValues, hit.pattern, hit.value);
   }
   claimed.sort((a, b) => a.abs - b.abs);
   return { redactions, echoValues, text, claimed, ...(opts.work ? { work: opts.work } : {}) };

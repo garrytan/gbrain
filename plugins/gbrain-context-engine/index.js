@@ -10386,6 +10386,41 @@ var init_resolve = __esm(() => {
   ]);
 });
 
+// src/core/secret-scan-assignment.ts
+function looksGenerated(value) {
+  const mixed = value.split(/[-_./:]/).filter((part) => !/^(?:[A-Z]?[a-z0-9]*|[A-Z0-9]+)$/.test(part));
+  return mixed.length > 2 || mixed.some((part) => !/^(?=.{1,16}$)[a-z]*[A-Z]*[a-z]*[A-Z]*[a-z]*\d*$/.test(part));
+}
+function looksRandom(value) {
+  const parts = value.split(/[-_./:]/);
+  return /[A-Za-z]{16}/.test(value) || parts.length > 2 && parts[0].length > 3 && parts.every((part) => part.length === parts[0].length) || parts.some((part) => /^(?=.*\d)[a-f\d]{8,}$/i.test(part) && /[a-f]/i.test(part)) || !/[aeiouy]/i.test(value) || /(?!https:)[b-df-hj-np-tv-xz]{5}|[jqxz][a-z]*[jqxz]/i.test(value);
+}
+function canBeWords(value) {
+  const digits = value.replace(/\D/g, "").length;
+  const parts = value.split(/[-_./:]/);
+  if (looksGenerated(value) || looksRandom(value) || digits > 0 && /[A-Z/:]/.test(value))
+    return false;
+  return digits <= 8 && !parts.some((part) => /\d[a-z]/.test(part)) && parts.filter((part) => /[a-z]\d/.test(part)).length < 3;
+}
+function assignmentValueIsSecretShaped(value) {
+  if (/^[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\//.test(value))
+    return false;
+  if (/^[A-Za-z][A-Za-z0-9+.-]{0,31}%3A%2F%2F/i.test(value) && !/%40/i.test(value))
+    return false;
+  if (value.startsWith("./") || value.startsWith("~/") || value.startsWith("${") || value.startsWith("$("))
+    return false;
+  if (value.startsWith("<REDACTED:") || DOTTED_IDENTIFIER_RE.test(value))
+    return false;
+  return !(value.startsWith("/") && !LEGACY_ASSIGNMENT_VALUE_RE.test(value));
+}
+var HIGH_ENTROPY_MIN_BITS_PER_CHAR = 3.5, HIGH_ENTROPY_REQUIRES_DIGIT_RE, HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE, assignmentKey = (boundary) => `${boundary}(?:(?:secret|token|passwd|password|passphrase|credential|api[_-]?key|apikey)[A-Za-z0-9_-]{0,64}|[A-Za-z][A-Za-z0-9_-]{0,63}[_-]key)(?:\\\\{0,3}["'])?(?:\\s*[:=]\\s*|%3[AaDd])`, ASSIGNMENT_QUOTED_SOURCE = (key) => `(${key}(?<!%3[AaDd])\\\\{0,3}["'])([^"'\\s]{11,4095}[^"'\\s\\\\])`, ASSIGNMENT_UNQUOTED_SOURCE = (key) => `(${key})((?<=%3[AaDd])(?:[A-Za-z0-9+/_=\\-!#$*@^~.?<>]|%(?!26)){11,4095}(?:[A-Za-z0-9+/_=\\-#$*@^~<>]|%(?!26))` + `|(?<!%3[AaDd])[A-Za-z0-9+/_=\\-!#$%*@^~.?<>]{11,4095}[A-Za-z0-9+/_=\\-#$%*@^~<>])`, namesPassword = (head) => /passw(?:or)?d|passphrase/i.test(head) && !/secret|token|credential|key/i.test(head), namesKeyToo = (label) => /secret|token|key|credential_/i.test(label), wordsAfterLabel = (head, value) => !namesKeyToo(head) && canBeWords(value), LEGACY_ASSIGNMENT_VALUE_RE, DOTTED_IDENTIFIER_RE;
+var init_secret_scan_assignment = __esm(() => {
+  HIGH_ENTROPY_REQUIRES_DIGIT_RE = /[0-9]/;
+  HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE = /[^0-9]/;
+  LEGACY_ASSIGNMENT_VALUE_RE = /^[A-Za-z0-9+/_=-]+$/;
+  DOTTED_IDENTIFIER_RE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/;
+});
+
 // src/core/secret-scan-labeled.ts
 function netrcStanzaOpen(line, open) {
   return NETRC_STANZA_OPEN_RE.test(line) || open && NETRC_STANZA_LINE_RE.test(line);
@@ -10425,7 +10460,8 @@ function danglingLabel(line) {
   if (endsWithDanglingPair(line))
     return "pair";
   const tail = line.length > 128 ? line.slice(-128) : line;
-  return SINGLE_DANGLING_RE.test(tail) ? "single" : null;
+  const label = SINGLE_DANGLING_RE.exec(tail);
+  return label && (namesKeyToo(label[0]) ? "single_key" : "single");
 }
 function settingSuffix(head) {
   const m = SETTING_SUFFIX_RE.exec(head);
@@ -10451,7 +10487,7 @@ function labeledValueIsCredential(value, form, head = "") {
     return false;
   if (PLACEHOLDER_PREFIX_RE.test(value) || MASK_RE.test(value) || URL_RE.test(value) || PATH_RE.test(value))
     return false;
-  if (value.includes("(") || DOTTED_IDENTIFIER_RE.test(value))
+  if (value.includes("(") || DOTTED_IDENTIFIER_RE2.test(value))
     return false;
   const digitless = !/[0-9]/.test(value);
   if (IDENTIFIER_RE.test(value) && digitless && (LABEL_WORD_RE.test(value) || COMPOUND_IDENTIFIER_RE.test(value)))
@@ -10516,29 +10552,30 @@ function tableCredentialCells(line, next, state) {
   }
   if (isSeparatorRow2(cells)) {
     const header = state.previous;
-    state.columns = header ? header.flatMap((c, k) => isLabelCell(c.text) ? [k] : []) : null;
+    state.columns = header ? new Map(header.flatMap((c, k) => isLabelCell(c.text) ? [[k, c.text]] : [])) : null;
     state.previous = null;
     return out;
   }
   state.previous = cells;
-  const claim = (cell) => {
+  const claim = (cell, label) => {
     const v = cell ? cellValue(cell) : null;
     if (v && !isLabelCell(v.value) && labeledValueIsCredential(v.value, "single"))
-      out.push(v);
+      out.push({ ...v, label });
   };
-  const columns = new Set(state.columns ?? []);
-  for (const k of columns)
-    claim(cells[k]);
+  const columns = state.columns ?? new Map;
+  for (const [k, label] of columns)
+    claim(cells[k], label);
   if (next === undefined || !isSeparatorRow2(tableCells(next))) {
     for (let k = 0;k + 1 < cells.length; k++) {
       if (isLabelCell(cells[k].text) && !columns.has(k + 1))
-        claim(cells[k + 1]);
+        claim(cells[k + 1], cells[k].text);
     }
   }
   return out;
 }
-var LEFT = "(?:^|[^A-Za-z0-9])", LABEL_END = "(?![A-Za-z0-9_-])", SINGLE_LABEL = "(?:pass(?:word|wd|code|phrase)|pwd)", PAIR_LABEL = "(?:(?:user(?:name)?|login|email)\\s{0,2}/\\s{0,2}pass(?:word|wd)?|log-?in|credentials?|creds)", DELIM = "(?:[:=]|\\uFF1A)(?![=>])", QUOTE = "[\"'`]", BARE_VALUE = "[^\\s\"'`]{0,255}[^\\s\"'`.,;:!?)\\]}]", BARE_PASS = "[^\\s\"'`/]{0,255}[^\\s\"'`/.,;:!?)\\]}]", BARE_END = "(?=[.,;:!?)\\]}]{0,8}(?:\\s|$))", QUOTED_VALUE = "[^\"'`\\n]{1,256}", BOLD = "(?:\\*{1,2}|_{2})?", PAIR_HEAD, PAIR_USER, PAIR_SEP = "(?:\\s{0,4}/\\s{0,4}|:(?![/\\s]))", LABEL_SUFFIX = "(?:_[A-Za-z0-9]{1,16}){0,2}", SINGLE_HEAD, CLI_HEAD = "(?:^|\\s)--?(?!(?:no|skip|ask|prompt|reset|show|print|change|check|require)[-_])(?:[A-Za-z0-9]{1,16}[-_]){0,3}(?:pass(?:word|wd|phrase)?|pwd|pw)(?![A-Za-z0-9_=-])\\s{1,4}", OPENSSL_PASS_HEAD = "(?:^|\\s)-pass(?:in|out)\\s{1,4}pass:", LABELED_CREDENTIAL_PATTERNS, KEY_LABEL = "(?:api[ _-]?key|access[ _-]?key|secret[ _-]?key|client[ _-]?secret|secret|token)s?", NETRC_HEAD = "(?:^|\\s)(?:machine\\s{1,4}[^\\s]{1,253}|default)(?:\\s{1,4}(?:login|account)\\s{1,4}[^\\s]{1,128}){0,2}\\s{1,4}password\\s{1,4}", NETRC_LINE_HEAD = "^\\s{0,8}(?:(?:login|account)\\s{1,4}[^\\s]{1,128}\\s{1,4}){0,2}password\\s{1,4}", NETRC_STANZA_OPEN_RE, NETRC_STANZA_LINE_RE, TRANSCRIPT_LABELED_PATTERNS, NETRC_PRECHECK_RE, KEY_DANGLING_RE, KEY_PRECHECK_RE, FILE_NAME_RE, KEY_VERSION_RE, TRANSCRIPT_LANE_SCAN_OPTS, LABELED_PRECHECK_RE, PAIR_DANGLING_RE, SINGLE_DANGLING_RE, LABELED_STOPLIST, PLACEHOLDER_PREFIX_RE, MASK_RE, URL_RE, PATH_RE, DOTTED_IDENTIFIER_RE, IDENTIFIER_RE, COMPOUND_IDENTIFIER_RE, LABEL_WORD_RE, VERSION_RE, PAIR_SYMBOL_RE, LETTER_RE, SETTING_SUFFIX_RE, SETTING_SUFFIXES, ECHO_MIN_CHARS_LABELED = 8, QUERY_PWD_RE, LABEL_START_RE, PAIR_USER_TAIL_RE, TABLE_LABEL_RE, TABLE_SEPARATOR_CELL_RE;
+var LEFT = "(?:^|[^A-Za-z0-9])", LABEL_END = "(?![A-Za-z0-9_-])", SINGLE_LABEL = "(?:pass(?:word|wd|code|phrase)|pwd)", PAIR_LABEL = "(?:(?:user(?:name)?|login|email)\\s{0,2}/\\s{0,2}pass(?:word|wd)?|log-?in|credentials?|creds)", DELIM = "(?:[:=]|\\uFF1A)(?![=>])", QUOTE = "[\"'`]", BARE_VALUE = "[^\\s\"'`]{0,255}[^\\s\"'`.,;:!?)\\]}]", BARE_PASS = "[^\\s\"'`/]{0,255}[^\\s\"'`/.,;:!?)\\]}]", BARE_END = "(?=[.,;:!?)\\]}]{0,8}(?:\\s|$))", QUOTED_VALUE = "[^\"'`\\n]{1,256}", BOLD = "(?:\\*{1,2}|_{2})?", PAIR_HEAD, PAIR_USER, PAIR_SEP = "(?:\\s{0,4}/\\s{0,4}|:(?![/\\s]))", LABEL_SUFFIX = "(?:_[A-Za-z0-9]{1,16}){0,2}", SINGLE_HEAD, CLI_HEAD = "(?:^|\\s)--?(?!(?:no|skip|ask|prompt|reset|show|print|change|check|require)[-_])(?:[A-Za-z0-9]{1,16}[-_]){0,3}(?:pass(?:word|wd|phrase)?|pwd|pw)(?![A-Za-z0-9_=-])\\s{1,4}", OPENSSL_PASS_HEAD = "(?:^|\\s)-pass(?:in|out)\\s{1,4}pass:", LABELED_CREDENTIAL_PATTERNS, KEY_LABEL = "(?:api[ _-]?key|access[ _-]?key|secret[ _-]?key|client[ _-]?secret|secret|token)s?", NETRC_HEAD = "(?:^|\\s)(?:machine\\s{1,4}[^\\s]{1,253}|default)(?:\\s{1,4}(?:login|account)\\s{1,4}[^\\s]{1,128}){0,2}\\s{1,4}password\\s{1,4}", NETRC_LINE_HEAD = "^\\s{0,8}(?:(?:login|account)\\s{1,4}[^\\s]{1,128}\\s{1,4}){0,2}password\\s{1,4}", NETRC_STANZA_OPEN_RE, NETRC_STANZA_LINE_RE, TRANSCRIPT_LABELED_PATTERNS, NETRC_PRECHECK_RE, KEY_DANGLING_RE, KEY_PRECHECK_RE, FILE_NAME_RE, KEY_VERSION_RE, TRANSCRIPT_LANE_SCAN_OPTS, LABELED_PRECHECK_RE, PAIR_DANGLING_RE, SINGLE_DANGLING_RE, LABELED_STOPLIST, PLACEHOLDER_PREFIX_RE, MASK_RE, URL_RE, PATH_RE, DOTTED_IDENTIFIER_RE2, IDENTIFIER_RE, COMPOUND_IDENTIFIER_RE, LABEL_WORD_RE, VERSION_RE, PAIR_SYMBOL_RE, LETTER_RE, SETTING_SUFFIX_RE, SETTING_SUFFIXES, ECHO_MIN_CHARS_LABELED = 8, QUERY_PWD_RE, LABEL_START_RE, PAIR_USER_TAIL_RE, TABLE_LABEL_RE, TABLE_SEPARATOR_CELL_RE;
 var init_secret_scan_labeled = __esm(() => {
+  init_secret_scan_assignment();
   PAIR_HEAD = `${LEFT}${PAIR_LABEL}${LABEL_END}${BOLD}${QUOTE}?\\s{0,4}(?:${DELIM}|-(?=\\s))?${BOLD}\\s{0,4}`;
   PAIR_USER = `(?:${QUOTE}[^"'\`\\n/]{1,128}${QUOTE}|[^\\s/:"'\`]{1,128})`;
   SINGLE_HEAD = `${LEFT}[A-Za-z0-9_]{0,32}${SINGLE_LABEL}${LABEL_SUFFIX}${LABEL_END}${BOLD}${QUOTE}?\\s{0,4}${DELIM}${BOLD}\\s{0,4}`;
@@ -10814,7 +10851,7 @@ var init_secret_scan_labeled = __esm(() => {
   MASK_RE = /^[*xX•·.#_-]+$/;
   URL_RE = /^[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\//;
   PATH_RE = /^(?:\.{1,2}\/|~\/|\/|[A-Za-z]:[\\/])/;
-  DOTTED_IDENTIFIER_RE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/;
+  DOTTED_IDENTIFIER_RE2 = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/;
   IDENTIFIER_RE = /^[A-Za-z_$][\w$]*$/;
   COMPOUND_IDENTIFIER_RE = /[a-z][A-Z]|_[A-Za-z]/;
   LABEL_WORD_RE = /pass|pwd/i;
@@ -10972,26 +11009,6 @@ var init_secret_scan_allowlist = __esm(() => {
   RULE_ENTRY_RE = /^path:(\S+)\s+pattern:([a-z0-9_]+)$/;
 });
 
-// src/core/secret-scan-assignment.ts
-function assignmentValueIsSecretShaped(value) {
-  if (/^[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\//.test(value))
-    return false;
-  if (/^[A-Za-z][A-Za-z0-9+.-]{0,31}%3A%2F%2F/i.test(value) && !/%40/i.test(value))
-    return false;
-  if (value.startsWith("./") || value.startsWith("~/") || value.startsWith("${") || value.startsWith("$("))
-    return false;
-  if (value.startsWith("<REDACTED:") || DOTTED_IDENTIFIER_RE2.test(value))
-    return false;
-  return !(value.startsWith("/") && !LEGACY_ASSIGNMENT_VALUE_RE.test(value));
-}
-var HIGH_ENTROPY_MIN_BITS_PER_CHAR = 3.5, HIGH_ENTROPY_REQUIRES_DIGIT_RE, HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE, assignmentKey = (boundary) => `${boundary}(?:(?:secret|token|passwd|password|passphrase|credential|api[_-]?key|apikey)[A-Za-z0-9_-]{0,64}|[A-Za-z][A-Za-z0-9_-]{0,63}[_-]key)(?:\\\\{0,3}["'])?(?:\\s*[:=]\\s*|%3[AaDd])`, ASSIGNMENT_QUOTED_SOURCE = (key) => `(${key}(?<!%3[AaDd])\\\\{0,3}["'])([^"'\\s]{11,4095}[^"'\\s\\\\])`, ASSIGNMENT_UNQUOTED_SOURCE = (key) => `(${key})((?<=%3[AaDd])(?:[A-Za-z0-9+/_=\\-!#$*@^~.?<>]|%(?!26)){11,4095}(?:[A-Za-z0-9+/_=\\-#$*@^~<>]|%(?!26))` + `|(?<!%3[AaDd])[A-Za-z0-9+/_=\\-!#$%*@^~.?<>]{11,4095}[A-Za-z0-9+/_=\\-#$%*@^~<>])`, LEGACY_ASSIGNMENT_VALUE_RE, DOTTED_IDENTIFIER_RE2;
-var init_secret_scan_assignment = __esm(() => {
-  HIGH_ENTROPY_REQUIRES_DIGIT_RE = /[0-9]/;
-  HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE = /[^0-9]/;
-  LEGACY_ASSIGNMENT_VALUE_RE = /^[A-Za-z0-9+/_=-]+$/;
-  DOTTED_IDENTIFIER_RE2 = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/;
-});
-
 // src/core/secret-scan-work.ts
 function createScanWork() {
   return { linesScanned: 0, lineChars: 0, regexExecs: 0, candidates: {}, gateChars: 0, gatePassed: 0, validateCalls: 0, claims: 0, unionSplits: 0, echoSweeps: 0 };
@@ -11053,13 +11070,15 @@ function compileTranscriptPatterns() {
       re: new RegExp(p.source, "gi"),
       ...p.continuation ? { continuation: p.continuation } : { precheck: (line) => NETRC_PRECHECK_RE.test(line) },
       validate: p.form === "key" ? keyLabelValueIsCredential : (value, head) => labeledValueIsCredential(value, "single", head),
-      subject: neutralizeRedactionMarkers
+      subject: neutralizeRedactionMarkers,
+      ...p.form === "key" ? {} : { besideLabelOnly: wordsAfterLabel }
     });
   }
   return out;
 }
 var init_secret_scan_transcript = __esm(() => {
   init_secret_scan_labeled();
+  init_secret_scan_assignment();
 });
 
 // src/core/secret-scan-share-links.ts
@@ -11219,6 +11238,7 @@ __export(exports_secret_scan, {
   ECHO_MIN_CHARS_BEARER: () => ECHO_MIN_CHARS_BEARER,
   ECHO_MIN_CHARS_ENTROPY: () => ECHO_MIN_CHARS_ENTROPY,
   ECHO_MIN_CHARS_VENDOR: () => ECHO_MIN_CHARS_VENDOR,
+  ESCAPE_BOUNDARY: () => ESCAPE_BOUNDARY,
   NAMED_SECRET_RULES: () => NAMED_SECRET_RULES,
   PEM_BEGIN_RE: () => PEM_BEGIN_RE,
   PEM_BODY_MAX_CHARS: () => PEM_BODY_MAX_CHARS,
@@ -11460,6 +11480,7 @@ function buildPatterns(opts) {
           re: new RegExp(source(assignmentKey(afterEscape ? ESCAPE_BOUNDARY : "(?:^|[^A-Za-z0-9])")), "gi"),
           entropyGated: true,
           validate: assignmentValueIsSecretShaped,
+          besideLabelOnly: (head, value) => namesPassword(head) && canBeWords(value),
           ...afterEscape ? { afterEscape } : {}
         });
       }
@@ -11472,7 +11493,8 @@ function buildPatterns(opts) {
         re: new RegExp(p.source, "gi"),
         ...p.continuation ? { continuation: p.continuation } : { precheck: (line) => LABELED_PRECHECK_RE.test(line) },
         validate: (value, head) => labeledValueIsCredential(value, p.form, head),
-        subject: neutralizeRedactionMarkers
+        subject: neutralizeRedactionMarkers,
+        besideLabelOnly: wordsAfterLabel
       });
     }
   }
@@ -11575,17 +11597,17 @@ function scanInternal(text, opts) {
     const spans = { all: [] };
     let escaped;
     let taken = null;
-    const claim = (pattern, value, start, from, part = false) => {
+    const claim = (pattern, value, start, from, part = false, besideLabelOnly = false) => {
       if (work)
         work.claims++;
       taken.fill(1, start, start + value.length);
       if (pem.length > 0 && insideClaim(pem, lineStart + start, lineStart + start + value.length))
         return;
       spans.all.push({ pattern, value, start });
-      hits.push({ pattern, value, start, abs: lineStart + start, from: lineStart + from, line: i + 1, lineText: line, spans, ...part ? { part } : {} });
+      hits.push({ pattern, value, start, abs: lineStart + start, from: lineStart + from, line: i + 1, lineText: line, spans, ...part ? { part } : {}, ...besideLabelOnly ? { besideLabelOnly } : {} });
     };
     for (const p of patterns) {
-      if (p.continuation && p.continuation !== dangling)
+      if (p.continuation && p.continuation !== (dangling === "single_key" ? "single" : dangling))
         continue;
       if (p.afterEscape && !(escaped ??= ESCAPE_IN_LINE_RE.test(line)))
         continue;
@@ -11619,15 +11641,17 @@ function scanInternal(text, opts) {
           if (work)
             work.gatePassed++;
         }
-        if (p.validate) {
+        const head = subject === line ? m[1] : line.slice(m.index, start);
+        if (p.validate && !(opts.formerRules && p.name === "voyage")) {
           if (work)
             work.validateCalls++;
-          if (!p.validate(value, subject === line ? m[1] : line.slice(m.index, start))) {
+          if (!p.validate(value, head)) {
             if (p.entropyGated)
               p.re.lastIndex = start;
             continue;
           }
         }
+        const beside = p.besideLabelOnly?.(p.continuation && dangling === "single_key" ? "key" : head, /[!?]/.test(line[end] ?? "") && /\d|[a-z][A-Z]/.test(value) ? `${value}!` : value) && !(opts.transcriptRules && COOKIE_PRECHECK_RE.test(line));
         if (!taken) {
           taken = new Uint8Array(line.length);
         } else if (anyTaken(taken, start, end)) {
@@ -11637,18 +11661,18 @@ function scanInternal(text, opts) {
             if (k < end && !taken[k])
               continue;
             if (a < k)
-              claim(p.name, line.slice(a, k), a, m.index, true);
+              claim(p.name, line.slice(a, k), a, m.index, true, beside);
             a = k + 1;
           }
           continue;
         }
-        claim(p.name, value, start, m.index);
+        claim(p.name, value, start, m.index, false, beside);
       }
     }
     for (const c of cells)
       if (!taken || !anyTaken(taken, c.start, c.start + c.value.length)) {
         taken ??= new Uint8Array(line.length);
-        claim("labeled_credential", c.value, c.start, c.start);
+        claim("labeled_credential", c.value, c.start, c.start, false, wordsAfterLabel(c.label, c.value));
       }
     if (opts.transcriptRules === true && COOKIE_PRECHECK_RE.test(line)) {
       for (const c of cookieHeaderValues(line, inCurl)) {
@@ -11837,7 +11861,9 @@ function planRedaction(text, opts = {}) {
       continue;
     redactions.push(toFinding(hit, fullHex));
     claimed.push({ abs: hit.abs, end: hit.abs + hit.value.length, pattern: hit.pattern, ...hit.part ? { part: true } : {} });
-    addEchoValue(echoValues, hit.pattern, hit.value);
+    const beside = hit.besideLabelOnly && !opts.formerRules;
+    if (!beside || opts.besideLabel)
+      addEchoValue(beside ? opts.besideLabel : echoValues, hit.pattern, hit.value);
   }
   claimed.sort((a, b) => a.abs - b.abs);
   return { redactions, echoValues, text, claimed, ...opts.work ? { work: opts.work } : {} };
@@ -11928,7 +11954,7 @@ var init_secret_scan = __esm(() => {
     { name: "anthropic", source: "sk-ant-[A-Za-z0-9_-]{16,}" },
     { name: "openai", source: "sk-(?:proj|svcacct|None)-[A-Za-z0-9_-]{20,}" },
     { name: "openai", source: "sk-[A-Za-z0-9]{20,}" },
-    { name: "voyage", source: "pa-[A-Za-z0-9_-]{20,}" },
+    { name: "voyage", source: "pa-[A-Za-z0-9_-]{20,}", validate: (value) => looksGenerated(value.slice(3)) },
     { name: "github_pat", source: "github_pat_[A-Za-z0-9_]{22,}" },
     { name: "github_token", source: "gh[pousr]_[A-Za-z0-9]{36,}" },
     { name: "gitlab_pat", source: "glpat-[A-Za-z0-9_-]{20,}" },

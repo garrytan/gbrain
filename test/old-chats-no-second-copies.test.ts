@@ -370,6 +370,21 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect((await saved(c, ARCHIVE)).says).toEqual(c.turns.map(t => t.text));
   }));
 
+  if (!managed) test('that an earlier gbrain saved in another source with links and words hidden is found whole', () => inHome(async () => {
+    await fresh();
+    const c = chat(), state = newFixtureState([c]), article = 'pa-house-votes-on-the-new-budget';
+    c.turns[1]!.text += ` See https://news.example.com/${article} too.`;
+    c.turns[2]!.text = 'ADMIN_PASSWORD: dashboard';
+    c.turns[3]!.text += ' The dashboard container is up.';
+    await sync(state, { sourceId: ARCHIVE, context: await context(ARCHIVE), full: true });
+    await engine.executeRaw(`UPDATE pages SET compiled_truth = replace(replace(compiled_truth, $1, '<REDACTED:voyage>'), 'The dashboard', 'The <REDACTED:labeled_credential>') WHERE source_id = $2 AND strpos(compiled_truth, $1) > 0`, [article, ARCHIVE]);
+    expect((await saved(c, ARCHIVE)).says.join()).toMatch(/com\/<REDACTED:voyage> too\..*The <REDACTED:labeled_credential> container/s);
+    expect(await sync(state, { full: true })).toMatchObject({ alreadyThere: 1, continued: 0, undecided: 0 });
+    goOn(c);
+    expect(await sync(state)).toMatchObject({ continued: 1 });
+    expect((await saved(c)).says).toEqual(c.turns.slice(4).map(t => t.text));
+  }));
+
   test('that gbrain saved on several pages in another source is found whole', () => inHome(async () => {
     await fresh();
     await engine.setConfig('pages.max_bytes', '50000');
