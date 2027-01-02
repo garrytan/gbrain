@@ -558,8 +558,8 @@ item's file name, such as `-02b7d881`, still counts as the item's. Give your cop
 another name. When GBrain isn't sure that it made a page, it leaves that
 page alone and makes a new one.
 
-If you replace a contact's page whole (`put_page`, `capture`) and leave out the
-line with the contact's id, the page is yours from then on. GBrain notes the
+If you replace a contact's page whole (`put_page`, `capture`) and leave out or
+change the line with the contact's id, the page is yours from then on. GBrain notes the
 contact in its header (`was_page_of`), so the contact's next page is as private
 as yours. The same note goes on the page of an event or a mail; there the code at
 the end of the file name still counts, so move your text to a page of its own.
