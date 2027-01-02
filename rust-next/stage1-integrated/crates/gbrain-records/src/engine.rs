@@ -1,6 +1,6 @@
 //! A brain's store and the log in front of it. A save is confirmed once the log has it on disk; the store's file catches up twice a second.
 
-use crate::beside::{self, AllWaiting, Beside, Held, has_left, took};
+use crate::beside::{self, AllWaiting, Beside, Held, left_in_git, took};
 use crate::disk::Io;
 use crate::files::{self, Head, OnDisk, Pages, Went};
 use crate::follow::{Commit, File, Followed};
@@ -236,8 +236,9 @@ fn apply(w: &mut Writer, (request, at, change): &Logged, payload: &str) -> Resul
 fn saves_of(waiting: &AllWaiting, h: &Head) -> HashMap<String, u64> {
     let mut all = HashMap::new();
     let ours = (waiting.iter()).filter(|(_, w)| w.held.is_none() && w.saving.source == h.source);
+    let landed: HashSet<&String> = h.saves.iter().map(|s| &s.id).collect();
     for (lsn, w) in ours {
-        let is_in = h.saves.iter().any(|s| s.id == w.saving.save.id);
+        let is_in = landed.contains(&w.saving.save.id);
         for f in &w.saving.save.files {
             for path in std::iter::once(&f.path).chain(&f.from) {
                 let n = all.entry(path.clone()).or_insert(1);
@@ -250,7 +251,9 @@ fn saves_of(waiting: &AllWaiting, h: &Head) -> HashMap<String, u64> {
 
 /// Otherwise a page could go on showing a save that is in Git no more, or never was.
 fn has_all_of(s: &Saving, files: &[OnDisk]) -> Result<()> {
-    let there: HashSet<&String> = files.iter().map(|f| &f.path).collect();
+    has_all(s, &files.iter().map(|f| &f.path).collect())
+}
+fn has_all(s: &Saving, there: &HashSet<&String>) -> Result<()> {
     match files::on_disk(s).iter().find(|f| !there.contains(&f.path)) {
         Some(f) => refuse(format!(
             "file_missing: {} was saved, and nobody says how Git has it",
@@ -609,11 +612,13 @@ impl Inner {
         let Some(pages) = self.store.pages.clone() else {
             return refuse("no_files_here: this brain doesn't follow Git");
         };
-        let landed = |w: &beside::Waiting| h.saves.iter().any(|s| s.id == w.saving.save.id);
+        let landed: HashSet<&String> = h.saves.iter().map(|s| &s.id).collect();
+        let landed = |w: &beside::Waiting| landed.contains(&w.saving.save.id);
+        let there = h.files.iter().map(|f| &f.path).collect();
         // Without `since`, they were given before.
         let waiting = self.waiting(&h.source);
         for w in waiting.values().filter(|w| h.since.is_some() && landed(w)) {
-            has_all_of(&w.saving, &h.files)?;
+            has_all(&w.saving, &there)?;
         }
         let mut read = self.read_from_git(&*pages, h);
         self.with_git(|s| {
@@ -632,8 +637,9 @@ impl Inner {
     fn read_from_git(&self, pages: &dyn Pages, h: &Head) -> Vec<files::Read> {
         let mut read = files::read(pages, &h.source, &h.files);
         let waiting = self.waiting.lock().unwrap();
-        let left = h.files.iter().filter(|f| has_left(&waiting, h, f));
-        let left: HashSet<&String> = left.map(|f| &f.path).collect();
+        let gone = left_in_git(&waiting, h);
+        let is_left = |f: &&OnDisk| f.bytes.as_deref().is_some_and(|b| gone.contains(&(f.path.as_str(), b)));
+        let left: HashSet<&String> = h.files.iter().filter(is_left).map(|f| &f.path).collect();
         read.retain(|r| !left.contains(&r.path));
         read
     }
@@ -793,6 +799,33 @@ mod tests {
     }
     fn left(e: &Engine) -> Vec<String> {
         e.waiting("s").into_values().map(|w| w.saving.save.id.clone()).collect()
+    }
+
+    /// As after a move in which agents went on saving: nobody can save while the files of such a commit are read.
+    #[test]
+    fn one_commit_with_thousands_of_saves_is_read_at_once() {
+        let dir = std::env::temp_dir().join(format!("gbrain-many-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let o = Options { every: None, pages: Some(Arc::new(Plain)), ..Options::default() };
+        Rebuild::begin(&dir, &o).unwrap().unwrap().finish().unwrap();
+        let e = Engine::with(&dir, &o).unwrap();
+        let mut h = Head { source: "s".into(), ..Head::default() };
+        for n in 0..6000 {
+            let (id, path) = (format!("save-{n}"), format!("page-{n}.md"));
+            let file = File { path: path.clone(), bytes: Some(Bytes(b"text".to_vec())), base: Base::Nothing, from: None };
+            let who = Who { name: "gbrain".into(), email: String::new() };
+            let save = Save { id: id.clone(), files: vec![file], who, with: String::new(), why: String::new(), at: 1, settles: Vec::new(), asked: String::new() };
+            let waits = beside::Waiting { at: 1, held: None, saving: Arc::new(Saving::new("s", save)) };
+            e.waiting.lock().unwrap().insert(n, waits);
+            h.saves.push(gbrain_git::InGit { id, asked: String::new(), commit: "one".into() });
+            h.files.push(OnDisk { path, bytes: Some(b"text".to_vec()), ..OnDisk::default() });
+        }
+        let began = std::time::Instant::now();
+        assert_eq!(e.read_from_git(&Plain, &h).len(), 6000);
+        assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
+        e.waiting.lock().unwrap().clear();
+        drop(e);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// What an older version left behind: it noted the commit of a save that came with a copy, and the save still waited.
