@@ -477,7 +477,7 @@ src/core/generations/fence.ts	storedBlocks	field	NONE	reads the fence block stri
 src/core/generations/repair.ts	releaseManaged	field	INLINE	assertInlineBody refuses a segmented origin page before the managed release reads its body to bind the origin
 src/core/google/loops-extract.ts	runLoopsExtract	field	STREAM	tail slice(-12000) of a getPage body; per-job: segmented page: getter throws page_body_segmented
 src/core/google/own-text.ts	ownTextBeside	field	SEGW	texts the caller has read whole; ownTextOf reads a stored segmented page with materializeSegmentedBody
-src/core/google/own-text.ts	hasSomebodysText	field	SEGW	the timeline of a page its caller read whole with storedConnectorPage; ownTextOf reads the text
+src/core/google/own-text.ts	isSomebodysToo	field	SEGW	the text and timeline of a page its caller read whole with storedConnectorPage, or of one the Rust engine answered with
 src/core/guests/promote.ts	promoteGuestNote	call:serializeMarkdown	INLINE	assertInlineBody refuses a guest note stored in segments (page_body_segmented) before its body is copied into the owner page
 src/core/guests/promote.ts	promoteGuestNote	field	INLINE	assertInlineBody before the body is read
 src/core/identity/speaker-backfill-proof.ts	proveStoredSpeakerOwner	field	INLINE	GST-3216 PR 2b: checks body_storage === 'segmented' first and skips segmented pages (segmented_unsupported) before scanning inline connector turns
