@@ -20,7 +20,7 @@ import { extractPgliteDump, hashFile, isBackupArchiveFile, readBackupArchive, re
 import { quarantineRestoredExecution, rebaseRestorePath, relativeBackupPath, savesCancelledByRestore, type RestoreQuarantine } from './quarantine.ts';
 import { withoutActingSettings } from './acting-settings.ts';
 import { leaveOutActingFiles } from './restored-files.ts';
-import { checkedSchemaPacks, collectSchemaPacks, restoreSchemaPacks, secretStoreLeftOut, type ArchivedSchemaPack } from './beside-the-database.ts';
+import { checkedSchemaPacks, collectSchemaPacks, restoreSchemaPacks, chatMessagesLeftOut, secretStoreLeftOut, type ArchivedSchemaPack } from './beside-the-database.ts';
 import { bringOverOldFolder } from '../storage/default-folder.ts';
 import { checkedSourceNames, collectOutsideFiles, giveBackNames, publishWithOutside, recordRestoredSources, restoredSourceLines, type ArchivedSource, type SourceFileOptions } from './source-files.ts';
 import { hasUnfinishedRecovery, holdsSharedSkillAuthority, quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
@@ -275,7 +275,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
         ...(savedKeys.saved_keys ? { saved_keys: savedKeys.saved_keys } : {}),
         schema_packs: schemaPacks.packs,
         omitted: [
-          ...savedKeys.said, ...secretStore, ...schemaPacks.omitted,
+          ...savedKeys.said, ...secretStore, ...chatMessagesLeftOut(join(root, '.gbrain')), ...schemaPacks.omitted,
           'Runtime packages and Bun; reinstall with gbrain-setup.',
           'Known standalone credential/environment filenames and cache/browser/backup directories are excluded from managed trees; their paths are inventoried. Other memory files may contain secrets.',
           'Unmanaged files, including .gbrain/credential-deliveries, browser sessions, git metadata, caches and prior backups outside managed data paths, are not included.',

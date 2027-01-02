@@ -486,6 +486,7 @@ Namespaces of the contracted configuration keys (read/write via `gbrain config g
 | `memory.*` |
 | `memory_moment.*` |
 | `mentions.*` |
+| `messages.*` |
 | `migrate.*` |
 | `models.*` |
 | `oauth.*` |

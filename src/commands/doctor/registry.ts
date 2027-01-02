@@ -40,6 +40,7 @@ import {
 import { spendHookEntry } from './checks/spend-hook.ts';
 import { custodyEntry } from './checks/custody.ts';
 import { onePasswordEntry } from './checks/onepassword-sync.ts';
+import { chatAppsEntry } from './checks/chat-apps.ts';
 import { mountPathBoundaryEntry } from './checks/mount-path-boundary.ts';
 import { relayParentCardsEntry } from './checks/relay-parent-cards.ts';
 import {
@@ -267,6 +268,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   // Local owner only; nothing for a remote caller or a restricted member, and never recorded in the brain.
   custodyEntry,
   onePasswordEntry,
+  chatAppsEntry,
   mountPathBoundaryEntry,
   spendHookEntry,
   relayParentCardsEntry,

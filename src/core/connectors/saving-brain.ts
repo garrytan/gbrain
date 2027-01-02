@@ -13,7 +13,7 @@ import { loadConfig } from '../config.ts';
 import { fenceLockRow, LockStolenError, LockUnavailableError, withRefreshingLock, type DbLockHandle } from '../db-lock.ts';
 import type { BrainEngine } from '../engine.ts';
 import { retireFactsFromPage } from '../facts/retire.ts';
-import { markRendered, pageAsRendered } from '../google/own-text.ts';
+import { hasSomebodysText, markRendered, pageAsRendered } from '../google/own-text.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { connectorStateKey } from '../persistence/connector-state.ts';
@@ -25,6 +25,7 @@ import { initializeLocalPersistence, requestPrincipalForContext } from '../persi
 import { isTerminalWriteState, isWriteRequestId } from '../persistence/types.ts';
 import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { isRetryableConnError } from '../retry-matcher.ts';
+import type { Page } from '../types.ts';
 import { addSource } from '../sources-ops.ts';
 import { slugifyPath } from '../sync.ts';
 import {
@@ -200,6 +201,10 @@ function withItem(page: CollectorPage, service: string): string | null {
   return page.private ? withLabels(markdown, { visibility: 'private' }) : markdown;
 }
 
+/** A page whose item is gone at its service: its title and day. What somebody wrote on it is put back when it is saved. */
+const withoutItsItem = (page: Page, service: string): Page => ({ ...page, frontmatter: page.frontmatter.date === undefined ? {} : { date: page.frontmatter.date },
+  compiled_truth: `# ${page.title}\n\nThis was deleted at ${service}. What was added to this page stays.`, timeline: '' });
+
 /** One run over one account, whose lock is held. */
 class BrainRun {
   private readonly lost = new AbortController();
@@ -323,7 +328,7 @@ class BrainRun {
         if (Date.now() - this.writtenOut >= WRITE_OUT_MS) await this.writeOut();
       }),
       savePage: page => queued(() => this.savePage(page)),
-      page: item => queued(() => this.page(item)),
+      page: (item, asItStands) => queued(() => this.page(item, asItStands)),
       addText: addition => queued(() => this.addText(addition)),
       outcome: requestId => queued(() => this.outcomeOf(requestId)),
       deletePage: (item, proof) => queued(() => this.takeAway(item, proof)),
@@ -520,11 +525,11 @@ class BrainRun {
     return find();
   }
 
-  private async page(item: string): Promise<string | null> {
+  private async page(item: string, asItStands = false): Promise<string | null> {
     await this.check();
     const own = await this.ownPage(item);
     const page = own && await storedConnectorPage(this.engine, this.row.id, own.slug, 'collector page read');
-    return page ? serializePageToMarkdown(await pageAsRendered(this.engine, page, COLLECTOR_KIND), await this.engine.getTags(page.slug, { sourceId: this.row.id })) : null;
+    return page ? serializePageToMarkdown(asItStands ? page : await pageAsRendered(this.engine, page, COLLECTOR_KIND), await this.engine.getTags(page.slug, { sourceId: this.row.id })) : null;
   }
 
   /** Only once it is in the brain: until then a position that passed the item has nothing else to remember it by. */
@@ -538,12 +543,23 @@ class BrainRun {
     if (!page) { this.forget(item); return { status: 'absent' }; }
     const { slug } = page;
     return this.attempt({ item }, slug, async (): Promise<PageDeleted> => {
+      const stored = await storedConnectorPage(this.engine, this.row.id, slug, 'collector page taken away');
+      if (stored && await hasSomebodysText(this.engine, stored, COLLECTOR_KIND)) return this.keepForNotes(item, pathOf(page), stored);
       await deleteConnectorPage(this.ctx, pathOf(page), '', `the item was deleted at ${this.source.account.service}`);
       if (this.managed?.pendingSlugs().has(slug)) { this.open.set(item, { slug }); return { status: 'pending', slug }; }
       this.forget(item);
       this.outcome.result.deleted++;
       return { status: 'deleted', slug };
     });
+  }
+
+  private async keepForNotes(item: string, path: string, stored: Page): Promise<PageDeleted> {
+    const { slug } = stored, { collector_part: part, visibility } = stored.frontmatter;
+    const left = withoutItsItem(await pageAsRendered(this.engine, stored, COLLECTOR_KIND), this.source.account.service);
+    const saved = await this.savePage({ item, path, markdown: serializePageToMarkdown(left, await this.engine.getTags(slug, { sourceId: this.row.id })), private: visibility === 'private', ...(typeof part === 'string' ? { part } : {}) });
+    if (saved.status === 'refused') return saved;
+    if (saved.status === 'removed_by_owner') return { status: 'absent' };
+    return { status: saved.status === 'pending' ? 'pending' : 'kept', slug };
   }
 
   private async *items(part?: string): AsyncGenerator<SavedItem> {
