@@ -136,12 +136,26 @@ const GBRAIN_FENCE_HEADING_RE = /^## (?:Facts|Takes)[ \t]*\n\s*(?=<!--- gbrain:(
  * as if the connector rendered it again. The next write carries somebody's text (`carryOwnText`) and gbrain's own tables.
  */
 export async function pageAsRendered(engine: BrainEngine, page: Page, connector: ConnectorKind): Promise<Page> {
-  const last = await lastRender(engine, page, connector);
+  return asRendered(page, await lastRender(engine, page, connector));
+}
+
+/** The same with `last`, the text the connector last wrote ('page' or null: `page` is it). */
+export function asRendered<P extends Rendered>(page: P, last: { text: Rendered } | 'page' | null): P & { timeline: string } {
   const made = last === null || last === 'page' ? page : last.text;
   const fields = made === page ? page.frontmatter : { ...Object.fromEntries(Object.entries(page.frontmatter ?? {}).filter(([key]) => SYSTEM_KEYS.has(key))),
     ...Object.fromEntries(Object.entries(made.frontmatter ?? {}).filter(([key]) => !SYSTEM_KEYS.has(key))) };
   const text = splitOwnText(made.compiled_truth ?? '').rest.replace(GBRAIN_FENCE_HEADING_RE, '');
   return { ...page, title: made.title || page.title, frontmatter: fields, compiled_truth: stripTakesFence(stripFactsFence(text)), timeline: '' };
+}
+
+/** What the connector wrote on a page, in one form however it is read back: the lines without somebody's section and gbrain's tables, and each field of the header. */
+export function renderedParts(page: Rendered): { text: string; fields: Map<string, string> } {
+  const value = (v: unknown) => {
+    const date = v instanceof Date || typeof v === 'string' && /^\d{4}-\d\d-\d\d(?:[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?)?$/.test(v) ? new Date(v) : null;
+    return date && !Number.isNaN(date.getTime()) ? date.toISOString() : stableJson(v);
+  };
+  return { text: split(page.compiled_truth ?? '').provider.split('\n').map(line => line.trim()).filter(Boolean).join('\n'),
+    fields: new Map([['title', `title\n${page.title}`], ...Object.entries(page.frontmatter ?? {}).filter(([key, v]) => !SYSTEM_KEYS.has(key) && v != null).map(([key, v]): [string, string] => [key, `${key}\n${value(v)}`])]) };
 }
 
 /** Whether `to`, the page an item has now, has every line somebody wrote on `from`, the one it leaves. */

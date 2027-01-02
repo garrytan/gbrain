@@ -4,7 +4,7 @@ use crate::brain::{Brain, SOURCES, keep, listed};
 use crate::records::Records;
 use gbrain_records::access::is_id;
 use gbrain_records::load::COPIED_AT;
-use gbrain_records::rows::{Change, Source};
+use gbrain_records::rows::{Change, Source, Version};
 use gbrain_records::store::{Error, Result};
 use gbrain_sources::{Place, Push};
 use serde_json::{Value, json};
@@ -123,7 +123,7 @@ impl Brain {
                 "slug": p.slug, "type": p.kind, "title": p.title, "deleted": p.deleted_at.is_some(), "fields": fields,
                 "was": was(&p.kept, Some(&["write_origin", "content_author", "content_author_hash", "content_hash", "deleted_at", "version_history_gap_at"])),
             });
-            let of_service = |v: &gbrain_records::rows::Version| was(&v.kept, None).is_some_and(|w| by_service(&w));
+            let of_service = |v: &Version| was(&v.kept, None).is_some_and(|w| by_service(&w));
             let versions = now.versions(number)?;
             said["was_service"] = (by_service(&said["was"]) || versions.iter().any(of_service)).into();
             let is_copied = was(&p.kept, None).is_some();
@@ -168,6 +168,23 @@ impl Brain {
     pub fn were_purged(&self, source: &str, hashes: &[String]) -> Result<Vec<bool>> {
         let now = self.records.store().snapshot()?;
         hashes.iter().map(|h| now.unchecked().is_purged(source, h)).collect()
+    }
+    /// What the page said before, the newest first, without the `back` newest: about 4 MB at once, and in `next` how many are known then, if there are more.
+    pub fn saved_text(&self, source: &str, slug: &str, back: usize) -> Result<Value> {
+        let now = self.records.store().snapshot()?;
+        let Some(page) = now.unchecked().page_meant(source, slug, true)? else {
+            return Ok(json!({ "texts": [], "next": null }));
+        };
+        let versions = now.unchecked().children::<Version>(page)?;
+        let (mut texts, mut room) = (Vec::new(), 4 << 20);
+        for (_, v) in versions.iter().rev().skip(back) {
+            if room == 0 {
+                return Ok(json!({ "next": back + texts.len(), "texts": texts }));
+            }
+            room = usize::saturating_sub(room, v.truth.len());
+            texts.push(json!({ "title": v.title, "frontmatter": v.frontmatter, "truth": v.truth }));
+        }
+        Ok(json!({ "texts": texts, "next": null }))
     }
 
     /// Every source, whoever may read it, and how it's doing.

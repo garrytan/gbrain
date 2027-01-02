@@ -71,11 +71,13 @@ fn items_of(page: &Page) -> Vec<String> {
     let end = page.slug.rsplit('-').next().unwrap_or_default();
     let of = |key: &str| {
         let id = page.frontmatter.get(key)?.as_str()?;
-        let is_its = (8..=10).contains(&end.len()) && sha256(id).starts_with(end)
-            || key == "google_contact_id" && page.kind == "person";
+        let is_its = match key {
+            "collector_item" => page.frontmatter["ingested_via"] == "connector:collector",
+            _ => (8..=10).contains(&end.len()) && sha256(id).starts_with(end) || key == "google_contact_id" && page.kind == "person",
+        };
         is_its.then(|| format!("item:{}", sha256(&json!({ key: id }).to_string())))
     };
-    ["google_contact_id", "event_id", "thread_id"]
+    ["google_contact_id", "event_id", "thread_id", "collector_item"]
         .into_iter()
         .filter_map(of)
         .collect()

@@ -20,7 +20,9 @@ const RECORDS: &str = "chats.redacted";
 const NAMES: &str = "chats.names";
 const CHATS: &str = "chats.json";
 /// `src/core/rust-next/google-settings.ts`: a file for each source.
-const GOOGLE: &str = "google";
+pub const GOOGLE: &str = "google";
+/// `src/core/rust-next/collector-settings.ts`: for each source what was chosen (`.json`), how far it was read (`.state`) and which page is which item's (`.items`).
+pub const COLLECTORS: &str = "collectors";
 
 /// `there`: the folder of the brain that is there, and `old` that brain if it can be read. `is_same`: the backup is of this brain, as far as that can be told.
 /// `at`: the new one's folder, with everything that the backup has.
@@ -41,6 +43,17 @@ pub fn go_on(there: &Path, old: Option<&Brain>, is_same: bool, at: &Path) -> Res
         let name = name.to_string_lossy();
         if sources.iter().any(|s| format!("{}.json", s.source) == name) {
             choose(&there.join(GOOGLE), &at.join(GOOGLE), &name, &["config", "redact_credentials"])?;
+        }
+    }
+    for name in json_files(&there.join(COLLECTORS))? {
+        let (at, there) = (at.join(COLLECTORS), there.join(COLLECTORS));
+        // A source that the backup lacks would be made anew by these.
+        if sources.iter().any(|s| format!("{}.json", s.source) == name.to_string_lossy()) {
+            for name in [name.clone(), Path::new(&name).with_extension("items").into()] {
+                if let Some(text) = read(&there.join(&name))? {
+                    write(&at, &name, &text)?;
+                }
+            }
         }
     }
     if let (Some(old), Some(now)) = (old, read(&there.join(NAMES))?) {

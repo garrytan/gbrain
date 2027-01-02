@@ -3,6 +3,7 @@
 
 use crate::brain::{Brain, SOURCES, keep, listed};
 use crate::records::Records;
+use crate::since::{COLLECTORS, GOOGLE};
 use gbrain_git::mirror::{Branch, Mirror, checkout_of, has, has_lost_its_tip, how_to_fill, size_of};
 use gbrain_records::LOGS;
 use gbrain_records::access::Caller;
@@ -150,9 +151,11 @@ impl Brain {
             let part = |file| parts.iter().find(|p| p.0 == file).expect("one of the three").1;
             self.indexes.column(name)?.copy(|file, piece| run.piece(part(file), piece))?;
         }
+        // Before the store too: how far a service was read. What was read since is then read again after a restore, and nothing is missing.
+        self.files(dir, Path::new(""), true, &mut run)?;
         let moment = self.records.engine().moment(dir)?;
         moment.write(&mut run)?;
-        self.files(dir, Path::new(""), &mut run)?;
+        self.files(dir, Path::new(""), false, &mut run)?;
         // Last, so the repositories have at least what the store has.
         let mut about = About { engine: engine.into(), was_at: dir.into(), repositories: Vec::new(), sources: Vec::new(), without: Vec::new() };
         for place in self.places() {
@@ -189,20 +192,21 @@ impl Brain {
         all.extend(brain.gone().into_values().map(|g| g.0));
         all
     }
-    fn files(&self, dir: &Path, inside: &Path, run: &mut Run) -> Result<()> {
+    /// Those that say how far a service was read, or the others.
+    fn files(&self, dir: &Path, inside: &Path, positions: bool, run: &mut Run) -> Result<()> {
         let mut all = std::fs::read_dir(dir.join(inside))?.collect::<std::io::Result<Vec<_>>>()?;
         all.sort_by_key(std::fs::DirEntry::file_name);
         for f in all {
             let (name, at) = (f.file_name(), inside.join(f.file_name()));
             // One that is just being written has a name of its own until it's whole.
             let is_ours = inside.as_os_str().is_empty() && NOT_AS_A_FILE.iter().any(|n| *n == name);
-            if is_ours || [".new", ".tmp"].iter().any(|end| name.to_string_lossy().ends_with(end)) {
+            if is_ours || [".new", ".tmp", ".lock"].iter().any(|end| name.to_string_lossy().ends_with(end)) {
                 continue;
             }
             let kind = f.file_type()?;
             if kind.is_dir() {
-                self.files(dir, &at, run)?;
-            } else if kind.is_file() {
+                self.files(dir, &at, positions, run)?;
+            } else if kind.is_file() && positions == (inside == Path::new(GOOGLE) || inside == Path::new(COLLECTORS) && at.extension().is_some_and(|e| e == "state")) {
                 let Some(named) = at.to_str() else {
                     return refuse(format!("odd_name: {} has a name that is no text, so it can't be in a backup. Give it another", dir.join(&at).display()));
                 };

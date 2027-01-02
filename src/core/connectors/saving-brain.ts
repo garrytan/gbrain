@@ -5,7 +5,6 @@
  * none passes a page that isn't in yet, and the items set aside with the last run in a row of their own.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
 import type { SyncOpts } from '../../commands/sync.ts';
 import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
@@ -14,7 +13,7 @@ import { fenceLockRow, LockStolenError, LockUnavailableError, withRefreshingLock
 import type { BrainEngine } from '../engine.ts';
 import { retireFactsFromPage } from '../facts/retire.ts';
 import { markRendered, pageAsRendered } from '../google/own-text.ts';
-import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
+import { serializePageToMarkdown } from '../markdown.ts';
 import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { connectorStateKey } from '../persistence/connector-state.ts';
 import { connectorWaitBudget, ConnectorWaitBudgetStop, withConnectorSync, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
@@ -33,12 +32,13 @@ import {
 } from './api-source.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError } from './client.ts';
 import { COLLECTOR_KIND, parseCollectorSourceConfig } from './collector-config.ts';
+import { pageWithoutMarks, withItem, withoutMarks } from './collector-page.ts';
 import { assertConnectorIdentity } from './connector-text.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from './db-cursor.ts';
 import { classifyConnectorError } from './item-holds.ts';
 import { writeHeldRetryPointer } from './item-holds-store.ts';
 import { storedConnectorPage } from './fence-carry.ts';
-import { pagesNamingItem, withLabels } from './owner-labels.ts';
+import { pagesNamingItem } from './owner-labels.ts';
 import { purgedPageOfItem } from './purged-item.ts';
 import {
   CollectorAccountTakenError, collectorStopOf, CollectorStoppedError, pageProblem, putAside,
@@ -179,26 +179,6 @@ async function readState(engine: BrainEngine, { id, incarnation }: SourceRow): P
 
 /** The path a page was saved with, whose letters can be larger than its slug's. */
 const pathOf = ({ slug, source_path }: { slug: string; source_path: string | null }) => source_path && slugifyPath(source_path) === slug ? source_path : `${slug}.md`;
-
-/** gbrain's marks in the text of a service are words, whether or not the collector escaped them: read as marks, `page()` would take what is between them for somebody's. */
-const withoutMarks = (text: string) => sanitizeForJsonb(text).replace(/(<!---\s*gbrain\s*):/gi, '$1\\:');
-const pageWithoutMarks = (markdown: string) => {
-  const header = Math.max(0, markdown.indexOf('\n---', 3));
-  return sanitizeForJsonb(markdown.slice(0, header)) + withoutMarks(markdown.slice(header));
-};
-
-/** The page with the lines that name its item in the header, or null when its header can't take them. */
-function withItem(page: CollectorPage, service: string): string | null {
-  const parsed = parseMarkdown(page.markdown, page.path);
-  const before = parsed.frontmatter;
-  const other = (key: string, value?: string) => before[key] !== undefined && before[key] !== value;
-  if (!page.markdown.startsWith('---\n') || other('collector_item', page.item) || other('collector_part', page.part)) return null;
-  const lines = { ...(before.collector_item === undefined ? { collector_item: page.item } : {}), ...(page.part === undefined || before.collector_part !== undefined ? {} : { collector_part: page.part }),
-    ...(before.source_kind == null ? { source_kind: service } : {}), ...(before.ingested_via == null ? { ingested_via: `connector:${COLLECTOR_KIND}` } : {}) };
-  const markdown = `---\n${Object.entries(lines).map(([key, value]) => `${key}: ${JSON.stringify(value)}\n`).join('')}${page.markdown.slice(4)}`;
-  if (!isDeepStrictEqual(parseMarkdown(markdown, page.path), { ...parsed, frontmatter: { ...before, ...lines } })) return null;
-  return page.private ? withLabels(markdown, { visibility: 'private' }) : markdown;
-}
 
 /** One run over one account, whose lock is held. */
 class BrainRun {
