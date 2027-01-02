@@ -651,6 +651,11 @@ src/core/mentions/pass.ts	execute_raw	34
 src/core/mentions/referrers.ts	execute_raw	11
 src/core/mentions/siblings.ts	execute_raw	5
 src/core/mentions/stale.ts	execute_raw	2
+src/core/messages/queue.ts	driver_call	55	#14309: local bun:sqlite file with the chat apps' messages and login under ~/.gbrain/messages (not brain DB)
+src/core/messages/status.ts	driver_call	2	#14309: local bun:sqlite file with the chat apps' messages and login under ~/.gbrain/messages (not brain DB)
+src/core/messages/whatsapp/collector.ts	driver_call	4	#14309: local bun:sqlite file with the chat apps' messages and login under ~/.gbrain/messages (not brain DB)
+src/core/messages/whatsapp/directory.ts	driver_call	5	#14309: local bun:sqlite file with the chat apps' messages and login under ~/.gbrain/messages (not brain DB)
+src/core/messages/whatsapp/login.ts	driver_call	17	#14309: local bun:sqlite file with the chat apps' messages and login under ~/.gbrain/messages (not brain DB)
 src/core/migrate.ts	execute_raw	2
 src/core/migration-preludes.ts	execute_raw	12
 src/core/minions/admission.ts	execute_raw	1

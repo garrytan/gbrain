@@ -464,6 +464,8 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'custody',
   // Keys that come from 1Password: local owner only, never recorded (doctor/checks/onepassword-sync.ts).
   'onepassword_sync',
+  // Chat apps linked on this machine: local owner only, never recorded (doctor/checks/chat-apps.ts).
+  'chat_apps',
   'mount_path_boundary',
   'spend_hook',
   // #13791: child safety alerts and requests the relay never got to the parent (doctor/checks/relay-parent-cards.ts).

@@ -629,3 +629,22 @@ test('doctor notes that Git has commits with saved keys, and counts no problem f
   expect(plain.note).toBeUndefined();
   expect((await m.text(['doctor'])).out).toContain(note);
 });
+
+test('doctor also notes a saved key that was committed on a branch since merged and deleted', async () => {
+  services(accepting);
+  const m = machine();
+  const git = (...args: string[]) => expect(spawnSync('git', ['-C', m.gbrain, '-c', 'user.name=Alice Example', '-c', 'user.email=alice@example.com', ...args]).status).toBe(0);
+  writePlain(m, SLACK);
+  git('init', '-q', '-b', 'main');
+  git('commit', '-q', '--allow-empty', '-m', 'start');
+  git('checkout', '-qb', 'setup');
+  git('add', '-f', 'connectors/slack.json');
+  git('commit', '-qm', 'saved');
+  git('rm', '-q', '--cached', 'connectors/slack.json');
+  git('commit', '-qm', 'removed');
+  git('checkout', '-q', 'main');
+  git('merge', '-q', '--no-ff', '-m', 'merged', 'setup');
+  git('branch', '-qd', 'setup');
+  await confirmed(m);
+  expect((await m.run(['doctor'])).json.note).toContain('Replace it at its service.');
+});
