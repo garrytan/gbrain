@@ -9,3 +9,6 @@
 
 ### Changed
 - On the dashboard's API, `/admin/api/v1/onepassword/connect` takes `server`, and the status has `via`, which says whether GBrain asks 1Password or your Connect server.
+
+### Fixed
+- Three cases while a big job waits for 1Password's daily limit: a key whose tag you change stays in use until its new name has it; `gbrain creds 1password keep` gets your choice through at once; and after you put a token that may write into the token file, the hourly sync sends your picked keys by itself. Reported by @DaCal90.

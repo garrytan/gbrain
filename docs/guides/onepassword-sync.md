@@ -203,7 +203,7 @@ gbrain creds 1password sync
 It needs Docker. **GBrain installs neither Docker nor Connect.** Agents: offer it only where `docker info` already works on GBrain's computer.
 
 1. **Make a Connect server** on 1password.com: **Developer > Directory**, then **Other** under "Infrastructure Secrets Management", then **Create a Connect server** ([1Password's steps](https://developer.1password.com/docs/connect/get-started/)). Give it only the vault for GBrain. You get a file, `1password-credentials.json`, and an access token. Let the token write only if you also [send keys to 1Password](#send-keys-to-1password).
-2. **Start it.** Put the file into a folder of its own, next to 1Password's [`docker-compose.yaml`](https://i.1password.com/media/1password-connect/docker-compose.yaml), and run `docker compose up -d` there. In that example everyone on your network reaches the server. To open it only to this computer, write `"127.0.0.1:8080:8080"` and `"127.0.0.1:8081:8080"` under `ports`.
+2. **Start it.** Put the file into a folder of its own, next to 1Password's [`docker-compose.yaml`](https://i.1password.com/media/1password-connect/docker-compose.yaml), and run `docker compose up -d` there. With that example, everyone on your network can reach the server. To open it only to this computer, write `"127.0.0.1:8080:8080"` and `"127.0.0.1:8081:8080"` under `ports`.
 3. **Hand GBrain its address and the token:**
 
    ```bash
