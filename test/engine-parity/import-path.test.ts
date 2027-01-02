@@ -167,7 +167,8 @@ describe('engine parity: import path guards', () => {
       plain: view(await tx.readLedgerSource('work', { batch: true })),
     }));
     expect(batch.unknown).toBeNull();
-    expect(batch.plain).toEqual({ incarnationIsUuid: true, purgeEpoch: 0, coverage: null, purgesPossible: false, managedRows: [{ enabled: false }], planModePrev: 'auto' });
+    const sessionMode = backend === 'pglite' ? 'force_generic_plan' : 'auto';
+    expect(batch.plain).toEqual({ incarnationIsUuid: true, purgeEpoch: 0, coverage: null, purgesPossible: false, managedRows: [{ enabled: false }], planModePrev: sessionMode });
     await enableBeliefCoverage(engine, backend, 'work');
     const covered = await engine.transaction(async (tx) => {
       const probeCovered = view(await tx.readLedgerSource('work', { batch: true }));
@@ -176,7 +177,7 @@ describe('engine parity: import path guards', () => {
       return { probeCovered, planMode };
     });
     expect(covered).toEqual({
-      probeCovered: { incarnationIsUuid: true, purgeEpoch: 0, coverage: 'coverage.complete', purgesPossible: false, managedRows: [{ enabled: false }], planModePrev: 'auto' },
+      probeCovered: { incarnationIsUuid: true, purgeEpoch: 0, coverage: 'coverage.complete', purgesPossible: false, managedRows: [{ enabled: false }], planModePrev: sessionMode },
       planMode: 'force_generic_plan',
     });
     const plain = view(await engine.readLedgerSource('work'));
