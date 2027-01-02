@@ -161,7 +161,7 @@ test('recordFactWithdrawal reaches expireFactsByWithdrawal with the master argum
       readTransactionSettings: async () => ['', '', '', '', ''],
       applyTransactionSettings: async () => {},
       executeRaw: async (text: string) => {
-        if (text.startsWith('SELECT l.id, l.visibility FROM facts u')) return [{ id: 1, visibility: row.visibility }];
+        if (text.startsWith('SELECT l.id, l.visibility') && text.includes('FROM facts u')) return [{ id: 1, visibility: row.visibility }];
         if (!silence(text)) throw new Error(`unexpected raw read: ${text.slice(0, 60)}`);
         if (text.includes('AS fact_hash')) return [row];
         if (text.includes('FOR UPDATE')) return [row];

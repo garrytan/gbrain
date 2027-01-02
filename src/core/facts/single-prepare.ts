@@ -2,7 +2,7 @@ import type { BrainEngine, FactAttribution, FactRow } from '../engine.ts';
 import { verbError, type OperationError } from '../ops/contract.ts';
 import { isAvailable, embedOne, getEmbeddingModel } from '../ai/gateway.ts';
 import { cosineSimilarity } from './classify.ts';
-import { FACT_WITHDRAWN_MESSAGE, FACT_WITHDRAWN_SUGGESTION, isFactWithdrawn } from './withdrawal.ts';
+import { FACT_WITHDRAWN_MESSAGE, FACT_WITHDRAWN_SUGGESTION, isFactWithdrawn, isUnbackedClaimWithdrawn } from './withdrawal.ts';
 import { assertFactNotPurged } from './withdrawal.ts';
 import { cosineVerdict, isCaptureLane } from './capture-dedup.ts';
 import { readDedupVetoMode, tokenizeForVeto, type DedupVetoMode, type DedupVetoResult } from './idf-veto.ts';
@@ -91,6 +91,9 @@ export async function assertFactNotWithdrawn(engine: BrainEngine, sourceId: stri
     return;
   }
   if (await isFactWithdrawn(engine, sourceId, input.visibility, input.fact, input.entity_slug, ownedPageWithdrawalSubject(input.page_slug))) throw await factWithdrawnRefusal(engine, sourceId, input, opts);
+  // A name without a page: the save would answer `inserted` for a fact that is gone at once. Somebody who can't read private facts isn't told of a private one.
+  if (input.entity_slug && !input.page_slug?.startsWith(MEMBER_PAGE_PREFIX) && (input.visibility === 'world' || !opts.remote && !opts.excludePrivate)
+    && await isUnbackedClaimWithdrawn(engine, sourceId, input.visibility, input.fact, input.entity_slug)) throw withdrawnRefusal(undefined);
 }
 
 import type { WithdrawalRow } from '../engine-sql/facts-trust.ts';

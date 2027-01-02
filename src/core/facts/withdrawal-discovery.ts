@@ -24,6 +24,14 @@ function refuse(code = 'withdrawal_capacity'): never {
     `Do not retry unchanged or split/delete the source. Keep mutation workers quiesced and inspect the source with the host operator; repair malformed fact fences before retrying. ${RECOVERY}`);
 }
 
+/**
+ * R1: the refusal names why repeating the claim fails and the write that works. A claim forgotten
+ * without an entity is withdrawn for every entity, so "forget, then remember it with an entity" is refused.
+ */
+export const FACT_WITHDRAWN_SUGGESTION = 'A forgotten claim stays withdrawn, and remembering the same text again is refused; '
+  + 'a claim forgotten without an entity is withdrawn for every entity. If it is still true, remember it in new words. '
+  + 'To link a fact saved without an entity, do not forget it: remember it with entity and replaces set to its fact id.';
+
 /** #13271: the search for the claim ran out of time, which says nothing about the pages or their fences. */
 export const WITHDRAWAL_TIME_LIMIT = { message: 'Looking for this claim across the source hit a time limit, so this attempt changed nothing.',
   suggestion: `Retry when the database is less busy. ${RECOVERY}` } as const;

@@ -67,7 +67,7 @@ import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
-import { askToWiden, endedHolds, heldWidenings, holdOfRow, restatedPrivateRows, returnEndedHolds, rowsOpenBefore, type EndedHold } from '../trust/fence-guard.ts';
+import { askedWidenings, askToWiden, endedHolds, heldWidenings, holdOfRow, restatedPrivateRows, returnEndedHolds, rowsOpenBefore, type EndedHold } from '../trust/fence-guard.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { deriveTrust, recordTaintEdges } from '../trust/taint.ts';
@@ -102,6 +102,7 @@ import { writeReceipt } from '../extract/receipt-writer.ts';
 import { fenceUnfencedFacts, isFenceHold, planUnfencedFacts } from '../facts/unfenced-facts.ts';
 import { heldMoveIncomplete, moveHeldFacts } from '../facts/held-fact-move.ts';
 import { pendingLegacyRows } from '../facts/pending-legacy-rows.ts';
+import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { carryRestatements } from '../facts/derivation-inputs.ts';
 import { waitingFactPages } from '../trust/deleted-lines.ts';
 import { placeReturnedReadings } from '../facts/figure-series.ts';
@@ -385,7 +386,7 @@ async function filterPurgedExtractedFacts(
           ON p.source_id = $1
          AND p.visibility = incoming.visibility
          AND p.fact_hash = incoming.fp
-         AND (p.subject IN ('*', $3::text) OR (incoming.entity_slug IS NOT NULL AND p.subject = incoming.entity_slug))`,
+         AND (p.subject IN ('*', $3::text) OR (incoming.entity_slug IS NOT NULL AND p.subject = incoming.entity_slug) OR ${unbackedEntitySql('incoming', '$1')})`,
       [sourceId, JSON.stringify(payload), slug],
     );
     for (const p of purged) drop.add(Number(p.row_num));
@@ -634,7 +635,7 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
 /**
  * The rows of a facts table that repeat another (`repeatedFenceRows`) and have no fact of their own to keep. Two kinds of row stay:
  * one the owner confirmed for everyone, and one whose fact stands below a row that says `world` while its fact is held narrower,
- * because what somebody told for everyone is no repeat of what nobody else can read. So does such a row whose open fact an older version ended.
+ * because what somebody told for everyone is no repeat of what nobody else can read, or of what was taken back. So does such a row whose open fact an older version ended.
  */
 async function repeatsWithoutOwnFact(db: BrainEngine, sourceId: string, slug: string, rows: ParsedFact[], existing: readonly ExistingPageFact[], holds: readonly EndedHold[]): Promise<Map<number, number>> {
   const repeats = repeatedFenceRows(rows);
@@ -642,8 +643,11 @@ async function repeatsWithoutOwnFact(db: BrainEngine, sourceId: string, slug: st
   const involved = new Map(rows.filter(r => repeats.has(r.rowNum) || [...repeats.values()].includes(r.rowNum)).map(r => [r.rowNum, r]));
   const live = new Map(existing.filter(f => f.expired_at == null && involved.get(Number(f.row_num))?.claim === f.fact).map(f => [Number(f.row_num), f]));
   const ended = new Set([...involved.values()].filter(r => holdOfRow(holds, { row_num: r.rowNum, fact: r.claim, visibility: r.visibility })).map(r => r.rowNum));
-  const narrower = [...live].filter(([row, f]) => f.visibility !== 'world' && involved.get(row)!.visibility === 'world');
-  const held = await heldWidenings(db, sourceId, narrower.map(([, f]) => Number(f.id)));
+  const narrower = existing.flatMap((f): Array<[number, ExistingPageFact]> => {
+    const row = involved.get(Number(f.row_num));
+    return row?.claim === f.fact && row.visibility === 'world' && f.visibility !== 'world' ? [[row.rowNum, f]] : [];
+  });
+  const held = await askedWidenings(db, sourceId, narrower.map(([, f]) => Number(f.id)));
   const waiting = new Set([...ended, ...narrower.filter(([, f]) => held.has(Number(f.id))).map(([row]) => row)]);
   const among = waiting.size ? repeatedFenceRows(rows.filter(r => !waiting.has(r.rowNum))) : repeats;
   const gone = [...repeats.keys()].filter(row => !among.has(row) && !live.has(row) && !ended.has(row) && involved.get(row)!.visibility === 'world');
