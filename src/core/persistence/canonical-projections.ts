@@ -456,7 +456,7 @@ export function materializedHistoryRanges(body: string): Array<[number, number]>
 }
 
 /** `id` is null in a table that lost its key and its number default (table-rules.ts). */
-interface StoredTimelineRow { id: number | null; date: string; source: string; summary: string; detail: string }
+interface StoredTimelineRow { id: number | null; date: string; source: string; summary: string; detail: string; undated?: boolean }
 
 /** The page's stored takes a fence's new rows (`$2`) would collide with: the same row number, another claim, kind or holder. */
 export const TAKE_COLLISIONS_SQL = `SELECT k.row_num FROM takes k
@@ -464,7 +464,7 @@ export const TAKE_COLLISIONS_SQL = `SELECT k.row_num FROM takes k
     WHERE k.page_id=$1 AND (k.claim,k.kind,k.holder) IS DISTINCT FROM (n.claim,n.kind,n.holder) ORDER BY k.row_num LIMIT $3`;
 
 /** A page's own (non-event) timeline rows, in date order. */
-export const STORED_TIMELINE_SQL = 'SELECT id,date::text AS date,source,summary,detail FROM timeline_entries WHERE page_id=$1 AND event_page_id IS NULL ORDER BY date,id';
+export const STORED_TIMELINE_SQL = `SELECT id,date::text AS date,source,summary,detail,created_at='1970-01-01 00:00:00+00' AS undated FROM timeline_entries WHERE page_id=$1 AND event_page_id IS NULL ORDER BY date,id`;
 
 function storedTimeline(engine: BrainEngine, pageId: number): Promise<StoredTimelineRow[]> {
   return engine.executeRaw<StoredTimelineRow>(STORED_TIMELINE_SQL, [pageId]);
@@ -499,10 +499,11 @@ export async function unrecordedCanonicalTimeline(engine: BrainEngine, pageId: n
  * normalized key. A respaced bullet replaces it only when no other stored row has that key. An entry copied from a meeting
  * follows that meeting's settings, which the page's text would not: it is never written there, and is deleted as any other.
  */
-async function withholdTimelineRows<T extends StoredTimelineRow & { action: TimelineRowAction; listed: boolean }>(engine: BrainEngine, rows: T[],
+async function withholdTimelineRows<T extends StoredTimelineRow & { action: TimelineRowAction; state: TimelineRowState; listed: boolean }>(engine: BrainEngine, rows: T[],
   exactIncoming: ReadonlyMap<string, string>): Promise<T[]> {
   // A row without a number can be found by no later statement: it stays as it is, out of the text, and the write says so.
-  rows = rows.map(row => row.id == null || row.action === 'materialize' && row.source.startsWith(MEETING_SOURCE_PREFIX) ? { ...row, action: 'keep' as const } : row);
+  // `undated`: the table repair (table-rules.ts) gave the row its number; why the text lacks it was lost with the old one, so no save writes it in.
+  rows = rows.map(row => row.id == null || row.undated && row.state === 'database_only' || row.action === 'materialize' && row.source.startsWith(MEETING_SOURCE_PREFIX) ? { ...row, action: 'keep' as const } : row);
   const asked = rows.filter(row => row.action !== 'keep' && (row.action !== 'refresh_detail' || exactIncoming.get(exactTimelineKey(row)) !== row.detail)).map(row => Number(row.id));
   const withheld = new Map((await withheldTimelineRows(engine, asked)).map(row => [Number(row.id), row.own]));
   return rows.map(row => row.id != null && withheld.has(Number(row.id)) && (row.action === 'materialize' || !row.listed || withheld.get(Number(row.id))) ? { ...row, action: 'keep' as const } : row);
@@ -525,7 +526,7 @@ async function classifyTimeline(engine: BrainEngine, rows: StoredTimelineRow[], 
   });
   const pinned = await withholdTimelineRows(engine, classified, exactIncoming);
   const unnumbered = classified.filter(row => row.id == null);
-  const unkeyed = { removed: unnumbered.filter(row => row.action === 'delete').length, not_in_page: unnumbered.filter(row => row.action === 'materialize').length,
+  const unkeyed = { rows: unnumbered.length, removed: unnumbered.filter(row => row.action === 'delete').length, not_in_page: unnumbered.filter(row => row.action === 'materialize').length,
     changed: unnumbered.filter(row => row.action === 'refresh_detail' && exactIncoming.get(exactTimelineKey(row)) !== row.detail).length };
   return { timeline, exactIncoming, pinned, unkeyed };
 }
@@ -833,6 +834,10 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
   return async (tx, pageId) => {
     const id = pageId ?? (await tx.readPageSnapshot(slug, { sourceId }))?.page.id;
     if (id == null) return { timelineRowsRemoved: null };
+    if (unkeyed.rows) {
+      const [now] = await tx.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM timeline_entries WHERE page_id=$1 AND event_page_id IS NULL AND id IS NULL', [id]);
+      if (Number(now?.n ?? 0) < unkeyed.rows) throw Object.assign(new Error('The timeline table got its numbers back while this write was prepared; the write is prepared again.'), { code: '40001' });
+    }
     // #5969: only rows this statement actually deleted count; a row changed since preparation is left alone and uncounted.
     const removedDates: string[] = [];
     // W1 #6783 §12 (a): a timeline row or take more trusted than the writer is never deleted, replaced or deactivated by

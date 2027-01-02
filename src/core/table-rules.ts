@@ -44,6 +44,15 @@ const NAMED_BY_NUMBER: ReadonlyArray<readonly [table: string, id: string, kind: 
   ['write_gate_receipts', 'target_id', 'target_table'], ['learning_items', 'target_id', 'target_table'],
 ];
 
+/** Number columns of any table that hold an `id` of this one, by name; the links in MAIN_TABLES are read beside them. */
+const NAMED_BY_COLUMN: Readonly<Record<string, string>> = {
+  pages: '(^|_)page_id$', content_chunks: '(^|_)chunk_id$', timeline_entries: '(^|_)entry_id$', page_versions: '(^|_)version_id$', files: '(^|_)file_id$',
+  facts: '(^|_)facts?(_cursor)?_id$|^consolidated_into$', takes: '(^|_)take_id$', links: '(^|_)link_id$', tags: '(^|_)tag_id$', raw_data: '(^|_)raw_data_id$',
+};
+const EVIDENCE_KIND: Readonly<Record<string, string>> = { timeline_entries: 'timeline', facts: 'fact', takes: 'take' };
+/** Above this an integer number runs out; a larger value in a column of that name is not a number of ours. */
+const LAST_INTEGER = 2_000_000_000;
+
 export type TableRule = 'key' | 'default' | 'not_null' | 'link';
 export interface LostTableRule { table: string; rule: TableRule; column: string; parent?: string }
 
@@ -91,7 +100,9 @@ export interface TableRulesResult {
   links_emptied?: number;
 }
 
+/** A time nobody knows. Not for a page, a version, a fact or a take: an old time could get those pruned or lose against an older one, and a row without one was saved after the swap, so it gets the time of the repair. */
 const UNKNOWN_TIME = "'1970-01-01 00:00:00+00'";
+const REPAIR_TIME_TABLES: ReadonlySet<string> = new Set(['pages', 'page_versions', 'facts', 'takes']);
 const PRIVATE_ROLES = ['anon', 'authenticated', 'service_role'];
 
 async function openSetAside(tx: BrainEngine): Promise<void> {
@@ -113,10 +124,13 @@ async function firstNewNumber(tx: BrainEngine, table: string, sequence: string |
   const asked = [`SELECT max(id)::numeric AS n FROM ${table}`];
   if (sequence) asked.push(`SELECT last_value::numeric AS n FROM ${sequence}`);
   for (const [child, { links }] of Object.entries(MAIN_TABLES)) for (const [column, [parent]] of Object.entries(links)) if (parent === table) asked.push(`SELECT max(${column})::numeric AS n FROM ${child}`);
+  const columns = await tx.executeRaw<{ holder: string; name: string }>(`SELECT c.oid::regclass::text AS holder, quote_ident(a.attname) AS name FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
+    WHERE c.relkind = 'r' AND pg_table_is_visible(c.oid) AND has_table_privilege(c.oid, 'SELECT') AND a.attnum > 0 AND NOT a.attisdropped AND a.atttypid IN ('int4'::regtype, 'int8'::regtype) AND a.attname ~ $1`, [NAMED_BY_COLUMN[table]]);
+  for (const { holder, name } of columns) asked.push(`SELECT max(${name})::numeric AS n FROM ${holder} WHERE ${name} <= ${LAST_INTEGER}`);
   const named = await tx.executeRaw<{ name: string }>('SELECT r AS name FROM unnest($1::text[]) AS r WHERE to_regclass(r) IS NOT NULL', [[...new Set(NAMED_BY_NUMBER.map(([name]) => name)), 'question_evidence', 'kept_page_rows', 'gbrain_repair.set_aside']]);
   const exists = new Set(named.map(row => row.name));
   for (const [place, id, kind] of NAMED_BY_NUMBER) if (exists.has(place)) asked.push(`SELECT max(CASE WHEN ${id}::text ~ '^[0-9]{1,18}$' THEN ${id}::text::numeric END) AS n FROM ${place} WHERE ${kind} = '${table}'`);
-  if (exists.has('question_evidence') && table === 'timeline_entries') asked.push(`SELECT max(CASE WHEN item_id::text ~ '^[0-9]{1,18}$' THEN item_id::text::numeric END) AS n FROM question_evidence WHERE kind = 'timeline'`);
+  if (exists.has('question_evidence') && EVIDENCE_KIND[table]) asked.push(`SELECT max(item_id)::numeric AS n FROM question_evidence WHERE kind = '${EVIDENCE_KIND[table]}'`);
   if (exists.has('kept_page_rows')) asked.push(`SELECT max(CASE WHEN data->>'id' ~ '^[0-9]{1,18}$' THEN (data->>'id')::numeric END) AS n FROM kept_page_rows WHERE tbl = '${table}'`);
   if (exists.has('gbrain_repair.set_aside')) asked.push(`SELECT max((row_data->>'id')::numeric) AS n FROM gbrain_repair.set_aside WHERE table_name = '${table}'`);
   const { top } = await one<{ top: string | null }>(tx, `SELECT max(n)::text AS top FROM (${asked.join(' UNION ALL ')}) u`);
@@ -181,8 +195,8 @@ async function repairTable(tx: BrainEngine, table: string, takenOut: TakenOut | 
   if (gone.length) {
     await openSetAside(tx);
     for (let at = 0; at < gone.length; at += 5_000) {
-      const moved = await count(tx, `WITH gone AS (DELETE FROM timeline_entries t USING jsonb_to_recordset($1::text::jsonb) AS o(page_id integer, date date, source text, summary text)
-          WHERE t.id IS NULL AND t.event_page_id IS NULL AND t.page_id = o.page_id AND t.date = o.date AND t.source = o.source AND t.summary = o.summary RETURNING to_jsonb(t) AS row_data),
+      const moved = await count(tx, `WITH gone AS (DELETE FROM timeline_entries t USING jsonb_to_recordset($1::text::jsonb) AS o(page_id integer, date date, source text, summary text, detail text)
+          WHERE t.id IS NULL AND t.event_page_id IS NULL AND t.page_id = o.page_id AND t.date = o.date AND t.source = o.source AND t.summary = o.summary AND t.detail IS NOT DISTINCT FROM o.detail RETURNING to_jsonb(t) AS row_data),
         kept AS (${keep}, 'taken_out_of_page', row_data FROM gone RETURNING 1) SELECT count(*) AS n FROM kept`, [JSON.stringify(gone.slice(at, at + 5_000))]);
       setAside.taken_out_of_page = (setAside.taken_out_of_page ?? 0) + moved;
     }
@@ -192,7 +206,7 @@ async function repairTable(tx: BrainEngine, table: string, takenOut: TakenOut | 
   const newSequence = !sequence;
   if (has('default', 'id') || unnumbered) {
     const first = await firstNewNumber(tx, table, sequence);
-    if (seen.id_type === 'integer' && first + unnumbered > 2_000_000_000) throw new RefusedTable(refuse('numbers_exhausted', String(first)));
+    if (seen.id_type === 'integer' && first + unnumbered > LAST_INTEGER) throw new RefusedTable(refuse('numbers_exhausted', String(first)));
     if (!sequence) {
       sequence = `${table}_id_seq`;
       await tx.executeRaw(`CREATE SEQUENCE ${sequence} AS ${seen.id_type}`);
@@ -200,7 +214,7 @@ async function repairTable(tx: BrainEngine, table: string, takenOut: TakenOut | 
     }
     await tx.executeRaw(`SELECT setval($1::regclass, $2::bigint, false)`, [sequence, first]);
   }
-  const fill = (expression: string) => expression === 'now()' ? UNKNOWN_TIME : expression;
+  const fill = (expression: string) => expression === 'now()' && !REPAIR_TIME_TABLES.has(table) ? UNKNOWN_TIME : expression;
   const filled = [...(unnumbered ? [['id', `nextval('${sequence}'::regclass)`]] : []),
     ...Object.entries(defaults).filter(([column]) => has('not_null', column)).map(([column, expression]) => [column, fill(expression)])];
   const numbered = unnumbered ? await count(tx, `SELECT count(*) AS n FROM ${table} WHERE id IS NULL`) : 0;
@@ -240,22 +254,22 @@ class RefusedTable extends Error { constructor(readonly result: TableRulesResult
  */
 interface TakenOut { now(tx: BrainEngine): Promise<UnkeyedTimelineRow[]> }
 async function readTakenOut(engine: BrainEngine): Promise<TakenOut> {
-  const revisions = new Map<number, string>();
-  const rows = new Map<number, UnkeyedTimelineRow[]>();
+  let known = new Map<number, { revision: string | null; rows: UnkeyedTimelineRow[] }>();
   const read = async (db: BrainEngine) => {
+    const before = known;
+    known = new Map();
     for (let after = 0; ;) {
       const pages = await unkeyedTimelinePages(db, after);
       if (!pages.length) return;
       for (const page of pages) {
-        if (revisions.get(page.id) === page.revision) continue;
-        rows.set(page.id, await unkeyedTimelineRowsTakenOut(db, page));
-        revisions.set(page.id, page.revision);
+        const same = before.get(page.id);
+        known.set(page.id, same && page.revision !== null && same.revision === page.revision ? same : { revision: page.revision, rows: await unkeyedTimelineRowsTakenOut(db, page) });
       }
       after = pages[pages.length - 1]!.id;
     }
   };
   await read(engine);
-  return { async now(tx) { await read(tx); return [...rows.values()].flat(); } };
+  return { async now(tx) { await read(tx); return [...known.values()].flatMap(page => page.rows); } };
 }
 
 /** Give one main table its rules back, all or nothing. */

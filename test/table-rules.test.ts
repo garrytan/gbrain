@@ -19,6 +19,8 @@ import { childTableOrphansCheck } from '../src/commands/doctor/checks/core-healt
 import { tableRulesFields } from '../src/commands/doctor/checks/schema-health.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
+import { parseMarkdown } from '../src/core/markdown.ts';
+import { prepareCanonicalProjections } from '../src/core/persistence/canonical-projections.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resolveRepairScope, runRepair } from '../src/core/repair/core.ts';
@@ -131,7 +133,7 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
     expect(saved.timeline_rows_removed.count).toBe(1);
     expect(await stored('notes/widget')).toEqual(['Kickoff', 'Second order', 'Only the database has this']);
     expect(await textOf('notes/widget')).not.toContain('Price agreed');
-    expect(await textOf('notes/widget')).toContain('Only the database has this');
+    expect(await textOf('notes/widget')).not.toContain('Only the database has this');
     await rows("DELETE FROM pages WHERE slug = 'notes/widget'");
     expect(await rows('SELECT 1 FROM timeline_entries')).toEqual([]);
     expect(await setAsideRows(engine)).toBe(2);
@@ -167,6 +169,32 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
     const [next] = await rows<{ id: number }>("INSERT INTO pages (slug, type, title) VALUES ('notes/c', 'note', 'C') RETURNING id");
     expect(next!.id).toBeGreaterThan(3_000_000);
   }, 60_000);
+
+  test('a new number never meets one another table still names, and a version without a time does not look old', async () => {
+    await save('notes/a', note(entry('02', 'Kickoff')));
+    await rows('CREATE TABLE remembered (fact_id bigint, version_id integer)');
+    try {
+      await rows('INSERT INTO remembered VALUES (7500000, 6500000)');
+      await swap(engine, 'facts');
+      await swap(engine, 'page_versions');
+      await rows("INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter) SELECT id, 'x', '', '{}' FROM pages WHERE slug = 'notes/a'");
+      for (const table of ['facts', 'page_versions']) expect((await repairTableRules(engine, table)).status).toBe('repaired');
+      const [fact] = await rows<{ id: string }>("SELECT nextval(pg_get_serial_sequence('facts', 'id')) AS id");
+      expect(Number(fact!.id)).toBeGreaterThan(7_500_000);
+      const [version] = await rows<{ id: number; fresh: boolean }>("SELECT id, snapshot_at > now() - interval '1 hour' AS fresh FROM page_versions ORDER BY id DESC LIMIT 1");
+      expect(version).toMatchObject({ fresh: true });
+      expect(version!.id).toBeGreaterThan(6_500_000);
+    } finally { await rows('DROP TABLE remembered'); }
+  }, 60_000);
+
+  test('a write prepared before the repair is prepared again, so the bullet it drops does not come back', async () => {
+    await damagedTimeline();
+    const prior = (await engine.readPageSnapshot('notes/widget', { sourceId: 'default' }))!;
+    const apply = await prepareCanonicalProjections(engine, parseMarkdown(note(entry('02', 'Kickoff')), 'notes/widget'), 'notes/widget', 'default', prior, 'editing');
+    await repairTableRules(engine, 'timeline_entries');
+    await expect(engine.transaction(tx => apply(tx, prior.page.id))).rejects.toMatchObject({ code: '40001' });
+    expect(await stored('notes/widget')).toEqual(['Kickoff', 'Price agreed', 'Launch moved']);
+  }, 30_000);
 
   test('orphan-children leaves the rows of a table without its link to table-rules', async () => {
     await damagedTimeline();

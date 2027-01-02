@@ -537,8 +537,8 @@ async function retractStoredPage(engine: BrainEngine, page: { id: number; slug: 
   return retractRemovedTimelineEntries(engine, page.slug, page.source_id, keys, { ...opts, storedRows: await unkeptTimelineRows(engine, page.id, keys) });
 }
 
-export interface UnkeyedTimelinePage { id: number; slug: string; source_id: string; body_storage: string; revision: string }
-export interface UnkeyedTimelineRow { page_id: number; date: string; source: string; summary: string }
+export interface UnkeyedTimelinePage { id: number; slug: string; source_id: string; body_storage: string; revision: string | null }
+export interface UnkeyedTimelineRow { page_id: number; date: string; source: string; summary: string; detail: string | null }
 
 /** An entry of the page's own text that lost its number with the table's key (table-rules.ts). A diary entry is never written into a page's text, so none comes back. */
 const UNKEYED_SQL = "t.id IS NULL AND t.event_page_id IS NULL AND COALESCE(t.source, '') NOT ILIKE '%life/diary/%'";
@@ -566,7 +566,7 @@ export async function unkeyedTimelineRowsTakenOut(engine: BrainEngine, page: Unk
     storedRows = rows.filter(row => !keys.kept.has(tupleKey(row)));
   }
   return (await retractRemovedTimelineEntries(engine, page.slug, page.source_id, current, { dryRun: true, unkeyed: true, storedRows }))
-    .map(({ date, source, summary }) => ({ page_id: page.id, date, source, summary }));
+    .map(({ id }) => { const { date, source, summary, detail } = rows[-1 - id]!; return { page_id: page.id, date, source, summary, detail }; });
 }
 
 export interface TimelineOrphanPruneResult {

@@ -376,8 +376,13 @@ gbrain repair table-rules --apply
   and `emptied: <column>` (the row stays, its reference to a missing row is
   emptied, and this is the row as it was). Only the owner of the table can read
   that schema, and GBrain never deletes from it.
-- **New numbers** start at least a million above every number in use. A time
-  nobody knows becomes 1970-01-01, never today.
+- **New numbers** start at least a million above every number in use. A
+  timeline entry, link or chunk whose time nobody knows gets 1970-01-01; a
+  page, version, fact or take gets the time of the repair, so nothing prunes it
+  as old.
+- **Entries only the database has stay there.** Why the page's text lacks such
+  an entry was lost with its number, so no later save writes it into the text;
+  `gbrain timeline` still shows it.
 - **Saving waits** while a table is repaired: about 40 seconds for two million
   timeline rows on a fast disk. Make a backup first if you run it by hand.
 - **A try by itself stops** when one statement takes more than three minutes or
