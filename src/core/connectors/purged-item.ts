@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown } from '../markdown.ts';
-import { endsInHashOf, isPageOfItem, isSurelyPageOfItem, ITEM_IDS, itemIds, keptPageSql, markOfItem, onceConnectorTextSql, pagesNamingItem } from './owner-labels.ts';
+import { endsInHashOf, isPageOfItem, isSurelyPageOfItem, ITEM_IDS, itemIds, itemLeft, keptPageSql, markOfItem, onceConnectorTextSql, pagesNamingItem } from './owner-labels.ts';
 
 const MARK = 'item:';
 const sha256Hex = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -43,7 +43,8 @@ export async function purgedItemMarks(tx: BrainEngine, sourceId: string, pageId:
   if (!page) return marks;
   const { id } = (page.frontmatter ?? {}) as Record<string, unknown>;
   if (typeof id === 'string' && CHAT_PAGE.test(id)) marks.push(`${MARK}${id}`);
-  for (const item of itemIds((page.frontmatter ?? {}) as Record<string, unknown>)) {
+  const frontmatter = (page.frontmatter ?? {}) as Record<string, unknown>;
+  for (const item of [...itemIds(frontmatter), ...itemLeft(frontmatter)]) {
     if (isPageOfItem(page, item) && !(await pagesNaming(tx, sourceId, item, pageId)).some(other => other.sure)) marks.push(markOfItem(item));
   }
   return marks;

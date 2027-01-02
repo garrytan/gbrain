@@ -694,6 +694,27 @@ function registerSuite(backend: TestBackend) {
         await expectBothPrivate(s, page);
       }, 180_000);
 
+      for (const [what, lines] of [['names a meeting instead', 'meeting_id: m-example\n'], ['says that it was no page of an item', 'was_page_of: ""\n'], ['leaves the id empty', 'google_contact_id: ""\n']] as const) for (const deleted of [false, true])
+        test(`google contacts: the contact's next page is private when its private page was written anew${deleted ? ' and then deleted' : ''} and the text ${what}, ${on}`, async () => {
+          const s = await start(providers['google contacts']!(home), managed);
+          const page = await s.update();
+          await s.save('put_page', page.slug, () => ({ content: anew.replace('visibility: private\n', `visibility: private\n${lines}`) }));
+          if (deleted) await s.remove(page.slug);
+          const next = (await afterMove(s)).filter(p => p.news);
+          expect(next).toEqual(next.map(p => ({ ...p, visibility: 'private', others: false })));
+          if (!deleted) expect(next).toHaveLength(1);
+        }, 180_000);
+
+      test(`google contacts: a contact stays out when its page was written anew and then purged, ${on}`, async () => {
+        const s = await start(providers['google contacts']!(home), managed);
+        const page = await s.update();
+        await s.save('put_page', page.slug, () => ({ content: anew }));
+        const { revision } = JSON.parse((await s.call('get_page', { slug: page.slug }, false)).text) as { revision: string };
+        const purged = await s.call('delete_page', { slug: page.slug, purge: true, expected_revision: revision }, false);
+        expect(purged.isError ? purged.text : '').toBe('');
+        expect(await afterMove(s)).toEqual([]);
+      }, 180_000);
+
       for (const name of ['google contacts', 'apple contacts']) for (const way of ['put_page', 'capture'] as const) for (const news of [false, true]) {
         test(`${name}: what its owner wrote anew with ${way} stays when the item${news ? ' has news and then' : ''} goes at the provider, ${on}`, async () => {
           const provider = providers[name]!(home);

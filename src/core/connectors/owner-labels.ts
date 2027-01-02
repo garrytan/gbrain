@@ -278,6 +278,11 @@ const GITHUB_ITEM = ['repo', 'kind', 'number', 'created_at'];
 /** On a page that was an item's until somebody replaced its text whole: which item. The item's next page takes over who reads this one. */
 const WAS_PAGE_OF = 'was_page_of';
 const wasPageOf = (key: string, id: unknown) => `${key}:${id}`;
+/** The item a page was the page of before somebody replaced its text, or none. */
+export function itemLeft(frontmatter: Frontmatter): Frontmatter[] {
+  const was = frontmatter[WAS_PAGE_OF], key = ITEM_IDS.find(name => typeof was === 'string' && was.startsWith(`${name}:`));
+  return key ? [{ [key]: (was as string).slice(key.length + 1) }] : [];
+}
 /**
  * A text that replaces the page of an item whole and leaves out the lines that name the item takes the page from the item.
  * It notes which one that was: else the next change would make the item a second page, which doesn't have what this one says about its readers.
@@ -300,9 +305,8 @@ export async function itemLinesOf(engine: BrainEngine, page: Page): Promise<Fron
 }
 export function withItemLines(frontmatter: Frontmatter, lines: Frontmatter): void {
   for (const key of GITHUB_ITEM) if (key in lines) frontmatter[key] ??= lines[key];
-  if (ITEM_IDS.some(key => frontmatter[key] != null)) return;
-  const id = ITEM_IDS.find(key => key in lines);
-  if (id || WAS_PAGE_OF in lines) frontmatter[WAS_PAGE_OF] ??= id ? wasPageOf(id, lines[id]) : lines[WAS_PAGE_OF];
+  const id = ITEM_IDS.find(key => key in lines), was = id ? frontmatter[id] === lines[id] ? undefined : wasPageOf(id, lines[id]) : lines[WAS_PAGE_OF];
+  if (was !== undefined) frontmatter[WAS_PAGE_OF] = was;
 }
 
 /** The pages whose limits a render at `slug` keeps, and which of them are surely the item's. */
@@ -329,7 +333,7 @@ async function pagesOfItem(engine: BrainEngine, sourceId: string, render: Frontm
   const own = id && madeForItem(naming);
   // While the item has no sure page, all that may be left of one counts, also a person page with the contact's id: its owner may have given it another name.
   // So does every live page that names it: before, its news went there.
-  const pages = live.some(page => sure(page) && (!own || own.has(page))) ? live : found.filter(page => known(page) || page.slug !== slug && (page.live || isContact(render) && page.type === 'person'));
+  const pages = live.some(page => sure(page) && (!own || own.has(page))) ? live : found.filter(page => known(page) || page.slug !== slug && (page.live || isContact(render) && page.type === 'person' || itemLeft(headerOf(page.frontmatter)).some(left => id && left[id] === render[id])));
   return { pages, sure, known, own };
 }
 
