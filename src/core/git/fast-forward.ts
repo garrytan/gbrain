@@ -3,8 +3,8 @@
  * as expendable and replaces it when the incoming commit holds a file at that path; `--no-overwrite-ignore` makes it
  * refuse instead, as it does for any other local file. A git that does not know the option refuses too.
  */
-import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
 import { GIT_READ_ENV, literalPathspecs } from '../git-env.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { atOnce, holdFiles } from '../replace-file.ts';
@@ -26,14 +26,17 @@ export interface BlockedFiles {
 /** The incoming commits a checkout does not have, when the oldest of them was committed, and, when that was later, when this checkout was last seen level with its remote (`missing_since`). */
 export interface Behind { commits: number; since: string | null; missing_since?: string }
 
-const LEVEL_NAME = 'brain-last-level';
-/** Notes that the checkout had everything its remote had at `at`, when it did. */
+/** The remote branch that the branch checked out here follows, as a full ref; empty when it follows none. */
+export const upstreamRef = (root: string): string => git(root, ['rev-parse', '--symbolic-full-name', '@{upstream}']).stdout.trim();
+/** Each branch has its own note, which names the remote branch it is about: another branch being level says nothing about this one. */
+const levelNote = (root: string) => absGitPath(root, `brain-level/${git(root, ['symbolic-ref', '--quiet', 'HEAD']).stdout.trim()}`);
+/** Notes that the branch checked out here had everything its remote had at `at`, when it did. */
 export function noteLevel(root: string, at: Date | null): void {
   if (!at || git(root, ['merge-base', '--is-ancestor', '@{upstream}', 'HEAD']).code !== 0) return;
-  try { const file = absGitPath(root, LEVEL_NAME); writeFileSync(file, ''); utimesSync(file, at, at); } catch { /* best-effort: the age is then that of the oldest missing commit */ }
+  try { const file = levelNote(root); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, upstreamRef(root)); utimesSync(file, at, at); } catch { /* best-effort: the age is then that of the oldest missing commit */ }
 }
 function lastLevel(root: string): number {
-  try { return statSync(absGitPath(root, LEVEL_NAME)).mtimeMs; } catch { return 0; } // silent-read-ok: not noted yet, so the age is that of the oldest missing commit
+  try { const file = levelNote(root); return readFileSync(file, 'utf8') === upstreamRef(root) ? statSync(file).mtimeMs : 0; } catch { return 0; } // silent-read-ok: not noted yet, so the age is that of the oldest missing commit
 }
 
 export function behindTarget(root: string, target: string): Behind {
