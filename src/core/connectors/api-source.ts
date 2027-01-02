@@ -41,7 +41,7 @@ import { slugifyPath } from '../sync.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { FACTS_PAGES_PER_RUN, offerTaken, openOwedFacts, settleOwedFacts, type OwedFacts } from '../facts/owed.ts';
-import { newestFactIdSql, type OwedRetirement } from '../engine-sql/facts-owed.ts';
+import { isPageOwedFactsSql, newestFactIdSql, type OwedRetirement } from '../engine-sql/facts-owed.ts';
 import { stripManagedFencesForExtraction } from '../facts/durable-coverage.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
@@ -476,7 +476,8 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     // Published works keep edited text by a rule of their own (published-works/).
     if (ctx.tag !== 'published-works') ({ markdown, content_author } = await renderWithOwnText(engine, ctx.tag as ConnectorKind, sourceId, slug, relPath, existing, markdown, leftFor));
     const isPrivate = isPrivacyDerivationPrivate(parseMarkdown(markdown, relPath));
-    keepsFacts = !!page.factsFollowText && !!existing && isReadAlready(existing);
+    // What a stopped run still owes the page is settled with this save: later it would withdraw the facts of a text that isn't read again.
+    keepsFacts = !!page.factsFollowText && !!existing && isReadAlready(existing) && !(ctx.owed && await isPageOwedFactsSql(engine, existing.id));
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
       if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
