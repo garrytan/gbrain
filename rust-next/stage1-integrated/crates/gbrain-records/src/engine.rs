@@ -10,7 +10,7 @@ use crate::store::{Error, Reader, Result, Snapshot, Store, WriteTables, Writer, 
 use crate::withdrawals::FOLDER;
 use redb::Durability;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex};
@@ -302,9 +302,13 @@ impl Inner {
             && (is_purge || self.store.snapshot()?.only_here > self.beside_has.load(SeqCst))
         {
             // What it said, or is private from then on, is known beside the store too, also if the store is lost.
+            let now = self.store.snapshot()?.applied;
             let _one = self.checkpointing.lock().unwrap();
-            self.write_beside(to)
-                .inspect_err(|_| self.stopped.store(true, SeqCst))?;
+            // Somebody who waited as well may have written it along.
+            if self.beside_has.load(SeqCst) < now {
+                self.write_beside(to)
+                    .inspect_err(|_| self.stopped.store(true, SeqCst))?;
+            }
         }
         if is_purge {
             answer["still_in"] = STILL_IN.as_slice().into();
@@ -547,19 +551,28 @@ impl Inner {
         all.write_new(to, &self.store.io)
     }
 
-    /// This save waits for Git, and these files of it are in folders that are kept out of it by now. So it stays here for good, and what it withdraws with it,
-    /// also if another save is about those files one day.
-    pub fn keep_out(&self, id: &str, paths: &[String]) -> Result<()> {
+    /// These saves wait for Git, by their ids, and these files of them are in folders that are kept out of it by now. So they stay here for good, and what such
+    /// a save withdraws with them, also if another save is about those files one day.
+    pub fn keep_out(&self, files: &BTreeMap<String, Vec<String>>) -> Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
         self.with_git(|s| {
             s.with_git(|w, _| {
                 let mut waiting = self.waiting.lock().unwrap();
-                let Some((_, it)) = waiting.iter_mut().find(|w| w.1.saving.save.id == id) else {
+                let those: Vec<(u64, &Vec<String>)> = (waiting.iter())
+                    .filter_map(|(n, w)| Some((*n, files.get(&w.saving.save.id)?)))
+                    .collect();
+                if those.is_empty() {
                     return Ok(None);
-                };
-                let it = Arc::make_mut(&mut it.saving);
-                let withdrawn: Vec<String> = it.save.files.iter().map(|f| &f.path).filter(|p| p.starts_with(FOLDER)).cloned().collect();
-                it.beside.extend(withdrawn);
-                it.beside.extend_from_slice(paths);
+                }
+                for (n, paths) in those {
+                    let Some(it) = waiting.get_mut(&n) else { continue };
+                    let it = Arc::make_mut(&mut it.saving);
+                    let withdrawn: Vec<String> = it.save.files.iter().map(|f| &f.path).filter(|p| p.starts_with(FOLDER)).cloned().collect();
+                    it.beside.extend(withdrawn);
+                    it.beside.extend_from_slice(paths);
+                }
                 w.only_here()?;
                 Ok(Some(Vec::new()))
             })
@@ -824,6 +837,41 @@ mod tests {
         assert_eq!(e.read_from_git(&Plain, &h).len(), 6000);
         assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
         e.waiting.lock().unwrap().clear();
+        drop(e);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Purges that wait for each other are written beside the store together, and none is answered before its own is there.
+    #[test]
+    fn a_purge_is_beside_the_store_once_it_is_answered() {
+        let dir = std::env::temp_dir().join(format!("gbrain-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let o = Options { every: None, pages: Some(Arc::new(Plain)), ..Options::default() };
+        Rebuild::begin(&dir, &o).unwrap().unwrap().finish().unwrap();
+        let e = Engine::with(&dir, &o).unwrap();
+        e.commit(&Change::PutSource(Source { id: "s".into(), ..Source::default() }), None).unwrap();
+        let save = |id: &str, path: &str, is_purge: bool| {
+            let text = (!is_purge).then(|| Bytes(b"text".to_vec()));
+            let file = File { path: path.into(), bytes: text, base: Base::Nothing, from: None };
+            let who = Who { name: "gbrain".into(), email: String::new() };
+            let save = Save { id: id.into(), files: vec![file], who, with: String::new(), why: String::new(), at: 1, settles: Vec::new(), asked: String::new() };
+            let purges = is_purge.then(|| path.to_string()).into_iter().collect();
+            e.commit(&Change::Save(Saving { purges, ..Saving::new("s", save) }), None).unwrap();
+        };
+        std::thread::scope(|all| {
+            for who in 0..8 {
+                let (save, to) = (&save, e.beside.as_deref().unwrap());
+                all.spawn(move || {
+                    for n in 0..20 {
+                        let (id, path) = (format!("purge-{who}-{n}"), format!("page-{who}-{n}.md"));
+                        save(&format!("open-{who}-{n}"), &path, false);
+                        save(&id, &path, true);
+                        let there = Beside::read(to).unwrap().unwrap();
+                        assert!(there.waiting.values().any(|w| w.saving.save.id == id), "{id}");
+                    }
+                });
+            }
+        });
         drop(e);
         std::fs::remove_dir_all(&dir).unwrap();
     }
