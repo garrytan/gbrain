@@ -34,8 +34,9 @@ export interface SlackPageMessage {
 }
 
 const ms = (ts: string) => Number(ts) * 1000;
-/** A reply may go with its thread, so it is as old as that. */
-const ageFrom = (m: SlackPageMessage) => Math.floor(ms(m.thread ?? (m.parent && ms(m.parent) < ms(m.ts) ? m.parent : m.ts)));
+/** A reply may go with its thread, so it is as old as that. When nobody knows the thread, one of the last day was deleted. */
+const ageFrom = (m: SlackPageMessage, now: number) =>
+  Math.floor(ms(m.thread && Number(m.thread) === 0 && now - ms(m.ts) < DAY ? m.ts : m.thread ?? (m.parent && ms(m.parent) < ms(m.ts) ? m.parent : m.ts)));
 
 /** Without what Slack shows in place of a deleted message that has replies. */
 export const present = (messages: readonly SlackMessage[]) => messages.filter(m => m.subtype !== 'tombstone');
@@ -63,14 +64,14 @@ export class SlackAging {
   async agedOut(chat: string, stored: readonly SlackPageMessage[], shown: readonly SlackMessage[]): Promise<SlackPageMessage[]> {
     const now = new Map(shown.map(m => [m.ts, m.subtype === 'tombstone']));
     const gone = stored.filter(m => now.get(m.ts) ?? true).filter(m => !(m.isPlace && now.has(m.ts)));
-    const ages = [...new Set(gone.map(ageFrom))].sort((a, b) => a - b);
+    const at = this.now(), ages = [...new Set(gone.map(m => ageFrom(m, at)))].sort((a, b) => a - b);
     // The oldest go first, so those that aged out end somewhere, and everything after was deleted.
     let aged = 0;
     for (let end = ages.length; aged < end;) {
       const middle = (aged + end) >> 1;
       if (await this.isAged(chat, ages[middle]!)) aged = middle + 1; else end = middle;
     }
-    return gone.filter(m => ages.indexOf(ageFrom(m)) < aged);
+    return gone.filter(m => ages.indexOf(ageFrom(m, at)) < aged);
   }
 }
 

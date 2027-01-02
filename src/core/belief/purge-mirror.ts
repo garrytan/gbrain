@@ -367,9 +367,10 @@ async function readReplayedFact(tx: BrainEngine, intent: ReplayedIntent): Promis
   for (const o of others) if (o.visibility === 'private' && await privateFactLostInput(tx, 'f.id = $1::bigint', [o.id])) for (const name of [o.entity_slug, o.slug]) if (name !== null && !holdsFactsAboutOthers(name)) keepsLine.add(name);
   for (const f of intent.facts) {
     // A purge under both labels took the row under both, whichever one the restored row has: about what it is about, and on a page only when that page holds facts about others.
-    const labels = new Set(intent.facts.filter(other => other.fact_hash === f.fact_hash).map(other => other.visibility)), both = labels.size > 1;
+    const same = intent.facts.filter(other => other.fact_hash === f.fact_hash), labels = new Set(same.map(other => other.visibility)), both = labels.size > 1;
+    const added = new Set(same.filter(other => other.added).map(other => other.visibility));
     for (const r of own) for (const subject of [r.entity_slug ?? '*', (both ? holdsFactsAboutOthers(r.slug) : !keepsLine.has(r.slug ?? '')) ? r.slug : null]) {
-      if (subject !== null) for (const label of both ? labels : [r.visibility]) add(f.fact_hash, label, subject);
+      if (subject !== null) for (const label of both ? labels : [r.visibility]) if (!added.has(label) || !isHoldingSlug(subject)) add(f.fact_hash, label, subject);
     }
     const page = pageNames.get(f);
     if (page) add(f.fact_hash, f.visibility, page);
@@ -1212,7 +1213,7 @@ export async function readRestorePurgeReplay(engine: Pick<BrainEngine, 'executeR
  * grouped by request, each with its committed line. The database is complete by construction, so `purged_at` bounds nothing.
  */
 export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'executeRaw'>): Promise<PurgeMirrorLine[]> {
-  interface Recorded { request: string; source_id: string; at: string; request_id: string | null; purge: { fact_ids?: number[]; take_ids?: number[]; page_id?: number; created?: CreatedTimes; subject?: string; closed?: true } | null }
+  interface Recorded { request: string; source_id: string; at: string; request_id: string | null; purge: { fact_ids?: number[]; take_ids?: number[]; page_id?: number; created?: CreatedTimes; subject?: string; closed?: true; added_labels?: string[] } | null }
   const facts = await preRestore.executeRaw<Recorded & { visibility: string; subject: string; fact_hash: string; has_surviving: boolean }>(`SELECT
       fp.request_id::text AS request, fp.source_id, fp.visibility, fp.subject, fp.fact_hash, fp.purged_at::text AS at,
       (SELECT r.outcome->'purge' FROM persistence_requests r WHERE r.id = fp.request_id) AS purge,
@@ -1278,7 +1279,7 @@ export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'exec
     if (purge?.created) i.created = purge.created;
     // A purge also leaves a tombstone for a page that held the fact for someone else; the fact itself is about `subject`.
     if (purge?.subject !== undefined && purge.subject !== f.subject) continue;
-    i.facts.push({ fact_hash: f.fact_hash, visibility: f.visibility, subject: f.subject, ...(purge?.page_id === undefined ? {} : { page_id: purge.page_id }), ...(i.scope === 'page' && f.has_surviving ? { partial: true as const } : {}) });
+    i.facts.push({ fact_hash: f.fact_hash, visibility: f.visibility, subject: f.subject, ...(purge?.page_id === undefined ? {} : { page_id: purge.page_id }), ...(purge?.added_labels?.includes(f.visibility) ? { added: true as const } : {}), ...(i.scope === 'page' && f.has_surviving ? { partial: true as const } : {}) });
   }
   for (const t of takes) {
     const i = intentFor(t.request, t.source_id, t.at);

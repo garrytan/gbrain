@@ -37,6 +37,7 @@ import { FileVaultBackend } from '../core/creds/vault.ts';
 import { mountKeyFiles } from './serve-http-key-files.ts';
 import { mountOnePassword } from './serve-http-onepassword.ts';
 import { mountPayments } from './serve-http-payments.ts';
+import { mountConversations } from './serve-http-conversations.ts';
 import { logSavedKeyAction, mayShowKeys, mountShowSavedKey, type SavedKeyAction } from './serve-http-key-view.ts';
 import { editOwnerDetails } from './serve-http-owner-details.ts';
 import type { ServeHttpContext } from './serve-http.ts';
@@ -512,6 +513,7 @@ export function mountAdminConnections(
           rfc9457_errors: true,
           message_connections_v1: true,
           oauth_client_file: true,
+          conversation_imports: true,
         },
         supported_providers: {
           vault: ['google', 'openai', 'anthropic', 'gemini', 'voyage', 'exa', 'github'],
@@ -611,6 +613,12 @@ export function mountAdminConnections(
   mountPayments(app, {
     requireAdmin, connectionsLimit, guardMutation, vault: service.vault, connect: depsOverride.connectPaymentBrowser, watchMs: depsOverride.paymentWatchMs,
     csrf: req => csrfForSession(sessionFromReq(req)), setSecurityHeaders, sendProblem, log,
+    readBody: (req, correlationId, maxBytes) => readBoundedJsonBody(req, correlationId, { allowEmpty: true, maxBytes }),
+  });
+
+  mountConversations(app, {
+    engine: ctx.engine, requireAdmin, connectionsLimit, guardMutation, encrypted: provider => service.encryptedFor(provider), sync: depsOverride.conversations,
+    csrf: req => csrfForSession(sessionFromReq(req)), send: sendJsonSafe, sendProblem, log,
     readBody: (req, correlationId, maxBytes) => readBoundedJsonBody(req, correlationId, { allowEmpty: true, maxBytes }),
   });
 

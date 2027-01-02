@@ -291,6 +291,31 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     }
   });
 
+  here('a day whose page a killed sync saved follows Slack too: a deleted message goes, and what the owner wrote there stays', async () => {
+    const fake = workspace(say(NOW - 2 * DAY, 'Something older.')), { messages } = fake.channels[1]!;
+    const { source, sync, pages } = await added(fake), [bare, noted, kept] = ['2026-06-16', '2026-06-17', '2026-06-18'].map(day => `slack/cgeneral01/${day}`) as [string, string, string];
+    await sync();
+    const positions = () => engine.executeRaw<{ op: string; fingerprint: string; keys: string }>(`SELECT op, fingerprint, completed_keys::text AS keys FROM op_checkpoints WHERE completed_keys::text LIKE '%CGENERAL01%'`);
+    const before = await positions();
+    expect(before.length).toBeGreaterThan(0);
+    messages.push(say(NOW + DAY, 'Sent to the wrong channel.'), say(NOW + 2 * DAY, 'The door code is 4471.'), say(NOW + 3 * DAY - HOUR, 'This one stays.'));
+    await sync(3 * DAY);
+    for (const [slug, text] of [[bare, 'wrong channel'], [noted, '4471'], [kept, 'This one stays.']] as const) expect((await pages())[slug]).toContain(text);
+    await rewrite(source, noted, body => `${body}\n\nAsk Bob about the door.`);
+    // A killed sync leaves its pages, and the position from before them.
+    for (const { op, fingerprint, keys } of before) await engine.executeRaw('UPDATE op_checkpoints SET completed_keys=$3::text::jsonb WHERE op=$1 AND fingerprint=$2', [op, fingerprint, keys]);
+    messages.splice(1, 2);
+    for (const hours of [1, 30]) {
+      await sync(3 * DAY + hours * HOUR);
+      const now = await pages();
+      expect(now[bare]).toBeUndefined();
+      expect(now[noted]?.split('Ask Bob about the door.')).toHaveLength(2);
+      expect(now[noted]).not.toContain('4471');
+      for (const text of ['Something older.', 'This one stays.', 'harbour ledger']) expect(JSON.stringify(now)).toContain(text);
+    }
+    expect(await sync(3 * DAY + 31 * HOUR)).toMatchObject({ status: 'up_to_date' });
+  });
+
   here('a page that an editor laid out anew loses nothing when Slack drops its messages', async () => {
     const start = NOW - 3 * DAY, slug = 'slack/cgeneral01/2026-06-12', said = ['Agenda for Friday:', '- budget', '- hiring', 'Fine by me.'];
     for (const laidOut of [(body: string) => body.replace('\n- budget', '\n\n- budget'), (body: string) => body.replaceAll('\n', '\r\n'), (body: string) => body.replace(/^(?=\*\*Alice)/gm, '  ')]) {
