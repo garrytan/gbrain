@@ -181,11 +181,13 @@ export async function toMessages(wire: WireMessage, directory: Directory, bailey
     if (!housekeeping.key?.id) return [];
     // Whoever wrote the first message is named only when an admin deletes somebody else's.
     const target = housekeeping.key.participant && group ? await directory.known(normal(housekeeping.key.participant)) : sender;
-    const sentAt = [target, null].flatMap(who => [queueKey(chatId, who, housekeeping.key.id), ...otherKeys(chatId, who, housekeeping.key.id, directory)])
-      .reduce<string | null>((found, known) => found ?? directory.sentAt(known), null);
-    if (type === REVOKE) return [message({ change: { kind: 'deleted', sentAt } })];
+    const keys = [target, null].flatMap(who => [queueKey(chatId, who, housekeeping.key.id), ...otherKeys(chatId, who, housekeeping.key.id, directory)]);
+    const sentAt = keys.reduce<string | null>((found, known) => found ?? directory.sentAt(known), null);
+    // It may be in a part of the history that is still being fetched.
+    const earlier = { sentAt, ...(sentAt ? {} : { keys }) };
+    if (type === REVOKE) return [message({ change: { kind: 'deleted', ...earlier } })];
     const edited = contentOf(housekeeping.editedMessage, baileys);
-    return [message({ text: edited?.text ?? null, attachments: edited?.attachments ?? ['a change GBrain could not read'], change: { kind: 'edited', sentAt } })];
+    return [message({ text: edited?.text ?? null, attachments: edited?.attachments ?? ['a change GBrain could not read'], change: { kind: 'edited', ...earlier } })];
   }
   const content = contentOf(wire.message, baileys);
   if (!content) return [];

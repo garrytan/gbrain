@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MessageQueue, openQueue } from '../src/core/messages/queue.ts';
+import { messageLines } from '../src/core/messages/page.ts';
 import { messagesReport } from '../src/core/messages/report.ts';
 import { messageConnection, turnOn } from '../src/core/messages/status.ts';
 import { arrivalReader } from '../src/core/messages/whatsapp/arrivals.ts';
@@ -164,5 +165,26 @@ describe('a part of the history whose address never answers', () => {
     queue.releaseHeld();
     expect(queue.arrivalCount()).toBe(0);
     expect(texts(queue)).toEqual(['Pizza?']);
+  }, 30_000);
+
+  test('an edit and a deletion that come in before the history still name the message they are about', async () => {
+    const server = historyServer('a');
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    server.parts.set('a', { messages: [{ ...said('D', 'Dinner is at seven'), messageTimestamp: 1_797_789_600 }, { ...said('W', 'I bring the wine'), messageTimestamp: 1_797_789_900 }] });
+    const reader = arrivalReader(queue, makeDirectory(queue), library(), new AbortController().signal, { history: 100, mostHistory: 800 });
+    part(queue, server.url('a'));
+    for (const [id, protocolMessage] of [['E', { type: 14, key: { id: 'D' }, editedMessage: { conversation: 'Dinner is at eight' } }], ['R', { type: 0, key: { id: 'W' } }], ['X', { type: 0, key: { id: 'never here' } }]] as const) {
+      const { message: _, ...wire } = said(id, '');
+      queue.arrive(JSON.stringify({ me, wire }), Buffer.from(JSON.stringify({ protocolMessage })));
+    }
+    expect(await reader.read()).toEqual({ added: 3, late: true });
+    server.silent.clear();
+    expect(await reader.history()).toEqual({ added: 2, late: false });
+    const lines = queue.waiting(100).filter(({ message }) => message.change).map(({ message }) => messageLines(message, 'UTC', undefined, key => queue.sentAt(key)));
+    expect(lines).toEqual([
+      expect.stringContaining('_(changed the message of 2026-12-20 6:00 PM to)_ Dinner is at eight'),
+      expect.stringContaining('_(deleted the message of 2026-12-20 6:05 PM in the app'),
+      expect.stringContaining('_(deleted an earlier message in the app'),
+    ]);
   }, 30_000);
 });
