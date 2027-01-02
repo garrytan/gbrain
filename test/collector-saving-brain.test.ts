@@ -10,7 +10,7 @@ import { performSync } from '../src/commands/sync/perform.ts';
 import { ConnectorAuthError, ConnectorRateLimitedError } from '../src/core/connectors/client.ts';
 import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
 import { BrainCollectorStore, collectorLockId, COLLECTOR_STATE_OP } from '../src/core/connectors/saving-brain.ts';
-import type { Collector, CollectorPage, CollectorRun, CollectorSource } from '../src/core/connectors/saving.ts';
+import type { Collector, CollectorAddition, CollectorPage, CollectorRun, CollectorSource } from '../src/core/connectors/saving.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
@@ -57,12 +57,12 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
     },
     removeSource: async source => { await removeSource(engine, { id: source.id, confirmDestructive: true, remote: false }); },
     loseLock: async source => { await engine.executeRaw('DELETE FROM gbrain_cycle_locks WHERE id=$1', [collectorLockId(source.account)]); },
-    addsText: false,
   });
   collectorStoreContract(`${backend}, ${managed ? 'with' : 'without'} the write journal`, make);
 
   describe(`a collector's pages and runs: ${backend}, ${managed ? 'with' : 'without'} the write journal`, () => {
     let accounts = 0;
+    let additions = 0;
     const open = async () => {
       const store = new BrainCollectorStore(engine, options);
       return { store, source: await store.openSource({ account: { service: 'front', id: `team-${++accounts}` }, ownerOnly: true }) };
@@ -99,6 +99,9 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       await expect(sync(source, async () => { throw new ConnectorAuthError('the key was refused'); })).rejects.toThrow('the key was refused');
       expect((await store.status(source)).lastRun?.stopped).toEqual({ reason: 'signed_out', message: 'the key was refused' });
       expect(await sync(source, async () => { throw new ConnectorRateLimitedError('slow down', Date.now() + 60_000); })).toMatchObject({ status: 'partial', stopped_on: 'usage_limit' });
+      const untilItEnds: Collector['collect'] = async run => { await run.keep('so far'); await new Promise(done => run.signal.addEventListener('abort', done, { once: true })); run.signal.throwIfAborted(); };
+      expect(await sync(source, untilItEnds, { deadlineAtMs: Date.now() + 500 })).toMatchObject({ status: 'partial', reason: 'timeout' });
+      await store.withAccount(source, async run => { expect(run.position<string>()).toBe('so far'); });
       expect(await sync(source, async () => ({ stopped: { reason: 'run_limit', message: 'The time is over.' } }))).toMatchObject({ status: 'partial', reason: 'timeout' });
       expect(await sync(source, save(pageOf('1', 'One.', { path: '/outside.md' })))).toMatchObject({ status: 'partial', failedFiles: 1 });
       await expect(sync(source, async run => { await make().loseLock(source); await run.savePage(pageOf('1', 'One.')); })).rejects.toMatchObject({ name: 'LockStolenError' });
@@ -271,6 +274,92 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(result).toMatchObject({ saved: 2, refused: 0, stopped: null });
     }, 60_000);
 
+    const day = (n: number, text: string, more: Partial<CollectorAddition> = {}): CollectorAddition =>
+      ({ item: 'chat/day', path: 'chat/day.md', part: 'chat', private: true, head: '---\ntype: note\ntitle: A chat\n---\n\nA chat.\n\n', text, requestId: `00000000-0000-4000-9000-${String(++additions * 100 + n).padStart(12, '0')}`, ...more });
+    const times = (text: string, part: string) => text.split(part).length - 1;
+
+    test('a day page keeps what is added, what the owner wrote, and whose text it is', async () => {
+      const { store, source } = await open();
+      const first = await store.withAccount(source, async run => {
+        expect(await run.addText(day(1, 'Good morning.\n'))).toEqual({ status: 'saved', slug: 'chat/day' });
+      });
+      expect(first).toMatchObject({ saved: 1, unchanged: 0, stopped: null });
+      const origin = async () => (await engine.executeRaw<{ trust: unknown }>('SELECT write_origin->>\'trust\' AS trust FROM pages WHERE source_id=$1 AND slug=$2', [source.id, 'chat/day']))[0]!.trust;
+      const trust = await origin();
+      const { page, revision } = (await engine.readPageSnapshot('chat/day', { sourceId: source.id }))!;
+      await write(source, 'put_page', { slug: 'chat/day', expected_revision: revision, content: `---\n${Object.entries({ type: 'note', title: page.title, ...page.frontmatter }).map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join('\n')}\n---\n\n${page.compiled_truth}\n\nMy own note.\n` });
+      const again = day(2, 'Good evening.\n');
+      const second = await store.withAccount(source, async run => {
+        expect((await run.addText(again)).status).toBe('saved');
+        expect((await run.addText(again)).status).toBe('unchanged');
+      });
+      expect(second).toMatchObject({ saved: 1, unchanged: 1 });
+      const text = (await pages(source))['chat/day']!;
+      for (const part of ['A chat.', 'Good morning.', 'My own note.', 'Good evening.']) expect(times(text, part)).toBe(1);
+      expect(text.indexOf('My own note.')).toBeLessThan(text.indexOf('Good evening.'));
+      expect(await header(source, 'chat/day')).toMatchObject({ collector_item: 'chat/day', collector_part: 'chat', visibility: 'private' });
+      expect(await origin()).toEqual(trust);
+    });
+
+    test('a chat that became private closes its page before more is added', async () => {
+      const { store, source } = await open();
+      await store.withAccount(source, async run => { await run.addText(day(1, 'Open.\n', { private: false })); });
+      expect((await header(source, 'chat/day'))!.visibility).toBeUndefined();
+      await store.withAccount(source, async run => { expect((await run.addText(day(2, 'Closed.\n'))).status).toBe('saved'); });
+      expect((await header(source, 'chat/day'))!.visibility).toBe('private');
+      const text = (await pages(source))['chat/day']!;
+      for (const part of ['Open.', 'Closed.']) expect(times(text, part)).toBe(1);
+    });
+
+    test('closing a page keeps everything that was added and what the owner wrote', async () => {
+      const { store, source } = await open();
+      const open_ = { private: false };
+      await store.withAccount(source, async run => { for (const n of [1, 2]) await run.addText(day(n, `Message ${n}.\n`, open_)); });
+      const { page, revision } = (await engine.readPageSnapshot('chat/day', { sourceId: source.id }))!;
+      await write(source, 'put_page', { slug: 'chat/day', expected_revision: revision, content: `---\n${Object.entries({ type: 'note', title: page.title, ...page.frontmatter }).map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join('\n')}\n---\n\n${page.compiled_truth!.replace('Message 1.', 'Message 1.\n\nMy own note.')}\n` });
+      await store.withAccount(source, async run => { expect((await run.addText(day(3, 'Message 3.\n'))).status).toBe('saved'); });
+      await store.withAccount(source, async run => { expect((await run.addText(day(4, 'See `<!--- gbrain:own-text:begin -->` there.\n'))).status).toBe('saved'); });
+      await store.withAccount(source, async run => { await run.savePage({ ...pageOf('chat/day', '', { markdown: (await run.page('chat/day'))!, private: true, part: 'chat' }) }); });
+      expect((await header(source, 'chat/day'))!.visibility).toBe('private');
+      const text = (await pages(source))['chat/day']!;
+      for (const part of ['A chat.', 'Message 1.', 'Message 2.', 'Message 3.', 'own-text', ' there.', 'My own note.']) expect([part, times(text.replace(/<!--- gbrain:own-text:(begin|end) -->/g, ''), part)]).toEqual([part, 1]);
+    });
+
+    test('a deleted day page is left as it is, so that restoring it brings everything back, and one removed for good stays away', async () => {
+      const { store, source } = await open();
+      await store.withAccount(source, async run => { await run.addText(day(1, 'Good morning.\n')); });
+      const before = (await pages(source))['chat/day']!;
+      const { revision } = (await engine.readPageSnapshot('chat/day', { sourceId: source.id }))!;
+      await write(source, 'delete_page', { slug: 'chat/day', expected_revision: revision });
+      const evening = day(2, 'Good evening.\n');
+      const result = await store.withAccount(source, async run => {
+        expect(await run.addText(evening)).toEqual({ status: 'deleted', slug: 'chat/day' });
+        expect(await run.outcome(evening.requestId)).toBe('none');
+      });
+      expect(result).toMatchObject({ saved: 0, refused: 0, aside: 0, stopped: null });
+      expect(await pages(source)).toEqual({});
+      await write(source, 'restore_page', { slug: 'chat/day', expected_revision: (await engine.readPageSnapshot('chat/day', { sourceId: source.id, includeDeleted: true }))!.revision });
+      expect((await pages(source))['chat/day']).toBe(before);
+      await store.withAccount(source, async run => { expect((await run.addText(evening)).status).toBe('saved'); });
+      await make().removeForGood(source, 'chat/day', 'chat/day');
+      await store.withAccount(source, async run => { expect(await run.addText(day(3, 'Good night.\n'))).toEqual({ status: 'removed_by_owner' }); });
+      expect(await pages(source)).toEqual({});
+    });
+
+    test('text the brain turns down is refused under its ID, isn\'t set aside, and the run goes on', async () => {
+      const { store, source } = await open();
+      const bad = day(1, '<!-- timeline -->\n');
+      const result = await store.withAccount(source, async run => {
+        expect((await run.addText(bad)).status).toBe('refused');
+        expect(await run.outcome(bad.requestId)).toMatch(/none|ended/);
+        expect(run.aside()).toEqual([]);
+        expect((await run.addText(day(2, 'Fine.\n'))).status).toBe('saved');
+        await expect(run.addText(day(3, 'x', { requestId: 'not-one' }))).rejects.toThrow('UUID');
+      });
+      expect(result).toMatchObject({ refused: 1, aside: 0, stopped: null });
+      expect((await pages(source))['chat/day']).toContain('Fine.');
+    });
+
     test('a removed source leaves nothing of what was set aside', async () => {
       const { store, source } = await open();
       await store.withAccount(source, async run => { await run.setAside({ item: 'x' }, new Error('unreadable')); });
@@ -354,6 +443,41 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       };
       const fail = (source: CollectorSource) => engine.executeRaw("UPDATE persistence_requests SET state='failed', error_code='internal_error', error_message='synthetic' WHERE source_id=$1 AND NOT (state = ANY(ARRAY['committed','failed']))", [source.id]);
       const due = (source: CollectorSource) => engine.executeRaw("UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys, '{0,aside,0,tryAgainAt}', '0') WHERE op=$1 AND completed_keys->0->>'source_id'=$2", [COLLECTOR_STATE_OP, source.id]);
+
+      test('text still on its way ends the run before a position passes it, and the next run adds it once', async () => {
+        const { store, source } = await open();
+        await store.withAccount(source, async run => { await run.addText(day(1, 'Good morning.\n')); await run.keep(1); });
+        const late = day(2, 'Good evening.\n');
+        await held(async release => {
+          const short = (await import('../src/core/persistence/connector-sync.ts')).connectorWaitBudget;
+          short.ms = 200;
+          const result = await store.withAccount(source, async run => { await run.addText(late); await run.keep(2); });
+          expect(result.stopped?.reason).toBe('run_limit');
+          release();
+        });
+        await store.withAccount(source, async run => {
+          expect(run.position<number>()).toBe(1);
+          expect((await run.addText(late)).status).toMatch(/saved|unchanged/);
+        });
+        expect(times((await pages(source))['chat/day']!, 'Good evening.')).toBe(1);
+      }, 60_000);
+
+      test('private text never goes on a page whose closing was accepted and then failed', async () => {
+        const { store, source } = await open();
+        await store.withAccount(source, async run => { await run.addText(day(1, 'Open.\n', { private: false })); });
+        const secret = day(2, 'Closed.\n');
+        await held(async release => {
+          const running = store.withAccount(source, async run => { expect((await run.addText(secret)).status).toBe('refused'); });
+          await Bun.sleep(5_500);
+          await fail(source);
+          release();
+          expect(await running).toMatchObject({ saved: 0, refused: 1, stopped: null });
+        }, 15_000);
+        expect((await pages(source))['chat/day']).not.toContain('Closed.');
+        await store.withAccount(source, async run => { expect((await run.addText(secret)).status).toBe('saved'); });
+        expect((await header(source, 'chat/day'))!.visibility).toBe('private');
+        expect(times((await pages(source))['chat/day']!, 'Closed.')).toBe(1);
+      }, 60_000);
 
       test('an item tried again stays set aside until it is in the brain', async () => {
         for (const again of ['savePage', 'deletePage'] as const) {

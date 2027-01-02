@@ -9,17 +9,21 @@ import { isDeepStrictEqual } from 'node:util';
 import type { SyncOpts } from '../../commands/sync.ts';
 import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
+import { loadConfig } from '../config.ts';
 import { fenceLockRow, LockStolenError, LockUnavailableError, withRefreshingLock, type DbLockHandle } from '../db-lock.ts';
 import type { BrainEngine } from '../engine.ts';
 import { retireFactsFromPage } from '../facts/retire.ts';
-import { pageAsRendered } from '../google/own-text.ts';
+import { markRendered, pageAsRendered } from '../google/own-text.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { connectorStateKey } from '../persistence/connector-state.ts';
-import { ConnectorWaitBudgetStop, withConnectorSync, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
-import { getWriteRequestById } from '../persistence/journal.ts';
+import { connectorWaitBudget, ConnectorWaitBudgetStop, withConnectorSync, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
+import { getWriteRequest, getWriteRequestById } from '../persistence/journal.ts';
 import { TERMINAL_STATES } from '../persistence/model.ts';
-import { OperationError } from '../ops/contract.ts';
+import { admitPageAppend } from '../persistence/page-append.ts';
+import { initializeLocalPersistence, requestPrincipalForContext } from '../persistence/page-mutations.ts';
+import { isTerminalWriteState, isWriteRequestId } from '../persistence/types.ts';
+import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { isRetryableConnError } from '../retry-matcher.ts';
 import { addSource } from '../sources-ops.ts';
 import { slugifyPath } from '../sync.ts';
@@ -38,14 +42,15 @@ import { pagesNamingItem, withLabels } from './owner-labels.ts';
 import { purgedPageOfItem } from './purged-item.ts';
 import {
   CollectorAccountTakenError, collectorStopOf, CollectorStoppedError, pageProblem, putAside,
-  type AsideItem, type CollectorAccount, type CollectorEnd, type CollectorPage, type CollectorRun, type CollectorRunResult, type CollectorSettings, type CollectorSource,
-  type CollectorSourceSpec, type CollectorStatus, type CollectorStop, type CollectorStore, type DeletionProof, type PageDeleted, type PageSaved, type SavedItem,
+  type AdditionOutcome, type AsideItem, type CollectorAccount, type CollectorAddition, type CollectorEnd, type CollectorPage, type CollectorRun, type CollectorRunResult, type CollectorSettings, type CollectorSource,
+  type CollectorSourceSpec, type CollectorStatus, type CollectorStop, type CollectorStore, type DeletionProof, type PageDeleted, type PageSaved, type SavedItem, type TextAdded,
 } from './saving.ts';
 
 export const COLLECTOR_STATE_OP = 'collector-state';
 /** Positions are written out this often during a run, and at its end. */
 const WRITE_OUT_MS = 10_000;
 const OPEN_WAIT_MS = 10_000;
+const SILENT = { info() {}, warn() {}, error() {} };
 const LOST: CollectorStop = { reason: 'lock_lost', message: 'Another run took over this account.' };
 
 type RunOptions = Omit<SyncOpts, 'signal' | 'sourceId'>;
@@ -176,9 +181,10 @@ async function readState(engine: BrainEngine, { id, incarnation }: SourceRow): P
 const pathOf = ({ slug, source_path }: { slug: string; source_path: string | null }) => source_path && slugifyPath(source_path) === slug ? source_path : `${slug}.md`;
 
 /** gbrain's marks in the text of a service are words, whether or not the collector escaped them: read as marks, `page()` would take what is between them for somebody's. */
-const withoutMarks = (markdown: string) => {
+const withoutMarks = (text: string) => sanitizeForJsonb(text).replace(/(<!---\s*gbrain\s*):/gi, '$1\\:');
+const pageWithoutMarks = (markdown: string) => {
   const header = Math.max(0, markdown.indexOf('\n---', 3));
-  return markdown.slice(0, header) + markdown.slice(header).replace(/(<!---\s*gbrain\s*):/gi, '$1\\:');
+  return sanitizeForJsonb(markdown.slice(0, header)) + withoutMarks(markdown.slice(header));
 };
 
 /** The page with the lines that name its item in the header, or null when its header can't take them. */
@@ -300,7 +306,6 @@ class BrainRun {
       this.last = next;
       return next;
     };
-    const later = async (): Promise<never> => { throw new Error('Adding text to a page is not there yet on this engine.'); };
     return {
       source: this.source,
       signal: this.signal,
@@ -316,8 +321,8 @@ class BrainRun {
       }),
       savePage: page => queued(() => this.savePage(page)),
       page: item => queued(() => this.page(item)),
-      addText: later,
-      outcome: later,
+      addText: addition => queued(() => this.addText(addition)),
+      outcome: requestId => queued(() => this.outcomeOf(requestId)),
       deletePage: (item, proof) => queued(() => this.takeAway(item, proof)),
       items: part => this.items(part),
       setAside: (item, error) => queued(async () => {
@@ -351,8 +356,9 @@ class BrainRun {
     return putAside(this.aside, { item: clean(item), ...(part === undefined ? {} : { part: clean(part) }) }, clean(code), clean(message), Date.now());
   }
 
-  private refuse(item: { item: string; part?: string }, code: string, message: string, slug?: string, requestId?: string): PageSaved & { status: 'refused' } {
+  private refuse(item: { item: string; part?: string; isText?: true }, code: string, message: string, slug?: string, requestId?: string): PageSaved & { status: 'refused' } {
     this.outcome.result.refused++;
+    if (item.isText) return { status: 'refused', code, message };
     const put = this.putAside(item, code, message);
     if (requestId) put.requestId = requestId;
     // A managed brain writes its failed pages again by itself, and keeps the position until then. This one is tried again from `aside`.
@@ -361,7 +367,7 @@ class BrainRun {
   }
 
   /** Runs one item's write. An error about this item alone sets it aside; any other ends the run. */
-  private async attempt<T>(item: { item: string; part?: string }, slug: string, write: () => Promise<T>): Promise<T | (PageSaved & { status: 'refused' })> {
+  private async attempt<T>(item: { item: string; part?: string; isText?: true }, slug: string | undefined, write: () => Promise<T>): Promise<T | (PageSaved & { status: 'refused' })> {
     try { return await write(); } catch (error) {
       const { scope, code, message } = classifyConnectorError(error);
       if (collectorStopOf(error, this.signal) || scope !== 'item' || isRetryableConnError(error)) throw error;
@@ -394,7 +400,7 @@ class BrainRun {
     if (open.length) throw new ConnectorWaitBudgetStop();
   }
 
-  private async savePage(page: CollectorPage): Promise<PageSaved> {
+  private async savePage(page: CollectorPage & { isText?: true }): Promise<PageSaved> {
     await this.check();
     await this.supersede(page.item);
     const { engine, managed, row: { id } } = this;
@@ -402,7 +408,7 @@ class BrainRun {
     const wanted = slugifyPath(page.path);
     const problem = pageProblem(page) ?? (wanted.split('/').length === page.path.split('/').length ? null : { code: 'invalid_path', message: 'A part of the path has no letter or digit.' });
     if (problem) return this.refuse(page, problem.code, problem.message);
-    const markdown = withItem({ ...page, markdown: withoutMarks(sanitizeForJsonb(page.markdown)) }, this.source.account.service);
+    const markdown = withItem({ ...page, markdown: pageWithoutMarks(page.markdown) }, this.source.account.service);
     if (markdown === null) return this.refuse(page, 'invalid_page', 'The page has no header, or one that can\'t name its item.');
     if (managed?.pendingSlugs().has(wanted)) await this.landed();
     return this.attempt(page, wanted, async (): Promise<PageSaved> => {
@@ -435,6 +441,72 @@ class BrainRun {
       if (saved.status !== 'pending') { this.forget(page.item); result[saved.status as 'saved' | 'unchanged']++; }
       return saved;
     });
+  }
+
+  /** As the owner's own machine, which is what the journal takes appended text from. The text stays the connector's: an append never raises what a page is trusted with. */
+  private get owner(): OperationContext {
+    return { engine: this.engine, config: loadConfig() ?? { engine: this.engine.kind }, logger: SILENT, dryRun: false, remote: false, sourceId: this.row.id };
+  }
+
+  private async outcomeOf(requestId: string): Promise<AdditionOutcome> {
+    if (!isWriteRequestId(requestId)) throw new TypeError('The request ID of an addition is a UUID.');
+    await initializeLocalPersistence(this.owner);
+    const row = await getWriteRequest(this.engine, await requestPrincipalForContext(this.owner), requestId);
+    return !row || row.source_id !== this.row.id ? 'none' : row.state === 'committed' ? 'committed' : isTerminalWriteState(row.state) ? 'ended' : 'pending';
+  }
+
+  /**
+   * The head is saved as a page of its own first, then the text goes onto it through the write journal, which adds it
+   * once for its request ID. It returns only when the text is in or turned down, so that no position passes it.
+   */
+  private async addText({ head, text, requestId, ...addition }: CollectorAddition): Promise<TextAdded> {
+    const of = { ...addition, isText: true as const };
+    await this.check();
+    const earlier = await this.outcomeOf(requestId);
+    await this.supersede(of.item);
+    const { result, summary } = this.outcome;
+    let page = await this.ownPage(of.item);
+    if (earlier === 'committed') {
+      if (page) await markRendered(this.engine, COLLECTOR_KIND, this.row.id, page.slug);
+      this.forget(of.item);
+      result.unchanged++;
+      return { status: 'unchanged', slug: page?.slug ?? slugifyPath(of.path) };
+    }
+    const made = !page;
+    const deleted = made ? (await pagesNamingItem(this.engine, this.row.id, 'collector_item', of.item)).find(known => known.own) : undefined;
+    if (deleted) return { status: 'deleted', slug: deleted.slug };
+    if (!page || of.private && !await this.isPrivate(page.slug)) {
+      const saved = await this.savePage({ ...of, markdown: page ? (await this.page(of.item))! : head });
+      if (!('slug' in saved) || saved.status === 'exists') return saved;
+      await this.supersede(of.item);
+      page = await this.ownPage(of.item);
+      if (!page || of.private && !await this.isPrivate(page.slug)) return this.refuse(of, 'write_failed', 'The brain accepted the page and then could not write it.');
+    }
+    const { slug } = page;
+    return this.attempt(of, undefined, async (): Promise<PageSaved> => {
+      for (const until = Date.now() + connectorWaitBudget.ms; ;) {
+        await this.check();
+        let error: unknown;
+        try { await admitPageAppend(this.owner, { slug, source_id: this.row.id, text: withoutMarks(text), request_id: requestId, region: 'truth' }); } catch (thrown) { error = thrown; }
+        const became = await this.outcomeOf(requestId);
+        if (became === 'committed') break;
+        if (became !== 'pending') {
+          if (error) throw error;
+          return this.refuse(of, 'write_failed', 'The brain did not add the text.');
+        }
+        if (Date.now() > until) throw new ConnectorWaitBudgetStop();
+      }
+      await markRendered(this.engine, COLLECTOR_KIND, this.row.id, slug);
+      this.forget(of.item);
+      // The journal looks for facts in what it added and makes it searchable.
+      summary.pagesAffected = summary.pagesAffected.filter(affected => affected !== slug);
+      if (!made) { result.saved++; summary.modified++; }
+      return { status: 'saved', slug };
+    });
+  }
+
+  private async isPrivate(slug: string): Promise<boolean> {
+    return (await this.engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL AND frontmatter->>'visibility' = 'private'`, [this.row.id, slug])).length > 0;
   }
 
   private async ownPage(item: string): Promise<{ slug: string; source_path: string | null } | undefined> {
