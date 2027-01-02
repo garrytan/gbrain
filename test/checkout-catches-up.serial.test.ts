@@ -257,6 +257,9 @@ describe('a checkout catches up without anyone asking', () => {
     const odd = checkout({ ' led.md': 'old\n', ':(literal)x.md': 'old\n' }, there => { put(there, ' led.md', 'new\n'); put(there, ':(literal)x.md', 'new\n'); });
     for (const p of [' led.md', ':(literal)x.md']) rmSync(join(odd.here, p));
     expect({ files: pull(odd).blocked_files.edited.sort(), head: odd.head() }).toEqual({ files: [' led.md', ':(literal)x.md'], head: odd.before });
+    const stopped = lagged(0); git(stopped.here, 'fetch', '-q'); rmSync(join(stopped.here, 'a.md'));
+    writeFileSync(join(stopped.here, '.git/gbrain-unfinished-move.json'), JSON.stringify({ from: stopped.before, to: stopped.tip, own: [] }));
+    expect({ status: pull(stopped).status, here: read(stopped.here, 'a.md') }).toEqual({ status: 'advanced', here: text({ 2: 'theirs' }) });
     const both = lagged(0); rmSync(join(both.here, 'other.md'));
     expect({ status: pull(both).status, dirty: both.status() }).toEqual({ status: 'advanced', dirty: ' D other.md' });
   }, 90_000);

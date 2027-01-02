@@ -10,6 +10,7 @@ import { sha256 } from '../persistence/digest.ts';
 import { atOnce, holdFiles } from '../replace-file.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
 import { indexEntries, putEntries, withIndexRetry } from './index-restore.ts';
+import { startMove, type Unfinished } from './unfinished-move.ts';
 
 /** Fast-forward to a commit, or refuse. */
 export const FAST_FORWARD = ['merge', '--ff-only', '--no-overwrite-ignore'] as const;
@@ -174,10 +175,10 @@ export function wouldBlock(root: string, target: string, timeoutMs?: number): Bl
 
 /**
  * A fast-forward brings a file back that was deleted here without `git add`, when the remote changed it. That undoes what
- * somebody did, so such a file is in the way like any other local change: all files in the way then, or null when the move undoes no deletion.
+ * somebody did, so such a file is in the way like any other local change: all files in the way then, or null when the move undoes no deletion. `cut`: files that are missing because an earlier move stopped.
  */
-export function deletionsUndone(root: string, target: string): BlockedFiles | null {
-  const top = topOf(root), gone = gitOk(top, ['diff-files', '--name-only', '--diff-filter=D', '-z'], 'diff-files', { env: GIT_READ_ENV }).split('\0').filter(Boolean);
+export function deletionsUndone(root: string, target: string, cut: string[]): BlockedFiles | null {
+  const top = topOf(root), gone = gitOk(top, ['diff-files', '--name-only', '--diff-filter=D', '-z'], 'diff-files', { env: GIT_READ_ENV }).split('\0').filter(p => p && !cut.includes(p));
   if (!gone.length) return null;
   const incoming = entriesAt(top, target, gone), before = entriesAt(top, 'HEAD', gone);
   return gone.some(p => incoming.has(p) && !sameEntry(before.get(p), incoming.get(p))) ? wouldBlock(root, target) : null;
@@ -257,13 +258,20 @@ export function* holdMovedPages(root: string, target: string): Generator<void, (
   });
 }
 
-/** Run a move to `target`; when only files with the incoming content block it, run it once more over them. `holdsPages` false: a checkout of gbrain itself, not of a brain. */
-export function moveKeepingLocalFiles(root: string, target: string, move: () => GitRun, holdsPages = true): GitRun {
+/**
+ * Run a move to `target`; when only files with the incoming content block it, run it once more over them. A move that
+ * stops part-way leaves the checkout as it was, and `unfinished` says so. `holdsPages` false: a checkout of gbrain itself,
+ * not of a brain: nothing there is a person's text, and nothing is put back.
+ */
+export function moveKeepingLocalFiles(root: string, target: string, move: () => GitRun, holdsPages = true): GitRun & { unfinished?: Unfinished } {
   const kept = sparseRefusal(root, target);
   if (kept) return { code: 1, stdout: '', stderr: kept };
-  if (!holdsPages) return moveOver(root, target, move);
-  const done = atOnce(holdMovedPages(root, target));
-  try { return moveOver(root, target, move); } finally { atOnce(done()); }
+  const settle = holdsPages ? startMove(root, target) : () => null;
+  const done = holdsPages ? atOnce(holdMovedPages(root, target)) : null;
+  let moved: GitRun | undefined;
+  let unfinished: Unfinished | null = null;
+  try { moved = moveOver(root, target, move); } finally { try { unfinished = settle(); } finally { if (done) atOnce(done()); } }
+  return unfinished ? { ...moved, unfinished } : moved;
 }
 function moveOver(root: string, target: string, move: () => GitRun): GitRun {
   const first = move();

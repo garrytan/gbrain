@@ -1,6 +1,6 @@
 /** The index writes of the commit door: the bounded retry on Git's index lock, and putting the index back after a commit or an untrack that did not land. */
 import { randomBytes } from 'node:crypto';
-import { closeSync, copyFileSync, linkSync, openSync, renameSync, rmSync, statSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, linkSync, openSync, renameSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
 import { opError } from '../ops/contract.ts';
@@ -19,24 +19,35 @@ function indexLocked(r: GitRun): boolean {
   return /index\.lock': File exists|Unable to create '.*index\.lock'/.test(r.stderr);
 }
 
+/** Waits for Git's index lock to go, a little longer with each attempt; after the last one it refuses. */
+function waitForIndexLock(root: string, attempt: number, what: string): void {
+  if (attempt >= INDEX_LOCK_RETRIES) {
+    const lock = absGitPath(root, 'index.lock');
+    let ageMs = 0;
+    try { ageMs = Date.now() - statSync(lock).mtimeMs; } catch { /* gone */ }
+    if (ageMs > 10 * 60_000) {
+      throw opError('git_index_stale', `A Git index lock older than 10 minutes blocks ${root}: ${lock}.`,
+        `If no git command is running in that checkout, remove ${lock}, then rerun. Nothing was committed.`, { detail: lock });
+    }
+    throw opError('git_index_locked', `Another git process kept ${root}'s index locked during ${what}.`,
+      'A git command that does not take the commit lock is running in this checkout. Retry shortly; nothing was committed.', { detail: lock, retryable: true });
+  }
+  Atomics.wait(sleeper, 0, 0, 100 * 2 ** attempt + Math.floor(Math.random() * 100));
+}
+
 /** Run an index-writing git command; a lockless git holding index.lock gets a bounded, jittered retry. */
 export function withIndexRetry(root: string, args: string[], what: string, env?: NodeJS.ProcessEnv, input?: string): GitRun {
   for (let attempt = 0; ; attempt++) {
     const r = git(root, args, { env, timeoutMs: 120_000, input });
     if (r.code === 0 || !indexLocked(r)) return r;
-    if (attempt >= INDEX_LOCK_RETRIES) {
-      const lock = absGitPath(root, 'index.lock');
-      let ageMs = 0;
-      try { ageMs = Date.now() - statSync(lock).mtimeMs; } catch { /* gone */ }
-      if (ageMs > 10 * 60_000) {
-        throw opError('git_index_stale', `A Git index lock older than 10 minutes blocks ${root}: ${lock}.`,
-          `If no git command is running in that checkout, remove ${lock}, then rerun. Nothing was committed.`, { detail: lock });
-      }
-      throw opError('git_index_locked', `Another git process kept ${root}'s index locked during ${what}.`,
-        'A git command that does not take the commit lock is running in this checkout. Retry shortly; nothing was committed.', { detail: lock, retryable: true });
-    }
-    Atomics.wait(sleeper, 0, 0, 100 * 2 ** attempt + Math.floor(Math.random() * 100));
+    waitForIndexLock(root, attempt, what);
   }
+}
+
+/** Refuses while another git holds index.lock, or a killed one left it: nothing may be taken away that Git then cannot write. */
+export function assertIndexFree(root: string, what: string): void {
+  const lock = absGitPath(root, 'index.lock');
+  for (let attempt = 0; existsSync(lock); attempt++) waitForIndexLock(root, attempt, what);
 }
 
 /** The index entries under `rel` as `ls-files -s` records, so a failed commit can put them back exactly. */

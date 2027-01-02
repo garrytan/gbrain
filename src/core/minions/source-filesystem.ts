@@ -4,8 +4,9 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
-import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { rewriteFileSync } from '../atomic-write.ts';
 import type { BrainEngine } from '../engine.ts';
 import { LockStolenError, LockUnavailableError, withRefreshingLock } from '../db-lock.ts';
 import { discoverGitRoot, discoverGitRootAsync } from '../sync-git.ts';
@@ -163,8 +164,6 @@ export function readSourceFileSync(path: string, encoding?: BufferEncoding): Buf
 export function writeSourceFileSync(path: string, content: string): void {
   assertManagedFilesystemWrite(path);
   assertSourceFilesystemActive();
-  if (!currentRemoteJobAuthority()) { writeFileSync(path, content); return; }
-  const fd = openSourceFile(path, true);
-  try { assertSourceFilesystemActive(); ftruncateSync(fd, 0); writeFileSync(fd, content); }
-  finally { closeSync(fd); }
+  if (currentRemoteJobAuthority()) closeSync(openSourceFile(path, true));
+  rewriteFileSync(path, content);
 }
