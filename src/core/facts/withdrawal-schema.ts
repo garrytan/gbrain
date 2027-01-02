@@ -62,9 +62,14 @@ export const FACT_FINGERPRINT_FUNCTION_STATEMENTS = [
  * purging it is source-wide, and a withdrawal or tombstone of its claim under any subject reaches it, so a later page or
  * re-key never brings a forgotten claim back. Spelled here so the guards import no module outside the schema inputs.
  */
+/** Whether entity slug expression `slug` is unbacked in `source`: bare name key (no '/') with no live page at that slug. */
+export function unbackedSlugSql(slug: string, source: string): string {
+  return `COALESCE(strpos(${slug}, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+    WHERE unbacked_page.source_id = ${source} AND unbacked_page.slug = ${slug} AND unbacked_page.deleted_at IS NULL), false)`;
+}
+
 export function unbackedEntitySql(r: string, source = `${r}.source_id`): string {
-  return `COALESCE(strpos(${r}.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
-    WHERE unbacked_page.source_id = ${source} AND unbacked_page.slug = ${r}.entity_slug AND unbacked_page.deleted_at IS NULL), false)`;
+  return unbackedSlugSql(`${r}.entity_slug`, source);
 }
 
 /**
