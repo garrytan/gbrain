@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { CHAT_ID_IN_TEXT, chatIdsIn, partNames, partOf, uuidOf } from '../transcripts/chat-id.ts';
-import { endsInHashOf, isPageOfItem, isSurelyPageOfItem, ITEM_IDS, itemIds, keptPageSql, onceConnectorTextSql, pagesNamingItem } from './owner-labels.ts';
+import { endsInHashOf, isPageOfItem, isSurelyPageOfItem, ITEM_IDS, itemBeforeSql, itemIds, keptPageSql, onceConnectorTextSql, pagesNamingItem } from './owner-labels.ts';
 
 const MARK = 'item:';
 const sha256Hex = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -22,8 +22,8 @@ export async function wasHere(engine: BrainEngine, sourceId: string, item: Recor
   return row!.was;
 }
 
-type LivePage = Parameters<typeof isPageOfItem>[0] & { made_at: number };
-const pageSql = `SELECT slug, type, title, frontmatter, EXTRACT(EPOCH FROM created_at)::float8 AS made_at, ${keptPageSql('pages')} AS kept,
+type LivePage = Parameters<typeof isPageOfItem>[0] & { made_at: number; /** Some of its versions are gone, so they don't tell any more who made it. */ has_gap: boolean };
+const pageSql = `SELECT slug, type, title, frontmatter, EXTRACT(EPOCH FROM created_at)::float8 AS made_at, version_history_gap_at IS NOT NULL AS has_gap, ${keptPageSql('pages')} AS kept,
   ${onceConnectorTextSql('pages')} AS text FROM pages`;
 
 /** The live pages that name the item, not counting page `except`. `sure`: it is the one that the item's sync writes on, so a purge of another page doesn't keep the item out. */
@@ -66,9 +66,13 @@ export async function purgedItemMarks(tx: BrainEngine, sourceId: string, pageId:
   const { id } = (page.frontmatter ?? {}) as Record<string, unknown>;
   if (typeof id === 'string' && CHAT_PAGE.test(id)) marks.push(`${MARK}${id}`);
   for (const chat of await chatsOf(tx, sourceId, pageId, page)) marks.push(markOf({ chat }));
-  for (const item of itemIds((page.frontmatter ?? {}) as Record<string, unknown>)) {
-    if (isPageOfItem(page, item) && !(await pagesNaming(tx, sourceId, item, pageId)).some(other => other.sure)) marks.push(markOf(item));
+  const header = (page.frontmatter ?? {}) as Record<string, unknown>, items = itemIds(header).filter(item => isPageOfItem(page, item) || page.has_gap && 'collector_item' in item);
+  // One that was saved without the line of its header names no item any more: its versions do.
+  if (!ITEM_IDS.some(key => typeof header[key] === 'string')) for (const key of ITEM_IDS) {
+    const [was] = await tx.executeRaw<{ item: string }>(itemBeforeSql(key, '$1', page.has_gap ? 'gap' : 'hint'), [pageId]);
+    if (was) items.push({ [key]: was.item });
   }
+  for (const item of items) if (!(await pagesNaming(tx, sourceId, item, pageId)).some(other => other.sure)) marks.push(markOf(item));
   return marks;
 }
 

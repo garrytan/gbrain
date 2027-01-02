@@ -334,6 +334,7 @@ test/purge-replay-identity-and-record.test.ts	fact purge by identity (${kind})	1
 test/purge-replay-identity-and-record.test.ts	the purge record on disk	4	readFileSync
 test/purge-root-metafile-7613.test.ts	(file-level)	3	readFileSync
 test/q2-typing-package.test.ts	(file-level)	3	readFileSync
+test/quoted-page-read-contract.test.ts	(file-level)	2	readFileSync
 test/readers-noncanonical.test.ts	the readers_noncanonical fix text says what the rename does and how to check it	4	readFileSync
 test/recall-cursor-unseen-13356.test.ts	recall never passes a fact it did not print (${backend})	6	readFileSync
 test/redos-hardening.test.ts	#1569 --no-schema-pack + heartbeat wiring (structural)	2	readFileSync,source-surface-helper

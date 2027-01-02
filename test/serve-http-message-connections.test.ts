@@ -537,6 +537,18 @@ describe('/admin/api/v1/message-connections', () => {
     queue.close();
   });
 
+  test('what is left of the older history gets its time, although nothing reports meanwhile', async () => {
+    t = await setUp({ FAKE_READS_MS: '1000' }, { save: 50, silent: 200, reread: 10_000 });
+    await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: '15550000100' } });
+    await until('the link', async () => (await t.call('/whatsapp/pairing')).body.status === 'connected');
+    const queue = openQueue('whatsapp', t.root);
+    await t.call('/whatsapp/off', { body: {} });
+    queue.arrive(JSON.stringify(message('old', 'from before the link')), new Uint8Array(1));
+    t.collectors.start();
+    await until('the page', async () => (await t.pages.text()).includes('from before the link'));
+    queue.close();
+  });
+
   test('when no page can be written at all the owner sees why, until it works again', async () => {
     t = await setUp();
     await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: '15550000100' } });
